@@ -16,11 +16,11 @@ use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 use super::super::{
     FIELD_BYTES, Fp,
     tree::{
-        DEPTH, DIGEST_BYTES, Digest, LEAF_TAG, LEVEL_BYTE, Personalization, ROOT_LIMB_BYTES,
-        ROOT_LIMBS, RecoveryPath, node_tag,
+        DEPTH, DIGEST_BYTES, LEAF_TAG, LEVEL_BYTE, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath,
+        node_tag,
     },
 };
-use super::{super::authorization, hardware, layout::LEAF_FIELDS};
+use super::{super::bonsai_payment, layout::LEAF_FIELDS, signature};
 
 pub(super) mod bonsai_lite;
 
@@ -35,10 +35,6 @@ const CV_WORDS: usize = DIGEST_BYTES / core::mem::size_of::<u32>();
 /// Each root limb carries 96 bits, with zero padding in the final limb.
 const ROOT_LIMB_BITS: usize = ROOT_LIMB_BYTES * u8::BITS as usize;
 
-/// The payment size whose PRF hashes use temporary carries, which fit it in the next
-/// smaller commitment. The other size doesn't fit there, and would only need more memory.
-const TEMPORARY_PRF_CARRY_NOTES: usize = 2;
-
 /// The input count and hash lengths needed to encode binary witnesses.
 #[derive(Debug)]
 pub(super) struct Recipe {
@@ -47,7 +43,8 @@ pub(super) struct Recipe {
 }
 
 /// Bind every membership path to the field circuit, and add every delegated hash,
-/// which the BLAKE2b gadget binds to the cells that it captured.
+/// which the BLAKE2b gadget binds to the cells that it captured. A payment also has the
+/// cells of its signature check.
 ///
 /// The field circuit decides from the note value whether to compare each
 /// computed root with the public anchor. All limbs of every computed root
@@ -58,7 +55,7 @@ pub(super) fn compile<const N: usize>(
     roots: [[CellAddress; ROOT_LIMBS]; N],
     hashes: &[CapturedHash],
     prf_budget: usize,
-    hardware: Option<&[CellAddress; authorization::CELLS]>,
+    signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
     // Each path must bind its own leaf and root cells. Two notes can
     // have equal values, so check physical addresses before allocating wires.
@@ -71,7 +68,6 @@ pub(super) fn compile<const N: usize>(
     {
         return Err("repeated recovery leaf or root cell");
     }
-    let prf_carries = circuit.temporary_carries() && N == TEMPORARY_PRF_CARRY_NOTES;
     // Shared parent rounds need binary gates for every addition. Restore the
     // word-addition budget only after both membership paths are complete.
     let mut builder = Builder {
@@ -88,22 +84,14 @@ pub(super) fn compile<const N: usize>(
             builder.circuit.bind(cell, bits)?;
         }
     }
-    builder.circuit = builder
-        .circuit
-        .with_temporary_carries(prf_carries)
-        .with_word_additions(0, prf_budget);
+    builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
     let mut hash_bytes = Vec::with_capacity(hashes.len());
     for hash in hashes {
         hash.bind(&mut builder.circuit)?;
         hash_bytes.push(hash.message_bytes());
     }
-    if let Some(cells) = hardware {
-        // The key switch path must add like the note paths to share their rounds.
-        builder.circuit = builder
-            .circuit
-            .with_temporary_carries(true)
-            .with_word_additions(0, 0);
-        hardware::add(&mut builder.circuit, cells)?;
+    if let Some(cells) = signature_cells {
+        signature::add(&mut builder.circuit, cells)?;
     }
     let circuit = builder.circuit.build()?;
     let recipe = Recipe {
@@ -115,11 +103,12 @@ pub(super) fn compile<const N: usize>(
 
 impl Recipe {
     /// Encode inputs without rebuilding, pruning, or otherwise changing gates.
+    /// `signature` is the witness of a payment's signature check, and empty otherwise.
     pub(super) fn witness_inputs(
         &self,
         paths: &[RecoveryPath],
         hash_preimages: &[Vec<u8>],
-        hardware: &[bool],
+        signature: &[bool],
     ) -> Result<Vec<bool>, &'static str> {
         if hash_preimages.len() != self.hash_bytes.len()
             || hash_preimages
@@ -144,14 +133,17 @@ impl Recipe {
                         .take(CANONICAL_BITS),
                 );
             }
-            inputs.extend(path_inputs(path.position, &path.siblings));
+            for (level, sibling) in path.siblings.iter().enumerate() {
+                inputs.push(path.position >> level & 1 != 0);
+                inputs.extend(sibling.iter().copied().flat_map(byte_bits));
+            }
         }
         inputs.extend(
             hash_preimages
                 .iter()
                 .flat_map(|message| message_bits(message)),
         );
-        inputs.extend(hardware);
+        inputs.extend(signature);
         if inputs.len() != self.input_count {
             return Err("recovery binary input length mismatch");
         }
@@ -165,11 +157,20 @@ struct Builder {
     circuit: BinaryCircuitBuilder,
 }
 
+// Every nonconstant wire in these routines comes from the same checked builder.
+fn xor(left: BinaryWire, right: &BinaryWire) -> BinaryWire {
+    left.xor(right).expect("hash wires belong to one builder")
+}
+
 impl Builder {
     fn input(&mut self) -> BinaryWire {
         self.circuit
             .input()
             .expect("hash circuit slot count fits u32")
+    }
+
+    fn input_word(&mut self) -> Word {
+        array::from_fn(|_| self.input())
     }
 
     fn assign(&mut self, linear: BinaryWire, product: Option<[BinaryWire; 2]>) -> BinaryWire {
@@ -178,13 +179,27 @@ impl Builder {
             .expect("hash wires and slot count are valid")
     }
 
+    fn children(&mut self, direction: &BinaryWire, digest: &Word, sibling: &Word) -> (Word, Word) {
+        let swaps: Word = array::from_fn(|i| {
+            let difference = xor(digest[i].clone(), &sibling[i]);
+            self.assign(BinaryWire::default(), Some([difference, direction.clone()]))
+        });
+        (
+            array::from_fn(|i| xor(digest[i].clone(), &swaps[i])),
+            array::from_fn(|i| xor(sibling[i].clone(), &swaps[i])),
+        )
+    }
+
     /// Bind the 256-bit digest as three contiguous limbs with zero high bits.
     fn padded_root(
         &mut self,
         leaf: [CellAddress; LEAF_FIELDS],
     ) -> Result<Vec<BinaryWire>, &'static str> {
-        let digest = self.path(leaf)?;
-        pad_root(&mut self.circuit, digest)
+        let mut bits: Vec<_> = self.path(leaf)?.into_iter().flatten().collect();
+        for _ in bits.len()..ROOT_LIMBS * ROOT_LIMB_BITS {
+            bits.push(self.circuit.assign(BinaryWire::constant(false), None)?);
+        }
+        Ok(bits)
     }
 
     fn path(
@@ -200,83 +215,27 @@ impl Builder {
             // Hash all 256 encoding bits, but never let the witness choose bit 255.
             leaf.push(self.assign(BinaryWire::constant(false), None));
         }
-        let digest = hash_256s(&mut self.circuit, &LEAF_TAG, &leaf)?;
-        path_root(&mut self.circuit, digest, node_tag)
-    }
-}
-
-/// The root that a path gives for the leaf digest `digest`, with `tag` for the nodes
-/// of each level. [`path_inputs`] encodes the inputs that this allocates.
-pub(super) fn path_root(
-    circuit: &mut BinaryCircuitBuilder,
-    mut digest: [Word; CV_WORDS],
-    tag: fn(usize) -> Personalization,
-) -> Result<[Word; CV_WORDS], &'static str> {
-    for level in 0..DEPTH {
-        let block = children(circuit, &digest)?;
-        // Only the low bits of the level byte vary across parent tags.
-        const LEVEL_START: usize = LEVEL_BYTE * u8::BITS as usize;
-        const LEVEL_BITS: usize = DEPTH.ilog2() as usize;
-        const _: () = assert!(DEPTH.is_power_of_two());
-        digest = hash_256s_with_shared_rounds(
-            circuit,
-            &tag(level),
-            block.as_flattened(),
-            LEVEL_START..LEVEL_START + LEVEL_BITS,
-        )?;
-    }
-    Ok(digest)
-}
-
-/// Flatten a root into [`ROOT_LIMBS`] limbs of [`ROOT_LIMB_BITS`] bits, with zero bits
-/// padding the last limb.
-pub(super) fn pad_root(
-    circuit: &mut BinaryCircuitBuilder,
-    digest: [Word; CV_WORDS],
-) -> Result<Vec<BinaryWire>, &'static str> {
-    let mut bits: Vec<_> = digest.into_iter().flatten().collect();
-    for _ in bits.len()..ROOT_LIMBS * ROOT_LIMB_BITS {
-        bits.push(circuit.assign(BinaryWire::constant(false), None)?);
-    }
-    Ok(bits)
-}
-
-/// Encode a path, from the leaf level up, as a direction and a sibling at each level.
-pub(super) fn path_inputs(
-    position: u32,
-    siblings: &[Digest; DEPTH],
-) -> impl Iterator<Item = bool> + '_ {
-    siblings
-        .iter()
-        .enumerate()
-        .flat_map(move |(level, sibling)| {
-            core::iter::once(position >> level & 1 != 0)
-                .chain(sibling.iter().copied().flat_map(byte_bits))
-        })
-}
-
-/// Allocate a direction and a sibling digest as inputs, and return `digest` and that
-/// sibling in position order.
-fn children(
-    circuit: &mut BinaryCircuitBuilder,
-    digest: &[Word; CV_WORDS],
-) -> Result<[Word; 2 * CV_WORDS], &'static str> {
-    let direction = circuit.input()?;
-    let mut sibling: [Word; CV_WORDS] =
-        array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
-    for bit in sibling.iter_mut().flatten() {
-        *bit = circuit.input()?;
-    }
-    let mut block = array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
-    for word in 0..CV_WORDS {
-        for bit in 0..WORD_BITS {
-            let (node, sibling) = (&digest[word][bit], &sibling[word][bit]);
-            let swap = circuit.and(&circuit.xor(node, sibling)?, &direction)?;
-            block[word][bit] = circuit.xor(node, &swap)?;
-            block[word + CV_WORDS][bit] = circuit.xor(sibling, &swap)?;
+        let mut digest = hash_256s(&mut self.circuit, &LEAF_TAG, &leaf)?;
+        for level in 0..DEPTH {
+            let direction = self.input();
+            let sibling: [Word; CV_WORDS] = array::from_fn(|_| self.input_word());
+            let pairs: [(Word, Word); CV_WORDS] =
+                array::from_fn(|i| self.children(&direction, &digest[i], &sibling[i]));
+            let (left, right): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+            let block: Vec<_> = left.into_iter().chain(right).flatten().collect();
+            // Only the low bits of the level byte vary across parent tags.
+            const LEVEL_START: usize = LEVEL_BYTE * u8::BITS as usize;
+            const LEVEL_BITS: usize = DEPTH.ilog2() as usize;
+            const _: () = assert!(DEPTH.is_power_of_two());
+            digest = hash_256s_with_shared_rounds(
+                &mut self.circuit,
+                &node_tag(level),
+                &block,
+                LEVEL_START..LEVEL_START + LEVEL_BITS,
+            )?;
         }
+        Ok(digest)
     }
-    Ok(block)
 }
 
 fn byte_bits(byte: u8) -> impl Iterator<Item = bool> {

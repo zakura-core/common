@@ -1,6 +1,6 @@
 //! The compiled key switch validity statement and its proofs.
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{collections::BTreeSet, string::String, vec, vec::Vec};
 use core::fmt;
 
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::DIGEST_WORDS;
@@ -19,7 +19,8 @@ use super::{
 use crate::{
     Proof,
     hardware_wallet::{
-        KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, commitment_preimage,
+        KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, KeyCommitment, KeyCommitmentExtra,
+        KeyCommitmentTrapdoor, commitment_preimage,
     },
     recovery::key_switch::{
         authorization::{KeySwitchAuthKey, KeySwitchAuthProof},
@@ -32,46 +33,40 @@ use crate::{
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-key-switch-validity/native-pallas/v1";
 
 /// Pins what [`super::pinned_digest`] pins, for the validity statement.
-const fn pinned_digest(notes: usize) -> &'static [u8] {
-    match notes {
-        2 => include_bytes!(
-            "../../../../../circuit_data/circuit_description_ironwood_key_switch_validity"
-        ),
-        5 => include_bytes!(
-            "../../../../../circuit_data/circuit_description_ironwood_key_switch_validity_5"
-        ),
-        _ => panic!("a JoinSplit has 2 or 5 inputs and outputs"),
-    }
-}
+const KEY_DIGEST: &[u8] =
+    include_bytes!("../../../../../circuit_data/circuit_description_ironwood_key_switch_validity");
 
-/// The compiled key switch validity statement for a JoinSplit with `N` inputs and `N`
-/// outputs, shared by provers and verifiers. `N` is 2 or 5. Another size fails to
-/// compile.
+/// The notes and public values of a key switch's JoinSplits.
+type Witness = JoinSplitWitness<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>;
+type KeySwitchInstance = Instance<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>;
+
+/// The compiled key switch validity statement, shared by provers and verifiers.
 ///
-/// It proves an IronwoodJoinSplit whose inputs are under the keys that a
+/// It proves an IronwoodJoinSplit with [`KEY_SWITCH_INPUTS`] inputs and
+/// [`KEY_SWITCH_OUTPUTS`] outputs, whose inputs are under the keys that a
 /// [`KeyCommitment`] commits to, without the spending key.
 ///
 /// Experimental: the commitment's domain byte and the transcript domain are
 /// placeholders until assigned, and Hinoki's complete soundness and zero-knowledge
 /// analyses are still open.
-pub struct KeySwitchValidityKey<const N: usize> {
+pub struct KeySwitchValidityKey {
     key: HinokiKey,
     recipe: binary::Recipe,
 }
 
-impl<const N: usize> fmt::Debug for KeySwitchValidityKey<N> {
+impl fmt::Debug for KeySwitchValidityKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeySwitchValidityKey")
             .finish_non_exhaustive()
     }
 }
 
-impl<const N: usize> KeySwitchValidityKey<N> {
-    /// Compiles the statement and checks it against the pinned key digest of its size,
-    /// so a prover and a verifier agree on the relation and its opening profile.
+impl KeySwitchValidityKey {
+    /// Compiles the statement and checks it against the pinned key digest, so a prover
+    /// and a verifier agree on the relation and its opening profile.
     pub fn new() -> Result<Self, String> {
         let key = Self::compile()?;
-        if key.key.key_digest() != pinned_digest(N) {
+        if key.key.key_digest() != KEY_DIGEST {
             return Err("compiled key switch validity key differs from the pinned digest".into());
         }
         Ok(key)
@@ -79,10 +74,11 @@ impl<const N: usize> KeySwitchValidityKey<N> {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
-        let circuit = KeySwitchValidity::<N>::unknown();
-        let config = KeySwitchValidity::<N>::configure(&mut ConstraintSystem::default());
-        let lengths = preimages::validity_lengths(N);
-        let layout = Layout::discover(&circuit, &config.join_split, Some(&lengths))?;
+        let circuit = KeySwitchValidity::unknown();
+        let config = KeySwitchValidity::configure(&mut ConstraintSystem::default());
+        let lengths = preimages::validity_lengths();
+        let layout =
+            Layout::<KEY_SWITCH_INPUTS>::discover(&circuit, &config.join_split, Some(&lengths))?;
         let (binary, recipe) = binary::compile(
             BinaryCircuitBuilder::new().with_constant_folding(),
             layout.leaves,
@@ -91,10 +87,10 @@ impl<const N: usize> KeySwitchValidityKey<N> {
             PRF_WORD_BUDGET,
             None,
         )?;
-        let mut columns = instance_columns(N);
+        let mut columns = instance_columns(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
         let key = HinokiKey::from_circuit_with_separated_binary(
-            const { row_log(N) },
+            const { row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS) },
             &circuit,
             TRANSCRIPT_DOMAIN,
             InstanceShape::new(columns),
@@ -106,9 +102,12 @@ impl<const N: usize> KeySwitchValidityKey<N> {
 
     /// Proves the JoinSplit of `witness` in a transaction with digest `sighash`, and
     /// that its viewing key and `extra` open `KeyCommitment::derive(fvk, extra, trapdoor)`.
+    ///
+    /// Every JoinSplit of the transaction takes the same `extra`, which
+    /// [`KeyCommitmentExtra::for_key_switch`] gives from the first one's first nullifier.
     pub fn prove(
         &self,
-        witness: &JoinSplitWitness<N>,
+        witness: &Witness,
         extra: &KeyCommitmentExtra,
         trapdoor: &KeyCommitmentTrapdoor,
         sighash: [u8; SIGHASH_BYTES],
@@ -125,34 +124,42 @@ impl<const N: usize> KeySwitchValidityKey<N> {
         .map(|proof| Proof::new(proof.to_bytes()))
     }
 
-    /// Returns whether both proofs of a key switch hold for one `commitment` and the
+    /// Returns whether every proof of a key switch holds for one `commitment` and the
     /// digest of one transaction: `authorization`, that the hardware wallet knows the
-    /// spending key behind `commitment` and approved the transaction, and `validity`,
-    /// that `instance` spends notes under the same keys. It rejects an instance that
-    /// repeats a nullifier.
+    /// spending key behind `commitment` and approved the transaction, and the validity
+    /// proof of each of `join_splits`, that it spends notes under the same keys. It
+    /// rejects a key switch with no JoinSplit, or one that repeats a nullifier.
     ///
-    /// It takes both because `validity` alone authorizes nothing: anyone with the viewing
-    /// keys can make it.
+    /// It takes them together because a validity proof alone authorizes nothing: anyone
+    /// with the viewing keys can make it.
     ///
-    /// The caller must check that the anchor is a root of the tree, that the digest is the
-    /// transaction's and covers `commitment`, and that no nullifier repeats across the
-    /// transaction or the chain.
+    /// The caller must check that each anchor is a root of the tree, that the digest is
+    /// the transaction's and covers `commitment`, and that no nullifier is repeated in the
+    /// rest of the transaction or the chain.
     pub fn verify(
         &self,
         authorization_key: &KeySwitchAuthKey,
-        instance: &Instance<N>,
         commitment: &KeyCommitment,
         authorization: &KeySwitchAuthProof,
-        validity: &Proof,
+        join_splits: &[(&KeySwitchInstance, &Proof)],
     ) -> bool {
-        self.verify_validity(instance, commitment, validity)
-            && authorization_key.verify(commitment, &instance.sighash, authorization)
+        let Some(&(first, _)) = join_splits.first() else {
+            return false;
+        };
+        let mut nullifiers = BTreeSet::new();
+        join_splits.iter().all(|(instance, _)| {
+            instance.sighash == first.sighash
+                && (instance.nullifiers.iter()).all(|nf| nullifiers.insert(nf.to_bytes()))
+        }) && authorization_key.verify(commitment, &first.sighash, authorization)
+            && join_splits
+                .iter()
+                .all(|(instance, validity)| self.verify_validity(instance, commitment, validity))
     }
 
     /// Returns whether `validity` alone holds, which doesn't authorize the key switch.
     fn verify_validity(
         &self,
-        instance: &Instance<N>,
+        instance: &KeySwitchInstance,
         commitment: &KeyCommitment,
         validity: &Proof,
     ) -> bool {
@@ -166,7 +173,7 @@ impl<const N: usize> KeySwitchValidityKey<N> {
     /// Proves with `preimages` as the binary trace's BLAKE2b inputs.
     fn prove_circuit(
         &self,
-        circuit: &KeySwitchValidity<N>,
+        circuit: &KeySwitchValidity,
         preimages: &[Vec<u8>],
         columns: &[Vec<Fp>],
     ) -> Result<HinokiProof, String> {
@@ -182,12 +189,12 @@ impl<const N: usize> KeySwitchValidityKey<N> {
     }
 
     fn accepts(&self, instances: &[&[Fp]]) -> bool {
-        distinct_nullifiers::<N>(instances) && self.key.accepts_instance(instances)
+        distinct_nullifiers::<KEY_SWITCH_INPUTS>(instances) && self.key.accepts_instance(instances)
     }
 }
 
 /// The public columns: the JoinSplit's, then the commitment's words.
-fn columns<const N: usize>(instance: &Instance<N>, commitment: &KeyCommitment) -> Vec<Vec<Fp>> {
+fn columns(instance: &KeySwitchInstance, commitment: &KeyCommitment) -> Vec<Vec<Fp>> {
     let mut columns = instance.to_halo2_instance();
     columns.push(commitment_words(commitment));
     columns
@@ -221,48 +228,35 @@ mod tests {
 
     /// Where `ak` starts in the hash input of `C`, after the trapdoor and the domain byte.
     const AK_BYTE: usize = 33;
-    const EXTRA: [u8; KEY_COMMITMENT_EXTRA_BYTES] = [0x33; KEY_COMMITMENT_EXTRA_BYTES];
+    const ROW_LOG: u32 = row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS);
 
-    /// A Bonsai public key, for these tests any 36 bytes, and the trapdoor that
-    /// the device derives.
-    fn opening(sk: &SpendingKey) -> (KeyCommitmentExtra, KeyCommitmentTrapdoor) {
-        let extra = KeyCommitmentExtra::from_bytes(EXTRA);
+    /// The `extra` of a key switch whose first JoinSplit is `first`, and the trapdoor that
+    /// the wallet of `sk` derives from it.
+    fn opening(sk: &SpendingKey, first: &Witness) -> (KeyCommitmentExtra, KeyCommitmentTrapdoor) {
+        let extra = KeyCommitmentExtra::for_key_switch(&first.nullifiers()[0]);
         let trapdoor = TrapdoorSecret::from_spending_key(sk).trapdoor(&extra);
         (extra, trapdoor)
     }
 
-    /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write new digests.
+    /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write a new digest.
     #[test]
-    fn keys_match_the_pinned_digests() {
-        let digests = [
-            KeySwitchValidityKey::<2>::compile()
-                .unwrap()
-                .key
-                .key_digest(),
-            KeySwitchValidityKey::<5>::compile()
-                .unwrap()
-                .key
-                .key_digest(),
-        ];
+    fn key_matches_the_pinned_digest() {
+        let digest = KeySwitchValidityKey::compile().unwrap().key.key_digest();
         if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
             let path = "src/circuit_data/circuit_description_ironwood_key_switch_validity";
-            for (digest, suffix) in digests.iter().zip(["", "_5"]) {
-                fs::write(alloc::format!("{path}{suffix}"), digest).expect("write the key digest");
-            }
+            fs::write(path, digest).expect("write the key digest");
             return;
         }
-        assert_eq!(digests[0], pinned_digest(2));
-        assert_eq!(digests[1], pinned_digest(5));
+        assert_eq!(digest, KEY_DIGEST);
     }
 
-    /// Prove a key switch of `N` notes and check that the proof holds for its public
-    /// inputs only.
-    fn binds_every_public_input<const N: usize>() {
+    #[test]
+    fn a_proof_binds_every_public_input() {
         let mut wallet = Wallet::new();
-        let witness = wallet.witness::<N>();
-        let (extra, trapdoor) = opening(&wallet.sk);
+        let witness: Witness = wallet.witness();
+        let (extra, trapdoor) = opening(&wallet.sk, &witness);
         let commitment = KeyCommitment::derive(&wallet.fvk, &extra, &trapdoor);
-        let key = KeySwitchValidityKey::<N>::new().unwrap();
+        let key = KeySwitchValidityKey::new().unwrap();
         let proof = key.prove(&witness, &extra, &trapdoor, SIGHASH).unwrap();
         let instance = witness.instance(SIGHASH);
         assert!(key.verify_validity(&instance, &commitment, &proof));
@@ -276,19 +270,22 @@ mod tests {
                 "C word {word}"
             );
         }
-        let other = wallet.witness::<N>().instance(SIGHASH);
-        let other_nullifiers = [(); N].map(|()| Nullifier::dummy(&mut wallet.rng));
+        let other: Witness = wallet.witness();
+        let other = other.instance(SIGHASH);
         let mut changes = vec![witness.instance([0; SIGHASH_BYTES])];
-        let mut change = |edit: &dyn Fn(&mut Instance<N>)| {
+        let mut change = |edit: &dyn Fn(&mut KeySwitchInstance)| {
             let mut changed = instance.clone();
             edit(&mut changed);
             changes.push(changed);
         };
         change(&|changed| changed.anchor.root[0] ^= 1);
         change(&|changed| changed.value_balance = ValueSum::zero());
-        change(&|changed| changed.nullifiers.swap(0, N - 1));
-        for (index, nullifier) in other_nullifiers.into_iter().enumerate() {
+        change(&|changed| changed.nullifiers.swap(0, KEY_SWITCH_INPUTS - 1));
+        for index in 0..KEY_SWITCH_INPUTS {
+            let nullifier = Nullifier::dummy(&mut wallet.rng);
             change(&|changed| changed.nullifiers[index] = nullifier);
+        }
+        for index in 0..KEY_SWITCH_OUTPUTS {
             change(&|changed| changed.commitments[index] = other.commitments[index]);
         }
         for (index, changed) in changes.iter().enumerate() {
@@ -304,12 +301,13 @@ mod tests {
 
     #[test]
     fn rejects_a_valid_raw_proof_with_a_repeated_nullifier() {
-        // The bare relation lets one note fill both inputs. Only the checks around it
+        // The bare relation lets one note fill two inputs. Only the checks around it
         // refuse that, when proving and when verifying.
         let mut wallet = Wallet::new();
-        let witness = wallet.spend([wallet.input(0), wallet.input(0)], 1).unwrap();
-        let (extra, trapdoor) = opening(&wallet.sk);
-        let key = KeySwitchValidityKey::<2>::new().unwrap();
+        let inputs = core::array::from_fn(|index| wallet.input(index.max(1)));
+        let witness = wallet.spend(inputs, 1).unwrap();
+        let (extra, trapdoor) = opening(&wallet.sk, &witness);
+        let key = KeySwitchValidityKey::new().unwrap();
         assert!(key.prove(&witness, &extra, &trapdoor, SIGHASH).is_err());
 
         let honest = Honest::spending(&wallet, &witness);
@@ -326,82 +324,78 @@ mod tests {
         assert!(!key.verify_validity(&honest.instance, &honest.commitment, &raw));
     }
 
+    /// A wallet with more notes than fit one JoinSplit switches them all with one
+    /// authorization.
     #[test]
-    fn proofs_bind_every_public_input() {
-        binds_every_public_input::<2>();
-        binds_every_public_input::<5>();
-    }
-
-    #[test]
-    fn a_key_switch_needs_both_proofs_over_one_commitment_and_transaction() {
+    fn one_authorization_covers_every_join_split_of_its_transaction() {
         let mut wallet = Wallet::new();
-        let witness = wallet.witness::<2>();
-        let (extra, trapdoor) = opening(&wallet.sk);
+        let witnesses: [Witness; 2] =
+            [0, KEY_SWITCH_INPUTS].map(|first| wallet.witness_from(first));
+        let (extra, trapdoor) = opening(&wallet.sk, &witnesses[0]);
         let commitment = KeyCommitment::derive(&wallet.fvk, &extra, &trapdoor);
-        let instance = witness.instance(SIGHASH);
         let authorization_key = KeySwitchAuthKey::new().unwrap();
         let key = KeySwitchValidityKey::new().unwrap();
-        let authorize =
-            |sk: &SpendingKey, extra: [u8; KEY_COMMITMENT_EXTRA_BYTES], message: [u8; 32]| {
-                let extra = KeyCommitmentExtra::from_bytes(extra);
-                authorization_key
-                    .prove(sk, &extra, &trapdoor, &message)
-                    .unwrap()
-            };
-        let validity = key.prove(&witness, &extra, &trapdoor, SIGHASH).unwrap();
-        let accepts = |authorization: &KeySwitchAuthProof| {
-            key.verify(
-                &authorization_key,
-                &instance,
-                &commitment,
-                authorization,
-                &validity,
-            )
+        let authorize = |sk: &SpendingKey, extra: &KeyCommitmentExtra, message: [u8; 32]| {
+            authorization_key
+                .prove(sk, extra, &trapdoor, &message)
+                .unwrap()
         };
-        assert!(accepts(&authorize(&wallet.sk, EXTRA, SIGHASH)));
+        let prove = |witness: &Witness, extra, trapdoor, sighash| {
+            let validity = key.prove(witness, extra, trapdoor, sighash).unwrap();
+            (witness.instance(sighash), validity)
+        };
+        let [first, second] =
+            (witnesses.each_ref()).map(|witness| prove(witness, &extra, &trapdoor, SIGHASH));
+        let accepts = |authorization: &_, join_splits: &[&(KeySwitchInstance, Proof)]| {
+            let join_splits: Vec<_> = join_splits.iter().map(|(i, p)| (i, p)).collect();
+            key.verify(&authorization_key, &commitment, authorization, &join_splits)
+        };
+        let authorization = authorize(&wallet.sk, &extra, SIGHASH);
+        assert!(accepts(&authorization, &[&first, &second]));
 
         // An authorization of another transaction, another commitment of this wallet or
-        // another wallet doesn't authorize this one, and neither does the validity proof.
-        let other = SpendingKey::from_bytes([7; 32]).unwrap();
-        assert!(!accepts(&authorize(&wallet.sk, EXTRA, [0; 32])));
-        assert!(!accepts(&authorize(
-            &wallet.sk,
-            [0; KEY_COMMITMENT_EXTRA_BYTES],
-            SIGHASH
-        )));
-        assert!(!accepts(&authorize(&other, EXTRA, SIGHASH)));
-        assert!(!accepts(&KeySwitchAuthProof::from_bytes(
-            validity.as_ref().to_vec()
-        )));
-        // A valid authorization doesn't cover a changed transaction.
-        let mut changed = instance.clone();
-        changed.value_balance = ValueSum::zero();
-        assert!(!key.verify(
-            &authorization_key,
-            &changed,
-            &commitment,
-            &authorize(&wallet.sk, EXTRA, SIGHASH),
-            &validity
-        ));
+        // another wallet doesn't authorize this one, and neither does a validity proof.
+        let stranger = SpendingKey::from_bytes([7; 32]).unwrap();
+        let blank = KeyCommitmentExtra::from_bytes([0; KEY_COMMITMENT_EXTRA_BYTES]);
+        for refused in [
+            authorize(&wallet.sk, &extra, [0; 32]),
+            authorize(&wallet.sk, &blank, SIGHASH),
+            authorize(&stranger, &extra, SIGHASH),
+            KeySwitchAuthProof::from_bytes(first.1.as_ref().to_vec()),
+        ] {
+            assert!(!accepts(&refused, &[&first, &second]));
+        }
+
+        // It covers no JoinSplit of another transaction or under another commitment, not a
+        // changed one, and not one that spends the same notes again.
+        let elsewhere = prove(&witnesses[1], &extra, &trapdoor, [0; SIGHASH_BYTES]);
+        let (own_extra, own_trapdoor) = opening(&wallet.sk, &witnesses[1]);
+        let unlinked = prove(&witnesses[1], &own_extra, &own_trapdoor, SIGHASH);
+        let mut changed = second.clone();
+        changed.0.value_balance = ValueSum::zero();
+        for refused in [&elsewhere, &unlinked, &changed, &first] {
+            assert!(!accepts(&authorization, &[&first, refused]));
+        }
+        assert!(!accepts(&authorization, &[]));
     }
 
     /// The circuit and hash inputs of a key switch, and its public inputs.
-    struct Honest<const N: usize> {
-        circuit: KeySwitchValidity<N>,
+    struct Honest {
+        circuit: KeySwitchValidity,
         preimages: Vec<Vec<u8>>,
-        instance: Instance<N>,
+        instance: KeySwitchInstance,
         commitment: KeyCommitment,
     }
 
-    impl<const N: usize> Honest<N> {
+    impl Honest {
         fn new() -> Self {
             let mut wallet = Wallet::new();
             let witness = wallet.witness();
             Self::spending(&wallet, &witness)
         }
 
-        fn spending(wallet: &Wallet, witness: &JoinSplitWitness<N>) -> Self {
-            let (extra, trapdoor) = opening(&wallet.sk);
+        fn spending(wallet: &Wallet, witness: &Witness) -> Self {
+            let (extra, trapdoor) = opening(&wallet.sk, witness);
             let preimage = commitment_preimage(&wallet.fvk, &extra, &trapdoor);
             Self {
                 circuit: KeySwitchValidity::new(&wallet.fvk, &extra, &trapdoor, witness.notes()),
@@ -413,48 +407,48 @@ mod tests {
 
         fn mock(&self) -> MockProver<Fp> {
             let columns = columns(&self.instance, &self.commitment);
-            MockProver::run(row_log(N), &self.circuit, columns).unwrap()
+            MockProver::run(ROW_LOG, &self.circuit, columns).unwrap()
         }
     }
 
     #[test]
     fn rejects_keys_that_do_not_open_the_commitment() {
-        let honest = Honest::<2>::new();
+        let honest = Honest::new();
         honest.mock().assert_satisfied();
 
+        // The commitment to `fvk` with the `extra` and trapdoor that `changed` witnesses.
+        let commit = |changed: &Honest, fvk: &FullViewingKey| {
+            let mut preimage = changed.preimages.last().unwrap().clone();
+            preimage[AK_BYTE..][..3 * 32].copy_from_slice(&fvk.to_bytes());
+            hash(&preimage)
+        };
+
         // Another wallet's commitment, another `extra` and another trapdoor.
-        let mut changed = Honest::<2>::new();
+        let mut changed = Honest::new();
         let other = FullViewingKey::from(&SpendingKey::from_bytes([7; 32]).unwrap());
-        let (extra, trapdoor) = opening(&SpendingKey::from_bytes([7; 32]).unwrap());
-        changed.commitment = KeyCommitment::derive(&other, &extra, &trapdoor);
+        changed.commitment = commit(&changed, &other);
         assert!(changed.mock().verify().is_err());
-        let mut changed = Honest::<2>::new();
+        let mut changed = Honest::new();
         changed.circuit.extra = Value::known([0; KEY_COMMITMENT_EXTRA_BYTES]);
         assert!(changed.mock().verify().is_err());
-        let mut changed = Honest::<2>::new();
+        let mut changed = Honest::new();
         changed.circuit.trapdoor = Value::known([0; 32]);
         assert!(changed.mock().verify().is_err());
 
         // A commitment that does open to other keys, which don't own the inputs.
-        let mut changed = Honest::<2>::new();
+        let mut changed = Honest::new();
         let keys = other.to_bytes();
         let (keys, _) = keys.as_chunks::<32>();
         changed.circuit.keys = Value::known([keys[0], keys[1], keys[2]]);
-        let (extra, trapdoor) = opening(&Wallet::new().sk);
-        changed.commitment = KeyCommitment::derive(&other, &extra, &trapdoor);
+        changed.commitment = commit(&changed, &other);
         assert!(changed.mock().verify().is_err());
-    }
-
-    #[test]
-    fn rejects_each_changed_public_value() {
-        binds_each_public_copy::<2>();
-        binds_each_public_copy::<5>();
     }
 
     /// A changed nullifier, output commitment, balance or word of `C` breaks the copy that
     /// ties it to the circuit.
-    fn binds_each_public_copy<const N: usize>() {
-        let honest = Honest::<N>::new();
+    #[test]
+    fn rejects_each_changed_public_value() {
+        let honest = Honest::new();
         let mut columns = columns(&honest.instance, &honest.commitment);
         let mut changed = Vec::new();
         for (column, values) in columns.iter_mut().enumerate() {
@@ -469,8 +463,9 @@ mod tests {
                 changed.push((column, row));
             }
         }
-        assert_eq!(changed.len(), N + N + 1 + DIGEST_WORDS);
-        let failures = MockProver::run(row_log(N), &honest.circuit, columns)
+        let notes = KEY_SWITCH_INPUTS + KEY_SWITCH_OUTPUTS;
+        assert_eq!(changed.len(), notes + 1 + DIGEST_WORDS);
+        let failures = MockProver::run(ROW_LOG, &honest.circuit, columns)
             .unwrap()
             .verify()
             .unwrap_err();
@@ -487,7 +482,7 @@ mod tests {
     fn rejects_a_noncanonical_rivk() {
         // `rivk_ext + r_P` fits in 32 bytes and gives the same viewing keys, so only the
         // range check of `rivk_ext` can reject a commitment to those bytes.
-        let mut changed = Honest::<2>::new();
+        let mut changed = Honest::new();
         changed.mock().assert_satisfied();
         let preimage = changed.preimages.last_mut().unwrap();
         let (keys, _) = preimage[AK_BYTE..].as_chunks_mut::<32>();
@@ -519,8 +514,10 @@ mod tests {
         // incoming viewing key, which hashes the other 255 bits. In a spend of external
         // notes only the range check of `ak` can then reject it.
         let mut wallet = Wallet::new();
-        let dummy = JoinSplitWitness::<2>::dummy_input(&wallet.fvk, &mut wallet.rng);
-        let inputs = [wallet.input(0), dummy];
+        let inputs = core::array::from_fn(|index| match index {
+            0 => wallet.input(0),
+            _ => Witness::dummy_input(&wallet.fvk, &mut wallet.rng),
+        });
         let witness = wallet.spend(inputs, 1).unwrap();
         let mut changed = Honest::spending(&wallet, &witness);
         changed.mock().assert_satisfied();
@@ -536,8 +533,8 @@ mod tests {
     #[cfg(feature = "test-rigidity")]
     #[test]
     fn rejects_a_commitment_that_the_binary_trace_does_not_compute() {
-        let honest = Honest::<2>::new();
-        let key = KeySwitchValidityKey::<2>::new().unwrap();
+        let honest = Honest::new();
+        let key = KeySwitchValidityKey::new().unwrap();
         // The commitment is the last delegated hash. Tell the circuit another first word
         // for its digest, and claim that word in public.
         let (_, sites) = rigidity::sites(|| honest.mock());
@@ -562,7 +559,7 @@ mod tests {
         *first = told;
 
         let (prover, _) = rigidity::lie(word, || {
-            MockProver::run(row_log(2), &honest.circuit, columns.clone()).unwrap()
+            MockProver::run(ROW_LOG, &honest.circuit, columns.clone()).unwrap()
         });
         prover.assert_satisfied();
         assert!(key.accepts(&instance_refs(&columns)));

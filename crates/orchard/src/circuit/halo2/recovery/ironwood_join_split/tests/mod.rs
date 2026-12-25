@@ -17,18 +17,15 @@ use crate::{
 
 use super::{
     BALANCE_COLUMN, BALANCE_ROW, Fp, Instance, IronwoodJoinSplit, KEY_BYTES, NULLIFIER_ROW,
-    PRIMARY_COLUMN,
-    authorization::{Authorization, SpendAuthorization},
-    key_bytes, primary_len,
+    PRIMARY_COLUMN, primary_len,
     proof::RecoveryKey,
     row_log,
     testing::{
-        FIXTURE_BALANCE, FIXTURE_OUTPUTS, NOTES, columns, fixture_with_rho_from,
-        fixture_with_values, join_split_fixture, key_switch_root, sized_fixture,
+        FIXTURE_BALANCE, FIXTURE_OUTPUTS, NOTES, fixture_with_rho_from, fixture_with_values,
+        join_split_fixture, sized_fixture,
     },
 };
 
-mod authorization;
 mod fixtures;
 mod roots;
 pub(super) mod wallet;
@@ -36,8 +33,8 @@ pub(super) mod wallet;
 #[test]
 fn joinsplits_inputs_from_both_address_scopes() {
     let (circuit, instance) = join_split_fixture();
-    let instances = columns(&instance);
-    MockProver::run(row_log(NOTES), &circuit, instances)
+    let instances = instance.to_halo2_instance();
+    MockProver::run(row_log(NOTES, NOTES), &circuit, instances)
         .unwrap()
         .assert_satisfied();
 }
@@ -46,25 +43,25 @@ fn joinsplits_inputs_from_both_address_scopes() {
 fn zero_value_input_can_omit_membership() {
     let (circuit, instance) = fixture_with_values([9, 0], [6, 3], ValueSum::zero());
     let circuit = circuit.with_blake2b::<true>();
-    let instances = columns(&instance);
-    let fixture = MockProver::run(row_log(NOTES), &circuit, instances.clone()).unwrap();
+    let instances = instance.to_halo2_instance();
+    let fixture = MockProver::run(row_log(NOTES, NOTES), &circuit, instances.clone()).unwrap();
     fixture.assert_satisfied();
     let key = RecoveryKey::from_circuit(&circuit).unwrap();
-    let proof = key.prove(&circuit, &instance, &key_switch_root()).unwrap();
-    assert!(key.verify_instances(&columns(&instance), &proof));
+    let proof = key.prove(&circuit, &instance).unwrap();
+    assert!(key.verify(&instance, &proof));
 }
 
 #[test]
 fn rejects_wrong_membership_for_a_nonzero_input() {
     let (circuit, instance) = join_split_fixture();
     let mut circuit = circuit.with_blake2b::<true>();
-    let instances = columns(&instance);
-    let fixture = MockProver::run(row_log(NOTES), &circuit, instances.clone()).unwrap();
+    let instances = instance.to_halo2_instance();
+    let fixture = MockProver::run(row_log(NOTES, NOTES), &circuit, instances.clone()).unwrap();
     fixture.assert_satisfied();
     let key = RecoveryKey::from_circuit(&circuit).unwrap();
     circuit.inputs[1].path.as_mut().unwrap().position ^= 1;
-    let result = key.prove(&circuit, &instance, &key_switch_root());
-    assert!(result.is_err() || !key.verify_instances(&columns(&instance), &result.unwrap()));
+    let result = key.prove(&circuit, &instance);
+    assert!(result.is_err() || !key.verify(&instance, &result.unwrap()));
 }
 
 #[test]
@@ -75,9 +72,13 @@ fn rejects_the_membership_path_of_another_note() {
     // The path of input 1 opens to the public anchor, but from the leaf of input 1.
     // Only the binding of input 0's leaf to its note can reject it.
     circuit.inputs[0].path = circuit.inputs[1].path.clone();
-    MockProver::run(row_log(NOTES), &circuit, columns(&instance))
-        .unwrap()
-        .assert_satisfied();
+    MockProver::run(
+        row_log(NOTES, NOTES),
+        &circuit,
+        instance.to_halo2_instance(),
+    )
+    .unwrap()
+    .assert_satisfied();
     assert!(hinoki_rejects(&key, &circuit, &instance));
 }
 
@@ -97,7 +98,7 @@ fn five_note_joinsplit_checks_every_input() {
     for (one, other) in [(0, 4), (1, 3), (3, 4)] {
         let mut repeated = instance.clone();
         repeated.nullifiers[other] = repeated.nullifiers[one];
-        assert!(!key.accepts_instance(&columns(&repeated)));
+        assert!(!key.accepts_instance(&repeated.to_halo2_instance()));
     }
 }
 
@@ -133,8 +134,8 @@ fn hinoki_rejects<const N: usize>(
     circuit: &IronwoodJoinSplit<N, true>,
     instance: &Instance<N>,
 ) -> bool {
-    !key.prove(circuit, instance, &key_switch_root())
-        .is_ok_and(|proof| key.verify_instances(&columns(instance), &proof))
+    !key.prove(circuit, instance)
+        .is_ok_and(|proof| key.verify(instance, &proof))
 }
 
 /// The index of the `nth` assignment named `site`, in the order that `rigidity` counts.
@@ -145,8 +146,9 @@ fn assignment<const N: usize>(
     site: &str,
     nth: usize,
 ) -> usize {
-    let (_, sites) =
-        rigidity::sites(|| MockProver::run(row_log(N), circuit, columns(instance)).unwrap());
+    let (_, sites) = rigidity::sites(|| {
+        MockProver::run(row_log(N, N), circuit, instance.to_halo2_instance()).unwrap()
+    });
     sites
         .iter()
         .enumerate()
@@ -167,7 +169,7 @@ fn only_hinoki_rejects_lie<const N: usize>(
     assignment: usize,
 ) -> Fp {
     let (prover, pallas) = rigidity::lie(assignment, || {
-        MockProver::run(row_log(N), circuit, columns(instance)).unwrap()
+        MockProver::run(row_log(N, N), circuit, instance.to_halo2_instance()).unwrap()
     });
     prover.assert_satisfied();
     let (rejected, proving) = rigidity::lie(assignment, || hinoki_rejects(key, circuit, instance));
@@ -206,7 +208,6 @@ fn rejects_a_diversified_base_that_the_note_does_not_encode() {
     // still holds. Its path, its nullifier and the outputs do not change, so only the
     // binding of the base to the encoding of the note can reject the witness.
     let substitute = circuit
-        .authorization
         .sk
         .as_ref()
         .zip(circuit.inputs[0].note.as_ref())
@@ -220,18 +221,23 @@ fn rejects_a_diversified_base_that_the_note_does_not_encode() {
         });
     circuit.inputs[0].scope = Value::known(Scope::Internal);
     circuit.inputs[0].g_d = substitute;
-    let prover = MockProver::run(row_log(NOTES), &circuit, columns(&instance)).unwrap();
+    let prover = MockProver::run(
+        row_log(NOTES, NOTES),
+        &circuit,
+        instance.to_halo2_instance(),
+    )
+    .unwrap();
     assert!(only_copies_fail(&prover));
 }
 
 #[test]
 fn rejects_wrong_scope_and_requires_the_same_key_for_both_inputs() {
     let (mut circuit, instance) = join_split_fixture();
-    let instances = columns(&instance);
+    let instances = instance.to_halo2_instance();
     // The second note is still in the tree and under the right spending key.
     circuit.inputs[1].scope = Value::known(Scope::External);
     assert!(
-        MockProver::run(row_log(NOTES), &circuit, instances.clone())
+        MockProver::run(row_log(NOTES, NOTES), &circuit, instances.clone())
             .unwrap()
             .verify()
             .is_err()
@@ -240,12 +246,9 @@ fn rejects_wrong_scope_and_requires_the_same_key_for_both_inputs() {
     circuit.inputs[1].scope = Value::known(Scope::Internal);
     // A fixed valid spending key unrelated to the fixture's notes.
     const WRONG_SPENDING_KEY: [u8; KEY_BYTES] = [0x2a; KEY_BYTES];
-    let sk = SpendingKey::from_bytes(WRONG_SPENDING_KEY).unwrap();
-    let fvk = FullViewingKey::from(&sk);
-    circuit.keys = Value::known(key_bytes(&fvk));
-    circuit.authorization = Authorization::new(&fvk, SpendAuthorization::SpendingKey(&sk));
+    circuit.sk = Value::known(SpendingKey::from_bytes(WRONG_SPENDING_KEY).unwrap());
     assert!(
-        MockProver::run(row_log(NOTES), &circuit, instances)
+        MockProver::run(row_log(NOTES, NOTES), &circuit, instances)
             .unwrap()
             .verify()
             .is_err()
@@ -262,17 +265,17 @@ fn rejects_each_changed_primary_input() {
 /// circuit.
 fn binds_each_public_copy<const N: usize>() {
     let (circuit, instance) = sized_fixture::<N>();
-    let mut instances = columns(&instance);
+    let mut instances = instance.to_halo2_instance();
     for public in &mut instances[PRIMARY_COLUMN][NULLIFIER_ROW..] {
         *public += Fp::ONE;
     }
     instances[BALANCE_COLUMN][BALANCE_ROW] += Fp::ONE;
     let circuit = circuit.with_blake2b::<true>();
-    let failures = MockProver::run(row_log(N), &circuit, instances)
+    let failures = MockProver::run(row_log(N, N), &circuit, instances)
         .unwrap()
         .verify()
         .unwrap_err();
-    let primary = (NULLIFIER_ROW..primary_len(N)).map(|row| (PRIMARY_COLUMN, row));
+    let primary = (NULLIFIER_ROW..primary_len(N, N)).map(|row| (PRIMARY_COLUMN, row));
     for (column, row) in primary.chain([(BALANCE_COLUMN, BALANCE_ROW)]) {
         let copy = VerifyFailure::Permutation {
             column: (Any::Instance, column).into(),
@@ -294,7 +297,7 @@ fn rejects_shifted_output_rho<const N: usize>() {
     let rho_from = core::array::from_fn(|index| (index + 1) % N);
     let (circuit, instance) = fixture_with_rho_from::<N>(rho_from);
     let circuit = circuit.with_blake2b::<true>();
-    let prover = MockProver::run(row_log(N), &circuit, columns(&instance)).unwrap();
+    let prover = MockProver::run(row_log(N, N), &circuit, instance.to_halo2_instance()).unwrap();
     assert!(only_copies_fail(&prover));
     drop(prover);
     let key = RecoveryKey::from_circuit(&circuit).unwrap();
@@ -307,10 +310,14 @@ fn rejects_an_output_seed_that_does_not_match_its_commitment() {
         let (mut circuit, instance) = join_split_fixture();
         circuit.outputs[index].rseed = circuit.outputs[(index + 1) % NOTES].rseed;
         assert!(
-            MockProver::run(row_log(NOTES), &circuit, columns(&instance))
-                .unwrap()
-                .verify()
-                .is_err()
+            MockProver::run(
+                row_log(NOTES, NOTES),
+                &circuit,
+                instance.to_halo2_instance()
+            )
+            .unwrap()
+            .verify()
+            .is_err()
         );
     }
 }
@@ -325,10 +332,14 @@ fn rejects_an_output_value_that_does_not_match_its_commitment() {
         // the fixed output commitment can reject it.
         instance.value_balance = ValueSum::from_raw(FIXTURE_BALANCE - VALUE_INCREASE as i64);
         assert!(
-            MockProver::run(row_log(NOTES), &circuit, columns(&instance))
-                .unwrap()
-                .verify()
-                .is_err()
+            MockProver::run(
+                row_log(NOTES, NOTES),
+                &circuit,
+                instance.to_halo2_instance()
+            )
+            .unwrap()
+            .verify()
+            .is_err()
         );
     }
 }

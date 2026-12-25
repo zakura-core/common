@@ -154,7 +154,6 @@ mod recovery {
             .map_or(BENCHMARK_SAMPLES, |count| {
                 count.parse().expect("number of warm samples")
             });
-        let verify = fixture.verifier();
         println!("rss-key-ready {}", clock());
         for run in 0..=samples {
             let begin = clock();
@@ -168,7 +167,10 @@ mod recovery {
             println!("rss-proof-window {begin} {end}");
 
             let start = Instant::now();
-            assert!(verify(&proof), "recovery proof must verify");
+            assert!(
+                fixture.decode_and_verify(&proof),
+                "recovery proof must verify"
+            );
             let decode_verify_ms = start.elapsed().as_secs_f64() * 1_000.0;
 
             println!(
