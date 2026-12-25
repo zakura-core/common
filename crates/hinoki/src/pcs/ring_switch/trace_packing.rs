@@ -6,7 +6,7 @@
 //! mask and the trace masks under the original witness commitment.
 
 use crate::LazyLock;
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 
 use super::super::{BitLinearMap, Exchange, F, PACKING_LOG, dot};
 use crate::multicore::prelude::*;
