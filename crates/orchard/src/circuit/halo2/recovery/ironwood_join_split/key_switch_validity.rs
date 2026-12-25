@@ -1,14 +1,17 @@
 //! The key switch validity ZKP.
 //!
-//! A key switch transaction carries two ZKPs. The hardware wallet makes the key switch
-//! authorization ZKP, which shows that it knows the spending key behind a commitment
-//! `C`. The wallet on the phone or computer, which holds only the viewing keys, makes
-//! this one: an IronwoodJoinSplit that pays the transaction's fee from notes under the
-//! same keys, without the spending key.
+//! A key switch moves a wallet's notes to an address whose notes it can spend with a
+//! post-quantum signature. The transaction carries one key switch authorization ZKP, which
+//! the hardware wallet makes, and shows that it knows the spending key behind a commitment
+//! `C`. For every [`KEY_SWITCH_INPUTS`] notes it also carries one of these, which the
+//! wallet on the phone or computer makes from the viewing keys: an IronwoodJoinSplit that
+//! spends notes under the keys in `C`, without the spending key. A software wallet makes
+//! both.
 //!
 //! # Statement
 //!
-//! It is the IronwoodJoinSplit statement with one change. `ak`, `nk` and `rivk_ext` are
+//! It is the IronwoodJoinSplit statement with [`KEY_SWITCH_INPUTS`] inputs and
+//! [`KEY_SWITCH_OUTPUTS`] outputs, and one change. `ak`, `nk` and `rivk_ext` are
 //! witnesses, not derived from `sk`, and they open the public
 //! `C = PRF^expand_r([D] || ak || nk || rivk_ext || extra)`, for a witnessed `r` and
 //! `extra`. The circuit checks that `ak` and `nk` encode integers below `q_P`, and
@@ -22,10 +25,8 @@
 //!
 //! This proof alone doesn't show that anyone knows `sk`, so on its own it must never
 //! authorize a spend. `KeySwitchValidityKey::verify` therefore takes the key switch
-//! authorization proof too, and checks both over the same `C` and `SigHash`.
-//!
-//! The validator must check that `SigHash` covers `C`. It must also append `C` to the
-//! `KeySwitchTree`, so that later payments can show that the switch happened.
+//! authorization proof too, and checks it and every validity proof of the transaction over
+//! the same `C` and `SigHash`. The validator must check that `SigHash` covers `C`.
 
 use crate::backend::halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
@@ -37,30 +38,35 @@ use super::{
     viewing_keys,
 };
 use crate::{
-    hardware_wallet::{KEY_COMMITMENT_EXTRA_BYTES, KeyCommitmentExtra, KeyCommitmentTrapdoor},
+    hardware_wallet::{
+        KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, KeyCommitmentExtra,
+        KeyCommitmentTrapdoor,
+    },
     keys::FullViewingKey,
     recovery::key_switch::statement::key_commitment,
 };
 
-/// The key switch validity circuit with `N` inputs and `N` outputs, with its private
-/// inputs.
-pub(super) struct KeySwitchValidity<const N: usize> {
+/// The key switch validity circuit, with its private inputs.
+pub(super) struct KeySwitchValidity {
     /// The keys that every input is under, from [`key_bytes`].
     pub(super) keys: Value<[[u8; FIELD_BYTES]; 3]>,
     pub(super) extra: Value<[u8; KEY_COMMITMENT_EXTRA_BYTES]>,
     pub(super) trapdoor: Value<[u8; KEY_BYTES]>,
-    pub(super) inputs: [InputNote; N],
-    pub(super) outputs: [OutputNote; N],
+    pub(super) inputs: [InputNote; KEY_SWITCH_INPUTS],
+    pub(super) outputs: [OutputNote; KEY_SWITCH_OUTPUTS],
 }
 
-impl<const N: usize> KeySwitchValidity<N> {
+impl KeySwitchValidity {
     /// The witness for notes under `fvk`, whose keys open the commitment with `extra`
     /// under `trapdoor`.
     pub(super) fn new(
         fvk: &FullViewingKey,
         extra: &KeyCommitmentExtra,
         trapdoor: &KeyCommitmentTrapdoor,
-        (inputs, outputs): ([InputNote; N], [OutputNote; N]),
+        (inputs, outputs): (
+            [InputNote; KEY_SWITCH_INPUTS],
+            [OutputNote; KEY_SWITCH_OUTPUTS],
+        ),
     ) -> Self {
         Self {
             keys: Value::known(key_bytes(fvk)),
@@ -85,13 +91,13 @@ impl<const N: usize> KeySwitchValidity<N> {
 
 /// The JoinSplit's configuration, and the public column of the words of `C`.
 #[derive(Clone)]
-pub(super) struct ValidityConfig<const N: usize> {
-    pub(super) join_split: Config<N>,
+pub(super) struct ValidityConfig {
+    pub(super) join_split: Config<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>,
     commitment: Column<InstanceColumn>,
 }
 
-impl<const N: usize> Circuit<Fp> for KeySwitchValidity<N> {
-    type Config = ValidityConfig<N>;
+impl Circuit<Fp> for KeySwitchValidity {
+    type Config = ValidityConfig;
     type FloorPlanner = SimpleFloorPlanner;
 
     fn without_witnesses(&self) -> Self {

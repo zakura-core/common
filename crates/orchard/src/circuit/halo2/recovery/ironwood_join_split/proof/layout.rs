@@ -21,7 +21,7 @@ use super::preimages;
 /// Each membership leaf hashes the commitment and rho.
 pub(super) const LEAF_FIELDS: usize = 2;
 
-/// The cells of a JoinSplit of `N` inputs and outputs that the binary circuit binds.
+/// The cells of a JoinSplit of `N` inputs that the binary circuit binds.
 #[derive(Debug)]
 pub(super) struct Layout<const N: usize> {
     pub(super) leaves: [[CellAddress; LEAF_FIELDS]; N],
@@ -34,16 +34,16 @@ impl<const N: usize> Layout<N> {
     pub(super) fn from_circuit<const BINARY_BLAKE2B: bool>(
         circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
     ) -> Result<Self, String> {
-        let config = Config::configure::<BINARY_BLAKE2B>(&mut ConstraintSystem::default());
-        let lengths = preimages::lengths(N);
+        let config = Config::<N>::configure::<BINARY_BLAKE2B>(&mut ConstraintSystem::default());
+        let lengths = preimages::lengths(N, N);
         Self::discover(circuit, &config, BINARY_BLAKE2B.then_some(&lengths[..]))
     }
 
     /// Find the cells of a circuit that is built on `config`. If it delegates its
     /// hashes, they must have `hash_lengths`.
-    pub(super) fn discover(
+    pub(super) fn discover<const M: usize>(
         circuit: &impl Circuit<Fp>,
-        config: &Config<N>,
+        config: &Config<N, M>,
         hash_lengths: Option<&[usize]>,
     ) -> Result<Self, String> {
         // Every lane shares the capture columns of the first.
@@ -52,17 +52,18 @@ impl<const N: usize> Layout<N> {
             .map(CapturedHashes::new);
         let mut leaves = BTreeMap::<_, Vec<CellAddress>>::new();
         let mut roots = BTreeMap::<_, Vec<CellAddress>>::new();
-        let synthesized = CircuitLayout::from_circuit(row_log(N), circuit, |region, name, cell| {
-            if name == LEAF_REGION {
-                leaves.entry(region).or_default().push(cell);
-            } else if name == ROOT_REGION {
-                roots.entry(region).or_default().push(cell);
-            }
-            if let Some(hashes) = &mut hashes {
-                hashes.visit(region, cell);
-            }
-        })
-        .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
+        let synthesized =
+            CircuitLayout::from_circuit(row_log(N, M), circuit, |region, name, cell| {
+                if name == LEAF_REGION {
+                    leaves.entry(region).or_default().push(cell);
+                } else if name == ROOT_REGION {
+                    roots.entry(region).or_default().push(cell);
+                }
+                if let Some(hashes) = &mut hashes {
+                    hashes.visit(region, cell);
+                }
+            })
+            .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
         // Key generation looks for missing bindings only where the circuit requires them.
         if synthesized
             .binary_binding_context(config.membership)

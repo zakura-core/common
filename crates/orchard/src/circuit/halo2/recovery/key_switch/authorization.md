@@ -34,11 +34,10 @@ after `D` are the raw full viewing key encoding of § 5.6.4.4, so
 it through its transcript, as the JoinSplit binds `SigHash`, which makes the proof
 a signature of knowledge on `M`.
 
-What `extra` and `M` carry belongs to the spend design. A proof made once at
-setup commits in `extra` to the public key that authorizes later spends, for
-example a 36-byte Bonsai key. It commits to the key itself, so no shorter digest
-of it weakens the binding below.
-A proof made for each spend would sign that spend's `SigHash` as `M` instead.
+In a key switch, `M` is the transaction's `SigHash`, and `extra` is its first
+nullifier and then zeros (`KeyCommitmentExtra::for_key_switch`). No constraint reads
+`extra`, and no validator checks it. It only makes each key switch's `C` differ, so
+that nobody can link a wallet's key switches.
 
 `C` is eight little-endian 64-bit words in the first instance column. `M` is two
 little-endian 128-bit words in the second. The key's instance shape rejects any
@@ -68,8 +67,8 @@ secret `s` as the first 32 bytes of `PRF^expand_sk([0xFD])`
 to anyone without `s`, the wallet can recompute it to open `C` again, and each
 `extra` gets its own `r`. The device gives `s` to the phone it pairs with, and both
 derive `r`. Holding `s` gives away every `r` of the account, one for each `extra`.
-With the viewing keys and an `extra`, such as the Bonsai public key, that shows
-which `C` is the wallet's. It's never enough to spend: `s` and `r` authorize
+With the viewing keys and an `extra`, which in a key switch is a public nullifier,
+that shows which `C` is the wallet's. It's never enough to spend: `s` and `r` authorize
 nothing, and proving this statement needs `sk`. Without `s`, two commitments with
 different `extra` can't be linked, and the same `extra` gives the same `C`. The
 proof hides `sk`, `r` and `extra` only as far as Hinoki's witness masking does, and

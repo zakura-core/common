@@ -27,7 +27,7 @@ fn stored_join_split_proof_verifies() {
     let circuit = circuit.with_blake2b::<true>();
     let instances = instance.to_halo2_instance();
     let anchor = instance.anchor.root;
-    let fixture = MockProver::run(row_log(NOTES), &circuit, instances.clone()).unwrap();
+    let fixture = MockProver::run(row_log(NOTES, NOTES), &circuit, instances.clone()).unwrap();
     if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
         let key = RecoveryKey::compile_for_test(&circuit, PROFILE).unwrap();
         fixture.assert_satisfied();

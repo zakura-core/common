@@ -18,22 +18,22 @@ use crate::{
     value::{NoteValue, ValueSum},
 };
 
-/// The notes of an IronwoodJoinSplit with `N` inputs and `N` outputs, the viewing key
+/// The notes of an IronwoodJoinSplit with `N` inputs and `M` outputs, the viewing key
 /// that its inputs are under, and the path of each input to one anchor.
-pub struct JoinSplitWitness<const N: usize> {
+pub struct JoinSplitWitness<const N: usize, const M: usize = N> {
     fvk: FullViewingKey,
-    notes: JoinSplitNotes<N>,
+    notes: JoinSplitNotes<N, M>,
     anchor: RecoveryAnchor,
     paths: [RecoveryPath; N],
 }
 
-impl<const N: usize> fmt::Debug for JoinSplitWitness<N> {
+impl<const N: usize, const M: usize> fmt::Debug for JoinSplitWitness<N, M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JoinSplitWitness").finish_non_exhaustive()
     }
 }
 
-impl<const N: usize> JoinSplitWitness<N> {
+impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
     /// Spends `inputs`, each an Ironwood note of `fvk` with its path to `anchor`, into a
     /// new note for each recipient and value of `outputs`. Output `i` takes the
     /// nullifier of input `i` as its `rho`.
@@ -44,7 +44,7 @@ impl<const N: usize> JoinSplitWitness<N> {
         fvk: FullViewingKey,
         anchor: RecoveryAnchor,
         inputs: [(Note, RecoveryPath); N],
-        outputs: [(Address, NoteValue); N],
+        outputs: [(Address, NoteValue); M],
         mut rng: impl CryptoRng,
     ) -> Result<Self, String> {
         for (note, path) in &inputs {
@@ -77,7 +77,7 @@ impl<const N: usize> JoinSplitWitness<N> {
     }
 
     /// The notes that the JoinSplit creates, to encrypt to their recipients.
-    pub fn output_notes(&self) -> &[Note; N] {
+    pub fn output_notes(&self) -> &[Note; M] {
         self.notes.outputs()
     }
 
@@ -88,7 +88,7 @@ impl<const N: usize> JoinSplitWitness<N> {
 
     /// The extracted commitment of each output, for the transaction that `sighash` will
     /// cover.
-    pub fn commitments(&self) -> [ExtractedNoteCommitment; N] {
+    pub fn commitments(&self) -> [ExtractedNoteCommitment; M] {
         self.notes.commitments()
     }
 
@@ -98,7 +98,7 @@ impl<const N: usize> JoinSplitWitness<N> {
     }
 
     /// The public inputs of this JoinSplit in a transaction with digest `sighash`.
-    pub fn instance(&self, sighash: [u8; SIGHASH_BYTES]) -> Instance<N> {
+    pub fn instance(&self, sighash: [u8; SIGHASH_BYTES]) -> Instance<N, M> {
         Instance {
             anchor: self.anchor,
             nullifiers: self.nullifiers(),
@@ -114,7 +114,7 @@ impl<const N: usize> JoinSplitWitness<N> {
     }
 
     /// The circuit's private inputs for each note.
-    pub(super) fn notes(&self) -> ([InputNote; N], [OutputNote; N]) {
+    pub(super) fn notes(&self) -> ([InputNote; N], [OutputNote; M]) {
         let inputs = core::array::from_fn(|index| {
             let (note, scope) = &self.notes.inputs[index];
             InputNote {
@@ -139,13 +139,14 @@ impl<const N: usize> JoinSplitWitness<N> {
 mod tests {
     use super::*;
     use crate::{
+        hardware_wallet::{KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS},
         keys::SpendingKey,
         recovery::ironwood_join_split::tests::wallet::{SIGHASH, Wallet},
     };
 
     /// A hardware wallet that gets the witness's notes rebuilds its public inputs.
-    fn rebuilds_from_the_notes<const N: usize>() {
-        let witness = Wallet::new().witness::<N>();
+    fn rebuilds_from_the_notes<const N: usize, const M: usize>() {
+        let witness = Wallet::new().witness::<N, M>();
         let notes = JoinSplitNotes::new(
             witness.viewing_key(),
             witness.notes.inputs.map(|(note, _)| note),
@@ -165,8 +166,9 @@ mod tests {
 
     #[test]
     fn a_hardware_wallet_rebuilds_the_public_inputs() {
-        rebuilds_from_the_notes::<2>();
-        rebuilds_from_the_notes::<5>();
+        rebuilds_from_the_notes::<2, 2>();
+        rebuilds_from_the_notes::<5, 5>();
+        rebuilds_from_the_notes::<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>();
     }
 
     /// A wallet that retries after a bad input makes the notes it would have made.
@@ -178,9 +180,13 @@ mod tests {
             let other = FullViewingKey::from(&SpendingKey::random(&mut wallet.rng));
             let foreign = JoinSplitWitness::<2>::dummy_input(&other, &mut wallet.rng);
             if reject {
-                assert!(wallet.spend([inputs[0].clone(), foreign], 1).is_err());
+                assert!(
+                    wallet
+                        .spend::<2, 2>([inputs[0].clone(), foreign], 1)
+                        .is_err()
+                );
             }
-            *wallet.spend(inputs, 1).unwrap().output_notes()
+            *wallet.spend::<2, 2>(inputs, 1).unwrap().output_notes()
         });
         assert_eq!(clean, retried);
     }
@@ -193,15 +199,19 @@ mod tests {
 
         // Another note's path, and a path to another anchor.
         let swapped = [(first.0, second.1.clone()), dummy.clone()];
-        assert!(wallet.spend(swapped, 1).is_err());
+        assert!(wallet.spend::<2, 2>(swapped, 1).is_err());
         let mut elsewhere = first.clone();
         elsewhere.1.position ^= 1;
-        assert!(wallet.spend([elsewhere, dummy.clone()], 1).is_err());
+        assert!(wallet.spend::<2, 2>([elsewhere, dummy.clone()], 1).is_err());
         // A note of another wallet.
         let other = FullViewingKey::from(&SpendingKey::random(&mut wallet.rng));
         let foreign = JoinSplitWitness::<2>::dummy_input(&other, &mut wallet.rng);
-        assert!(wallet.spend([first.clone(), foreign], 1).is_err());
+        assert!(wallet.spend::<2, 2>([first.clone(), foreign], 1).is_err());
         // A net value below the signed 64-bit range.
-        assert!(wallet.spend([first.clone(), dummy], u64::MAX).is_err());
+        assert!(
+            wallet
+                .spend::<2, 2>([first.clone(), dummy], u64::MAX)
+                .is_err()
+        );
     }
 }
