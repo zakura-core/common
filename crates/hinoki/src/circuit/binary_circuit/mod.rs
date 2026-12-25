@@ -226,9 +226,9 @@ pub struct BinaryCircuit {
     pub(crate) inputs: Vec<u32>,
     pub(crate) bindings: Vec<Binding>,
     pub(crate) additions: Vec<word_additions::Addition>,
-    // The evaluation schedule of the tables above, made by the first
-    // evaluation. Not part of the digest. Code that changes a table
-    // afterwards has to call `forget_evaluation`.
+    // The evaluation schedule of the tables above, made with a proving key
+    // or else by the first evaluation. Not part of the digest. Code that
+    // changes a table afterwards has to call `forget_evaluation`.
     #[cfg(feature = "std")]
     evaluation: std::sync::OnceLock<Result<evaluation::Program, &'static str>>,
     // Effective constants after substituting the derived wires, in gate,
@@ -482,8 +482,23 @@ impl BinaryCircuit {
         self.bits
     }
 
-    /// Drop the evaluation schedule after changing a table it was made from.
-    #[cfg(test)]
+    /// Make the evaluation schedule now, so that the first evaluation does
+    /// not. It is a function of the circuit alone.
+    #[cfg(feature = "std")]
+    pub(crate) fn prepare_evaluation(&self) -> Result<(), &'static str> {
+        if self.compact.is_some() {
+            return Ok(());
+        }
+        self.evaluation
+            .get_or_init(|| evaluation::Program::new(self))
+            .as_ref()
+            .map(|_| ())
+            .map_err(|&err| err)
+    }
+
+    /// Drop the evaluation schedule: a verifier does not evaluate, and code
+    /// that changes a table the schedule was made from has to make it again.
+    #[cfg(feature = "std")]
     pub(crate) fn forget_evaluation(&mut self) {
         self.evaluation = Default::default();
     }
