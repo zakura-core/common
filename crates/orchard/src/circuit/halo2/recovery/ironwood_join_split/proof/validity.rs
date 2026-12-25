@@ -205,12 +205,13 @@ mod tests {
     use std::fs;
 
     use super::{
-        super::super::{NULLIFIER_ROW, PRIMARY_COLUMN, SIGHASH_COLUMN, Scalar},
+        super::super::{NULLIFIER_ROW, OutputNote, PRIMARY_COLUMN, SIGHASH_COLUMN, Scalar},
         *,
     };
     #[cfg(feature = "test-rigidity")]
     use crate::backend::halo2_gadgets::utilities::hinoki::rigidity::{self, Lie};
     use crate::{
+        NoteVersion,
         backend::{
             ff::{Field, PrimeField},
             halo2_proofs::{
@@ -221,7 +222,7 @@ mod tests {
         },
         hardware_wallet::{KEY_COMMITMENT_EXTRA_BYTES, TrapdoorSecret},
         keys::{FullViewingKey, SpendingKey},
-        note::{Nullifier, PRF_EXPAND_PERSONALIZATION},
+        note::{Note, Nullifier, PRF_EXPAND_PERSONALIZATION, Rho},
         recovery::ironwood_join_split::tests::wallet::{SIGHASH, Wallet},
         value::ValueSum,
     };
@@ -236,6 +237,17 @@ mod tests {
         let extra = KeyCommitmentExtra::for_key_switch(&first.nullifiers()[0]);
         let trapdoor = TrapdoorSecret::from_spending_key(sk).trapdoor(&extra);
         (extra, trapdoor)
+    }
+
+    /// Spends one of the wallet's external notes, with dummies in the other inputs. The
+    /// internal incoming viewing key hashes the bytes of `ak`, `nk` and `rivk_ext`, so a
+    /// second encoding of one of them changes it, and no input here is under it.
+    fn external_spend(wallet: &mut Wallet) -> Witness {
+        let inputs = core::array::from_fn(|index| match index {
+            0 => wallet.input(0),
+            _ => Witness::dummy_input(&wallet.fvk, &mut wallet.rng),
+        });
+        wallet.spend(inputs, 1).unwrap()
     }
 
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write a new digest.
@@ -480,9 +492,12 @@ mod tests {
 
     #[test]
     fn rejects_a_noncanonical_rivk() {
-        // `rivk_ext + r_P` fits in 32 bytes and gives the same viewing keys, so only the
-        // range check of `rivk_ext` can reject a commitment to those bytes.
-        let mut changed = Honest::new();
+        // `rivk_ext + r_P` fits in 32 bytes and gives the same external incoming viewing
+        // key. In a spend of external notes only the range check of `rivk_ext` can then
+        // reject a commitment to those bytes.
+        let mut wallet = Wallet::new();
+        let witness = external_spend(&mut wallet);
+        let mut changed = Honest::spending(&wallet, &witness);
         changed.mock().assert_satisfied();
         let preimage = changed.preimages.last_mut().unwrap();
         let (keys, _) = preimage[AK_BYTE..].as_chunks_mut::<32>();
@@ -514,11 +529,7 @@ mod tests {
         // incoming viewing key, which hashes the other 255 bits. In a spend of external
         // notes only the range check of `ak` can then reject it.
         let mut wallet = Wallet::new();
-        let inputs = core::array::from_fn(|index| match index {
-            0 => wallet.input(0),
-            _ => Witness::dummy_input(&wallet.fvk, &mut wallet.rng),
-        });
-        let witness = wallet.spend(inputs, 1).unwrap();
+        let witness = external_spend(&mut wallet);
         let mut changed = Honest::spending(&wallet, &witness);
         changed.mock().assert_satisfied();
 
@@ -527,6 +538,46 @@ mod tests {
         keys[0][31] |= 0x80;
         changed.circuit.keys = Value::known([keys[0], keys[1], keys[2]]);
         changed.commitment = hash(preimage);
+        assert!(changed.mock().verify().is_err());
+    }
+
+    #[test]
+    fn rejects_a_noncanonical_nk() {
+        // Setting the top bit of `nk` changes what `C` commits to, but not the external
+        // incoming viewing key, which hashes the other 255 bits. The circuit then derives
+        // each nullifier from `nk + 2^255` as a field element, which gives every note a
+        // second nullifier. With those nullifiers in public, and outputs that take them
+        // as `rho`, only the range check of `nk` can reject a spend of external notes.
+        let mut wallet = Wallet::new();
+        let witness = external_spend(&mut wallet);
+        let mut changed = Honest::spending(&wallet, &witness);
+        changed.mock().assert_satisfied();
+
+        let preimage = changed.preimages.last_mut().unwrap();
+        let (keys, _) = preimage[AK_BYTE..].as_chunks_mut::<32>();
+        // The viewing key whose `nk` is the element that the circuit then reads.
+        let mut wrapped = wallet.fvk.to_bytes();
+        let nk = Fp::from_repr(keys[1]).unwrap() + Fp::from(2).pow([255]);
+        wrapped[32..64].copy_from_slice(&nk.to_repr());
+        let wrapped = FullViewingKey::from_bytes(&wrapped).unwrap();
+        keys[1][31] |= 0x80;
+        changed.circuit.keys = Value::known([keys[0], keys[1], keys[2]]);
+        changed.commitment = hash(preimage);
+
+        let (inputs, _) = witness.notes();
+        let nullifiers = inputs.each_ref().map(|input| {
+            let note = preimages::known(input.note.as_ref()).unwrap();
+            note.nullifier(&wrapped)
+        });
+        let outputs: [Note; KEY_SWITCH_OUTPUTS] = core::array::from_fn(|index| {
+            let output = &witness.output_notes()[index];
+            let rho = Rho::from_nf_old(nullifiers[index]);
+            let (recipient, value) = (output.recipient(), output.value());
+            Note::new(recipient, value, rho, NoteVersion::V3, &mut wallet.rng)
+        });
+        changed.circuit.outputs = outputs.each_ref().map(OutputNote::known);
+        changed.instance.nullifiers = nullifiers;
+        changed.instance.commitments = outputs.each_ref().map(|note| note.commitment().into());
         assert!(changed.mock().verify().is_err());
     }
 
