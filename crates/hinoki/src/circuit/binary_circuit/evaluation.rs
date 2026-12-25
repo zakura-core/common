@@ -404,7 +404,10 @@ impl Compiler<'_> {
             let (first, apart) = outputs.filter(|&(_, apart)| kind == 0 && by == apart)?;
             let behind = first as i64 - at as i64;
             let lag = if apart == 0 { 0 } else { behind / apart };
+            // The slots it reads before the run lie between `at` and the
+            // first output, so they are witness bits if `at` is.
             if !(1..=WORD as i64).contains(&lag)
+                || at >= circuit.bits
                 || lag * apart != behind
                 || lags >> (lag - 1) & 1 != 0
             {
@@ -519,7 +522,9 @@ impl Compiler<'_> {
         let (Ok(output_stride), Ok(forms)) = (i32::try_from(apart), u32::try_from(derived)) else {
             return false;
         };
-        if !(0..circuit.bits as i64).contains(&last_output) || forms & FLAG != 0 {
+        // Every output is a witness bit: the first and the last bound the rest.
+        let within = |at: i64| (0..circuit.bits as i64).contains(&at);
+        if !within(first_output as i64) || !within(last_output) || forms & FLAG != 0 {
             return false;
         }
         let flag = if product.is_some() { FLAG } else { 0 };
