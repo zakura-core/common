@@ -320,7 +320,10 @@ mod tests {
             // and a missing right child's padding cannot influence the root.
             let mut altered = inputs.clone();
             altered[first_flag] = false;
-            altered[path_bits + first_flag + 1] = true;
+            let padding = path_bits + first_flag + 1;
+            for bit in &mut altered[padding..padding + DIGEST_BYTES * u8::BITS as usize] {
+                *bit = !*bit;
+            }
             let altered_bits = circuit.evaluate(&altered).unwrap();
             // Check every direction bit at both endpoints of the address space.
             let mut endpoints = paths.clone();

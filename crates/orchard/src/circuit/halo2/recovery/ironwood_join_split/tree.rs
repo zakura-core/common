@@ -232,16 +232,21 @@ fn blake2s_tree_vectors() {
             245, 220, 145, 143, 68, 104, 197, 146, 220, 100, 55, 150, 53
         ]
     );
-    let pair = parent(0, position, digest, Some([0; DIGEST_BYTES]));
+    // An odd leaf is the right child of its pair.
+    let pair = parent(0, position, [0; DIGEST_BYTES], Some(digest));
     assert_eq!(
         pair,
         [
-            250, 34, 253, 125, 92, 100, 136, 177, 60, 19, 58, 26, 252, 252, 59, 188, 185, 42, 167,
-            89, 121, 92, 215, 254, 32, 216, 221, 248, 40, 224, 156, 153
+            166, 85, 221, 199, 10, 11, 77, 132, 137, 96, 189, 78, 43, 97, 138, 243, 195, 194, 41,
+            116, 80, 223, 21, 61, 55, 244, 67, 215, 181, 250, 25, 208
         ]
     );
-    assert_ne!(pair, parent(0, position, digest, None));
     let mut root = leaf_digest(0, &leaf);
+    // A missing right child and a present all-zero child have different lengths.
+    assert_ne!(
+        parent(0, 0, root, Some([0; DIGEST_BYTES])),
+        parent(0, 0, root, None)
+    );
     for level in 0..DEPTH {
         root = parent(level, 0, root, None);
     }
