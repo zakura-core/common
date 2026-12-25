@@ -1,7 +1,7 @@
 //! Checks of the SaplingToIronwood circuit and of its proof.
 
 use jubjub::Fr;
-use sapling::keys::{ExpandedSpendingKey, NullifierDerivingKey};
+use sapling::keys::{ExpandedSpendingKey, FullViewingKey, NullifierDerivingKey};
 use zip32::ChildIndex;
 
 use crate::backend::ff::{Field, PrimeField};
@@ -25,8 +25,8 @@ use super::{
     native::SpendAuthority,
     proof::SaplingRecoveryKey,
     testing::{
-        FIXTURE_INPUTS, FIXTURE_OUTPUTS, child_keys, fixture, fixture_with, parent, recover, sent,
-        spending_key_keys,
+        FIXTURE_INPUTS, FIXTURE_OUTPUTS, child_keys, fixture, fixture_with, parent, recipient,
+        recover, sent, spending_key_keys,
     },
 };
 
@@ -181,6 +181,51 @@ fn only_a_zero_value_input_can_omit_membership() {
         );
         assert_eq!(proves(&circuit, &instance), accepted, "{values:?}");
     }
+}
+
+#[test]
+fn an_input_without_a_value_has_no_sapling_nullifier() {
+    // The second note has no value. It is sent to the prover's `ak` with the `nk` of
+    // another key, and its path does not reach the anchor.
+    let mut keys = child_keys();
+    let mut expsk = parent().derive_child(ChildIndex::hardened(5)).expsk;
+    expsk.nsk = ExpandedSpendingKey::from_spending_key(&[3; KEY_BYTES]).nsk;
+    keys.recipients[1] = recipient(&FullViewingKey::from_expanded_spending_key(&expsk).vk);
+    let values = [FIXTURE_INPUTS[0], 0];
+    let [_, note] = sent(&keys, values);
+    let (circuit, mut instance) = fixture_with(
+        keys,
+        values,
+        FIXTURE_OUTPUTS,
+        |_| {},
+        |inputs| inputs[1].path.siblings[1].as_mut().unwrap()[0] ^= 1,
+    );
+    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    assert!(proves_with(&key, &circuit, &instance));
+
+    // Under `PRF^nfSapling`, its nullifier would be the one that Sapling gives the note
+    // under the other key. The prover claims that one, and the output that goes with it.
+    let inputs = circuit
+        .inputs
+        .each_ref()
+        .map(|input| known(input.as_ref()).unwrap().0.clone());
+    let mut opened = known(circuit.inputs[1].as_ref()).unwrap().1.clone();
+    let position = u64::from(inputs[1].path.position);
+    let sapling = note.note.nf(&NullifierDerivingKey(note.nk), position).0;
+    assert_ne!(opened.nullifier, sapling);
+    opened.nullifier = sapling;
+    instance.nullifiers[1] = sapling;
+    let authority = child_keys().authority;
+    let (mut circuit, commitments) = recover(
+        authority,
+        inputs.clone(),
+        instance.nullifiers,
+        FIXTURE_OUTPUTS,
+    );
+    circuit.inputs[1] = Value::known((inputs[1].clone(), opened));
+    instance.commitments = commitments;
+    assert!(pallas_accepts(&circuit, &instance));
+    assert!(!proves_with(&key, &circuit, &instance));
 }
 
 #[test]

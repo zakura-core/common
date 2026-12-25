@@ -47,6 +47,17 @@ pub(super) const RCM_DOMAIN: u8 = 0x04;
 pub(super) const ZIP32_CHILD_DOMAIN: u8 = 0x11;
 pub(super) const ZIP32_ASK_DOMAIN: u8 = 0x13;
 
+/// The last byte of the personalization that hashes the nullifier of an input without a
+/// value, in place of the `f` of `Zcash_nf`.
+///
+/// Such an input proves no membership, and its `nk` is a witness. Under `PRF^nfSapling`,
+/// one who can find discrete logarithms could give it the `nk`, the commitment and the
+/// position of a note of another key, and publish the nullifier of that note, which its
+/// owner could then not recover. A personalization of its own keeps the nullifier of an
+/// input without a value apart from every nullifier of the pool. The specification has no
+/// such personalization yet, and this byte is this model's.
+pub(super) const NO_VALUE_NF_BYTE: u8 = b'0';
+
 /// The digits of a scalar in the multiplication of a fixed base.
 pub(super) const SCALAR_DIGITS: usize = SCALAR_BITS / FIXED_WINDOW;
 /// The digits of `ivk` in the multiplication of a variable base.
@@ -244,7 +255,11 @@ impl InputNote {
         let cm = ExtendedPoint::from(hash + NOTE_COMMITMENT_RANDOMNESS_GENERATOR * rcm);
         let position = Fr::from(u64::from(self.path.position));
         let rho = (cm + NULLIFIER_POSITION_GENERATOR * position).to_affine();
-        let nullifier = blake2s(PRF_NF_PERSONALIZATION, &[&nk.to_bytes(), &rho.to_bytes()]);
+        let mut personalization = *PRF_NF_PERSONALIZATION;
+        if self.value == 0 {
+            personalization[personalization.len() - 1] = NO_VALUE_NF_BYTE;
+        }
+        let nullifier = blake2s(&personalization, &[&nk.to_bytes(), &rho.to_bytes()]);
         Some(Opened {
             nk,
             ivk,

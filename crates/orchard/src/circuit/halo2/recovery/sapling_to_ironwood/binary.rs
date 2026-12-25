@@ -15,7 +15,7 @@ use sapling::{
 
 use crate::backend::ff::{Field, PrimeField};
 use crate::backend::halo2_gadgets::utilities::hinoki::{
-    blake2b::binary::{CapturedHash, hash_256s, hash_unassigned, message_bits},
+    blake2b::binary::{CapturedHash, hash_256s, hash_256s_at, hash_unassigned, message_bits},
     chacha20::keystream,
     edwards::{FIXED_WINDOW, VARIABLE_WINDOW},
     foreign_field::{LIMB_WIDTHS, LIMBS, VALUE_BITS},
@@ -33,8 +33,9 @@ use super::super::{
     ironwood_join_split::{FIELD_BYTES, WORD_BITS, tree::ROOT_LIMB_BYTES},
 };
 use super::native::{
-    AFTER_ZIP_212, ASK_DOMAIN, BEFORE_ZIP_212, DIVERSIFIER_BYTES, IVK_BITS, InputNote, Opened,
-    RCM_DOMAIN, SCALAR_BITS, SpendAuthority, ZIP32_ASK_DOMAIN, ZIP32_CHILD_DOMAIN,
+    AFTER_ZIP_212, ASK_DOMAIN, BEFORE_ZIP_212, DIVERSIFIER_BYTES, IVK_BITS, InputNote,
+    NO_VALUE_NF_BYTE, Opened, RCM_DOMAIN, SCALAR_BITS, SpendAuthority, ZIP32_ASK_DOMAIN,
+    ZIP32_CHILD_DOMAIN,
 };
 
 const KEY_BITS: usize = KEY_BYTES * BYTE_BITS;
@@ -412,11 +413,19 @@ impl Relation<'_> {
             self.circuit.bind(next(&mut self.roots)?, limb)?;
         }
 
-        // Nullifier integrity.
+        // Nullifier integrity. The last byte of the personalization is another for an input
+        // without a value: see `NO_VALUE_NF_BYTE`.
         self.digits(FIXED_WINDOW, &position)?;
         let rho = self.point()?;
         let message = [&nk[..], &rho].concat();
-        let nullifier = hash_256s(&mut self.circuit, PRF_NF_PERSONALIZATION, &message)?;
+        let no_value = at_most(&mut self.circuit, &value, &[0; FIELD_BYTES])?;
+        let (domain, rest) = PRF_NF_PERSONALIZATION.split_at(size_of::<u32>());
+        let (rest, last) = rest.split_at(rest.len() - 1);
+        let mut varying = constants(rest);
+        varying.extend(select_byte(&no_value, NO_VALUE_NF_BYTE, last[0])?);
+        let domain = domain.try_into().expect("half a personalization");
+        let varying = varying.try_into().expect("half a personalization");
+        let nullifier = hash_256s_at(&mut self.circuit, domain, &varying, &message)?;
         let nullifier = nullifier.concat();
         // The last limb is short, as that of an anchor is.
         for limb in nullifier.chunks(ROOT_LIMB_BYTES * BYTE_BITS) {

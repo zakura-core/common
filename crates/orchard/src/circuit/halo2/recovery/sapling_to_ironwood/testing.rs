@@ -54,7 +54,7 @@ pub(super) struct Keys {
 }
 
 /// An address of a viewing key, with its nullifier deriving key.
-fn recipient(vk: &ViewingKey) -> (PaymentAddress, SubgroupPoint) {
+pub(super) fn recipient(vk: &ViewingKey) -> (PaymentAddress, SubgroupPoint) {
     // The statement takes any diversifier that hashes to a point.
     let address = (0..)
         .find_map(|byte| vk.to_payment_address(Diversifier([byte; DIVERSIFIER_BYTES])))
