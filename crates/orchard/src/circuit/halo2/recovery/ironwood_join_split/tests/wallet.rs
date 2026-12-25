@@ -2,22 +2,41 @@
 
 use alloc::{string::String, vec::Vec};
 
+use bonsai_reference::lite::{KeyMode, SigningKey};
 use rand::{SeedableRng, rngs::StdRng};
 
-use super::super::{JoinSplitWitness, LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES};
+use super::super::{
+    BonsaiAuthorization, JoinSplitWitness, LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES,
+};
 use crate::{
     NoteVersion,
+    hardware_wallet::{CONTEXT, DeviceSecrets, bonsai_viewing_key},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Note, Nullifier, Rho},
     value::NoteValue,
 };
 
-pub const SIGHASH: [u8; SIGHASH_BYTES] = [0x5a; SIGHASH_BYTES];
+/// Each byte differs, so a wrong order of bytes or words fails.
+pub const SIGHASH: [u8; SIGHASH_BYTES] = *b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
 /// The values of the wallet's notes, in tree order. A key switch of all of them takes two
 /// JoinSplits.
 const VALUES: [u64; 12] = [9, 5, 8, 3, 7, 2, 6, 4, 11, 1, 12, 10];
 /// The signed net value that every witness here leaves.
 pub const FEE: u64 = 1;
+
+/// The signature over [`SIGHASH`] of the Bonsai key that the device of `sk` derives.
+pub fn bonsai_authorization(sk: &SpendingKey) -> BonsaiAuthorization {
+    let mut secrets = DeviceSecrets::derive(sk);
+    let key = SigningKey::from_seed(
+        KeyMode::Regular,
+        &mut secrets.bonsai_secret,
+        secrets.bonsai_public_seed,
+    );
+    BonsaiAuthorization {
+        public_key: key.public_key(),
+        signature: key.sign(&SIGHASH, CONTEXT).unwrap(),
+    }
+}
 
 /// A wallet with notes in a tree that also holds another wallet's note.
 pub struct Wallet {
@@ -32,7 +51,21 @@ impl Wallet {
     pub fn new() -> Self {
         let mut rng = StdRng::seed_from_u64(1);
         let sk = SpendingKey::random(&mut rng);
-        let fvk = FullViewingKey::from(&sk);
+        Self::with_viewing_key(sk, FullViewingKey::from(&sk), rng)
+    }
+
+    /// A wallet at addresses that commit to its Bonsai key, and the signature of that key
+    /// over [`SIGHASH`].
+    pub fn with_bonsai_key() -> (Self, BonsaiAuthorization) {
+        let mut rng = StdRng::seed_from_u64(1);
+        let sk = SpendingKey::random(&mut rng);
+        let authorization = bonsai_authorization(&sk);
+        let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &authorization.public_key);
+        (Self::with_viewing_key(sk, fvk.unwrap(), rng), authorization)
+    }
+
+    /// A wallet whose notes are at addresses of `fvk`.
+    pub fn with_viewing_key(sk: SpendingKey, fvk: FullViewingKey, mut rng: StdRng) -> Self {
         let (_, _, other) = Note::dummy(&mut rng, None, NoteVersion::V3);
         let notes: Vec<_> = VALUES
             .into_iter()

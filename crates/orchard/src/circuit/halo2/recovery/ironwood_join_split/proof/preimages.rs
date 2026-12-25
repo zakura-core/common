@@ -9,7 +9,9 @@ use alloc::{vec, vec::Vec};
 
 use crate::backend::{ff::PrimeField, halo2_proofs::circuit::Value};
 
-use crate::hardware_wallet::{KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS};
+use crate::hardware_wallet::{
+    KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, QK_RIVK_DOMAIN,
+};
 use crate::keys::{
     CommitIvkRandomness, NullifierDerivingKey, SpendAuthorizingKey, SpendValidatingKey, SpendingKey,
 };
@@ -69,6 +71,14 @@ pub(crate) fn validity_lengths() -> Vec<usize> {
     lengths
 }
 
+/// The call lengths of a payment of `notes` inputs and outputs: the JoinSplit's, with one
+/// call that derives `rivk_ext` from `qk` in place of the calls on `sk`.
+pub(super) fn payment_lengths(notes: usize) -> Vec<usize> {
+    let mut lengths = lengths(notes, notes).split_off(SPENDING_KEY_CALLS - 1);
+    lengths[0] = INTERNAL_PREIMAGE_BYTES;
+    lengths
+}
+
 /// Encode all native hash inputs in the same order as `IronwoodJoinSplit::synthesize`.
 ///
 /// This deliberately does not inspect nondeterministic-advice labels, derive
@@ -104,6 +114,22 @@ pub(crate) fn capture_validity(
     Ok(preimages)
 }
 
+/// Encode the hash inputs of a payment by a wallet whose Bonsai key gives `qk`, in the
+/// order of its synthesis.
+pub(super) fn capture_payment<const N: usize>(
+    witness: &JoinSplitWitness<N>,
+    qk: &[u8; KEY_BYTES],
+) -> Result<Vec<Vec<u8>>, &'static str> {
+    let (inputs, outputs) = witness.notes();
+    let [ak, nk, rivk] = key_bytes(witness.viewing_key());
+    let mut preimages = vec![
+        prf(qk, QK_RIVK_DOMAIN, &[&ak, &nk]),
+        prf(&rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk]),
+    ];
+    push_note_calls(&mut preimages, &inputs, &outputs)?;
+    Ok(preimages)
+}
+
 /// Encode the `psi` and `rcm` calls of each input and its corresponding output, if it
 /// has one.
 fn push_note_calls(
@@ -130,7 +156,7 @@ fn push_note_calls(
 pub(crate) fn keys(sk: &SpendingKey) -> [Vec<u8>; SHARED_KEY_CALLS] {
     // `SpendAuthorizingKey` normalizes the sign of its validating point, but
     // not its x-coordinate. These are the same canonical bytes that
-    // `internal_rivk_limbs` obtains from the reduced external rivk, ak and nk.
+    // `rivk_limbs` obtains from the reduced external rivk, ak and nk.
     let external_rivk = CommitIvkRandomness::from(sk).inner().to_repr();
     let ak = SpendValidatingKey::from(&SpendAuthorizingKey::from(sk)).to_bytes();
     let nk = NullifierDerivingKey::from(sk).to_bytes();

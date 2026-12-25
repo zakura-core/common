@@ -10,9 +10,7 @@ use crate::backend::halo2_gadgets::{
     },
 };
 
-use super::prf_expand::{
-    ASK_DOMAIN, INTERNAL_RIVK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN, prf_expand,
-};
+use super::prf_expand::{ASK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN, prf_expand};
 use crate::backend::halo2_proofs::{
     circuit::{AssignedCell, Layouter, Value},
     plonk::Error,
@@ -80,26 +78,28 @@ pub(crate) fn legacy_key_limbs(
     })
 }
 
-/// Derive the internal incoming-viewing-key randomness from rivk_ext.
-pub(crate) fn internal_rivk_limbs(
+/// Derive incoming-viewing-key randomness from `key`, `ak` and `nk`, under `domain`: the
+/// internal one from `rivk_ext`, or `rivk_ext` from `qk`.
+pub(crate) fn rivk_limbs(
     hash: &Blake2bConfig,
     reduction: &ReductionConfig,
     mut layouter: impl Layouter<Fp>,
-    external_rivk: &[CheckedWord],
+    domain: u8,
+    key: &[CheckedWord],
     ak_words: &[CheckedWord],
     nk_words: &[CheckedWord],
 ) -> Result<CanonicalWords<Scalar>, Error> {
     let digest = layouter.assign_region(
-        || "ZIP 32 internal rivk",
+        || "rivk PRF",
         |mut region| {
             let mut hasher = Blake2bHasher::new(hash, &mut region)?;
-            let key = hasher.encode_words(external_rivk.iter())?;
+            let key = hasher.encode_words(key.iter())?;
             let ak = hasher.encode_words(ak_words.iter())?;
             let nk = hasher.encode_words(nk_words.iter())?;
-            prf_expand(&mut hasher, &key, INTERNAL_RIVK_DOMAIN, &[&ak, &nk])
+            prf_expand(&mut hasher, &key, domain, &[&ak, &nk])
         },
     )?;
-    reduction.reduce::<Scalar>(layouter.namespace(|| "internal rivk mod Fq"), &digest)
+    reduction.reduce::<Scalar>(layouter.namespace(|| "rivk mod Fq"), &digest)
 }
 
 #[cfg(all(test, feature = "recovery-circuit"))]

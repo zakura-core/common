@@ -28,6 +28,10 @@ pub(crate) use halo2::gadget::{
 };
 
 pub use crate::Proof;
+/// The experimental IronwoodJoinSplit payment statement, and the signature that authorizes
+/// a payment.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{BonsaiAuthorization, JoinSplitKey, JoinSplitVerifier};
 /// The notes of an IronwoodJoinSplit with their paths, and its public values.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{JoinSplitInstance, JoinSplitWitness};

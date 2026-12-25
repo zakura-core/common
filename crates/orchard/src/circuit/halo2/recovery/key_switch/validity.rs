@@ -87,6 +87,7 @@ impl KeySwitchValidityKey {
             layout.roots,
             &layout.hashes,
             PRF_WORD_BUDGET,
+            None,
         )?;
         let primary = primary_len(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS);
         let mut columns = shape_columns(1, primary - ROOT_LIMBS, 0, BALANCE_ROW + 1);
@@ -185,7 +186,7 @@ impl KeySwitchValidityKey {
         }
         let inputs = self
             .recipe
-            .witness_inputs(&paths(&circuit.inputs)?, preimages)?;
+            .witness_inputs(&paths(&circuit.inputs)?, preimages, &[])?;
         self.key
             .prove_circuit_with_binary(circuit, &instances, &inputs)
     }
@@ -333,7 +334,7 @@ mod tests {
         let columns = columns(&honest.instance, &honest.commitment);
         let instances = instance_refs(&columns);
         let paths = paths(&honest.circuit.inputs).unwrap();
-        let inputs = key.recipe.witness_inputs(&paths, &honest.preimages);
+        let inputs = key.recipe.witness_inputs(&paths, &honest.preimages, &[]);
         let raw = key
             .key
             .prove_circuit_with_binary(&honest.circuit, &instances, &inputs.unwrap())
