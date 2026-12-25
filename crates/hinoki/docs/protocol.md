@@ -138,12 +138,20 @@ The application supplies binary gates and binds bit intervals to Halo 2 cells
 at key generation. The Pallas circuit recomputes the note commitment coordinate
 `cmx` and uses the note's `rho`. The binary circuit hashes `cmx || rho` and
 follows the supplied BLAKE2s-256 Merkle path. The recovery tree uses the BLAKE2s
-personalization field: `IRW1Leaf` for the 64-byte leaf, `IRW1Empt` for the
-empty message at an unused leaf, and `IRW1Nod` followed by one raw level
-byte (0 just above the leaves through 31 at the root) for parents. Hashing
-the left and right 32-byte digests in order takes one compression. The
-public anchor uses three little-endian 96-bit limbs, low limb first. The
-last limb holds 64 digest bits followed by 32 constrained zero bits.
+personalization field. Its eight bytes are ASCII `IRW` (Ironwood), a layer
+byte, and the little-endian 32-bit position of the leftmost leaf under the
+node. A leaf uses layer `0xff` and its own position. Parents use layers 0
+through 31 from bottom to top. At layer $l$ the circuit clears the low
+$l+1$ bits of the same position used for routing.
+
+The tree fills from the left. A parent hashes the left digest alone (32 bytes)
+or both digests in order (64 bytes), each in a single final compression.
+The circuit selects the byte counter and zero padding together. A right child
+always requires a left sibling. An empty tree has no anchor. This adapts the
+[addressing and optional right child rules](https://github.com/zcash/pqzcash/pull/60)
+to BLAKE2s and produces different roots from keyed BLAKE3.
+The public anchor uses little-endian limbs of 96, 96 and 64 bits, low limb
+first. The binary circuit pads the last limb with 32 constrained zero bits.
 The binary circuit also checks the delegated BLAKE2b
 calls. The circuit constrains the computed root to the public anchor for a
 nonzero input. The note-tree anchor and the witness commitment $R_0$

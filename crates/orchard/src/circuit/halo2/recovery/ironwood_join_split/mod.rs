@@ -158,7 +158,7 @@ pub(super) type Cell = AssignedCell<Fp, Fp>;
 /// The byte length of the canonical encoding of a Pallas field element.
 pub(super) const FIELD_BYTES: usize = 32;
 pub(super) const WORD_BYTES: usize = size_of::<u64>();
-const FIELD_WORDS: usize = FIELD_BYTES / WORD_BYTES;
+pub(super) const FIELD_WORDS: usize = FIELD_BYTES / WORD_BYTES;
 pub(super) const WORD_BITS: usize = u64::BITS as usize;
 
 use crate::hardware_wallet::{KEY_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS};
@@ -186,7 +186,7 @@ const ROOT_ROW: usize = 0;
 pub(super) const NULLIFIER_ROW: usize = ROOT_ROW + ROOT_LIMBS;
 
 /// The row of the first output commitment, after the nullifiers of `inputs`.
-pub(super) const fn commitment_row(inputs: usize) -> usize {
+const fn commitment_row(inputs: usize) -> usize {
     NULLIFIER_ROW + inputs
 }
 
@@ -224,7 +224,7 @@ pub(super) struct Config<const N: usize, const M: usize = N> {
     /// The leaf and root cells of every path, which only the binary circuit constrains.
     pub(super) membership: Column<Advice>,
     pub(super) input_hashes: [Blake2bConfig; N],
-    pub(super) output_hashes: [Blake2bConfig; M],
+    output_hashes: [Blake2bConfig; M],
     pub(super) reduction: ReductionConfig,
     pub(super) curve: CompleteCurveConfig,
     add_config: AddConfig,
@@ -321,7 +321,9 @@ impl<const N: usize, const M: usize> Config<N, M> {
         )
     }
 
-    /// `DeriveNullifier_nk(rho, psi, cm)`, which both pools share.
+    /// `DeriveNullifier_nk(rho, psi, cm)`, which both pools share. An OrchardRecovery
+    /// input gives the bit `no_value`, and reveals `Extract_P([psi] K^Orchard)` instead
+    /// where it is set.
     pub(super) fn derive_nullifier(
         &self,
         mut layouter: impl Layouter<Fp>,
@@ -329,14 +331,19 @@ impl<const N: usize, const M: usize> Config<N, M> {
         rho: &Cell,
         psi: &Cell,
         commitment: &EccPoint,
+        no_value: Option<&Cell>,
     ) -> Result<Cell, Error> {
         let prf = self.payment.hash(
             layouter.namespace(|| "Orchard nullifier PRF"),
             [nk.clone(), rho.clone()],
         )?;
-        let scalar = self
-            .add_chip()
-            .add(layouter.namespace(|| "nullifier scalar"), &prf, psi)?;
+        let mut scalar =
+            self.add_chip()
+                .add(layouter.namespace(|| "nullifier scalar"), &prf, psi)?;
+        if let Some(no_value) = no_value {
+            let layouter = layouter.namespace(|| "scalar without a value");
+            scalar = self.payment.mux(layouter, no_value, &scalar, psi)?;
+        }
         let scalar_bits = base_bits(
             &self.reduction,
             layouter.namespace(|| "nullifier bits"),
@@ -352,7 +359,15 @@ impl<const N: usize, const M: usize> Config<N, M> {
             commitment,
             &mask,
         )?;
-        Ok(nullifier.x())
+        match no_value {
+            Some(no_value) => self.payment.mux(
+                layouter.namespace(|| "nullifier without a value"),
+                no_value,
+                &nullifier.x(),
+                &mask.x(),
+            ),
+            None => Ok(nullifier.x()),
+        }
     }
 }
 
@@ -451,14 +466,14 @@ struct InputNote {
 }
 
 /// The private inputs for one output of the join-split.
-pub(super) struct OutputNote {
+struct OutputNote {
     g_d: Value<pallas::Affine>,
     pk_d: Value<pallas::Affine>,
-    pub(super) value: Value<NoteValue>,
+    value: Value<NoteValue>,
     /// The `rho` of the note. It is witnessed apart from the nullifiers, and the
     /// circuit binds it to the one that the input at the same index gives.
     rho: Value<Rho>,
-    pub(super) rseed: Value<RandomSeed>,
+    rseed: Value<RandomSeed>,
 }
 
 /// The IronwoodJoinSplit circuit with `N` inputs and `N` outputs, with its private
@@ -670,6 +685,7 @@ impl InputNote {
             &rho,
             &psi,
             &commitment,
+            None,
         )?;
 
         // Hinoki's binary trace checks the path for each nonzero input.
@@ -681,10 +697,10 @@ impl InputNote {
         )?;
         config.root.bind(
             layouter.namespace(|| "recovery root"),
-            self.path
-                .as_ref()
-                .map(|path| Value::known(path.native_root()))
-                .unwrap_or_else(Value::unknown),
+            match &self.path {
+                Some(path) => Value::known(path.native_root().ok_or(Error::Synthesis)?),
+                None => Value::unknown(),
+            },
             &value,
         )?;
         Ok((nullifier, value))
@@ -693,7 +709,7 @@ impl InputNote {
 
 impl OutputNote {
     /// An output without witnesses.
-    pub(super) fn unknown() -> Self {
+    fn unknown() -> Self {
         Self {
             g_d: Value::unknown(),
             pk_d: Value::unknown(),
@@ -704,7 +720,7 @@ impl OutputNote {
     }
 
     /// An output with the witnesses of `note`.
-    pub(super) fn known(note: &Note) -> Self {
+    fn known(note: &Note) -> Self {
         Self {
             g_d: Value::known(note.recipient().g_d().to_affine()),
             pk_d: Value::known(note.recipient().pk_d().inner().to_affine()),
@@ -716,7 +732,7 @@ impl OutputNote {
 
     /// Commit to the note, with its `rho` bound to `expected_rho`, which derives from the
     /// input at the same index. Return its extracted commitment and its value.
-    pub(super) fn commit<const N: usize, const M: usize>(
+    fn commit<const N: usize, const M: usize>(
         &self,
         config: &Config<N, M>,
         mut layouter: impl Layouter<Fp>,
@@ -903,33 +919,15 @@ impl<const N: usize, const M: usize> Instance<N, M> {
     }
 
     fn to_halo2_instance(&self) -> Vec<Vec<Fp>> {
-        public_columns(
-            self.anchor,
-            &self.nullifiers,
-            &self.commitments,
-            &self.sighash,
-            &[self.value_balance],
-        )
+        let mut primary = self.anchor.limbs().to_vec();
+        primary.extend(self.nullifiers.map(|nf| nf.inner()));
+        primary.extend(self.commitments.map(|cmx| cmx.inner()));
+        instance_columns(primary, &self.sighash, &[self.value_balance])
     }
 }
 
-/// The instance columns of a recovery statement, with a row of the balance column for each
-/// pool in `balances`.
-pub(super) fn public_columns<const N: usize, const M: usize>(
-    anchor: RecoveryAnchor,
-    nullifiers: &[Nullifier; N],
-    commitments: &[ExtractedNoteCommitment; M],
-    sighash: &[u8; SIGHASH_BYTES],
-    balances: &[ValueSum],
-) -> Vec<Vec<Fp>> {
-    let mut primary = anchor.limbs().to_vec();
-    primary.extend(nullifiers.map(|nf| nf.inner()));
-    primary.extend(commitments.map(|cmx| cmx.inner()));
-    instance_columns(primary, sighash, balances)
-}
-
 /// The instance columns of a statement with the given primary column.
-fn instance_columns(
+pub(super) fn instance_columns(
     primary: Vec<Fp>,
     sighash: &[u8; SIGHASH_BYTES],
     balances: &[ValueSum],

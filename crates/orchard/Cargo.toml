@@ -34,12 +34,14 @@ fpe = { version = "0.7", features = ["alloc"], default-features = false, optiona
 getset = "0.1"
 hex = { version = "0.4", features = ["alloc"], default-features = false }
 incrementalmerkletree = "0.8.1"
+jubjub = { workspace = true, features = ["alloc", "bits"], optional = true }
 nonempty = { version = "0.11", default-features = false }
 once_cell = { version = "1", features = ["race", "alloc"], default-features = false }
 proptest = { version = ">=1.0.0, <1.7.0", optional = true }
 rand = { version = "0.10", default-features = false }
 # The key switch device prover's key, zstd decoded in pure Rust.
 ruzstd = { version = "0.8", default-features = false, optional = true }
+sapling = { workspace = true, features = ["wallet"], optional = true }
 serde = { version = "1.0", features = ["derive"], default-features = false }
 subtle = { version = "2.6", default-features = false }
 tracing = { version = "0.1", default-features = false }
@@ -110,10 +112,11 @@ circuit-fixtures = ["orchard-legacy?/circuit-fixtures", "circuit"]
 # The key commitment a hardware wallet makes for a key switch, without the prover.
 # See `hardware_wallet`.
 hardware-wallet = []
-# An experimental model of the ZIP 2005 recovery circuit, the IronwoodJoinSplit
-# statement, proved with the Hinoki backend. The Bonsai Lite tests use
-# temporary products. The Recovery circuit itself uses the ordinary layout.
-recovery-circuit = ["dep:blake2s_simd", "backend-halo2", "circuit", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki-temporary-products", "test-dependencies"]
+# Experimental models of the ZIP 2005 recovery circuits, the IronwoodJoinSplit,
+# OrchardRecovery and SaplingRecovery statements, proved with the Hinoki
+# backend. The Bonsai Lite tests use temporary products. The recovery circuits
+# themselves use the ordinary layout.
+recovery-circuit = ["backend-halo2", "circuit", "dep:blake2s_simd", "dep:hinoki", "dep:jubjub", "dep:sapling", "hardware-wallet", "orchard-legacy/hinoki-temporary-products", "test-dependencies"]
 # The key switch authorization prover a hardware wallet runs without `std`, with the
 # key it proves from. See `hardware_wallet::device`.
 key-switch-device = ["backend-halo2", "dep:hinoki", "dep:ruzstd", "hardware-wallet", "hinoki/device-prover", "orchard-legacy/device-prover"]

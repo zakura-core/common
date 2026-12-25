@@ -9,16 +9,13 @@ use core::array;
 
 use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
-    CapturedHash, hash_256s, hash_256s_with_shared_rounds, message_bits,
+    CapturedHash, hash_256s_node_at, message_bits,
 };
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
     FIELD_BYTES, Fp,
-    tree::{
-        DEPTH, DIGEST_BYTES, LEAF_TAG, LEVEL_BYTE, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath,
-        node_tag,
-    },
+    tree::{DEPTH, DIGEST_BYTES, LEAF_LAYER, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath, domain},
 };
 use super::{super::bonsai_payment, layout::LEAF_FIELDS, signature};
 
@@ -69,7 +66,7 @@ pub(super) fn compile<const N: usize>(
         return Err("repeated recovery leaf or root cell");
     }
     // Shared parent rounds need binary gates for every addition. Restore the
-    // word-addition budget only after both membership paths are complete.
+    // word-addition budget only after all membership paths are complete.
     let mut builder = Builder {
         circuit: circuit
             .require_aligned_projection()
@@ -133,9 +130,13 @@ impl Recipe {
                         .take(CANONICAL_BITS),
                 );
             }
+            inputs.extend(path.position.to_le_bytes().into_iter().flat_map(byte_bits));
             for (level, sibling) in path.siblings.iter().enumerate() {
-                inputs.push(path.position >> level & 1 != 0);
-                inputs.extend(sibling.iter().copied().flat_map(byte_bits));
+                if sibling.is_none() && path.position >> level & 1 != 0 {
+                    return Err("a right child requires a left sibling");
+                }
+                inputs.push(sibling.is_some());
+                inputs.extend(sibling.unwrap_or_default().into_iter().flat_map(byte_bits));
             }
         }
         inputs.extend(
@@ -215,23 +216,37 @@ impl Builder {
             // Hash all 256 encoding bits, but never let the witness choose bit 255.
             leaf.push(self.assign(BinaryWire::constant(false), None));
         }
-        let mut digest = hash_256s(&mut self.circuit, &LEAF_TAG, &leaf)?;
+        // Use the very same position bits for the leaf address, sibling
+        // routing, and every parent address. Clear each routed bit in turn.
+        let mut position = self.input_word();
+        // A leaf always hashes both 32-byte fields in the same layout as a full node.
+        let (cmx, rho) = leaf.split_at(FIELD_BITS);
+        let mut digest = hash_256s_node_at(
+            &mut self.circuit,
+            domain(LEAF_LAYER),
+            &position,
+            [cmx, rho],
+            &BinaryWire::constant(true),
+        )?;
         for level in 0..DEPTH {
-            let direction = self.input();
+            let direction = core::mem::take(&mut position[level]);
+            let present = self.input();
+            // A right child always hashes both halves, even if a dishonest
+            // witness clears the presence flag. In bits, full = direction OR present.
+            let full = self.assign(
+                xor(direction.clone(), &present),
+                Some([direction.clone(), present]),
+            );
             let sibling: [Word; CV_WORDS] = array::from_fn(|_| self.input_word());
             let pairs: [(Word, Word); CV_WORDS] =
                 array::from_fn(|i| self.children(&direction, &digest[i], &sibling[i]));
             let (left, right): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
-            let block: Vec<_> = left.into_iter().chain(right).flatten().collect();
-            // Only the low bits of the level byte vary across parent tags.
-            const LEVEL_START: usize = LEVEL_BYTE * u8::BITS as usize;
-            const LEVEL_BITS: usize = DEPTH.ilog2() as usize;
-            const _: () = assert!(DEPTH.is_power_of_two());
-            digest = hash_256s_with_shared_rounds(
+            digest = hash_256s_node_at(
                 &mut self.circuit,
-                &node_tag(level),
-                &block,
-                LEVEL_START..LEVEL_START + LEVEL_BITS,
+                domain(level as u8),
+                &position,
+                [left.as_flattened(), right.as_flattened()],
+                &full,
             )?;
         }
         Ok(digest)
@@ -269,6 +284,8 @@ mod tests {
             siblings in any::<[[[u8; DIGEST_BYTES]; DEPTH]; NOTES]>(),
             positions in any::<[u32; NOTES]>(),
         ) {
+            // Always exercise a right child and a left child without a sibling.
+            let positions = [positions[0] | 1, positions[1] & !1];
             let paths: [_; NOTES] = array::from_fn(|note| RecoveryPath {
                 leaf: {
                     let mut encoded = [0; LEAF_FIELDS * FIELD_BYTES];
@@ -278,7 +295,10 @@ mod tests {
                     }
                     encoded
                 },
-                siblings: siblings[note],
+                siblings: array::from_fn(|level| {
+                    let right = positions[note] >> level & 1 != 0;
+                    (right || note == 0).then_some(siblings[note][level])
+                }),
                 position: positions[note],
             });
             let mut builder = Builder {
@@ -297,17 +317,44 @@ mod tests {
             let layout = circuit.aligned_projection().unwrap();
             prop_assert!(layout.grouped_blocks >= NOTES * DEPTH);
             let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new() };
-            let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize));
+            let first_flag = LEAF_FIELDS * CANONICAL_BITS + u32::BITS as usize;
+            let path_bits = first_flag + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize);
+            let expected_inputs = NOTES * path_bits;
             prop_assert_eq!(circuit.input_count(), expected_inputs);
             let inputs = recipe.witness_inputs(&paths, &[], &[]).unwrap();
             let bits = circuit.evaluate(&inputs).unwrap();
+            // Bypass the encoder. A right child cannot drop its left sibling,
+            // and a missing right child's padding cannot influence the root.
+            let mut altered = inputs.clone();
+            altered[first_flag] = false;
+            let padding = path_bits + first_flag + 1;
+            for bit in &mut altered[padding..padding + DIGEST_BYTES * u8::BITS as usize] {
+                *bit = !*bit;
+            }
+            let altered_bits = circuit.evaluate(&altered).unwrap();
+            // Check every direction bit at both endpoints of the address space.
+            let mut endpoints = paths.clone();
+            endpoints[0].position = u32::MAX;
+            endpoints[1].position = 0;
+            endpoints[1].siblings = [None; DEPTH];
+            let endpoint_bits = circuit.evaluate(&recipe.witness_inputs(&endpoints, &[], &[]).unwrap()).unwrap();
+            for (path, slots) in endpoints.iter().zip(&root_slots) {
+                let actual: Vec<_> = slots.iter().take(DIGEST_BYTES * u8::BITS as usize).map(|&slot| endpoint_bits[slot]).collect();
+                let expected: Vec<_> = path.native_root().unwrap().into_iter().flat_map(byte_bits).collect();
+                prop_assert_eq!(actual, expected);
+            }
             for (path, slots) in paths.iter().zip(root_slots) {
+                prop_assert!(slots.iter().all(|&slot| bits[slot] == altered_bits[slot]));
                 let actual: Vec<_> = slots.iter().map(|&slot| bits[slot]).collect();
-                let mut expected: Vec<_> = path.native_root().into_iter().flat_map(byte_bits).collect();
+                let mut expected: Vec<_> = path.native_root().unwrap().into_iter().flat_map(byte_bits).collect();
                 expected.resize(ROOT_LIMBS * ROOT_LIMB_BITS, false);
                 prop_assert_eq!(actual, expected);
             }
             prop_assert!(circuit.evaluate(&inputs[..inputs.len() - 1]).is_err());
+            let mut invalid = paths.clone();
+            invalid[0].siblings[0] = None;
+            prop_assert!(invalid[0].native_root().is_none());
+            prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
 
             for coordinate in 0..LEAF_FIELDS {
                 let mut invalid = paths.clone();
