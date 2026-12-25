@@ -1,14 +1,21 @@
-//! Four independent BLAKE2s hashes per batch for the fixed opening work message.
-//! Each word holds four consecutive nonce lanes in a NEON register.
+//! Four independent BLAKE2s hashes per batch for the fixed opening and
+//! sumcheck work messages. Each word holds four consecutive nonce lanes in a
+//! NEON register.
+//!
+//! Every search returns the smallest valid nonce, as the scalar search does,
+//! including the search that splits the nonces across workers.
 
 #![allow(unsafe_code)]
 
 use core::arch::aarch64::{
-    uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u32, vgetq_lane_u32, vsetq_lane_u32, vshlq_n_u32,
+    uint32x4_t, vaddq_u32, vclzq_u32, vdupq_n_u32, veorq_u32, vgetq_lane_u32, vmaxvq_u32,
+    vreinterpretq_u16_u32, vreinterpretq_u32_u16, vrev32q_u16, vsetq_lane_u32, vshlq_n_u32,
     vsriq_n_u32,
 };
+use core::sync::atomic::{AtomicU64, Ordering};
 
-use super::WORK_DOMAIN;
+use super::{SUMCHECK_WORK_DOMAIN, WORK_DOMAIN};
+use crate::multicore::prelude::*;
 use crate::suite::PERSONAL;
 
 type Word = uint32x4_t;
@@ -55,8 +62,8 @@ fn mix(v: &mut [Word; 16], [a, b, c, d]: [usize; 4], x: Word, y: Word) {
     // SAFETY: the module requires the NEON target feature.
     unsafe {
         v[a] = vaddq_u32(vaddq_u32(v[a], v[b]), x);
-        let t = veorq_u32(v[d], v[a]);
-        v[d] = vsriq_n_u32::<16>(vshlq_n_u32::<16>(t), t);
+        // Swapping the halves of each word rotates it by sixteen bits.
+        v[d] = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(veorq_u32(v[d], v[a]))));
         v[c] = vaddq_u32(v[c], v[d]);
         let t = veorq_u32(v[b], v[c]);
         v[b] = vsriq_n_u32::<12>(vshlq_n_u32::<20>(t), t);
@@ -105,30 +112,34 @@ fn compress(h: &[Word; 8], m: &[Word; 16], bytes: u32, last: bool) -> [Word; 8] 
     core::array::from_fn(|i| unsafe { veorq_u32(h[i], veorq_u32(v[i], v[i + 8])) })
 }
 
+// Where a work message places its nonce, and which hash word is checked.
+#[derive(Clone, Copy)]
+enum Layout {
+    // 79 bytes precede the nonce. Leading zeros are counted in word 1.
+    Opening,
+    // 72 bytes precede the nonce. Leading zeros are counted in word 0.
+    Sumcheck,
+}
+
 struct Work {
     state: [Word; 8],
     block: [Word; 16],
+    layout: Layout,
 }
 
 impl Work {
-    fn new(digest: &[u8; 32], bits: u32) -> Self {
+    /// The work that follows `parts`, which fill the first block and start
+    /// the second. The nonce completes the message.
+    fn after(parts: &[&[u8]], layout: Layout) -> Self {
         // Sequential, unkeyed BLAKE2s-256 with the suite personalization.
         let mut h = IV;
         h[0] ^= 0x0101_0020;
         h[6] ^= u32::from_le_bytes(PERSONAL[..4].try_into().unwrap());
         h[7] ^= u32::from_le_bytes(PERSONAL[4..].try_into().unwrap());
 
-        // Same length-prefixed domain, digest and difficulty as work_seed.
-        const PREFIX_LEN: usize = 8 + WORK_DOMAIN.len() + 32 + 4;
-        const { assert!(PREFIX_LEN == 79) }; // batch() places the nonce at this offset.
         let mut bytes = [0u8; 128];
         let mut dst = &mut bytes[..];
-        for part in [
-            &(WORK_DOMAIN.len() as u64).to_le_bytes()[..],
-            WORK_DOMAIN.as_bytes(),
-            digest,
-            &bits.to_le_bytes(),
-        ] {
+        for part in parts {
             let (out, rest) = dst.split_at_mut(part.len());
             out.copy_from_slice(part);
             dst = rest;
@@ -142,44 +153,151 @@ impl Work {
         Self {
             state,
             block: words[16..].try_into().unwrap(),
+            layout,
         }
+    }
+
+    fn new(digest: &[u8; 32], bits: u32) -> Self {
+        // Same length-prefixed domain, digest and difficulty as work_seed.
+        const PREFIX_LEN: usize = 8 + WORK_DOMAIN.len() + 32 + 4;
+        const { assert!(PREFIX_LEN == 79) }; // batch() places the nonce at this offset.
+        Self::after(
+            &[
+                &(WORK_DOMAIN.len() as u64).to_le_bytes(),
+                WORK_DOMAIN.as_bytes(),
+                digest,
+                &bits.to_le_bytes(),
+            ],
+            Layout::Opening,
+        )
+    }
+
+    fn sumcheck(seed: &[u8; 32]) -> Self {
+        // Same length-prefixed domain and seed as the sumcheck work.
+        const PREFIX_LEN: usize = 8 + SUMCHECK_WORK_DOMAIN.len() + 32;
+        const { assert!(PREFIX_LEN == 72) }; // batch() places the nonce at this offset.
+        Self::after(
+            &[
+                &(SUMCHECK_WORK_DOMAIN.len() as u64).to_le_bytes(),
+                SUMCHECK_WORK_DOMAIN.as_bytes(),
+                seed,
+            ],
+            Layout::Sumcheck,
+        )
     }
 
     #[inline(always)]
     fn batch(&self, base: u64) -> [Word; 8] {
-        // The nonce starts at byte 15 of the last block, spanning words 3–5.
         let mut m = self.block;
         debug_assert_eq!(base % 4, 0);
-        // Aligned groups of four never carry into the second nonce byte.
         // SAFETY: NEON is enabled and each index is in 0..4.
-        unsafe {
+        let offsets = unsafe {
             let offsets = vsetq_lane_u32::<1>(1, splat(0));
             let offsets = vsetq_lane_u32::<2>(2, offsets);
-            let offsets = vsetq_lane_u32::<3>(3, offsets);
-            let nonces = vaddq_u32(splat(base as u32), offsets);
-            m[3] = veorq_u32(m[3], vshlq_n_u32::<24>(nonces));
+            vsetq_lane_u32::<3>(3, offsets)
+        };
+        // Aligned groups of four never carry out of the lowest nonce byte.
+        // SAFETY: the module requires the NEON target feature.
+        let nonces = unsafe { vaddq_u32(splat(base as u32), offsets) };
+        match self.layout {
+            Layout::Opening => {
+                // The nonce starts at byte 15 of the last block, spanning words 3–5.
+                // SAFETY: the module requires the NEON target feature.
+                m[3] = unsafe { veorq_u32(m[3], vshlq_n_u32::<24>(nonces)) };
+                m[4] = splat((base >> 8) as u32);
+                m[5] = splat((base >> 40) as u32);
+                compress(&self.state, &m, 87, true)
+            }
+            Layout::Sumcheck => {
+                // The nonce fills words 2 and 3 of the last block.
+                m[2] = nonces;
+                m[3] = splat((base >> 32) as u32);
+                compress(&self.state, &m, 80, true)
+            }
         }
-        m[4] = splat((base >> 8) as u32);
-        m[5] = splat((base >> 40) as u32);
-        compress(&self.state, &m, 87, true)
+    }
+
+    /// The first valid nonce in the groups of four from `start` through
+    /// `last`, both multiples of four. A search stops early once `bound`
+    /// holds a nonce below the group it has reached.
+    fn search(&self, start: u64, last: u64, bits: u32, bound: Option<&AtomicU64>) -> Option<u64> {
+        debug_assert!((1..=32).contains(&bits));
+        let word = match self.layout {
+            Layout::Opening => 1,
+            Layout::Sumcheck => 0,
+        };
+        let mut base = start;
+        let mut group = 0u32;
+        loop {
+            if let Some(best) = bound
+                && group.is_multiple_of(64)
+                && base >= best.load(Ordering::Relaxed)
+            {
+                return None;
+            }
+            let hash = self.batch(base)[word];
+            // Most groups hold no valid nonce. Test all four lanes at once.
+            // SAFETY: the module requires the NEON target feature.
+            if unsafe { vmaxvq_u32(vclzq_u32(hash)) } >= bits {
+                let lane = lanes(hash).iter().position(|x| x.leading_zeros() >= bits);
+                return lane.map(|i| base + i as u64);
+            }
+            if base == last {
+                return None;
+            }
+            base += 4;
+            group = group.wrapping_add(1);
+        }
+    }
+
+    /// Split the nonces across the workers in windows of fixed chunks. Each
+    /// window finishes before its smallest valid nonce is read.
+    fn search_across_workers(&self, bits: u32, threads: usize) -> Option<u64> {
+        // A chunk of 4,096 nonces outlasts the cost of scheduling it, and a
+        // window of them bounds the work past the first valid nonce.
+        const CHUNK: u64 = 4_096;
+        let chunks = threads as u64 * 2;
+        let mut window = 0u64;
+        loop {
+            let best = AtomicU64::new(u64::MAX);
+            (0..chunks).into_par_iter().for_each(|chunk| {
+                // The last window can run past the final group of four.
+                let Some(start) = window.checked_add(chunk * CHUNK) else {
+                    return;
+                };
+                let last = start.saturating_add(CHUNK - 4).min(LAST_GROUP);
+                if let Some(found) = self.search(start, last, bits, Some(&best)) {
+                    best.fetch_min(found, Ordering::Relaxed);
+                }
+            });
+            match best.load(Ordering::Relaxed) {
+                u64::MAX => window = window.checked_add(chunks * CHUNK)?,
+                found => return Some(found),
+            }
+        }
     }
 }
 
+// The final aligned group of four nonces.
+const LAST_GROUP: u64 = u64::MAX - 3;
+
+// Smaller searches finish before the workers could share them.
+const PARALLEL_BITS: u32 = 17;
+
 pub(super) fn first_nonce(digest: &[u8; 32], bits: u32) -> Option<u64> {
-    debug_assert!(bits <= 32);
+    // For up to 32 leading zeros in the little-endian u64, only word 1 matters.
+    debug_assert!((1..=32).contains(&bits));
     let work = Work::new(digest, bits);
-    let mut base = 0;
-    loop {
-        // For up to 32 leading zeros in the little-endian u64, only word 1 matters.
-        let hashes = work.batch(base);
-        if let Some(i) = lanes(hashes[1])
-            .iter()
-            .position(|x| x.leading_zeros() >= bits)
-        {
-            return Some(base + i as u64);
-        }
-        base = base.checked_add(4)?;
+    let threads = crate::multicore::current_num_threads();
+    if bits >= PARALLEL_BITS && threads > 1 {
+        return work.search_across_workers(bits, threads);
     }
+    work.search(0, LAST_GROUP, bits, None)
+}
+
+/// The first nonce for the sumcheck work of `proof::reductions::sumcheck::grind`.
+pub(crate) fn first_sumcheck_nonce(seed: &[u8; 32], bits: u32) -> Option<u64> {
+    Work::sumcheck(seed).search(0, LAST_GROUP, bits, None)
 }
 
 #[cfg(test)]
@@ -221,10 +339,75 @@ mod tests {
 
     #[test]
     fn batched_search_returns_the_first_valid_nonce() {
-        for (digest, bits) in [([0; 32], 12), ([0xff; 32], 13), ([42; 32], 18)] {
+        for (digest, bits) in [
+            ([0; 32], 12),
+            ([0xff; 32], 13),
+            ([42; 32], 16),
+            ([7; 32], 17),
+            ([42; 32], 18),
+            ([99; 32], 18),
+        ] {
             let seed = Blake2sTranscript::work_seed(&digest, bits);
             let expected = (0..=u64::MAX).find(|&n| Blake2sTranscript::valid_work(&seed, n, bits));
             assert_eq!(first_nonce(&digest, bits), expected);
+            let work = Work::new(&digest, bits);
+            assert_eq!(work.search(0, LAST_GROUP, bits, None), expected);
+            // Search across workers whatever the bits and the thread count.
+            for threads in [1, 2, 3, 8] {
+                assert_eq!(work.search_across_workers(bits, threads), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn search_covers_its_last_group_and_no_more() {
+        let digest = [5; 32];
+        let bits = 12;
+        let work = Work::new(&digest, bits);
+        let first = work.search(0, LAST_GROUP, bits, None).unwrap();
+        let group = first / 4 * 4;
+        assert_eq!(work.search(group, group, bits, None), Some(first));
+        if group > 0 {
+            assert_eq!(work.search(0, group - 4, bits, None), None);
+        }
+        // The final group of the nonce space ends the search without overflow.
+        let seed = Blake2sTranscript::work_seed(&digest, bits);
+        let expected =
+            (LAST_GROUP..=u64::MAX).find(|&n| Blake2sTranscript::valid_work(&seed, n, bits));
+        assert_eq!(work.search(LAST_GROUP, LAST_GROUP, bits, None), expected);
+    }
+
+    #[test]
+    fn sumcheck_lanes_match_the_full_library_hash_across_nonce_carries() {
+        let seed = core::array::from_fn(|i| (i * 17) as u8);
+        let mut hasher = crate::suite::domain(SUMCHECK_WORK_DOMAIN);
+        hasher.update(&seed);
+        let work = Work::sumcheck(&seed);
+        for base in [0, 4, 252, 256, (1 << 32) - 4, 1 << 32, u64::MAX - 3] {
+            let hashes = work.batch(base).map(lanes);
+            for lane in 0..4 {
+                let nonce = base + lane as u64;
+                let expected = hasher.clone().update(&nonce.to_le_bytes()).finalize();
+                let actual = hashes.map(|word| word[lane].to_le_bytes());
+                assert_eq!(actual.as_flattened(), expected.as_bytes(), "nonce {nonce}");
+            }
+        }
+    }
+
+    #[test]
+    fn sumcheck_search_returns_the_first_valid_nonce() {
+        for seed in [
+            [0u8; 32],
+            [0x5a; 32],
+            core::array::from_fn(|i| (i * 17) as u8),
+        ] {
+            let mut work = crate::suite::domain(SUMCHECK_WORK_DOMAIN);
+            work.update(&seed);
+            let expected = (0u64..).find(|&n| {
+                let digest = work.clone().update(&n.to_le_bytes()).finalize();
+                u32::from_le_bytes(digest.as_bytes()[..4].try_into().unwrap()).leading_zeros() >= 10
+            });
+            assert_eq!(first_sumcheck_nonce(&seed, 10), expected);
         }
     }
 }
