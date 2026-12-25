@@ -16,7 +16,7 @@ use super::layout::CellAddress;
 use crate::transcript::BufferedHasher;
 
 mod evaluation;
-// The verifier's, so only `std` builds have it.
+// Only `std` builds hold circuits as blocks.
 #[cfg(feature = "std")]
 pub(crate) mod projection;
 mod span;
@@ -1321,18 +1321,16 @@ impl BinaryCircuitBuilder {
     ///
     /// Computes `linear XOR (a AND b)` without committing the resulting bit.
     /// Consume it in a subsequent gate. Use [`Self::assign`] before binding it.
-    /// This opts the circuit into an experimental proof format. The full key
-    /// checks every gate. [`HinokiKey::into_verifier`] can share work across
-    /// aligned groups of depth-one products. Nested products always use the
-    /// dense verifier and fail key generation if alignment is required.
+    /// This opts the circuit into an experimental proof format. Proving and
+    /// verifying share work across aligned groups of depth-one products.
+    /// Nested products always use the full gate tables and fail key generation
+    /// if alignment is required.
     /// [`Self::build`] returns an error if no gate follows the last temporary.
     /// Key generation refuses more than 169 nested levels when indexed lookup
     /// tables give the opening its compact work nonces.
     ///
     /// Requires the `unstable-temporary-products` feature, so that no circuit
     /// adopts this layer unless its crate opts in.
-    ///
-    /// [`HinokiKey::into_verifier`]: crate::HinokiKey::into_verifier
     #[cfg(any(test, feature = "unstable-temporary-products"))]
     pub fn transient(
         &mut self,
