@@ -5,36 +5,38 @@ use core::fmt;
 
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::DIGEST_WORDS;
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+use crate::backend::pasta_curves::pallas::Base as Fp;
 use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue};
 
+use self::statement::KeySwitchValidity;
 use super::{
-    super::{
-        BALANCE_ROW, Fp, Instance, JoinSplitWitness, ROOT_LIMBS, SIGHASH_BYTES,
-        key_switch_validity::KeySwitchValidity, primary_len, row_log,
+    super::ironwood_join_split::{
+        BALANCE_ROW, Instance, JoinSplitWitness, SIGHASH_BYTES, primary_len,
+        proof::{
+            PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_refs, layout::Layout,
+            paths, preimages, shape_columns,
+        },
+        row_log,
+        tree::ROOT_LIMBS,
     },
-    PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_refs,
-    layout::Layout,
-    paths, preimages, shape_columns,
-};
-use crate::{
-    Proof,
+    authorization::{KeySwitchAuthKey, KeySwitchAuthProof},
     hardware_wallet::{
         KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, KeyCommitment, KeyCommitmentExtra,
         KeyCommitmentTrapdoor, commitment_preimage,
     },
-    recovery::key_switch::{
-        authorization::{KeySwitchAuthKey, KeySwitchAuthProof},
-        statement::commitment_words,
-    },
+    statement::commitment_words,
 };
+use crate::Proof;
+
+mod statement;
 
 /// Separates this statement's transcripts from the JoinSplit's and the key switch
 /// authorization's. Not assigned yet.
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-key-switch-validity/native-pallas/v1";
 
-/// Pins what [`super::pinned_digest`] pins, for the validity statement.
+/// Pins what [`super::statement::KEY_DIGEST`] pins, for the validity statement.
 const KEY_DIGEST: &[u8] =
-    include_bytes!("../../../../../circuit_data/circuit_description_ironwood_key_switch_validity");
+    include_bytes!("../../../../circuit_data/circuit_description_ironwood_key_switch_validity");
 
 /// The notes and public values of a key switch's JoinSplits.
 type Witness = JoinSplitWitness<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>;
@@ -205,7 +207,9 @@ mod tests {
     use std::fs;
 
     use super::{
-        super::super::{NULLIFIER_ROW, OutputNote, PRIMARY_COLUMN, SIGHASH_COLUMN, Scalar},
+        super::super::ironwood_join_split::{
+            NULLIFIER_ROW, OutputNote, PRIMARY_COLUMN, SIGHASH_COLUMN,
+        },
         *,
     };
     #[cfg(feature = "test-rigidity")]
@@ -219,6 +223,7 @@ mod tests {
                 dev::{FailureLocation, MockProver, VerifyFailure},
                 plonk::Any,
             },
+            pasta_curves::pallas::Scalar,
         },
         hardware_wallet::{KEY_COMMITMENT_EXTRA_BYTES, TrapdoorSecret},
         keys::{FullViewingKey, SpendingKey},
@@ -239,15 +244,17 @@ mod tests {
         (extra, trapdoor)
     }
 
-    /// Spends one of the wallet's external notes, with dummies in the other inputs. The
-    /// internal incoming viewing key hashes the bytes of `ak`, `nk` and `rivk_ext`, so a
-    /// second encoding of one of them changes it, and no input here is under it.
-    fn external_spend(wallet: &mut Wallet) -> Witness {
+    /// Spends one of the wallet's external notes, with dummies in the other inputs, and
+    /// returns the notes that it spends. The internal incoming viewing key hashes the
+    /// bytes of `ak`, `nk` and `rivk_ext`, so a second encoding of one of them changes it,
+    /// and no input here is under it.
+    fn external_spend(wallet: &mut Wallet) -> (Witness, [Note; KEY_SWITCH_INPUTS]) {
         let inputs = core::array::from_fn(|index| match index {
             0 => wallet.input(0),
             _ => Witness::dummy_input(&wallet.fvk, &mut wallet.rng),
         });
-        wallet.spend(inputs, 1).unwrap()
+        let notes = inputs.each_ref().map(|(note, _)| *note);
+        (wallet.spend(inputs, 1).unwrap(), notes)
     }
 
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write a new digest.
@@ -496,7 +503,7 @@ mod tests {
         // key. In a spend of external notes only the range check of `rivk_ext` can then
         // reject a commitment to those bytes.
         let mut wallet = Wallet::new();
-        let witness = external_spend(&mut wallet);
+        let (witness, _) = external_spend(&mut wallet);
         let mut changed = Honest::spending(&wallet, &witness);
         changed.mock().assert_satisfied();
         let preimage = changed.preimages.last_mut().unwrap();
@@ -529,7 +536,7 @@ mod tests {
         // incoming viewing key, which hashes the other 255 bits. In a spend of external
         // notes only the range check of `ak` can then reject it.
         let mut wallet = Wallet::new();
-        let witness = external_spend(&mut wallet);
+        let (witness, _) = external_spend(&mut wallet);
         let mut changed = Honest::spending(&wallet, &witness);
         changed.mock().assert_satisfied();
 
@@ -549,7 +556,7 @@ mod tests {
         // second nullifier. With those nullifiers in public, and outputs that take them
         // as `rho`, only the range check of `nk` can reject a spend of external notes.
         let mut wallet = Wallet::new();
-        let witness = external_spend(&mut wallet);
+        let (witness, spent) = external_spend(&mut wallet);
         let mut changed = Honest::spending(&wallet, &witness);
         changed.mock().assert_satisfied();
 
@@ -564,11 +571,7 @@ mod tests {
         changed.circuit.keys = Value::known([keys[0], keys[1], keys[2]]);
         changed.commitment = hash(preimage);
 
-        let (inputs, _) = witness.notes();
-        let nullifiers = inputs.each_ref().map(|input| {
-            let note = preimages::known(input.note.as_ref()).unwrap();
-            note.nullifier(&wrapped)
-        });
+        let nullifiers = spent.map(|note| note.nullifier(&wrapped));
         let outputs: [Note; KEY_SWITCH_OUTPUTS] = core::array::from_fn(|index| {
             let output = &witness.output_notes()[index];
             let rho = Rho::from_nf_old(nullifiers[index]);
