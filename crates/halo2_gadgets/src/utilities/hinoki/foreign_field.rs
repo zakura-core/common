@@ -448,7 +448,7 @@ impl ForeignFieldConfig {
     /// `7 2^205 + 2^193` in absolute value, which bounds the carries by `2^72`.
     pub fn constrain(
         &self,
-        mut layouter: impl Layouter<pallas::Base>,
+        layouter: impl Layouter<pallas::Base>,
         products: &[(i64, &ForeignValue, &ForeignValue)],
         terms: &[(i64, &ForeignValue)],
         constant: i64,
@@ -510,7 +510,20 @@ impl ForeignFieldConfig {
                 [first, second].map(|carry| field(&(carry + &offset))),
             )
         });
+        self.assign(layouter, products, terms, constant, &witness)
+    }
 
+    /// Lay out a congruence with the limbs of the quotient and the carries that the
+    /// prover gives. [`Self::constrain`] bounds the coefficients, and gives the witness
+    /// of a congruence that holds.
+    fn assign(
+        &self,
+        mut layouter: impl Layouter<pallas::Base>,
+        products: &[(i64, &ForeignValue, &ForeignValue)],
+        terms: &[(i64, &ForeignValue)],
+        constant: i64,
+        witness: &Value<([pallas::Base; LIMBS], [pallas::Base; 2])>,
+    ) -> Result<(), Error> {
         let [a, b, c] = self.limbs;
         let (quotient, carries) = layouter.assign_region(
             || "foreign quotient",
@@ -630,6 +643,8 @@ mod tests {
         final_log: 0,
     };
     const BOUND_REGION: &str = "bound value";
+    /// What Hinoki's prover answers for a cell that does not fit its column.
+    const TOO_WIDE: &str = "Pallas witness exceeds its packed width";
 
     /// The order of the base field of Jubjub.
     fn modulus() -> BigUint {
@@ -640,6 +655,43 @@ mod tests {
         .unwrap()
     }
 
+    /// The order of the Pallas base field.
+    fn order() -> BigUint {
+        natural(&-pallas::Base::ONE) + 1u8
+    }
+
+    /// What a prover can witness that the gate accepts, and that the width of a column
+    /// alone refuses.
+    #[derive(Clone, Copy, Debug)]
+    enum Forged {
+        /// The last `x`, with 2^68 moved from the next limb into this one.
+        Limb(usize),
+        /// A value that is not a multiple of the modulus, as one, with a quotient of 272
+        /// bits.
+        Quotient,
+        /// The modulus, as non-zero, with carries that hold modulo `p` alone.
+        Carries,
+    }
+
+    /// The quotient of a congruence as a prover picked it, with the carries that satisfy
+    /// the gate for it modulo `p`.
+    fn solve(
+        config: &ForeignFieldConfig,
+        congruence: &Congruence<BigInt>,
+    ) -> ([pallas::Base; LIMBS], [pallas::Base; 2]) {
+        let [_, low, high] = congruence.differences(&config.integers);
+        let half = field(&(BigInt::from(1) << (2 * LIMB_BITS)))
+            .invert()
+            .unwrap();
+        let offset = pallas::Base::from_u128(1 << (CARRY_BITS - 1));
+        let first = field(&low) * half;
+        let second = (field(&high) + first) * half;
+        (
+            congruence.quotient.each_ref().map(field),
+            [first + offset, second + offset],
+        )
+    }
+
     /// `rounds` times: `x <- x x + 2 x y - y`, from a fixed `x` and a `y` that a binary
     /// circuit binds. The last `x` is public, limb by limb.
     #[derive(Clone)]
@@ -648,6 +700,7 @@ mod tests {
         known: bool,
         /// The multiples of the modulus that the prover adds to the last `x`.
         excess: u8,
+        forged: Option<Forged>,
     }
 
     impl Squares {
@@ -670,6 +723,14 @@ mod tests {
                 x = self.step(round, &x, &y);
             }
             limb_elements(&x).to_vec()
+        }
+
+        fn known<T>(&self, value: T) -> Value<T> {
+            if self.known {
+                Value::known(value)
+            } else {
+                Value::unknown()
+            }
         }
     }
 
@@ -696,15 +757,9 @@ mod tests {
             mut layouter: impl Layouter<pallas::Base>,
         ) -> Result<(), Error> {
             let [x, y] = Self::start();
-            let known = |value: BigUint| {
-                if self.known {
-                    Value::known(value)
-                } else {
-                    Value::unknown()
-                }
-            };
             let mut x = config.constant(layouter.namespace(|| "x"), &x)?;
-            let y = config.witness_bound(layouter.namespace(|| "y"), BOUND_REGION, known(y))?;
+            let y =
+                config.witness_bound(layouter.namespace(|| "y"), BOUND_REGION, self.known(y))?;
             for round in 0..self.rounds {
                 let next = x
                     .integer()
@@ -723,7 +778,62 @@ mod tests {
             for (row, limb) in x.limbs().iter().enumerate() {
                 layouter.constrain_instance(limb.cell(), instance, row)?;
             }
-            Ok(())
+            let offset = BigUint::from(1u8) << QUOTIENT_OFFSET_BITS;
+            match self.forged {
+                None => Ok(()),
+                Some(Forged::Limb(limb)) => {
+                    let limbs = x.integer().map(|x| {
+                        let mut limbs = limb_elements(&x);
+                        limbs[limb] += field(&(BigInt::from(1) << LIMB_BITS));
+                        limbs[limb + 1] -= pallas::Base::ONE;
+                        limbs
+                    });
+                    let [a, b, c] = config.limbs;
+                    let moved = layouter.assign_region(
+                        || "moved",
+                        |mut region| {
+                            let columns = [a, b, c, config.top];
+                            ForeignFieldConfig::witness_limbs(&mut region, columns, &limbs)
+                        },
+                    )?;
+                    config.congruent(layouter.namespace(|| "moved"), &ForeignValue(moved), &x)
+                }
+                Some(Forged::Quotient) => {
+                    // `a + p 2^272` is a multiple of the modulus, and `a` is not.
+                    let lift = order() << (LIMBS * LIMB_BITS);
+                    let a = modulus() - &lift % modulus();
+                    let congruence = Congruence {
+                        products: vec![],
+                        terms: vec![(1.into(), split(&a))],
+                        constant: 0.into(),
+                        quotient: split(&(offset + (&a + lift) / modulus())),
+                    };
+                    let witness = solve(&config, &congruence);
+                    // The carries fit, so that the last limb of the quotient alone does not.
+                    assert!(
+                        witness
+                            .1
+                            .iter()
+                            .all(|c| natural(c).bits() <= CARRY_BITS as u64)
+                    );
+                    let a = config.witness(layouter.namespace(|| "a"), self.known(a))?;
+                    config.assign(layouter, &[], &[(1, &a)], 0, &self.known(witness))
+                }
+                Some(Forged::Carries) => {
+                    let inverse = modulus().modinv(&order()).unwrap();
+                    let congruence = Congruence {
+                        products: vec![(1.into(), [split(&modulus()), split(&inverse)])],
+                        terms: vec![],
+                        constant: (-1).into(),
+                        quotient: split(&offset),
+                    };
+                    let witness = self.known(solve(&config, &congruence));
+                    let m = config.constant(layouter.namespace(|| "modulus"), &modulus())?;
+                    let inverse =
+                        config.witness(layouter.namespace(|| "inverse"), self.known(inverse))?;
+                    config.assign(layouter, &[(1, &m, &inverse)], &[], -1, &witness)
+                }
+            }
         }
     }
 
@@ -740,6 +850,7 @@ mod tests {
             rounds: 5,
             known: true,
             excess: 0,
+            forged: None,
         };
         let prover = MockProver::run(8, &circuit, vec![circuit.result()]).unwrap();
         prover.assert_satisfied();
@@ -758,6 +869,7 @@ mod tests {
             rounds: 2,
             known: true,
             excess: 0,
+            forged: None,
         };
         let run = || MockProver::run(8, &circuit, vec![circuit.result()]).unwrap();
         let (prover, sites) = rigidity::sites(run);
@@ -770,8 +882,8 @@ mod tests {
         }
     }
 
-    /// Prove with Hinoki and verify. `None` if there is no proof.
-    fn proves(circuit: &Squares, instance: &[pallas::Base]) -> Option<bool> {
+    /// Prove with Hinoki and verify, or why there is no proof.
+    fn proves(circuit: &Squares, instance: &[pallas::Base]) -> Result<bool, String> {
         let mut bound = Vec::new();
         CircuitLayout::from_circuit(ROW_LOG, circuit, |_, name, cell| {
             if name == BOUND_REGION {
@@ -796,10 +908,8 @@ mod tests {
         .unwrap();
         let [_, y] = Squares::start();
         let inputs: Vec<_> = (0..VALUE_BITS as u64).map(|bit| y.bit(bit)).collect();
-        let proof = key
-            .prove_circuit_with_binary(circuit, &[instance], &inputs)
-            .ok()?;
-        Some(key.verify(&[instance], &proof))
+        let proof = key.prove_circuit_with_binary(circuit, &[instance], &inputs)?;
+        Ok(key.verify(&[instance], &proof))
     }
 
     #[test]
@@ -808,12 +918,13 @@ mod tests {
             rounds: 8,
             known: true,
             excess: 0,
+            forged: None,
         };
         let instance = circuit.result();
-        assert_eq!(proves(&circuit, &instance), Some(true));
+        assert_eq!(proves(&circuit, &instance), Ok(true));
         let mut wrong = instance.clone();
         wrong[0] += pallas::Base::ONE;
-        assert_ne!(proves(&circuit, &wrong), Some(true));
+        assert_ne!(proves(&circuit, &wrong), Ok(true));
     }
 
     /// The relation of Halo 2 holds for a value of 256 bits, and [`MockProver`] accepts
@@ -824,10 +935,52 @@ mod tests {
             rounds: 8,
             known: true,
             excess: 2,
+            forged: None,
         };
         let instance = circuit.result();
         let prover = MockProver::run(8, &circuit, vec![instance.clone()]).unwrap();
         prover.assert_satisfied();
-        assert_ne!(proves(&circuit, &instance), Some(true));
+        assert_eq!(proves(&circuit, &instance), Err(TOO_WIDE.into()));
+    }
+
+    /// Checks that the relation of Halo 2 holds for what a prover forged, so that
+    /// [`MockProver`] accepts it, and that Hinoki refuses it for a width.
+    fn only_a_width_refuses(forged: Forged) {
+        let circuit = Squares {
+            rounds: 1,
+            known: true,
+            excess: 0,
+            forged: Some(forged),
+        };
+        let instance = circuit.result();
+        let prover = MockProver::run(8, &circuit, vec![instance.clone()]).unwrap();
+        prover.assert_satisfied();
+        assert_eq!(
+            proves(&circuit, &instance),
+            Err(TOO_WIDE.into()),
+            "{forged:?}"
+        );
+    }
+
+    /// The limbs of a value and of a quotient share three columns of 68 bits. With 2^68
+    /// moved down a limb, a value is the same integer and its limb has 69 bits.
+    #[test]
+    fn hinoki_rejects_a_limb_of_69_bits() {
+        for limb in 0..LIMBS - 1 {
+            only_a_width_refuses(Forged::Limb(limb));
+        }
+    }
+
+    /// A congruence holds modulo `p 2^272`. A quotient past its 259 bits makes up the
+    /// difference for a value that is not a multiple of the modulus.
+    #[test]
+    fn hinoki_rejects_a_quotient_of_272_bits() {
+        only_a_width_refuses(Forged::Quotient);
+    }
+
+    /// With carries of any size, a congruence holds modulo `p` alone, as `m / m = 1` does.
+    #[test]
+    fn hinoki_rejects_carries_wider_than_their_column() {
+        only_a_width_refuses(Forged::Carries);
     }
 }

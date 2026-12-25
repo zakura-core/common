@@ -56,12 +56,15 @@ pub(crate) fn output_rho(pool: Pool, nullifier: &[u8; FIELD_BYTES]) -> Option<Rh
     Rho::from_bytes(&rho.to_repr()).into_option()
 }
 
-/// [`integer`] over binary wires, from the bits of the nullifier.
+/// [`integer`] over binary wires, from the 256 bits of the nullifier.
 pub(crate) fn binary_integer(
     circuit: &mut BinaryCircuitBuilder,
     pool: Pool,
     nullifier: &[BinaryWire],
 ) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
+    if nullifier.len() != FIELD_BYTES * BYTE_BITS {
+        return Err("a nullifier has 256 bits");
+    }
     let mut message = constants(pool.name().as_bytes());
     message.resize(POOL_BYTES * BYTE_BITS, BinaryWire::constant(false));
     message.extend_from_slice(nullifier);
@@ -79,4 +82,31 @@ pub(crate) fn map(
     let u = reduction.reduce::<Fp>(layouter.namespace(|| "output rho hash"), integer)?;
     let u = reduction.base_from_words(layouter.namespace(|| "output rho hash"), &u)?;
     swu.map_to_twist(layouter.namespace(|| "output rho"), &u)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hash takes the name of the pool as the specification writes it, with zero
+    /// bytes up to eight, and then the nullifier. The domain of the hash still stands for
+    /// a ZIP number, so this checks what is hashed and pins no digest.
+    #[test]
+    fn the_hash_takes_the_name_of_the_pool() {
+        let nullifier = [7; FIELD_BYTES];
+        for (pool, name) in [(Pool::Orchard, b"Orchard\0"), (Pool::Sapling, b"Sapling\0")] {
+            let message = [&name[..], &nullifier].concat();
+            assert_eq!(
+                integer(pool, &nullifier),
+                integers(DOMAIN, CURVE_ID, &message).unwrap()[0]
+            );
+        }
+    }
+
+    #[test]
+    fn the_binary_hash_takes_a_whole_nullifier() {
+        let mut circuit = BinaryCircuitBuilder::new();
+        let short = vec![BinaryWire::constant(false); (FIELD_BYTES - 1) * BYTE_BITS];
+        assert!(binary_integer(&mut circuit, Pool::Orchard, &short).is_err());
+    }
 }

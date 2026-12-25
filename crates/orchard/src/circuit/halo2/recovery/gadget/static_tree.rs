@@ -117,8 +117,12 @@ pub(crate) struct StaticPath {
 
 impl StaticPath {
     /// The root that the path computes in the tree of `pool`. There is none if a right child
-    /// has no sibling.
+    /// has no sibling, or if the position is past the leaves that the tree can hold. The
+    /// circuit reads [`DEPTH`] bits of a position.
     pub(crate) fn root(&self, pool: Pool) -> Option<Digest> {
+        if u64::from(self.position) >> DEPTH != 0 {
+            return None;
+        }
         let mut digest = self.leaf.digest(pool, self.position);
         for (level, sibling) in self.siblings.iter().enumerate() {
             let (left, right) = if self.position >> level & 1 == 0 {
@@ -255,6 +259,9 @@ mod tests {
             assert_eq!(path.root(Pool::Orchard).is_none(), position & 1 == 1);
         }
         assert!(tree.path(LEAVES.into()).is_none());
+        let mut path = tree.path(0).unwrap();
+        path.position = 1 << DEPTH;
+        assert!(path.root(Pool::Orchard).is_none());
         assert!(StaticTree::build(Pool::Orchard, Vec::new()).is_none());
     }
 }

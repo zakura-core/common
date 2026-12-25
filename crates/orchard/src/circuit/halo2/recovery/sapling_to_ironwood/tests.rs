@@ -1,10 +1,12 @@
 //! Checks of the SaplingToIronwood circuit and of its proof.
 
 use jubjub::Fr;
-use sapling::keys::{ExpandedSpendingKey, NullifierDerivingKey};
+use sapling::keys::{ExpandedSpendingKey, FullViewingKey, NullifierDerivingKey};
 use zip32::ChildIndex;
 
 use crate::backend::ff::{Field, PrimeField};
+#[cfg(feature = "test-rigidity")]
+use crate::backend::halo2_gadgets::utilities::hinoki::{blake2b::DIGEST_WORDS, rigidity};
 use crate::backend::halo2_proofs::{circuit::Value, dev::MockProver, plonk::Circuit};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::hardware_wallet::KEY_BYTES;
@@ -25,8 +27,8 @@ use super::{
     native::SpendAuthority,
     proof::SaplingRecoveryKey,
     testing::{
-        FIXTURE_INPUTS, FIXTURE_OUTPUTS, child_keys, fixture, fixture_with, parent, recover, sent,
-        spending_key_keys,
+        FIXTURE_INPUTS, FIXTURE_OUTPUTS, child_keys, fixture, fixture_with, parent, recipient,
+        recover, sent, spending_key_keys,
     },
 };
 
@@ -50,6 +52,35 @@ fn proves(circuit: &SaplingToIronwood, instance: &Instance) -> bool {
 fn proves_with(key: &SaplingRecoveryKey, circuit: &SaplingToIronwood, instance: &Instance) -> bool {
     key.prove(circuit, instance)
         .is_ok_and(|proof| key.decode_and_verify(&instance.to_halo2_instance(), &proof.to_bytes()))
+}
+
+/// Whether Hinoki proves the witness under `key` with `bits` as the witness of the binary
+/// relation, and the proof verifies.
+fn proves_with_bits(
+    key: &SaplingRecoveryKey,
+    circuit: &SaplingToIronwood,
+    instance: &Instance,
+    bits: &[bool],
+) -> bool {
+    let public = instance.to_halo2_instance();
+    let columns = instance_refs(&public);
+    key.key
+        .prove_circuit_with_binary(circuit, &columns, bits)
+        .is_ok_and(|proof| key.key.verify(&columns, &proof))
+}
+
+/// Whether the Pallas relation refuses another value for the `nth` assignment named
+/// `site`, in the order that `rigidity` counts.
+#[cfg(feature = "test-rigidity")]
+fn pallas_refuses_a_lie(site: &str, nth: usize) -> bool {
+    let (circuit, instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let run = || MockProver::run(row_log(NOTES), &circuit, instance.to_halo2_instance()).unwrap();
+    let (_, sites) = rigidity::sites(run);
+    let named = sites.iter().enumerate().filter(|(_, name)| *name == site);
+    let (assignment, _) = named.clone().nth(nth).expect("the site is assigned");
+    let (prover, lie) = rigidity::lie(assignment, run);
+    assert!(lie.is_some());
+    prover.verify().is_err()
 }
 
 #[test]
@@ -137,7 +168,30 @@ fn recovers_sapling_notes_under_a_spending_key() {
         |_| {},
         |_| {},
     );
-    assert!(proves(&circuit, &instance));
+    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    assert!(proves_with(&key, &circuit, &instance));
+
+    // A spending key adds nothing of a parent's to the hash: with a parent's `ask` of
+    // one in the witness, after the flag, the selector and the spending key, the key is
+    // the same.
+    let mut bits = key.witness_bits(&circuit).unwrap();
+    bits[2 + KEY_BYTES * 8] = true;
+    assert!(proves_with_bits(&key, &circuit, &instance, &bits));
+}
+
+#[cfg(feature = "test-rigidity")]
+#[test]
+fn a_scalar_is_the_reduction_of_its_hash() {
+    // The binary relation takes its scalars from the words that follow each hash. The
+    // first are those of `ask`, after the eight words of its hash.
+    assert!(pallas_refuses_a_lie("bound word", DIGEST_WORDS));
+}
+
+#[cfg(feature = "test-rigidity")]
+#[test]
+fn the_conditions_of_the_binary_relation_have_to_hold() {
+    // The binary relation binds one cell to the conjunction of its conditions.
+    assert!(pallas_refuses_a_lie("hold", 0));
 }
 
 #[test]
@@ -199,6 +253,51 @@ fn only_a_zero_value_input_can_omit_membership() {
         );
         assert_eq!(proves(&circuit, &instance), accepted, "{values:?}");
     }
+}
+
+#[test]
+fn an_input_without_a_value_has_no_sapling_nullifier() {
+    // The second note has no value. It is sent to the prover's `ak` with the `nk` of
+    // another key, and its path does not reach the anchor.
+    let mut keys = child_keys();
+    let mut expsk = parent().derive_child(ChildIndex::hardened(5)).expsk;
+    expsk.nsk = ExpandedSpendingKey::from_spending_key(&[3; KEY_BYTES]).nsk;
+    keys.recipients[1] = recipient(&FullViewingKey::from_expanded_spending_key(&expsk).vk);
+    let values = [FIXTURE_INPUTS[0], 0];
+    let [_, note] = sent(&keys, values);
+    let (circuit, mut instance) = fixture_with(
+        keys,
+        values,
+        FIXTURE_OUTPUTS,
+        |_| {},
+        |inputs| inputs[1].path.siblings[1].as_mut().unwrap()[0] ^= 1,
+    );
+    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    assert!(proves_with(&key, &circuit, &instance));
+
+    // Under `PRF^nfSapling`, its nullifier would be the one that Sapling gives the note
+    // under the other key. The prover claims that one, and the output that goes with it.
+    let inputs = circuit
+        .inputs
+        .each_ref()
+        .map(|input| known(input.as_ref()).unwrap().0.clone());
+    let mut opened = known(circuit.inputs[1].as_ref()).unwrap().1.clone();
+    let position = u64::from(inputs[1].path.position);
+    let sapling = note.note.nf(&NullifierDerivingKey(note.nk), position).0;
+    assert_ne!(opened.nullifier, sapling);
+    opened.nullifier = sapling;
+    instance.nullifiers[1] = sapling;
+    let authority = child_keys().authority;
+    let (mut circuit, commitments) = recover(
+        authority,
+        inputs.clone(),
+        instance.nullifiers,
+        FIXTURE_OUTPUTS,
+    );
+    circuit.inputs[1] = Value::known((inputs[1].clone(), opened));
+    instance.commitments = commitments;
+    assert!(pallas_accepts(&circuit, &instance));
+    assert!(!proves_with(&key, &circuit, &instance));
 }
 
 #[test]

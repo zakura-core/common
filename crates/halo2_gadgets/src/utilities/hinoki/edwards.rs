@@ -721,6 +721,8 @@ mod tests {
     };
     const VARIABLE_REGION: &str = "variable digits";
     const FIXED_REGION: &str = "fixed digits";
+    /// What Hinoki's prover answers for a cell that does not fit its column.
+    const TOO_WIDE: &str = "Pallas witness exceeds its packed width";
 
     fn d() -> Fq {
         -(Fq::from(10240) * Fq::from(10241).invert().unwrap())
@@ -852,6 +854,131 @@ mod tests {
         }
     }
 
+    /// A selection in the first window of the generator whose cells hold 1 for two points
+    /// and -1 for a third. Their indices add up to the digit, and the selected limbs are
+    /// those of the first two points less those of the third, which all stay in their
+    /// widths. The gates hold for it, and it is no point of the curve.
+    #[derive(Clone)]
+    struct SignedSelection {
+        known: bool,
+    }
+
+    impl SignedSelection {
+        const ADDED: [usize; 2] = [2, 11];
+        const TAKEN: usize = 4;
+        const DIGIT: u8 = 9;
+
+        fn known<T>(&self, value: T) -> Value<T> {
+            if self.known {
+                Value::known(value)
+            } else {
+                Value::unknown()
+            }
+        }
+    }
+
+    impl Circuit<pallas::Base> for SignedSelection {
+        type Config = EdwardsConfig<Fq>;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self { known: false }
+        }
+
+        fn configure(meta: &mut ConstraintSystem<pallas::Base>) -> Self::Config {
+            EdwardsConfig::configure(meta, d())
+        }
+
+        fn synthesize(
+            &self,
+            config: Self::Config,
+            mut layouter: impl Layouter<pallas::Base>,
+        ) -> Result<(), Error> {
+            let edwards = config.load(layouter.namespace(|| "constants"))?;
+            let digits = edwards.fixed_digits(
+                layouter.namespace(|| "digit"),
+                FIXED_REGION,
+                1,
+                self.known(vec![Self::DIGIT]),
+            )?;
+            let window = &windows(1)[0];
+            let mut selected = Vec::with_capacity(COORDINATES);
+            for coordinate in 0..COORDINATES {
+                let [a, b] = Self::ADDED.map(|point| window.coordinate(coordinate, point));
+                let value = a + b - window.coordinate(coordinate, Self::TAKEN);
+                let layouter = layouter.namespace(|| "selected");
+                selected.push(config.field.witness(layouter, self.known(value))?);
+            }
+            // The cells of `Edwards::select`, as a prover fills them.
+            layouter.assign_region(
+                || "select a point",
+                |mut region| {
+                    digits[0].copy_advice(|| "digit", &mut region, config.digit, 0)?;
+                    for (point, &column) in config.one_hot.iter().enumerate() {
+                        let cell = if Self::ADDED.contains(&point) {
+                            pallas::Base::ONE
+                        } else if point == Self::TAKEN {
+                            -pallas::Base::ONE
+                        } else {
+                            pallas::Base::ZERO
+                        };
+                        region.assign_advice(|| "cell", column, 0, || self.known(cell))?;
+                    }
+                    for (row, limb) in selected.iter().flat_map(ForeignValue::limbs).enumerate() {
+                        limb.copy_advice(|| "selected", &mut region, config.selected, row)?;
+                    }
+                    for (row, points) in window.0.iter().enumerate() {
+                        config.select_fixed[row].enable(&mut region, row)?;
+                        for (&column, &point) in config.points.iter().zip(points) {
+                            region.assign_fixed(|| "point", column, row, || Value::known(point))?;
+                        }
+                    }
+                    Ok(())
+                },
+            )
+        }
+    }
+
+    /// The key of a circuit that witnesses the digits of `variable` and of `fixed`, with
+    /// the bits of those digits as a binary circuit binds them.
+    fn key<C: Circuit<pallas::Base>>(
+        circuit: &C,
+        variable: &[u8],
+        fixed: &[u8],
+    ) -> (HinokiKey, Vec<bool>) {
+        let mut cells = [Vec::new(), Vec::new()];
+        CircuitLayout::from_circuit(ROW_LOG, circuit, |_, name, cell| match name {
+            VARIABLE_REGION => cells[0].push(cell),
+            FIXED_REGION => cells[1].push(cell),
+            _ => {}
+        })
+        .unwrap();
+        let mut binary = BinaryCircuitBuilder::new();
+        let mut inputs = Vec::new();
+        for ((cells, width), digits) in cells
+            .iter()
+            .zip([VARIABLE_WINDOW, FIXED_WINDOW])
+            .zip([variable, fixed])
+        {
+            assert_eq!(cells.len(), digits.len());
+            for (&cell, digit) in cells.iter().zip(digits) {
+                let bits: Vec<_> = (0..width).map(|_| binary.input().unwrap()).collect();
+                binary.bind(cell, &bits).unwrap();
+                inputs.extend((0..width).map(|bit| digit >> bit & 1 == 1));
+            }
+        }
+        let key = HinokiKey::from_circuit_with_separated_binary(
+            ROW_LOG,
+            circuit,
+            b"edwards test",
+            InstanceShape::new([[InstanceValue::Field; 0]; 0]),
+            binary.build().unwrap(),
+            PROFILE,
+        )
+        .unwrap();
+        (key, inputs)
+    }
+
     #[test]
     #[should_panic(expected = "a point of the curve")]
     fn a_window_takes_points_of_the_curve() {
@@ -909,36 +1036,7 @@ mod tests {
     #[test]
     fn hinoki_proves_products() {
         let circuit = Multiply::new(&[11, 0, 15, 6], &[63, 0, 17]);
-        let mut cells = [Vec::new(), Vec::new()];
-        CircuitLayout::from_circuit(ROW_LOG, &circuit, |_, name, cell| match name {
-            VARIABLE_REGION => cells[0].push(cell),
-            FIXED_REGION => cells[1].push(cell),
-            _ => {}
-        })
-        .unwrap();
-        let mut binary = BinaryCircuitBuilder::new();
-        let mut inputs = Vec::new();
-        for ((cells, width), digits) in cells
-            .iter()
-            .zip([VARIABLE_WINDOW, FIXED_WINDOW])
-            .zip([&circuit.variable, &circuit.fixed])
-        {
-            assert_eq!(cells.len(), digits.len());
-            for (&cell, digit) in cells.iter().zip(digits) {
-                let bits: Vec<_> = (0..width).map(|_| binary.input().unwrap()).collect();
-                binary.bind(cell, &bits).unwrap();
-                inputs.extend((0..width).map(|bit| digit >> bit & 1 == 1));
-            }
-        }
-        let key = HinokiKey::from_circuit_with_separated_binary(
-            ROW_LOG,
-            &circuit,
-            b"edwards test",
-            InstanceShape::new([[InstanceValue::Field; 0]; 0]),
-            binary.build().unwrap(),
-            PROFILE,
-        )
-        .unwrap();
+        let (key, inputs) = key(&circuit, &circuit.variable, &circuit.fixed);
         let proof = key
             .prove_circuit_with_binary(&circuit, &[], &inputs)
             .unwrap();
@@ -955,5 +1053,18 @@ mod tests {
         };
         let proof = key.prove_circuit_with_binary(&wrong, &[], &inputs);
         assert!(!proof.is_ok_and(|proof| key.verify(&[], &proof)));
+    }
+
+    /// The gates take the cell of a point for a bit, and only the width of its column
+    /// makes it one. [`MockProver`] accepts cells that hold 1, 1 and -1.
+    #[test]
+    fn hinoki_rejects_a_selection_of_several_points() {
+        let circuit = SignedSelection { known: true };
+        MockProver::run(8, &circuit, vec![])
+            .unwrap()
+            .assert_satisfied();
+        let (key, inputs) = key(&circuit, &[], &[SignedSelection::DIGIT]);
+        let refusal = key.prove_circuit_with_binary(&circuit, &[], &inputs).err();
+        assert_eq!(refusal.as_deref(), Some(TOO_WIDE));
     }
 }
