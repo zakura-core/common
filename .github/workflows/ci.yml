@@ -1166,6 +1166,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
         with:
           targets: ${{ matrix.target }}
+      # Firmware builds the `hardware-wallet` feature without std or a prover, and no
+      # other job builds it without both.
+      - name: Build no_std target with the hardware wallet code
+        run: >-
+          cargo +1.97.0 build -p zakura-orchard
+          --no-default-features --features backend-${{ matrix.backend }},hardware-wallet
+          --target ${{ matrix.target }}
+          --verbose
       - name: Build no_std target
         run: >-
           cargo +1.97.0 build -p zakura-orchard
