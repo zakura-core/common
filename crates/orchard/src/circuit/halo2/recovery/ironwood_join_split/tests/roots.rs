@@ -63,7 +63,7 @@ impl Circuit<Fp> for RootFixture {
         )?;
         config.bind(
             layouter.namespace(|| "recovery root"),
-            Value::known(self.path.native_root()),
+            Value::known(self.path.native_root().ok_or(Error::Synthesis)?),
             &value,
         )
     }
@@ -80,7 +80,7 @@ fn arb_root_fixture() -> impl Strategy<Value = RootFixture> {
             value,
             path: RecoveryPath {
                 leaf,
-                siblings,
+                siblings: siblings.map(Some),
                 position,
             },
         })
@@ -113,8 +113,11 @@ proptest! {
             let position = position as u32;
             let path = tree.path(position, leaf).unwrap();
             prop_assert_eq!(path.position, position);
+            prop_assert_eq!(path.siblings[0].is_some(), position != 2);
+            prop_assert!(path.siblings[1].is_some());
+            prop_assert!(path.siblings[2..].iter().all(Option::is_none));
             prop_assert_eq!(path.leaf, leaf.encoded());
-            prop_assert_eq!(path.native_root(), tree.anchor().root);
+            prop_assert_eq!(path.native_root().unwrap(), tree.anchor().root);
             for other in leaves {
                 if other != leaf {
                     prop_assert!(tree.path(position, other).is_none());
@@ -128,25 +131,31 @@ proptest! {
     fn native_path_preserves_recovery_hash_conventions(circuit in arb_root_fixture()) {
         // Rebuild the path directly from its wire encoding, independently of the
         // native helpers.
+        let pos = circuit.path.position;
+        let tag = |layer, start: u32| {
+            let [a,b,c,d] = start.to_le_bytes();
+            [b'I',b'R',b'W',layer,a,b,c,d]
+        };
         let mut expected = blake2s_simd::Params::new()
-            .personal(b"IRW1Leaf").hash(&circuit.path.leaf);
+            .personal(&tag(0xff, pos)).hash(&circuit.path.leaf);
         for (level, sibling) in circuit.path.siblings.iter().enumerate() {
-            let mut tag = *b"IRW1Nod\0";
-            tag[7] = level as u8;
-            let mut hasher = blake2s_simd::Params::new().personal(&tag).to_state();
-            if circuit.path.position.rotate_right(level as u32) & 1 == 0 {
+            let width = 1u64 << (level + 1);
+            let start = (u64::from(pos) / width * width) as u32;
+            let mut hasher = blake2s_simd::Params::new().personal(&tag(level as u8, start)).to_state();
+            let sibling = sibling.as_ref().unwrap();
+            if pos >> level & 1 == 0 {
                 hasher.update(expected.as_bytes()).update(sibling);
             } else {
                 hasher.update(sibling).update(expected.as_bytes());
             }
             expected = hasher.finalize();
         }
-        prop_assert_eq!(circuit.path.native_root(), expected.as_bytes());
+        prop_assert_eq!(&circuit.path.native_root().unwrap(), expected.as_bytes());
     }
 
     #[test]
     fn root_limbs_are_conditional_on_nonzero_value(mut circuit in arb_root_fixture()) {
-        let anchor = RecoveryAnchor { root: circuit.path.native_root() }.limbs();
+        let anchor = RecoveryAnchor { root: circuit.path.native_root().unwrap() }.limbs();
         // Every nonzero value must bind each root limb, not just their sum.
         circuit.value = circuit.value.max(1);
         MockProver::run(ROOT_TEST_ROW_LOG, &circuit, vec![anchor.to_vec()])
