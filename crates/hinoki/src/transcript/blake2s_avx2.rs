@@ -1,10 +1,13 @@
-//! Eight independent BLAKE2s hashes per batch for fixed opening and sumcheck
-//! proof-of-work messages using x86-64 AVX2 only (zero AVX-512).
+//! Eight independent BLAKE2s hashes per batch for the fixed opening and
+//! sumcheck work messages, on x86-64 CPUs that report AVX2 at runtime.
 //!
-//! Direct x86-64 AVX2 counterpart to `blake2s_neon.rs`: pre-compresses the
-//! fixed first 64-byte block once, then evaluates eight consecutive aligned
-//! nonces (`base + 0..8`) per single-block compression and returns the exact
-//! first valid nonce in ascending order.
+//! This is the AVX2 counterpart to `blake2s_neon.rs`. It compresses the fixed
+//! first block once, then hashes eight consecutive nonces per compression.
+//! Every search returns the smallest valid nonce, as the scalar search does,
+//! including the search that splits the nonces across workers.
+//!
+//! With `experimental-hash`, Hinoki also uses AVX2 to produce BLAKE2Xs
+//! output blocks and hash Merkle nodes in batches of eight.
 
 #![allow(unsafe_code)]
 

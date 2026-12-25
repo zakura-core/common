@@ -1,6 +1,6 @@
 //! Hinoki BLAKE2s suite. Fixed digests use 32-byte BLAKE2s.
 //! Variable streams use BLAKE2Xs with unknown output length, as specified in
-//! https://www.blake2.net/blake2x.pdf sections 2 and 3.
+//! sections 2 and 3 of the [BLAKE2X specification](https://www.blake2.net/blake2x.pdf).
 use crate::LazyLock;
 
 use blake2s_simd::{OUTBYTES, Params, State};

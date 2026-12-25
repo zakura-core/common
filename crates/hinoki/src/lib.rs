@@ -9,7 +9,9 @@
 //! Builds that target `+pclmulqdq` use the instruction directly.
 //!
 //! Enable `experimental-field` for batched field arithmetic and runtime CPU detection.
-//! Enable `experimental-hash` for batched Merkle, BLAKE2Xs and prover work hashes.
+//! Enable `experimental-hash` to speed up BLAKE2s transcript hashing and
+//! batch Merkle hashes and BLAKE2Xs output. The prover selects its nonce
+//! search independently of this feature.
 //! Enable `experimental-circuit` for circuit storage and scheduling changes.
 //! The default feature set leaves all three experiments off.
 //! Runtime CPU detection and the three experiments enable `std`.
