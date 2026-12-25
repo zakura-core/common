@@ -381,7 +381,7 @@ impl ProductSum {
     }
 
     #[inline(always)]
-    #[allow(dead_code)]
+    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
     pub(crate) fn raw_mut(&mut self) -> &mut [u128; 3] {
         &mut self.0
     }
@@ -1771,16 +1771,12 @@ pub(crate) fn gkr_cross_sums_2fold(
         feature = "experimental-field"
     ))]
     if use_opt_vpclmul256() {
-        // SAFETY: `ProductSum` is a transparent wrapper around `[u128; 3]`,
-        // and `use_opt_vpclmul256()` verified AVX2 + VPCLMULQDQ support.
+        // SAFETY: `use_opt_vpclmul256()` verified AVX2 + VPCLMULQDQ support.
         unsafe {
-            let l_raw: &mut [[u128; 3]; 8] = &mut *acc_left.as_mut_ptr().cast();
-            let r_raw: &mut [[u128; 3]; 8] = &mut *acc_right.as_mut_ptr().cast();
-            let c_raw: &mut [[[u128; 3]; 8]; 8] = &mut *acc_cross.as_mut_ptr().cast();
             x86::gkr_cross_sums_2fold_256(
-                l_raw,
-                r_raw,
-                c_raw,
+                acc_left,
+                acc_right,
+                acc_cross,
                 left0,
                 right0,
                 scale0,
@@ -1800,16 +1796,12 @@ pub(crate) fn gkr_cross_sums_2fold(
         feature = "experimental-field"
     ))]
     if use_opt_pclmul128() {
-        // SAFETY: `ProductSum` is a transparent wrapper around `[u128; 3]`,
-        // and `use_opt_pclmul128()` verified PCLMULQDQ support.
+        // SAFETY: `use_opt_pclmul128()` verified PCLMULQDQ support.
         unsafe {
-            let l_raw: &mut [[u128; 3]; 8] = &mut *acc_left.as_mut_ptr().cast();
-            let r_raw: &mut [[u128; 3]; 8] = &mut *acc_right.as_mut_ptr().cast();
-            let c_raw: &mut [[[u128; 3]; 8]; 8] = &mut *acc_cross.as_mut_ptr().cast();
             x86::gkr_cross_sums_2fold_128(
-                l_raw,
-                r_raw,
-                c_raw,
+                acc_left,
+                acc_right,
+                acc_cross,
                 left0,
                 right0,
                 scale0,

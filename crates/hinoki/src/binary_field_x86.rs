@@ -9,7 +9,7 @@
 use core::arch::x86_64::*;
 use core::mem::transmute;
 
-use crate::binary_field::F128;
+use crate::binary_field::{F128, ProductSum};
 
 // ============================================================================
 // 128-bit SSE2 + PCLMULQDQ helpers
@@ -1244,9 +1244,9 @@ pub(crate) unsafe fn ring_switch_bind_and_packed_round_128(
 #[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "pclmulqdq")]
 pub(crate) unsafe fn gkr_cross_sums_2fold_128(
-    acc_left: &mut [[u128; 3]; 8],
-    acc_right: &mut [[u128; 3]; 8],
-    acc_cross: &mut [[[u128; 3]; 8]; 8],
+    acc_left: &mut [ProductSum; 8],
+    acc_right: &mut [ProductSum; 8],
+    acc_cross: &mut [[ProductSum; 8]; 8],
     left0: &[F128; 8],
     right0: &[F128; 8],
     scale0: F128,
@@ -1282,9 +1282,9 @@ pub(crate) unsafe fn gkr_cross_sums_2fold_128(
                 mul_const_128(v1, sc1, sc1x, poly),
             );
             let srx = _mm_xor_si128(sr, _mm_srli_si128::<8>(sr));
-            acc_right[j][0] ^= to_u128(_mm_clmulepi64_si128::<0x00>(sr, rs));
-            acc_right[j][1] ^= to_u128(_mm_clmulepi64_si128::<0x00>(srx, rsx));
-            acc_right[j][2] ^= to_u128(_mm_clmulepi64_si128::<0x11>(sr, rs));
+            acc_right[j].raw_mut()[0] ^= to_u128(_mm_clmulepi64_si128::<0x00>(sr, rs));
+            acc_right[j].raw_mut()[1] ^= to_u128(_mm_clmulepi64_si128::<0x00>(srx, rsx));
+            acc_right[j].raw_mut()[2] ^= to_u128(_mm_clmulepi64_si128::<0x11>(sr, rs));
         }
 
         for i in 0..8 {
@@ -1296,9 +1296,9 @@ pub(crate) unsafe fn gkr_cross_sums_2fold_128(
             let lsum_valx = _mm_xor_si128(lsum_val, _mm_srli_si128::<8>(lsum_val));
             let ls = load_128(left_sums.as_ptr().add(i));
             let lsx = _mm_xor_si128(ls, _mm_srli_si128::<8>(ls));
-            acc_left[i][0] ^= to_u128(_mm_clmulepi64_si128::<0x00>(lsum_val, ls));
-            acc_left[i][1] ^= to_u128(_mm_clmulepi64_si128::<0x00>(lsum_valx, lsx));
-            acc_left[i][2] ^= to_u128(_mm_clmulepi64_si128::<0x11>(lsum_val, ls));
+            acc_left[i].raw_mut()[0] ^= to_u128(_mm_clmulepi64_si128::<0x00>(lsum_val, ls));
+            acc_left[i].raw_mut()[1] ^= to_u128(_mm_clmulepi64_si128::<0x00>(lsum_valx, lsx));
+            acc_left[i].raw_mut()[2] ^= to_u128(_mm_clmulepi64_si128::<0x11>(lsum_val, ls));
 
             for j in 0..8 {
                 // coeff = reduce(l0*r0 + l1*r1) (1 reduction for both folds!)
@@ -1319,9 +1319,10 @@ pub(crate) unsafe fn gkr_cross_sums_2fold_128(
                 let coeffx = _mm_xor_si128(coeff, _mm_srli_si128::<8>(coeff));
                 let inter = load_128(intersections[i].as_ptr().add(j));
                 let interx = _mm_xor_si128(inter, _mm_srli_si128::<8>(inter));
-                acc_cross[i][j][0] ^= to_u128(_mm_clmulepi64_si128::<0x00>(coeff, inter));
-                acc_cross[i][j][1] ^= to_u128(_mm_clmulepi64_si128::<0x00>(coeffx, interx));
-                acc_cross[i][j][2] ^= to_u128(_mm_clmulepi64_si128::<0x11>(coeff, inter));
+                acc_cross[i][j].raw_mut()[0] ^= to_u128(_mm_clmulepi64_si128::<0x00>(coeff, inter));
+                acc_cross[i][j].raw_mut()[1] ^=
+                    to_u128(_mm_clmulepi64_si128::<0x00>(coeffx, interx));
+                acc_cross[i][j].raw_mut()[2] ^= to_u128(_mm_clmulepi64_si128::<0x11>(coeff, inter));
             }
         }
     }
@@ -3531,9 +3532,9 @@ pub(crate) unsafe fn ring_switch_bind_and_packed_round_256(
 #[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2,vpclmulqdq")]
 pub(crate) unsafe fn gkr_cross_sums_2fold_256(
-    acc_left: &mut [[u128; 3]; 8],
-    acc_right: &mut [[u128; 3]; 8],
-    acc_cross: &mut [[[u128; 3]; 8]; 8],
+    acc_left: &mut [ProductSum; 8],
+    acc_right: &mut [ProductSum; 8],
+    acc_cross: &mut [[ProductSum; 8]; 8],
     left0: &[F128; 8],
     right0: &[F128; 8],
     scale0: F128,
@@ -3573,12 +3574,12 @@ pub(crate) unsafe fn gkr_cross_sums_2fold_256(
             let plo = _mm256_clmulepi64_epi128::<0x00>(sr, rs);
             let pmid = _mm256_clmulepi64_epi128::<0x00>(srx, rsx);
             let phi = _mm256_clmulepi64_epi128::<0x11>(sr, rs);
-            acc_right[2 * p][0] ^= to_u128(_mm256_castsi256_si128(plo));
-            acc_right[2 * p][1] ^= to_u128(_mm256_castsi256_si128(pmid));
-            acc_right[2 * p][2] ^= to_u128(_mm256_castsi256_si128(phi));
-            acc_right[2 * p + 1][0] ^= to_u128(_mm256_extracti128_si256::<1>(plo));
-            acc_right[2 * p + 1][1] ^= to_u128(_mm256_extracti128_si256::<1>(pmid));
-            acc_right[2 * p + 1][2] ^= to_u128(_mm256_extracti128_si256::<1>(phi));
+            acc_right[2 * p].raw_mut()[0] ^= to_u128(_mm256_castsi256_si128(plo));
+            acc_right[2 * p].raw_mut()[1] ^= to_u128(_mm256_castsi256_si128(pmid));
+            acc_right[2 * p].raw_mut()[2] ^= to_u128(_mm256_castsi256_si128(phi));
+            acc_right[2 * p + 1].raw_mut()[0] ^= to_u128(_mm256_extracti128_si256::<1>(plo));
+            acc_right[2 * p + 1].raw_mut()[1] ^= to_u128(_mm256_extracti128_si256::<1>(pmid));
+            acc_right[2 * p + 1].raw_mut()[2] ^= to_u128(_mm256_extracti128_si256::<1>(phi));
         }
 
         for i in 0..8 {
@@ -3591,9 +3592,9 @@ pub(crate) unsafe fn gkr_cross_sums_2fold_256(
             let lsumx = _mm_xor_si128(lsum, _mm_srli_si128::<8>(lsum));
             let ls = load_128(left_sums.as_ptr().add(i));
             let lsx = _mm_xor_si128(ls, _mm_srli_si128::<8>(ls));
-            acc_left[i][0] ^= to_u128(_mm_clmulepi64_si128::<0x00>(lsum, ls));
-            acc_left[i][1] ^= to_u128(_mm_clmulepi64_si128::<0x00>(lsumx, lsx));
-            acc_left[i][2] ^= to_u128(_mm_clmulepi64_si128::<0x11>(lsum, ls));
+            acc_left[i].raw_mut()[0] ^= to_u128(_mm_clmulepi64_si128::<0x00>(lsum, ls));
+            acc_left[i].raw_mut()[1] ^= to_u128(_mm_clmulepi64_si128::<0x00>(lsumx, lsx));
+            acc_left[i].raw_mut()[2] ^= to_u128(_mm_clmulepi64_si128::<0x11>(lsum, ls));
 
             for p in 0..4 {
                 let clo = _mm256_xor_si256(
@@ -3616,12 +3617,13 @@ pub(crate) unsafe fn gkr_cross_sums_2fold_256(
                 let plo = _mm256_clmulepi64_epi128::<0x00>(coeff, inter);
                 let pmid = _mm256_clmulepi64_epi128::<0x00>(coeffx, interx);
                 let phi = _mm256_clmulepi64_epi128::<0x11>(coeff, inter);
-                acc_cross[i][2 * p][0] ^= to_u128(_mm256_castsi256_si128(plo));
-                acc_cross[i][2 * p][1] ^= to_u128(_mm256_castsi256_si128(pmid));
-                acc_cross[i][2 * p][2] ^= to_u128(_mm256_castsi256_si128(phi));
-                acc_cross[i][2 * p + 1][0] ^= to_u128(_mm256_extracti128_si256::<1>(plo));
-                acc_cross[i][2 * p + 1][1] ^= to_u128(_mm256_extracti128_si256::<1>(pmid));
-                acc_cross[i][2 * p + 1][2] ^= to_u128(_mm256_extracti128_si256::<1>(phi));
+                acc_cross[i][2 * p].raw_mut()[0] ^= to_u128(_mm256_castsi256_si128(plo));
+                acc_cross[i][2 * p].raw_mut()[1] ^= to_u128(_mm256_castsi256_si128(pmid));
+                acc_cross[i][2 * p].raw_mut()[2] ^= to_u128(_mm256_castsi256_si128(phi));
+                acc_cross[i][2 * p + 1].raw_mut()[0] ^= to_u128(_mm256_extracti128_si256::<1>(plo));
+                acc_cross[i][2 * p + 1].raw_mut()[1] ^=
+                    to_u128(_mm256_extracti128_si256::<1>(pmid));
+                acc_cross[i][2 * p + 1].raw_mut()[2] ^= to_u128(_mm256_extracti128_si256::<1>(phi));
             }
         }
     }
