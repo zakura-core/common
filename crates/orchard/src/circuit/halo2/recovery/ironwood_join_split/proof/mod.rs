@@ -234,16 +234,22 @@ fn instance_shape(notes: usize) -> InstanceShape {
 /// The shape of a recovery statement of `notes` inputs and outputs, with the value
 /// balances of `pools` pools.
 pub(crate) fn recovery_shape(notes: usize, pools: usize) -> InstanceShape {
-    let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
-    columns[PRIMARY_COLUMN] = vec![InstanceValue::Field; primary_len(notes)];
-    for (limb, value) in columns[PRIMARY_COLUMN][ROOT_ROW..ROOT_ROW + ROOT_LIMBS]
-        .iter_mut()
-        .enumerate()
-    {
-        let bytes = (DIGEST_BYTES - limb * ROOT_LIMB_BYTES).min(ROOT_LIMB_BYTES);
-        *value = InstanceValue::Unsigned((bytes * u8::BITS as usize) as u8);
-    }
     debug_assert_eq!(NULLIFIER_ROW, ROOT_ROW + ROOT_LIMBS);
+    shape(1, primary_len(notes) - ROOT_LIMBS, pools)
+}
+
+/// The shape of a statement whose primary column holds `digests` digests, each in the limbs
+/// of an anchor, and then `fields` field elements, with the value balances of `pools` pools.
+fn shape(digests: usize, fields: usize, pools: usize) -> InstanceShape {
+    // The last limb of a digest holds the bytes that the others leave.
+    let limbs = (0..digests * ROOT_LIMBS).map(|limb| {
+        let bytes = (DIGEST_BYTES - limb % ROOT_LIMBS * ROOT_LIMB_BYTES).min(ROOT_LIMB_BYTES);
+        InstanceValue::Unsigned((bytes * u8::BITS as usize) as u8)
+    });
+    let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
+    columns[PRIMARY_COLUMN] = limbs
+        .chain(core::iter::repeat_n(InstanceValue::Field, fields))
+        .collect();
     columns[SIGHASH_COLUMN] =
         vec![
             InstanceValue::Unsigned((SIGHASH_WORD_BYTES * u8::BITS as usize) as u8);

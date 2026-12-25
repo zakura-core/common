@@ -149,7 +149,7 @@ pub(super) type Cell = AssignedCell<Fp, Fp>;
 pub(super) const FIELD_BYTES: usize = 32;
 pub(super) const WORD_BYTES: usize = size_of::<u64>();
 const FIELD_WORDS: usize = FIELD_BYTES / WORD_BYTES;
-const WORD_BITS: usize = u64::BITS as usize;
+pub(super) const WORD_BITS: usize = u64::BITS as usize;
 
 use crate::hardware_wallet::KEY_BYTES;
 
@@ -856,7 +856,15 @@ pub(super) fn public_columns<const N: usize>(
     let mut primary = anchor.limbs().to_vec();
     primary.extend(nullifiers.map(|nf| nf.inner()));
     primary.extend(commitments.map(|cmx| cmx.inner()));
+    instance_columns(primary, sighash, balances)
+}
 
+/// The instance columns of a statement with the given primary column.
+fn instance_columns(
+    primary: Vec<Fp>,
+    sighash: &[u8; SIGHASH_BYTES],
+    balances: &[ValueSum],
+) -> Vec<Vec<Fp>> {
     let sighash = sighash
         .as_chunks::<SIGHASH_WORD_BYTES>()
         .0

@@ -14,11 +14,17 @@
 
 use alloc::vec::Vec;
 
-use crate::note::ExtractedNoteCommitment;
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
+    hash_256s_at, hash_256s_node_at,
+};
+use hinoki::{BinaryCircuitBuilder, BinaryWire};
 
-use super::super::ironwood_join_split::{
-    FIELD_BYTES,
-    tree::{Digest, Personalization, tree_hash},
+use super::{
+    super::ironwood_join_split::{
+        FIELD_BYTES,
+        tree::{DIGEST_BYTES, Digest, Personalization, ROOT_LIMB_BYTES, ROOT_LIMBS, tree_hash},
+    },
+    wires::{BYTE_BITS, Word, inputs},
 };
 
 /// The height of the tree. The specification has not fixed it. It must cover every position
@@ -44,7 +50,7 @@ impl Pool {
 
 /// The layer of the hashes of the leaves' contents. The layer of a node is its level, from
 /// zero for the parents of the leaves.
-pub(crate) const LEAF_LAYER: u8 = 0xff;
+const LEAF_LAYER: u8 = 0xff;
 const _: () = assert!(DEPTH <= u32::BITS as usize);
 
 /// The part of a note ciphertext that holds the note itself, without its memo.
@@ -52,7 +58,7 @@ pub(crate) const CIPHERTEXT_BYTES: usize = 52;
 pub(crate) const LEAF_BYTES: usize = 2 * FIELD_BYTES + CIPHERTEXT_BYTES;
 
 /// The start of an address, before its position: the pool and the layer.
-pub(crate) fn domain(pool: Pool, layer: u8) -> [u8; 4] {
+fn domain(pool: Pool, layer: u8) -> [u8; 4] {
     [b'S', b'T', pool as u8, layer]
 }
 
@@ -76,7 +82,8 @@ fn node(pool: Pool, level: usize, position: u32, left: &Digest, right: Option<&D
 /// What the tree keeps of a note: its commitment, and what its owner needs to decrypt it.
 #[derive(Clone, Copy)]
 pub(crate) struct StaticLeaf {
-    pub(crate) cmx: ExtractedNoteCommitment,
+    /// The encoding of the extracted commitment.
+    pub(crate) cmx: [u8; FIELD_BYTES],
     /// The encoding of the ephemeral key.
     pub(crate) epk: [u8; FIELD_BYTES],
     pub(crate) ciphertext: [u8; CIPHERTEXT_BYTES],
@@ -85,7 +92,7 @@ pub(crate) struct StaticLeaf {
 impl StaticLeaf {
     fn encoded(&self) -> [u8; LEAF_BYTES] {
         let mut encoded = [0; LEAF_BYTES];
-        encoded[..FIELD_BYTES].copy_from_slice(&self.cmx.to_bytes());
+        encoded[..FIELD_BYTES].copy_from_slice(&self.cmx);
         encoded[FIELD_BYTES..2 * FIELD_BYTES].copy_from_slice(&self.epk);
         encoded[2 * FIELD_BYTES..].copy_from_slice(&self.ciphertext);
         encoded
@@ -108,8 +115,12 @@ pub(crate) struct StaticPath {
 
 impl StaticPath {
     /// The root that the path computes in the tree of `pool`. There is none if a right child
-    /// has no sibling.
+    /// has no sibling, or if the position is past the leaves that the tree can hold. The
+    /// circuit reads [`DEPTH`] bits of a position.
     pub(crate) fn root(&self, pool: Pool) -> Option<Digest> {
+        if u64::from(self.position) >> DEPTH != 0 {
+            return None;
+        }
         let mut digest = self.leaf.digest(pool, self.position);
         for (level, sibling) in self.siblings.iter().enumerate() {
             let (left, right) = if self.position >> level & 1 == 0 {
@@ -172,6 +183,45 @@ impl StaticTree {
     }
 }
 
+/// The root of the tree of `pool` over binary wires, along a path from the leaf that holds
+/// `leaf`, after the bits of the position of that leaf. They say on which side of its
+/// sibling each node of the path is, and give the address of every hash. The position and
+/// the path are the next inputs of the circuit. The root fills the limbs of an anchor, so
+/// zeros follow its digest, as in the Ironwood tree.
+pub(crate) fn root(
+    circuit: &mut BinaryCircuitBuilder,
+    pool: Pool,
+    leaf: &[BinaryWire],
+) -> Result<(Vec<BinaryWire>, Vec<BinaryWire>), &'static str> {
+    let position = inputs(circuit, DEPTH)?;
+    let mut leftmost = Word::default();
+    leftmost[..DEPTH].clone_from_slice(&position);
+    let mut node = hash_256s_at(circuit, domain(pool, LEAF_LAYER), &leftmost, leaf)?.concat();
+    for (level, is_right) in position.iter().enumerate() {
+        // Clearing the bit leaves the position of the leftmost leaf below the parent.
+        leftmost[level] = BinaryWire::default();
+        let has_sibling = circuit.input()?;
+        // Either bit makes two children. If a right child could deny its sibling, the parent
+        // would hash the sibling alone, and any leaf would have a path to the root.
+        let either = [is_right.clone(), has_sibling.clone()];
+        let has_right = circuit.assign(is_right.clone().xor(&has_sibling)?, Some(either))?;
+        let mut sibling = inputs(circuit, DIGEST_BYTES * BYTE_BITS)?;
+        for (node, sibling) in node.iter_mut().zip(&mut sibling) {
+            let difference = circuit.derive(node.clone().xor(sibling)?)?;
+            let swap = circuit.and(&difference, is_right)?;
+            *node = circuit.derive(node.clone().xor(&swap)?)?;
+            *sibling = circuit.derive(sibling.clone().xor(&swap)?)?;
+        }
+        let children = [&node[..], &sibling];
+        let domain = domain(pool, level as u8);
+        node = hash_256s_node_at(circuit, domain, &leftmost, children, &has_right)?.concat();
+    }
+    for _ in node.len()..ROOT_LIMBS * ROOT_LIMB_BYTES * BYTE_BITS {
+        node.push(circuit.assign(BinaryWire::constant(false), None)?);
+    }
+    Ok((position, node))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,7 +231,7 @@ mod tests {
         const LEAVES: u8 = 5;
         let leaves: Vec<_> = (1..=LEAVES)
             .map(|byte| StaticLeaf {
-                cmx: ExtractedNoteCommitment::from_bytes(&[byte; FIELD_BYTES]).unwrap(),
+                cmx: [byte; FIELD_BYTES],
                 epk: [byte; FIELD_BYTES],
                 ciphertext: [byte; CIPHERTEXT_BYTES],
             })
@@ -207,6 +257,9 @@ mod tests {
             assert_eq!(path.root(Pool::Orchard).is_none(), position & 1 == 1);
         }
         assert!(tree.path(LEAVES.into()).is_none());
+        let mut path = tree.path(0).unwrap();
+        path.position = 1 << DEPTH;
+        assert!(path.root(Pool::Orchard).is_none());
         assert!(StaticTree::build(Pool::Orchard, Vec::new()).is_none());
     }
 }
