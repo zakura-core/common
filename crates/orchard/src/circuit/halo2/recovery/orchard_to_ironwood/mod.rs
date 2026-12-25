@@ -46,9 +46,9 @@
 
 use alloc::{format, vec::Vec};
 
-use crate::backend::ff::{FromUniformBytes, PrimeField};
+use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::{
-    ecc::chip::{SimplifiedSwuConfig, twist_abscissa},
+    ecc::chip::SimplifiedSwuConfig,
     utilities::hinoki::{
         blake2b::DIGEST_WORDS, bound_words::BoundWordsConfig, hash_to_field::integers,
         reduction::CheckedWord,
@@ -69,6 +69,7 @@ use zcash_spec::PrfExpand;
 use super::{
     gadget::{
         NOTES,
+        output_rho::{self, CURVE_ID},
         static_tree::{Pool, StaticPath},
     },
     ironwood_join_split::{
@@ -89,14 +90,6 @@ mod tests;
 
 pub use testing::OrchardRecoveryBenchmarkFixture;
 
-/// The group whose hash to the base field every hash to an x-coordinate uses.
-const CURVE_ID: &str = "pallas";
-/// The domain of the hash from a nullifier to an output `rho`. It stands for the number of
-/// a ZIP that is not assigned yet.
-const OUTPUT_RHO_DOMAIN: &str = "z.cash:ZIP-XXXX-rho";
-/// The byte length of the pool identifier in the hash to an output `rho`.
-const OUTPUT_RHO_POOL_BYTES: usize = 8;
-
 /// The rows of the balance column.
 const ORCHARD_BALANCE_ROW: usize = BALANCE_ROW;
 const IRONWOOD_BALANCE_ROW: usize = ORCHARD_BALANCE_ROW + 1;
@@ -115,30 +108,10 @@ const WORDS_REGION: &str = "Orchard recovery words";
 const NOTE_WORDS: usize = 1 + 4 * DIGEST_WORDS;
 const INPUT_WORDS: usize = NOTE_WORDS + DIGEST_WORDS;
 
-/// The message of the hash from an Orchard nullifier to an output `rho`.
-fn output_rho_message(nullifier: Fp) -> Vec<u8> {
-    let mut message = Pool::Orchard.name().as_bytes().to_vec();
-    message.resize(OUTPUT_RHO_POOL_BYTES, 0);
-    message.extend_from_slice(&nullifier.to_repr());
-    message
-}
-
-/// The integer that the hash from an Orchard nullifier to an output `rho` reduces.
-fn output_rho_integer(nullifier: Fp) -> [u64; DIGEST_WORDS] {
-    integers(OUTPUT_RHO_DOMAIN, CURVE_ID, &output_rho_message(nullifier))
-        .expect("the domain separator is short")[0]
-}
-
 /// The `rho` of the output that takes the place of the Orchard note with `nullifier`, or
 /// `None` if the hash is zero.
 fn output_rho(nullifier: &Nullifier) -> Option<Rho> {
-    let mut bytes = [0; DIGEST_WORDS * WORD_BYTES];
-    let integer = output_rho_integer(nullifier.inner());
-    for (bytes, word) in bytes.as_chunks_mut().0.iter_mut().zip(integer) {
-        *bytes = word.to_le_bytes();
-    }
-    let rho = twist_abscissa(Fp::from_uniform_bytes(&bytes))?;
-    Rho::from_bytes(&rho.to_repr()).into_option()
+    output_rho::output_rho(Pool::Orchard, &nullifier.to_bytes())
 }
 
 /// The first words of an input in [`WORDS_REGION`], from the note.
@@ -329,11 +302,16 @@ impl InputNote {
         let integer = words.witness(
             layouter.namespace(|| "output rho words"),
             WORDS_REGION,
-            nullifier.value().copied().map(output_rho_integer),
+            nullifier
+                .value()
+                .map(|nullifier| output_rho::integer(Pool::Orchard, &nullifier.to_repr())),
         )?;
-        let u = reduction.reduce::<Fp>(layouter.namespace(|| "output rho hash"), &integer)?;
-        let u = reduction.base_from_words(layouter.namespace(|| "output rho hash"), &u)?;
-        let output_rho = swu.map_to_twist(layouter.namespace(|| "output rho"), &u)?;
+        let output_rho = output_rho::map(
+            reduction,
+            swu,
+            layouter.namespace(|| "output rho"),
+            &integer,
+        )?;
         Ok(OpenedNote {
             nullifier,
             value,
