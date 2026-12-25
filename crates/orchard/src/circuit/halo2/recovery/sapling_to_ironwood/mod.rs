@@ -537,9 +537,10 @@ impl Circuit<Fp> for SaplingToIronwood {
         layouter.assign_region(
             || CONDITIONS_REGION,
             |mut region| {
-                region
-                    .assign_advice_from_constant(|| "hold", shared.membership, 0, Fp::one())
-                    .map(drop)
+                // A witness that is then fixed, so that a test can lie about it.
+                let one = || Value::known(Fp::one());
+                let hold = region.witness(|| "hold", shared.membership, 0, one)?;
+                region.constrain_constant(hold.cell(), Fp::one())
             },
         )
     }

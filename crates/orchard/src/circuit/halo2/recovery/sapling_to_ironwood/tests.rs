@@ -186,6 +186,13 @@ fn a_scalar_is_the_reduction_of_its_hash() {
     assert!(pallas_refuses_a_lie("bound word", DIGEST_WORDS));
 }
 
+#[cfg(feature = "test-rigidity")]
+#[test]
+fn the_conditions_of_the_binary_relation_have_to_hold() {
+    // The binary relation binds one cell to the conjunction of its conditions.
+    assert!(pallas_refuses_a_lie("hold", 0));
+}
+
 #[test]
 fn a_note_of_another_key_has_no_proof() {
     // The notes are sent to a child, and its sibling tries to recover them.
