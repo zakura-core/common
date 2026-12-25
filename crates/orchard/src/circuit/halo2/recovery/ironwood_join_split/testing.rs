@@ -10,7 +10,6 @@ use crate::{
     builder::testing::arb_spendable_note,
     keys::{FullViewingKey, Scope},
     note::{RandomSeed, Rho},
-    recovery::key_switch::tree::{KeySwitchRoot, KeySwitchTree},
     value::{NoteValue, ValueSum},
 };
 use hinoki::HinokiProof;
@@ -22,9 +21,7 @@ use proptest::{
 };
 
 use super::{
-    Fp, InputNote, Instance, IronwoodJoinSplit, OutputNote, SIGHASH_BYTES,
-    authorization::{Authorization, SpendAuthorization},
-    key_bytes,
+    Fp, INSTANCE_COLUMNS, InputNote, Instance, IronwoodJoinSplit, OutputNote, SIGHASH_BYTES,
     proof::{RecoveryKey, paths},
     tree::{LegacyLeaf, RecoveryPath, RecoveryTree},
 };
@@ -43,16 +40,6 @@ pub(super) const FIXTURE_OUTPUTS: [u64; 5] = [7, 6, 4, 2, 1];
 pub(super) const FIXTURE_BALANCE: i64 = 1;
 /// A fixed digest: the proof binds it through the transcript.
 const FIXTURE_SIGHASH: [u8; SIGHASH_BYTES] = [0x5a; SIGHASH_BYTES];
-
-/// The root of an empty key switch tree. A software wallet's proof takes any root.
-pub(super) fn key_switch_root() -> KeySwitchRoot {
-    KeySwitchTree::build([]).expect("an empty tree").root()
-}
-
-/// The public columns of a fixture, with [`key_switch_root`].
-pub(super) fn columns<const N: usize>(instance: &Instance<N>) -> Vec<Vec<Fp>> {
-    instance.payment_columns(&key_switch_root())
-}
 
 /// The first `N` of `values`.
 fn first<const N: usize>(values: [u64; 5]) -> [u64; N] {
@@ -181,8 +168,7 @@ pub(super) fn fixture_with_output_rho<const N: usize>(
         value_balance,
     };
     let circuit = IronwoodJoinSplit {
-        keys: Value::known(key_bytes(&fvk)),
-        authorization: Authorization::new(&fvk, SpendAuthorization::SpendingKey(&sk)),
+        sk: Value::known(sk),
         inputs: input_notes,
         outputs: output_notes,
     };
@@ -194,7 +180,7 @@ pub(super) fn fixture_with_output_rho<const N: usize>(
 pub struct RecoveryBenchmarkFixture<const N: usize> {
     circuit: IronwoodJoinSplit<N, true>,
     key: RecoveryKey<N>,
-    instances: Vec<Vec<Fp>>,
+    instances: [Vec<Fp>; INSTANCE_COLUMNS],
     paths: [RecoveryPath; N],
 }
 
@@ -221,7 +207,10 @@ impl<const N: usize> RecoveryBenchmarkFixture<N> {
         Self {
             circuit,
             key,
-            instances: columns(&instance),
+            instances: instance
+                .to_halo2_instance()
+                .try_into()
+                .expect("recovery instance columns"),
             paths,
         }
     }
@@ -240,8 +229,7 @@ impl<const N: usize> RecoveryBenchmarkFixture<N> {
     pub fn prove(&self) -> Result<HinokiProof, String> {
         self.key.prove_with_paths(
             &self.circuit,
-            &FIXTURE_SIGHASH,
-            &self.instances.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            &self.instances.each_ref().map(Vec::as_slice),
             &self.paths,
         )
     }
@@ -251,15 +239,6 @@ impl<const N: usize> RecoveryBenchmarkFixture<N> {
         self.key
             .decode_proof(&self.instances, bytes)
             .is_some_and(|proof| self.key.verify_instances(&self.instances, &proof))
-    }
-
-    /// Compile the verifier that a transaction validator would hold. The returned
-    /// function does what [`Self::decode_and_verify`] does, but faster.
-    pub fn verifier(&self) -> impl Fn(&[u8]) -> bool + '_ {
-        let verifier = RecoveryKey::<N>::from_circuit(&IronwoodJoinSplit::unknown())
-            .expect("compile Recovery for Hinoki")
-            .into_verifier();
-        move |bytes| verifier.verify_instances(&self.instances, bytes)
     }
 }
 
@@ -274,7 +253,7 @@ fn recovery_binds_public_inputs() {
     assert!(fixture.decode_and_verify(&bytes));
     let key = &fixture.key;
     let proof = key.decode_proof(&fixture.instances, &bytes).unwrap();
-    for column in 0..fixture.instances.len() {
+    for column in 0..INSTANCE_COLUMNS {
         let mut changed = fixture.instances.clone();
         changed[column][0] += Fp::ONE;
         assert!(!key.verify_instances(&changed, &proof));

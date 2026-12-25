@@ -31,12 +31,6 @@ pub use crate::Proof;
 /// A checked fixture for benchmarking the experimental Ironwood recovery prover.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::RecoveryBenchmarkFixture;
-/// The experimental IronwoodJoinSplit payment statement of ZIP 2005, and what authorizes
-/// a payment.
-#[cfg(feature = "recovery-circuit")]
-pub use crate::recovery::{
-    HardwareAuthorization, JoinSplitKey, JoinSplitVerifier, SpendAuthorization,
-};
 /// The notes of an IronwoodJoinSplit with their paths, and its public values.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{JoinSplitInstance, JoinSplitWitness};
@@ -47,9 +41,6 @@ pub use crate::recovery::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
     KeySwitchValidityKey,
 };
-/// The tree of key switches.
-#[cfg(feature = "recovery-circuit")]
-pub use crate::recovery::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
 /// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};

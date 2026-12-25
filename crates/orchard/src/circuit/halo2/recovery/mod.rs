@@ -8,13 +8,10 @@ pub(super) mod key_switch;
 
 #[cfg(feature = "recovery-circuit")]
 pub use ironwood_join_split::{
-    HardwareAuthorization, Instance as JoinSplitInstance, JoinSplitKey, JoinSplitVerifier,
-    JoinSplitWitness, KeySwitchValidityKey, LegacyLeaf, RecoveryAnchor, RecoveryBenchmarkFixture,
-    RecoveryPath, RecoveryTree, SpendAuthorization,
+    Instance as JoinSplitInstance, JoinSplitWitness, KeySwitchValidityKey, LegacyLeaf,
+    RecoveryAnchor, RecoveryBenchmarkFixture, RecoveryPath, RecoveryTree,
 };
 #[cfg(feature = "recovery-circuit")]
 pub use key_switch::authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
-#[cfg(feature = "recovery-circuit")]
-pub use key_switch::tree::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
