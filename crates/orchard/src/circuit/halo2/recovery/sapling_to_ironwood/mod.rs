@@ -15,8 +15,9 @@
 //! - derives the diversified base, the transmission key and `rcm` from those, and
 //!   recomputes the commitment;
 //! - checks the path of the leaf to the public anchor, unless the note has no value;
-//! - derives the nullifier, which is public. That of a note with a value is its Sapling
-//!   nullifier.
+//! - derives the nullifier, which is public. An input without a value proves no membership,
+//!   and reveals `PRF^nfSaplingDummy` in place of a nullifier: see
+//!   `DUMMY_NF_PERSONALIZATION` in `native`.
 //!
 //! The output notes are those of the [IronwoodJoinSplit] statement, with the `rho` of
 //! [`output_rho`](mod@output_rho). Sapling and Ironwood each have a public value balance.
@@ -54,11 +55,6 @@
 //! - An ephemeral key or a diversified base that is not encoded canonically in its leaf
 //!   or its hash has no witness, as in the protocol since NU5 (ZIP 216). What the
 //!   statement needs of points of small order is not settled.
-//! - An input without a value proves no membership, so that a recovery can have fewer
-//!   notes than inputs, and its nullifier deriving key is a witness. The specification
-//!   gives it a Sapling nullifier all the same. This model hashes its nullifier under a
-//!   personalization of its own, so that it cannot be the nullifier of a note of another
-//!   key. See `NO_VALUE_NF_BYTE` in `native`.
 //! - An input whose output `rho` comes from a zero field element has no witness. The
 //!   specification gives a constant for this case. No input is known that reaches it.
 //! - The statement does not check the authentication tag of the ciphertext, the memo, or
