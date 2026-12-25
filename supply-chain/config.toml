@@ -405,10 +405,6 @@ criteria = "safe-to-run"
 version = "0.4.3"
 criteria = "safe-to-deploy"
 
-[[exemptions.ctutils]]
-version = "0.4.9"
-criteria = "safe-to-deploy"
-
 [[exemptions.debugless-unwrap]]
 version = "1.0.0"
 criteria = "safe-to-deploy"
