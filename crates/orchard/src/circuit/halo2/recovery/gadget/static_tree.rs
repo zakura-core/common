@@ -1,7 +1,8 @@
 //! The rehashed note commitment tree of a closed pool.
 //!
 //! A leaf holds a note commitment, its ephemeral key and the part of its ciphertext that
-//! holds the note, with no digest of the rest of the ciphertext.
+//! holds the note, with no digest of the rest of the ciphertext. An Orchard leaf also holds
+//! the `rho` of its note, which is on the chain beside the commitment.
 //!
 //! Every hash has an address of its own: its pool, its layer, and the position of the
 //! leftmost leaf below it. So a second preimage is no easier to find for there being many
@@ -40,16 +41,6 @@ pub(crate) enum Pool {
     Sapling = b'S',
 }
 
-impl Pool {
-    /// The identifier of the pool in the specification.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Orchard => "Orchard",
-            Self::Sapling => "Sapling",
-        }
-    }
-}
-
 /// The layer of the hashes of the leaves' contents. The layer of a node is its level, from
 /// zero for the parents of the leaves.
 const LEAF_LAYER: u8 = 0xff;
@@ -57,7 +48,6 @@ const _: () = assert!(DEPTH <= u32::BITS as usize);
 
 /// The part of a note ciphertext that holds the note itself, without its memo.
 pub(crate) const CIPHERTEXT_BYTES: usize = 52;
-pub(crate) const LEAF_BYTES: usize = 2 * FIELD_BYTES + CIPHERTEXT_BYTES;
 
 /// The start of an address, before its position: the pool and the layer.
 fn domain(pool: Pool, layer: u8) -> [u8; 4] {
@@ -86,18 +76,18 @@ fn node(pool: Pool, level: usize, position: u32, left: &Digest, right: Option<&D
 pub(crate) struct StaticLeaf {
     /// The encoding of the extracted commitment.
     pub(crate) cmx: [u8; FIELD_BYTES],
+    /// The encoding of the `rho` of an Orchard note. A Sapling note has none of that kind.
+    pub(crate) rho: Option<[u8; FIELD_BYTES]>,
     /// The encoding of the ephemeral key.
     pub(crate) epk: [u8; FIELD_BYTES],
     pub(crate) ciphertext: [u8; CIPHERTEXT_BYTES],
 }
 
 impl StaticLeaf {
-    fn encoded(&self) -> [u8; LEAF_BYTES] {
-        let mut encoded = [0; LEAF_BYTES];
-        encoded[..FIELD_BYTES].copy_from_slice(&self.cmx);
-        encoded[FIELD_BYTES..2 * FIELD_BYTES].copy_from_slice(&self.epk);
-        encoded[2 * FIELD_BYTES..].copy_from_slice(&self.ciphertext);
-        encoded
+    /// The message of the hash of the leaf.
+    fn encoded(&self) -> Vec<u8> {
+        let rho = self.rho.as_ref().map_or(&[][..], |rho| rho);
+        [&self.cmx, rho, &self.epk, &self.ciphertext].concat()
     }
 
     /// The hash of the leaf at `position` in the tree of `pool`.
@@ -234,6 +224,7 @@ mod tests {
         let leaves: Vec<_> = (1..=LEAVES)
             .map(|byte| StaticLeaf {
                 cmx: [byte; FIELD_BYTES],
+                rho: Some([byte; FIELD_BYTES]),
                 epk: [byte; FIELD_BYTES],
                 ciphertext: [byte; CIPHERTEXT_BYTES],
             })
@@ -247,8 +238,8 @@ mod tests {
         assert_eq!(
             tree.root(),
             [
-                185, 135, 15, 54, 99, 241, 46, 111, 41, 215, 182, 56, 25, 253, 5, 166, 55, 34, 191,
-                155, 168, 44, 115, 175, 70, 99, 210, 201, 196, 133, 51, 207,
+                146, 97, 8, 184, 146, 215, 110, 22, 175, 74, 39, 91, 159, 136, 182, 25, 181, 242,
+                228, 53, 63, 240, 129, 3, 149, 246, 197, 55, 174, 167, 239, 6,
             ]
         );
         for position in 0..u32::from(LEAVES) {

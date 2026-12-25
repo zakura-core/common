@@ -112,7 +112,7 @@ pub(crate) fn keys(sk: &SpendingKey) -> [Vec<u8>; SHARED_KEY_CALLS] {
 }
 
 /// The preimages of the `psi` and `rcm` of an output note.
-pub(crate) fn output_note(output: &OutputNote) -> Result<[Vec<u8>; CALLS_PER_NOTE], &'static str> {
+fn output_note(output: &OutputNote) -> Result<[Vec<u8>; CALLS_PER_NOTE], &'static str> {
     let rseed = known(output.rseed.as_ref())?;
     let rho = known(output.rho)?;
     let (g_d, pk_d) = (known(output.g_d)?, known(output.pk_d)?);

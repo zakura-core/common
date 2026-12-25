@@ -155,7 +155,7 @@ mod recovery {
         );
     }
 
-    /// Measure the OrchardToIronwood proof.
+    /// Measure the OrchardRecovery proof.
     pub(super) fn orchard() {
         set_default_threads();
         let fixture = OrchardRecoveryBenchmarkFixture::build();
@@ -168,7 +168,7 @@ mod recovery {
         );
     }
 
-    /// Measure the SaplingToIronwood proof.
+    /// Measure the SaplingRecovery proof.
     pub(super) fn sapling() {
         set_default_threads();
         let fixture = SaplingRecoveryBenchmarkFixture::build();

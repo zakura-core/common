@@ -1,4 +1,4 @@
-//! The Hinoki key of the OrchardToIronwood circuit.
+//! The Hinoki key of the OrchardRecovery circuit.
 
 use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
 
@@ -13,20 +13,20 @@ use hinoki::{CellAddress, CircuitLayout, HinokiKey, HinokiProof};
 use super::super::{
     gadget::NOTES,
     ironwood_join_split::{
-        ROOT_REGION,
-        proof::{PROFILE, distinct_nullifiers, instance_refs, preimages, recovery_shape},
+        BALANCE_ROW, ROOT_REGION,
+        proof::{PROFILE, distinct_nullifiers, instance_refs, preimages, shape},
         row_log,
         tree::ROOT_LIMBS,
     },
 };
 use super::{
-    BALANCES, FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, OrchardToIronwood, WORDS_REGION,
+    FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, OrchardRecovery, WORDS_REGION,
     binary::{Cells, compile, witness_input},
 };
 
-const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/orchard-to-ironwood-recovery/native-pallas/v1";
+const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/orchard-recovery/native-pallas/v1";
 
-/// The compiled OrchardToIronwood relation.
+/// The compiled OrchardRecovery relation.
 ///
 /// Nothing pins its digest, since the specification still has placeholders in the domains
 /// of its hashes.
@@ -37,8 +37,8 @@ pub(super) struct OrchardRecoveryKey {
 
 impl OrchardRecoveryKey {
     /// Compile the relation. The circuit needs no witness.
-    pub(super) fn from_circuit(circuit: &OrchardToIronwood) -> Result<Self, String> {
-        let config = OrchardToIronwood::configure(&mut ConstraintSystem::default());
+    pub(super) fn from_circuit(circuit: &OrchardRecovery) -> Result<Self, String> {
+        let config = OrchardRecovery::configure(&mut ConstraintSystem::default());
         let capture = config.shared.input_hashes[0]
             .binary_capture()
             .ok_or("missing BLAKE2b capture")?;
@@ -71,7 +71,8 @@ impl OrchardRecoveryKey {
             row_log(NOTES),
             circuit,
             TRANSCRIPT_DOMAIN,
-            recovery_shape(NOTES, BALANCES),
+            // The anchor is the only digest, and what each input reveals is a field element.
+            shape(1, NOTES, 0, BALANCE_ROW + 1),
             binary,
             PROFILE,
         )?;
@@ -80,7 +81,7 @@ impl OrchardRecoveryKey {
 
     pub(super) fn prove(
         &self,
-        circuit: &OrchardToIronwood,
+        circuit: &OrchardRecovery,
         instance: &Instance,
     ) -> Result<HinokiProof, String> {
         self.prove_with_bits(circuit, instance, &self.witness_bits(circuit)?)
@@ -89,7 +90,7 @@ impl OrchardRecoveryKey {
     /// Prove with the given witness for the binary relation.
     pub(super) fn prove_with_bits(
         &self,
-        circuit: &OrchardToIronwood,
+        circuit: &OrchardRecovery,
         instance: &Instance,
         bits: &[bool],
     ) -> Result<HinokiProof, String> {
@@ -103,7 +104,7 @@ impl OrchardRecoveryKey {
     }
 
     /// Encode the witness of the binary relation.
-    pub(super) fn witness_bits(&self, circuit: &OrchardToIronwood) -> Result<Vec<bool>, String> {
+    pub(super) fn witness_bits(&self, circuit: &OrchardRecovery) -> Result<Vec<bool>, String> {
         let sk = preimages::known(circuit.sk.as_ref())?;
         let fvk = FullViewingKey::from(sk);
         let mut bits = Vec::with_capacity(self.input_bits);
@@ -112,11 +113,6 @@ impl OrchardRecoveryKey {
         }
         for preimage in preimages::keys(sk) {
             bits.extend(message_bits(&preimage));
-        }
-        for output in &circuit.outputs {
-            for preimage in preimages::output_note(output)? {
-                bits.extend(message_bits(&preimage));
-            }
         }
         if bits.len() != self.input_bits {
             return Err("recovery binary input length mismatch".into());

@@ -1,10 +1,8 @@
-//! The Hinoki key of the SaplingToIronwood circuit.
+//! The Hinoki key of the SaplingRecovery circuit.
 
 use alloc::{format, string::String, vec::Vec};
 
-use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
-    CapturedHashes, message_bits,
-};
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::CapturedHashes;
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use hinoki::{CircuitLayout, HinokiKey, HinokiProof};
@@ -12,21 +10,21 @@ use hinoki::{CircuitLayout, HinokiKey, HinokiProof};
 use super::super::{
     gadget::NOTES,
     ironwood_join_split::{
-        NULLIFIER_ROW, PRIMARY_COLUMN, ROOT_REGION,
+        BALANCE_ROW, NULLIFIER_ROW, PRIMARY_COLUMN, ROOT_REGION,
         proof::{PROFILE, instance_refs, preimages, shape},
         row_log,
         tree::ROOT_LIMBS,
     },
 };
 use super::{
-    BALANCES, CONDITIONS_REGION, COORDINATE_REGION, FIXED_DIGITS_REGION, Instance,
-    NULLIFIER_REGION, PRE_QUANTUM_REGION, SaplingToIronwood, VARIABLE_DIGITS_REGION, WORDS_REGION,
+    CONDITIONS_REGION, COORDINATE_REGION, FIXED_DIGITS_REGION, Instance, NULLIFIER_REGION,
+    PRE_QUANTUM_REGION, SaplingRecovery, VARIABLE_DIGITS_REGION, WORDS_REGION,
     binary::{Cells, compile, witness_input, witness_keys},
 };
 
-const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/sapling-to-ironwood-recovery/native-pallas/v1";
+const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/sapling-recovery/native-pallas/v1";
 
-/// The compiled SaplingToIronwood relation.
+/// The compiled SaplingRecovery relation.
 ///
 /// Nothing pins its digest, since the specification still has placeholders in the domains
 /// of its hashes.
@@ -37,8 +35,8 @@ pub(super) struct SaplingRecoveryKey {
 
 impl SaplingRecoveryKey {
     /// Compile the relation. The circuit needs no witness.
-    pub(super) fn from_circuit(circuit: &SaplingToIronwood) -> Result<Self, String> {
-        let config = SaplingToIronwood::configure(&mut ConstraintSystem::default());
+    pub(super) fn from_circuit(circuit: &SaplingRecovery) -> Result<Self, String> {
+        let config = SaplingRecovery::configure(&mut ConstraintSystem::default());
         let capture = config.shared.input_hashes[0]
             .binary_capture()
             .ok_or("missing BLAKE2b capture")?;
@@ -82,7 +80,8 @@ impl SaplingRecoveryKey {
             row_log(NOTES),
             circuit,
             TRANSCRIPT_DOMAIN,
-            shape(1 + NOTES, NOTES, 1, BALANCES),
+            // The anchor and each nullifier are digests, and the flag follows them.
+            shape(1 + NOTES, 0, 1, BALANCE_ROW + 1),
             binary,
             PROFILE,
         )?;
@@ -93,7 +92,7 @@ impl SaplingRecoveryKey {
     /// to be ones that a verifier accepts.
     pub(super) fn prove(
         &self,
-        circuit: &SaplingToIronwood,
+        circuit: &SaplingRecovery,
         instance: &Instance,
     ) -> Result<HinokiProof, String> {
         let instances = instance.to_halo2_instance();
@@ -107,7 +106,7 @@ impl SaplingRecoveryKey {
     }
 
     /// Encode the witness of the binary relation.
-    pub(super) fn witness_bits(&self, circuit: &SaplingToIronwood) -> Result<Vec<bool>, String> {
+    pub(super) fn witness_bits(&self, circuit: &SaplingRecovery) -> Result<Vec<bool>, String> {
         let pre_quantum = preimages::known(circuit.pre_quantum)?;
         let authority = preimages::known(circuit.authority.as_ref())?;
         let mut bits = Vec::with_capacity(self.input_bits);
@@ -115,11 +114,6 @@ impl SaplingRecoveryKey {
         for input in &circuit.inputs {
             let (input, opened) = preimages::known(input.as_ref())?;
             bits.extend(witness_input(input, opened));
-        }
-        for output in &circuit.outputs {
-            for preimage in preimages::output_note(output)? {
-                bits.extend(message_bits(&preimage));
-            }
         }
         if bits.len() != self.input_bits {
             return Err("recovery binary input length mismatch".into());

@@ -26,7 +26,6 @@ use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
     gadget::{
-        output_rho,
         static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
         wires::{BYTE_BITS, Word, constants, inputs, words},
     },
@@ -73,7 +72,7 @@ struct Relation<'a> {
 /// Derive the key, open both inputs, and add every BLAKE2b call that the Pallas relation
 /// captured.
 ///
-/// Every addition is a word addition, as in OrchardToIronwood. They cost more bits, for
+/// Every addition is a word addition, as in OrchardRecovery. They cost more bits, for
 /// which this circuit has room in its commitment, and make verification faster.
 pub(super) fn compile(
     cells: &Cells,
@@ -439,10 +438,6 @@ impl Relation<'_> {
         // The last limb is short, as that of an anchor is.
         for limb in nullifier.chunks(ROOT_LIMB_BYTES * BYTE_BITS) {
             self.circuit.bind(next(&mut self.nullifiers)?, limb)?;
-        }
-        let integer = output_rho::binary_integer(&mut self.circuit, Pool::Sapling, &nullifier)?;
-        for word in integer {
-            self.circuit.bind(next(&mut self.words)?, &word)?;
         }
         Ok(())
     }
