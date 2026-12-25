@@ -236,39 +236,54 @@ mod tests {
     #[test]
     fn every_path_computes_the_root() {
         const LEAVES: u8 = 5;
-        let leaves: Vec<_> = (1..=LEAVES)
-            .map(|byte| StaticLeaf {
-                cmx: [byte; FIELD_BYTES],
-                rho: Some([byte; FIELD_BYTES]),
-                epk: [byte; FIELD_BYTES],
-                ciphertext: [byte; CIPHERTEXT_BYTES],
-            })
-            .collect();
-        let last = blake2s_simd::Params::new()
-            .personal(&Pool::Orchard.personalization())
-            .salt(&[LEAF_LAYER, 0, 0, 0, 4, 0, 0, 0])
-            .hash(&leaves[4].encoded());
-        let tree = StaticTree::build(Pool::Orchard, leaves).unwrap();
-        assert_eq!(tree.levels[0][4][..], *last.as_bytes());
-        // An independent hashlib vector, which also covers the nodes with one child.
-        assert_eq!(
-            tree.root(),
-            [
-                151, 39, 245, 108, 31, 175, 156, 0, 113, 166, 101, 43, 33, 84, 37, 75, 16, 23, 80,
-                70, 227, 171, 8, 48, 68, 155, 122, 176, 171, 8, 4, 204,
-            ]
-        );
-        for position in 0..u32::from(LEAVES) {
-            let mut path = tree.path(position).unwrap();
-            assert_eq!(path.root(Pool::Orchard), Some(tree.root()));
-            // Only a left child can lack a sibling.
-            path.siblings[0] = None;
-            assert_eq!(path.root(Pool::Orchard).is_none(), position & 1 == 1);
+        // Independent hashlib vectors for five leaves in each pool, including unary nodes.
+        let vectors = [
+            (
+                Pool::Orchard,
+                [
+                    151, 39, 245, 108, 31, 175, 156, 0, 113, 166, 101, 43, 33, 84, 37, 75, 16, 23,
+                    80, 70, 227, 171, 8, 48, 68, 155, 122, 176, 171, 8, 4, 204,
+                ],
+            ),
+            (
+                Pool::Sapling,
+                [
+                    62, 218, 29, 148, 159, 57, 3, 144, 124, 223, 152, 152, 130, 168, 104, 3, 124,
+                    28, 183, 111, 69, 130, 43, 41, 160, 251, 35, 113, 42, 146, 230, 166,
+                ],
+            ),
+        ];
+        for (pool, expected) in vectors {
+            let leaves: Vec<_> = (1..=LEAVES)
+                .map(|byte| StaticLeaf {
+                    cmx: [byte; FIELD_BYTES],
+                    rho: match pool {
+                        Pool::Orchard => Some([byte; FIELD_BYTES]),
+                        Pool::Sapling => None,
+                    },
+                    epk: [byte; FIELD_BYTES],
+                    ciphertext: [byte; CIPHERTEXT_BYTES],
+                })
+                .collect();
+            let last = blake2s_simd::Params::new()
+                .personal(&pool.personalization())
+                .salt(&[LEAF_LAYER, 0, 0, 0, LEAVES - 1, 0, 0, 0])
+                .hash(&leaves.last().unwrap().encoded());
+            let tree = StaticTree::build(pool, leaves).unwrap();
+            assert_eq!(tree.levels[0].last().unwrap().as_slice(), last.as_bytes());
+            assert_eq!(tree.root(), expected);
+            for position in 0..u32::from(LEAVES) {
+                let mut path = tree.path(position).unwrap();
+                assert_eq!(path.root(pool), Some(tree.root()));
+                // Only a left child can lack a sibling.
+                path.siblings[0] = None;
+                assert_eq!(path.root(pool).is_none(), position & 1 == 1);
+            }
+            assert!(tree.path(LEAVES.into()).is_none());
+            let mut path = tree.path(0).unwrap();
+            path.position = 1 << DEPTH;
+            assert!(path.root(pool).is_none());
+            assert!(StaticTree::build(pool, Vec::new()).is_none());
         }
-        assert!(tree.path(LEAVES.into()).is_none());
-        let mut path = tree.path(0).unwrap();
-        path.position = 1 << DEPTH;
-        assert!(path.root(Pool::Orchard).is_none());
-        assert!(StaticTree::build(Pool::Orchard, Vec::new()).is_none());
     }
 }
