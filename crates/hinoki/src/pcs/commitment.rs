@@ -20,6 +20,13 @@ use crate::{
     multicore::prelude::*,
 };
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+use crate::transcript::blake2s_neon as neon;
+
 pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
 /// Salts and secret seeds retain their original width.
 pub(super) type Seed = [u8; blake2s_simd::OUTBYTES];
@@ -977,14 +984,17 @@ fn tree_domain(personal: &[u8; blake2s_simd::PERSONALBYTES]) -> blake2s_simd::St
     tree_params(personal).to_state()
 }
 
-static NODE_PARAMS: LazyLock<blake2s_simd::Params> = LazyLock::new(|| tree_params(b"HinokiN1"));
+const NODE_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiN1";
+const SALTED_LEAF_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiA1";
+
+static NODE_PARAMS: LazyLock<blake2s_simd::Params> = LazyLock::new(|| tree_params(NODE_PERSONAL));
 static SALTED_LEAF_PARAMS: LazyLock<blake2s_simd::Params> =
-    LazyLock::new(|| tree_params(b"HinokiA1"));
-static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiN1"));
+    LazyLock::new(|| tree_params(SALTED_LEAF_PERSONAL));
+static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(NODE_PERSONAL));
 #[cfg(test)]
 static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiL1"));
 static SALTED_LEAF_HASHER: LazyLock<blake2s_simd::State> =
-    LazyLock::new(|| tree_domain(b"HinokiA1"));
+    LazyLock::new(|| tree_domain(SALTED_LEAF_PERSONAL));
 
 const LEAF_BATCH_MIN: usize = 4;
 const PARENT_BATCH_MIN: usize = 4;
@@ -1495,9 +1505,86 @@ fn hash_salted_leaves_fixed<const LANES: usize, const BYTES: usize>(
     }
 }
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+const fn padded_leaf_bytes(lanes: usize) -> usize {
+    (size_of::<Seed>() + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+fn hash_salted_leaves_neon<const LANES: usize, const PADDED: usize>(
+    codeword: &[F],
+    salts: &[Seed],
+    leaves: &mut [Hash],
+) {
+    let (rows, row_tail) = codeword
+        .as_chunks::<LANES>()
+        .0
+        .as_chunks::<{ neon::BATCH_SIZE }>();
+    let (salts, salt_tail) = salts.as_chunks::<{ neon::BATCH_SIZE }>();
+    let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ neon::BATCH_SIZE }>();
+    leaves
+        .iter_mut()
+        .zip(rows)
+        .zip(salts)
+        .for_each(|((out, rows), salts)| {
+            let input: [[u8; PADDED]; neon::BATCH_SIZE] = core::array::from_fn(|i| {
+                let mut bytes = [0; PADDED];
+                bytes[..size_of::<Seed>()].copy_from_slice(&salts[i]);
+                for (&field, dst) in rows[i]
+                    .iter()
+                    .zip(bytes[size_of::<Seed>()..].as_chunks_mut::<16>().0)
+                {
+                    *dst = field.to_bytes();
+                }
+                bytes
+            });
+            neon::hash_padded(
+                &input,
+                size_of::<Seed>() + LANES * size_of::<F>(),
+                SALTED_LEAF_PERSONAL,
+                out,
+            );
+        });
+    for ((leaf, row), salt) in leaf_tail.iter_mut().zip(row_tail).zip(salt_tail) {
+        *leaf = hash_salted_leaf(row, salt);
+    }
+}
+
+fn use_neon_leaves(lanes: usize) -> bool {
+    crate::hash_opt::neon_enabled() && matches!(lanes, 8 | 16)
+}
+
 fn hash_salted_leaves_serial(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
     debug_assert_eq!(codeword.len(), leaves.len() * lanes);
     debug_assert_eq!(salts.len(), leaves.len());
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if crate::hash_opt::neon_enabled() && leaves.len() >= neon::BATCH_SIZE {
+        match lanes {
+            8 => {
+                return hash_salted_leaves_neon::<8, { padded_leaf_bytes(8) }>(
+                    codeword, salts, leaves,
+                );
+            }
+            16 => {
+                return hash_salted_leaves_neon::<16, { padded_leaf_bytes(16) }>(
+                    codeword, salts, leaves,
+                );
+            }
+            _ => (),
+        }
+    }
     if !crate::hash_opt::enabled() {
         for ((row, salt), leaf) in codeword.chunks_exact(lanes).zip(salts).zip(leaves) {
             *leaf = hash_salted_leaf(row, salt);
@@ -1520,10 +1607,9 @@ fn hash_salted_leaves_serial(codeword: &[F], salts: &[Seed], lanes: usize, leave
 
 /// Batched salted leaf hashing for opened rows in BEEP verification.
 pub(super) fn hash_salted_leaves_batch(codeword: &[F], salts: &[Seed], lanes: usize) -> Vec<Hash> {
-    if !crate::hash_opt::enabled()
-        || blake2s_simd::many::degree() <= 1
-        || salts.len() < LEAF_BATCH_MIN
-    {
+    let batched =
+        use_neon_leaves(lanes) || (crate::hash_opt::enabled() && blake2s_simd::many::degree() > 1);
+    if !batched || salts.len() < LEAF_BATCH_MIN {
         return codeword
             .chunks_exact(lanes)
             .zip(salts)
@@ -1536,7 +1622,7 @@ pub(super) fn hash_salted_leaves_batch(codeword: &[F], salts: &[Seed], lanes: us
 }
 
 fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
-    if crate::hash_opt::enabled() {
+    if crate::hash_opt::enabled() || use_neon_leaves(lanes) {
         #[cfg(feature = "multicore")]
         {
             const PAR_CHUNK_ROWS: usize = 64;
@@ -1571,7 +1657,29 @@ fn hash_parents_slice(children: &[Hash], out: &mut [Hash]) {
     } else {
         0
     };
-    #[cfg(not(all(feature = "std", target_arch = "x86_64", target_endian = "little")))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    let done = if crate::hash_opt::neon_enabled() {
+        let (out, _) = out.as_chunks_mut::<{ neon::BATCH_SIZE }>();
+        let (pairs, _) = all_pairs.as_chunks::<{ neon::BATCH_SIZE }>();
+        for (out, pairs) in out.iter_mut().zip(pairs) {
+            neon::hash_padded(pairs, blake2s_simd::BLOCKBYTES, NODE_PERSONAL, out);
+        }
+        out.len() * neon::BATCH_SIZE
+    } else {
+        0
+    };
+    #[cfg(not(any(
+        all(feature = "std", target_arch = "x86_64", target_endian = "little"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        )
+    )))]
     let done = 0;
     let out = &mut out[done..];
     let rem_pairs = &all_pairs[done..];
@@ -1619,7 +1727,7 @@ fn hash_parents_slice(children: &[Hash], out: &mut [Hash]) {
 }
 
 fn hash_parents(children: &[Hash]) -> Vec<Hash> {
-    if crate::hash_opt::enabled() {
+    if crate::hash_opt::enabled() || crate::hash_opt::neon_enabled() {
         let count = children.len() / 2;
         let mut parents = vec![[0; size_of::<Hash>()]; count];
         #[cfg(feature = "multicore")]
@@ -1652,7 +1760,7 @@ fn hash_parents(children: &[Hash]) -> Vec<Hash> {
 }
 
 fn hash_parents_into(children: &[Hash], parents: &mut [Hash]) {
-    if crate::hash_opt::enabled() {
+    if crate::hash_opt::enabled() || crate::hash_opt::neon_enabled() {
         #[cfg(feature = "multicore")]
         if parents.len() >= PARENT_PAR_MIN && crate::multicore::current_num_threads() > 1 {
             const CHUNK: usize = 256;
@@ -1717,7 +1825,7 @@ fn hash_row(mut hash: blake2s_simd::State, row: &[F]) -> Hash {
 }
 
 fn hash_parents_local(children: &[Hash], out: &mut [Hash]) {
-    if crate::hash_opt::enabled() {
+    if crate::hash_opt::enabled() || crate::hash_opt::neon_enabled() {
         hash_parents_slice(children, out);
     } else {
         for (dst, pair) in out.iter_mut().zip(children.as_chunks::<2>().0) {

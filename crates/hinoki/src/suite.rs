@@ -5,6 +5,13 @@ use crate::LazyLock;
 
 use blake2s_simd::{OUTBYTES, Params, State};
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+use crate::transcript::blake2s_neon as neon;
+
 pub(super) const PERSONAL: &[u8; 8] = b"HinokiS1";
 
 static XOF_PARAMS: LazyLock<Params> = LazyLock::new(|| {
@@ -50,7 +57,8 @@ pub(super) fn weights(seed: &[u8; OUTBYTES]) -> Reader {
 
 // The high two bytes of BLAKE2s's 48-bit offset hold the XOF length.
 // The low four bytes select a 32-byte output block.
-const UNKNOWN: u64 = (u16::MAX as u64) << 32;
+pub(super) const UNKNOWN_XOF_LENGTH: u16 = u16::MAX;
+const UNKNOWN: u64 = (UNKNOWN_XOF_LENGTH as u64) << 32;
 const LIMIT: u64 = (1_u64 << 32) * OUTBYTES as u64;
 
 #[derive(Clone)]
@@ -177,6 +185,28 @@ impl Reader {
         self.position = position;
     }
 
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    fn fill_neon<'a>(&mut self, out: &'a mut [u8]) -> &'a mut [u8] {
+        debug_assert!(self.position.is_multiple_of(OUTBYTES as u64) || out.is_empty());
+        const BATCH_BYTES: usize = neon::BATCH_SIZE * OUTBYTES;
+        let (batches, tail) = out.as_chunks_mut::<BATCH_BYTES>();
+        let index = (self.position / OUTBYTES as u64) as u32;
+        // The caller has checked the stream limit, so every index fits in u32.
+        for (i, batch) in batches.iter_mut().enumerate() {
+            neon::blake2xs_four(
+                &self.root,
+                index + (i * neon::BATCH_SIZE) as u32,
+                batch.as_chunks_mut::<OUTBYTES>().0.try_into().unwrap(),
+            );
+        }
+        self.position += (batches.len() * BATCH_BYTES) as u64;
+        tail
+    }
+
     pub(super) fn fill(&mut self, mut out: &mut [u8]) {
         // Internal sizes come from the compiled layout. Never wrap or reuse a block.
         assert!(
@@ -196,6 +226,15 @@ impl Reader {
                 out[..len].copy_from_slice(&self.block[misalign..misalign + len]);
                 self.position += len as u64;
                 out = &mut out[len..];
+            }
+
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ))]
+            if crate::hash_opt::neon_enabled() {
+                out = self.fill_neon(out);
             }
 
             #[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
@@ -294,6 +333,18 @@ impl Reader {
             return;
         }
         while !out.is_empty() {
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ))]
+            if crate::hash_opt::neon_enabled()
+                && out.len() >= neon::BATCH_SIZE * OUTBYTES
+                && self.position.is_multiple_of(OUTBYTES as u64)
+            {
+                out = self.fill_neon(out);
+                continue;
+            }
             let index = (self.position / OUTBYTES as u64) as u32;
             if self.cached != Some(index) {
                 let hash = Params::new()
@@ -373,10 +424,13 @@ mod tests {
     #[test]
     fn batched_xof_matches_single_block_reference_across_alignments() {
         let seed: [u8; OUTBYTES] = std::array::from_fn(|i| (i * 19 + 3) as u8);
-        for start_pos in [0u64, 1, 15, 31, 32, 33, 255, 256] {
+        for start_pos in [0u64, 1, 15, 31, 32, 33, 255, 256, LIMIT - 129, LIMIT - 256] {
             for len in [
                 0, 1, 3, 16, 31, 32, 33, 64, 127, 128, 129, 255, 256, 257, 513, 4096,
             ] {
+                if start_pos + len as u64 > LIMIT {
+                    continue;
+                }
                 let mut ref_stream = salts(&seed);
                 ref_stream.set_position(start_pos);
                 let mut expected = vec![0u8; len];
