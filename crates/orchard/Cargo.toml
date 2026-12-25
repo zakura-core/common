@@ -22,6 +22,7 @@ bench = false
 
 [dependencies]
 hinoki = { workspace = true, optional = true }
+libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem1024"], optional = true }
 sensei = { workspace = true, optional = true }
 orchard-legacy = { workspace = true, optional = true }
 maybe-rayon = { version = "0.1.0", default-features = false, optional = true }
@@ -59,6 +60,7 @@ sensei = { workspace = true, optional = true, features = ["aarch64-asm"] }
 [dev-dependencies]
 # The native Bonsai Lite reference. Lite is experimental upstream, so pin the exact release.
 bonsai-reference = { package = "zpq-blake2-160", version = "=0.5.0-alpha.1", default-features = false, features = ["lite", "sign"] }
+chacha20poly1305.workspace = true
 criterion = "0.5"
 hex = "0.4"
 incrementalmerkletree = { version = "0.8.1", features = ["test-dependencies"] }
@@ -77,6 +79,9 @@ libc = "0.2"
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
+# Encrypts IronwoodJoinSplit outputs, whose opaque payloads are ML-KEM-1024
+# ciphertexts. Decrypting them does not need it.
+mlkem1024 = ["dep:libcrux-ml-kem"]
 backend-halo2 = ["dep:orchard-legacy"]
 backend-sensei = ["dep:sensei"]
 # Wallet key derivation and spending transaction construction, enabled by default.

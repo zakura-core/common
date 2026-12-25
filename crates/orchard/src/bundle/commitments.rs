@@ -6,7 +6,7 @@ use crate::{
     Action, Anchor, ValuePool,
     bundle::{
         Authorization, Authorized, Bundle, CommitmentError, TxVersion,
-        opaque_payloads::OpaquePayloads,
+        opaque_payloads::{OpaquePayload, OpaquePayloads},
     },
 };
 
@@ -270,18 +270,59 @@ pub fn hash_v7_ironwood_effects_with_opaque_payloads<'a, S: 'a>(
 
 /// Hashes only the ordered payload digests.
 fn hash_ironwood_opaque_payloads(opaque_payloads: &OpaquePayloads) -> Blake2bHash {
+    hash_payload_list(opaque_payloads.payloads().map(payload_hash))
+}
+
+/// The 32-byte digest of one Ironwood opaque payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpaquePayloadHash([u8; 32]);
+
+impl OpaquePayloadHash {
+    /// Reads exactly one hash from the host. This checks only its length.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        bytes.try_into().ok().map(Self)
+    }
+
+    /// The bytes a host sends to a hardware wallet for one output.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// Computes `ironwood_opaque_payloads_digest` without receiving the payloads.
+///
+/// The signer must take `output_count` from the transaction and supply hashes
+/// in final output order, including change and zero-value outputs. Returns
+/// `None` for an empty list or a count mismatch. The digest commits to the
+/// supplied hashes but cannot attest to the contents of the host's payloads.
+pub fn hash_opaque_payload_hashes(
+    payload_hashes: &[OpaquePayloadHash],
+    output_count: usize,
+) -> Option<Blake2bHash> {
+    if payload_hashes.is_empty() || payload_hashes.len() != output_count {
+        return None;
+    }
+    Some(hash_payload_list(payload_hashes.iter().copied()))
+}
+
+fn hash_payload_list(payload_hashes: impl Iterator<Item = OpaquePayloadHash>) -> Blake2bHash {
     let mut h = hasher(ZCASH_IRONWOOD_OPAQUE_PAYLOADS_HASH_PERSONALIZATION);
-    for entry in opaque_payloads.payloads() {
-        h.update(hash_ironwood_opaque_payload(entry).as_bytes());
+    for payload_hash in payload_hashes {
+        h.update(payload_hash.as_bytes());
     }
     h.finalize()
 }
 
-/// `payload_hash`: the digest of one opaque payload.
-pub(crate) fn hash_ironwood_opaque_payload(entry: &[u8]) -> Blake2bHash {
-    hasher(ZCASH_IRONWOOD_OPAQUE_PAYLOAD_HASH_PERSONALIZATION)
+/// Computes the hash of one validated payload for [`hash_opaque_payload_hashes`].
+pub fn hash_ironwood_opaque_payload(entry: &OpaquePayload) -> OpaquePayloadHash {
+    payload_hash(entry.as_bytes())
+}
+
+fn payload_hash(entry: &[u8]) -> OpaquePayloadHash {
+    let hash = hasher(ZCASH_IRONWOOD_OPAQUE_PAYLOAD_HASH_PERSONALIZATION)
         .update(entry)
-        .finalize()
+        .finalize();
+    OpaquePayloadHash::from_bytes(hash.as_bytes()).expect("the payload hash is 32 bytes")
 }
 
 fn v7_format(value_pool: ValuePool) -> BundleCommitmentFormat {
@@ -476,10 +517,40 @@ pub fn hash_bundle_auth_empty(
 
 #[cfg(test)]
 mod tests {
-    use super::{hash_ironwood_opaque_payload, hash_ironwood_opaque_payloads};
+    use super::{
+        OpaquePayloadHash, hash_ironwood_opaque_payload, hash_ironwood_opaque_payloads,
+        hash_opaque_payload_hashes,
+    };
     use crate::bundle::opaque_payloads::{OPAQUE_PAYLOAD_LEN, OpaquePayload, OpaquePayloads};
     use alloc::vec;
     use nonempty::nonempty;
+
+    #[test]
+    fn device_requires_one_full_hash_per_output_in_order() {
+        let entries =
+            [1, 2].map(|b| OpaquePayload::from_bytes(vec![b; OPAQUE_PAYLOAD_LEN]).unwrap());
+        let hashes = entries.each_ref().map(|entry| {
+            let hash = hash_ironwood_opaque_payload(entry);
+            OpaquePayloadHash::from_bytes(hash.as_bytes()).unwrap()
+        });
+        let [first, second] = entries;
+        let payloads = OpaquePayloads::from_payloads(nonempty![first, second]);
+        let expected = hash_ironwood_opaque_payloads(&payloads);
+        assert_eq!(hash_opaque_payload_hashes(&hashes, 2), Some(expected));
+        assert_ne!(
+            hash_opaque_payload_hashes(&[hashes[1], hashes[0]], 2).unwrap(),
+            expected
+        );
+        assert!(hash_opaque_payload_hashes(&[], 0).is_none());
+        assert!(hash_opaque_payload_hashes(&hashes[..1], 2).is_none());
+        assert!(hash_opaque_payload_hashes(&hashes, 1).is_none());
+
+        // The same 64 bytes cannot be framed as a short hash and a long one.
+        let bytes = hashes.map(|hash| *hash.as_bytes()).concat();
+        let (short, long) = bytes.split_at(hashes[0].as_bytes().len() - 1);
+        assert!(OpaquePayloadHash::from_bytes(short).is_none());
+        assert!(OpaquePayloadHash::from_bytes(long).is_none());
+    }
 
     #[test]
     fn opaque_payloads_match_independent_hashlib_vectors() {
@@ -490,7 +561,7 @@ mod tests {
             )
         };
         assert_eq!(
-            hex::encode(hash_ironwood_opaque_payload(entry(1).as_bytes()).as_bytes()),
+            hex::encode(hash_ironwood_opaque_payload(&entry(1)).as_bytes()),
             "f38d4b4dec7be47ca3c504c2649c1bf8332e1231f0437f073b6233959501773e"
         );
         assert_eq!(
