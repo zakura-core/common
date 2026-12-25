@@ -409,8 +409,12 @@ fn compress<const W: usize>(
     });
     let words = match layout {
         CompressionLayout::Recovery(full) => {
-            for bit in block[BLOCK_WORDS / 2..].iter_mut().flatten() {
-                *bit = circuit.and(bit, full)?;
+            // Ironwood leaves always include rho. Reuse its wires directly when
+            // the second half is unconditionally present.
+            if full.constant_value() != Some(true) {
+                for bit in block[BLOCK_WORDS / 2..].iter_mut().flatten() {
+                    *bit = circuit.and(bit, full)?;
+                }
             }
             // Starting at 32 bytes, toggle bits 5 and 6 together to select 64.
             let counter = &mut state[DIGEST_WORDS + COUNTER_WORD];
@@ -1323,6 +1327,31 @@ mod tests {
         let slots = digest.map(|word| word.map(|bit| builder.wire_index(&bit).unwrap()));
         let bits = builder.build().unwrap().evaluate(&inputs).unwrap();
         slots.into_iter().flatten().map(|slot| bits[slot]).collect()
+    }
+
+    #[test]
+    fn a_full_leaf_reuses_the_second_half_of_the_block() {
+        let domain = TreeDomain {
+            personalization: *b"ZcashIRW",
+            layer: 255,
+        };
+        let block: [u8; 64] = array::from_fn(|i| i as u8);
+        let hash = |fixed: bool| {
+            let mut slots = 0;
+            let digest = evaluate_256s(&block, 37, true, |circuit, message, position, flag| {
+                let (left, right) = message.split_at(message.len() / 2);
+                let full = BinaryWire::constant(true);
+                let present = if fixed { &full } else { flag };
+                let digest = hash_256s_node_at(circuit, domain, position, [left, right], present)?;
+                slots = circuit.bit_count();
+                Ok(digest)
+            });
+            (digest, slots)
+        };
+        let (leaf, fixed) = hash(true);
+        let (node, conditional) = hash(false);
+        assert_eq!(leaf, node);
+        assert_eq!(fixed + 256, conditional);
     }
 
     #[test]
