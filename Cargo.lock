@@ -3401,6 +3401,7 @@ dependencies = [
  "zakura-halo2-poseidon",
  "zakura-halo2-proofs",
  "zakura-hinoki",
+ "zakura-jubjub",
  "zakura-pasta-curves",
  "zakura-sinsemilla",
 ]

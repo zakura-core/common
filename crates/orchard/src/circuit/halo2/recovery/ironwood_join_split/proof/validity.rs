@@ -9,12 +9,12 @@ use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, Instan
 
 use super::{
     super::{
-        BALANCE_ROW, Fp, Instance, JoinSplitWitness, SIGHASH_BYTES,
-        key_switch_validity::KeySwitchValidity, row_log,
+        BALANCE_ROW, Fp, Instance, JoinSplitWitness, ROOT_LIMBS, SIGHASH_BYTES,
+        key_switch_validity::KeySwitchValidity, primary_len, row_log,
     },
-    PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_columns, instance_refs,
+    PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_refs,
     layout::Layout,
-    paths, preimages,
+    paths, preimages, shape_columns,
 };
 use crate::{
     Proof,
@@ -86,7 +86,8 @@ impl KeySwitchValidityKey {
             &layout.hashes,
             PRF_WORD_BUDGET,
         )?;
-        let mut columns = instance_columns(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, BALANCE_ROW + 1);
+        let primary = primary_len(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS);
+        let mut columns = shape_columns(1, primary - ROOT_LIMBS, BALANCE_ROW + 1);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
         let key = HinokiKey::from_circuit_with_separated_binary(
             const { row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS) },
