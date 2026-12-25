@@ -16,13 +16,6 @@ pub(crate) enum Bit {
 }
 
 impl Bit {
-    fn read(self, witness: &[bool]) -> bool {
-        match self {
-            Self::Constant(value) => value,
-            Self::Witness { slot, inverted } => witness[slot as usize] ^ inverted,
-        }
-    }
-
     fn absorb(self, hash: &mut blake2s_simd::State) {
         match self {
             Self::Constant(value) => hash.update(&[u8::from(value)]),
@@ -51,13 +44,23 @@ impl Addition {
         self.output as usize + self.width
     }
 
-    pub(super) fn evaluate(&self, witness: &mut [bool]) {
-        let total = self.inputs().fold(0u128, |total, input| {
+    /// The integer sum of the input words, reading each witness slot with `read`.
+    pub(super) fn total(&self, read: impl Fn(usize) -> bool) -> u128 {
+        self.inputs().fold(0u128, |total, input| {
             let word = input.iter().enumerate().fold(0u64, |word, (i, bit)| {
-                word | (u64::from(bit.read(witness)) << i)
+                let value = match *bit {
+                    Bit::Constant(value) => value,
+                    Bit::Witness { slot, inverted } => read(slot as usize) ^ inverted,
+                };
+                word | (u64::from(value) << i)
             });
             total + u128::from(word)
-        });
+        })
+    }
+
+    #[cfg(any(test, debug_assertions))]
+    pub(super) fn evaluate(&self, witness: &mut [bool]) {
+        let total = self.total(|slot| witness[slot]);
         let at = self.output as usize;
         for (i, bit) in witness[at..at + self.width + self.carry_width]
             .iter_mut()

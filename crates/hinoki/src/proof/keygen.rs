@@ -73,7 +73,14 @@ impl HinokiKey {
         if profile.final_log != 0 && beep.final_log() != profile.final_log {
             return Err("invalid BEEP final message length".into());
         }
-        let digest = relation_digest(&relation);
+        // Proving evaluates the binary circuit from a schedule that depends
+        // on the circuit alone. Make it here, beside the digest, so that the
+        // first proof does not.
+        let (digest, prepared) = crate::multicore::join(
+            || relation_digest(&relation),
+            || relation.binary.prepare_evaluation(),
+        );
+        prepared?;
         let advice_selection =
             AdviceSelection::new(relation.rows, relation.advice_len, relation.advice_cells());
         Ok(Self {
