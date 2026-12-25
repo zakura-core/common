@@ -1,6 +1,6 @@
 //! The BLAKE2s-256 tree that the recovery proof opens. A leaf hashes the canonical
-//! encoding of a note’s extracted commitment and rho. Each internal level
-//! uses its own personalization.
+//! encoding of a note’s extracted commitment and rho. Each hash binds its layer
+//! and the position of its leftmost leaf in the personalization field.
 
 use alloc::vec::Vec;
 
@@ -28,8 +28,8 @@ pub(crate) type Digest = [u8; DIGEST_BYTES];
 pub(super) struct RecoveryPath {
     /// The canonical encoding of the extracted commitment followed by rho.
     pub(super) leaf: [u8; 2 * FIELD_BYTES],
-    /// Siblings from the leaf level up to the root.
-    pub(super) siblings: [Digest; DEPTH],
+    /// Only a left child may lack a sibling.
+    pub(super) siblings: [Option<Digest>; DEPTH],
     /// The original commitment position, including dummy outputs.
     pub(super) position: u32,
 }
@@ -48,23 +48,23 @@ impl RecoveryPath {
     pub(super) fn dummy(leaf: LegacyLeaf) -> Self {
         Self {
             leaf: leaf.encoded(),
-            siblings: [[0; DIGEST_BYTES]; DEPTH],
+            siblings: [None; DEPTH],
             position: 0,
         }
     }
 
     /// Recompute the full BLAKE2s-256 root without reducing it to a field element.
-    pub(super) fn native_root(&self) -> Digest {
-        let mut digest = leaf_digest(&self.leaf);
+    pub(super) fn native_root(&self) -> Option<Digest> {
+        let mut digest = leaf_digest(self.position, &self.leaf);
         for (level, sibling) in self.siblings.iter().enumerate() {
             let (left, right) = if self.position & (1 << level) == 0 {
                 (digest, *sibling)
             } else {
-                (*sibling, digest)
+                ((*sibling)?, Some(digest))
             };
-            digest = parent(level, left, right);
+            digest = parent(level, self.position, left, right);
         }
-        digest
+        Some(digest)
     }
 }
 
@@ -92,19 +92,20 @@ impl LegacyLeaf {
     }
 }
 
-// The final byte of each parent tag is its zero-based height above the leaves.
+// The first word selects the pool and layer. The second is the little-endian
+// position of the leftmost leaf below this node, including dummy outputs.
 pub(crate) type Personalization = [u8; blake2s_simd::PERSONALBYTES];
-pub(super) const LEAF_TAG: Personalization = *b"IRW1Leaf";
-const EMPTY_TAG: Personalization = *b"IRW1Empt";
+pub(super) const LEAF_LAYER: u8 = 0xff;
+const _: () = assert!(DEPTH == u32::BITS as usize);
 
-/// Byte carrying the depth in an interior node's personalization.
-pub(super) const LEVEL_BYTE: usize = blake2s_simd::PERSONALBYTES - 1;
+pub(super) fn domain(layer: u8) -> [u8; 4] {
+    [b'I', b'R', b'W', layer]
+}
 
-pub(super) fn node_tag(level: usize) -> Personalization {
-    const _: () = assert!(DEPTH <= 256);
-    assert!(level < DEPTH);
-    let mut tag = *b"IRW1Nod\0";
-    tag[LEVEL_BYTE] = level as u8;
+fn address(layer: u8, position: u32) -> Personalization {
+    let mut tag = [0; blake2s_simd::PERSONALBYTES];
+    tag[..4].copy_from_slice(&domain(layer));
+    tag[4..].copy_from_slice(&position.to_le_bytes());
     tag
 }
 
@@ -119,21 +120,22 @@ pub(crate) fn tree_hash(personal: Personalization, input: &[u8]) -> Digest {
         .unwrap()
 }
 
-fn empty_digest() -> Digest {
-    tree_hash(EMPTY_TAG, &[])
+fn leaf_digest(position: u32, leaf: &[u8; 2 * FIELD_BYTES]) -> Digest {
+    tree_hash(address(LEAF_LAYER, position), leaf)
 }
 
-/// Hash the canonical commitment and rho bytes of a recovery leaf.
-pub(super) fn leaf_digest(leaf: &[u8; 2 * FIELD_BYTES]) -> Digest {
-    tree_hash(LEAF_TAG, leaf)
-}
-
-/// Hash two child digests in their left-to-right commitment position order.
-pub(super) fn parent(level: usize, left: Digest, right: Digest) -> Digest {
+/// A missing right child makes the message 32 bytes long, even when a present
+/// right child would have been all zero. Both lengths fit one BLAKE2s block.
+fn parent(level: usize, position: u32, left: Digest, right: Option<Digest>) -> Digest {
+    let leftmost = position & (u32::MAX << level << 1);
+    let tag = address(level as u8, leftmost);
+    let Some(right) = right else {
+        return tree_hash(tag, &left);
+    };
     let mut input = [0; 2 * DIGEST_BYTES];
-    input[..left.len()].copy_from_slice(&left);
-    input[left.len()..].copy_from_slice(&right);
-    tree_hash(node_tag(level), &input)
+    input[..DIGEST_BYTES].copy_from_slice(&left);
+    input[DIGEST_BYTES..].copy_from_slice(&right);
+    tree_hash(tag, &input)
 }
 
 /// The root of the rehashed tree, which the join-split takes as its anchor.
@@ -158,7 +160,6 @@ impl RecoveryAnchor {
 /// Retain populated nodes so fixtures can construct Merkle paths.
 pub(super) struct RecoveryTree {
     levels: Vec<Vec<Digest>>,
-    empty: [Digest; DEPTH + 1],
 }
 
 impl RecoveryTree {
@@ -169,30 +170,32 @@ impl RecoveryTree {
             if first.len() as u64 == CAPACITY {
                 return None;
             }
-            first.push(leaf_digest(&leaf.encoded()));
+            first.push(leaf_digest(first.len() as u32, &leaf.encoded()));
         }
 
-        let mut empty = [[0; DIGEST_BYTES]; DEPTH + 1];
-        empty[0] = empty_digest();
+        // A completely empty tree has no anchor.
+        if first.is_empty() {
+            return None;
+        }
         let mut levels = Vec::with_capacity(DEPTH + 1);
         levels.push(first);
         for level in 0..DEPTH {
-            empty[level + 1] = parent(level, empty[level], empty[level]);
             let nodes = levels[level]
                 .chunks(2)
-                .map(|pair| parent(level, pair[0], pair.get(1).copied().unwrap_or(empty[level])))
+                .enumerate()
+                .map(|(index, pair)| {
+                    let position = ((index * 2) as u32) << level;
+                    parent(level, position, pair[0], pair.get(1).copied())
+                })
                 .collect();
             levels.push(nodes);
         }
-        Some(Self { levels, empty })
+        Some(Self { levels })
     }
 
     pub(super) fn anchor(&self) -> RecoveryAnchor {
         RecoveryAnchor {
-            root: self.levels[DEPTH]
-                .first()
-                .copied()
-                .unwrap_or(self.empty[DEPTH]),
+            root: self.levels[DEPTH][0],
         }
     }
 
@@ -201,15 +204,12 @@ impl RecoveryTree {
         let index = position as usize;
         let stored = self.levels[0].get(index)?;
         let leaf = leaf.encoded();
-        if leaf_digest(&leaf) != *stored {
+        if leaf_digest(position, &leaf) != *stored {
             return None;
         }
         let siblings = core::array::from_fn(|level| {
             let sibling = (index >> level) ^ 1;
-            self.levels[level]
-                .get(sibling)
-                .copied()
-                .unwrap_or(self.empty[level])
+            self.levels[level].get(sibling).copied()
         });
         Some(RecoveryPath {
             leaf,
@@ -219,35 +219,43 @@ impl RecoveryTree {
     }
 }
 
-/// Independent hashlib vectors for the recovery tags and a full leftmost path.
+/// Frozen Python hashlib vectors for a right child and a unary path.
 #[test]
 fn blake2s_tree_vectors() {
     let leaf = core::array::from_fn(|i| i as u8);
-    let mut root = leaf_digest(&leaf);
-    let mut empty = empty_digest();
+    let position = 0x8123_4567;
+    let digest = leaf_digest(position, &leaf);
     assert_eq!(
-        root,
+        digest,
         [
-            143, 88, 118, 105, 198, 114, 122, 193, 228, 23, 47, 251, 146, 243, 61, 147, 159, 41,
-            181, 139, 91, 110, 239, 137, 77, 201, 219, 206, 176, 53, 170, 81,
+            141, 13, 73, 121, 149, 101, 77, 116, 188, 131, 45, 98, 195, 140, 97, 1, 175, 58, 167,
+            245, 220, 145, 143, 68, 104, 197, 146, 220, 100, 55, 150, 53
         ]
     );
+    // An odd leaf is the right child of its pair.
+    let pair = parent(0, position, [0; DIGEST_BYTES], Some(digest));
     assert_eq!(
-        empty,
+        pair,
         [
-            133, 234, 45, 209, 187, 217, 23, 121, 27, 123, 67, 29, 195, 76, 200, 119, 85, 236, 35,
-            254, 176, 242, 163, 64, 161, 195, 45, 48, 161, 232, 247, 155,
+            166, 85, 221, 199, 10, 11, 77, 132, 137, 96, 189, 78, 43, 97, 138, 243, 195, 194, 41,
+            116, 80, 223, 21, 61, 55, 244, 67, 215, 181, 250, 25, 208
         ]
+    );
+    let mut root = leaf_digest(0, &leaf);
+    // A missing right child and a present all-zero child have different lengths.
+    assert_ne!(
+        parent(0, 0, root, Some([0; DIGEST_BYTES])),
+        parent(0, 0, root, None)
     );
     for level in 0..DEPTH {
-        root = parent(level, root, empty);
-        empty = parent(level, empty, empty);
+        root = parent(level, 0, root, None);
     }
     assert_eq!(
         root,
         [
-            203, 86, 134, 198, 10, 130, 142, 214, 71, 182, 179, 208, 8, 33, 191, 182, 172, 252,
-            184, 30, 89, 200, 97, 241, 207, 6, 41, 104, 56, 179, 11, 145,
+            245, 128, 22, 216, 80, 16, 14, 102, 21, 9, 50, 24, 160, 70, 101, 176, 58, 212, 77, 131,
+            93, 225, 209, 196, 139, 245, 45, 171, 34, 37, 75, 226
         ]
     );
+    assert!(RecoveryTree::build([]).is_none());
 }
