@@ -241,28 +241,29 @@ mod tests {
             (
                 Pool::Orchard,
                 [
-                    151, 39, 245, 108, 31, 175, 156, 0, 113, 166, 101, 43, 33, 84, 37, 75, 16, 23,
-                    80, 70, 227, 171, 8, 48, 68, 155, 122, 176, 171, 8, 4, 204,
+                    197, 173, 89, 71, 252, 249, 75, 73, 104, 251, 243, 211, 27, 152, 190, 62, 119,
+                    6, 83, 105, 110, 249, 157, 190, 176, 7, 137, 221, 167, 180, 5, 141,
                 ],
             ),
             (
                 Pool::Sapling,
                 [
-                    62, 218, 29, 148, 159, 57, 3, 144, 124, 223, 152, 152, 130, 168, 104, 3, 124,
-                    28, 183, 111, 69, 130, 43, 41, 160, 251, 35, 113, 42, 146, 230, 166,
+                    80, 111, 173, 5, 241, 10, 203, 236, 158, 69, 212, 59, 242, 134, 215, 247, 198,
+                    203, 171, 164, 166, 63, 78, 190, 59, 189, 133, 101, 28, 157, 57, 97,
                 ],
             ),
         ];
         for (pool, expected) in vectors {
+            // Distinct bytes make the root sensitive to the order of the leaf fields.
             let leaves: Vec<_> = (1..=LEAVES)
                 .map(|byte| StaticLeaf {
                     cmx: [byte; FIELD_BYTES],
                     rho: match pool {
-                        Pool::Orchard => Some([byte; FIELD_BYTES]),
+                        Pool::Orchard => Some([byte + 1; FIELD_BYTES]),
                         Pool::Sapling => None,
                     },
-                    epk: [byte; FIELD_BYTES],
-                    ciphertext: [byte; CIPHERTEXT_BYTES],
+                    epk: [byte + 2; FIELD_BYTES],
+                    ciphertext: [byte + 3; CIPHERTEXT_BYTES],
                 })
                 .collect();
             let last = blake2s_simd::Params::new()
