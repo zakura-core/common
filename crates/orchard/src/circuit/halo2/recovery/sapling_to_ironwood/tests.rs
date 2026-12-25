@@ -5,6 +5,8 @@ use sapling::keys::{ExpandedSpendingKey, FullViewingKey, NullifierDerivingKey};
 use zip32::ChildIndex;
 
 use crate::backend::ff::{Field, PrimeField};
+#[cfg(feature = "test-rigidity")]
+use crate::backend::halo2_gadgets::utilities::hinoki::{blake2b::DIGEST_WORDS, rigidity};
 use crate::backend::halo2_proofs::{circuit::Value, dev::MockProver, plonk::Circuit};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::hardware_wallet::KEY_BYTES;
@@ -65,6 +67,20 @@ fn proves_with_bits(
     key.key
         .prove_circuit_with_binary(circuit, &columns, bits)
         .is_ok_and(|proof| key.key.verify(&columns, &proof))
+}
+
+/// Whether the Pallas relation refuses another value for the `nth` assignment named
+/// `site`, in the order that `rigidity` counts.
+#[cfg(feature = "test-rigidity")]
+fn pallas_refuses_a_lie(site: &str, nth: usize) -> bool {
+    let (circuit, instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let run = || MockProver::run(row_log(NOTES), &circuit, instance.to_halo2_instance()).unwrap();
+    let (_, sites) = rigidity::sites(run);
+    let named = sites.iter().enumerate().filter(|(_, name)| *name == site);
+    let (assignment, _) = named.clone().nth(nth).expect("the site is assigned");
+    let (prover, lie) = rigidity::lie(assignment, run);
+    assert!(lie.is_some());
+    prover.verify().is_err()
 }
 
 #[test]
@@ -160,6 +176,14 @@ fn recovers_sapling_notes_under_a_spending_key() {
     let mut bits = key.witness_bits(&circuit).unwrap();
     bits[1 + KEY_BYTES * 8] = true;
     assert!(proves_with_bits(&key, &circuit, &instance, &bits));
+}
+
+#[cfg(feature = "test-rigidity")]
+#[test]
+fn a_scalar_is_the_reduction_of_its_hash() {
+    // The binary relation takes its scalars from the words that follow each hash. The
+    // first are those of `ask`, after the eight words of its hash.
+    assert!(pallas_refuses_a_lie("bound word", DIGEST_WORDS));
 }
 
 #[test]
