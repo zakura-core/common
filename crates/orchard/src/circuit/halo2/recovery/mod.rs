@@ -6,9 +6,9 @@ mod gadget;
 mod ironwood_join_split;
 pub(super) mod key_switch;
 #[cfg(feature = "recovery-circuit")]
-mod orchard_to_ironwood;
+mod orchard_recovery;
 #[cfg(feature = "recovery-circuit")]
-mod sapling_to_ironwood;
+mod sapling_recovery;
 
 #[cfg(feature = "recovery-circuit")]
 pub use ironwood_join_split::RecoveryBenchmarkFixture;
@@ -17,6 +17,6 @@ pub use key_switch::authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
 #[cfg(feature = "recovery-circuit")]
-pub use orchard_to_ironwood::OrchardRecoveryBenchmarkFixture;
+pub use orchard_recovery::OrchardRecoveryBenchmarkFixture;
 #[cfg(feature = "recovery-circuit")]
-pub use sapling_to_ironwood::SaplingRecoveryBenchmarkFixture;
+pub use sapling_recovery::SaplingRecoveryBenchmarkFixture;

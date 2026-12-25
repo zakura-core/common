@@ -1,4 +1,4 @@
-//! The SaplingToIronwood statement outside a circuit. The witnesses of both relations come
+//! The SaplingRecovery statement outside a circuit. The witnesses of both relations come
 //! from it, and the tests compare it with the Sapling protocol's own code.
 
 use alloc::vec::Vec;

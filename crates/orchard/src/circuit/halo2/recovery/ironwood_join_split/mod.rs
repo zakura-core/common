@@ -308,7 +308,7 @@ impl<const N: usize> Config<N> {
         )
     }
 
-    /// `DeriveNullifier_nk(rho, psi, cm)`, which both pools share. An OrchardToIronwood
+    /// `DeriveNullifier_nk(rho, psi, cm)`, which both pools share. An OrchardRecovery
     /// input gives the bit `no_value`, and reveals `Extract_P([psi] K^Orchard)` instead
     /// where it is set.
     pub(super) fn derive_nullifier(

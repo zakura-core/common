@@ -72,7 +72,7 @@ struct Relation<'a> {
 /// Derive the key, open both inputs, and add every BLAKE2b call that the Pallas relation
 /// captured.
 ///
-/// Every addition is a word addition, as in OrchardToIronwood. They cost more bits, for
+/// Every addition is a word addition, as in OrchardRecovery. They cost more bits, for
 /// which this circuit has room in its commitment, and make verification faster.
 pub(super) fn compile(
     cells: &Cells,

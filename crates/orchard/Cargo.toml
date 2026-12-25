@@ -108,7 +108,7 @@ circuit-fixtures = ["orchard-legacy?/circuit-fixtures", "circuit"]
 # See `hardware_wallet`.
 hardware-wallet = []
 # Experimental models of the ZIP 2005 recovery circuits, the IronwoodJoinSplit,
-# OrchardToIronwood and SaplingToIronwood statements, proved with the Hinoki
+# OrchardRecovery and SaplingRecovery statements, proved with the Hinoki
 # backend. The Bonsai Lite tests use temporary products. The recovery circuits
 # themselves use the ordinary layout.
 recovery-circuit = ["backend-halo2", "circuit", "dep:blake2s_simd", "dep:hinoki", "dep:jubjub", "dep:sapling", "hardware-wallet", "orchard-legacy/hinoki-temporary-products", "test-dependencies"]

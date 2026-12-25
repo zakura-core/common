@@ -1,4 +1,4 @@
-//! Checks of the OrchardToIronwood circuit and of its proof.
+//! Checks of the OrchardRecovery circuit and of its proof.
 
 use crate::backend::ff::Field;
 #[cfg(feature = "test-rigidity")]
@@ -20,14 +20,14 @@ use super::super::{
     },
 };
 use super::{
-    FIELDS, Instance, OrchardToIronwood,
+    FIELDS, Instance, OrchardRecovery,
     binary::CANONICAL_BITS,
     proof::OrchardRecoveryKey,
     testing::{FIXTURE_INPUTS, fixture, fixture_with_leaves, revealed},
 };
 
 /// Whether the Pallas relation accepts the witness. It does not check any hash of an input.
-fn pallas_accepts(circuit: &OrchardToIronwood, instance: &Instance) -> bool {
+fn pallas_accepts(circuit: &OrchardRecovery, instance: &Instance) -> bool {
     MockProver::run(row_log(NOTES), circuit, instance.to_halo2_instance())
         .unwrap()
         .verify()
@@ -35,7 +35,7 @@ fn pallas_accepts(circuit: &OrchardToIronwood, instance: &Instance) -> bool {
 }
 
 /// Whether Hinoki proves the witness, and the proof verifies.
-fn proves(key: &OrchardRecoveryKey, circuit: &OrchardToIronwood, instance: &Instance) -> bool {
+fn proves(key: &OrchardRecoveryKey, circuit: &OrchardRecovery, instance: &Instance) -> bool {
     key.prove(circuit, instance)
         .is_ok_and(|proof| key.decode_and_verify(&instance.to_halo2_instance(), &proof.to_bytes()))
 }

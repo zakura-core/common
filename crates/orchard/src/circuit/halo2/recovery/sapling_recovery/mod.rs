@@ -1,4 +1,4 @@
-//! A model of the SaplingToIronwood statement, which spends the notes of the closed
+//! A model of the SaplingRecovery statement, which spends the notes of the closed
 //! Sapling pool.
 //!
 //! A Sapling note commitment is a Pedersen commitment, which opens to any note once
@@ -134,7 +134,7 @@ fn nullifier_limbs(nullifier: [u8; FIELD_BYTES]) -> [Fp; ROOT_LIMBS] {
     RecoveryAnchor { root: nullifier }.limbs()
 }
 
-/// Configuration of the SaplingToIronwood circuit.
+/// Configuration of the SaplingRecovery circuit.
 #[derive(Clone)]
 struct Config {
     shared: SharedConfig<NOTES>,
@@ -222,8 +222,8 @@ fn clear_cofactor(
     Ok(point)
 }
 
-/// The SaplingToIronwood circuit, with its private inputs.
-struct SaplingToIronwood {
+/// The SaplingRecovery circuit, with its private inputs.
+struct SaplingRecovery {
     /// Whether the statement takes `ask` without its derivation.
     pre_quantum: Value<bool>,
     authority: Value<SpendAuthority>,
@@ -231,7 +231,7 @@ struct SaplingToIronwood {
     inputs: [Value<(InputNote, Opened)>; NOTES],
 }
 
-impl SaplingToIronwood {
+impl SaplingRecovery {
     /// The circuit that spends `inputs` under `authority`, or `None` if one of them
     /// does not open.
     fn new(authority: SpendAuthority, inputs: [InputNote; NOTES]) -> Option<Self> {
@@ -440,7 +440,7 @@ impl SaplingToIronwood {
     }
 }
 
-impl Circuit<Fp> for SaplingToIronwood {
+impl Circuit<Fp> for SaplingRecovery {
     type Config = Config;
     type FloorPlanner = SimpleFloorPlanner;
 
@@ -505,7 +505,7 @@ impl Circuit<Fp> for SaplingToIronwood {
     }
 }
 
-/// Public inputs to the SaplingToIronwood circuit.
+/// Public inputs to the SaplingRecovery circuit.
 struct Instance {
     /// The anchor of the static tree of the Sapling pool.
     anchor: RecoveryAnchor,

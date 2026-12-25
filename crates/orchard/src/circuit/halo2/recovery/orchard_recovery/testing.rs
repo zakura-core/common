@@ -31,7 +31,7 @@ use super::super::{
     },
     ironwood_join_split::{SIGHASH_BYTES, tree::RecoveryAnchor},
 };
-use super::{InputNote, Instance, OrchardToIronwood, proof::OrchardRecoveryKey};
+use super::{InputNote, Instance, OrchardRecovery, proof::OrchardRecoveryKey};
 
 pub(super) const FIXTURE_INPUTS: [u64; NOTES] = [9, 5];
 
@@ -59,7 +59,7 @@ pub(super) fn revealed(note: &Note, fvk: &FullViewingKey) -> Nullifier {
 
 /// Spend two Orchard notes with the given values, one under each address scope, from a
 /// tree with a third note before them.
-pub(super) fn fixture(inputs: [u64; NOTES]) -> (OrchardToIronwood, Instance) {
+pub(super) fn fixture(inputs: [u64; NOTES]) -> (OrchardRecovery, Instance) {
     fixture_with_leaves(inputs, |_| {})
 }
 
@@ -68,7 +68,7 @@ pub(super) fn fixture(inputs: [u64; NOTES]) -> (OrchardToIronwood, Instance) {
 pub(super) fn fixture_with_leaves(
     inputs: [u64; NOTES],
     change: impl FnOnce(&mut [StaticLeaf; NOTES + 1]),
-) -> (OrchardToIronwood, Instance) {
+) -> (OrchardRecovery, Instance) {
     let mut runner = TestRunner::new_with_rng(
         Config::default(),
         TestRng::deterministic_rng(RngAlgorithm::ChaCha),
@@ -109,7 +109,7 @@ pub(super) fn fixture_with_leaves(
         sighash: [0x5a; SIGHASH_BYTES],
         orchard_balance: ValueSum::from_raw(inputs.iter().sum::<u64>() as i64),
     };
-    let circuit = OrchardToIronwood {
+    let circuit = OrchardRecovery {
         sk: Value::known(sk),
         inputs: core::array::from_fn(|index| InputNote {
             note: Value::known(notes[index]),
@@ -123,7 +123,7 @@ pub(super) fn fixture_with_leaves(
 
 /// A two-input spend from Orchard and its compiled key.
 pub struct OrchardRecoveryBenchmarkFixture {
-    circuit: OrchardToIronwood,
+    circuit: OrchardRecovery,
     instance: Instance,
     key: OrchardRecoveryKey,
 }
@@ -139,7 +139,7 @@ impl OrchardRecoveryBenchmarkFixture {
     /// Prepare the compiled key and the witness.
     pub fn build() -> Self {
         let (circuit, instance) = fixture(FIXTURE_INPUTS);
-        let key = OrchardRecoveryKey::from_circuit(&circuit).expect("compile OrchardToIronwood");
+        let key = OrchardRecoveryKey::from_circuit(&circuit).expect("compile OrchardRecovery");
         Self {
             circuit,
             instance,

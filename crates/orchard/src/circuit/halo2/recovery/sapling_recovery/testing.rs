@@ -28,7 +28,7 @@ use super::super::{
     ironwood_join_split::{SIGHASH_BYTES, tree::RecoveryAnchor},
 };
 use super::native::{AFTER_ZIP_212, BEFORE_ZIP_212, DIVERSIFIER_BYTES, InputNote, SpendAuthority};
-use super::{Instance, SaplingToIronwood, proof::SaplingRecoveryKey};
+use super::{Instance, SaplingRecovery, proof::SaplingRecoveryKey};
 
 pub(super) const FIXTURE_INPUTS: [u64; NOTES] = [9, 5];
 /// The index of the child whose notes the fixture recovers.
@@ -149,7 +149,7 @@ fn input(sent: &Sent, tree: &StaticTree, position: u32) -> InputNote {
 
 /// Spend two Sapling notes with the given values under the keys of a ZIP 32 child, one
 /// at its internal address, from a tree with a third note before them.
-pub(super) fn fixture(inputs: [u64; NOTES]) -> (SaplingToIronwood, Instance) {
+pub(super) fn fixture(inputs: [u64; NOTES]) -> (SaplingRecovery, Instance) {
     fixture_with(child_keys(), inputs, |_| {}, |_| {})
 }
 
@@ -161,7 +161,7 @@ pub(super) fn fixture_with(
     inputs: [u64; NOTES],
     change_leaves: impl FnOnce(&mut [StaticLeaf; NOTES + 1]),
     change_inputs: impl FnOnce(&mut [InputNote; NOTES]),
-) -> (SaplingToIronwood, Instance) {
+) -> (SaplingRecovery, Instance) {
     let notes = sent(&keys, inputs);
     let other = send(keys.recipients[0], 1, Rseed::AfterZip212([0x23; KEY_BYTES]));
     // The last leaf has no sibling, and the path of the one before it has a sibling on
@@ -185,13 +185,13 @@ pub(super) fn fixture_with(
         sapling_balance: ValueSum::from_raw(balance),
     };
     let circuit =
-        SaplingToIronwood::new(keys.authority, inputs).expect("the statement holds for the inputs");
+        SaplingRecovery::new(keys.authority, inputs).expect("the statement holds for the inputs");
     (circuit, instance)
 }
 
 /// A two-input spend from Sapling and its compiled key.
 pub struct SaplingRecoveryBenchmarkFixture {
-    circuit: SaplingToIronwood,
+    circuit: SaplingRecovery,
     instance: Instance,
     key: SaplingRecoveryKey,
 }
@@ -207,7 +207,7 @@ impl SaplingRecoveryBenchmarkFixture {
     /// Prepare the compiled key and the witness.
     pub fn build() -> Self {
         let (circuit, instance) = fixture(FIXTURE_INPUTS);
-        let key = SaplingRecoveryKey::from_circuit(&circuit).expect("compile SaplingToIronwood");
+        let key = SaplingRecoveryKey::from_circuit(&circuit).expect("compile SaplingRecovery");
         Self {
             circuit,
             instance,

@@ -1,4 +1,4 @@
-//! Checks of the SaplingToIronwood circuit and of its proof.
+//! Checks of the SaplingRecovery circuit and of its proof.
 
 use jubjub::Fr;
 use sapling::keys::{ExpandedSpendingKey, FullViewingKey, NullifierDerivingKey, SaplingIvk};
@@ -23,7 +23,7 @@ use super::super::{
     },
 };
 use super::{
-    Instance, SaplingToIronwood,
+    Instance, SaplingRecovery,
     native::SpendAuthority,
     proof::SaplingRecoveryKey,
     testing::{
@@ -35,7 +35,7 @@ use super::{
 /// Whether the Pallas relation accepts the witness. The hashes of the key derivation and
 /// of an input, the selections and the comparisons are in the binary relation, which this
 /// does not check.
-fn pallas_accepts(circuit: &SaplingToIronwood, instance: &Instance) -> bool {
+fn pallas_accepts(circuit: &SaplingRecovery, instance: &Instance) -> bool {
     MockProver::run(row_log(NOTES), circuit, instance.to_halo2_instance())
         .unwrap()
         .verify()
@@ -43,13 +43,13 @@ fn pallas_accepts(circuit: &SaplingToIronwood, instance: &Instance) -> bool {
 }
 
 /// Whether Hinoki proves the witness under a key of its own, and the proof verifies.
-fn proves(circuit: &SaplingToIronwood, instance: &Instance) -> bool {
+fn proves(circuit: &SaplingRecovery, instance: &Instance) -> bool {
     let key = SaplingRecoveryKey::from_circuit(circuit).unwrap();
     proves_with(&key, circuit, instance)
 }
 
 /// Whether Hinoki proves the witness under `key`, and the proof verifies.
-fn proves_with(key: &SaplingRecoveryKey, circuit: &SaplingToIronwood, instance: &Instance) -> bool {
+fn proves_with(key: &SaplingRecoveryKey, circuit: &SaplingRecovery, instance: &Instance) -> bool {
     key.prove(circuit, instance)
         .is_ok_and(|proof| key.decode_and_verify(&instance.to_halo2_instance(), &proof.to_bytes()))
 }
@@ -58,7 +58,7 @@ fn proves_with(key: &SaplingRecoveryKey, circuit: &SaplingToIronwood, instance: 
 /// relation, and the proof verifies.
 fn proves_with_bits(
     key: &SaplingRecoveryKey,
-    circuit: &SaplingToIronwood,
+    circuit: &SaplingRecovery,
     instance: &Instance,
     bits: &[bool],
 ) -> bool {

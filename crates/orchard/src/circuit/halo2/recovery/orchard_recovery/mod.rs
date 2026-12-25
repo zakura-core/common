@@ -1,4 +1,4 @@
-//! A model of the OrchardToIronwood statement, which spends the notes of the closed
+//! A model of the OrchardRecovery statement, which spends the notes of the closed
 //! Orchard pool.
 //!
 //! An Orchard note has no `rcm` that binds its fields, so its commitment alone does not
@@ -196,7 +196,7 @@ impl ZeroConfig {
     }
 }
 
-/// Configuration of the OrchardToIronwood circuit.
+/// Configuration of the OrchardRecovery circuit.
 #[derive(Clone)]
 struct Config {
     shared: SharedConfig<NOTES>,
@@ -216,8 +216,8 @@ struct InputNote {
     path: Option<StaticPath>,
 }
 
-/// The OrchardToIronwood circuit, with its private inputs.
-struct OrchardToIronwood {
+/// The OrchardRecovery circuit, with its private inputs.
+struct OrchardRecovery {
     /// The spending key that every input is under.
     sk: Value<SpendingKey>,
     inputs: [InputNote; NOTES],
@@ -357,7 +357,7 @@ impl InputNote {
     }
 }
 
-impl Circuit<Fp> for OrchardToIronwood {
+impl Circuit<Fp> for OrchardRecovery {
     type Config = Config;
     type FloorPlanner = SimpleFloorPlanner;
 
@@ -418,7 +418,7 @@ impl Circuit<Fp> for OrchardToIronwood {
     }
 }
 
-/// Public inputs to the OrchardToIronwood circuit.
+/// Public inputs to the OrchardRecovery circuit.
 struct Instance {
     /// The anchor of the static tree of the Orchard pool.
     anchor: RecoveryAnchor,

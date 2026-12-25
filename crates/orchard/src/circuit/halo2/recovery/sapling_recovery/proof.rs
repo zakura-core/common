@@ -1,4 +1,4 @@
-//! The Hinoki key of the SaplingToIronwood circuit.
+//! The Hinoki key of the SaplingRecovery circuit.
 
 use alloc::{format, string::String, vec::Vec};
 
@@ -18,13 +18,13 @@ use super::super::{
 };
 use super::{
     CONDITIONS_REGION, COORDINATE_REGION, FIXED_DIGITS_REGION, Instance, NULLIFIER_REGION,
-    PRE_QUANTUM_REGION, SaplingToIronwood, VARIABLE_DIGITS_REGION, WORDS_REGION,
+    PRE_QUANTUM_REGION, SaplingRecovery, VARIABLE_DIGITS_REGION, WORDS_REGION,
     binary::{Cells, compile, witness_input, witness_keys},
 };
 
-const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/sapling-to-ironwood-recovery/native-pallas/v1";
+const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/sapling-recovery/native-pallas/v1";
 
-/// The compiled SaplingToIronwood relation.
+/// The compiled SaplingRecovery relation.
 ///
 /// Nothing pins its digest, since the specification still has placeholders in the domains
 /// of its hashes.
@@ -35,8 +35,8 @@ pub(super) struct SaplingRecoveryKey {
 
 impl SaplingRecoveryKey {
     /// Compile the relation. The circuit needs no witness.
-    pub(super) fn from_circuit(circuit: &SaplingToIronwood) -> Result<Self, String> {
-        let config = SaplingToIronwood::configure(&mut ConstraintSystem::default());
+    pub(super) fn from_circuit(circuit: &SaplingRecovery) -> Result<Self, String> {
+        let config = SaplingRecovery::configure(&mut ConstraintSystem::default());
         let capture = config.shared.input_hashes[0]
             .binary_capture()
             .ok_or("missing BLAKE2b capture")?;
@@ -92,7 +92,7 @@ impl SaplingRecoveryKey {
     /// to be ones that a verifier accepts.
     pub(super) fn prove(
         &self,
-        circuit: &SaplingToIronwood,
+        circuit: &SaplingRecovery,
         instance: &Instance,
     ) -> Result<HinokiProof, String> {
         let instances = instance.to_halo2_instance();
@@ -106,7 +106,7 @@ impl SaplingRecoveryKey {
     }
 
     /// Encode the witness of the binary relation.
-    pub(super) fn witness_bits(&self, circuit: &SaplingToIronwood) -> Result<Vec<bool>, String> {
+    pub(super) fn witness_bits(&self, circuit: &SaplingRecovery) -> Result<Vec<bool>, String> {
         let pre_quantum = preimages::known(circuit.pre_quantum)?;
         let authority = preimages::known(circuit.authority.as_ref())?;
         let mut bits = Vec::with_capacity(self.input_bits);
