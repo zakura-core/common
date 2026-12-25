@@ -80,3 +80,21 @@ pub(crate) fn map(
     let u = reduction.base_from_words(layouter.namespace(|| "output rho hash"), &u)?;
     swu.map_to_twist(layouter.namespace(|| "output rho"), &u)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hash takes the name of the pool as the specification writes it, with zero
+    /// bytes up to eight, and then the nullifier. The domain of the hash still stands for
+    /// a ZIP number, so this checks what is hashed and pins no digest.
+    #[test]
+    fn the_hash_takes_the_name_of_the_pool() {
+        let nullifier = [7; FIELD_BYTES];
+        let message = [&b"Orchard\0"[..], &nullifier].concat();
+        assert_eq!(
+            integer(Pool::Orchard, &nullifier),
+            integers(DOMAIN, CURVE_ID, &message).unwrap()[0]
+        );
+    }
+}
