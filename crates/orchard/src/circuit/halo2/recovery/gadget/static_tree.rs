@@ -1,0 +1,212 @@
+//! The rehashed note commitment tree of a closed pool.
+//!
+//! A leaf holds a note commitment, its ephemeral key and the part of its ciphertext that
+//! holds the note, with no digest of the rest of the ciphertext.
+//!
+//! Every hash has an address of its own: its pool, its layer, and the position of the
+//! leftmost leaf below it. So a second preimage is no easier to find for there being many
+//! hashes in the trees. A tree fills from the left, and a node with no right child hashes
+//! its left child alone. There is no hash of an empty subtree.
+//!
+//! That is the tree of the specification, except for its hash. The specification has the
+//! address in the key of BLAKE3. This has BLAKE2s-256, as the Ironwood tree of
+//! the JoinSplit does, with a shorter form of the address in its personalization.
+
+use alloc::vec::Vec;
+
+use crate::note::ExtractedNoteCommitment;
+
+use super::super::ironwood_join_split::{
+    FIELD_BYTES,
+    tree::{Digest, Personalization, tree_hash},
+};
+
+/// The height of the tree. The specification has not fixed it. It must cover every position
+/// that the pool used before it closed, and this is the height that its cost model takes.
+pub(crate) const DEPTH: usize = 27;
+
+/// A closed pool, by its byte in the addresses of its tree. The compiler refuses two pools
+/// with the same byte.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum Pool {
+    Orchard = b'O',
+}
+
+impl Pool {
+    /// The identifier of the pool in the specification.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Orchard => "Orchard",
+        }
+    }
+}
+
+/// The layer of the hashes of the leaves' contents. The layer of a node is its level, from
+/// zero for the parents of the leaves.
+pub(crate) const LEAF_LAYER: u8 = 0xff;
+const _: () = assert!(DEPTH <= u32::BITS as usize);
+
+/// The part of a note ciphertext that holds the note itself, without its memo.
+pub(crate) const CIPHERTEXT_BYTES: usize = 52;
+pub(crate) const LEAF_BYTES: usize = 2 * FIELD_BYTES + CIPHERTEXT_BYTES;
+
+/// The start of an address, before its position: the pool and the layer.
+pub(crate) fn domain(pool: Pool, layer: u8) -> [u8; 4] {
+    [b'S', b'T', pool as u8, layer]
+}
+
+/// The personalization that holds the address of a hash.
+fn address(pool: Pool, layer: u8, position: u32) -> Personalization {
+    let mut address = [0; blake2s_simd::PERSONALBYTES];
+    let (start, end) = address.split_at_mut(size_of::<u32>());
+    start.copy_from_slice(&domain(pool, layer));
+    end.copy_from_slice(&position.to_le_bytes());
+    address
+}
+
+/// Hash the node at `level` above the leaf at `position`, from its left child and its right
+/// child, if it has one.
+fn node(pool: Pool, level: usize, position: u32, left: &Digest, right: Option<&Digest>) -> Digest {
+    let leftmost = position & (u32::MAX << level << 1);
+    let children = [&left[..], right.map_or(&[], |right| &right[..])].concat();
+    tree_hash(address(pool, level as u8, leftmost), &children)
+}
+
+/// What the tree keeps of a note: its commitment, and what its owner needs to decrypt it.
+#[derive(Clone, Copy)]
+pub(crate) struct StaticLeaf {
+    pub(crate) cmx: ExtractedNoteCommitment,
+    /// The encoding of the ephemeral key.
+    pub(crate) epk: [u8; FIELD_BYTES],
+    pub(crate) ciphertext: [u8; CIPHERTEXT_BYTES],
+}
+
+impl StaticLeaf {
+    fn encoded(&self) -> [u8; LEAF_BYTES] {
+        let mut encoded = [0; LEAF_BYTES];
+        encoded[..FIELD_BYTES].copy_from_slice(&self.cmx.to_bytes());
+        encoded[FIELD_BYTES..2 * FIELD_BYTES].copy_from_slice(&self.epk);
+        encoded[2 * FIELD_BYTES..].copy_from_slice(&self.ciphertext);
+        encoded
+    }
+
+    /// The hash of the leaf at `position` in the tree of `pool`.
+    fn digest(&self, pool: Pool, position: u32) -> Digest {
+        tree_hash(address(pool, LEAF_LAYER, position), &self.encoded())
+    }
+}
+
+/// A path from a leaf of the tree to its root.
+#[derive(Clone)]
+pub(crate) struct StaticPath {
+    pub(crate) leaf: StaticLeaf,
+    pub(crate) position: u32,
+    /// The sibling of the node at each level, from the leaf up. A right child always has one.
+    pub(crate) siblings: [Option<Digest>; DEPTH],
+}
+
+impl StaticPath {
+    /// The root that the path computes in the tree of `pool`. There is none if a right child
+    /// has no sibling.
+    pub(crate) fn root(&self, pool: Pool) -> Option<Digest> {
+        let mut digest = self.leaf.digest(pool, self.position);
+        for (level, sibling) in self.siblings.iter().enumerate() {
+            let (left, right) = if self.position >> level & 1 == 0 {
+                (&digest, sibling.as_ref())
+            } else {
+                (sibling.as_ref()?, Some(&digest))
+            };
+            digest = node(pool, level, self.position, left, right);
+        }
+        Some(digest)
+    }
+}
+
+/// Every node of a pool's tree, by level.
+pub(crate) struct StaticTree {
+    leaves: Vec<StaticLeaf>,
+    levels: Vec<Vec<Digest>>,
+}
+
+impl StaticTree {
+    /// Build the tree of `pool` from its leaves in commitment order. There is no tree
+    /// without a leaf, or with more leaves than its height allows.
+    pub(crate) fn build(pool: Pool, leaves: Vec<StaticLeaf>) -> Option<Self> {
+        if leaves.is_empty() || leaves.len() as u64 > 1 << DEPTH {
+            return None;
+        }
+        let mut levels = Vec::with_capacity(DEPTH + 1);
+        levels.push(
+            leaves
+                .iter()
+                .zip(0..)
+                .map(|(leaf, position)| leaf.digest(pool, position))
+                .collect::<Vec<_>>(),
+        );
+        for level in 0..DEPTH {
+            let parents = levels[level]
+                .chunks(2)
+                .zip((0..).step_by(2 << level))
+                .map(|(pair, position)| node(pool, level, position, &pair[0], pair.get(1)))
+                .collect();
+            levels.push(parents);
+        }
+        Some(Self { leaves, levels })
+    }
+
+    pub(crate) fn root(&self) -> Digest {
+        self.levels[DEPTH][0]
+    }
+
+    /// The path from the leaf at `position`.
+    pub(crate) fn path(&self, position: u32) -> Option<StaticPath> {
+        let index = position as usize;
+        Some(StaticPath {
+            leaf: *self.leaves.get(index)?,
+            position,
+            siblings: core::array::from_fn(|level| {
+                self.levels[level].get((index >> level) ^ 1).copied()
+            }),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_path_computes_the_root() {
+        const LEAVES: u8 = 5;
+        let leaves: Vec<_> = (1..=LEAVES)
+            .map(|byte| StaticLeaf {
+                cmx: ExtractedNoteCommitment::from_bytes(&[byte; FIELD_BYTES]).unwrap(),
+                epk: [byte; FIELD_BYTES],
+                ciphertext: [byte; CIPHERTEXT_BYTES],
+            })
+            .collect();
+        let last = blake2s_simd::Params::new()
+            .personal(b"STO\xff\x04\0\0\0")
+            .hash(&leaves[4].encoded());
+        let tree = StaticTree::build(Pool::Orchard, leaves).unwrap();
+        assert_eq!(tree.levels[0][4][..], *last.as_bytes());
+        // An independent hashlib vector, which also covers the nodes with one child.
+        assert_eq!(
+            tree.root(),
+            [
+                185, 135, 15, 54, 99, 241, 46, 111, 41, 215, 182, 56, 25, 253, 5, 166, 55, 34, 191,
+                155, 168, 44, 115, 175, 70, 99, 210, 201, 196, 133, 51, 207,
+            ]
+        );
+        for position in 0..u32::from(LEAVES) {
+            let mut path = tree.path(position).unwrap();
+            assert_eq!(path.root(Pool::Orchard), Some(tree.root()));
+            // Only a left child can lack a sibling.
+            path.siblings[0] = None;
+            assert_eq!(path.root(Pool::Orchard).is_none(), position & 1 == 1);
+        }
+        assert!(tree.path(LEAVES.into()).is_none());
+        assert!(StaticTree::build(Pool::Orchard, Vec::new()).is_none());
+    }
+}
