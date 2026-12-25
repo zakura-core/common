@@ -240,7 +240,7 @@ pub(crate) fn recovery_shape(notes: usize, pools: usize) -> InstanceShape {
 
 /// The shape of a statement whose primary column holds `digests` digests, each in the limbs
 /// of an anchor, and then `fields` field elements, with the value balances of `pools` pools.
-fn shape(digests: usize, fields: usize, pools: usize) -> InstanceShape {
+pub(crate) fn shape(digests: usize, fields: usize, pools: usize) -> InstanceShape {
     // The last limb of a digest holds the bytes that the others leave.
     let limbs = (0..digests * ROOT_LIMBS).map(|limb| {
         let bytes = (DIGEST_BYTES - limb % ROOT_LIMBS * ROOT_LIMB_BYTES).min(ROOT_LIMB_BYTES);

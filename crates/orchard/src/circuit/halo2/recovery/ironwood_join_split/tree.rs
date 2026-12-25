@@ -146,7 +146,7 @@ pub(crate) struct RecoveryAnchor {
 
 impl RecoveryAnchor {
     /// Encode the three limbs independently, so no root bits are lost.
-    pub(super) fn limbs(self) -> [Fp; ROOT_LIMBS] {
+    pub(crate) fn limbs(self) -> [Fp; ROOT_LIMBS] {
         core::array::from_fn(|limb| {
             let mut bytes = [0; size_of::<u128>()];
             let start = limb * ROOT_LIMB_BYTES;

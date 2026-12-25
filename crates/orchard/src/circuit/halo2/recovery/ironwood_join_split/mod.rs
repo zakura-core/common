@@ -148,7 +148,7 @@ pub(super) type Cell = AssignedCell<Fp, Fp>;
 /// The byte length of the canonical encoding of a Pallas field element.
 pub(super) const FIELD_BYTES: usize = 32;
 pub(super) const WORD_BYTES: usize = size_of::<u64>();
-const FIELD_WORDS: usize = FIELD_BYTES / WORD_BYTES;
+pub(super) const FIELD_WORDS: usize = FIELD_BYTES / WORD_BYTES;
 pub(super) const WORD_BITS: usize = u64::BITS as usize;
 
 use crate::hardware_wallet::KEY_BYTES;
@@ -860,7 +860,7 @@ pub(super) fn public_columns<const N: usize>(
 }
 
 /// The instance columns of a statement with the given primary column.
-fn instance_columns(
+pub(super) fn instance_columns(
     primary: Vec<Fp>,
     sighash: &[u8; SIGHASH_BYTES],
     balances: &[ValueSum],

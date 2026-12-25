@@ -7,6 +7,8 @@ mod ironwood_join_split;
 pub(super) mod key_switch;
 #[cfg(feature = "recovery-circuit")]
 mod orchard_to_ironwood;
+#[cfg(feature = "recovery-circuit")]
+mod sapling_to_ironwood;
 
 #[cfg(feature = "recovery-circuit")]
 pub use ironwood_join_split::RecoveryBenchmarkFixture;
@@ -16,3 +18,5 @@ pub use key_switch::authorization::{
 };
 #[cfg(feature = "recovery-circuit")]
 pub use orchard_to_ironwood::OrchardRecoveryBenchmarkFixture;
+#[cfg(feature = "recovery-circuit")]
+pub use sapling_to_ironwood::SaplingRecoveryBenchmarkFixture;
