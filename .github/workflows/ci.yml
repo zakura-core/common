@@ -1028,6 +1028,11 @@ jobs:
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             rustflags: -C target-feature=+pclmulqdq
+          - name: x86-64 with batched binary field arithmetic
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: ""
+            features: --features experimental-field
           - name: Windows
             os: windows-latest
             target: x86_64-pc-windows-msvc

@@ -6,7 +6,7 @@ use alloc::{vec, vec::Vec};
 use crate::circuit::binary_circuit::projection::ProjectedSlots;
 use crate::{
     BinaryCircuit,
-    binary_field::{F128 as Gf, ProductSum, equality_table as eq_table, interpolate},
+    binary_field::{self, F128 as Gf, ProductSum, equality_table as eq_table, interpolate},
     circuit::{
         binary_circuit::{Affine, Wire},
         relation::{BoundBits, SeparatedBinary},
@@ -528,6 +528,37 @@ impl ProductTables {
         let lookup = Self::lookup(point);
         let mut constant = ProductSum::default();
         let mut quadratic = ProductSum::default();
+        if crate::binary_field::opt_f_enabled() {
+            const STRIP: usize = 64;
+            let mut a0_buf = [Gf::ZERO; STRIP];
+            let mut b0_buf = [Gf::ZERO; STRIP];
+            let mut da_buf = [Gf::ZERO; STRIP];
+            let mut db_buf = [Gf::ZERO; STRIP];
+            let mut n = 0usize;
+            for (pair, right) in self.right.chunks(2).enumerate() {
+                let a0 = self.packed_left(2 * pair, point.len(), &lookup);
+                let (a1, b1) = if let Some(&b1) = right.get(1) {
+                    (self.packed_left(2 * pair + 1, point.len(), &lookup), b1)
+                } else {
+                    (Gf::ZERO, Gf::ZERO)
+                };
+                a0_buf[n] = a0;
+                b0_buf[n] = right[0];
+                da_buf[n] = a0 + a1;
+                db_buf[n] = right[0] + b1;
+                n += 1;
+                if n == STRIP {
+                    constant.add_pairs(&a0_buf, &b0_buf);
+                    quadratic.add_pairs(&da_buf, &db_buf);
+                    n = 0;
+                }
+            }
+            if n > 0 {
+                constant.add_pairs(&a0_buf[..n], &b0_buf[..n]);
+                quadratic.add_pairs(&da_buf[..n], &db_buf[..n]);
+            }
+            return [constant.sum(), quadratic.sum()];
+        }
         for (pair, right) in self.right.chunks(2).enumerate() {
             let a0 = self.packed_left(2 * pair, point.len(), &lookup);
             let (a1, b1) = if let Some(&b1) = right.get(1) {
@@ -547,10 +578,21 @@ impl ProductTables {
             return fold_dot_round(&mut self.left, &mut self.right, at);
         }
         let len = self.right.len();
-        for i in 0..len.div_ceil(2) {
-            let lo = self.right[2 * i];
-            let hi = self.right.get(2 * i + 1).copied().unwrap_or(Gf::ZERO);
-            self.right[i] = interpolate(lo, hi, at);
+        if crate::binary_field::opt_f_enabled() {
+            let even = len & !1;
+            if even >= 2 {
+                binary_field::bind_pairs_in_place(&mut self.right[..even], at);
+            }
+            if len & 1 != 0 {
+                let last = self.right[len - 1];
+                self.right[even / 2] = interpolate(last, Gf::ZERO, at);
+            }
+        } else {
+            for i in 0..len.div_ceil(2) {
+                let lo = self.right[2 * i];
+                let hi = self.right.get(2 * i + 1).copied().unwrap_or(Gf::ZERO);
+                self.right[i] = interpolate(lo, hi, at);
+            }
         }
         self.right.truncate(len.div_ceil(2));
         if point.len() == Self::PACKED_ROUNDS {
@@ -712,19 +754,42 @@ impl BinaryWeights<'_> {
         sums.resize_with(columns.len(), ProductSum::default);
         let mut value = match &self.projection {
             BinaryProjection::Forward(evaluation) => {
-                let mut slots = Vec::with_capacity(evaluation.relation.bits);
-                self.layout
-                    .for_each_address(evaluation.relation.bits, |mut bit, mut len| {
-                        while len != 0 {
-                            let row = bit & row_mask;
-                            let count = len.min(rows.len() - row);
-                            let column = columns[bit >> row_log];
-                            slots.extend(rows[row..row + count].iter().map(|&r| column * r));
-                            bit += count;
-                            len -= count;
-                        }
-                    });
-                evaluation.evaluate(&slots)
+                if crate::binary_field::opt_f_enabled() {
+                    let mut slots = vec![Gf::ZERO; evaluation.relation.bits];
+                    let mut dst = 0usize;
+                    self.layout
+                        .for_each_address(evaluation.relation.bits, |mut bit, mut len| {
+                            while len != 0 {
+                                let row = bit & row_mask;
+                                let count = len.min(rows.len() - row);
+                                let column = columns[bit >> row_log];
+                                binary_field::mul_scalar_into(
+                                    &rows[row..row + count],
+                                    &mut slots[dst..dst + count],
+                                    column,
+                                );
+                                dst += count;
+                                bit += count;
+                                len -= count;
+                            }
+                        });
+                    debug_assert_eq!(dst, slots.len());
+                    evaluation.evaluate(&slots)
+                } else {
+                    let mut slots = Vec::with_capacity(evaluation.relation.bits);
+                    self.layout
+                        .for_each_address(evaluation.relation.bits, |mut bit, mut len| {
+                            while len != 0 {
+                                let row = bit & row_mask;
+                                let count = len.min(rows.len() - row);
+                                let column = columns[bit >> row_log];
+                                slots.extend(rows[row..row + count].iter().map(|&r| column * r));
+                                bit += count;
+                                len -= count;
+                            }
+                        });
+                    evaluation.evaluate(&slots)
+                }
             }
             #[cfg(feature = "std")]
             BinaryProjection::Prepared { slots, inverse } => {
@@ -812,7 +877,13 @@ impl<'a> BinaryEvaluation<'a> {
         }
         let (slots, constant) = plan
             .aligned_project((&gates.lo, &gates.hi), (&products.lo, &products.hi), order)
-            .unwrap_or_else(|| plan.project(|i| gates.at(i), |i| products.at(i)));
+            .unwrap_or_else(|| {
+                if crate::binary_field::opt_f_enabled() {
+                    plan.project_factored((&gates.lo, &gates.hi), (&products.lo, &products.hi))
+                } else {
+                    plan.project(|i| gates.at(i), |i| products.at(i))
+                }
+            });
         let inverse = scale.inverse();
         (
             weights(BinaryProjection::Prepared { slots, inverse }),
@@ -821,6 +892,119 @@ impl<'a> BinaryEvaluation<'a> {
     }
 
     fn constant(&self) -> Gf {
+        if crate::binary_field::opt_f_enabled() {
+            let [gates, left, right] = self.relation.projection_constant_indices();
+            let mut total = ProductSum::default();
+            // `gates` and `left` indices strictly ascend -> group by high block
+            // so each item is a single XOR instead of a full GF(2^128) multiply.
+            let g_mask = self.gate_weights.lo.len() - 1;
+            let g_split = self.gate_weights.split;
+            let mut cur_hi = usize::MAX;
+            let mut block_acc = Gf::ZERO;
+            for i in gates {
+                let hi = i >> g_split;
+                if hi != cur_hi {
+                    if cur_hi != usize::MAX {
+                        total.add(block_acc, self.gate_weights.hi[cur_hi]);
+                    }
+                    cur_hi = hi;
+                    block_acc = Gf::ZERO;
+                }
+                block_acc += self.gate_weights.lo[i & g_mask];
+            }
+            if cur_hi != usize::MAX {
+                total.add(block_acc, self.gate_weights.hi[cur_hi]);
+            }
+
+            let p_mask = self.product_weights.lo.len() - 1;
+            let p_split = self.product_weights.split;
+            let mut cur_hi = usize::MAX;
+            let mut block_acc = Gf::ZERO;
+            for i in left {
+                let hi = i >> p_split;
+                if hi != cur_hi {
+                    if cur_hi != usize::MAX {
+                        total.add(block_acc, self.product_weights.hi[cur_hi]);
+                    }
+                    cur_hi = hi;
+                    block_acc = Gf::ZERO;
+                }
+                block_acc += self.product_weights.lo[i & p_mask];
+            }
+            if cur_hi != usize::MAX {
+                total.add(block_acc, self.product_weights.hi[cur_hi]);
+            }
+
+            // Pull `eta` outside `right`, group by `(p_hi, g_hi)`, and batch
+            // `p_lo * g_lo` via delayed-reduction SIMD `add_pairs`.
+            const STRIP: usize = 64;
+            let mut p_buf = [Gf::ZERO; STRIP];
+            let mut g_buf = [Gf::ZERO; STRIP];
+            let mut n = 0usize;
+            let mut cur_pair = (usize::MAX, usize::MAX);
+            let mut strip_sum = ProductSum::default();
+            let mut right_total = ProductSum::default();
+            let flush_pair = |cur_pair: (usize, usize),
+                              n: &mut usize,
+                              p_buf: &[Gf; STRIP],
+                              g_buf: &[Gf; STRIP],
+                              strip_sum: &mut ProductSum,
+                              right_total: &mut ProductSum| {
+                if *n > 0 {
+                    strip_sum.add_pairs(&p_buf[..*n], &g_buf[..*n]);
+                    *n = 0;
+                }
+                if cur_pair.0 != usize::MAX {
+                    let coeff =
+                        self.product_weights.hi[cur_pair.0] * self.gate_weights.hi[cur_pair.1];
+                    right_total.add(core::mem::take(strip_sum).sum(), coeff);
+                }
+            };
+            let mut push_right = |i: usize, gate: usize| {
+                let pair = (i >> p_split, gate >> g_split);
+                if pair != cur_pair {
+                    flush_pair(
+                        cur_pair,
+                        &mut n,
+                        &p_buf,
+                        &g_buf,
+                        &mut strip_sum,
+                        &mut right_total,
+                    );
+                    cur_pair = pair;
+                }
+                p_buf[n] = self.product_weights.lo[i & p_mask];
+                g_buf[n] = self.gate_weights.lo[gate & g_mask];
+                n += 1;
+                if n == STRIP {
+                    strip_sum.add_pairs(&p_buf, &g_buf);
+                    n = 0;
+                }
+            };
+            if let Some(compact) = &self.relation.compact {
+                let mut products = compact.product_gates().enumerate();
+                for i in right {
+                    let (_, gate) = products
+                        .find(|&(product, _)| product == i)
+                        .expect("a right-factor constant belongs to a product gate");
+                    push_right(i, gate);
+                }
+            } else {
+                for i in right {
+                    let gate = self.relation.products[i] as usize;
+                    push_right(i, gate);
+                }
+            }
+            flush_pair(
+                cur_pair,
+                &mut n,
+                &p_buf,
+                &g_buf,
+                &mut strip_sum,
+                &mut right_total,
+            );
+            return total.sum() + self.eta * right_total.sum();
+        }
         let [gates, left, right] = self.relation.projection_constant_indices();
         let sum = gates.fold(Gf::ZERO, |sum, i| sum + self.gate_weights.at(i));
         let sum = left.fold(sum, |sum, i| sum + self.product_weights.at(i));
@@ -891,6 +1075,86 @@ impl<'a> BinaryEvaluation<'a> {
         let mut left_sum = ProductSum::default();
         let product_lo = &self.product_weights.lo;
         let product_hi = &self.product_weights.hi;
+        if crate::binary_field::opt_f_enabled() {
+            const STRIP: usize = 64;
+            let product_mask = product_lo.len() - 1;
+            let mut g_val_buf = [Gf::ZERO; STRIP];
+            let mut p_w_buf = [Gf::ZERO; STRIP];
+            let mut g_w_buf = [Gf::ZERO; STRIP];
+            let mut l_val_buf = [Gf::ZERO; STRIP];
+            let mut r_val_buf = [Gf::ZERO; STRIP];
+            for &hi in &self.gate_weights.hi[blocks] {
+                let mut gate_sum = ProductSum::default();
+                let mut right_sum = ProductSum::default();
+                let right_high = self.eta * hi;
+                let mut g_base = 0usize;
+                let mut g_len = 0usize;
+                let mut p_len = 0usize;
+                for (&gate_lo, (gate, factors)) in lo.iter().zip(gates.by_ref()) {
+                    g_val_buf[g_len] = slots[gate.output as usize]
+                        + self.evaluate_affine(&gate.linear, slots, derived);
+                    g_len += 1;
+                    if g_len == STRIP {
+                        gate_sum.add_pairs(&lo[g_base..g_base + STRIP], &g_val_buf);
+                        g_base += STRIP;
+                        g_len = 0;
+                    }
+                    if let Some([left, right]) = factors {
+                        let index = product & product_mask;
+                        p_w_buf[p_len] = product_lo[index];
+                        g_w_buf[p_len] = gate_lo;
+                        l_val_buf[p_len] = self.evaluate_affine(left, slots, derived);
+                        r_val_buf[p_len] = self.evaluate_affine(right, slots, derived);
+                        p_len += 1;
+                        let boundary = index + 1 == product_lo.len();
+                        if p_len == STRIP || boundary {
+                            binary_field::eval_blocks_product_strip(
+                                &mut left_sum,
+                                &mut right_sum,
+                                &p_w_buf[..p_len],
+                                &g_w_buf[..p_len],
+                                &l_val_buf[..p_len],
+                                &r_val_buf[..p_len],
+                            );
+                            p_len = 0;
+                        }
+                        if boundary {
+                            let high = product_hi[product >> self.product_weights.split];
+                            all.add(core::mem::take(&mut left_sum).sum(), high);
+                            all.add(core::mem::take(&mut right_sum).sum(), high * right_high);
+                        }
+                        product += 1;
+                    }
+                }
+                if g_len > 0 {
+                    gate_sum.add_pairs(&lo[g_base..g_base + g_len], &g_val_buf[..g_len]);
+                }
+                if p_len > 0 {
+                    binary_field::eval_blocks_product_strip(
+                        &mut left_sum,
+                        &mut right_sum,
+                        &p_w_buf[..p_len],
+                        &g_w_buf[..p_len],
+                        &l_val_buf[..p_len],
+                        &r_val_buf[..p_len],
+                    );
+                }
+                all.add(gate_sum.sum(), hi);
+                if product & product_mask != 0 {
+                    all.add(
+                        right_sum.sum(),
+                        product_hi[product >> self.product_weights.split] * right_high,
+                    );
+                }
+            }
+            if product & product_mask != 0 {
+                all.add(
+                    left_sum.sum(),
+                    product_hi[product >> self.product_weights.split],
+                );
+            }
+            return all.sum();
+        }
         for &hi in &self.gate_weights.hi[blocks] {
             let mut gate_sum = ProductSum::default();
             let mut right_sum = ProductSum::default();
@@ -1136,6 +1400,132 @@ fn gate_coefficients(
     // to packed addresses. Multiple forms often reference the same slot.
     let mut binary_coefficients = vec![Gf::ZERO; relation.bits];
     let mut derived = vec![Gf::ZERO; relation.derived.len()];
+    if crate::binary_field::opt_f_enabled() {
+        const STRIP: usize = 64;
+        let g_mask = weights.lo.len() - 1;
+        let g_split = weights.split;
+        let p_mask = product_weights.lo.len() - 1;
+        let p_split = product_weights.split;
+        let mut g_lo_buf = [Gf::ZERO; STRIP];
+        let mut g_hi_buf = [Gf::ZERO; STRIP];
+        let mut g_w_buf = [Gf::ZERO; STRIP];
+        let mut p_lo_buf = [Gf::ZERO; STRIP];
+        let mut p_hi_buf = [Gf::ZERO; STRIP];
+        let mut p_w_buf = [Gf::ZERO; STRIP];
+        let mut pg_w_buf = [Gf::ZERO; STRIP];
+        let mut r_w_buf = [Gf::ZERO; STRIP];
+        type GateItem<'a> = (
+            &'a crate::circuit::binary_circuit::Gate,
+            Option<&'a [Affine; 2]>,
+        );
+        let mut items: [Option<GateItem<'_>>; STRIP] = [None; STRIP];
+        let mut n = 0usize;
+        let mut m = 0usize;
+        let mut p_gate_idx = [0usize; STRIP];
+        let mut product = 0usize;
+
+        #[allow(clippy::too_many_arguments)]
+        let flush = |n: &mut usize,
+                     m: &mut usize,
+                     items: &[Option<GateItem<'_>>; STRIP],
+                     g_lo_buf: &[Gf; STRIP],
+                     g_hi_buf: &[Gf; STRIP],
+                     g_w_buf: &mut [Gf; STRIP],
+                     p_lo_buf: &[Gf; STRIP],
+                     p_hi_buf: &[Gf; STRIP],
+                     p_w_buf: &mut [Gf; STRIP],
+                     pg_w_buf: &mut [Gf; STRIP],
+                     r_w_buf: &mut [Gf; STRIP],
+                     p_gate_idx: &[usize; STRIP],
+                     binary_coefficients: &mut [Gf],
+                     derived: &mut [Gf],
+                     target: &mut Gf| {
+            let gn = *n;
+            let pm = *m;
+            if gn == 0 {
+                return;
+            }
+            binary_field::mul_slices(&g_lo_buf[..gn], &g_hi_buf[..gn], &mut g_w_buf[..gn]);
+            if pm > 0 {
+                binary_field::mul_slices(&p_lo_buf[..pm], &p_hi_buf[..pm], &mut p_w_buf[..pm]);
+                for pk in 0..pm {
+                    pg_w_buf[pk] = g_w_buf[p_gate_idx[pk]];
+                }
+                binary_field::mul_slices(&p_w_buf[..pm], &pg_w_buf[..pm], &mut r_w_buf[..pm]);
+                binary_field::mul_scalar_in_place(&mut r_w_buf[..pm], eta);
+            }
+            let mut pk = 0usize;
+            for k in 0..gn {
+                let (gate, factors) = items[k].unwrap();
+                let weight = g_w_buf[k];
+                binary_coefficients[gate.output as usize] += weight;
+                *target += accumulate(relation, binary_coefficients, derived, &gate.linear, weight);
+                if let Some([left, right]) = factors {
+                    *target +=
+                        accumulate(relation, binary_coefficients, derived, left, p_w_buf[pk]);
+                    *target +=
+                        accumulate(relation, binary_coefficients, derived, right, r_w_buf[pk]);
+                    pk += 1;
+                }
+            }
+            *n = 0;
+            *m = 0;
+        };
+
+        for (i, (gate, factors)) in relation.gates_with_products().enumerate() {
+            let gi = permutations.map_or(i, |pm| pm[0][i] as usize);
+            g_lo_buf[n] = weights.lo[gi & g_mask];
+            g_hi_buf[n] = weights.hi[gi >> g_split];
+            items[n] = Some((gate, factors));
+            if factors.is_some() {
+                debug_assert_eq!(relation.products[product] as usize, i);
+                let pi = permutations.map_or(product, |pm| pm[1][product] as usize);
+                p_lo_buf[m] = product_weights.lo[pi & p_mask];
+                p_hi_buf[m] = product_weights.hi[pi >> p_split];
+                p_gate_idx[m] = n;
+                m += 1;
+                product += 1;
+            }
+            n += 1;
+            if n == STRIP {
+                flush(
+                    &mut n,
+                    &mut m,
+                    &items,
+                    &g_lo_buf,
+                    &g_hi_buf,
+                    &mut g_w_buf,
+                    &p_lo_buf,
+                    &p_hi_buf,
+                    &mut p_w_buf,
+                    &mut pg_w_buf,
+                    &mut r_w_buf,
+                    &p_gate_idx,
+                    &mut binary_coefficients,
+                    &mut derived,
+                    &mut target,
+                );
+            }
+        }
+        flush(
+            &mut n,
+            &mut m,
+            &items,
+            &g_lo_buf,
+            &g_hi_buf,
+            &mut g_w_buf,
+            &p_lo_buf,
+            &p_hi_buf,
+            &mut p_w_buf,
+            &mut pg_w_buf,
+            &mut r_w_buf,
+            &p_gate_idx,
+            &mut binary_coefficients,
+            &mut derived,
+            &mut target,
+        );
+        return (binary_coefficients, derived, target);
+    }
     let mut product = 0;
     for (i, (gate, factors)) in relation.gates_with_products().enumerate() {
         let weight = weights.at(permutations.map_or(i, |m| m[0][i] as usize));

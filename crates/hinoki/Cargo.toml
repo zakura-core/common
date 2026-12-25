@@ -41,6 +41,9 @@ multicore = ["std", "halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/th
 # Without `std` only the device prover is built, on `core` and `alloc`.
 std = ["blake2s_simd/std", "blake3?/std", "ff/std", "halo2_proofs/std", "rand/sys_rng"]
 
+# Batch binary field arithmetic on supported x86-64 CPUs.
+experimental-field = ["std"]
+
 # Serialize a low-memory key for a device prover.
 device-key = ["std", "dep:blake3", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]
 # Prove with a low-memory key on a device, which lends the prover its randomness,

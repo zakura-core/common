@@ -88,6 +88,42 @@ impl Layout {
         let mut message = random_fields(PAD_WORDS)?;
         message.resize(self.words, F::ZERO);
         let start = self.words - self.active;
+        if crate::binary_field::opt_f_enabled() {
+            const STRIP: usize = 64;
+            let mut pos_buf = [0usize; STRIP];
+            let mut scale_buf = [F::ZERO; STRIP];
+            let mut pad_val_buf = [F::ZERO; STRIP];
+            let mut prod_buf = [F::ZERO; STRIP];
+            let mut n = 0usize;
+            self.visit(seed, |pos, pad, scale| {
+                pos_buf[n] = pos;
+                scale_buf[n] = scale;
+                pad_val_buf[n] = message[pad];
+                n += 1;
+                if n == STRIP {
+                    crate::binary_field::mul_slices(&scale_buf, &pad_val_buf, &mut prod_buf);
+                    for k in 0..STRIP {
+                        let p = pos_buf[k];
+                        let word = p.checked_sub(start).map_or(F::ZERO, |i| data[i]);
+                        message[p] = word + prod_buf[k];
+                    }
+                    n = 0;
+                }
+            })?;
+            if n > 0 {
+                crate::binary_field::mul_slices(
+                    &scale_buf[..n],
+                    &pad_val_buf[..n],
+                    &mut prod_buf[..n],
+                );
+                for k in 0..n {
+                    let p = pos_buf[k];
+                    let word = p.checked_sub(start).map_or(F::ZERO, |i| data[i]);
+                    message[p] = word + prod_buf[k];
+                }
+            }
+            return Some(message);
+        }
         self.visit(seed, |pos, pad, scale| {
             // Words below `start` complete a block and hold no data.
             let word = pos.checked_sub(start).map_or(F::ZERO, |i| data[i]);
@@ -104,6 +140,36 @@ impl Layout {
         let start = self.words - self.active;
         let mut result = vec![F::ZERO; self.words];
         result[start..].copy_from_slice(weights);
+        if crate::binary_field::opt_f_enabled() {
+            const STRIP: usize = 64;
+            let mut pad_buf = [0usize; STRIP];
+            let mut scale_buf = [F::ZERO; STRIP];
+            let mut w_buf = [F::ZERO; STRIP];
+            let mut prod_buf = [F::ZERO; STRIP];
+            let mut n = 0usize;
+            self.visit(seed, |pos, pad, scale| {
+                if let Some(i) = pos.checked_sub(start) {
+                    pad_buf[n] = pad;
+                    scale_buf[n] = scale;
+                    w_buf[n] = weights[i];
+                    n += 1;
+                    if n == STRIP {
+                        crate::binary_field::mul_slices(&scale_buf, &w_buf, &mut prod_buf);
+                        for k in 0..STRIP {
+                            result[pad_buf[k]] += prod_buf[k];
+                        }
+                        n = 0;
+                    }
+                }
+            })?;
+            if n > 0 {
+                crate::binary_field::mul_slices(&scale_buf[..n], &w_buf[..n], &mut prod_buf[..n]);
+                for k in 0..n {
+                    result[pad_buf[k]] += prod_buf[k];
+                }
+            }
+            return Some(result);
+        }
         self.visit(seed, |pos, pad, scale| {
             if let Some(i) = pos.checked_sub(start) {
                 result[pad] += scale * weights[i];

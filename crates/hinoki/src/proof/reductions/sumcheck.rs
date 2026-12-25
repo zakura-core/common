@@ -9,7 +9,11 @@ use pasta_curves::pallas::Base as Fp;
 use super::super::proof_encoding::take;
 #[cfg(feature = "multicore")]
 use crate::multicore::prelude::*;
-use crate::{binary_field::F128, multicore::TheBestReduce, transcript::Blake2sTranscript};
+use crate::{
+    binary_field::{self, F128},
+    multicore::TheBestReduce,
+    transcript::Blake2sTranscript,
+};
 
 pub(in crate::proof) const WORK_BITS: u32 = 10;
 
@@ -117,6 +121,14 @@ pub(in crate::proof) trait SumcheckField:
     fn encode(self) -> Self::Bytes;
     fn decode(bytes: &mut &[u8]) -> Option<Self>;
     fn challenge(transcript: &mut Blake2sTranscript) -> Self;
+
+    fn dot_round_slice(left: &[Self], right: &[Self]) -> [Self; 2] {
+        scalar_dot_round(left, right)
+    }
+
+    fn fold_dot_round_slice(left: &mut Vec<Self>, right: &mut Vec<Self>, at: Self) -> [Self; 2] {
+        scalar_fold_dot_round(left, right, at)
+    }
 }
 
 impl SumcheckField for Fp {
@@ -154,6 +166,33 @@ impl SumcheckField for F128 {
         let mut bytes = [0; 16];
         transcript.fill_sampling_bytes(&mut bytes);
         Self::from_bytes(bytes)
+    }
+
+    fn dot_round_slice(left: &[Self], right: &[Self]) -> [Self; 2] {
+        if crate::binary_field::opt_f_enabled() {
+            #[cfg(feature = "multicore")]
+            if crate::multicore::current_num_threads() > 1 && left.len() >= 4096 {
+                const CHUNK: usize = 2048;
+                return left
+                    .par_chunks(CHUNK)
+                    .zip(right.par_chunks(CHUNK))
+                    .map(|(a, b)| binary_field::sumcheck_dot_round(a, b))
+                    .the_best_reduce(|| [Self::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+            }
+            return binary_field::sumcheck_dot_round(left, right);
+        }
+        scalar_dot_round(left, right)
+    }
+
+    fn fold_dot_round_slice(left: &mut Vec<Self>, right: &mut Vec<Self>, at: Self) -> [Self; 2] {
+        if crate::binary_field::opt_f_enabled() {
+            let next = left.len().div_ceil(2);
+            let res = binary_field::fold_sumcheck_dot_round(left, right, at);
+            left.truncate(next);
+            right.truncate(next);
+            return res;
+        }
+        scalar_fold_dot_round(left, right, at)
     }
 }
 
@@ -199,6 +238,10 @@ pub(in crate::proof) fn fold<S: SumcheckField>(values: Vec<S>, at: S) -> Vec<S> 
 pub(in crate::proof) type Sumcheck<S = Fp> = (Vec<Round<S>>, Vec<S>, [S; 2]);
 
 pub(in crate::proof) fn dot_round<S: SumcheckField>(left: &[S], right: &[S]) -> [S; 2] {
+    S::dot_round_slice(left, right)
+}
+
+fn scalar_dot_round<S: SumcheckField>(left: &[S], right: &[S]) -> [S; 2] {
     #[cfg(feature = "multicore")]
     let pairs = left.par_chunks(2).zip(right.par_chunks(2));
     #[cfg(not(feature = "multicore"))]
@@ -219,6 +262,10 @@ pub(in crate::proof) fn fold_dot_round<S: SumcheckField>(
     right: &mut Vec<S>,
     at: S,
 ) -> [S; 2] {
+    S::fold_dot_round_slice(left, right, at)
+}
+
+fn scalar_fold_dot_round<S: SumcheckField>(left: &mut Vec<S>, right: &mut Vec<S>, at: S) -> [S; 2] {
     let mut constant = S::SC_ZERO;
     let mut quadratic = S::SC_ZERO;
     let len = left.len();

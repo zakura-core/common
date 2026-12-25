@@ -6,6 +6,9 @@
 //!
 //! Without the default `std` feature the crate builds on `core` and `alloc` with
 //! only the low-memory prover, which `device-prover` enables.
+//!
+//! The `experimental-field` feature enables batched binary field arithmetic.
+//! It requires `std` and checks x86-64 CPU support before using SIMD.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_debug_implementations)]
@@ -25,6 +28,12 @@ extern crate alloc;
 compile_error!("Without `std` this crate proves on a device: enable `device-prover`.");
 
 mod binary_field;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_endian = "little",
+    feature = "experimental-field"
+))]
+mod binary_field_x86;
 mod circuit;
 mod fp64_field;
 mod instance;
