@@ -64,9 +64,14 @@ criterion_group! {
 }
 fn main() {
     #[cfg(feature = "recovery-circuit")]
-    if std::env::args_os().skip(1).any(|arg| arg == "--recovery") {
-        recovery::run();
-        return;
+    for (flag, run) in [
+        ("--recovery", recovery::ironwood as fn()),
+        ("--orchard-recovery", recovery::orchard),
+        ("--sapling-recovery", recovery::sapling),
+    ] {
+        if std::env::args_os().skip(1).any(|arg| arg == flag) {
+            return run();
+        }
     }
 
     benches();
@@ -80,7 +85,9 @@ mod recovery {
         time::{Instant, SystemTime, UNIX_EPOCH},
     };
 
-    use orchard::circuit::RecoveryBenchmarkFixture;
+    use orchard::circuit::{
+        OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture, SaplingRecoveryBenchmarkFixture,
+    };
 
     /// Default to one Rayon worker, while allowing a caller to select more.
     const DEFAULT_RAYON_THREADS: &str = "1";
@@ -125,7 +132,56 @@ mod recovery {
         }
     }
 
-    pub(super) fn run() {
+    /// Measure the IronwoodJoinSplit proof of the size in `RECOVERY_NOTES`.
+    pub(super) fn ironwood() {
+        set_default_threads();
+        let notes = env::var("RECOVERY_NOTES").unwrap_or_else(|_| DEFAULT_NOTES.into());
+        match notes.as_str() {
+            "2" => join_split::<2>(),
+            "5" => join_split::<5>(),
+            _ => panic!("RECOVERY_NOTES is 2 or 5"),
+        }
+    }
+
+    /// Measure the JoinSplit with `N` inputs and `N` outputs.
+    fn join_split<const N: usize>() {
+        let fixture = RecoveryBenchmarkFixture::<N>::build();
+        measure(
+            N,
+            fixture.packed_words(),
+            fixture.opening_columns(),
+            || fixture.prove().map(|proof| proof.to_bytes()),
+            |proof| fixture.decode_and_verify(proof),
+        );
+    }
+
+    /// Measure the OrchardRecovery proof.
+    pub(super) fn orchard() {
+        set_default_threads();
+        let fixture = OrchardRecoveryBenchmarkFixture::build();
+        measure(
+            2,
+            fixture.packed_words(),
+            fixture.opening_columns(),
+            || fixture.prove().map(|proof| proof.to_bytes()),
+            |proof| fixture.decode_and_verify(proof),
+        );
+    }
+
+    /// Measure the SaplingRecovery proof.
+    pub(super) fn sapling() {
+        set_default_threads();
+        let fixture = SaplingRecoveryBenchmarkFixture::build();
+        measure(
+            2,
+            fixture.packed_words(),
+            fixture.opening_columns(),
+            || fixture.prove().map(|proof| proof.to_bytes()),
+            |proof| fixture.decode_and_verify(proof),
+        );
+    }
+
+    fn set_default_threads() {
         // Rayon reads this when its global pool is first built. Set it before the
         // fixture constructs or proves anything, and honor an explicit override.
         if std::env::var_os("RAYON_NUM_THREADS").is_none() {
@@ -133,22 +189,18 @@ mod recovery {
             // while it changes.
             unsafe { std::env::set_var("RAYON_NUM_THREADS", DEFAULT_RAYON_THREADS) };
         }
-
-        let notes = env::var("RECOVERY_NOTES").unwrap_or_else(|_| DEFAULT_NOTES.into());
-        match notes.as_str() {
-            "2" => measure::<2>(),
-            "5" => measure::<5>(),
-            _ => panic!("RECOVERY_NOTES is 2 or 5"),
-        }
     }
 
-    /// Measures the JoinSplit with `N` inputs and `N` outputs.
-    fn measure<const N: usize>() {
-        let fixture = RecoveryBenchmarkFixture::<N>::build();
-        let (arithmetic, total) = fixture.opening_columns();
+    /// Prove and verify a fixture several times, and print the size and time of each run.
+    fn measure(
+        notes: usize,
+        packed_words: usize,
+        (arithmetic, total): (usize, usize),
+        prove: impl Fn() -> Result<Vec<u8>, String>,
+        decode_and_verify: impl Fn(&[u8]) -> bool,
+    ) {
         println!(
-            "fp64 Recovery layout notes={N} packed_words={} arithmetic_columns={arithmetic}/{total}",
-            fixture.packed_words()
+            "fp64 Recovery layout notes={notes} packed_words={packed_words} arithmetic_columns={arithmetic}/{total}"
         );
         let samples = benchmark_var("HINOKI_MASKED_FP64_SAMPLES", "HINOKI_MASKED_AKITA_SAMPLES")
             .map_or(BENCHMARK_SAMPLES, |count| {
@@ -158,19 +210,13 @@ mod recovery {
         for run in 0..=samples {
             let begin = clock();
             let start = Instant::now();
-            let proof = fixture
-                .prove()
-                .expect("synthesize and prove recovery")
-                .to_bytes();
+            let proof = prove().expect("synthesize and prove recovery");
             let synthesis_prove_ms = start.elapsed().as_secs_f64() * 1_000.0;
             let end = clock();
             println!("rss-proof-window {begin} {end}");
 
             let start = Instant::now();
-            assert!(
-                fixture.decode_and_verify(&proof),
-                "recovery proof must verify"
-            );
+            assert!(decode_and_verify(&proof), "recovery proof must verify");
             let decode_verify_ms = start.elapsed().as_secs_f64() * 1_000.0;
 
             println!(

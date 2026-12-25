@@ -28,7 +28,7 @@ use super::{
 
 mod fixtures;
 mod roots;
-pub(super) mod wallet;
+pub(crate) mod wallet;
 
 #[test]
 fn joinsplits_inputs_from_both_address_scopes() {
@@ -49,6 +49,24 @@ fn zero_value_input_can_omit_membership() {
     let key = RecoveryKey::from_circuit(&circuit).unwrap();
     let proof = key.prove(&circuit, &instance).unwrap();
     assert!(key.verify(&instance, &proof));
+}
+
+/// A statement that spends from a closed pool makes no note. A JoinSplit in the same
+/// transaction makes the Ironwood notes, from inputs without value that need no leaf, so
+/// its balance is negative.
+#[test]
+fn makes_notes_from_inputs_without_value() {
+    let created = [FIXTURE_OUTPUTS[0], FIXTURE_OUTPUTS[1]];
+    let balance = -(created.iter().sum::<u64>() as i64);
+    let (circuit, mut instance) =
+        fixture_with_values([0; NOTES], created, ValueSum::from_raw(balance));
+    let circuit = circuit.with_blake2b::<true>();
+    let key = RecoveryKey::from_circuit(&circuit).unwrap();
+    let proof = key.prove(&circuit, &instance).unwrap();
+    assert!(key.verify(&instance, &proof));
+    // The notes cannot hold more than the transaction gives them.
+    instance.value_balance = ValueSum::from_raw(balance + 1);
+    assert!(!key.verify(&instance, &proof));
 }
 
 #[test]

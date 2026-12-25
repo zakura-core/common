@@ -13,7 +13,7 @@ use crate::hardware_wallet::{
     KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, QK_RIVK_DOMAIN,
 };
 use crate::keys::{
-    CommitIvkRandomness, NullifierDerivingKey, SpendAuthorizingKey, SpendValidatingKey,
+    CommitIvkRandomness, NullifierDerivingKey, SpendAuthorizingKey, SpendValidatingKey, SpendingKey,
 };
 
 use super::super::{
@@ -65,7 +65,7 @@ pub(super) fn lengths(inputs: usize, outputs: usize) -> Vec<usize> {
 
 /// The call lengths of a key switch validity statement: the JoinSplit's without the
 /// calls on `sk`, then the commitment's.
-pub(super) fn validity_lengths() -> Vec<usize> {
+pub(crate) fn validity_lengths() -> Vec<usize> {
     let mut lengths = lengths(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS).split_off(SPENDING_KEY_CALLS);
     lengths.push(COMMITMENT_PREIMAGE_BYTES);
     lengths
@@ -89,19 +89,8 @@ pub(super) fn payment_lengths(notes: usize) -> Vec<usize> {
 pub(super) fn capture<const N: usize, const BINARY_BLAKE2B: bool>(
     circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
 ) -> Result<Vec<Vec<u8>>, &'static str> {
-    let sk = known(circuit.sk.as_ref())?;
     let mut preimages = Vec::with_capacity(calls(N, N));
-    for domain in [ASK_DOMAIN, NK_DOMAIN, LEGACY_RIVK_DOMAIN] {
-        preimages.push(prf(sk.to_bytes(), domain, &[]));
-    }
-
-    // `SpendAuthorizingKey` normalizes the sign of its validating point, but
-    // not its x-coordinate. These are the same canonical bytes that
-    // `rivk_limbs` obtains from the reduced external rivk, ak and nk.
-    let external_rivk = CommitIvkRandomness::from(sk).inner().to_repr();
-    let ak = SpendValidatingKey::from(&SpendAuthorizingKey::from(sk)).to_bytes();
-    let nk = NullifierDerivingKey::from(sk).to_bytes();
-    preimages.push(prf(&external_rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk]));
+    preimages.extend(keys(known(circuit.sk.as_ref())?));
     push_note_calls(&mut preimages, &circuit.inputs, &circuit.outputs)?;
 
     debug_assert_eq!(
@@ -113,7 +102,7 @@ pub(super) fn capture<const N: usize, const BINARY_BLAKE2B: bool>(
 
 /// Encode the hash inputs of a key switch validity statement, in the order of its
 /// synthesis. `commitment` is the preimage of its key commitment.
-pub(super) fn capture_validity(
+pub(crate) fn capture_validity(
     witness: &JoinSplitWitness<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>,
     commitment: Vec<u8>,
 ) -> Result<Vec<Vec<u8>>, &'static str> {
@@ -156,29 +145,42 @@ fn push_note_calls(
             &[&input.rho().to_bytes()],
         ));
         preimages.push(qr_preimage(input).to_vec());
-
-        let Some(output) = outputs.get(index) else {
-            continue;
-        };
-        let rseed = known(output.rseed.as_ref())?;
-        let rho = known(output.rho)?;
-        preimages.push(prf(rseed.as_bytes(), PSI_DOMAIN, &[&rho.to_bytes()]));
-        preimages.push(
-            qr_preimage_from_parts(
-                rseed,
-                known(output.g_d)?,
-                known(output.pk_d)?,
-                known(output.value)?,
-                rho,
-            )
-            .to_vec(),
-        );
+        if let Some(output) = outputs.get(index) {
+            preimages.extend(output_note(output)?);
+        }
     }
     Ok(())
 }
 
+/// The preimages of `ask`, `nk`, and the external and internal `rivk`.
+pub(crate) fn keys(sk: &SpendingKey) -> [Vec<u8>; SHARED_KEY_CALLS] {
+    // `SpendAuthorizingKey` normalizes the sign of its validating point, but
+    // not its x-coordinate. These are the same canonical bytes that
+    // `rivk_limbs` obtains from the reduced external rivk, ak and nk.
+    let external_rivk = CommitIvkRandomness::from(sk).inner().to_repr();
+    let ak = SpendValidatingKey::from(&SpendAuthorizingKey::from(sk)).to_bytes();
+    let nk = NullifierDerivingKey::from(sk).to_bytes();
+    [
+        prf(sk.to_bytes(), ASK_DOMAIN, &[]),
+        prf(sk.to_bytes(), NK_DOMAIN, &[]),
+        prf(sk.to_bytes(), LEGACY_RIVK_DOMAIN, &[]),
+        prf(&external_rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk]),
+    ]
+}
+
+/// The preimages of the `psi` and `rcm` of an output note.
+fn output_note(output: &OutputNote) -> Result<[Vec<u8>; CALLS_PER_NOTE], &'static str> {
+    let rseed = known(output.rseed.as_ref())?;
+    let rho = known(output.rho)?;
+    let (g_d, pk_d) = (known(output.g_d)?, known(output.pk_d)?);
+    Ok([
+        prf(rseed.as_bytes(), PSI_DOMAIN, &[&rho.to_bytes()]),
+        qr_preimage_from_parts(rseed, g_d, pk_d, known(output.value)?, rho).to_vec(),
+    ])
+}
+
 /// Read a proving witness without making a missing value affect the call schedule.
-fn known<T>(value: Value<T>) -> Result<T, &'static str> {
+pub(crate) fn known<T>(value: Value<T>) -> Result<T, &'static str> {
     let mut known = None;
     value.map(|value| known = Some(value));
     known.ok_or("missing Orchard BLAKE2b preimage witness")
@@ -209,7 +211,7 @@ mod tests {
     };
 
     use super::super::super::{
-        InputNote, OutputNote,
+        InputNote,
         testing::{NOTES, join_split_fixture},
     };
     use super::*;

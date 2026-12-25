@@ -766,6 +766,7 @@ impl Relation {
         self.witness_selections = Vec::new();
         self.witness_tables = Vec::new();
         self.binary.discard_aligned_gates();
+        self.binary.forget_evaluation();
     }
 
     /// Physical advice cells read by the witness program and debug checks.

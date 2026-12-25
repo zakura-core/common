@@ -10,6 +10,15 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.5] - 2026-12-25
+
+### Changed
+
+- Updated v7 Ironwood variant 2 transactions and signing digests to omit the
+  payload length. Fee callers now indicate whether payloads are present.
+  Each Action with a payload counts as five logical actions
+  ([#1005](https://github.com/zakura-core/common/pull/1005)).
+
 ## [8.0.0-alpha.4] - 2026-12-23
 
 ### Added

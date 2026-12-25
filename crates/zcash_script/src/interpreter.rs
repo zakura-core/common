@@ -505,7 +505,7 @@ impl<T: StackItem + Clone> Stack<T> {
 
     /// Moves the element at `i` (from the right) onto the top of the stack.
     pub(crate) fn move_to_top(&mut self, i: usize) -> Result<(), Error> {
-        self.rremove(i).map(|v| self.push(v.clone()))
+        self.rremove(i).map(|v| self.push(v))
     }
 }
 

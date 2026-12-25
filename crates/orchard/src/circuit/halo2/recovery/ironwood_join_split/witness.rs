@@ -50,7 +50,7 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
         for (note, path) in &inputs {
             let is_dummy = note.value() == NoteValue::ZERO;
             if path.leaf != LegacyLeaf::from(note).encoded()
-                || !(is_dummy || path.native_root() == anchor.root)
+                || !(is_dummy || path.native_root() == Some(anchor.root))
             {
                 return Err("an input path does not open to its note and the anchor".into());
             }
@@ -109,12 +109,12 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
     }
 
     /// The viewing key that the inputs are under.
-    pub(super) fn viewing_key(&self) -> &FullViewingKey {
+    pub(crate) fn viewing_key(&self) -> &FullViewingKey {
         &self.fvk
     }
 
     /// The circuit's private inputs for each note.
-    pub(super) fn notes(&self) -> ([InputNote; N], [OutputNote; M]) {
+    pub(crate) fn notes(&self) -> ([InputNote; N], [OutputNote; M]) {
         let inputs = core::array::from_fn(|index| {
             let (note, scope) = &self.notes.inputs[index];
             InputNote {

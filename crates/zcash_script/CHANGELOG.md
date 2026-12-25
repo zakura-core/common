@@ -10,6 +10,14 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-12-25
+
+### Changed
+
+- `OP_ROLL`, `OP_ROT`, `OP_SWAP`, `OP_2ROT` and `OP_2SWAP` now move the stack
+  item without copying its bytes
+  ([#909](https://github.com/zakura-core/common/pull/909)).
+
 ## [0.0.4] - 2026-12-14
 
 ### Added

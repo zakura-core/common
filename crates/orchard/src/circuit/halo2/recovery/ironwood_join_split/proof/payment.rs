@@ -213,6 +213,8 @@ mod tests {
         super::super::{SIGHASH_WORD_BYTES, SIGHASH_WORDS, Scalar},
         *,
     };
+    #[cfg(feature = "test-rigidity")]
+    use crate::backend::halo2_gadgets::utilities::hinoki::rigidity;
     use crate::{
         backend::{
             ff::PrimeField,
@@ -319,13 +321,21 @@ mod tests {
             MockProver::run(rows, &self.circuit, self.columns.clone()).unwrap()
         }
 
-        /// Whether the relation takes this payment with `signature` as the inputs of the
-        /// signature gates, without the checks of [`JoinSplitKey::prove`].
-        fn accepts(&self, key: &JoinSplitKey<2>, signature: &[bool]) -> bool {
+        /// Proves this payment with `signature` as the inputs of the signature gates, without
+        /// the checks of [`JoinSplitKey::prove`]. Returns whether the proof verifies, or the
+        /// error that the prover stopped with.
+        fn proves(&self, key: &JoinSplitKey<2>, signature: &[bool]) -> Result<bool, String> {
             key.prove_circuit(&self.circuit, &self.preimages, signature, &self.columns)
-                .is_ok_and(|proof| key.key.verify(&instance_refs(&self.columns), &proof))
+                .map(|proof| key.key.verify(&instance_refs(&self.columns), &proof))
         }
     }
+
+    /// The error of a prover whose witness breaks a binary gate, or the binding of a cell to
+    /// the binary trace. Hinoki reports it at the first check that reads the binary claim,
+    /// after the field circuit has taken the witness, so nothing else refuses a payment that
+    /// stops here.
+    const BINARY_CLAIM_FAILS: &str =
+        "ring switch failed, as when a binary gate or cell binding does not hold";
 
     #[test]
     fn rejects_a_valid_raw_proof_with_a_repeated_nullifier() {
@@ -358,12 +368,20 @@ mod tests {
         let honest = Honest::new();
         let key = JoinSplitKey::<2>::new().unwrap();
         let witness = |authorization: &_, sighash| signature::witness(authorization, &sighash);
-        assert!(honest.accepts(&key, &witness(&honest.authorization, SIGHASH)));
+        let proved = honest.proves(&key, &witness(&honest.authorization, SIGHASH));
+        assert_eq!(proved, Ok(true));
+        // Each payment below has a witness that the field circuit takes, so only the binary
+        // claim may refuse it: the binding of `qk`, of `SigHash` or of the signature's result.
+        let refusal =
+            |payment: &Honest, signature: &[bool]| payment.proves(&key, signature).unwrap_err();
 
         // Someone who knows the viewing key signs with a key of their own.
         let thief = bonsai_authorization(&SpendingKey::from_bytes([7; 32]).unwrap());
         assert!(key.prove(&thief, &honest.witness, SIGHASH).is_err());
-        assert!(!honest.accepts(&key, &witness(&thief, SIGHASH)));
+        assert_eq!(
+            refusal(&honest, &witness(&thief, SIGHASH)),
+            BINARY_CLAIM_FAILS
+        );
 
         // The signature is over another transaction, whose digest differs in one word. The
         // gates can check it against either digest.
@@ -377,7 +395,8 @@ mod tests {
             let authorization = &honest.authorization;
             assert!(key.prove(authorization, &honest.witness, sighash).is_err());
             for checked in [SIGHASH, sighash] {
-                assert!(!other.accepts(&key, &witness(authorization, checked)));
+                let error = refusal(&other, &witness(authorization, checked));
+                assert_eq!(error, BINARY_CLAIM_FAILS);
             }
         }
 
@@ -386,10 +405,63 @@ mod tests {
         for byte in [0, 18, SIGNATURE_BYTES / 2, SIGNATURE_BYTES - 1] {
             let mut changed = honest.authorization.clone();
             changed.signature[byte] ^= 1;
-            assert!(
-                !honest.accepts(&key, &witness(&changed, SIGHASH)),
+            assert_eq!(
+                refusal(&honest, &witness(&changed, SIGHASH)),
+                BINARY_CLAIM_FAILS,
                 "signature byte {byte}"
             );
+        }
+    }
+
+    /// This key is the only one built with private advice inlining, which rewrites the
+    /// field gates. Replace one assignment of each kind on the way from `qk`, `ak` and `nk`
+    /// to `rivk_ext`, and require that the key refuses the payment.
+    ///
+    /// The cells that accumulate the nibbles of a word are left out. The key substitutes
+    /// most of them out of its gates, so replacing one of those changes nothing that it reads.
+    #[cfg(feature = "test-rigidity")]
+    #[test]
+    fn refuses_a_replaced_value_on_the_way_to_rivk_ext() {
+        // The nibbles of the four words of `qk` come first in the hash that gives
+        // `rivk_ext`, then those of `ak` and of `nk`.
+        const WORD_NIBBLES: usize = 16;
+        const KEY_NIBBLES: usize = 4 * WORD_NIBBLES;
+
+        let honest = Honest::new();
+        let key = JoinSplitKey::<2>::new().unwrap();
+        let signature = signature::witness(&honest.authorization, &SIGHASH);
+        assert_eq!(honest.proves(&key, &signature), Ok(true));
+
+        let (_, sites) = rigidity::sites(|| honest.mock());
+        for (site, nth) in [
+            // The witnessed keys, a bit of their range checks, and the check that `ak` is
+            // below the modulus.
+            ("ak", 0),
+            ("nk", 0),
+            ("qk", 0),
+            ("decomposition bit", 0),
+            ("complement limb", 0),
+            ("limb carry", 0),
+            // A nibble of each key in the hash.
+            ("encoded nibble", 0),
+            ("encoded nibble", KEY_NIBBLES),
+            ("encoded nibble", 2 * KEY_NIBBLES),
+            // The digest, and its reduction to `rivk_ext`.
+            ("binary BLAKE2b digest word", 0),
+            ("quotient limb", 0),
+            ("remainder limb", 0),
+        ] {
+            let assignment = sites
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| name.as_str() == site)
+                .nth(nth)
+                .map(|(index, _)| index)
+                .expect("the site is assigned");
+            let (proved, lie) =
+                rigidity::lie(assignment, || honest.proves(&key, &signature) == Ok(true));
+            assert!(lie.is_some(), "{site} {nth} was not replaced");
+            assert!(!proved, "{site} {nth}");
         }
     }
 

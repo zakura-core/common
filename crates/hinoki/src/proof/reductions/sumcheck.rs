@@ -46,8 +46,12 @@ pub(in crate::proof) fn sample_eq(transcript: &mut Blake2sTranscript, log: usize
 fn work(transcript: &mut Blake2sTranscript) -> blake2s_simd::State {
     let mut seed = [0; 32];
     transcript.fill_sampling_bytes(&mut seed);
-    let mut work = crate::suite::domain("zcash/halo2-blake2s-bitz/work/v1");
-    work.update(&seed);
+    work_from(&seed)
+}
+
+fn work_from(seed: &[u8; 32]) -> blake2s_simd::State {
+    let mut work = crate::suite::domain(crate::transcript::SUMCHECK_WORK_DOMAIN);
+    work.update(seed);
     work
 }
 
@@ -56,9 +60,41 @@ fn valid_work(work: &blake2s_simd::State, nonce: u64) -> bool {
     u32::from_le_bytes(digest.as_bytes()[..4].try_into().unwrap()).leading_zeros() >= WORK_BITS
 }
 
+// The batched searches hash the same message as `work` and return the same
+// first nonce. The AVX2 search declines when the CPU lacks AVX2.
+#[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
+fn first_nonce(seed: &[u8; 32]) -> Option<u64> {
+    crate::transcript::blake2s_avx2::first_sumcheck_nonce(seed, WORK_BITS)
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+fn first_nonce(seed: &[u8; 32]) -> Option<u64> {
+    crate::transcript::blake2s_neon::first_sumcheck_nonce(seed, WORK_BITS)
+}
+
+#[cfg(not(any(
+    all(feature = "std", target_arch = "x86_64", target_endian = "little"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )
+)))]
+fn first_nonce(_: &[u8; 32]) -> Option<u64> {
+    None
+}
+
 pub(in crate::proof) fn grind(transcript: &mut Blake2sTranscript) -> u64 {
-    let work = work(transcript);
-    let nonce = (0..).find(|&n| valid_work(&work, n)).unwrap();
+    let mut seed = [0; 32];
+    transcript.fill_sampling_bytes(&mut seed);
+    let nonce = first_nonce(&seed).unwrap_or_else(|| {
+        let work = work_from(&seed);
+        (0..).find(|&n| valid_work(&work, n)).unwrap()
+    });
     transcript.absorb_slice(&nonce.to_le_bytes());
     nonce
 }

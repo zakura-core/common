@@ -165,7 +165,7 @@ pub(super) fn note_commit(
 }
 
 /// The low `L_ORCHARD_BASE` bits of the canonical encoding of a base field element.
-pub(super) fn base_bits(
+pub(crate) fn base_bits(
     reduction: &ReductionConfig,
     mut layouter: impl Layouter<Fp>,
     value: &Cell,
@@ -178,7 +178,7 @@ pub(super) fn base_bits(
 
 /// The bits of the compressed encoding of a point: its x-coordinate, then the parity
 /// of its y-coordinate.
-fn point_bits(
+pub(crate) fn point_bits(
     reduction: &ReductionConfig,
     mut layouter: impl Layouter<Fp>,
     point: &EccPoint,

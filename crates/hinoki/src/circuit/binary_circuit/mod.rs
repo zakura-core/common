@@ -14,6 +14,7 @@ use pasta_curves::Fp;
 
 use super::layout::CellAddress;
 
+mod evaluation;
 // The verifier's, so only `std` builds have it.
 #[cfg(feature = "std")]
 pub(crate) mod projection;
@@ -225,6 +226,11 @@ pub struct BinaryCircuit {
     pub(crate) inputs: Vec<u32>,
     pub(crate) bindings: Vec<Binding>,
     pub(crate) additions: Vec<word_additions::Addition>,
+    // The evaluation schedule of the tables above, made with a proving key
+    // or else by the first evaluation. Not part of the digest. Code that
+    // changes a table afterwards has to call `forget_evaluation`.
+    #[cfg(feature = "std")]
+    evaluation: std::sync::OnceLock<Result<evaluation::Program, &'static str>>,
     // Effective constants after substituting the derived wires, in gate,
     // left-factor and right-factor order. Derived from the hashed circuit.
     projected_constants: [Vec<u64>; 3],
@@ -406,6 +412,7 @@ impl BinaryCircuit {
         }
     }
 
+    #[cfg(any(test, debug_assertions))]
     fn evaluate_affine(&self, affine: &Affine, values: &[bool]) -> bool {
         self.fold_wires(affine, affine.constant(), |sum, wire| {
             let index = match wire {
@@ -475,6 +482,27 @@ impl BinaryCircuit {
         self.bits
     }
 
+    /// Make the evaluation schedule now, so that the first evaluation does
+    /// not. It is a function of the circuit alone.
+    #[cfg(feature = "std")]
+    pub(crate) fn prepare_evaluation(&self) -> Result<(), &'static str> {
+        if self.compact.is_some() {
+            return Ok(());
+        }
+        self.evaluation
+            .get_or_init(|| evaluation::Program::new(self))
+            .as_ref()
+            .map(|_| ())
+            .map_err(|&err| err)
+    }
+
+    /// Drop the evaluation schedule: a verifier does not evaluate, and code
+    /// that changes a table the schedule was made from has to make it again.
+    #[cfg(feature = "std")]
+    pub(crate) fn forget_evaluation(&mut self) {
+        self.evaluation = Default::default();
+    }
+
     /// Evaluate the gates using exactly one value for every allocated input.
     pub fn evaluate(&self, values: &[bool]) -> Result<Vec<bool>, &'static str> {
         self.evaluate_recording_products(values, |_| {})
@@ -485,11 +513,52 @@ impl BinaryCircuit {
     pub(crate) fn evaluate_recording_products(
         &self,
         values: &[bool],
-        mut record: impl FnMut([bool; 2]),
+        record: impl FnMut([bool; 2]),
     ) -> Result<Vec<bool>, &'static str> {
         if let Some(compact) = &self.compact {
             return compact.evaluate_recording_products(values, record);
         }
+        if values.len() != self.inputs.len() {
+            return Err("binary input length mismatch");
+        }
+        #[cfg(feature = "std")]
+        let program = self
+            .evaluation
+            .get_or_init(|| evaluation::Program::new(self))
+            .as_ref()
+            .map_err(|&err| err)?;
+        #[cfg(not(feature = "std"))]
+        let program = &evaluation::Program::new(self)?;
+        #[cfg(not(debug_assertions))]
+        return program.evaluate(self, values, record);
+        // Builds with debug assertions also evaluate gate by gate, and check
+        // that the program agrees.
+        #[cfg(debug_assertions)]
+        {
+            let mut record = record;
+            let mut pairs = Vec::new();
+            let bits = program.evaluate(self, values, |pair| {
+                pairs.push(pair);
+                record(pair);
+            })?;
+            let mut expected = Vec::with_capacity(pairs.len());
+            let reference = self.evaluate_reference(values, |pair| expected.push(pair))?;
+            assert!(
+                bits == reference && pairs == expected,
+                "the evaluation program disagrees with the gates"
+            );
+            Ok(bits)
+        }
+    }
+
+    /// Evaluate the uncompacted gates one at a time, in the order of the
+    /// tables.
+    #[cfg(any(test, debug_assertions))]
+    fn evaluate_reference(
+        &self,
+        values: &[bool],
+        mut record: impl FnMut([bool; 2]),
+    ) -> Result<Vec<bool>, &'static str> {
         if values.len() != self.inputs.len() {
             return Err("binary input length mismatch");
         }
@@ -1283,6 +1352,7 @@ impl BinaryCircuit {
         self.product_factors = Vec::new();
         self.derived = Vec::new();
         self.derivation_steps = Vec::new();
+        self.evaluation = Default::default();
         self.wire_offsets = Vec::new();
         self.wide_wire_offsets = HashMap::new();
         self.wide_spans = Vec::new();

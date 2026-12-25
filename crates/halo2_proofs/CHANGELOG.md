@@ -10,6 +10,27 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.5] - 2026-12-25
+
+### Added
+
+- Added `ConstraintSystem::require_advice_width`, which requires every cell of
+  an advice column to hold an integer below a power of two, and
+  `Error::AdviceWidthRequired`, which native key generation returns for a
+  circuit that uses it
+  ([#1010](https://github.com/zakura-core/common/pull/1010)).
+- Added a default `std` feature. Without it the crate builds on `core` and
+  `alloc` with the circuit API and `SimpleFloorPlanner`, and with
+  `unstable-hinoki` also witness synthesis
+  ([#959](https://github.com/zakura-core/common/pull/959)).
+
+### Changed
+
+- `batch`, `multicore`, `dev-graph`, `gadget-traces` and the capture features
+  now enable `std`. A dependent that disables default features must enable
+  `std` to keep the rest of the crate
+  ([#959](https://github.com/zakura-core/common/pull/959)).
+
 ## [8.0.0-alpha.4] - 2026-12-23
 
 ### Added

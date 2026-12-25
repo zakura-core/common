@@ -797,6 +797,22 @@ jobs:
           -p zakura-orchard
           --features recovery-circuit,test-rigidity,test-device-key
           --lib recovery::
+      # A hardware wallet builds `key-switch-device` alone, for a target that the no_std
+      # job compiles and no job can run. The two steps below pin one proof: the first
+      # verifies it as a phone does, and the second makes it in the device's feature
+      # set, where Hinoki builds without std.
+      - name: Verify the key switch device prover's pinned proof
+        run: >-
+          cargo +stable test --verbose --release
+          -p zakura-orchard
+          --features recovery-circuit,test-rigidity,test-device-key
+          --test key_switch_device
+      - name: Run the key switch device prover in a device's feature set
+        run: >-
+          cargo +stable test --verbose --release
+          -p zakura-orchard
+          --no-default-features --features backend-halo2,key-switch-device
+          --test key_switch_device
       - name: Verify working directory is clean
         run: git diff --exit-code
 
@@ -990,7 +1006,8 @@ jobs:
         run: >-
           cargo +stable test --locked --release -p zakura-halo2-gadgets
           --features unstable-hinoki,hinoki/multicore,test-rigidity --lib
-          -- ecc::chip::simplified_swu
+          -- ecc::chip::simplified_swu utilities::hinoki::edwards
+          utilities::hinoki::foreign_field
       - name: Verify working directory is clean
         run: git diff --exit-code
 
@@ -1909,7 +1926,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
       - name: Restore Rust build caches
@@ -1954,7 +1971,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
       - name: Test shared definitions, generators, and macros
@@ -1981,7 +1998,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
       - name: Restore Rust build caches
@@ -2053,7 +2070,7 @@ jobs:
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: test "$(uname -m)" = "$EXPECTED_ARCH"
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           # The compile-test harnesses build generated consumer crates with
@@ -2143,7 +2160,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           # The consumer harnesses build generated crates with the ambient
@@ -2174,7 +2191,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
       - name: Exercise field benchmarks
@@ -2249,7 +2266,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           # The portability harness builds generated crates with the ambient
