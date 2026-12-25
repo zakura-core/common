@@ -58,7 +58,6 @@ impl Addition {
         })
     }
 
-    #[cfg(any(test, debug_assertions))]
     pub(super) fn evaluate(&self, witness: &mut [bool]) {
         let total = self.total(|slot| witness[slot]);
         let at = self.output as usize;
