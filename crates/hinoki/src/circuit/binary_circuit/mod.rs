@@ -13,6 +13,7 @@ use ff::PrimeField;
 use pasta_curves::Fp;
 
 use super::layout::CellAddress;
+use crate::transcript::BufferedHasher;
 
 mod evaluation;
 // The verifier's, so only `std` builds have it.
@@ -95,6 +96,27 @@ impl AffineBuilder {
             }
         }
         self
+    }
+}
+
+/// Append a form as the digest reads it, with each wire's kind if `tagged`.
+fn encode_form(
+    out: &mut Vec<u8>,
+    tagged: bool,
+    constant: bool,
+    wires: impl ExactSizeIterator<Item = Wire>,
+) {
+    out.push(u8::from(constant));
+    out.extend_from_slice(&(wires.len() as u64).to_le_bytes());
+    for wire in wires {
+        let (tag, index) = match wire {
+            Wire::Witness(slot) => (0, slot),
+            Wire::Derived(index) => (1, index),
+        };
+        if tagged {
+            out.push(tag);
+        }
+        out.extend_from_slice(&index.to_le_bytes());
     }
 }
 
@@ -203,6 +225,63 @@ pub(crate) struct ProductLevel {
     pub(crate) products: Vec<u32>,
 }
 
+/// Both operands of each product of a circuit, two bits a product.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Operands {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl Operands {
+    const PAIRS: usize = u64::BITS as usize / 2;
+
+    /// `len` pairs of zeros, for [`Self::set`].
+    fn zeros(len: usize) -> Self {
+        Self {
+            words: vec![0; len.div_ceil(Self::PAIRS)],
+            len,
+        }
+    }
+
+    /// Number of products.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The left and right operand of a product.
+    #[inline]
+    pub(crate) fn get(&self, i: usize) -> [bool; 2] {
+        let pair = self.words[i / Self::PAIRS] >> (2 * (i % Self::PAIRS));
+        [pair & 1 != 0, pair & 2 != 0]
+    }
+
+    /// Set a pair that is still zero.
+    #[inline]
+    fn set(&mut self, i: usize, [left, right]: [bool; 2]) {
+        let pair = u64::from(left) | u64::from(right) << 1;
+        self.words[i / Self::PAIRS] |= pair << (2 * (i % Self::PAIRS));
+    }
+
+    /// Append the operands of one more product.
+    fn push(&mut self, pair: [bool; 2]) {
+        if self.len.is_multiple_of(Self::PAIRS) {
+            self.words.push(0);
+        }
+        self.len += 1;
+        self.set(self.len - 1, pair);
+    }
+}
+
+impl FromIterator<[bool; 2]> for Operands {
+    fn from_iter<I: IntoIterator<Item = [bool; 2]>>(pairs: I) -> Self {
+        let mut operands = Self::default();
+        for pair in pairs {
+            operands.push(pair);
+        }
+        operands
+    }
+}
+
 /// A binary relation and its connections to cells in a field circuit.
 ///
 /// Inputs are supplied in allocation order. Gate outputs occupy the same bit
@@ -235,6 +314,8 @@ pub struct BinaryCircuit {
     // Effective constants after substituting the derived wires, in gate,
     // left-factor and right-factor order. Derived from the hashed circuit.
     projected_constants: [Vec<u64>; 3],
+    // The gates and derivations of a circuit with block boundaries, whose
+    // tables above are empty.
     #[cfg(feature = "std")]
     pub(crate) projection: Option<Arc<projection::Plan>>,
     // The digest binds the resulting arithmetic relation.
@@ -278,38 +359,102 @@ pub struct AlignedProjection {
 }
 
 impl BinaryCircuit {
-    // The checked alignment records both original lengths. These determine
-    // sumcheck challenges and proof framing even after the gates are gone.
-    pub(crate) fn sumcheck_counts(&self) -> (usize, usize) {
+    /// Number of temporary products at each dependency depth.
+    pub(crate) fn temporary_levels(&self) -> Vec<usize> {
         #[cfg(feature = "std")]
-        if let Some(counts) = self.projection.as_ref().and_then(|p| p.aligned_counts()) {
-            return counts;
+        if let Some(plan) = &self.projection {
+            // A plan holds products of depth one only.
+            return Vec::from_iter((plan.temporaries != 0).then_some(plan.temporaries));
         }
-        (self.gate_count(), self.product_count())
+        let levels = self.levels.iter().skip(1);
+        levels.map(|level| level.products.len()).collect()
     }
 
-    // The aligned plan retains the count after the verifier drops all level indices.
+    /// Number of temporary products at every depth.
     pub(crate) fn temporary_count(&self) -> usize {
-        #[cfg(feature = "std")]
-        if let Some(count) = self
-            .projection
-            .as_ref()
-            .and_then(|plan| plan.aligned_temporary_count())
-        {
-            return count;
-        }
-        self.hidden.len()
+        self.temporary_levels().iter().sum()
     }
 
+    /// The position in the gate sumcheck of each product's gate, or `None` if
+    /// `products` holds them.
+    pub(crate) fn product_gates(&self) -> Option<Vec<u32>> {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return Some(plan.product_gates());
+        }
+        let compact = self.compact.as_ref()?;
+        Some(compact.product_gates().map(|gate| gate as u32).collect())
+    }
+
+    /// Free what only evaluation and the digest read. A plan is enough to
+    /// verify.
     #[cfg(feature = "std")]
-    pub(crate) fn discard_aligned_gates(&mut self) {
-        if self.projection.as_ref().is_some_and(|p| p.is_aligned()) {
+    pub(crate) fn discard_witness_tables(&mut self) {
+        if let Some(mut plan) = self.projection.take() {
+            if let Some(plan) = Arc::get_mut(&mut plan) {
+                plan.discard_shapes();
+            }
             *self = Self {
                 bits: self.bits,
-                projection: self.projection.take(),
+                projection: Some(plan),
                 ..Self::default()
             };
         }
+    }
+
+    /// Prepare complete tables for proving: the constants of their projection
+    /// or the levels of their temporary products.
+    #[cfg(feature = "std")]
+    fn finish_tables(&mut self) {
+        // Growing left up to half of each table unused.
+        self.gates.shrink_to_fit();
+        self.derived.shrink_to_fit();
+        self.hidden.shrink_to_fit();
+        self.products.shrink_to_fit();
+        self.product_factors.shrink_to_fit();
+        self.derivation_steps.shrink_to_fit();
+        self.wire_offsets.shrink_to_fit();
+        self.wide_spans.shrink_to_fit();
+        self.inputs.shrink_to_fit();
+        self.bindings.shrink_to_fit();
+        self.additions.shrink_to_fit();
+        if self.hidden.is_empty() {
+            self.projected_constants = self.project_constants();
+            return;
+        }
+        let mut depths = Vec::<usize>::with_capacity(self.derived.len());
+        let mut next = 0usize;
+        let mut levels = vec![ProductLevel::default()];
+        for (i, linear) in self.derived.iter().enumerate() {
+            let depth = |a: &Affine| {
+                self.wires(a)
+                    .map(|w| match w {
+                        Wire::Witness(_) => 0,
+                        Wire::Derived(k) => depths[k as usize],
+                    })
+                    .max()
+                    .unwrap_or(0)
+            };
+            let mut d = depth(linear);
+            if let Some(product) = self
+                .hidden
+                .get(next)
+                .filter(|product| product.derived_index as usize == i)
+            {
+                let [a, b] = &product.factors;
+                d = 1 + d.max(depth(a)).max(depth(b));
+                if levels.len() == d {
+                    levels.push(ProductLevel::default());
+                }
+                levels[d].products.push(next as u32);
+                next += 1;
+            } else {
+                levels[d].affine_forms.push(i as u32);
+            }
+            depths.push(d);
+        }
+        assert_eq!(next, self.hidden.len());
+        self.levels = levels;
     }
 
     fn project_constants(&self) -> [Vec<u64>; 3] {
@@ -486,7 +631,7 @@ impl BinaryCircuit {
     /// not. It is a function of the circuit alone.
     #[cfg(feature = "std")]
     pub(crate) fn prepare_evaluation(&self) -> Result<(), &'static str> {
-        if self.compact.is_some() || !self.hidden.is_empty() {
+        if self.compact.is_some() || self.projection.is_some() || !self.hidden.is_empty() {
             return Ok(());
         }
         self.evaluation
@@ -505,11 +650,41 @@ impl BinaryCircuit {
 
     /// Evaluate the gates using exactly one value for every allocated input.
     pub fn evaluate(&self, values: &[bool]) -> Result<Vec<bool>, &'static str> {
-        self.evaluate_recording_products(values, |_| {})
+        Ok(self.evaluate_with_operands(values)?.0)
     }
 
-    /// Record ordinary product pairs in gate order, then temporary pairs
-    /// in declaration order. The proof indexes these two ranges separately.
+    /// Evaluate the gates, also returning the operands of the ordinary
+    /// products and then of the temporary ones. A plan orders each as its
+    /// sumcheck does, and the tables in construction order.
+    pub(crate) fn evaluate_with_operands(
+        &self,
+        values: &[bool],
+    ) -> Result<(Vec<bool>, Operands), &'static str> {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            let mut bits = self.input_bits(values)?;
+            let operands = plan.evaluate(self, &mut bits);
+            return Ok((bits, operands));
+        }
+        let mut operands = Operands::default();
+        let bits = self.evaluate_recording_products(values, |pair| operands.push(pair))?;
+        Ok((bits, operands))
+    }
+
+    /// The witness bits with only the inputs set.
+    fn input_bits(&self, values: &[bool]) -> Result<Vec<bool>, &'static str> {
+        if values.len() != self.inputs.len() {
+            return Err("binary input length mismatch");
+        }
+        let mut bits = vec![false; self.bits];
+        for (&slot, &value) in self.inputs.iter().zip(values) {
+            bits[slot as usize] = value;
+        }
+        Ok(bits)
+    }
+
+    /// Evaluate the tables. Record ordinary product pairs in gate order, then
+    /// temporary pairs in declaration order.
     pub(crate) fn evaluate_recording_products(
         &self,
         values: &[bool],
@@ -681,58 +856,17 @@ impl BinaryCircuit {
         if let Some(plan) = self.projection.as_ref() {
             plan.absorb_alignment(hash);
         }
-        let has_derived = !self.derived.is_empty();
-        let affine = |out: &mut Vec<u8>, value: &Affine| {
-            out.push(u8::from(value.constant()));
-            let wires = self.wires(value);
-            out.extend_from_slice(&(wires.len() as u64).to_le_bytes());
-            for wire in wires {
-                let (tag, index) = match wire {
-                    Wire::Witness(slot) => (0, slot),
-                    Wire::Derived(index) => (1, index),
-                };
-                if has_derived {
-                    out.push(tag);
-                }
-                out.extend_from_slice(&index.to_le_bytes());
-            }
-        };
-        if !self.hidden.is_empty() {
+        let temporaries = self.temporary_count();
+        if temporaries != 0 {
             hash.update(b"layered-products-v1");
-            hash.update(&(self.hidden.len() as u64).to_le_bytes());
-            for chunk in self.hidden.chunks(4096) {
-                let mut out = Vec::new();
-                for TemporaryProduct {
-                    derived_index: i,
-                    factors: [a, b],
-                } in chunk
-                {
-                    out.extend_from_slice(&i.to_le_bytes());
-                    affine(&mut out, a);
-                    affine(&mut out, b);
-                }
-                hash.update_block(&out);
-            }
+            hash.update(&(temporaries as u64).to_le_bytes());
+            self.absorb_temporaries(hash);
         }
-        // Blocks are encoded on the pool and hashed in their order, so the
-        // digest is that of one pass over the same bytes.
-        const BLOCK: usize = 4096;
-        let window = BLOCK * 4 * crate::multicore::current_num_threads().max(1);
-        if has_derived {
+        let derived = self.derived_count();
+        if derived != 0 {
             hash.update(b"bitz-binary-circuit-v2");
-            hash.update(&(self.derived.len() as u64).to_le_bytes());
-            for values in self.derived.chunks(window) {
-                let blocks = encode_blocks(values, BLOCK, |values| {
-                    let mut out = Vec::new();
-                    for value in values {
-                        affine(&mut out, value);
-                    }
-                    out
-                });
-                for block in blocks {
-                    hash.update_block(&block);
-                }
-            }
+            hash.update(&(derived as u64).to_le_bytes());
+            self.absorb_derived(hash);
         } else {
             hash.update(b"bitz-binary-circuit-v1");
         }
@@ -741,29 +875,8 @@ impl BinaryCircuit {
         for slot in &self.inputs {
             hash.update(&slot.to_le_bytes());
         }
-        hash.update(&(self.gates.len() as u64).to_le_bytes());
-        let scheduled: Vec<_> = self.scheduled_gates().collect();
-        for gates in scheduled.chunks(window) {
-            let blocks = encode_blocks(gates, BLOCK, |gates| {
-                let mut out = Vec::new();
-                for &(gate, factors, through) in gates {
-                    out.extend_from_slice(&gate.output.to_le_bytes());
-                    if has_derived {
-                        out.extend_from_slice(&(through as u64).to_le_bytes());
-                    }
-                    affine(&mut out, &gate.linear);
-                    out.push(u8::from(factors.is_some()));
-                    if let Some([left, right]) = factors {
-                        affine(&mut out, left);
-                        affine(&mut out, right);
-                    }
-                }
-                out
-            });
-            for block in blocks {
-                hash.update_block(&block);
-            }
-        }
+        hash.update(&(self.gate_count() as u64).to_le_bytes());
+        self.absorb_gates(hash);
         if !self.additions.is_empty() {
             hash.update(b"bitz-word-additions-v1");
             hash.update(&(self.additions.len() as u64).to_le_bytes());
@@ -775,6 +888,92 @@ impl BinaryCircuit {
         for binding in &self.bindings {
             for value in [binding.start, binding.bits, binding.cell.0, binding.cell.1] {
                 hash.update(&(value as u64).to_le_bytes());
+            }
+        }
+    }
+
+    /// Append a form of the tables as the digest reads it.
+    fn encode_affine(&self, out: &mut Vec<u8>, affine: &Affine) {
+        let tagged = !self.derived.is_empty();
+        encode_form(out, tagged, affine.constant(), self.wires(affine));
+    }
+
+    // Each section is encoded in blocks on the pool and hashed in order, so
+    // the digest is that of one pass over the same bytes.
+    const DIGEST_BLOCK: usize = 4096;
+
+    /// Hash the factors of the temporary products.
+    fn absorb_temporaries(&self, hash: &mut BufferedHasher<'_>) {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.absorb_temporaries(hash);
+        }
+        for chunk in self.hidden.chunks(Self::DIGEST_BLOCK) {
+            let mut out = Vec::new();
+            for product in chunk {
+                out.extend_from_slice(&product.derived_index.to_le_bytes());
+                for factor in &product.factors {
+                    self.encode_affine(&mut out, factor);
+                }
+            }
+            hash.update_block(&out);
+        }
+    }
+
+    /// Hash the forms of the derived wires.
+    fn absorb_derived(&self, hash: &mut BufferedHasher<'_>) {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.absorb_derived(hash);
+        }
+        let window = Self::DIGEST_BLOCK * 4 * crate::multicore::current_num_threads().max(1);
+        for values in self.derived.chunks(window) {
+            let blocks = encode_blocks(values, Self::DIGEST_BLOCK, |values| {
+                let mut out = Vec::new();
+                for value in values {
+                    self.encode_affine(&mut out, value);
+                }
+                out
+            });
+            for block in blocks {
+                hash.update_block(&block);
+            }
+        }
+    }
+
+    /// Hash the gates, each with the number of derived wires before it.
+    fn absorb_gates(&self, hash: &mut BufferedHasher<'_>) {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.absorb_gates(hash);
+        }
+        let has_derived = !self.derived.is_empty();
+        let window = Self::DIGEST_BLOCK * 4 * crate::multicore::current_num_threads().max(1);
+        let mut scheduled = self.scheduled_gates();
+        let mut gates = Vec::new();
+        loop {
+            gates.clear();
+            gates.extend(scheduled.by_ref().take(window));
+            if gates.is_empty() {
+                break;
+            }
+            let blocks = encode_blocks(&gates, Self::DIGEST_BLOCK, |gates| {
+                let mut out = Vec::new();
+                for &(gate, factors, through) in gates {
+                    out.extend_from_slice(&gate.output.to_le_bytes());
+                    if has_derived {
+                        out.extend_from_slice(&(through as u64).to_le_bytes());
+                    }
+                    self.encode_affine(&mut out, &gate.linear);
+                    out.push(u8::from(factors.is_some()));
+                    for factor in factors.into_iter().flatten() {
+                        self.encode_affine(&mut out, factor);
+                    }
+                }
+                out
+            });
+            for block in blocks {
+                hash.update_block(&block);
             }
         }
     }
@@ -853,7 +1052,18 @@ pub struct BinaryCircuitBuilder {
     circuit: BinaryCircuit,
     owner: Arc<()>,
     shared_forms: HashMap<u64, Span, FormBuild>,
-    projection_blocks: Vec<projection::Boundary>,
+    // The blocks before the last boundary. The circuit's tables hold only
+    // what came after it, and index their own entries. Wires keep the
+    // positions they have in the whole circuit.
+    blocks: projection::Compiler,
+    // Whether there was a boundary.
+    bounded: bool,
+    // Whether no gate follows the last temporary product.
+    open_temporary: bool,
+    // One bit for each derived wire that depends on a temporary product.
+    nonlinear: Vec<u64>,
+    // Whether a temporary product depends on another.
+    nested: bool,
     alignment: Alignment,
     fold_constants: bool,
     word_addition_budgets: [usize; 2],
@@ -988,11 +1198,64 @@ impl BinaryCircuitBuilder {
         }
         if wire.value.wires.iter().any(|&wire| match wire {
             Wire::Witness(slot) => slot as usize >= self.circuit.bits,
-            Wire::Derived(index) => index as usize >= self.circuit.derived.len(),
+            Wire::Derived(index) => index as usize >= self.derived_count(),
         }) {
             return Err("binary wire index out of range");
         }
         Ok(())
+    }
+
+    /// Number of derived wires, including those in finished blocks.
+    fn derived_count(&self) -> usize {
+        self.blocks.end.derived + self.circuit.derived.len()
+    }
+
+    /// Number of gates, including those in finished blocks.
+    fn gate_count(&self) -> usize {
+        self.blocks.end.gates + self.circuit.gates.len()
+    }
+
+    /// Whether a form reads a temporary product, directly or not.
+    fn is_nonlinear(&self, form: &AffineBuilder) -> bool {
+        form.wires.iter().any(|wire| match *wire {
+            Wire::Witness(_) => false,
+            Wire::Derived(i) => {
+                let word = self.nonlinear.get(i as usize / 64);
+                word.is_some_and(|word| word >> (i % 64) & 1 != 0)
+            }
+        })
+    }
+
+    /// Record that a derived wire depends on a temporary product.
+    fn mark_nonlinear(&mut self, index: u32) {
+        let word = index as usize / 64;
+        if word >= self.nonlinear.len() {
+            self.nonlinear.resize(word + 1, 0);
+        }
+        self.nonlinear[word] |= 1 << (index % 64);
+    }
+
+    /// Append a gate, scheduling the derived wires that precede it.
+    fn push_gate(&mut self, gate: Gate, factors: Option<[Affine; 2]>) {
+        // Each gate allocates a slot, so the gate index also fits u32, and
+        // `derive` checks each derived wire's index before adding it.
+        let index = self.circuit.gates.len() as u32;
+        if let Some(factors) = factors {
+            self.circuit.products.push(index);
+            self.circuit.product_factors.push(factors);
+        }
+        if let Some(last) = self.circuit.derived.len().checked_sub(1) {
+            let last = last as u32;
+            let schedule = &mut self.circuit.derivation_steps;
+            if schedule
+                .last()
+                .is_none_or(|&(_, previous)| previous != last)
+            {
+                schedule.push((index, last));
+            }
+        }
+        self.circuit.gates.push(gate);
+        self.open_temporary = false;
     }
 
     fn slot(&mut self) -> Result<u32, &'static str> {
@@ -1040,11 +1303,12 @@ impl BinaryCircuitBuilder {
             return Ok(wire);
         }
         let index = self
-            .circuit
-            .derived
-            .len()
+            .derived_count()
             .try_into()
             .map_err(|_| "too many binary derivations")?;
+        if self.is_nonlinear(&wire.value) {
+            self.mark_nonlinear(index);
+        }
         let affine = self.store_affine(wire.value)?;
         self.circuit.derived.push(affine);
         Ok(BinaryWire {
@@ -1079,18 +1343,21 @@ impl BinaryCircuitBuilder {
         self.validate(&a)?;
         self.validate(&b)?;
         let idx = self
-            .circuit
-            .derived
-            .len()
+            .derived_count()
             .try_into()
             .map_err(|_| "too many derivations")?;
+        self.nested |= [&linear, &a, &b]
+            .iter()
+            .any(|wire| self.is_nonlinear(&wire.value));
+        self.mark_nonlinear(idx);
+        self.open_temporary = true;
         let value = self.store_affine(linear.value)?;
         let factors = [self.store_affine(a.value)?, self.store_affine(b.value)?];
-        self.circuit.derived.push(value);
         self.circuit.hidden.push(TemporaryProduct {
-            derived_index: idx,
+            derived_index: self.circuit.derived.len() as u32,
             factors,
         });
+        self.circuit.derived.push(value);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(idx)),
             owner: Some(self.owner.clone()),
@@ -1142,24 +1409,7 @@ impl BinaryCircuitBuilder {
             })
             .transpose()?;
         let output = self.slot()?;
-        // Each gate allocates a slot, so the gate index also fits u32.
-        let gate_index = self.circuit.gates.len();
-        if let Some(factors) = product {
-            self.circuit.products.push(gate_index as u32);
-            self.circuit.product_factors.push(factors);
-        }
-        if let Some(last) = self.circuit.derived.len().checked_sub(1) {
-            // `derive` checks each derived-wire index before adding it.
-            let last = last as u32;
-            let schedule = &mut self.circuit.derivation_steps;
-            if schedule
-                .last()
-                .is_none_or(|&(_, previous)| previous != last)
-            {
-                schedule.push((gate_index as u32, last));
-            }
-        }
-        self.circuit.gates.push(Gate { output, linear });
+        self.push_gate(Gate { output, linear }, product);
         Ok(self.wire(output))
     }
 
@@ -1210,111 +1460,68 @@ impl BinaryCircuitBuilder {
         self.circuit.bind_range(cell, start, wires.len(), context)
     }
 
-    /// Opt into a prepared verifier and end its current block.
+    /// End the current block of a circuit made of repeated subcircuits.
     ///
-    /// Call between repeated subcircuits, such as hash compressions. Smaller
-    /// blocks bound temporary storage but can require more cross-block reads.
-    /// Without alignment, multiple workers can overlap two batches of up to
-    /// eight blocks. Independent blocks can finish together. Workers gather updates
-    /// to final slots in place once all substitutions have finished. The plan
-    /// caches the routing and one schedule per batch width used, up to eight.
-    /// Concurrent verifications share this metadata. Each has its own weights.
-    /// Building the circuit stores an additional projection plan in memory.
+    /// Call between them, such as after each hash compression. The circuit
+    /// then holds one copy of the blocks that repeat, both while it is built
+    /// and in the key, and it is proved and verified from those copies.
+    /// Smaller blocks bound temporary storage but can require more cross-block
+    /// reads. Without alignment, multiple workers can overlap two batches of
+    /// up to eight blocks. Independent blocks can finish together. Workers
+    /// gather updates to final slots in place once all substitutions have
+    /// finished. The plan caches the routing and one schedule per batch width
+    /// used, up to eight. Concurrent proofs and verifications share this
+    /// metadata. Each has its own weights.
     /// Boundaries affect the digest and proof only when alignment forms a group.
     /// Without any calls the verifier retains its ordinary forward evaluation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the block uses 2^31 wires or more.
     pub fn projection_boundary(&mut self) {
-        self.projection_blocks
-            .push(projection::Boundary::at(&self.circuit));
+        self.bounded = true;
+        self.blocks
+            .push(&self.circuit)
+            .expect("the block's wires fit in 31 bits");
+        self.circuit.gates.clear();
+        self.circuit.products.clear();
+        self.circuit.product_factors.clear();
+        self.circuit.derived.clear();
+        self.circuit.hidden.clear();
+        self.circuit.derivation_steps.clear();
     }
 
     /// Finish construction, returning an error if the final temporary has
     /// no following gate to schedule its evaluation.
-    pub fn build(self) -> Result<BinaryCircuit, &'static str> {
-        let mut circuit = self.circuit;
-        if let Some(last) = circuit.hidden.last()
-            && circuit
-                .derivation_steps
-                .last()
-                .is_none_or(|&(_, through)| through < last.derived_index)
-        {
+    pub fn build(mut self) -> Result<BinaryCircuit, &'static str> {
+        if self.open_temporary {
             return Err("temporary product requires a subsequent gate");
         }
-        circuit.alignment = self.alignment;
-        drop(self.shared_forms);
-        if circuit.hidden.is_empty() {
-            circuit.projected_constants = circuit.project_constants();
-        } else {
-            let mut depths = Vec::<usize>::with_capacity(circuit.derived.len());
-            let mut next = 0usize;
-            let mut levels = vec![ProductLevel::default()];
-            for (i, linear) in circuit.derived.iter().enumerate() {
-                let depth = |a: &Affine| {
-                    circuit
-                        .wires(a)
-                        .map(|w| match w {
-                            Wire::Witness(_) => 0,
-                            Wire::Derived(k) => depths[k as usize],
-                        })
-                        .max()
-                        .unwrap_or(0)
-                };
-                let mut d = depth(linear);
-                if let Some(product) = circuit
-                    .hidden
-                    .get(next)
-                    .filter(|product| product.derived_index as usize == i)
-                {
-                    let [a, b] = &product.factors;
-                    d = 1 + d.max(depth(a)).max(depth(b));
-                    if levels.len() == d {
-                        levels.push(ProductLevel::default());
-                    }
-                    levels[d].products.push(next as u32);
-                    next += 1;
-                } else {
-                    levels[d].affine_forms.push(i as u32);
-                }
-                depths.push(d);
-            }
-            assert_eq!(next, circuit.hidden.len());
-            circuit.levels = levels;
+        self.circuit.alignment = self.alignment;
+        if !self.bounded {
+            let mut circuit = self.circuit;
+            circuit.finish_tables();
+            return Ok(circuit);
         }
-        if (circuit.hidden.is_empty()
-            || (circuit.levels.len() == 2 && self.alignment != Alignment::Off))
-            && !self.projection_blocks.is_empty()
-        {
-            circuit.projection =
-                projection::Plan::compile(&circuit, self.projection_blocks).map(|mut plan| {
-                    if self.alignment != Alignment::Off {
-                        plan.align(circuit.gates.len(), circuit.products.len());
-                    }
-                    Arc::new(plan)
-                });
+        self.projection_boundary();
+        let mut plan = self.blocks.finish();
+        if self.alignment != Alignment::Off && !self.nested {
+            plan.align();
         }
-        // Only aligned, depth-one plans can share the seven-component projection.
-        if !circuit.hidden.is_empty() {
-            circuit.projection = circuit.projection.filter(|p| p.is_aligned());
-        }
-        if let Some(plan) = circuit
-            .projection
-            .as_ref()
-            .filter(|_| !circuit.hidden.is_empty())
-        {
-            let order = plan.hidden_order();
-            assert_eq!(order.len(), circuit.hidden.len());
-            circuit.levels[1].products = order;
-        }
-        circuit.gates.shrink_to_fit();
-        circuit.derived.shrink_to_fit();
-        circuit.products.shrink_to_fit();
-        circuit.product_factors.shrink_to_fit();
-        circuit.derivation_steps.shrink_to_fit();
-        circuit.wire_offsets.shrink_to_fit();
-        circuit.wide_spans.shrink_to_fit();
-        circuit.inputs.shrink_to_fit();
-        circuit.bindings.shrink_to_fit();
-        circuit.additions.shrink_to_fit();
-        Ok(circuit)
+        // Only aligned, depth-one plans can share the projection of
+        // temporary products.
+        let tables = plan.temporaries != 0 && !plan.is_aligned();
+        let circuit = BinaryCircuit {
+            bits: self.circuit.bits,
+            inputs: self.circuit.inputs,
+            bindings: self.circuit.bindings,
+            additions: self.circuit.additions,
+            inline_private_advice: self.circuit.inline_private_advice,
+            alignment: self.alignment,
+            projection: Some(Arc::new(plan)),
+            ..BinaryCircuit::default()
+        };
+        Ok(if tables { circuit.expand() } else { circuit })
     }
 }
 
@@ -1334,22 +1541,61 @@ pub(crate) enum Scheduled<'a> {
 }
 
 impl BinaryCircuit {
-    /// Number of gates, also after `compact`.
+    /// Number of gates, also in a plan or after `compact`.
     pub(crate) fn gate_count(&self) -> usize {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.gates;
+        }
         self.compact.as_ref().map_or(self.gates.len(), |c| c.gates)
     }
 
-    /// Number of product gates, also after `compact`.
+    /// Number of product gates, also in a plan or after `compact`.
     pub(crate) fn product_count(&self) -> usize {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.products;
+        }
         self.compact
             .as_ref()
             .map_or(self.products.len(), |c| c.products)
+    }
+
+    /// Number of derived wires, also in a plan.
+    fn derived_count(&self) -> usize {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.derived;
+        }
+        self.derived.len()
+    }
+
+    /// The same circuit with its gates in tables instead of a plan.
+    #[cfg(feature = "std")]
+    pub(crate) fn expand(&self) -> Self {
+        let Some(plan) = &self.projection else {
+            return self.clone();
+        };
+        let mut circuit = Self {
+            bits: self.bits,
+            inputs: self.inputs.clone(),
+            bindings: self.bindings.clone(),
+            additions: self.additions.clone(),
+            inline_private_advice: self.inline_private_advice,
+            alignment: self.alignment,
+            ..plan.expand()
+        };
+        circuit.finish_tables();
+        circuit
     }
 
     /// Replace the evaluation schedule by its compressed form. Proving reads
     /// it through the compressed form; verifying needs the uncompacted circuit.
     #[cfg(feature = "device-key")]
     pub(crate) fn compact(&mut self) {
+        if self.projection.is_some() {
+            *self = self.expand();
+        }
         let compact = crate::lowmem::CompactBinary::new(self);
         self.gates = Vec::new();
         self.products = Vec::new();
@@ -1362,8 +1608,6 @@ impl BinaryCircuit {
         self.wide_spans = Vec::new();
         self.inputs = Vec::new();
         self.additions = Vec::new();
-        // Only a verifier projects through the plan.
-        self.projection = None;
         self.compact = Some(Box::new(compact));
     }
 

@@ -1,41 +1,32 @@
 //! Translate the checked circuit into shared pages of block-local instructions.
 
-use super::super::{Affine, BinaryCircuit, Wire};
+use super::super::{Affine, BinaryCircuit, FormBuild, Wire};
 use super::{
     Block, Boundary, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan, RIGHT_FEEDBACK, RUN,
+    blocks::{Shape, push_step},
 };
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
 
-impl Boundary {
-    pub(in crate::circuit::binary_circuit) fn at(c: &BinaryCircuit) -> Self {
-        Self {
-            bits: c.bits,
-            gates: c.gates.len(),
-            derived: c.derived.len(),
-            products: c.products.len(),
-        }
-    }
-}
-
 // A change to one gate need not duplicate the whole program.
 const PAGE: usize = 64;
 
 // All pages are already interned by value. The pool owns every page until
 // compilation ends, so a sequence of page addresses identifies one program.
-#[derive(Default)]
-struct Programs(HashMap<Vec<*const u32>, super::Program>);
+#[derive(Debug, Default)]
+struct Programs(HashMap<Vec<usize>, super::Program, FormBuild>);
 
 impl Programs {
     fn intern(&mut self, pages: Vec<Arc<[u32]>>) -> super::Program {
-        let key = pages.iter().map(|page| page.as_ptr()).collect();
+        let key = pages.iter().map(|page| page.as_ptr() as usize).collect();
         self.0.entry(key).or_insert_with(|| pages.into()).clone()
     }
 }
 
-fn intern(pool: &mut HashSet<Arc<[u32]>>, code: &mut Vec<u32>) -> Arc<[u32]> {
+/// Move `code` into the pool's one copy of its value, leaving it empty.
+fn intern(pool: &mut HashSet<Arc<[u32]>, FormBuild>, code: &mut Vec<u32>) -> Arc<[u32]> {
     let page = pool.get(code.as_slice()).cloned().unwrap_or_else(|| {
         let page: Arc<[u32]> = code.as_slice().into();
         pool.insert(page.clone());
@@ -74,7 +65,7 @@ fn compact(gate: &[u32]) -> Option<[u32; 4]> {
 // included. The two high bits mark a shared sum and its side.
 fn shared_sum(
     gate: &[u32],
-    sums: &HashMap<&[u32], u32>,
+    sums: &HashMap<&[u32], u32, FormBuild>,
     lookup: &mut Vec<u32>,
 ) -> Option<[u32; 4]> {
     let &[out, header, a, len, ref rest @ ..] = gate else {
@@ -129,7 +120,7 @@ fn shorten(
     code: &mut Vec<u32>,
     form: &[u32],
     register: u32,
-    shared: &HashMap<&[u32], (u32, &[u32])>,
+    shared: &HashMap<&[u32], (u32, &[u32]), FormBuild>,
 ) {
     if form.len() >= 7 {
         let start = 1 + usize::from(form[0] == 0);
@@ -241,111 +232,180 @@ fn append_short(code: &mut Vec<u32>, previous: Option<usize>, short: [u32; 4]) -
     Some(start)
 }
 
-impl Plan {
-    // Leave exceptionally wide circuits on the original evaluator if a local
-    // register or form length cannot be represented in the compact format.
-    pub(in crate::circuit::binary_circuit) fn compile(
-        c: &BinaryCircuit,
-        cuts: Vec<Boundary>,
-    ) -> Option<Self> {
-        let mut layered_pool = HashSet::new();
-        let mut pool = HashSet::new();
-        let mut programs = Programs::default();
-        let mut blocks: Vec<Block> = Vec::new();
-        let mut from = Boundary::default();
-        for to in cuts.into_iter().chain([Boundary::at(c)]) {
-            if to == from {
-                continue;
-            }
-            let slots = from.bits..to.bits;
-            let derived = from.derived..to.derived;
-            let base = 1 + slots.len();
-            if slots.len() >= PRODUCT as usize {
+/// The verifier's instructions for a shape.
+#[derive(Clone, Debug)]
+struct Compiled {
+    gates: super::Program,
+    definitions: super::Program,
+    layered: Arc<[u32]>,
+    hidden_len: usize,
+}
+
+/// Turns each finished block of a circuit into a [`Block`], keeping one copy
+/// of the blocks that repeat.
+#[derive(Debug, Default)]
+pub(in crate::circuit::binary_circuit) struct Compiler {
+    shapes: HashMap<Arc<Shape>, Compiled, FormBuild>,
+    layered_pool: HashSet<Arc<[u32]>, FormBuild>,
+    pool: HashSet<Arc<[u32]>, FormBuild>,
+    programs: Programs,
+    blocks: Vec<Block>,
+    pub(in crate::circuit::binary_circuit) end: Boundary,
+}
+
+impl Compiler {
+    /// The plan of all blocks pushed.
+    pub(in crate::circuit::binary_circuit) fn finish(self) -> Plan {
+        Plan::new(self.blocks, self.end)
+    }
+
+    /// Take the block whose tables `c` holds, which starts where the previous
+    /// one ended. Returns `None` if a local register or a form's length does
+    /// not fit the instructions.
+    pub(in crate::circuit::binary_circuit) fn push(&mut self, c: &BinaryCircuit) -> Option<()> {
+        let from = self.end;
+        let to = Boundary {
+            bits: c.bits,
+            gates: from.gates + c.gates.len(),
+            derived: from.derived + c.derived.len(),
+            products: from.products + c.products.len(),
+        };
+        if to == from {
+            return Some(());
+        }
+        let Self {
+            shapes,
+            layered_pool,
+            pool,
+            programs,
+            blocks,
+            end,
+        } = self;
+        let slots = from.bits..to.bits;
+        let derived = from.derived..to.derived;
+        let base = 1 + slots.len();
+        if slots.len() >= PRODUCT as usize {
+            return None;
+        }
+        let mut imports = Vec::new();
+        let mut indices = HashMap::<_, _, FormBuild>::default();
+        let mut form = |code: &mut Vec<u32>, f: &Affine, flag| {
+            let wires = c.wires(f);
+            let len = u32::try_from(wires.len() + usize::from(f.constant())).ok()?;
+            if len >= PRODUCT {
                 return None;
             }
-            let mut imports = Vec::new();
-            let mut indices = HashMap::new();
-            let mut form = |code: &mut Vec<u32>, f: &Affine, flag| {
-                let wires = c.wires(f);
-                let len = u32::try_from(wires.len() + usize::from(f.constant())).ok()?;
-                if len >= PRODUCT {
-                    return None;
-                }
-                code.push(len | flag);
-                if f.constant() {
-                    code.push(0);
-                }
-                for wire in wires {
-                    let register = match wire {
-                        Wire::Witness(i) if slots.contains(&(i as usize)) => {
-                            1 + (i as usize - slots.start)
-                        }
-                        Wire::Derived(i) if derived.contains(&(i as usize)) => {
-                            base + (i as usize - derived.start)
-                        }
-                        _ => *indices.entry(wire).or_insert_with(|| {
-                            let index = base + derived.len() + imports.len();
-                            imports.push(match wire {
-                                Wire::Witness(i) => {
-                                    let i = i as usize;
-                                    let b = blocks.partition_point(|block| block.slots.end <= i);
-                                    (b, 1 + (i - blocks[b].slots.start))
-                                }
-                                Wire::Derived(i) => {
-                                    let i = i as usize;
-                                    let b = blocks.partition_point(|block| block.derived.end <= i);
-                                    (b, 1 + blocks[b].slots.len() + (i - blocks[b].derived.start))
-                                }
-                            });
-                            index
-                        }),
-                    };
-                    code.push(u32::try_from(register).ok()?);
-                }
-                Some(())
-            };
-
-            // Assign local register numbers once. The two lookup tables borrow
-            // the original definitions only while compiling this block.
-            let mut raw = Vec::new();
-            let mut ranges = Vec::with_capacity(derived.len());
-            for f in &c.derived[derived.clone()] {
-                let start = raw.len();
-                form(&mut raw, f, 0)?;
-                ranges.push(start + 1..raw.len());
+            code.push(len | flag);
+            if f.constant() {
+                code.push(0);
             }
-            let hidden_start = c
-                .hidden
-                .partition_point(|product| (product.derived_index as usize) < derived.start);
-            let stop = c
-                .hidden
-                .partition_point(|product| (product.derived_index as usize) < derived.end);
-            let mut extra = Vec::new();
-            if stop > hidden_start {
-                let mut h = stop;
-                for i in derived.clone().rev() {
-                    let nonlinear = h > hidden_start && c.hidden[h - 1].derived_index as usize == i;
-                    form(
-                        &mut extra,
-                        &c.derived[i],
-                        if nonlinear { PRODUCT } else { 0 },
-                    )?;
-                    if nonlinear {
-                        h -= 1;
-                        let [a, b] = &c.hidden[h].factors;
-                        form(&mut extra, a, 0)?;
-                        form(&mut extra, b, 0)?;
+            for wire in wires {
+                let register = match wire {
+                    Wire::Witness(i) if slots.contains(&(i as usize)) => {
+                        1 + (i as usize - slots.start)
                     }
-                }
-                assert_eq!(h, hidden_start);
+                    Wire::Derived(i) if derived.contains(&(i as usize)) => {
+                        base + (i as usize - derived.start)
+                    }
+                    _ => *indices.entry(wire).or_insert_with(|| {
+                        let index = base + derived.len() + imports.len();
+                        imports.push(match wire {
+                            Wire::Witness(i) => {
+                                let i = i as usize;
+                                let b = blocks.partition_point(|block| block.slots.end <= i);
+                                (b, 1 + (i - blocks[b].slots.start))
+                            }
+                            Wire::Derived(i) => {
+                                let i = i as usize;
+                                let b = blocks.partition_point(|block| block.derived.end <= i);
+                                (b, 1 + blocks[b].slots.len() + (i - blocks[b].derived.start))
+                            }
+                        });
+                        index
+                    }),
+                };
+                code.push(u32::try_from(register).ok()?);
             }
-            let layered = intern(&mut layered_pool, &mut extra);
-            let mut sums = HashMap::new();
-            let mut shared = HashMap::new();
-            for (i, range) in ranges.iter().enumerate() {
-                if stop > hidden_start {
-                    continue;
+            Some(())
+        };
+
+        // Assign local register numbers once, in an order that depends only
+        // on the tables, so that equal blocks number their imports alike.
+        let mut raw = Vec::new();
+        let mut ranges = Vec::with_capacity(derived.len());
+        for f in &c.derived {
+            let start = raw.len();
+            form(&mut raw, f, 0)?;
+            ranges.push(start + 1..raw.len());
+        }
+        let mut extra = Vec::new();
+        let mut factors = vec![0..0; c.derived.len()];
+        if !c.hidden.is_empty() {
+            let mut hidden = c.hidden.iter().rev().peekable();
+            for (i, f) in c.derived.iter().enumerate().rev() {
+                let product = hidden.next_if(|product| product.derived_index as usize == i);
+                form(&mut extra, f, if product.is_some() { PRODUCT } else { 0 })?;
+                if let Some(product) = product {
+                    let start = extra.len();
+                    for f in &product.factors {
+                        form(&mut extra, f, 0)?;
+                    }
+                    factors[i] = start..extra.len();
                 }
+            }
+            assert!(hidden.next().is_none());
+        }
+        // The output, then the forms as `form` writes them.
+        let mut gates = Vec::new();
+        let mut schedule = Vec::new();
+        let mut next = 0;
+        for (g, product, through) in c.scheduled_gates() {
+            for i in next..through {
+                push_step(
+                    &mut schedule,
+                    None,
+                    &raw[ranges[i].clone()],
+                    &extra[factors[i].clone()],
+                )?;
+            }
+            next = next.max(through);
+            let start = gates.len();
+            let output = 1 + (g.output - slots.start as u32);
+            debug_assert!((1..PRODUCT).contains(&output));
+            gates.push(output);
+            let flag = if product.is_some() { PRODUCT } else { 0 };
+            form(&mut gates, &g.linear, flag)?;
+            let linear = start + 2..gates.len();
+            for f in product.into_iter().flatten() {
+                form(&mut gates, f, 0)?;
+            }
+            let rest = linear.end..gates.len();
+            push_step(&mut schedule, Some(output), &gates[linear], &gates[rest])?;
+        }
+        for i in next..c.derived.len() {
+            push_step(
+                &mut schedule,
+                None,
+                &raw[ranges[i].clone()],
+                &extra[factors[i].clone()],
+            )?;
+        }
+
+        let shape = Shape::new([slots.len(), derived.len(), imports.len()], &schedule);
+        drop(schedule);
+        let (shape, compiled) = if let Some((shape, compiled)) = shapes.get_key_value(&shape) {
+            (shape.clone(), compiled.clone())
+        } else {
+            let hidden_len = c.hidden.len();
+            let layered = intern(layered_pool, &mut extra);
+            let mut sums = HashMap::<_, _, FormBuild>::default();
+            let mut shared = HashMap::<_, _, FormBuild>::default();
+            // The layered instructions hold the definitions of a block with
+            // temporary products.
+            if hidden_len != 0 {
+                ranges.clear();
+            }
+            for (i, range) in ranges.iter().enumerate() {
                 let terms = &raw[range.clone()];
                 let register = u32::try_from(base + i).ok()?;
                 sums.insert(terms, register);
@@ -358,63 +418,71 @@ impl Plan {
             }
             let mut lookup = Vec::new();
             let mut code = Vec::new();
-            let mut gates = Vec::new();
+            let mut pages = Vec::new();
             let mut previous = None;
-            let range = from.gates..to.gates;
-            for (i, (g, factors)) in c.gates_in(range.clone()).1.enumerate() {
-                let start = code.len();
-                let output = 1 + (g.output as usize - slots.start);
-                debug_assert!((1..PRODUCT as usize).contains(&output));
-                code.push(output as u32);
-                form(
-                    &mut code,
-                    &g.linear,
-                    if factors.is_some() { PRODUCT } else { 0 },
-                )?;
-                let last = previous.take();
-                if let Some([a, b]) = factors {
-                    form(&mut code, a, 0)?;
-                    form(&mut code, b, 0)?;
-                    if let Some(short) = compact(&code[start..])
-                        .or_else(|| shared_sum(&code[start..], &sums, &mut lookup))
-                    {
-                        code.truncate(start);
-                        previous = append_short(&mut code, last, short);
-                    }
+            let mut rest = &gates[..];
+            for i in 0..c.gates.len() {
+                // An output and one form, or three for a product.
+                let mut len = 1;
+                for _ in 0..if rest[1] & PRODUCT == 0 { 1 } else { 3 } {
+                    len += 1 + (rest[len] & !PRODUCT) as usize;
                 }
-                if (i + 1) % PAGE == 0 || i + 1 == range.len() {
-                    gates.push(intern(&mut pool, &mut code));
+                let (gate, after) = rest.split_at(len);
+                rest = after;
+                let last = previous.take();
+                if let Some(short) = compact(gate).or_else(|| shared_sum(gate, &sums, &mut lookup))
+                {
+                    previous = append_short(&mut code, last, short);
+                } else {
+                    code.extend_from_slice(gate);
+                }
+                if (i + 1) % PAGE == 0 || i + 1 == c.gates.len() {
+                    pages.push(intern(pool, &mut code));
                     previous = None;
                 }
             }
             let mut definitions = Vec::new();
             let mut page = Vec::new();
-            let mut end = base + derived.len();
+            let count = ranges.len();
+            let mut end = base + count;
             for (i, range) in ranges.into_iter().rev().enumerate() {
-                let register = (base + derived.len() - 1 - i) as u32;
+                let register = (base + count - 1 - i) as u32;
                 shorten(&mut page, &raw[range], register, &shared);
-                if (i + 1) % PAGE == 0 || i + 1 == derived.len() {
+                if (i + 1) % PAGE == 0 || i + 1 == count {
                     encode_runs(&page, end, &mut code);
                     page.clear();
                     end = register as usize;
-                    definitions.push(intern(&mut pool, &mut code));
+                    definitions.push(intern(pool, &mut code));
                 }
             }
-            blocks.push(Block {
-                hidden_start,
-                hidden_len: stop - hidden_start,
-                layered,
-                slots,
-                derived,
-                gate: from.gates,
-                product: from.products,
-                imports,
-                gates: programs.intern(gates),
+            let compiled = Compiled {
+                gates: programs.intern(pages),
                 definitions: programs.intern(definitions),
-            });
-            from = to;
-        }
-        Some(Self::new(blocks))
+                layered,
+                hidden_len,
+            };
+            let shape = Arc::new(shape);
+            shapes.insert(shape.clone(), compiled.clone());
+            (shape, compiled)
+        };
+        let hidden_start = blocks
+            .last()
+            .map_or(0, |block| block.hidden_start + block.hidden_len);
+        blocks.push(Block {
+            hidden_start,
+            hidden_len: compiled.hidden_len,
+            layered: compiled.layered,
+            slots,
+            derived,
+            gate: from.gates,
+            product: from.products,
+            imports,
+            shape,
+            gates: compiled.gates,
+            definitions: compiled.definitions,
+        });
+        *end = to;
+        Some(())
     }
 }
 
@@ -457,6 +525,7 @@ mod tests {
                         imports: vec![],
                         gates: Arc::from([Arc::from(page)]),
                         definitions: Arc::from([]),
+                        shape: Default::default(),
                     };
                     let mut work = vec![F::ONE; block.work_len()];
                     block.evaluate(&mut work, &|i| F::from_bits(i as u128 + 5), &|i| {
@@ -961,15 +1030,16 @@ mod tests {
         for seed in 0..256 {
             let (c, mut rng) = shortcut_circuit(seed);
             let plan = c.projection.as_ref().expect("seeded circuits compile");
-            seen.add(&c, plan);
+            let tables = c.expand();
+            seen.add(&tables, plan);
             let mut table = |n| {
                 (0..n)
                     .map(|_| F::from_bits(rng.r#gen()))
                     .collect::<Vec<_>>()
             };
-            let g = table(c.gates.len());
-            let l = table(c.products.len());
-            let (expected, constant) = direct_walk(&c, &g, &l);
+            let g = table(c.gate_count());
+            let l = table(c.product_count());
+            let (expected, constant) = direct_walk(&tables, &g, &l);
             let (slots, projected) = plan.project(|i| g[i], |i| l[i]);
             assert_eq!(projected, constant, "constant, seed {seed}");
             let actual: Vec<F> = slots.ordered().flatten().copied().collect();
