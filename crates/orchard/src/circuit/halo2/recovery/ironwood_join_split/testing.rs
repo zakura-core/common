@@ -119,10 +119,11 @@ pub(super) fn fixture_with_output_rho<const N: usize>(
         .unwrap()
     });
 
+    // Even an all-dummy fixture needs a populated tree for its public anchor.
     let tree = RecoveryTree::build(
         notes
             .iter()
-            .filter(|note| note.value() != NoteValue::ZERO)
+            .filter(|note| note.value() != NoteValue::ZERO || inputs == [0; N])
             .map(LegacyLeaf::from),
     )
     .unwrap();

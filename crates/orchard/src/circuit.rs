@@ -36,7 +36,7 @@ pub use crate::recovery::RecoveryBenchmarkFixture;
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{
     JoinSplitInput, JoinSplitKey, JoinSplitProof, JoinSplitStatement, JoinSplitWitness,
-    JoinSplitWitnessError, RecoveryAnchor,
+    JoinSplitWitnessError, MissingLeftSibling, RecoveryAnchor,
 };
 /// The experimental key switch authorization ZKP, which a hardware wallet makes.
 #[cfg(feature = "recovery-circuit")]

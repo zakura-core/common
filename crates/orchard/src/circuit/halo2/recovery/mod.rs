@@ -9,7 +9,7 @@ pub(super) mod key_switch;
 #[cfg(feature = "recovery-circuit")]
 pub use ironwood_join_split::{
     JoinSplitInput, JoinSplitKey, JoinSplitProof, JoinSplitStatement, JoinSplitWitness,
-    JoinSplitWitnessError, RecoveryAnchor, RecoveryBenchmarkFixture,
+    JoinSplitWitnessError, MissingLeftSibling, RecoveryAnchor, RecoveryBenchmarkFixture,
 };
 #[cfg(feature = "recovery-circuit")]
 pub use key_switch::authorization::{

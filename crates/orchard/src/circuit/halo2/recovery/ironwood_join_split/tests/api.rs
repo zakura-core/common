@@ -36,6 +36,11 @@ fn address(sk: &SpendingKey, scope: Scope) -> Address {
     FullViewingKey::from(sk).address(Diversifier::from_bytes([1; 11]), scope)
 }
 
+/// The input of a note that is alone in its tree.
+fn without_siblings(note: Note) -> JoinSplitInput {
+    JoinSplitInput::new(note, 0, [None; DEPTH]).unwrap()
+}
+
 /// A wallet whose notes are the only ones in the pool.
 struct Wallet {
     sk: SpendingKey,
@@ -65,10 +70,21 @@ impl Wallet {
     }
 
     fn input(&self, position: usize) -> JoinSplitInput {
-        let note = self.notes[position];
-        let position = position as u32;
-        let path = self.tree.path(position, LegacyLeaf::from(&note)).unwrap();
-        JoinSplitInput::new(note, position, path.siblings)
+        let siblings = self.siblings(position);
+        JoinSplitInput::new(self.notes[position], position as u32, siblings).unwrap()
+    }
+
+    fn siblings(&self, position: usize) -> [Option<[u8; DIGEST_BYTES]>; DEPTH] {
+        let leaf = LegacyLeaf::from(&self.notes[position]);
+        self.tree.path(position as u32, leaf).unwrap().siblings
+    }
+
+    /// A note without value, which only fills a slot.
+    fn filler(&self) -> JoinSplitInput {
+        let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng()));
+        let recipient = address(&self.sk, Scope::External);
+        let note = Note::new(recipient, NoteValue::ZERO, rho, NoteVersion::V3, rng());
+        without_siblings(note)
     }
 
     /// Moves the notes at positions 1 and 2, worth 14, to notes worth `outputs`.
@@ -159,10 +175,7 @@ fn new_notes_go_to_their_recipients_with_the_nullifiers_of_the_old_ones() {
 #[test]
 fn a_note_without_value_needs_no_path() {
     let wallet = Wallet::new();
-    let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng()));
-    let recipient = address(&wallet.sk, Scope::External);
-    let note = Note::new(recipient, NoteValue::ZERO, rho, NoteVersion::V3, rng());
-    let filler = JoinSplitInput::new(note, 0, [[0; DIGEST_BYTES]; DEPTH]);
+    let filler = wallet.filler();
 
     // The filler can take either slot. The anchor is still that of the note with value.
     let witness = wallet
@@ -186,14 +199,8 @@ fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
     let error = |inputs, outputs| wallet.spend_inputs(inputs, outputs).unwrap_err();
 
     // The root recomputed from another position is not the anchor.
-    let mut moved = wallet.input(2);
-    assert_eq!(moved.root(), wallet.tree.anchor());
-    let siblings = wallet
-        .tree
-        .path(2, LegacyLeaf::from(&wallet.notes[2]))
-        .unwrap()
-        .siblings;
-    moved = JoinSplitInput::new(wallet.notes[2], 3, siblings);
+    assert_eq!(wallet.input(2).root(), wallet.tree.anchor());
+    let moved = JoinSplitInput::new(wallet.notes[2], 0, wallet.siblings(2)).unwrap();
     assert_ne!(moved.root(), wallet.tree.anchor());
     assert_eq!(
         error([wallet.input(1), moved], [7, 6]),
@@ -225,10 +232,7 @@ fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
     )
     .unwrap();
     assert_eq!(
-        error(
-            [JoinSplitInput::new(orchard, 1, siblings), wallet.input(2)],
-            [7, 6]
-        ),
+        error([without_siblings(orchard), wallet.input(2)], [7, 6]),
         JoinSplitWitnessError::NotIronwood(0)
     );
 
@@ -241,10 +245,7 @@ fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
         rng(),
     );
     assert_eq!(
-        error(
-            [wallet.input(1), JoinSplitInput::new(theirs, 2, siblings)],
-            [7, 6]
-        ),
+        error([wallet.input(1), without_siblings(theirs)], [7, 6]),
         JoinSplitWitnessError::NotOwned(1)
     );
 

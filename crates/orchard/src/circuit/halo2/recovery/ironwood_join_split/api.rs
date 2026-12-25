@@ -34,33 +34,61 @@ use crate::{
 pub struct JoinSplitInput {
     note: Note,
     path: RecoveryPath,
+    root: RecoveryAnchor,
 }
 
 impl JoinSplitInput {
     /// Takes a note, its position in the pool's note commitment tree, and its siblings in
-    /// the rehashed tree from the leaves up.
+    /// the rehashed tree from the leaf up.
     ///
-    /// The statement does not check the path of a note without value, so any position and
-    /// siblings do for one that only fills a slot. Such a note must still be an Ironwood
-    /// note at one of the wallet's own addresses, and differ from the other inputs.
-    pub fn new(note: Note, position: u32, siblings: [[u8; DIGEST_BYTES]; DEPTH]) -> Self {
-        Self {
-            path: RecoveryPath {
-                leaf: LegacyLeaf::from(&note).encoded(),
-                siblings,
-                position,
-            },
+    /// Pass `None` for a sibling on the right that has no notes below it, never zeros or
+    /// the hash of an empty tree. The sibling at index `level` is on the right if bit
+    /// `level` of the position is 0, and on the left if it is 1. The tree fills from the
+    /// left, so a sibling on the left always exists, and leaving one out is an error.
+    ///
+    /// Any other mistake in the position or the siblings leads to another root. Compare
+    /// [`Self::root`] with the anchor to find it, as [`JoinSplitWitness::new`] does.
+    ///
+    /// The statement does not compare the root of a note without value with the anchor.
+    /// For one that only fills a slot, pass position 0 and no siblings. Such a note must
+    /// still be an Ironwood note at one of the wallet's own addresses, and differ from the
+    /// other inputs.
+    pub fn new(
+        note: Note,
+        position: u32,
+        siblings: [Option<[u8; DIGEST_BYTES]>; DEPTH],
+    ) -> Result<Self, MissingLeftSibling> {
+        let path = RecoveryPath {
+            leaf: LegacyLeaf::from(&note).encoded(),
+            siblings,
+            position,
+        };
+        let root = path.native_root().ok_or(MissingLeftSibling)?;
+        Ok(Self {
             note,
-        }
+            path,
+            root: RecoveryAnchor { root },
+        })
     }
 
     /// Returns the root that the path of the note leads to.
     pub fn root(&self) -> RecoveryAnchor {
-        RecoveryAnchor {
-            root: self.path.native_root(),
-        }
+        self.root
     }
 }
+
+/// The path of a [`JoinSplitInput`] has no sibling at a level where its position is on the
+/// right, so the position or the siblings are wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MissingLeftSibling;
+
+impl fmt::Display for MissingLeftSibling {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the path lacks a sibling on the left, which its position requires")
+    }
+}
+
+impl core::error::Error for MissingLeftSibling {}
 
 /// Why a [`JoinSplitWitness`] cannot be built. The index is that of the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +97,8 @@ pub enum JoinSplitWitnessError {
     NotIronwood(usize),
     /// The address of the input does not belong to the spending key.
     NotOwned(usize),
-    /// The path of the input does not lead to the anchor.
+    /// The path of the input does not lead to the anchor: its position or a sibling is
+    /// wrong, or it belongs to the tree at another time.
     WrongAnchor(usize),
     /// The input is the same note as an earlier one.
     RepeatedInput(usize),
@@ -222,7 +251,7 @@ impl<const N: usize> JoinSplitWitness<N> {
 ///
 /// A valid proof does not make a transaction valid. The validator must also:
 ///
-/// - check that the anchor is a root it accepts;
+/// - check that the anchor is a root it accepts. A tree without notes has none;
 /// - check that no nullifier is already spent or appears anywhere else in the
 ///   transaction;
 /// - charge the value balance to the transaction and to the total of the pool, and check

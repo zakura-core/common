@@ -142,7 +142,7 @@ mod tree;
 
 pub use api::{
     JoinSplitInput, JoinSplitKey, JoinSplitProof, JoinSplitStatement, JoinSplitWitness,
-    JoinSplitWitnessError,
+    JoinSplitWitnessError, MissingLeftSibling,
 };
 pub use testing::RecoveryBenchmarkFixture;
 pub use tree::RecoveryAnchor;
@@ -340,17 +340,14 @@ impl RootConfig {
         path: Option<&RecoveryPath>,
         value: &Cell,
     ) -> Result<(), Error> {
-        let root = path
-            .map(|path| {
-                Value::known(
-                    RecoveryAnchor {
-                        root: path.native_root(),
-                    }
-                    .limbs(),
-                )
-            })
-            .unwrap_or_else(Value::unknown)
-            .transpose_array();
+        let root = match path {
+            Some(path) => {
+                let root = path.native_root().ok_or(Error::Synthesis)?;
+                Value::known(RecoveryAnchor { root }.limbs())
+            }
+            None => Value::unknown(),
+        }
+        .transpose_array();
         let root: [Cell; ROOT_LIMBS] = layouter.assign_region(
             || ROOT_REGION,
             |mut region| {
