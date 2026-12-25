@@ -50,7 +50,7 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
         for (note, path) in &inputs {
             let is_dummy = note.value() == NoteValue::ZERO;
             if path.leaf != LegacyLeaf::from(note).encoded()
-                || !(is_dummy || path.native_root() == anchor.root)
+                || !(is_dummy || path.native_root() == Some(anchor.root))
             {
                 return Err("an input path does not open to its note and the anchor".into());
             }

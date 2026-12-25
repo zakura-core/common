@@ -1,39 +1,41 @@
-//! A model of the OrchardToIronwood statement, which recovers the notes of the closed
-//! Orchard pool into Ironwood.
+//! A model of the OrchardRecovery statement, which spends the notes of the closed
+//! Orchard pool.
 //!
 //! An Orchard note has no `rcm` that binds its fields, so its commitment alone does not
 //! say which note it is once discrete logarithms are easy to find. This statement gets the
 //! note from its ciphertext on the chain instead. The leaves of the pool's [`static_tree`]
-//! hash each note commitment with its ephemeral key and ciphertext. For each input, the
-//! circuit:
+//! hash each note commitment with its `rho`, its ephemeral key and its ciphertext. For each
+//! input, the circuit:
 //!
 //! - derives the key of the note ciphertext from the incoming viewing key and the
 //!   ephemeral key, and so the diversifier, the value and the `rseed` of the note;
 //! - derives the address, `psi` and `rcm` from those, and recomputes the commitment;
-//! - checks the path of the leaf to the public anchor, unless the note has no value.
+//! - checks the path of the leaf to the public anchor, unless the note has no value;
+//! - reveals the nullifier of the note. An input without a value has no leaf, so its
+//!   fields are the prover's to choose. It reveals `Extract_P([psi] K^Orchard)` instead,
+//!   which leaves out the commitment and the hash of `nk`, so that no choice of them can
+//!   give the nullifier of another's note.
 //!
-//! The derivation of the keys and the output notes are those of the [IronwoodJoinSplit]
-//! statement, except for the `rho` of an output. Two notes with one `rho` can share a
-//! nullifier, and an Ironwood note takes its `rho` from an Ironwood nullifier. An Orchard
-//! nullifier might equal one of those. So the `rho` here is a hash of the Orchard nullifier
-//! to the x-coordinates of Pallas's quadratic twist, which no nullifier can be. Orchard and
-//! Ironwood each have a public value balance.
+//! The derivation of the keys is that of the [IronwoodJoinSplit] statement. The statement
+//! makes no note. Its public balance is the value that leaves the Orchard pool, and an
+//! IronwoodJoinSplit in the same transaction, whose inputs have no value, makes the
+//! Ironwood notes that take it.
 //!
 //! # Division between the relations
 //!
 //! `binary` holds every hash of an input, in one chain from the fields that it shares with
 //! the Pallas relation. The Pallas relation holds the rest: the curve operations, the
-//! reductions, both maps from hashes to x-coordinates, Poseidon and the balances. The
-//! diversifier, `rseed`, the ciphertext and its key stay in the binary relation.
+//! reductions, the map from a hash to the curve, Poseidon, the choice of what an input
+//! reveals and the balance. The diversifier, `rseed`, the ciphertext and its key stay in
+//! the binary relation.
 //!
 //! # What the model leaves open
 //!
 //! - The specification is a draft. It leaves open the ZIP numbers in the hashes' domains,
-//!   the height of the tree, and the numbers of inputs and outputs. The [`static_tree`]
-//!   says how its hash differs from the specification's.
-//! - An input whose output `rho` comes from a zero field element has no witness, nor does
-//!   one whose diversified base is the identity. The specification gives constants for these
-//!   cases. No input is known that reaches one.
+//!   the height of the tree, and the number of inputs. The [`static_tree`] says how its
+//!   hash differs from the specification's.
+//! - An input whose diversified base is the identity has no witness. The specification
+//!   gives a constant for this case. No input is known that reaches it.
 //! - The statement does not check the authentication tag of the ciphertext, the memo, or
 //!   that the ephemeral key derives from `rseed`.
 //! - The notes under `sinsemilla_commit` are those that Orchard's own circuit accepted. A
@@ -46,37 +48,36 @@
 
 use alloc::{format, vec::Vec};
 
-use crate::backend::ff::PrimeField;
+use crate::backend::ff::Field;
 use crate::backend::halo2_gadgets::{
     ecc::chip::SimplifiedSwuConfig,
     utilities::hinoki::{
         blake2b::DIGEST_WORDS, bound_words::BoundWordsConfig, hash_to_field::integers,
-        reduction::CheckedWord,
+        reduction::CheckedWord, rigidity::Witness,
     },
 };
 use crate::backend::halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
-    plonk::{Circuit, ConstraintSystem, Error},
+    plonk::{Advice, Circuit, Column, ConstraintSystem, Error, Expression, Selector},
+    poly::Rotation,
 };
 use crate::backend::pasta_curves::pallas::{self, Base as Fp, Scalar};
 use crate::circuit::assign_free_advice;
 use crate::constants::{KEY_DIVERSIFICATION_PERSONALIZATION, L_ORCHARD_BASE, OrchardCommitDomains};
 use crate::keys::{Scope, SpendingKey};
-use crate::note::{ExtractedNoteCommitment, Note, Nullifier, Rho};
+use crate::note::{Note, Nullifier};
 use crate::value::ValueSum;
 use zcash_spec::PrfExpand;
 
 use super::{
     gadget::{
         NOTES,
-        output_rho::{self, CURVE_ID},
         static_tree::{Pool, StaticPath},
     },
     ironwood_join_split::{
-        BALANCE_ROW, Cell, Config as SharedConfig, NULLIFIER_ROW, OutputNote, SIGHASH_BYTES,
-        WORD_BYTES, commit_bases, commitment_row, derive_keys,
+        BALANCE_ROW, Cell, Config as SharedConfig, NULLIFIER_ROW, SIGHASH_BYTES, WORD_BYTES,
+        commit_bases, derive_keys, instance_columns,
         note::{base_bits, point_bits},
-        public_columns,
         tree::RecoveryAnchor,
         viewing_keys,
     },
@@ -90,32 +91,22 @@ mod tests;
 
 pub use testing::OrchardRecoveryBenchmarkFixture;
 
-/// The rows of the balance column.
-const ORCHARD_BALANCE_ROW: usize = BALANCE_ROW;
-const IRONWOOD_BALANCE_ROW: usize = ORCHARD_BALANCE_ROW + 1;
-const BALANCES: usize = IRONWOOD_BALANCE_ROW + 1;
+/// The group whose hash to the base field `DiversifyHash^Orchard` uses.
+const CURVE_ID: &str = "pallas";
 
 /// The region with the field elements of an input that the binary relation hashes: the
 /// coordinates of the ephemeral key and of the shared secret, the extracted commitment,
-/// `rho` and the nullifier.
+/// and `rho`.
 const FIELDS_REGION: &str = "Orchard recovery fields";
-const FIELDS: usize = 7;
+const FIELDS: usize = 6;
 
-/// The regions with the words that the binary relation gives for an input: its value, the
-/// digests for `psi` and `rcm`, and the integers for the diversified base, then the integer
-/// for the output `rho`.
+/// The region with the words that the binary relation gives for an input: its value, the
+/// digests for `psi` and `rcm`, and the integers for the diversified base.
 const WORDS_REGION: &str = "Orchard recovery words";
-const NOTE_WORDS: usize = 1 + 4 * DIGEST_WORDS;
-const INPUT_WORDS: usize = NOTE_WORDS + DIGEST_WORDS;
+const INPUT_WORDS: usize = 1 + 4 * DIGEST_WORDS;
 
-/// The `rho` of the output that takes the place of the Orchard note with `nullifier`, or
-/// `None` if the hash is zero.
-fn output_rho(nullifier: &Nullifier) -> Option<Rho> {
-    output_rho::output_rho(Pool::Orchard, &nullifier.to_bytes())
-}
-
-/// The first words of an input in [`WORDS_REGION`], from the note.
-fn note_words(note: &Note) -> [u64; NOTE_WORDS] {
+/// The words of an input in [`WORDS_REGION`], from the note.
+fn note_words(note: &Note) -> [u64; INPUT_WORDS] {
     let rseed = note.rseed().as_bytes();
     let rho = note.rho().to_bytes();
     let digest = |bytes: [u8; DIGEST_WORDS * WORD_BYTES]| -> [u64; DIGEST_WORDS] {
@@ -134,18 +125,87 @@ fn note_words(note: &Note) -> [u64; NOTE_WORDS] {
         first,
         second,
     ];
-    let mut words = [0; NOTE_WORDS];
+    let mut words = [0; INPUT_WORDS];
     words[0] = note.value().inner();
     words[1..].copy_from_slice(digests.as_flattened());
     words
 }
 
-/// Configuration of the OrchardToIronwood circuit.
+/// The name of the gate of [`ZeroConfig`].
+const ZERO_GATE: &str = "whether a value is zero";
+
+/// The gate of whether a value is zero.
+#[derive(Clone)]
+struct ZeroConfig {
+    enabled: Selector,
+    value: Column<Advice>,
+    inverse: Column<Advice>,
+    is_zero: Column<Advice>,
+}
+
+impl ZeroConfig {
+    /// Configure the gate over columns that allow copies.
+    fn configure(
+        meta: &mut ConstraintSystem<Fp>,
+        [value, inverse, is_zero]: [Column<Advice>; 3],
+    ) -> Self {
+        let enabled = meta.selector();
+        meta.create_gate(ZERO_GATE, |meta| {
+            let enabled = meta.query_selector(enabled);
+            let value = meta.query_advice(value, Rotation::cur());
+            let inverse = meta.query_advice(inverse, Rotation::cur());
+            let is_zero = meta.query_advice(is_zero, Rotation::cur());
+            // A value that is not zero clears the bit, and zero sets it whatever the
+            // inverse is.
+            [
+                enabled.clone() * value.clone() * is_zero.clone(),
+                enabled * (Expression::Constant(Fp::ONE) - value * inverse - is_zero),
+            ]
+        });
+        Self {
+            enabled,
+            value,
+            inverse,
+            is_zero,
+        }
+    }
+
+    /// The bit that is set if `value` is zero.
+    fn is_zero(&self, mut layouter: impl Layouter<Fp>, value: &Cell) -> Result<Cell, Error> {
+        layouter.assign_region(
+            || ZERO_GATE,
+            |mut region| {
+                self.enabled.enable(&mut region, 0)?;
+                let value = value.copy_advice(|| "value", &mut region, self.value, 0)?;
+                let inverse = region.witness(
+                    || "inverse of a value",
+                    self.inverse,
+                    0,
+                    || {
+                        value
+                            .value()
+                            .map(|value| value.invert().unwrap_or(Fp::ZERO))
+                    },
+                )?;
+                let product = value.value().copied() * inverse.value().copied();
+                region.witness(
+                    || "no value",
+                    self.is_zero,
+                    0,
+                    || product.map(|product| Fp::ONE - product),
+                )
+            },
+        )
+    }
+}
+
+/// Configuration of the OrchardRecovery circuit.
 #[derive(Clone)]
 struct Config {
     shared: SharedConfig<NOTES>,
     swu: SimplifiedSwuConfig,
     words: BoundWordsConfig,
+    zero: ZeroConfig,
 }
 
 /// The private inputs for one Orchard note.
@@ -159,32 +219,29 @@ struct InputNote {
     path: Option<StaticPath>,
 }
 
-/// The OrchardToIronwood circuit, with its private inputs.
-struct OrchardToIronwood {
+/// The OrchardRecovery circuit, with its private inputs.
+struct OrchardRecovery {
     /// The spending key that every input is under.
     sk: Value<SpendingKey>,
     inputs: [InputNote; NOTES],
-    outputs: [OutputNote; NOTES],
-}
-
-/// What an input gives to the rest of the statement.
-struct OpenedNote {
-    nullifier: Cell,
-    value: Cell,
-    /// The `rho` of the output at the same index.
-    output_rho: Cell,
 }
 
 impl InputNote {
-    /// Open the note under one of the shared incoming viewing keys.
+    /// Open the note under one of the shared incoming viewing keys, and return what it
+    /// reveals as its nullifier, and its value.
     fn open(
         &self,
         config: &Config,
         mut layouter: impl Layouter<Fp>,
         nk: &Cell,
         ivks: &[Cell; 2],
-    ) -> Result<OpenedNote, Error> {
-        let Config { shared, swu, words } = config;
+    ) -> Result<(Cell, Cell), Error> {
+        let Config {
+            shared,
+            swu,
+            words,
+            zero,
+        } = config;
         let SharedConfig {
             reduction, curve, ..
         } = shared;
@@ -261,7 +318,9 @@ impl InputNote {
             &blinder,
         )?;
 
-        // Nullifier integrity.
+        // Nullifier integrity, for a note with a value. See the module for one without.
+        let value = (**value).clone();
+        let no_value = zero.is_zero(layouter.namespace(|| "no value"), &value)?;
         let psi = reduction.base_from_words(layouter.namespace(|| "psi"), &psi)?;
         let nullifier = shared.derive_nullifier(
             layouter.namespace(|| "nullifier"),
@@ -269,6 +328,7 @@ impl InputNote {
             &rho,
             &psi,
             &commitment,
+            Some(&no_value),
         )?;
 
         let fields: [Cell; FIELDS] = [
@@ -278,7 +338,6 @@ impl InputNote {
             secret.y(),
             commitment.x(),
             rho,
-            nullifier.clone(),
         ];
         layouter.assign_region(
             || FIELDS_REGION,
@@ -289,7 +348,6 @@ impl InputNote {
                 Ok(())
             },
         )?;
-        let value = (**value).clone();
         shared.root.bind(
             layouter.namespace(|| "recovery root"),
             self.path
@@ -298,29 +356,11 @@ impl InputNote {
                 .map_or_else(Value::unknown, Value::known),
             &value,
         )?;
-
-        let integer = words.witness(
-            layouter.namespace(|| "output rho words"),
-            WORDS_REGION,
-            nullifier
-                .value()
-                .map(|nullifier| output_rho::integer(Pool::Orchard, &nullifier.to_repr())),
-        )?;
-        let output_rho = output_rho::map(
-            reduction,
-            swu,
-            layouter.namespace(|| "output rho"),
-            &integer,
-        )?;
-        Ok(OpenedNote {
-            nullifier,
-            value,
-            output_rho,
-        })
+        Ok((nullifier, value))
     }
 }
 
-impl Circuit<Fp> for OrchardToIronwood {
+impl Circuit<Fp> for OrchardRecovery {
     type Config = Config;
     type FloorPlanner = SimpleFloorPlanner;
 
@@ -333,7 +373,6 @@ impl Circuit<Fp> for OrchardToIronwood {
                 scope: Value::unknown(),
                 path: None,
             }),
-            outputs: core::array::from_fn(|_| OutputNote::unknown()),
         }
     }
 
@@ -341,10 +380,12 @@ impl Circuit<Fp> for OrchardToIronwood {
         let shared = SharedConfig::configure::<true>(meta);
         let [swu @ .., _] = shared.advices;
         let swu = SimplifiedSwuConfig::configure(meta, swu);
+        let [value, inverse, is_zero, ..] = shared.advices;
         Config {
             shared,
             swu,
             words: BoundWordsConfig::configure(meta),
+            zero: ZeroConfig::configure(meta, [value, inverse, is_zero]),
         }
     }
 
@@ -360,79 +401,44 @@ impl Circuit<Fp> for OrchardToIronwood {
         let keys = derive_keys(shared, layouter.namespace(|| "shared keys"), sk)?;
         let (nk, ivks) = viewing_keys(shared, layouter.namespace(|| "viewing keys"), &keys)?;
 
-        let mut inputs = Vec::with_capacity(NOTES);
-        let mut outputs = Vec::with_capacity(NOTES);
-        for (index, (input, output)) in self.inputs.iter().zip(&self.outputs).enumerate() {
-            let input = input.open(
+        let mut values = Vec::with_capacity(NOTES);
+        for (index, input) in self.inputs.iter().enumerate() {
+            let (nullifier, value) = input.open(
                 &config,
                 layouter.namespace(|| format!("input {index}")),
                 &nk,
                 &ivks,
             )?;
-            layouter.constrain_instance(
-                input.nullifier.cell(),
-                shared.primary,
-                NULLIFIER_ROW + index,
-            )?;
-            inputs.push(input.value);
-
-            let (commitment, value) = output.commit(
-                shared,
-                layouter.namespace(|| format!("output {index}")),
-                &input.output_rho,
-                &shared.output_hashes[index],
-            )?;
-            layouter.constrain_instance(
-                commitment.cell(),
-                shared.primary,
-                commitment_row(NOTES) + index,
-            )?;
-            outputs.push(value);
+            layouter.constrain_instance(nullifier.cell(), shared.primary, NULLIFIER_ROW + index)?;
+            values.push(value);
         }
-
-        let balance = &shared.payment.balance;
-        balance.enforce(
+        shared.payment.balance.enforce(
             layouter.namespace(|| "Orchard balance"),
-            &inputs,
+            &values,
             &[],
-            ORCHARD_BALANCE_ROW,
-        )?;
-        balance.enforce(
-            layouter.namespace(|| "Ironwood balance"),
-            &[],
-            &outputs,
-            IRONWOOD_BALANCE_ROW,
+            BALANCE_ROW,
         )
     }
 }
 
-/// Public inputs to the OrchardToIronwood circuit.
+/// Public inputs to the OrchardRecovery circuit.
 struct Instance {
     /// The anchor of the static tree of the Orchard pool.
     anchor: RecoveryAnchor,
-    /// The Orchard nullifier of each input.
+    /// What each input reveals: its Orchard nullifier, if it has a value.
     nullifiers: [Nullifier; NOTES],
-    /// The extracted commitment of each Ironwood output.
-    commitments: [ExtractedNoteCommitment; NOTES],
     /// The transaction digest that the proof is made over.
     sighash: [u8; SIGHASH_BYTES],
-    /// The value leaving the Orchard pool.
+    /// The value leaving the Orchard pool, which is never negative.
     orchard_balance: ValueSum,
-    /// The value leaving the Ironwood pool, which is never positive.
-    ironwood_balance: ValueSum,
 }
 
 impl Instance {
+    /// The instance columns: the limbs of the anchor and then what each input reveals, the
+    /// transaction digest, and the balance.
     fn to_halo2_instance(&self) -> Vec<Vec<Fp>> {
-        let mut balances = [ValueSum::zero(); BALANCES];
-        balances[ORCHARD_BALANCE_ROW] = self.orchard_balance;
-        balances[IRONWOOD_BALANCE_ROW] = self.ironwood_balance;
-        public_columns(
-            self.anchor,
-            &self.nullifiers,
-            &self.commitments,
-            &self.sighash,
-            &balances,
-        )
+        let mut primary = self.anchor.limbs().to_vec();
+        primary.extend(self.nullifiers.map(|nullifier| nullifier.inner()));
+        instance_columns(primary, &self.sighash, &[self.orchard_balance])
     }
 }
