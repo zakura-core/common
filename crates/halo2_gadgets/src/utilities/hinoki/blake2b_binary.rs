@@ -134,47 +134,20 @@ pub fn hash_256s(
     personalization: &[u8; 8],
     message: &[BinaryWire],
 ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
-    hash_256s_with_shared_rounds(circuit, personalization, message, 0..0)
+    let h = initial_state_s(personalization);
+    finish_256s(circuit, h, message)
 }
 
-/// Constrain selected BLAKE2s personalization bits before the compression rounds.
-/// This lets the verifier reuse one program across levels of a Recovery path.
-/// Bit indices are little-endian within each byte. An empty range keeps the
-/// ordinary layout without extra projection boundaries.
-///
-/// # Errors
-///
-/// Rejects invalid personalization ranges, incomplete bytes, foreign wires or
-/// a full builder.
-pub fn hash_256s_with_shared_rounds(
+fn finish_256s(
     circuit: &mut BinaryCircuitBuilder,
-    personalization: &[u8; 8],
+    h: State<32>,
     message: &[BinaryWire],
-    varying: core::ops::Range<usize>,
-) -> Result<[[BinaryWire; 32]; 8], &'static str> {
-    if varying.start > varying.end || varying.end > personalization.len() * u8::BITS as usize {
-        return Err("invalid BLAKE2s personalization bit range");
+) -> Result<State<32>, &'static str> {
+    let mut h = hash_blocks(circuit, h, 0, message, CompressionLayout::Standard)?;
+    for word in &mut h {
+        *word = commit_word(circuit, word.clone())?;
     }
-    let mut h = initial_state_s(personalization);
-    let aligned = !varying.is_empty();
-    if aligned {
-        // The last two 32-bit words already include the tag XORed with the IV.
-        let personal = &mut h[6..];
-        for i in varying {
-            let bit = &mut personal[i / u32::BITS as usize][i % u32::BITS as usize];
-            *bit = circuit.assign(core::mem::take(bit), None)?;
-        }
-        circuit.projection_boundary();
-    }
-    let h = hash_blocks(circuit, h, 0, message, CompressionLayout::Standard)?;
-    let mut digest = array::from_fn(|_| constant_word(0));
-    for (output, word) in digest.iter_mut().zip(h) {
-        *output = commit_word(circuit, word)?;
-    }
-    if aligned {
-        circuit.projection_boundary();
-    }
-    Ok(digest)
+    Ok(h)
 }
 
 /// The initial BLAKE2s-256 state of a hash at an address in a tree. The personalization is
@@ -205,11 +178,7 @@ pub fn hash_256s_at(
     message: &[BinaryWire],
 ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
     let h = addressed_state_s(circuit, domain, position)?;
-    let mut h = hash_blocks(circuit, h, 0, message, CompressionLayout::Standard)?;
-    for word in &mut h {
-        *word = commit_word(circuit, word.clone())?;
-    }
-    Ok(h)
+    finish_256s(circuit, h, message)
 }
 
 /// Hash the 32-byte children of a tree node at the address that [`hash_256s_at`] describes.
@@ -229,28 +198,23 @@ pub fn hash_256s_node_at(
     if left.len() != CHILD_BITS || right.len() != CHILD_BITS {
         return Err("a BLAKE2s tree node has 32-byte children");
     }
-    for wire in left {
+    for wire in left.iter().chain(right).chain([has_right]) {
         circuit.validate(wire)?;
     }
-    let mut block = left.to_vec();
-    for bit in right {
-        block.push(circuit.and(bit, has_right)?);
-    }
     let mut h = addressed_state_s(circuit, domain, position)?;
-    let count = block.len() / u8::BITS as usize;
-    let layout = CompressionLayout::Standard;
+    // Give the layer byte and position fixed slots so all levels share rounds.
+    for bit in &mut h[6][24..] {
+        *bit = circuit.assign(core::mem::take(bit), None)?;
+    }
+    h[7] = commit_word(circuit, h[7].clone())?;
     compress(
         circuit,
         &mut h,
-        &block,
-        count,
-        Some(has_right),
+        &[left, right].concat(),
+        CHILD_BITS / u8::BITS as usize,
         true,
-        layout,
+        CompressionLayout::Recovery(has_right),
     )?;
-    for word in &mut h {
-        *word = commit_word(circuit, word.clone())?;
-    }
     Ok(h)
 }
 
@@ -293,7 +257,6 @@ impl BlockPrefix {
             &mut h,
             block,
             BLOCK_BYTES,
-            None,
             false,
             CompressionLayout::Standard,
         )?;
@@ -337,7 +300,7 @@ impl BlockPrefix {
         &self,
         circuit: &mut BinaryCircuitBuilder,
         suffix: &[BinaryWire],
-        layout: CompressionLayout,
+        layout: CompressionLayout<'_>,
     ) -> Result<State, &'static str> {
         if suffix.is_empty() {
             return Err("BLAKE2b requires data after a non-final prefix");
@@ -347,7 +310,8 @@ impl BlockPrefix {
 }
 
 #[derive(Clone, Copy)]
-enum CompressionLayout {
+enum CompressionLayout<'a> {
+    Recovery(&'a BinaryWire),
     Standard,
     Chained,
     Aligned,
@@ -360,7 +324,7 @@ fn hash_blocks<const W: usize>(
     mut h: State<W>,
     prefix_bytes: usize,
     message: &[BinaryWire],
-    layout: CompressionLayout,
+    layout: CompressionLayout<'_>,
 ) -> Result<State<W>, &'static str> {
     if !message.len().is_multiple_of(u8::BITS as usize) {
         return Err(if W == 32 {
@@ -381,30 +345,18 @@ fn hash_blocks<const W: usize>(
         let end = ((index + 1) * block_bits).min(message.len());
         let bits = &message[index * block_bits..end];
         let count = prefix_bytes + end / u8::BITS as usize;
-        compress(
-            circuit,
-            &mut h,
-            bits,
-            count,
-            None,
-            index + 1 == blocks,
-            layout,
-        )?;
+        compress(circuit, &mut h, bits, count, index + 1 == blocks, layout)?;
     }
     Ok(h)
 }
 
-/// Compress one block. `count` is the number of message bytes up to its end. If
-/// `second_half` is there and zero, the message stops halfway through the block, and the
-/// caller has cleared the bits after that.
 fn compress<const W: usize>(
     circuit: &mut BinaryCircuitBuilder,
     h: &mut State<W>,
     bits: &[BinaryWire],
     count: usize,
-    second_half: Option<&BinaryWire>,
     last: bool,
-    layout: CompressionLayout,
+    layout: CompressionLayout<'_>,
 ) -> Result<(), &'static str> {
     let mut block: [Word<W>; BLOCK_WORDS] = array::from_fn(|word| {
         array::from_fn(|bit| bits.get(word * W + bit).cloned().unwrap_or_default())
@@ -427,17 +379,19 @@ fn compress<const W: usize>(
             constant_word(iv[i - DIGEST_WORDS])
         }
     });
-    if let Some(second_half) = second_half {
-        let half_bytes = BLOCK_WORDS * W / u8::BITS as usize / 2;
-        let changed = count ^ (count - half_bytes);
-        let absent = circuit.xor(second_half, &BinaryWire::constant(true))?;
-        for (i, bit) in state[DIGEST_WORDS + COUNTER_WORD].iter_mut().enumerate() {
-            if changed >> i & 1 == 1 {
-                *bit = circuit.xor(bit, &absent)?;
-            }
-        }
-    }
     let words = match layout {
+        CompressionLayout::Recovery(full) => {
+            for bit in block[BLOCK_WORDS / 2..].iter_mut().flatten() {
+                *bit = circuit.and(bit, full)?;
+            }
+            // Starting at 32 bytes, toggle bits 5 and 6 together to select 64.
+            let counter = &mut state[DIGEST_WORDS + COUNTER_WORD];
+            for bit in &mut counter[5..=6] {
+                *bit = circuit.assign(bit.clone().xor(full)?, None)?;
+            }
+            circuit.projection_boundary();
+            BLOCK_WORDS
+        }
         CompressionLayout::Aligned if bits.len() == BLOCK_WORDS * W => {
             // Keep each aligned tree input in a committed slot.
             for bit in block.iter_mut().flatten() {
@@ -1291,12 +1245,27 @@ mod tests {
     const HASH_CASES: u32 = 2;
 
     #[test]
-    fn shared_rounds_reject_invalid_personalization_bits() {
-        let tag = [0; 8];
-        let end = tag.len() * u8::BITS as usize;
-        for range in [end..end + 1, end..0] {
-            let mut builder = BinaryCircuitBuilder::new();
-            assert!(hash_256s_with_shared_rounds(&mut builder, &tag, &[], range).is_err());
+    fn tree_nodes_require_two_digest_sized_inputs() {
+        let mut builder = BinaryCircuitBuilder::new();
+        let position = constant_word(0);
+        let child_bits = BLOCK_WORDS * 32 / 2;
+        let child = alloc::vec![BinaryWire::default(); child_bits];
+        for len in [0, child_bits - 1, child_bits + 1] {
+            let other = alloc::vec![BinaryWire::default(); len];
+            for children in [[&child[..], &other[..]], [&other[..], &child[..]]] {
+                for present in [false, true] {
+                    assert!(
+                        hash_256s_node_at(
+                            &mut builder,
+                            [0; 4],
+                            &position,
+                            children,
+                            &BinaryWire::constant(present)
+                        )
+                        .is_err()
+                    );
+                }
+            }
         }
     }
 

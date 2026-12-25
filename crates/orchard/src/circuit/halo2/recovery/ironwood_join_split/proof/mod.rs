@@ -235,24 +235,29 @@ pub(crate) fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
 /// Pin the signed statement shape of a JoinSplit of `notes` inputs and outputs,
 /// independently of any particular witness.
 fn instance_shape(notes: usize) -> InstanceShape {
-    recovery_shape(notes, BALANCE_ROW + 1)
-}
-
-/// The shape of a recovery statement of `notes` inputs and outputs, with the value
-/// balances of `pools` pools.
-pub(crate) fn recovery_shape(notes: usize, pools: usize) -> InstanceShape {
     debug_assert_eq!(NULLIFIER_ROW, ROOT_ROW + ROOT_LIMBS);
-    shape(1, primary_len(notes, notes) - ROOT_LIMBS, pools)
+    shape(
+        1,
+        primary_len(notes, notes) - ROOT_LIMBS,
+        0,
+        BALANCE_ROW + 1,
+    )
 }
 
 /// The shape of a statement whose primary column holds `digests` digests, each in the limbs
-/// of an anchor, and then `fields` field elements, with the value balances of `pools` pools.
-fn shape(digests: usize, fields: usize, pools: usize) -> InstanceShape {
-    InstanceShape::new(shape_columns(digests, fields, pools))
+/// of an anchor, then `fields` field elements, and then `flags` bits, with the value balances
+/// of `pools` pools.
+pub(crate) fn shape(digests: usize, fields: usize, flags: usize, pools: usize) -> InstanceShape {
+    InstanceShape::new(shape_columns(digests, fields, flags, pools))
 }
 
 /// The bounds of each public value of [`shape`], by column.
-fn shape_columns(digests: usize, fields: usize, pools: usize) -> Vec<Vec<InstanceValue>> {
+fn shape_columns(
+    digests: usize,
+    fields: usize,
+    flags: usize,
+    pools: usize,
+) -> Vec<Vec<InstanceValue>> {
     // The last limb of a digest holds the bytes that the others leave.
     let limbs = (0..digests * ROOT_LIMBS).map(|limb| {
         let bytes = (DIGEST_BYTES - limb % ROOT_LIMBS * ROOT_LIMB_BYTES).min(ROOT_LIMB_BYTES);
@@ -261,6 +266,7 @@ fn shape_columns(digests: usize, fields: usize, pools: usize) -> Vec<Vec<Instanc
     let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
     columns[PRIMARY_COLUMN] = limbs
         .chain(core::iter::repeat_n(InstanceValue::Field, fields))
+        .chain(core::iter::repeat_n(InstanceValue::Unsigned(1), flags))
         .collect();
     columns[SIGHASH_COLUMN] =
         vec![
@@ -291,9 +297,9 @@ mod tests {
         // Pin the compiled relation separately from the domain and opening parameters.
         // This covers the shared BLAKE2s-256 parent rounds and the captured BLAKE2b-512 calls.
         const CIRCUIT_DIGEST: [u8; 32] = [
-            0x64, 0x9c, 0x5f, 0x47, 0x34, 0x6c, 0x2d, 0xb3, 0x4a, 0x43, 0xe7, 0x8c, 0xb2, 0x33,
-            0x03, 0x95, 0x50, 0xba, 0xc3, 0xe1, 0x38, 0xfc, 0x15, 0xf6, 0xb7, 0xaa, 0xd9, 0x9b,
-            0x1a, 0xe4, 0x8c, 0x43,
+            0x56, 0xa8, 0x67, 0x90, 0x66, 0x12, 0x2f, 0xfc, 0xe1, 0x6a, 0x35, 0x7c, 0x91, 0x18,
+            0x19, 0x0d, 0x6d, 0xc9, 0xd6, 0x26, 0xb7, 0x6a, 0x9a, 0xfd, 0xcb, 0xc5, 0x23, 0x4e,
+            0x9a, 0x3a, 0x01, 0xc7,
         ];
         let (circuit, _) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>().without_witnesses();

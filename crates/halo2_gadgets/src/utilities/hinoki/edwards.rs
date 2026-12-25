@@ -364,16 +364,27 @@ impl<F: PrimeField> Edwards<F> {
     /// The point `(u, v)`, which is checked to be on the curve.
     pub fn point(
         &self,
-        mut layouter: impl Layouter<pallas::Base>,
+        layouter: impl Layouter<pallas::Base>,
         u: ForeignValue,
         v: ForeignValue,
     ) -> Result<EdwardsPoint, Error> {
-        let field = &self.config.field;
         let d = self.config.d;
         let products = self
             .read(&u)
             .zip(self.read(&v))
             .map(|(u, v)| [u * v, d * u * v]);
+        self.assign_point(layouter, u, v, products)
+    }
+
+    /// Lay out [`Self::point`] with the `u v` and the `d u v` that the prover gives.
+    fn assign_point(
+        &self,
+        mut layouter: impl Layouter<pallas::Base>,
+        u: ForeignValue,
+        v: ForeignValue,
+        products: Value<[F; 2]>,
+    ) -> Result<EdwardsPoint, Error> {
+        let field = &self.config.field;
         let [uv, duv] = self.witness(layouter.namespace(|| "products"), products)?;
         field.constrain(
             layouter.namespace(|| "u v"),
@@ -399,10 +410,9 @@ impl<F: PrimeField> Edwards<F> {
     /// The double of a point.
     pub fn double(
         &self,
-        mut layouter: impl Layouter<pallas::Base>,
+        layouter: impl Layouter<pallas::Base>,
         point: &EdwardsPoint,
     ) -> Result<EdwardsPoint, Error> {
-        let field = &self.config.field;
         let EdwardsPoint { u, v } = point;
         // On the curve, `w = v^2 - u^2` is `1 + d u^2 v^2`, one denominator of the
         // doubling, and the other is `2 - w`. Neither is zero.
@@ -416,6 +426,18 @@ impl<F: PrimeField> Edwards<F> {
                 sum * invert(F::ONE.double() - w),
             ]
         });
+        self.assign_double(layouter, point, values)
+    }
+
+    /// Lay out [`Self::double`] with the `w` and the coordinates that the prover gives.
+    fn assign_double(
+        &self,
+        mut layouter: impl Layouter<pallas::Base>,
+        point: &EdwardsPoint,
+        values: Value<[F; 3]>,
+    ) -> Result<EdwardsPoint, Error> {
+        let field = &self.config.field;
+        let EdwardsPoint { u, v } = point;
         let [w, u3, v3] = self.witness(layouter.namespace(|| "double"), values)?;
         field.constrain(
             layouter.namespace(|| "w"),
@@ -459,11 +481,10 @@ impl<F: PrimeField> Edwards<F> {
     /// The sum of two points.
     pub fn add(
         &self,
-        mut layouter: impl Layouter<pallas::Base>,
+        layouter: impl Layouter<pallas::Base>,
         left: &EdwardsPoint,
         right: &EdwardsOperand,
     ) -> Result<EdwardsPoint, Error> {
-        let field = &self.config.field;
         let EdwardsPoint { u: u1, v: v1 } = left;
         let [u2, v2, du2] = &right.0;
         let operands = [u1, v1, u2, v2, du2].map(|value| self.read(value));
@@ -479,6 +500,20 @@ impl<F: PrimeField> Edwards<F> {
             let v3 = (y + u1 * u2) * invert(F::ONE - c);
             [x, y, c, u3, v3]
         });
+        self.assign_sum(layouter, left, right, values)
+    }
+
+    /// Lay out [`Self::add`] with the products and the coordinates that the prover gives.
+    fn assign_sum(
+        &self,
+        mut layouter: impl Layouter<pallas::Base>,
+        left: &EdwardsPoint,
+        right: &EdwardsOperand,
+        values: Value<[F; 5]>,
+    ) -> Result<EdwardsPoint, Error> {
+        let field = &self.config.field;
+        let EdwardsPoint { u: u1, v: v1 } = left;
+        let [u2, v2, du2] = &right.0;
         let [x, y, c, u3, v3] = self.witness(layouter.namespace(|| "add"), values)?;
         field.constrain(layouter.namespace(|| "x"), &[(1, u1, du2)], &[(-1, &x)], 0)?;
         field.constrain(layouter.namespace(|| "y"), &[(1, v1, v2)], &[(-1, &y)], 0)?;
@@ -702,7 +737,11 @@ impl<F: PrimeField> Edwards<F> {
 mod tests {
     use ff::Field;
     use group::{Curve, Group};
-    use halo2_proofs::{circuit::SimpleFloorPlanner, dev::MockProver, plonk::Circuit};
+    use halo2_proofs::{
+        circuit::SimpleFloorPlanner,
+        dev::{FailureLocation, MockProver, VerifyFailure},
+        plonk::Circuit,
+    };
     use hinoki::{
         BinaryCircuitBuilder, CircuitLayout, HinokiKey, InstanceShape, InstanceValue,
         OpeningProfile,
@@ -1010,6 +1049,10 @@ mod tests {
         );
     }
 
+    /// A lie about one cell shows that something pins the cell. It does not show that each
+    /// equation is needed, since another may refuse the same lie, as the comparison with
+    /// the expected point does for every value before it. The forged selections and steps
+    /// below show that.
     #[cfg(feature = "test-rigidity")]
     #[test]
     fn every_witness_is_pinned() {
@@ -1066,5 +1109,312 @@ mod tests {
         let (key, inputs) = key(&circuit, &[], &[SignedSelection::DIGIT]);
         let refusal = key.prove_circuit_with_binary(&circuit, &[], &inputs).err();
         assert_eq!(refusal.as_deref(), Some(TOO_WIDE));
+    }
+
+    /// The points that a digit selects between, each as `(u, v, d u)`: the multiples of
+    /// [`base`] that the table of a multiplication holds, or otherwise the points of the
+    /// first window of the generator.
+    fn choices(table: bool) -> Vec<[BigUint; COORDINATES]> {
+        let (count, step) = if table {
+            (VARIABLE_POINTS, ExtendedPoint::from(base()))
+        } else {
+            (FIXED_POINTS, ExtendedPoint::generator())
+        };
+        let mut point = ExtendedPoint::identity();
+        (0..count)
+            .map(|_| {
+                let affine = point.to_affine();
+                point += step;
+                [affine.get_u(), affine.get_v(), d() * affine.get_u()].map(|value| integer(&value))
+            })
+            .collect()
+    }
+
+    /// A selection among [`choices`] with the cells as a prover fills them: the points
+    /// whose cell holds 1, and the selected coordinates.
+    #[derive(Clone)]
+    struct Selection {
+        table: bool,
+        digit: u8,
+        cells: Vec<usize>,
+        selected: [BigUint; COORDINATES],
+    }
+
+    impl Circuit<pallas::Base> for Selection {
+        type Config = EdwardsConfig<Fq>;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            self.clone()
+        }
+
+        fn configure(meta: &mut ConstraintSystem<pallas::Base>) -> Self::Config {
+            EdwardsConfig::configure(meta, d())
+        }
+
+        fn synthesize(
+            &self,
+            config: Self::Config,
+            mut layouter: impl Layouter<pallas::Base>,
+        ) -> Result<(), Error> {
+            let edwards = config.load(layouter.namespace(|| "constants"))?;
+            let digit = Value::known(vec![self.digit]);
+            let digits = if self.table {
+                edwards.variable_digits(layouter.namespace(|| "digit"), VARIABLE_REGION, 1, digit)
+            } else {
+                edwards.fixed_digits(layouter.namespace(|| "digit"), FIXED_REGION, 1, digit)
+            }?;
+            // The table of a multiplication holds witnessed points. Fixed ones do here.
+            let mut table = Vec::new();
+            for coordinate in choices(true).iter().flatten().filter(|_| self.table) {
+                let layouter = layouter.namespace(|| "table");
+                table.push(config.field.constant(layouter, coordinate)?);
+            }
+            let window = &windows(1)[0];
+            let mut selected = Vec::with_capacity(COORDINATES);
+            for value in &self.selected {
+                let layouter = layouter.namespace(|| "selected");
+                selected.push(
+                    config
+                        .field
+                        .witness(layouter, Value::known(value.clone()))?,
+                );
+            }
+            let points = if self.table {
+                VARIABLE_POINTS
+            } else {
+                FIXED_POINTS
+            };
+            // The cells of `Edwards::select`, as a prover fills them.
+            layouter.assign_region(
+                || "select a point",
+                |mut region| {
+                    digits[0].copy_advice(|| "digit", &mut region, config.digit, 0)?;
+                    for (point, &column) in config.one_hot[..points].iter().enumerate() {
+                        let cell = pallas::Base::from(self.cells.contains(&point));
+                        region.assign_advice(|| "cell", column, 0, || Value::known(cell))?;
+                    }
+                    for (row, limb) in selected.iter().flat_map(ForeignValue::limbs).enumerate() {
+                        limb.copy_advice(|| "selected", &mut region, config.selected, row)?;
+                    }
+                    if self.table {
+                        config.select.enable(&mut region, 0)?;
+                        for (point, &column) in table.chunks(COORDINATES).zip(&config.table) {
+                            let limbs = point.iter().flat_map(ForeignValue::limbs);
+                            for (row, limb) in limbs.enumerate() {
+                                limb.copy_advice(|| "table", &mut region, column, row)?;
+                            }
+                        }
+                        return Ok(());
+                    }
+                    for (row, points) in window.0.iter().enumerate() {
+                        config.select_fixed[row].enable(&mut region, row)?;
+                        for (&column, &point) in config.points.iter().zip(points) {
+                            region.assign_fixed(|| "point", column, row, || Value::known(point))?;
+                        }
+                    }
+                    Ok(())
+                },
+            )
+        }
+    }
+
+    /// The cells of these selections are bits, so the width of their column refuses none
+    /// of them. Each is refused by one equation alone, in the table of a multiplication
+    /// and in a fixed window:
+    ///
+    /// - The cells of the identity and of the digit both hold 1. Their indices add up to
+    ///   the digit, and the selected limbs are those of the two points added, `(u, v + 1,
+    ///   d u)`, which is no point of the curve. Only the count of the cells is off.
+    /// - The cell and the limbs of another digit's point. Only the index is off, and
+    ///   without it the scalar would not decide what is selected.
+    #[test]
+    fn hinoki_rejects_a_selection_that_one_equation_refuses() {
+        const DIGIT: usize = 11;
+        const OTHER: usize = 6;
+        for table in [true, false] {
+            let choices = choices(table);
+            let digit = &choices[DIGIT];
+            // The identity is the point of digit 0, with limbs 0, 1 and 0.
+            let both = array::from_fn(|coordinate| &digit[coordinate] + &choices[0][coordinate]);
+            let selection = |cells: &[usize], selected: &[BigUint; COORDINATES]| Selection {
+                table,
+                digit: DIGIT as u8,
+                cells: cells.to_vec(),
+                selected: selected.clone(),
+            };
+            let honest = selection(&[DIGIT], digit);
+            let digits = [DIGIT as u8];
+            let (key, inputs) = if table {
+                key(&honest, &digits, &[])
+            } else {
+                key(&honest, &[], &digits)
+            };
+            let proves = |circuit: &Selection| {
+                let proof = key.prove_circuit_with_binary(circuit, &[], &inputs);
+                proof.is_ok_and(|proof| key.verify(&[], &proof))
+            };
+            assert!(proves(&honest));
+
+            // The gate that reads the cells, and its equation for their count. The one for
+            // their index follows it.
+            let (gate, count) = if table {
+                ((1, "select a point of a table"), 0)
+            } else {
+                ((2, "select a fixed point"), 1)
+            };
+            for (forged, equation) in [
+                (selection(&[0, DIGIT], &both), count),
+                (selection(&[OTHER], &choices[OTHER]), count + 1),
+            ] {
+                let prover = MockProver::run(9, &forged, vec![]).unwrap();
+                let failures = prover.verify().unwrap_err();
+                let [VerifyFailure::ConstraintNotSatisfied { constraint, .. }] = &failures[..]
+                else {
+                    panic!("one equation refuses: {failures:?}");
+                };
+                assert_eq!(*constraint, (gate.into(), equation, "").into());
+                assert!(!proves(&forged), "table {table}, equation {equation}");
+            }
+        }
+    }
+
+    /// A step of the chip, with the values that a prover gives it in place of its own.
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        /// [`Edwards::point`] of `(u, v)`, with a value for `u v`.
+        Point(Fq, Fq, Fq),
+        /// [`Edwards::double`] of [`base`], with a value for `w`.
+        Double(Fq),
+        /// [`Edwards::add`] of [`base`] and the generator, with values for `x` and `c`.
+        Sum(Fq, Fq),
+    }
+
+    impl Circuit<pallas::Base> for Step {
+        type Config = EdwardsConfig<Fq>;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            *self
+        }
+
+        fn configure(meta: &mut ConstraintSystem<pallas::Base>) -> Self::Config {
+            EdwardsConfig::configure(meta, d())
+        }
+
+        fn synthesize(
+            &self,
+            config: Self::Config,
+            mut layouter: impl Layouter<pallas::Base>,
+        ) -> Result<(), Error> {
+            let edwards = config.load(layouter.namespace(|| "constants"))?;
+            let one = Fq::ONE;
+            let (u, v) = match *self {
+                Self::Point(u, v, _) => (u, v),
+                _ => (base().get_u(), base().get_v()),
+            };
+            let u_value = edwards.coordinate(layouter.namespace(|| "u"), Value::known(u))?;
+            let v_value = edwards.coordinate(layouter.namespace(|| "v"), Value::known(v))?;
+            if let Self::Point(_, _, uv) = *self {
+                let products = Value::known([uv, d() * uv]);
+                let layouter = layouter.namespace(|| "point");
+                return edwards
+                    .assign_point(layouter, u_value, v_value, products)
+                    .map(drop);
+            }
+            let point = edwards.point(layouter.namespace(|| "point"), u_value, v_value)?;
+            match *self {
+                Self::Point(..) => unreachable!("laid out above"),
+                Self::Double(w) => {
+                    let u3 = u.double() * v * w.invert().unwrap();
+                    let v3 = (v.square() + u.square()) * (one.double() - w).invert().unwrap();
+                    let values = Value::known([w, u3, v3]);
+                    edwards.assign_double(layouter.namespace(|| "double"), &point, values)?;
+                }
+                Self::Sum(x, c) => {
+                    let other = ExtendedPoint::generator().to_affine();
+                    let (u2, v2) = (other.get_u(), other.get_v());
+                    let u_value =
+                        edwards.coordinate(layouter.namespace(|| "u"), Value::known(u2))?;
+                    let v_value =
+                        edwards.coordinate(layouter.namespace(|| "v"), Value::known(v2))?;
+                    let other = edwards.point(layouter.namespace(|| "point"), u_value, v_value)?;
+                    let other = edwards.operand(layouter.namespace(|| "operand"), &other)?;
+                    let y = v * v2;
+                    let u3 = (u * v2 + v * u2) * (one + c).invert().unwrap();
+                    let v3 = (y + u * u2) * (one - c).invert().unwrap();
+                    let values = Value::known([x, y, c, u3, v3]);
+                    edwards.assign_sum(layouter.namespace(|| "sum"), &point, &other, values)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Checks that one congruence refuses `forged` under the mock prover, and that Hinoki
+    /// has no proof of it, where it proves `honest`.
+    fn only_a_congruence_refuses(honest: Step, forged: Step) {
+        let (key, inputs) = key(&honest, &[], &[]);
+        let proves = |step: &Step| {
+            let proof = key.prove_circuit_with_binary(step, &[], &inputs);
+            proof.is_ok_and(|proof| key.verify(&[], &proof))
+        };
+        assert!(proves(&honest));
+
+        let prover = MockProver::run(8, &forged, vec![]).unwrap();
+        let mut congruences = Vec::new();
+        for failure in prover.verify().unwrap_err() {
+            let VerifyFailure::ConstraintNotSatisfied {
+                location: FailureLocation::InRegion { region, .. },
+                ..
+            } = failure
+            else {
+                panic!("a congruence refuses: {failure:?}");
+            };
+            if !congruences.contains(&region) {
+                congruences.push(region);
+            }
+        }
+        assert_eq!(congruences.len(), 1, "{forged:?}");
+        assert!(!proves(&forged), "{forged:?}");
+    }
+
+    /// `point`, `double` and `add` lay out the values that they compute, and each of their
+    /// congruences refuses values that the others accept:
+    ///
+    /// - a pair off the curve, with its own `u v`: the curve equation refuses it;
+    /// - a pair off the curve, with a `t` for `u v` such that `d t^2 = v^2 - u^2 - 1`, so
+    ///   that the curve equation holds: the congruence of `u v` refuses it;
+    /// - a `w` that is one more, with the double that follows from it: that of `w`;
+    /// - a `c` that is one more, with the sum that follows from it: that of `c`;
+    /// - the same `c`, with the `x` whose product with `y` it is: that of `x`.
+    #[test]
+    fn hinoki_rejects_a_step_that_one_congruence_refuses() {
+        let one = Fq::ONE;
+        let (u, v) = (base().get_u(), base().get_v());
+        let on_curve = |v: Fq| v.square() - u.square() == one + d() * u.square() * v.square();
+        let honest = Step::Point(u, v, u * v);
+        assert!(!on_curve(v + one));
+        only_a_congruence_refuses(honest, Step::Point(u, v + one, u * (v + one)));
+        let (off, t) = (1..)
+            .find_map(|step: u64| {
+                let off = v + Fq::from(step);
+                let square = (off.square() - u.square() - one) * d().invert().unwrap();
+                let t = Option::<Fq>::from(square.sqrt())?;
+                (!on_curve(off)).then_some((off, t))
+            })
+            .unwrap();
+        only_a_congruence_refuses(honest, Step::Point(u, off, t));
+
+        let w = v.square() - u.square();
+        only_a_congruence_refuses(Step::Double(w), Step::Double(w + one));
+
+        let other = ExtendedPoint::generator().to_affine();
+        let (x, y) = (d() * u * other.get_u(), v * other.get_v());
+        let c = x * y;
+        let honest = Step::Sum(x, c);
+        only_a_congruence_refuses(honest, Step::Sum(x, c + one));
+        let x = (c + one) * y.invert().unwrap();
+        only_a_congruence_refuses(honest, Step::Sum(x, c + one));
     }
 }

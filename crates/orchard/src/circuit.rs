@@ -47,7 +47,9 @@ pub use crate::recovery::{
 pub use crate::recovery::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
 /// Checked fixtures for benchmarking the experimental recovery provers.
 #[cfg(feature = "recovery-circuit")]
-pub use crate::recovery::{OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture};
+pub use crate::recovery::{
+    OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture, SaplingRecoveryBenchmarkFixture,
+};
 #[cfg(feature = "prover")]
 pub(crate) use selected::Circuit;
 #[cfg(feature = "prover")]

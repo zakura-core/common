@@ -1,10 +1,14 @@
-//! Checks of the OrchardToIronwood circuit and of its proof.
+//! Checks of the OrchardRecovery circuit and of its proof.
 
 use crate::backend::ff::Field;
+#[cfg(feature = "test-rigidity")]
+use crate::backend::halo2_gadgets::utilities::hinoki::rigidity;
+#[cfg(feature = "test-rigidity")]
+use crate::backend::halo2_proofs::dev::VerifyFailure;
 use crate::backend::halo2_proofs::{circuit::Value, dev::MockProver, plonk::Circuit};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::keys::{FullViewingKey, Scope};
-use crate::note::{ExtractedNoteCommitment, Nullifier, RandomSeed, Rho};
+use crate::note::ExtractedNoteCommitment;
 use crate::value::{NoteValue, ValueSum};
 use crate::{Note, NoteVersion};
 
@@ -14,35 +18,47 @@ use super::super::{
         static_tree::{CIPHERTEXT_BYTES, Pool, StaticLeaf},
     },
     ironwood_join_split::{
-        NULLIFIER_ROW, OutputNote, PRIMARY_COLUMN, proof::preimages::known, row_log,
-        tree::DIGEST_BYTES,
+        NULLIFIER_ROW, PRIMARY_COLUMN, proof::preimages::known, row_log, tree::DIGEST_BYTES,
     },
 };
+#[cfg(feature = "test-rigidity")]
+use super::ZERO_GATE;
 use super::{
-    FIELDS, Instance, OrchardToIronwood,
+    FIELDS, Instance, OrchardRecovery,
     binary::CANONICAL_BITS,
-    output_rho,
     proof::OrchardRecoveryKey,
-    testing::{FIXTURE_INPUTS, FIXTURE_OUTPUTS, fixture, fixture_with_leaves},
+    testing::{FIXTURE_INPUTS, fixture, fixture_with_leaves, revealed},
 };
 
 /// Whether the Pallas relation accepts the witness. It does not check any hash of an input.
-fn pallas_accepts(circuit: &OrchardToIronwood, instance: &Instance) -> bool {
+fn pallas_accepts(circuit: &OrchardRecovery, instance: &Instance) -> bool {
     MockProver::run(row_log(NOTES, NOTES), circuit, instance.to_halo2_instance())
         .unwrap()
         .verify()
         .is_ok()
 }
 
+/// `note` with a value of zero in place of its own.
+fn without_value(note: &Note) -> Note {
+    Note::from_parts(
+        note.recipient(),
+        NoteValue::ZERO,
+        note.rho(),
+        *note.rseed(),
+        NoteVersion::V2,
+    )
+    .unwrap()
+}
+
 /// Whether Hinoki proves the witness, and the proof verifies.
-fn proves(key: &OrchardRecoveryKey, circuit: &OrchardToIronwood, instance: &Instance) -> bool {
+fn proves(key: &OrchardRecoveryKey, circuit: &OrchardRecovery, instance: &Instance) -> bool {
     key.prove(circuit, instance)
         .is_ok_and(|proof| key.decode_and_verify(&instance.to_halo2_instance(), &proof.to_bytes()))
 }
 
 #[test]
-fn recovers_orchard_notes_of_both_scopes() {
-    let (circuit, instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+fn spends_orchard_notes_of_both_scopes() {
+    let (circuit, instance) = fixture(FIXTURE_INPUTS);
     MockProver::run(
         row_log(NOTES, NOTES),
         &circuit,
@@ -73,29 +89,82 @@ fn recovers_orchard_notes_of_both_scopes() {
 }
 
 #[test]
-fn each_balance_is_the_total_of_its_pool() {
-    let (circuit, mut instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+fn the_balance_is_the_total_of_the_inputs() {
+    let (circuit, mut instance) = fixture(FIXTURE_INPUTS);
     let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
-    for outputs in [[7, 7], [14, 0], [0, 0]] {
-        let (circuit, instance) = fixture(FIXTURE_INPUTS, outputs);
-        assert!(proves(&key, &circuit, &instance), "{outputs:?}");
-    }
-    // The last pair is wrong in both pools, but its net is the true one.
-    for balances in [(15, -13), (13, -13), (14, -14), (14, -12), (15, -14)] {
-        instance.orchard_balance = ValueSum::from_raw(balances.0);
-        instance.ironwood_balance = ValueSum::from_raw(balances.1);
-        assert!(!proves(&key, &circuit, &instance), "{balances:?}");
+    let total = FIXTURE_INPUTS.iter().sum::<u64>() as i64;
+    for (balance, accepted) in [(total, true), (total + 1, false), (total - 1, false)] {
+        instance.orchard_balance = ValueSum::from_raw(balance);
+        assert_eq!(proves(&key, &circuit, &instance), accepted, "{balance}");
     }
 }
 
 #[test]
 fn only_a_zero_value_input_can_omit_membership() {
     for (values, accepted) in [([9, 0], true), ([9, 1], false)] {
-        let (mut circuit, instance) = fixture(values, FIXTURE_OUTPUTS);
+        let (mut circuit, instance) = fixture(values);
         let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
         // The leaf has no sibling, so only the turn above it can change.
         circuit.inputs[1].path.as_mut().unwrap().position ^= 1 << 1;
         assert_eq!(proves(&key, &circuit, &instance), accepted, "{values:?}");
+    }
+}
+
+#[test]
+fn only_an_input_with_a_value_reveals_its_nullifier() {
+    let (circuit, mut instance) = fixture([9, 0]);
+    assert!(pallas_accepts(&circuit, &instance));
+    let fvk = FullViewingKey::from(known(circuit.sk.as_ref()).unwrap());
+    let [first, second] = circuit.inputs.each_ref().map(|input| known(input.note));
+    let (first, second) = (first.unwrap(), second.unwrap());
+    // What the first note would reveal without its value, and the nullifier of the second.
+    let claims = [
+        revealed(&without_value(&first), &fvk),
+        second.nullifier(&fvk),
+    ];
+    for (index, claim) in claims.into_iter().enumerate() {
+        let honest = core::mem::replace(&mut instance.nullifiers[index], claim);
+        assert!(!pallas_accepts(&circuit, &instance), "input {index}");
+        instance.nullifiers[index] = honest;
+    }
+}
+
+/// A prover who lies about whether an input has a value, and follows the rules from there,
+/// reveals what an input of the other kind would. Only the gate of the bit refuses that.
+#[cfg(feature = "test-rigidity")]
+#[test]
+fn the_bit_of_an_input_without_a_value_follows_its_value() {
+    // The inverse of one is one. A lie flips its lowest bit, and a zero inverse sets the
+    // bit of the first input. A lie about the bit of the second clears it.
+    let (circuit, mut instance) = fixture([1, 0]);
+    let fvk = FullViewingKey::from(known(circuit.sk.as_ref()).unwrap());
+    let [first, second] = circuit.inputs.each_ref().map(|input| known(input.note));
+    let claims = [
+        revealed(&without_value(&first.unwrap()), &fvk),
+        second.unwrap().nullifier(&fvk),
+    ];
+    let lies = ["inverse of a value", "no value"].into_iter().zip(claims);
+    for (index, (site, claim)) in lies.enumerate() {
+        let honest = core::mem::replace(&mut instance.nullifiers[index], claim);
+        let run = || {
+            MockProver::run(
+                row_log(NOTES, NOTES),
+                &circuit,
+                instance.to_halo2_instance(),
+            )
+        };
+        let (_, sites) = rigidity::sites(run);
+        let mut named = sites.iter().enumerate().filter(|(_, name)| *name == site);
+        let (assignment, _) = named.nth(index).unwrap();
+        let (prover, lie) = rigidity::lie(assignment, run);
+        assert!(lie.is_some());
+        let failures = prover.unwrap().verify().unwrap_err();
+        let only_the_gate = failures.iter().all(|failure| {
+            matches!(failure, VerifyFailure::ConstraintNotSatisfied { constraint, .. }
+                if alloc::format!("{constraint}").contains(ZERO_GATE))
+        });
+        assert!(only_the_gate, "input {index}: {failures:?}");
+        instance.nullifiers[index] = honest;
     }
 }
 
@@ -104,7 +173,7 @@ fn only_a_zero_value_input_can_omit_membership() {
 #[test]
 fn a_path_turns_either_way_at_every_level() {
     // The second input has no value, so only the first one needs a path to the anchor.
-    let (mut circuit, mut instance) = fixture([9, 0], FIXTURE_OUTPUTS);
+    let (mut circuit, mut instance) = fixture([9, 0]);
     let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
     let path = circuit.inputs[0].path.as_mut().unwrap();
     let levels = path.siblings.len();
@@ -131,7 +200,7 @@ fn a_path_turns_either_way_at_every_level() {
 /// right child drop out of the hash of its parent.
 #[test]
 fn a_path_cannot_lie_about_a_sibling() {
-    let (circuit, instance) = fixture([9, 0], FIXTURE_OUTPUTS);
+    let (circuit, instance) = fixture([9, 0]);
     let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
     let path = circuit.inputs[0].path.as_ref().unwrap();
     assert_eq!(path.position, 1);
@@ -159,18 +228,19 @@ fn a_path_cannot_lie_about_a_sibling() {
 }
 
 #[test]
-fn a_leaf_must_hold_the_commitment_and_ciphertext_of_its_note() {
-    let changes: [fn(&mut _); 3] = [
+fn a_leaf_must_hold_the_commitment_the_rho_and_the_ciphertext_of_its_note() {
+    let changes: [fn(&mut _); 4] = [
         |[_, leaf, other]: &mut [StaticLeaf; NOTES + 1]| {
             leaf.cmx = other.cmx;
         },
+        |[_, leaf, other]| leaf.rho = other.rho,
         |[_, leaf, other]| leaf.epk = other.epk,
         |[_, leaf, _]| leaf.ciphertext[0] ^= 1,
     ];
     for (index, change) in changes.into_iter().enumerate() {
         // The path still computes the public anchor from the changed leaf, so only the
         // binary relation can tell that the leaf is not the note's.
-        let (circuit, instance) = fixture_with_leaves(FIXTURE_INPUTS, FIXTURE_OUTPUTS, change);
+        let (circuit, instance) = fixture_with_leaves(FIXTURE_INPUTS, change);
         let path = circuit.inputs[0].path.as_ref().unwrap();
         assert_eq!(path.root(Pool::Orchard), Some(instance.anchor.root));
         assert!(pallas_accepts(&circuit, &instance));
@@ -181,7 +251,7 @@ fn a_leaf_must_hold_the_commitment_and_ciphertext_of_its_note() {
 
 #[test]
 fn a_commitment_cannot_open_to_another_value_than_its_ciphertext() {
-    let (sent, _) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let (sent, _) = fixture(FIXTURE_INPUTS);
     let note = known(sent.inputs[0].note).unwrap();
     // One who can find discrete logarithms could open the commitment of the first leaf to a
     // larger value than its ciphertext holds. The true value shows that nothing else fails.
@@ -194,17 +264,13 @@ fn a_commitment_cannot_open_to_another_value_than_its_ciphertext() {
             NoteVersion::V2,
         )
         .unwrap();
-        let (mut circuit, mut instance) =
-            fixture_with_leaves(FIXTURE_INPUTS, FIXTURE_OUTPUTS, |leaves| {
-                leaves[1].cmx = ExtractedNoteCommitment::from(claimed.commitment()).to_bytes();
-            });
+        let (mut circuit, mut instance) = fixture_with_leaves(FIXTURE_INPUTS, |leaves| {
+            leaves[1].cmx = ExtractedNoteCommitment::from(claimed.commitment()).to_bytes();
+        });
         circuit.inputs[0].note = Value::known(claimed);
         let fvk = FullViewingKey::from(known(circuit.sk.as_ref()).unwrap());
         instance.nullifiers[0] = claimed.nullifier(&fvk);
         instance.orchard_balance = ValueSum::from_raw((value + FIXTURE_INPUTS[1]) as i64);
-        set_output(&mut circuit, &mut instance, |nullifier| {
-            output_rho(nullifier).unwrap()
-        });
         assert!(pallas_accepts(&circuit, &instance));
 
         // Decrypt the true note in the binary relation, and keep the claimed fields that
@@ -225,41 +291,7 @@ fn a_commitment_cannot_open_to_another_value_than_its_ciphertext() {
 
 #[test]
 fn rejects_the_wrong_scope() {
-    let (mut circuit, instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let (mut circuit, instance) = fixture(FIXTURE_INPUTS);
     circuit.inputs[1].scope = Value::known(Scope::External);
-    assert!(!pallas_accepts(&circuit, &instance));
-}
-
-/// Replace the first output by one whose `rho` comes from the first nullifier by `rho`.
-fn set_output(
-    circuit: &mut OrchardToIronwood,
-    instance: &mut Instance,
-    rho: impl FnOnce(&Nullifier) -> Rho,
-) {
-    let rho = rho(&instance.nullifiers[0]);
-    let output = &circuit.outputs[0];
-    let rseed = *known(output.rseed.as_ref()).unwrap().as_bytes();
-    let note = Note::from_parts(
-        known(circuit.inputs[0].note).unwrap().recipient(),
-        known(output.value).unwrap(),
-        rho,
-        RandomSeed::from_bytes(rseed, &rho).unwrap(),
-        NoteVersion::V3,
-    )
-    .unwrap();
-    circuit.outputs[0] = OutputNote::known(&note);
-    instance.commitments[0] = note.commitment().into();
-}
-
-#[test]
-fn rejects_an_output_whose_rho_is_the_orchard_nullifier() {
-    let (mut circuit, mut instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
-    set_output(&mut circuit, &mut instance, |nullifier| {
-        output_rho(nullifier).unwrap()
-    });
-    assert!(pallas_accepts(&circuit, &instance));
-    set_output(&mut circuit, &mut instance, |&nullifier| {
-        Rho::from_nf_old(nullifier)
-    });
     assert!(!pallas_accepts(&circuit, &instance));
 }
