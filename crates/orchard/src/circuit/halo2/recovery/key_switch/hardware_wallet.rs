@@ -14,9 +14,14 @@ pub use join_split::JoinSplitNotes;
 
 use crate::{
     keys::{FullViewingKey, SpendingKey},
-    note::PRF_EXPAND_PERSONALIZATION,
+    note::{Nullifier, PRF_EXPAND_PERSONALIZATION},
 };
 
+/// The inputs of each JoinSplit in a key switch. A wallet with fewer notes fills the rest
+/// with zero-value ones, so every key switch JoinSplit has one size.
+pub const KEY_SWITCH_INPUTS: usize = 10;
+/// The outputs of each JoinSplit in a key switch.
+pub const KEY_SWITCH_OUTPUTS: usize = 2;
 /// The byte length of an Orchard spending key.
 pub(crate) const KEY_BYTES: usize = 32;
 /// The `PRF^expand` domain `D` of the key commitment. Not yet assigned in the
@@ -28,8 +33,8 @@ const TRAPDOOR_SECRET_DOMAIN: u8 = 0xfd;
 /// The `PRF^expand` domain that derives `r` from `s`, in [`TrapdoorSecret::trapdoor`].
 /// Not yet assigned either.
 const TRAPDOOR_DOMAIN: u8 = 0xfc;
-/// The byte length of the data committed beside the keys, which fits a Bonsai v2
-/// public key.
+/// The byte length of the data committed beside the keys. A key switch puts a nullifier
+/// there, in [`KeyCommitmentExtra::for_key_switch`].
 pub(crate) const KEY_COMMITMENT_EXTRA_BYTES: usize = 36;
 /// The byte length of a key commitment: the whole `PRF^expand` output.
 pub(crate) const KEY_COMMITMENT_BYTES: usize = blake2b_simd::OUTBYTES;
@@ -73,13 +78,24 @@ const CONTEXT: &[u8] = b"Zcash Ironwood HW spend";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyCommitment([u8; KEY_COMMITMENT_BYTES]);
 
-/// The `extra` bytes that a [`KeyCommitment`] binds beside the keys. What they
-/// carry belongs to the spend design, for example the public key that authorizes
-/// later spends.
+/// The `extra` bytes that a [`KeyCommitment`] binds beside the keys. No proof reads
+/// them. They make each key switch's commitment differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyCommitmentExtra([u8; KEY_COMMITMENT_EXTRA_BYTES]);
 
 impl KeyCommitmentExtra {
+    /// The `extra` of the key switch whose first nullifier is `first`: its bytes, then
+    /// zeros. `first` is the nullifier of input 0 of the transaction's first JoinSplit.
+    ///
+    /// The chain accepts a nullifier once, so no two key switches on it share an `extra`,
+    /// a trapdoor or a commitment, and nobody can link a wallet's key switches by them. A
+    /// hardware wallet must pass the nullifier that it computes from the notes.
+    pub fn for_key_switch(first: &Nullifier) -> Self {
+        let mut extra = [0; KEY_COMMITMENT_EXTRA_BYTES];
+        extra[..KEY_BYTES].copy_from_slice(&first.to_bytes());
+        Self(extra)
+    }
+
     /// Wraps the bytes to commit to.
     pub fn from_bytes(bytes: [u8; KEY_COMMITMENT_EXTRA_BYTES]) -> Self {
         Self(bytes)
@@ -155,7 +171,7 @@ impl KeyCommitmentTrapdoor {
 /// Opening a commitment again needs its `r`, so `r` comes from `s` and `s` from `sk`,
 /// rather than from a random source: a wallet restored from its seed recovers both,
 /// and a device hands `s` to the phone it pairs with, so both derive each `r` without
-/// sending it. Each `extra`, such as each Bonsai public key, gets its own `r`. `s`
+/// sending it. Each `extra`, and so each key switch, gets its own `r`. `s`
 /// authorizes nothing, but with the viewing keys and an `extra` it shows which
 /// commitment is the wallet's, so keep it as private as those keys.
 #[derive(Clone)]
@@ -237,8 +253,8 @@ pub struct DeviceSecrets {
     pub bonsai_secret: [u8; BONSAI_SECRET_BYTES],
     /// The Bonsai key's public seed.
     pub bonsai_public_seed: [u8; BONSAI_PUBLIC_SEED_BYTES],
-    /// The secret that the key commitment's trapdoor comes from, with the Bonsai
-    /// public key as `extra`. The device shares it with the phone it pairs with.
+    /// The secret that each key switch's trapdoor comes from. The device shares it with
+    /// the phone it pairs with.
     pub trapdoor_secret: TrapdoorSecret,
 }
 
@@ -281,8 +297,7 @@ pub struct BonsaiProfile {
     pub context: &'static [u8],
 }
 
-/// The v2 profile of `zpq-blake2-160` (W375). A key commitment binds its public key as
-/// the `extra` bytes.
+/// The v2 profile of `zpq-blake2-160` (W375).
 pub const BONSAI_V2: BonsaiProfile = BonsaiProfile {
     name: "zpq-blake2-160 v2 (W375)",
     public_key_bytes: PUBLIC_KEY_BYTES,
@@ -292,6 +307,8 @@ pub const BONSAI_V2: BonsaiProfile = BonsaiProfile {
 
 #[cfg(test)]
 mod tests {
+    use rand::{SeedableRng, rngs::StdRng};
+
     use super::*;
     use crate::test_vectors::keys::test_vectors;
 
@@ -314,6 +331,30 @@ mod tests {
         0xe4, 0x60, 0x42, 0x4e, 0x83, 0x41, 0xd2, 0xf4, 0x42, 0x2b, 0xea, 0xb1, 0x34, 0x71, 0xe5,
         0x0c, 0x75, 0x89,
     ];
+
+    /// The phone and the device derive the same commitment for a key switch, and another
+    /// first nullifier gives one with nothing in common.
+    #[test]
+    fn each_key_switch_has_its_own_commitment() {
+        let sk = SpendingKey::from_bytes(test_vectors()[0].sk).unwrap();
+        let fvk = FullViewingKey::from(&sk);
+        let device = TrapdoorSecret::from_spending_key(&sk);
+        let phone = TrapdoorSecret::from_bytes(device.to_bytes());
+        let mut rng = StdRng::seed_from_u64(1);
+        let [first, second] = [(); 2].map(|()| Nullifier::dummy(&mut rng));
+        let commitment = |secret: &TrapdoorSecret, nullifier| {
+            let extra = KeyCommitmentExtra::for_key_switch(nullifier);
+            let trapdoor = secret.trapdoor(&extra);
+            (
+                trapdoor.to_bytes(),
+                KeyCommitment::derive(&fvk, &extra, &trapdoor),
+            )
+        };
+        assert_eq!(commitment(&device, &first), commitment(&phone, &first));
+        let [(r, c), (other_r, other_c)] = [&first, &second].map(|nf| commitment(&device, nf));
+        assert_ne!(r, other_r);
+        assert_ne!(c, other_c);
+    }
 
     #[test]
     fn device_secrets_match_independent_vectors() {

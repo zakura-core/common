@@ -13,12 +13,13 @@ use crate::{
 };
 
 pub const SIGHASH: [u8; SIGHASH_BYTES] = [0x5a; SIGHASH_BYTES];
-/// The values of the wallet's notes, in tree order.
-const VALUES: [u64; 2] = [9, 5];
+/// The values of the wallet's notes, in tree order. A key switch of all of them takes two
+/// JoinSplits.
+const VALUES: [u64; 12] = [9, 5, 8, 3, 7, 2, 6, 4, 11, 1, 12, 10];
 /// The signed net value that every witness here leaves.
 pub const FEE: u64 = 1;
 
-/// A wallet with two notes in a tree that also holds another wallet's note.
+/// A wallet with notes in a tree that also holds another wallet's note.
 pub struct Wallet {
     pub sk: SpendingKey,
     pub fvk: FullViewingKey,
@@ -35,7 +36,7 @@ impl Wallet {
         let (_, _, other) = Note::dummy(&mut rng, None, NoteVersion::V3);
         let notes: Vec<_> = VALUES
             .into_iter()
-            .zip([Scope::External, Scope::Internal])
+            .zip([Scope::External, Scope::Internal].into_iter().cycle())
             .map(|(value, scope)| {
                 let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng));
                 Note::new(
@@ -47,8 +48,8 @@ impl Wallet {
                 )
             })
             .collect();
-        let leaves = [other, notes[0], notes[1]];
-        let tree = RecoveryTree::build(leaves.iter().map(LegacyLeaf::from)).unwrap();
+        let leaves = core::iter::once(&other).chain(&notes);
+        let tree = RecoveryTree::build(leaves.map(LegacyLeaf::from)).unwrap();
         Self {
             sk,
             fvk,
@@ -65,22 +66,30 @@ impl Wallet {
         (note, path.unwrap())
     }
 
-    /// Spends both notes, with dummies in the other inputs, into one output less the
-    /// fee and zero-value ones.
-    pub fn witness<const N: usize>(&mut self) -> JoinSplitWitness<N> {
-        let inputs = core::array::from_fn(|index| match index {
-            0 | 1 => self.input(index),
-            _ => JoinSplitWitness::<N>::dummy_input(&self.fvk, &mut self.rng),
-        });
-        self.spend(inputs, VALUES.iter().sum::<u64>() - FEE)
-            .unwrap()
+    /// Spends the first `N` notes into one output less the fee and zero-value ones.
+    pub fn witness<const N: usize, const M: usize>(&mut self) -> JoinSplitWitness<N, M> {
+        self.witness_from(0)
     }
 
-    pub fn spend<const N: usize>(
+    /// [`Self::witness`], from the note at `first` on. Dummies fill the inputs past the
+    /// wallet's last note.
+    pub fn witness_from<const N: usize, const M: usize>(
+        &mut self,
+        first: usize,
+    ) -> JoinSplitWitness<N, M> {
+        let inputs = core::array::from_fn(|index| match first + index {
+            index if index < VALUES.len() => self.input(index),
+            _ => JoinSplitWitness::<N, M>::dummy_input(&self.fvk, &mut self.rng),
+        });
+        let spent: u64 = VALUES[first..].iter().take(N).sum();
+        self.spend(inputs, spent - FEE).unwrap()
+    }
+
+    pub fn spend<const N: usize, const M: usize>(
         &mut self,
         inputs: [(Note, RecoveryPath); N],
         value: u64,
-    ) -> Result<JoinSplitWitness<N>, String> {
+    ) -> Result<JoinSplitWitness<N, M>, String> {
         let recipient = self
             .fvk
             .address(Diversifier::from_bytes([2; 11]), Scope::External);

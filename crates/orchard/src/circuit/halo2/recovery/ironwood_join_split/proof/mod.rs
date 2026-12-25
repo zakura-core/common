@@ -99,7 +99,7 @@ impl<const N: usize> RecoveryKey<N> {
             PRF_WORD_BUDGET,
         )?;
         let key = HinokiKey::from_circuit_with_separated_binary(
-            const { row_log(N) },
+            const { row_log(N, N) },
             circuit,
             TRANSCRIPT_DOMAIN,
             instance_shape(N),
@@ -231,13 +231,13 @@ fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
 /// Pin the signed statement shape of a JoinSplit of `notes` inputs and outputs,
 /// independently of any particular witness.
 fn instance_shape(notes: usize) -> InstanceShape {
-    InstanceShape::new(instance_columns(notes))
+    InstanceShape::new(instance_columns(notes, notes))
 }
 
-/// The bounds of each public value of that statement, by column.
-fn instance_columns(notes: usize) -> Vec<Vec<InstanceValue>> {
+/// The bounds of each public value of a JoinSplit of `inputs` and `outputs`, by column.
+fn instance_columns(inputs: usize, outputs: usize) -> Vec<Vec<InstanceValue>> {
     let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
-    columns[PRIMARY_COLUMN] = vec![InstanceValue::Field; primary_len(notes)];
+    columns[PRIMARY_COLUMN] = vec![InstanceValue::Field; primary_len(inputs, outputs)];
     for (limb, value) in columns[PRIMARY_COLUMN][ROOT_ROW..ROOT_ROW + ROOT_LIMBS]
         .iter_mut()
         .enumerate()
@@ -393,7 +393,7 @@ mod tests {
                 hash.bind(&mut binary).unwrap();
             }
             HinokiKey::from_circuit_with_separated_binary(
-                row_log(NOTES),
+                row_log(NOTES, NOTES),
                 &circuit,
                 TRANSCRIPT_DOMAIN,
                 instance_shape(NOTES),
@@ -417,7 +417,7 @@ mod tests {
         // The Pallas layout checks BLAKE2b in its gates, but membership remains
         // with the binary circuit, which the native backend does not have.
         let (circuit, _) = join_split_fixture();
-        let params = Params::<vesta::Affine>::new(row_log(NOTES));
+        let params = Params::<vesta::Affine>::new(row_log(NOTES, NOTES));
         assert!(matches!(
             keygen_vk(&params, &circuit),
             Err(Error::BinaryBindingRequired)
@@ -439,7 +439,7 @@ mod tests {
             )
             .unwrap();
             HinokiKey::from_circuit_with_separated_binary(
-                row_log(NOTES),
+                row_log(NOTES, NOTES),
                 &circuit,
                 TRANSCRIPT_DOMAIN,
                 instance_shape(NOTES),
@@ -457,7 +457,7 @@ mod tests {
         }
         assert!(
             HinokiKey::from_circuit_with_separated_binary(
-                row_log(NOTES),
+                row_log(NOTES, NOTES),
                 &circuit,
                 TRANSCRIPT_DOMAIN,
                 instance_shape(NOTES),
@@ -485,7 +485,7 @@ mod tests {
         };
         assert!(accepts(&preimages));
         // Each delegated hash is of the bytes that the field circuit captured.
-        for call in 0..preimages::calls(NOTES) {
+        for call in 0..preimages::calls(NOTES, NOTES) {
             let mut changed = preimages.clone();
             let middle = changed[call].len() / 2;
             changed[call][middle] ^= 1;
@@ -502,8 +502,8 @@ mod tests {
         assert_eq!(known.leaves, unknown.leaves);
         assert_eq!(known.roots, unknown.roots);
         assert_eq!(known.hashes, unknown.hashes);
-        assert_eq!(known.hashes.len(), preimages::calls(NOTES));
-        for (hash, length) in known.hashes.iter().zip(preimages::lengths(NOTES)) {
+        assert_eq!(known.hashes.len(), preimages::calls(NOTES, NOTES));
+        for (hash, length) in known.hashes.iter().zip(preimages::lengths(NOTES, NOTES)) {
             assert_eq!(hash.message_bytes(), length);
             assert_eq!(
                 hash.personalization(),

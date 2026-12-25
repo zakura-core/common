@@ -12,22 +12,23 @@ use crate::{
     value::NoteValue,
 };
 
-/// The notes of an IronwoodJoinSplit with `N` inputs and `N` outputs, whose inputs are
-/// all under one viewing key.
-pub struct JoinSplitNotes<const N: usize> {
+/// The notes of an IronwoodJoinSplit with `N` inputs and `M` outputs, whose inputs are
+/// all under one viewing key. Each output takes its `rho` from an input of its own, so
+/// more outputs than inputs fail to compile.
+pub struct JoinSplitNotes<const N: usize, const M: usize = N> {
     pub(crate) inputs: [(Note, Scope); N],
     nullifiers: [Nullifier; N],
-    outputs: [Note; N],
+    outputs: [Note; M],
     value_balance: i64,
 }
 
-impl<const N: usize> fmt::Debug for JoinSplitNotes<N> {
+impl<const N: usize, const M: usize> fmt::Debug for JoinSplitNotes<N, M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JoinSplitNotes").finish_non_exhaustive()
     }
 }
 
-impl<const N: usize> JoinSplitNotes<N> {
+impl<const N: usize, const M: usize> JoinSplitNotes<N, M> {
     /// Rebuilds the JoinSplit that spends `inputs`, each an Ironwood note of `fvk`, into
     /// a note for each recipient, value and `rseed` of `outputs`. Output `i` takes the
     /// nullifier of input `i` as its `rho`, so give both in the order of the
@@ -53,7 +54,7 @@ impl<const N: usize> JoinSplitNotes<N> {
     pub fn new(
         fvk: &FullViewingKey,
         inputs: [Note; N],
-        outputs: [(Address, NoteValue, [u8; 32]); N],
+        outputs: [(Address, NoteValue, [u8; 32]); M],
     ) -> Result<Self, &'static str> {
         let notes = Self::build(fvk, inputs, |index, rho| {
             let (recipient, value, rseed) = outputs[index];
@@ -79,6 +80,7 @@ impl<const N: usize> JoinSplitNotes<N> {
         inputs: [Note; N],
         mut output: impl FnMut(usize, Rho) -> Result<Note, &'static str>,
     ) -> Result<Self, &'static str> {
+        const { assert!(M <= N, "each output needs an input of its own") };
         let ivks = [Scope::External, Scope::Internal].map(|scope| (scope, fvk.to_ivk(scope)));
         let mut scoped = Vec::with_capacity(N);
         for note in inputs {
@@ -95,8 +97,8 @@ impl<const N: usize> JoinSplitNotes<N> {
         let inputs: [_; N] = scoped.try_into().expect("one per input");
 
         let nullifiers = inputs.map(|(note, _)| note.nullifier(fvk));
-        let mut outputs = Vec::with_capacity(N);
-        for (index, nullifier) in nullifiers.into_iter().enumerate() {
+        let mut outputs = Vec::with_capacity(M);
+        for (index, nullifier) in nullifiers.into_iter().take(M).enumerate() {
             let rho = Rho::from_nf_old(nullifier);
             let note = output(index, rho)?;
             if note.version() != NoteVersion::V3 || note.rho() != rho {
@@ -104,7 +106,7 @@ impl<const N: usize> JoinSplitNotes<N> {
             }
             outputs.push(note);
         }
-        let outputs: [Note; N] = outputs.try_into().expect("one per input");
+        let outputs: [Note; M] = outputs.try_into().expect("an input for each output");
 
         let total = |notes: &mut dyn Iterator<Item = &Note>| -> i128 {
             notes.map(|note| i128::from(note.value().inner())).sum()
@@ -120,7 +122,7 @@ impl<const N: usize> JoinSplitNotes<N> {
     }
 
     /// The notes that the JoinSplit creates.
-    pub fn outputs(&self) -> &[Note; N] {
+    pub fn outputs(&self) -> &[Note; M] {
         &self.outputs
     }
 
@@ -130,7 +132,7 @@ impl<const N: usize> JoinSplitNotes<N> {
     }
 
     /// The extracted commitment of each output.
-    pub fn commitments(&self) -> [ExtractedNoteCommitment; N] {
+    pub fn commitments(&self) -> [ExtractedNoteCommitment; M] {
         self.outputs.each_ref().map(|note| note.commitment().into())
     }
 
@@ -233,7 +235,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(8);
         let stray = Rho::from_nf_old(Nullifier::dummy(&mut rng));
         let mut build = |version, stray: Option<Rho>| {
-            JoinSplitNotes::build(&fvk, inputs, |index, rho| {
+            JoinSplitNotes::<2>::build(&fvk, inputs, |index, rho| {
                 let (recipient, value, _) = outputs[index];
                 let rho = stray.unwrap_or(rho);
                 Ok(Note::new(recipient, value, rho, version, &mut rng))

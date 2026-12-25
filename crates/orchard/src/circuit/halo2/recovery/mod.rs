@@ -15,5 +15,3 @@ pub use ironwood_join_split::{
 pub use key_switch::authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
-#[cfg(feature = "recovery-circuit")]
-pub use key_switch::tree::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
