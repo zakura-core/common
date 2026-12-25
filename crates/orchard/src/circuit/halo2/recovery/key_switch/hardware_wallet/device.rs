@@ -4,6 +4,15 @@
 //! proves, then proves it with Hinoki's low-memory prover from [`KEY`] and [`FRAMES`].
 //! The proof is the one `KeySwitchAuthKey::prove` makes under the same randomness, so a
 //! phone checks it with `KeySwitchAuthKey::verify`.
+//!
+//! The firmware gives the prover more than a [`Device`]. When Hinoki builds without
+//! `std` for 32-bit Arm, as it does for a device, it links its two binary field
+//! multiplications from the firmware, which defines `halo2_hinoki_clmul64` and
+//! `halo2_hinoki_f128_mul` as Hinoki's `binary_field` module declares them. The prover
+//! multiplies values that depend on `sk` with them, and Hinoki expects both to take
+//! constant time. Building this crate links neither, so only the firmware's own build
+//! shows that they are defined, and only a proof that a phone verifies shows that they
+//! multiply correctly.
 
 use alloc::{format, string::String, vec, vec::Vec};
 use core::fmt;
@@ -18,9 +27,12 @@ use super::{
         KEY_DIGEST, KEY_SWITCH_AUTH_MESSAGE_BYTES, KeySwitchAuth, TRANSCRIPT_DOMAIN, instance,
         instance_refs, preimage_bits, preimages,
     },
-    KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor,
+    KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, TrapdoorSecret,
 };
-use crate::keys::{FullViewingKey, SpendingKey};
+use crate::{
+    keys::{FullViewingKey, SpendingKey},
+    note::Nullifier,
+};
 
 /// The statement's low-memory key without its binary schedule's frames, postcard then
 /// zstd. The key switch authorization tests check it against the statement and write
@@ -29,8 +41,13 @@ pub const KEY: &[u8] = include_bytes!(
     "../../../../../circuit_data/circuit_device_key_ironwood_key_switch_authorization.zst"
 );
 
-/// The BLAKE2b-256 digest of [`KEY`], which the tests write with it.
-const KEY_BYTES_DIGEST: &[u8] = include_bytes!(
+/// The byte length of [`KEY_BYTES_DIGEST`], a BLAKE2b-256 digest.
+const KEY_BYTES_DIGEST_BYTES: usize = 32;
+
+/// The BLAKE2b-256 digest of [`KEY`], which the tests write with it. Its length is in
+/// its type, so a file of another length fails to compile instead of changing how many
+/// bytes [`KeySwitchDeviceKey::decode`] compares.
+const KEY_BYTES_DIGEST: &[u8; KEY_BYTES_DIGEST_BYTES] = include_bytes!(
     "../../../../../circuit_data/circuit_device_key_digest_ironwood_key_switch_authorization"
 );
 
@@ -87,7 +104,7 @@ fn schedule_frame(index: usize, visit: &mut dyn FnMut(&[u8])) {
 /// The digest of a compressed key that [`KEY_BYTES_DIGEST`] pins.
 pub(crate) fn key_bytes_digest(zstd: &[u8]) -> blake2b_simd::Hash {
     blake2b_simd::Params::new()
-        .hash_length(KEY_BYTES_DIGEST.len())
+        .hash_length(KEY_BYTES_DIGEST_BYTES)
         .hash(zstd)
 }
 
@@ -132,6 +149,9 @@ impl KeySwitchDeviceKey {
 
     /// Synthesizes the witness that `sk`'s keys and `extra` open their commitment under
     /// `trapdoor`, signing `message`, keeping only the advice the prover reads.
+    ///
+    /// Any `extra` and `trapdoor` make a witness. A key switch takes its own from
+    /// [`Self::synthesize_for_key_switch`].
     pub fn synthesize(
         &self,
         sk: &SpendingKey,
@@ -158,6 +178,26 @@ impl KeySwitchDeviceKey {
             bits,
             advice,
         })
+    }
+
+    /// Synthesizes the witness of the key switch whose first nullifier is `first`,
+    /// signing `message`. Its `extra` is [`KeyCommitmentExtra::for_key_switch`] of
+    /// `first`, and its trapdoor is the one that `sk`'s [`TrapdoorSecret`] derives for
+    /// it. So the commitment is the one that the paired phone derives from the same
+    /// nullifier, and no other key switch shares it.
+    ///
+    /// `first` must be the nullifier that the device computes from the notes, as
+    /// [`JoinSplitNotes::nullifiers`](super::JoinSplitNotes::nullifiers) does, not one
+    /// that it is sent.
+    pub fn synthesize_for_key_switch(
+        &self,
+        sk: &SpendingKey,
+        first: &Nullifier,
+        message: &[u8; KEY_SWITCH_AUTH_MESSAGE_BYTES],
+    ) -> Result<KeySwitchWitness, String> {
+        let extra = KeyCommitmentExtra::for_key_switch(first);
+        let trapdoor = TrapdoorSecret::from_spending_key(sk).trapdoor(&extra);
+        self.synthesize(sk, &extra, &trapdoor, message)
     }
 }
 
@@ -213,7 +253,10 @@ impl KeySwitchWitness {
 
 #[cfg(all(test, feature = "recovery-circuit"))]
 mod tests {
-    use rand::{TryRng, rngs::SysRng};
+    use rand::{
+        SeedableRng, TryRng,
+        rngs::{StdRng, SysRng},
+    };
 
     use super::*;
     use crate::{
@@ -229,6 +272,9 @@ mod tests {
 
     /// The distance between the bytes of [`KEY`] that the corruption test damages.
     const CORRUPTION_STEP: usize = 4096;
+
+    /// The seed of the generator that the key switch test draws its nullifier from.
+    const NULLIFIER_SEED: u64 = 1;
 
     /// A key with one wrong bit doesn't decode, although most such keys still parse and
     /// carry the statement's digest.
@@ -288,5 +334,28 @@ mod tests {
             ..DEVICE
         };
         assert!(prove(without_randomness).is_err());
+    }
+
+    /// A key switch's proof opens the commitment that a phone derives from the same
+    /// first nullifier, with the viewing key and the trapdoor secret and without `sk`.
+    #[test]
+    fn key_switch_proves_the_commitment_a_phone_derives() {
+        let vectors = test_vectors();
+        let vector = &vectors[0];
+        let sk = SpendingKey::from_bytes(vector.sk).unwrap();
+        let first = Nullifier::dummy(&mut StdRng::seed_from_u64(NULLIFIER_SEED));
+        let key = KeySwitchDeviceKey::decode(KEY).unwrap();
+        let proof = key
+            .synthesize_for_key_switch(&sk, &first, &vector.message)
+            .and_then(|witness| witness.prove(&key, DEVICE))
+            .unwrap();
+
+        let secret = TrapdoorSecret::from_bytes(TrapdoorSecret::from_spending_key(&sk).to_bytes());
+        let extra = KeyCommitmentExtra::for_key_switch(&first);
+        let trapdoor = secret.trapdoor(&extra);
+        let commitment = KeyCommitment::derive(&FullViewingKey::from(&sk), &extra, &trapdoor);
+        let proof = KeySwitchAuthProof::from_bytes(proof);
+        let phone = KeySwitchAuthKey::new().unwrap();
+        assert!(phone.verify(&commitment, &vector.message, &proof));
     }
 }

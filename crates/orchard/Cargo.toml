@@ -163,6 +163,10 @@ name = "join_split"
 required-features = ["recovery-circuit"]
 
 [[test]]
+name = "key_switch_device"
+required-features = ["key-switch-device"]
+
+[[test]]
 name = "composition_api"
 required-features = ["circuit-composition", "test-dependencies"]
 
