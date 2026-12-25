@@ -3,6 +3,8 @@
 use crate::backend::ff::Field;
 #[cfg(feature = "test-rigidity")]
 use crate::backend::halo2_gadgets::utilities::hinoki::rigidity;
+#[cfg(feature = "test-rigidity")]
+use crate::backend::halo2_proofs::dev::VerifyFailure;
 use crate::backend::halo2_proofs::{circuit::Value, dev::MockProver, plonk::Circuit};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::keys::{FullViewingKey, Scope};
@@ -19,6 +21,8 @@ use super::super::{
         NULLIFIER_ROW, PRIMARY_COLUMN, proof::preimages::known, row_log, tree::DIGEST_BYTES,
     },
 };
+#[cfg(feature = "test-rigidity")]
+use super::ZERO_GATE;
 use super::{
     FIELDS, Instance, OrchardRecovery,
     binary::CANONICAL_BITS,
@@ -32,6 +36,18 @@ fn pallas_accepts(circuit: &OrchardRecovery, instance: &Instance) -> bool {
         .unwrap()
         .verify()
         .is_ok()
+}
+
+/// `note` with a value of zero in place of its own.
+fn without_value(note: &Note) -> Note {
+    Note::from_parts(
+        note.recipient(),
+        NoteValue::ZERO,
+        note.rho(),
+        *note.rseed(),
+        NoteVersion::V2,
+    )
+    .unwrap()
 }
 
 /// Whether Hinoki proves the witness, and the proof verifies.
@@ -98,15 +114,10 @@ fn only_an_input_with_a_value_reveals_its_nullifier() {
     let [first, second] = circuit.inputs.each_ref().map(|input| known(input.note));
     let (first, second) = (first.unwrap(), second.unwrap());
     // What the first note would reveal without its value, and the nullifier of the second.
-    let without_value = Note::from_parts(
-        first.recipient(),
-        NoteValue::ZERO,
-        first.rho(),
-        *first.rseed(),
-        NoteVersion::V2,
-    )
-    .unwrap();
-    let claims = [revealed(&without_value, &fvk), second.nullifier(&fvk)];
+    let claims = [
+        revealed(&without_value(&first), &fvk),
+        second.nullifier(&fvk),
+    ];
     for (index, claim) in claims.into_iter().enumerate() {
         let honest = core::mem::replace(&mut instance.nullifiers[index], claim);
         assert!(!pallas_accepts(&circuit, &instance), "input {index}");
@@ -114,24 +125,37 @@ fn only_an_input_with_a_value_reveals_its_nullifier() {
     }
 }
 
-/// The inverse of a value that is zero is free, so a lie about it changes nothing.
+/// A prover who lies about whether an input has a value, and follows the rules from there,
+/// reveals what an input of the other kind would. Only the gate of the bit refuses that.
 #[cfg(feature = "test-rigidity")]
 #[test]
 fn the_bit_of_an_input_without_a_value_follows_its_value() {
-    let (circuit, instance) = fixture([9, 0]);
-    let run = || MockProver::run(row_log(NOTES), &circuit, instance.to_halo2_instance()).unwrap();
-    let (_, sites) = rigidity::sites(run);
-    let lies = |site: &str| {
-        let named = sites.iter().enumerate().filter(|(_, name)| *name == site);
-        let refused = named.map(|(assignment, _)| {
-            let (prover, lie) = rigidity::lie(assignment, run);
-            assert!(lie.is_some());
-            prover.verify().is_err()
+    // The inverse of one is one. A lie flips its lowest bit, and a zero inverse sets the
+    // bit of the first input. A lie about the bit of the second clears it.
+    let (circuit, mut instance) = fixture([1, 0]);
+    let fvk = FullViewingKey::from(known(circuit.sk.as_ref()).unwrap());
+    let [first, second] = circuit.inputs.each_ref().map(|input| known(input.note));
+    let claims = [
+        revealed(&without_value(&first.unwrap()), &fvk),
+        second.unwrap().nullifier(&fvk),
+    ];
+    let lies = ["inverse of a value", "no value"].into_iter().zip(claims);
+    for (index, (site, claim)) in lies.enumerate() {
+        let honest = core::mem::replace(&mut instance.nullifiers[index], claim);
+        let run = || MockProver::run(row_log(NOTES), &circuit, instance.to_halo2_instance());
+        let (_, sites) = rigidity::sites(run);
+        let mut named = sites.iter().enumerate().filter(|(_, name)| *name == site);
+        let (assignment, _) = named.nth(index).unwrap();
+        let (prover, lie) = rigidity::lie(assignment, run);
+        assert!(lie.is_some());
+        let failures = prover.unwrap().verify().unwrap_err();
+        let only_the_gate = failures.iter().all(|failure| {
+            matches!(failure, VerifyFailure::ConstraintNotSatisfied { constraint, .. }
+                if alloc::format!("{constraint}").contains(ZERO_GATE))
         });
-        refused.collect::<alloc::vec::Vec<_>>()
-    };
-    assert_eq!(lies("no value"), [true; NOTES]);
-    assert_eq!(lies("inverse of a value"), [true, false]);
+        assert!(only_the_gate, "input {index}: {failures:?}");
+        instance.nullifiers[index] = honest;
+    }
 }
 
 /// The fixture's own notes are at positions 1 and 2, so their paths turn right only at the

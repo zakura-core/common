@@ -131,6 +131,9 @@ fn note_words(note: &Note) -> [u64; INPUT_WORDS] {
     words
 }
 
+/// The name of the gate of [`ZeroConfig`].
+const ZERO_GATE: &str = "whether a value is zero";
+
 /// The gate of whether a value is zero.
 #[derive(Clone)]
 struct ZeroConfig {
@@ -147,7 +150,7 @@ impl ZeroConfig {
         [value, inverse, is_zero]: [Column<Advice>; 3],
     ) -> Self {
         let enabled = meta.selector();
-        meta.create_gate("whether a value is zero", |meta| {
+        meta.create_gate(ZERO_GATE, |meta| {
             let enabled = meta.query_selector(enabled);
             let value = meta.query_advice(value, Rotation::cur());
             let inverse = meta.query_advice(inverse, Rotation::cur());
@@ -170,7 +173,7 @@ impl ZeroConfig {
     /// The bit that is set if `value` is zero.
     fn is_zero(&self, mut layouter: impl Layouter<Fp>, value: &Cell) -> Result<Cell, Error> {
         layouter.assign_region(
-            || "whether a value is zero",
+            || ZERO_GATE,
             |mut region| {
                 self.enabled.enable(&mut region, 0)?;
                 let value = value.copy_advice(|| "value", &mut region, self.value, 0)?;
@@ -315,7 +318,7 @@ impl InputNote {
             &blinder,
         )?;
 
-        // Nullifier integrity, for a note with a value.
+        // Nullifier integrity, for a note with a value. See the module for one without.
         let value = (**value).clone();
         let no_value = zero.is_zero(layouter.namespace(|| "no value"), &value)?;
         let psi = reduction.base_from_words(layouter.namespace(|| "psi"), &psi)?;
