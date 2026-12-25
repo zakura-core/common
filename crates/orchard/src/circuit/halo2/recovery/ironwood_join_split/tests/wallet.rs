@@ -6,25 +6,39 @@ use bonsai_reference::lite::{KeyMode, SigningKey};
 use rand::{SeedableRng, rngs::StdRng};
 
 use super::super::{
-    HardwareAuthorization, JoinSplitWitness, LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES,
+    BonsaiAuthorization, JoinSplitWitness, LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES,
 };
 use crate::{
     NoteVersion,
-    hardware_wallet::{CONTEXT, DeviceSecrets, KeyCommitment, KeyCommitmentExtra},
+    hardware_wallet::{CONTEXT, DeviceSecrets, bonsai_viewing_key},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Note, Nullifier, Rho},
-    recovery::key_switch::tree::{KeySwitchRoot, KeySwitchTree},
     value::NoteValue,
 };
 
 /// Each byte differs, so a wrong order of bytes or words fails.
 pub const SIGHASH: [u8; SIGHASH_BYTES] = *b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
-/// The values of the wallet's notes, in tree order.
-const VALUES: [u64; 2] = [9, 5];
+/// The values of the wallet's notes, in tree order. A key switch of all of them takes two
+/// JoinSplits.
+const VALUES: [u64; 12] = [9, 5, 8, 3, 7, 2, 6, 4, 11, 1, 12, 10];
 /// The signed net value that every witness here leaves.
 pub const FEE: u64 = 1;
 
-/// A wallet with two notes in a tree that also holds another wallet's note.
+/// The signature over [`SIGHASH`] of the Bonsai key that the device of `sk` derives.
+pub fn bonsai_authorization(sk: &SpendingKey) -> BonsaiAuthorization {
+    let mut secrets = DeviceSecrets::derive(sk);
+    let key = SigningKey::from_seed(
+        KeyMode::Regular,
+        &mut secrets.bonsai_secret,
+        secrets.bonsai_public_seed,
+    );
+    BonsaiAuthorization {
+        public_key: key.public_key(),
+        signature: key.sign(&SIGHASH, CONTEXT).unwrap(),
+    }
+}
+
+/// A wallet with notes in a tree that also holds another wallet's note.
 pub struct Wallet {
     pub sk: SpendingKey,
     pub fvk: FullViewingKey,
@@ -37,11 +51,25 @@ impl Wallet {
     pub fn new() -> Self {
         let mut rng = StdRng::seed_from_u64(1);
         let sk = SpendingKey::random(&mut rng);
-        let fvk = FullViewingKey::from(&sk);
+        Self::with_viewing_key(sk, FullViewingKey::from(&sk), rng)
+    }
+
+    /// A wallet at addresses that commit to its Bonsai key, and the signature of that key
+    /// over [`SIGHASH`].
+    pub fn with_bonsai_key() -> (Self, BonsaiAuthorization) {
+        let mut rng = StdRng::seed_from_u64(1);
+        let sk = SpendingKey::random(&mut rng);
+        let authorization = bonsai_authorization(&sk);
+        let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &authorization.public_key);
+        (Self::with_viewing_key(sk, fvk.unwrap(), rng), authorization)
+    }
+
+    /// A wallet whose notes are at addresses of `fvk`.
+    pub fn with_viewing_key(sk: SpendingKey, fvk: FullViewingKey, mut rng: StdRng) -> Self {
         let (_, _, other) = Note::dummy(&mut rng, None, NoteVersion::V3);
         let notes: Vec<_> = VALUES
             .into_iter()
-            .zip([Scope::External, Scope::Internal])
+            .zip([Scope::External, Scope::Internal].into_iter().cycle())
             .map(|(value, scope)| {
                 let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng));
                 Note::new(
@@ -53,8 +81,8 @@ impl Wallet {
                 )
             })
             .collect();
-        let leaves = [other, notes[0], notes[1]];
-        let tree = RecoveryTree::build(leaves.iter().map(LegacyLeaf::from)).unwrap();
+        let leaves = core::iter::once(&other).chain(&notes);
+        let tree = RecoveryTree::build(leaves.map(LegacyLeaf::from)).unwrap();
         Self {
             sk,
             fvk,
@@ -64,30 +92,6 @@ impl Wallet {
         }
     }
 
-    /// What a hardware wallet with this wallet's keys gives for [`SIGHASH`], and the root
-    /// of a tree that holds its key switch after another one.
-    pub fn hardware(&self) -> (HardwareAuthorization, KeySwitchRoot) {
-        let mut secrets = DeviceSecrets::derive(&self.sk);
-        let key = SigningKey::from_seed(
-            KeyMode::Regular,
-            &mut secrets.bonsai_secret,
-            secrets.bonsai_public_seed,
-        );
-        let public_key = key.public_key();
-        let extra = KeyCommitmentExtra::from_bytes(public_key);
-        let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
-        let commitment = KeyCommitment::derive(&self.fvk, &extra, &trapdoor);
-        let other = KeyCommitment::from_bytes([1; 64]);
-        let tree = KeySwitchTree::build([other, commitment]).unwrap();
-        let authorization = HardwareAuthorization {
-            trapdoor,
-            path: tree.path(1, &commitment).unwrap(),
-            public_key,
-            signature: key.sign(&SIGHASH, CONTEXT).unwrap(),
-        };
-        (authorization, tree.root())
-    }
-
     /// The note at `index` with its path. The other wallet's note is first in the tree.
     pub fn input(&self, index: usize) -> (Note, RecoveryPath) {
         let note = self.notes[index];
@@ -95,22 +99,30 @@ impl Wallet {
         (note, path.unwrap())
     }
 
-    /// Spends both notes, with dummies in the other inputs, into one output less the
-    /// fee and zero-value ones.
-    pub fn witness<const N: usize>(&mut self) -> JoinSplitWitness<N> {
-        let inputs = core::array::from_fn(|index| match index {
-            0 | 1 => self.input(index),
-            _ => JoinSplitWitness::<N>::dummy_input(&self.fvk, &mut self.rng),
-        });
-        self.spend(inputs, VALUES.iter().sum::<u64>() - FEE)
-            .unwrap()
+    /// Spends the first `N` notes into one output less the fee and zero-value ones.
+    pub fn witness<const N: usize, const M: usize>(&mut self) -> JoinSplitWitness<N, M> {
+        self.witness_from(0)
     }
 
-    pub fn spend<const N: usize>(
+    /// [`Self::witness`], from the note at `first` on. Dummies fill the inputs past the
+    /// wallet's last note.
+    pub fn witness_from<const N: usize, const M: usize>(
+        &mut self,
+        first: usize,
+    ) -> JoinSplitWitness<N, M> {
+        let inputs = core::array::from_fn(|index| match first + index {
+            index if index < VALUES.len() => self.input(index),
+            _ => JoinSplitWitness::<N, M>::dummy_input(&self.fvk, &mut self.rng),
+        });
+        let spent: u64 = VALUES[first..].iter().take(N).sum();
+        self.spend(inputs, spent - FEE).unwrap()
+    }
+
+    pub fn spend<const N: usize, const M: usize>(
         &mut self,
         inputs: [(Note, RecoveryPath); N],
         value: u64,
-    ) -> Result<JoinSplitWitness<N>, String> {
+    ) -> Result<JoinSplitWitness<N, M>, String> {
         let recipient = self
             .fvk
             .address(Diversifier::from_bytes([2; 11]), Scope::External);

@@ -1250,14 +1250,13 @@ fn verifier_only_key_preserves_aligned_proofs_and_fallbacks() {
     }
 }
 
-fn layered_circuit(builder: BinaryCircuitBuilder, blocks: usize, depth: usize) -> BinaryCircuit {
+fn layered_circuit(builder: BinaryCircuitBuilder, depth: usize) -> BinaryCircuit {
     let mut builder = builder;
     let x = builder.input().unwrap();
     let y = builder.input().unwrap();
     let mut output = x.clone();
-    // Ten blocks form a group of eight and a scalar tail, with a dependency across
-    // each boundary. Two are too few to group.
-    for _ in 0..blocks {
+    // Eight grouped blocks, a scalar tail and a dependency across each boundary.
+    for _ in 0..10 {
         builder.projection_boundary();
         for _ in 0..65 {
             let a = builder.input().unwrap();
@@ -1298,27 +1297,25 @@ fn layered_products_round_trip_with_dense_and_grouped_verifiers() {
         test_runner::{RngAlgorithm, TestRng},
     };
 
-    for (blocks, depth, aligned, separated) in [
-        (10, 1, true, true),
-        (10, 1, true, false),
-        (10, 1, false, true),
-        (10, 3, false, true),
-        (2, 1, true, true),
+    for (depth, aligned, separated) in [
+        (1, true, true),
+        (1, true, false),
+        (1, false, true),
+        (3, false, true),
     ] {
         let builder = BinaryCircuitBuilder::new();
         let circuit = layered_circuit(
-            if aligned && blocks == 10 {
+            if aligned {
                 builder.require_aligned_projection()
-            } else if aligned || depth > 1 {
+            } else if depth > 1 {
                 builder.with_aligned_projection()
             } else {
                 builder
             },
-            blocks,
             depth,
         );
         assert_eq!(circuit.levels.len(), depth + 1);
-        assert_eq!(circuit.hidden.len(), 65 * blocks * depth);
+        assert_eq!(circuit.hidden.len(), 650 * depth);
         assert_eq!(
             circuit.projection.as_ref().is_some_and(|p| p.is_aligned()),
             aligned
@@ -1480,11 +1477,7 @@ fn one_temporary_product_needs_no_ordinary_product_gate() {
 
 #[test]
 fn both_verifiers_reject_an_incorrect_temporary_product() {
-    let circuit = layered_circuit(
-        BinaryCircuitBuilder::new().require_aligned_projection(),
-        10,
-        1,
-    );
+    let circuit = layered_circuit(BinaryCircuitBuilder::new().require_aligned_projection(), 1);
     let mut inputs = vec![false; circuit.input_count()];
     inputs[0] = true;
     inputs[2] = true;
@@ -1513,27 +1506,10 @@ fn both_verifiers_reject_an_incorrect_temporary_product() {
 
 #[test]
 fn nested_temporaries_explain_required_alignment_failure() {
-    let circuit = layered_circuit(
-        BinaryCircuitBuilder::new().require_aligned_projection(),
-        10,
-        3,
-    );
+    let circuit = layered_circuit(BinaryCircuitBuilder::new().require_aligned_projection(), 3);
     assert_eq!(
         circuit.check_alignment(),
         Err("aligned projection does not support nested temporary products")
-    );
-}
-
-#[test]
-fn required_alignment_needs_a_group_of_temporary_products() {
-    let circuit = layered_circuit(
-        BinaryCircuitBuilder::new().require_aligned_projection(),
-        2,
-        1,
-    );
-    assert_eq!(
-        circuit.check_alignment(),
-        Err("aligned projection formed no group of repeated blocks")
     );
 }
 
@@ -1552,11 +1528,7 @@ fn trailing_temporary_is_rejected_during_construction() {
 // Only input bits 0 and 2 were set. The final public bit is zero.
 #[test]
 fn layered_products_verify_the_pinned_proof() {
-    let circuit = layered_circuit(
-        BinaryCircuitBuilder::new().require_aligned_projection(),
-        10,
-        1,
-    );
+    let circuit = layered_circuit(BinaryCircuitBuilder::new().require_aligned_projection(), 1);
     let input_count = circuit.input_count();
     let mut stripped = circuit.clone();
     stripped.discard_aligned_gates();

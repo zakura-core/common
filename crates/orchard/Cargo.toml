@@ -111,7 +111,8 @@ circuit-fixtures = ["orchard-legacy?/circuit-fixtures", "circuit"]
 # See `hardware_wallet`.
 hardware-wallet = []
 # An experimental model of the ZIP 2005 recovery circuit, the IronwoodJoinSplit
-# statement, proved with the Hinoki backend.
+# statement, proved with the Hinoki backend. The Bonsai Lite tests use
+# temporary products. The Recovery circuit itself uses the ordinary layout.
 recovery-circuit = ["dep:blake2s_simd", "backend-halo2", "circuit", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki-temporary-products", "test-dependencies"]
 # The key switch authorization prover a hardware wallet runs without `std`, with the
 # key it proves from. See `hardware_wallet::device`.

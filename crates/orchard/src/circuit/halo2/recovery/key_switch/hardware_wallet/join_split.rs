@@ -12,24 +12,28 @@ use crate::{
     value::NoteValue,
 };
 
-/// The notes of an IronwoodJoinSplit with `N` inputs and `N` outputs, whose inputs are
-/// all under one viewing key.
-pub struct JoinSplitNotes<const N: usize> {
+/// The notes of an IronwoodJoinSplit with `N` inputs and `M` outputs, whose inputs are
+/// all under one viewing key. Each output takes its `rho` from an input of its own, so
+/// more outputs than inputs fail to compile.
+pub struct JoinSplitNotes<const N: usize, const M: usize = N> {
     pub(crate) inputs: [(Note, Scope); N],
     nullifiers: [Nullifier; N],
-    outputs: [Note; N],
+    outputs: [Note; M],
     value_balance: i64,
 }
 
-impl<const N: usize> fmt::Debug for JoinSplitNotes<N> {
+impl<const N: usize, const M: usize> fmt::Debug for JoinSplitNotes<N, M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JoinSplitNotes").finish_non_exhaustive()
     }
 }
 
-impl<const N: usize> JoinSplitNotes<N> {
+impl<const N: usize, const M: usize> JoinSplitNotes<N, M> {
     /// Rebuilds the JoinSplit that spends `inputs`, each an Ironwood note of `fvk`, into
-    /// a note for each recipient, value and `rseed` of `outputs`.
+    /// a note for each recipient, value and `rseed` of `outputs`. Output `i` takes the
+    /// nullifier of input `i` as its `rho`, so give both in the order of the
+    /// transaction. A note in two inputs is refused, since no proof is accepted with a
+    /// repeated nullifier.
     ///
     /// A hardware wallet gets these notes from a phone that it doesn't trust, and
     /// rebuilds them under its own `fvk`. They are the ones that a JoinSplit of the
@@ -38,6 +42,11 @@ impl<const N: usize> JoinSplitNotes<N> {
     /// check that for every JoinSplit, and that no nullifier repeats in the
     /// transaction.
     ///
+    /// No proof is made or checked here. A JoinSplit with those values spends and
+    /// creates these notes if its proof is valid, which a node checks and the device
+    /// doesn't. A node refuses a transaction whose proof is not valid, so approving one
+    /// moves nothing.
+    ///
     /// This covers nothing else in the transaction. The device must also account for
     /// the total value balance as the fee, check every other field, and compute the
     /// `SigHash` itself. It can't tell whether an input is on the chain. The JoinSplit's
@@ -45,25 +54,33 @@ impl<const N: usize> JoinSplitNotes<N> {
     pub fn new(
         fvk: &FullViewingKey,
         inputs: [Note; N],
-        outputs: [(Address, NoteValue, [u8; 32]); N],
+        outputs: [(Address, NoteValue, [u8; 32]); M],
     ) -> Result<Self, &'static str> {
-        Self::build(fvk, inputs, |index, rho| {
+        let notes = Self::build(fvk, inputs, |index, rho| {
             let (recipient, value, rseed) = outputs[index];
             Option::from(RandomSeed::from_bytes(rseed, &rho))
                 .and_then(|rseed| {
                     Note::from_parts(recipient, value, rho, rseed, NoteVersion::V3).into()
                 })
                 .ok_or("an output's rseed gives no valid note")
-        })
+        })?;
+        let nullifiers = &notes.nullifiers;
+        if (1..N).any(|index| nullifiers[..index].contains(&nullifiers[index])) {
+            return Err("a note is in two inputs");
+        }
+        Ok(notes)
     }
 
     /// Spends `inputs` into the notes that `output` makes, once every input is checked.
-    /// Output `i` takes the nullifier of input `i` as its `rho`.
+    /// Output `i` must be an Ironwood note whose `rho` is the nullifier of input `i`,
+    /// which `output` gets. Unlike [`Self::new`], this takes a note in two inputs, which
+    /// proving refuses.
     pub(crate) fn build(
         fvk: &FullViewingKey,
         inputs: [Note; N],
         mut output: impl FnMut(usize, Rho) -> Result<Note, &'static str>,
     ) -> Result<Self, &'static str> {
+        const { assert!(M <= N, "each output needs an input of its own") };
         let ivks = [Scope::External, Scope::Internal].map(|scope| (scope, fvk.to_ivk(scope)));
         let mut scoped = Vec::with_capacity(N);
         for note in inputs {
@@ -80,11 +97,16 @@ impl<const N: usize> JoinSplitNotes<N> {
         let inputs: [_; N] = scoped.try_into().expect("one per input");
 
         let nullifiers = inputs.map(|(note, _)| note.nullifier(fvk));
-        let mut outputs = Vec::with_capacity(N);
-        for (index, nullifier) in nullifiers.into_iter().enumerate() {
-            outputs.push(output(index, Rho::from_nf_old(nullifier))?);
+        let mut outputs = Vec::with_capacity(M);
+        for (index, nullifier) in nullifiers.into_iter().take(M).enumerate() {
+            let rho = Rho::from_nf_old(nullifier);
+            let note = output(index, rho)?;
+            if note.version() != NoteVersion::V3 || note.rho() != rho {
+                return Err("an output note is not an Ironwood note with its input's nullifier");
+            }
+            outputs.push(note);
         }
-        let outputs: [Note; N] = outputs.try_into().expect("one per input");
+        let outputs: [Note; M] = outputs.try_into().expect("an input for each output");
 
         let total = |notes: &mut dyn Iterator<Item = &Note>| -> i128 {
             notes.map(|note| i128::from(note.value().inner())).sum()
@@ -100,7 +122,7 @@ impl<const N: usize> JoinSplitNotes<N> {
     }
 
     /// The notes that the JoinSplit creates.
-    pub fn outputs(&self) -> &[Note; N] {
+    pub fn outputs(&self) -> &[Note; M] {
         &self.outputs
     }
 
@@ -110,7 +132,7 @@ impl<const N: usize> JoinSplitNotes<N> {
     }
 
     /// The extracted commitment of each output.
-    pub fn commitments(&self) -> [ExtractedNoteCommitment; N] {
+    pub fn commitments(&self) -> [ExtractedNoteCommitment; M] {
         self.outputs.each_ref().map(|note| note.commitment().into())
     }
 
@@ -204,5 +226,23 @@ mod tests {
         assert!(JoinSplitNotes::new(&stranger, inputs, outputs).is_err());
         assert!(JoinSplitNotes::new(&fvk, old, outputs).is_err());
         assert!(JoinSplitNotes::new(&fvk, inputs, huge).is_err());
+        assert!(JoinSplitNotes::new(&fvk, [inputs[0]; 2], outputs).is_err());
+    }
+
+    #[test]
+    fn rejects_an_output_that_is_not_its_inputs_ironwood_note() {
+        let (fvk, inputs, outputs) = payment(NoteVersion::V3);
+        let mut rng = StdRng::seed_from_u64(8);
+        let stray = Rho::from_nf_old(Nullifier::dummy(&mut rng));
+        let mut build = |version, stray: Option<Rho>| {
+            JoinSplitNotes::<2>::build(&fvk, inputs, |index, rho| {
+                let (recipient, value, _) = outputs[index];
+                let rho = stray.unwrap_or(rho);
+                Ok(Note::new(recipient, value, rho, version, &mut rng))
+            })
+        };
+        assert!(build(NoteVersion::V3, None).is_ok());
+        assert!(build(NoteVersion::V2, None).is_err());
+        assert!(build(NoteVersion::V3, Some(stray)).is_err());
     }
 }
