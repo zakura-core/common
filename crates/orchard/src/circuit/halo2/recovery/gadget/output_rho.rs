@@ -56,12 +56,15 @@ pub(crate) fn output_rho(pool: Pool, nullifier: &[u8; FIELD_BYTES]) -> Option<Rh
     Rho::from_bytes(&rho.to_repr()).into_option()
 }
 
-/// [`integer`] over binary wires, from the bits of the nullifier.
+/// [`integer`] over binary wires, from the 256 bits of the nullifier.
 pub(crate) fn binary_integer(
     circuit: &mut BinaryCircuitBuilder,
     pool: Pool,
     nullifier: &[BinaryWire],
 ) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
+    if nullifier.len() != FIELD_BYTES * BYTE_BITS {
+        return Err("a nullifier has 256 bits");
+    }
     let mut message = constants(pool.name().as_bytes());
     message.resize(POOL_BYTES * BYTE_BITS, BinaryWire::constant(false));
     message.extend_from_slice(nullifier);
@@ -96,5 +99,12 @@ mod tests {
             integer(Pool::Orchard, &nullifier),
             integers(DOMAIN, CURVE_ID, &message).unwrap()[0]
         );
+    }
+
+    #[test]
+    fn the_binary_hash_takes_a_whole_nullifier() {
+        let mut circuit = BinaryCircuitBuilder::new();
+        let short = vec![BinaryWire::constant(false); (FIELD_BYTES - 1) * BYTE_BITS];
+        assert!(binary_integer(&mut circuit, Pool::Orchard, &short).is_err());
     }
 }
