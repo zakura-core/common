@@ -10,6 +10,54 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.5] - 2026-12-25
+
+### Added
+
+- Added, behind the `unstable-hinoki` feature, Hinoki gadgets for ChaCha20 and
+  the Pasta curves' `hash_to_field`, and a chip for the simplified SWU map to
+  Pallas and to the x-coordinates of its quadratic twist
+  ([#1007](https://github.com/zakura-core/common/pull/1007)).
+- Added BLAKE2s-256 recovery tree gadgets behind `unstable-hinoki`.
+  Pass a `TreeDomain` to `hash_256s_leaf_at` or `hash_256s_node_at` to
+  select the pool and layer. Nodes can omit the right child
+  ([#1008](https://github.com/zakura-core/common/pull/1008),
+  [#1023](https://github.com/zakura-core/common/pull/1023),
+  [#1047](https://github.com/zakura-core/common/pull/1047)).
+- Added Hinoki gadgets for complete twisted Edwards curves over a field other
+  than the Pallas base field, such as Jubjub (`edwards`)
+  ([#1011](https://github.com/zakura-core/common/pull/1011)).
+- Added temporary carries and reusable BLAKE2s and BLAKE2b prefixes behind
+  `unstable-hinoki-temporary-products` ([#1033](https://github.com/zakura-core/common/pull/1033)).
+- Added a way to reuse the message wires from a captured BLAKE2b binding
+  ([#957](https://github.com/zakura-core/common/pull/957)).
+- Added a default `std` feature. Without it the gadgets build on `core` and
+  `alloc` ([#959](https://github.com/zakura-core/common/pull/959)).
+- Added `blake2b::message_bits` behind `unstable-hinoki`, so a prover without
+  `std` can order BLAKE2b's input bits. `blake2b::binary::message_bits`
+  still re-exports it
+  ([#959](https://github.com/zakura-core/common/pull/959)).
+- Added `utilities::reduction::ReductionConfig::require_canonical_words`, which
+  checks that range-checked words encode an integer below a field's modulus
+  ([#979](https://github.com/zakura-core/common/pull/979)).
+- Added personalized BLAKE2b-288 hashing for binary circuits
+  ([#983](https://github.com/zakura-core/common/pull/983)).
+- Added reusable BLAKE2b block prefixes and an optional aligned layout for
+  hashing multiple messages with the same prefix
+  ([#992](https://github.com/zakura-core/common/pull/992)).
+- Added an option to constrain varying personalization bits before the
+  BLAKE2s-256 rounds ([#993](https://github.com/zakura-core/common/pull/993)).
+
+### Changed
+
+- Replaced the experimental `hash_256s_with_shared_rounds` helper.
+  Use `hash_256s` for ordinary messages and `hash_256s_node_at` for tree
+  nodes. Ordinary messages still use a zero salt ([#1024](https://github.com/zakura-core/common/pull/1024),
+  [#1047](https://github.com/zakura-core/common/pull/1047)).
+- Without `std`, fixed-base multiplication rebuilds its window tables on each
+  call instead of caching them
+  ([#959](https://github.com/zakura-core/common/pull/959)).
+
 ## [8.0.0-alpha.4] - 2026-12-23
 
 ### Added
