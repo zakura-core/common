@@ -255,9 +255,10 @@ impl<const N: usize> JoinSplitWitness<N> {
 /// - check that no nullifier is already spent or appears anywhere else in the
 ///   transaction;
 /// - charge the value balance to the transaction and to the total of the pool, and check
-///   that it is in the range that the transaction format allows. A positive balance leaves the pool, and a negative
-///   one enters it. The proof accepts any balance that matches the notes, even when no
-///   input has value, so ignoring the balance would let anyone create value;
+///   that it is in the range that the transaction format allows. A positive balance
+///   leaves the pool, and a negative one enters it. The proof accepts any balance that
+///   matches the notes, even when no input has value, so ignoring the balance would let
+///   anyone create value;
 /// - compute the digest from the transaction itself, never take it from the sender. The
 ///   digest must cover this statement and the ciphertexts of the outputs. The proof does
 ///   not check the ciphertexts, so anyone could replace one that the digest leaves out.
