@@ -8,8 +8,7 @@
 #![allow(unsafe_code)]
 
 use core::arch::aarch64::{
-    uint32x4_t, vaddq_u32, vclzq_u32, vdupq_n_u32, veorq_u32, vgetq_lane_u32, vmaxvq_u32,
-    vreinterpretq_u16_u32, vreinterpretq_u32_u16, vrev32q_u16, vsetq_lane_u32, vshlq_n_u32,
+    uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u32, vgetq_lane_u32, vsetq_lane_u32, vshlq_n_u32,
     vsriq_n_u32,
 };
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -62,8 +61,8 @@ fn mix(v: &mut [Word; 16], [a, b, c, d]: [usize; 4], x: Word, y: Word) {
     // SAFETY: the module requires the NEON target feature.
     unsafe {
         v[a] = vaddq_u32(vaddq_u32(v[a], v[b]), x);
-        // Swapping the halves of each word rotates it by sixteen bits.
-        v[d] = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(veorq_u32(v[d], v[a]))));
+        let t = veorq_u32(v[d], v[a]);
+        v[d] = vsriq_n_u32::<16>(vshlq_n_u32::<16>(t), t);
         v[c] = vaddq_u32(v[c], v[d]);
         let t = veorq_u32(v[b], v[c]);
         v[b] = vsriq_n_u32::<12>(vshlq_n_u32::<20>(t), t);
@@ -235,12 +234,9 @@ impl Work {
             {
                 return None;
             }
-            let hash = self.batch(base)[word];
-            // Most groups hold no valid nonce. Test all four lanes at once.
-            // SAFETY: the module requires the NEON target feature.
-            if unsafe { vmaxvq_u32(vclzq_u32(hash)) } >= bits {
-                let lane = lanes(hash).iter().position(|x| x.leading_zeros() >= bits);
-                return lane.map(|i| base + i as u64);
+            let hash = lanes(self.batch(base)[word]);
+            if let Some(i) = hash.iter().position(|x| x.leading_zeros() >= bits) {
+                return Some(base + i as u64);
             }
             if base == last {
                 return None;
