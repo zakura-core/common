@@ -9,13 +9,15 @@ use core::array;
 
 use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
-    CapturedHash, hash_256s_node_at, message_bits,
+    CapturedHash, TreeDomain, hash_256s_node_at, message_bits,
 };
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
     FIELD_BYTES, Fp,
-    tree::{DEPTH, DIGEST_BYTES, LEAF_LAYER, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath, domain},
+    tree::{
+        DEPTH, DIGEST_BYTES, LEAF_LAYER, PERSONALIZATION, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath,
+    },
 };
 use super::layout::LEAF_FIELDS;
 
@@ -214,6 +216,10 @@ impl Builder {
         let mut position = self.input_word();
         // A leaf always hashes both 32-byte fields in the same layout as a full node.
         let (cmx, rho) = leaf.split_at(FIELD_BITS);
+        let domain = |layer| TreeDomain {
+            personalization: PERSONALIZATION,
+            layer,
+        };
         let mut digest = hash_256s_node_at(
             &mut self.circuit,
             domain(LEAF_LAYER),

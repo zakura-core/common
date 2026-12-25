@@ -15,8 +15,8 @@ use crate::{NoteVersion, note::testing::arb_note, value::NoteValue};
 use super::super::{
     FIELD_BYTES, Fp, RootConfig, assign_free_advice,
     tree::{
-        DEPTH, DIGEST_BYTES, Digest, LegacyLeaf, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryAnchor,
-        RecoveryPath, RecoveryTree,
+        DEPTH, DIGEST_BYTES, Digest, LEAF_LAYER, LegacyLeaf, PERSONALIZATION, ROOT_LIMB_BYTES,
+        ROOT_LIMBS, RecoveryAnchor, RecoveryPath, RecoveryTree,
     },
 };
 
@@ -132,16 +132,17 @@ proptest! {
         // Rebuild the path directly from its wire encoding, independently of the
         // native helpers.
         let pos = circuit.path.position;
-        let tag = |layer, start: u32| {
-            let [a,b,c,d] = start.to_le_bytes();
-            [b'I',b'R',b'W',layer,a,b,c,d]
+        let params = |layer: u8, start: u32| {
+            let address = u64::from(layer) | (u64::from(start) << u32::BITS);
+            let mut params = blake2s_simd::Params::new();
+            params.personal(&PERSONALIZATION).salt(&address.to_le_bytes());
+            params
         };
-        let mut expected = blake2s_simd::Params::new()
-            .personal(&tag(0xff, pos)).hash(&circuit.path.leaf);
+        let mut expected = params(LEAF_LAYER, pos).hash(&circuit.path.leaf);
         for (level, sibling) in circuit.path.siblings.iter().enumerate() {
             let width = 1u64 << (level + 1);
             let start = (u64::from(pos) / width * width) as u32;
-            let mut hasher = blake2s_simd::Params::new().personal(&tag(level as u8, start)).to_state();
+            let mut hasher = params(level as u8, start).to_state();
             let sibling = sibling.as_ref().unwrap();
             if pos >> level & 1 == 0 {
                 hasher.update(expected.as_bytes()).update(sibling);

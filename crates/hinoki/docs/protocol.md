@@ -137,11 +137,12 @@ rejects sums above the cap.
 The application supplies binary gates and binds bit intervals to Halo 2 cells
 at key generation. The Pallas circuit recomputes the note commitment coordinate
 `cmx` and uses the note's `rho`. The binary circuit hashes `cmx || rho` and
-follows the supplied BLAKE2s-256 Merkle path. The recovery tree uses the BLAKE2s
-personalization field. Its eight bytes are ASCII `IRW` (Ironwood), a layer
-byte, and the little-endian 32-bit position of the leftmost leaf under the
-node. A leaf uses layer `0xff` and its own position. Parents use layers 0
-through 31 from bottom to top. At layer $l$ the circuit clears the low
+follows the supplied BLAKE2s-256 Merkle path. Recovery trees personalize BLAKE2s
+with an eight-byte pool tag, `ZcashIRW` for Ironwood and `ZcashORC` for Orchard.
+The deterministic salt is `LE32(layer) || LE32(position)`, where the position is the index of
+the leftmost leaf under the node, counting dummy outputs. A leaf uses
+layer 255 and its own position. Parents use layers 0 through 31 from
+bottom to top. At layer $l$ the circuit clears the low
 $l+1$ bits of the same position used for routing.
 
 The tree fills from the left. A parent hashes the left digest alone (32 bytes)
