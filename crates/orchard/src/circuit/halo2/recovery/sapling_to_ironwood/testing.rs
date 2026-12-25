@@ -17,31 +17,20 @@ use zip32::ChildIndex;
 
 use crate::backend::ff::PrimeField;
 use crate::backend::group::Curve;
-use crate::{
-    Note, NoteVersion,
-    builder::testing::arb_spendable_note,
-    hardware_wallet::KEY_BYTES,
-    note::{ExtractedNoteCommitment, RandomSeed},
-    value::{NoteValue, ValueSum},
-};
+use crate::{hardware_wallet::KEY_BYTES, value::ValueSum};
 use hinoki::HinokiProof;
-use proptest::{
-    strategy::{Strategy, ValueTree},
-    test_runner::{Config, RngAlgorithm, TestRng, TestRunner},
-};
 
 use super::super::{
     gadget::{
         NOTES,
         static_tree::{CIPHERTEXT_BYTES, Pool, StaticLeaf, StaticTree},
     },
-    ironwood_join_split::{FIELD_BYTES, OutputNote, SIGHASH_BYTES, tree::RecoveryAnchor},
+    ironwood_join_split::{SIGHASH_BYTES, tree::RecoveryAnchor},
 };
 use super::native::{AFTER_ZIP_212, BEFORE_ZIP_212, DIVERSIFIER_BYTES, InputNote, SpendAuthority};
-use super::{Instance, SaplingToIronwood, output_rho, proof::SaplingRecoveryKey};
+use super::{Instance, SaplingToIronwood, proof::SaplingRecoveryKey};
 
 pub(super) const FIXTURE_INPUTS: [u64; NOTES] = [9, 5];
-pub(super) const FIXTURE_OUTPUTS: [u64; NOTES] = [7, 6];
 /// The index of the child whose notes the fixture recovers.
 const CHILD: u32 = 5;
 const HARDENED: u32 = 1 << 31;
@@ -119,6 +108,7 @@ fn send((address, nk): (PaymentAddress, SubgroupPoint), value: u64, rseed: Rseed
     let ciphertext = encryption.encrypt_note_plaintext();
     let leaf = StaticLeaf {
         cmx: note.cmu().to_bytes(),
+        rho: None,
         epk: SaplingDomain::epk_bytes(encryption.epk()).0,
         ciphertext: ciphertext[..CIPHERTEXT_BYTES].try_into().unwrap(),
     };
@@ -139,7 +129,7 @@ pub(super) fn sent(keys: &Keys, values: [u64; NOTES]) -> [Sent; NOTES] {
     ]
 }
 
-/// The private inputs that recover `sent` at the leaf at `position` of `tree`.
+/// The private inputs that spend `sent` at the leaf at `position` of `tree`.
 fn input(sent: &Sent, tree: &StaticTree, position: u32) -> InputNote {
     let (lead_byte, rseed) = match sent.note.rseed() {
         Rseed::BeforeZip212(rcm) => (BEFORE_ZIP_212, rcm.to_repr()),
@@ -157,22 +147,18 @@ fn input(sent: &Sent, tree: &StaticTree, position: u32) -> InputNote {
     }
 }
 
-/// Recover two Sapling notes with the given values under the keys of a ZIP 32 child, one
+/// Spend two Sapling notes with the given values under the keys of a ZIP 32 child, one
 /// at its internal address, from a tree with a third note before them.
-pub(super) fn fixture(
-    inputs: [u64; NOTES],
-    outputs: [u64; NOTES],
-) -> (SaplingToIronwood, Instance) {
-    fixture_with(child_keys(), inputs, outputs, |_| {}, |_| {})
+pub(super) fn fixture(inputs: [u64; NOTES]) -> (SaplingToIronwood, Instance) {
+    fixture_with(child_keys(), inputs, |_| {}, |_| {})
 }
 
-/// A recovery as [`fixture`] builds it, under `keys`. After the notes were sent,
+/// A statement as [`fixture`] builds it, under `keys`. After the notes were sent,
 /// `change_leaves` changes the leaves of the tree, and `change_inputs` what the prover
 /// claims of the notes.
 pub(super) fn fixture_with(
     keys: Keys,
     inputs: [u64; NOTES],
-    outputs: [u64; NOTES],
     change_leaves: impl FnOnce(&mut [StaticLeaf; NOTES + 1]),
     change_inputs: impl FnOnce(&mut [InputNote; NOTES]),
 ) -> (SaplingToIronwood, Instance) {
@@ -191,49 +177,19 @@ pub(super) fn fixture_with(
         .each_ref()
         .map(|input| input.open(&ak).unwrap().nullifier);
     let balance = inputs.iter().map(|input| input.value).sum::<u64>() as i64;
-    let pre_quantum = matches!(keys.authority, SpendAuthority::Underived(_));
-    let (circuit, commitments) = recover(keys.authority, inputs, nullifiers, outputs);
     let instance = Instance {
         anchor: RecoveryAnchor { root: tree.root() },
         nullifiers,
-        commitments,
-        pre_quantum,
+        pre_quantum: matches!(keys.authority, SpendAuthority::Underived(_)),
         sighash: [0x5a; SIGHASH_BYTES],
         sapling_balance: ValueSum::from_raw(balance),
-        ironwood_balance: ValueSum::from_raw(-(outputs.iter().sum::<u64>() as i64)),
     };
+    let circuit =
+        SaplingToIronwood::new(keys.authority, inputs).expect("the statement holds for the inputs");
     (circuit, instance)
 }
 
-/// The circuit that recovers `inputs` into Ironwood notes with the values `outputs`, and
-/// the commitments of those notes. Each takes its `rho` from one of `nullifiers`.
-pub(super) fn recover(
-    authority: SpendAuthority,
-    inputs: [InputNote; NOTES],
-    nullifiers: [[u8; FIELD_BYTES]; NOTES],
-    outputs: [u64; NOTES],
-) -> (SaplingToIronwood, [ExtractedNoteCommitment; NOTES]) {
-    let mut runner = TestRunner::new_with_rng(
-        Config::default(),
-        TestRng::deterministic_rng(RngAlgorithm::ChaCha),
-    );
-    let outputs: [Note; NOTES] = core::array::from_fn(|index| {
-        let (_, note, _, _) =
-            arb_spendable_note(NoteValue::from_raw(outputs[index]), NoteVersion::V3)
-                .new_tree(&mut runner)
-                .unwrap()
-                .current();
-        let rho = output_rho(&nullifiers[index]).unwrap();
-        let rseed = RandomSeed::from_bytes(*note.rseed().as_bytes(), &rho).unwrap();
-        Note::from_parts(note.recipient(), note.value(), rho, rseed, NoteVersion::V3).unwrap()
-    });
-    let circuit =
-        SaplingToIronwood::new(authority, inputs, outputs.each_ref().map(OutputNote::known))
-            .expect("the statement holds for the inputs");
-    (circuit, outputs.map(|note| note.commitment().into()))
-}
-
-/// A two-input, two-output recovery from Sapling and its compiled key.
+/// A two-input spend from Sapling and its compiled key.
 pub struct SaplingRecoveryBenchmarkFixture {
     circuit: SaplingToIronwood,
     instance: Instance,
@@ -250,7 +206,7 @@ impl fmt::Debug for SaplingRecoveryBenchmarkFixture {
 impl SaplingRecoveryBenchmarkFixture {
     /// Prepare the compiled key and the witness.
     pub fn build() -> Self {
-        let (circuit, instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+        let (circuit, instance) = fixture(FIXTURE_INPUTS);
         let key = SaplingRecoveryKey::from_circuit(&circuit).expect("compile SaplingToIronwood");
         Self {
             circuit,

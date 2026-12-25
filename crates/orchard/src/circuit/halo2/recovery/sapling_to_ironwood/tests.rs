@@ -27,8 +27,8 @@ use super::{
     native::SpendAuthority,
     proof::SaplingRecoveryKey,
     testing::{
-        FIXTURE_INPUTS, FIXTURE_OUTPUTS, child_keys, fixture, fixture_with, parent, recipient,
-        recover, sent, spending_key_keys,
+        FIXTURE_INPUTS, child_keys, fixture, fixture_with, parent, recipient, sent,
+        spending_key_keys,
     },
 };
 
@@ -73,7 +73,7 @@ fn proves_with_bits(
 /// `site`, in the order that `rigidity` counts.
 #[cfg(feature = "test-rigidity")]
 fn pallas_refuses_a_lie(site: &str, nth: usize) -> bool {
-    let (circuit, instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let (circuit, instance) = fixture(FIXTURE_INPUTS);
     let run = || MockProver::run(row_log(NOTES), &circuit, instance.to_halo2_instance()).unwrap();
     let (_, sites) = rigidity::sites(run);
     let named = sites.iter().enumerate().filter(|(_, name)| *name == site);
@@ -91,7 +91,7 @@ fn the_model_derives_what_sapling_derives() {
     let fvk = child.to_diversifiable_full_viewing_key();
     assert_eq!(ak.to_bytes(), fvk.fvk().vk.ak.to_bytes());
 
-    let (circuit, instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let (circuit, instance) = fixture(FIXTURE_INPUTS);
     for (index, sent) in sent(&keys, FIXTURE_INPUTS).iter().enumerate() {
         let (input, opened) = known(circuit.inputs[index].as_ref()).unwrap();
         assert_eq!(opened.cm.get_u().to_repr(), sent.note.cmu().to_bytes());
@@ -111,7 +111,7 @@ fn the_model_derives_what_sapling_derives() {
 
 #[test]
 fn recovers_sapling_notes_under_a_zip_32_child() {
-    let (circuit, instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let (circuit, instance) = fixture(FIXTURE_INPUTS);
     MockProver::run(row_log(NOTES), &circuit, instance.to_halo2_instance())
         .unwrap()
         .assert_satisfied();
@@ -140,7 +140,6 @@ fn the_verifier_refuses_one_note_in_both_slots() {
     let (circuit, instance) = fixture_with(
         child_keys(),
         FIXTURE_INPUTS,
-        FIXTURE_OUTPUTS,
         |_| {},
         |[first, second]| *second = first.clone(),
     );
@@ -161,13 +160,7 @@ fn the_verifier_refuses_one_note_in_both_slots() {
 
 #[test]
 fn recovers_sapling_notes_under_a_spending_key() {
-    let (circuit, instance) = fixture_with(
-        spending_key_keys(),
-        FIXTURE_INPUTS,
-        FIXTURE_OUTPUTS,
-        |_| {},
-        |_| {},
-    );
+    let (circuit, instance) = fixture_with(spending_key_keys(), FIXTURE_INPUTS, |_| {}, |_| {});
     let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
     assert!(proves_with(&key, &circuit, &instance));
 
@@ -199,8 +192,7 @@ fn only_a_pre_quantum_statement_takes_a_key_without_its_derivation() {
     // The holder of an exported key has the child's `ask`, and not its parent's key.
     let mut keys = child_keys();
     keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
-    let (mut circuit, mut instance) =
-        fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
+    let (mut circuit, mut instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
     assert!(instance.pre_quantum);
     let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
     let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
@@ -224,13 +216,13 @@ fn a_spend_authorizing_key_of_zero_has_no_proof() {
     let mut keys = child_keys();
     keys.authority = SpendAuthority::Underived(Fr::ZERO);
     let ak = keys.authority.ak();
-    let (honest, _) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let (honest, _) = fixture(FIXTURE_INPUTS);
     for ((address, _), input) in keys.recipients.iter_mut().zip(&honest.inputs) {
         let (input, _) = known(input.as_ref()).unwrap();
         let ivk = SaplingIvk(input.open(&ak).unwrap().ivk);
         *address = ivk.to_payment_address(*address.diversifier()).unwrap();
     }
-    let (circuit, instance) = fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
+    let (circuit, instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
     assert!(instance.pre_quantum);
     assert!(!pallas_accepts(&circuit, &instance));
     assert!(!proves(&circuit, &instance));
@@ -243,8 +235,7 @@ fn the_public_flag_is_the_bit_that_selects_the_key() {
     // in which the two differ. First, a key as it is without the flag.
     let mut keys = child_keys();
     keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
-    let (mut circuit, mut instance) =
-        fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
+    let (mut circuit, mut instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
     let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
     assert!(proves_with(&key, &circuit, &instance));
     instance.pre_quantum = false;
@@ -255,7 +246,7 @@ fn the_public_flag_is_the_bit_that_selects_the_key() {
     assert!(!proves_with_bits(&key, &circuit, &instance, &bits));
 
     // Then a derived key with the flag.
-    let (mut circuit, mut instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let (mut circuit, mut instance) = fixture(FIXTURE_INPUTS);
     assert!(proves_with(&key, &circuit, &instance));
     instance.pre_quantum = true;
     circuit.pre_quantum = Value::known(true);
@@ -273,24 +264,23 @@ fn a_note_of_another_key_has_no_proof() {
         unreachable!()
     };
     *index += 1;
-    let (circuit, instance) = fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
+    let (circuit, instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
     assert!(pallas_accepts(&circuit, &instance));
     assert!(!proves(&circuit, &instance));
 }
 
 #[test]
-fn each_balance_is_the_total_of_its_pool() {
-    let (circuit, mut instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+fn the_balance_is_the_total_of_the_inputs() {
+    let (circuit, mut instance) = fixture(FIXTURE_INPUTS);
     let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
-    for outputs in [[7, 7], [14, 0], [0, 0]] {
-        let (circuit, instance) = fixture(FIXTURE_INPUTS, outputs);
-        assert!(proves_with(&key, &circuit, &instance), "{outputs:?}");
-    }
-    // The last pair is wrong in both pools, but its net is the true one.
-    for balances in [(15, -13), (13, -13), (14, -14), (14, -12), (15, -14)] {
-        instance.sapling_balance = ValueSum::from_raw(balances.0);
-        instance.ironwood_balance = ValueSum::from_raw(balances.1);
-        assert!(!proves_with(&key, &circuit, &instance), "{balances:?}");
+    let total = FIXTURE_INPUTS.iter().sum::<u64>() as i64;
+    for (balance, accepted) in [(total, true), (total + 1, false), (total - 1, false)] {
+        instance.sapling_balance = ValueSum::from_raw(balance);
+        assert_eq!(
+            proves_with(&key, &circuit, &instance),
+            accepted,
+            "{balance}"
+        );
     }
 }
 
@@ -300,7 +290,6 @@ fn only_a_zero_value_input_can_omit_membership() {
         let (circuit, instance) = fixture_with(
             child_keys(),
             values,
-            FIXTURE_OUTPUTS,
             |_| {},
             |inputs| inputs[1].path.siblings[1].as_mut().unwrap()[0] ^= 1,
         );
@@ -318,10 +307,9 @@ fn an_input_without_a_value_has_no_sapling_nullifier() {
     keys.recipients[1] = recipient(&FullViewingKey::from_expanded_spending_key(&expsk).vk);
     let values = [FIXTURE_INPUTS[0], 0];
     let [_, note] = sent(&keys, values);
-    let (circuit, mut instance) = fixture_with(
+    let (mut circuit, mut instance) = fixture_with(
         keys,
         values,
-        FIXTURE_OUTPUTS,
         |_| {},
         |inputs| inputs[1].path.siblings[1].as_mut().unwrap()[0] ^= 1,
     );
@@ -329,26 +317,14 @@ fn an_input_without_a_value_has_no_sapling_nullifier() {
     assert!(proves_with(&key, &circuit, &instance));
 
     // Under `PRF^nfSapling`, its nullifier would be the one that Sapling gives the note
-    // under the other key. The prover claims that one, and the output that goes with it.
-    let inputs = circuit
-        .inputs
-        .each_ref()
-        .map(|input| known(input.as_ref()).unwrap().0.clone());
-    let mut opened = known(circuit.inputs[1].as_ref()).unwrap().1.clone();
-    let position = u64::from(inputs[1].path.position);
+    // under the other key. The prover claims that one.
+    let (input, mut opened) = known(circuit.inputs[1].as_ref()).unwrap().clone();
+    let position = u64::from(input.path.position);
     let sapling = note.note.nf(&NullifierDerivingKey(note.nk), position).0;
     assert_ne!(opened.nullifier, sapling);
     opened.nullifier = sapling;
     instance.nullifiers[1] = sapling;
-    let authority = child_keys().authority;
-    let (mut circuit, commitments) = recover(
-        authority,
-        inputs.clone(),
-        instance.nullifiers,
-        FIXTURE_OUTPUTS,
-    );
-    circuit.inputs[1] = Value::known((inputs[1].clone(), opened));
-    instance.commitments = commitments;
+    circuit.inputs[1] = Value::known((input, opened));
     assert!(pallas_accepts(&circuit, &instance));
     assert!(!proves_with(&key, &circuit, &instance));
 }
@@ -363,13 +339,7 @@ fn a_leaf_must_hold_the_commitment_and_ciphertext_of_its_note() {
     for (index, change) in changes.into_iter().enumerate() {
         // The path still computes the public anchor from the changed leaf, so only the
         // binary relation can tell that the leaf is not the note's.
-        let (circuit, instance) = fixture_with(
-            child_keys(),
-            FIXTURE_INPUTS,
-            FIXTURE_OUTPUTS,
-            change,
-            |_| {},
-        );
+        let (circuit, instance) = fixture_with(child_keys(), FIXTURE_INPUTS, change, |_| {});
         assert!(pallas_accepts(&circuit, &instance));
         assert!(!proves(&circuit, &instance), "change {index}");
     }
@@ -384,7 +354,6 @@ fn a_commitment_cannot_open_to_another_value_than_its_ciphertext() {
     let (circuit, instance) = fixture_with(
         child_keys(),
         FIXTURE_INPUTS,
-        FIXTURE_OUTPUTS,
         |leaves| leaves[1].cmx = claimed[0].leaf.cmx,
         |inputs| inputs[0].value = value,
     );
@@ -396,7 +365,7 @@ fn a_commitment_cannot_open_to_another_value_than_its_ciphertext() {
 fn a_note_commitment_randomness_field_must_be_a_scalar() {
     // The first note is from before ZIP 212, so its plaintext holds `rcm` itself. Another
     // integer of the same residue gives the same commitment.
-    let (honest, _) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let (honest, _) = fixture(FIXTURE_INPUTS);
     let rcm = known(honest.inputs[0].as_ref()).unwrap().0.rseed;
     let order = (-Fr::ONE).to_repr();
     let mut field = [0; KEY_BYTES];
@@ -413,7 +382,6 @@ fn a_note_commitment_randomness_field_must_be_a_scalar() {
     let (mut circuit, instance) = fixture_with(
         child_keys(),
         FIXTURE_INPUTS,
-        FIXTURE_OUTPUTS,
         |leaves| {
             let ciphertext = &mut leaves[1].ciphertext[CIPHERTEXT_BYTES - KEY_BYTES..];
             for (byte, (old, new)) in ciphertext.iter_mut().zip(rcm.iter().zip(field)) {
@@ -428,19 +396,4 @@ fn a_note_commitment_randomness_field_must_be_a_scalar() {
     circuit.inputs[0] = Value::known((input, opened));
     assert!(pallas_accepts(&circuit, &instance));
     assert!(!proves(&circuit, &instance));
-}
-
-#[test]
-fn an_output_takes_its_rho_from_the_nullifier_of_its_input() {
-    let (circuit, mut instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
-    assert!(pallas_accepts(&circuit, &instance));
-    let inputs = circuit
-        .inputs
-        .each_ref()
-        .map(|input| known(input.as_ref()).unwrap().0.clone());
-    let [first, second] = instance.nullifiers;
-    let authority = child_keys().authority;
-    let (circuit, commitments) = recover(authority, inputs, [second, first], FIXTURE_OUTPUTS);
-    instance.commitments = commitments;
-    assert!(!pallas_accepts(&circuit, &instance));
 }

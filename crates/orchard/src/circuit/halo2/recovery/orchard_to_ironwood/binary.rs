@@ -23,7 +23,6 @@ use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 use super::super::{
     gadget::{
         NOTES,
-        output_rho::{self, CURVE_ID},
         prf_expand::{PSI_DOMAIN, RCM_DOMAIN},
         static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
         wires::{BYTE_BITS, KEY_WORDS, Word, constants, inputs, words},
@@ -33,7 +32,7 @@ use super::super::{
         tree::{ROOT_LIMB_BYTES, ROOT_LIMBS},
     },
 };
-use super::{FIELDS, INPUT_WORDS, InputNote};
+use super::{CURVE_ID, FIELDS, INPUT_WORDS, InputNote};
 
 /// The bits of a canonical field encoding. The last bit of its bytes is zero, or holds the
 /// sign of a point.
@@ -80,7 +79,7 @@ fn hash_input(circuit: &mut BinaryCircuitBuilder, cells: &Cells) -> Result<(), &
         circuit.bind(cell, field)?;
         field.push(BinaryWire::constant(false));
     }
-    let [mut epk, epk_y, mut secret, secret_y, cmx, rho, nullifier] = fields;
+    let [mut epk, epk_y, mut secret, secret_y, cmx, rho] = fields;
     epk[CANONICAL_BITS] = epk_y[0].clone();
     secret[CANONICAL_BITS] = secret_y[0].clone();
 
@@ -112,7 +111,7 @@ fn hash_input(circuit: &mut BinaryCircuitBuilder, cells: &Cells) -> Result<(), &
     let (_, root) = root(
         circuit,
         Pool::Orchard,
-        &[&cmx[..], &epk, &ciphertext].concat(),
+        &[&cmx[..], &rho, &epk, &ciphertext].concat(),
     )?;
     let limbs = root.as_chunks::<{ ROOT_LIMB_BYTES * BYTE_BITS }>().0;
     for (&cell, limb) in cells.root.iter().zip(limbs) {
@@ -129,8 +128,6 @@ fn hash_input(circuit: &mut BinaryCircuitBuilder, cells: &Cells) -> Result<(), &
     let domain = KEY_DIVERSIFICATION_PERSONALIZATION;
     let integers: [_; 2] = hash_to_field(circuit, domain, CURVE_ID, &diversifier)?;
     output.extend(integers.into_iter().flatten().map(Vec::from));
-    let integer = output_rho::binary_integer(circuit, Pool::Orchard, &nullifier)?;
-    output.extend(integer.map(Vec::from));
     if output.len() != cells.words.len() {
         return Err("each word of an input needs a cell");
     }
@@ -162,7 +159,6 @@ pub(super) fn witness_input(
         *secret.y(),
         ExtractedNoteCommitment::from(note.commitment()).inner(),
         note.rho().into_inner(),
-        note.nullifier(fvk).inner(),
     ];
 
     let mut bits = Vec::new();

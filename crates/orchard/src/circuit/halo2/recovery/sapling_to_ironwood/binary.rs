@@ -26,7 +26,6 @@ use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
     gadget::{
-        output_rho,
         static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
         wires::{BYTE_BITS, Word, constants, inputs, words},
     },
@@ -439,10 +438,6 @@ impl Relation<'_> {
         // The last limb is short, as that of an anchor is.
         for limb in nullifier.chunks(ROOT_LIMB_BYTES * BYTE_BITS) {
             self.circuit.bind(next(&mut self.nullifiers)?, limb)?;
-        }
-        let integer = output_rho::binary_integer(&mut self.circuit, Pool::Sapling, &nullifier)?;
-        for word in integer {
-            self.circuit.bind(next(&mut self.words)?, &word)?;
         }
         Ok(())
     }

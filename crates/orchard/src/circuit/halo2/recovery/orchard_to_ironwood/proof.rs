@@ -13,14 +13,14 @@ use hinoki::{CellAddress, CircuitLayout, HinokiKey, HinokiProof};
 use super::super::{
     gadget::NOTES,
     ironwood_join_split::{
-        ROOT_REGION,
-        proof::{PROFILE, distinct_nullifiers, instance_refs, preimages, recovery_shape},
+        BALANCE_ROW, ROOT_REGION,
+        proof::{PROFILE, distinct_nullifiers, instance_refs, preimages, shape},
         row_log,
         tree::ROOT_LIMBS,
     },
 };
 use super::{
-    BALANCES, FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, OrchardToIronwood, WORDS_REGION,
+    FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, OrchardToIronwood, WORDS_REGION,
     binary::{Cells, compile, witness_input},
 };
 
@@ -71,7 +71,8 @@ impl OrchardRecoveryKey {
             row_log(NOTES),
             circuit,
             TRANSCRIPT_DOMAIN,
-            recovery_shape(NOTES, BALANCES),
+            // The anchor is the only digest, and what each input reveals is a field element.
+            shape(1, NOTES, 0, BALANCE_ROW + 1),
             binary,
             PROFILE,
         )?;
@@ -112,11 +113,6 @@ impl OrchardRecoveryKey {
         }
         for preimage in preimages::keys(sk) {
             bits.extend(message_bits(&preimage));
-        }
-        for output in &circuit.outputs {
-            for preimage in preimages::output_note(output)? {
-                bits.extend(message_bits(&preimage));
-            }
         }
         if bits.len() != self.input_bits {
             return Err("recovery binary input length mismatch".into());

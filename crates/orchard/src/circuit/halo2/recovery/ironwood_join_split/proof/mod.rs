@@ -233,7 +233,7 @@ fn instance_shape(notes: usize) -> InstanceShape {
 
 /// The shape of a recovery statement of `notes` inputs and outputs, with the value
 /// balances of `pools` pools.
-pub(crate) fn recovery_shape(notes: usize, pools: usize) -> InstanceShape {
+fn recovery_shape(notes: usize, pools: usize) -> InstanceShape {
     debug_assert_eq!(NULLIFIER_ROW, ROOT_ROW + ROOT_LIMBS);
     shape(1, primary_len(notes) - ROOT_LIMBS, 0, pools)
 }

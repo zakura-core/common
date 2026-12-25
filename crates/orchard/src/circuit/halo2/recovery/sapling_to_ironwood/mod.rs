@@ -1,5 +1,5 @@
-//! A model of the SaplingToIronwood statement, which recovers the notes of the closed
-//! Sapling pool into Ironwood.
+//! A model of the SaplingToIronwood statement, which spends the notes of the closed
+//! Sapling pool.
 //!
 //! A Sapling note commitment is a Pedersen commitment, which opens to any note once
 //! discrete logarithms are easy to find. This statement gets the note from its ciphertext
@@ -19,8 +19,9 @@
 //!   and reveals `PRF^nfSaplingDummy` in place of a nullifier: see
 //!   `DUMMY_NF_PERSONALIZATION` in `native`.
 //!
-//! The output notes are those of the [IronwoodJoinSplit] statement, with the `rho` of
-//! [`output_rho`](mod@output_rho). Sapling and Ironwood each have a public value balance.
+//! The statement makes no note. Its public balance is the value that leaves the Sapling
+//! pool, and an [IronwoodJoinSplit] in the same transaction, whose inputs have no value,
+//! makes the Ironwood notes that take it.
 //!
 //! # Pre-quantum statements
 //!
@@ -28,8 +29,8 @@
 //! extended spending key that was exported without its wallet's seed. A public flag marks a
 //! statement that takes the key itself. Whoever can find discrete logarithms and has a
 //! note's full viewing key can make such a statement for it, so consensus has to limit the
-//! total that they take out of the Sapling pool, which is the sum of their public Sapling
-//! balances. The flag does not affect the balances: an address still fixes the viewing key
+//! total that they take out of the Sapling pool, which is the sum of their public
+//! balances. The flag does not affect the balance: an address still fixes the viewing key
 //! and the nullifier of its notes. The key cannot be zero, as the spend validating key of a
 //! Sapling spend cannot be the identity.
 //!
@@ -37,26 +38,23 @@
 //!
 //! Hinoki proves relations over the Pallas base field, and Sapling's curve, Jubjub, is
 //! over another field. The Pallas relation holds Jubjub's arithmetic on limbs of that
-//! field, through [`EdwardsConfig`], with the output notes, the reductions and the
-//! balances. `binary` holds every hash of the key derivation and of an input, the
-//! selections between the two derivations and between the two lead bytes, and every
-//! comparison. The relations share the bits of each scalar, as the digits that select
-//! points, and the encoding of each point that is hashed, as its coordinates below the
-//! modulus.
+//! field, through [`EdwardsConfig`], with the reductions and the balance. `binary` holds
+//! every hash of the key derivation and of an input, the selections between the two
+//! derivations and between the two lead bytes, and every comparison. The relations share
+//! the bits of each scalar, as the digits that select points, and the encoding of each
+//! point that is hashed, as its coordinates below the modulus.
 //!
 //! # What the model leaves open
 //!
 //! - The specification is a draft. It leaves open the ZIP numbers in the hashes' domains,
-//!   the height of the tree, the numbers of inputs and outputs, and which lead byte is
-//!   allowed at which position. This model allows both everywhere. The [`static_tree`]
+//!   the height of the tree, the number of inputs, and which lead byte is allowed at which
+//!   position. This model allows both everywhere. The [`static_tree`]
 //!   says how its hash differs from the specification's.
 //! - The specification has a limit on the Sapling balance of each statement as a public
 //!   input, and no flag. Here the limit on pre-quantum statements is for consensus to keep.
 //! - An ephemeral key or a diversified base that is not encoded canonically in its leaf
 //!   or its hash has no witness, as in the protocol since NU5 (ZIP 216). What the
 //!   statement needs of points of small order is not settled.
-//! - An input whose output `rho` comes from a zero field element has no witness. The
-//!   specification gives a constant for this case. No input is known that reaches it.
 //! - The statement does not check the authentication tag of the ciphertext, the memo, or
 //!   that the ephemeral key derives from `rseed`.
 //!
@@ -70,29 +68,25 @@ use alloc::{format, vec::Vec};
 use jubjub::{AffinePoint, Fq, Fr};
 
 use crate::backend::ff::PrimeField;
-use crate::backend::halo2_gadgets::{
-    ecc::chip::SimplifiedSwuConfig,
-    utilities::hinoki::{
-        blake2b::{DIGEST_WORDS, binary::message_bits},
-        bound_words::BoundWordsConfig,
-        edwards::{Edwards, EdwardsConfig, EdwardsPoint, FIXED_WINDOW, VARIABLE_WINDOW},
-        reduction::CheckedWord,
-        rigidity::Witness,
-    },
+use crate::backend::halo2_gadgets::utilities::hinoki::{
+    blake2b::{DIGEST_WORDS, binary::message_bits},
+    bound_words::BoundWordsConfig,
+    edwards::{Edwards, EdwardsConfig, EdwardsPoint, FIXED_WINDOW, VARIABLE_WINDOW},
+    reduction::CheckedWord,
+    rigidity::Witness,
 };
 use crate::backend::halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
     plonk::{Circuit, ConstraintSystem, Error},
 };
 use crate::backend::pasta_curves::pallas::Base as Fp;
-use crate::note::{ExtractedNoteCommitment, Rho};
 use crate::value::ValueSum;
 
 use super::{
-    gadget::{NOTES, output_rho, static_tree::Pool},
+    gadget::{NOTES, static_tree::Pool},
     ironwood_join_split::{
         BALANCE_ROW, Cell, Config as SharedConfig, FIELD_BYTES, FIELD_WORDS, NULLIFIER_ROW,
-        OutputNote, SIGHASH_BYTES, instance_columns,
+        SIGHASH_BYTES, instance_columns,
         tree::{ROOT_LIMBS, RecoveryAnchor},
     },
 };
@@ -111,15 +105,9 @@ use native::{
     scalar_digits, words,
 };
 
-// The rows of the primary column after the anchor: the limbs of each nullifier, the
-// commitment of each output, and the pre-quantum flag.
-const COMMITMENT_ROW: usize = NULLIFIER_ROW + NOTES * ROOT_LIMBS;
-const PRE_QUANTUM_ROW: usize = COMMITMENT_ROW + NOTES;
-
-/// The rows of the balance column.
-const SAPLING_BALANCE_ROW: usize = BALANCE_ROW;
-const IRONWOOD_BALANCE_ROW: usize = SAPLING_BALANCE_ROW + 1;
-const BALANCES: usize = IRONWOOD_BALANCE_ROW + 1;
+/// The row of the pre-quantum flag in the primary column, after the limbs of the anchor
+/// and of each nullifier.
+const PRE_QUANTUM_ROW: usize = NULLIFIER_ROW + NOTES * ROOT_LIMBS;
 
 // The regions whose cells the binary relation binds, in the order in which the circuit
 // assigns them.
@@ -140,12 +128,6 @@ const PRE_QUANTUM_REGION: &str = "Sapling recovery pre-quantum flag";
 /// A cell that is one. The binary relation binds it to the conjunction of its conditions.
 const CONDITIONS_REGION: &str = "Sapling recovery conditions";
 
-/// The `rho` of the output that takes the place of the Sapling note with `nullifier`, or
-/// `None` if the hash is zero.
-fn output_rho(nullifier: &[u8; FIELD_BYTES]) -> Option<Rho> {
-    output_rho::output_rho(Pool::Sapling, nullifier)
-}
-
 /// The limbs of a nullifier, as public inputs. A nullifier is as long as an anchor, and has
 /// the limbs of one.
 fn nullifier_limbs(nullifier: [u8; FIELD_BYTES]) -> [Fp; ROOT_LIMBS] {
@@ -156,7 +138,6 @@ fn nullifier_limbs(nullifier: [u8; FIELD_BYTES]) -> [Fp; ROOT_LIMBS] {
 #[derive(Clone)]
 struct Config {
     shared: SharedConfig<NOTES>,
-    swu: SimplifiedSwuConfig,
     words: BoundWordsConfig,
     edwards: EdwardsConfig<Fq>,
 }
@@ -248,25 +229,12 @@ struct SaplingToIronwood {
     authority: Value<SpendAuthority>,
     /// Each input note, with what the statement derives for it.
     inputs: [Value<(InputNote, Opened)>; NOTES],
-    outputs: [OutputNote; NOTES],
-}
-
-/// What an input gives to the rest of the statement.
-struct OpenedNote {
-    nullifier: [Cell; ROOT_LIMBS],
-    value: Cell,
-    /// The `rho` of the output at the same index.
-    output_rho: Cell,
 }
 
 impl SaplingToIronwood {
-    /// The circuit that recovers `inputs` under `authority`, or `None` if one of them
+    /// The circuit that spends `inputs` under `authority`, or `None` if one of them
     /// does not open.
-    fn new(
-        authority: SpendAuthority,
-        inputs: [InputNote; NOTES],
-        outputs: [OutputNote; NOTES],
-    ) -> Option<Self> {
+    fn new(authority: SpendAuthority, inputs: [InputNote; NOTES]) -> Option<Self> {
         let ak = authority.ak();
         let [first, second] = inputs.map(|input| {
             let opened = input.open(&ak)?;
@@ -276,7 +244,6 @@ impl SaplingToIronwood {
             pre_quantum: Value::known(matches!(authority, SpendAuthority::Underived(_))),
             authority: Value::known(authority),
             inputs: [first?, second?],
-            outputs,
         })
     }
 
@@ -323,17 +290,16 @@ impl SaplingToIronwood {
         encode(edwards, layouter.namespace(|| "encoded ak"), &ak)
     }
 
-    /// Open one note under the incoming viewing key of `ak` and its own `nk`.
+    /// Open one note under the incoming viewing key of `ak` and its own `nk`, and return
+    /// the limbs of its nullifier, and its value.
     fn open(
         &self,
         index: usize,
         config: &Config,
         mut layouter: impl Layouter<Fp>,
         edwards: &Edwards<Fq>,
-    ) -> Result<OpenedNote, Error> {
-        let Config {
-            shared, swu, words, ..
-        } = config;
+    ) -> Result<([Cell; ROOT_LIMBS], Cell), Error> {
+        let Config { shared, words, .. } = config;
         let note = self.inputs[index].as_ref();
         let input = note.map(|(input, _)| input);
         let opened = note.map(|(_, opened)| opened);
@@ -470,23 +436,7 @@ impl SaplingToIronwood {
                 Ok(cells.try_into().expect("every limb"))
             },
         )?;
-
-        let integer = words.witness(
-            layouter.namespace(|| "output rho words"),
-            WORDS_REGION,
-            opened.map(|opened| output_rho::integer(Pool::Sapling, &opened.nullifier)),
-        )?;
-        let output_rho = output_rho::map(
-            &shared.reduction,
-            swu,
-            layouter.namespace(|| "output rho"),
-            &integer,
-        )?;
-        Ok(OpenedNote {
-            nullifier,
-            value,
-            output_rho,
-        })
+        Ok((nullifier, value))
     }
 }
 
@@ -499,17 +449,12 @@ impl Circuit<Fp> for SaplingToIronwood {
             pre_quantum: Value::unknown(),
             authority: Value::unknown(),
             inputs: core::array::from_fn(|_| Value::unknown()),
-            outputs: core::array::from_fn(|_| OutputNote::unknown()),
         }
     }
 
     fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
-        let shared = SharedConfig::configure::<true>(meta);
-        let [swu @ .., _] = shared.advices;
-        let swu = SimplifiedSwuConfig::configure(meta, swu);
         Config {
-            shared,
-            swu,
+            shared: SharedConfig::configure::<true>(meta),
             words: BoundWordsConfig::configure(meta),
             edwards: EdwardsConfig::configure(meta, native::edwards_d()),
         }
@@ -528,47 +473,25 @@ impl Circuit<Fp> for SaplingToIronwood {
             .load(layouter.namespace(|| "Jubjub constants"))?;
         self.derive_ak(&config, layouter.namespace(|| "ak"), &edwards)?;
 
-        let mut inputs = Vec::with_capacity(NOTES);
-        let mut outputs = Vec::with_capacity(NOTES);
-        for (index, output) in self.outputs.iter().enumerate() {
-            let input = self.open(
+        let mut values = Vec::with_capacity(NOTES);
+        for index in 0..NOTES {
+            let (nullifier, value) = self.open(
                 index,
                 &config,
                 layouter.namespace(|| format!("input {index}")),
                 &edwards,
             )?;
-            for (limb, cell) in input.nullifier.iter().enumerate() {
+            for (limb, cell) in nullifier.iter().enumerate() {
                 let row = NULLIFIER_ROW + index * ROOT_LIMBS + limb;
                 layouter.constrain_instance(cell.cell(), shared.primary, row)?;
             }
-            inputs.push(input.value);
-
-            let (commitment, value) = output.commit(
-                shared,
-                layouter.namespace(|| format!("output {index}")),
-                &input.output_rho,
-                &shared.output_hashes[index],
-            )?;
-            layouter.constrain_instance(
-                commitment.cell(),
-                shared.primary,
-                COMMITMENT_ROW + index,
-            )?;
-            outputs.push(value);
+            values.push(value);
         }
-
-        let balance = &shared.payment.balance;
-        balance.enforce(
+        shared.payment.balance.enforce(
             layouter.namespace(|| "Sapling balance"),
-            &inputs,
+            &values,
             &[],
-            SAPLING_BALANCE_ROW,
-        )?;
-        balance.enforce(
-            layouter.namespace(|| "Ironwood balance"),
-            &[],
-            &outputs,
-            IRONWOOD_BALANCE_ROW,
+            BALANCE_ROW,
         )?;
         layouter.assign_region(
             || CONDITIONS_REGION,
@@ -588,30 +511,22 @@ struct Instance {
     anchor: RecoveryAnchor,
     /// The Sapling nullifier of each input.
     nullifiers: [[u8; FIELD_BYTES]; NOTES],
-    /// The extracted commitment of each Ironwood output.
-    commitments: [ExtractedNoteCommitment; NOTES],
     /// Whether the statement takes a spend authorizing key without its derivation. Consensus
     /// has to limit the total of `sapling_balance` over these.
     pre_quantum: bool,
     /// The transaction digest that the proof is made over.
     sighash: [u8; SIGHASH_BYTES],
-    /// The value leaving the Sapling pool.
+    /// The value leaving the Sapling pool, which is never negative.
     sapling_balance: ValueSum,
-    /// The value leaving the Ironwood pool, which is never positive.
-    ironwood_balance: ValueSum,
 }
 
 impl Instance {
-    /// The instance columns: the limbs of the anchor and of each nullifier, the commitments
-    /// and then the pre-quantum flag, the transaction digest, and the balances.
+    /// The instance columns: the limbs of the anchor and of each nullifier and then the
+    /// pre-quantum flag, the transaction digest, and the balance.
     fn to_halo2_instance(&self) -> Vec<Vec<Fp>> {
         let mut primary = self.anchor.limbs().to_vec();
         primary.extend(self.nullifiers.iter().flat_map(|nf| nullifier_limbs(*nf)));
-        primary.extend(self.commitments.iter().map(|cmx| cmx.inner()));
         primary.push(Fp::from(u64::from(self.pre_quantum)));
-        let mut balances = [ValueSum::zero(); BALANCES];
-        balances[SAPLING_BALANCE_ROW] = self.sapling_balance;
-        balances[IRONWOOD_BALANCE_ROW] = self.ironwood_balance;
-        instance_columns(primary, &self.sighash, &balances)
+        instance_columns(primary, &self.sighash, &[self.sapling_balance])
     }
 }
