@@ -12,8 +12,9 @@ mod join_split;
 
 pub use join_split::JoinSplitNotes;
 
+#[allow(unused_imports)]
+use crate::backend::prelude::*;
 use crate::{
-    backend::ff::PrimeField,
     keys::{FullViewingKey, SpendingKey},
     note::{Nullifier, PRF_EXPAND_PERSONALIZATION},
     spec::to_scalar,
