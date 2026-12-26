@@ -51,7 +51,7 @@ BEEP authenticates the two evaluations against the same commitment.
 
 The commitment holds some data that no check reads. The bits between the last
 witness bit and the next 128-bit word boundary are free, and so are the
-committed words between the 2,048 pads and the first data word. A 255-bit
+committed words between the 3,072 pads and the first data word. A 255-bit
 slot can also hold $x + p$ in place of a small enough $x$, because the Pallas
 equations use only its value modulo $p$. None of this changes the statement.
 The bits of a full-width cell are read only where they are bound to binary
@@ -524,7 +524,7 @@ mask bridge sums, row folds, and quotients. Committed multiplication triples
 check masked Pallas products. Checks from GKR, the binary sumchecks, and trace
 packing enter the shared packed opening with their mask corrections.
 
-The compact BEEP message starts with 2,048 random pad anchors, followed
+The compact BEEP message starts with 3,072 random pad anchors, followed
 by complete final-fold blocks containing the masked data, and then a zero
 suffix. The mixer adds a scaled pad to every word in those blocks, including
 mask-only words at the start of a partial data block. The verifier extends
@@ -573,7 +573,7 @@ target also bounds each round alone, and the errors of the rounds add up.
 The opening schedule of the Recovery circuit shows the difference. It has
 $2^{15}$ packed words and the profile `beep-mask-pallas-compact:6-8~14-10`,
 with a second fold of three variables and 18 bits of query work. The figures
-below take 30,100 occupied data words, the case that the opening's unit
+below take 29,076 occupied data words, the case that the opening's unit
 tests pin. The BEEP opening has 27 rounds: three for each of the seven folds,
 two that sample binding points, two more that batch claims, and two that
 sample queries. Work precedes 18 of them.
