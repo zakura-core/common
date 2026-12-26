@@ -154,7 +154,7 @@ impl BinaryCircuitBuilder {
             width: N,
             output,
             carry_width,
-            before_gate: self.circuit.gates.len(),
+            before_gate: self.gate_count(),
         });
         Ok(core::array::from_fn(|i| self.wire(output + i as u32)))
     }
