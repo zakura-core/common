@@ -2,7 +2,7 @@
 
 use super::super::{
     Affine, AffineBuilder, BinaryCircuit, BinaryCircuitBuilder, Gate, Operands, TemporaryProduct,
-    Wire, encode_blocks, encode_form,
+    Wire, encode_blocks, encode_form, encode_number,
     evaluation::{self, Bits},
     word_additions::Addition,
 };
@@ -549,7 +549,7 @@ impl Plan {
                     let output = block.slots.start as u32 + output - 1;
                     out.extend_from_slice(&output.to_le_bytes());
                     if has_derived {
-                        out.extend_from_slice(&through.to_le_bytes());
+                        encode_number(&mut out, through);
                     }
                     let (constant, wires) = self.wires(block, form);
                     encode_form(&mut out, has_derived, constant, wires);
