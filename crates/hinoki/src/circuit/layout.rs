@@ -12,6 +12,12 @@ use ff::{Field, PrimeField};
 use halo2_proofs::plonk::{Any, Expression, backend::Assembled};
 use pasta_curves::pallas::Base as Fp;
 
+/// A table that is only looked up by cell, and so needs no order.
+#[cfg(feature = "std")]
+type CellMap<V> = std::collections::HashMap<Cell, V, crate::circuit::binary_circuit::FormBuild>;
+#[cfg(not(feature = "std"))]
+type CellMap<V> = BTreeMap<Cell, V>;
+
 use crate::{InstanceShape, multicore::prelude::*};
 
 mod inlining;
@@ -270,7 +276,8 @@ impl Layout {
         // The linear pass also protects its dependencies while collecting
         // definitions. They are ordinary cells once those definitions are gone.
         let reserved = (inlining != Inlining::Off).then(|| protected.clone());
-        let mut uses = BTreeMap::<Cell, usize>::new();
+        // Only looked up by cell, so the counts need no order.
+        let mut uses = CellMap::<usize>::default();
         for (_, gate) in &self.gates {
             gate.visit_cells(&mut |cell| *uses.entry(cell).or_default() += 1);
         }

@@ -267,8 +267,10 @@ equals the current inner product, then carries forward $h(x)$.
    The verifier authenticates sampled rows from the prior codeword and folds
    their lanes. Those expected evaluations join the next packed claim.
 2. **Final message.** After the second group of folds, the prover sends the
-   remaining field elements. The verifier computes the final inner product and
-   checks the folds at sampled positions under the intermediate root.
+   occupied prefix of the remaining field elements. The verifier restores the
+   zero suffix, which enforces the degree bound, computes the final inner
+   product, and checks the folds at sampled positions under the intermediate
+   root.
 
 The opening also batches DEEP evaluations to constrain the folded messages
 against the committed codewords. The verifier checks Fiat–Shamir challenges,
@@ -292,12 +294,14 @@ commitment domain has 32,768 packed words.
 | **After second 8× fold** | 256 | — | — | — |
 
 A lower code rate expands the encoding and can reduce the number of queried
-rows at the same modeled error target. The benchmark uses 18-bit query
-grinding. The final 256 words occupy 4 KiB. Each final-level query transmits
-seven words. The verifier reconstructs the lane with the first nonzero fold
-weight. A first-level query carries 16 words. A 16× second fold on the same
-grid would send 128 final words and 15 words per final query. Merkle proofs and
-fold messages also contribute to the proof size.
+rows at the same modeled error target. With explicit Johnson slacks, the
+query counts take each lane's occupied prefix as its code dimension. The
+benchmark uses 18-bit query grinding. The prover sends the occupied prefix of
+the final 256 words, at most 4 KiB. Each final-level query transmits seven
+words. The verifier reconstructs the lane with the first nonzero fold weight.
+A first-level query carries 16 words. A 16× second fold on the same grid
+would send at most 128 final words and 15 words per final query. Merkle
+proofs and fold messages also contribute to the proof size.
 
 The verifier folds a dense vector of weights with one entry per packed word.
 Its opening work includes a linear pass over those weights, and the final
@@ -370,16 +374,17 @@ Hinoki is an experimental backend behind `unstable-hinoki`. The prototype has
 hash-based polynomial commitments and openings without an ECDLP assumption. The
 parameter analysis uses [BEEP Theorem 4.6][beep-thm-4-6] and list-decoding
 cutoffs inside the Johnson radius. The agreement thresholds are the square root
-of the code rate plus slacks of 1/16,384 and 1/1,024 for the first and second
-stages, respectively. [BitZ's][bitz-proximity] reported 128-bit instantiation
-uses unique decoding. The raw query bounds give 111.03 and 111.50 bits. Summing
-the two error bounds after crediting 18 bits of work per query stage gives
-about 128.24 bits in the work model. Other rounds use up to 17 bits of proof of
-work. The three prime fingerprints give about 168 bits for a fixed nonzero
-residual. Coefficients are reduced modulo the Pallas modulus first, so the
-residual fits in 280 bits and at most four such primes divide it. A composed
-analysis still needs to establish round-by-round soundness, end-to-end
-classical security in the random-oracle model, and zero knowledge.
+of the effective code rate, which counts each lane's occupied prefix, plus
+slacks of 1/16,384 and 1/1,024 for the first and second stages, respectively.
+[BitZ's][bitz-proximity] reported 128-bit instantiation uses unique decoding.
+With 30,100 occupied data words, the raw query bounds give 111.44 and 111.81
+bits. Summing the two error bounds after crediting 18 bits of work per query
+stage gives about 128.62 bits in the work model. Other rounds use up to 17 bits
+of proof of work. The three prime fingerprints give about 168 bits for a fixed
+nonzero residual. Coefficients are reduced modulo the Pallas modulus first, so
+the residual fits in 280 bits and at most four such primes divide it. A
+composed analysis still needs to establish round-by-round soundness,
+end-to-end classical security in the random-oracle model, and zero knowledge.
 
 [Error budget](piop.md#error-budget) · [Halo 2 PR 1021](https://github.com/zcash/halo2/pull/1021) · [BEEP Theorem 4.6][beep-thm-4-6]
 
