@@ -42,12 +42,16 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    /// The mask anchors and occupied final-fold blocks form the message prefix.
+    pub(super) fn message_end(&self) -> usize {
+        PAD_WORDS + self.active.next_multiple_of(self.final_lanes)
+    }
+
     /// Select distinct pads within each lane and exclude pads in that lane.
-    /// Mixing starts at the block boundary at or below the first data word.
+    /// Mixing covers full blocks immediately after the pad anchors.
     fn visit(&self, seed: &Seed, mut mix: impl FnMut(usize, usize, F)) -> Option<()> {
-        let start = self.words.checked_sub(self.active)?;
-        let first_block = start - start % self.final_lanes;
-        if first_block < PAD_WORDS {
+        let end = self.message_end();
+        if end > self.words {
             return None;
         }
         let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
@@ -59,8 +63,8 @@ impl Layout {
         for lane in 0..self.final_lanes {
             available.clear();
             available.extend((0..PAD_WORDS).filter(|i| i % self.final_lanes != lane));
-            let first = first_block + lane;
-            for (i, pos) in (first..self.words).step_by(self.final_lanes).enumerate() {
+            let first = PAD_WORDS + lane;
+            for (i, pos) in (first..end).step_by(self.final_lanes).enumerate() {
                 let remaining = available.len().checked_sub(i).filter(|&n| n > 0)?;
                 let mut bytes = [0; 8];
                 stream.read_exact(&mut bytes).ok()?;
@@ -87,7 +91,8 @@ impl Layout {
         }
         let mut message = random_fields(PAD_WORDS)?;
         message.resize(self.words, F::ZERO);
-        let start = self.words - self.active;
+        let end = self.message_end();
+        let start = end - self.active;
         self.visit(seed, |pos, pad, scale| {
             // Words below `start` complete a block and hold no data.
             let word = pos.checked_sub(start).map_or(F::ZERO, |i| data[i]);
@@ -101,9 +106,10 @@ impl Layout {
         if unused.iter().any(|&weight| weight != F::ZERO) {
             return None;
         }
-        let start = self.words - self.active;
+        let end = self.message_end();
+        let start = end - self.active;
         let mut result = vec![F::ZERO; self.words];
-        result[start..].copy_from_slice(weights);
+        result.get_mut(start..end)?.copy_from_slice(weights);
         self.visit(seed, |pos, pad, scale| {
             if let Some(i) = pos.checked_sub(start) {
                 result[pad] += scale * weights[i];
@@ -137,12 +143,13 @@ mod tests {
         hash.update(&seed);
         let mut stream = crate::suite::expand(&hash);
         let mut visits = visits.into_iter();
-        let first_block = (layout.words - layout.active) / layout.final_lanes;
+        let first_block = PAD_WORDS / layout.final_lanes;
+        let end_block = first_block + layout.active.div_ceil(layout.final_lanes);
         for lane in 0..layout.final_lanes {
             let mut pads: Vec<_> = (0..PAD_WORDS)
                 .filter(|i| i % layout.final_lanes != lane)
                 .collect();
-            for (i, block) in (first_block..layout.words / layout.final_lanes).enumerate() {
+            for (i, block) in (first_block..end_block).enumerate() {
                 let pos = block * layout.final_lanes + lane;
                 let mut index = [0; 8];
                 stream.fill(&mut index);
@@ -194,10 +201,9 @@ mod tests {
             words: 8192,
             final_lanes: 128,
         };
-        let start = layout.words - layout.active;
-        let first_block = start - start % layout.final_lanes;
-        assert_eq!(start, first_block + layout.final_lanes - 1);
-        assert!(first_block > PAD_WORDS);
+        let end = layout.message_end();
+        let start = end - layout.active;
+        assert_eq!(start, PAD_WORDS + layout.final_lanes - 1);
 
         let seed = [7; 32];
         let mut mixed = vec![false; layout.words];
@@ -207,7 +213,7 @@ mod tests {
             })
             .unwrap();
         for (pos, &mixed) in mixed.iter().enumerate() {
-            assert_eq!(mixed, pos >= first_block);
+            assert_eq!(mixed, (PAD_WORDS..end).contains(&pos));
         }
 
         let values: Vec<_> = (0..layout.active)
@@ -227,11 +233,7 @@ mod tests {
                 }
             })
             .unwrap();
-        assert!(
-            message[PAD_WORDS..first_block]
-                .iter()
-                .all(|&word| word == F::ZERO)
-        );
+        assert!(message[end..].iter().all(|&word| word == F::ZERO));
         assert_eq!(dot(&physical, &message), dot(&weights, &values));
     }
 }
