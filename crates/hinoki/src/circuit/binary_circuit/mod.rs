@@ -1540,7 +1540,7 @@ impl BinaryCircuitBuilder {
         let bindings = (recording.steps.iter())
             .filter(|step| matches!(step, Step::Bind { .. }))
             .count();
-        recording.replayable.then(|| BinaryRecording {
+        recording.replayable.then_some(BinaryRecording {
             owner: self.owner,
             start: recording.start,
             steps: recording.steps,
