@@ -46,6 +46,9 @@ impl Boundary {
 /// The circuit as blocks, with the counts of what they hold.
 #[derive(Debug)]
 pub(crate) struct Plan {
+    // Whether the key digest holds the blocks in place of every gate. See
+    // `BinaryCircuitBuilder::with_block_digest`.
+    pub(super) block_digest: bool,
     blocks: Vec<Block>,
     pub(super) gates: usize,
     pub(super) products: usize,
@@ -110,6 +113,7 @@ impl Plan {
         }
         let temporaries = blocks.iter().map(|block| block.hidden_len).sum();
         Self {
+            block_digest: false,
             blocks,
             gates: end.gates,
             products: end.products,
