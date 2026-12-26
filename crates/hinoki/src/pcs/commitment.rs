@@ -874,7 +874,10 @@ mod tests {
             assert_eq!(actual, expected);
             while actual.len() > 1 {
                 actual = hash_parents(&actual);
-                expected = expected.chunks_exact(2)
+                expected = expected
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|pair| hash_node(&pair[0], &pair[1]))
                     .collect();
                 assert_eq!(actual, expected);
