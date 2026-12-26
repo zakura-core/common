@@ -147,9 +147,16 @@ impl<F: Field> Assembly<F> {
             return Err(Error::not_enough_rows_available(k));
         }
 
+        // A fixed column is megabytes, and a circuit has many. Fill them on
+        // all workers.
+        use crate::multicore::{IntoParallelIterator, ParallelIterator};
+        let fixed = (0..cs.num_fixed_columns)
+            .into_par_iter()
+            .map(|_| vec![Assigned::Zero; rows])
+            .collect();
         Ok(Self {
             k,
-            fixed: vec![vec![Assigned::Zero; rows]; cs.num_fixed_columns],
+            fixed,
             permutation: permutation::keygen::Assembly::new(rows, &cs.permutation),
             selectors: vec![vec![false; rows]; cs.num_selectors],
             usable_rows: 0..rows - (cs.blinding_factors() + 1),

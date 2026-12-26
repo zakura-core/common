@@ -379,20 +379,38 @@ pub(crate) fn evaluate_columns<F: Field>(assigned: Vec<Vec<Assigned<F>>>) -> Vec
         .filter_map(Assigned::denominator)
         .collect();
     denominators.iter_mut().batch_invert();
-    let mut inverses = denominators.into_iter();
-    assigned
+    // Each column reads its own run of the inverses, so the columns are
+    // evaluated on all workers.
+    let mut next = 0;
+    let columns: Vec<_> = assigned
         .into_iter()
         .map(|column| {
-            column
-                .into_iter()
-                .map(|value| match value {
-                    Assigned::Zero => F::ZERO,
-                    Assigned::Trivial(value) => value,
-                    Assigned::Rational(numerator, _) => numerator * inverses.next().unwrap(),
-                })
-                .collect()
+            let start = next;
+            next += column
+                .iter()
+                .filter(|value| value.denominator().is_some())
+                .count();
+            (column, start)
         })
-        .collect()
+        .collect();
+    let evaluate = |(column, start): (Vec<Assigned<F>>, usize)| -> Vec<F> {
+        let mut inverses = denominators[start..].iter();
+        column
+            .into_iter()
+            .map(|value| match value {
+                Assigned::Zero => F::ZERO,
+                Assigned::Trivial(value) => value,
+                Assigned::Rational(numerator, _) => numerator * inverses.next().unwrap(),
+            })
+            .collect()
+    };
+    #[cfg(feature = "std")]
+    {
+        use crate::multicore::{IntoParallelIterator, ParallelIterator};
+        columns.into_par_iter().map(evaluate).collect()
+    }
+    #[cfg(not(feature = "std"))]
+    columns.into_iter().map(evaluate).collect()
 }
 
 #[cfg(test)]
