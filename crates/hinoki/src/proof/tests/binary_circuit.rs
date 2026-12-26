@@ -363,6 +363,51 @@ fn separated_binary_gates_bind_words_and_reject_tampering() {
     );
 }
 
+// A key compiled while its binary circuit is built is the key that is
+// compiled afterwards, whether or not the caller named the right bindings.
+#[test]
+fn a_key_compiled_beside_its_binary_circuit_is_the_same_key() {
+    let stock = separated_word_key();
+    let compile = |bindings: &[(crate::CellAddress, usize)], binary: Result<_, String>| {
+        crate::KeygenOptions::default().compile_with(
+            4,
+            &Words::default(),
+            b"test separated words",
+            InstanceShape::unbounded([1]),
+            bindings,
+            || binary,
+            word_profile("beep-mask-pallas-compact:6-8", Some(16)),
+        )
+    };
+    let bindings: Vec<_> = word_circuit().bindings().collect();
+    assert_eq!(bindings.len(), 4);
+    let reversed: Vec<_> = bindings.iter().rev().copied().collect();
+    let mut narrower = bindings.clone();
+    narrower[0].1 -= 1;
+    let mut elsewhere = bindings.clone();
+    elsewhere[3].0.1 += 1;
+    let mut twice = bindings.clone();
+    twice.push(bindings[2]);
+    let (cells, public, inputs) = valid_words();
+    for expected in [
+        &bindings[..],
+        &reversed,
+        &[],
+        &bindings[1..],
+        &narrower,
+        &elsewhere,
+        &twice,
+    ] {
+        let key = compile(expected, Ok(word_circuit())).unwrap();
+        assert_eq!(key.key_digest(), stock.key_digest());
+        // The digest does not cover how a key computes its witness.
+        let proof = key.prove_circuit_with_binary(&cells, &[&public], &inputs);
+        assert!(stock.verify(&[&public], &proof.unwrap()));
+    }
+    let failed = compile(&bindings, Err("no binary circuit".into()));
+    assert_eq!(failed.err().unwrap(), "no binary circuit");
+}
+
 /// The key that seeds every random draw in the device key tests.
 #[cfg(feature = "device-key")]
 const FIXED_RANDOMNESS_KEY: [u8; 32] = [7; 32];
