@@ -1573,3 +1573,20 @@ fn layered_products_verify_the_pinned_proof() {
     assert!(verifier.verify(&[&[Fp::ZERO]], &decoded));
     assert!(!verifier.verify(&[&[Fp::ONE]], &decoded));
 }
+
+#[cfg(feature = "device-key")]
+#[test]
+fn fixed_randomness_proof_matches_reference_build() {
+    let keys = DeviceKeys::new(separated_word_key);
+    let (cells, public, inputs) = words_witness();
+    let bytes = keys
+        .prove(&cells, &[&public], &inputs)
+        .expect("fixed-randomness proof");
+    assert!(keys.verify(&[&public], &bytes));
+    // Main at c73385797 produced these bytes with FIXED_RANDOMNESS_KEY.
+    assert_eq!(bytes.len(), 57_194);
+    assert_eq!(
+        blake3::hash(&bytes).to_hex().as_str(),
+        "e7d112355dbb97f1311c104b26eb3a9b31e88f4106a075963befa76910722217"
+    );
+}
