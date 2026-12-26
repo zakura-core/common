@@ -18,11 +18,56 @@ use super::{
     reductions::{fp64_bit_sumcheck, masked_pallas, sumcheck::arity},
 };
 
+/// Arithmetic layout choices for separated binary key generation.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KeygenOptions {
+    pub(crate) preserve_private_advice: bool,
+}
+
+impl KeygenOptions {
+    /// Retain the earlier layout with only linear advice elimination.
+    /// Use this when reproducing a key made without private advice inlining.
+    pub fn without_private_advice_inlining(mut self) -> Self {
+        self.preserve_private_advice = true;
+        self
+    }
+
+    /// Like [`HinokiKey::from_circuit_with_separated_binary`] with explicit layout choices.
+    pub fn compile<C: Circuit<Fp>>(
+        self,
+        k: u32,
+        circuit: &C,
+        domain: &'static [u8],
+        instance_shape: InstanceShape,
+        binary: BinaryCircuit,
+        profile: OpeningProfile<'_>,
+    ) -> Result<HinokiKey, String> {
+        let rows = profile
+            .row_log
+            .and_then(|log| 1usize.checked_shl(log.try_into().ok()?))
+            .ok_or("separated binary layout requires an explicit opening row log")?;
+        let mut cs = ConstraintSystem::default();
+        let config = C::configure(&mut cs);
+        let data = assemble(k, cs, config, circuit).map_err(debug_error)?;
+        let relation =
+            Relation::compile_for_key(&data, instance_shape, binary, Some(self), Some(rows))?;
+        // The relation replaces the assembled circuit, which is a few hundred
+        // megabytes, so free it before the digest and the schedule.
+        drop(data);
+        HinokiKey::from_relation(relation, domain, profile)
+    }
+}
+
 impl HinokiKey {
     /// Compile a compact masked proof with hash-only columns outside the
     /// arithmetic opening. Keep the word additions in the arithmetic prefix
     /// and check hash bindings as bit equalities in the binary opening.
     /// Pass an empty binary circuit for a circuit with only Pallas constraints.
+    ///
+    /// Key generation inlines eligible private advice, limiting rewritten gates
+    /// to degree six and 64 expanded terms. Only factored relations allow new
+    /// nested products. See [`KeygenOptions::without_private_advice_inlining`]
+    /// to reproduce earlier keys and proofs.
     ///
     /// The instance shape fixes the length of every public column. Native Halo 2
     /// pads a short column with zeros, but these transcripts absorb the lengths,
@@ -35,18 +80,7 @@ impl HinokiKey {
         binary: BinaryCircuit,
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
-        let rows = profile
-            .row_log
-            .and_then(|log| 1usize.checked_shl(log.try_into().ok()?))
-            .ok_or("separated binary layout requires an explicit opening row log")?;
-        let mut cs = ConstraintSystem::default();
-        let config = C::configure(&mut cs);
-        let data = assemble(k, cs, config, circuit).map_err(debug_error)?;
-        let relation = Relation::compile_binary(&data, instance_shape, binary, true, Some(rows))?;
-        // The relation replaces the assembled circuit, which is a few hundred
-        // megabytes, so free it before the digest and the schedule.
-        drop(data);
-        Self::from_relation(relation, domain, profile)
+        KeygenOptions::default().compile(k, circuit, domain, instance_shape, binary, profile)
     }
 
     pub(super) fn from_relation(
@@ -176,8 +210,8 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         number(&mut h, n);
     }
     for slot in &relation.slots {
-        number(&mut h, slot.bit);
-        number(&mut h, slot.width);
+        number(&mut h, slot.bit());
+        number(&mut h, slot.width());
     }
     for equation in &relation.equations {
         h.update(relation.coefficient(equation.constant).to_repr().as_ref());
@@ -190,22 +224,20 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
     if relation.factored {
         h.update(b"factored Pallas gates v1");
     }
-    for term in &relation.products {
-        number(&mut h, term.equation);
-        number(&mut h, term.factors.len());
-        for form in term.factors.forms() {
+    for (run, (term, factors)) in relation
+        .product_runs()
+        .flat_map(|run| run.iter().map(move |product| (run.degree, product)))
+    {
+        number(&mut h, term.equation as usize);
+        number(&mut h, run);
+        for form in factors {
             number(&mut h, form.len());
-            for (slot, coefficient) in relation.terms(form) {
+            for (slot, coefficient) in relation.terms(&form) {
                 h.update(&slot.to_le_bytes())
                     .update(coefficient.to_repr().as_ref());
             }
         }
-        h.update(
-            relation
-                .coefficient(term.factors.coefficient)
-                .to_repr()
-                .as_ref(),
-        );
+        h.update(relation.coefficient(term.coefficient).to_repr().as_ref());
     }
     for &(equation, cell) in &relation.public {
         number(&mut h, equation);
@@ -224,7 +256,7 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         h.update(b"batched Pallas bit products v1");
         number(&mut h, relation.bit_products.len());
         for product in &relation.bit_products {
-            number(&mut h, product.equation);
+            number(&mut h, product.equation as usize);
             for slot in [product.output, product.left, product.right] {
                 h.update(&slot.to_le_bytes());
             }

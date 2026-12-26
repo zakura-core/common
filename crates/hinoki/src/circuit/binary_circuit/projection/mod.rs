@@ -11,8 +11,10 @@ mod compile;
 mod execute;
 mod schedule;
 
+#[cfg(feature = "parallel-projection")]
+pub(super) use aligned::parallel::Tail;
 pub(crate) use aligned::slots::SlotOrder;
-pub(super) use compile::Compiler;
+pub(super) use compile::{Compiler, locate};
 pub(crate) use execute::ProjectedSlots;
 
 use std::{
@@ -28,6 +30,19 @@ pub(super) struct Boundary {
     pub(super) products: usize,
 }
 
+impl Boundary {
+    /// The end of a block that starts here and is as large as the one
+    /// between `from` and `to`.
+    pub(super) fn after(self, [from, to]: [Self; 2]) -> Self {
+        Self {
+            bits: self.bits + (to.bits - from.bits),
+            gates: self.gates + (to.gates - from.gates),
+            derived: self.derived + (to.derived - from.derived),
+            products: self.products + (to.products - from.products),
+        }
+    }
+}
+
 /// The circuit as blocks, with the counts of what they hold.
 #[derive(Debug)]
 pub(crate) struct Plan {
@@ -40,6 +55,8 @@ pub(crate) struct Plan {
     // Only circuit metadata is shared. Each proof owns all field elements.
     schedules: [OnceLock<schedule::Schedule>; MAX_BATCH],
     incoming: OnceLock<Vec<Incoming>>,
+    // Each block's shape as a program that evaluates it a word at a time.
+    words: OnceLock<Vec<Option<Arc<blocks::Words>>>>,
 }
 
 const MAX_BATCH: usize = 8;
@@ -57,14 +74,14 @@ struct Contribution {
     register: usize,
 }
 
-#[derive(Debug)]
-struct Block {
-    slots: Range<usize>,
+#[derive(Clone, Debug)]
+pub(super) struct Block {
+    pub(super) slots: Range<usize>,
     derived: Range<usize>,
     gate: usize,
     product: usize,
     // Each entry names the block and local register receiving this weight.
-    imports: Vec<(usize, usize)>,
+    pub(super) imports: Vec<(usize, usize)>,
     shape: Arc<blocks::Shape>,
     gates: Program,
     definitions: Program,
@@ -101,6 +118,7 @@ impl Plan {
             alignment: None,
             schedules: Default::default(),
             incoming: Default::default(),
+            words: Default::default(),
         }
     }
 }

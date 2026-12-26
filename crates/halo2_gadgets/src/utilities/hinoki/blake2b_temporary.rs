@@ -73,20 +73,12 @@ impl Block {
         Ok(words)
     }
 
-    pub(super) fn commit<const W: usize>(
-        self,
-        circuit: &mut BinaryCircuitBuilder,
-        index: usize,
-        mut word: Word<W>,
-    ) -> Result<Word<W>, &'static str> {
-        let take = match self {
-            Self::Full => W,
-            Self::Terminal { output_bits, .. } => output_bits.saturating_sub(index * W),
-        };
-        for bit in word.iter_mut().take(take) {
-            *bit = circuit.assign(core::mem::take(bit), None)?;
+    /// How many of the `all` digest bits to commit.
+    pub(super) fn committed_bits(self, all: usize) -> usize {
+        match self {
+            Self::Full => all,
+            Self::Terminal { output_bits, .. } => output_bits,
         }
-        Ok(word)
     }
 }
 

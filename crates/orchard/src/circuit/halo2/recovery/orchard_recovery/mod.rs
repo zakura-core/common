@@ -1,5 +1,5 @@
-//! A model of the OrchardRecovery statement, which spends the notes of the closed
-//! Orchard pool.
+//! The OrchardRecovery statement, which spends the notes of the closed Orchard pool in a
+//! key switch.
 //!
 //! An Orchard note has no `rcm` that binds its fields, so its commitment alone does not
 //! say which note it is once discrete logarithms are easy to find. This statement gets the
@@ -16,10 +16,16 @@
 //!   which leaves out the commitment and the hash of `nk`, so that no choice of them can
 //!   give the nullifier of another's note.
 //!
-//! The derivation of the keys is that of the [IronwoodJoinSplit] statement. The statement
-//! makes no note. Its public balance is the value that leaves the Orchard pool, and an
-//! IronwoodJoinSplit in the same transaction, whose inputs have no value, makes the
-//! Ironwood notes that take it.
+//! The keys are those of the transaction's key switch. As in its [validity] statement,
+//! `ak`, `nk` and `rivk_ext` are witnesses that open the public `C`, so a wallet proves this
+//! without the spending key. The proof alone authorizes nothing: anyone with the viewing
+//! keys can make it. [`KeySwitchValidityKey::verify`] checks it with the key switch
+//! authorization proof, over the same `C` and `SigHash`. Software wallets use this
+//! statement too, so the chain doesn't show which wallets keep their key on a device.
+//!
+//! The statement makes no note. Its public balance is the value that leaves the Orchard
+//! pool, and an IronwoodJoinSplit in the same transaction makes the Ironwood notes that
+//! take it.
 //!
 //! # Division between the relations
 //!
@@ -43,7 +49,8 @@
 //!
 //! The rest of what [`super`] leaves open applies here too.
 //!
-//! [IronwoodJoinSplit]: super
+//! [validity]: super::key_switch::validity
+//! [`KeySwitchValidityKey::verify`]: super::key_switch::validity::KeySwitchValidityKey::verify
 //! [`static_tree`]: super::gadget::static_tree
 
 use alloc::{format, vec::Vec};
@@ -58,38 +65,53 @@ use crate::backend::halo2_gadgets::{
 };
 use crate::backend::halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
-    plonk::{Advice, Circuit, Column, ConstraintSystem, Error, Expression, Selector},
+    plonk::{
+        Advice, Circuit, Column, ConstraintSystem, Error, Expression, Instance as InstanceColumn,
+        Selector,
+    },
     poly::Rotation,
 };
 use crate::backend::pasta_curves::pallas::{self, Base as Fp, Scalar};
 use crate::circuit::assign_free_advice;
 use crate::constants::{KEY_DIVERSIFICATION_PERSONALIZATION, L_ORCHARD_BASE, OrchardCommitDomains};
-use crate::keys::{Scope, SpendingKey};
+use crate::keys::{FullViewingKey, Scope};
 use crate::note::{Note, Nullifier};
 use crate::value::ValueSum;
 use zcash_spec::PrfExpand;
 
 use super::{
-    gadget::{
-        NOTES,
-        static_tree::{Pool, StaticPath},
-    },
+    gadget::static_tree::{Pool, StaticPath},
     ironwood_join_split::{
-        BALANCE_ROW, Cell, Config as SharedConfig, NULLIFIER_ROW, SIGHASH_BYTES, WORD_BYTES,
-        commit_bases, derive_keys, instance_columns,
+        BALANCE_ROW, Cell, Config as SharedConfig, FIELD_BYTES, KeyWords, NULLIFIER_ROW,
+        SIGHASH_BYTES, WORD_BYTES, commit_bases, instance_columns, key_bytes,
         note::{base_bits, point_bits},
         tree::RecoveryAnchor,
         viewing_keys,
+    },
+    key_switch::{
+        hardware_wallet::{
+            KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_ORCHARD_INPUTS as NOTES,
+            KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor,
+        },
+        statement::{commitment_words, key_commitment},
     },
 };
 
 mod binary;
 mod proof;
+#[cfg(feature = "recovery-circuit")]
 mod testing;
-#[cfg(test)]
+#[cfg(all(test, feature = "recovery-circuit"))]
 mod tests;
+mod witness;
 
+pub use proof::OrchardRecoveryKey;
+#[cfg(feature = "recovery-circuit")]
 pub use testing::OrchardRecoveryBenchmarkFixture;
+pub use witness::{OrchardRecoveryPath, OrchardRecoveryTree, OrchardRecoveryWitness};
+
+/// The base-2 logarithm of the circuit's rows.
+const ROW_LOG: u32 = 15;
 
 /// The group whose hash to the base field `DiversifyHash^Orchard` uses.
 const CURVE_ID: &str = "pallas";
@@ -202,7 +224,10 @@ impl ZeroConfig {
 /// Configuration of the OrchardRecovery circuit.
 #[derive(Clone)]
 struct Config {
-    shared: SharedConfig<NOTES>,
+    /// Only the number of BLAKE2b lanes depends on these sizes. The keys take two.
+    shared: SharedConfig<2, 0>,
+    /// The words of `C`.
+    commitment: Column<InstanceColumn>,
     swu: SimplifiedSwuConfig,
     words: BoundWordsConfig,
     zero: ZeroConfig,
@@ -221,9 +246,44 @@ struct InputNote {
 
 /// The OrchardRecovery circuit, with its private inputs.
 struct OrchardRecovery {
-    /// The spending key that every input is under.
-    sk: Value<SpendingKey>,
+    /// The keys that every input is under, from [`key_bytes`].
+    keys: Value<[[u8; FIELD_BYTES]; 3]>,
+    extra: Value<[u8; KEY_COMMITMENT_EXTRA_BYTES]>,
+    trapdoor: Value<[u8; KEY_BYTES]>,
     inputs: [InputNote; NOTES],
+}
+
+impl OrchardRecovery {
+    /// The witness for notes under `fvk`, whose keys open the commitment with `extra` under
+    /// `trapdoor`.
+    fn new(
+        fvk: &FullViewingKey,
+        extra: &KeyCommitmentExtra,
+        trapdoor: &KeyCommitmentTrapdoor,
+        inputs: [InputNote; NOTES],
+    ) -> Self {
+        Self {
+            keys: Value::known(key_bytes(fvk)),
+            extra: Value::known(extra.to_bytes()),
+            trapdoor: Value::known(trapdoor.to_bytes()),
+            inputs,
+        }
+    }
+
+    /// The circuit without witnesses, which compiles to the same key.
+    fn unknown() -> Self {
+        Self {
+            keys: Value::unknown(),
+            extra: Value::unknown(),
+            trapdoor: Value::unknown(),
+            inputs: core::array::from_fn(|_| InputNote {
+                note: Value::unknown(),
+                epk: Value::unknown(),
+                scope: Value::unknown(),
+                path: None,
+            }),
+        }
+    }
 }
 
 impl InputNote {
@@ -241,6 +301,7 @@ impl InputNote {
             swu,
             words,
             zero,
+            ..
         } = config;
         let SharedConfig {
             reduction, curve, ..
@@ -365,24 +426,19 @@ impl Circuit<Fp> for OrchardRecovery {
     type FloorPlanner = SimpleFloorPlanner;
 
     fn without_witnesses(&self) -> Self {
-        Self {
-            sk: Value::unknown(),
-            inputs: core::array::from_fn(|_| InputNote {
-                note: Value::unknown(),
-                epk: Value::unknown(),
-                scope: Value::unknown(),
-                path: None,
-            }),
-        }
+        Self::unknown()
     }
 
     fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
         let shared = SharedConfig::configure::<true>(meta);
+        let commitment = meta.instance_column();
+        meta.enable_equality(commitment);
         let [swu @ .., _] = shared.advices;
         let swu = SimplifiedSwuConfig::configure(meta, swu);
         let [value, inverse, is_zero, ..] = shared.advices;
         Config {
             shared,
+            commitment,
             swu,
             words: BoundWordsConfig::configure(meta),
             zero: ZeroConfig::configure(meta, [value, inverse, is_zero]),
@@ -397,8 +453,7 @@ impl Circuit<Fp> for OrchardRecovery {
         let shared = &config.shared;
         shared.input_hashes[0].load_table(&mut layouter)?;
         shared.curve.load(&mut layouter)?;
-        let sk = self.sk.as_ref().map(|sk| *sk.to_bytes());
-        let keys = derive_keys(shared, layouter.namespace(|| "shared keys"), sk)?;
+        let keys = KeyWords::witness(&shared.reduction, layouter.namespace(|| "keys"), self.keys)?;
         let (nk, ivks) = viewing_keys(shared, layouter.namespace(|| "viewing keys"), &keys)?;
 
         let mut values = Vec::with_capacity(NOTES);
@@ -417,28 +472,61 @@ impl Circuit<Fp> for OrchardRecovery {
             &values,
             &[],
             BALANCE_ROW,
-        )
+        )?;
+
+        let words = key_commitment(
+            &shared.input_hashes[0],
+            &mut layouter,
+            self.trapdoor,
+            keys.words(),
+            self.extra,
+        )?;
+        for (row, word) in words.iter().enumerate() {
+            layouter.constrain_instance(word.cell(), config.commitment, row)?;
+        }
+        Ok(())
     }
 }
 
-/// Public inputs to the OrchardRecovery circuit.
-struct Instance {
+/// Public inputs to the OrchardRecovery circuit, without the key commitment, which the
+/// transaction holds once for every proof of its key switch.
+#[derive(Clone, Debug)]
+pub struct Instance {
     /// The anchor of the static tree of the Orchard pool.
     anchor: RecoveryAnchor,
     /// What each input reveals: its Orchard nullifier, if it has a value.
-    nullifiers: [Nullifier; NOTES],
+    pub(super) nullifiers: [Nullifier; NOTES],
     /// The transaction digest that the proof is made over.
-    sighash: [u8; SIGHASH_BYTES],
+    pub(super) sighash: [u8; SIGHASH_BYTES],
     /// The value leaving the Orchard pool, which is never negative.
     orchard_balance: ValueSum,
 }
 
 impl Instance {
+    /// Constructs an [`Instance`] from its parts. `nullifiers` is what each input reveals,
+    /// `sighash` the transaction digest that the proof is made over, and `value_balance`
+    /// the value that leaves the Orchard pool.
+    pub fn from_parts(
+        anchor: RecoveryAnchor,
+        nullifiers: [Nullifier; NOTES],
+        sighash: [u8; SIGHASH_BYTES],
+        value_balance: i64,
+    ) -> Self {
+        Self {
+            anchor,
+            nullifiers,
+            sighash,
+            orchard_balance: ValueSum::from_raw(value_balance),
+        }
+    }
+
     /// The instance columns: the limbs of the anchor and then what each input reveals, the
-    /// transaction digest, and the balance.
-    fn to_halo2_instance(&self) -> Vec<Vec<Fp>> {
+    /// transaction digest, the balance, and the words of `commitment`.
+    fn columns(&self, commitment: &KeyCommitment) -> Vec<Vec<Fp>> {
         let mut primary = self.anchor.limbs().to_vec();
         primary.extend(self.nullifiers.map(|nullifier| nullifier.inner()));
-        instance_columns(primary, &self.sighash, &[self.orchard_balance])
+        let mut columns = instance_columns(primary, &self.sighash, &[self.orchard_balance]);
+        columns.push(commitment_words(commitment));
+        columns
     }
 }

@@ -1,12 +1,15 @@
 //! Place the arithmetic witness in a prefix of the packed commitment.
 
+use crate::circuit::binary_circuit::Bits;
 #[cfg(feature = "std")]
 use crate::circuit::binary_circuit::{NO_ALIGNED_GROUP, projection::SlotOrder};
 use alloc::{collections::BTreeSet, vec::Vec};
 
 #[cfg(feature = "std")]
 use super::Compiler;
-use super::{Atom, Fp, Packed, PrimeField, Slot, Value, WordShape, word_from_bits};
+#[cfg(test)]
+use super::word_from_bits;
+use super::{Atom, Fp, Packed, PrimeField, Slot, Value, WordShape};
 
 const ARITHMETIC: usize = 0;
 const BOUND_CELL: usize = 1;
@@ -64,9 +67,8 @@ impl AddressBlock {
         })
     }
 
-    fn pack(&self, bits: &[bool], packed: &mut Packed) -> Result<(), &'static str> {
-        let width = bits.len();
-        let mut word = word_from_bits(bits);
+    /// Write the low `width` bits of `word`, which has no others.
+    fn pack(&self, mut word: u64, width: usize, packed: &mut Packed) -> Result<(), &'static str> {
         let full = u64::MAX >> (ADDRESS_BLOCK - width);
         if self.word_additions == 0 || self.word_additions == full {
             let lane = usize::from(self.word_additions != 0);
@@ -207,18 +209,26 @@ impl SeparatedBinary {
         })
     }
 
+    /// Write the `len` evaluated bits of the binary circuit to `packed`.
     pub(super) fn pack_witness(
         &self,
-        bits: &[bool],
+        bits: &Bits,
+        len: usize,
         packed: &mut Packed,
     ) -> Result<(), &'static str> {
-        assert_eq!(bits.len(), self.addresses.len);
+        assert_eq!(len, self.addresses.len);
         #[cfg(feature = "std")]
-        let reordered = self.order.as_ref().map(|o| o.reorder(bits));
+        let reordered = self.order.as_ref().map(|o| o.reorder_bits(bits, len));
         #[cfg(feature = "std")]
-        let bits = reordered.as_deref().unwrap_or(bits);
-        for (block, bits) in self.addresses.blocks.iter().zip(bits.chunks(ADDRESS_BLOCK)) {
-            block.pack(bits, packed)?;
+        let bits = reordered.as_ref().unwrap_or(bits);
+        for (block, start) in self
+            .addresses
+            .blocks
+            .iter()
+            .zip((0..len).step_by(ADDRESS_BLOCK))
+        {
+            let width = (len - start).min(ADDRESS_BLOCK);
+            block.pack(bits.window(start, width), width, packed)?;
         }
         Ok(())
     }
@@ -242,8 +252,8 @@ impl SeparatedBinary {
             match &binding.bits {
                 BoundBits::Cell(slot) => {
                     hasher.update(&[0]);
-                    number(hasher, slot.bit);
-                    number(hasher, slot.width);
+                    number(hasher, slot.bit());
+                    number(hasher, slot.width());
                 }
                 BoundBits::Constant(bits) => {
                     hasher.update(&[1]).update(bits);
@@ -272,10 +282,10 @@ impl Compiler {
             let value = self.read(atom)?;
             if let Value::Var(var) = value {
                 let slot = self.relation.slots[var as usize];
-                if slot.width > width {
+                if slot.width() > width {
                     return Err("binary binding cell exceeds its width");
                 }
-                if slot.width == Fp::NUM_BITS as usize && canonical.insert(var) {
+                if slot.width() == Fp::NUM_BITS as usize && canonical.insert(var) {
                     // A 255-bit cell must represent its Pallas value canonically.
                     self.canonical(value)?;
                 }
@@ -295,13 +305,18 @@ impl Compiler {
         // can visit them without allocating rows for every Pallas column.
         let mut region = vec![ARITHMETIC as u8; bits];
         region[offset..].fill(BINARY_ONLY as u8);
-        for slot in self.relation.slots.iter().filter(|slot| slot.bit >= offset) {
-            region[slot.bit..slot.bit + slot.width].fill(WORD_ADDITION as u8);
+        for slot in self
+            .relation
+            .slots
+            .iter()
+            .filter(|slot| slot.bit() >= offset)
+        {
+            region[slot.bit()..slot.bit() + slot.width()].fill(WORD_ADDITION as u8);
         }
         for &(_, _, value) in &resolved {
             if let Value::Var(var) = value {
                 let slot = self.relation.slots[var as usize];
-                region[slot.bit..slot.bit + slot.width].fill(BOUND_CELL as u8);
+                region[slot.bit()..slot.bit() + slot.width()].fill(BOUND_CELL as u8);
             }
         }
         let mut counts = [0usize; REGIONS];
@@ -364,20 +379,20 @@ impl Compiler {
             })
             .collect();
         for slot in &mut self.relation.slots {
-            if slot.width == 0 {
+            if slot.width() == 0 {
                 continue;
             }
-            let start = addresses[slot.bit] as usize;
+            let start = addresses[slot.bit()] as usize;
             // Every bit must keep its offset. A slot that alternates between
             // two adjacent regions can keep its endpoints and swap the rest.
-            let moved = addresses[slot.bit..slot.bit + slot.width]
+            let moved = addresses[slot.bit()..slot.bit() + slot.width()]
                 .iter()
                 .enumerate()
                 .any(|(offset, &address)| address as usize != start + offset);
             if moved {
                 return Err("binary split would break a packed slot");
             }
-            slot.bit = start;
+            *slot = Slot::new(start, slot.width());
         }
         // Cached bit views are keyed by their addresses before the move.
         self.views.clear();
@@ -441,7 +456,9 @@ mod tests {
         let bits: Vec<_> = (0..regions.len()).map(|i| i % 5 < 2).collect();
         let mut packed = Packed::new(2048);
         for (block, bits) in map.blocks.iter().zip(bits.chunks(ADDRESS_BLOCK)) {
-            block.pack(bits, &mut packed).unwrap();
+            block
+                .pack(word_from_bits(bits), bits.len(), &mut packed)
+                .unwrap();
         }
         let mut next = [1024, 123];
         for (slot, &region) in regions.iter().enumerate() {

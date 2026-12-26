@@ -316,19 +316,21 @@ fn separated_words_verify_the_pinned_proof() {
     word_circuit().absorb(&mut circuit);
     assert_eq!(
         circuit.finalize().to_hex().as_str(),
-        "c31505b4297e70b454c87e20c166643abf48a899dfa9a46af4703204a6d7c3f1"
+        "b33fa345ce1b06611311445fe2e6d34eba274267126d5433ea0507de164f29c9"
     );
 
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "51656963cde240f18c38cb425102d31cef3398915f6bb7cd9480291e569bf52e"
+        "d837c5d1b101c6b5b54c1ccdeeb0e4f235cc19934108b68514fd2a684cf7a2f6"
     );
 
-    let bytes = include_bytes!("words.proof");
-    let proof = HinokiProof::from_bytes(&key, bytes).unwrap();
-    assert_eq!(proof.to_bytes().as_slice(), bytes.as_slice());
-    let public = Fp::from(77);
+    let (cells, [public], inputs) = valid_words();
+    assert_eq!(public, Fp::from(77));
+    let bytes = super::known_answers::check_stored_proof(&key, "words.proof", &[&[public]], || {
+        key.prove_circuit_with_binary(&cells, &[&[public]], &inputs)
+    });
+    let proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
     assert!(key.verify(&[&[public]], &proof));
     assert!(!key.verify(&[&[public + Fp::ONE]], &proof));
 
@@ -1136,8 +1138,13 @@ fn separated_fp64_sizes_only_the_actual_bridge() {
         assert_eq!(key.opening_columns(), (1, 32));
         assert_eq!(key.packed_words(), 1 << 14);
     }
-    // The next bit exceeds the compact policy's actual mask budget.
-    assert_eq!(compile(1_725_825).unwrap_err(), "invalid BEEP parameters");
+    // The next bit doubles the domain. The zero suffix lets this active
+    // prefix fit the mask budget in the larger domain.
+    let key = compile(1_725_825).unwrap();
+    assert_eq!(key.opening_columns(), (1, 32));
+    assert_eq!(key.packed_words(), 1 << 15);
+    // A longer occupied prefix in that domain still exhausts the mask budget.
+    assert_eq!(compile(3_000_000).unwrap_err(), "invalid BEEP parameters");
 }
 
 #[test]
@@ -1552,7 +1559,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "746d4f3e990961be1acfec23652d6d346b90dbc9f13976ac9eba0e6f966ac803"
+        "66b1bf099852bb74339eb7a56aef577d0bc79d6b1d6a9b0279d8b5884510c34f"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {

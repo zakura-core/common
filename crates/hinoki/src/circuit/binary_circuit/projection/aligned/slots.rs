@@ -1,9 +1,12 @@
 //! Put the repeated, binary-only slots first. All remaining slots retain
 //! their relative order, including every arithmetic word-addition interval.
-use super::{F, Plan, ProductSum, Table, Template, Templates, Weights};
-use crate::circuit::binary_circuit::NO_ALIGNED_GROUP;
-use crate::multicore::prelude::*;
+use super::{Components, F, Plan, ProductSum, Table, Template, Templates, Weights};
+use crate::circuit::binary_circuit::{Bits, NO_ALIGNED_GROUP};
+use crate::multicore::{TheBestReduce, prelude::*};
 use std::ops::Range;
+
+const LANES_PER_BYTE: usize = u8::BITS as usize;
+const BYTE_PATTERNS: usize = 1 << LANES_PER_BYTE;
 
 struct Segment {
     source: Range<usize>,
@@ -94,6 +97,93 @@ impl SlotOrder {
     }
 }
 
+impl SlotOrder {
+    /// The first `len` bits of `input` in this order, as [`Self::reorder`]
+    /// gives them.
+    ///
+    /// The blocks of a group take turns: bit `i` of lane `l` goes to
+    /// `first + i * width + l`. Read as a matrix with a row for each lane,
+    /// that writes the columns one after another, so the lanes are moved a
+    /// square of bits at a time by transposing it.
+    pub(crate) fn reorder_bits(&self, input: &Bits, len: usize) -> Bits {
+        let mut output = Bits::new(len);
+        // The lanes of a group, by where the group starts.
+        let mut groups = std::collections::BTreeMap::<_, Vec<&Segment>>::new();
+        for segment in &self.segments {
+            if segment.stride == 1 {
+                output.copy(
+                    segment.first,
+                    input,
+                    segment.source.start,
+                    segment.source.len(),
+                );
+            } else {
+                let start = segment.first - segment.first % segment.stride;
+                let key = (start, segment.stride, segment.source.len());
+                groups.entry(key).or_default().push(segment);
+            }
+        }
+        let mut rows = [0u64; SQUARE];
+        for ((start, width, slots), mut lanes) in groups {
+            lanes.sort_unstable_by_key(|lane| lane.first);
+            let whole = width.is_power_of_two()
+                && lanes.len() == width
+                && lanes
+                    .iter()
+                    .zip(start..)
+                    .all(|(lane, first)| lane.first == first);
+            if !whole {
+                // Not every lane of the group: move its bits one by one.
+                for lane in lanes {
+                    for (i, bit) in lane.source.clone().enumerate() {
+                        output.set(lane.first + i * width, input.get(bit));
+                    }
+                }
+                continue;
+            }
+            let side = width.min(SQUARE);
+            for lanes in lanes.chunks(side) {
+                let lane = lanes[0].first - start;
+                for slot in (0..slots).step_by(side) {
+                    let count = (slots - slot).min(side);
+                    for (row, lane) in rows.iter_mut().zip(lanes) {
+                        *row = input.window(lane.source.start + slot, count);
+                    }
+                    transpose(&mut rows[..side]);
+                    for (i, &row) in rows[..count].iter().enumerate() {
+                        output.write(start + (slot + i) * width + lane, side, row);
+                    }
+                }
+            }
+        }
+        output
+    }
+}
+
+/// The most lanes moved at once: the bits of a word.
+const SQUARE: usize = u64::BITS as usize;
+
+/// Transpose a square matrix of bits with a row in the low bits of each
+/// word: a power of two of rows, at most a word's bits. Swaps the
+/// off-diagonal blocks of every square of twice the size, from the halves
+/// of the matrix down to single bits.
+fn transpose(rows: &mut [u64]) {
+    let side = rows.len();
+    debug_assert!(side.is_power_of_two() && side <= SQUARE);
+    let mut half = side / 2;
+    // The low `half` bits of every `2 * half`.
+    let mut mask = u64::MAX >> (SQUARE - side) >> half;
+    while half != 0 {
+        for low in (0..side).filter(|row| row & half == 0) {
+            let swap = (rows[low] >> half ^ rows[low + half]) & mask;
+            rows[low + half] ^= swap;
+            rows[low] ^= swap << half;
+        }
+        half /= 2;
+        mask ^= mask << half;
+    }
+}
+
 pub(in crate::circuit::binary_circuit::projection) struct Shared {
     #[cfg(test)]
     pub(super) storage: super::tests::StoragePaths,
@@ -102,69 +192,171 @@ pub(in crate::circuit::binary_circuit::projection) struct Shared {
 }
 
 impl Shared {
-    /// Add the weights of the grouped slots to the packed `columns`, where
-    /// `address` counts from the first of them.
-    pub(in crate::circuit::binary_circuit::projection) fn write(
+    /// Visit the extra slot contributions from other blocks.
+    pub(in crate::circuit::binary_circuit::projection) fn for_each_update(
         &self,
         plan: &Plan,
-        columns: &mut [Vec<F>],
-        address: impl Fn(usize) -> usize,
+        address: &impl Fn(usize) -> usize,
+        mut visit: impl FnMut(usize, F),
     ) {
-        match &self.templates {
-            Templates::Ordinary(t) => Self::write_templates(t, plan, columns, &address),
-            Templates::Layered(t) => Self::write_templates(t, plan, columns, &address),
-        }
         let layout = plan.alignment.as_ref().unwrap();
         for (id, updates) in &self.updates {
             let first = address(plan.blocks[*id].slots.start);
             let stride = layout.positions[*id].width;
             for &(register, weight) in updates {
-                let at = first + (register - 1) * stride;
-                let rows = columns[0].len();
-                columns[at / rows][at % rows] += weight;
+                visit(first + (register - 1) * stride, weight);
             }
         }
     }
 
-    /// Add the weights that all lanes of a group take from its template.
-    /// Consecutive addresses are the lanes of one slot, and a column starts
-    /// at a first lane, so each column fills its part of a group in order.
-    fn write_templates<const N: usize>(
+    /// Prepare a column writer with the low row coordinates already folded
+    /// into the shared lane scales.
+    pub(in crate::circuit::binary_circuit::projection) fn with_column_writer<T>(
+        &self,
+        plan: &Plan,
+        low: &[F],
+        address: &impl Fn(usize) -> usize,
+        use_writer: impl FnOnce(&(dyn Fn(usize, &mut [F]) + Sync)) -> T,
+    ) -> T {
+        match &self.templates {
+            Templates::Ordinary(t) => Self::with_template_writer(t, plan, low, address, use_writer),
+            Templates::Layered(t) => Self::with_template_writer(t, plan, low, address, use_writer),
+        }
+    }
+
+    fn with_template_writer<const N: usize, T>(
         templates: &[Template<N>],
         plan: &Plan,
-        columns: &mut [Vec<F>],
+        low: &[F],
         address: &impl Fn(usize) -> usize,
-    ) {
+        use_writer: impl FnOnce(&(dyn Fn(usize, &mut [F]) + Sync)) -> T,
+    ) -> T {
         let layout = plan.alignment.as_ref().unwrap();
         let groups: Vec<_> = layout
             .groups
             .iter()
             .zip(templates)
-            .map(|(&id, t)| {
+            .map(|(&id, template)| {
                 let slots = &plan.blocks[id].slots;
-                let start = address(slots.start);
-                (start..start + slots.len() * t.scales.len(), t)
+                let start = address(slots.start) / low.len();
+                assert!(template.scales.len().is_multiple_of(low.len()));
+                let scales: Vec<_> = template
+                    .scales
+                    .chunks_exact(low.len())
+                    .map(|lanes| {
+                        let mut sums: [ProductSum; N] =
+                            std::array::from_fn(|_| ProductSum::default());
+                        for (lane, &weight) in lanes.iter().zip(low) {
+                            for (sum, &coordinate) in sums.iter_mut().zip(lane) {
+                                sum.add(coordinate, weight);
+                            }
+                        }
+                        sums.map(ProductSum::sum)
+                    })
+                    .collect();
+                (start..start + slots.len() * scales.len(), template, scales)
             })
             .collect();
-        let columns: Vec<_> = columns.iter_mut().enumerate().collect();
-        columns.into_par_iter().for_each(|(i, column)| {
-            let first = i * column.len();
-            for (group, t) in &groups {
+        use_writer(&|index, column| {
+            let first = index * column.len();
+            for (group, template, scales) in &groups {
                 let start = group.start.max(first);
                 let end = group.end.min(first + column.len());
                 if start >= end {
                     continue;
                 }
-                let width = t.scales.len();
+                let width = scales.len();
                 let lanes = column[start - first..end - first].chunks_mut(width);
                 let slot = 1 + (start - group.start) / width;
-                for (lanes, terms) in lanes.zip(&t.components[slot..]) {
-                    for (weight, scales) in lanes.iter_mut().zip(&t.scales) {
-                        *weight += terms.scaled(scales);
+                for (lanes, terms) in lanes.zip(&template.components[slot..]) {
+                    for (weight, scales) in lanes.iter_mut().zip(scales.iter()) {
+                        *weight = terms.scaled(scales);
                     }
                 }
             }
-        });
+        })
+    }
+
+    /// Accumulate the shared slot components by witness-byte pattern before
+    /// multiplying them by their lane scales.
+    pub(in crate::circuit::binary_circuit::projection) fn byte_patterns(
+        &self,
+        plan: &Plan,
+        address: &impl Fn(usize) -> usize,
+        witness: &(impl Fn(usize) -> u8 + Sync),
+    ) -> Vec<[F; LANES_PER_BYTE]> {
+        match &self.templates {
+            Templates::Ordinary(t) => Self::template_patterns(t, plan, address, witness),
+            Templates::Layered(t) => Self::template_patterns(t, plan, address, witness),
+        }
+    }
+
+    fn template_patterns<const N: usize>(
+        templates: &[Template<N>],
+        plan: &Plan,
+        address: &impl Fn(usize) -> usize,
+        witness: &(impl Fn(usize) -> u8 + Sync),
+    ) -> Vec<[F; LANES_PER_BYTE]> {
+        const SLOTS_PER_TASK: usize = 1 << 14;
+        let layout = plan.alignment.as_ref().unwrap();
+        let tasks: Vec<_> = layout
+            .groups
+            .iter()
+            .zip(templates)
+            .flat_map(|(&id, template)| {
+                let slots = &plan.blocks[id].slots;
+                let first = address(slots.start) / LANES_PER_BYTE;
+                let bytes = template.scales.len() / LANES_PER_BYTE;
+                template.components[1..1 + slots.len()]
+                    .chunks(SLOTS_PER_TASK)
+                    .enumerate()
+                    .map(move |(task, components)| {
+                        (
+                            first + task * SLOTS_PER_TASK * bytes,
+                            &template.scales,
+                            components,
+                        )
+                    })
+            })
+            .collect();
+
+        tasks
+            .into_par_iter()
+            .map(|(first, scales, components)| {
+                let bytes = scales.len() / LANES_PER_BYTE;
+                let mut buckets = vec![[Components([F::ZERO; N]); BYTE_PATTERNS]; bytes];
+                for (slot, &component) in components.iter().enumerate() {
+                    let start = first + slot * bytes;
+                    for (i, bucket) in buckets.iter_mut().enumerate() {
+                        bucket[usize::from(witness(start + i))] += component;
+                    }
+                }
+                let mut patterns = vec![[F::ZERO; LANES_PER_BYTE]; BYTE_PATTERNS];
+                for (bucket, lanes) in buckets
+                    .into_iter()
+                    .zip(scales.as_chunks::<LANES_PER_BYTE>().0)
+                {
+                    for (out, sum) in patterns.iter_mut().zip(bucket) {
+                        if sum.0 != [F::ZERO; N] {
+                            for (out, scale) in out.iter_mut().zip(lanes) {
+                                *out += sum.scaled(scale);
+                            }
+                        }
+                    }
+                }
+                patterns
+            })
+            .the_best_reduce(
+                || vec![[F::ZERO; LANES_PER_BYTE]; BYTE_PATTERNS],
+                |mut a, b| {
+                    for (out, row) in a.iter_mut().zip(b) {
+                        for (out, weight) in out.iter_mut().zip(row) {
+                            *out += weight;
+                        }
+                    }
+                    a
+                },
+            )
     }
 
     // Packed address = base + width * local_slot + lane. The low row
@@ -242,5 +434,97 @@ impl Shared {
             }
         }
         result.sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A deterministic stream of bits and small numbers.
+    struct Stream(u64);
+
+    impl Stream {
+        fn next(&mut self, below: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 20) as usize % below
+        }
+    }
+
+    #[test]
+    fn a_transposed_square_of_bits_swaps_rows_and_columns() {
+        let mut stream = Stream(3);
+        for side in [1, 2, 4, 8, 16, 32, 64] {
+            let low = u64::MAX >> (64 - side);
+            // A draw fits the word of a 32-bit target.
+            let rows: Vec<u64> = (0..side)
+                .map(|_| (0..4).fold(0, |row, _| row << 16 | stream.next(1 << 16) as u64) & low)
+                .collect();
+            let mut transposed = rows.clone();
+            transpose(&mut transposed);
+            for (row, bits) in rows.iter().enumerate() {
+                for (column, turned) in transposed.iter().enumerate() {
+                    assert_eq!(turned >> row & 1, bits >> column & 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bits_are_reordered_as_slots_are() {
+        let mut stream = Stream(11);
+        // Groups of every width, with slot counts that fill no square, among
+        // blocks that keep their order. The last group lacks a lane.
+        let mut segments = Vec::new();
+        let (mut source, mut first) = (0, 0);
+        let mut plain = |segments: &mut Vec<Segment>, source: &mut usize, first: &mut usize| {
+            let len = stream.next(200);
+            segments.push(Segment {
+                source: *source..*source + len,
+                first: *first,
+                stride: 1,
+            });
+            *source += len;
+            *first += len;
+        };
+        let mut sizes = Stream(5);
+        for (group, width) in [8, 16, 32, 64, 128, 256, 8].into_iter().enumerate() {
+            plain(&mut segments, &mut source, &mut first);
+            // A group starts at a multiple of its width.
+            first = first.next_multiple_of(width);
+            let slots = 1 + sizes.next(150);
+            let lanes = if group == 6 { width - 1 } else { width };
+            // The lanes of a group need not follow one another.
+            let mut order: Vec<usize> = (0..lanes).collect();
+            order.rotate_left(sizes.next(lanes));
+            for lane in order {
+                segments.push(Segment {
+                    source: source..source + slots,
+                    first: first + lane,
+                    stride: width,
+                });
+                source += slots;
+            }
+            first += slots * width;
+        }
+        plain(&mut segments, &mut source, &mut first);
+        let order = SlotOrder {
+            segments,
+            prefix: 0,
+        };
+        // The order maps the slots into a larger space only in this test:
+        // give both sides room for the last address.
+        let len = first;
+        let mut values = vec![false; len];
+        let mut bits = Bits::new(len);
+        let mut fill = Stream(17);
+        for (i, value) in values.iter_mut().enumerate().take(source) {
+            *value = fill.next(2) == 1;
+            bits.set(i, *value);
+        }
+        let expected = order.reorder(&values);
+        assert_eq!(order.reorder_bits(&bits, len).unpack(len), expected);
     }
 }

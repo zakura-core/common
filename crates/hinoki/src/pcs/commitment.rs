@@ -10,9 +10,52 @@ use spin::Mutex;
 
 use crate::{
     LazyLock,
-    binary_field::{F128 as F, ProductSum},
+    binary_field::{F128 as F, ProductSum, independent_products, low_limb_products},
     multicore::prelude::*,
 };
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+mod batch {
+    pub(super) use crate::transcript::blake2s_neon::{BATCH_SIZE, hash_padded};
+
+    pub(super) fn enabled() -> bool {
+        true
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "merkle-batches"))]
+mod batch {
+    use blake2s_simd::{PERSONALBYTES, Params, many};
+
+    // Fill all eight AVX2 lanes with independent messages.
+    pub(super) const BATCH_SIZE: usize = 8;
+
+    pub(super) fn enabled() -> bool {
+        many::degree() == BATCH_SIZE
+    }
+
+    pub(super) fn hash_padded<const PADDED: usize>(
+        input: &[[u8; PADDED]; BATCH_SIZE],
+        len: usize,
+        personal: &[u8; PERSONALBYTES],
+        out: &mut [super::Hash; BATCH_SIZE],
+    ) {
+        let mut params = Params::new();
+        params.personal(personal);
+        // The library pads each message. Exclude the staging buffer's padding.
+        let mut jobs = input
+            .each_ref()
+            .map(|bytes| many::HashManyJob::new(&params, &bytes[..len]));
+        many::hash_many(&mut jobs);
+        for (digest, job) in out.iter_mut().zip(jobs) {
+            *digest = *job.to_hash().as_array();
+        }
+    }
+}
 
 pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
 /// Salts and secret seeds retain their original width.
@@ -84,6 +127,7 @@ impl Code {
         let rows_per_coset = 1 << log;
         let basis = NovelBasis::new(log);
         let twiddles = basis.twiddles(log);
+        let top = TopStage::new(&basis, message, log, self.log_inv_rate);
         let mut leaves = vec![[0; size_of::<Hash>()]; self.positions()];
         let scratch = || {
             (
@@ -94,13 +138,13 @@ impl Code {
         let hash_coset = |(block, salts): &mut (Vec<F>, Vec<Seed>),
                           (coset, leaves): (usize, &mut [Hash])| {
             let first_row = coset * rows_per_coset;
-            block.copy_from_slice(message);
-            basis.evaluate_coset(
-                block,
-                self.lanes(),
-                F::from_bits(first_row as u128),
-                &twiddles,
-            );
+            let offset = F::from_bits(first_row as u128);
+            if let Some(top) = &top {
+                top.evaluate_coset(&basis, message, coset, block, self.lanes(), &twiddles);
+            } else {
+                block.copy_from_slice(message);
+                basis.evaluate_coset(block, self.lanes(), offset, &twiddles);
+            }
 
             let mut stream = crate::suite::salts(&seed);
             stream.set_position((first_row * size_of::<Seed>()) as u64);
@@ -125,6 +169,7 @@ impl Code {
             RowSource::Salted {
                 message: message.to_vec(),
                 seed,
+                top,
             },
             leaves,
         )
@@ -138,6 +183,7 @@ impl Code {
         let source = RowSource::Salted {
             message: message.to_vec(),
             seed,
+            top: None,
         };
         let mut roots = Vec::with_capacity(cosets);
         for coset in 0..cosets {
@@ -158,7 +204,7 @@ impl Code {
         }
     }
 
-    fn evaluate_rows(self, message: &[F], positions: &[usize]) -> Vec<F> {
+    fn evaluate_rows(self, message: &[F], positions: &[usize], top: Option<&TopStage>) -> Vec<F> {
         let lanes = self.lanes();
         let log = self.message_log - self.lanes_log;
         let basis = NovelBasis::new(log);
@@ -179,7 +225,7 @@ impl Code {
         let mut values = vec![F::ZERO; positions.len() * lanes];
         let mut folded = Vec::new();
         for queries in ordered.chunk_by(|a, b| a.0 >> log == b.0 >> log) {
-            if log == 0 || queries.len() == 1 {
+            if log == 0 || (queries.len() == 1 && top.is_none()) {
                 for &(position, index) in queries {
                     evaluate(
                         position,
@@ -193,11 +239,18 @@ impl Code {
             // The highest basis coordinate is constant on each half of
             // this coset. Share its contraction across the queried rows.
             let half = 1 << (log - 1);
-            let mut upper_half = queries[0].0 & half != 0;
-            let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
             let (lo, hi) = message.split_at(message.len() / 2);
-            folded.clear();
-            folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
+            let mut upper_half = false;
+            if let Some(top) = top {
+                // The commitment kept this contraction for every coset.
+                folded.resize(lo.len(), F::ZERO);
+                top.lower(lo, queries[0].0 >> log, &mut folded);
+            } else {
+                upper_half = queries[0].0 & half != 0;
+                let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
+                folded.clear();
+                folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
+            }
             for &(position, index) in queries {
                 if (position & half != 0) != upper_half {
                     for (value, &coefficient) in folded.iter_mut().zip(hi) {
@@ -283,7 +336,19 @@ impl NovelBasis {
             .collect()
     }
 
-    fn evaluate_coset(&self, values: &mut [F], lanes: usize, mut offset: F, twiddles: &[Vec<F>]) {
+    fn evaluate_coset(&self, values: &mut [F], lanes: usize, offset: F, twiddles: &[Vec<F>]) {
+        self.evaluate_stages(values, lanes, offset, twiddles, twiddles.len());
+    }
+
+    /// The butterflies of the lowest `stages` stages, after those above them.
+    fn evaluate_stages(
+        &self,
+        values: &mut [F],
+        lanes: usize,
+        mut offset: F,
+        twiddles: &[Vec<F>],
+        stages: usize,
+    ) {
         let shifts: Vec<_> = self
             .normalizers
             .iter()
@@ -297,7 +362,7 @@ impl NovelBasis {
 
         // Combine consecutive butterflies so each four-lane group is read
         // once per two stages. The cosets share the twiddles by linearity.
-        let mut stages = (0..twiddles.len()).rev();
+        let mut stages = (0..stages).rev();
         while let Some(i) = stages.next() {
             let block_width = lanes << (i + 1);
             if let Some(j) = stages.next() {
@@ -309,28 +374,282 @@ impl NovelBasis {
                     let (left, right) = block.split_at_mut(2 * n);
                     let (a, b) = left.split_at_mut(n);
                     let (c, d) = right.split_at_mut(n);
-                    for k in 0..n {
-                        let upper_a = a[k] + c[k] * high;
-                        let upper_b = b[k] + d[k] * high;
-                        let upper_c = upper_a + c[k];
-                        let upper_d = upper_b + d[k];
-                        a[k] = upper_a + upper_b * low_left;
-                        b[k] = a[k] + upper_b;
-                        c[k] = upper_c + upper_d * low_right;
-                        d[k] = c[k] + upper_d;
+                    // The lowest stage's twiddles are the points themselves,
+                    // which are short for the domains in use.
+                    match low_left.low_limb().zip(low_right.low_limb()) {
+                        Some((left, right)) => {
+                            fused_butterflies(a, b, c, d, high, [Short(left), Short(right)])
+                        }
+                        None => fused_butterflies(a, b, c, d, high, [low_left, low_right]),
                     }
                 }
             } else {
                 for (block, &twiddle) in values.chunks_exact_mut(block_width).zip(&twiddles[i]) {
                     let (low, high) = block.split_at_mut(block_width / 2);
                     let twiddle = twiddle + shifts[i];
-                    for (a, b) in low.iter_mut().zip(high) {
-                        *a += *b * twiddle;
-                        *b += *a;
+                    match twiddle.low_limb() {
+                        Some(short) => butterflies(low, high, Short(short)),
+                        None => butterflies(low, high, twiddle),
                     }
                 }
             }
         }
+    }
+}
+
+/// The highest butterfly stage of every coset of one message. That stage has
+/// a single twiddle, which is linear over GF(2) in the offset of the coset, so
+/// its products for a coset are sums of those for the bits of the coset's
+/// index.
+struct TopStage {
+    /// The upper half of the message times the twiddle of each index bit.
+    products: Vec<Vec<F>>,
+}
+
+impl TopStage {
+    /// `None` for a code with too few cosets to share the products, or with
+    /// a single row in each.
+    fn new(basis: &NovelBasis, message: &[F], log: usize, cosets_log: usize) -> Option<Self> {
+        if log == 0 || cosets_log < 2 {
+            return None;
+        }
+        let (_, upper) = message.split_at(message.len() / 2);
+        let products = (0..cosets_log)
+            .map(|bit| {
+                let twiddle = basis.subspace(log - 1, F::from_bits(1 << (log + bit)));
+                upper
+                    .into_par_iter()
+                    .map(|&value| value * twiddle)
+                    .collect()
+            })
+            .collect();
+        Some(Self { products })
+    }
+
+    /// Elements that one step of a pass reads from each of its sources, so
+    /// that it stays in the first-level cache.
+    const STEP: usize = 256;
+
+    /// Write the lower half of `coset` after the highest stage to `low`,
+    /// given the `lower` half of the message.
+    fn lower(&self, lower: &[F], coset: usize, low: &mut [F]) {
+        for (step, low) in low.chunks_mut(Self::STEP).enumerate() {
+            let start = step * Self::STEP;
+            self.lower_step(&lower[start..start + low.len()], coset, start, low);
+        }
+    }
+
+    #[inline]
+    fn lower_step(&self, lower: &[F], coset: usize, start: usize, low: &mut [F]) {
+        low.copy_from_slice(lower);
+        for (bit, products) in self.products.iter().enumerate() {
+            if coset >> bit & 1 != 0 {
+                let products = &products[start..start + low.len()];
+                for (value, &product) in low.iter_mut().zip(products) {
+                    *value += product;
+                }
+            }
+        }
+    }
+
+    /// Write the evaluations of `message` on `coset` to `block`.
+    fn evaluate_coset(
+        &self,
+        basis: &NovelBasis,
+        message: &[F],
+        coset: usize,
+        block: &mut [F],
+        lanes: usize,
+        twiddles: &[Vec<F>],
+    ) {
+        let log = twiddles.len();
+        let offset = F::from_bits((coset << log) as u128);
+        // The lower stages run two to a pass. An odd one out joins the pass
+        // of the highest stage, so that no stage has a pass to itself.
+        let below = if log >= 2 && log.is_multiple_of(2) {
+            let shift = basis.subspace(log - 2, offset);
+            let next = [twiddles[log - 2][0] + shift, twiddles[log - 2][1] + shift];
+            self.evaluate_two(message, coset, block, next);
+            log - 2
+        } else {
+            self.evaluate(message, coset, block);
+            log - 1
+        };
+        basis.evaluate_stages(block, lanes, offset, twiddles, below);
+    }
+
+    /// Write `message` to `block` after the two highest stages of `coset`,
+    /// given the twiddles of the two blocks of the second stage.
+    fn evaluate_two(&self, message: &[F], coset: usize, block: &mut [F], [left, right]: [F; 2]) {
+        let quarter = message.len() / 4;
+        let (lower, upper) = message.split_at(2 * quarter);
+        let (low, high) = block.split_at_mut(2 * quarter);
+        let (a, b) = low.split_at_mut(quarter);
+        let (c, d) = high.split_at_mut(quarter);
+        let (upper_c, upper_d) = upper.split_at(quarter);
+        let steps = a
+            .chunks_mut(Self::STEP)
+            .zip(b.chunks_mut(Self::STEP))
+            .zip(c.chunks_mut(Self::STEP).zip(d.chunks_mut(Self::STEP)));
+        for (step, ((a, b), (c, d))) in steps.enumerate() {
+            let start = step * Self::STEP;
+            let end = start + a.len();
+            // The highest stage, of which `c` and `d` hold the upper halves.
+            self.lower_step(&lower[start..end], coset, start, a);
+            self.lower_step(
+                &lower[quarter + start..quarter + end],
+                coset,
+                quarter + start,
+                b,
+            );
+            for (c, (&a, &upper)) in c.iter_mut().zip(a.iter().zip(&upper_c[start..end])) {
+                *c = a + upper;
+            }
+            for (d, (&b, &upper)) in d.iter_mut().zip(b.iter().zip(&upper_d[start..end])) {
+                *d = b + upper;
+            }
+            // The stage below it.
+            let butterflies = |low: &mut [F], high: &mut [F], twiddle: F| {
+                let (low_batches, low_tail) = low.as_chunks_mut::<FFT_BATCH>();
+                let (high_batches, high_tail) = high.as_chunks_mut::<FFT_BATCH>();
+                for (low, high) in low_batches.iter_mut().zip(high_batches) {
+                    let scaled = independent_products(*high, [twiddle; FFT_BATCH]);
+                    for ((low, high), product) in low.iter_mut().zip(high).zip(scaled) {
+                        *low += product;
+                        *high += *low;
+                    }
+                }
+                for (low, high) in low_tail.iter_mut().zip(high_tail) {
+                    *low += *high * twiddle;
+                    *high += *low;
+                }
+            };
+            butterflies(a, b, left);
+            butterflies(c, d, right);
+        }
+    }
+
+    /// Write `message` to `block` after the highest stage of `coset`.
+    fn evaluate(&self, message: &[F], coset: usize, block: &mut [F]) {
+        let (lower, upper) = message.split_at(message.len() / 2);
+        let (low, high) = block.split_at_mut(lower.len());
+        let steps = low.chunks_mut(Self::STEP).zip(high.chunks_mut(Self::STEP));
+        for (step, (low, high)) in steps.enumerate() {
+            let start = step * Self::STEP;
+            let end = start + low.len();
+            self.lower_step(&lower[start..end], coset, start, low);
+            for ((high, &low), &upper) in high.iter_mut().zip(low.iter()).zip(&upper[start..end]) {
+                *high = low + upper;
+            }
+        }
+    }
+}
+
+/// Enable the batched FFT when the build target guarantees PMULL and EOR3.
+const AARCH64_FFT_BATCHES: bool = cfg!(all(
+    target_arch = "aarch64",
+    target_feature = "aes",
+    target_feature = "sha3",
+    target_endian = "little"
+));
+
+const FFT_BATCH: usize = 4;
+
+/// What a butterfly multiplies by.
+trait Twiddle: Copy {
+    fn products<const N: usize>(self, values: [F; N]) -> [F; N];
+}
+
+impl Twiddle for F {
+    #[inline(always)]
+    fn products<const N: usize>(self, values: [F; N]) -> [F; N] {
+        independent_products(values, [self; N])
+    }
+}
+
+/// A twiddle of degree below 64, which costs three carryless products in
+/// place of a full multiplication.
+#[derive(Clone, Copy)]
+struct Short(u64);
+
+impl Twiddle for Short {
+    #[inline(always)]
+    fn products<const N: usize>(self, values: [F; N]) -> [F; N] {
+        low_limb_products(values, self.0)
+    }
+}
+
+#[inline(always)]
+fn butterflies<T: Twiddle>(low: &mut [F], high: &mut [F], twiddle: T) {
+    let processed = if AARCH64_FFT_BATCHES {
+        let (low, _) = low.as_chunks_mut::<FFT_BATCH>();
+        let (high, _) = high.as_chunks_mut::<FFT_BATCH>();
+        for (low, high) in low.iter_mut().zip(high) {
+            let scaled = twiddle.products(*high);
+            for ((a, b), product) in low.iter_mut().zip(high).zip(scaled) {
+                *a += product;
+                *b += *a;
+            }
+        }
+        low.len() * FFT_BATCH
+    } else {
+        0
+    };
+    for (a, b) in low[processed..].iter_mut().zip(&mut high[processed..]) {
+        let [product] = twiddle.products([*b]);
+        *a += product;
+        *b += *a;
+    }
+}
+
+// Two fused stages of one group, which shares its three twiddles. Where the
+// target batches, issue the independent PMULL products for each step before
+// reducing them, then store both stages together.
+#[inline(always)]
+fn fused_butterflies<T: Twiddle>(
+    a: &mut [F],
+    b: &mut [F],
+    c: &mut [F],
+    d: &mut [F],
+    high: F,
+    [low_left, low_right]: [T; 2],
+) {
+    let processed = if AARCH64_FFT_BATCHES {
+        let (a, _) = a.as_chunks_mut::<FFT_BATCH>();
+        let (b, _) = b.as_chunks_mut::<FFT_BATCH>();
+        let (c, _) = c.as_chunks_mut::<FFT_BATCH>();
+        let (d, _) = d.as_chunks_mut::<FFT_BATCH>();
+        for (((a, b), c), d) in a.iter_mut().zip(b).zip(c).zip(d) {
+            let high_c = high.products(*c);
+            let high_d = high.products(*d);
+            let upper_a: [F; FFT_BATCH] = core::array::from_fn(|i| a[i] + high_c[i]);
+            let upper_b: [F; FFT_BATCH] = core::array::from_fn(|i| b[i] + high_d[i]);
+            let upper_c: [F; FFT_BATCH] = core::array::from_fn(|i| upper_a[i] + c[i]);
+            let upper_d: [F; FFT_BATCH] = core::array::from_fn(|i| upper_b[i] + d[i]);
+            let left = low_left.products(upper_b);
+            let right = low_right.products(upper_d);
+            for i in 0..FFT_BATCH {
+                a[i] = upper_a[i] + left[i];
+                b[i] = a[i] + upper_b[i];
+                c[i] = upper_c[i] + right[i];
+                d[i] = c[i] + upper_d[i];
+            }
+        }
+        a.len() * FFT_BATCH
+    } else {
+        0
+    };
+    for k in processed..a.len() {
+        let upper_a = a[k] + c[k] * high;
+        let upper_b = b[k] + d[k] * high;
+        let upper_c = upper_a + c[k];
+        let upper_d = upper_b + d[k];
+        let [left] = low_left.products([upper_b]);
+        let [right] = low_right.products([upper_d]);
+        a[k] = upper_a + left;
+        b[k] = a[k] + upper_b;
+        c[k] = upper_c + right;
+        d[k] = c[k] + upper_d;
     }
 }
 
@@ -341,11 +660,52 @@ fn tree_domain(personal: &[u8; blake2s_simd::PERSONALBYTES]) -> blake2s_simd::St
     blake2s_simd::Params::new().personal(personal).to_state()
 }
 
-static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiN1"));
+const NODE_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiN1";
+const SALTED_LEAF_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiA1";
+
+static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(NODE_PERSONAL));
 #[cfg(test)]
 static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiL1"));
 static SALTED_LEAF_HASHER: LazyLock<blake2s_simd::State> =
-    LazyLock::new(|| tree_domain(b"HinokiA1"));
+    LazyLock::new(|| tree_domain(SALTED_LEAF_PERSONAL));
+
+#[cfg(test)]
+#[test]
+fn shared_top_stage_matches_each_coset_transform() {
+    let mut seed = 0x6a09_e667_f3bc_c908_u128;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001)
+            .wrapping_add(0x9e37_79b9_7f4a_7c15);
+        F::from_bits(seed ^ (seed >> 59))
+    };
+    // An odd and an even number of stages, one stage alone, and halves of
+    // more than one step.
+    for (log, lanes_log, cosets_log) in [
+        (1, 0, 2),
+        (3, 1, 3),
+        (4, 2, 6),
+        (5, 0, 2),
+        (10, 0, 2),
+        (9, 2, 3),
+        (2, 0, 2),
+        (12, 1, 2),
+    ] {
+        let lanes = 1 << lanes_log;
+        let message: Vec<F> = (0..lanes << log).map(|_| next()).collect();
+        let basis = NovelBasis::new(log);
+        let twiddles = basis.twiddles(log);
+        let top = TopStage::new(&basis, &message, log, cosets_log).unwrap();
+        for coset in 0..1 << cosets_log {
+            let offset = F::from_bits((coset << log) as u128);
+            let mut expected = message.clone();
+            basis.evaluate_coset(&mut expected, lanes, offset, &twiddles);
+            let mut block = vec![F::ZERO; message.len()];
+            top.evaluate_coset(&basis, &message, coset, &mut block, lanes, &twiddles);
+            assert_eq!(block, expected, "coset {coset} of 2^{log} rows");
+        }
+    }
+}
 
 #[cfg(test)]
 fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
@@ -353,6 +713,29 @@ fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
 }
 
 fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
+    #[cfg(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(target_arch = "x86_64", feature = "merkle-batches")
+    ))]
+    if leaves.len() >= batch::BATCH_SIZE && batch::enabled() {
+        match lanes {
+            8 => {
+                return hash_salted_leaves_batched::<8, { padded_leaf_bytes(8) }>(
+                    codeword, salts, leaves,
+                );
+            }
+            16 => {
+                return hash_salted_leaves_batched::<16, { padded_leaf_bytes(16) }>(
+                    codeword, salts, leaves,
+                );
+            }
+            _ => (),
+        }
+    }
     codeword
         .par_chunks_exact(lanes)
         .zip(salts)
@@ -360,7 +743,95 @@ fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut
         .for_each(|((row, salt), leaf)| *leaf = hash_salted_leaf(row, salt));
 }
 
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", feature = "merkle-batches")
+))]
+const fn padded_leaf_bytes(lanes: usize) -> usize {
+    (size_of::<Seed>() + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
+}
+
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", feature = "merkle-batches")
+))]
+fn hash_salted_leaves_batched<const LANES: usize, const PADDED: usize>(
+    codeword: &[F],
+    salts: &[Seed],
+    leaves: &mut [Hash],
+) {
+    let (rows, row_tail) = codeword
+        .as_chunks::<LANES>()
+        .0
+        .as_chunks::<{ batch::BATCH_SIZE }>();
+    let (salts, salt_tail) = salts.as_chunks::<{ batch::BATCH_SIZE }>();
+    let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ batch::BATCH_SIZE }>();
+    leaves
+        .into_par_iter()
+        .zip(rows)
+        .zip(salts)
+        .for_each(|((out, rows), salts)| {
+            let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
+                let mut bytes = [0; PADDED];
+                bytes[..size_of::<Seed>()].copy_from_slice(&salts[i]);
+                for (&field, dst) in rows[i]
+                    .iter()
+                    .zip(bytes[size_of::<Seed>()..].as_chunks_mut::<16>().0)
+                {
+                    *dst = field.to_bytes();
+                }
+                bytes
+            });
+            batch::hash_padded(
+                &input,
+                size_of::<Seed>() + LANES * size_of::<F>(),
+                SALTED_LEAF_PERSONAL,
+                out,
+            );
+        });
+    for ((leaf, row), salt) in leaf_tail.iter_mut().zip(row_tail).zip(salt_tail) {
+        *leaf = hash_salted_leaf(row, salt);
+    }
+}
+
 fn hash_parents(children: &[Hash]) -> Vec<Hash> {
+    #[cfg(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(target_arch = "x86_64", feature = "merkle-batches")
+    ))]
+    if children.len() >= 2 * batch::BATCH_SIZE && batch::enabled() {
+        use blake2s_simd::BLOCKBYTES;
+
+        let mut parents = vec![[0; size_of::<Hash>()]; children.len() / 2];
+        let (parents_batch, parents_tail) = parents.as_chunks_mut::<{ batch::BATCH_SIZE }>();
+        let (children_batch, children_tail) = children.as_chunks::<{ 2 * batch::BATCH_SIZE }>();
+        parents_batch
+            .into_par_iter()
+            .zip(children_batch)
+            .for_each(|(out, children)| {
+                let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
+                batch::hash_padded(blocks.try_into().unwrap(), BLOCKBYTES, NODE_PERSONAL, out);
+            });
+        for (parent, pair) in parents_tail
+            .iter_mut()
+            .zip(children_tail.as_chunks::<2>().0)
+        {
+            *parent = hash_node(&pair[0], &pair[1]);
+        }
+        return parents;
+    }
     children
         .par_chunks_exact(2)
         .map(|pair| hash_node(&pair[0], &pair[1]))
@@ -406,6 +877,8 @@ enum RowSource {
     Salted {
         message: Vec<F>,
         seed: Seed,
+        /// The products of the highest stage, if the commitment shared them.
+        top: Option<TopStage>,
     },
 }
 
@@ -423,7 +896,7 @@ pub(super) struct Oracle {
 /// the coset's rows and every tree level from its leaves to its root.
 fn coset_subtree(code: Code, source: &RowSource, coset: usize) -> (Vec<F>, Vec<Vec<Hash>>) {
     let (message, seed) = match source {
-        RowSource::Salted { message, seed } => (message, seed),
+        RowSource::Salted { message, seed, .. } => (message, seed),
         #[cfg(test)]
         RowSource::Encoded(_) => unreachable!("salted commitment"),
     };
@@ -531,7 +1004,9 @@ impl Oracle {
                     })
                     .collect()
             }
-            RowSource::Salted { message, .. } => self.code.evaluate_rows(message, positions),
+            RowSource::Salted { message, top, .. } => {
+                self.code.evaluate_rows(message, positions, top.as_ref())
+            }
         }
     }
 
@@ -690,6 +1165,69 @@ mod tests {
     }
 
     #[test]
+    fn parent_batches_match_individual_hashes() {
+        let children: [Hash; 65] =
+            core::array::from_fn(|i| core::array::from_fn(|j| (i * 37 + j * 71 + i * j) as u8));
+        for n in 0..=children.len() {
+            let expected: Vec<_> = children[..n]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| hash_node(&pair[0], &pair[1]))
+                .collect();
+            assert_eq!(hash_parents(&children[..n]), expected);
+        }
+    }
+
+    #[test]
+    fn salted_leaf_batches_match_individual_hashes() {
+        for lanes in [8, 16] {
+            for count in 0..=17 {
+                let codeword: Vec<_> = (0..count * lanes)
+                    .map(|i| F::from_bits((i as u128 + 71) * 193))
+                    .collect();
+                let salts: Vec<_> = (0..count).map(|i| [i as u8; size_of::<Seed>()]).collect();
+                let expected: Vec<_> = codeword
+                    .chunks_exact(lanes)
+                    .zip(&salts)
+                    .map(|(row, salt)| hash_salted_leaf(row, salt))
+                    .collect();
+                let mut actual = vec![[0; size_of::<Hash>()]; count];
+                hash_salted_leaves(&codeword, &salts, lanes, &mut actual);
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn salted_merkle_levels_match_individual_hashes(
+            lanes in proptest::sample::select(vec![4usize, 8, 16]),
+            rows in proptest::collection::vec(proptest::arbitrary::any::<([u128; 16], Seed)>(), 1..=65)
+        ) {
+            let mut fields = Vec::new();
+            let mut salts = Vec::new();
+            for (row, salt) in rows {
+                fields.extend(row[..lanes].iter().copied().map(F::from_bits));
+                salts.push(salt);
+            }
+            let mut actual = vec![[0; size_of::<Hash>()]; salts.len()];
+            hash_salted_leaves(&fields, &salts, lanes, &mut actual);
+            let mut expected: Vec<_> = fields.chunks_exact(lanes).zip(&salts)
+                .map(|(row, salt)| hash_salted_leaf(row, salt))
+                .collect();
+            assert_eq!(actual, expected);
+            while actual.len() > 1 {
+                actual = hash_parents(&actual);
+                expected = expected.as_chunks::<2>().0.iter()
+                    .map(|[left, right]| hash_node(left, right))
+                    .collect();
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
     fn sibling_bounds_match_all_small_multiproofs() {
         for leaves in [2, 4, 8] {
             let mut bounds = vec![(usize::MAX, 0); leaves + 1];
@@ -702,6 +1240,38 @@ mod tests {
             }
             for (queries, observed) in bounds.into_iter().enumerate().skip(1) {
                 assert_eq!(sibling_bounds(queries, leaves), observed);
+            }
+        }
+    }
+
+    #[test]
+    fn cosets_match_direct_evaluation_for_odd_and_even_stage_counts() {
+        for log in 1..=4 {
+            let basis = NovelBasis::new(log);
+            let twiddles = basis.twiddles(log);
+            for lanes in [1, 2, 4, 8, 16] {
+                let input: Vec<_> = (0..lanes << log)
+                    .map(|i| {
+                        F::from_bits((i as u128 + 1).wrapping_mul(0x9912_ab43_dc67_8fc2_aa52_1829))
+                    })
+                    .collect();
+                for offset in [0, 3 << log].map(F::from_bits) {
+                    let mut actual = input.clone();
+                    basis.evaluate_coset(&mut actual, lanes, offset, &twiddles);
+                    for (i, row) in actual.chunks_exact(lanes).enumerate() {
+                        let weights = basis.at(log, offset + F::from_bits(i as u128));
+                        for (lane, &value) in row.iter().enumerate() {
+                            let expected = input[lane..]
+                                .iter()
+                                .step_by(lanes)
+                                .zip(&weights)
+                                .fold(F::ZERO, |sum, (&coefficient, &weight)| {
+                                    sum + coefficient * weight
+                                });
+                            assert_eq!(value, expected);
+                        }
+                    }
+                }
             }
         }
     }

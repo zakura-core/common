@@ -799,6 +799,18 @@ jobs:
           -p zakura-orchard
           --features recovery-circuit,test-rigidity,test-device-key
           --lib recovery::
+      - name: Exercise the public JoinSplit interface
+        run: >-
+          cargo +stable test --verbose --release
+          -p zakura-orchard
+          --features recovery-circuit,test-rigidity,test-device-key
+          --test join_split
+      - name: Check that unsupported recovery sizes fail to compile
+        run: >-
+          cargo +stable test --verbose --release
+          -p zakura-orchard
+          --features recovery-circuit,test-rigidity,test-device-key
+          --doc JoinSplitRecoveryWitness
       # A hardware wallet builds `key-switch-device` alone, for a target that the no_std
       # job compiles and no job can run. The two steps below pin one proof: the first
       # verifies it as a phone does, and the second makes it in the device's feature
@@ -1026,14 +1038,28 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: x86-64 without pclmulqdq
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: -C target-feature=-pclmulqdq
           - name: x86-64 with pclmulqdq
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             rustflags: -C target-feature=+pclmulqdq
+          - name: Merkle batches
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: ""
+            features: --features merkle-batches
           - name: Windows
             os: windows-latest
             target: x86_64-pc-windows-msvc
             rustflags: ""
+          - name: Parallel aligned projection
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: ""
+            features: --features parallel-projection
           # A device has 32-bit pointers, so this run also tests its key.
           - name: i686
             os: ubuntu-latest
@@ -1058,6 +1084,18 @@ jobs:
           -p zakura-hinoki
           --target ${{ matrix.target }}
           ${{ matrix.features }}
+      - name: Test BLAKE2Xs batches
+        if: matrix.name == 'Merkle batches'
+        env:
+          RUSTFLAGS: -C target-feature=+avx2
+        run: |
+          args=()
+          if ! grep -qw avx2 /proc/cpuinfo; then
+            echo "::warning::Runner lacks AVX2. Compile the batch tests without running them."
+            args+=(--no-run)
+          fi
+          cargo +1.97.0 test --release -p zakura-hinoki --features xof-batches \
+            --target x86_64-unknown-linux-gnu "${args[@]}"
 
   hinoki-build:
     name: hinoki / Build ${{ matrix.target }}
@@ -1716,6 +1754,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
         with:
           components: clippy
+      - name: Check recovery verification without wallet or ML-KEM dependencies
+        run: |
+          cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features recovery-verification
+          cargo +1.97.0 tree -p zakura-primitives --locked --no-default-features --features recovery-verification \
+            --edges normal --prefix none --format '{p} {f}' > "$RUNNER_TEMP/recovery-deps"
+          if grep -E '^libcrux-ml-kem |^zakura-[^ ]+ .*[, ]wallet(,|$)' "$RUNNER_TEMP/recovery-deps"; then
+            echo "Recovery verification enabled ML-KEM or wallet features"
+            exit 1
+          fi
       - name: Check node construction without wallet derivation
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib

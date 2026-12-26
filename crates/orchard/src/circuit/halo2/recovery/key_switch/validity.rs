@@ -10,14 +10,17 @@ use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, Instan
 
 use self::statement::KeySwitchValidity;
 use super::{
-    super::ironwood_join_split::{
-        BALANCE_ROW, Instance, JoinSplitWitness, SIGHASH_BYTES, primary_len,
-        proof::{
-            PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_refs, layout::Layout,
-            paths, preimages, shape_columns,
+    super::{
+        ironwood_join_split::{
+            BALANCE_ROW, Instance, JoinSplitWitness, SIGHASH_BYTES, primary_len,
+            proof::{
+                PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_refs,
+                layout::Layout, paths, preimages, shape_columns,
+            },
+            row_log,
+            tree::ROOT_LIMBS,
         },
-        row_log,
-        tree::ROOT_LIMBS,
+        orchard_recovery::{Instance as OrchardRecoveryInstance, OrchardRecoveryKey},
     },
     authorization::{KeySwitchAuthKey, KeySwitchAuthProof},
     hardware_wallet::{
@@ -93,7 +96,7 @@ impl KeySwitchValidityKey {
         let primary = primary_len(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS);
         let mut columns = shape_columns(1, primary - ROOT_LIMBS, 0, BALANCE_ROW + 1);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
-        let key = HinokiKey::from_circuit_with_separated_binary(
+        let key = super::keygen_options().compile(
             k,
             &circuit,
             TRANSCRIPT_DOMAIN,
@@ -130,34 +133,45 @@ impl KeySwitchValidityKey {
 
     /// Returns whether every proof of a key switch holds for one `commitment` and the
     /// digest of one transaction: `authorization`, that the hardware wallet knows the
-    /// spending key behind `commitment` and approved the transaction, and the validity
-    /// proof of each of `join_splits`, that it spends notes under the same keys. It
-    /// rejects a key switch with no JoinSplit, or one that repeats a nullifier.
+    /// spending key behind `commitment` and approved the transaction, the validity proof of
+    /// each of `join_splits`, that it spends notes under the same keys, and the proof of
+    /// each of `recoveries`, that it spends old Orchard notes under them too. It rejects a
+    /// key switch with no JoinSplit, or one that repeats a nullifier within a pool.
     ///
-    /// It takes them together because a validity proof alone authorizes nothing: anyone
-    /// with the viewing keys can make it.
+    /// It takes them together because neither a validity proof nor an OrchardRecovery proof
+    /// alone authorizes anything: anyone with the viewing keys can make it.
     ///
-    /// The caller must check that each anchor is a root of the tree, that the digest is
-    /// the transaction's and covers `commitment`, and that no nullifier is repeated in the
-    /// rest of the transaction or the chain.
+    /// The caller must check that each anchor is a root of its pool's tree, that the digest
+    /// is the transaction's and covers `commitment`, and that no nullifier is repeated in
+    /// the rest of the transaction or the chain. It must also count the value balances of
+    /// both pools in the transaction's.
     pub fn verify(
         &self,
         authorization_key: &KeySwitchAuthKey,
+        orchard_key: &OrchardRecoveryKey,
         commitment: &KeyCommitment,
         authorization: &KeySwitchAuthProof,
         join_splits: &[(&KeySwitchInstance, &Proof)],
+        recoveries: &[(&OrchardRecoveryInstance, &Proof)],
     ) -> bool {
         let Some(&(first, _)) = join_splits.first() else {
             return false;
         };
-        let mut nullifiers = BTreeSet::new();
+        let mut ironwood = BTreeSet::new();
+        let mut orchard = BTreeSet::new();
         join_splits.iter().all(|(instance, _)| {
             instance.sighash == first.sighash
-                && (instance.nullifiers.iter()).all(|nf| nullifiers.insert(nf.to_bytes()))
+                && (instance.nullifiers.iter()).all(|nf| ironwood.insert(nf.to_bytes()))
+        }) && recoveries.iter().all(|(instance, _)| {
+            instance.sighash == first.sighash
+                && (instance.nullifiers.iter()).all(|nf| orchard.insert(nf.to_bytes()))
         }) && authorization_key.verify(commitment, &first.sighash, authorization)
             && join_splits
                 .iter()
                 .all(|(instance, validity)| self.verify_validity(instance, commitment, validity))
+            && recoveries
+                .iter()
+                .all(|(instance, proof)| orchard_key.verify_spend(instance, commitment, proof))
     }
 
     /// Returns whether `validity` alone holds, which doesn't authorize the key switch.
@@ -228,10 +242,14 @@ mod tests {
             pasta_curves::pallas::Scalar,
         },
         hardware_wallet::{KEY_COMMITMENT_EXTRA_BYTES, TrapdoorSecret},
-        keys::{FullViewingKey, SpendingKey},
+        keys::{FullViewingKey, Scope, SpendingKey},
         note::{Note, Nullifier, PRF_EXPAND_PERSONALIZATION, Rho},
-        recovery::ironwood_join_split::tests::wallet::{SIGHASH, Wallet},
-        value::ValueSum,
+        note_encryption::testing::fake_compact_action,
+        recovery::{
+            OrchardRecoveryTree, OrchardRecoveryWitness,
+            ironwood_join_split::tests::wallet::{SIGHASH, Wallet},
+        },
+        value::{NoteValue, ValueSum},
     };
 
     /// Where `ak` starts in the hash input of `C`, after the trapdoor and the domain byte.
@@ -345,10 +363,10 @@ mod tests {
         assert!(!key.verify_validity(&honest.instance, &honest.commitment, &raw));
     }
 
-    /// A wallet with more notes than fit one JoinSplit switches them all with one
-    /// authorization.
+    /// A wallet with more notes than fit one JoinSplit, and one in the Orchard pool,
+    /// switches them all with one authorization.
     #[test]
-    fn one_authorization_covers_every_join_split_of_its_transaction() {
+    fn one_authorization_covers_every_proof_of_its_transaction() {
         let mut wallet = Wallet::new();
         let witnesses: [Witness; 2] =
             [0, KEY_SWITCH_INPUTS].map(|first| wallet.witness_from(first));
@@ -367,9 +385,21 @@ mod tests {
         };
         let [first, second] =
             (witnesses.each_ref()).map(|witness| prove(witness, &extra, &trapdoor, SIGHASH));
-        let accepts = |authorization: &_, join_splits: &[&(KeySwitchInstance, Proof)]| {
+        let orchard_key = OrchardRecoveryKey::new().unwrap();
+        let verify = |authorization: &_, join_splits: &[&(_, _)], recoveries: &[&(_, _)]| {
             let join_splits: Vec<_> = join_splits.iter().map(|(i, p)| (i, p)).collect();
-            key.verify(&authorization_key, &commitment, authorization, &join_splits)
+            let recoveries: Vec<_> = recoveries.iter().map(|(i, p)| (i, p)).collect();
+            key.verify(
+                &authorization_key,
+                &orchard_key,
+                &commitment,
+                authorization,
+                &join_splits,
+                &recoveries,
+            )
+        };
+        let accepts = |authorization: &_, join_splits: &[&(KeySwitchInstance, Proof)]| {
+            verify(authorization, join_splits, &[])
         };
         let authorization = authorize(&wallet.sk, &extra, SIGHASH);
         assert!(accepts(&authorization, &[&first, &second]));
@@ -398,6 +428,33 @@ mod tests {
             assert!(!accepts(&authorization, &[&first, refused]));
         }
         assert!(!accepts(&authorization, &[]));
+
+        // The same holds for the spend of an Orchard note, which needs a JoinSplit beside it.
+        let address = wallet.fvk.address_at(0u32, Scope::External);
+        let nullifier = Nullifier::dummy(&mut wallet.rng);
+        let value = NoteValue::from_raw(5);
+        let (action, _) = fake_compact_action(&mut wallet.rng, nullifier, address, value, None);
+        let tree = OrchardRecoveryTree::build([&action]).unwrap();
+        let paths = [tree.path(0).unwrap()];
+        let mut recover = |extra, trapdoor, sighash| {
+            let fvk = wallet.fvk.clone();
+            let witness =
+                OrchardRecoveryWitness::new(fvk, tree.anchor(), &paths, &mut wallet.rng).unwrap();
+            let proof = orchard_key.prove(&witness, extra, trapdoor, sighash);
+            (witness.instance(sighash), proof.unwrap())
+        };
+        let recovery = recover(&extra, &trapdoor, SIGHASH);
+        let again = recover(&extra, &trapdoor, SIGHASH);
+        let elsewhere = recover(&extra, &trapdoor, [0; SIGHASH_BYTES]);
+        let unlinked = recover(&own_extra, &own_trapdoor, SIGHASH);
+        assert!(verify(&authorization, &[&first, &second], &[&recovery]));
+        assert!(verify(&authorization, &[&first], &[&again]));
+        for refused in [&[&recovery, &again][..], &[&elsewhere], &[&unlinked]] {
+            assert!(!verify(&authorization, &[&first], refused));
+        }
+        assert!(!verify(&authorization, &[], &[&recovery]));
+        let foreign = authorize(&stranger, &extra, SIGHASH);
+        assert!(!verify(&foreign, &[&first], &[&recovery]));
     }
 
     /// The circuit and hash inputs of a key switch, and its public inputs.

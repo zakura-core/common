@@ -4,6 +4,10 @@
 //! using the BitZ GKR reduction and BEEP. This implementation is experimental
 //! and needs a complete soundness and zero-knowledge analysis.
 //!
+//! On x86-64, binary field multiplication uses PCLMULQDQ when the build
+//! target guarantees it (e.g. `-C target-feature=+pclmulqdq` or a compatible
+//! `target-cpu`). Generic builds use portable multiplication.
+//!
 //! Without the default `std` feature the crate builds on `core` and `alloc` with
 //! only the low-memory prover, which `device-prover` enables.
 
@@ -43,7 +47,9 @@ use std::sync::LazyLock;
 
 pub use circuit::binary_circuit::BinaryCircuit;
 #[cfg(feature = "std")]
-pub use circuit::binary_circuit::{AlignedProjection, BinaryCircuitBuilder, BinaryWire};
+pub use circuit::binary_circuit::{
+    AlignedProjection, BinaryCircuitBuilder, BinaryWire, repeated_blocks::BlockBody,
+};
 pub use circuit::layout::CellAddress;
 #[cfg(feature = "std")]
 pub use circuit::synthesis::{CircuitLayout, advice_column_index};
@@ -51,6 +57,6 @@ pub use instance::{InstanceShape, InstanceValue};
 pub use lowmem::DeviceKey;
 #[cfg(feature = "device-prover")]
 pub use lowmem::{Device, DeviceAdvice};
-#[cfg(feature = "std")]
-pub use proof::HinokiVerifier;
 pub use proof::{HinokiKey, HinokiProof, OpeningProfile};
+#[cfg(feature = "std")]
+pub use proof::{HinokiVerifier, KeygenOptions};

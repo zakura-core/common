@@ -1,130 +1,110 @@
 //! Deterministic witnesses for the tests and the benchmark.
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 use core::fmt;
 
-use crate::backend::ff::PrimeField;
 use crate::backend::group::GroupEncoding;
 use crate::backend::halo2_proofs::circuit::Value;
-use crate::backend::pasta_curves::pallas;
+use crate::backend::pasta_curves::{Fp, pallas};
 use crate::{
     Note, NoteVersion,
-    builder::testing::arb_spendable_note,
-    constants::fixed_bases::nullifier_k,
-    keys::{FullViewingKey, Scope, SpendingKey},
-    note::{ExtractedNoteCommitment, Nullifier},
-    note_encryption::{OrchardDomain, OrchardNoteEncryption},
-    spec::{extract_p, mod_r_p},
+    hardware_wallet::{KEY_COMMITMENT_EXTRA_BYTES, OrchardRecoveryNotes},
+    keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
+    note::{Nullifier, Rho},
     value::{NoteValue, ValueSum},
 };
 use hinoki::HinokiProof;
-use proptest::{
-    strategy::{Strategy, ValueTree},
-    test_runner::{Config, RngAlgorithm, TestRng, TestRunner},
-};
-use zcash_note_encryption::Domain;
+use rand::{SeedableRng, rngs::StdRng};
 
 use super::super::{
-    gadget::{
-        NOTES,
-        static_tree::{CIPHERTEXT_BYTES, Pool, StaticLeaf, StaticTree},
-    },
+    gadget::static_tree::{Pool, StaticLeaf, StaticTree},
     ironwood_join_split::{SIGHASH_BYTES, tree::RecoveryAnchor},
 };
-use super::{InputNote, Instance, OrchardRecovery, proof::OrchardRecoveryKey};
+use super::{
+    InputNote, Instance, KEY_BYTES, KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor,
+    NOTES, OrchardRecovery, OrchardRecoveryKey, witness::sent,
+};
 
-pub(super) const FIXTURE_INPUTS: [u64; NOTES] = [9, 5];
+/// The values of the inputs, of which the last has none.
+pub(super) const FIXTURE_INPUTS: [u64; NOTES] = [9, 5, 3, 1, 4, 1, 5, 0];
 
-/// Send `note` as Orchard does, and return what the static tree keeps of it.
-fn send(note: Note) -> StaticLeaf {
-    let encryption = OrchardNoteEncryption::new(None, note, [0; 512]);
-    let ciphertext = encryption.encrypt_note_plaintext();
-    StaticLeaf {
-        cmx: ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
-        rho: Some(note.rho().to_bytes()),
-        epk: OrchardDomain::epk_bytes(encryption.epk()).0,
-        ciphertext: ciphertext[..CIPHERTEXT_BYTES].try_into().unwrap(),
+/// A statement and what it takes to prove it.
+pub(super) struct Fixture {
+    pub(super) fvk: FullViewingKey,
+    pub(super) circuit: OrchardRecovery,
+    pub(super) instance: Instance,
+    pub(super) commitment: KeyCommitment,
+}
+
+impl Fixture {
+    /// Spends Orchard notes with the given values, under each address scope in turn, from a
+    /// tree with another note before them.
+    pub(super) fn new(values: [u64; NOTES]) -> Self {
+        Self::with_leaves(values, |_| {})
     }
-}
 
-/// What an input with `note` reveals under `fvk`: the nullifier of the note, or
-/// `Extract_P([psi] K^Orchard)` if the note has no value.
-pub(super) fn revealed(note: &Note, fvk: &FullViewingKey) -> Nullifier {
-    if note.value() != NoteValue::ZERO {
-        return note.nullifier(fvk);
-    }
-    let point = nullifier_k::generator() * mod_r_p(note.psi());
-    Nullifier::from_bytes(&extract_p(&point).to_repr()).unwrap()
-}
+    /// A statement as [`Self::new`] builds it, from a tree whose leaves `change` has changed
+    /// after the notes were sent.
+    pub(super) fn with_leaves(
+        values: [u64; NOTES],
+        change: impl FnOnce(&mut [StaticLeaf]),
+    ) -> Self {
+        let mut rng = StdRng::seed_from_u64(1);
+        let fvk = FullViewingKey::from(&SpendingKey::random(&mut rng));
+        let scopes: [_; NOTES] =
+            core::array::from_fn(|index| [Scope::External, Scope::Internal][index % 2]);
+        let mut note = |value, scope| {
+            let recipient = fvk.address(Diversifier::from_bytes([1; 11]), scope);
+            let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng));
+            let value = NoteValue::from_raw(value);
+            Note::new(recipient, value, rho, NoteVersion::V2, &mut rng)
+        };
+        let other = note(1, Scope::External);
+        let notes: [Note; NOTES] = core::array::from_fn(|index| note(values[index], scopes[index]));
 
-/// Spend two Orchard notes with the given values, one under each address scope, from a
-/// tree with a third note before them.
-pub(super) fn fixture(inputs: [u64; NOTES]) -> (OrchardRecovery, Instance) {
-    fixture_with_leaves(inputs, |_| {})
-}
+        let mut leaves = vec![sent(other)];
+        leaves.extend(notes.map(sent));
+        let epks: [_; NOTES] = core::array::from_fn(|index| leaves[index + 1].epk);
+        change(&mut leaves);
+        let tree = StaticTree::build(Pool::Orchard, leaves).unwrap();
 
-/// A statement as [`fixture`] builds it, from a tree whose leaves `change` has changed after
-/// the notes were sent.
-pub(super) fn fixture_with_leaves(
-    inputs: [u64; NOTES],
-    change: impl FnOnce(&mut [StaticLeaf; NOTES + 1]),
-) -> (OrchardRecovery, Instance) {
-    let mut runner = TestRunner::new_with_rng(
-        Config::default(),
-        TestRng::deterministic_rng(RngAlgorithm::ChaCha),
-    );
-    let mut note = |amount, version| -> (SpendingKey, Note) {
-        let (sk, note, _, _) = arb_spendable_note(NoteValue::from_raw(amount), version)
-            .new_tree(&mut runner)
-            .unwrap()
-            .current();
-        (sk, note)
-    };
-    let (sk, first) = note(inputs[0], NoteVersion::V2);
-    let (_, second) = note(inputs[1], NoteVersion::V2);
-    let (_, other) = note(1, NoteVersion::V2);
-    let fvk = FullViewingKey::from(&sk);
-    let scopes = [Scope::External, Scope::Internal];
-    let notes: [Note; NOTES] = core::array::from_fn(|index| {
-        let note = [first, second][index];
-        Note::from_parts(
-            fvk.address(note.recipient().diversifier(), scopes[index]),
-            note.value(),
-            note.rho(),
-            *note.rseed(),
-            NoteVersion::V2,
-        )
-        .unwrap()
-    });
-
-    // The last leaf has no sibling, and the path of the one before it has a sibling on
-    // either side.
-    let sent = notes.map(send);
-    let mut leaves = [send(other), sent[0], sent[1]];
-    change(&mut leaves);
-    let tree = StaticTree::build(Pool::Orchard, leaves.to_vec()).unwrap();
-    let instance = Instance {
-        anchor: RecoveryAnchor { root: tree.root() },
-        nullifiers: notes.map(|note| revealed(&note, &fvk)),
-        sighash: [0x5a; SIGHASH_BYTES],
-        orchard_balance: ValueSum::from_raw(inputs.iter().sum::<u64>() as i64),
-    };
-    let circuit = OrchardRecovery {
-        sk: Value::known(sk),
-        inputs: core::array::from_fn(|index| InputNote {
+        let revealed = OrchardRecoveryNotes::new(&fvk, notes).unwrap();
+        let extra = KeyCommitmentExtra::from_bytes([3; KEY_COMMITMENT_EXTRA_BYTES]);
+        let trapdoor = KeyCommitmentTrapdoor::from_bytes([4; KEY_BYTES]);
+        let inputs = core::array::from_fn(|index| InputNote {
             note: Value::known(notes[index]),
-            epk: Value::known(pallas::Affine::from_bytes(&sent[index].epk).unwrap()),
+            epk: Value::known(pallas::Affine::from_bytes(&epks[index]).unwrap()),
             scope: Value::known(scopes[index]),
             path: tree.path(index as u32 + 1),
-        }),
-    };
-    (circuit, instance)
+        });
+        Self {
+            circuit: OrchardRecovery::new(&fvk, &extra, &trapdoor, inputs),
+            instance: Instance {
+                anchor: RecoveryAnchor { root: tree.root() },
+                nullifiers: revealed.nullifiers(),
+                sighash: [0x5a; SIGHASH_BYTES],
+                orchard_balance: ValueSum::from_raw(revealed.value_balance()),
+            },
+            commitment: KeyCommitment::derive(&fvk, &extra, &trapdoor),
+            fvk,
+        }
+    }
+
+    /// The public columns.
+    pub(super) fn columns(&self) -> Vec<Vec<Fp>> {
+        self.instance.columns(&self.commitment)
+    }
+
+    /// Prove the statement with its own witness for the binary relation.
+    pub(super) fn prove(&self, key: &OrchardRecoveryKey) -> Result<HinokiProof, String> {
+        let bits = key.witness_bits(&self.circuit)?;
+        key.prove_circuit(&self.circuit, &self.columns(), &bits)
+    }
 }
 
-/// A two-input spend from Orchard and its compiled key.
+/// A spend of Orchard notes in a key switch and its compiled key.
 pub struct OrchardRecoveryBenchmarkFixture {
-    circuit: OrchardRecovery,
-    instance: Instance,
+    fixture: Fixture,
     key: OrchardRecoveryKey,
 }
 
@@ -138,12 +118,9 @@ impl fmt::Debug for OrchardRecoveryBenchmarkFixture {
 impl OrchardRecoveryBenchmarkFixture {
     /// Prepare the compiled key and the witness.
     pub fn build() -> Self {
-        let (circuit, instance) = fixture(FIXTURE_INPUTS);
-        let key = OrchardRecoveryKey::from_circuit(&circuit).expect("compile OrchardRecovery");
         Self {
-            circuit,
-            instance,
-            key,
+            fixture: Fixture::new(FIXTURE_INPUTS),
+            key: OrchardRecoveryKey::new().expect("compile OrchardRecovery"),
         }
     }
 
@@ -159,12 +136,11 @@ impl OrchardRecoveryBenchmarkFixture {
 
     /// Synthesize the witness and generate a proof.
     pub fn prove(&self) -> Result<HinokiProof, String> {
-        self.key.prove(&self.circuit, &self.instance)
+        self.fixture.prove(&self.key)
     }
 
     /// Decode a proof and verify it against the public inputs.
     pub fn decode_and_verify(&self, bytes: &[u8]) -> bool {
-        self.key
-            .decode_and_verify(&self.instance.to_halo2_instance(), bytes)
+        self.key.decode_and_verify(&self.fixture.columns(), bytes)
     }
 }

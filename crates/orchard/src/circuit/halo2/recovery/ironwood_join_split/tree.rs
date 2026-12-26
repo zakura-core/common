@@ -42,7 +42,56 @@ impl core::fmt::Debug for RecoveryPath {
     }
 }
 
+/// A [`RecoveryPath`] has no sibling at a level where its position is on the right, so the
+/// position or the siblings are wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MissingLeftSibling;
+
+impl core::fmt::Display for MissingLeftSibling {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("the path lacks a sibling on the left, which its position requires")
+    }
+}
+
+impl core::error::Error for MissingLeftSibling {}
+
 impl RecoveryPath {
+    /// The path of the note with leaf `leaf` at `position` in the pool's note commitment
+    /// tree. `siblings` are the 32 nodes beside it in the rehashed tree, from the leaf up.
+    ///
+    /// Pass `None` for a sibling on the right that has no notes below it, never zeros or
+    /// the hash of an empty tree. The sibling at index `level` is on the right if bit
+    /// `level` of the position is 0, and on the left if it is 1. The tree fills from the
+    /// left, so a sibling on the left always exists, and leaving one out is an error.
+    ///
+    /// Any other mistake in the leaf, the position or the siblings leads to another root.
+    /// Compare [`Self::root`] with the anchor to find it.
+    pub fn new(
+        position: u32,
+        leaf: LegacyLeaf,
+        siblings: [Option<[u8; DIGEST_BYTES]>; DEPTH],
+    ) -> Result<Self, MissingLeftSibling> {
+        let is_missing = |(level, sibling): (usize, &Option<Digest>)| {
+            sibling.is_none() && position >> level & 1 == 1
+        };
+        if siblings.iter().enumerate().any(is_missing) {
+            return Err(MissingLeftSibling);
+        }
+        Ok(Self {
+            leaf: leaf.encoded(),
+            siblings,
+            position,
+        })
+    }
+
+    /// The root that this path leads to.
+    pub fn root(&self) -> RecoveryAnchor {
+        let root = self
+            .native_root()
+            .expect("every constructor makes sure that no sibling on the left is missing");
+        RecoveryAnchor { root }
+    }
+
     /// The path of a zero-value input, whose root the statement does not compare with
     /// the anchor. `leaf` is the leaf of the input's own note.
     pub fn dummy(leaf: LegacyLeaf) -> Self {
@@ -145,7 +194,22 @@ fn parent(level: usize, position: u32, left: Digest, right: Option<Digest>) -> D
     tree_hash(PERSONALIZATION, level as u8, leftmost, &input)
 }
 
-/// The root of the rehashed tree, which the join-split takes as its anchor.
+/// The root of the rehashed commitment tree, which the join-split takes as its anchor.
+///
+/// The rehashed tree holds the notes of the pool's note commitment tree, dummy outputs
+/// included, at the same positions. Every node is an unkeyed BLAKE2s-256 hash with a
+/// 32-byte output. Its personalization is the ASCII bytes `ZcashIRW`. Its salt is a layer
+/// followed by a position, each as four little-endian bytes:
+///
+/// - A leaf has layer `0xff` and the position of its note. It hashes the encoding of the
+///   note's extracted commitment followed by that of its rho, 64 bytes in total.
+/// - A parent has layer 0 just above the leaves, up to 31 at the root, and the position
+///   of the leftmost leaf below it. It hashes its left child followed by its right child,
+///   or its left child alone, 32 bytes, if no note is below its right child.
+///
+/// There is no hash for an empty part of the tree. The tree always has all 32 levels above
+/// the leaves, even when it holds one note. A tree without notes has no root, so there is
+/// no anchor to accept until the pool has a note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecoveryAnchor {
     pub(crate) root: Digest,
@@ -153,6 +217,9 @@ pub struct RecoveryAnchor {
 
 impl RecoveryAnchor {
     /// Constructs an anchor from the bytes of a tree root.
+    ///
+    /// This accepts every 32-byte string, so a validator must check that the root is one
+    /// that the tree had.
     pub fn from_bytes(root: [u8; 32]) -> Self {
         Self { root }
     }
@@ -286,4 +353,68 @@ fn blake2s_tree_vectors() {
         ]
     );
     assert!(RecoveryTree::build([]).is_none());
+
+    // An anchor is encoded as the hash output, in the same byte order.
+    let anchor = RecoveryAnchor::from_bytes(root);
+    assert_eq!(anchor.root, root);
+    assert_eq!(anchor.to_bytes(), root);
+}
+
+/// Frozen Python hashlib vectors for trees of several notes. Each half of the leaf at a
+/// position holds that position as four little-endian bytes, eight times over.
+#[test]
+fn trees_of_several_notes_match_frozen_vectors() {
+    let leaf = |position: u32| {
+        let bytes: [u8; FIELD_BYTES] = core::array::from_fn(|i| position.to_le_bytes()[i % 4]);
+        LegacyLeaf {
+            cmx: ExtractedNoteCommitment::from_bytes(&bytes).unwrap(),
+            rho: Rho::from_bytes(&bytes).unwrap(),
+        }
+    };
+    let tree = |notes: u32| RecoveryTree::build((0..notes).map(leaf)).unwrap();
+    for (notes, root) in [
+        (
+            1,
+            "8045ab19549263ba9a2222be924de4271d57e00eedec4069572437acbe621bcb",
+        ),
+        (
+            2,
+            "318ca55889b163aafb6d8cc1824fa08cc2096e388d9b96d06c615d47443b34b0",
+        ),
+        (
+            3,
+            "ebe002825faa7a6a3855474722fa169c245490175cab1380e4bb5503edd66607",
+        ),
+        (
+            5,
+            "3c3cc9c908e1d9609c6342ef2b62c803c8b788dd38dba506634147291b743e98",
+        ),
+        (
+            8,
+            "bf662f940a9b67649eefb3c94d880f82b871c73abeb0c41992701ad71b0d261b",
+        ),
+        (
+            13,
+            "83f856791d4ea6a8bc4a71c39a7b57feb8f4bdfc928eccda7150e6752c197653",
+        ),
+    ] {
+        assert_eq!(
+            hex::encode(tree(notes).anchor().root),
+            root,
+            "{notes} notes"
+        );
+    }
+
+    // The path of the note at position 9 in the tree of 13 notes.
+    let tree = tree(13);
+    let path = tree.path(9, leaf(9)).unwrap();
+    let siblings = path.siblings.iter().flatten().map(hex::encode);
+    assert!(siblings.eq([
+        "6cd45457e7ed7aed0e6fd3ccc48e2f7a3af6c72447e5f80e5c5697581d8b7004",
+        "ac662ee46b9441b8ed1ef7186e360e44cbdaa2956747c72d24d90456716c019b",
+        "022d1ca27bee349552686f783375fd0dbf9a178d3b66902434d4ce72cd891aa6",
+        "fd35ba3f8d7be38ba71d130afaa5d8a42cc14953551f0902b9567299ecd54c8d",
+    ]));
+    assert!(path.siblings[4..].iter().all(Option::is_none));
+    assert_eq!(path.native_root().unwrap(), tree.anchor().root);
 }

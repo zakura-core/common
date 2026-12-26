@@ -148,6 +148,12 @@ impl<const N: usize> RecoveryKey<N> {
         self.check_instance(&instances) && self.key.verify(&instances, proof)
     }
 
+    #[cfg(test)]
+    pub(super) fn verify_compact(self, instances: &[Vec<Fp>], proof: &HinokiProof) -> bool {
+        let instances = instance_refs(instances);
+        self.check_instance(&instances) && self.key.into_verifier().verify(&instances, proof)
+    }
+
     /// Check the wire shape, integer bounds and every public nullifier.
     pub(super) fn accepts_instance(&self, instances: &[Vec<Fp>]) -> bool {
         self.check_instance(&instance_refs(instances))
@@ -295,9 +301,9 @@ mod tests {
         // Pin the compiled relation separately from the domain and opening parameters.
         // This covers the shared BLAKE2s-256 parent rounds and the captured BLAKE2b-512 calls.
         const CIRCUIT_DIGEST: [u8; 32] = [
-            0x0f, 0xcb, 0x1b, 0x1d, 0x71, 0x68, 0xff, 0x44, 0x9d, 0x01, 0x4e, 0x36, 0x91, 0x54,
-            0x2b, 0xda, 0xc2, 0x79, 0x8f, 0xe8, 0x11, 0x5e, 0xf9, 0x90, 0x15, 0x1d, 0x33, 0xdd,
-            0x13, 0x3a, 0x98, 0xc5,
+            0x73, 0x85, 0x4c, 0x11, 0x2b, 0xeb, 0x46, 0x4c, 0xf6, 0x64, 0xb3, 0x79, 0xd2, 0x7a,
+            0x93, 0x3c, 0xab, 0x3a, 0x7a, 0xd8, 0x04, 0x29, 0x6f, 0x6e, 0x39, 0xe8, 0x51, 0x68,
+            0x65, 0x50, 0x0f, 0xf7,
         ];
         let (circuit, _) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>().without_witnesses();

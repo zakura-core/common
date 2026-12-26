@@ -5,6 +5,8 @@
 
 #[cfg(feature = "std")]
 mod keygen;
+#[cfg(feature = "std")]
+pub use keygen::KeygenOptions;
 mod proof_encoding;
 mod prover;
 pub(super) mod reductions;
@@ -43,6 +45,8 @@ pub struct OpeningProfile<'a> {
     /// Compact masked BEEP schedule, such as `beep-mask-pallas-compact:6-8`
     /// for inverse rates 64 and 256. Append `~p-q` to set Johnson slacks
     /// `2^-p` and `2^-q` for the finite list and distinct-query bounds.
+    /// Explicit slacks use the degree bound from the final-fold blocks that
+    /// hold masks or witness data.
     pub ladder: &'a str,
     /// Base-two logarithm of the witness grid's row count.
     pub row_log: Option<usize>,
@@ -152,7 +156,8 @@ impl HinokiKey {
     }
 
     /// Pin the domain, compiled relation, witness grid, BEEP opening policy
-    /// and its security constants, and the sumcheck proof-of-work threshold.
+    /// with its occupied message words and security constants, and the
+    /// sumcheck proof-of-work threshold.
     pub fn key_digest(&self) -> [u8; 32] {
         let mut h = crate::suite::domain("zcash/halo2-hinoki/key/v2");
         h.update(&(self.domain.len() as u64).to_le_bytes());
@@ -227,7 +232,7 @@ impl HinokiKey {
             relation.add_scaled_terms(&mut words, &equation.linear, weight);
         }
         for product in &relation.bit_products {
-            words[product.output as usize] -= equations[product.equation];
+            words[product.output as usize] -= equations[product.equation as usize];
         }
         for &(equation, cell) in &relation.public {
             constant -= equations[equation] * relation.public_cell(instance, cell);

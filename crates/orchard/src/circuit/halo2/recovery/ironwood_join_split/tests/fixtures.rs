@@ -87,6 +87,7 @@ fn stored_join_split_proof_verifies() {
     let proof = key.decode_proof(&canonical, encoded_proof).unwrap();
     assert_eq!(proof.to_bytes(), encoded_proof);
     assert!(key.verify_instances(&canonical, &proof));
+    assert!(verifier_key.verify_compact(&canonical, &proof));
     let mut wrong_anchor = instance;
     *wrong_anchor.anchor.root.last_mut().unwrap() ^= 1;
     assert!(!key.verify(&wrong_anchor, &proof));

@@ -2,7 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use super::{Atom, BTreeMap, BTreeSet, Cell, Expr, Field, Fp, Layout, PrimeField};
+use super::{Atom, BTreeSet, Cell, CellMap, Expr, Field, Fp, Layout, PrimeField};
 
 const MAX_DEGREE: usize = 6;
 const MAX_TERMS: usize = 64;
@@ -41,6 +41,19 @@ impl Expr {
         }
     }
 
+    fn used_in_product(&self, cell: Cell) -> bool {
+        match self {
+            Self::Atom(_) => false,
+            Self::Neg(a) | Self::Scale(_, a) => a.used_in_product(cell),
+            Self::Add(a, b) => a.used_in_product(cell) || b.used_in_product(cell),
+            Self::Mul(_, _) => {
+                let mut found = false;
+                self.visit_cells(&mut |c| found |= c == cell);
+                found
+            }
+        }
+    }
+
     fn cost(&self) -> (usize, usize) {
         match self {
             Self::Atom(Atom::Const(_)) => (0, 1),
@@ -60,7 +73,8 @@ impl Expr {
     }
 }
 
-type Users = BTreeMap<Cell, BTreeSet<usize>>;
+// The gates that read each cell.
+type Users = CellMap<BTreeSet<usize>>;
 
 fn register(users: &mut Users, row: usize, gate: &Expr) {
     gate.visit_cells(&mut |cell| {
@@ -75,8 +89,8 @@ fn unregister(users: &mut Users, row: usize, gate: &Expr) {
 }
 
 impl Layout {
-    pub(super) fn inline_private_advice(&mut self, reserved: &BTreeSet<Cell>) {
-        let mut users = Users::new();
+    pub(super) fn inline_private_advice(&mut self, reserved: &BTreeSet<Cell>, factored: bool) {
+        let mut users = Users::default();
         for (row, (_, gate)) in self.gates.iter().enumerate() {
             register(&mut users, row, gate);
         }
@@ -109,6 +123,9 @@ impl Layout {
                     .1
                     .substituted(cell, &Expr::constant(Fp::ZERO));
                 let value = Expr::scale(rest, -coefficient.invert().unwrap());
+                // Without factored gates the compiler materializes each inner
+                // product. Keep the shared cell instead of paying for each use.
+                let avoid_nesting = !factored && value.cost().0 > 1;
                 // Commit the substitution only if every use fits, including
                 // uses introduced into earlier rows by previous substitutions.
                 let changes: Option<Vec<_>> = users[&cell]
@@ -116,7 +133,11 @@ impl Layout {
                     .copied()
                     .filter(|&other| other != row)
                     .map(|other| {
-                        let next = self.gates[other].1.substituted(cell, &value);
+                        let gate = &self.gates[other].1;
+                        if avoid_nesting && gate.used_in_product(cell) {
+                            return None;
+                        }
+                        let next = gate.substituted(cell, &value);
                         let (degree, terms) = next.cost();
                         (degree <= MAX_DEGREE && terms <= MAX_TERMS).then_some((other, next))
                     })

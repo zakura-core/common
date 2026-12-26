@@ -55,6 +55,12 @@ impl F128 {
         self.pow(u128::MAX - 1)
     }
 
+    /// The polynomial, when its degree is below 64.
+    #[inline(always)]
+    pub(super) fn low_limb(self) -> Option<u64> {
+        (self.0 >> 64 == 0).then_some(self.0 as u64)
+    }
+
     #[inline(always)]
     pub(super) fn xor(self, rhs: Self) -> Self {
         Self(self.0 ^ rhs.0)
@@ -102,7 +108,6 @@ impl MulAssign for F128 {
 #[cfg(not(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 )))]
 #[inline(always)]
@@ -117,7 +122,6 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
 #[cfg(not(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 )))]
 #[inline(always)]
@@ -131,7 +135,6 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 ))]
 #[inline(always)]
@@ -162,7 +165,6 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 ))]
 #[inline(always)]
@@ -171,8 +173,8 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
     use core::arch::aarch64::*;
     use core::mem::transmute;
 
-    // SAFETY: The configured target has NEON, PMULL, and EOR3, and is
-    // little-endian. All transmuted bits are valid.
+    // SAFETY: The little-endian target guarantees NEON and PMULL.
+    // All transmuted bits are valid.
     unsafe {
         let low: uint64x2_t = transmute(low);
         let middle: uint64x2_t = transmute(middle);
@@ -189,7 +191,12 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
         let mid = veorq_u64(middle, upper);
         let spill = vgetq_lane_u64::<0>(high) ^ vgetq_lane_u64::<1>(mid);
         let lower: uint64x2_t = transmute(vmull_p64(spill, 0x87));
-        transmute(veor3q_u64(low, lower, vextq_u64::<1>(zero, mid)))
+        let shifted = vextq_u64::<1>(zero, mid);
+        #[cfg(target_feature = "sha3")]
+        let reduced = veor3q_u64(low, lower, shifted);
+        #[cfg(not(target_feature = "sha3"))]
+        let reduced = veorq_u64(low, veorq_u64(lower, shifted));
+        transmute(reduced)
     }
 }
 
@@ -198,6 +205,60 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
 pub(super) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -> [F128; N] {
     let parts: [[u128; 3]; N] = core::array::from_fn(|i| product_parts(a[i], b[i]));
     parts.map(|p| F128(reduce_product(p)))
+}
+
+/// Products with a polynomial of degree below 64. The two limb products
+/// overlap in one limb and spill one more, which a single fold reduces.
+#[inline(always)]
+pub(super) fn low_limb_products<const N: usize>(a: [F128; N], low: u64) -> [F128; N] {
+    a.map(|a| F128(low_limb_product(a.0, low)))
+}
+
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_feature = "aes",
+    target_endian = "little"
+)))]
+#[inline(always)]
+fn low_limb_product(a: u128, low: u64) -> u128 {
+    let lower = carryless(a as u64, low);
+    let upper = carryless((a >> 64) as u64, low);
+    // The spill has at most 63 bits, so its fold stays below X^128.
+    lower ^ (upper << 64) ^ carryless((upper >> 64) as u64, 0x87)
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "aes",
+    target_endian = "little"
+))]
+#[inline(always)]
+#[allow(unsafe_code)]
+fn low_limb_product(a: u128, low: u64) -> u128 {
+    use core::arch::aarch64::*;
+    use core::mem::transmute;
+
+    // SAFETY: The configured target has NEON and AES/PMULL. These vector
+    // types and u128 have the same size and permit every bit pattern.
+    unsafe {
+        let a: uint64x2_t = transmute(a);
+        let lower: uint64x2_t = transmute(vmull_p64(vgetq_lane_u64::<0>(a), low));
+        let upper: uint64x2_t = transmute(vmull_high_p64(
+            vreinterpretq_p64_u64(a),
+            vreinterpretq_p64_u64(vdupq_n_u64(low)),
+        ));
+        // The spill has at most 63 bits, so its fold stays below X^128.
+        let spill: uint64x2_t = transmute(vmull_high_p64(
+            vreinterpretq_p64_u64(upper),
+            vreinterpretq_p64_u64(vdupq_n_u64(0x87)),
+        ));
+        let shifted = vextq_u64::<1>(vdupq_n_u64(0), upper);
+        #[cfg(target_feature = "sha3")]
+        let product = veor3q_u64(lower, shifted, spill);
+        #[cfg(not(target_feature = "sha3"))]
+        let product = veorq_u64(lower, veorq_u64(shifted, spill));
+        transmute(product)
+    }
 }
 
 /// Accumulate the three parts from the active multiplication backend
@@ -263,10 +324,6 @@ fn reduce(low: u128, high: u128) -> u128 {
         ^ (spill << 7)
 }
 
-// The carry-less multiply is chosen at compile time. A stock x86-64 build
-// takes the portable version, because `pclmulqdq` is not in the baseline
-// target. Pass `-C target-feature=+pclmulqdq`, or a `target-cpu` that has
-// it, to use the instruction. Every version gives the same products.
 #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
 #[allow(unsafe_code)]
 #[inline(always)]
@@ -395,6 +452,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn low_limb_products_match_full_products() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834_u128;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut values = vec![F128::ZERO, F128::ONE, F128(u128::MAX), F128(1 << 127)];
+        values.extend((0..64).map(|_| F128(next())));
+        let mut lows = vec![0, 1, 2, 0x87, 1 << 17, 1 << 63, u64::MAX];
+        lows.extend((0..64).map(|_| next() as u64));
+        for &low in &lows {
+            let twiddle = F128(low as u128);
+            assert_eq!(twiddle.low_limb(), Some(low));
+            for &value in &values {
+                assert_eq!(low_limb_products([value], low), [value * twiddle]);
+            }
+        }
+        assert_eq!(F128(1 << 64).low_limb(), None);
+    }
+
+    #[test]
     #[should_panic(expected = "dot product of unequal lengths")]
     fn dot_refuses_unequal_lengths() {
         dot(&[F128::ONE; 3], &[F128::ONE; 2]);
@@ -428,6 +508,17 @@ mod tests {
             assert_eq!(reduce(0, 1u128 << i), expected);
             let spill = expected >> 127;
             expected = (expected << 1) ^ (spill * 0x87);
+        }
+    }
+
+    #[test]
+    fn carryless_matches_every_pair_of_basis_bits() {
+        for i in 0..64 {
+            for j in 0..64 {
+                let expected = 1u128 << (i + j);
+                assert_eq!(carryless(1 << i, 1 << j), expected);
+                assert_eq!(carryless_portable(1 << i, 1 << j), expected);
+            }
         }
     }
 

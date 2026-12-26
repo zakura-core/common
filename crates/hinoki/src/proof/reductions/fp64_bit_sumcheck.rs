@@ -98,15 +98,15 @@ impl Layout {
         let mut limb_counts = Vec::with_capacity(relation.slots.len());
         let mut words = Vec::new();
         for span in &relation.slots {
-            if span.width > LIMBS * LIMB_BITS {
+            if span.width() > LIMBS * LIMB_BITS {
                 return Err("fp64 slot exceeds the limb capacity");
             }
-            limb_counts.push(span.width.div_ceil(LIMB_BITS) as u8);
-            for offset in (0..span.width).step_by(LIMB_BITS) {
+            limb_counts.push(span.width().div_ceil(LIMB_BITS) as u8);
+            for offset in (0..span.width()).step_by(LIMB_BITS) {
                 words.push(
                     Interval::new(WordShape {
-                        bit: span.bit + offset,
-                        width: (span.width - offset).min(LIMB_BITS) as u8,
+                        bit: span.bit() + offset,
+                        width: (span.width() - offset).min(LIMB_BITS) as u8,
                     })
                     .ok_or("fp64 limb exceeds the packed interval bounds")?,
                 );
