@@ -830,6 +830,25 @@ impl Relation {
         })
     }
 
+    fn place_binary_words(
+        &self,
+        words: impl IntoIterator<Item = u64>,
+        packed: &mut Packed,
+    ) -> Result<(), &'static str> {
+        for (i, word) in words.into_iter().enumerate() {
+            let offset = i * WORD_BITS;
+            let width = (self.binary.bit_count() - offset).min(WORD_BITS);
+            packed.write(
+                WordShape {
+                    bit: self.binary_start + offset,
+                    width: width as u8,
+                },
+                word,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn witness_from_advice(
         &self,
         instance: &[&[Fp]],
@@ -840,20 +859,23 @@ impl Relation {
             return Err("wrong instance columns");
         }
         let mut packed = Packed::new(self.bits);
-        let (binary_bits, binary_operands) = self.binary.evaluate_with_operands(inputs)?;
-        if let Some(placement) = &self.separated_binary {
-            placement.pack_witness(&binary_bits, &mut packed)?;
-        } else {
-            for (i, word) in binary_bits.chunks(WORD_BITS).enumerate() {
-                packed.write(
-                    WordShape {
-                        bit: self.binary_start + i * WORD_BITS,
-                        width: word.len() as u8,
-                    },
-                    word_from_bits(word),
-                )?;
+        let binary_operands = if self.binary.uses_serial_schedule() {
+            let (words, operands) = self.binary.evaluate_packed(inputs)?;
+            if let Some(placement) = &self.separated_binary {
+                placement.pack_witness_words(&words, &mut packed)?;
+            } else {
+                self.place_binary_words(words, &mut packed)?;
             }
-        }
+            operands
+        } else {
+            let (bits, operands) = self.binary.evaluate_with_operands(inputs)?;
+            if let Some(placement) = &self.separated_binary {
+                placement.pack_witness(&bits, &mut packed)?;
+            } else {
+                self.place_binary_words(bits.chunks(WORD_BITS).map(word_from_bits), &mut packed)?;
+            }
+            operands
+        };
         let mut values = vec![Fp::ZERO; self.slots.len()];
         let cell_value = |cell: Cell| {
             let index = cell as usize;

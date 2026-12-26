@@ -65,8 +65,15 @@ impl AddressBlock {
     }
 
     fn pack(&self, bits: &[bool], packed: &mut Packed) -> Result<(), &'static str> {
-        let width = bits.len();
-        let mut word = word_from_bits(bits);
+        self.pack_word(word_from_bits(bits), bits.len(), packed)
+    }
+
+    fn pack_word(
+        &self,
+        mut word: u64,
+        width: usize,
+        packed: &mut Packed,
+    ) -> Result<(), &'static str> {
         let full = u64::MAX >> (ADDRESS_BLOCK - width);
         if self.word_additions == 0 || self.word_additions == full {
             let lane = usize::from(self.word_additions != 0);
@@ -219,6 +226,22 @@ impl SeparatedBinary {
         let bits = reordered.as_deref().unwrap_or(bits);
         for (block, bits) in self.addresses.blocks.iter().zip(bits.chunks(ADDRESS_BLOCK)) {
             block.pack(bits, packed)?;
+        }
+        Ok(())
+    }
+
+    /// Place the packed witness of a flat circuit in slot order.
+    pub(super) fn pack_witness_words(
+        &self,
+        words: &[u64],
+        packed: &mut Packed,
+    ) -> Result<(), &'static str> {
+        #[cfg(feature = "std")]
+        debug_assert!(self.order.is_none());
+        assert_eq!(words.len(), self.addresses.len.div_ceil(ADDRESS_BLOCK));
+        for (i, (block, &word)) in self.addresses.blocks.iter().zip(words).enumerate() {
+            let width = (self.addresses.len - i * ADDRESS_BLOCK).min(ADDRESS_BLOCK);
+            block.pack_word(word, width, packed)?;
         }
         Ok(())
     }

@@ -25,6 +25,10 @@ const DERIVED: u32 = 1;
 /// of the outputs. Then the first gate's forms, each with its lags: the
 /// derived forms, the linear form and the factors.
 const GATES: u32 = 2;
+/// A single gate's output and linear form.
+const SINGLE: u32 = 3;
+/// A single gate's output, linear form and two product factors.
+const SINGLE_PRODUCT: u32 = 4;
 
 /// The top bit of a form's wire count holds its constant.
 const FLAG: u32 = 1 << (u32::BITS - 1);
@@ -49,7 +53,7 @@ fn distance(from: u32, to: u32) -> i64 {
 }
 
 /// Bits packed into words, lowest bit first.
-struct Bits(Vec<u64>);
+pub(super) struct Bits(Vec<u64>);
 
 impl Bits {
     fn new(len: usize) -> Self {
@@ -104,7 +108,7 @@ impl Bits {
     }
 
     /// The first `len` bits, one to a `bool`.
-    fn unpack(&self, len: usize) -> Vec<bool> {
+    pub(super) fn unpack(&self, len: usize) -> Vec<bool> {
         let mut bits = Vec::with_capacity(len.next_multiple_of(WORD));
         for &word in &self.0[..len.div_ceil(WORD)] {
             for byte in word.to_le_bytes() {
@@ -117,6 +121,36 @@ impl Bits {
         bits.truncate(len);
         bits
     }
+
+    /// Keep only the witness bits, clearing derived bits in the last word.
+    pub(super) fn into_words(mut self, len: usize) -> Vec<u64> {
+        self.0.truncate(len.div_ceil(WORD));
+        let tail = len % WORD;
+        if tail != 0 {
+            *self.0.last_mut().unwrap() &= low(tail);
+        }
+        self.0
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn agrees_with(&self, expected: &[bool]) -> bool {
+        expected
+            .iter()
+            .enumerate()
+            .all(|(i, &bit)| self.get(i) == bit)
+    }
+}
+
+/// Read a single gate's form, which stores only absolute wire addresses.
+#[inline]
+fn read_scalar(code: &[u32], at: &mut usize, bits: &Bits) -> bool {
+    let head = code[*at];
+    let start = *at + 1;
+    let end = start + (head & !FLAG) as usize;
+    *at = end;
+    code[start..end]
+        .iter()
+        .fold(head & FLAG != 0, |sum, &wire| sum ^ bits.get(wire as usize))
 }
 
 /// A form in a program: the first of a group, whose later members read the
@@ -329,13 +363,10 @@ impl Compiler<'_> {
         len
     }
 
-    /// Append a form that is evaluated alone, with room for lags if `lagged`.
-    fn form(&mut self, form: &Affine, lagged: bool) -> Result<(), &'static str> {
+    /// Append an isolated derived form in the format used by groups of derived forms.
+    fn form(&mut self, form: &Affine) -> Result<(), &'static str> {
         let head = self.code.len();
         self.code.push(0);
-        if lagged {
-            self.code.extend([0; 2]);
-        }
         let mut wires = 0;
         for (_, at, _) in self.circuit.moving(form, [0; 2]) {
             if at >= self.frontier() {
@@ -344,6 +375,21 @@ impl Compiler<'_> {
             self.code.extend([at as u32, 0]);
             wires += 1;
         }
+        self.code[head] = wires | if form.constant() { FLAG } else { 0 };
+        Ok(())
+    }
+
+    /// Append a single gate's form with one address per wire.
+    fn scalar_form(&mut self, form: &Affine) -> Result<(), &'static str> {
+        let head = self.code.len();
+        self.code.push(0);
+        for (_, at, _) in self.circuit.moving(form, [0; 2]) {
+            if at >= self.frontier() {
+                return Err("binary form reads a value before it is evaluated");
+            }
+            self.code.push(at as u32);
+        }
+        let wires = (self.code.len() - head - 1) as u32;
         self.code[head] = wires | if form.constant() { FLAG } else { 0 };
         Ok(())
     }
@@ -448,7 +494,7 @@ impl Compiler<'_> {
             self.code.truncate(start);
             for form in &circuit.derived[at..at + len] {
                 self.code.extend([DERIVED, 1]);
-                self.form(form, false)?;
+                self.form(form)?;
                 self.derived += 1;
             }
         }
@@ -469,13 +515,17 @@ impl Compiler<'_> {
         if gate.output as usize >= self.frontier() {
             return Err("binary gate output outside the evaluated bits");
         }
-        let flag = if product.is_some() { FLAG } else { 0 };
-        self.code.extend([GATES, 1, flag, gate.output, 0]);
-        self.form(&gate.linear, true)?;
+        let operation = if product.is_some() {
+            SINGLE_PRODUCT
+        } else {
+            SINGLE
+        };
+        self.code.extend([operation, gate.output]);
+        self.scalar_form(&gate.linear)?;
         if let Some(product) = product {
             let [left, right] = &circuit.product_factors[product];
-            self.form(left, true)?;
-            self.form(right, true)?;
+            self.scalar_form(left)?;
+            self.scalar_form(right)?;
             self.product += 1;
         }
         self.gate += 1;
@@ -590,7 +640,7 @@ impl Program {
         circuit: &BinaryCircuit,
         values: &[bool],
         mut record: impl FnMut([bool; 2]),
-    ) -> Result<Vec<bool>, &'static str> {
+    ) -> Result<Bits, &'static str> {
         if values.len() != circuit.inputs.len() {
             return Err("binary input length mismatch");
         }
@@ -630,6 +680,18 @@ impl Program {
                         bits.write(frontier + start, len, form.word(&bits, start, len));
                     }
                     frontier += count;
+                }
+                SINGLE | SINGLE_PRODUCT => {
+                    let output = code[at] as usize;
+                    at += 1;
+                    let mut value = read_scalar(code, &mut at, &bits);
+                    if operation == SINGLE_PRODUCT {
+                        let left = read_scalar(code, &mut at, &bits);
+                        let right = read_scalar(code, &mut at, &bits);
+                        record([left, right]);
+                        value ^= left & right;
+                    }
+                    bits.set(output, value);
                 }
                 GATES => {
                     let count = code[at] as usize;
@@ -733,7 +795,7 @@ impl Program {
                 _ => unreachable!("a program holds only its own operations"),
             }
         }
-        Ok(bits.unpack(circuit.bits))
+        Ok(bits)
     }
 }
 
@@ -912,7 +974,9 @@ mod tests {
         let tables = circuit.expand();
         let mut pairs = Vec::new();
         let program = Program::new(&tables).unwrap();
-        let bits = program.evaluate(&tables, inputs, |pair| pairs.push(pair));
+        let bits = program
+            .evaluate(&tables, inputs, |pair| pairs.push(pair))
+            .map(|bits| bits.unpack(tables.bits));
         let mut expected = Vec::new();
         let reference = tables.evaluate_gates(inputs, |pair| expected.push(pair));
         assert_eq!(bits, reference);
@@ -948,7 +1012,13 @@ mod tests {
                     Form::read(&code, &mut at, false);
                     grouped[1] += if count > 1 { count } else { 0 };
                 }
-                _ => {
+                SINGLE | SINGLE_PRODUCT => {
+                    at += 1;
+                    for _ in 0..if operation == SINGLE_PRODUCT { 3 } else { 1 } {
+                        at += 1 + (code[at] & !FLAG) as usize;
+                    }
+                }
+                GATES => {
                     let forms =
                         (code[at + 1] & !FLAG) + if code[at + 1] & FLAG != 0 { 3 } else { 1 };
                     at += 4;
@@ -957,6 +1027,7 @@ mod tests {
                     }
                     grouped[0] += if count > 1 { count } else { 0 };
                 }
+                _ => unreachable!("a program holds only its own operations"),
             }
         }
         grouped

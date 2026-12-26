@@ -627,11 +627,19 @@ impl BinaryCircuit {
         self.bits
     }
 
+    pub(super) fn uses_serial_schedule(&self) -> bool {
+        #[cfg(feature = "std")]
+        if self.projection.is_some() {
+            return false;
+        }
+        self.compact.is_none() && self.hidden.is_empty()
+    }
+
     /// Make the evaluation schedule now, so that the first evaluation does
     /// not. It is a function of the circuit alone.
     #[cfg(feature = "std")]
     pub(crate) fn prepare_evaluation(&self) -> Result<(), &'static str> {
-        if self.compact.is_some() || self.projection.is_some() || !self.hidden.is_empty() {
+        if !self.uses_serial_schedule() {
             return Ok(());
         }
         self.evaluation
@@ -693,13 +701,33 @@ impl BinaryCircuit {
         if let Some(compact) = &self.compact {
             return compact.evaluate_recording_products(values, record);
         }
-        if values.len() != self.inputs.len() {
-            return Err("binary input length mismatch");
-        }
         // The schedule packs no gates in a circuit with temporary products, so
         // it would only repeat the tables: 2 GB for a 5x5 payment's circuit.
         if !self.hidden.is_empty() {
             return self.evaluate_gates(values, record);
+        }
+        self.evaluate_schedule(values, record)
+            .map(|bits| bits.unpack(self.bits))
+    }
+
+    /// Evaluate a flat circuit and retain its packed witness words.
+    pub(super) fn evaluate_packed(
+        &self,
+        values: &[bool],
+    ) -> Result<(Vec<u64>, Operands), &'static str> {
+        debug_assert!(self.uses_serial_schedule());
+        let mut operands = Operands::default();
+        let bits = self.evaluate_schedule(values, |pair| operands.push(pair))?;
+        Ok((bits.into_words(self.bits), operands))
+    }
+
+    fn evaluate_schedule(
+        &self,
+        values: &[bool],
+        record: impl FnMut([bool; 2]),
+    ) -> Result<evaluation::Bits, &'static str> {
+        if values.len() != self.inputs.len() {
+            return Err("binary input length mismatch");
         }
         #[cfg(feature = "std")]
         let program = self
@@ -724,7 +752,7 @@ impl BinaryCircuit {
             let mut expected = Vec::with_capacity(pairs.len());
             let reference = self.evaluate_gates(values, |pair| expected.push(pair))?;
             assert!(
-                bits == reference && pairs == expected,
+                bits.agrees_with(&reference) && pairs == expected,
                 "the evaluation program disagrees with the gates"
             );
             Ok(bits)
