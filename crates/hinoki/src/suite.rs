@@ -3,6 +3,13 @@
 //! https://www.blake2.net/blake2x.pdf sections 2 and 3.
 use blake2s_simd::{OUTBYTES, Params, State};
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+use crate::transcript::blake2s_neon as neon;
+
 pub(super) const PERSONAL: &[u8; 8] = b"HinokiS1";
 
 /// Prefix each context by its length. Personalization versions these labeled
@@ -34,7 +41,8 @@ pub(super) fn weights(seed: &[u8; OUTBYTES]) -> Reader {
 
 // The high two bytes of BLAKE2s's 48-bit offset hold the XOF length.
 // The low four bytes select a 32-byte output block.
-const UNKNOWN: u64 = (u16::MAX as u64) << 32;
+pub(super) const UNKNOWN_XOF_LENGTH: u16 = u16::MAX;
+const UNKNOWN: u64 = (UNKNOWN_XOF_LENGTH as u64) << 32;
 const LIMIT: u64 = (1_u64 << 32) * OUTBYTES as u64;
 
 pub(super) struct Reader {
@@ -68,6 +76,27 @@ impl Reader {
         );
         while !out.is_empty() {
             let index = (self.position / OUTBYTES as u64) as u32;
+            let start = (self.position % OUTBYTES as u64) as usize;
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ))]
+            if start == 0 && out.len() >= neon::BATCH_SIZE * OUTBYTES {
+                const BATCH_BYTES: usize = neon::BATCH_SIZE * OUTBYTES;
+                let (batches, tail) = out.as_chunks_mut::<BATCH_BYTES>();
+                // The stream bound above ensures the last batch ends within the 32-bit indices.
+                for (i, batch) in batches.iter_mut().enumerate() {
+                    neon::blake2xs_four(
+                        &self.root,
+                        index + (i * neon::BATCH_SIZE) as u32,
+                        batch.as_chunks_mut::<OUTBYTES>().0.try_into().unwrap(),
+                    );
+                }
+                self.position += (batches.len() * BATCH_BYTES) as u64;
+                out = tail;
+                continue;
+            }
             if self.cached != Some(index) {
                 let hash = Params::new()
                     .fanout(0)
@@ -79,7 +108,6 @@ impl Reader {
                 self.block = *hash.as_array();
                 self.cached = Some(index);
             }
-            let start = (self.position % OUTBYTES as u64) as usize;
             let len = out.len().min(OUTBYTES - start);
             out[..len].copy_from_slice(&self.block[start..start + len]);
             self.position += len as u64;
@@ -131,6 +159,46 @@ mod tests {
             let mut across = [0; 3];
             stream.fill(&mut across);
             assert_eq!(across, bytes[OUTBYTES - 1..OUTBYTES + 2]);
+        }
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    #[test]
+    fn neon_xof_batches_match_short_reads() {
+        use alloc::vec;
+
+        let seed = [21; OUTBYTES];
+        let mut batched = salts(&seed);
+        let mut scalar = salts(&seed);
+        for position in [
+            0,
+            1,
+            31,
+            32,
+            127,
+            128,
+            LIMIT - 256,
+            LIMIT - 193,
+            LIMIT - 129,
+        ] {
+            for len in [1, 17, 32, 127, 128, 129, 193, 257] {
+                if position + len as u64 > LIMIT {
+                    continue;
+                }
+                let mut expected = vec![0; len];
+                let mut actual = vec![0; len];
+                scalar.set_position(position);
+                for chunk in expected.chunks_mut(OUTBYTES) {
+                    scalar.fill(chunk);
+                }
+                batched.set_position(position);
+                batched.fill(&mut actual);
+                assert_eq!(actual, expected, "position {position}, length {len}");
+            }
         }
     }
 

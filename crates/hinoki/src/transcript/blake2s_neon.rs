@@ -1,23 +1,29 @@
-//! Four independent BLAKE2s hashes per batch for the fixed opening and
-//! sumcheck work messages. Each word holds four consecutive nonce lanes in a
-//! NEON register.
+//! Four independent BLAKE2s hashes per NEON batch. Each vector holds the
+//! corresponding word of four messages.
 //!
 //! Every search returns the smallest valid nonce, as the scalar search does,
 //! including the search that splits the nonces across workers.
 
 #![allow(unsafe_code)]
 
+use blake2s_simd::{BLOCKBYTES, OUTBYTES, PERSONALBYTES};
 use core::arch::aarch64::{
-    uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u32, vgetq_lane_u32, vsetq_lane_u32, vshlq_n_u32,
-    vsriq_n_u32,
+    uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u32, vgetq_lane_u32, vld1q_u8, vld1q_u32,
+    vreinterpretq_u8_u32, vreinterpretq_u32_u8, vreinterpretq_u32_u64, vreinterpretq_u64_u32,
+    vsetq_lane_u32, vshlq_n_u32, vsriq_n_u32, vst1q_u8, vtrn1q_u32, vtrn1q_u64, vtrn2q_u32,
+    vtrn2q_u64,
 };
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::{SUMCHECK_WORK_DOMAIN, WORK_DOMAIN};
 use crate::multicore::prelude::*;
-use crate::suite::PERSONAL;
+use crate::suite::{PERSONAL, UNKNOWN_XOF_LENGTH};
 
 type Word = uint32x4_t;
+type Digest = [u8; OUTBYTES];
+
+pub(crate) const BATCH_SIZE: usize = 4;
+const VECTOR_BYTES: usize = size_of::<Word>();
 
 // BLAKE2s IV and message schedule (RFC 7693, sections 2.6 and 2.7).
 const IV: [u32; 8] = [
@@ -111,6 +117,93 @@ fn compress(h: &[Word; 8], m: &[Word; 16], bytes: u32, last: bool) -> [Word; 8] 
     core::array::from_fn(|i| unsafe { veorq_u32(h[i], veorq_u32(v[i], v[i + 8])) })
 }
 
+fn personalized_state(personal: &[u8; PERSONALBYTES]) -> [Word; 8] {
+    let mut h = IV;
+    h[0] ^= 0x0101_0020; // Unkeyed, sequential BLAKE2s-256.
+    h[6] ^= u32::from_le_bytes(personal[..4].try_into().unwrap());
+    h[7] ^= u32::from_le_bytes(personal[4..].try_into().unwrap());
+    h.map(splat)
+}
+
+// Transpose between the words of one message and one word across messages.
+#[inline(always)]
+fn transpose([a, b, c, d]: [Word; BATCH_SIZE]) -> [Word; BATCH_SIZE] {
+    // SAFETY: The module requires NEON, and these operations only use registers.
+    unsafe {
+        let ab0 = vreinterpretq_u64_u32(vtrn1q_u32(a, b));
+        let ab1 = vreinterpretq_u64_u32(vtrn2q_u32(a, b));
+        let cd0 = vreinterpretq_u64_u32(vtrn1q_u32(c, d));
+        let cd1 = vreinterpretq_u64_u32(vtrn2q_u32(c, d));
+        [
+            vreinterpretq_u32_u64(vtrn1q_u64(ab0, cd0)),
+            vreinterpretq_u32_u64(vtrn1q_u64(ab1, cd1)),
+            vreinterpretq_u32_u64(vtrn2q_u64(ab0, cd0)),
+            vreinterpretq_u32_u64(vtrn2q_u64(ab1, cd1)),
+        ]
+    }
+}
+
+fn write_digests(words: [Word; 8], out: &mut [Digest; BATCH_SIZE]) {
+    for (i, part) in words.as_chunks::<BATCH_SIZE>().0.iter().enumerate() {
+        for (digest, word) in out.iter_mut().zip(transpose(*part)) {
+            // SAFETY: NEON is available and the digest has VECTOR_BYTES writable bytes here.
+            unsafe {
+                vst1q_u8(
+                    digest.as_mut_ptr().add(i * VECTOR_BYTES),
+                    vreinterpretq_u8_u32(word),
+                )
+            };
+        }
+    }
+}
+
+/// Hash four equal-length messages padded with zeros to a block boundary.
+pub(crate) fn hash_padded<const PADDED: usize>(
+    input: &[[u8; PADDED]; BATCH_SIZE],
+    len: usize,
+    personal: &[u8; PERSONALBYTES],
+    out: &mut [Digest; BATCH_SIZE],
+) {
+    assert!(len > 0 && PADDED == len.next_multiple_of(BLOCKBYTES));
+    let mut state = personalized_state(personal);
+    for block in 0..PADDED / BLOCKBYTES {
+        let mut message = [splat(0); 16];
+        for (group, dest) in message
+            .as_chunks_mut::<BATCH_SIZE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let offset = block * BLOCKBYTES + group * VECTOR_BYTES;
+            *dest = transpose(core::array::from_fn(|i| {
+                // SAFETY: NEON is available and the padded block has VECTOR_BYTES readable bytes.
+                unsafe { vreinterpretq_u32_u8(vld1q_u8(input[i].as_ptr().add(offset))) }
+            }));
+        }
+        let bytes = ((block + 1) * BLOCKBYTES).min(len);
+        state = compress(&state, &message, bytes as u32, bytes == len);
+    }
+    write_digests(state, out);
+}
+
+/// Expand four consecutive BLAKE2Xs output blocks from the same root.
+pub(crate) fn blake2xs_four(root: &Digest, index: u32, out: &mut [Digest; BATCH_SIZE]) {
+    // In the parameter block the digest length and leaf length are both OUTBYTES.
+    // The node offset contains the block index and the unknown XOF length.
+    let mut h = IV.map(splat);
+    h[0] = splat(IV[0] ^ OUTBYTES as u32);
+    h[1] = splat(IV[1] ^ OUTBYTES as u32);
+    let indices: [u32; BATCH_SIZE] = core::array::from_fn(|i| IV[2] ^ (index + i as u32));
+    // SAFETY: NEON is available and indices contains four u32 values.
+    h[2] = unsafe { vld1q_u32(indices.as_ptr()) };
+    h[3] = splat(IV[3] ^ u32::from(UNKNOWN_XOF_LENGTH) ^ ((OUTBYTES as u32) << 24));
+    let mut message = [splat(0); 16];
+    for (dst, src) in message.iter_mut().zip(root.as_chunks::<4>().0) {
+        *dst = splat(u32::from_le_bytes(*src));
+    }
+    write_digests(compress(&h, &message, OUTBYTES as u32, true), out);
+}
+
 // Where a work message places its nonce, and which hash word is checked.
 #[derive(Clone, Copy)]
 enum Layout {
@@ -130,12 +223,6 @@ impl Work {
     /// The work that follows `parts`, which fill the first block and start
     /// the second. The nonce completes the message.
     fn after(parts: &[&[u8]], layout: Layout) -> Self {
-        // Sequential, unkeyed BLAKE2s-256 with the suite personalization.
-        let mut h = IV;
-        h[0] ^= 0x0101_0020;
-        h[6] ^= u32::from_le_bytes(PERSONAL[..4].try_into().unwrap());
-        h[7] ^= u32::from_le_bytes(PERSONAL[4..].try_into().unwrap());
-
         let mut bytes = [0u8; 128];
         let mut dst = &mut bytes[..];
         for part in parts {
@@ -148,7 +235,12 @@ impl Work {
                 bytes[4 * i..4 * i + 4].try_into().unwrap(),
             ))
         });
-        let state = compress(&h.map(splat), words[..16].try_into().unwrap(), 64, false);
+        let state = compress(
+            &personalized_state(PERSONAL),
+            words[..16].try_into().unwrap(),
+            64,
+            false,
+        );
         Self {
             state,
             block: words[16..].try_into().unwrap(),

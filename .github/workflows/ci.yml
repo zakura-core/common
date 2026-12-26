@@ -1038,10 +1038,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: x86-64 with runtime PCLMULQDQ detection
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: ""
+            features: --features runtime-pclmul
           - name: x86-64 with pclmulqdq
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             rustflags: -C target-feature=+pclmulqdq
+          - name: Merkle batches
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: ""
+            features: --features merkle-batches
           - name: Windows
             os: windows-latest
             target: x86_64-pc-windows-msvc

@@ -49,10 +49,11 @@ fn distance(from: u32, to: u32) -> i64 {
 }
 
 /// Bits packed into words, lowest bit first.
-pub(super) struct Bits(Vec<u64>);
+#[derive(Clone, Debug)]
+pub(crate) struct Bits(Vec<u64>);
 
 impl Bits {
-    pub(super) fn new(len: usize) -> Self {
+    pub(crate) fn new(len: usize) -> Self {
         // A spare word lets a window read the word after its first.
         Self(vec![0; len.div_ceil(WORD) + 1])
     }
@@ -66,9 +67,16 @@ impl Bits {
         }
     }
 
+    /// Replace the `len` bits from `at` by those of `from` from `start`.
+    pub(crate) fn copy(&mut self, at: usize, from: &Self, start: usize, len: usize) {
+        for done in (0..len).step_by(WORD) {
+            let count = (len - done).min(WORD);
+            self.write(at + done, count, from.window(start + done, count));
+        }
+    }
+
     /// Replace the bits from `at` by `values`.
-    #[cfg(feature = "std")]
-    pub(super) fn load(&mut self, at: usize, values: &[bool]) {
+    pub(crate) fn load(&mut self, at: usize, values: &[bool]) {
         for (i, values) in values.chunks(WORD).enumerate() {
             let (bytes, tail) = values.as_chunks::<8>();
             let mut word = 0;
@@ -86,10 +94,23 @@ impl Bits {
     }
 
     /// Copy the bits from `at` to `values`, one to a `bool`.
-    #[cfg(feature = "std")]
-    pub(super) fn store(&self, at: usize, values: &mut [bool]) {
+    pub(crate) fn store(&self, at: usize, values: &mut [bool]) {
+        self.store_words(at, values, false);
+    }
+
+    /// Copy the bits from `at` to `values`, which are all `false`. A block's
+    /// slots mostly are when its evaluation starts, and a word of them
+    /// without a bit set stays as it is.
+    pub(crate) fn store_over_zeros(&self, at: usize, values: &mut [bool]) {
+        self.store_words(at, values, true);
+    }
+
+    fn store_words(&self, at: usize, values: &mut [bool], zeros: bool) {
         for (i, values) in values.chunks_mut(WORD).enumerate() {
             let word = self.window(at + i * WORD, values.len());
+            if zeros && word == 0 {
+                continue;
+            }
             let (bytes, tail) = values.as_chunks_mut::<8>();
             for (lanes, byte) in bytes.iter_mut().zip(word.to_le_bytes()) {
                 *lanes = unpack_byte(byte);
@@ -102,19 +123,19 @@ impl Bits {
     }
 
     #[inline]
-    pub(super) fn get(&self, at: usize) -> bool {
+    pub(crate) fn get(&self, at: usize) -> bool {
         self.0[at / WORD] >> (at % WORD) & 1 != 0
     }
 
     #[inline]
-    pub(super) fn set(&mut self, at: usize, value: bool) {
+    pub(crate) fn set(&mut self, at: usize, value: bool) {
         let word = &mut self.0[at / WORD];
         *word = *word & !(1 << (at % WORD)) | u64::from(value) << (at % WORD);
     }
 
     /// The `len` bits from `at`, for at most a word.
     #[inline]
-    fn window(&self, at: usize, len: usize) -> u64 {
+    pub(crate) fn window(&self, at: usize, len: usize) -> u64 {
         let shift = at % WORD;
         let above = self.0[at / WORD + 1] << 1 << (WORD - 1 - shift);
         (self.0[at / WORD] >> shift | above) & low(len)
@@ -123,7 +144,7 @@ impl Bits {
     /// Replace the `len` bits from `at` by the low bits of `value`, which has
     /// no others.
     #[inline]
-    fn write(&mut self, at: usize, len: usize, value: u64) {
+    pub(crate) fn write(&mut self, at: usize, len: usize, value: u64) {
         let shift = at % WORD;
         let word = &mut self.0[at / WORD];
         *word = *word & !(low(len) << shift) | value << shift;
@@ -148,7 +169,7 @@ impl Bits {
     }
 
     /// The first `len` bits, one to a `bool`.
-    fn unpack(&self, len: usize) -> Vec<bool> {
+    pub(crate) fn unpack(&self, len: usize) -> Vec<bool> {
         let mut bits = Vec::with_capacity(len.next_multiple_of(WORD));
         for &word in &self.0[..len.div_ceil(WORD)] {
             for byte in word.to_le_bytes() {
@@ -673,17 +694,8 @@ impl Program {
             at += 1;
             match operation {
                 ADDITION => {
-                    let add = &additions[code[at] as usize];
+                    additions[code[at] as usize].evaluate_packed(bits, slots);
                     at += 1;
-                    let total = add.total(|slot| {
-                        assert!(slot < slots);
-                        bits.get(slot)
-                    });
-                    let outputs = add.output as usize..add.carry() + add.carry_width;
-                    assert!(outputs.end <= slots);
-                    for (i, at) in outputs.enumerate() {
-                        bits.set(at, total >> i & 1 != 0);
-                    }
                 }
                 DERIVED => {
                     let count = code[at] as usize;
