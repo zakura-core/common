@@ -99,10 +99,13 @@ impl MulAssign for F128 {
     }
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
+#[cfg(not(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "aes",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", target_feature = "pclmulqdq")
 )))]
 #[inline(always)]
 fn product_parts(left: F128, right: F128) -> [u128; 3] {
@@ -113,10 +116,64 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
     [carryless(a, c), carryless(a ^ b, c ^ d), carryless(b, d)]
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
+// Keep both limbs in one vector register, as the NEON backend does. Moving
+// them through scalar registers and reducing with shifts costs several times
+// as much on x86-64.
+#[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+#[inline(always)]
+#[allow(unsafe_code)]
+fn product_parts(left: F128, right: F128) -> [u128; 3] {
+    use core::arch::x86_64::*;
+    use core::mem::transmute;
+
+    // SAFETY: x86_64 provides SSE2 and pclmulqdq is enabled above. These
+    // vector types and u128 have the same size and permit every bit pattern.
+    unsafe {
+        let a: __m128i = transmute(left.0);
+        let b: __m128i = transmute(right.0);
+        let cross = _mm_xor_si128(
+            _mm_clmulepi64_si128::<0x10>(a, b),
+            _mm_clmulepi64_si128::<0x01>(a, b),
+        );
+        [
+            transmute::<__m128i, u128>(_mm_clmulepi64_si128::<0x00>(a, b)),
+            transmute::<__m128i, u128>(cross),
+            transmute::<__m128i, u128>(_mm_clmulepi64_si128::<0x11>(a, b)),
+        ]
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+#[inline(always)]
+#[allow(unsafe_code)]
+fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
+    use core::arch::x86_64::*;
+    use core::mem::transmute;
+
+    // SAFETY: as for `product_parts`.
+    unsafe {
+        let low: __m128i = transmute(low);
+        let middle: __m128i = transmute(middle);
+        let high: __m128i = transmute(high);
+        // In base t = X^64 the product is low + middle*t + high*t².
+        // Substitute t² = 0x87 in the upper limb of high first. Its
+        // contribution joins middle before folding the remaining t².
+        let polynomial = _mm_set_epi64x(0, 0x87);
+        let mid = _mm_xor_si128(middle, _mm_clmulepi64_si128::<0x01>(high, polynomial));
+        let spill = _mm_xor_si128(high, _mm_srli_si128::<8>(mid));
+        let lower = _mm_clmulepi64_si128::<0x00>(spill, polynomial);
+        let shifted = _mm_slli_si128::<8>(mid);
+        transmute::<__m128i, u128>(_mm_xor_si128(low, _mm_xor_si128(lower, shifted)))
+    }
+}
+
+#[cfg(not(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "aes",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", target_feature = "pclmulqdq")
 )))]
 #[inline(always)]
 fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
@@ -248,7 +305,16 @@ fn reduce(low: u128, high: u128) -> u128 {
     low ^ lower ^ (upper << 64)
 }
 
-#[cfg(not(all(target_arch = "aarch64", target_feature = "aes")))]
+#[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+#[inline(always)]
+fn reduce(low: u128, high: u128) -> u128 {
+    reduce_product([low, 0, high])
+}
+
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_feature = "aes"),
+    all(target_arch = "x86_64", target_feature = "pclmulqdq")
+)))]
 /// Reduce the upper half by substituting X^128 = X^7 + X^2 + X + 1
 /// twice. The first substitution leaves at most seven high bits.
 #[inline(always)]
