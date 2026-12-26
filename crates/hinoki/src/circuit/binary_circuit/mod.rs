@@ -20,6 +20,8 @@ pub(crate) use evaluation::Bits;
 // Only `std` builds hold circuits as blocks.
 #[cfg(feature = "std")]
 pub(crate) mod projection;
+#[cfg(feature = "std")]
+pub(crate) mod repeated_blocks;
 mod span;
 pub(crate) mod word_additions;
 use span::Span;
@@ -1205,6 +1207,8 @@ pub struct BinaryCircuitBuilder {
     // what came after it, and index their own entries. Wires keep the
     // positions they have in the whole circuit.
     blocks: projection::Compiler,
+    // The blocks that `repeated_block` can copy.
+    templates: repeated_blocks::Templates,
     // Whether there was a boundary.
     bounded: bool,
     // Whether no gate follows the last temporary product.
@@ -1356,11 +1360,14 @@ impl BinaryCircuitBuilder {
     fn is_nonlinear(&self, form: &AffineBuilder) -> bool {
         form.wires.iter().any(|wire| match *wire {
             Wire::Witness(_) => false,
-            Wire::Derived(i) => {
-                let word = self.nonlinear.get(i as usize / 64);
-                word.is_some_and(|word| word >> (i % 64) & 1 != 0)
-            }
+            Wire::Derived(index) => self.is_marked(index),
         })
+    }
+
+    /// Whether a derived wire depends on a temporary product.
+    fn is_marked(&self, index: u32) -> bool {
+        let word = self.nonlinear.get(index as usize / 64);
+        word.is_some_and(|word| word >> (index % 64) & 1 != 0)
     }
 
     /// Record that a derived wire depends on a temporary product.
