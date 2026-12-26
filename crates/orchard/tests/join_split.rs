@@ -8,14 +8,12 @@ use orchard::{
         BonsaiAuthorization, JoinSplitInstance, JoinSplitKey, JoinSplitRecoveryInput,
         JoinSplitRecoveryKey, JoinSplitRecoveryProof, JoinSplitRecoveryStatement,
         JoinSplitRecoveryWitness, JoinSplitWitness, KeyCommitment, KeyCommitmentExtra,
-        KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf, MissingLeftSibling,
-        OrchardRecoveryInstance, OrchardRecoveryKey, OrchardRecoveryTree, OrchardRecoveryWitness,
+        KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf, MissingLeftSibling, OrchardRecoveryKey,
         RecoveryAnchor, RecoveryPath, RecoveryTree,
     },
-    hardware_wallet::{BONSAI_V2, DeviceSecrets, OrchardRecoveryNotes, bonsai_viewing_key},
+    hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
-    note::{ExtractedNoteCommitment, Nullifier, RandomSeed, Rho},
-    note_encryption::testing::fake_compact_action,
+    note::{ExtractedNoteCommitment, RandomSeed, Rho},
     value::NoteValue,
 };
 use rand::{SeedableRng, rngs::StdRng};
@@ -37,15 +35,7 @@ fn a_switched_note_pays_with_a_signature() {
         fvk.address(diversifier, Scope::External)
     };
 
-    // The key switch moves an Ironwood note and an Orchard note from the old address to the
-    // new one. The wallet finds the Orchard note in the actions of the closed pool.
-    let old_nullifier = Nullifier::from_bytes(&[8; 32]).unwrap();
-    let value = NoteValue::from_raw(5);
-    let (action, _) = fake_compact_action(&mut rng, old_nullifier, address(&old), value, None);
-    let orchard_tree = OrchardRecoveryTree::build([&action]).unwrap();
-    let anchor = orchard_tree.anchor();
-    let path = orchard_tree.path(0).unwrap();
-    let recovery = OrchardRecoveryWitness::new(old.clone(), anchor, &[path], &mut rng).unwrap();
+    // The key switch moves a note from the old address to the new one.
     let rho = Rho::from_bytes(&[2; 32]).unwrap();
     let rseed = RandomSeed::from_bytes([3; 32], &rho).unwrap();
     let value = NoteValue::from_raw(10);
@@ -56,7 +46,7 @@ fn a_switched_note_pays_with_a_signature() {
         0 => (note, tree.path(0, leaf).unwrap()),
         _ => JoinSplitWitness::<10, 2>::dummy_input(&old, &mut rng),
     });
-    let outputs = [14, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
+    let outputs = [9, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
     let switch =
         JoinSplitWitness::<10, 2>::new(old.clone(), tree.anchor(), inputs, outputs, &mut rng)
             .unwrap();
@@ -70,27 +60,13 @@ fn a_switched_note_pays_with_a_signature() {
         .unwrap();
     let key = KeySwitchValidityKey::new().unwrap();
     let proof = key.prove(&switch, &extra, &trapdoor, sighash).unwrap();
-    let orchard_key = OrchardRecoveryKey::new().unwrap();
-    let orchard_proof = orchard_key
-        .prove(&recovery, &extra, &trapdoor, sighash)
-        .unwrap();
-
-    // The device rebuilds what the Orchard proof reveals. The fee is what leaves both pools.
-    let shown = OrchardRecoveryNotes::new(&old, recovery.notes()).unwrap();
-    let orchard_instance = OrchardRecoveryInstance::from_parts(
-        RecoveryAnchor::from_bytes(anchor.to_bytes()),
-        shown.nullifiers(),
-        sighash,
-        shown.value_balance(),
-    );
-    assert_eq!(switch.value_balance() + shown.value_balance(), 1);
     assert!(key.verify(
         &authorization_key,
-        &orchard_key,
+        &OrchardRecoveryKey::new().unwrap(),
         &commitment,
         &authorization,
         &[(&switch.instance(sighash), &proof)],
-        &[(&orchard_instance, &orchard_proof)],
+        &[],
     ));
 
     // The payment spends that note with a signature.
@@ -101,7 +77,7 @@ fn a_switched_note_pays_with_a_signature() {
         let path = tree.path(index as u32, leaves[index]).unwrap();
         (notes[index], path)
     });
-    let outputs = [13, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
+    let outputs = [8, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
     let payment = JoinSplitWitness::<2>::new(new, tree.anchor(), inputs, outputs, &mut rng);
     let payment = payment.unwrap();
     let sighash = [5; 32];

@@ -104,49 +104,40 @@ mod tests {
         note::Rho,
     };
 
-    /// A wallet's viewing key and notes with `values`, zero for the rest.
-    fn notes(
-        values: &[u64],
-        version: NoteVersion,
-    ) -> (FullViewingKey, [Note; KEY_SWITCH_ORCHARD_INPUTS]) {
+    #[test]
+    fn rebuilds_only_what_a_proof_can_reveal() {
         let mut rng = StdRng::seed_from_u64(9);
         let fvk = FullViewingKey::from(&SpendingKey::random(&mut rng));
-        let notes = core::array::from_fn(|index| {
-            let scope = [Scope::External, Scope::Internal][index % 2];
-            let recipient = fvk.address(Diversifier::from_bytes([1; 11]), scope);
-            let value = NoteValue::from_raw(values.get(index).copied().unwrap_or(0));
+        let mut note = |value, version| {
+            let recipient = fvk.address(Diversifier::from_bytes([1; 11]), Scope::Internal);
             let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng));
-            Note::new(recipient, value, rho, version, &mut rng)
-        });
-        (fvk, notes)
-    }
-
-    #[test]
-    fn only_a_note_with_a_value_reveals_its_nullifier() {
-        let (fvk, notes) = notes(&[9, 5], NoteVersion::V2);
-        let rebuilt = OrchardRecoveryNotes::new(&fvk, notes).unwrap();
+            Note::new(
+                recipient,
+                NoteValue::from_raw(value),
+                rho,
+                version,
+                &mut rng,
+            )
+        };
+        let spent = [9, 5, 0, 0, 0, 0, 0, 0].map(|value| note(value, NoteVersion::V2));
+        let rebuilt = OrchardRecoveryNotes::new(&fvk, spent).unwrap();
         assert_eq!(rebuilt.value_balance(), 14);
         let k = pallas::Point::hash_to_curve("z.cash:Orchard")(b"K");
-        for (index, (note, revealed)) in notes.iter().zip(rebuilt.nullifiers()).enumerate() {
-            let expected = match index {
-                0 | 1 => note.nullifier(&fvk),
-                _ => Nullifier::from_inner(extract_p(&(k * mod_r_p(note.psi())))),
+        for (note, revealed) in spent.iter().zip(rebuilt.nullifiers()) {
+            let expected = match note.value().inner() {
+                0 => Nullifier::from_inner(extract_p(&(k * mod_r_p(note.psi())))),
+                _ => note.nullifier(&fvk),
             };
-            assert_eq!(revealed, expected, "input {index}");
+            assert_eq!(revealed, expected);
         }
-    }
 
-    #[test]
-    fn rejects_notes_that_no_proof_spends() {
-        let (fvk, spent) = notes(&[9, 5], NoteVersion::V2);
-        let (_, ironwood) = notes(&[9, 5], NoteVersion::V3);
-        let (_, huge) = notes(&[u64::MAX], NoteVersion::V2);
         let stranger = FullViewingKey::from(&SpendingKey::from_bytes([7; 32]).unwrap());
-        let mut repeated = spent;
-        repeated[7] = spent[0];
-        assert!(OrchardRecoveryNotes::new(&fvk, ironwood).is_err());
-        assert!(OrchardRecoveryNotes::new(&fvk, huge).is_err());
         assert!(OrchardRecoveryNotes::new(&stranger, spent).is_err());
-        assert!(OrchardRecoveryNotes::new(&fvk, repeated).is_err());
+        let (ironwood, huge) = (note(9, NoteVersion::V3), note(u64::MAX, NoteVersion::V2));
+        for refused in [ironwood, huge, spent[0]] {
+            let mut notes = spent;
+            notes[7] = refused;
+            assert!(OrchardRecoveryNotes::new(&fvk, notes).is_err());
+        }
     }
 }

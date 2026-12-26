@@ -21,8 +21,8 @@ use super::super::ironwood_join_split::{
     tree::ROOT_LIMBS,
 };
 use super::{
-    FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, KeyCommitment, KeyCommitmentExtra,
-    KeyCommitmentTrapdoor, NOTES, OrchardRecovery, OrchardRecoveryWitness, ROW_LOG, WORDS_REGION,
+    FIELDS, FIELDS_REGION, INPUT_WORDS, KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor,
+    NOTES, OrchardRecovery, OrchardRecoveryWitness, ROW_LOG, WORDS_REGION,
     binary::{Cells, bindings, compile, witness_input},
 };
 
@@ -125,7 +125,7 @@ impl OrchardRecoveryKey {
         trapdoor: &KeyCommitmentTrapdoor,
         sighash: [u8; SIGHASH_BYTES],
     ) -> Result<Proof, String> {
-        let fvk = witness.viewing_key();
+        let fvk = &witness.fvk;
         let circuit = OrchardRecovery::new(fvk, extra, trapdoor, witness.inputs());
         let commitment = KeyCommitment::derive(fvk, extra, trapdoor);
         self.prove_circuit(
@@ -134,18 +134,6 @@ impl OrchardRecoveryKey {
             &self.witness_bits(&circuit)?,
         )
         .map(|proof| Proof::new(proof.to_bytes()))
-    }
-
-    /// Returns whether `proof` alone holds, which doesn't authorize the spend.
-    /// [`KeySwitchValidityKey::verify`](super::super::KeySwitchValidityKey::verify) checks it
-    /// with the proof that does.
-    pub(in super::super) fn verify_spend(
-        &self,
-        instance: &Instance,
-        commitment: &KeyCommitment,
-        proof: &Proof,
-    ) -> bool {
-        self.decode_and_verify(&instance.columns(commitment), proof.as_ref())
     }
 
     /// Prove with the given public columns and witness for the binary relation.
@@ -186,8 +174,9 @@ impl OrchardRecoveryKey {
         Ok(bits)
     }
 
-    /// Decode a proof and verify it.
-    pub(super) fn decode_and_verify(&self, instances: &[Vec<Fp>], proof: &[u8]) -> bool {
+    /// Decode a proof and verify it alone, which doesn't authorize the spend. See
+    /// [`KeySwitchValidityKey::verify`](super::super::KeySwitchValidityKey::verify).
+    pub(in super::super) fn decode_and_verify(&self, instances: &[Vec<Fp>], proof: &[u8]) -> bool {
         let instances = instance_refs(instances);
         self.accepts_instance(&instances)
             && HinokiProof::from_bytes(&self.key, proof)

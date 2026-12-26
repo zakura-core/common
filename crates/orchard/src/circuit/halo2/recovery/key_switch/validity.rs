@@ -178,9 +178,9 @@ impl KeySwitchValidityKey {
             && join_splits
                 .iter()
                 .all(|(instance, validity)| self.verify_validity(instance, commitment, validity))
-            && recoveries
-                .iter()
-                .all(|(instance, proof)| orchard_key.verify_spend(instance, commitment, proof))
+            && recoveries.iter().all(|(instance, proof)| {
+                orchard_key.decode_and_verify(&instance.columns(commitment), proof.as_ref())
+            })
     }
 
     /// Returns whether `validity` alone holds, which doesn't authorize the key switch.
@@ -450,7 +450,13 @@ mod tests {
             let witness =
                 OrchardRecoveryWitness::new(fvk, tree.anchor(), &paths, &mut wallet.rng).unwrap();
             let proof = orchard_key.prove(&witness, extra, trapdoor, sighash);
-            (witness.instance(sighash), proof.unwrap())
+            let instance = OrchardRecoveryInstance::from_parts(
+                tree.anchor(),
+                witness.nullifiers(),
+                sighash,
+                witness.value_balance(),
+            );
+            (instance, proof.unwrap())
         };
         let recovery = recover(&extra, &trapdoor, SIGHASH);
         let again = recover(&extra, &trapdoor, SIGHASH);

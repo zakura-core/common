@@ -25,14 +25,8 @@ use crate::{
 
 /// The rehashed note commitment tree of the closed Orchard pool, which holds what a wallet
 /// needs to decrypt each note.
+#[derive(Debug)]
 pub struct OrchardRecoveryTree(StaticTree);
-
-impl fmt::Debug for OrchardRecoveryTree {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OrchardRecoveryTree")
-            .finish_non_exhaustive()
-    }
-}
 
 impl OrchardRecoveryTree {
     /// Builds the tree from every action of the pool, in the order of the chain. There is
@@ -56,20 +50,13 @@ impl OrchardRecoveryTree {
 }
 
 /// The path of an Orchard note in an [`OrchardRecoveryTree`], with the note's ciphertext.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct OrchardRecoveryPath(StaticPath);
-
-impl fmt::Debug for OrchardRecoveryPath {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OrchardRecoveryPath")
-            .finish_non_exhaustive()
-    }
-}
 
 /// The notes of an OrchardRecovery proof, the viewing key that they are under, and the path
 /// of each note to one anchor.
 pub struct OrchardRecoveryWitness {
-    fvk: FullViewingKey,
+    pub(super) fvk: FullViewingKey,
     notes: OrchardRecoveryNotes,
     anchor: RecoveryAnchor,
     paths: [StaticPath; NOTES],
@@ -147,11 +134,6 @@ impl OrchardRecoveryWitness {
             sighash,
             orchard_balance: ValueSum::from_raw(self.value_balance()),
         }
-    }
-
-    /// The viewing key that the inputs are under.
-    pub(super) fn viewing_key(&self) -> &FullViewingKey {
-        &self.fvk
     }
 
     /// The circuit's private inputs for each note.
