@@ -962,7 +962,7 @@ impl<'a> BindingWeights<'a> {
                 let weight = Gf::from_bytes(weight);
                 add_bit(self.placement.address(binding.start + i), weight);
                 match &binding.bits {
-                    BoundBits::Cell(slot) if i < slot.width => add_bit(slot.bit + i, weight),
+                    BoundBits::Cell(slot) if i < slot.width() => add_bit(slot.bit() + i, weight),
                     BoundBits::Constant(value) if value[i / 8] >> (i % 8) & 1 != 0 => {
                         constant += weight;
                     }
@@ -2140,7 +2140,7 @@ mod tests {
         let BoundBits::Cell(cell) = &placement.bindings[0].bits else {
             panic!("the first binding refers to a committed cell");
         };
-        assert_eq!(cell.width, 4);
+        assert_eq!(cell.width(), 4);
         assert!(matches!(placement.bindings[2].bits, BoundBits::Constant(_)));
 
         let inputs: Vec<_> = [0b0000_1011u16, 0b1011, 0b0101]
@@ -2179,8 +2179,8 @@ mod tests {
             binary(9),
             binary(13),
             // The cell's own slot, which two bindings read.
-            cell.bit,
-            cell.bit + 3,
+            cell.bit(),
+            cell.bit() + 3,
         ] {
             packed.words[bit / 64] ^= 1 << (bit % 64);
             assert!(!holds(&packed), "bit {bit}");
