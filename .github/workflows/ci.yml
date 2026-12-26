@@ -1036,11 +1036,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: x86-64 with runtime PCLMULQDQ detection
+          - name: x86-64 without pclmulqdq
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            rustflags: ""
-            features: --features runtime-pclmul
+            rustflags: -C target-feature=-pclmulqdq
           - name: x86-64 with pclmulqdq
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
