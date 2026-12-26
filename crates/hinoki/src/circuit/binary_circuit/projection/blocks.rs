@@ -410,32 +410,32 @@ impl Plan {
     /// they hold word additions.
     fn words(&self, additions: &[Addition]) -> &[Option<Arc<Words>>] {
         self.words.get_or_init(|| {
+            // The bits of a word are adjacent where they come from. The
+            // order of the first block with a shape serves the others: any
+            // order is correct.
+            let places = |block: &Block| {
+                let mut order: Vec<u32> = (0..block.imports.len() as u32).collect();
+                order.sort_unstable_by_key(|&import| block.imports[import as usize]);
+                let mut places = vec![0; order.len()];
+                for (place, &import) in order.iter().enumerate() {
+                    places[import as usize] = place as u32;
+                }
+                places.into_boxed_slice()
+            };
+            // Go through the blocks in order to say which need a program of
+            // their own, and with which additions. The programs are then made
+            // on all workers: each depends on its own block alone.
             let mut shapes = HashMap::new();
+            let mut jobs = Vec::new();
             let mut additions = additions.iter().peekable();
-            let blocks = self.blocks.iter().enumerate();
-            blocks
+            let job: Vec<usize> = (self.blocks.iter().enumerate())
                 .map(|(i, block)| {
-                    // The bits of a word are adjacent where they come from.
-                    // The order of the first block with a shape serves the
-                    // others: any order is correct.
-                    let places = || {
-                        let mut order: Vec<u32> = (0..block.imports.len() as u32).collect();
-                        order.sort_unstable_by_key(|&import| block.imports[import as usize]);
-                        let mut places = vec![0; order.len()];
-                        for (place, &import) in order.iter().enumerate() {
-                            places[import as usize] = place as u32;
-                        }
-                        places.into_boxed_slice()
-                    };
                     let inside = self.additions_inside(i, &mut additions);
                     if inside.is_empty() {
-                        return shapes
-                            .entry(Arc::as_ptr(&block.shape))
-                            .or_insert_with(|| {
-                                let words = block.shape.words(places(), Vec::new(), Box::default());
-                                words.map(Arc::new)
-                            })
-                            .clone();
+                        return *shapes.entry(Arc::as_ptr(&block.shape)).or_insert_with(|| {
+                            jobs.push((i, Vec::new(), Box::default(), true));
+                            jobs.len() - 1
+                        });
                     }
                     // An addition writes the block's own slots, and reads
                     // those or slots from outside, which are bits of their
@@ -462,10 +462,25 @@ impl Plan {
                             })
                         })
                         .collect();
-                    let words = block.shape.words(places(), moved, outside.into());
-                    words.filter(|_| written).map(Arc::new)
+                    jobs.push((i, moved, outside.into_boxed_slice(), written));
+                    jobs.len() - 1
                 })
-                .collect()
+                .collect();
+            drop(shapes);
+            let program =
+                |(i, moved, outside, written): (usize, Vec<Addition>, Box<[u32]>, bool)| {
+                    let block = &self.blocks[i];
+                    let words = block.shape.words(places(block), moved, outside);
+                    words.filter(|_| written).map(Arc::new)
+                };
+            #[cfg(feature = "multicore")]
+            let programs: Vec<Option<Arc<Words>>> = {
+                use crate::multicore::prelude::*;
+                jobs.into_par_iter().map(program).collect()
+            };
+            #[cfg(not(feature = "multicore"))]
+            let programs: Vec<Option<Arc<Words>>> = jobs.into_iter().map(program).collect();
+            job.into_iter().map(|job| programs[job].clone()).collect()
         })
     }
 
