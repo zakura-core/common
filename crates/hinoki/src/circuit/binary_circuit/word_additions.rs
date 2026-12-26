@@ -44,6 +44,27 @@ impl Addition {
         self.output as usize + self.width
     }
 
+    /// The same addition before gate `before_gate` of a circuit that holds
+    /// slot `i` of this one at `slot(i)`. The output and carry slots stay
+    /// adjacent there.
+    #[cfg(feature = "std")]
+    pub(super) fn moved(&self, before_gate: usize, mut slot: impl FnMut(u32) -> u32) -> Self {
+        let inputs = self.inputs.iter().map(|&bit| match bit {
+            Bit::Witness { slot: at, inverted } => Bit::Witness {
+                slot: slot(at),
+                inverted,
+            },
+            constant => constant,
+        });
+        Self {
+            inputs: inputs.collect(),
+            width: self.width,
+            output: slot(self.output),
+            carry_width: self.carry_width,
+            before_gate,
+        }
+    }
+
     /// The integer sum of the input words, reading each witness slot with `read`.
     pub(super) fn total(&self, read: impl Fn(usize) -> bool) -> u128 {
         self.inputs().fold(0u128, |total, input| {

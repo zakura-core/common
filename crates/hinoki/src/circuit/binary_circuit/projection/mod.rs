@@ -40,6 +40,8 @@ pub(crate) struct Plan {
     // Only circuit metadata is shared. Each proof owns all field elements.
     schedules: [OnceLock<schedule::Schedule>; MAX_BATCH],
     incoming: OnceLock<Vec<Incoming>>,
+    // Each block's shape as a program that evaluates it a word at a time.
+    words: OnceLock<Vec<Option<Arc<blocks::Words>>>>,
 }
 
 const MAX_BATCH: usize = 8;
@@ -101,6 +103,7 @@ impl Plan {
             alignment: None,
             schedules: Default::default(),
             incoming: Default::default(),
+            words: Default::default(),
         }
     }
 }

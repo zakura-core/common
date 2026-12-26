@@ -797,6 +797,18 @@ jobs:
           -p zakura-orchard
           --features recovery-circuit,test-rigidity,test-device-key
           --lib recovery::
+      - name: Exercise the public JoinSplit interface
+        run: >-
+          cargo +stable test --verbose --release
+          -p zakura-orchard
+          --features recovery-circuit,test-rigidity,test-device-key
+          --test join_split
+      - name: Check that unsupported recovery sizes fail to compile
+        run: >-
+          cargo +stable test --verbose --release
+          -p zakura-orchard
+          --features recovery-circuit,test-rigidity,test-device-key
+          --doc JoinSplitRecoveryWitness
       # A hardware wallet builds `key-switch-device` alone, for a target that the no_std
       # job compiles and no job can run. The two steps below pin one proof: the first
       # verifies it as a phone does, and the second makes it in the device's feature
@@ -1024,6 +1036,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: x86-64 with runtime PCLMULQDQ detection
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: ""
+            features: --features runtime-pclmul
           - name: x86-64 with pclmulqdq
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu

@@ -3,7 +3,7 @@ name = "zakura-hinoki"
 description = """
 Experimental Hinoki proof system
 """
-version = "0.2.0"
+version = "0.2.1"
 authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -36,6 +36,8 @@ zstd = { version = "0.13", optional = true }
 proptest = "1"
 
 [features]
+# Detect PCLMULQDQ in generic x86-64 builds.
+runtime-pclmul = ["std"]
 default = ["multicore", "std"]
 multicore = ["std", "halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
 # Without `std` only the device prover is built, on `core` and `alloc`.

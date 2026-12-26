@@ -164,7 +164,11 @@ impl<F: Field> Assembly<F> {
     /// constraint system that this assembly was created for.
     pub fn finish(self, cs: ConstraintSystem<F>) -> Assembled<F> {
         let rows = 1usize << self.k;
+        // Free what only merging copies needed before allocating the selector columns.
+        let permutation = self.permutation.into_mapping();
         let mut fixed = evaluate_columns(self.fixed);
+        // Evaluation reuses the larger allocations of the unevaluated columns.
+        fixed.iter_mut().for_each(Vec::shrink_to_fit);
         let (cs, selector_polys, _) = cs.compress_selectors(self.selectors);
         fixed.extend(selector_polys);
         let binary_bound_cells = {
@@ -177,7 +181,7 @@ impl<F: Field> Assembly<F> {
         Assembled {
             cs,
             fixed,
-            permutation: self.permutation.into_mapping(),
+            permutation,
             usable_rows: self.usable_rows,
             rows,
             binary_bound_cells,
