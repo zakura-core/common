@@ -113,9 +113,8 @@ impl<const N: usize> JoinSplitKey<N> {
             Some(signature_cells),
         );
         let mut recipe = None;
-        let key = KeygenOptions::default().compile_with(
-            k,
-            &circuit,
+        let key = KeygenOptions::default().compile_synthesized(
+            layout.synthesized,
             TRANSCRIPT_DOMAIN,
             instance_shape(N),
             &bindings,

@@ -7,7 +7,7 @@ use super::super::{
     word_additions::Addition,
 };
 use super::{Block, Plan};
-use crate::transcript::ChunkedSection;
+use crate::transcript::{BufferedHasher, ChunkedSection};
 use std::{collections::HashMap, sync::Arc};
 
 /// The gates and definitions of a block over its local registers, in the
@@ -148,6 +148,40 @@ pub(super) fn gate_header_parts(header: u32) -> (u32, bool) {
 }
 
 impl Shape {
+    /// The shape as the key digest reads it, in pieces: its register counts,
+    /// the bytes of one of its words (two or four), the number of words,
+    /// and then the words as they are stored, each least significant byte
+    /// first. `Shape::new` stores the short words whenever every word fits,
+    /// so equal shapes have equal words and no others do.
+    ///
+    /// The words are the steps that `push_step` and the gate compiler write:
+    /// a header with a length and whether there is a product, an output
+    /// register for a gate, and the registers of each form. Register zero
+    /// is the constant one, then come the slots, the derived wires and the
+    /// imports.
+    fn bytes(&self) -> Vec<Vec<u8>> {
+        // The words of a large shape are copied out on all workers.
+        const PIECE: usize = 1 << 16;
+        fn pieces<T: Copy + Sync, const N: usize>(
+            words: &[T],
+            bytes: impl Fn(T) -> [u8; N] + Sync + Send,
+        ) -> Vec<Vec<u8>> {
+            encode_blocks(words, PIECE, |words| {
+                words.iter().flat_map(|&word| bytes(word)).collect()
+            })
+        }
+        let (width, len, mut words) = match &self.code {
+            Code::Narrow(code) => (2, code.len(), pieces(code, u16::to_le_bytes)),
+            Code::Wide(code) => (4, code.len(), pieces(code, u32::to_le_bytes)),
+        };
+        let mut head = Vec::new();
+        for number in [self.slots, self.derived, self.imports, width, len] {
+            encode_number(&mut head, number as u64);
+        }
+        words.insert(0, head);
+        words
+    }
+
     /// A shape from its register counts and the steps `push_step` wrote.
     pub(super) fn new([slots, derived, imports]: [usize; 3], code: &[u32]) -> Self {
         // Look for a wide word before copying, so that both passes are
@@ -482,6 +516,77 @@ impl Plan {
             let next = windows.next();
             let hashed = || hash.update(&current);
             ((), ready) = crate::multicore::join(hashed, || next.map(encoded));
+        }
+    }
+
+    /// Hash the blocks: each distinct shape once, and then where each block
+    /// puts its shape and what it imports.
+    ///
+    /// A shape is every gate, derived wire and temporary product of a block
+    /// over the block's own registers. A block's wires follow from its
+    /// shape, its first slot and derived wire, and its imports. So this
+    /// fixes the same gates as hashing every block's gates in full, in far
+    /// fewer bytes when blocks repeat. Shapes are told apart by value, so
+    /// the result does not depend on which equal shapes share storage.
+    pub(in crate::circuit::binary_circuit) fn absorb_shapes(&self, hash: &mut BufferedHasher<'_>) {
+        let mut by_storage = HashMap::<*const Shape, u32>::new();
+        let mut by_value = HashMap::<&Shape, u32>::new();
+        let mut distinct = Vec::new();
+        let shapes: Vec<u32> = (self.blocks.iter())
+            .map(|block| {
+                *by_storage
+                    .entry(Arc::as_ptr(&block.shape))
+                    .or_insert_with(|| {
+                        *by_value.entry(&*block.shape).or_insert_with(|| {
+                            distinct.push(&*block.shape);
+                            distinct.len() as u32 - 1
+                        })
+                    })
+            })
+            .collect();
+        hash.update(&(distinct.len() as u64).to_le_bytes());
+        // A shape is hashed as it is stored, so nothing has to be written
+        // out but the bytes of its words.
+        let mut section = ChunkedSection::new(hash);
+        for shape in distinct {
+            section.update(&shape.bytes());
+        }
+        section.finish();
+        hash.update(&(self.blocks.len() as u64).to_le_bytes());
+        // Where each block is, written on all workers, some blocks at a
+        // time. The hash reads them in order.
+        let placed: Vec<(&Block, u32)> = self.blocks.iter().zip(shapes).collect();
+        for placed in placed.chunks(1 << 12) {
+            for bytes in encode_blocks(placed, 16, |placed| {
+                let mut out = Vec::new();
+                for &(block, shape) in placed {
+                    for number in [
+                        shape as usize,
+                        block.slots.start,
+                        block.derived.start,
+                        block.gate,
+                        block.product,
+                        block.hidden_start,
+                        block.imports.len(),
+                    ] {
+                        encode_number(&mut out, number as u64);
+                    }
+                    // An import as the wire it is, not as where this plan
+                    // holds it.
+                    for import in 0..block.imports.len() {
+                        let register = (block.imports_start() + import) as u32;
+                        let (tag, index) = match self.wire(block, register) {
+                            Wire::Witness(slot) => (0, slot),
+                            Wire::Derived(index) => (1, index),
+                        };
+                        out.push(tag);
+                        out.extend_from_slice(&index.to_le_bytes());
+                    }
+                }
+                out
+            }) {
+                hash.update(&bytes);
+            }
         }
     }
 
