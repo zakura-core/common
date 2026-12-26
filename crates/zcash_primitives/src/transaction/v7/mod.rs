@@ -41,6 +41,7 @@ pub(crate) mod digest;
 mod envelope;
 mod fields;
 pub(crate) mod pq;
+pub mod recovery;
 mod registry;
 mod rules;
 pub(crate) mod sighash_info;
