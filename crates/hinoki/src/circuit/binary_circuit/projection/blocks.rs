@@ -567,20 +567,20 @@ impl Plan {
     pub(in crate::circuit::binary_circuit) fn evaluate(
         &self,
         circuit: &BinaryCircuit,
-        bits: &mut [bool],
+        bits: &mut Bits,
     ) -> Operands {
         // Builds with debug assertions also evaluate every block a step at
         // a time, and check that the words agree.
         #[cfg(debug_assertions)]
         let expected = {
-            let mut bits = bits.to_vec();
+            let mut bits = bits.clone();
             let operands = self.evaluate_blocks(circuit, &mut bits, &[]);
-            (bits, operands)
+            (bits.unpack(circuit.bits), operands)
         };
         let operands = self.evaluate_blocks(circuit, bits, self.words(&circuit.additions));
         #[cfg(debug_assertions)]
         assert!(
-            bits == expected.0 && operands == expected.1,
+            bits.unpack(circuit.bits) == expected.0 && operands == expected.1,
             "the evaluation programs disagree with the steps"
         );
         operands
@@ -591,7 +591,7 @@ impl Plan {
     fn evaluate_blocks(
         &self,
         circuit: &BinaryCircuit,
-        bits: &mut [bool],
+        bits: &mut Bits,
         words: &[Option<Arc<Words>>],
     ) -> Operands {
         let mut derived = vec![false; self.derived];
@@ -609,17 +609,17 @@ impl Plan {
                 let outside = slots + block.imports.len();
                 let settled = outside + words.outside.len();
                 packed.reserve(settled + block.derived.len());
-                packed.load(0, &bits[block.slots.clone()]);
+                packed.copy(0, bits, block.slots.start, slots);
                 for (import, &(owner, register)) in block.imports.iter().enumerate() {
                     let owner = &self.blocks[owner];
                     let value = match register.checked_sub(1 + owner.slots.len()) {
-                        None => bits[owner.slots.start + register - 1],
+                        None => bits.get(owner.slots.start + register - 1),
                         Some(index) => derived[owner.derived.start + index],
                     };
                     packed.set(slots + words.imports[import] as usize, value);
                 }
                 for (index, &slot) in words.outside.iter().enumerate() {
-                    packed.set(outside + index, bits[slot as usize]);
+                    packed.set(outside + index, bits.get(slot as usize));
                 }
                 let mut product = at.product + at.lane;
                 words
@@ -635,18 +635,18 @@ impl Plan {
                         .fold(*constant, |sum, &bit| sum ^ packed.get(bit as usize));
                     packed.set(first + index, value);
                 }
-                packed.store(0, &mut bits[block.slots.clone()]);
+                bits.copy(block.slots.start, &packed, 0, slots);
                 packed.store(settled, &mut derived[block.derived.clone()]);
                 continue;
             }
             work.clear();
             work.push(true);
-            work.extend_from_slice(&bits[block.slots.clone()]);
             work.resize(block.imports_start(), false);
+            bits.store_over_zeros(block.slots.start, &mut work[1..1 + block.slots.len()]);
             work.extend(block.imports.iter().map(|&(owner, register)| {
                 let owner = &self.blocks[owner];
                 match register.checked_sub(1 + owner.slots.len()) {
-                    None => bits[owner.slots.start + register - 1],
+                    None => bits.get(owner.slots.start + register - 1),
                     Some(index) => derived[owner.derived.start + index],
                 }
             }));
@@ -663,13 +663,15 @@ impl Plan {
                 while let Some(addition) = additions.next_if(|addition| {
                     addition.before_gate == gate && (addition.output as usize) < block.slots.end
                 }) {
-                    let output = addition.output as usize;
-                    let end = addition.carry() + addition.carry_width;
-                    let local = |slot: usize| 1 + slot - block.slots.start;
-                    bits[*stored..output].copy_from_slice(&work[local(*stored)..local(output)]);
-                    addition.evaluate(bits);
-                    work[local(output)..local(end)].copy_from_slice(&bits[output..end]);
-                    *stored = end;
+                    // Out of the loop over a block's steps, which is hot.
+                    *stored = add_between_steps(
+                        addition,
+                        bits,
+                        circuit.bits,
+                        &mut work[1..],
+                        block.slots.start,
+                        *stored,
+                    );
                 }
             };
             add(gate, &mut work, &mut stored);
@@ -704,8 +706,7 @@ impl Plan {
                     }
                 }
             });
-            bits[stored..block.slots.end]
-                .copy_from_slice(&work[1 + stored - block.slots.start..base]);
+            bits.load(stored, &work[1 + stored - block.slots.start..base]);
             derived[block.derived.clone()].copy_from_slice(&work[base..block.imports_start()]);
         }
         operands
@@ -768,6 +769,27 @@ impl Plan {
             block.shape = empty.clone();
         }
     }
+}
+
+/// Run a word addition between two steps of the block whose slots are
+/// `work`, the first of them slot `start` of the circuit. Those before
+/// `stored` are in `bits` already. Returns the slots that are there now.
+#[cold]
+#[inline(never)]
+fn add_between_steps(
+    addition: &Addition,
+    bits: &mut Bits,
+    slots: usize,
+    work: &mut [bool],
+    start: usize,
+    stored: usize,
+) -> usize {
+    let output = addition.output as usize;
+    let end = addition.carry() + addition.carry_width;
+    bits.load(stored, &work[stored - start..output - start]);
+    addition.evaluate_packed(bits, slots);
+    bits.store(output, &mut work[output - start..end - start]);
+    end
 }
 
 /// The value of a form over the block's registers.
