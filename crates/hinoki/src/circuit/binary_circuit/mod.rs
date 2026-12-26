@@ -1256,7 +1256,7 @@ struct Recording {
 #[cfg(feature = "std")]
 #[derive(Debug)]
 pub struct BinaryRecording {
-    owner: Arc<()>,
+    owner: Owner,
     start: [u32; 2],
     steps: Vec<Step>,
     bindings: usize,
@@ -1541,7 +1541,7 @@ impl BinaryCircuitBuilder {
             .filter(|step| matches!(step, Step::Bind { .. }))
             .count();
         recording.replayable.then(|| BinaryRecording {
-            owner: self.owner.clone(),
+            owner: self.owner,
             start: recording.start,
             steps: recording.steps,
             bindings,
@@ -1567,7 +1567,7 @@ impl BinaryCircuitBuilder {
         recorded: &BinaryRecording,
         cells: &[CellAddress],
     ) -> Result<(), &'static str> {
-        if !Arc::ptr_eq(&recorded.owner, &self.owner) {
+        if recorded.owner != self.owner {
             return Err("recording belongs to another builder");
         }
         if self.recording.is_some() {
