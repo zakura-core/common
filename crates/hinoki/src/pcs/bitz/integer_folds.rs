@@ -9,6 +9,24 @@ use crate::fp64_field::Fq2;
 use crate::multicore::prelude::*;
 
 pub(super) fn row_images<const N: usize>(powers: &Powers, weights: &[Vec<u128>; N]) -> [Vec<F>; N] {
+    if crate::binary_field::opt_f_enabled() {
+        return weights.each_ref().map(|rows| {
+            let mut out = vec![F::ZERO; rows.len()];
+            const CHUNK: usize = 256;
+            #[cfg(feature = "multicore")]
+            let iter = rows.par_chunks(CHUNK).zip(out.par_chunks_mut(CHUNK));
+            #[cfg(not(feature = "multicore"))]
+            let iter = rows.chunks(CHUNK).zip(out.chunks_mut(CHUNK));
+            iter.for_each(|(src, dst)| {
+                let mut exps = [0u64; CHUNK];
+                for (e, &v) in exps.iter_mut().zip(src) {
+                    *e = u64::try_from(v).expect("fp64 row exponent");
+                }
+                powers.word_images_batch(&exps[..src.len()], dst);
+            });
+            out
+        });
+    }
     weights.each_ref().map(|rows| {
         rows.into_par_iter()
             .map(|&value| powers.word_image(u64::try_from(value).expect("fp64 row exponent")))
@@ -270,6 +288,10 @@ impl Powers {
             self.rows[i][((exponent >> (ROW_POWER_WINDOW * i)) & mask) as usize]
         });
         ((a * b) * (c * d)) * (e * f)
+    }
+
+    pub(super) fn word_images_batch(&self, exponents: &[u64], out: &mut [F]) {
+        crate::binary_field::word_images_batch(&self.rows, exponents, out);
     }
 
     pub(super) fn at(&self, exponent: u128) -> F {

@@ -4,8 +4,8 @@ use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
 use crate::{
-    BinaryCircuit, InstanceShape,
-    circuit::relation::Relation,
+    BinaryCircuit, CellAddress, InstanceShape,
+    circuit::relation::{FieldSide, Relation},
     pcs::{BinaryMasks, Policy, Shape},
 };
 use halo2_proofs::plonk::{
@@ -53,6 +53,58 @@ impl KeygenOptions {
             Relation::compile_for_key(&data, instance_shape, binary, Some(self), Some(rows))?;
         // The relation replaces the assembled circuit, which is a few hundred
         // megabytes, so free it before the digest and the schedule.
+        drop(data);
+        HinokiKey::from_relation(relation, domain, profile)
+    }
+
+    /// Like [`Self::compile`], but `binary` builds the binary circuit. With
+    /// the `multicore` feature it can run while the field circuit is
+    /// compiled. The key is the same as [`Self::compile`] makes from the
+    /// circuit that `binary` returns.
+    ///
+    /// `bindings` says what [`BinaryCircuit::bindings`] of that circuit will
+    /// be, in any order. Nothing else of the binary circuit affects the
+    /// field side of the key, so it is compiled for these bindings without
+    /// waiting. If `binary` returns a circuit with other bindings, the field
+    /// side is compiled again for those, and only the time is lost.
+    ///
+    /// If `binary` fails, the error is its error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_with<C: Circuit<Fp> + Sync>(
+        self,
+        k: u32,
+        circuit: &C,
+        domain: &'static [u8],
+        instance_shape: InstanceShape,
+        bindings: &[(CellAddress, usize)],
+        binary: impl FnOnce() -> Result<BinaryCircuit, String> + Send,
+        profile: OpeningProfile<'_>,
+    ) -> Result<HinokiKey, String> {
+        let rows = profile
+            .row_log
+            .and_then(|log| 1usize.checked_shl(log.try_into().ok()?))
+            .ok_or("separated binary layout requires an explicit opening row log")?;
+        let (binary, field) = crate::multicore::join(binary, || {
+            let mut cs = ConstraintSystem::default();
+            let config = C::configure(&mut cs);
+            let data = assemble(k, cs, config, circuit).map_err(debug_error)?;
+            // A failure here is found again below, after the errors that
+            // `compile` reports first.
+            let field =
+                FieldSide::compile(&data, instance_shape.clone(), bindings, Some(self)).ok();
+            Ok::<_, String>((data, field))
+        });
+        let binary = binary?;
+        let (data, field) = field?;
+        let relation = Relation::compile_with_field(
+            &data,
+            instance_shape,
+            binary,
+            Some(self),
+            Some(rows),
+            field,
+        )?;
+        // As in `compile`, free the assembled circuit before the digest.
         drop(data);
         HinokiKey::from_relation(relation, domain, profile)
     }

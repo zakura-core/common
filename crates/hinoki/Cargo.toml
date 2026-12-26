@@ -41,6 +41,9 @@ multicore = ["std", "halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/th
 # Without `std` only the device prover is built, on `core` and `alloc`.
 std = ["blake2s_simd/std", "blake3?/std", "ff/std", "halo2_proofs/std", "rand/sys_rng"]
 
+# Batch binary field arithmetic when the x86-64 build target guarantees SIMD.
+experimental-field = ["std"]
+
 # Batch Merkle hashes on x86-64 when blake2s_simd detects AVX2.
 merkle-batches = ["std"]
 

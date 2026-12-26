@@ -305,11 +305,26 @@ fn congruence(
         powers,
         u128::from(target) + u128::from(modulus) * u128::from(masked),
     )));
-    factors.extend(
-        terms
-            .iter()
-            .map(|&(bit, coefficient)| Factor::power(bit, powers.word_image(coefficient))),
-    );
+    if crate::binary_field::opt_f_enabled() {
+        const CHUNK: usize = 64;
+        let mut exps = [0u64; CHUNK];
+        let mut imgs = [F::ZERO; CHUNK];
+        for chunk in terms.chunks(CHUNK) {
+            for (e, &(_, coeff)) in exps.iter_mut().zip(chunk) {
+                *e = coeff;
+            }
+            powers.word_images_batch(&exps[..chunk.len()], &mut imgs[..chunk.len()]);
+            for (&(bit, _), &img) in chunk.iter().zip(&imgs[..chunk.len()]) {
+                factors.push(Factor::power(bit, img));
+            }
+        }
+    } else {
+        factors.extend(
+            terms
+                .iter()
+                .map(|&(bit, coefficient)| Factor::power(bit, powers.word_image(coefficient))),
+        );
+    }
     for i in 0..QUOTIENT_BITS {
         let exponent = u128::from(modulus) << i;
         let image = if (masked >> i) & 1 == 0 {
@@ -694,7 +709,11 @@ pub(super) fn reduce(
         unreachable!()
     };
     columns[active_columns..].fill(F::ZERO);
-    rows.iter_mut().for_each(|row| *row *= branches[0]);
+    if crate::binary_field::opt_f_enabled() {
+        crate::binary_field::mul_scalar_in_place(rows, branches[0]);
+    } else {
+        rows.iter_mut().for_each(|row| *row *= branches[0]);
+    }
     // The data forest sees zeroes at pad addresses. Remove its weights
     // there before opening the actual padded witness.
     for (offset, weight) in padding.iter_mut().enumerate() {
