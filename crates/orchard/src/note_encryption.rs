@@ -1,5 +1,9 @@
 //! In-band secret distribution for Orchard bundles.
 
+mod join_split;
+
+pub use join_split::JoinSplitOutput;
+
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
 use alloc::vec::Vec;
@@ -156,6 +160,12 @@ impl<V: DomainVersion> NoteEncryptionDomain<V> {
             rho,
             policy: V::default(),
         }
+    }
+
+    /// Constructs a domain that can be used to trial-decrypt an output note that has
+    /// this `rho`, for outputs that are not part of an [`Action`].
+    pub fn for_rho(rho: Rho) -> Self {
+        Self::from_rho(rho)
     }
 
     /// Constructs a domain that can be used to trial-decrypt this action's output note.

@@ -661,6 +661,8 @@ jobs:
           key: orchard
       - name: Run tests
         run: cargo +stable test -p zakura-orchard --verbose
+      - name: Test JoinSplit output encryption
+        run: cargo +stable test -p zakura-orchard --locked --features mlkem1024 --lib note_encryption::join_split
       - name: Test composition witness encodings
         run: cargo +stable test -p zakura-orchard --locked --features circuit-composition --lib composition_tests
       - name: Test public circuit composition without default features
@@ -1765,6 +1767,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
         with:
           components: clippy
+      - name: Check recovery verification without wallet or ML-KEM dependencies
+        run: |
+          cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features recovery-verification
+          cargo +1.97.0 tree -p zakura-primitives --locked --no-default-features --features recovery-verification \
+            --edges normal --prefix none --format '{p} {f}' > "$RUNNER_TEMP/recovery-deps"
+          if grep -E '^libcrux-ml-kem |^zakura-[^ ]+ .*[, ]wallet(,|$)' "$RUNNER_TEMP/recovery-deps"; then
+            echo "Recovery verification enabled ML-KEM or wallet features"
+            exit 1
+          fi
       - name: Check node construction without wallet derivation
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib
