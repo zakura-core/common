@@ -249,7 +249,11 @@ impl Visit<'_> {
 /// A circuit's evaluation schedule, with consecutive gates and derived forms
 /// that read alike grouped.
 #[derive(Clone, Debug)]
-pub(super) struct Program(Vec<u32>);
+pub(super) struct Program {
+    code: Vec<u32>,
+    #[cfg(feature = "experimental-circuit")]
+    word_savings: usize,
+}
 
 /// Appends a circuit's schedule to a program, in evaluation order.
 struct Compiler<'a> {
@@ -261,6 +265,8 @@ struct Compiler<'a> {
     step: usize,
     product: usize,
     addition: usize,
+    #[cfg(feature = "experimental-circuit")]
+    word_savings: usize,
 }
 
 /// A wire that keeps its distance to each member of a group: its kind, zero
@@ -461,6 +467,26 @@ impl Compiler<'_> {
         Some(lags)
     }
 
+    /// Count each dense word batch as one visit to each of its outputs.
+    /// Strided reads still visit individual bits.
+    #[cfg(feature = "experimental-circuit")]
+    fn count_word_savings(
+        &mut self,
+        count: usize,
+        mut at: usize,
+        forms: usize,
+        outputs: usize,
+        lagged: bool,
+    ) {
+        let contiguous = (0..forms).all(|_| {
+            let form = Form::read(&self.code, &mut at, lagged);
+            form.wires.as_chunks::<2>().0.iter().all(|&[_, by]| by == 1)
+        });
+        if contiguous {
+            self.word_savings += outputs * (count - count.div_ceil(WORD));
+        }
+    }
+
     /// Append the derived forms up to `through`.
     fn derive(&mut self, through: usize) -> Result<(), &'static str> {
         let circuit = self.circuit;
@@ -487,6 +513,8 @@ impl Compiler<'_> {
             let start = self.code.len();
             self.code.extend([DERIVED, len as u32]);
             if len > 1 && self.moving_form(first, by, len, None).is_some() {
+                #[cfg(feature = "experimental-circuit")]
+                self.count_word_savings(len, start + 2, 1, 1, false);
                 self.derived += len;
                 continue;
             }
@@ -589,6 +617,11 @@ impl Compiler<'_> {
             self.code.truncate(start);
             return false;
         }
+        #[cfg(feature = "experimental-circuit")]
+        if output_stride == 1 && derived <= 1 {
+            let own_forms = if product.is_some() { 3 } else { 1 };
+            self.count_word_savings(count, start + 5, derived + own_forms, derived + 1, true);
+        }
         // Every gate of a run has a derivation step, or none has, and
         // likewise for a product.
         self.derived += count * derived;
@@ -618,6 +651,8 @@ impl Program {
             step: 0,
             product: 0,
             addition: 0,
+            #[cfg(feature = "experimental-circuit")]
+            word_savings: 0,
         };
         while compiler.gate < circuit.gates.len() {
             compiler.additions();
@@ -630,7 +665,21 @@ impl Program {
         }
         compiler.additions();
         compiler.code.shrink_to_fit();
-        Ok(Self(compiler.code))
+        Ok(Self {
+            code: compiler.code,
+            #[cfg(feature = "experimental-circuit")]
+            word_savings: compiler.word_savings,
+        })
+    }
+
+    /// Use an optimistic bound for the byte evaluator, which visits every
+    /// gate and derived form even with perfectly balanced work. Require the
+    /// word schedule to have half as many estimated visits to leave room
+    /// for the extra work in a word batch.
+    #[cfg(feature = "experimental-circuit")]
+    pub(super) fn prefers_grouped(&self, scalar_visits: usize, workers: usize) -> bool {
+        let parallel_budget = scalar_visits / workers.max(1).saturating_mul(2);
+        self.word_savings > 0 && scalar_visits - self.word_savings <= parallel_budget
     }
 
     /// Evaluate the gates of `circuit`, which the program was made from, as
@@ -644,7 +693,7 @@ impl Program {
         if values.len() != circuit.inputs.len() {
             return Err("binary input length mismatch");
         }
-        let code = self.0.as_slice();
+        let code = self.code.as_slice();
         let mut bits = Bits::new(circuit.bits + circuit.derived.len());
         for (&slot, &value) in circuit.inputs.iter().zip(values) {
             bits.set(slot as usize, value);
@@ -984,7 +1033,7 @@ mod tests {
 
     /// The gates in the groups of more than one, and the derived forms.
     fn grouped(circuit: &BinaryCircuit) -> [usize; 2] {
-        let Program(code) = Program::new(circuit).unwrap();
+        let code = Program::new(circuit).unwrap().code;
         let mut grouped = [0; 2];
         let mut at = 0;
         while at < code.len() {
@@ -1137,6 +1186,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "experimental-circuit")]
+    #[test]
+    fn selection_accounts_for_dense_batches_and_available_workers() {
+        let width = 300;
+        let mut builder = BinaryCircuitBuilder::new();
+        let [a, b]: [Word; 2] =
+            [(); 2].map(|()| (0..width).map(|_| builder.input().unwrap()).collect());
+        let sum = add(&mut builder, &a, &b, true);
+        for bit in sum {
+            builder.assign(bit, None).unwrap();
+        }
+        let circuit = builder.build().unwrap();
+        let visits = circuit.gates.len() + circuit.derived.len();
+        let program = Program::new(&circuit).unwrap();
+        assert!(program.prefers_grouped(visits, 6));
+        assert!(!program.prefers_grouped(visits, 64));
+
+        #[cfg(feature = "multicore")]
+        {
+            circuit.prepare_evaluation().unwrap();
+            maybe_rayon::ThreadPoolBuilder::new()
+                .num_threads(6)
+                .build()
+                .unwrap()
+                .install(|| {
+                    assert!(!circuit.has_parallel_evaluation());
+                    assert!(circuit.eval_plan.get().is_none());
+                });
+        }
+
+        // Each gate rereads the same slot, so the group uses a strided gather.
+        let mut builder = BinaryCircuitBuilder::new();
+        let bit = builder.input().unwrap();
+        for _ in 0..width {
+            builder.assign(bit.clone(), None).unwrap();
+        }
+        let circuit = builder.build().unwrap();
+        let visits = circuit.gates.len() + circuit.derived.len();
+        assert!(!Program::new(&circuit).unwrap().prefers_grouped(visits, 1));
     }
 
     #[test]

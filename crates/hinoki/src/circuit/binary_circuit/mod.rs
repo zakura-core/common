@@ -571,7 +571,24 @@ impl BinaryCircuit {
     }
 
     #[cfg(feature = "experimental-circuit")]
+    fn prefers_prepared_word_schedule(&self) -> bool {
+        // Key generation has already prepared the schedule for eligible circuits.
+        // Use the caller's worker count each time, since a key can be shared
+        // by provers running in different thread pools.
+        let scalar_visits = self.gates.len().saturating_add(self.derived.len());
+        self.evaluation
+            .get()
+            .and_then(|program| program.as_ref().ok())
+            .is_some_and(|program| {
+                program.prefers_grouped(scalar_visits, crate::multicore::current_num_threads())
+            })
+    }
+
+    #[cfg(feature = "experimental-circuit")]
     fn parallel_evaluation(&self) -> Option<&eval::EvalPlan> {
+        if self.prefers_prepared_word_schedule() {
+            return None;
+        }
         self.eval_plan
             .get_or_init(|| eval::EvalPlan::build(self).map(Arc::new))
             .as_deref()
