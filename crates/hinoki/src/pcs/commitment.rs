@@ -446,12 +446,25 @@ impl TopStage {
         Some(Self { products })
     }
 
+    /// Elements that one step of a pass reads from each of its sources, so
+    /// that it stays in the first-level cache.
+    const STEP: usize = 256;
+
     /// Write the lower half of `coset` after the highest stage to `low`,
     /// given the `lower` half of the message.
     fn lower(&self, lower: &[F], coset: usize, low: &mut [F]) {
+        for (step, low) in low.chunks_mut(Self::STEP).enumerate() {
+            let start = step * Self::STEP;
+            self.lower_step(&lower[start..start + low.len()], coset, start, low);
+        }
+    }
+
+    #[inline]
+    fn lower_step(&self, lower: &[F], coset: usize, start: usize, low: &mut [F]) {
         low.copy_from_slice(lower);
         for (bit, products) in self.products.iter().enumerate() {
             if coset >> bit & 1 != 0 {
+                let products = &products[start..start + low.len()];
                 for (value, &product) in low.iter_mut().zip(products) {
                     *value += product;
                 }
@@ -463,9 +476,14 @@ impl TopStage {
     fn evaluate(&self, message: &[F], coset: usize, block: &mut [F]) {
         let (lower, upper) = message.split_at(message.len() / 2);
         let (low, high) = block.split_at_mut(lower.len());
-        self.lower(lower, coset, low);
-        for ((high, &low), &upper) in high.iter_mut().zip(low.iter()).zip(upper) {
-            *high = low + upper;
+        let steps = low.chunks_mut(Self::STEP).zip(high.chunks_mut(Self::STEP));
+        for (step, (low, high)) in steps.enumerate() {
+            let start = step * Self::STEP;
+            let end = start + low.len();
+            self.lower_step(&lower[start..end], coset, start, low);
+            for ((high, &low), &upper) in high.iter_mut().zip(low.iter()).zip(&upper[start..end]) {
+                *high = low + upper;
+            }
         }
     }
 }
@@ -540,8 +558,16 @@ fn shared_top_stage_matches_each_coset_transform() {
             .wrapping_add(0x9e37_79b9_7f4a_7c15);
         F::from_bits(seed ^ (seed >> 59))
     };
-    // An odd and an even number of stages, and one stage alone.
-    for (log, lanes_log, cosets_log) in [(1, 0, 2), (3, 1, 3), (4, 2, 6), (5, 0, 2)] {
+    // An odd and an even number of stages, one stage alone, and halves of
+    // more than one step.
+    for (log, lanes_log, cosets_log) in [
+        (1, 0, 2),
+        (3, 1, 3),
+        (4, 2, 6),
+        (5, 0, 2),
+        (10, 0, 2),
+        (9, 2, 3),
+    ] {
         let lanes = 1 << lanes_log;
         let message: Vec<F> = (0..lanes << log).map(|_| next()).collect();
         let basis = NovelBasis::new(log);
