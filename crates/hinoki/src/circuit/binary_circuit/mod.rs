@@ -1852,7 +1852,7 @@ mod tests {
         let mut model = Vec::new();
         let count = 3 * Wires::INLINE as u32;
         let wire = |i: u32| {
-            if i % 3 == 0 {
+            if i.is_multiple_of(3) {
                 Wire::Derived(i)
             } else {
                 Wire::Witness(i)
