@@ -1507,7 +1507,7 @@ impl BinaryCircuitBuilder {
     }
 
     /// Record that the last gate committed `form` as a word operand.
-    pub(super) fn log_operand(&mut self, form: &AffineBuilder) {
+    fn log_operand(&mut self, form: &AffineBuilder) {
         if self.recording.is_some() {
             self.log_forms(Step::Operand(form.clone()));
         }
@@ -1515,7 +1515,7 @@ impl BinaryCircuitBuilder {
 
     /// Give up a recording: the builder did something that `replay` cannot
     /// do again.
-    pub(super) fn stop_recording(&mut self) {
+    fn stop_recording(&mut self) {
         if let Some(recording) = &mut self.recording {
             recording.replayable = false;
             recording.steps = Vec::new();
