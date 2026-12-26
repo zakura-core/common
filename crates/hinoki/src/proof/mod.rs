@@ -43,6 +43,8 @@ pub struct OpeningProfile<'a> {
     /// Compact masked BEEP schedule, such as `beep-mask-pallas-compact:6-8`
     /// for inverse rates 64 and 256. Append `~p-q` to set Johnson slacks
     /// `2^-p` and `2^-q` for the finite list and distinct-query bounds.
+    /// With explicit slacks, `+zero-tail` selects a degree bound derived
+    /// from the final-fold blocks that hold masks or witness data.
     pub ladder: &'a str,
     /// Base-two logarithm of the witness grid's row count.
     pub row_log: Option<usize>,

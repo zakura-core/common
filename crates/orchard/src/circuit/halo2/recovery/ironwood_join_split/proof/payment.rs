@@ -96,6 +96,10 @@ impl<const N: usize> JoinSplitKey<N> {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
+        Self::compile_with_profile(PROFILE)
+    }
+
+    fn compile_with_profile(profile: hinoki::OpeningProfile<'_>) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
@@ -121,7 +125,7 @@ impl<const N: usize> JoinSplitKey<N> {
             TRANSCRIPT_DOMAIN,
             instance_shape(N),
             binary,
-            PROFILE,
+            profile,
         )?;
         Ok(Self { key, recipe })
     }
@@ -238,6 +242,52 @@ mod tests {
         spec::to_scalar,
         value::ValueSum,
     };
+
+    #[test]
+    #[ignore = "local padding benchmark"]
+    fn padding_bench_payment_2() {
+        padding_bench_payment::<2>();
+    }
+
+    #[test]
+    #[ignore = "local padding benchmark"]
+    fn padding_bench_payment_5() {
+        padding_bench_payment::<5>();
+    }
+
+    fn padding_bench_payment<const N: usize>() {
+        use std::time::Instant;
+
+        let (mut wallet, authorization) = Wallet::with_bonsai_key();
+        let witness: JoinSplitWitness<N> = wallet.witness();
+        let profile = if std::env::var_os("HINOKI_PADDING_BASELINE").is_some() {
+            PROFILE
+        } else {
+            hinoki::OpeningProfile {
+                ladder: "beep-mask-pallas-compact:6-8~14-10+zero-tail",
+                ..PROFILE
+            }
+        };
+        let key = JoinSplitKey::<N>::compile_with_profile(profile).unwrap();
+        let instance = witness.instance(SIGHASH);
+        let samples = std::env::var("HINOKI_PADDING_BENCH")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+
+        for sample in 0..=samples {
+            let start = Instant::now();
+            let proof = key.prove(&authorization, &witness, SIGHASH).unwrap();
+            let prove_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let start = Instant::now();
+            assert!(key.verify(&instance, &proof));
+            let verify_ms = start.elapsed().as_secs_f64() * 1000.0;
+            std::eprintln!(
+                "padding_measure payment{N} {sample} {} {prove_ms:.4} {verify_ms:.4}",
+                proof.as_ref().len()
+            );
+        }
+    }
 
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write new digests.
     #[test]

@@ -39,13 +39,25 @@ pub(super) struct Layout {
     pub(super) active: usize,
     pub(super) words: usize,
     pub(super) final_lanes: usize,
+    pub(super) zero_tail: bool,
 }
 
 impl Layout {
+    // Move the entire masked blocks together, including any mask-only words
+    // in the first block. This keeps each data word in its original fold lane.
+    pub(super) fn message_end(&self) -> usize {
+        if self.zero_tail {
+            PAD_WORDS + self.active.next_multiple_of(self.final_lanes)
+        } else {
+            self.words
+        }
+    }
+
     /// Select distinct pads within each lane and exclude pads in that lane.
     /// Mixing starts at the block boundary at or below the first data word.
     fn visit(&self, seed: &Seed, mut mix: impl FnMut(usize, usize, F)) -> Option<()> {
-        let start = self.words.checked_sub(self.active)?;
+        let end = self.message_end();
+        let start = end.checked_sub(self.active)?;
         let first_block = start - start % self.final_lanes;
         if first_block < PAD_WORDS {
             return None;
@@ -60,7 +72,7 @@ impl Layout {
             available.clear();
             available.extend((0..PAD_WORDS).filter(|i| i % self.final_lanes != lane));
             let first = first_block + lane;
-            for (i, pos) in (first..self.words).step_by(self.final_lanes).enumerate() {
+            for (i, pos) in (first..end).step_by(self.final_lanes).enumerate() {
                 let remaining = available.len().checked_sub(i).filter(|&n| n > 0)?;
                 let mut bytes = [0; 8];
                 stream.read_exact(&mut bytes).ok()?;
@@ -87,7 +99,8 @@ impl Layout {
         }
         let mut message = random_fields(PAD_WORDS)?;
         message.resize(self.words, F::ZERO);
-        let start = self.words - self.active;
+        let end = self.message_end();
+        let start = end - self.active;
         self.visit(seed, |pos, pad, scale| {
             // Words below `start` complete a block and hold no data.
             let word = pos.checked_sub(start).map_or(F::ZERO, |i| data[i]);
@@ -101,9 +114,10 @@ impl Layout {
         if unused.iter().any(|&weight| weight != F::ZERO) {
             return None;
         }
-        let start = self.words - self.active;
+        let end = self.message_end();
+        let start = end - self.active;
         let mut result = vec![F::ZERO; self.words];
-        result[start..].copy_from_slice(weights);
+        result[start..end].copy_from_slice(weights);
         self.visit(seed, |pos, pad, scale| {
             if let Some(i) = pos.checked_sub(start) {
                 result[pad] += scale * weights[i];
@@ -124,6 +138,7 @@ mod tests {
             active: 5761,
             words: 8192,
             final_lanes: 128,
+            zero_tail: false,
         };
         let seed = [7; 32];
         let mut visits = Vec::new();
@@ -164,6 +179,7 @@ mod tests {
             active: 5500,
             words: 8192,
             final_lanes: 256,
+            zero_tail: false,
         };
         let seed = [42; 32];
         let mut seen = vec![vec![false; PAD_WORDS]; layout.final_lanes];
@@ -187,12 +203,53 @@ mod tests {
     }
 
     #[test]
+    fn zero_tail_moves_whole_blocks_and_preserves_the_opening() {
+        let original = Layout {
+            active: 3_700,
+            words: 8_192,
+            final_lanes: 128,
+            zero_tail: false,
+        };
+        let shorter = Layout {
+            zero_tail: true,
+            ..original
+        };
+        let seed = [42; 32];
+        let shift = original.message_end() - shorter.message_end();
+        let mut expected = Vec::new();
+        original
+            .visit(&seed, |word, pad, scale| {
+                expected.push((word - shift, pad, scale))
+            })
+            .unwrap();
+        let mut actual = Vec::new();
+        shorter
+            .visit(&seed, |word, pad, scale| actual.push((word, pad, scale)))
+            .unwrap();
+        assert_eq!(actual, expected);
+
+        let data: Vec<_> = (0..shorter.active)
+            .map(|word| F::from_bits(word as u128 + 1))
+            .collect();
+        let weights: Vec<_> = data.iter().map(|&word| word * word).collect();
+        let message = shorter.mask(&data, &seed).unwrap();
+        assert!(
+            message[shorter.message_end()..]
+                .iter()
+                .all(|&word| word == F::ZERO)
+        );
+        let opening = shorter.extend_weights(&weights, &seed).unwrap();
+        assert_eq!(dot(&message, &opening), dot(&data, &weights));
+    }
+
+    #[test]
     fn mixes_every_word_of_the_first_occupied_block() {
         // The first data word is the last word of its block.
         let layout = Layout {
             active: 5761,
             words: 8192,
             final_lanes: 128,
+            zero_tail: false,
         };
         let start = layout.words - layout.active;
         let first_block = start - start % layout.final_lanes;

@@ -116,8 +116,11 @@ impl HinokiKey {
         shape: Shape,
         active_words: usize,
     ) -> Result<Policy, String> {
-        let rates = profile
+        let (ladder, zero_tail) = profile
             .ladder
+            .strip_suffix("+zero-tail")
+            .map_or((profile.ladder, false), |ladder| (ladder, true));
+        let rates = ladder
             .strip_prefix("beep-mask-pallas-compact:")
             .ok_or("fp64 requires the compact masked BEEP schedule")?;
         let (rates, slack_logs) = match rates.split_once('~') {
@@ -148,6 +151,7 @@ impl HinokiKey {
             profile.recursive_k,
             active_words,
             slack_logs,
+            zero_tail,
         )
         .ok_or_else(|| "invalid BEEP parameters".into())
     }

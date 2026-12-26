@@ -40,6 +40,62 @@ const DEVICE_FRAMES_PATH: &str =
 #[cfg(feature = "test-device-key")]
 const DEVICE_KEY_ZSTD_LEVEL: i32 = 19;
 
+#[cfg(feature = "test-device-key")]
+#[test]
+#[ignore = "local padding benchmark"]
+fn padding_bench_authorization() {
+    use std::time::Instant;
+
+    let baseline = std::env::var_os("HINOKI_PADDING_BASELINE").is_some();
+    let ladder = if baseline {
+        PROFILE.ladder
+    } else if std::env::var_os("HINOKI_PADDING_AUTH_ORIGINAL_SLACK").is_some() {
+        "beep-mask-pallas-compact:4-7~12-11+zero-tail"
+    } else {
+        "beep-mask-pallas-compact:4-7~12-10+zero-tail"
+    };
+    let profile = OpeningProfile { ladder, ..PROFILE };
+    let key = KeySwitchAuthKey {
+        key: compile(profile).unwrap(),
+    };
+    let device = compile(profile).unwrap().into_device();
+    let serialized = device.to_bytes();
+    let device = hinoki::DeviceKey::from_bytes(&serialized, TRANSCRIPT_DOMAIN).unwrap();
+    let case = Case::vector(0);
+    assert_eq!(key.key.key_digest() == KEY_DIGEST, baseline);
+    assert_eq!(
+        key.verify_instance(&case.instance(), DEVICE_PROOF),
+        baseline
+    );
+    let (circuit, preimages) = case.witness();
+    let instance = case.instance();
+    let instance = instance_refs(&instance);
+    let bits = preimage_bits(&preimages);
+    let samples = std::env::var("HINOKI_PADDING_BENCH")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+
+    for sample in 0..=samples {
+        let start = Instant::now();
+        let proof = device
+            .prove_circuit_with_binary(&circuit, &instance, &bits)
+            .unwrap();
+        let prove_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let bytes = proof.to_bytes();
+        let start = Instant::now();
+        assert!(key.verify_instance(&case.instance(), &bytes));
+        let verify_ms = start.elapsed().as_secs_f64() * 1000.0;
+        if sample == 0 && !baseline {
+            assert!(!self::key().verify_instance(&case.instance(), &bytes));
+        }
+        std::eprintln!(
+            "padding_measure auth {sample} {} {prove_ms:.4} {verify_ms:.4}",
+            bytes.len()
+        );
+    }
+}
+
 /// The key, compiled once per test process.
 fn key() -> &'static KeySwitchAuthKey {
     static KEY: OnceLock<KeySwitchAuthKey> = OnceLock::new();
