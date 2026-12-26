@@ -33,6 +33,17 @@ pub(crate) use split_lookup::{
 };
 
 type Var = u32;
+/// A range of one of a relation's tables. The tables hold fewer than 2^32
+/// entries, and half-width offsets halve the equations and products.
+pub(crate) type Span = Range<u32>;
+
+fn span(range: &Span) -> Range<usize> {
+    range.start as usize..range.end as usize
+}
+
+fn offset(len: usize) -> u32 {
+    u32::try_from(len).expect("a relation table holds fewer than 2^32 entries")
+}
 const WORD_BITS: usize = u64::BITS as usize;
 const XOR_TABLE_BITS: usize = 4;
 
@@ -127,10 +138,6 @@ impl Value {
 }
 
 #[derive(Clone, Default)]
-#[cfg_attr(
-    any(feature = "device-key", feature = "device-prover"),
-    derive(serde::Serialize, serde::Deserialize)
-)]
 struct Poly {
     constant: Fp,
     linear: Vec<(Var, Fp)>,
@@ -140,23 +147,19 @@ struct Poly {
 type LinearForm = Vec<(Var, Fp)>;
 
 #[derive(Clone)]
-#[cfg_attr(
-    any(feature = "device-key", feature = "device-prover"),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-pub(crate) struct FactoredProduct<Form, Scalar> {
+struct FactoredProduct<Form, Scalar> {
     left: Form,
     right: Form,
     extra: Vec<Form>,
-    pub(crate) coefficient: Scalar,
+    coefficient: Scalar,
 }
 
 impl<Form, Scalar> FactoredProduct<Form, Scalar> {
-    pub(crate) fn len(&self) -> usize {
+    fn len(&self) -> usize {
         2 + self.extra.len()
     }
 
-    pub(crate) fn forms(&self) -> impl Iterator<Item = &Form> {
+    fn forms(&self) -> impl Iterator<Item = &Form> {
         [&self.left, &self.right].into_iter().chain(&self.extra)
     }
 }
@@ -242,19 +245,6 @@ impl Poly {
             .unwrap_or_else(|| usize::from(!self.linear.is_empty()))
     }
 
-    fn evaluate(&self, values: &[Fp]) -> Fp {
-        let mut y = self.constant;
-        for &(a, c) in &self.linear {
-            y += c * values[a as usize];
-        }
-        for term in &self.products {
-            y += term.forms().fold(term.coefficient, |product, form| {
-                product * linear_value(form.iter().copied(), values)
-            });
-        }
-        y
-    }
-
     fn key(&self) -> Vec<u8> {
         let mut key = self.constant.to_repr().to_vec();
         key.extend_from_slice(&(self.linear.len() as u32).to_le_bytes());
@@ -287,18 +277,34 @@ impl Poly {
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(crate) struct Slot {
-    pub(crate) bit: usize,
-    pub(crate) width: usize,
+    // A witness has fewer than 2^32 bits, and a slot at most 255.
+    bit: u32,
+    width: u16,
 }
 
 impl Slot {
+    pub(crate) fn new(bit: usize, width: usize) -> Self {
+        Self {
+            bit: u32::try_from(bit).expect("a witness holds fewer than 2^32 bits"),
+            width: u16::try_from(width).expect("a slot is narrower than 2^16 bits"),
+        }
+    }
+
+    /// The slot's first bit in the packed witness.
+    pub(crate) fn bit(self) -> usize {
+        self.bit as usize
+    }
+
+    pub(crate) fn width(self) -> usize {
+        usize::from(self.width)
+    }
+
     pub(crate) fn words(self) -> impl Iterator<Item = WordShape> {
-        (0..self.width)
-            .step_by(WORD_BITS)
-            .map(move |offset| WordShape {
-                bit: self.bit + offset,
-                width: (self.width - offset).min(WORD_BITS) as u8,
-            })
+        let (bit, width) = (self.bit(), self.width());
+        (0..width).step_by(WORD_BITS).map(move |offset| WordShape {
+            bit: bit + offset,
+            width: (width - offset).min(WORD_BITS) as u8,
+        })
     }
 
     fn read(self, packed: &Packed) -> Fp {
@@ -311,7 +317,7 @@ impl Slot {
 
     fn write(self, packed: &mut Packed, value: Fp) -> Result<(), &'static str> {
         let repr = value.to_repr();
-        if usize::from(layout::bits(value)) > self.width {
+        if usize::from(layout::bits(value)) > self.width() {
             return Err("Pallas witness exceeds its packed width");
         }
         for (word, limb) in self.words().zip(repr.as_chunks::<8>().0) {
@@ -321,16 +327,85 @@ impl Slot {
     }
 }
 
+// The steps run in slot order, so a step names no slot: `Select` sets the
+// next slots, one for each of its selectors, and every other step the next
+// one.
+#[derive(Clone, Copy)]
+enum Step {
+    /// Read a cell.
+    Read(Cell),
+    /// Solve the equation of a `Relation::witness_polys` entry for the slot.
+    Evaluate(u32),
+    /// Multiply the operands of a `Relation::witness_bit_operands` entry.
+    BitProduct(u32),
+    /// Read the slot's bits, which earlier steps packed.
+    Packed,
+    /// Set the selector of a `Relation::witness_selections` entry's row.
+    Select(u32),
+}
+
+/// A [`Step`] in four bytes: its kind in the low bits and its cell or table
+/// index above them. There is a step for almost every slot.
+#[derive(Clone, Copy)]
 #[cfg_attr(
     any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
-enum Step {
-    Read(Var, Cell),
-    Evaluate(Var, u32),
-    BitProduct { output: Var, left: Var, right: Var },
-    Packed(Var),
-    Select(u32),
+struct PackedStep(u32);
+
+impl PackedStep {
+    const KIND_BITS: u32 = 3;
+
+    fn new(step: Step) -> Result<Self, &'static str> {
+        let (kind, index) = match step {
+            Step::Read(cell) => (0, cell),
+            Step::Evaluate(poly) => (1, poly),
+            Step::BitProduct(product) => (2, product),
+            Step::Packed => (3, 0),
+            Step::Select(selection) => (4, selection),
+        };
+        if index >> (u32::BITS - Self::KIND_BITS) != 0 {
+            return Err("a witness step's index exceeds 29 bits");
+        }
+        Ok(Self(index << Self::KIND_BITS | kind))
+    }
+
+    #[inline]
+    fn step(self) -> Step {
+        let index = self.0 >> Self::KIND_BITS;
+        match self.0 & ((1 << Self::KIND_BITS) - 1) {
+            0 => Step::Read(index),
+            1 => Step::Evaluate(index),
+            2 => Step::BitProduct(index),
+            3 => Step::Packed,
+            _ => Step::Select(index),
+        }
+    }
+}
+
+/// A slot whose value solves an equation, which holds the slot with
+/// coefficient minus one.
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
+struct WitnessPoly {
+    equation: u32,
+    // The equation's products, in `Relation::witness_products`.
+    products: Span,
+}
+
+/// Where a product of a [`WitnessPoly`] is, since the witness reads it
+/// outside its group.
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
+struct WitnessProduct {
+    product: u32,
+    bounds: u32,
+    degree: u32,
 }
 
 #[cfg_attr(
@@ -349,7 +424,7 @@ struct SelectionWitness {
     any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
-pub(crate) struct Coefficient(usize);
+pub(crate) struct Coefficient(u32);
 
 impl Coefficient {
     // Reserve indices for common public coefficients without enlarging a term.
@@ -372,16 +447,61 @@ impl Coefficient {
 )]
 pub(crate) struct Equation {
     pub(crate) constant: Coefficient,
-    pub(crate) linear: Range<usize>,
+    pub(crate) linear: Span,
 }
 
 #[cfg_attr(
     any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
+#[derive(Clone, Copy)]
 pub(crate) struct Product {
-    pub(crate) equation: usize,
-    pub(crate) factors: FactoredProduct<Range<usize>, Coefficient>,
+    pub(crate) equation: u32,
+    pub(crate) coefficient: Coefficient,
+}
+
+/// A run of products of one degree. A product's factors are adjacent forms
+/// in the term arena, and `degree + 1` entries of `Relation::factor_bounds`
+/// are where they start and end. The entries of a group's products follow
+/// one another from `bounds`, so a product holds neither index nor degree.
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
+struct ProductGroup {
+    degree: u32,
+    products: Span,
+    bounds: u32,
+}
+
+/// The products of a [`ProductGroup`].
+#[derive(Clone, Copy)]
+pub(crate) struct ProductRun<'a> {
+    /// The number of linear forms each product multiplies.
+    pub(crate) degree: usize,
+    products: &'a [Product],
+    bounds: &'a [u32],
+}
+
+impl<'a> ProductRun<'a> {
+    pub(crate) fn len(self) -> usize {
+        self.products.len()
+    }
+
+    /// Each product with its factors, as ranges of the term arena.
+    pub(crate) fn iter(
+        self,
+    ) -> impl ExactSizeIterator<Item = (&'a Product, impl ExactSizeIterator<Item = Span> + use<'a>)>
+    + use<'a> {
+        self.products
+            .iter()
+            .zip(self.bounds.chunks_exact(self.degree + 1).map(factors))
+    }
+}
+
+/// The forms between consecutive bounds.
+fn factors(bounds: &[u32]) -> impl ExactSizeIterator<Item = Span> + use<'_> {
+    bounds.windows(2).map(|bounds| bounds[0]..bounds[1])
 }
 
 /// A Boolean multiplication equation, kept in operand order for the
@@ -391,7 +511,7 @@ pub(crate) struct Product {
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(crate) struct BitProduct {
-    pub(crate) equation: usize,
+    pub(crate) equation: u32,
     pub(crate) output: Var,
     pub(crate) left: Var,
     pub(crate) right: Var,
@@ -470,6 +590,9 @@ pub(crate) struct Relation {
     pub(crate) products: Vec<Product>,
     // Equations and product factors are slices of the same term arena.
     terms: Vec<(Var, Coefficient)>,
+    product_groups: Vec<ProductGroup>,
+    // Where each product's factors start and end in the term arena.
+    factor_bounds: Vec<u32>,
     coefficients: Vec<Fp>,
     pub(crate) bit_products: Vec<BitProduct>,
     pub(crate) factored: bool,
@@ -497,9 +620,14 @@ pub(crate) struct Relation {
     #[cfg(debug_assertions)]
     #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
     copy_checks: Vec<(Cell, Atom)>,
-    steps: Vec<Step>,
+    steps: Vec<PackedStep>,
     // Keep the larger payloads out of the common read and bit-product steps.
-    witness_polys: Vec<Poly>,
+    witness_polys: Vec<WitnessPoly>,
+    // An equation's products together.
+    witness_products: Vec<WitnessProduct>,
+    // The operands of each bit product in step order, which the witness reads
+    // in sequence. `bit_products` is sorted for the gate sumcheck instead.
+    witness_bit_operands: Vec<[Var; 2]>,
     witness_selections: Vec<SelectionWitness>,
     // Each selected table once, however many queries select from it, so a
     // serialized key holds one copy too.
@@ -514,6 +642,10 @@ struct Compiler {
     views: BTreeMap<usize, Var>,
     materialized: BTreeMap<Vec<u8>, Var>,
     coefficient_indices: HashMap<<Fp as PrimeField>::Repr, Coefficient>,
+    // The first slot each step sets, to check that the steps run in slot order.
+    step_slots: Vec<Var>,
+    // The degree of each product, until `order_products` groups them by it.
+    product_degrees: Vec<u32>,
     // Public cells whose range checks are discharged by their slot widths.
     packed_public: Vec<Cell>,
 }
@@ -603,12 +735,16 @@ impl Relation {
             views: BTreeMap::new(),
             materialized: BTreeMap::new(),
             coefficient_indices: HashMap::new(),
+            step_slots: Vec::new(),
+            product_degrees: Vec::new(),
             packed_public: layout.narrowed_public,
             widths: layout.widths,
             relation: Self {
                 equations: Vec::new(),
                 products: Vec::new(),
                 terms: Vec::new(),
+                product_groups: Vec::new(),
+                factor_bounds: Vec::new(),
                 coefficients: Vec::new(),
                 bit_products: Vec::new(),
                 factored: tables.iter().any(Option::is_some),
@@ -628,6 +764,8 @@ impl Relation {
                 copy_checks,
                 steps: Vec::new(),
                 witness_polys: Vec::new(),
+                witness_products: Vec::new(),
+                witness_bit_operands: Vec::new(),
                 witness_selections: Vec::new(),
                 witness_tables: Vec::new(),
             },
@@ -679,12 +817,8 @@ impl Relation {
             Some(rows) => c.bind_separated_binary(bindings, rows)?,
             None => c.bind_binary(bindings)?,
         }
-        if c.relation.factored {
-            c.relation.products.sort_by_key(|term| term.factors.len());
-        }
-        c.relation
-            .bit_products
-            .sort_unstable_by_key(|p| (p.right, p.equation));
+        c.check_step_order()?;
+        c.order_products();
         #[cfg(feature = "std")]
         if std::env::var_os("HALO2_FULL_BITZ_CENSUS").is_some() {
             println!(
@@ -695,6 +829,9 @@ impl Relation {
         }
         c.relation.steps.shrink_to_fit();
         c.relation.witness_polys.shrink_to_fit();
+        c.relation.witness_products.shrink_to_fit();
+        c.relation.witness_bit_operands.shrink_to_fit();
+        c.relation.factor_bounds.shrink_to_fit();
         c.relation.witness_selections.shrink_to_fit();
         c.relation.witness_tables.shrink_to_fit();
         c.relation.equations.shrink_to_fit();
@@ -727,7 +864,23 @@ impl Relation {
     }
 
     pub(crate) fn coefficient(&self, index: Coefficient) -> Fp {
-        self.coefficients[index.0]
+        self.coefficients[index.0 as usize]
+    }
+
+    /// The products in order, as runs of one degree.
+    pub(crate) fn product_runs(&self) -> impl ExactSizeIterator<Item = ProductRun<'_>> {
+        (0..self.product_groups.len()).map(|group| self.product_run(group))
+    }
+
+    pub(crate) fn product_run(&self, group: usize) -> ProductRun<'_> {
+        let group = &self.product_groups[group];
+        let degree = group.degree as usize;
+        let products = &self.products[span(&group.products)];
+        ProductRun {
+            degree,
+            products,
+            bounds: &self.factor_bounds[group.bounds as usize..][..products.len() * (degree + 1)],
+        }
     }
 
     pub(crate) fn scaled_coefficient(&self, index: Coefficient, value: Fp) -> Fp {
@@ -739,8 +892,8 @@ impl Relation {
         }
     }
 
-    pub(crate) fn add_scaled_terms(&self, words: &mut [Fp], range: &Range<usize>, weight: Fp) {
-        for &(slot, coefficient) in &self.terms[range.clone()] {
+    pub(crate) fn add_scaled_terms(&self, words: &mut [Fp], range: &Span, weight: Fp) {
+        for &(slot, coefficient) in &self.terms[span(range)] {
             let word = &mut words[slot as usize];
             match coefficient {
                 Coefficient::ZERO => (),
@@ -751,11 +904,8 @@ impl Relation {
         }
     }
 
-    pub(crate) fn terms(
-        &self,
-        range: &Range<usize>,
-    ) -> impl ExactSizeIterator<Item = (Var, Fp)> + '_ {
-        self.terms[range.clone()]
+    pub(crate) fn terms(&self, range: &Span) -> impl ExactSizeIterator<Item = (Var, Fp)> + '_ {
+        self.terms[span(range)]
             .iter()
             .map(|&(var, coefficient)| (var, self.coefficient(coefficient)))
     }
@@ -764,6 +914,8 @@ impl Relation {
     pub(crate) fn discard_witness_program(&mut self) {
         self.steps = Vec::new();
         self.witness_polys = Vec::new();
+        self.witness_products = Vec::new();
+        self.witness_bit_operands = Vec::new();
         self.witness_selections = Vec::new();
         self.witness_tables = Vec::new();
         self.binary.discard_witness_tables();
@@ -772,8 +924,8 @@ impl Relation {
 
     /// Physical advice cells read by the witness program and debug checks.
     pub(crate) fn advice_cells(&self) -> impl Iterator<Item = usize> + '_ {
-        let reads = self.steps.iter().filter_map(|step| match step {
-            Step::Read(_, cell) if (*cell as usize) < self.advice_len => Some(*cell as usize),
+        let reads = self.steps.iter().filter_map(|step| match step.step() {
+            Step::Read(cell) if (cell as usize) < self.advice_len => Some(cell as usize),
             _ => None,
         });
         #[cfg(debug_assertions)]
@@ -831,6 +983,41 @@ impl Relation {
         })
     }
 
+    /// Each step with the first slot it sets.
+    #[cfg(test)]
+    fn steps_with_slots(&self) -> impl Iterator<Item = (usize, Step)> + '_ {
+        self.steps.iter().scan(0, |next, step| {
+            let (var, step) = (*next, step.step());
+            *next += match step {
+                Step::Select(selection) => {
+                    self.witness_selections[selection as usize].selectors.len()
+                }
+                _ => 1,
+            };
+            Some((var, step))
+        })
+    }
+
+    /// The value of `var` that satisfies the equation `poly` names, given the
+    /// slots before it.
+    fn solve(&self, poly: &WitnessPoly, var: Var, values: &[Fp]) -> Fp {
+        let equation = &self.equations[poly.equation as usize];
+        let mut y = self.coefficient(equation.constant);
+        for (slot, coefficient) in self.terms(&equation.linear) {
+            if slot != var {
+                y += coefficient * values[slot as usize];
+            }
+        }
+        for at in &self.witness_products[span(&poly.products)] {
+            let product = &self.products[at.product as usize];
+            let bounds = &self.factor_bounds[at.bounds as usize..][..=at.degree as usize];
+            y += factors(bounds).fold(self.coefficient(product.coefficient), |value, form| {
+                value * linear_value(self.terms(&form), values)
+            });
+        }
+        y
+    }
+
     pub(crate) fn witness_from_advice(
         &self,
         instance: &[&[Fp]],
@@ -866,33 +1053,33 @@ impl Relation {
                 self.public_cell(instance, cell)
             }
         };
+        // The slot the next step sets.
+        let mut var = 0;
         for step in &self.steps {
-            let (var, value) = match step {
-                Step::Read(var, cell) => (*var, cell_value(*cell)),
-                Step::Evaluate(var, poly) => {
-                    (*var, self.witness_polys[*poly as usize].evaluate(&values))
+            let value = match step.step() {
+                Step::Read(cell) => cell_value(cell),
+                Step::Evaluate(poly) => {
+                    self.solve(&self.witness_polys[poly as usize], var as Var, &values)
                 }
-                Step::BitProduct {
-                    output,
-                    left,
-                    right,
-                } => {
-                    let left = packed.bit(self.slots[*left as usize].bit);
-                    let right = packed.bit(self.slots[*right as usize].bit);
-                    let output = *output as usize;
+                Step::BitProduct(product) => {
+                    let [left, right] = self.witness_bit_operands[product as usize];
+                    let left = packed.bit(self.slots[left as usize].bit());
+                    let right = packed.bit(self.slots[right as usize].bit());
                     let bit = u64::from(left & right);
                     packed.write(
                         WordShape {
-                            bit: self.slots[output].bit,
+                            bit: self.slots[var].bit(),
                             width: 1,
                         },
                         bit,
                     )?;
-                    values[output] = Fp::from(bit);
+                    values[var] = Fp::from(bit);
+                    var += 1;
                     continue;
                 }
-                Step::Packed(var) => {
-                    values[*var as usize] = self.slots[*var as usize].read(&packed);
+                Step::Packed => {
+                    values[var] = self.slots[var].read(&packed);
+                    var += 1;
                     continue;
                 }
                 Step::Select(selection) => {
@@ -900,7 +1087,7 @@ impl Relation {
                         inputs,
                         table,
                         selectors,
-                    } = &self.witness_selections[*selection as usize];
+                    } = &self.witness_selections[selection as usize];
                     let table = &self.witness_tables[*table as usize];
                     let candidate: Vec<_> =
                         inputs.iter().map(|value| value.evaluate(&values)).collect();
@@ -908,14 +1095,16 @@ impl Relation {
                         .iter()
                         .position(|row| row == &candidate)
                         .ok_or("lookup fails")?;
-                    let var = selectors[chosen] as usize;
-                    values[var] = Fp::ONE;
-                    self.slots[var].write(&mut packed, Fp::ONE)?;
+                    let chosen = selectors[chosen] as usize;
+                    values[chosen] = Fp::ONE;
+                    self.slots[chosen].write(&mut packed, Fp::ONE)?;
+                    var += selectors.len();
                     continue;
                 }
             };
-            values[var as usize] = value;
-            self.slots[var as usize].write(&mut packed, value)?;
+            values[var] = value;
+            self.slots[var].write(&mut packed, value)?;
+            var += 1;
         }
         Ok((packed, values, binary_operands))
     }
@@ -938,7 +1127,7 @@ impl Compiler {
                 return Err("invalid binary binding interval");
             }
             let view = self.view(offset + start, width);
-            self.relation.steps.push(Step::Packed(view));
+            self.step(Step::Packed, view)?;
             if width == Fp::NUM_BITS as usize {
                 self.canonical(Value::Var(view))?;
             }
@@ -1024,7 +1213,8 @@ impl Compiler {
     ) -> Var {
         *words.entry((bit, width)).or_insert_with(|| {
             let var = self.view(bit, width);
-            self.relation.steps.push(Step::Packed(var));
+            self.step(Step::Packed, var)
+                .expect("a packed step has no index");
             var
         })
     }
@@ -1049,8 +1239,108 @@ impl Compiler {
 
     fn view(&mut self, bit: usize, width: usize) -> Var {
         let var = self.relation.slots.len().try_into().unwrap();
-        self.relation.slots.push(Slot { bit, width });
+        self.relation.slots.push(Slot::new(bit, width));
         var
+    }
+
+    /// Add a witness step that sets `var`, or the slots from `var` on.
+    pub(super) fn step(&mut self, step: Step, var: Var) -> Result<(), &'static str> {
+        self.relation.steps.push(PackedStep::new(step)?);
+        self.step_slots.push(var);
+        Ok(())
+    }
+
+    /// Sort the products by degree for the factored gate sumcheck, group
+    /// them and their factor bounds by it, and sort the bit products by their
+    /// shared right factor. The witness polynomials name products by index,
+    /// so they follow.
+    fn order_products(&mut self) {
+        let relation = &mut self.relation;
+        let degrees = &self.product_degrees;
+        let mut order: Vec<_> = (0..offset(degrees.len())).collect();
+        if relation.factored {
+            order.sort_by_key(|&product| degrees[product as usize]);
+        }
+        // Where each product's bounds are while the products are in the
+        // order the gates emitted them.
+        let starts: Vec<_> = degrees
+            .iter()
+            .scan(0, |next, degree| {
+                let start = *next;
+                *next += degree + 1;
+                Some(start)
+            })
+            .collect();
+        let mut products = Vec::with_capacity(order.len());
+        let mut bounds = Vec::with_capacity(relation.factor_bounds.len());
+        let mut moved = vec![WitnessProduct::default(); order.len()];
+        for (to, &from) in (0..).zip(&order) {
+            let degree = degrees[from as usize];
+            let at = WitnessProduct {
+                product: to,
+                bounds: offset(bounds.len()),
+                degree,
+            };
+            match relation.product_groups.last_mut() {
+                Some(group) if group.degree == degree => group.products.end = to + 1,
+                _ => relation.product_groups.push(ProductGroup {
+                    degree,
+                    products: to..to + 1,
+                    bounds: at.bounds,
+                }),
+            }
+            let start = starts[from as usize] as usize;
+            bounds.extend_from_slice(&relation.factor_bounds[start..=start + degree as usize]);
+            products.push(relation.products[from as usize]);
+            moved[from as usize] = at;
+        }
+        relation.products = products;
+        relation.factor_bounds = bounds;
+        relation.product_groups.shrink_to_fit();
+        for product in &mut relation.witness_products {
+            *product = moved[product.product as usize];
+        }
+        relation
+            .bit_products
+            .sort_unstable_by_key(|p| (p.right, p.equation));
+    }
+
+    /// The witness steps name no slots, so check that they set every slot
+    /// once and in order. This runs before the bit products are sorted, while
+    /// they are in step order.
+    fn check_step_order(&self) -> Result<(), &'static str> {
+        const ERROR: &str = "witness steps are out of slot order";
+        let relation = &self.relation;
+        let mut next = 0;
+        for (step, &var) in relation.steps.iter().zip(&self.step_slots) {
+            if var != next {
+                return Err(ERROR);
+            }
+            next += match step.step() {
+                Step::Select(selection) => {
+                    let selectors = &relation.witness_selections[selection as usize].selectors;
+                    if !selectors
+                        .iter()
+                        .copied()
+                        .eq(var..var + offset(selectors.len()))
+                    {
+                        return Err(ERROR);
+                    }
+                    offset(selectors.len())
+                }
+                Step::BitProduct(product) => {
+                    if relation.bit_products[product as usize].output != var {
+                        return Err(ERROR);
+                    }
+                    1
+                }
+                Step::Read(_) | Step::Evaluate(_) | Step::Packed => 1,
+            };
+        }
+        if next as usize != relation.slots.len() {
+            return Err(ERROR);
+        }
+        Ok(())
     }
 
     fn allocate(&mut self, width: usize) -> Var {
@@ -1076,7 +1366,7 @@ impl Compiler {
         }
         let var = self.allocate(width);
         self.sources[cell as usize] = Some(var);
-        self.relation.steps.push(Step::Read(var, cell));
+        self.step(Step::Read(cell), var)?;
         if public {
             self.relation
                 .public
@@ -1112,18 +1402,19 @@ impl Compiler {
             ))),
             Value::Var(var) => {
                 let slot = self.relation.slots[var as usize];
-                if index >= slot.width {
+                if index >= slot.width() {
                     return Value::Constant(Fp::ZERO);
                 }
-                if slot.width == 1 {
+                if slot.width() == 1 {
                     return Value::Var(var);
                 }
-                let bit = slot.bit + index;
+                let bit = slot.bit() + index;
                 let view = if let Some(&view) = self.views.get(&bit) {
                     view
                 } else {
                     let view = self.view(bit, 1);
-                    self.relation.steps.push(Step::Packed(view));
+                    self.step(Step::Packed, view)
+                        .expect("a packed step has no index");
                     self.views.insert(bit, view);
                     view
                 };
@@ -1217,9 +1508,23 @@ impl Compiler {
         let index = u32::try_from(self.relation.witness_polys.len())
             .map_err(|_| "too many witness polynomials")?;
         let var = self.allocate(bits);
-        self.relation.witness_polys.push(poly.clone());
-        self.relation.steps.push(Step::Evaluate(var, index));
+        self.step(Step::Evaluate(index), var)?;
+        // The equation holds the polynomial, so the witness solves it for
+        // the slot instead of keeping the polynomial again.
+        let equation = offset(self.relation.equations.len());
+        let products = offset(self.relation.products.len());
         self.emit(poly.add(Poly::value(Value::Var(var)).scale(-Fp::ONE)))?;
+        let start = offset(self.relation.witness_products.len());
+        self.relation.witness_products.extend(
+            (products..offset(self.relation.products.len())).map(|product| WitnessProduct {
+                product,
+                ..WitnessProduct::default()
+            }),
+        );
+        self.relation.witness_polys.push(WitnessPoly {
+            equation,
+            products: start..offset(self.relation.witness_products.len()),
+        });
         Ok(var)
     }
 
@@ -1246,17 +1551,25 @@ impl Compiler {
         let linear = self.store_terms(poly.linear);
         self.relation.equations.push(Equation { constant, linear });
         for factors in poly.products {
-            let factors = FactoredProduct {
-                left: self.store_terms(factors.left),
-                right: self.store_terms(factors.right),
-                extra: factors
-                    .extra
-                    .into_iter()
-                    .map(|form| self.store_terms(form))
-                    .collect(),
-                coefficient: self.intern_coefficient(factors.coefficient),
-            };
-            self.relation.products.push(Product { equation, factors });
+            self.product_degrees.push(offset(factors.len()));
+            self.relation
+                .factor_bounds
+                .push(offset(self.relation.terms.len()));
+            let FactoredProduct {
+                left,
+                right,
+                extra,
+                coefficient,
+            } = factors;
+            for form in [left, right].into_iter().chain(extra) {
+                let end = self.store_terms(form).end;
+                self.relation.factor_bounds.push(end);
+            }
+            let coefficient = self.intern_coefficient(coefficient);
+            self.relation.products.push(Product {
+                equation: offset(equation),
+                coefficient,
+            });
         }
         Ok(())
     }
@@ -1265,7 +1578,7 @@ impl Compiler {
         let coefficients = &mut self.relation.coefficients;
         if coefficients.is_empty() {
             for (index, special) in Coefficient::special() {
-                assert_eq!(index.0, coefficients.len());
+                assert_eq!(index.0 as usize, coefficients.len());
                 self.coefficient_indices.insert(special.to_repr(), index);
                 coefficients.push(special);
             }
@@ -1274,20 +1587,20 @@ impl Compiler {
             .coefficient_indices
             .entry(value.to_repr())
             .or_insert_with(|| {
-                let index = Coefficient(coefficients.len());
+                let index = Coefficient(offset(coefficients.len()));
                 coefficients.push(value);
                 index
             })
     }
 
-    fn store_terms(&mut self, form: LinearForm) -> Range<usize> {
-        let start = self.relation.terms.len();
+    fn store_terms(&mut self, form: LinearForm) -> Span {
+        let start = offset(self.relation.terms.len());
         self.relation.terms.reserve(form.len());
         for (var, value) in form {
             let coefficient = self.intern_coefficient(value);
             self.relation.terms.push((var, coefficient));
         }
-        start..self.relation.terms.len()
+        start..offset(self.relation.terms.len())
     }
 
     fn lookup_inputs(&mut self, row: Vec<Expr>, widths: &[u8]) -> Result<Vec<Value>, &'static str> {
@@ -1421,12 +1734,13 @@ impl Compiler {
                 }
                 let index = u32::try_from(self.relation.witness_selections.len())
                     .map_err(|_| "too many witness selections")?;
+                let first = selectors[0];
                 self.relation.witness_selections.push(SelectionWitness {
                     inputs,
                     table: table_index,
                     selectors,
                 });
-                self.relation.steps.push(Step::Select(index));
+                self.step(Step::Select(index), first)?;
                 queried = true;
             }
         }
@@ -1536,14 +1850,14 @@ mod tests {
         for &(equation, cell) in &relation.public {
             equations[equation] -= relation.public_cell(instance, cell);
         }
-        for product in &relation.products {
-            equations[product.equation] += product.factors.forms().fold(
-                relation.coefficient(product.factors.coefficient),
-                |value, form| value * linear_value(relation.terms(form), values),
-            );
+        for (product, factors) in relation.product_runs().flat_map(|run| run.iter()) {
+            equations[product.equation as usize] += factors
+                .fold(relation.coefficient(product.coefficient), |value, form| {
+                    value * linear_value(relation.terms(&form), values)
+                });
         }
         for product in &relation.bit_products {
-            equations[product.equation] += values[product.left as usize]
+            equations[product.equation as usize] += values[product.left as usize]
                 * values[product.right as usize]
                 - values[product.output as usize];
         }
@@ -1582,6 +1896,8 @@ mod tests {
             views: BTreeMap::new(),
             materialized: BTreeMap::new(),
             coefficient_indices: HashMap::new(),
+            step_slots: Vec::new(),
+            product_degrees: Vec::new(),
             packed_public: Vec::new(),
             relation,
         }
@@ -1597,7 +1913,7 @@ mod tests {
         let terms = compiler.store_terms((0..).zip(coefficients).collect());
         let relation = &compiler.relation;
         for weight in [Fp::ZERO, Fp::ONE, -Fp::from(11)] {
-            for &(slot, index) in &relation.terms[terms.clone()] {
+            for &(slot, index) in &relation.terms[span(&terms)] {
                 assert_eq!(
                     relation.scaled_coefficient(index, weight),
                     weight * coefficients[slot as usize]
@@ -1883,6 +2199,8 @@ mod tests {
                 compiler.read(Atom::Cell(cell)).unwrap()
             });
             compiler.split_lookup(kind, &rows, vec![inputs]).unwrap();
+            // The relation had no products, so this groups the lookup's.
+            compiler.order_products();
             let relation = &compiler.relation;
             let accepts = |row: [Fp; 4]| {
                 relation
@@ -1950,13 +2268,13 @@ mod tests {
         let bindings = vec![(0, width, Atom::Cell(0)), (width, width, Atom::Cell(1))];
         compiler.bind_separated_binary(bindings, 128).unwrap();
         let first = compiler.sources[0].unwrap();
-        let start = compiler.relation.slots[first as usize].bit;
+        let start = compiler.relation.slots[first as usize].bit();
         for i in 0..width {
             let Value::Var(view) = compiler.bit(Value::Var(first), i) else {
                 unreachable!("a cell bit is a variable");
             };
             assert_eq!(
-                compiler.relation.slots[view as usize].bit,
+                compiler.relation.slots[view as usize].bit(),
                 start + i,
                 "bit {i}"
             );
@@ -2251,7 +2569,7 @@ mod tests {
         assert!(relation.factored);
         // Unbounded distribution emitted 32,767 products for the first gate.
         assert!(relation.products.len() < 256);
-        assert!(relation.products.iter().all(|term| term.factors.len() <= 8));
+        assert!(relation.product_runs().all(|run| run.degree <= 8));
         let witness = |value, index| {
             relation
                 .witness_from_advice(
@@ -2272,13 +2590,10 @@ mod tests {
 
         // Check the equation defining a materialized intermediate directly.
         let intermediate = relation
-            .steps
-            .iter()
-            .find_map(|step| match step {
-                Step::Evaluate(var, _)
-                    if relation.slots[*var as usize].width == Fp::NUM_BITS as usize =>
-                {
-                    Some(*var as usize)
+            .steps_with_slots()
+            .find_map(|(var, step)| match step {
+                Step::Evaluate(_) if relation.slots[var].width() == Fp::NUM_BITS as usize => {
+                    Some(var)
                 }
                 _ => None,
             })
@@ -2585,14 +2900,13 @@ mod tests {
         )
         .unwrap();
         let word = relation
-            .steps
-            .iter()
-            .find_map(|step| match step {
-                Step::Read(var, cell) if *cell as usize == 2 * data.rows => Some(*var),
+            .steps_with_slots()
+            .find_map(|(var, step)| match step {
+                Step::Read(cell) if cell as usize == 2 * data.rows => Some(var),
                 _ => None,
             })
             .unwrap();
-        assert_eq!(relation.slots[word as usize].width, 8);
+        assert_eq!(relation.slots[word].width(), 8);
         let mut advice = vec![vec![Fp::ZERO; data.rows]; 3];
         advice[0][0] = Fp::from(15);
         advice[1][0] = Fp::from(15);
@@ -2775,10 +3089,9 @@ mod tests {
             panic!("a binding to a cell");
         };
         let cell_var = relation
-            .steps
-            .iter()
-            .find_map(|step| match step {
-                Step::Read(var, 0) => Some(*var),
+            .steps_with_slots()
+            .find_map(|(var, step)| match step {
+                Step::Read(0) => Some(var),
                 _ => None,
             })
             .unwrap();
@@ -2823,17 +3136,16 @@ mod tests {
             for (word, limb) in cell.words().zip(alias) {
                 packed.write(word, limb).unwrap();
             }
-            for step in &relation.steps {
+            for (var, step) in relation.steps_with_slots() {
                 match step {
-                    Step::Packed(var) => {
-                        values[*var as usize] = relation.slots[*var as usize].read(&packed);
+                    Step::Packed => {
+                        values[var] = relation.slots[var].read(&packed);
                     }
-                    Step::Evaluate(var, poly) => {
-                        let value = relation.witness_polys[*poly as usize].evaluate(&values);
-                        values[*var as usize] = value;
-                        relation.slots[*var as usize]
-                            .write(&mut packed, value)
-                            .unwrap();
+                    Step::Evaluate(poly) => {
+                        let poly = &relation.witness_polys[poly as usize];
+                        let value = relation.solve(poly, var as Var, &values);
+                        values[var] = value;
+                        relation.slots[var].write(&mut packed, value).unwrap();
                     }
                     _ => {}
                 }
@@ -2847,9 +3159,9 @@ mod tests {
                     .zip(&values)
                     .all(|(slot, &value)| slot.read(&packed) == value)
             );
-            assert_eq!(values[cell_var as usize], value);
+            assert_eq!(values[cell_var], value);
             assert!((0..width).all(|i| {
-                packed.bit(placement.address(binding.start + i)) == packed.bit(cell.bit + i)
+                packed.bit(placement.address(binding.start + i)) == packed.bit(cell.bit() + i)
             }));
             // Only the last equation, the canonical check's final comparison, fails.
             assert_eq!(

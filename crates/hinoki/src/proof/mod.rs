@@ -227,7 +227,7 @@ impl HinokiKey {
             relation.add_scaled_terms(&mut words, &equation.linear, weight);
         }
         for product in &relation.bit_products {
-            words[product.output as usize] -= equations[product.equation];
+            words[product.output as usize] -= equations[product.equation as usize];
         }
         for &(equation, cell) in &relation.public {
             constant -= equations[equation] * relation.public_cell(instance, cell);
