@@ -275,3 +275,40 @@ impl Transaction {
 mod authorization;
 #[cfg(feature = "recovery-transaction")]
 pub use authorization::ProvingError;
+
+/// Regtest relay policy for the standalone variant with one 1,600-byte
+/// payload per pair. The proof encoding varies with prover randomness. Quote
+/// before proving and charge padding, payment and change at the same rate.
+///
+/// Ten local proof runs per shape produced roughly 74–75 and 94–96 kB
+/// transactions. Round up to 80 and 100 kB at 500 bytes per action. These
+/// are policy weights, not consensus size caps. Recalibrate if the proof or
+/// payload format changes.
+pub const fn logical_actions(pairs: usize) -> Option<u32> {
+    match pairs {
+        2 => Some(160),
+        5 => Some(200),
+        _ => None,
+    }
+}
+
+/// Minimum relay fee quoted before selecting notes or generating a proof.
+/// Other transaction formats continue to use their existing fee rules.
+pub fn minimum_fee(pairs: usize) -> Option<Zatoshis> {
+    logical_actions(pairs).map(|actions| Zatoshis::const_from_u64(400 * u64::from(actions)))
+}
+
+#[cfg(test)]
+mod fees {
+    use super::*;
+
+    #[test]
+    fn only_supported_shapes_have_a_quote() {
+        for (pairs, fee) in [(2, 64_000), (5, 80_000)] {
+            assert_eq!(minimum_fee(pairs), Some(Zatoshis::const_from_u64(fee)));
+        }
+        for pairs in [0, 1, 3, 4, 6, usize::MAX] {
+            assert_eq!(minimum_fee(pairs), None);
+        }
+    }
+}

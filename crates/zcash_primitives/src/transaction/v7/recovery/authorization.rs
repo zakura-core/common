@@ -130,7 +130,7 @@ mod tests {
         let rho = Rho::from_bytes(&[1; 32]).unwrap();
         let note = Note::from_parts(
             sender.address(d, Scope::External),
-            NoteValue::from_raw(10000),
+            NoteValue::from_raw(100_000),
             rho,
             RandomSeed::from_bytes([9; 32], &rho).unwrap(),
             NoteVersion::V3,
@@ -152,7 +152,7 @@ mod tests {
             ),
             1 => (
                 sender.address(d, Scope::Internal),
-                NoteValue::from_raw(3200),
+                NoteValue::from_raw(94_000 - u64::from(super::super::minimum_fee(N).unwrap())),
             ),
             _ => (sender.address(d, Scope::Internal), NoteValue::from_raw(0)),
         });
@@ -168,7 +168,7 @@ mod tests {
             &key,
             &witness,
             header,
-            Zatoshis::const_from_u64(800),
+            super::super::minimum_fee(N).unwrap(),
             None,
             [[0; 512]; N],
             &mut rng,
