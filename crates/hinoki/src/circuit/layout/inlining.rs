@@ -147,18 +147,28 @@ impl Expr {
     }
 }
 
-// The gates that read each cell.
-type Users = CellMap<BTreeSet<usize>>;
+// The gates that read each cell, in order. A cell has few readers, so a
+// sorted vector serves better than a tree for each.
+type Users = CellMap<Vec<usize>>;
 
 fn register(users: &mut Users, row: usize, gate: &Expr) {
     gate.visit_cells(&mut |cell| {
-        users.entry(cell).or_default().insert(row);
+        let rows = users.entry(cell).or_default();
+        // Rows mostly arrive in order.
+        if rows.last().is_none_or(|&last| last < row) {
+            rows.push(row);
+        } else if let Err(at) = rows.binary_search(&row) {
+            rows.insert(at, row);
+        }
     });
 }
 
 fn unregister(users: &mut Users, row: usize, gate: &Expr) {
     gate.visit_cells(&mut |cell| {
-        users.get_mut(&cell).unwrap().remove(&row);
+        let rows = users.get_mut(&cell).unwrap();
+        if let Ok(at) = rows.binary_search(&row) {
+            rows.remove(at);
+        }
     });
 }
 
