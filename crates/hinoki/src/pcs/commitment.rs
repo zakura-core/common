@@ -14,6 +14,13 @@ use crate::{
     multicore::prelude::*,
 };
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+use crate::transcript::blake2s_neon as neon;
+
 pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
 /// Salts and secret seeds retain their original width.
 pub(super) type Seed = [u8; blake2s_simd::OUTBYTES];
@@ -405,11 +412,14 @@ fn tree_domain(personal: &[u8; blake2s_simd::PERSONALBYTES]) -> blake2s_simd::St
     blake2s_simd::Params::new().personal(personal).to_state()
 }
 
-static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiN1"));
+const NODE_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiN1";
+const SALTED_LEAF_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiA1";
+
+static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(NODE_PERSONAL));
 #[cfg(test)]
 static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiL1"));
 static SALTED_LEAF_HASHER: LazyLock<blake2s_simd::State> =
-    LazyLock::new(|| tree_domain(b"HinokiA1"));
+    LazyLock::new(|| tree_domain(SALTED_LEAF_PERSONAL));
 
 #[cfg(test)]
 fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
@@ -417,6 +427,26 @@ fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
 }
 
 fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if leaves.len() >= neon::BATCH_SIZE {
+        match lanes {
+            8 => {
+                return hash_salted_leaves_neon::<8, { padded_leaf_bytes(8) }>(
+                    codeword, salts, leaves,
+                );
+            }
+            16 => {
+                return hash_salted_leaves_neon::<16, { padded_leaf_bytes(16) }>(
+                    codeword, salts, leaves,
+                );
+            }
+            _ => (),
+        }
+    }
     codeword
         .par_chunks_exact(lanes)
         .zip(salts)
@@ -424,7 +454,86 @@ fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut
         .for_each(|((row, salt), leaf)| *leaf = hash_salted_leaf(row, salt));
 }
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+const fn padded_leaf_bytes(lanes: usize) -> usize {
+    (size_of::<Seed>() + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+fn hash_salted_leaves_neon<const LANES: usize, const PADDED: usize>(
+    codeword: &[F],
+    salts: &[Seed],
+    leaves: &mut [Hash],
+) {
+    let (rows, row_tail) = codeword
+        .as_chunks::<LANES>()
+        .0
+        .as_chunks::<{ neon::BATCH_SIZE }>();
+    let (salts, salt_tail) = salts.as_chunks::<{ neon::BATCH_SIZE }>();
+    let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ neon::BATCH_SIZE }>();
+    leaves
+        .into_par_iter()
+        .zip(rows)
+        .zip(salts)
+        .for_each(|((out, rows), salts)| {
+            let input: [[u8; PADDED]; neon::BATCH_SIZE] = core::array::from_fn(|i| {
+                let mut bytes = [0; PADDED];
+                bytes[..size_of::<Seed>()].copy_from_slice(&salts[i]);
+                for (&field, dst) in rows[i]
+                    .iter()
+                    .zip(bytes[size_of::<Seed>()..].as_chunks_mut::<16>().0)
+                {
+                    *dst = field.to_bytes();
+                }
+                bytes
+            });
+            neon::hash_padded(
+                &input,
+                size_of::<Seed>() + LANES * size_of::<F>(),
+                SALTED_LEAF_PERSONAL,
+                out,
+            );
+        });
+    for ((leaf, row), salt) in leaf_tail.iter_mut().zip(row_tail).zip(salt_tail) {
+        *leaf = hash_salted_leaf(row, salt);
+    }
+}
+
 fn hash_parents(children: &[Hash]) -> Vec<Hash> {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if children.len() >= 2 * neon::BATCH_SIZE {
+        use blake2s_simd::BLOCKBYTES;
+
+        let mut parents = vec![[0; size_of::<Hash>()]; children.len() / 2];
+        let (parents_batch, parents_tail) = parents.as_chunks_mut::<{ neon::BATCH_SIZE }>();
+        let (children_batch, children_tail) = children.as_chunks::<{ 2 * neon::BATCH_SIZE }>();
+        parents_batch
+            .into_par_iter()
+            .zip(children_batch)
+            .for_each(|(out, children)| {
+                let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
+                neon::hash_padded(blocks.try_into().unwrap(), BLOCKBYTES, NODE_PERSONAL, out);
+            });
+        for (parent, pair) in parents_tail
+            .iter_mut()
+            .zip(children_tail.as_chunks::<2>().0)
+        {
+            *parent = hash_node(&pair[0], &pair[1]);
+        }
+        return parents;
+    }
     children
         .par_chunks_exact(2)
         .map(|pair| hash_node(&pair[0], &pair[1]))
@@ -751,6 +860,51 @@ mod tests {
                 112, 149, 244, 49, 108, 187, 37, 56, 11, 69, 169, 223, 88, 81
             ]
         );
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    #[test]
+    fn neon_parent_batches_match_individual_hashes() {
+        let children: [Hash; 65] =
+            core::array::from_fn(|i| core::array::from_fn(|j| (i * 37 + j * 71 + i * j) as u8));
+        for n in 0..=children.len() {
+            let expected: Vec<_> = children[..n]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| hash_node(&pair[0], &pair[1]))
+                .collect();
+            assert_eq!(hash_parents(&children[..n]), expected);
+        }
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    #[test]
+    fn neon_salted_leaf_batches_match_individual_hashes() {
+        for lanes in [8, 16] {
+            for count in 0..=17 {
+                let codeword: Vec<_> = (0..count * lanes)
+                    .map(|i| F::from_bits((i as u128 + 71) * 193))
+                    .collect();
+                let salts: Vec<_> = (0..count).map(|i| [i as u8; size_of::<Seed>()]).collect();
+                let expected: Vec<_> = codeword
+                    .chunks_exact(lanes)
+                    .zip(&salts)
+                    .map(|(row, salt)| hash_salted_leaf(row, salt))
+                    .collect();
+                let mut actual = vec![[0; size_of::<Hash>()]; count];
+                hash_salted_leaves(&codeword, &salts, lanes, &mut actual);
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     #[test]
