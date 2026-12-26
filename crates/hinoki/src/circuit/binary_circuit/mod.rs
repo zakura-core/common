@@ -13,7 +13,7 @@ use ff::PrimeField;
 use pasta_curves::Fp;
 
 use super::layout::CellAddress;
-use crate::transcript::BufferedHasher;
+use crate::transcript::ChunkedSection;
 
 mod evaluation;
 pub(crate) use evaluation::Bits;
@@ -235,53 +235,6 @@ impl AffineBuilder {
     }
 }
 
-/// Append a form as the digest reads it, with each wire's kind if `tagged`.
-fn encode_form(
-    out: &mut Vec<u8>,
-    tagged: bool,
-    constant: bool,
-    wires: impl ExactSizeIterator<Item = Wire>,
-) {
-    out.push(u8::from(constant));
-    out.extend_from_slice(&(wires.len() as u64).to_le_bytes());
-    for wire in wires {
-        let (tag, index) = match wire {
-            Wire::Witness(slot) => (0, slot),
-            Wire::Derived(index) => (1, index),
-        };
-        if tagged {
-            out.push(tag);
-        }
-        out.extend_from_slice(&index.to_le_bytes());
-    }
-}
-
-/// The bytes of one chunk of what a compact digest hashes in chunks.
-pub(crate) const DIGEST_CHUNK: usize = 1 << 20;
-
-/// The length of `bytes` and the digest of each chunk of them, in order. The
-/// length fixes the number of chunks and the size of the last one, so two
-/// byte strings give the same result only if every chunk has the same
-/// digest.
-pub(crate) fn chunk_digests(bytes: &[u8]) -> Vec<u8> {
-    let digest = |chunk: &[u8]| {
-        let mut hash = crate::suite::domain("zcash/hinoki/binary-circuit/digest-chunk/v1");
-        hash.update(chunk);
-        *hash.finalize().as_array()
-    };
-    #[cfg(feature = "multicore")]
-    let digests: Vec<[u8; 32]> = {
-        use crate::multicore::prelude::*;
-        bytes.par_chunks(DIGEST_CHUNK).map(digest).collect()
-    };
-    #[cfg(not(feature = "multicore"))]
-    let digests: Vec<[u8; 32]> = bytes.chunks(DIGEST_CHUNK).map(digest).collect();
-    let mut out = Vec::with_capacity(8 + 32 * digests.len());
-    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-    out.extend(digests.iter().flatten());
-    out
-}
-
 /// Append `value` in seven-bit groups, least significant first, with the high
 /// bit set on every byte but the last. Each value has one encoding.
 fn encode_number(out: &mut Vec<u8>, mut value: u64) {
@@ -292,10 +245,9 @@ fn encode_number(out: &mut Vec<u8>, mut value: u64) {
     out.push(value as u8);
 }
 
-/// Append a form as a compact digest reads it. One number holds the count of
-/// wires and, in its lowest bit, the constant. The wires follow as in
-/// [`encode_form`].
-fn encode_form_compact(
+/// Append a form as the digest reads it, with each wire's kind if `tagged`.
+/// One number holds the count of wires and, in its lowest bit, the constant.
+fn encode_form(
     out: &mut Vec<u8>,
     tagged: bool,
     constant: bool,
@@ -1063,38 +1015,29 @@ impl BinaryCircuit {
             })
     }
 
-    /// Whether the key digest holds this circuit in its compact form. See
-    /// [`BinaryCircuitBuilder::with_compact_digest`].
-    pub(crate) fn compact_digest(&self) -> bool {
-        #[cfg(feature = "std")]
-        if let Some(plan) = self.projection.as_ref() {
-            return plan.compact_digest;
-        }
-        false
-    }
-
     pub(crate) fn absorb(&self, hash: &mut blake2s_simd::State) {
         let hash = &mut crate::transcript::BufferedHasher::new(hash);
         #[cfg(feature = "std")]
         if let Some(plan) = self.projection.as_ref() {
-            if plan.compact_digest {
-                hash.update(b"hinoki-compact-circuit-digest-v2");
-            }
             plan.absorb_alignment(hash);
         }
         let temporaries = self.temporary_count();
         if temporaries != 0 {
-            hash.update(b"layered-products-v1");
+            hash.update(b"layered-products-v3");
             hash.update(&(temporaries as u64).to_le_bytes());
-            self.absorb_temporaries(hash);
+            let mut section = ChunkedSection::new(hash);
+            self.absorb_temporaries(&mut section);
+            section.finish();
         }
         let derived = self.derived_count();
         if derived != 0 {
-            hash.update(b"bitz-binary-circuit-v2");
+            hash.update(b"bitz-binary-circuit-v6");
             hash.update(&(derived as u64).to_le_bytes());
-            self.absorb_derived(hash);
+            let mut section = ChunkedSection::new(hash);
+            self.absorb_derived(&mut section);
+            section.finish();
         } else {
-            hash.update(b"bitz-binary-circuit-v1");
+            hash.update(b"bitz-binary-circuit-v5");
         }
         hash.update(&(self.bits as u64).to_le_bytes());
         hash.update(&(self.inputs.len() as u64).to_le_bytes());
@@ -1102,7 +1045,9 @@ impl BinaryCircuit {
             hash.update(&slot.to_le_bytes());
         }
         hash.update(&(self.gate_count() as u64).to_le_bytes());
-        self.absorb_gates(hash);
+        let mut section = ChunkedSection::new(hash);
+        self.absorb_gates(&mut section);
+        section.finish();
         if !self.additions.is_empty() {
             hash.update(b"bitz-word-additions-v1");
             hash.update(&(self.additions.len() as u64).to_le_bytes());
@@ -1124,12 +1069,12 @@ impl BinaryCircuit {
         encode_form(out, tagged, affine.constant(), self.wires(affine));
     }
 
-    // Each section is encoded in blocks on the pool and hashed in order, so
-    // the digest is that of one pass over the same bytes.
+    // Each section is encoded in blocks on the pool and hashed in chunks,
+    // which do not depend on the blocks. See `ChunkedSection`.
     const DIGEST_BLOCK: usize = 4096;
 
     /// Hash the factors of the temporary products.
-    fn absorb_temporaries(&self, hash: &mut BufferedHasher<'_>) {
+    fn absorb_temporaries(&self, hash: &mut ChunkedSection<'_, '_>) {
         #[cfg(feature = "std")]
         if let Some(plan) = &self.projection {
             return plan.absorb_temporaries(hash);
@@ -1142,12 +1087,12 @@ impl BinaryCircuit {
                     self.encode_affine(&mut out, factor);
                 }
             }
-            hash.update_block(&out);
+            hash.update(&[out]);
         }
     }
 
     /// Hash the forms of the derived wires.
-    fn absorb_derived(&self, hash: &mut BufferedHasher<'_>) {
+    fn absorb_derived(&self, hash: &mut ChunkedSection<'_, '_>) {
         #[cfg(feature = "std")]
         if let Some(plan) = &self.projection {
             return plan.absorb_derived(hash);
@@ -1161,14 +1106,12 @@ impl BinaryCircuit {
                 }
                 out
             });
-            for block in blocks {
-                hash.update_block(&block);
-            }
+            hash.update(&blocks);
         }
     }
 
     /// Hash the gates, each with the number of derived wires before it.
-    fn absorb_gates(&self, hash: &mut BufferedHasher<'_>) {
+    fn absorb_gates(&self, hash: &mut ChunkedSection<'_, '_>) {
         #[cfg(feature = "std")]
         if let Some(plan) = &self.projection {
             return plan.absorb_gates(hash);
@@ -1188,7 +1131,7 @@ impl BinaryCircuit {
                 for &(gate, factors, through) in gates {
                     out.extend_from_slice(&gate.output.to_le_bytes());
                     if has_derived {
-                        out.extend_from_slice(&(through as u64).to_le_bytes());
+                        encode_number(&mut out, through as u64);
                     }
                     self.encode_affine(&mut out, &gate.linear);
                     out.push(u8::from(factors.is_some()));
@@ -1198,9 +1141,7 @@ impl BinaryCircuit {
                 }
                 out
             });
-            for block in blocks {
-                hash.update_block(&block);
-            }
+            hash.update(&blocks);
         }
     }
 
@@ -1300,7 +1241,6 @@ pub struct BinaryCircuitBuilder {
     nested: bool,
     alignment: Alignment,
     fold_constants: bool,
-    compact_digest: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
     // How often `word_operands` was read.
@@ -1347,28 +1287,6 @@ impl BinaryCircuitBuilder {
     /// [`Self::with_aligned_projection`].
     pub fn require_aligned_projection(mut self) -> Self {
         self.alignment = Alignment::Required;
-        self
-    }
-
-    /// Hash the circuit into the key digest in a compact form.
-    ///
-    /// The digest of a key is one hash over every gate of its binary
-    /// circuit, and takes most of the time to build a large key. The
-    /// default form writes the number of wires of each form, and the number
-    /// of derived wires before each gate, in eight bytes. With this option
-    /// they take one to four bytes, which makes the hashed description about
-    /// a quarter shorter. Each block's part of the description is also
-    /// hashed in chunks of a megabyte on all workers, and the digest absorbs
-    /// the length of that part and the digest of each chunk in its place. It
-    /// commits to the same gates.
-    ///
-    /// This changes the digest of the circuit, and so of every key made
-    /// from it, and proofs for one digest do not verify under the other. It
-    /// has an effect only for a circuit that is kept as blocks: one with a
-    /// projection boundary and without temporary products outside an
-    /// aligned layout.
-    pub fn with_compact_digest(mut self) -> Self {
-        self.compact_digest = true;
         self
     }
 
@@ -1836,7 +1754,6 @@ impl BinaryCircuitBuilder {
             .flatten();
         self.end_block()?;
         let mut plan = self.blocks.finish();
-        plan.compact_digest = self.compact_digest;
         if self.alignment != Alignment::Off && !self.nested {
             plan.align();
             #[cfg(feature = "parallel-projection")]
@@ -2267,56 +2184,16 @@ mod tests {
         // A form's count and constant share a number, and its wires follow.
         let wires = [Wire::Witness(7), Wire::Derived(9)];
         let mut out = Vec::new();
-        encode_form_compact(&mut out, true, true, wires.into_iter());
+        encode_form(&mut out, true, true, wires.into_iter());
         assert_eq!(out, [5, 0, 7, 0, 0, 0, 1, 9, 0, 0, 0]);
     }
 
     #[test]
-    fn chunk_digests_bind_the_length_and_every_chunk() {
-        let bytes: Vec<u8> = (0..2 * DIGEST_CHUNK + 5)
-            .map(|i| (i * 31 + i / 251) as u8)
-            .collect();
-        let chunks = |out: &[u8]| out[8..].as_chunks::<32>().0.to_vec();
-        let mut seen = std::collections::BTreeSet::new();
-        for len in [
-            0,
-            1,
-            DIGEST_CHUNK - 1,
-            DIGEST_CHUNK,
-            DIGEST_CHUNK + 1,
-            2 * DIGEST_CHUNK,
-            bytes.len(),
-        ] {
-            let out = chunk_digests(&bytes[..len]);
-            assert_eq!(out[..8], (len as u64).to_le_bytes());
-            assert_eq!(chunks(&out).len(), len.div_ceil(DIGEST_CHUNK));
-            assert!(seen.insert(out), "length {len}");
-        }
-        // A changed byte changes the digest of its chunk and of no other.
-        let whole = chunks(&chunk_digests(&bytes));
-        for at in [0, DIGEST_CHUNK - 1, DIGEST_CHUNK, 2 * DIGEST_CHUNK + 4] {
-            let mut changed = bytes.clone();
-            changed[at] ^= 1;
-            let changed = chunks(&chunk_digests(&changed));
-            let differing: Vec<_> = (0..3).filter(|&i| changed[i] != whole[i]).collect();
-            assert_eq!(differing, [at / DIGEST_CHUNK], "byte {at}");
-        }
-        // Builds with and without `multicore` have to agree on the value.
-        assert_eq!(
-            chunk_digests(b"hinoki")[8..16],
-            [34, 43, 71, 207, 243, 148, 55, 118]
-        );
-    }
-
-    #[test]
-    fn a_compact_digest_commits_to_the_same_gates_under_another_value() {
+    fn the_digest_changes_with_one_gate_and_not_with_how_a_circuit_is_kept() {
         // A chain of products with derived wires in four blocks, or in none.
         // `flip` changes a constant in one gate.
-        let digest = |compact: bool, flip: bool, blocks: bool| {
+        let digest = |flip: bool, blocks: bool| {
             let mut b = BinaryCircuitBuilder::new();
-            if compact {
-                b = b.with_compact_digest();
-            }
             let mut x = b.input().unwrap();
             let y = b.input().unwrap();
             for i in 0..200 {
@@ -2332,15 +2209,11 @@ mod tests {
             b.build().unwrap().absorb(&mut hash);
             (hash.finalize(), hash.count())
         };
-        let [plain, compact] = [false, true].map(|compact| digest(compact, false, true));
-        assert_ne!(plain.0, compact.0);
-        assert_eq!(compact, digest(true, false, true));
-        assert_ne!(compact.0, digest(true, true, true).0);
-        assert_ne!(plain.0, digest(false, true, true).0);
-        // The compact form is the shorter one.
-        assert!(4 * compact.1 < 3 * plain.1, "{} of {}", compact.1, plain.1);
-        // A circuit that is not kept as blocks has one digest.
-        assert_eq!(digest(true, false, false), digest(false, false, false));
+        let kept_as_blocks = digest(false, true);
+        assert_eq!(kept_as_blocks, digest(false, false));
+        assert_ne!(kept_as_blocks.0, digest(true, true).0);
+        // A gate with its derived wire took 74 bytes with eight-byte counts.
+        assert!(kept_as_blocks.1 < 200 * 40, "{}", kept_as_blocks.1);
     }
 
     #[test]
