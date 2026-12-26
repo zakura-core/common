@@ -12,8 +12,10 @@ mod sapling_recovery;
 
 #[cfg(feature = "recovery-circuit")]
 pub use ironwood_join_split::{
-    BonsaiAuthorization, Instance as JoinSplitInstance, JoinSplitKey, JoinSplitVerifier,
-    JoinSplitWitness, LegacyLeaf, RecoveryAnchor, RecoveryBenchmarkFixture, RecoveryPath,
+    BonsaiAuthorization, Instance as JoinSplitInstance, JoinSplitKey, JoinSplitRecoveryInput,
+    JoinSplitRecoveryKey, JoinSplitRecoveryProof, JoinSplitRecoveryStatement,
+    JoinSplitRecoveryWitness, JoinSplitRecoveryWitnessError, JoinSplitVerifier, JoinSplitWitness,
+    LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryBenchmarkFixture, RecoveryPath,
     RecoveryTree,
 };
 #[cfg(feature = "recovery-circuit")]

@@ -27,6 +27,7 @@ use super::{
 };
 
 mod fixtures;
+mod recovery;
 mod roots;
 pub(crate) mod wallet;
 
