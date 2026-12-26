@@ -3915,6 +3915,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-recovery-primitives"
+version = "8.0.0-alpha.7"
+dependencies = [
+ "blake2s_simd",
+ "thiserror",
+]
+
+[[package]]
 name = "zakura-reddsa"
 version = "8.0.0-alpha.7"
 dependencies = [
