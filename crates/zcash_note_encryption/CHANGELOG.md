@@ -10,6 +10,15 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.7] - 2026-12-26
+
+### Added
+
+- Added `NoteEncryption::encrypt_outgoing_plaintext_with_ock`, for outputs whose
+  outgoing cipher key does not come from `Domain::derive_ock`. Callers must use a
+  separate key for each output because the nonce is fixed
+  ([#1039](https://github.com/zakura-core/common/pull/1039)).
+
 ## [4.0.0] - 2026-10-20
 
 ### Changed
