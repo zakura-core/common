@@ -453,9 +453,15 @@ fn compress<const W: usize>(
     let inputs = [&block[..words], &h[..], &state[..]].map(<[Word<W>]>::as_flattened);
     let mut next = array::from_fn(|_| constant_word(0));
     let outputs = next.as_flattened_mut();
-    if matches!(layout, CompressionLayout::Standard) {
+    let standard = matches!(layout, CompressionLayout::Standard);
+    if standard && !circuit.compression_blocks() {
         mix_and_feed_forward::<W>(circuit, &parameters, &inputs, outputs)?;
     } else {
+        if standard {
+            // What came before, such as the inputs of the hash, is not part
+            // of the block that repeats.
+            circuit.projection_boundary();
+        }
         circuit.repeated_block(&parameters, &inputs, outputs, mix_and_feed_forward::<W>)?;
     }
     *h = next;
@@ -1522,6 +1528,34 @@ mod tests {
         assert!(prefix.hash(&mut builder, &[]).is_err());
         assert!(prefix.hash_aligned(&mut builder, &block[..7]).is_err());
         assert!(prefix.hash(&mut other, &block[8..16]).is_err());
+    }
+
+    #[test]
+    fn compression_blocks_give_the_circuit_of_one_block() {
+        // Three hashes of two compressions each, on inputs of their own.
+        const MESSAGE_BITS: usize = (BLOCK_BYTES + 8) * 8;
+        let build = |blocks: bool| {
+            let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
+            if blocks {
+                builder = builder.with_compression_blocks();
+            }
+            for _ in 0..3 {
+                let message: Vec<_> = (0..MESSAGE_BITS)
+                    .map(|_| builder.input().unwrap())
+                    .collect();
+                hash(&mut builder, b"compression test", &message).unwrap();
+            }
+            builder.build().unwrap()
+        };
+        let [plain, blocks] = [false, true].map(build);
+        assert_eq!(plain.bit_count(), blocks.bit_count());
+        // Every slot has the same value, so the gates are the same ones in
+        // the same order.
+        let inputs: Vec<bool> = (0..3 * MESSAGE_BITS)
+            .map(|i| i % 3 == 0 || i % 7 == 2)
+            .collect();
+        assert_eq!(plain.evaluate(&inputs), blocks.evaluate(&inputs));
+        assert!(plain.evaluate(&inputs).is_ok());
     }
 
     #[test]
