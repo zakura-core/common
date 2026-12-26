@@ -11,6 +11,8 @@ mod compile;
 mod execute;
 mod schedule;
 
+#[cfg(feature = "parallel-projection")]
+pub(super) use aligned::parallel::Tail;
 pub(crate) use aligned::slots::SlotOrder;
 pub(super) use compile::Compiler;
 pub(crate) use execute::ProjectedSlots;
