@@ -19,6 +19,7 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+blake2b_simd = { version = "1", default-features = false }
 # - Logging and metrics
 
 # Dependencies used internally:
