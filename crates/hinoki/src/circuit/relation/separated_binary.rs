@@ -243,14 +243,24 @@ impl SeparatedBinary {
         number(hasher, self.end);
         number(hasher, self.addresses.len);
         // One address for each slot is long enough to hash in chunks.
-        let mut addresses = Vec::with_capacity(4 * self.addresses.len);
-        for slot in 0..self.addresses.len {
-            addresses.extend_from_slice(&(self.address(slot) as u32).to_le_bytes());
-        }
         {
             let mut hash = crate::transcript::BufferedHasher::new(hasher);
             let mut section = crate::transcript::ChunkedSection::new(&mut hash);
-            section.update(&[addresses]);
+            // The addresses are worked out on all workers, some at a time.
+            const PIECE: usize = 1 << 14;
+            let pieces: Vec<usize> = (0..self.addresses.len).step_by(PIECE).collect();
+            for pieces in pieces.chunks(1 << 8) {
+                section.update(&crate::circuit::binary_circuit::encode_blocks(
+                    pieces,
+                    1,
+                    |start| {
+                        let slots = start[0]..self.addresses.len.min(start[0] + PIECE);
+                        slots
+                            .flat_map(|slot| (self.address(slot) as u32).to_le_bytes())
+                            .collect()
+                    },
+                ));
+            }
             section.finish();
         }
         number(hasher, self.bindings.len());
