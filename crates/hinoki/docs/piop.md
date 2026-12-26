@@ -539,7 +539,9 @@ opening.
 Merkle leaves are plain hashes of their rows, and the multiproofs publish the
 hashes of rows that stay closed. Hiding those rows relies on the compact mask
 leaving each one unpredictable given everything else the proof discloses, in
-both trees. That has to be part of the argument below.
+both trees. That has to be part of the argument below. The opening policy
+holds one row of pads back from its count of disclosed values, so that the
+count alone cannot account for the whole mask.
 
 Proving joint hiding of the full transcript with the compact mask remains
 open. The protocol also needs a composed soundness argument. The reductions
