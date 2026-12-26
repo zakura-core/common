@@ -40,7 +40,7 @@ impl Wire {
 }
 
 /// A relative wire offset with its kind in the high bit.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(transparent)]
 struct PackedWireOffset(u32);
 
@@ -1146,12 +1146,69 @@ impl BinaryCircuitBuilder {
         self.fold_constants
     }
 
+    /// Store a form of at most 32 wires whose offsets all pack, which is
+    /// the usual case. The offsets are packed once, into a buffer that
+    /// serves the fingerprint, the comparison with a stored form and the
+    /// stored form itself. `None` for any other form.
+    fn store_packed(&mut self, expression: &AffineBuilder) -> Result<Option<Affine>, &'static str> {
+        use core::hash::Hasher;
+        const SHORT: usize = 32;
+        let count = expression.wires.len();
+        if count > SHORT {
+            return Ok(None);
+        }
+        let mut bases = [u32::MAX; 2];
+        for &wire in expression.wires.iter() {
+            match wire {
+                Wire::Witness(index) => bases[0] = bases[0].min(index),
+                Wire::Derived(index) => bases[1] = bases[1].min(index),
+            }
+        }
+        let mut packed = [PackedWireOffset(0); SHORT];
+        let mut hasher = FormHasher::default();
+        hasher.write_usize(count);
+        for (slot, &wire) in packed.iter_mut().zip(expression.wires.iter()) {
+            let offset = match wire {
+                Wire::Witness(index) => Wire::Witness(index - bases[0]),
+                Wire::Derived(index) => Wire::Derived(index - bases[1]),
+            };
+            let Some(offset) = PackedWireOffset::pack(offset) else {
+                return Ok(None);
+            };
+            hasher.write_u32(offset.0);
+            *slot = offset;
+        }
+        let packed = &packed[..count];
+        // A fingerprint finds a candidate, and the offsets decide.
+        let fingerprint = hasher.finish();
+        let existing = self.shared_forms.get(&fingerprint).copied().filter(|span| {
+            self.circuit.wire_offsets[span.range(&self.circuit.wide_spans)] == *packed
+        });
+        let span = match existing {
+            Some(span) => span,
+            None => {
+                let start = self.circuit.wire_offsets.len();
+                self.circuit.wire_offsets.extend_from_slice(packed);
+                let span = Span::new(start..start + count, false, &mut self.circuit.wide_spans)?;
+                self.shared_forms.entry(fingerprint).or_insert(span);
+                span
+            }
+        };
+        Ok(Some(Affine {
+            span: span.with_constant(expression.constant),
+            bases,
+        }))
+    }
+
     fn store_affine(&mut self, mut expression: AffineBuilder) -> Result<Affine, &'static str> {
         if expression.wires.is_empty() {
             return Ok(Affine {
                 span: Span::new(0..0, expression.constant, &mut self.circuit.wide_spans)?,
                 bases: [0; 2],
             });
+        }
+        if let Some(stored) = self.store_packed(&expression)? {
+            return Ok(stored);
         }
 
         // Reuse an ordered list of offsets across expressions at different indices.
@@ -1175,9 +1232,23 @@ impl BinaryCircuitBuilder {
             .shared_forms
             .get(&fingerprint)
             .filter(|span| {
-                self.circuit
-                    .offsets(span.range(&self.circuit.wide_spans))
-                    .eq(expression.wires.iter().copied())
+                let range = span.range(&self.circuit.wide_spans);
+                // Packing is one-to-one, so equal packed offsets are equal
+                // wires. Only an offset in the side table needs unpacking.
+                let stored = &self.circuit.wire_offsets[range.clone()];
+                let packed = stored.len() == expression.wires.len()
+                    && stored
+                        .iter()
+                        .zip(expression.wires.iter())
+                        .all(|(stored, &wire)| {
+                            PackedWireOffset::pack(wire).is_some_and(|wire| wire.0 == stored.0)
+                        });
+                packed
+                    || (!self.circuit.wide_wire_offsets.is_empty()
+                        && self
+                            .circuit
+                            .offsets(range)
+                            .eq(expression.wires.iter().copied()))
             })
             .copied();
         let span = if let Some(span) = existing {
@@ -1848,6 +1919,49 @@ mod tests {
         let circuit = builder.build().unwrap();
         assert!(circuit.products.is_empty());
         assert_eq!(circuit.evaluate(&[]).unwrap(), [true]);
+    }
+
+    #[test]
+    fn a_form_reuses_the_stored_wires_of_an_equal_form() {
+        let mut b = BinaryCircuitBuilder::new();
+        let mut store = |wires: &[Wire]| {
+            let form = AffineBuilder {
+                constant: false,
+                wires: FromIterator::from_iter(wires.iter().copied()),
+            };
+            let stored = b.store_affine(form).unwrap();
+            (stored.span, b.circuit.wire_offsets.len())
+        };
+        // An offset this large does not pack and goes to the side table.
+        let far = PackedWireOffset::DERIVED + 7;
+        let near = [Wire::Witness(3), Wire::Derived(9), Wire::Witness(5)];
+        let moved = [Wire::Witness(13), Wire::Derived(10), Wire::Witness(15)];
+        let reordered = [Wire::Witness(3), Wire::Witness(5), Wire::Derived(9)];
+        let wide = [Wire::Witness(3), Wire::Witness(3 + far), Wire::Derived(9)];
+        let wide_moved = [Wire::Witness(4), Wire::Witness(4 + far), Wire::Derived(2)];
+        let wider = [Wire::Witness(3), Wire::Witness(4 + far), Wire::Derived(9)];
+
+        let (first, len) = store(&near);
+        // The same wires at the same distances from the first of each kind.
+        assert_eq!(store(&moved), (first, len));
+        let (second, len) = store(&reordered);
+        assert_ne!(second, first);
+        // A form with a wide offset is found again as well, and one that
+        // differs only in that offset is not taken for it.
+        let (third, len_wide) = store(&wide);
+        assert!(third != first && third != second && len_wide > len);
+        assert_eq!(store(&wide_moved), (third, len_wide));
+        assert_eq!(store(&wide), (third, len_wide));
+        let (fourth, len) = store(&wider);
+        assert!(fourth != third && len > len_wide);
+        assert_eq!(store(&near), (first, len));
+        // A form too long for the packed buffer takes the other path, and
+        // is found again there too.
+        let long: Vec<_> = (0..40).map(|i| Wire::Witness(3 * i + 1)).collect();
+        let long_moved: Vec<_> = (0..40).map(|i| Wire::Witness(3 * i + 8)).collect();
+        let (fifth, len) = store(&long);
+        assert!(fifth != first && fifth != fourth);
+        assert_eq!(store(&long_moved), (fifth, len));
     }
 
     #[test]
