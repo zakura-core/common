@@ -109,12 +109,17 @@ impl super::Bundle {
                 .body
                 .as_deref()
                 .ok_or(SpendFinalizerError::MissingBody(index))?;
+            // A coin whose pair no rules define has no standard body. Parsing and the
+            // builder already refuse one.
+            let parameters = input
+                .coin
+                .parameters()
+                .ok_or(SpendFinalizerError::UnsupportedBody(index))?;
             if input.single_key_public_key().is_none()
-                && super::standard_threshold(input.coin.parameters(), body).is_none()
+                && super::standard_threshold(parameters, body).is_none()
             {
                 return Err(SpendFinalizerError::UnsupportedBody(index));
             }
-            let parameters = input.coin.parameters();
             let valid: BTreeMap<Vec<u8>, Vec<u8>> = input
                 .partial_signatures
                 .iter()
@@ -200,7 +205,10 @@ impl super::Bundle {
         // The script reveals the committed body even when the separate PCZT field was redacted.
         let spend = zcash_script::pq::SpendingInput::scan(&input_script.0.0)
             .map_err(|_| SpendFinalizerError::InvalidInputScript(index))?;
-        let parameters = input.coin.parameters();
+        let parameters = input
+            .coin
+            .parameters()
+            .ok_or(SpendFinalizerError::UnsupportedBody(index))?;
         if super::single_key_public_key_of(parameters, spend.body()).is_some()
             || super::standard_threshold(parameters, spend.body()).is_some()
         {

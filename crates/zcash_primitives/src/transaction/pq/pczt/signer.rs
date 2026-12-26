@@ -187,7 +187,12 @@ impl super::Bundle {
                 }
                 continue;
             }
-            let parameters = input.coin.parameters();
+            // A coin whose pair no rules define has no single-key script. Parsing and the
+            // builder already refuse one.
+            let parameters = input
+                .coin
+                .parameters()
+                .ok_or(SignerError::UnsupportedBody(index))?;
             let Some(body) = input.body.as_deref() else {
                 // `body` was redacted (e.g. another party signs this input); still verify
                 // any existing partial signatures carried on it.

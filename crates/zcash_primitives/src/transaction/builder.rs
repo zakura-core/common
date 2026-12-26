@@ -222,6 +222,10 @@ pub enum Error<FE> {
     /// A post-quantum input's signing key does not hold the output it spends: the output
     /// does not commit to the single-key script of that key under its parameter set.
     PqInputKeyMismatch,
+    /// A post-quantum output to pay, or a post-quantum coin to spend, carries a format and
+    /// scheme pair that is not defined at the target height, so consensus would reject
+    /// the transaction.
+    PqPairUndefined,
     /// A post-quantum input spends the null outpoint, which only a coinbase input names.
     PqInputNullPrevout,
     /// A post-quantum threshold input's cosigners sign it in a PCZT, so only
@@ -366,6 +370,10 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::PqInputKeyMismatch => {
                 write!(f, "The post-quantum input's key does not hold its output")
             }
+            Error::PqPairUndefined => write!(
+                f,
+                "A post-quantum output or coin has a format and scheme that are not defined at the target height"
+            ),
             Error::PqInputNullPrevout => {
                 write!(f, "A post-quantum input cannot spend the null outpoint")
             }
@@ -1092,6 +1100,8 @@ struct PqBuilder {
 struct PqInputInfo {
     prevout: ::transparent::bundle::OutPoint,
     coin: v7::PqTxOut,
+    /// The parameter set the coin's format and scheme select at the target height.
+    parameters: ParameterSet,
     spend: PqSpend,
     /// The spending script checked against the coin's commitment at insertion.
     body: Vec<u8>,
@@ -1137,20 +1147,23 @@ impl PqBuilder {
         self.inputs.is_empty() && self.outputs.is_empty()
     }
 
-    /// Records the input only after checking that its spend policy matches the coin.
+    /// Records the input only after checking that its spend policy matches the coin,
+    /// whose format and scheme select `parameters` at the target height.
     fn add_input<FE>(
         &mut self,
+        parameters: ParameterSet,
         spend: PqSpend,
         prevout: ::transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
-        let body = spend.body(coin.parameters())?;
+        let body = spend.body(parameters)?;
         if ::transparent::pq::output::commitment_to(&body) != *coin.commitment() {
             return Err(Error::PqInputKeyMismatch);
         }
         self.inputs.push(PqInputInfo {
             prevout,
             coin,
+            parameters,
             spend,
             body,
         });
@@ -1253,7 +1266,7 @@ impl PqBuilder {
             crate::transaction::pq::pq_input_size(
                 input
                     .spend
-                    .script_sig_len(input.coin.parameters(), input.body.len()),
+                    .script_sig_len(input.parameters, input.body.len()),
             )
         })
     }
@@ -1956,17 +1969,35 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// Only a v7 transaction can carry one, so the builder then selects v7 by default and
     /// refuses another proposed version with [`Error::PqRequiresV7`]. A v7 coinbase
-    /// transaction may pay one.
+    /// transaction may pay one. Returns [`Error::PqPairUndefined`] if the parameter set's
+    /// format and scheme pair is not defined at the target height.
     pub fn add_transparent_pq_output<FE>(
         &mut self,
         parameters: transparent::pq::ParameterSet,
         commitment: &[u8; 32],
         value: Zatoshis,
     ) -> Result<(), Error<FE>> {
-        self.pq_builder
-            .outputs
-            .push(v7::PqTxOut::new(value, parameters, *commitment));
+        let output = v7::PqTxOut::new(value, parameters, *commitment);
+        self.pq_parameters_at_target(&output)?;
+        self.pq_builder.outputs.push(output);
         Ok(())
+    }
+
+    /// The parameter set that a PQ output's format and scheme select at the target height.
+    ///
+    /// The builder makes a transaction for a block at its target height, so it refuses a
+    /// pair that consensus rejects there, in an output it pays and in a coin it spends.
+    fn pq_parameters_at_target<FE>(
+        &self,
+        output: &v7::PqTxOut,
+    ) -> Result<transparent::pq::ParameterSet, Error<FE>> {
+        v7::pq_parameters_at(
+            &self.params,
+            self.target_height,
+            output.format(),
+            output.scheme(),
+        )
+        .ok_or(Error::PqPairUndefined)
     }
 
     /// Sets the value the transaction removes from circulation under ZIP 233, replacing
@@ -1986,10 +2017,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// the builder uses only the first post-quantum input's key.
     ///
     /// Only a v7 transaction can carry one, as for [`Self::add_transparent_pq_output`], and
-    /// a coinbase transaction cannot. Returns [`Error::PqInputKeyMismatch`] if the coin
-    /// does not commit to the key's single-key script under its parameter set,
-    /// [`Error::PqInputNullPrevout`] if `utxo` is the null outpoint, and
-    /// [`Error::PqInputDuplicatePrevout`] if an input added before spends `utxo`.
+    /// a coinbase transaction cannot. Returns [`Error::PqPairUndefined`] if the coin's
+    /// format and scheme pair is not defined at the target height,
+    /// [`Error::PqInputKeyMismatch`] if the coin does not commit to the key's single-key
+    /// script under its parameter set, [`Error::PqInputNullPrevout`] if `utxo` is the
+    /// null outpoint, and [`Error::PqInputDuplicatePrevout`] if an input added before
+    /// spends `utxo`.
     pub fn add_transparent_pq_input<FE>(
         &mut self,
         signing_key: transparent::pq::bonsai::SigningKey,
@@ -1997,8 +2030,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
         self.check_pq_prevout(&utxo)?;
+        let parameters = self.pq_parameters_at_target(&coin)?;
         self.pq_builder
-            .add_input(PqSpend::Local(signing_key), utxo, coin)
+            .add_input(parameters, PqSpend::Local(signing_key), utxo, coin)
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, by public key
@@ -2010,9 +2044,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// post-quantum input needs a signature. If you supplied its signing key, `Self::build`
     /// can sign even when you added later inputs by public key alone.
     ///
-    /// Returns [`Error::PqInputKeyMismatch`] if the coin does not commit to the
-    /// key's single-key script under its parameter set, or if `public_key` is not that
-    /// parameter set's public-key length. Returns
+    /// Returns [`Error::PqPairUndefined`] if the coin's format and scheme pair is not
+    /// defined at the target height. Returns [`Error::PqInputKeyMismatch`] if the coin
+    /// does not commit to the key's single-key script under its parameter set, or if
+    /// `public_key` is not that parameter set's public-key length. Returns
     /// [`Error::PqInputNullPrevout`] and [`Error::PqInputDuplicatePrevout`] as
     /// [`Self::add_transparent_pq_input`] does.
     pub fn add_transparent_pq_input_external<FE>(
@@ -2022,11 +2057,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
         self.check_pq_prevout(&utxo)?;
+        let parameters = self.pq_parameters_at_target(&coin)?;
         let public_key = public_key
             .try_into()
             .map_err(|_| Error::PqInputKeyMismatch)?;
         self.pq_builder
-            .add_input(PqSpend::External(public_key), utxo, coin)
+            .add_input(parameters, PqSpend::External(public_key), utxo, coin)
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, which must
@@ -2038,8 +2074,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// `Self::build_for_pq_signing` return [`Error::PqThresholdInputNeedsPczt`]. The fee
     /// pays for an input script with as many signatures as the threshold requires.
     ///
-    /// Returns [`Error::PqInputKeyMismatch`] if the coin does not commit to the
-    /// threshold's body under its parameter set, and [`Error::PqInputNullPrevout`] and
+    /// Returns [`Error::PqPairUndefined`] if the coin's format and scheme pair is not
+    /// defined at the target height, [`Error::PqInputKeyMismatch`] if the coin does not
+    /// commit to the threshold's body under its parameter set, and
+    /// [`Error::PqInputNullPrevout`] and
     /// [`Error::PqInputDuplicatePrevout`] as [`Self::add_transparent_pq_input`] does.
     pub fn add_transparent_pq_threshold_input<FE>(
         &mut self,
@@ -2048,8 +2086,13 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
         self.check_pq_prevout(&utxo)?;
-        self.pq_builder
-            .add_input(PqSpend::Threshold(threshold.clone()), utxo, coin)
+        let parameters = self.pq_parameters_at_target(&coin)?;
+        self.pq_builder.add_input(
+            parameters,
+            PqSpend::Threshold(threshold.clone()),
+            utxo,
+            coin,
+        )
     }
 
     /// Checks that a post-quantum input may spend `prevout`: it is not the null outpoint,
@@ -2836,7 +2879,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                         continue;
                     }
                     let digest = prepared.pq_signature_hash(index).map_err(Error::Sighash)?;
-                    let parameters = signer.coin.parameters();
+                    let parameters = signer.parameters;
                     let (public_key, external) = match signer.spend {
                         PqSpend::Local(key) => {
                             let public_key = key.public_key().to_vec();

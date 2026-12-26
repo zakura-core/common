@@ -18,6 +18,7 @@ use transparent::{
     sighash::TransparentAuthorizingContext,
 };
 use zcash_protocol::{
+    consensus::{BlockHeight, Parameters},
     encoding::CompactSize,
     value::{BalanceError, Zatoshis},
 };
@@ -28,7 +29,7 @@ use super::sighash::V7SignatureHashes;
 use super::{
     Authorization, TransactionData, TxIdDigester,
     sighash_v7::{SighashCommitments, SighashV0Prefix, SpentOutputs},
-    v7::{PqSighashVariant, PqTxIn, PqTxOut, SharedPqError},
+    v7::{PqSighashVariant, PqTxIn, PqTxOut, SharedPqError, pq_parameters_at},
 };
 
 #[cfg(feature = "pczt")]
@@ -47,6 +48,9 @@ pub enum PqInputError {
     TransparentDeltaMismatch,
     /// The committed script evaluated to false.
     ScriptFalse,
+    /// No rules define the previous output's format and scheme pair at any height, so no
+    /// spend of it is valid.
+    UndefinedPair,
     /// The previous output or its spending script failed PQ validation.
     Output(output::Error),
     /// The PQ inputs share one authorization, and the transaction, its spent coins or the
@@ -65,6 +69,9 @@ impl fmt::Display for PqInputError {
                 "the transparent value pool delta does not match the coins spent and created",
             ),
             Self::ScriptFalse => f.write_str("the PQ spending script evaluated to false"),
+            Self::UndefinedPair => {
+                f.write_str("no rules define the format and scheme of the spent PQ coin")
+            }
             Self::Output(e) => e.fmt(f),
             Self::SharedAuthorization(e) => e.fmt(f),
         }
@@ -80,6 +87,33 @@ impl core::error::Error for PqInputError {
         }
     }
 }
+
+/// A PQ output or spent PQ coin carries a format and scheme pair that is not defined at
+/// the height of the block; see [`pq_parameters_at`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqPairError {
+    /// The transaction's PQ output at this index carries the pair.
+    Output(usize),
+    /// The coin that the transaction's PQ input at this index spends carries the pair.
+    SpentCoin(usize),
+}
+
+impl fmt::Display for PqPairError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Output(index) => write!(
+                f,
+                "PQ output {index} has a format and scheme that are not defined at this height"
+            ),
+            Self::SpentCoin(index) => write!(
+                f,
+                "PQ input {index} spends a coin whose format and scheme are not defined at this height"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for PqPairError {}
 
 // A decoded transaction carries scripts and signatures. The UTXO set supplies their amounts
 // and locking scripts to the same digest implementation that a signer uses.
@@ -109,8 +143,10 @@ where
     /// to check them together or [`PreparedPqInputs::verify`] to check one input.
     ///
     /// The caller resolves each outpoint and checks that PQ inputs and outputs are
-    /// active. Supply the spent coins in input order, separately for legacy inputs
-    /// (`transparent_previous_outputs`) and PQ inputs (`pq_previous_outputs`).
+    /// active. The caller also checks their format and scheme pairs at the block height
+    /// with [`TransactionData::check_pq_pairs`]. Supply the spent coins in input order,
+    /// separately for legacy inputs (`transparent_previous_outputs`) and PQ inputs
+    /// (`pq_previous_outputs`).
     /// Variant 0 commits to both lists. Shared authorization commits to the PQ
     /// coins and requires the legacy list to be empty. See
     /// [`V7SignatureHashes::pq_signature_hash`].
@@ -169,12 +205,17 @@ where
             // The layout requires at least two inputs. The count check above pairs
             // each with a coin, and they all share the first coin's lock.
             let first = &inputs[0];
+            // The shared check accepts only Bonsai coins, whose pair selects a parameter
+            // set, so this lookup succeeds.
+            let output = pq_previous_outputs[0]
+                .pq_output()
+                .ok_or(PqInputError::UndefinedPair)?;
             let shared = SharedAuthInputs {
                 count: inputs.len(),
                 script: first.script_sig().clone(),
                 lock_time: self.lock_time(),
                 is_final: first.sequence() == u32::MAX,
-                output: pq_previous_outputs[0].pq_output(),
+                output,
                 digest: commitments().ok().map(|c| *c.shared_pq_digest().as_ref()),
                 #[cfg(feature = "std")]
                 verdict: std::sync::OnceLock::new(),
@@ -233,6 +274,48 @@ fn check_shared_spend(
 }
 
 impl<A: Authorization> TransactionData<A> {
+    /// Checks the consensus rule on format and scheme pairs for this transaction in a
+    /// block at `height` on the network that `params` describes: every PQ output it
+    /// creates, and every PQ coin it spends, carries a pair that [`pq_parameters_at`]
+    /// defines at `height`. Returns the first output, then the first spent coin, that
+    /// does not.
+    ///
+    /// `pq_previous_outputs` are the coins that the PQ inputs spend, one per PQ input in
+    /// input order, as for [`Self::prepare_pq_inputs`]. This function does not check that
+    /// count; [`Self::prepare_pq_inputs`] does.
+    ///
+    /// The caller chooses `height`, since nothing here tells a block from a mempool. A
+    /// block validator passes the height of the block that contains the transaction, and
+    /// a mempool the height of the next block.
+    ///
+    /// Decoding accepts every pair, so this is the consensus check on pairs.
+    /// [`PreparedPqInputs::verify`] refuses only a coin whose pair no rules define at any
+    /// height. A validator calls this for every transaction, coinbase included, before it
+    /// accepts the transaction or stores its outputs. A transaction without PQ entries
+    /// always passes.
+    pub fn check_pq_pairs<P: Parameters>(
+        &self,
+        params: &P,
+        height: BlockHeight,
+        pq_previous_outputs: &[PqTxOut],
+    ) -> Result<(), PqPairError> {
+        let defined = |coin: &PqTxOut| {
+            pq_parameters_at(params, height, coin.format(), coin.scheme()).is_some()
+        };
+        let outputs = self.pq_parts().map_or(&[][..], |parts| parts.outputs());
+        if let Some(index) = outputs.iter().position(|output| !defined(output)) {
+            return Err(PqPairError::Output(index));
+        }
+        // A coin's pair was defined at the height of the block that created it, and each
+        // pair stays defined from its upgrade onward, so no coin of a valid chain fails
+        // here today. Spends still go through the rule, so that a later pair whose
+        // definition ends at some height binds spends with no other change.
+        match pq_previous_outputs.iter().position(|coin| !defined(coin)) {
+            Some(index) => Err(PqPairError::SpentCoin(index)),
+            None => Ok(()),
+        }
+    }
+
     /// Checks that the transparent value pool delta is the value of the coins spent,
     /// `transparent_previous_outputs` and `pq_previous_outputs`, less the value of the
     /// legacy and PQ outputs created. A transaction without v7 fields has a delta of zero.
@@ -325,6 +408,8 @@ impl PreparedPqInputs {
     ///
     /// For individual authorization, the input's `scriptSig` must push the committed
     /// script last. That script must hash to the previous output's commitment and succeed.
+    /// Returns [`PqInputError::UndefinedPair`] if no rules define the previous output's
+    /// format and scheme pair at any height.
     ///
     /// For shared authorization, every index in range gets the first script's verdict.
     /// A successful script must also verify at least one nonempty signature over the
@@ -407,13 +492,16 @@ impl SharedAuthInputs {
 impl IndividualAuthInputs {
     fn verify(&self, index: usize) -> Result<(), PqInputError> {
         let (input, previous) = self.inputs.get(index).ok_or(PqInputError::MissingInput)?;
+        // A pair that no rules define selects no parameter set, so there are no spend
+        // rules for it to satisfy. Whether a defined pair is active at the block height is
+        // `TransactionData::check_pq_pairs`, which the validator calls with that height.
+        let previous_output = previous.pq_output().ok_or(PqInputError::UndefinedPair)?;
         // Every PQ signature check in this input uses the same variant 0 digest.
         let digest = core::cell::OnceCell::new();
         let sighash = |_: &zcash_script::script::Code, _: &zcash_script::signature::HashType| {
             *digest.get_or_init(|| self.input_digest(index))
         };
-        let valid = previous
-            .pq_output()
+        let valid = previous_output
             .verify_spend(
                 &input.script_sig().0.0,
                 &CallbackTransactionSignatureChecker {

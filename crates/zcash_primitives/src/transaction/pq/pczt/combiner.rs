@@ -93,7 +93,7 @@ impl Bundle {
                     return None;
                 }
                 if parse::check_body_keys(
-                    lhs.coin.parameters(),
+                    lhs.coin.parameters()?,
                     Some(body),
                     lhs.key_origins
                         .keys()
@@ -130,7 +130,7 @@ impl Bundle {
             }
 
             if parse::check_body_keys(
-                lhs.txout.parameters(),
+                lhs.txout.parameters()?,
                 lhs.body.as_deref(),
                 lhs.key_origins.keys().map(Vec::as_slice),
             )
