@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn oversized_batch_fails_before_writing() {
-        let mut reader = salts(&[0; OUTBYTES]);
+        let mut reader = masks(&[0; OUTBYTES]);
         let start = LIMIT - 8 * OUTBYTES as u64;
         reader.set_position(start);
         let mut out = [0xa5; 8 * OUTBYTES + 1];
