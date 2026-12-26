@@ -1,0 +1,131 @@
+use super::super::{
+    Envelope, Header,
+    recovery::{Effects, Error, Pair, RECOVERY, Transaction},
+};
+use alloc::{vec, vec::Vec};
+use zcash_protocol::value::Zatoshis;
+
+fn pair(i: u8) -> Pair {
+    Pair {
+        nullifier: [i + 1; 32],
+        cmx: [i + 2; 32],
+        epk: [i + 3; 32],
+        enc_ciphertext: [i + 4; 580],
+        out_ciphertext: [i + 5; 80],
+        payload: [i + 6; 1600],
+    }
+}
+fn effects(pairs: &[Pair]) -> Result<Effects, Error> {
+    Effects::new(
+        Header {
+            consensus_branch_id: 0x11223344,
+            expiry_height: 123,
+        },
+        Zatoshis::const_from_u64(800),
+        [7; 32],
+        pairs,
+    )
+}
+
+// Encoded separately with little-endian struct.pack and Python hashlib.blake2b.
+// The three proof bytes exercise framing only. These are not valid spends.
+#[test]
+fn independent_wire_vectors() {
+    assert!(RECOVERY.registration().is_none());
+    for (n, bytes, id) in [
+        (
+            2,
+            &include_bytes!("recovery-2.bin")[..],
+            "b40767079704b207931e37f009a4657ffc695d6bd45f8d0e46d5b5e4a8249f2e",
+        ),
+        (
+            5,
+            &include_bytes!("recovery-5.bin")[..],
+            "596e02340c4d838ffd4f8691ddf76e02af120682cb2437cd4d749abe6f23e037",
+        ),
+    ] {
+        let pairs: Vec<_> = (0..n).map(|i| pair(i * 10)).collect();
+        let unsigned = effects(&pairs).unwrap();
+        assert_eq!(hex::encode(unsigned.txid().as_ref()), id);
+        let signed = unsigned.clone().with_proof(vec![1, 2, 3]).unwrap();
+        let mut encoded = vec![];
+        signed.envelope().write(&mut encoded).unwrap();
+        assert_eq!(encoded, bytes);
+        let tx = Transaction::parse(Envelope::read(bytes).unwrap()).unwrap();
+        assert_eq!(tx.anchor(), [7; 32]);
+        assert!(tx.pairs().eq(pairs));
+        assert_eq!(tx.proof(), [1, 2, 3]);
+        assert_eq!(tx.txid(), unsigned.txid());
+        assert_eq!(
+            hex::encode(tx.auth_digest()),
+            "8a95e633c97821f51bb0e668e9dc350319369d3a01ccab662354a5c28243264b"
+        );
+        let other = unsigned.with_proof(vec![4]).unwrap();
+        assert_eq!(tx.txid(), other.txid());
+        assert_ne!(tx.auth_digest(), other.auth_digest());
+    }
+}
+
+#[test]
+fn malformed_recovery() {
+    assert!(matches!(effects(&[pair(0)]), Err(Error::Shape)));
+    assert!(matches!(
+        effects(&[pair(0), pair(0)]),
+        Err(Error::DuplicateInput)
+    ));
+    let bytes = &include_bytes!("recovery-2.bin")[..];
+    let (header, deltas, effects, auth) = Envelope::read(bytes).unwrap().into_parts();
+    for n in [0, 1, 3, 4, 5, 255] {
+        let mut changed = effects.clone();
+        changed[0].data[0] = n;
+        assert!(matches!(
+            Transaction::parse(
+                Envelope::new(header, deltas.clone(), changed, auth.clone()).unwrap()
+            ),
+            Err(Error::Shape)
+        ));
+    }
+    for index in [18, 39, bytes.len() - 5] {
+        let mut changed = bytes.to_vec();
+        changed[index] = 0;
+        assert!(Envelope::read(&changed[..]).is_err());
+    }
+    let mut repeated = effects.clone();
+    repeated.push(effects[0].clone());
+    assert!(Envelope::new(header, deltas.clone(), repeated, auth.clone()).is_err());
+    let mut altered = effects.clone();
+    altered[0].data.copy_within(33..65, 33 + 2356);
+    assert!(matches!(
+        Transaction::parse(Envelope::new(header, deltas.clone(), altered, auth.clone()).unwrap()),
+        Err(Error::DuplicateInput)
+    ));
+    let mut missing = auth.clone();
+    missing[0].data.clear();
+    assert!(matches!(
+        Transaction::parse(
+            Envelope::new(header, deltas.clone(), effects.clone(), missing).unwrap()
+        ),
+        Err(Error::MissingProof)
+    ));
+    assert!(matches!(
+        Transaction::parse(Envelope::new(header, vec![deltas[0]], effects, auth).unwrap()),
+        Err(Error::Balance)
+    ));
+}
+
+#[test]
+fn every_output_field_affects_the_id() {
+    let bytes = &include_bytes!("recovery-2.bin")[..];
+    let tx = Transaction::parse(Envelope::read(bytes).unwrap()).unwrap();
+    let (header, deltas, effects, auth) = tx.envelope().clone().into_parts();
+    for offset in [1, 33, 65, 97, 129, 709, 789, 4744] {
+        let mut altered = effects.clone();
+        altered[0].data[offset] ^= 1;
+        let other = Transaction::parse(
+            Envelope::new(header, deltas.clone(), altered, auth.clone()).unwrap(),
+        )
+        .unwrap();
+        assert_ne!(tx.txid(), other.txid());
+        assert_eq!(tx.auth_digest(), other.auth_digest());
+    }
+}
