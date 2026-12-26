@@ -22,6 +22,10 @@ internal implementation details are not tracked here.
   `BinaryCircuitBuilder::projection_boundary` calls. Building a key and
   proving use less memory, and proofs are faster. Key digests and proofs are
   unchanged ([#1064](https://github.com/zakura-core/common/pull/1064)).
+- Circuits that use `BinaryCircuitBuilder::projection_boundary` now evaluate
+  blocks a word at a time, speeding up witness generation without changing
+  key digests or proofs
+  ([#1071](https://github.com/zakura-core/common/pull/1071)).
 
 ### Fixed
 
