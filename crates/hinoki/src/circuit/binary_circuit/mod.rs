@@ -1955,6 +1955,13 @@ mod tests {
         let (fourth, len) = store(&wider);
         assert!(fourth != third && len > len_wide);
         assert_eq!(store(&near), (first, len));
+        // A form too long for the packed buffer takes the other path, and
+        // is found again there too.
+        let long: Vec<_> = (0..40).map(|i| Wire::Witness(3 * i + 1)).collect();
+        let long_moved: Vec<_> = (0..40).map(|i| Wire::Witness(3 * i + 8)).collect();
+        let (fifth, len) = store(&long);
+        assert!(fifth != first && fifth != fourth);
+        assert_eq!(store(&long_moved), (fifth, len));
     }
 
     #[test]
