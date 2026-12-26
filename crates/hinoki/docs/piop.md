@@ -51,7 +51,7 @@ BEEP authenticates the two evaluations against the same commitment.
 
 The commitment holds some data that no check reads. The bits between the last
 witness bit and the next 128-bit word boundary are free, and so are the
-committed words between the 2,048 pads and the first data word. A 255-bit
+committed words after the last data word. A 255-bit
 slot can also hold $x + p$ in place of a small enough $x$, because the Pallas
 equations use only its value modulo $p$. None of this changes the statement.
 The bits of a full-width cell are read only where they are bound to binary
@@ -524,7 +524,7 @@ spreads the pads across the final-fold blocks that hold data. The verifier
 extends the opening weights to cancel the pad contributions. The public
 mixer seed is bound into the transcript before the circuit reductions.
 Both sides hash the public seed under the BLAKE2s domain
-`Halo2 BEEP compact mixer v1` and expand the digest with unkeyed BLAKE2Xs.
+`Halo2 BEEP compact mixer v2` and expand the digest with unkeyed BLAKE2Xs.
 They consume the same stream across lanes, reading 8 bytes for each pad
 selection and 16 bytes per scale, drawing another scale if it is zero.
 Salted commitments encode one coset at a time and regenerate queried rows
