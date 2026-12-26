@@ -71,11 +71,126 @@ impl PackedWireOffset {
     }
 }
 
+/// The wires of a form under construction. Most forms have a few wires and
+/// live for one gate, so a short list is kept in place and allocates nothing.
+#[cfg(feature = "std")]
+#[derive(Clone, Debug)]
+enum Wires {
+    Inline {
+        len: u8,
+        wires: [Wire; Wires::INLINE],
+    },
+    Heap(Vec<Wire>),
+}
+
+#[cfg(feature = "std")]
+impl Wires {
+    // A longer list makes every copy of a wire larger, and a shorter one
+    // sends more forms to the heap. Four was the fastest to build the
+    // Recovery, payment and key switch keys on an M4, and within one
+    // percent of the fastest on an EPYC.
+    const INLINE: usize = 4;
+
+    fn as_slice(&self) -> &[Wire] {
+        match self {
+            Self::Inline { len, wires } => &wires[..*len as usize],
+            Self::Heap(wires) => wires,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [Wire] {
+        match self {
+            Self::Inline { len, wires } => &mut wires[..*len as usize],
+            Self::Heap(wires) => wires,
+        }
+    }
+
+    fn push(&mut self, wire: Wire) {
+        match self {
+            Self::Inline { len, wires } => {
+                if let Some(slot) = wires.get_mut(*len as usize) {
+                    *slot = wire;
+                    *len += 1;
+                } else {
+                    let mut heap = Vec::with_capacity(2 * Self::INLINE);
+                    heap.extend_from_slice(wires);
+                    heap.push(wire);
+                    *self = Self::Heap(heap);
+                }
+            }
+            Self::Heap(wires) => wires.push(wire),
+        }
+    }
+
+    /// Remove the wire at `index`, moving the last wire into its place.
+    fn swap_remove(&mut self, index: usize) {
+        match self {
+            Self::Inline { len, wires } => {
+                let last = *len as usize - 1;
+                wires[index] = wires[last];
+                *len -= 1;
+            }
+            Self::Heap(wires) => {
+                wires.swap_remove(index);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl Default for Wires {
+    fn default() -> Self {
+        Self::Inline {
+            len: 0,
+            wires: [Wire::Witness(0); Self::INLINE],
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl core::ops::Deref for Wires {
+    type Target = [Wire];
+
+    fn deref(&self) -> &[Wire] {
+        self.as_slice()
+    }
+}
+
+#[cfg(feature = "std")]
+impl FromIterator<Wire> for Wires {
+    fn from_iter<I: IntoIterator<Item = Wire>>(wires: I) -> Self {
+        let mut list = Self::default();
+        for wire in wires {
+            list.push(wire);
+        }
+        list
+    }
+}
+
+// Two lists are equal when they hold the same wires in the same order,
+// wherever they keep them.
+#[cfg(feature = "std")]
+impl PartialEq for Wires {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+#[cfg(feature = "std")]
+impl Eq for Wires {}
+
+#[cfg(feature = "std")]
+impl core::hash::Hash for Wires {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
+
 #[cfg(feature = "std")]
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 struct AffineBuilder {
     constant: bool,
-    wires: Vec<Wire>,
+    wires: Wires,
 }
 
 #[cfg(feature = "std")]
@@ -83,13 +198,13 @@ impl AffineBuilder {
     fn bit(wire: Wire) -> Self {
         Self {
             constant: false,
-            wires: vec![wire],
+            wires: core::iter::once(wire).collect(),
         }
     }
 
     fn xor(mut self, rhs: &Self) -> Self {
         self.constant ^= rhs.constant;
-        for &wire in &rhs.wires {
+        for &wire in rhs.wires.iter() {
             if let Some(index) = self.wires.iter().position(|&other| wire == other) {
                 self.wires.swap_remove(index);
             } else {
@@ -169,7 +284,7 @@ impl BinaryWire {
         Self {
             value: AffineBuilder {
                 constant: value,
-                wires: Vec::new(),
+                wires: Wires::default(),
             },
             owner: None,
         }
@@ -507,11 +622,11 @@ impl BinaryCircuit {
         })
     }
 
-    fn store_wires(&mut self, wires: Vec<Wire>) -> Range<usize> {
+    fn store_wires(&mut self, wires: &[Wire]) -> Range<usize> {
         let start = self.wire_offsets.len();
         let wide = &mut self.wide_wire_offsets;
         self.wire_offsets
-            .extend(wires.into_iter().enumerate().map(|(i, wire)| {
+            .extend(wires.iter().enumerate().map(|(i, &wire)| {
                 PackedWireOffset::pack(wire).unwrap_or_else(|| {
                     wide.insert(start + i, wire);
                     PackedWireOffset::WIDE
@@ -1213,13 +1328,13 @@ impl BinaryCircuitBuilder {
 
         // Reuse an ordered list of offsets across expressions at different indices.
         let mut bases = [u32::MAX; 2];
-        for &wire in &expression.wires {
+        for &wire in expression.wires.iter() {
             match wire {
                 Wire::Witness(index) => bases[0] = bases[0].min(index),
                 Wire::Derived(index) => bases[1] = bases[1].min(index),
             }
         }
-        for wire in &mut expression.wires {
+        for wire in expression.wires.as_mut_slice() {
             match wire {
                 Wire::Witness(index) => *index -= bases[0],
                 Wire::Derived(index) => *index -= bases[1],
@@ -1254,7 +1369,7 @@ impl BinaryCircuitBuilder {
         let span = if let Some(span) = existing {
             span
         } else {
-            let range = self.circuit.store_wires(expression.wires);
+            let range = self.circuit.store_wires(&expression.wires);
             let span = Span::new(range, false, &mut self.circuit.wide_spans)?;
             self.shared_forms.entry(fingerprint).or_insert(span);
             span
@@ -1800,6 +1915,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_form_keeps_its_wires_in_order_past_the_inline_limit() {
+        let hash = |form: &AffineBuilder| FormBuild::default().hash_one(form);
+        // XOR in more wires than fit in place, then cancel them one at a
+        // time. A plain vector is the model.
+        let mut form = AffineBuilder::default();
+        let mut model = Vec::new();
+        let count = 3 * Wires::INLINE as u32;
+        let wire = |i: u32| {
+            if i.is_multiple_of(3) {
+                Wire::Derived(i)
+            } else {
+                Wire::Witness(i)
+            }
+        };
+        for i in (0..count).chain((0..count).map(|i| (7 * i + 2) % count)) {
+            form = form.xor(&AffineBuilder::bit(wire(i)));
+            if let Some(at) = model.iter().position(|&w| w == wire(i)) {
+                model.swap_remove(at);
+            } else {
+                model.push(wire(i));
+            }
+            assert_eq!(form.wires.as_slice(), model);
+            // A form is the same form wherever it keeps its wires.
+            let collected = AffineBuilder {
+                constant: false,
+                wires: model.iter().copied().collect(),
+            };
+            assert_eq!(form, collected);
+            assert_eq!(hash(&form), hash(&collected));
+        }
+        assert!(form.wires.is_empty());
+    }
+
+    #[test]
     fn preserves_packed_and_full_width_wire_offsets() {
         let limit = PackedWireOffset::DERIVED;
         let wires = [
@@ -1814,8 +1963,8 @@ mod tests {
             Wire::Derived(u32::MAX),
         ];
         let mut circuit = BinaryCircuit::default();
-        circuit.store_wires(vec![Wire::Witness(7)]);
-        let range = circuit.store_wires(wires.to_vec());
+        circuit.store_wires(&[Wire::Witness(7)]);
+        let range = circuit.store_wires(&wires);
 
         assert_eq!(core::mem::size_of::<PackedWireOffset>(), 4);
         assert_eq!(circuit.wide_wire_offsets.len(), 5);
