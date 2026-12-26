@@ -1472,25 +1472,31 @@ impl BinaryCircuitBuilder {
     /// metadata. Each has its own weights.
     /// Boundaries affect the digest and proof only when alignment forms a group.
     /// Without any calls the verifier retains its ordinary forward evaluation.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the block uses 2^31 wires or more.
+    /// A block of 2^31 wires or more makes [`Self::build`] return an error.
     pub fn projection_boundary(&mut self) {
+        // A block that does not fit stays open, so `build` fails on it too.
+        let _ = self.end_block();
+    }
+
+    /// Move the current block from the tables to `blocks`. If it does not
+    /// fit, return an error and leave the tables as they are.
+    fn end_block(&mut self) -> Result<(), &'static str> {
         self.bounded = true;
         self.blocks
             .push(&self.circuit)
-            .expect("the block's wires fit in 31 bits");
+            .ok_or("too many wires between projection boundaries")?;
         self.circuit.gates.clear();
         self.circuit.products.clear();
         self.circuit.product_factors.clear();
         self.circuit.derived.clear();
         self.circuit.hidden.clear();
         self.circuit.derivation_steps.clear();
+        Ok(())
     }
 
     /// Finish construction, returning an error if the final temporary has
-    /// no following gate to schedule its evaluation.
+    /// no following gate to schedule its evaluation, or if there are too many
+    /// wires between two calls to [`Self::projection_boundary`].
     pub fn build(mut self) -> Result<BinaryCircuit, &'static str> {
         if self.open_temporary {
             return Err("temporary product requires a subsequent gate");
@@ -1501,7 +1507,7 @@ impl BinaryCircuitBuilder {
             circuit.finish_tables();
             return Ok(circuit);
         }
-        self.projection_boundary();
+        self.end_block()?;
         let mut plan = self.blocks.finish();
         if self.alignment != Alignment::Off && !self.nested {
             plan.align();
