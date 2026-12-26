@@ -267,7 +267,7 @@ fn encode_form(
 }
 
 /// Encode consecutive blocks of `items`, on the pool when there is one.
-fn encode_blocks<T: Sync>(
+pub(crate) fn encode_blocks<T: Sync>(
     items: &[T],
     block: usize,
     encode: impl Fn(&[T]) -> Vec<u8> + Sync + Send,
@@ -1059,8 +1059,17 @@ impl BinaryCircuit {
         if !self.additions.is_empty() {
             hash.update(b"bitz-word-additions-v1");
             hash.update(&(self.additions.len() as u64).to_le_bytes());
-            for addition in &self.additions {
-                addition.absorb(hash.hasher());
+            // Written on all workers. The hash reads them in order.
+            for additions in self.additions.chunks(1 << 14) {
+                for bytes in encode_blocks(additions, 64, |additions| {
+                    let mut out = Vec::new();
+                    for addition in additions {
+                        addition.encode(&mut out);
+                    }
+                    out
+                }) {
+                    hash.update(&bytes);
+                }
             }
         }
         hash.update(&(self.bindings.len() as u64).to_le_bytes());
