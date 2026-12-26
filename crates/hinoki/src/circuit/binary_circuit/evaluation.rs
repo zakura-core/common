@@ -909,18 +909,33 @@ mod tests {
     }
 
     fn check(circuit: &BinaryCircuit, inputs: &[bool]) {
+        let tables = circuit.expand();
         let mut pairs = Vec::new();
-        let program = Program::new(circuit).unwrap();
-        let bits = program.evaluate(circuit, inputs, |pair| pairs.push(pair));
+        let program = Program::new(&tables).unwrap();
+        let bits = program.evaluate(&tables, inputs, |pair| pairs.push(pair));
         let mut expected = Vec::new();
-        let reference = circuit.evaluate_gates(inputs, |pair| expected.push(pair));
+        let reference = tables.evaluate_gates(inputs, |pair| expected.push(pair));
         assert_eq!(bits, reference);
         assert_eq!(pairs, expected);
+
+        // A circuit held as blocks has the digest and witness of its tables.
+        let digest = |circuit: &BinaryCircuit| {
+            let mut hash = blake2s_simd::State::new();
+            circuit.absorb(&mut hash);
+            hash.finalize()
+        };
+        assert_eq!(digest(circuit), digest(&tables));
+        let (bits, operands) = circuit.evaluate_with_operands(inputs).unwrap();
+        assert_eq!(Ok(bits), reference);
+        assert_eq!(operands, expected.into_iter().collect());
+        if let Some(gates) = circuit.product_gates() {
+            assert_eq!(gates, tables.products);
+        }
     }
 
     /// The gates in the groups of more than one, and the derived forms.
     fn grouped(circuit: &BinaryCircuit) -> [usize; 2] {
-        let Program(code) = Program::new(circuit).unwrap();
+        let Program(code) = Program::new(&circuit.expand()).unwrap();
         let mut grouped = [0; 2];
         let mut at = 0;
         while at < code.len() {

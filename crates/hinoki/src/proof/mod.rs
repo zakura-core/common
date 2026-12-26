@@ -21,7 +21,7 @@ use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use crate::{
-    circuit::relation::Relation,
+    circuit::{binary_circuit::Operands, relation::Relation},
     fp64_field::Fq2,
     pcs::{BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz},
     transcript::Blake2sTranscript,
@@ -185,7 +185,7 @@ impl HinokiKey {
         root: Root,
         binding: &'a Binding,
         context: [u8; 32],
-        operands: Option<&'a [[bool; 2]]>,
+        operands: Option<&'a Operands>,
     ) -> Opening<'a> {
         Opening {
             shape: self.shape,
@@ -240,10 +240,7 @@ impl HinokiKey {
         }
     }
 
-    fn masked_circuit<'a>(
-        &'a self,
-        operands: Option<&'a [[bool; 2]]>,
-    ) -> Option<MaskedCircuit<'a>> {
+    fn masked_circuit<'a>(&'a self, operands: Option<&'a Operands>) -> Option<MaskedCircuit<'a>> {
         (self.relation.binary.bits != 0).then_some(MaskedCircuit {
             relation: &self.relation.binary,
             start: self.relation.binary_start,

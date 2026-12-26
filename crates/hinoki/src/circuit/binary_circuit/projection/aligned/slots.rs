@@ -2,6 +2,7 @@
 //! their relative order, including every arithmetic word-addition interval.
 use super::{F, Plan, ProductSum, Table, Template, Templates, Weights};
 use crate::circuit::binary_circuit::NO_ALIGNED_GROUP;
+use crate::multicore::prelude::*;
 use std::ops::Range;
 
 struct Segment {
@@ -101,6 +102,71 @@ pub(in crate::circuit::binary_circuit::projection) struct Shared {
 }
 
 impl Shared {
+    /// Add the weights of the grouped slots to the packed `columns`, where
+    /// `address` counts from the first of them.
+    pub(in crate::circuit::binary_circuit::projection) fn write(
+        &self,
+        plan: &Plan,
+        columns: &mut [Vec<F>],
+        address: impl Fn(usize) -> usize,
+    ) {
+        match &self.templates {
+            Templates::Ordinary(t) => Self::write_templates(t, plan, columns, &address),
+            Templates::Layered(t) => Self::write_templates(t, plan, columns, &address),
+        }
+        let layout = plan.alignment.as_ref().unwrap();
+        for (id, updates) in &self.updates {
+            let first = address(plan.blocks[*id].slots.start);
+            let stride = layout.positions[*id].width;
+            for &(register, weight) in updates {
+                let at = first + (register - 1) * stride;
+                let rows = columns[0].len();
+                columns[at / rows][at % rows] += weight;
+            }
+        }
+    }
+
+    /// Add the weights that all lanes of a group take from its template.
+    /// Consecutive addresses are the lanes of one slot, and a column starts
+    /// at a first lane, so each column fills its part of a group in order.
+    fn write_templates<const N: usize>(
+        templates: &[Template<N>],
+        plan: &Plan,
+        columns: &mut [Vec<F>],
+        address: &impl Fn(usize) -> usize,
+    ) {
+        let layout = plan.alignment.as_ref().unwrap();
+        let groups: Vec<_> = layout
+            .groups
+            .iter()
+            .zip(templates)
+            .map(|(&id, t)| {
+                let slots = &plan.blocks[id].slots;
+                let start = address(slots.start);
+                (start..start + slots.len() * t.scales.len(), t)
+            })
+            .collect();
+        let columns: Vec<_> = columns.iter_mut().enumerate().collect();
+        columns.into_par_iter().for_each(|(i, column)| {
+            let first = i * column.len();
+            for (group, t) in &groups {
+                let start = group.start.max(first);
+                let end = group.end.min(first + column.len());
+                if start >= end {
+                    continue;
+                }
+                let width = t.scales.len();
+                let lanes = column[start - first..end - first].chunks_mut(width);
+                let slot = 1 + (start - group.start) / width;
+                for (lanes, terms) in lanes.zip(&t.components[slot..]) {
+                    for (weight, scales) in lanes.iter_mut().zip(&t.scales) {
+                        *weight += terms.scaled(scales);
+                    }
+                }
+            }
+        });
+    }
+
     // Packed address = base + width * local_slot + lane. The low row
     // coordinates select the lane for every slot in this group. Contract
     // those coordinates with each lane scale just once.
