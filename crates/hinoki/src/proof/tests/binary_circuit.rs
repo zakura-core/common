@@ -1583,10 +1583,10 @@ fn fixed_randomness_proof_matches_reference_build() {
         .prove(&cells, &[&public], &inputs)
         .expect("fixed-randomness proof");
     assert!(keys.verify(&[&public], &bytes));
-    // Common e8141b4c8 produced these bytes with FIXED_RANDOMNESS_KEY.
-    assert_eq!(bytes.len(), 57_786);
+    // Main at c73385797 produced these bytes with FIXED_RANDOMNESS_KEY.
+    assert_eq!(bytes.len(), 57_194);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "18f70ad1ec96a5fd9d04a347e244d0a2a887e3269eaec51885fbc22c154c1e5e"
+        "e7d112355dbb97f1311c104b26eb3a9b31e88f4106a075963befa76910722217"
     );
 }

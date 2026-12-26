@@ -1559,6 +1559,26 @@ mod tests {
         assert_eq!(sum.sum().0, expected);
     }
 
+    fn reference_mul(a: F128, b: F128) -> F128 {
+        F128(reference_product(a.bits(), b.bits()))
+    }
+
+    fn reference_fold(lo: F128, hi: F128, at: F128) -> F128 {
+        lo + reference_mul(lo + hi, at)
+    }
+
+    fn reference_round(a: &[F128], b: &[F128]) -> [F128; 2] {
+        let mut e = F128::ZERO;
+        let mut q = F128::ZERO;
+        for (ac, bc) in a.chunks(2).zip(b.chunks(2)) {
+            let a1 = ac.get(1).copied().unwrap_or(F128::ZERO);
+            let b1 = bc.get(1).copied().unwrap_or(F128::ZERO);
+            e += reference_mul(ac[0], bc[0]);
+            q += reference_mul(ac[0] + a1, bc[0] + b1);
+        }
+        [e, q]
+    }
+
     #[test]
     fn dot_and_slice_kernels_match_reference_across_boundary_lengths() {
         let mut state = 0x1234_5678_9abc_def0_fedc_ba98_7654_3211u128;
@@ -1597,8 +1617,8 @@ mod tests {
         assert_eq!(out, ref_prod);
 
         for &len in &[
-            0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 256, 257, 2048,
-            4104,
+            0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 256, 257, 2047,
+            2048, 2049, 4104,
         ] {
             let expected_dot = ref_prod[..len]
                 .iter()
@@ -1636,44 +1656,100 @@ mod tests {
                 );
             }
 
-            // sumcheck_dot_round + fold_sumcheck_dot_round
-            let expected_round = {
-                let mut e = F128::ZERO;
-                let mut q = F128::ZERO;
-                for (ac, bc) in a_all[..len].chunks(2).zip(b_all[..len].chunks(2)) {
-                    let a1 = ac.get(1).copied().unwrap_or(F128::ZERO);
-                    let b1 = bc.get(1).copied().unwrap_or(F128::ZERO);
-                    e += F128(reference_product(ac[0].0, bc[0].0));
-                    q += F128(reference_product((ac[0] + a1).0, (bc[0] + b1).0));
-                }
-                [e, q]
-            };
             assert_eq!(
                 sumcheck_dot_round(&a_all[..len], &b_all[..len]),
-                expected_round,
+                reference_round(&a_all[..len], &b_all[..len]),
                 "sumcheck_dot_round len={len}"
             );
 
-            if len >= 2 {
+            let mut out = vec![F128::ZERO; len];
+            mul_slices(&a_all[..len], &b_all[..len], &mut out);
+            assert_eq!(out, ref_prod[..len], "vector product len={len}");
+            square_slice(&a_all[..len], &mut out);
+            assert!(
+                out.iter()
+                    .zip(&a_all)
+                    .all(|(&sq, &a)| sq == reference_mul(a, a))
+            );
+
+            for at in [F128::ZERO, F128::ONE, scalar] {
                 let mut fl = a_all[..len].to_vec();
                 let mut fr = b_all[..len].to_vec();
-                let got_fold = fold_sumcheck_dot_round(&mut fl, &mut fr, scalar);
+                let got_fold = fold_sumcheck_dot_round(&mut fl, &mut fr, at);
                 let next_len = len.div_ceil(2);
-                let exp_l: Vec<F128> = a_all[..len]
-                    .chunks(2)
-                    .map(|c| interpolate(c[0], c.get(1).copied().unwrap_or(F128::ZERO), scalar))
-                    .collect();
-                let exp_r: Vec<F128> = b_all[..len]
-                    .chunks(2)
-                    .map(|c| interpolate(c[0], c.get(1).copied().unwrap_or(F128::ZERO), scalar))
-                    .collect();
+                let fold = |values: &[F128]| {
+                    values
+                        .chunks(2)
+                        .map(|c| reference_fold(c[0], c.get(1).copied().unwrap_or(F128::ZERO), at))
+                        .collect::<Vec<_>>()
+                };
+                let exp_l = fold(&a_all[..len]);
+                let exp_r = fold(&b_all[..len]);
                 assert_eq!(&fl[..next_len], exp_l.as_slice(), "fold left len={len}");
                 assert_eq!(&fr[..next_len], exp_r.as_slice(), "fold right len={len}");
                 assert_eq!(
                     got_fold,
-                    sumcheck_dot_round(&exp_l, &exp_r),
+                    reference_round(&exp_l, &exp_r),
                     "fold round len={len}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn fused_gkr_folding_matches_independent_products() {
+        const STRIP: usize = 64;
+        for len in (0..=17).chain([31, 32, 33, STRIP - 1, STRIP, STRIP + 1]) {
+            let values = |column| {
+                (0..len)
+                    .map(|i| {
+                        F128(
+                            0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834_u128
+                                .rotate_left((i + column * 19) as u32)
+                                ^ (i as u128 + 1),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let [low, a0, a1, b0, b1, a2, a3, b2, b3] = core::array::from_fn(values);
+            for at in [F128::ZERO, F128::ONE, F128(0x9e37_79b9_7f4a_7c15)] {
+                let fold = |lo: &[F128], hi: &[F128]| {
+                    lo.iter()
+                        .zip(hi)
+                        .map(|(&l, &h)| reference_fold(l, h, at))
+                        .collect::<Vec<_>>()
+                };
+                let [x0, x1, y0, y1] = [
+                    fold(&a0, &a2),
+                    fold(&a1, &a3),
+                    fold(&b0, &b2),
+                    fold(&b1, &b3),
+                ];
+                for send_one in [false, true] {
+                    let [mut a0, mut a1, mut b0, mut b1] =
+                        [a0.clone(), a1.clone(), b0.clone(), b1.clone()];
+                    let mut endpoint = F128::ZERO;
+                    let mut quadratic = F128::ZERO;
+                    for (i, &weight) in low.iter().enumerate() {
+                        let (a, b) = if send_one {
+                            (x1[i], y1[i])
+                        } else {
+                            (x0[i], y0[i])
+                        };
+                        endpoint += reference_mul(weight, reference_mul(a, b));
+                        quadratic +=
+                            reference_mul(weight, reference_mul(x0[i] + x1[i], y0[i] + y1[i]));
+                    }
+                    assert_eq!(
+                        gkr_fold_round_block(
+                            &low, &mut a0, &mut a1, &mut b0, &mut b1, &a2, &a3, &b2, &b3, at,
+                            send_one,
+                        ),
+                        [endpoint, quadratic],
+                        "len={len}, send_one={send_one}"
+                    );
+                    assert_eq!([&a0, &a1, &b0, &b1], [&x0, &x1, &y0, &y1]);
+                }
             }
         }
     }
