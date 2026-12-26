@@ -64,7 +64,7 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
         use SpendingKeyJoinSplitWitnessError as Error;
         let spent = inputs.each_ref().map(|(note, _)| *note);
         let checked = JoinSplitInputs::new(&fvk, spent).map_err(|error| match error {
-            InputError::NotIronwood(index) => Error::NotIronwood(index),
+            InputError::WrongVersion(index) => Error::NotIronwood(index),
             InputError::NotOwned(index) => Error::NotOwned(index),
         })?;
         for (index, (note, path)) in inputs.iter().enumerate() {

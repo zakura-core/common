@@ -93,7 +93,7 @@ stage's query count from a 129-bit target less the grinding bits
 (`Policy::security` in the `hinoki` crate's BEEP opening). The JoinSplit's profile
 uses the same rule. Both parameter sets fix Johnson slacks and stay inside
 the Johnson radius. Each lane's code dimension is its occupied prefix, which
-gives the effective rates below. The table compares the transaction's other
+gives the effective rates below. The table compares the key switch validity
 proof, which uses the JoinSplit's profile, with the device's authorization
 proof, at each key's size.
 

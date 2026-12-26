@@ -5,7 +5,7 @@ use orchard::{
     Note, NoteVersion,
     circuit::{
         KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf,
-        MissingLeftSibling, RecoveryAnchor, RecoveryPath, RecoveryTree,
+        MissingLeftSibling, OrchardRecoveryKey, RecoveryAnchor, RecoveryPath, RecoveryTree,
         ironwood_joinsplit::{
             BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitInstance, JoinSplitWitness,
             SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
@@ -63,9 +63,11 @@ fn a_switched_note_pays_with_a_signature() {
     let proof = key.prove(&switch, &extra, &trapdoor, sighash).unwrap();
     assert!(key.verify(
         &authorization_key,
+        &OrchardRecoveryKey::new().unwrap(),
         &commitment,
         &authorization,
         &[(&switch.instance(sighash), &proof)],
+        &[],
     ));
 
     // The payment spends that note with a signature.

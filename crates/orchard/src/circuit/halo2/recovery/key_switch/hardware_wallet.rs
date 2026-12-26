@@ -14,10 +14,14 @@ use zeroize::Zeroize;
 #[cfg(feature = "key-switch-device")]
 pub mod device;
 mod join_split;
+mod orchard_recovery;
 
 pub use join_split::JoinSplitNotes;
 #[cfg(feature = "recovery-proofs")]
 pub(crate) use join_split::{InputError, JoinSplitInputs};
+pub use orchard_recovery::OrchardRecoveryNotes;
+#[cfg(all(test, feature = "recovery-circuit"))]
+pub(crate) use orchard_recovery::revealed_nullifier;
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
@@ -32,6 +36,9 @@ use crate::{
 pub const KEY_SWITCH_INPUTS: usize = 10;
 /// The outputs of each JoinSplit in a key switch.
 pub const KEY_SWITCH_OUTPUTS: usize = 2;
+/// The inputs of each OrchardRecovery proof in a key switch. A wallet with fewer old Orchard
+/// notes fills the rest with zero-value ones, and one with none makes no such proof.
+pub const KEY_SWITCH_ORCHARD_INPUTS: usize = 8;
 /// The byte length of an Orchard spending key.
 pub(crate) const KEY_BYTES: usize = 32;
 /// The `PRF^expand` domain `D` of the key commitment. Not yet assigned in the

@@ -61,6 +61,13 @@ pub use crate::recovery::{
 pub use crate::recovery::{
     OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture, SaplingRecoveryBenchmarkFixture,
 };
+/// The experimental OrchardRecovery statement, with which a key switch spends old Orchard
+/// notes, and the rehashed tree of the closed Orchard pool that they are in.
+#[cfg(feature = "recovery-proofs")]
+pub use crate::recovery::{
+    OrchardRecoveryInstance, OrchardRecoveryKey, OrchardRecoveryPath, OrchardRecoveryTree,
+    OrchardRecoveryWitness,
+};
 #[cfg(feature = "prover")]
 pub(crate) use selected::Circuit;
 #[cfg(feature = "prover")]

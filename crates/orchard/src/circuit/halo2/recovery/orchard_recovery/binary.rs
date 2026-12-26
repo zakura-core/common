@@ -22,7 +22,6 @@ use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
     gadget::{
-        NOTES,
         prf_expand::{PSI_DOMAIN, RCM_DOMAIN},
         static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
         wires::{BYTE_BITS, KEY_WORDS, Word, constants, inputs, words},
@@ -32,7 +31,7 @@ use super::super::{
         tree::{ROOT_LIMB_BYTES, ROOT_LIMBS},
     },
 };
-use super::{CURVE_ID, FIELDS, INPUT_WORDS, InputNote};
+use super::{CURVE_ID, FIELDS, INPUT_WORDS, InputNote, NOTES};
 
 /// The bits of a canonical field encoding. The last bit of its bytes is zero, or holds the
 /// sign of a point.
@@ -50,7 +49,7 @@ pub(super) struct Cells {
     pub(super) root: [CellAddress; ROOT_LIMBS],
 }
 
-/// Hash both inputs, and add every BLAKE2b call that the Pallas relation captured.
+/// Hash every input, and add every BLAKE2b call that the Pallas relation captured.
 ///
 /// Every addition is a word addition. They cost more bits, for which this circuit has room
 /// in its commitment, and make verification faster.

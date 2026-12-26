@@ -5,7 +5,7 @@ mod gadget;
 #[cfg(feature = "recovery-proofs")]
 mod ironwood_join_split;
 pub(super) mod key_switch;
-#[cfg(feature = "recovery-circuit")]
+#[cfg(feature = "recovery-proofs")]
 mod orchard_recovery;
 #[cfg(feature = "recovery-circuit")]
 mod sapling_recovery;
@@ -28,5 +28,10 @@ pub use key_switch::authorization::{
 pub use key_switch::validity::KeySwitchValidityKey;
 #[cfg(feature = "recovery-circuit")]
 pub use orchard_recovery::OrchardRecoveryBenchmarkFixture;
+#[cfg(feature = "recovery-proofs")]
+pub use orchard_recovery::{
+    Instance as OrchardRecoveryInstance, OrchardRecoveryKey, OrchardRecoveryPath,
+    OrchardRecoveryTree, OrchardRecoveryWitness,
+};
 #[cfg(feature = "recovery-circuit")]
 pub use sapling_recovery::SaplingRecoveryBenchmarkFixture;
