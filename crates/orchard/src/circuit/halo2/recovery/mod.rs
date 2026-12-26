@@ -1,8 +1,8 @@
 //! The recovery statements and the key switch proofs.
 
-#[cfg(any(feature = "recovery-circuit", feature = "key-switch-device"))]
+#[cfg(any(feature = "recovery-proofs", feature = "key-switch-device"))]
 mod gadget;
-#[cfg(feature = "recovery-circuit")]
+#[cfg(feature = "recovery-proofs")]
 mod ironwood_join_split;
 pub(super) mod key_switch;
 #[cfg(feature = "recovery-circuit")]
@@ -11,18 +11,19 @@ mod orchard_recovery;
 mod sapling_recovery;
 
 #[cfg(feature = "recovery-circuit")]
+pub use ironwood_join_split::RecoveryBenchmarkFixture;
+#[cfg(feature = "recovery-proofs")]
 pub use ironwood_join_split::{
     BonsaiAuthorization, Instance as JoinSplitInstance, JoinSplitKey, JoinSplitRecoveryInput,
     JoinSplitRecoveryKey, JoinSplitRecoveryProof, JoinSplitRecoveryStatement,
     JoinSplitRecoveryWitness, JoinSplitRecoveryWitnessError, JoinSplitVerifier, JoinSplitWitness,
-    LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryBenchmarkFixture, RecoveryPath,
-    RecoveryTree,
+    LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryPath, RecoveryTree,
 };
-#[cfg(feature = "recovery-circuit")]
+#[cfg(feature = "recovery-proofs")]
 pub use key_switch::authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
-#[cfg(feature = "recovery-circuit")]
+#[cfg(feature = "recovery-proofs")]
 pub use key_switch::validity::KeySwitchValidityKey;
 #[cfg(feature = "recovery-circuit")]
 pub use orchard_recovery::OrchardRecoveryBenchmarkFixture;

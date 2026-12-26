@@ -661,6 +661,8 @@ jobs:
           key: orchard
       - name: Run tests
         run: cargo +stable test -p zakura-orchard --verbose
+      - name: Test JoinSplit output encryption
+        run: cargo +stable test -p zakura-orchard --locked --features mlkem1024 --lib note_encryption::join_split
       - name: Test composition witness encodings
         run: cargo +stable test -p zakura-orchard --locked --features circuit-composition --lib composition_tests
       - name: Test public circuit composition without default features
@@ -1036,11 +1038,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: x86-64 with runtime PCLMULQDQ detection
+          - name: x86-64 without pclmulqdq
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            rustflags: ""
-            features: --features runtime-pclmul
+            rustflags: -C target-feature=-pclmulqdq
           - name: x86-64 with pclmulqdq
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -1078,6 +1079,18 @@ jobs:
           -p zakura-hinoki
           --target ${{ matrix.target }}
           ${{ matrix.features }}
+      - name: Test BLAKE2Xs batches
+        if: matrix.name == 'Merkle batches'
+        env:
+          RUSTFLAGS: -C target-feature=+avx2
+        run: |
+          args=()
+          if ! grep -qw avx2 /proc/cpuinfo; then
+            echo "::warning::Runner lacks AVX2. Compile the batch tests without running them."
+            args+=(--no-run)
+          fi
+          cargo +1.97.0 test --release -p zakura-hinoki --features xof-batches \
+            --target x86_64-unknown-linux-gnu "${args[@]}"
 
   hinoki-build:
     name: hinoki / Build ${{ matrix.target }}
@@ -1736,6 +1749,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
         with:
           components: clippy
+      - name: Check recovery verification without wallet or ML-KEM dependencies
+        run: |
+          cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features recovery-verification
+          cargo +1.97.0 tree -p zakura-primitives --locked --no-default-features --features recovery-verification \
+            --edges normal --prefix none --format '{p} {f}' > "$RUNNER_TEMP/recovery-deps"
+          if grep -E '^libcrux-ml-kem |^zakura-[^ ]+ .*[, ]wallet(,|$)' "$RUNNER_TEMP/recovery-deps"; then
+            echo "Recovery verification enabled ML-KEM or wallet features"
+            exit 1
+          fi
       - name: Check node construction without wallet derivation
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib

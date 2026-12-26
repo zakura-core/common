@@ -251,7 +251,7 @@ impl KeySwitchWitness {
     }
 }
 
-#[cfg(all(test, feature = "recovery-circuit"))]
+#[cfg(all(test, feature = "recovery-proofs"))]
 mod tests {
     use rand::{
         SeedableRng, TryRng,
