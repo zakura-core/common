@@ -1101,6 +1101,20 @@ jobs:
           fi
           cargo +1.97.0 test --release -p zakura-hinoki --features xof-batches \
             --target x86_64-unknown-linux-gnu "${args[@]}"
+      # The matrix runs the scalar and 128-bit kernels. A runner needs AVX2
+      # and VPCLMULQDQ to run the 256-bit kernels.
+      - name: Test 256-bit binary field batches
+        if: matrix.name == 'x86-64 with batched binary field arithmetic'
+        env:
+          RUSTFLAGS: -C target-feature=+pclmulqdq,+avx2,+vpclmulqdq
+        run: |
+          args=()
+          if ! grep -qw avx2 /proc/cpuinfo || ! grep -qw vpclmulqdq /proc/cpuinfo; then
+            echo "::warning::Runner lacks AVX2 or VPCLMULQDQ. Compile the 256-bit kernel tests without running them."
+            args+=(--no-run)
+          fi
+          cargo +1.97.0 test --release -p zakura-hinoki --features experimental-field \
+            --target x86_64-unknown-linux-gnu "${args[@]}"
 
   hinoki-build:
     name: hinoki / Build ${{ matrix.target }}
