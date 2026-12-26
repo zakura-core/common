@@ -825,30 +825,32 @@ impl Layout {
 fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) {
     // BLAKE2b's packing rows express a wider word as a nonnegative
     // bounded sum of earlier nibbles. Infer those widths from the equality.
-    let mut rows = Vec::new();
-    for (_, gate) in gates {
+    // A gate's row depends on the gate alone, so the rows are read on all
+    // workers. They stay in the order of the gates.
+    let row = |(_, gate): &(usize, Expr)| {
         let (c, terms, upper) = if let Some((c, terms)) = gate.boolean_affine() {
             (c, terms, 1)
         } else {
             let mut c = Fp::ZERO;
             let mut terms = Terms::default();
-            if gate.affine(Fp::ONE, &mut c, &mut terms).is_none() {
-                continue;
-            }
+            gate.affine(Fp::ONE, &mut c, &mut terms)?;
             (c, terms.0, 0)
         };
-        let Some(c) = small_signed(c) else { continue };
+        let c = small_signed(c)?;
         let terms = terms
             .into_iter()
             .filter(|(_, coeff)| *coeff != Fp::ZERO)
             .map(|(cell, coeff)| small_signed(coeff).map(|c| (cell, c)))
-            .collect::<Option<Vec<_>>>();
-        if let Some(terms) = terms
-            && terms.len() <= 16
-        {
-            rows.push((c, terms, upper));
-        }
-    }
+            .collect::<Option<Vec<_>>>()?;
+        (terms.len() <= 16).then_some((c, terms, upper))
+    };
+    #[cfg(feature = "multicore")]
+    let rows: Vec<_> = {
+        use crate::multicore::prelude::*;
+        gates.par_iter().filter_map(row).collect()
+    };
+    #[cfg(not(feature = "multicore"))]
+    let rows: Vec<_> = gates.iter().filter_map(row).collect();
     loop {
         let mut changed = false;
         const INFER_WIDTH: u8 = 80;
