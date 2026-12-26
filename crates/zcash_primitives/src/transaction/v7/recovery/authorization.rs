@@ -1,13 +1,10 @@
 //! Bind a single recovery statement to the complete v7 effecting data.
-use super::{BundleType, Effects, Error, Header, Pair, Transaction};
+use super::{Effects, Error, Header, Pair, Transaction};
 use crate::transaction::sighash_v7::recovery_digest;
 use alloc::{string::String, vec::Vec};
 use orchard::{
-    circuit::{
-        JoinSplitRecoveryKey, JoinSplitRecoveryStatement, JoinSplitRecoveryWitness, RecoveryAnchor,
-    },
+    circuit::{JoinSplitRecoveryKey, JoinSplitRecoveryWitness},
     keys::OutgoingViewingKey,
-    note::{ExtractedNoteCommitment, Nullifier},
     note_encryption::JoinSplitOutput,
 };
 use rand_core::CryptoRng;
@@ -70,37 +67,6 @@ impl Transaction {
             .with_proof(proof.into_bytes())
             .map_err(ProvingError::Format)
     }
-
-    /// Reconstruct the public statement from the wire data. The caller still
-    /// checks the network, activation, root eligibility and spent nullifiers.
-    pub fn verify<const N: usize>(&self, key: &JoinSplitRecoveryKey<N>) -> bool {
-        self.recovery_statement().is_some_and(|statement| {
-            key.verify_bytes(&statement, &recovery_digest(self.txid()), self.proof())
-        })
-    }
-
-    fn recovery_statement<const N: usize>(&self) -> Option<JoinSplitRecoveryStatement<N>> {
-        let pairs = self.pairs();
-        if pairs.len() != N {
-            return None;
-        }
-        let mut nullifiers = Vec::with_capacity(N);
-        let mut commitments = Vec::with_capacity(N);
-        for pair in pairs {
-            nullifiers.push(Option::<Nullifier>::from(Nullifier::from_bytes(
-                &pair.nullifier,
-            ))?);
-            commitments.push(Option::<ExtractedNoteCommitment>::from(
-                ExtractedNoteCommitment::from_bytes(&pair.cmx),
-            )?);
-        }
-        Some(JoinSplitRecoveryStatement {
-            anchor: RecoveryAnchor::from_bytes(self.anchor()),
-            nullifiers: nullifiers.try_into().ok()?,
-            commitments: commitments.try_into().ok()?,
-            value_balance: self.envelope().value_pool_delta(BundleType::IRONWOOD),
-        })
-    }
 }
 
 #[cfg(test)]
@@ -111,7 +77,7 @@ mod tests {
         Note,
         circuit::{JoinSplitRecoveryInput, LegacyLeaf, RecoveryTree},
         keys::{Diversifier, FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
-        note::{NoteVersion, RandomSeed, Rho},
+        note::{ExtractedNoteCommitment, NoteVersion, RandomSeed, Rho},
         note_encryption::IronwoodDomain,
         value::NoteValue,
     };

@@ -657,7 +657,7 @@ impl V7ShieldedSighashes {
 
 /// A standalone recovery has no transparent inputs. One proof authorizes
 /// the whole bundle, so its context after the bundle identifier is empty.
-#[cfg(feature = "recovery-transaction")]
+#[cfg(feature = "recovery-verification")]
 pub(super) fn recovery_digest(txid: zcash_protocol::TxId) -> [u8; 32] {
     let spent = SpentOutputs::default();
     let prefix = SighashV0Prefix::new(

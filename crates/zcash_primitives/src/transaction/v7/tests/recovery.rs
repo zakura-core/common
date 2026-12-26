@@ -66,7 +66,7 @@ fn independent_wire_vectors() {
     }
 }
 
-#[cfg(feature = "recovery-transaction")]
+#[cfg(feature = "recovery-verification")]
 #[test]
 fn independent_recovery_signature_digests() {
     // Python hashlib.blake2b with digest_size=32, using the independent txids
