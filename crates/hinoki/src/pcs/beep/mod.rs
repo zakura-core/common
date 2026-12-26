@@ -1258,13 +1258,13 @@ mod tests {
         assert_eq!(policy.final_log(), 8);
         assert_eq!(policy.security(&first, 0).queries, 39);
         assert_eq!(policy.security(&second, 1).queries, 34);
-        assert_eq!(policy.view_count(), 1379);
+        assert_eq!(policy.view_count(), 1383);
     }
 
     #[test]
     fn smaller_compact_profile_counts_distinct_queries_and_mask_views() {
-        let default = Policy::new(15, [6, 8], 18, 3, 30_000, None).unwrap();
-        let smaller = Policy::new(15, [6, 8], 18, 3, 30_100, Some([14, 10])).unwrap();
+        let default = Policy::new(15, [6, 8], 18, 3, 28_976, None).unwrap();
+        let smaller = Policy::new(15, [6, 8], 18, 3, 29_076, Some([14, 10])).unwrap();
         assert_eq!(default.frame(), [0xef, 18, 4, 6, 3, 8]);
         assert_eq!(smaller.frame(), [0xef, 18, 4, 0x76, 3, 0x38]);
         assert_eq!(smaller.packed_words(), default.packed_words());
@@ -1298,15 +1298,25 @@ mod tests {
             [6, 6, 5, 5]
         );
         assert_eq!([10, 9, 8].map(|log| second.fold_samples(log)), [5, 5, 5]);
-        assert!(Policy::new(15, [6, 8], 18, 3, 30_000, Some([15, 10])).is_none());
+        assert!(Policy::new(15, [6, 8], 18, 3, 28_976, Some([15, 10])).is_none());
+    }
+
+    #[test]
+    fn mask_budget_bounds_the_disclosed_values() {
+        // Each final-fold block adds a word to the final message. The first
+        // schedule discloses as many values as the mask has pads.
+        let schedule = |data_words| Policy::new(18, [4, 5], 0, 3, data_words, None);
+        let full = schedule(195_200).unwrap();
+        assert_eq!(full.view_count(), compact_mask::PAD_WORDS);
+        assert!(schedule(195_201).is_none());
     }
 
     #[test]
     fn authorization_degree_bound_uses_complete_final_fold_blocks() {
         let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
-        assert_eq!(policy.final_message_words(), 45);
+        assert_eq!(policy.final_message_words(), 53);
         for (level, (log, dimension, queries)) in
-            [(13, 360, 52), (9, 45, 31)].into_iter().enumerate()
+            [(13, 424, 54), (9, 53, 32)].into_iter().enumerate()
         {
             let params = policy.params(level, log);
             assert_eq!(policy.code_dimension(&params), dimension);

@@ -1208,18 +1208,15 @@ fn separated_fp64_sizes_only_the_actual_bridge() {
         )
     };
     // Sizing every column for the arithmetic opening rejected even the first of these.
-    for bits in [1_710_337, 1_725_824] {
+    for bits in [1_579_265, 1_594_752] {
         let key = compile(bits).unwrap();
         assert_eq!(key.opening_columns(), (1, 32));
         assert_eq!(key.packed_words(), 1 << 14);
     }
-    // The next bit doubles the domain. The zero suffix lets this active
-    // prefix fit the mask budget in the larger domain.
-    let key = compile(1_725_825).unwrap();
+    // The next bit doubles the domain.
+    let key = compile(1_594_753).unwrap();
     assert_eq!(key.opening_columns(), (1, 32));
     assert_eq!(key.packed_words(), 1 << 15);
-    // A longer occupied prefix in that domain still exhausts the mask budget.
-    assert_eq!(compile(3_000_000).unwrap_err(), "invalid BEEP parameters");
 }
 
 #[test]
@@ -1658,10 +1655,10 @@ fn fixed_randomness_proof_matches_reference_build() {
         .prove(&cells, &[&public], &inputs)
         .expect("fixed-randomness proof");
     assert!(keys.verify(&[&public], &bytes));
-    // Main at c73385797 produced these bytes with FIXED_RANDOMNESS_KEY.
-    assert_eq!(bytes.len(), 56_490);
+    // Every build produces these bytes with FIXED_RANDOMNESS_KEY.
+    assert_eq!(bytes.len(), 57_162);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "e5fbf72e01317e4a030779e2111585d40a120386fc13905c17cb3bce932e0bc2"
+        "8ecf4797c8ddde13d76ab2856f24881d4ecccc575c2b7eaba4d5fc95db439438"
     );
 }

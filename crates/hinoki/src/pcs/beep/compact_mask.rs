@@ -15,7 +15,7 @@ use alloc::{vec, vec::Vec};
 #[cfg(feature = "std")]
 use std::io::{BufReader, Read};
 
-pub(super) const PAD_WORDS: usize = 2048;
+pub(super) const PAD_WORDS: usize = 3072;
 
 /// Reads the XOF without a buffer in builds without `std`, for the same bytes.
 #[cfg(not(feature = "std"))]
@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn buffered_mixer_matches_the_unbuffered_stream() {
         let layout = Layout {
-            active: 5761,
+            active: 4737,
             words: 8192,
             final_lanes: 128,
         };
@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn reweights_the_opening_and_assigns_distinct_unrevealed_pads() {
         let layout = Layout {
-            active: 5500,
+            active: 4476,
             words: 8192,
             final_lanes: 256,
         };
@@ -263,7 +263,7 @@ mod tests {
     fn mixes_every_word_of_the_first_occupied_block() {
         // The first data word is the last word of its block.
         let layout = Layout {
-            active: 5761,
+            active: 4737,
             words: 8192,
             final_lanes: 128,
         };
