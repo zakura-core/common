@@ -20,6 +20,8 @@ pub(crate) use evaluation::Bits;
 // Only `std` builds hold circuits as blocks.
 #[cfg(feature = "std")]
 pub(crate) mod projection;
+#[cfg(feature = "std")]
+pub(crate) mod repeated_blocks;
 mod span;
 pub(crate) mod word_additions;
 use span::Span;
@@ -68,6 +70,24 @@ impl PackedWireOffset {
 
     fn unpack(self) -> Option<Wire> {
         (self.0 != Self::WIDE.0).then(|| self.unpack_inline())
+    }
+}
+
+/// Names the builder that made a wire. No two builders share a name, so a
+/// wire can be checked against its builder without a shared allocation, and
+/// copying a wire does not touch a reference count.
+#[cfg(feature = "std")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Owner(u64);
+
+#[cfg(feature = "std")]
+impl Default for Owner {
+    /// A name that no other builder in this process has.
+    fn default() -> Self {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // A 64-bit counter does not wrap in the life of a process.
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 }
 
@@ -274,7 +294,7 @@ impl Affine {
 #[derive(Clone, Debug, Default)]
 pub struct BinaryWire {
     value: AffineBuilder,
-    owner: Option<Arc<()>>,
+    owner: Option<Owner>,
 }
 
 #[cfg(feature = "std")]
@@ -297,14 +317,14 @@ impl BinaryWire {
 
     /// XOR two affine expressions without allocating a gate.
     pub fn xor(self, rhs: &Self) -> Result<Self, &'static str> {
-        if let (Some(left), Some(right)) = (&self.owner, &rhs.owner)
-            && !Arc::ptr_eq(left, right)
+        if let (Some(left), Some(right)) = (self.owner, rhs.owner)
+            && left != right
         {
             return Err("binary wire belongs to another builder");
         }
         Ok(Self {
             value: self.value.xor(&rhs.value),
-            owner: self.owner.or_else(|| rhs.owner.clone()),
+            owner: self.owner.or(rhs.owner),
         })
     }
 }
@@ -1185,12 +1205,14 @@ pub(crate) type FormBuild = core::hash::BuildHasherDefault<FormHasher>;
 #[derive(Debug, Default)]
 pub struct BinaryCircuitBuilder {
     circuit: BinaryCircuit,
-    owner: Arc<()>,
+    owner: Owner,
     shared_forms: HashMap<u64, Span, FormBuild>,
     // The blocks before the last boundary. The circuit's tables hold only
     // what came after it, and index their own entries. Wires keep the
     // positions they have in the whole circuit.
     blocks: projection::Compiler,
+    // The blocks that `repeated_block` can copy.
+    templates: repeated_blocks::Templates,
     // Whether there was a boundary.
     bounded: bool,
     // Whether no gate follows the last temporary product.
@@ -1203,6 +1225,8 @@ pub struct BinaryCircuitBuilder {
     fold_constants: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
+    // How often `word_operands` was read.
+    word_operand_uses: usize,
 }
 
 #[cfg(feature = "std")]
@@ -1387,9 +1411,7 @@ impl BinaryCircuitBuilder {
 
     /// Check that a wire belongs to this builder or is a shared constant.
     pub fn validate(&self, wire: &BinaryWire) -> Result<(), &'static str> {
-        if let Some(owner) = &wire.owner
-            && !Arc::ptr_eq(owner, &self.owner)
-        {
+        if wire.owner.is_some_and(|owner| owner != self.owner) {
             return Err("binary wire belongs to another builder");
         }
         if wire.value.wires.iter().any(|&wire| match wire {
@@ -1415,11 +1437,14 @@ impl BinaryCircuitBuilder {
     fn is_nonlinear(&self, form: &AffineBuilder) -> bool {
         form.wires.iter().any(|wire| match *wire {
             Wire::Witness(_) => false,
-            Wire::Derived(i) => {
-                let word = self.nonlinear.get(i as usize / 64);
-                word.is_some_and(|word| word >> (i % 64) & 1 != 0)
-            }
+            Wire::Derived(index) => self.is_marked(index),
         })
+    }
+
+    /// Whether a derived wire depends on a temporary product.
+    fn is_marked(&self, index: u32) -> bool {
+        let word = self.nonlinear.get(index as usize / 64);
+        word.is_some_and(|word| word >> (index % 64) & 1 != 0)
     }
 
     /// Record that a derived wire depends on a temporary product.
@@ -1471,7 +1496,7 @@ impl BinaryCircuitBuilder {
     fn wire(&self, slot: u32) -> BinaryWire {
         BinaryWire {
             value: AffineBuilder::bit(Wire::Witness(slot)),
-            owner: Some(self.owner.clone()),
+            owner: Some(self.owner),
         }
     }
 
@@ -1509,7 +1534,7 @@ impl BinaryCircuitBuilder {
         self.circuit.derived.push(affine);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(index)),
-            owner: Some(self.owner.clone()),
+            owner: Some(self.owner),
         })
     }
 
@@ -1554,7 +1579,7 @@ impl BinaryCircuitBuilder {
         self.circuit.derived.push(value);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(idx)),
-            owner: Some(self.owner.clone()),
+            owner: Some(self.owner),
         })
     }
 

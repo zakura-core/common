@@ -241,6 +241,22 @@ struct Compiled {
     hidden_len: usize,
 }
 
+/// The block that holds a wire, and the wire's local register in it.
+pub(in crate::circuit::binary_circuit) fn locate(blocks: &[Block], wire: Wire) -> (usize, usize) {
+    match wire {
+        Wire::Witness(i) => {
+            let i = i as usize;
+            let b = blocks.partition_point(|block| block.slots.end <= i);
+            (b, 1 + (i - blocks[b].slots.start))
+        }
+        Wire::Derived(i) => {
+            let i = i as usize;
+            let b = blocks.partition_point(|block| block.derived.end <= i);
+            (b, 1 + blocks[b].slots.len() + (i - blocks[b].derived.start))
+        }
+    }
+}
+
 /// Turns each finished block of a circuit into a [`Block`], keeping one copy
 /// of the blocks that repeat.
 #[derive(Debug, Default)]
@@ -259,11 +275,43 @@ impl Compiler {
         Plan::new(self.blocks, self.end)
     }
 
+    /// The blocks pushed so far.
+    pub(in crate::circuit::binary_circuit) fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    /// Append a copy of a block that ends at `end` and reads `imports`.
+    pub(in crate::circuit::binary_circuit) fn copy(
+        &mut self,
+        block: usize,
+        end: Boundary,
+        imports: Vec<(usize, usize)>,
+    ) {
+        let from = self.end;
+        self.blocks.push(Block {
+            slots: from.bits..end.bits,
+            derived: from.derived..end.derived,
+            gate: from.gates,
+            product: from.products,
+            hidden_start: self.hidden_end(),
+            imports,
+            ..self.blocks[block].clone()
+        });
+        self.end = end;
+    }
+
+    /// The number of temporary products in the blocks pushed so far.
+    fn hidden_end(&self) -> usize {
+        let last = self.blocks.last();
+        last.map_or(0, |block| block.hidden_start + block.hidden_len)
+    }
+
     /// Take the block whose tables `c` holds, which starts where the previous
     /// one ended. Returns `None` if a local register or a form's length does
     /// not fit the instructions.
     pub(in crate::circuit::binary_circuit) fn push(&mut self, c: &BinaryCircuit) -> Option<()> {
         let from = self.end;
+        let hidden_start = self.hidden_end();
         let to = Boundary {
             bits: c.bits,
             gates: from.gates + c.gates.len(),
@@ -309,18 +357,7 @@ impl Compiler {
                     }
                     _ => *indices.entry(wire).or_insert_with(|| {
                         let index = base + derived.len() + imports.len();
-                        imports.push(match wire {
-                            Wire::Witness(i) => {
-                                let i = i as usize;
-                                let b = blocks.partition_point(|block| block.slots.end <= i);
-                                (b, 1 + (i - blocks[b].slots.start))
-                            }
-                            Wire::Derived(i) => {
-                                let i = i as usize;
-                                let b = blocks.partition_point(|block| block.derived.end <= i);
-                                (b, 1 + blocks[b].slots.len() + (i - blocks[b].derived.start))
-                            }
-                        });
+                        imports.push(locate(blocks, wire));
                         index
                     }),
                 };
@@ -465,9 +502,6 @@ impl Compiler {
             shapes.insert(shape.clone(), compiled.clone());
             (shape, compiled)
         };
-        let hidden_start = blocks
-            .last()
-            .map_or(0, |block| block.hidden_start + block.hidden_len);
         blocks.push(Block {
             hidden_start,
             hidden_len: compiled.hidden_len,
