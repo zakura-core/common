@@ -229,8 +229,7 @@ impl BinaryCircuitBuilder {
                 } else {
                     let output = self.assign(wire.clone(), None)?;
                     let slot = self.wire_index(&output)? as u32;
-                    // A replay would not learn of this operand.
-                    self.stop_recording();
+                    self.log_operand(form);
                     self.word_operands.insert(form.clone(), slot);
                     slot
                 };

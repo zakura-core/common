@@ -99,11 +99,9 @@ pub(crate) fn compile<const N: usize>(
         }
     }
     builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
-    let mut hash_bytes = Vec::with_capacity(hashes.len());
-    for hash in hashes {
-        hash.bind(&mut builder.circuit)?;
-        hash_bytes.push(hash.message_bytes());
-    }
+    // A hash that repeats an earlier one is replayed from it.
+    CapturedHash::bind_all(hashes, &mut builder.circuit)?;
+    let hash_bytes = hashes.iter().map(CapturedHash::message_bytes).collect();
     if let Some(cells) = signature_cells {
         signature::add(&mut builder.circuit, cells)?;
     }

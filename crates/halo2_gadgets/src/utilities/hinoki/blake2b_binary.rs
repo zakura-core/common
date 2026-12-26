@@ -5,7 +5,10 @@ use core::array;
 use std::collections::BTreeMap;
 
 use halo2_proofs::plonk::Circuit;
-use hinoki::{BinaryCircuitBuilder, BinaryWire, CellAddress, CircuitLayout, advice_column_index};
+use hinoki::{
+    BinaryCircuitBuilder, BinaryRecording, BinaryWire, CellAddress, CircuitLayout,
+    advice_column_index,
+};
 use pasta_curves::pallas;
 
 use crate::utilities::hinoki::binary_arx::{
@@ -525,6 +528,39 @@ impl CapturedHash {
     /// Returns an error if the builder reaches its capacity or rejects a binding.
     pub fn bind(&self, circuit: &mut BinaryCircuitBuilder) -> Result<(), &'static str> {
         self.bind_and_return_input(circuit).map(drop)
+    }
+
+    /// Add each of `hashes` to `circuit` as [`Self::bind`] does, in order.
+    ///
+    /// Two hashes with the same personalization and message length are the
+    /// same gates on their own inputs. Where the builder can record the
+    /// first of them, the later ones are replayed from it, which gives the
+    /// same circuit without running the hash again. A hash that spends the
+    /// builder's budget for word additions is not recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error as [`Self::bind`] does.
+    pub fn bind_all(
+        hashes: &[Self],
+        circuit: &mut BinaryCircuitBuilder,
+    ) -> Result<(), &'static str> {
+        let mut recorded: Vec<(&Self, BinaryRecording)> = Vec::new();
+        for hash in hashes {
+            let same = |other: &Self| {
+                other.personalization == hash.personalization
+                    && other.preimage.len() == hash.preimage.len()
+            };
+            if let Some((_, recording)) = recorded.iter().find(|(other, _)| same(other)) {
+                let cells: Vec<_> = hash.preimage.iter().chain(&hash.digest).copied().collect();
+                circuit.replay(recording, &cells)?;
+            } else {
+                circuit.record();
+                hash.bind(circuit)?;
+                recorded.extend(circuit.recorded().map(|recording| (hash, recording)));
+            }
+        }
+        Ok(())
     }
 
     /// Bind the hash as in [`Self::bind`] and return the exact input wires used to hash

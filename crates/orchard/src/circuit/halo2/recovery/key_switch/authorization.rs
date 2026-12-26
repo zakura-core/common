@@ -212,9 +212,7 @@ fn binary_circuit(hashes: &[CapturedHash]) -> Result<BinaryCircuit, String> {
     let mut binary = BinaryCircuitBuilder::new()
         .with_constant_folding()
         .with_word_additions(0, WORD_ADDITIONS);
-    for hash in hashes {
-        hash.bind(&mut binary)?;
-    }
+    CapturedHash::bind_all(hashes, &mut binary)?;
     Ok(binary.build()?)
 }
 
