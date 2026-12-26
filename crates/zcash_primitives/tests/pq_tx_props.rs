@@ -1,6 +1,6 @@
 //! Transaction-level property tests on generated valid v7 post-quantum transactions with real
-//! Bonsai signatures: canonical wire round-trip, independent digest coverage, cross-network and
-//! cross-input replay protection, third-party malleability, single-bit wire flips, fee/wire-size
+//! Bonsai signatures: canonical wire round-trip, independent digest coverage, the fixed signing
+//! context, cross-input replay protection, third-party malleability, single-bit wire flips, fee/wire-size
 //! parity, sigop counts, and BIP 65 CLTV behavior.
 //!
 //! Signatures are produced over an independent from-ZIP implementation of the ZIP 248 /
@@ -12,14 +12,13 @@ use std::sync::OnceLock;
 
 use blake2b_simd::Params as Blake2bParams;
 use proptest::prelude::*;
-use sha2::{Digest as _, Sha256};
 use transparent::{
     address::Script,
     bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
     pq::{
         ParameterSet,
         bonsai::{KeyMode, SEED_BYTES, SigningKey},
-        output::{self, PqOutput},
+        output::PqOutput,
     },
 };
 use zcash_primitives::transaction::{
@@ -27,13 +26,14 @@ use zcash_primitives::transaction::{
     v7::{BundleRuleError, PqParts, PqTxIn, PqTxOut, V7Fields},
 };
 use zcash_protocol::{
-    consensus::{BranchId, NetworkType},
+    consensus::BranchId,
     value::{ZatBalance, Zatoshis},
 };
 use zcash_script::script::Code;
 
 const PARAMS: ParameterSet = ParameterSet::Bonsai;
-const NETWORKS: [NetworkType; 3] = [NetworkType::Main, NetworkType::Test, NetworkType::Regtest];
+/// The signing context of every PQ spend, on every network.
+const SIGNING_CONTEXT: &[u8] = b"ZcashT";
 
 // ---------------------------------------------------------------------------
 // Independent helpers (ZIP 248 / zcash/zips#1518 digest, script split, BIP 65)
@@ -208,8 +208,9 @@ fn split_input_script(mut raw: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<u8>)> {
     Some((items, body))
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
-    Sha256::digest(data).into()
+/// The format 0 commitment: `BLAKE2b-256` over the body, personalized `ZcashIP273Script`.
+fn commitment(body: &[u8]) -> [u8; 32] {
+    blake2b(b"ZcashIP273Script", body)
 }
 
 fn zat(v: u64) -> Zatoshis {
@@ -217,7 +218,7 @@ fn zat(v: u64) -> Zatoshis {
 }
 
 fn coin(value: u64, body: &[u8]) -> PqTxOut {
-    PqTxOut::new(zat(value), PARAMS, sha256(body))
+    PqTxOut::new(zat(value), PARAMS, commitment(body))
 }
 
 fn write_tx(tx: &Transaction) -> Vec<u8> {
@@ -455,7 +456,6 @@ impl Spec {
 #[derive(Clone)]
 struct GenTx {
     spec: Spec,
-    network: NetworkType,
     plans: Vec<Plan>,
     digests: Vec<[u8; 32]>,
 }
@@ -496,15 +496,13 @@ fn gen_plan(rng: &mut Rng, lock_time: u32, sequence: u32) -> Plan {
     }
 }
 
-fn sign_spec(spec: &mut Spec, plans: &[Plan], network: NetworkType) -> Vec<[u8; 32]> {
+fn sign_spec(spec: &mut Spec, plans: &[Plan]) -> Vec<[u8; 32]> {
     let digests: Vec<[u8; 32]> = (0..plans.len()).map(|i| spec.ref_digest(i)).collect();
     for (i, plan) in plans.iter().enumerate() {
         let arguments = plan.arguments(|key| {
-            let mut sig = keys()[key]
-                .sign(&digests[i], output::signing_context(network, PARAMS))
-                .expect("signs");
-            sig.push(0x01);
-            sig
+            keys()[key]
+                .sign(&digests[i], SIGNING_CONTEXT)
+                .expect("signs")
         });
         spec.pq_in[i].2 = input_script(&arguments, &plan.body());
     }
@@ -569,11 +567,9 @@ fn generate_tx(seed: u64) -> GenTx {
             ));
         }
     }
-    let network = *rng.pick(&NETWORKS);
-    let digests = sign_spec(&mut s, &plans, network);
+    let digests = sign_spec(&mut s, &plans);
     GenTx {
         spec: s,
-        network,
         plans,
         digests,
     }
@@ -584,7 +580,7 @@ fn corpus() -> &'static [GenTx] {
     CORPUS.get_or_init(|| (0..12).map(|seed| generate_tx(0xb0_05a1 + seed)).collect())
 }
 
-fn verify_spec(spec: &Spec, index: usize, network: NetworkType) -> Result<(), String> {
+fn verify_spec(spec: &Spec, index: usize) -> Result<(), String> {
     let tx = spec
         .data()
         .map_err(|e| format!("{e:?}"))?
@@ -593,7 +589,7 @@ fn verify_spec(spec: &Spec, index: usize, network: NetworkType) -> Result<(), St
         .into_data();
     tx.prepare_pq_inputs(&spec.legacy_spent, &spec.pq_spent)
         .map_err(|e| format!("prepare: {e:?}"))?
-        .verify(network, index)
+        .verify(index)
         .map_err(|e| format!("verify: {e:?}"))
 }
 
@@ -710,7 +706,8 @@ proptest! {
 
     // Properties: PP-2, PP-9, PP-13, PP-33, PP-38, PP-39, PP-73, PP-90, PP-93, PP-94, PP-95, PP-100, PP-134, PP-142
     /// Generated valid v7 PQ transactions round-trip canonically, satisfy local rules, verify on
-    /// their own network only, match fee wire sizes, and match independent sigop/budget bounds.
+    /// under the fixed signing context, match fee wire sizes, and match independent sigop/budget
+    /// bounds.
     #[test]
     fn prop_generated_v7_transactions_round_trip_verify_and_match_fees(seed in any::<u64>()) {
         let g = generate_tx(seed);
@@ -723,15 +720,7 @@ proptest! {
         prop_assert!(read.into_data().check_v7_transaction_rules().is_ok());
 
         for (i, plan) in g.plans.iter().enumerate() {
-            for network in NETWORKS {
-                prop_assert_eq!(
-                    verify_spec(&g.spec, i, network).is_ok(),
-                    network == g.network,
-                    "input {} on {:?}",
-                    i,
-                    network
-                );
-            }
+            prop_assert!(verify_spec(&g.spec, i).is_ok(), "input {}", i);
             let script = &g.spec.pq_in[i].2;
             let count = PqOutput::new(PARAMS, *g.spec.pq_spent[i].commitment())
                 .authenticate_spend(script)
@@ -797,9 +786,10 @@ fn every_effecting_change_invalidates_every_pq_signature() {
             done += 1;
             *seen.entry(name).or_insert(0usize) += 1;
             assert_ne!(s.tx().txid(), txid, "tx {n}: {name}");
-            for i in 0..s.pq_in.len() {
-                assert_ne!(s.ref_digest(i), g.digests[i], "tx {n} input {i}: {name}");
-                assert!(verify_spec(&s, i, g.network).is_err());
+            assert!(s.pq_in.len() <= g.digests.len(), "tx {n}: {name}");
+            for (i, digest) in g.digests.iter().enumerate().take(s.pq_in.len()) {
+                assert_ne!(&s.ref_digest(i), digest, "tx {n} input {i}: {name}");
+                assert!(verify_spec(&s, i).is_err());
             }
         }
     }
@@ -864,7 +854,7 @@ fn every_spent_coin_is_signed_and_value_shift_invalidates_pq_signatures() {
                 let verdict = tx
                     .prepare_pq_inputs(&s.legacy_spent, &s.pq_spent)
                     .map_err(|e| format!("{e:?}"))
-                    .and_then(|p| p.verify(g.network, i).map_err(|e| format!("{e:?}")));
+                    .and_then(|p| p.verify(i).map_err(|e| format!("{e:?}")));
                 assert!(verdict.is_err(), "tx {n} input {i}: {name}");
             }
         }
@@ -877,7 +867,7 @@ fn every_spent_coin_is_signed_and_value_shift_invalidates_pq_signatures() {
             pq[1] = PqTxOut::new(zat(u64::from(b.value()) + 1), PARAMS, *b.commitment());
             let prepared = tx.prepare_pq_inputs(&g.spec.legacy_spent, &pq).unwrap();
             for i in 0..g.plans.len() {
-                assert!(prepared.verify(g.network, i).is_err());
+                assert!(prepared.verify(i).is_err());
             }
             moved_pq += 1;
         }
@@ -896,7 +886,7 @@ fn every_spent_coin_is_signed_and_value_shift_invalidates_pq_signatures() {
             );
             let prepared = tx.prepare_pq_inputs(&legacy, &pq).unwrap();
             for i in 0..g.plans.len() {
-                assert!(prepared.verify(g.network, i).is_err());
+                assert!(prepared.verify(i).is_err());
             }
             moved_legacy += 1;
         }
@@ -1021,7 +1011,7 @@ fn single_bit_flips_of_wire_encoding_rejected_or_change_digest() {
                 .map(|i| {
                     data.prepare_pq_inputs(&g.spec.legacy_spent, &g.spec.pq_spent)
                         .ok()
-                        .is_some_and(|p| p.verify(g.network, i).is_ok())
+                        .is_some_and(|p| p.verify(i).is_ok())
                 })
                 .collect();
             if same_id {
@@ -1058,23 +1048,23 @@ fn signature_does_not_replay_to_another_input_transaction_or_body() {
             s.pq_in.push((prevout, twin.1, vec![]));
             s.pq_spent.push(s.pq_spent[0]);
             plans.push(plans[0].clone());
-            let digests = sign_spec(&mut s, &plans, g.network);
+            let digests = sign_spec(&mut s, &plans);
             let last = s.pq_in.len() - 1;
             assert_ne!(digests[0], digests[last]);
-            assert!(verify_spec(&s, 0, g.network).is_ok());
-            assert!(verify_spec(&s, last, g.network).is_ok());
+            assert!(verify_spec(&s, 0).is_ok());
+            assert!(verify_spec(&s, last).is_ok());
             let (a, b) = (s.pq_in[0].2.clone(), s.pq_in[last].2.clone());
             s.pq_in[0].2 = b;
             s.pq_in[last].2 = a;
-            assert!(verify_spec(&s, 0, g.network).is_err());
-            assert!(verify_spec(&s, last, g.network).is_err());
+            assert!(verify_spec(&s, 0).is_err());
+            assert!(verify_spec(&s, last).is_err());
         }
 
         // Cross-transaction replay (adding an output paid from fee).
         let mut other = g.spec.clone();
         other.pq_out.push(PqTxOut::new(zat(0), PARAMS, [0x77; 32]));
         for i in 0..g.plans.len() {
-            assert!(verify_spec(&other, i, g.network).is_err());
+            assert!(verify_spec(&other, i).is_err());
         }
 
         // Cross-body replay for the same key (prepend OP_NOP to single-key body).
@@ -1083,15 +1073,30 @@ fn signature_does_not_replay_to_another_input_transaction_or_body() {
             let other_body = [vec![0x61], shortest_push(&pk), vec![0xba]].concat();
             let mut s = g.spec.clone();
             let signature = split_input_script(&s.pq_in[0].2).unwrap().0.remove(0);
-            s.pq_spent[0] = PqTxOut::new(s.pq_spent[0].value(), PARAMS, sha256(&other_body));
+            s.pq_spent[0] = PqTxOut::new(s.pq_spent[0].value(), PARAMS, commitment(&other_body));
             s.pq_in[0].2 = input_script(&[signature], &other_body);
-            assert!(verify_spec(&s, 0, g.network).is_err());
+            assert!(verify_spec(&s, 0).is_err());
+
+            // A signature under any other context fails. This one is the retired
+            // per-network Mainnet context.
+            let mut s = g.spec.clone();
+            let retired = keys()[key]
+                .sign(&g.digests[0], b"ZCASH/PQ/OUT/main\x00\x01")
+                .expect("signs");
+            let body = g.plans[0].body();
+            s.pq_in[0].2 = input_script(&[retired], &body);
+            assert!(verify_spec(&s, 0).is_err());
+            let current = keys()[key]
+                .sign(&g.digests[0], SIGNING_CONTEXT)
+                .expect("signs");
+            s.pq_in[0].2 = input_script(&[current], &body);
+            assert!(verify_spec(&s, 0).is_ok());
         }
     }
 }
 
 // Properties: PP-43, PP-57, PP-70, PP-73, PP-138
-/// Structured third-party mutations (extra args, empty-slot junk, hash-type swaps, argument
+/// Structured third-party mutations (extra args, empty-slot junk, appended hash types, argument
 /// reordering, non-minimal PUSHDATA4 re-encoding) and random single-bit flips inside valid PQ
 /// input scripts are all rejected.
 #[test]
@@ -1103,7 +1108,7 @@ fn third_party_changes_and_single_bit_flips_of_input_scripts_fail() {
             let try_script = |script: Vec<u8>| {
                 let mut s = g.spec.clone();
                 s.pq_in[i].2 = script;
-                verify_spec(&s, i, g.network)
+                verify_spec(&s, i)
             };
 
             for extra in [vec![], vec![1], vec![0x55; 7_812]] {
@@ -1134,9 +1139,11 @@ fn third_party_changes_and_single_bit_flips_of_input_scripts_fail() {
                     }
                 } else {
                     assert!(try_script(input_script(&replace(vec![]), &body)).is_err());
-                    for ht in [0x00u8, 0x02, 0x03, 0x81] {
+                    // A signature carries no hash-type byte, so an appended one is refused.
+                    assert_eq!(argument.len(), 7_812);
+                    for ht in [0x00u8, 0x01, 0x02, 0x03, 0x81] {
                         let mut sig = argument.clone();
-                        *sig.last_mut().unwrap() = ht;
+                        sig.push(ht);
                         assert!(try_script(input_script(&replace(sig), &body)).is_err());
                     }
                 }
@@ -1169,7 +1176,7 @@ fn third_party_changes_and_single_bit_flips_of_input_scripts_fail() {
             for _ in 0..40 {
                 let mut s = g.spec.clone();
                 flip(&mut s.pq_in[i].2, &mut rng);
-                assert!(verify_spec(&s, i, g.network).is_err());
+                assert!(verify_spec(&s, i).is_err());
             }
         }
     }
@@ -1226,13 +1233,13 @@ fn cltv_follows_bip65_on_the_transaction() {
                     s.pq_spent = vec![coin(5, &body), coin(5, &[0x51])];
                     s.pq_out = vec![PqTxOut::new(zat(15), PARAMS, [0; 32])];
                     let expected = bip65(operand, lock_time, sequence);
-                    let got = verify_spec(&s, 0, NetworkType::Main);
+                    let got = verify_spec(&s, 0);
                     assert_eq!(
                         got.is_ok(),
                         expected,
                         "lock_time={lock_time} operand={operand} seq={sequence:#x}: {got:?}"
                     );
-                    assert!(verify_spec(&s, 1, NetworkType::Main).is_ok());
+                    assert!(verify_spec(&s, 1).is_ok());
                     accepted += usize::from(expected);
                 }
             }

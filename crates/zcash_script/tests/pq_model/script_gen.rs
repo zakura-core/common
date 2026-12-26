@@ -102,6 +102,7 @@ pub fn arguments(rng: &mut Rng) -> Vec<Vec<u8>> {
             16 => {
                 let mut s = Mock::signature(rng.range(1, 4) as u8, 7);
                 match rng.below(4) {
+                    // The last byte is signature data, so the signature still verifies.
                     0 => *s.last_mut().unwrap() = *rng.pick(&[0x00, 0x02, 0x03, 0x81, 0x41]),
                     1 => {
                         s.remove(1);
@@ -113,7 +114,7 @@ pub fn arguments(rng: &mut Rng) -> Vec<Vec<u8>> {
             }
             17 => vec![0x55; SIGNATURE_BYTES - 3],
             18 => vec![1; rng.range(500, 600)],
-            _ => vec![rng.next_u64() as u8; rng.range(7_800, 7_813)],
+            _ => vec![rng.next_u64() as u8; rng.range(7_800, 7_812)],
         })
         .collect()
 }
@@ -132,8 +133,10 @@ const HOSTILE: &[u8] = &[
     0x8e, 0x95, 0x96, 0x97, 0x98, 0x99, 0xab, 0xac, 0xad, 0xae, 0xaf, 0xbd, 0xbe, 0xc0, 0xfe, 0xff,
 ];
 
+/// An empty item, a signature, or a signature one byte short. The short one lets a
+/// generated body reach the signature length rule.
 fn looks_like_signature(item: &[u8]) -> bool {
-    item.is_empty() || item.len() >= SIGNATURE_BYTES
+    item.is_empty() || item.len() >= SIGNATURE_BYTES - 1
 }
 
 fn fragment(rng: &mut Rng, state: &State, lock_limit: i64) -> Vec<u8> {

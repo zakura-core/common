@@ -3,11 +3,9 @@
 //! - 20-of-200 acceptance vs 21-of-21 (`PqCheckBudget`) vs 20-of-201 (`OpCount`) with real Bonsai keys
 //! - `OP_CHECKPQSIGADD` 4-byte/5-byte signed endpoints and BIP 65 CLTV 500,000,000 / `u32::MAX` endpoints
 //! - FOOT-008: a real 40-byte Bonsai public key containing legacy opcode bytes `0xab..=0xaf`
-//! - Context framing (`255`/`256` bytes), cross-network separation, key/signature length bounds,
-//!   and single-key non-malleability.
+//! - Context framing (`255`/`256` bytes), the one signing context every network shares,
+//!   key/signature length bounds, and single-key non-malleability.
 
-use sha2::{Digest as _, Sha256};
-use zcash_protocol::consensus::NetworkType;
 use zcash_script::{
     interpreter::{CallbackTransactionSignatureChecker, Error as InterpreterError},
     pq::{self, OP_CHECKPQSIG, OP_CHECKPQSIGADD, SIGHASH_ALL},
@@ -17,12 +15,11 @@ use zcash_script::{
 use zcash_transparent::pq::{
     self as tpq, ParameterSet,
     bonsai::{KeyMode, SEED_BYTES, SIGNATURE_BYTES, SigningKey},
-    output::{Error, PqOutput, signing_context},
+    output::{Error, PqOutput, SIGNING_CONTEXT},
     single_key,
 };
 
 const PARAMS: ParameterSet = ParameterSet::Bonsai;
-const NETWORK: NetworkType = NetworkType::Main;
 const DIGEST: [u8; 32] = [0x42; 32];
 
 fn push(value: &[u8]) -> Vec<u8> {
@@ -47,12 +44,20 @@ fn push(value: &[u8]) -> Vec<u8> {
     out
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
-    Sha256::digest(data).into()
+/// The format 0 commitment, computed apart from `commitment_to`: `BLAKE2b-256` over the
+/// body bytes with the personalization `ZcashIP273Script` (Common #862).
+fn commitment(data: &[u8]) -> [u8; 32] {
+    blake2b_simd::Params::new()
+        .hash_length(32)
+        .personal(b"ZcashIP273Script")
+        .hash(data)
+        .as_bytes()
+        .try_into()
+        .unwrap()
 }
 
 fn output(body: &[u8]) -> PqOutput {
-    PqOutput::new(PARAMS, sha256(body))
+    PqOutput::new(PARAMS, commitment(body))
 }
 
 fn input_from_raw_args(arguments: &[u8], body: &[u8]) -> Vec<u8> {
@@ -77,10 +82,9 @@ fn signing_key(tag: u16) -> SigningKey {
 }
 
 fn signature_by(key: &SigningKey) -> Vec<u8> {
-    let ctx = signing_context(NETWORK, PARAMS);
-    let mut sig = key.sign(&DIGEST, ctx).expect("Bonsai signing succeeds");
-    sig.push(SIGHASH_ALL);
-    sig
+    // Common #865 removed the hash-type byte: the argument is the bare signature.
+    key.sign(&DIGEST, SIGNING_CONTEXT)
+        .expect("Bonsai signing succeeds")
 }
 
 fn no_digest(_: &Code, _: &HashType) -> Option<[u8; 32]> {
@@ -97,7 +101,7 @@ fn check(arguments: &[u8], body: &[u8]) -> Result<bool, Error> {
         lock_time: 0,
         is_final: false,
     };
-    output(body).verify_spend(NETWORK, &input_from_raw_args(arguments, body), &checker)
+    output(body).verify_spend(&input_from_raw_args(arguments, body), &checker)
 }
 
 fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
@@ -109,7 +113,7 @@ fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
         lock_time: 0,
         is_final: false,
     };
-    (out.verify_spend(NETWORK, &raw, &checker), sigops)
+    (out.verify_spend(&raw, &checker), sigops)
 }
 
 // Properties: PP-1, PP-41
@@ -120,7 +124,7 @@ fn revised_zip_complete_input_length_170kib() {
     let mut body = vec![0x75; 23]; // Drop the 22 full arguments and the filler.
     body.push(0x51);
     for size in [174_079usize, 174_080, 174_081] {
-        let mut arguments = push(&vec![0x33; 7_813]).repeat(22);
+        let mut arguments = push(&vec![0x33; 7_812]).repeat(22);
         let filler = size - arguments.len() - push(&body).len() - 3;
         arguments.extend(push(&vec![0x33; filler]));
         assert_eq!(input_from_raw_args(&arguments, &body).len(), size);
@@ -247,8 +251,7 @@ fn reviewed_boundaries_cltv_distinguishes_height_time_and_final_sequence() {
             lock_time: i64::from(lock_time),
             is_final: final_sequence,
         };
-        let result =
-            output(&body).verify_spend(NETWORK, &input_from_raw_args(&[], &body), &checker);
+        let result = output(&body).verify_spend(&input_from_raw_args(&[], &body), &checker);
         if expected {
             assert_eq!(result, Ok(true));
         } else {
@@ -302,19 +305,15 @@ fn foot_008_40_byte_bonsai_key_containing_legacy_opcode_bytes_passes() {
 }
 
 // Properties: PP-38, PP-39, PP-68, PP-71, PP-72, PP-73, PP-142
-/// Context length boundaries (255 passes vs 256 fails), 3x3 cross-network rejection,
-/// Bonsai key/signature length enforcement (on both empty and non-empty signatures), and
+/// Context length boundaries (255 passes vs 256 fails), the one signing context that every
+/// network shares, Bonsai key/signature length enforcement (on both empty and non-empty signatures), and
 /// single-bit flip rejection in signatures and public keys.
 #[test]
 fn key_signature_length_and_context_framing_with_bonsai_verifier() {
     let key = signing_key(42);
     let pk = key.public_key();
-    let ctx_main = signing_context(NetworkType::Main, PARAMS);
-    let ctx_test = signing_context(NetworkType::Test, PARAMS);
-    let ctx_reg = signing_context(NetworkType::Regtest, PARAMS);
-    assert_ne!(ctx_main, ctx_test);
-    assert_ne!(ctx_main, ctx_reg);
-    assert_ne!(ctx_test, ctx_reg);
+    // Common #871 fixed one context for every network, format and scheme.
+    assert_eq!(SIGNING_CONTEXT, b"ZcashT");
 
     // Context framing boundary: 255 bytes succeeds, 256 bytes fails both sign and verify.
     let ctx_255 = vec![0x33u8; 255];
@@ -325,30 +324,37 @@ fn key_signature_length_and_context_framing_with_bonsai_verifier() {
     assert!(key.sign(&DIGEST, &ctx_256).is_err());
     assert!(tpq::verify(PARAMS, &pk, &DIGEST, &ctx_256, &sig_255).is_err());
 
-    // Cross-network rejection through PqOutput::verify_spend.
+    // `PqOutput::verify_spend` takes no network: it verifies under `SIGNING_CONTEXT` alone.
     let body = single_key::body(PARAMS, &pk).unwrap();
     let pq_out = PqOutput::committing_to(PARAMS, &body).unwrap();
     let good = signature_by(&key);
-    let script_sig = input_script(&[&good], &body.0);
+    assert_eq!(good.len(), SIGNATURE_BYTES);
     let checker = CallbackTransactionSignatureChecker {
         sighash: &fixed_digest,
         lock_time: 0,
         is_final: true,
     };
     assert_eq!(
-        pq_out.verify_spend(NetworkType::Main, &script_sig, &checker),
+        pq_out.verify_spend(&input_script(&[&good], &body.0), &checker),
         Ok(true)
     );
-    assert!(
-        pq_out
-            .verify_spend(NetworkType::Test, &script_sig, &checker)
-            .is_err()
-    );
-    assert!(
-        pq_out
-            .verify_spend(NetworkType::Regtest, &script_sig, &checker)
-            .is_err()
-    );
+    // A signature under any other context fails, including each retired per-network context.
+    for other in [
+        &b"ZCASH/PQ/OUT/main\x00\x01"[..],
+        b"ZCASH/PQ/OUT/test\x00\x01",
+        b"ZCASH/PQ/OUT/regtest\x00\x01",
+        b"ZcashS",
+        b"ZcashT\x00",
+        b"",
+    ] {
+        let foreign = key.sign(&DIGEST, other).expect("Bonsai signing succeeds");
+        assert!(
+            pq_out
+                .verify_spend(&input_script(&[&foreign], &body.0), &checker)
+                .is_err(),
+            "context {other:?}"
+        );
+    }
 
     let run_check = |sig_item: &[u8], pk_item: &[u8], drop_result: bool| {
         let mut b = push(pk_item);
@@ -356,15 +362,15 @@ fn key_signature_length_and_context_framing_with_bonsai_verifier() {
         if drop_result {
             b.extend([0x75, 0x51]); // DROP OP_1
         }
-        output(&b).verify_spend(NETWORK, &input_script(&[sig_item], &b), &checker)
+        output(&b).verify_spend(&input_script(&[sig_item], &b), &checker)
     };
 
-    // Signature length boundaries (7,811 / 7,813 + type byte; 1-byte type-only).
-    let mut short = good[..SIGNATURE_BYTES - 1].to_vec();
-    short.push(SIGHASH_ALL);
-    assert!(run_check(&short, &pk, true).is_err());
-    let mut long = good[..SIGNATURE_BYTES].to_vec();
-    long.extend([0x00, SIGHASH_ALL]);
+    // Signature length boundaries: 7,811 and 7,813 bytes fail, and so does one byte. The
+    // 7,813-byte case is a signature that still carries the retired hash-type byte.
+    assert!(run_check(&good, &pk, true) == Ok(true));
+    assert!(run_check(&good[..SIGNATURE_BYTES - 1], &pk, true).is_err());
+    let mut long = good.clone();
+    long.push(SIGHASH_ALL);
     assert!(run_check(&long, &pk, true).is_err());
     assert!(run_check(&[SIGHASH_ALL], &pk, true).is_err());
 
@@ -417,9 +423,9 @@ fn single_key_input_script_has_no_second_spelling() {
         lock_time: 0,
         is_final: true,
     };
-    assert_eq!(pq_out.verify_spend(NETWORK, &script, &checker), Ok(true));
+    assert_eq!(pq_out.verify_spend(&script, &checker), Ok(true));
 
-    let cut = 3 + 7_813;
+    let cut = 3 + SIGNATURE_BYTES;
     let mut variants: Vec<(&str, Vec<u8>)> = Vec::new();
     for extra in [vec![0x00u8], vec![0x51], vec![0x01, 0x07], vec![0x4f]] {
         variants.push(("prepend", [extra.as_slice(), &script].concat()));
@@ -432,7 +438,7 @@ fn single_key_input_script_has_no_second_spelling() {
     // Non-minimal PUSHDATA4 for sig and PUSHDATA1 for 42B body.
     variants.push((
         "sig as PUSHDATA4",
-        [&[0x4eu8, 0x85, 0x1e, 0, 0][..], &script[3..]].concat(),
+        [&[0x4eu8, 0x84, 0x1e, 0, 0][..], &script[3..]].concat(),
     ));
     variants.push((
         "body as PUSHDATA1",
@@ -443,13 +449,14 @@ fn single_key_input_script_has_no_second_spelling() {
 
     for (name, mutated) in variants {
         assert_ne!(
-            pq_out.verify_spend(NETWORK, &mutated, &checker),
+            pq_out.verify_spend(&mutated, &checker),
             Ok(true),
             "{name} must not authorize spend"
         );
     }
 
-    // Bit flips across push headers, 64 signature offsets, hash-type byte, and entire body.
+    // Bit flips across push headers, 64 signature offsets, the last signature byte, and the
+    // entire body.
     let mut offsets: Vec<usize> = (0..3).collect();
     offsets.extend((0..64).map(|i| 3 + i * 122));
     offsets.extend(cut - 1..script.len());
@@ -458,7 +465,7 @@ fn single_key_input_script_has_no_second_spelling() {
             let mut mutated = script.clone();
             mutated[off] ^= 1 << bit;
             assert_ne!(
-                pq_out.verify_spend(NETWORK, &mutated, &checker),
+                pq_out.verify_spend(&mutated, &checker),
                 Ok(true),
                 "flip at {off} bit {bit} must not authorize spend"
             );

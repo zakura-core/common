@@ -18,7 +18,7 @@ use transparent::{
         bonsai::{self, KeyMode, SigningKey},
         output,
     },
-    sighash::{SIGHASH_ALL, SighashType, TransparentAuthorizingContext},
+    sighash::{SighashType, TransparentAuthorizingContext},
 };
 use zcash_primitives::transaction::{
     Authorized as AuthorizedTx, Transaction, TransactionData,
@@ -30,7 +30,7 @@ use zcash_primitives::transaction::{
     },
 };
 use zcash_protocol::{
-    consensus::{BlockHeight, BranchId, NetworkType},
+    consensus::{BlockHeight, BranchId},
     value::{ZatBalance, Zatoshis},
 };
 use zcash_script::{
@@ -39,7 +39,9 @@ use zcash_script::{
 };
 
 const PARAMS: ParameterSet = ParameterSet::Bonsai;
-const MAIN: NetworkType = NetworkType::Main;
+/// The signing context of every PQ spend. The test states the bytes and does not read
+/// Common's constant.
+const SIGNING_CONTEXT: &[u8] = b"ZcashT";
 
 // ---------------------------------------------------------------------------------------
 // Independent from-ZIP digest calculator (calls no Common digest or sighash code)
@@ -262,7 +264,7 @@ mod ref_oracle {
             pq_auth_digest = Some(pq_ad);
             let mut a10 = legacy_records;
             a10.extend_from_slice(&pq_ad);
-            let d = blake2b(b"ZTxAuthTransHash", &a10);
+            let d = blake2b(b"ZTxAuthTransH_v7", &a10);
             transparent_auth_digest = Some(d);
             tagged_auth.extend_from_slice(&compact_size(t));
             tagged_auth.extend_from_slice(&compact_size(va));
@@ -425,15 +427,18 @@ fn single_key_body(pk: &[u8]) -> Vec<u8> {
 }
 
 fn single_key_script(sig: &[u8], body: &[u8]) -> Vec<u8> {
-    let mut with_type = sig.to_vec();
-    with_type.push(SIGHASH_ALL);
-    let mut s = push(&with_type);
+    let mut s = push(sig);
     s.extend_from_slice(&push(body));
     s
 }
 
+/// The format 0 commitment to `body`: BLAKE2b-256 personalized with `ZcashIP273Script`.
+fn commitment(body: &[u8]) -> [u8; 32] {
+    ref_oracle::blake2b(b"ZcashIP273Script", body)
+}
+
 fn coin(value: u64, body: &[u8]) -> PqTxOut {
-    PqTxOut::new(zat(value), PARAMS, sha256(body))
+    PqTxOut::new(zat(value), PARAMS, commitment(body))
 }
 
 fn write_tx(tx: &Transaction) -> Vec<u8> {
@@ -546,18 +551,16 @@ impl Spec {
         )
     }
 
-    fn sign_single(&mut self, index: usize, key: &SigningKey, network: NetworkType) {
+    fn sign_single(&mut self, index: usize, key: &SigningKey) {
         let digest = self.ref_digest(index);
-        let sig = key
-            .sign(&digest, output::signing_context(network, PARAMS))
-            .unwrap();
+        let sig = key.sign(&digest, SIGNING_CONTEXT).unwrap();
         self.pq_in[index].2 = single_key_script(&sig, &single_key_body(&key.public_key()));
     }
 
-    fn verify(&self, index: usize, network: NetworkType) -> Result<(), PqInputError> {
+    fn verify(&self, index: usize) -> Result<(), PqInputError> {
         let tx = self.tx().into_data();
         tx.prepare_pq_inputs(&self.legacy_spent, &self.pq_spent)?
-            .verify(network, index)
+            .verify(index)
     }
 }
 
@@ -585,8 +588,8 @@ fn base_spec() -> (Spec, SigningKey, SigningKey) {
 
 fn signed_base() -> (Spec, SigningKey, SigningKey) {
     let (mut s, a, b) = base_spec();
-    s.sign_single(0, &a, MAIN);
-    s.sign_single(1, &b, MAIN);
+    s.sign_single(0, &a);
+    s.sign_single(1, &b);
     (s, a, b)
 }
 
@@ -698,10 +701,7 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         for k in signers.iter().rev() {
             match k {
                 Some(k) => {
-                    let mut sig = k
-                        .sign(&digest, output::signing_context(MAIN, PARAMS))
-                        .unwrap();
-                    sig.push(SIGHASH_ALL);
+                    let sig = k.sign(&digest, SIGNING_CONTEXT).unwrap();
                     script.extend_from_slice(&push(&sig));
                 }
                 None => script.push(0x00),
@@ -724,10 +724,10 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
             [0x22; 32],
         )];
         let d0 = sign_slots(&mut s, 0, &body, &[Some(&a)]);
-        assert_eq!(s.pq_in[0].2.len(), 7_859);
+        assert_eq!(s.pq_in[0].2.len(), 7_858);
         assert_eq!(
             hex::encode(d0),
-            "5e82292297f6adc514068aaf517eb8c3dd6b550695dd3e3e8b9a5970698f1a51"
+            "1bead4d8bd9770758dc1fac14e48e4fb1ac7765a34a3c17ad7cc95c0dfa0e2d7"
         );
         let tx = s.tx();
         let wire = write_tx(&tx);
@@ -738,7 +738,7 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         );
         assert_eq!(
             hex::encode(tx.auth_commitment().as_bytes()),
-            "8280f682e765cce6b4bf0f90b87d3e758b20af3a730de4898768692f0e805923"
+            "c9d13d711c0d1032b348e244822bba62cd0facdceb2edba5ccf2ea22fbbae281"
         );
         assert_eq!(parsed.txid, *tx.txid().as_ref());
         assert_eq!(parsed.auth_digest, *tx.auth_commitment().as_bytes());
@@ -752,17 +752,17 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         );
         assert_eq!(
             hex::encode(parsed.pq_auth_digest.unwrap()),
-            "93cde6f4daf8fea79e9f178b95903cfb76cd8f258286e6b05617000c35b3319f"
+            "4cfc3dd0cf59ae6b6f18b8041abfe3b5102c1718b93157c065d19d31149a4429"
         );
         assert_eq!(
             hex::encode(parsed.transparent_auth_digest.unwrap()),
-            "1f108c8dd785ebb2b7934b27f367ab3d5d57b4232af11c213532881c9523b5a9"
+            "ed6700143080f1d43fedb7e37b90402840484e9637da6891f019118a87b61e29"
         );
         assert_eq!(
             hex::encode(ref_oracle::pq_spent_outputs_digest(&s.pq_spent)),
-            "a5455fbf10053b0433b1dc90c47a6eedb8b97f0e0a3a06da6efec306bdc25e6b"
+            "95ab87c7c99fcc2eb094d051604745de4a1248a46d504ead90181719f9dd5276"
         );
-        assert_eq!(s.verify(0, MAIN), Ok(()));
+        assert_eq!(s.verify(0), Ok(()));
         assert_eq!(tx.into_data().check_v7_transaction_rules(), Ok(()));
     }
 
@@ -780,10 +780,10 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         s.pq_spent = vec![coin(5_000_000, &body)];
         s.pq_out = vec![PqTxOut::new(zat(4_000_000), PARAMS, [0x44; 32])];
         let d0 = sign_slots(&mut s, 0, &body, &[Some(&a), Some(&b), None]);
-        assert_eq!(s.pq_in[0].2.len(), 15_763);
+        assert_eq!(s.pq_in[0].2.len(), 15_761);
         assert_eq!(
             hex::encode(d0),
-            "3f36fff6932831ac52a7af305b8caa8e7c16030c311f86b561e687195704c992"
+            "5ab59cb26782ade0919c99f920ac03de0199371bdc2c15e80d5d54a264f5c44f"
         );
         let tx = s.tx();
         let wire = write_tx(&tx);
@@ -794,11 +794,11 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         );
         assert_eq!(
             hex::encode(tx.auth_commitment().as_bytes()),
-            "416322c1e6d0555ebe95ab6e3207462353ca2cd5de31f835c66ac5d6d29c2fc8"
+            "665517d98853ea8c01f4d86f63c2dd32863c0e67c5b051b308050d67fa28cda7"
         );
         assert_eq!(parsed.txid, *tx.txid().as_ref());
         assert_eq!(parsed.auth_digest, *tx.auth_commitment().as_bytes());
-        assert_eq!(s.verify(0, MAIN), Ok(()));
+        assert_eq!(s.verify(0), Ok(()));
         assert_eq!(tx.into_data().check_v7_transaction_rules(), Ok(()));
     }
 
@@ -831,11 +831,11 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         let d1 = sign_slots(&mut s, 1, &bb, &[Some(&b)]);
         assert_eq!(
             hex::encode(d0),
-            "95f29ebf593f7fbf1f22836c944caa702e67f3322132d2b67b5977e08fbd5ff1"
+            "32a184512536b369dc4d7a5f50cb633ef456014060e6c9ee4df15dd38696bdda"
         );
         assert_eq!(
             hex::encode(d1),
-            "617c632539deca8f38bf719040f9318a87f7c81f6583459c25e53c36d7c44f43"
+            "4a2821584ea5837c2bb227fac591a10303c3e39ae77ccae5988d63c33574982b"
         );
         let tx = s.tx();
         let wire = write_tx(&tx);
@@ -846,12 +846,12 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         );
         assert_eq!(
             hex::encode(tx.auth_commitment().as_bytes()),
-            "7b3a57c1129b802aea77138a4c2f7c283d86c5e4bccb63a52af264fc5ee6ce39"
+            "bc0752338682cb2b441b0f0da3c5b02728c4a4c034818efd25533ee5c9bb2985"
         );
         assert_eq!(parsed.txid, *tx.txid().as_ref());
         assert_eq!(parsed.auth_digest, *tx.auth_commitment().as_bytes());
-        assert_eq!(s.verify(0, MAIN), Ok(()));
-        assert_eq!(s.verify(1, MAIN), Ok(()));
+        assert_eq!(s.verify(0), Ok(()));
+        assert_eq!(s.verify(1), Ok(()));
         assert_eq!(tx.into_data().check_v7_transaction_rules(), Ok(()));
     }
 
@@ -866,33 +866,33 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         s.pq_spent = vec![coin(2_000_000, &body), coin(2_000_000, &body)];
         s.pq_out = vec![
             PqTxOut::new(zat(3_000_000), PARAMS, [0x88; 32]),
-            PqTxOut::new(zat(400_000), PARAMS, sha256(&body)),
+            PqTxOut::new(zat(400_000), PARAMS, commitment(&body)),
         ];
         let d0 = sign_slots(&mut s, 0, &body, &[Some(&c)]);
         let d1 = sign_slots(&mut s, 1, &body, &[Some(&c)]);
         assert_eq!(
             hex::encode(d0),
-            "29df9123dfc2a8145cb16dfa24f9e70d2d1248693244a150c4cc6fa241578dc5"
+            "b325e2630176df2a988e3357bbc821aa04c11a5e3e8bbe2dd91582bd555a82ca"
         );
         assert_eq!(
             hex::encode(d1),
-            "ca56f4d50f3d028a8ad307d88a7386d80737463dbc3fdf16f5301003632d8d25"
+            "8ff9b94818cc0eb8e99cce0c51ea2f89bb941e2dd0c207d341ecbb612cddfb24"
         );
         let tx = s.tx();
         let wire = write_tx(&tx);
         let parsed = ref_oracle::txid_and_auth_digest(&wire);
         assert_eq!(
             hex::encode(tx.txid().as_ref()),
-            "378027a4d1cff6948174a87bcc3b9094e3508b6640e0ed809f1f218fe1086bbc"
+            "45049508793c07824c88ac868280d3958060b6a2fe5ac55af2b85d02f230b651"
         );
         assert_eq!(
             hex::encode(tx.auth_commitment().as_bytes()),
-            "cdbb352ab70e4ed995242899be896091cb6fd54e2a1da2a0a220f96f7da610d4"
+            "ced235060350af02ef46bbaa2da6ae7c8c21397d70c70efcbea78904cfb4daf4"
         );
         assert_eq!(parsed.txid, *tx.txid().as_ref());
         assert_eq!(parsed.auth_digest, *tx.auth_commitment().as_bytes());
-        assert_eq!(s.verify(0, MAIN), Ok(()));
-        assert_eq!(s.verify(1, MAIN), Ok(()));
+        assert_eq!(s.verify(0), Ok(()));
+        assert_eq!(s.verify(1), Ok(()));
         assert_eq!(tx.into_data().check_v7_transaction_rules(), Ok(()));
     }
 
@@ -912,7 +912,7 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
             fields,
             Some(PqParts::from_parts(
                 vec![],
-                vec![PqTxOut::new(zat(paid), PARAMS, sha256(&body))],
+                vec![PqTxOut::new(zat(paid), PARAMS, commitment(&body))],
             )),
         )
         .unwrap()
@@ -922,7 +922,7 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         let parsed = ref_oracle::txid_and_auth_digest(&wire);
         assert_eq!(
             hex::encode(tx.txid().as_ref()),
-            "3b7017638fa2b69a98f3e72d4bb1d1bbadc09bb6f12097f1c05e40dab51b7033"
+            "3de08bf0f872908f961e06028ede65230672966546bf467de37f0c840a12b370"
         );
         assert_eq!(
             hex::encode(tx.auth_commitment().as_bytes()),
@@ -939,95 +939,113 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
 }
 
 // ---------------------------------------------------------------------------------------
-// 2. Three-network signed-spend verification (main, test, regtest)
+// 2. Signed single-key spend: pinned digests and one signature for every network
 
-/// Reproduces the three signed single-key v7 spend fixtures (`main`, `test`, `regtest`)
-/// byte for byte (`file_sha256`), verifies every digest against both Common and the
-/// independent from-ZIP calculator, and checks the 3x3 cross-network verification matrix.
+/// The three signing contexts Common used before #871, one per network. A signature made
+/// under any of them must not authorize a spend now.
+const FORMER_NETWORK_CONTEXTS: [&[u8]; 3] = [
+    b"ZCASH/PQ/OUT/main\x00\x01",
+    b"ZCASH/PQ/OUT/test\x00\x01",
+    b"ZCASH/PQ/OUT/regtest\x00\x01",
+];
+
+const EXPECTED_SPEND_PUBLIC_KEY: &str =
+    "0303030303030303030303030303030303030303fbd45267d2c6eb9dc84567fb7a7ff757c8d1db7e";
+const EXPECTED_SPEND_COMMITMENT: &str =
+    "6878b1f4fca8a99619421bcb6deffddb8482375231539e99f19d6430a06a5046";
+const EXPECTED_SPEND_TXID: &str =
+    "c588dc3e0f2615a3f8ff3ba96901fc0794c80f25c21ffecd8e7f24ac038cf37a";
+const EXPECTED_SPEND_DIGEST: &str =
+    "c041239034b2cd42fce18fbdef495dcbb6f905d590ecd6fef174e3e2b1a84af1";
+const EXPECTED_SPEND_AUTH_DIGEST: &str =
+    "3054eaff6d7a20730f341e66a501589a5dadf2170334649624f940a942724e80";
+const EXPECTED_SPEND_FILE_SHA256: &str =
+    "2baf94dc1c9f4045e6c4976e9f3f7ca31ac6bc5a3384c2b55a2034a96befe449";
+
+/// Reproduces the signed single-key v7 spend byte for byte (`file_sha256`) and checks every
+/// digest against both Common and the independent from-ZIP calculator.
+///
+/// The signing context names no network, so one signed transaction serves Mainnet, Testnet
+/// and Regtest: the bytes and every digest are the same on each. A signature under a former
+/// per-network context fails.
 // Properties: PP-2, PP-13, PP-33, PP-38, PP-39, PP-97, PP-99, PP-134, PP-142
 #[test]
-fn three_network_signed_spends_match_pinned_digests_and_network_domains() {
-    // Repeated seed byte 3 matches the signed spend fixtures (distinct from bonsai_key(3) which xors 0x5a).
+fn signed_single_key_spend_matches_pinned_digests_on_every_network() {
+    // The repeated seed byte 3 differs from `bonsai_key(3)`, which xors 0x5a into byte 0.
     let key = SigningKey::from_seed(KeyMode::Regular, &[3; bonsai::SEED_BYTES]);
     let pk = key.public_key();
-    assert_eq!(
-        hex::encode(pk),
-        "030303030303030303030303030303030303030364dcad9f2a4e868eda681d60f9107b2ffcd2be2a"
-    );
+    assert_eq!(hex::encode(pk), EXPECTED_SPEND_PUBLIC_KEY);
     let body = single_key_body(&pk);
-    let commitment = sha256(&body);
-    assert_eq!(
-        hex::encode(commitment),
-        "01c84ccfd31713481e5a7cd512c3b7d408933931472c0ac758aeba736dfa0394"
-    );
+    let commitment = commitment(&body);
+    assert_eq!(hex::encode(commitment), EXPECTED_SPEND_COMMITMENT);
 
-    const EXPECTED_TXID: &str = "c588dc3e0f2615a3f8ff3ba96901fc0794c80f25c21ffecd8e7f24ac038cf37a";
-    const EXPECTED_DIGEST: &str =
-        "c8fa5c868c27eca1932388ad22dc2bd4dc4f5138ca5bfc731903ceaf39a38624";
-
-    for (network, expected_auth, expected_file_sha256) in [
-        (
-            NetworkType::Main,
-            "1ef78a65dce945727df49ecffc09c6c18a2f21233519cdab405c806e51507879",
-            "fe6aabccfd7cb7205d85e592e7b5dc4b03fc246dfa6f5d85818f4d2217d30c6b",
-        ),
-        (
-            NetworkType::Test,
-            "e61050cb5657f3cbc9afbfafb8cc5c94392d1a8e66d226e455e1a35747c43957",
-            "29cf36db71adebdd749c39b8304a439a1f573e89e50abf8a814675bd2a7b421d",
-        ),
-        (
-            NetworkType::Regtest,
-            "d7110e8b5167c36eee9d2c47cbf556a3bed45abf66d9a064bb096c1826199419",
-            "cb980fd63d5cc77088d2e64247f0a7bf1b28ba7de3a36219cee2888bdc99bb31",
-        ),
-    ] {
+    let unsigned = || {
         let mut s = Spec::empty();
         s.lock_time = 0;
         s.expiry = 100;
         s.legacy_out = vec![TxOut::new(zat(90), Script(Code(vec![0x51])))];
         s.pq_in = vec![(OutPoint::new([7; 32], 0), 0, vec![])];
         s.pq_spent = vec![PqTxOut::new(zat(100), PARAMS, commitment)];
+        s
+    };
 
-        let digest = s.ref_digest(0);
-        assert_eq!(hex::encode(digest), EXPECTED_DIGEST, "{network:?}");
-        s.sign_single(0, &key, network);
+    let mut s = unsigned();
+    let digest = s.ref_digest(0);
+    assert_eq!(hex::encode(digest), EXPECTED_SPEND_DIGEST);
+    s.sign_single(0, &key);
 
-        let tx = s.tx();
-        let wire = write_tx(&tx);
-        assert_eq!(
-            hex::encode(sha256(&wire)),
-            expected_file_sha256,
-            "{network:?}: wire bytes must match the signed spend fixture byte for byte"
+    let tx = s.tx();
+    let wire = write_tx(&tx);
+    assert_eq!(
+        hex::encode(sha256(&wire)),
+        EXPECTED_SPEND_FILE_SHA256,
+        "wire bytes must match the pinned signed spend byte for byte"
+    );
+
+    let parsed_oracle = ref_oracle::txid_and_auth_digest(&wire);
+    assert_eq!(hex::encode(parsed_oracle.txid), EXPECTED_SPEND_TXID);
+    assert_eq!(
+        hex::encode(parsed_oracle.auth_digest),
+        EXPECTED_SPEND_AUTH_DIGEST
+    );
+
+    let decoded = read_tx_exact(&wire).expect("Common decodes signed spend");
+    assert_eq!(decoded.txid().as_ref(), &parsed_oracle.txid);
+    assert_eq!(
+        decoded.auth_commitment().as_bytes(),
+        &parsed_oracle.auth_digest
+    );
+    let env = Envelope::read(&wire[..]).expect("Envelope reads signed spend");
+    assert_eq!(env.txid(|_| None).unwrap(), decoded.txid());
+    assert_eq!(
+        env.auth_digest(|_| None).unwrap(),
+        decoded.auth_commitment()
+    );
+
+    // Verification takes no network. The one signed transaction is the spend on each.
+    let prepared = decoded
+        .prepare_pq_inputs(&[], &s.pq_spent)
+        .expect("prepare succeeds");
+    assert_eq!(prepared.verify(0), Ok(()));
+    assert_eq!(prepared.verify_all(), Ok(()));
+
+    // Common's context is the six bytes the ZIP fixes, and it names no network.
+    assert_eq!(output::SIGNING_CONTEXT, SIGNING_CONTEXT);
+    for name in [b"main".as_slice(), b"test", b"regtest"] {
+        assert!(
+            !SIGNING_CONTEXT
+                .windows(name.len())
+                .any(|window| window == name)
         );
+    }
 
-        let parsed_oracle = ref_oracle::txid_and_auth_digest(&wire);
-        assert_eq!(hex::encode(parsed_oracle.txid), EXPECTED_TXID);
-        assert_eq!(hex::encode(parsed_oracle.auth_digest), expected_auth);
-
-        let decoded = read_tx_exact(&wire).expect("Common decodes signed spend");
-        assert_eq!(decoded.txid().as_ref(), &parsed_oracle.txid);
-        assert_eq!(
-            decoded.auth_commitment().as_bytes(),
-            &parsed_oracle.auth_digest
-        );
-        let env = Envelope::read(&wire[..]).expect("Envelope reads signed spend");
-        assert_eq!(env.txid(|_| None).unwrap(), decoded.txid());
-        assert_eq!(
-            env.auth_digest(|_| None).unwrap(),
-            decoded.auth_commitment()
-        );
-
-        let prepared = decoded
-            .prepare_pq_inputs(&[], &s.pq_spent)
-            .expect("prepare succeeds");
-        for verifier_net in [NetworkType::Main, NetworkType::Test, NetworkType::Regtest] {
-            assert_eq!(
-                prepared.verify(verifier_net, 0).is_ok(),
-                verifier_net == network,
-                "signed for {network:?}, checked on {verifier_net:?}"
-            );
-        }
+    // A signature under a former per-network context authorizes nothing.
+    for former in FORMER_NETWORK_CONTEXTS {
+        let mut old = unsigned();
+        let sig = key.sign(&digest, former).unwrap();
+        old.pq_in[0].2 = single_key_script(&sig, &body);
+        assert_eq!(old.tx().txid(), tx.txid());
+        assert_all_pq_inputs_nullfail(&old, "former per-network context");
     }
 }
 
@@ -1442,7 +1460,7 @@ fn codec_canonicity_sighash_info_and_coinbase_rules() {
         .data
         .clone();
     assert_eq!(&auth[..4], &[1, 0, 1, 0x51]);
-    assert_eq!(&auth[4..9], &[1, 0, 0xfd, 0xb3, 0x1e]);
+    assert_eq!(&auth[4..9], &[1, 0, 0xfd, 0xb2, 0x1e]);
     for (at, replacement) in [
         (4usize, vec![1u8, 1]),
         (4, vec![2, 0, 0]),
@@ -1541,11 +1559,11 @@ fn codec_canonicity_sighash_info_and_coinbase_rules() {
 }
 
 // ---------------------------------------------------------------------------------------
-// 5. Single-field mutations, replay protection, and distinct signing contexts
+// 5. Single-field mutations, replay protection, and the one signing context
 
 fn assert_all_pq_inputs_nullfail(s: &Spec, what: &str) {
     for i in 0..s.pq_in.len() {
-        let r = s.verify(i, MAIN);
+        let r = s.verify(i);
         assert!(
             matches!(
                 &r,
@@ -1571,8 +1589,8 @@ fn single_field_mutations_bind_expected_digests() {
     let base_tx = b.tx();
     let base_txid = base_tx.txid();
     let base_auth = base_tx.auth_commitment();
-    assert_eq!(b.verify(0, MAIN), Ok(()));
-    assert_eq!(b.verify(1, MAIN), Ok(()));
+    assert_eq!(b.verify(0), Ok(()));
+    assert_eq!(b.verify(1), Ok(()));
 
     // Effecting mutations: txid changes, auth_commitment stays fixed (for pure effecting
     // edits with identical scripts), and every PQ signature fails with PqNullFail.
@@ -1719,25 +1737,25 @@ fn single_field_mutations_bind_expected_digests() {
     let mut t = b.clone();
     t.pq_in.push((OutPoint::new([4; 32], 0), 0, vec![]));
     t.pq_spent.push(coin(50, &single_key_body(&c.public_key())));
-    t.sign_single(0, &bonsai_key(1), MAIN);
-    t.sign_single(1, &bonsai_key(2), MAIN);
-    t.sign_single(2, &c, MAIN);
+    t.sign_single(0, &bonsai_key(1));
+    t.sign_single(1, &bonsai_key(2));
+    t.sign_single(2, &c);
     for i in 0..3 {
-        assert_eq!(t.verify(i, MAIN), Ok(()));
+        assert_eq!(t.verify(i), Ok(()));
     }
     let mut u = t.clone();
     u.pq_spent[1] = PqTxOut::new(zat(801), PARAMS, *u.pq_spent[1].commitment());
     u.pq_spent[2] = PqTxOut::new(zat(49), PARAMS, *u.pq_spent[2].commitment());
     assert_eq!(u.tx().txid(), t.tx().txid());
-    assert!(u.verify(0, MAIN).is_err(), "P.2 binds other PQ coins");
+    assert!(u.verify(0).is_err(), "P.2 binds other PQ coins");
 }
 
-/// Replay protection across consensus branch IDs, expiry height, networks, input indices
+/// Replay protection across consensus branch IDs, expiry height, input indices
 /// (including identical prevout/coin twins), and body commitments, plus cross-kind isolation
 /// against the legacy interpreter.
 // Properties: PP-7, PP-38, PP-39, PP-88, PP-89, PP-139, PP-140, PP-141, PP-142, PP-143, PP-144, PP-145
 #[test]
-fn replay_protection_across_branch_expiry_network_index_and_commitment() {
+fn replay_protection_across_branch_expiry_index_and_commitment() {
     let (b, a, _) = cached_base();
 
     // 1. Branch ID: pre-NU8 branches refuse v7 construction; Envelope with another branch
@@ -1784,25 +1802,28 @@ fn replay_protection_across_branch_expiry_network_index_and_commitment() {
     exp.expiry += 1;
     assert_all_pq_inputs_nullfail(&exp, "expiry height replay");
 
-    // 3. Network replay fails across Main / Test / Regtest.
-    for net in [NetworkType::Test, NetworkType::Regtest] {
-        assert!(b.verify(0, net).is_err());
-        assert!(b.verify(1, net).is_err());
+    // 3. The signature names no network, so no network replay rule exists. A signature
+    //    under a former per-network context still fails.
+    for former in FORMER_NETWORK_CONTEXTS {
+        let (mut former_spec, key_a, _) = base_spec();
+        let digest = former_spec.ref_digest(0);
+        let sig = key_a.sign(&digest, former).unwrap();
+        former_spec.pq_in[0].2 = single_key_script(&sig, &single_key_body(&key_a.public_key()));
+        assert!(former_spec.verify(0).is_err());
     }
-    let (mut test_spec, key_a, _) = base_spec();
-    test_spec.sign_single(0, &key_a, NetworkType::Test);
-    assert!(test_spec.verify(0, MAIN).is_err());
-    assert_eq!(test_spec.verify(0, NetworkType::Test), Ok(()));
+    let (mut current_spec, key_a, _) = base_spec();
+    current_spec.sign_single(0, &key_a);
+    assert_eq!(current_spec.verify(0), Ok(()));
 
     // 4. Input index replay fails, even with identical prevout, coin, and sequence (only P.9 differs).
     let (mut same_coin, key_a, _) = base_spec();
     same_coin.pq_spent[1] = same_coin.pq_spent[0];
     same_coin.pq_in[1].0 = same_coin.pq_in[0].0.clone();
     same_coin.pq_in[1].1 = same_coin.pq_in[0].1;
-    same_coin.sign_single(0, &key_a, MAIN);
-    same_coin.sign_single(1, &key_a, MAIN);
-    assert_eq!(same_coin.verify(0, MAIN), Ok(()));
-    assert_eq!(same_coin.verify(1, MAIN), Ok(()));
+    same_coin.sign_single(0, &key_a);
+    same_coin.sign_single(1, &key_a);
+    assert_eq!(same_coin.verify(0), Ok(()));
+    assert_eq!(same_coin.verify(1), Ok(()));
     let mut swapped = same_coin.clone();
     swapped.pq_in[0].2 = same_coin.pq_in[1].2.clone();
     swapped.pq_in[1].2 = same_coin.pq_in[0].2.clone();
@@ -1815,24 +1836,22 @@ fn replay_protection_across_branch_expiry_network_index_and_commitment() {
     alt_body.extend_from_slice(&[0xbb, 0x51]);
     let mut alt_spec = b.clone();
     alt_spec.pq_spent[0] = coin(700, &alt_body);
-    let sig_push = &b.pq_in[0].2[..3 + 7_813];
+    let sig_push = &b.pq_in[0].2[..3 + 7_812];
     let mut script = sig_push.to_vec();
     script.extend_from_slice(&push(&alt_body));
     alt_spec.pq_in[0].2 = script;
     assert_all_pq_inputs_nullfail(&alt_spec, "commitment/body replay");
     // Re-signed for the alternate body, it verifies.
     let digest = alt_spec.ref_digest(0);
-    let sig = a
-        .sign(&digest, output::signing_context(MAIN, PARAMS))
-        .unwrap();
+    let sig = a.sign(&digest, SIGNING_CONTEXT).unwrap();
     alt_spec.pq_in[0].2 = single_key_script(&sig, &alt_body);
-    assert_eq!(alt_spec.verify(0, MAIN), Ok(()));
+    assert_eq!(alt_spec.verify(0), Ok(()));
 
     // 6. Commitment mismatch fails before signature verification.
     let mut wrong_commit = b.clone();
     wrong_commit.pq_spent[0] = PqTxOut::new(zat(700), PARAMS, [0x55; 32]);
     assert_eq!(
-        wrong_commit.verify(0, MAIN),
+        wrong_commit.verify(0),
         Err(PqInputError::Output(output::Error::CommitmentMismatch))
     );
 
@@ -1849,51 +1868,49 @@ fn replay_protection_across_branch_expiry_network_index_and_commitment() {
     assert!(r.is_err(), "legacy interpreter must fail on OP_CHECKPQSIG");
 }
 
-/// Checks the three ZIP signing contexts for format 0 / scheme 1 byte for byte, verifies raw
-/// Bonsai framing (`len || ctx || digest`), and exhaustively checks that all `3 x 65,536`
-/// `(network, format, scheme)` length-prefixed signing contexts are pairwise distinct.
+/// Checks the one ZIP signing context byte for byte and the raw Bonsai framing
+/// (`len || ctx || digest`). A signature verifies under that context alone: every former
+/// per-network context, every one-byte neighbor, every prefix and every extension fails.
 // Properties: PP-38, PP-39, PP-142, PP-143
 #[test]
-fn signing_contexts_match_zip_and_are_distinct_across_3x65536_tuples() {
-    for (net, hex_ctx) in [
-        (NetworkType::Main, "5a434153482f50512f4f55542f6d61696e0001"),
-        (NetworkType::Test, "5a434153482f50512f4f55542f746573740001"),
-        (
-            NetworkType::Regtest,
-            "5a434153482f50512f4f55542f726567746573740001",
-        ),
-    ] {
-        assert_eq!(hex::encode(output::signing_context(net, PARAMS)), hex_ctx);
-    }
+fn signing_context_matches_zip_and_no_neighbor_context_verifies() {
+    assert_eq!(hex::encode(output::SIGNING_CONTEXT), "5a6361736854");
+    assert_eq!(output::SIGNING_CONTEXT, SIGNING_CONTEXT);
 
-    // Raw Bonsai verification agrees with length-prefixed framing (`len || ctx || digest`).
+    // Raw Bonsai verification agrees with the length-prefixed framing.
     let key = bonsai_key(9);
+    let pk = key.public_key();
     let digest = [0xabu8; 32];
-    let ctx = output::signing_context(MAIN, PARAMS);
-    let sig = key.sign(&digest, ctx).unwrap();
-    assert!(pq::verify(PARAMS, &key.public_key(), &digest, ctx, &sig).is_ok());
-    assert_eq!(1 + ctx.len() + digest.len(), 52);
+    let sig = key.sign(&digest, SIGNING_CONTEXT).unwrap();
+    assert_eq!(sig.len(), bonsai::SIGNATURE_BYTES);
+    assert!(pq::verify(PARAMS, &pk, &digest, SIGNING_CONTEXT, &sig).is_ok());
+    assert_eq!(1 + SIGNING_CONTEXT.len() + digest.len(), 39);
 
-    // Exhaustive injectivity over all 3 networks x 256 formats x 256 schemes = 196,608 tuples.
-    let mut seen: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for net_name in [b"main".as_slice(), b"test", b"regtest"] {
-        for format in 0u8..=255 {
-            for scheme in 0u8..=255 {
-                let mut framed = Vec::with_capacity(1 + 13 + net_name.len() + 2);
-                let ctx_len = u8::try_from(13 + net_name.len() + 2).unwrap();
-                framed.push(ctx_len);
-                framed.extend_from_slice(b"ZCASH/PQ/OUT/");
-                framed.extend_from_slice(net_name);
-                framed.push(format);
-                framed.push(scheme);
-                assert!(
-                    seen.insert(framed),
-                    "collision at ({net_name:?}, {format}, {scheme})"
-                );
-            }
+    let mut others: BTreeSet<Vec<u8>> = FORMER_NETWORK_CONTEXTS
+        .iter()
+        .map(|context| context.to_vec())
+        .collect();
+    for at in 0..SIGNING_CONTEXT.len() {
+        for bit in 0..8 {
+            let mut context = SIGNING_CONTEXT.to_vec();
+            context[at] ^= 1 << bit;
+            others.insert(context);
         }
+        others.insert(SIGNING_CONTEXT[..at].to_vec());
     }
-    assert_eq!(seen.len(), 3 * 65_536);
+    for extra in [0x00u8, 0x01, b'/'] {
+        let mut context = SIGNING_CONTEXT.to_vec();
+        context.push(extra);
+        others.insert(context);
+    }
+    assert_eq!(others.len(), 3 + 6 * 8 + 6 + 3);
+    for context in &others {
+        assert!(
+            pq::verify(PARAMS, &pk, &digest, context, &sig).is_err(),
+            "context {} must not verify",
+            hex::encode(context)
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------

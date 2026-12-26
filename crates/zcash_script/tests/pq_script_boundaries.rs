@@ -3,7 +3,7 @@
 //!
 //! Covers every numeric limit and single-rule boundary of zcash/zips#1518 (at the tightened
 //! 174,080-byte / 170 KiB `MAX_INPUT_SCRIPT_BYTES` cap from Common #822), checked
-//! against the independent `opcode_table.json` classification and ZIP budget formulas.
+//! against the in-file opcode classification and ZIP budget formulas.
 
 use core::cell::Cell;
 use core::num::NonZeroUsize;
@@ -15,14 +15,14 @@ use zcash_script::{
     pq::{
         self, CheckBudget, MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_CHECKS,
         MAX_INPUT_SCRIPT_BYTES, MAX_STACK_BYTES, OP_CHECKPQSIG, OP_CHECKPQSIGADD,
-        OP_CHECKPQSIGVERIFY, SIGHASH_ALL, SpendingInput,
+        OP_CHECKPQSIGVERIFY, SpendingInput,
     },
     script::{self, Code},
 };
 
 const SIG_BYTES: usize = 7_812;
 const PK_BYTES: usize = 40;
-const SIG_PUSH: usize = 3 + 7_813; // PUSHDATA2 header (3) + sig (7,812) + hash type (1)
+const SIG_PUSH: usize = 3 + 7_812; // PUSHDATA2 header (3) + signature (7,812)
 const BODY_PUSH_MAX: usize = 3 + 10_000;
 
 const OP_0: u8 = 0x00;
@@ -78,9 +78,8 @@ fn mock_key(id: u8) -> Vec<u8> {
 }
 
 fn mock_sig(id: u8) -> Vec<u8> {
-    let mut s = vec![0x42u8; SIG_BYTES + 1];
+    let mut s = vec![0x42u8; SIG_BYTES];
     s[0] = id;
-    s[SIG_BYTES] = SIGHASH_ALL;
     s
 }
 
@@ -137,7 +136,7 @@ impl pq::SignatureChecker for MockChecker {
             return Ok(false);
         }
         self.non_empty.set(self.non_empty.get() + 1);
-        if signature.len() != SIG_BYTES + 1 {
+        if signature.len() != SIG_BYTES {
             return Err(InterpreterError::PqSignatureSize);
         }
         Ok(self.accept_all || signature[0] == public_key[0])
@@ -227,7 +226,7 @@ fn body_of_len(len: usize) -> Vec<u8> {
 #[test]
 fn limit_max_input_script_bytes_170kib() {
     assert_eq!(MAX_INPUT_SCRIPT_BYTES, 174_080);
-    // 22 full 7,813-byte arguments (22 * 7,816 = 171,952 bytes) + 1 filler argument = 23 args,
+    // 22 full 7,812-byte arguments (22 * 7,815 = 171,930 bytes) + 1 filler argument = 23 args,
     // dropped by 11 OP_2DROP + 1 OP_DROP + OP_1.
     let mut body = vec![OP_2DROP; 11];
     body.extend([OP_DROP, OP_1]);
@@ -256,16 +255,16 @@ fn limit_max_input_script_bytes_170kib() {
 }
 
 // Properties: PP-1, PP-47, PP-48, PP-60
-/// Exact boundaries for `MAX_ARGUMENT_BYTES` (7,812 / 7,813 / 7,814), `MAX_BODY_BYTES`
+/// Exact boundaries for `MAX_ARGUMENT_BYTES` (7,811 / 7,812 / 7,813), `MAX_BODY_BYTES`
 /// (9,999 / 10,000 / 10,001), and body push size (519 / 520 / 521, both executed and skipped).
 #[test]
 fn limit_argument_body_and_body_push_sizes() {
-    assert_eq!(MAX_ARGUMENT_BYTES, 7_813);
+    assert_eq!(MAX_ARGUMENT_BYTES, 7_812);
     assert_eq!(MAX_BODY_BYTES, 10_000);
 
-    // Argument size: 7,812 and 7,813 pass; 7,814 fails with PushSize.
+    // Argument size: 7,811 and 7,812 pass; 7,813 fails with PushSize.
     let drop_true = [OP_DROP, OP_1];
-    for (n, ok) in [(7_812, true), (7_813, true), (7_814, false)] {
+    for (n, ok) in [(7_811, true), (7_812, true), (7_813, false)] {
         let (r, _) = run(&[vec![0x11u8; n]], &drop_true);
         if ok {
             assert_eq!(r, Ok(true), "arg {n}");
@@ -417,7 +416,7 @@ fn limit_op_count_executed_and_skipped() {
 
 // Properties: PP-1, PP-67, PP-78, PP-79, PP-80
 /// Budget formula sweep across every length `0..=524_288`, two independent signature arguments, `MAX_INPUT_CHECKS` (19 / 20 / 21), 20-of-20 with a 10,000-byte
-/// body at 166,323 bytes, and padding/filler check-budget behavior.
+/// body at 166,303 bytes, and padding/filler check-budget behavior.
 #[test]
 fn check_budget_formula_boundaries_and_max_input_checks() {
     let sig_len = NonZeroUsize::new(SIG_BYTES).unwrap();
@@ -427,9 +426,9 @@ fn check_budget_formula_boundaries_and_max_input_checks() {
     }
     assert_eq!(CheckBudget::new(usize::MAX, sig_len).max_checks(), 20);
 
-    // Derived threshold sizes: 20 full signatures + 10,000B body = 166,323 bytes.
-    assert_eq!(MAX_INPUT_CHECKS * SIG_PUSH + BODY_PUSH_MAX, 166_323);
-    assert_eq!(15 * SIG_PUSH + BODY_PUSH_MAX, 127_243);
+    // Derived threshold sizes: 20 full signatures + 10,000B body = 166,303 bytes.
+    assert_eq!(MAX_INPUT_CHECKS * SIG_PUSH + BODY_PUSH_MAX, 166_303);
+    assert_eq!(15 * SIG_PUSH + BODY_PUSH_MAX, 127_228);
 
     // Each nonempty check consumes its own signature argument.
     let key = mock_key(5);
@@ -454,7 +453,7 @@ fn check_budget_formula_boundaries_and_max_input_checks() {
         }
     }
 
-    // 20-of-20 with a 10,000-byte body measures exactly 166,323 bytes and succeeds.
+    // 20-of-20 with a 10,000-byte body measures exactly 166,303 bytes and succeeds.
     let mut full_body = threshold_body(20, 20);
     full_body.extend([OP_0, OP_IF]);
     while full_body.len() + 523 < 10_000 - 1 {
@@ -469,7 +468,7 @@ fn check_budget_formula_boundaries_and_max_input_checks() {
     full_body.push(OP_ENDIF);
     assert_eq!(full_body.len(), 10_000);
     let args = threshold_slots(&[true; 20]);
-    assert_eq!(input_script(&args, &full_body).len(), 166_323);
+    assert_eq!(input_script(&args, &full_body).len(), 166_303);
     let (r, c) = run(&args, &full_body);
     assert_eq!(r, Ok(true));
     assert_eq!(c.non_empty.get(), 20);
@@ -480,10 +479,10 @@ fn check_budget_formula_boundaries_and_max_input_checks() {
 // ---------------------------------------------------------------------------
 
 // Properties: PP-36, PP-55, PP-66, PP-67, PP-68, PP-69, PP-70, PP-71, PP-72, PP-74, PP-75, PP-76, PP-77
-/// Truth tables, stack effects, NULLFAIL, 256 hash types, underflow, key/signature length rules,
+/// Truth tables, stack effects, NULLFAIL, the absent hash type byte, underflow, key/signature length rules,
 /// and `OP_CHECKPQSIGADD` 4-byte/5-byte number endpoints for all three PQ checking opcodes.
 #[test]
-fn pq_check_opcodes_semantics_nullfail_and_hash_types() {
+fn pq_check_opcodes_semantics_nullfail_and_no_hash_type() {
     let pk = push(&mock_key(1));
 
     // OP_CHECKPQSIG returns exact 0x01 on valid sig and empty item on empty sig.
@@ -590,25 +589,32 @@ fn pq_check_opcodes_semantics_nullfail_and_hash_types() {
         assert_eq!(c.non_empty.get(), 0);
     }
 
-    // All 256 hash-type bytes: only 0x01 (SIGHASH_ALL) reaches the verifier and passes.
+    // A signature carries no hash type byte (Common #865). Every value of the last byte
+    // reaches the verifier as signature data.
     let mut single = pk.clone();
     single.push(OP_CHECKPQSIG);
-    for ht in 0u8..=255 {
+    for last in 0u8..=255 {
         let mut sig = mock_sig(1);
-        sig[SIG_BYTES] = ht;
+        sig[SIG_BYTES - 1] = last;
         let (r, c) = run(&[sig], &single);
-        if ht == SIGHASH_ALL {
-            assert_eq!(r, Ok(true));
-            assert_eq!(c.calls.get(), 1);
-        } else {
-            assert!(r.is_err(), "hash type {ht:#x} must fail");
-            assert_eq!(
-                c.calls.get(),
-                0,
-                "hash type {ht:#x} must not reach verifier"
-            );
-        }
+        assert_eq!(r, Ok(true), "last byte {last:#x}");
+        assert_eq!(c.non_empty.get(), 1, "last byte {last:#x}");
     }
+    // The former encoding, a signature followed by a hash type byte, exceeds
+    // `MAX_ARGUMENT_BYTES` and never reaches the verifier.
+    for hash_type in 0u8..=255 {
+        let mut sig = mock_sig(1);
+        sig.push(hash_type);
+        let (r, c) = run(&[sig], &single);
+        assert_eq!(r, Err(pq::Error::PushSize), "hash type {hash_type:#x}");
+        assert_eq!(c.calls.get(), 0, "hash type {hash_type:#x}");
+    }
+    // A signature one byte short reaches the checker, which rejects its length.
+    let mut short = mock_sig(1);
+    short.pop();
+    let (r, c) = run(&[short], &single);
+    assert_eq!(interp_err(&r), Some(InterpreterError::PqSignatureSize));
+    assert_eq!(c.non_empty.get(), 1);
 
     // Exhaustive small k-of-n thresholds (n = 1..=5, k = 0..=n, all 2^n subsets).
     for n in 1..=5usize {
@@ -989,7 +995,14 @@ fn script_malleability_threshold_and_slot_rules() {
     // Replacing an empty slot in a 1-of-2 with any non-empty junk aborts.
     let eq_1of2 = threshold_body(2, 1);
     assert_eq!(run(&[vec![], mock_sig(1)], &eq_1of2).0, Ok(true));
-    for junk in [vec![0u8], vec![1], vec![0x80], vec![2; 7_813]] {
+    // The junk is short, one byte under a signature, or a full-size item no key signed.
+    for junk in [
+        vec![0u8],
+        vec![1],
+        vec![0x80],
+        vec![2; 7_811],
+        vec![9; 7_812],
+    ] {
         assert!(run(&[junk, mock_sig(1)], &eq_1of2).0.is_err());
     }
 

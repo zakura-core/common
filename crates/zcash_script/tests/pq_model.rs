@@ -80,6 +80,9 @@ pub fn input_script(arguments: &[Vec<u8>], body: &[u8]) -> Vec<u8> {
     s
 }
 
+/// The commitment of the harness. `zakura-zcash-script` does not check a commitment, so
+/// the harness and the reference share this stand-in. Consensus commits with a
+/// personalized BLAKE2b-256 in `zakura-transparent` (Common #862).
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(data).into()
 }
@@ -102,9 +105,8 @@ impl Mock {
         vec![id; PUBLIC_KEY_BYTES]
     }
     pub fn signature(id: u8, filler: u8) -> Vec<u8> {
-        let mut s = vec![filler; SIGNATURE_BYTES + 1];
+        let mut s = vec![filler; SIGNATURE_BYTES];
         s[0] = id;
-        s[SIGNATURE_BYTES] = 0x01;
         s
     }
 }
@@ -132,10 +134,10 @@ impl pq::SignatureChecker for Mock {
             return Ok(false);
         }
         *self.non_empty_calls.borrow_mut() += 1;
-        if signature.len() != SIGNATURE_BYTES + 1 {
+        if signature.len() != SIGNATURE_BYTES {
             return Err(interpreter::Error::PqSignatureSize);
         }
-        let body = &signature[..SIGNATURE_BYTES];
+        let body = signature;
         self.verified.borrow_mut().push(Verification {
             signature: body.to_vec(),
             public_key: public_key.to_vec(),
@@ -346,7 +348,7 @@ fn reference_interpreter_has_no_zcash_script_imports() {
 /// Complete input script cap at 174,079 / 174,080 / 174,081 bytes (Common #822: 170 KiB cap).
 #[test]
 fn input_script_size_boundary() {
-    // 22 full 7,813-byte arguments (22 * 7,816 = 171,952 bytes) + 1 filler argument = 23 args,
+    // 22 full 7,812-byte arguments (22 * 7,815 = 171,930 bytes) + 1 filler argument = 23 args,
     // dropped by 11 OP_2DROP + 1 OP_DROP + OP_1.
     let body = cat(&[&[0x6d; 11], &[0x75, 0x51]]);
     let body_push = shortest_push(&body).len();
@@ -355,8 +357,8 @@ fn input_script_size_boundary() {
         (174_080, VALID),
         (174_081, invalid(Reason::InputScriptSize)),
     ] {
-        let pad = total - 22 * 7_816 - body_push - 3;
-        let mut arguments = vec![vec![7u8; 7_813]; 22];
+        let pad = total - 22 * 7_815 - body_push - 3;
+        let mut arguments = vec![vec![7u8; 7_812]; 22];
         arguments.push(vec![7u8; pad]);
         let input = input_script(&arguments, &body);
         assert_eq!(input.len(), total);
@@ -428,8 +430,15 @@ fn input_script_push_rules() {
     raw("PUSHDATA1 of 255", &dropping(&pd1(255)), &dc, 0, VALID);
     raw("PUSHDATA2 of 255", &dropping(&pd2(255)), &dc, 0, bad);
     raw("PUSHDATA2 of 256", &dropping(&pd2(256)), &dc, 0, VALID);
-    raw("PUSHDATA2 of 7,813", &dropping(&pd2(7_813)), &dc, 0, VALID);
-    raw("PUSHDATA4 of 7,813", &dropping(&pd4(7_813)), &dc, 0, bad);
+    raw("PUSHDATA2 of 7,812", &dropping(&pd2(7_812)), &dc, 0, VALID);
+    raw(
+        "PUSHDATA2 of 7,813",
+        &dropping(&pd2(7_813)),
+        &dc,
+        0,
+        invalid(Reason::ArgumentSize),
+    );
+    raw("PUSHDATA4 of 7,812", &dropping(&pd4(7_812)), &dc, 0, bad);
     raw("body by PUSHDATA1", &[0x4c, 0x01, 0x51], &c, 0, bad);
     for cut in [
         &[0x02u8, 0x55][..],
@@ -488,11 +497,11 @@ fn push_count_size_and_commitment_boundaries() {
     );
 
     let body = [0x75u8, 0x51];
+    run("arg 7,811", &[vec![9; 7_811]], &body, VALID);
     run("arg 7,812", &[vec![9; 7_812]], &body, VALID);
-    run("arg 7,813", &[vec![9; 7_813]], &body, VALID);
     run(
-        "arg 7,814",
-        &[vec![9; 7_814]],
+        "arg 7,813",
+        &[vec![9; 7_813]],
         &body,
         invalid(Reason::ArgumentSize),
     );
@@ -719,18 +728,38 @@ fn signature_checks_budget_and_thresholds_agree_with_reference() {
         invalid(Reason::Verify),
     );
 
-    // All 256 hash types.
-    for ht in 0u8..=255 {
+    // A signature carries no hash type byte (Common #865). Every value of the last byte
+    // reaches the verifier as signature data.
+    for last in 0u8..=255 {
         let mut s = sig(1);
-        *s.last_mut().unwrap() = ht;
-        let expected = if ht == 1 {
-            VALID
-        } else {
-            invalid(Reason::HashType)
-        };
-        let o = run("hash type", &[s], &checksig, expected);
-        assert_eq!(o.verifications.len(), usize::from(ht == 1));
+        *s.last_mut().unwrap() = last;
+        let o = run("last signature byte", &[s.clone()], &checksig, VALID);
+        assert_eq!(o.verifications.len(), 1);
+        assert_eq!(o.verifications[0].signature, s);
     }
+    // The former encoding, a signature followed by a hash type byte, exceeds the argument
+    // limit and never reaches the verifier.
+    for hash_type in [0x00u8, 0x01, 0x81] {
+        let mut s = sig(1);
+        s.push(hash_type);
+        let o = run(
+            "signature with a hash type byte",
+            &[s],
+            &checksig,
+            invalid(Reason::ArgumentSize),
+        );
+        assert_eq!((o.verifications.len(), o.charged), (0, 0));
+    }
+    // A signature one byte short is charged and rejected before verification.
+    let mut short = sig(1);
+    short.pop();
+    let o = run(
+        "signature of 7,811 bytes",
+        &[short],
+        &checksig,
+        invalid(Reason::SignatureLength),
+    );
+    assert_eq!((o.verifications.len(), o.charged), (0, 1));
 
     // OP_CHECKPQSIGADD 4-byte/5-byte endpoints.
     let eq = |expect: &[u8]| cat(&[&k, &[0xbc], &shortest_push(expect), &[0x88, 0x51]]);
@@ -886,7 +915,6 @@ fn structured_cases_agree_with_the_reference() {
         "OperandSize",
         "CleanStack",
         "FinalFalse",
-        "HashType",
         "SignatureLength",
         "SignatureInvalid",
         "KeyLength",

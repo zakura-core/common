@@ -11,7 +11,8 @@ use sha2::Digest as _;
 pub const PUBLIC_KEY_BYTES: usize = 40;
 pub const SIGNATURE_BYTES: usize = 7_812;
 pub const MAX_INPUT_CHECKS: usize = 20;
-pub const MAX_ARGUMENT_BYTES: usize = 7_813;
+/// One Bonsai signature. A signature carries no hash type byte (Common #865).
+pub const MAX_ARGUMENT_BYTES: usize = 7_812;
 /// Tightened 170 KiB cap (Common #822, matching `zcash/zips#1518` HEAD).
 pub const MAX_INPUT_SCRIPT_BYTES: usize = 174_080;
 pub const MAX_BODY_BYTES: usize = 10_000;
@@ -57,7 +58,6 @@ pub enum Reason {
     LockTime,
     KeyLength,
     Budget,
-    HashType,
     SignatureLength,
     SignatureInvalid,
     CleanStack,
@@ -79,7 +79,7 @@ pub struct Verification {
 
 /// Transaction-supplied verification and lock-time callbacks.
 pub trait Oracle {
-    /// Whether `signature` (7,812 bytes, hash type removed) verifies under `public_key` (40 bytes).
+    /// Whether `signature` (7,812 bytes) verifies under `public_key` (40 bytes).
     fn verify(&self, signature: &[u8], public_key: &[u8]) -> bool;
     /// Whether the transaction satisfies `OP_CHECKLOCKTIMEVERIFY` with operand `n >= 0`.
     fn lock_time(&self, n: i64) -> bool;
@@ -428,10 +428,9 @@ impl Machine<'_> {
             return Err(Reason::Budget);
         }
         self.charged += 1;
-        let (&hash_type, signature) = sig.split_last().expect("not empty");
-        if hash_type != 0x01 {
-            return Err(Reason::HashType);
-        }
+        // The whole argument is the signature. Variant 0 signs with implicit
+        // `SIGHASH_ALL`, so no byte of the argument names a hash type.
+        let signature = sig;
         if pk.len() != PUBLIC_KEY_BYTES {
             return Err(Reason::KeyLength);
         }

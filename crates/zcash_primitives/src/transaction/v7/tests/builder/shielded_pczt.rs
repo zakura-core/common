@@ -976,14 +976,13 @@ fn each_bonsai_input_binds_the_ironwood_output_randomness() {
     use crate::transaction::{builder::PqSignatureError, pq::pczt::SignerError};
 
     let mut parts = pczt(&SHIELDING);
-    let net = network().network_type();
     let original_effects = effects(&parts);
     let mut originals = Vec::new();
     parts
         .pq_transparent
         .as_mut()
         .unwrap()
-        .sign(&original_effects, net, |r| {
+        .sign(&original_effects, |r| {
             assert_eq!(r.pq_input(), originals.len());
             originals.push((*r.digest(), bonsai_sign(SEEDS[r.pq_input()], r)));
             Ok::<_, Infallible>(None)
@@ -1005,7 +1004,7 @@ fn each_bonsai_input_binds_the_ironwood_output_randomness() {
     let new_effects = effects(&parts);
     let bundle = parts.pq_transparent.as_mut().unwrap();
     for (slot, (old_digest, old_sig)) in originals.iter().enumerate() {
-        let verdict = bundle.sign(&new_effects, net, |r| {
+        let verdict = bundle.sign(&new_effects, |r| {
             if r.pq_input() != slot {
                 return Ok::<_, Infallible>(None);
             }
@@ -1020,7 +1019,7 @@ fn each_bonsai_input_binds_the_ironwood_output_randomness() {
             bundle
                 .inputs()
                 .iter()
-                .all(|input| input.signature().is_none())
+                .all(|input| input.partial_signatures().is_empty())
         );
     }
     let mut rng = StdRng::seed_from_u64(12);

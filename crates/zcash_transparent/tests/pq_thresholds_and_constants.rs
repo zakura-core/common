@@ -1,7 +1,6 @@
 //! Real-Bonsai 64-subset threshold spends, ZIP literal constant assertions (PP-1), and
 //! Unified Address sender-path conformance for `zcash_transparent::pq`.
 
-use sha2::{Digest as _, Sha256};
 use zcash_address::unified::{
     Address, Container, Encoding, PqReceiver, PqScheme, Receiver, Revision, Uitem,
 };
@@ -18,12 +17,14 @@ use zcash_script::{
 use zcash_transparent::pq::{
     PQ_SCHEME_BONSAI, ParameterSet,
     bonsai::{KeyMode, PUBLIC_KEY_BYTES, SEED_BYTES, SIGNATURE_BYTES, SigningKey},
-    output::{COMMITMENT_BYTES, Error, PqOutput, signing_context},
+    output::{
+        COMMITMENT_BYTES, COMMITMENT_PERSONALIZATION, Error, PqOutput, SIGNING_CONTEXT,
+        commitment_to,
+    },
     single_key,
 };
 
 const PARAMS: ParameterSet = ParameterSet::Bonsai;
-const NETWORK: NetworkType = NetworkType::Main;
 const DIGEST: [u8; 32] = [0x42; 32];
 
 // Compile-time assertions pinning every normative constant from zcash/zips#1518
@@ -39,7 +40,7 @@ const _: () = {
     assert!(OP_CHECKPQSIGADD == 0xbc);
     assert!(SIGHASH_ALL == 0x01);
     assert!(MAX_INPUT_CHECKS == 20);
-    assert!(MAX_ARGUMENT_BYTES == 7_813);
+    assert!(MAX_ARGUMENT_BYTES == 7_812);
     assert!(MAX_INPUT_SCRIPT_BYTES == 174_080);
     assert!(MAX_BODY_BYTES == 10_000);
     assert!(MAX_STACK_BYTES == 1_048_576);
@@ -70,8 +71,16 @@ fn push(value: &[u8]) -> Vec<u8> {
     out
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
-    Sha256::digest(data).into()
+/// The format 0 commitment, computed apart from `commitment_to`: `BLAKE2b-256` over the
+/// body bytes with the personalization `ZcashIP273Script`.
+fn commitment(body: &[u8]) -> [u8; 32] {
+    blake2b_simd::Params::new()
+        .hash_length(32)
+        .personal(b"ZcashIP273Script")
+        .hash(body)
+        .as_bytes()
+        .try_into()
+        .unwrap()
 }
 
 fn fixed_digest(_: &Code, _: &HashType) -> Option<[u8; 32]> {
@@ -81,19 +90,19 @@ fn fixed_digest(_: &Code, _: &HashType) -> Option<[u8; 32]> {
 fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
     let mut raw = arguments.to_vec();
     raw.extend_from_slice(&push(body));
-    let out = PqOutput::new(PARAMS, sha256(body));
+    let out = PqOutput::new(PARAMS, commitment(body));
     let sigops = out.authenticate_spend(&raw).unwrap().sig_op_count();
     let checker = CallbackTransactionSignatureChecker {
         sighash: &fixed_digest,
         lock_time: 0,
         is_final: false,
     };
-    (out.verify_spend(NETWORK, &raw, &checker), sigops)
+    (out.verify_spend(&raw, &checker), sigops)
 }
 
 // Properties: PP-1, PP-3, PP-38, PP-39
-/// Pins every ZIP literal constant, parameter-set mapping, single-key body encoding, and
-/// network signing-context byte sequence.
+/// Pins every ZIP literal constant, parameter-set mapping, single-key body encoding, the
+/// commitment personalization, and the signing context that every network shares.
 #[test]
 fn zip_literal_constants_and_scheme_mappings_match_spec() {
     assert_eq!(ParameterSet::from_scheme(1), Some(ParameterSet::Bonsai));
@@ -112,17 +121,15 @@ fn zip_literal_constants_and_scheme_mappings_match_spec() {
     assert_eq!(&body.0[1..41], &[0x11; 40]);
     assert_eq!(body.0[41], OP_CHECKPQSIG);
 
+    // Common #871 fixed one signing context for every network, format and scheme.
+    assert_eq!(SIGNING_CONTEXT, b"ZcashT");
+
+    // Common #862 commits to the body with personalized BLAKE2b-256.
+    assert_eq!(COMMITMENT_PERSONALIZATION, b"ZcashIP273Script");
+    assert_eq!(commitment_to(&body.0), commitment(&body.0));
     assert_eq!(
-        signing_context(NetworkType::Main, PARAMS),
-        b"ZCASH/PQ/OUT/main\x00\x01"
-    );
-    assert_eq!(
-        signing_context(NetworkType::Test, PARAMS),
-        b"ZCASH/PQ/OUT/test\x00\x01"
-    );
-    assert_eq!(
-        signing_context(NetworkType::Regtest, PARAMS),
-        b"ZCASH/PQ/OUT/regtest\x00\x01"
+        PqOutput::committing_to(PARAMS, &body).unwrap().commitment(),
+        &commitment(&body.0)
     );
 }
 
@@ -137,12 +144,10 @@ fn bonsai_thresholds_require_exactly_the_named_number_of_signatures() {
         SigningKey::from_seed(KeyMode::Regular, &[3; SEED_BYTES]),
         SigningKey::from_seed(KeyMode::Regular, &[4; SEED_BYTES]),
     ];
-    let ctx = signing_context(NETWORK, PARAMS);
-    let signatures = keys.each_ref().map(|key| {
-        let mut sig = key.sign(&DIGEST, ctx).unwrap();
-        sig.push(SIGHASH_ALL);
-        push(&sig)
-    });
+    // Common #865 removed the hash-type byte: the argument is the bare signature.
+    let signatures = keys
+        .each_ref()
+        .map(|key| push(&key.sign(&DIGEST, SIGNING_CONTEXT).unwrap()));
 
     for required in 1u8..=4 {
         let mut body = Vec::new();

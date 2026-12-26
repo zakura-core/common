@@ -4,20 +4,18 @@
 
 use std::collections::HashSet;
 
-use sha2::{Digest as _, Sha256};
 use transparent::{
     address::Script,
     bundle::{Authorized, Bundle, EffectsOnly, OutPoint, TxIn, TxOut},
     pq::{
         ParameterSet,
         bonsai::{KeyMode, SEED_BYTES, SigningKey},
-        output::{self, PqOutput},
+        output::{PqOutput, SIGNING_CONTEXT},
     },
-    sighash::SIGHASH_ALL,
 };
 use zcash_primitives::transaction::{
     Authorized as AuthorizedTx, Transaction, TransactionData,
-    fees::{FeeRule as _, transparent::InputSize, zip317},
+    fees::{FeeRule as _, IronwoodFeeInputs, transparent::InputSize, zip317},
     pq::{PqInputError, PreparedPqInputs},
     sighash::V7SignatureHashes,
     v7::{
@@ -26,7 +24,7 @@ use zcash_primitives::transaction::{
     },
 };
 use zcash_protocol::{
-    consensus::{BlockHeight, BranchId, NetworkType},
+    consensus::{BlockHeight, BranchId},
     local_consensus::LocalNetwork,
     value::{MAX_MONEY, ZatBalance, Zatoshis},
 };
@@ -42,12 +40,19 @@ fn zat(v: u64) -> Zatoshis {
     Zatoshis::from_u64(v).expect("valid zatoshi amount")
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
-    Sha256::digest(data).into()
+/// The format 0 commitment: `BLAKE2b-256` over the body, personalized `ZcashIP273Script`.
+fn commitment(body: &[u8]) -> [u8; 32] {
+    blake2b_simd::Params::new()
+        .hash_length(32)
+        .personal(b"ZcashIP273Script")
+        .hash(body)
+        .as_bytes()
+        .try_into()
+        .unwrap()
 }
 
 fn coin(value: u64, body: &[u8]) -> PqTxOut {
-    PqTxOut::new(zat(value), PARAMS, sha256(body))
+    PqTxOut::new(zat(value), PARAMS, commitment(body))
 }
 
 fn pq_out(value: u64) -> PqTxOut {
@@ -113,12 +118,18 @@ fn pq_input_fee_bytes(l: usize) -> usize {
     36 + 4 + 2 + compact_size_len(l) + l
 }
 
-fn logical_actions(in_bytes: usize, out_bytes: usize) -> usize {
-    in_bytes.div_ceil(150).max(out_bytes.div_ceil(34))
+/// ZIP 317 revision 3 input actions from NU8. A legacy byte weighs five PQ bytes, so 160
+/// legacy bytes or 800 PQ bytes make one action. The rule sums both before it rounds up.
+fn input_actions(legacy_in_bytes: usize, pq_in_bytes: usize) -> usize {
+    (5 * legacy_in_bytes + pq_in_bytes).div_ceil(800)
 }
 
-fn conventional_fee(in_bytes: usize, out_bytes: usize) -> u64 {
-    5_000 * logical_actions(in_bytes, out_bytes).max(2) as u64
+fn logical_actions(legacy_in_bytes: usize, pq_in_bytes: usize, out_bytes: usize) -> usize {
+    input_actions(legacy_in_bytes, pq_in_bytes).max(out_bytes.div_ceil(34))
+}
+
+fn conventional_fee(legacy_in_bytes: usize, pq_in_bytes: usize, out_bytes: usize) -> u64 {
+    5_000 * logical_actions(legacy_in_bytes, pq_in_bytes, out_bytes).max(2) as u64
 }
 
 fn local_nu8_network() -> LocalNetwork {
@@ -136,6 +147,7 @@ fn local_nu8_network() -> LocalNetwork {
         nu6_3: at(10),
         nu7: at(11),
         nu8: at(12),
+        nu9: None,
     }
 }
 
@@ -616,36 +628,53 @@ fn scheme_registry_all_65536_pairs_and_value_endpoints() {
 // ---------------------------------------------------------------------------
 
 // Properties: PP-3, PP-94, PP-95, PP-96, PP-97, PP-99, PP-116, PP-119, PP-146
-/// ZIP 317 worked examples, 3,000-case randomized monotonicity & formula equality, CompactSize
+/// ZIP 317 revision 3 worked examples, 3,000-case randomized monotonicity & formula equality, CompactSize
 /// step wire-size parity, and 2,000,000-byte block check bound (<= 256 checks).
 #[test]
 fn fees_worked_examples_monotone_wire_parity_and_block_bound() {
-    // Worked examples from zcash/zips#1518.
+    // Worked examples. A signature is 7,812 bytes and its push is 7,815. A single-key input
+    // script is that push and the 43-byte push of the 42-byte body.
     assert_eq!(PqTxOut::SERIALIZED_SIZE, 42);
-    assert_eq!(pq_input_fee_bytes(7_859), 7_904);
-    assert_eq!(logical_actions(7_904, 0), 53);
-    assert_eq!(pq_input_fee_bytes(15_763), 15_808);
-    assert_eq!(logical_actions(15_808, 0), 106);
-    assert_eq!(15 * 7_816 + 10_003, 127_243);
+    assert_eq!(7_815 + 43, 7_858);
+    assert_eq!(pq_input_fee_bytes(7_858), 7_903);
+    assert_eq!(logical_actions(0, 7_903, 0), 10);
+    // A 2-of-3 spend: two signature pushes, one empty slot and the 130-byte body push.
+    assert_eq!(pq_input_fee_bytes(2 * 7_815 + 1 + 130), 15_806);
+    assert_eq!(logical_actions(0, 15_806, 0), 20);
+    assert_eq!(15 * 7_815 + 10_003, 127_228);
     assert_eq!(3 * (100 * (42 + 148) / 1_000), 57);
-    assert_eq!(logical_actions(7_904, 42 * 42), 53);
-    assert_eq!(logical_actions(7_904, 42 * 43), 54);
+    assert_eq!(logical_actions(0, 7_903, 42 * 8), 10);
+    assert_eq!(logical_actions(0, 7_903, 42 * 9), 12);
+    // A 150-byte P2PKH input weighs 750 PQ bytes: one action alone, and it shares the
+    // final partial action of a PQ input.
+    assert_eq!(logical_actions(150, 0, 0), 1);
+    assert_eq!(logical_actions(150, 7_903, 0), 11);
+    assert_eq!(logical_actions(160, 800, 0), 2);
+    assert_eq!(logical_actions(160, 801, 0), 3);
 
     // Randomized ZIP 317 fee rule equality & monotonicity (3,000 samples).
     #[allow(deprecated)]
     let rule = zip317::FeeRule::standard();
     let net = local_nu8_network();
     let fee = |lengths: &[usize], legacy_in: usize, pq_out_n: usize, legacy_out_n: usize| -> u64 {
-        let sizes = lengths
-            .iter()
-            .map(|&l| InputSize::Known(pq_input_fee_bytes(l)))
-            .chain((0..legacy_in).map(|_| InputSize::STANDARD_P2PKH));
+        let sizes = (0..legacy_in).map(|_| InputSize::STANDARD_P2PKH);
+        let pq_sizes = lengths.iter().map(|&l| pq_input_fee_bytes(l));
         let outputs = (0..pq_out_n)
             .map(|_| PqTxOut::SERIALIZED_SIZE)
             .chain((0..legacy_out_n).map(|_| 34));
         u64::from(
-            rule.fee_required(&net, 12u32.into(), sizes, outputs, 0, 0, 0, 0)
-                .unwrap(),
+            rule.fee_required_with_pq(
+                &net,
+                12u32.into(),
+                sizes,
+                pq_sizes,
+                outputs,
+                0,
+                0,
+                0,
+                IronwoodFeeInputs::default(),
+            )
+            .unwrap(),
         )
     };
     let mut rng = Rng(0xfee);
@@ -653,32 +682,33 @@ fn fees_worked_examples_monotone_wire_parity_and_block_bound() {
         let lengths: Vec<usize> = (0..rng.below(5))
             .map(|_| match rng.below(6) {
                 0 => *rng.pick(&[0, 1, 252, 253, 254, 65_535, 65_536, 65_537, 174_080]),
-                1 => 7_859,
+                1 => 7_858,
                 2 => rng.below(600),
                 _ => rng.below(174_081),
             })
             .collect();
         let (lin, pout, lout) = (rng.below(3), rng.below(60), rng.below(4));
-        let in_bytes: usize = lengths
-            .iter()
-            .map(|&l| pq_input_fee_bytes(l))
-            .sum::<usize>()
-            + 150 * lin;
+        let pq_in_bytes: usize = lengths.iter().map(|&l| pq_input_fee_bytes(l)).sum();
+        let legacy_in_bytes = 150 * lin;
         let out_bytes = 42 * pout + 34 * lout;
         let base = fee(&lengths, lin, pout, lout);
-        assert_eq!(base, conventional_fee(in_bytes, out_bytes));
+        assert_eq!(
+            base,
+            conventional_fee(legacy_in_bytes, pq_in_bytes, out_bytes)
+        );
         if !lengths.is_empty() {
             let mut longer = lengths.clone();
             longer[0] += 1;
             assert!(fee(&longer, lin, pout, lout) >= base);
         }
         assert!(fee(&lengths, lin, pout + 1, lout) >= base);
-        assert!(base >= 5_000 * (in_bytes.div_ceil(150) as u64));
+        assert!(fee(&lengths, lin + 1, pout, lout) >= base);
+        assert!(base >= 5_000 * (input_actions(legacy_in_bytes, pq_in_bytes) as u64));
     }
 
     // Fee byte formula matches actual wire bytes across CompactSize boundaries of L.
     for l in [
-        0usize, 1, 2, 252, 253, 254, 7_859, 65_535, 65_536, 65_537, 127_243,
+        0usize, 1, 2, 252, 253, 254, 7_858, 65_535, 65_536, 65_537, 127_228,
     ] {
         let mut s = Spec::empty();
         s.pq_in = vec![(OutPoint::new([1; 32], 0), 0, vec![0x51; 70_000])];
@@ -707,7 +737,7 @@ fn fees_worked_examples_monotone_wire_parity_and_block_bound() {
     }
     assert!(best <= BLOCK / 7_812);
     assert_eq!(BLOCK / 7_812, 256);
-    assert_eq!(BLOCK / pq_input_fee_bytes(7_859), 253);
+    assert_eq!(BLOCK / pq_input_fee_bytes(7_858), 253);
 }
 
 #[cfg(all(feature = "circuits", feature = "wallet"))]
@@ -760,7 +790,7 @@ fn builder_fee_equals_the_zip_formula() {
             let fee = u64::from(builder.get_fee(&rule).unwrap());
             assert_eq!(
                 fee,
-                conventional_fee(inputs * 7_904, outputs * 42),
+                conventional_fee(0, inputs * 7_903, outputs * 42),
                 "inputs={inputs} outputs={outputs}"
             );
         }
@@ -789,7 +819,7 @@ fn sig_op_count_table_and_monotonicity() {
     let mut previous_row: Vec<u32> = Vec::new();
     for n in 0..=25usize {
         let body = body_with(n);
-        let out = PqOutput::new(PARAMS, sha256(&body));
+        let out = PqOutput::new(PARAMS, commitment(&body));
         let base = input_script(&[], &body).len();
         let mut row = Vec::new();
         let mut last = 0;
@@ -799,7 +829,7 @@ fn sig_op_count_table_and_monotonicity() {
                 let mut arguments = Vec::new();
                 let mut left = target - base;
                 while left > 0 {
-                    let take = left.min(7_816);
+                    let take = left.min(7_815);
                     if take < 259 {
                         arguments.extend(core::iter::repeat_n(vec![0x55], take / 2));
                         if take % 2 == 1 {
@@ -853,8 +883,7 @@ fn threshold_authorizations_round_trip_with_one_transaction_id() {
     ]
     .map(|(mode, seed)| SigningKey::from_seed(mode, &[seed; SEED_BYTES]));
     let publics = keys.each_ref().map(SigningKey::public_key);
-    let network = NetworkType::Main;
-    let ctx = output::signing_context(network, PARAMS);
+    let ctx = SIGNING_CONTEXT;
 
     for required in 1u8..=4 {
         let mut body = Vec::new();
@@ -882,11 +911,7 @@ fn threshold_authorizations_round_trip_with_one_transaction_id() {
             .as_ref();
         let txid = s.tx().txid();
 
-        let signatures = keys.each_ref().map(|k| {
-            let mut sig = k.sign(&digest, ctx).unwrap();
-            sig.push(SIGHASH_ALL);
-            sig
-        });
+        let signatures = keys.each_ref().map(|k| k.sign(&digest, ctx).unwrap());
 
         let mut commitments = HashSet::new();
         for mask in 0u8..16 {
@@ -917,7 +942,7 @@ fn threshold_authorizations_round_trip_with_one_transaction_id() {
                 Err(PqInputError::ScriptFalse)
             };
             assert_eq!(
-                prepared.verify(network, 0),
+                prepared.verify(0),
                 expected,
                 "required={required} mask={mask:04b}"
             );
@@ -946,19 +971,17 @@ fn prepared_pq_inputs_is_send_sync_and_verifies_in_parallel() {
     s.pq_out = vec![pq_out(9_000)];
     let unsigned_effects = s.balanced_effects_only().unwrap();
     let hashes = V7SignatureHashes::new(&unsigned_effects, &s.pq_spent).unwrap();
-    let ctx = output::signing_context(NetworkType::Main, PARAMS);
-    for i in 0..2 {
+    for (i, input) in s.pq_in.iter_mut().enumerate() {
         let d = *hashes.pq_signature_hash(i).unwrap().as_ref();
-        let mut sig = key.sign(&d, ctx).unwrap();
-        sig.push(SIGHASH_ALL);
-        s.pq_in[i].2 = input_script(&[sig], &body);
+        let sig = key.sign(&d, SIGNING_CONTEXT).unwrap();
+        input.2 = input_script(&[sig], &body);
     }
     let tx = s.tx();
     let prepared = tx.prepare_pq_inputs(&[], &s.pq_spent).unwrap();
     let handles: Vec<_> = (0..2)
         .map(|i| {
             let p = prepared.clone();
-            std::thread::spawn(move || p.verify(NetworkType::Main, i))
+            std::thread::spawn(move || p.verify(i))
         })
         .collect();
     for h in handles {
@@ -1005,14 +1028,16 @@ fn d06_common_3_duplicate_pq_outpoints_rejected_by_rules_builder_and_pczt() {
                 [2; 32],
                 0,
                 None,
+                None,
+                None,
+                None,
                 1_000,
                 0,
                 1,
-                sha256(&body),
-                body.clone(),
-                None,
-                None,
-                None,
+                commitment(&body),
+                Some(body.clone()),
+                BTreeMap::new(),
+                BTreeMap::new(),
                 BTreeMap::new(),
             )
             .unwrap()
