@@ -322,13 +322,15 @@ fn separated_words_verify_the_pinned_proof() {
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "51656963cde240f18c38cb425102d31cef3398915f6bb7cd9480291e569bf52e"
+        "23ec3df1924b5964faee191c5ad146e6e3cfcb5fe193c900321ad8dae0cb1e61"
     );
 
-    let bytes = include_bytes!("words.proof");
-    let proof = HinokiProof::from_bytes(&key, bytes).unwrap();
-    assert_eq!(proof.to_bytes().as_slice(), bytes.as_slice());
-    let public = Fp::from(77);
+    let (cells, [public], inputs) = valid_words();
+    assert_eq!(public, Fp::from(77));
+    let bytes = super::known_answers::check_stored_proof(&key, "words.proof", &[&[public]], || {
+        key.prove_circuit_with_binary(&cells, &[&[public]], &inputs)
+    });
+    let proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
     assert!(key.verify(&[&[public]], &proof));
     assert!(!key.verify(&[&[public + Fp::ONE]], &proof));
 
@@ -1136,8 +1138,13 @@ fn separated_fp64_sizes_only_the_actual_bridge() {
         assert_eq!(key.opening_columns(), (1, 32));
         assert_eq!(key.packed_words(), 1 << 14);
     }
-    // The next bit exceeds the compact policy's actual mask budget.
-    assert_eq!(compile(1_725_825).unwrap_err(), "invalid BEEP parameters");
+    // The next bit doubles the domain. The zero suffix lets this active
+    // prefix fit the mask budget in the larger domain.
+    let key = compile(1_725_825).unwrap();
+    assert_eq!(key.opening_columns(), (1, 32));
+    assert_eq!(key.packed_words(), 1 << 15);
+    // A longer occupied prefix in that domain still exhausts the mask budget.
+    assert_eq!(compile(3_000_000).unwrap_err(), "invalid BEEP parameters");
 }
 
 #[test]
@@ -1552,7 +1559,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "746d4f3e990961be1acfec23652d6d346b90dbc9f13976ac9eba0e6f966ac803"
+        "13e418873335314919ccafbe724e8b894a2e04e974582d1e133148ad17622aec"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {

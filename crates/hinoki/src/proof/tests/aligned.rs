@@ -393,30 +393,32 @@ fn aligned_key_digests_and_proof_are_fixed() {
         ],
         [
             "210d5bbc399df74efe886af68b408877dc59e254b060af59c21393cd96245705",
-            "a2bc73b42c050540538df54a484bddf6cb6a71d3fe5877f2af06684c19ff22cf",
-            "f71287a92d29cde2bef58f3c0e672f48bf3e1a347274e36b140478b9392f9566",
+            "775b5c09b3f4f065ed29c97563203359acb9d4aa3f351b67c7ab5cfaf64c6437",
+            "e1ee0e98766a7138604a2088feee399f2c5af4b580d235f31fec7520ee46def1",
         ]
     );
 
-    let key = separated_key(aligned(true).circuit);
-    let bytes = include_bytes!("aligned.proof");
-    let proof = HinokiProof::from_bytes(&key, bytes).unwrap();
-    assert_eq!(proof.to_bytes().as_slice(), bytes.as_slice());
+    let layout = aligned(true);
+    let inputs = inputs(0x89ab_cdef, 0x7654_3211, 1);
+    let cells = cells(&layout, &inputs);
+    let key = separated_key(layout.circuit);
     let public = Fp::from(0xc6);
-    assert_eq!(
-        public,
-        cells(&aligned(true), &inputs(0x89ab_cdef, 0x7654_3211, 1)).0[3]
-    );
+    assert_eq!(public, cells.0[3]);
+    let bytes =
+        super::known_answers::check_stored_proof(&key, "aligned.proof", &[&[public]], || {
+            key.prove_circuit_with_binary(&cells, &[&[public]], &inputs)
+        });
+    let proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
     assert!(key.verify(&[&[public]], &proof));
     assert!(!key.verify(&[&[public + Fp::ONE]], &proof));
     // The same bytes do not verify under the ungrouped key.
     assert!(!verifies(
         &separated_key(aligned(false).circuit),
         public,
-        bytes
+        &bytes
     ));
     let verifier = key.into_verifier();
-    let decoded = verifier.decode_proof(bytes).unwrap();
+    let decoded = verifier.decode_proof(&bytes).unwrap();
     assert!(verifier.verify(&[&[public]], &decoded));
     assert!(!verifier.verify(&[&[public + Fp::ONE]], &decoded));
 }

@@ -23,11 +23,8 @@ const JOHNSON_SLACK_LOG: u32 = 8;
 const MIN_SLACK_LOG: u8 = 8;
 const MAX_SLACK_LOG: u8 = 14;
 const FIRST_FOLD_LOG: usize = 4;
-// The transcript frame binds both the masked and compact profile flags.
-const COMPACT_MASK_FLAGS: u8 = 0b1100_0000;
-// Packed logs use the low five bits. The same flag is stored in device keys
-// and included in the opening frame and key digest.
-const ZERO_TAIL_FLAG: u8 = 0b0010_0000;
+// The transcript frame binds the compact mask and the trailing-zero layout.
+const COMPACT_MASK_FLAGS: u8 = 0b1110_0000;
 const BINDING_SAMPLES: usize = 2;
 const BINDING_BYTES: usize = BINDING_SAMPLES * size_of::<F>();
 pub(crate) struct Binding {
@@ -58,7 +55,7 @@ struct Level {
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(crate) struct Policy {
-    packed_log_and_flags: usize,
+    packed_log: usize,
     levels: [Level; 2],
     query_work: usize,
     slack_logs: Option<[u8; 2]>,
@@ -88,7 +85,6 @@ impl Policy {
         second_fold_log: usize,
         data_words: usize,
         slack_logs: Option<[u8; 2]>,
-        zero_tail: bool,
     ) -> Option<Self> {
         let packed_log =
             packed_log.max(ceil_log2(data_words.checked_add(compact_mask::PAD_WORDS)?));
@@ -98,7 +94,6 @@ impl Policy {
             || !(5..=8).contains(&second)
             || !(3..=4).contains(&second_fold_log)
             || query_work > 24
-            || (zero_tail && slack_logs.is_none())
             || slack_logs.is_some_and(|logs| {
                 logs.iter()
                     .any(|log| !(MIN_SLACK_LOG..=MAX_SLACK_LOG).contains(log))
@@ -106,9 +101,8 @@ impl Policy {
         {
             return None;
         }
-        let flags = if zero_tail { ZERO_TAIL_FLAG } else { 0 };
         let policy = Self {
-            packed_log_and_flags: packed_log | usize::from(flags),
+            packed_log,
             levels: [
                 Level {
                     lanes_log: FIRST_FOLD_LOG,
@@ -142,20 +136,12 @@ impl Policy {
         Some(policy)
     }
 
-    fn packed_log(&self) -> usize {
-        self.packed_log_and_flags & !usize::from(ZERO_TAIL_FLAG)
-    }
-
-    fn zero_tail(&self) -> bool {
-        self.packed_log_and_flags & usize::from(ZERO_TAIL_FLAG) != 0
-    }
-
     pub(crate) fn packed_words(&self) -> usize {
-        1 << self.packed_log()
+        1 << self.packed_log
     }
 
     fn view_count(&self) -> usize {
-        let mut log = self.packed_log();
+        let mut log = self.packed_log;
         let mut views = BINDING_SAMPLES;
         for (level, geometry) in self.levels.iter().enumerate() {
             let params = self.params(level, log);
@@ -182,7 +168,7 @@ impl Policy {
         // Each transition to a new level sends its root.
         let fields = self.view_count() - BINDING_SAMPLES;
         let levels = self.levels.len();
-        let folds = self.packed_log() - self.final_log();
+        let folds = self.packed_log - self.final_log();
         let mut fixed = fields * size_of::<F>()
             + 2 * (folds + levels) * size_of::<u64>()
             + (levels - 1) * size_of::<Hash>();
@@ -190,7 +176,7 @@ impl Policy {
         // count depends on the transcript and is checked exactly in verify.
         let mut min = 0;
         let mut max = 0;
-        let mut log = self.packed_log();
+        let mut log = self.packed_log;
         for (level, geometry) in self.levels.iter().enumerate() {
             let security = self.security(&self.params(level, log), level);
             let (lo, hi) = commitment::sibling_bounds(security.queries, security.positions);
@@ -211,10 +197,9 @@ impl Policy {
 
     fn mask_layout(&self) -> compact_mask::Layout {
         compact_mask::Layout {
-            words: 1 << self.packed_log(),
+            words: 1 << self.packed_log,
             active: self.data_words,
-            final_lanes: 1 << (self.packed_log() - self.final_log()),
-            zero_tail: self.zero_tail(),
+            final_lanes: 1 << (self.packed_log - self.final_log()),
         }
     }
 
@@ -227,15 +212,15 @@ impl Policy {
         // Contiguous folds divide the zero suffix by the cumulative fold
         // factor. Each lane then reads coefficients from that shorter prefix.
         self.mask_layout().message_end()
-            >> (self.packed_log() - params.message_log + params.lanes_log)
+            >> (self.packed_log - params.message_log + params.lanes_log)
     }
 
     pub(super) fn initial_params(&self) -> Code {
-        self.params(0, self.packed_log())
+        self.params(0, self.packed_log)
     }
 
     pub(crate) fn final_log(&self) -> usize {
-        self.packed_log()
+        self.packed_log
             - self
                 .levels
                 .iter()
@@ -258,7 +243,7 @@ impl Policy {
             }
         }
         [
-            self.packed_log_and_flags as u8 | COMPACT_MASK_FLAGS,
+            self.packed_log as u8 | COMPACT_MASK_FLAGS,
             self.query_work as u8,
             self.levels[0].lanes_log as u8,
             rates[0],
@@ -293,12 +278,7 @@ impl Policy {
         self.binding_points(root, seed)
             .into_iter()
             .map(|z| {
-                interleaved_evaluation_weights(
-                    basis,
-                    self.packed_log(),
-                    self.levels[0].lanes_log,
-                    z,
-                )
+                interleaved_evaluation_weights(basis, self.packed_log, self.levels[0].lanes_log, z)
             })
             .collect()
     }
@@ -306,7 +286,7 @@ impl Policy {
     /// Openings must authenticate these samples. Absorb them before the
     /// first circuit challenge so that the circuit uses one list candidate.
     pub(super) fn bind(&self, root: Hash, message: &[F], mixer_seed: Seed) -> Binding {
-        let weights = self.binding_weights(root, &NovelBasis::new(self.packed_log()), &mixer_seed);
+        let weights = self.binding_weights(root, &NovelBasis::new(self.packed_log), &mixer_seed);
         let mut values = [0; BINDING_BYTES];
         for (dst, row) in values.as_chunks_mut().0.iter_mut().zip(weights) {
             *dst = dot(message, &row).to_bytes();
@@ -814,11 +794,11 @@ fn prove_or_verify(
     weights = policy
         .mask_layout()
         .extend_weights(&weights, &binding.mixer_seed)?;
-    if weights.len() != 1 << policy.packed_log() {
+    if weights.len() != 1 << policy.packed_log {
         return None;
     }
-    let basis = NovelBasis::new(policy.packed_log());
-    let mut log = policy.packed_log();
+    let basis = NovelBasis::new(policy.packed_log);
+    let mut log = policy.packed_log;
     let mut params = policy.params(0, log);
     let initial = policy.security(&params, 0);
     policy.bind_policy(&mut transcript.challenger, root, &binding.mixer_seed);
@@ -1170,7 +1150,7 @@ mod tests {
     // short or garbage proofs must be rejected, not panic.
     #[test]
     fn verify_rejects_malformed_claims_and_proofs_without_panicking() {
-        let policy = Policy::new(16, [6, 7], 18, 4, 33_427, None, false).unwrap();
+        let policy = Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap();
         let binding = Binding {
             mixer_seed: [1; 32],
             values: [2; BINDING_BYTES],
@@ -1193,33 +1173,33 @@ mod tests {
 
     #[test]
     fn compact_recovery_geometry_matches_the_size_model() {
-        let policy = Policy::new(16, [6, 7], 18, 4, 33_427, None, false).unwrap();
+        let policy = Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap();
         let first = policy.initial_params();
         let second = policy.params(1, 12);
         assert_eq!(first.message_log, 16);
         assert_eq!(policy.final_log(), 8);
         assert_eq!(policy.security(&first, 0).queries, 39);
         assert_eq!(policy.security(&second, 1).queries, 34);
-        assert_eq!(policy.view_count(), 1496);
+        assert_eq!(policy.view_count(), 1379);
     }
 
     #[test]
     fn smaller_compact_profile_counts_distinct_queries_and_mask_views() {
-        let default = Policy::new(15, [6, 8], 18, 3, 30_000, None, false).unwrap();
-        let smaller = Policy::new(15, [6, 8], 18, 3, 30_100, Some([14, 10]), false).unwrap();
-        assert_eq!(default.frame(), [0xcf, 18, 4, 6, 3, 8]);
-        assert_eq!(smaller.frame(), [0xcf, 18, 4, 0x76, 3, 0x38]);
+        let default = Policy::new(15, [6, 8], 18, 3, 30_000, None).unwrap();
+        let smaller = Policy::new(15, [6, 8], 18, 3, 30_100, Some([14, 10])).unwrap();
+        assert_eq!(default.frame(), [0xef, 18, 4, 6, 3, 8]);
+        assert_eq!(smaller.frame(), [0xef, 18, 4, 0x76, 3, 0x38]);
         assert_eq!(smaller.packed_words(), default.packed_words());
         assert_eq!(smaller.final_log(), default.final_log());
-        assert_eq!(default.view_count(), 1182);
-        assert_eq!(smaller.view_count(), 1136);
+        assert_eq!(default.view_count(), 1177);
+        assert_eq!(smaller.view_count(), 1132);
 
         let first = smaller.security(&smaller.initial_params(), 0);
         let second = smaller.security(&smaller.params(1, 11), 1);
         assert_eq!((first.queries, second.queries), (37, 28));
-        // The opening carries 1,134 fields, 18 nonces, one new root and
+        // The opening carries 1,130 fields, 18 nonces, one new root and
         // 65 salts. The two trees need 15..=434 and 12..=312 siblings.
-        let fixed = 1_134 * 16 + 18 * 8 + size_of::<Hash>() + 65 * 32;
+        let fixed = 1_130 * 16 + 18 * 8 + size_of::<Hash>() + 65 * 32;
         let min = fixed + (15 + 12) * size_of::<Hash>();
         let max = fixed + (434 + 312) * size_of::<Hash>();
         assert!(smaller.accepts_proof_len(min));
@@ -1232,7 +1212,7 @@ mod tests {
         ] {
             assert!(!smaller.accepts_proof_len(bad_len));
         }
-        assert_eq!((first.list, second.list), (4780, 430));
+        assert_eq!((first.list, second.list), (4581, 430));
         assert_eq!((first.fold_work, second.fold_work), (17, 16));
         assert_eq!((first.batch_work, second.batch_work), (13, 9));
         assert_eq!(
@@ -1240,29 +1220,23 @@ mod tests {
             [6, 6, 5, 5]
         );
         assert_eq!([10, 9, 8].map(|log| second.fold_samples(log)), [5, 5, 5]);
-        assert!(Policy::new(15, [6, 8], 18, 3, 30_000, Some([15, 10]), false).is_none());
+        assert!(Policy::new(15, [6, 8], 18, 3, 30_000, Some([15, 10])).is_none());
     }
 
     #[test]
-    fn zero_tail_reduces_the_lane_dimensions_and_uses_a_distinct_frame() {
-        let old = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 11]), false).unwrap();
-        let short = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 11]), true).unwrap();
-        assert_eq!(short.final_message_words(), 45);
-        assert_ne!(old.frame(), short.frame());
+    fn authorization_degree_bound_uses_complete_final_fold_blocks() {
+        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        assert_eq!(policy.final_message_words(), 45);
         for (level, (log, dimension, queries)) in
             [(13, 360, 52), (9, 45, 31)].into_iter().enumerate()
         {
-            let params = short.params(level, log);
-            assert_eq!(short.code_dimension(&params), dimension);
-            assert_eq!(short.security(&params, level).queries, queries);
-            assert_eq!(params.positions(), old.params(level, log).positions());
+            let params = policy.params(level, log);
+            assert_eq!(policy.code_dimension(&params), dimension);
+            let security = policy.security(&params, level);
+            assert_eq!(security.queries, queries);
+            assert_eq!(security.fold_work, 13);
+            assert_eq!(params.positions(), 8_192);
         }
-
-        let retuned = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10]), true).unwrap();
-        let retuned_level = retuned.security(&retuned.params(1, 9), 1);
-        let original_level = old.security(&old.params(1, 9), 1);
-        assert_eq!(retuned_level.queries, 31);
-        assert_eq!(retuned_level.fold_work, original_level.fold_work);
     }
 
     #[test]

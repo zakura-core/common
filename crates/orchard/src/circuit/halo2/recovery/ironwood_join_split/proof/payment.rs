@@ -96,10 +96,6 @@ impl<const N: usize> JoinSplitKey<N> {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
-        Self::compile_with_profile(PROFILE)
-    }
-
-    fn compile_with_profile(profile: hinoki::OpeningProfile<'_>) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
@@ -125,7 +121,7 @@ impl<const N: usize> JoinSplitKey<N> {
             TRANSCRIPT_DOMAIN,
             instance_shape(N),
             binary,
-            profile,
+            PROFILE,
         )?;
         Ok(Self { key, recipe })
     }
@@ -260,15 +256,7 @@ mod tests {
 
         let (mut wallet, authorization) = Wallet::with_bonsai_key();
         let witness: JoinSplitWitness<N> = wallet.witness();
-        let profile = if std::env::var_os("HINOKI_PADDING_BASELINE").is_some() {
-            PROFILE
-        } else {
-            hinoki::OpeningProfile {
-                ladder: "beep-mask-pallas-compact:6-8~14-10+zero-tail",
-                ..PROFILE
-            }
-        };
-        let key = JoinSplitKey::<N>::compile_with_profile(profile).unwrap();
+        let key = JoinSplitKey::<N>::new().unwrap();
         let instance = witness.instance(SIGHASH);
         let samples = std::env::var("HINOKI_PADDING_BENCH")
             .unwrap()

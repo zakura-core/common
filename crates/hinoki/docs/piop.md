@@ -172,8 +172,8 @@ absorbs the following messages in order:
 The proof's nonce must then pass the 10-bit work check of the next section,
 before the first circuit challenge.
 
-The opening frame holds the packed message logarithm with its two top bits
-set, the query work bits, and the fold logarithm and inverse-rate logarithm
+The opening frame holds the packed message logarithm with its three top bits
+set for the compact mask and trailing-zero layout, the query work bits, and the fold logarithm and inverse-rate logarithm
 of each BEEP level. For an explicit Johnson slack $2^{-p}$, the high nibble
 of the rate byte is $p - 7$.
 
@@ -466,8 +466,10 @@ argument, which remains open.
 | --- | --- |
 | Supplies fold and evaluation messages for the packed inner product. Commits to the intermediate folded message and sends the final folded message. Supplies the sampled codeword values and Merkle multiproofs at each level. | Replays the folds, challenge sampling, and proof-of-work checks. Authenticates the sampled rows and checks that they fold consistently. Computes the final inner product directly. This also authenticates the two initial binding evaluations. |
 
-The final folded message lets the verifier reconstruct one lane of each row
-sampled at the final level before checking the Merkle multiproof.
+The prover sends the occupied prefix of the final folded message. The
+verifier restores the zero suffix at the length fixed by the key, enforcing
+the degree bound. It uses that polynomial to reconstruct one lane of each
+row sampled at the final level before checking the Merkle multiproof.
 
 ### Transcript and encoding
 
@@ -486,7 +488,10 @@ target.
   and a batching challenge $\lceil \log_2 L \rceil$ bits. The batch that
   follows a level's queries uses the next level's list bound. The query
   positions carry the profile's grinding bits. These values and the query
-  counts are derived from the profile in integer arithmetic.
+  counts are derived in integer arithmetic. For an explicit Johnson slack,
+  the code dimension is the occupied prefix per lane. Each fold preserves
+  the trailing zero coefficients because the masked blocks fill whole
+  final-fold groups.
 - The verifier rejects a first fold challenge of zero.
 - Query positions are the low bits of sampled field elements. Sampling
   repeats until the level has its number of distinct positions, which are
@@ -518,10 +523,11 @@ mask bridge sums, row folds, and quotients. Committed multiplication triples
 check masked Pallas products. Checks from GKR, the binary sumchecks, and trace
 packing enter the shared packed opening with their mask corrections.
 
-The compact BEEP mask adds a scaled pad to each occupied word and stores
-each of the 2,048 random pads at an anchor in the same message. The mixer
-spreads the pads across the final-fold blocks that hold data. The verifier
-extends the opening weights to cancel the pad contributions. The public
+The compact BEEP message starts with 2,048 random pad anchors, followed
+by complete final-fold blocks containing the masked data, and then a zero
+suffix. The mixer adds a scaled pad to every word in those blocks, including
+mask-only words at the start of a partial data block. The verifier extends
+the opening weights to cancel the pad contributions. The public
 mixer seed is bound into the transcript before the circuit reductions.
 Both sides hash the public seed under the BLAKE2s domain
 `Halo2 BEEP compact mixer v1` and expand the digest with unkeyed BLAKE2Xs.
@@ -563,7 +569,7 @@ target also bounds each round alone, and the errors of the rounds add up.
   inside the Johnson radius. Proof of work precedes each fold, batching and
   query challenge.
 
-The opening schedule of the Recovery circuit shows the difference. It has
+For comparison, the full-degree Recovery estimate uses
 $2^{15}$ packed words and the profile `beep-mask-pallas-compact:6-8~14-10`,
 with a second fold of three variables and 18 bits of query work. Its BEEP
 opening has 27 rounds: three for each of the seven folds, two that sample

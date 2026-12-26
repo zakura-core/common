@@ -91,14 +91,14 @@ for `SigHash`. Changing either `C` or `M` fails verification.
 each of the two query stages half of a 2^-128 error budget, so it derives each
 stage's query count from a 129-bit target less the grinding bits
 (`Policy::security` in the `hinoki` crate's BEEP opening). The JoinSplit's profile
-uses the same rule. Lower grinding means more queries, not a lower target. Both
-profiles fix Johnson slacks, so both stay inside the Johnson radius. Per query
-stage, for distinct query positions as Hinoki samples them, at each key's size:
+uses the same rule. Both parameter sets fix Johnson slacks and stay inside
+the Johnson radius. The table compares the full-degree JoinSplit reference
+with the reduced lane dimensions of the device's authorization proof.
 
-| Profile | Packed words | Rates | Grinding | Queries (bits) per stage | With grinding |
-|---------|--------------|-------|----------|--------------------------|---------------|
-| JoinSplit | 2^15 | 2^-6, 2^-8 | 18 | 37 (111.0), 28 (111.5) | 129.0, 129.5 |
-| Key switch authorization | 2^13 | 2^-4, 2^-7 | 13 | 58 (116.8), 33 (116.1) | 129.8, 129.1 |
+| Statement | Packed words | Effective rates | Query grinding | Queries (bits) per stage | With grinding |
+|-----------|--------------|-----------------|----------------|--------------------------|---------------|
+| Full-degree JoinSplit reference | 2^15 | 2^-6, 2^-8 | 18 | 37 (111.0), 28 (111.5) | 129.0, 129.5 |
+| Key switch authorization | 2^13 | 360/8192, 45/8192 | 13 | 52 (118.0), 31 (116.8) | 131.0, 129.8 |
 
 These are the opening's parameter targets, not a proof of the composed system's
 soundness. The `hinoki` crate still lists a complete soundness analysis as open,

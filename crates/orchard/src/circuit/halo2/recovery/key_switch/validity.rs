@@ -76,10 +76,6 @@ impl KeySwitchValidityKey {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
-        Self::compile_with_profile(PROFILE)
-    }
-
-    fn compile_with_profile(profile: hinoki::OpeningProfile<'_>) -> Result<Self, String> {
         let circuit = KeySwitchValidity::unknown();
         let config = KeySwitchValidity::configure(&mut ConstraintSystem::default());
         let lengths = preimages::validity_lengths();
@@ -103,7 +99,7 @@ impl KeySwitchValidityKey {
             TRANSCRIPT_DOMAIN,
             InstanceShape::new(columns),
             binary,
-            profile,
+            PROFILE,
         )?;
         Ok(Self { key, recipe })
     }
@@ -272,15 +268,7 @@ mod tests {
         let witness: Witness = wallet.witness();
         let (extra, trapdoor) = opening(&wallet.sk, &witness);
         let commitment = KeyCommitment::derive(&wallet.fvk, &extra, &trapdoor);
-        let profile = if std::env::var_os("HINOKI_PADDING_BASELINE").is_some() {
-            PROFILE
-        } else {
-            hinoki::OpeningProfile {
-                ladder: "beep-mask-pallas-compact:6-8~14-10+zero-tail",
-                ..PROFILE
-            }
-        };
-        let key = KeySwitchValidityKey::compile_with_profile(profile).unwrap();
+        let key = KeySwitchValidityKey::new().unwrap();
         let instance = witness.instance(SIGHASH);
         let samples = std::env::var("HINOKI_PADDING_BENCH")
             .unwrap()
