@@ -7,6 +7,7 @@
 
 mod aligned;
 mod blocks;
+pub(crate) mod buckets;
 mod compile;
 mod execute;
 mod schedule;

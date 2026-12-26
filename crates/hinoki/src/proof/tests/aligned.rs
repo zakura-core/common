@@ -423,6 +423,30 @@ fn aligned_key_digests_and_proof_are_fixed() {
     assert!(!verifier.verify(&[&[public + Fp::ONE]], &decoded));
 }
 
+#[cfg(feature = "device-key")]
+#[test]
+fn wide_buckets_preserve_aligned_proof_bytes() {
+    use crate::pcs::with_fixed_randomness;
+
+    let layout = aligned(true);
+    let inputs = inputs(0x89ab_cdef, 0x7654_3211, 1);
+    let cells = cells(&layout, &inputs);
+    let public = [cells.0[3]];
+    let instance = &[public.as_slice()];
+    let key = separated_key(layout.circuit);
+    let seed = [23; 32];
+    let portable = with_fixed_randomness(seed, || {
+        key.prove_circuit_with_binary(&cells, instance, &inputs)
+            .unwrap()
+    });
+    let wide = with_fixed_randomness(seed, || {
+        key.prove_circuit_with_binary_wide_buckets(&cells, instance, &inputs)
+            .unwrap()
+    });
+    assert_eq!(wide.to_bytes(), portable.to_bytes());
+    assert!(key.verify(instance, &wide));
+}
+
 // A device key keeps only the ordinary sumcheck order, so it refuses a key
 // that reordered them.
 #[cfg(feature = "device-key")]

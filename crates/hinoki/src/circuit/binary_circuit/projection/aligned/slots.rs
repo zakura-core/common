@@ -5,8 +5,7 @@ use crate::circuit::binary_circuit::{Bits, NO_ALIGNED_GROUP};
 use crate::multicore::{TheBestReduce, prelude::*};
 use std::ops::Range;
 
-const LANES_PER_BYTE: usize = u8::BITS as usize;
-const BYTE_PATTERNS: usize = 1 << LANES_PER_BYTE;
+use super::super::buckets::{BYTE_LANES as LANES_PER_BYTE, BYTE_PATTERNS, Buckets};
 
 struct Segment {
     source: Range<usize>,
@@ -284,10 +283,11 @@ impl Shared {
         plan: &Plan,
         address: &impl Fn(usize) -> usize,
         witness: &(impl Fn(usize) -> u8 + Sync),
+        kernel: Buckets,
     ) -> Vec<[F; LANES_PER_BYTE]> {
         match &self.templates {
-            Templates::Ordinary(t) => Self::template_patterns(t, plan, address, witness),
-            Templates::Layered(t) => Self::template_patterns(t, plan, address, witness),
+            Templates::Ordinary(t) => Self::template_patterns(t, plan, address, witness, kernel),
+            Templates::Layered(t) => Self::template_patterns(t, plan, address, witness, kernel),
         }
     }
 
@@ -296,6 +296,7 @@ impl Shared {
         plan: &Plan,
         address: &impl Fn(usize) -> usize,
         witness: &(impl Fn(usize) -> u8 + Sync),
+        kernel: Buckets,
     ) -> Vec<[F; LANES_PER_BYTE]> {
         const SLOTS_PER_TASK: usize = 1 << 14;
         let layout = plan.alignment.as_ref().unwrap();
@@ -325,12 +326,7 @@ impl Shared {
             .map(|(first, scales, components)| {
                 let bytes = scales.len() / LANES_PER_BYTE;
                 let mut buckets = vec![[Components([F::ZERO; N]); BYTE_PATTERNS]; bytes];
-                for (slot, &component) in components.iter().enumerate() {
-                    let start = first + slot * bytes;
-                    for (i, bucket) in buckets.iter_mut().enumerate() {
-                        bucket[usize::from(witness(start + i))] += component;
-                    }
-                }
+                kernel.shared(&mut buckets, first, components, witness);
                 let mut patterns = vec![[F::ZERO; LANES_PER_BYTE]; BYTE_PATTERNS];
                 for (bucket, lanes) in buckets
                     .into_iter()

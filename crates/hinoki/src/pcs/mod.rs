@@ -353,6 +353,7 @@ impl Opening<'_> {
         witness: &Packed,
         padded: &Packed,
         committed: &CommittedWitness,
+        prefer_wide_buckets: bool,
     ) -> Result<PairedProof, &'static str> {
         let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::new());
         let arithmetic = bitz::reduce(
@@ -382,6 +383,7 @@ impl Opening<'_> {
             claim,
             self.binary_masks,
             Some((padded, &committed.binary_masks)),
+            prefer_wide_buckets,
         )
         .ok_or("ring switch failed, as when a binary gate or cell binding does not hold")?;
         let claim = PackedClaim {
@@ -418,8 +420,14 @@ impl Opening<'_> {
         opening.transcript.absorb_slice(&proof.reduction);
         let binary = self.masked_binary_claim(&mut opening, None)?;
         let claim = batch(&mut opening, arithmetic, binary);
-        let (weights, target) =
-            ring_switch::reduce_masked(&mut opening, self.shape, claim, self.binary_masks, None)?;
+        let (weights, target) = ring_switch::reduce_masked(
+            &mut opening,
+            self.shape,
+            claim,
+            self.binary_masks,
+            None,
+            false,
+        )?;
         let claim = PackedClaim {
             root: self.root.0,
             binding: self.binding,

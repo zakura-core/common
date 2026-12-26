@@ -40,6 +40,31 @@ impl HinokiKey {
         instance: &[&[Fp]],
         inputs: &[bool],
     ) -> Result<HinokiProof, String> {
+        self.prove_circuit_with_binary_using(circuit, instance, inputs, false)
+    }
+
+    /// Like [`Self::prove_circuit_with_binary`], with wide SIMD for large
+    /// prepared binary projections on Linux x86-64 with AVX-512F and AVX2.
+    /// This is a proving preference. It preserves the key and proof format
+    /// and uses the portable kernel when the CPU lacks those features.
+    #[cfg(feature = "std")]
+    pub fn prove_circuit_with_binary_wide_buckets<C: Circuit<Fp>>(
+        &self,
+        circuit: &C,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+    ) -> Result<HinokiProof, String> {
+        self.prove_circuit_with_binary_using(circuit, instance, inputs, true)
+    }
+
+    #[cfg(feature = "std")]
+    fn prove_circuit_with_binary_using<C: Circuit<Fp>>(
+        &self,
+        circuit: &C,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+        prefer_wide_buckets: bool,
+    ) -> Result<HinokiProof, String> {
         // A stock proof can run while its thread is making a device proof, for
         // example from that proof's circuit.
         let stock = self.relation.binary.compact.is_none();
@@ -48,7 +73,7 @@ impl HinokiKey {
         let advice = self.circuit_advice(circuit, instance, &self.advice_selection)?;
         stage("fp64 synthesis");
         let selection = &self.advice_selection;
-        self.prove_with_advice(instance, inputs, move |cell| {
+        self.prove_with_advice(instance, inputs, prefer_wide_buckets, move |cell| {
             advice[selection.rank(cell).expect("selected advice cell")]
         })
     }
@@ -59,6 +84,7 @@ impl HinokiKey {
         &self,
         instance: &[&[Fp]],
         inputs: &[bool],
+        prefer_wide_buckets: bool,
         advice: impl Fn(usize) -> Fp,
     ) -> Result<HinokiProof, String> {
         #[cfg(debug_assertions)]
@@ -130,6 +156,7 @@ impl HinokiKey {
                 &witness,
                 &padding.witness,
                 &commitment,
+                prefer_wide_buckets,
             )?;
         stage("fp64 opening");
         Ok(HinokiProof {

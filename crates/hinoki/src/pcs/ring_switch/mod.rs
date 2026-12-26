@@ -11,7 +11,10 @@ use super::{
 };
 use crate::multicore::{TheBestReduce, prelude::*};
 #[cfg(feature = "std")]
-use crate::proof::reductions::binary_sumcheck::BinaryWeights;
+use crate::{
+    circuit::binary_circuit::projection::buckets::{BYTE_LANES, BYTE_PATTERNS, Buckets},
+    proof::reductions::binary_sumcheck::BinaryWeights,
+};
 
 pub(super) use self::trace_packing::MASK_WORDS;
 
@@ -29,6 +32,7 @@ pub(super) fn reduce_masked(
     mut claim: SumClaimGf<'_>,
     layout: BinaryMasks,
     prover: Option<(&Packed, &[F])>,
+    prefer_wide_buckets: bool,
 ) -> Option<(Vec<F>, F)> {
     let mask_weights = core::mem::take(&mut claim.mask_weights);
     let affine_words = layout.affine_words();
@@ -41,6 +45,7 @@ pub(super) fn reduce_masked(
         claim,
         prover.map(|(witness, _)| witness),
         prover.map(|(_, masks)| &masks[affine_words..affine_words + 2 * layout.rounds]),
+        prefer_wide_buckets,
     )?;
     reduce_terminal(exchange, terminal, mask_weights, layout, prover)
 }
@@ -108,6 +113,7 @@ fn bit_sumcheck(
     claim: SumClaimGf<'_>,
     witness: Option<&Packed>,
     masks: Option<&[F]>,
+    prefer_wide_buckets: bool,
 ) -> Option<Terminal> {
     let Some(witness) = witness else {
         return verify_bit_sumcheck(exchange, shape, claim);
@@ -115,7 +121,7 @@ fn bit_sumcheck(
     if crate::lowmem::active() {
         return bit_sumcheck_lowmem(exchange, shape, claim, witness, masks);
     }
-    bit_sumcheck_dense(exchange, shape, claim, witness, masks)
+    bit_sumcheck_dense(exchange, shape, claim, witness, masks, prefer_wide_buckets)
 }
 
 /// Prove the row rounds, materializing prepared binary columns after
@@ -128,6 +134,7 @@ fn bit_sumcheck_dense(
     claim: SumClaimGf<'_>,
     witness: &Packed,
     masks: Option<&[F]>,
+    prefer_wide_buckets: bool,
 ) -> Option<Terminal> {
     let SumClaimGf {
         terms,
@@ -136,10 +143,11 @@ fn bit_sumcheck_dense(
         ..
     } = claim;
     #[cfg(not(feature = "std"))]
-    let _ = binary;
+    let _ = (binary, prefer_wide_buckets);
     #[cfg(feature = "std")]
     let mut prepared = if let Some(binary) = binary {
-        let (scale, patterns) = projected_patterns(&binary, shape, witness)?;
+        let buckets = Buckets::new(prefer_wide_buckets);
+        let (scale, patterns) = projected_patterns(&binary, shape, witness, buckets)?;
         Some((binary, scale, patterns))
     } else {
         None
@@ -252,9 +260,7 @@ fn bit_sumcheck_dense(
 #[cfg(feature = "std")]
 const PACKED_ROW_BLOCK: usize = 1 << PACKED_ROW_ROUNDS;
 #[cfg(feature = "std")]
-const BYTE_PATTERNS: usize = 1 << u8::BITS;
-#[cfg(feature = "std")]
-const _: () = assert!(PACKED_ROW_BLOCK == u8::BITS as usize);
+const _: () = assert!(PACKED_ROW_BLOCK == BYTE_LANES);
 
 #[cfg(feature = "std")]
 fn column_words(shape: Shape, witness: &Packed, column: usize) -> &[u64] {
@@ -267,6 +273,7 @@ fn projected_patterns(
     binary: &BinaryWeights<'_>,
     shape: Shape,
     witness: &Packed,
+    buckets: Buckets,
 ) -> Option<(F, Vec<[F; PACKED_ROW_BLOCK]>)> {
     const COLUMNS_PER_TASK: usize = 4;
     binary.with_columns(shape, &[F::ONE], |range, scale, write| {
@@ -278,15 +285,11 @@ fn projected_patterns(
                 let mut weights = vec![F::ZERO; shape.rows()];
                 for column in first..(first + COLUMNS_PER_TASK).min(range.end) {
                     write(column, &mut weights);
-                    let bytes = column_words(shape, witness, column)
-                        .iter()
-                        .flat_map(|word| word.to_le_bytes());
-                    for (bits, weights) in bytes.zip(weights.as_chunks::<PACKED_ROW_BLOCK>().0) {
-                        let sums = &mut patterns[usize::from(bits)];
-                        for (sum, &weight) in sums.iter_mut().zip(weights) {
-                            *sum += weight;
-                        }
-                    }
+                    buckets.column(
+                        &mut patterns,
+                        column_words(shape, witness, column),
+                        weights.as_chunks::<PACKED_ROW_BLOCK>().0,
+                    );
                 }
                 patterns
             })
@@ -301,11 +304,14 @@ fn projected_patterns(
                     a
                 },
             );
-        if let Some(shared) = binary.shared_patterns(&|byte| {
-            let bytes_per_word = size_of::<u64>();
-            let word = witness.words[byte / bytes_per_word];
-            (word >> (u8::BITS as usize * (byte % bytes_per_word))) as u8
-        }) {
+        if let Some(shared) = binary.shared_patterns(
+            &|byte| {
+                let bytes_per_word = size_of::<u64>();
+                let word = witness.words[byte / bytes_per_word];
+                (word >> (BYTE_LANES * (byte % bytes_per_word))) as u8
+            },
+            buckets,
+        ) {
             for (out, row) in patterns.iter_mut().zip(shared) {
                 for (out, weight) in out.iter_mut().zip(row) {
                     *out += weight;
