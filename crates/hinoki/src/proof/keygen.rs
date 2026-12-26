@@ -288,10 +288,12 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
     if relation.factored {
         h.update(b"factored Pallas gates v1");
     }
-    let groups: Vec<usize> = (0..relation.product_runs().len()).collect();
-    for groups in groups.chunks(1 << 10) {
-        for bytes in encode_blocks(groups, 1, |group| {
-            let run = relation.product_run(group[0]);
+    let runs: Vec<_> = (relation.product_runs())
+        .flat_map(|run| run.pieces(64))
+        .collect();
+    for runs in runs.chunks(1 << 8) {
+        for bytes in encode_blocks(runs, 1, |run| {
+            let run = run[0];
             let mut out = Vec::new();
             for (term, factors) in run.iter() {
                 number_to(&mut out, term.equation as usize);

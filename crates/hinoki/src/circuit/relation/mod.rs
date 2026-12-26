@@ -491,6 +491,17 @@ impl<'a> ProductRun<'a> {
         self.products.len()
     }
 
+    /// The run in consecutive pieces of at most `len` products.
+    #[cfg(feature = "std")]
+    pub(crate) fn pieces(self, len: usize) -> impl Iterator<Item = Self> + use<'a> {
+        let bounds = self.bounds.chunks(len * (self.degree + 1));
+        (self.products.chunks(len).zip(bounds)).map(move |(products, bounds)| Self {
+            degree: self.degree,
+            products,
+            bounds,
+        })
+    }
+
     /// Each product with its factors, as ranges of the term arena.
     pub(crate) fn iter(
         self,
