@@ -8,7 +8,14 @@ use blake2s_simd::{OUTBYTES, Params, State};
     target_feature = "neon",
     target_endian = "little"
 ))]
-use crate::transcript::blake2s_neon as neon;
+use crate::transcript::blake2s_neon::{BATCH_SIZE, blake2xs_four as output_batch};
+
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "xof-batches"
+))]
+const BATCH_SIZE: usize = 8;
 
 pub(super) const PERSONAL: &[u8; 8] = b"HinokiS1";
 
@@ -45,6 +52,35 @@ pub(super) const UNKNOWN_XOF_LENGTH: u16 = u16::MAX;
 const UNKNOWN: u64 = (UNKNOWN_XOF_LENGTH as u64) << 32;
 const LIMIT: u64 = (1_u64 << 32) * OUTBYTES as u64;
 
+fn output_params(index: u32) -> Params {
+    let mut params = Params::new();
+    params
+        .fanout(0)
+        .max_depth(0)
+        .max_leaf_length(OUTBYTES as u32)
+        .node_offset(UNKNOWN | u64::from(index))
+        .inner_hash_length(OUTBYTES);
+    params
+}
+
+// Select SIMD at build time. A runtime check would need a deployment
+// that shares a single binary across CPUs with different capabilities.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "xof-batches"
+))]
+fn output_batch(root: &[u8; OUTBYTES], index: u32, out: &mut [[u8; OUTBYTES]; BATCH_SIZE]) {
+    use blake2s_simd::many::{HashManyJob, hash_many};
+
+    let mut jobs: [_; BATCH_SIZE] =
+        core::array::from_fn(|lane| HashManyJob::new(&output_params(index + lane as u32), root));
+    hash_many(&mut jobs);
+    for (block, job) in out.iter_mut().zip(jobs) {
+        *block = *job.to_hash().as_array();
+    }
+}
+
 pub(super) struct Reader {
     root: [u8; OUTBYTES],
     position: u64,
@@ -77,19 +113,26 @@ impl Reader {
         while !out.is_empty() {
             let index = (self.position / OUTBYTES as u64) as u32;
             let start = (self.position % OUTBYTES as u64) as usize;
-            #[cfg(all(
-                target_arch = "aarch64",
-                target_feature = "neon",
-                target_endian = "little"
+            #[cfg(any(
+                all(
+                    target_arch = "aarch64",
+                    target_feature = "neon",
+                    target_endian = "little"
+                ),
+                all(
+                    target_arch = "x86_64",
+                    target_feature = "avx2",
+                    feature = "xof-batches"
+                )
             ))]
-            if start == 0 && out.len() >= neon::BATCH_SIZE * OUTBYTES {
-                const BATCH_BYTES: usize = neon::BATCH_SIZE * OUTBYTES;
+            if start == 0 && out.len() >= BATCH_SIZE * OUTBYTES {
+                const BATCH_BYTES: usize = BATCH_SIZE * OUTBYTES;
                 let (batches, tail) = out.as_chunks_mut::<BATCH_BYTES>();
                 // The stream bound above ensures the last batch ends within the 32-bit indices.
                 for (i, batch) in batches.iter_mut().enumerate() {
-                    neon::blake2xs_four(
+                    output_batch(
                         &self.root,
-                        index + (i * neon::BATCH_SIZE) as u32,
+                        index + (i * BATCH_SIZE) as u32,
                         batch.as_chunks_mut::<OUTBYTES>().0.try_into().unwrap(),
                     );
                 }
@@ -98,13 +141,7 @@ impl Reader {
                 continue;
             }
             if self.cached != Some(index) {
-                let hash = Params::new()
-                    .fanout(0)
-                    .max_depth(0)
-                    .max_leaf_length(OUTBYTES as u32)
-                    .node_offset(UNKNOWN | u64::from(index))
-                    .inner_hash_length(OUTBYTES)
-                    .hash(&self.root);
+                let hash = output_params(index).hash(&self.root);
                 self.block = *hash.as_array();
                 self.cached = Some(index);
             }
@@ -162,13 +199,8 @@ mod tests {
         }
     }
 
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ))]
     #[test]
-    fn neon_xof_batches_match_short_reads() {
+    fn xof_batches_match_short_reads() {
         use alloc::vec;
 
         let seed = [21; OUTBYTES];
@@ -181,11 +213,18 @@ mod tests {
             32,
             127,
             128,
+            LIMIT - 513,
+            LIMIT - 512,
+            LIMIT - 257,
             LIMIT - 256,
             LIMIT - 193,
             LIMIT - 129,
+            LIMIT - 1,
+            LIMIT,
         ] {
-            for len in [1, 17, 32, 127, 128, 129, 193, 257] {
+            for len in [
+                0, 1, 17, 32, 127, 128, 129, 193, 255, 256, 257, 511, 512, 513,
+            ] {
                 if position + len as u64 > LIMIT {
                     continue;
                 }
@@ -200,6 +239,47 @@ mod tests {
                 assert_eq!(actual, expected, "position {position}, length {len}");
             }
         }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn mixed_reads_and_seeks_match_short_reads(
+            seed in proptest::arbitrary::any::<[u8; OUTBYTES]>(),
+            operations in proptest::collection::vec(
+                (proptest::option::of(0..LIMIT), 0usize..=1024), 1..=24
+            ),
+        ) {
+            let mut batched = weights(&seed);
+            let mut scalar = weights(&seed);
+            for (seek, len) in operations {
+                if let Some(position) = seek {
+                    batched.set_position(position);
+                    scalar.set_position(position);
+                }
+                let len = (len as u64).min(LIMIT - scalar.position) as usize;
+                let mut expected = alloc::vec![0; len];
+                let mut actual = alloc::vec![0; len];
+                for chunk in expected.chunks_mut(OUTBYTES) {
+                    scalar.fill(chunk);
+                }
+                batched.fill(&mut actual);
+                proptest::prop_assert_eq!(actual, expected);
+                proptest::prop_assert_eq!(batched.position, scalar.position);
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_batch_fails_before_writing() {
+        let mut reader = salts(&[0; OUTBYTES]);
+        let start = LIMIT - 8 * OUTBYTES as u64;
+        reader.set_position(start);
+        let mut out = [0xa5; 8 * OUTBYTES + 1];
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader.fill(&mut out)));
+        assert!(result.is_err());
+        assert_eq!(reader.position, start);
+        assert_eq!(out, [0xa5; 8 * OUTBYTES + 1]);
     }
 
     #[test]
