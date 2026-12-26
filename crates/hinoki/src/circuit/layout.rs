@@ -270,9 +270,10 @@ impl Layout {
         // The linear pass also protects its dependencies while collecting
         // definitions. They are ordinary cells once those definitions are gone.
         let reserved = (inlining != Inlining::Off).then(|| protected.clone());
-        let mut uses = BTreeMap::<Cell, usize>::new();
+        // A cell indexes `widths`, so a table over the cells holds the counts.
+        let mut uses = alloc::vec![0usize; self.widths.len()];
         for (_, gate) in &self.gates {
-            gate.visit_cells(&mut |cell| *uses.entry(cell).or_default() += 1);
+            gate.visit_cells(&mut |cell| uses[cell as usize] += 1);
         }
 
         let mut definitions = BTreeMap::new();
@@ -296,7 +297,7 @@ impl Layout {
                         && self.widths[cell as usize] == Fp::NUM_BITS as u8
                         && !protected.contains(&cell)
                 })
-                .min_by_key(|cell| (uses[cell], *cell))
+                .min_by_key(|cell| (uses[*cell as usize], *cell))
             else {
                 return true;
             };

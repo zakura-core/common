@@ -2,7 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use super::{Atom, BTreeMap, BTreeSet, Cell, Expr, Field, Fp, Layout, PrimeField};
+use super::{Atom, BTreeSet, Cell, Expr, Field, Fp, Layout, PrimeField};
 
 const MAX_DEGREE: usize = 6;
 const MAX_TERMS: usize = 64;
@@ -73,23 +73,24 @@ impl Expr {
     }
 }
 
-type Users = BTreeMap<Cell, BTreeSet<usize>>;
+// The gates that read each cell. A cell indexes `Layout::widths`.
+type Users = Vec<BTreeSet<usize>>;
 
 fn register(users: &mut Users, row: usize, gate: &Expr) {
     gate.visit_cells(&mut |cell| {
-        users.entry(cell).or_default().insert(row);
+        users[cell as usize].insert(row);
     });
 }
 
 fn unregister(users: &mut Users, row: usize, gate: &Expr) {
     gate.visit_cells(&mut |cell| {
-        users.get_mut(&cell).unwrap().remove(&row);
+        users[cell as usize].remove(&row);
     });
 }
 
 impl Layout {
     pub(super) fn inline_private_advice(&mut self, reserved: &BTreeSet<Cell>, factored: bool) {
-        let mut users = Users::new();
+        let mut users: Users = vec![BTreeSet::new(); self.widths.len()];
         for (row, (_, gate)) in self.gates.iter().enumerate() {
             register(&mut users, row, gate);
         }
@@ -103,10 +104,10 @@ impl Layout {
                 (cell as usize) < self.advice_len
                     && self.widths[cell as usize] == Fp::NUM_BITS as u8
                     && !reserved.contains(&cell)
-                    && users[&cell].len() <= MAX_USERS
+                    && users[cell as usize].len() <= MAX_USERS
             });
             // Preserve expression order on ties so the selected layout is deterministic.
-            candidates.sort_by_key(|(cell, _)| users[cell].len());
+            candidates.sort_by_key(|(cell, _)| users[*cell as usize].len());
             for (cell, coefficient) in candidates {
                 let mut occurrences = 0;
                 self.gates[row]
@@ -127,7 +128,7 @@ impl Layout {
                 let avoid_nesting = !factored && value.cost().0 > 1;
                 // Commit the substitution only if every use fits, including
                 // uses introduced into earlier rows by previous substitutions.
-                let changes: Option<Vec<_>> = users[&cell]
+                let changes: Option<Vec<_>> = users[cell as usize]
                     .iter()
                     .copied()
                     .filter(|&other| other != row)
