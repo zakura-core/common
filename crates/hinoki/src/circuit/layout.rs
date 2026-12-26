@@ -302,17 +302,33 @@ impl Layout {
             gate.visit_cells(&mut |cell| *uses.entry(cell).or_default() += 1);
         }
 
-        let mut definitions = BTreeMap::new();
-        self.gates.retain(|(_, gate)| {
+        // Whether a gate is a short homogeneous linear form depends on the
+        // gate alone, so read the forms on all workers. The gates are then
+        // taken in order, since a definition depends on the ones before it.
+        let linear = |(_, gate): &(usize, Expr)| {
             let mut constant = Fp::ZERO;
             let mut terms = Terms::default();
-            if gate.affine(Fp::ONE, &mut constant, &mut terms).is_none() || constant != Fp::ZERO {
+            gate.affine(Fp::ONE, &mut constant, &mut terms)?;
+            let terms = terms.without_zeros();
+            // Limit expansion of the other gates.
+            (constant == Fp::ZERO && terms.len() <= 5).then_some(terms)
+        };
+        #[cfg(feature = "multicore")]
+        let forms: Vec<_> = {
+            use crate::multicore::prelude::*;
+            self.gates.par_iter().map(linear).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let forms: Vec<_> = self.gates.iter().map(linear).collect();
+        let mut forms = forms.into_iter();
+
+        let mut definitions = BTreeMap::new();
+        self.gates.retain(|_| {
+            let Some(mut terms) = forms.next().unwrap() else {
                 return true;
-            }
-            let mut terms = terms.without_zeros();
-            // Limit expansion of the other gates and keep every definition
-            // directly in terms of retained cells.
-            if terms.len() > 5 || (terms.iter()).any(|(cell, _)| definitions.contains_key(cell)) {
+            };
+            // Keep every definition directly in terms of retained cells.
+            if (terms.iter()).any(|(cell, _)| definitions.contains_key(cell)) {
                 return true;
             }
             let Some(cell) = terms
@@ -339,6 +355,13 @@ impl Layout {
             false
         });
         if !definitions.is_empty() {
+            #[cfg(feature = "multicore")]
+            {
+                use crate::multicore::prelude::*;
+                (self.gates.par_iter_mut())
+                    .for_each(|(_, gate)| gate.substitute_linear(&definitions));
+            }
+            #[cfg(not(feature = "multicore"))]
             for (_, gate) in &mut self.gates {
                 gate.substitute_linear(&definitions);
             }
