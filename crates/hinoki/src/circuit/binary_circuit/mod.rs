@@ -71,6 +71,24 @@ impl PackedWireOffset {
     }
 }
 
+/// Names the builder that made a wire. No two builders share a name, so a
+/// wire can be checked against its builder without a shared allocation, and
+/// copying a wire does not touch a reference count.
+#[cfg(feature = "std")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Owner(u64);
+
+#[cfg(feature = "std")]
+impl Default for Owner {
+    /// A name that no other builder in this process has.
+    fn default() -> Self {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // A 64-bit counter does not wrap in the life of a process.
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// The wires of a form under construction. Most forms have a few wires and
 /// live for one gate, so a short list is kept in place and allocates nothing.
 #[cfg(feature = "std")]
@@ -270,7 +288,7 @@ impl Affine {
 #[derive(Clone, Debug, Default)]
 pub struct BinaryWire {
     value: AffineBuilder,
-    owner: Option<Arc<()>>,
+    owner: Option<Owner>,
 }
 
 #[cfg(feature = "std")]
@@ -293,14 +311,14 @@ impl BinaryWire {
 
     /// XOR two affine expressions without allocating a gate.
     pub fn xor(self, rhs: &Self) -> Result<Self, &'static str> {
-        if let (Some(left), Some(right)) = (&self.owner, &rhs.owner)
-            && !Arc::ptr_eq(left, right)
+        if let (Some(left), Some(right)) = (self.owner, rhs.owner)
+            && left != right
         {
             return Err("binary wire belongs to another builder");
         }
         Ok(Self {
             value: self.value.xor(&rhs.value),
-            owner: self.owner.or_else(|| rhs.owner.clone()),
+            owner: self.owner.or(rhs.owner),
         })
     }
 }
@@ -1181,7 +1199,7 @@ type FormBuild = core::hash::BuildHasherDefault<FormHasher>;
 #[derive(Debug, Default)]
 pub struct BinaryCircuitBuilder {
     circuit: BinaryCircuit,
-    owner: Arc<()>,
+    owner: Owner,
     shared_forms: HashMap<u64, Span, FormBuild>,
     // The blocks before the last boundary. The circuit's tables hold only
     // what came after it, and index their own entries. Wires keep the
@@ -1312,9 +1330,7 @@ impl BinaryCircuitBuilder {
 
     /// Check that a wire belongs to this builder or is a shared constant.
     pub fn validate(&self, wire: &BinaryWire) -> Result<(), &'static str> {
-        if let Some(owner) = &wire.owner
-            && !Arc::ptr_eq(owner, &self.owner)
-        {
+        if wire.owner.is_some_and(|owner| owner != self.owner) {
             return Err("binary wire belongs to another builder");
         }
         if wire.value.wires.iter().any(|&wire| match wire {
@@ -1396,7 +1412,7 @@ impl BinaryCircuitBuilder {
     fn wire(&self, slot: u32) -> BinaryWire {
         BinaryWire {
             value: AffineBuilder::bit(Wire::Witness(slot)),
-            owner: Some(self.owner.clone()),
+            owner: Some(self.owner),
         }
     }
 
@@ -1434,7 +1450,7 @@ impl BinaryCircuitBuilder {
         self.circuit.derived.push(affine);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(index)),
-            owner: Some(self.owner.clone()),
+            owner: Some(self.owner),
         })
     }
 
@@ -1479,7 +1495,7 @@ impl BinaryCircuitBuilder {
         self.circuit.derived.push(value);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(idx)),
-            owner: Some(self.owner.clone()),
+            owner: Some(self.owner),
         })
     }
 
