@@ -1258,6 +1258,7 @@ pub struct BinaryCircuitBuilder {
     nested: bool,
     alignment: Alignment,
     fold_constants: bool,
+    compression_blocks: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
     // How often `word_operands` was read.
@@ -1318,6 +1319,25 @@ impl BinaryCircuitBuilder {
     /// Whether participating hash gadgets should fold constant inputs.
     pub fn folds_constants(&self) -> bool {
         self.fold_constants
+    }
+
+    /// Make each compression of a participating hash gadget a block of its
+    /// own, between two [`Self::projection_boundary`] calls.
+    ///
+    /// A circuit of many hashes then holds each distinct compression once
+    /// and copies it with [`Self::repeated_block`], where it would build
+    /// every one gate by gate into one long block. The gates are the same.
+    /// The boundaries are new, so the option can change the layout of an
+    /// aligned circuit, and with it the digest and the proofs.
+    pub fn with_compression_blocks(mut self) -> Self {
+        self.compression_blocks = true;
+        self
+    }
+
+    /// Whether participating hash gadgets should make each compression a
+    /// block of its own.
+    pub fn compression_blocks(&self) -> bool {
+        self.compression_blocks
     }
 
     /// Store a form of at most 32 wires whose offsets all pack, which is
