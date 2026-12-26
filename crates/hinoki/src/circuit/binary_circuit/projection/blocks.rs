@@ -7,7 +7,7 @@ use super::super::{
     word_additions::Addition,
 };
 use super::{Block, Plan};
-use crate::transcript::BufferedHasher;
+use crate::transcript::ChunkedSection;
 use std::{collections::HashMap, sync::Arc};
 
 /// The gates and definitions of a block over its local registers, in the
@@ -469,22 +469,18 @@ impl Plan {
     /// Hash one section of every block, encoding a few blocks at a time.
     fn absorb_blocks(
         &self,
-        hash: &mut BufferedHasher<'_>,
+        hash: &mut ChunkedSection<'_, '_>,
         encode: impl Fn(&Block) -> Vec<u8> + Sync + Send,
     ) {
         let window = 4 * crate::multicore::current_num_threads().max(1);
         let encoded = |blocks| encode_blocks(blocks, 1, |block| encode(&block[0]));
         // Hash one window while the next is encoded. The hash reads the
-        // windows in order, so the digest is the same.
+        // windows in order, and its chunks do not depend on the windows.
         let mut windows = self.blocks.chunks(window);
         let mut ready = windows.next().map(encoded);
         while let Some(current) = ready {
             let next = windows.next();
-            let hashed = || {
-                for bytes in &current {
-                    hash.update_block(bytes);
-                }
-            };
+            let hashed = || hash.update(&current);
             ((), ready) = crate::multicore::join(hashed, || next.map(encoded));
         }
     }
@@ -492,7 +488,7 @@ impl Plan {
     /// See [`BinaryCircuit::absorb_temporaries`].
     pub(in crate::circuit::binary_circuit) fn absorb_temporaries(
         &self,
-        hash: &mut BufferedHasher<'_>,
+        hash: &mut ChunkedSection<'_, '_>,
     ) {
         self.absorb_blocks(hash, |block| {
             let mut out = Vec::new();
@@ -516,7 +512,10 @@ impl Plan {
     }
 
     /// See [`BinaryCircuit::absorb_derived`].
-    pub(in crate::circuit::binary_circuit) fn absorb_derived(&self, hash: &mut BufferedHasher<'_>) {
+    pub(in crate::circuit::binary_circuit) fn absorb_derived(
+        &self,
+        hash: &mut ChunkedSection<'_, '_>,
+    ) {
         self.absorb_blocks(hash, |block| {
             let mut out = Vec::new();
             with_steps!(block.shape, |steps| for step in steps {
@@ -530,7 +529,10 @@ impl Plan {
     }
 
     /// See [`BinaryCircuit::absorb_gates`].
-    pub(in crate::circuit::binary_circuit) fn absorb_gates(&self, hash: &mut BufferedHasher<'_>) {
+    pub(in crate::circuit::binary_circuit) fn absorb_gates(
+        &self,
+        hash: &mut ChunkedSection<'_, '_>,
+    ) {
         let has_derived = self.derived != 0;
         self.absorb_blocks(hash, |block| {
             let mut out = Vec::new();

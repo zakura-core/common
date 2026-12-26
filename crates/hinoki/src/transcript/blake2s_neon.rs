@@ -186,6 +186,38 @@ pub(crate) fn hash_padded<const PADDED: usize>(
     write_digests(state, out);
 }
 
+/// Hash four messages of one length, a positive number of whole blocks, from
+/// where they lie.
+pub(crate) fn hash_blocks(
+    input: [&[u8]; BATCH_SIZE],
+    personal: &[u8; PERSONALBYTES],
+    out: &mut [Digest; BATCH_SIZE],
+) {
+    let len = input[0].len();
+    assert!(len > 0 && len.is_multiple_of(BLOCKBYTES) && len <= u32::MAX as usize);
+    assert!(input.iter().all(|message| message.len() == len));
+    let mut state = personalized_state(personal);
+    for block in 0..len / BLOCKBYTES {
+        let mut message = [splat(0); 16];
+        for (group, dest) in message
+            .as_chunks_mut::<BATCH_SIZE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let offset = block * BLOCKBYTES + group * VECTOR_BYTES;
+            *dest = transpose(core::array::from_fn(|i| {
+                // SAFETY: NEON is available, and each message has `len` bytes,
+                // which is at least `offset + VECTOR_BYTES`.
+                unsafe { vreinterpretq_u32_u8(vld1q_u8(input[i].as_ptr().add(offset))) }
+            }));
+        }
+        let bytes = (block + 1) * BLOCKBYTES;
+        state = compress(&state, &message, bytes as u32, bytes == len);
+    }
+    write_digests(state, out);
+}
+
 /// Expand four consecutive BLAKE2Xs output blocks from the same root.
 pub(crate) fn blake2xs_four(root: &Digest, index: u32, out: &mut [Digest; BATCH_SIZE]) {
     // In the parameter block the digest length and leaf length are both OUTBYTES.

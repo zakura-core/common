@@ -168,12 +168,6 @@ impl<'a> BufferedHasher<'a> {
         self
     }
 
-    /// Write a large block without copying it.
-    pub(crate) fn update_block(&mut self, bytes: &[u8]) {
-        self.flush();
-        self.hash.update(bytes);
-    }
-
     /// The hasher, with every byte written so far.
     pub(crate) fn hasher(&mut self) -> &mut blake2s_simd::State {
         self.flush();
@@ -192,9 +186,263 @@ impl Drop for BufferedHasher<'_> {
     }
 }
 
+/// A long section of a key digest, hashed in chunks on all workers.
+///
+/// In place of the section's bytes, the digest absorbs, for each
+/// [`ChunkedSection::CHUNK`] bytes of them in order and then for the bytes
+/// left over if there are any, a byte of one and the digest of those bytes.
+/// Then it absorbs a byte of zero and the number of bytes. The byte before
+/// each digest says that another follows, so what the digest absorbs for a
+/// section can be read in one way only, whatever comes after it. Two
+/// sections give the same bytes to the digest only if every chunk has the
+/// same digest. The result does not depend on the pieces the bytes come in.
+///
+/// A chunk's digest is BLAKE2s-256 of its bytes alone, personalized with
+/// [`ChunkedSection::PERSONAL`]. Whole chunks have one length, so a worker
+/// hashes several at a time, one in each lane of a vector.
+pub(crate) struct ChunkedSection<'a, 'b> {
+    hash: &'a mut BufferedHasher<'b>,
+    // Bytes after the last whole chunk, fewer than a chunk.
+    rest: Vec<u8>,
+    len: u64,
+}
+
+impl<'a, 'b> ChunkedSection<'a, 'b> {
+    // A call to `update` has to bring several chunks for each worker, or
+    // the lanes of a few workers do the work while the rest wait. A window
+    // of encoded blocks is some megabytes.
+    pub(crate) const CHUNK: usize = 1 << 18;
+    pub(crate) const PERSONAL: &'static [u8; 8] = b"HinokiKC";
+
+    // The chunks a worker hashes at a time.
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    const LANES: usize = blake2s_neon::BATCH_SIZE;
+    #[cfg(target_arch = "x86_64")]
+    const LANES: usize = blake2s_simd::many::MAX_DEGREE;
+    #[cfg(not(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        target_arch = "x86_64"
+    )))]
+    const LANES: usize = 1;
+
+    pub(crate) fn new(hash: &'a mut BufferedHasher<'b>) -> Self {
+        Self {
+            hash,
+            rest: Vec::new(),
+            len: 0,
+        }
+    }
+
+    fn params() -> blake2s_simd::Params {
+        let mut params = blake2s_simd::Params::new();
+        params.personal(Self::PERSONAL);
+        params
+    }
+
+    /// The digest of each of `chunks`. Whole chunks go several at a time.
+    fn digests(chunks: &[&[u8]]) -> Vec<[u8; 32]> {
+        let params = Self::params();
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ))]
+        if let Ok(chunks) = <[&[u8]; blake2s_neon::BATCH_SIZE]>::try_from(chunks)
+            && chunks.iter().all(|chunk| chunk.len() == Self::CHUNK)
+        {
+            let mut out = [[0; 32]; blake2s_neon::BATCH_SIZE];
+            blake2s_neon::hash_blocks(chunks, Self::PERSONAL, &mut out);
+            return out.to_vec();
+        }
+        // The library fills the lanes of an x86-64 CPU that reports AVX2 or
+        // SSE4.1, and hashes one message at a time on any other.
+        #[cfg(target_arch = "x86_64")]
+        {
+            use blake2s_simd::many::{HashManyJob, hash_many};
+            let mut jobs: Vec<_> = (chunks.iter())
+                .map(|chunk| HashManyJob::new(&params, chunk))
+                .collect();
+            hash_many(&mut jobs);
+            jobs.iter().map(|job| *job.to_hash().as_array()).collect()
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        (chunks.iter())
+            .map(|chunk| *params.hash(chunk).as_array())
+            .collect()
+    }
+
+    /// Append `pieces`, one after another, and hash the chunks they complete.
+    pub(crate) fn update<P: AsRef<[u8]> + Sync>(&mut self, pieces: &[P]) {
+        use alloc::borrow::Cow;
+        let parts = || core::iter::once(&self.rest[..]).chain(pieces.iter().map(P::as_ref));
+        // Where each part starts in the bytes not yet hashed.
+        let mut total = 0;
+        let starts: Vec<usize> = parts()
+            .map(|part| {
+                total += part.len();
+                total - part.len()
+            })
+            .collect();
+        let parts: Vec<&[u8]> = parts().collect();
+        // The bytes in `from..until`: where they lie if they are in one
+        // part, and else a copy.
+        let read = |from: usize, until: usize| -> Cow<'_, [u8]> {
+            let mut part = starts.partition_point(|&start| start <= from) - 1;
+            let first = from - starts[part];
+            if until - starts[part] <= parts[part].len() {
+                return Cow::Borrowed(&parts[part][first..until - starts[part]]);
+            }
+            let mut bytes = Vec::with_capacity(until - from);
+            while part < parts.len() && starts[part] < until {
+                let first = from.saturating_sub(starts[part]);
+                bytes.extend_from_slice(
+                    &parts[part][first..parts[part].len().min(until - starts[part])],
+                );
+                part += 1;
+            }
+            Cow::Owned(bytes)
+        };
+        let whole = total / Self::CHUNK;
+        let group = |first: usize| {
+            let chunks: Vec<Cow<'_, [u8]>> = (first..whole.min(first + Self::LANES))
+                .map(|chunk| read(chunk * Self::CHUNK, (chunk + 1) * Self::CHUNK))
+                .collect();
+            let chunks: Vec<&[u8]> = chunks.iter().map(|chunk| &chunk[..]).collect();
+            Self::digests(&chunks)
+        };
+        #[cfg(feature = "multicore")]
+        let digests: Vec<Vec<[u8; 32]>> = {
+            use crate::multicore::prelude::*;
+            (0..whole.div_ceil(Self::LANES))
+                .into_par_iter()
+                .map(|at| group(at * Self::LANES))
+                .collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let digests: Vec<Vec<[u8; 32]>> = (0..whole).step_by(Self::LANES).map(group).collect();
+        for digest in digests.iter().flatten() {
+            self.hash.update(&[1]).update(digest);
+        }
+        let rest = read(whole * Self::CHUNK, total).into_owned();
+        self.len += (total - self.rest.len()) as u64;
+        self.rest = rest;
+    }
+
+    /// End the section.
+    pub(crate) fn finish(self) {
+        if !self.rest.is_empty() {
+            let digest = Self::params().hash(&self.rest);
+            self.hash.update(&[1]).update(digest.as_array());
+        }
+        self.hash.update(&[0]).update(&self.len.to_le_bytes());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PINNED: [u8; 8] = [123, 184, 236, 217, 118, 53, 164, 67];
+
+    /// What a digest absorbs for a section of `bytes` that comes in `pieces`.
+    fn section(bytes: &[u8], pieces: &[usize]) -> Vec<u8> {
+        // An unkeyed hash of everything the section writes stands for it.
+        let mut state = blake2s_simd::State::new();
+        {
+            let mut hash = BufferedHasher::new(&mut state);
+            let mut section = ChunkedSection::new(&mut hash);
+            let mut rest = bytes;
+            for group in pieces.chunks(3) {
+                let mut cut = Vec::new();
+                for &len in group {
+                    let (piece, after) = rest.split_at(len.min(rest.len()));
+                    cut.push(piece);
+                    rest = after;
+                }
+                section.update(&cut);
+            }
+            section.update(&[rest]);
+            section.finish();
+        }
+        state.finalize().as_bytes().to_vec()
+    }
+
+    #[test]
+    fn a_chunked_section_is_its_chunk_digests_and_its_length() {
+        const CHUNK: usize = ChunkedSection::CHUNK;
+        // Enough chunks to fill the lanes of a vector more than once.
+        let bytes: Vec<u8> = (0..19 * CHUNK + 5)
+            .map(|i| (i * 31 + i / 251) as u8)
+            .collect();
+        // By definition: a one and a digest for each chunk, written here one
+        // chunk at a time, then a zero and the length.
+        let expected = |bytes: &[u8]| {
+            let mut state = blake2s_simd::State::new();
+            for chunk in bytes.chunks(CHUNK) {
+                let mut params = blake2s_simd::Params::new();
+                params.personal(b"HinokiKC");
+                state.update(&[1]);
+                state.update(params.hash(chunk).as_bytes());
+            }
+            state.update(&[0]);
+            state.update(&(bytes.len() as u64).to_le_bytes());
+            state.finalize().as_bytes().to_vec()
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for len in [
+            0,
+            1,
+            CHUNK - 1,
+            CHUNK,
+            CHUNK + 1,
+            2 * CHUNK,
+            4 * CHUNK,
+            8 * CHUNK + 3,
+            9 * CHUNK,
+            bytes.len(),
+        ] {
+            let bytes = &bytes[..len];
+            let whole = section(bytes, &[]);
+            assert_eq!(whole, expected(bytes), "length {len}");
+            // The pieces the bytes come in do not matter, empty ones included.
+            for pieces in [
+                &[1, 0, 7][..],
+                &[CHUNK - 1, 1, 1, 0, 0, CHUNK],
+                &[CHUNK, CHUNK],
+                &[3, CHUNK + 1, 0, 5, 5, CHUNK - 14, 2],
+                &[70_001; 40],
+            ] {
+                assert_eq!(section(bytes, pieces), whole, "length {len}, {pieces:?}");
+            }
+            assert!(seen.insert(whole), "length {len}");
+        }
+        // A changed byte changes the result, wherever it is.
+        for at in [
+            0,
+            CHUNK - 1,
+            CHUNK,
+            6 * CHUNK + 4,
+            17 * CHUNK,
+            19 * CHUNK + 4,
+        ] {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            assert!(
+                seen.insert(section(&changed, &[CHUNK / 2, CHUNK])),
+                "byte {at}"
+            );
+        }
+        // Builds with and without `multicore` have to agree on the value.
+        assert_eq!(section(b"hinoki", &[2])[..8], PINNED);
+    }
 
     #[test]
     fn individual_absorption_keeps_marker_and_little_endian_byte_length() {

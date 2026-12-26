@@ -4,7 +4,7 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
-use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, HinokiVerifier};
+use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, HinokiVerifier, KeygenOptions};
 
 use super::{
     super::{
@@ -104,23 +104,37 @@ impl<const N: usize> JoinSplitKey<N> {
         let signature_cells = (layout.signature.as_slice())
             .try_into()
             .map_err(|_| "expected every cell of the signature check")?;
-        let (binary, recipe) = binary::compile(
-            // Inlining fits a payment of 2 notes in a commitment of half the size.
-            BinaryCircuitBuilder::new().with_constant_folding(),
-            layout.leaves,
-            layout.roots,
+        // Compile the field circuit for these bindings while the binary
+        // circuit is built.
+        let bindings = binary::bindings(
+            &layout.leaves,
+            &layout.roots,
             &layout.hashes,
-            PRF_WORD_BUDGET,
             Some(signature_cells),
-        )?;
-        let key = HinokiKey::from_circuit_with_separated_binary(
+        );
+        let mut recipe = None;
+        let key = KeygenOptions::default().compile_with(
             k,
             &circuit,
             TRANSCRIPT_DOMAIN,
             instance_shape(N),
-            binary,
+            &bindings,
+            || {
+                let (binary, made) = binary::compile(
+                    // Inlining fits a payment of 2 notes in a commitment of half the size.
+                    BinaryCircuitBuilder::new().with_constant_folding(),
+                    layout.leaves,
+                    layout.roots,
+                    &layout.hashes,
+                    PRF_WORD_BUDGET,
+                    Some(signature_cells),
+                )?;
+                recipe = Some(made);
+                Ok(binary)
+            },
             PROFILE,
         )?;
+        let recipe = recipe.expect("the key has the binary circuit of this recipe");
         Ok(Self { key, recipe })
     }
 
@@ -236,6 +250,35 @@ mod tests {
         spec::to_scalar,
         value::ValueSum,
     };
+
+    // `compile` compiles the field circuit early for these bindings. If the
+    // binary circuit bound others, that work would be done twice.
+    #[test]
+    fn the_binary_circuit_binds_the_cells_named_in_advance() {
+        const N: usize = 2;
+        let circuit = BonsaiPayment::<N>::unknown();
+        let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
+        let lengths = preimages::payment_lengths(N);
+        let k = const { payment_row_log(N) };
+        let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths)).unwrap();
+        let signature_cells = layout.signature.as_slice().try_into().unwrap();
+        let (leaves, roots, hashes) = (layout.leaves, layout.roots, &layout.hashes);
+        let mut expected = binary::bindings(&leaves, &roots, hashes, Some(signature_cells));
+        let builder = BinaryCircuitBuilder::new().with_constant_folding();
+        let (compiled, _) = binary::compile(
+            builder,
+            leaves,
+            roots,
+            hashes,
+            PRF_WORD_BUDGET,
+            Some(signature_cells),
+        )
+        .unwrap();
+        let mut bound: Vec<_> = compiled.bindings().collect();
+        expected.sort_unstable();
+        bound.sort_unstable();
+        assert_eq!(bound, expected);
+    }
 
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write new digests.
     #[test]

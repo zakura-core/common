@@ -316,13 +316,13 @@ fn separated_words_verify_the_pinned_proof() {
     word_circuit().absorb(&mut circuit);
     assert_eq!(
         circuit.finalize().to_hex().as_str(),
-        "b33fa345ce1b06611311445fe2e6d34eba274267126d5433ea0507de164f29c9"
+        "2a7039140873f3b8f6f3b71e94fdb78fecda91320753600085025aa60785b6aa"
     );
 
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "d837c5d1b101c6b5b54c1ccdeeb0e4f235cc19934108b68514fd2a684cf7a2f6"
+        "03996e263a220ca8211c770318a837c077f865be3e6ba8e91d66eeb56a44e985"
     );
 
     let (cells, [public], inputs) = valid_words();
@@ -1604,7 +1604,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "66b1bf099852bb74339eb7a56aef577d0bc79d6b1d6a9b0279d8b5884510c34f"
+        "0831b0484677d24f4a08c5d9b8653f3171b408c4228463b97deba2f3aa51f6f7"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {
@@ -1629,9 +1629,9 @@ fn fixed_randomness_proof_matches_reference_build() {
         .expect("fixed-randomness proof");
     assert!(keys.verify(&[&public], &bytes));
     // Main at c73385797 produced these bytes with FIXED_RANDOMNESS_KEY.
-    assert_eq!(bytes.len(), 57_194);
+    assert_eq!(bytes.len(), 56_490);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "e7d112355dbb97f1311c104b26eb3a9b31e88f4106a075963befa76910722217"
+        "e5fbf72e01317e4a030779e2111585d40a120386fc13905c17cb3bce932e0bc2"
     );
 }
