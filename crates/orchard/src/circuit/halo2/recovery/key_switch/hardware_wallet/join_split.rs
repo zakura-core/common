@@ -157,7 +157,7 @@ impl<const N: usize> JoinSplitInputs<N> {
     }
 
     /// Give each new output the nullifier of its corresponding input as its rho.
-    #[cfg(feature = "recovery-circuit")]
+    #[cfg(feature = "recovery-proofs")]
     pub(crate) fn spend<const M: usize>(
         self,
         outputs: [(Address, NoteValue); M],

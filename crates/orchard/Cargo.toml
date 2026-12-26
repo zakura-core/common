@@ -121,7 +121,9 @@ hardware-wallet = []
 # OrchardRecovery and SaplingRecovery statements, proved with the Hinoki
 # backend. The Bonsai Lite tests use temporary products. The recovery circuits
 # themselves use the ordinary layout.
-recovery-circuit = ["backend-halo2", "circuit", "dep:blake2s_simd", "dep:hinoki", "dep:jubjub", "dep:sapling", "hardware-wallet", "orchard-legacy/hinoki-temporary-products", "test-dependencies"]
+recovery-circuit = ["recovery-proofs", "test-dependencies"]
+# Transactions need the proof implementation without the generated benchmark fixtures.
+recovery-proofs = ["backend-halo2", "circuit", "dep:blake2s_simd", "dep:hinoki", "dep:jubjub", "dep:sapling", "hardware-wallet", "orchard-legacy/hinoki-temporary-products", "wallet"]
 # The key switch authorization prover a hardware wallet runs without `std`, with the
 # key it proves from. See `hardware_wallet::device`.
 key-switch-device = ["backend-halo2", "dep:hinoki", "dep:ruzstd", "hardware-wallet", "hinoki/device-prover", "orchard-legacy/device-prover"]

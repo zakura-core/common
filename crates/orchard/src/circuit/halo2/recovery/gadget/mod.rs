@@ -2,9 +2,9 @@
 
 pub(super) mod keys;
 pub(super) mod prf_expand;
-#[cfg(feature = "recovery-circuit")]
+#[cfg(feature = "recovery-proofs")]
 pub(super) mod static_tree;
-#[cfg(feature = "recovery-circuit")]
+#[cfg(feature = "recovery-proofs")]
 pub(super) mod wires;
 
 /// The number of inputs of a statement that recovers another pool's notes. An

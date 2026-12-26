@@ -36,10 +36,15 @@ zstd = { version = "0.13", optional = true }
 proptest = "1"
 
 [features]
+# Detect PCLMULQDQ in generic x86-64 builds.
+runtime-pclmul = ["std"]
 default = ["multicore", "std"]
 multicore = ["std", "halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
 # Without `std` only the device prover is built, on `core` and `alloc`.
 std = ["blake2s_simd/std", "blake3?/std", "ff/std", "halo2_proofs/std", "rand/sys_rng"]
+
+# Batch Merkle hashes on x86-64 when blake2s_simd detects AVX2.
+merkle-batches = ["std"]
 
 # Serialize a low-memory key for a device prover.
 device-key = ["std", "dep:blake3", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]

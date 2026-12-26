@@ -10,9 +10,52 @@ use spin::Mutex;
 
 use crate::{
     LazyLock,
-    binary_field::{F128 as F, ProductSum},
+    binary_field::{F128 as F, ProductSum, independent_products},
     multicore::prelude::*,
 };
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+mod batch {
+    pub(super) use crate::transcript::blake2s_neon::{BATCH_SIZE, hash_padded};
+
+    pub(super) fn enabled() -> bool {
+        true
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "merkle-batches"))]
+mod batch {
+    use blake2s_simd::{PERSONALBYTES, Params, many};
+
+    // Fill all eight AVX2 lanes with independent messages.
+    pub(super) const BATCH_SIZE: usize = 8;
+
+    pub(super) fn enabled() -> bool {
+        many::degree() == BATCH_SIZE
+    }
+
+    pub(super) fn hash_padded<const PADDED: usize>(
+        input: &[[u8; PADDED]; BATCH_SIZE],
+        len: usize,
+        personal: &[u8; PERSONALBYTES],
+        out: &mut [super::Hash; BATCH_SIZE],
+    ) {
+        let mut params = Params::new();
+        params.personal(personal);
+        // The library pads each message. Exclude the staging buffer's padding.
+        let mut jobs = input
+            .each_ref()
+            .map(|bytes| many::HashManyJob::new(&params, &bytes[..len]));
+        many::hash_many(&mut jobs);
+        for (digest, job) in out.iter_mut().zip(jobs) {
+            *digest = *job.to_hash().as_array();
+        }
+    }
+}
 
 pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
 /// Salts and secret seeds retain their original width.
@@ -309,7 +352,12 @@ impl NovelBasis {
                     let (left, right) = block.split_at_mut(2 * n);
                     let (a, b) = left.split_at_mut(n);
                     let (c, d) = right.split_at_mut(n);
-                    for k in 0..n {
+                    let processed = if AARCH64_FFT_BATCHES {
+                        fused_butterfly_batches(a, b, c, d, [high, low_left, low_right])
+                    } else {
+                        0
+                    };
+                    for k in processed..n {
                         let upper_a = a[k] + c[k] * high;
                         let upper_b = b[k] + d[k] * high;
                         let upper_c = upper_a + c[k];
@@ -324,7 +372,22 @@ impl NovelBasis {
                 for (block, &twiddle) in values.chunks_exact_mut(block_width).zip(&twiddles[i]) {
                     let (low, high) = block.split_at_mut(block_width / 2);
                     let twiddle = twiddle + shifts[i];
-                    for (a, b) in low.iter_mut().zip(high) {
+                    let processed = if AARCH64_FFT_BATCHES {
+                        let (low, _) = low.as_chunks_mut::<FFT_BATCH>();
+                        let (high, _) = high.as_chunks_mut::<FFT_BATCH>();
+                        let processed = low.len() * FFT_BATCH;
+                        for (low, high) in low.iter_mut().zip(high) {
+                            let scaled = independent_products(*high, [twiddle; FFT_BATCH]);
+                            for ((a, b), product) in low.iter_mut().zip(high).zip(scaled) {
+                                *a += product;
+                                *b += *a;
+                            }
+                        }
+                        processed
+                    } else {
+                        0
+                    };
+                    for (a, b) in low[processed..].iter_mut().zip(&mut high[processed..]) {
                         *a += *b * twiddle;
                         *b += *a;
                     }
@@ -334,6 +397,50 @@ impl NovelBasis {
     }
 }
 
+/// Enable the batched FFT when the build target guarantees PMULL and EOR3.
+const AARCH64_FFT_BATCHES: bool = cfg!(all(
+    target_arch = "aarch64",
+    target_feature = "aes",
+    target_feature = "sha3",
+    target_endian = "little"
+));
+
+const FFT_BATCH: usize = 4;
+
+// A group shares its three twiddles. Issue the independent PMULL products for
+// each step before reducing them, then store both fused stages together.
+#[inline]
+fn fused_butterfly_batches(
+    a: &mut [F],
+    b: &mut [F],
+    c: &mut [F],
+    d: &mut [F],
+    [high, low_left, low_right]: [F; 3],
+) -> usize {
+    let (a, _) = a.as_chunks_mut::<FFT_BATCH>();
+    let (b, _) = b.as_chunks_mut::<FFT_BATCH>();
+    let (c, _) = c.as_chunks_mut::<FFT_BATCH>();
+    let (d, _) = d.as_chunks_mut::<FFT_BATCH>();
+    let processed = a.len() * FFT_BATCH;
+    for (((a, b), c), d) in a.iter_mut().zip(b).zip(c).zip(d) {
+        let high_c = independent_products(*c, [high; FFT_BATCH]);
+        let high_d = independent_products(*d, [high; FFT_BATCH]);
+        let upper_a: [F; FFT_BATCH] = core::array::from_fn(|i| a[i] + high_c[i]);
+        let upper_b: [F; FFT_BATCH] = core::array::from_fn(|i| b[i] + high_d[i]);
+        let upper_c: [F; FFT_BATCH] = core::array::from_fn(|i| upper_a[i] + c[i]);
+        let upper_d: [F; FFT_BATCH] = core::array::from_fn(|i| upper_b[i] + d[i]);
+        let left = independent_products(upper_b, [low_left; FFT_BATCH]);
+        let right = independent_products(upper_d, [low_right; FFT_BATCH]);
+        for i in 0..FFT_BATCH {
+            a[i] = upper_a[i] + left[i];
+            b[i] = a[i] + upper_b[i];
+            c[i] = upper_c[i] + right[i];
+            d[i] = c[i] + upper_d[i];
+        }
+    }
+    processed
+}
+
 // Personalization occupies the parameter block, leaving exactly one block for both children.
 const _: () = assert!(2 * size_of::<Hash>() == blake2s_simd::BLOCKBYTES);
 
@@ -341,11 +448,14 @@ fn tree_domain(personal: &[u8; blake2s_simd::PERSONALBYTES]) -> blake2s_simd::St
     blake2s_simd::Params::new().personal(personal).to_state()
 }
 
-static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiN1"));
+const NODE_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiN1";
+const SALTED_LEAF_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiA1";
+
+static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(NODE_PERSONAL));
 #[cfg(test)]
 static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiL1"));
 static SALTED_LEAF_HASHER: LazyLock<blake2s_simd::State> =
-    LazyLock::new(|| tree_domain(b"HinokiA1"));
+    LazyLock::new(|| tree_domain(SALTED_LEAF_PERSONAL));
 
 #[cfg(test)]
 fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
@@ -353,6 +463,29 @@ fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
 }
 
 fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
+    #[cfg(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(target_arch = "x86_64", feature = "merkle-batches")
+    ))]
+    if leaves.len() >= batch::BATCH_SIZE && batch::enabled() {
+        match lanes {
+            8 => {
+                return hash_salted_leaves_batched::<8, { padded_leaf_bytes(8) }>(
+                    codeword, salts, leaves,
+                );
+            }
+            16 => {
+                return hash_salted_leaves_batched::<16, { padded_leaf_bytes(16) }>(
+                    codeword, salts, leaves,
+                );
+            }
+            _ => (),
+        }
+    }
     codeword
         .par_chunks_exact(lanes)
         .zip(salts)
@@ -360,7 +493,95 @@ fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut
         .for_each(|((row, salt), leaf)| *leaf = hash_salted_leaf(row, salt));
 }
 
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", feature = "merkle-batches")
+))]
+const fn padded_leaf_bytes(lanes: usize) -> usize {
+    (size_of::<Seed>() + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
+}
+
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", feature = "merkle-batches")
+))]
+fn hash_salted_leaves_batched<const LANES: usize, const PADDED: usize>(
+    codeword: &[F],
+    salts: &[Seed],
+    leaves: &mut [Hash],
+) {
+    let (rows, row_tail) = codeword
+        .as_chunks::<LANES>()
+        .0
+        .as_chunks::<{ batch::BATCH_SIZE }>();
+    let (salts, salt_tail) = salts.as_chunks::<{ batch::BATCH_SIZE }>();
+    let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ batch::BATCH_SIZE }>();
+    leaves
+        .into_par_iter()
+        .zip(rows)
+        .zip(salts)
+        .for_each(|((out, rows), salts)| {
+            let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
+                let mut bytes = [0; PADDED];
+                bytes[..size_of::<Seed>()].copy_from_slice(&salts[i]);
+                for (&field, dst) in rows[i]
+                    .iter()
+                    .zip(bytes[size_of::<Seed>()..].as_chunks_mut::<16>().0)
+                {
+                    *dst = field.to_bytes();
+                }
+                bytes
+            });
+            batch::hash_padded(
+                &input,
+                size_of::<Seed>() + LANES * size_of::<F>(),
+                SALTED_LEAF_PERSONAL,
+                out,
+            );
+        });
+    for ((leaf, row), salt) in leaf_tail.iter_mut().zip(row_tail).zip(salt_tail) {
+        *leaf = hash_salted_leaf(row, salt);
+    }
+}
+
 fn hash_parents(children: &[Hash]) -> Vec<Hash> {
+    #[cfg(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(target_arch = "x86_64", feature = "merkle-batches")
+    ))]
+    if children.len() >= 2 * batch::BATCH_SIZE && batch::enabled() {
+        use blake2s_simd::BLOCKBYTES;
+
+        let mut parents = vec![[0; size_of::<Hash>()]; children.len() / 2];
+        let (parents_batch, parents_tail) = parents.as_chunks_mut::<{ batch::BATCH_SIZE }>();
+        let (children_batch, children_tail) = children.as_chunks::<{ 2 * batch::BATCH_SIZE }>();
+        parents_batch
+            .into_par_iter()
+            .zip(children_batch)
+            .for_each(|(out, children)| {
+                let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
+                batch::hash_padded(blocks.try_into().unwrap(), BLOCKBYTES, NODE_PERSONAL, out);
+            });
+        for (parent, pair) in parents_tail
+            .iter_mut()
+            .zip(children_tail.as_chunks::<2>().0)
+        {
+            *parent = hash_node(&pair[0], &pair[1]);
+        }
+        return parents;
+    }
     children
         .par_chunks_exact(2)
         .map(|pair| hash_node(&pair[0], &pair[1]))
@@ -690,6 +911,69 @@ mod tests {
     }
 
     #[test]
+    fn parent_batches_match_individual_hashes() {
+        let children: [Hash; 65] =
+            core::array::from_fn(|i| core::array::from_fn(|j| (i * 37 + j * 71 + i * j) as u8));
+        for n in 0..=children.len() {
+            let expected: Vec<_> = children[..n]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| hash_node(&pair[0], &pair[1]))
+                .collect();
+            assert_eq!(hash_parents(&children[..n]), expected);
+        }
+    }
+
+    #[test]
+    fn salted_leaf_batches_match_individual_hashes() {
+        for lanes in [8, 16] {
+            for count in 0..=17 {
+                let codeword: Vec<_> = (0..count * lanes)
+                    .map(|i| F::from_bits((i as u128 + 71) * 193))
+                    .collect();
+                let salts: Vec<_> = (0..count).map(|i| [i as u8; size_of::<Seed>()]).collect();
+                let expected: Vec<_> = codeword
+                    .chunks_exact(lanes)
+                    .zip(&salts)
+                    .map(|(row, salt)| hash_salted_leaf(row, salt))
+                    .collect();
+                let mut actual = vec![[0; size_of::<Hash>()]; count];
+                hash_salted_leaves(&codeword, &salts, lanes, &mut actual);
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn salted_merkle_levels_match_individual_hashes(
+            lanes in proptest::sample::select(vec![4usize, 8, 16]),
+            rows in proptest::collection::vec(proptest::arbitrary::any::<([u128; 16], Seed)>(), 1..=65)
+        ) {
+            let mut fields = Vec::new();
+            let mut salts = Vec::new();
+            for (row, salt) in rows {
+                fields.extend(row[..lanes].iter().copied().map(F::from_bits));
+                salts.push(salt);
+            }
+            let mut actual = vec![[0; size_of::<Hash>()]; salts.len()];
+            hash_salted_leaves(&fields, &salts, lanes, &mut actual);
+            let mut expected: Vec<_> = fields.chunks_exact(lanes).zip(&salts)
+                .map(|(row, salt)| hash_salted_leaf(row, salt))
+                .collect();
+            assert_eq!(actual, expected);
+            while actual.len() > 1 {
+                actual = hash_parents(&actual);
+                expected = expected.chunks_exact(2)
+                    .map(|pair| hash_node(&pair[0], &pair[1]))
+                    .collect();
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
     fn sibling_bounds_match_all_small_multiproofs() {
         for leaves in [2, 4, 8] {
             let mut bounds = vec![(usize::MAX, 0); leaves + 1];
@@ -702,6 +986,38 @@ mod tests {
             }
             for (queries, observed) in bounds.into_iter().enumerate().skip(1) {
                 assert_eq!(sibling_bounds(queries, leaves), observed);
+            }
+        }
+    }
+
+    #[test]
+    fn cosets_match_direct_evaluation_for_odd_and_even_stage_counts() {
+        for log in 1..=4 {
+            let basis = NovelBasis::new(log);
+            let twiddles = basis.twiddles(log);
+            for lanes in [1, 2, 4, 8, 16] {
+                let input: Vec<_> = (0..lanes << log)
+                    .map(|i| {
+                        F::from_bits((i as u128 + 1).wrapping_mul(0x9912_ab43_dc67_8fc2_aa52_1829))
+                    })
+                    .collect();
+                for offset in [0, 3 << log].map(F::from_bits) {
+                    let mut actual = input.clone();
+                    basis.evaluate_coset(&mut actual, lanes, offset, &twiddles);
+                    for (i, row) in actual.chunks_exact(lanes).enumerate() {
+                        let weights = basis.at(log, offset + F::from_bits(i as u128));
+                        for (lane, &value) in row.iter().enumerate() {
+                            let expected = input[lane..]
+                                .iter()
+                                .step_by(lanes)
+                                .zip(&weights)
+                                .fold(F::ZERO, |sum, (&coefficient, &weight)| {
+                                    sum + coefficient * weight
+                                });
+                            assert_eq!(value, expected);
+                        }
+                    }
+                }
             }
         }
     }

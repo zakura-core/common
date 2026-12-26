@@ -144,6 +144,7 @@ pub(super) mod note;
 mod payment;
 pub(super) mod proof;
 mod recovery;
+#[cfg(any(test, feature = "recovery-circuit"))]
 mod testing;
 pub(super) mod tree;
 mod witness;
@@ -153,6 +154,7 @@ pub use recovery::{
     JoinSplitRecoveryInput, JoinSplitRecoveryKey, JoinSplitRecoveryProof,
     JoinSplitRecoveryStatement, JoinSplitRecoveryWitness, JoinSplitRecoveryWitnessError,
 };
+#[cfg(feature = "recovery-circuit")]
 pub use testing::RecoveryBenchmarkFixture;
 pub use tree::{LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryPath, RecoveryTree};
 pub use witness::JoinSplitWitness;
