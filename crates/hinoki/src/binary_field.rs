@@ -179,7 +179,6 @@ impl MulAssign for F128 {
 #[cfg(not(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 )))]
 #[inline(always)]
@@ -194,7 +193,6 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
 #[cfg(not(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 )))]
 #[inline(always)]
@@ -208,7 +206,6 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 ))]
 #[inline(always)]
@@ -239,7 +236,6 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 ))]
 #[inline(always)]
@@ -248,8 +244,8 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
     use core::arch::aarch64::*;
     use core::mem::transmute;
 
-    // SAFETY: The configured target has NEON, PMULL, and EOR3, and is
-    // little-endian. All transmuted bits are valid.
+    // SAFETY: The little-endian target guarantees NEON and PMULL.
+    // All transmuted bits are valid.
     unsafe {
         let low: uint64x2_t = transmute(low);
         let middle: uint64x2_t = transmute(middle);
@@ -266,7 +262,12 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
         let mid = veorq_u64(middle, upper);
         let spill = vgetq_lane_u64::<0>(high) ^ vgetq_lane_u64::<1>(mid);
         let lower: uint64x2_t = transmute(vmull_p64(spill, 0x87));
-        transmute(veor3q_u64(low, lower, vextq_u64::<1>(zero, mid)))
+        let shifted = vextq_u64::<1>(zero, mid);
+        #[cfg(target_feature = "sha3")]
+        let reduced = veor3q_u64(low, lower, shifted);
+        #[cfg(not(target_feature = "sha3"))]
+        let reduced = veorq_u64(low, veorq_u64(lower, shifted));
+        transmute(reduced)
     }
 }
 
@@ -1953,6 +1954,17 @@ mod tests {
             assert_eq!(reduce(0, 1u128 << i), expected);
             let spill = expected >> 127;
             expected = (expected << 1) ^ (spill * 0x87);
+        }
+    }
+
+    #[test]
+    fn carryless_matches_every_pair_of_basis_bits() {
+        for i in 0..64 {
+            for j in 0..64 {
+                let expected = 1u128 << (i + j);
+                assert_eq!(carryless(1 << i, 1 << j), expected);
+                assert_eq!(carryless_portable(1 << i, 1 << j), expected);
+            }
         }
     }
 

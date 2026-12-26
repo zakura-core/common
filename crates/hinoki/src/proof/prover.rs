@@ -59,19 +59,13 @@ impl HinokiKey {
         &self,
         instance: &[&[Fp]],
         inputs: &[bool],
-        advice: impl Fn(usize) -> Fp + Sync,
+        advice: impl Fn(usize) -> Fp,
     ) -> Result<HinokiProof, String> {
         #[cfg(debug_assertions)]
         self.relation.check_copy_advice(instance, &advice)?;
-        #[cfg(feature = "experimental-circuit")]
         let (mut witness, values, operands) = self
             .relation
-            .witness_from_advice_par(instance, inputs, &advice)?;
-        #[cfg(not(feature = "experimental-circuit"))]
-        let (mut witness, values, operands) = self
-            .relation
-            .witness_from_advice(instance, inputs, &advice)?;
-        drop(advice);
+            .witness_from_advice(instance, inputs, advice)?;
         stage("fp64 witness");
         witness.words.resize((1 << self.shape.log_bits()) / 64, 0);
         let padding = self

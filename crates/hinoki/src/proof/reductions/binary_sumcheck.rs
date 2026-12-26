@@ -8,7 +8,7 @@ use crate::{
     BinaryCircuit,
     binary_field::{self, F128 as Gf, ProductSum, equality_table as eq_table, interpolate},
     circuit::{
-        binary_circuit::{Affine, Wire},
+        binary_circuit::{Affine, Operands, Wire},
         relation::{BoundBits, SeparatedBinary},
     },
     multicore::{TheBestReduce, prelude::*},
@@ -31,13 +31,13 @@ pub(crate) fn masked_circuit<'a>(
     circuit: &MaskedCircuit<'a>,
     shape: &Shape,
     layout: CircuitMasks,
-    prover: Option<(&[[bool; 2]], &[Gf])>,
+    prover: Option<(&Operands, &[Gf])>,
 ) -> Option<SumClaimGf<'a>> {
     let relation = circuit.relation;
     exchange
         .transcript
         .absorb_slice(b"masked binary gate sumcheck v1");
-    let (gates, products) = relation.sumcheck_counts();
+    let (gates, products) = (relation.gate_count(), relation.product_count());
     let dimension = arity(gates);
     let point = if dimension == 0 {
         Vec::new()
@@ -51,64 +51,17 @@ pub(crate) fn masked_circuit<'a>(
     }) {
         return None;
     }
-    // The full key retains the original forms for a dense reference path.
-    // A stripped aligned key keeps only the compiled projection and product counts.
-    let dense_check = prover.is_none() && !relation.hidden.is_empty();
-    #[cfg(feature = "experimental-circuit")]
-    let cached_prover_map = if prover.is_some() && relation.temporary_count() == 0 {
-        relation.prover_product_map()
-    } else {
-        None
-    };
-    #[cfg(not(feature = "experimental-circuit"))]
-    let cached_prover_map: Option<&(Vec<u32>, Vec<u32>)> = None;
-
-    #[cfg(feature = "std")]
-    let permutations = if dense_check || (prover.is_some() && cached_prover_map.is_none()) {
-        relation.projection.as_ref().and_then(|p| p.permutations())
-    } else {
-        None
-    };
-    #[cfg(not(feature = "std"))]
-    let permutations: Option<[Vec<u32>; 2]> = None;
-    let mut ordered = Vec::new();
-    let mut indices = Vec::new();
-    if cached_prover_map.is_none()
-        && let (Some((operands, _)), Some([gates, products])) = (prover, &permutations)
-    {
-        ordered.resize(products.len(), [false; 2]);
-        indices.resize(products.len(), 0);
-        for (i, &p) in products.iter().enumerate() {
-            ordered[p as usize] = operands[i];
-            indices[p as usize] = gates[relation.products[i] as usize];
+    // Only these rounds need the gate of each product.
+    let positions = prover.and_then(|_| relation.product_gates());
+    let gates = positions.as_deref().unwrap_or(&relation.products);
+    let source = prover.map(|(operands, _)| {
+        let weights = &weights;
+        ProductSource {
+            len: products,
+            operands: |i: usize| operands.get(i),
+            weight: move |i: usize| weights.at(gates[i] as usize),
+            fast: Some((gates, weights)),
         }
-    }
-    // A compacted circuit decodes its product gates only for these rounds.
-    let decoded: Vec<u32> = match &relation.compact {
-        Some(compact) if prover.is_some() => {
-            compact.product_gates().map(|gate| gate as u32).collect()
-        }
-        _ => Vec::new(),
-    };
-    let source = prover.map(|(operands, _)| ProductSource {
-        operands: if cached_prover_map.is_some() {
-            &operands[..products]
-        } else if permutations.is_some() {
-            &ordered
-        } else {
-            &operands[..products]
-        },
-        src_idx: cached_prover_map.map(|(src, _)| src.as_slice()),
-        gates: if let Some((_, gate_idx)) = cached_prover_map {
-            gate_idx.as_slice()
-        } else if permutations.is_some() {
-            &indices
-        } else if relation.compact.is_some() {
-            &decoded
-        } else {
-            &relation.products
-        },
-        weights: &weights,
     });
     let initial = source.as_ref().map(ProductSource::first_round);
     let mut linear = masks.round_field(exchange, || initial.unwrap()[0])?;
@@ -133,16 +86,12 @@ pub(crate) fn masked_circuit<'a>(
         };
     }
     let clear = source.as_ref().map(|source| {
-        tables.as_ref().map_or_else(
-            || {
-                let ([left, _], [right, _]) = source.pair(0);
-                [if left { Gf::ONE } else { Gf::ZERO }, right]
-            },
-            |tables| tables.terminal(&point),
-        )
+        tables
+            .as_ref()
+            .map_or_else(|| source.single(), |tables| tables.terminal(&point))
     });
     drop(tables);
-    drop(decoded);
+    drop(positions);
     let [left, right] = masks.children(exchange, 0, clear)?;
     masks.product(exchange, 0, &left, &right, &claim)?;
     let eta = exchange.scalar()?;
@@ -152,18 +101,10 @@ pub(crate) fn masked_circuit<'a>(
         let reduction = LayerReduction {
             masks,
             linear,
-            operands: prover.map(|(operands, _)| &operands[products..]),
+            operands: prover.map(|(operands, _)| operands),
             eta,
         };
-        return project_layers(
-            exchange,
-            circuit,
-            shape,
-            weights,
-            &point,
-            permutations.as_ref(),
-            reduction,
-        );
+        return project_layers(exchange, circuit, shape, weights, &point, reduction);
     }
     let (target, mask_weights) = masks.finish(exchange, linear)?;
     let mut claim = project(
@@ -175,7 +116,6 @@ pub(crate) fn masked_circuit<'a>(
         eta,
         target,
         prover.is_none(),
-        permutations.as_ref(),
         circuit
             .separated
             .map(|placement| (placement, &mut exchange.transcript)),
@@ -189,7 +129,8 @@ struct LayerReduction<'a> {
     masks: MaskState<'a>,
     linear: MaskedValue,
     eta: Gf,
-    operands: Option<&'a [[bool; 2]]>,
+    // Those of the temporary products follow the others.
+    operands: Option<&'a Operands>,
 }
 
 fn project_layers<'a>(
@@ -198,7 +139,6 @@ fn project_layers<'a>(
     shape: &Shape,
     weights: GateWeights,
     point: &[Gf],
-    permutations: Option<&[Vec<u32>; 2]>,
     reduction: LayerReduction<'_>,
 ) -> Option<SumClaimGf<'a>> {
     let relation = circuit.relation;
@@ -213,36 +153,59 @@ fn project_layers<'a>(
         *weight *= eta;
     }
     let columns = projection_columns(circuit.start, relation.bits, shape, circuit.separated)?;
-    // Only a stripped, aligned verifier has no level program.
+    let products = relation.product_count();
     #[cfg(feature = "std")]
-    if relation.levels.is_empty() {
-        let layer = reduce_layer(
-            exchange,
-            &mut masks,
-            &mut linear,
-            1,
-            relation.temporary_count(),
-            None,
-        )?;
+    if let Some(plan) = &relation.projection {
+        // The projection needs the right factors' weights to be products of
+        // the other two, so scale all three alike and divide at the end.
+        let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
+        let mut gates = weights;
+        for v in gates.hi.iter_mut().chain(&mut product_weights.hi) {
+            *v *= scale;
+        }
+        let inverse = scale.inverse();
+        let hidden = match operands {
+            Some(_) => Some(plan.temporary_weights(
+                (&gates.lo, &gates.hi),
+                (&product_weights.lo, &product_weights.hi),
+            )?),
+            None => None,
+        };
+        let witness = operands
+            .zip(hidden.as_deref())
+            .map(|(operands, weights)| ProductSource {
+                len: weights.len(),
+                operands: move |i: usize| operands.get(products + i),
+                weight: move |i: usize| weights[i] * inverse,
+                fast: None,
+            });
+        let count = relation.temporary_count();
+        let layer = reduce_layer(exchange, &mut masks, &mut linear, 1, count, witness)?;
+        drop(hidden);
         let (target, mask_weights) = masks.finish(exchange, linear)?;
         let bindings = circuit
             .separated
             .map(|p| BindingWeights::new(p, &mut exchange.transcript));
-        let mut claim = grouped_claim(
+        let (binary, target) = grouped_claim(
             circuit,
-            weights,
-            product_weights,
-            eta,
+            &gates,
+            &product_weights,
+            scale,
             layer,
             bindings,
             target,
         )?;
+        let mut claim = if operands.is_some() {
+            binary.into_dense(shape, columns, target)?
+        } else {
+            SumClaimGf::deferred(binary, target)
+        };
         claim.mask_weights = mask_weights;
         return Some(claim);
     }
 
     let (mut binary_coefficients, mut derived, mut target) =
-        gate_coefficients(relation, &weights, &product_weights, eta, permutations);
+        gate_coefficients(relation, &weights, &product_weights, eta);
     for (depth, level) in relation.levels.iter().enumerate().rev() {
         for &i in level.affine_forms.iter().rev() {
             let w = derived[i as usize];
@@ -259,11 +222,14 @@ fn project_layers<'a>(
             break;
         }
         let nodes = &level.products;
-        let witness = operands.map(|operands| LayerWitness {
-            nodes,
-            relation,
-            derived: &derived,
-            operands,
+        let weights = &derived;
+        let witness = operands.map(|operands| ProductSource {
+            len: nodes.len(),
+            operands: move |i: usize| operands.get(products + nodes[i] as usize),
+            weight: move |i: usize| {
+                weights[relation.hidden[nodes[i] as usize].derived_index as usize]
+            },
+            fast: None,
         });
         let LayerChallenge { coords, rho } = reduce_layer(
             exchange,
@@ -314,13 +280,6 @@ fn project_layers<'a>(
     Some(claim)
 }
 
-struct LayerWitness<'a> {
-    nodes: &'a [u32],
-    relation: &'a BinaryCircuit,
-    derived: &'a [Gf],
-    operands: &'a [[bool; 2]],
-}
-
 struct LayerChallenge {
     coords: Vec<Gf>,
     rho: Gf,
@@ -334,35 +293,17 @@ fn reduce_layer(
     linear: &mut MaskedValue,
     depth: usize,
     count: usize,
-    witness: Option<LayerWitness<'_>>,
+    source: Option<
+        ProductSource<'_, impl Fn(usize) -> [bool; 2] + Sync, impl Fn(usize) -> Gf + Sync>,
+    >,
 ) -> Option<LayerChallenge> {
-    let proving = witness.is_some();
-    let mut a = Vec::new();
-    let mut b = Vec::new();
-    let mut total = Gf::ZERO;
-    if let Some(LayerWitness {
-        nodes,
-        relation,
-        derived,
-        operands,
-    }) = witness
-    {
-        for &node in nodes {
-            let [l, r] = operands[node as usize];
-            let w = derived[relation.hidden[node as usize].derived_index as usize];
-            let right = if r { w } else { Gf::ZERO };
-            if l {
-                total += right;
-            }
-            a.push(if l { Gf::ONE } else { Gf::ZERO });
-            b.push(right);
-        }
-    }
-    let mut child = masks.round_field(exchange, || total)?;
+    let initial = source.as_ref().map(ProductSource::first_round);
+    let mut child = masks.round_field(exchange, || initial.unwrap()[0])?;
     linear.add_scaled(&child, Gf::ONE);
     let mut coords = Vec::new();
-    let mut pair = proving.then(|| dot_round(&a, &b));
-    for _ in 0..arity(count) {
+    let mut pair = initial.map(|[_, c0, c2]| [c0, c2]);
+    let mut tables = None;
+    for round in 0..arity(count) {
         let constant = masks.round_field(exchange, || pair.unwrap()[0])?;
         let quadratic = masks.round_field(exchange, || pair.unwrap()[1])?;
         let x = exchange.scalar()?;
@@ -370,9 +311,19 @@ fn reduce_layer(
         child.add_scaled(&constant, Gf::ONE);
         child.add_scaled(&quadratic, x * (Gf::ONE + x));
         coords.push(x);
-        pair = proving.then(|| fold_dot_round(&mut a, &mut b, x));
+        pair = if round == 0 {
+            tables = source.as_ref().map(|source| ProductTables::new(source, x));
+            tables.as_ref().map(|tables| tables.packed_round(&coords))
+        } else {
+            tables.as_mut().map(|tables| tables.fold(&coords))
+        };
     }
-    let clear = proving.then(|| [a[0], b[0]]);
+    let clear = source.as_ref().map(|source| {
+        tables.as_ref().map_or_else(
+            || source.single(),
+            |tables: &ProductTables| tables.terminal(&coords),
+        )
+    });
     let [left, right] = masks.children(exchange, depth, clear)?;
     masks.product(exchange, depth, &left, &right, &child)?;
     let rho = exchange.scalar()?;
@@ -382,24 +333,20 @@ fn reduce_layer(
     Some(LayerChallenge { coords, rho })
 }
 
-/// Project a single temporary layer through the aligned verifier's shared blocks.
+/// Project a single temporary layer through the shared blocks. The weights of
+/// the gates and products carry `scale`.
 #[cfg(feature = "std")]
 fn grouped_claim<'a>(
     circuit: &MaskedCircuit<'a>,
-    mut gates: GateWeights,
-    mut product_weights: GateWeights,
-    eta: Gf,
+    gates: &GateWeights,
+    product_weights: &GateWeights,
+    scale: Gf,
     layer: LayerChallenge,
     bindings: Option<BindingWeights<'a>>,
     mut target: Gf,
-) -> Option<SumClaimGf<'a>> {
+) -> Option<(BinaryWeights<'a>, Gf)> {
     let q = GateWeights::factored(&layer.coords);
     let rho = layer.rho;
-    let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
-
-    for v in gates.hi.iter_mut().chain(&mut product_weights.hi) {
-        *v *= scale;
-    }
     let (slots, constant) = circuit.relation.projection.as_ref()?.layer_project(
         (&gates.lo, &gates.hi),
         (&product_weights.lo, &product_weights.hi),
@@ -419,8 +366,7 @@ fn grouped_claim<'a>(
         },
         scale: Gf::ONE,
     };
-
-    Some(SumClaimGf::deferred(binary, target))
+    Some((binary, target))
 }
 
 /// Split an equality table into its low and high address coordinates.
@@ -450,49 +396,45 @@ impl GateWeights {
 
 /// The first sumcheck round can read Boolean operands directly. Allocate the
 /// field tables only once those Boolean pairs have been bound.
-struct ProductSource<'a> {
-    operands: &'a [[bool; 2]],
-    src_idx: Option<&'a [u32]>,
-    gates: &'a [u32],
-    weights: &'a GateWeights,
+struct ProductSource<'a, O, W> {
+    len: usize,
+    operands: O,
+    weight: W,
+    // The gate of each product and the gates' factored weights, when `weight`
+    // is their product. The batched rounds read both tables directly.
+    fast: Option<(&'a [u32], &'a GateWeights)>,
 }
 
-impl ProductSource<'_> {
-    #[inline(always)]
-    fn operand(&self, idx: usize) -> [bool; 2] {
-        match self.src_idx {
-            Some(map) => self.operands[map[idx] as usize],
-            None => self.operands[idx],
-        }
-    }
-
+impl<O: Fn(usize) -> [bool; 2] + Sync, W: Fn(usize) -> Gf + Sync> ProductSource<'_, O, W> {
     fn pair(&self, pair: usize) -> ([bool; 2], [Gf; 2]) {
         let mut left = [false; 2];
         let mut right = [Gf::ZERO; 2];
-        let base = 2 * pair;
-        let len = self.operands.len();
-        for lane in 0..2 {
-            let idx = base + lane;
-            if idx >= len {
-                break;
-            }
-            let operand = self.operand(idx);
+        for (lane, i) in (2 * pair..self.len).take(2).enumerate() {
+            let operand = (self.operands)(i);
             left[lane] = operand[0];
             if operand[1] {
-                right[lane] = self.weights.at(self.gates[idx] as usize);
+                right[lane] = (self.weight)(i);
             }
         }
         (left, right)
     }
 
+    /// The two factors of a source with one product, which has no rounds.
+    fn single(&self) -> [Gf; 2] {
+        let ([left, _], [right, _]) = self.pair(0);
+        [if left { Gf::ONE } else { Gf::ZERO }, right]
+    }
+
     fn first_round(&self) -> [Gf; 3] {
-        let len = self.operands.len();
+        let len = self.len;
         let num_pairs = len.div_ceil(2);
-        if cfg!(feature = "experimental-circuit") || crate::binary_field::opt_f_enabled() {
-            let w_lo = &self.weights.lo;
-            let w_hi = &self.weights.hi;
+        if (cfg!(feature = "experimental-circuit") || crate::binary_field::opt_f_enabled())
+            && let Some((gates, weights)) = self.fast
+        {
+            let w_lo = &weights.lo;
+            let w_hi = &weights.hi;
             let w_mask = w_lo.len() - 1;
-            let w_split = self.weights.split;
+            let w_split = weights.split;
             let use_simd = crate::binary_field::opt_f_enabled();
 
             let eval_range = |p_lo: usize, p_hi: usize| -> [Gf; 3] {
@@ -538,9 +480,9 @@ impl ProductSource<'_> {
                     for pair in p_lo..p_hi {
                         let i0 = 2 * pair;
                         let i1 = i0 + 1;
-                        let op0 = self.operand(i0);
+                        let op0 = (self.operands)(i0);
                         let op1 = if i1 < len {
-                            self.operand(i1)
+                            (self.operands)(i1)
                         } else {
                             [false; 2]
                         };
@@ -553,7 +495,7 @@ impl ProductSource<'_> {
                         if op0[1] {
                             let tag = u8::from(a0) | (u8::from(diff) << 2);
                             if tag != 0 {
-                                let g = self.gates[i0] as usize;
+                                let g = gates[i0] as usize;
                                 lo_buf[n] = w_lo[g & w_mask];
                                 hi_buf[n] = w_hi[g >> w_split];
                                 tag_buf[n] = tag;
@@ -575,7 +517,7 @@ impl ProductSource<'_> {
                         if op1[1] {
                             let tag = (u8::from(a1) << 1) | (u8::from(diff) << 2);
                             if tag != 0 {
-                                let g = self.gates[i1] as usize;
+                                let g = gates[i1] as usize;
                                 lo_buf[n] = w_lo[g & w_mask];
                                 hi_buf[n] = w_hi[g >> w_split];
                                 tag_buf[n] = tag;
@@ -666,15 +608,21 @@ struct ProductTables {
 impl ProductTables {
     const PACKED_ROUNDS: usize = 3;
 
-    fn new(source: &ProductSource<'_>, at: Gf) -> Self {
-        let len = source.operands.len();
+    fn new<O, W>(source: &ProductSource<'_, O, W>, at: Gf) -> Self
+    where
+        O: Fn(usize) -> [bool; 2] + Sync,
+        W: Fn(usize) -> Gf + Sync,
+    {
+        let len = source.len;
         let num_bytes = len.div_ceil(8);
         let num_pairs = len.div_ceil(2);
-        if cfg!(feature = "experimental-circuit") || crate::binary_field::opt_f_enabled() {
-            let w_lo = &source.weights.lo;
-            let w_hi = &source.weights.hi;
+        if (cfg!(feature = "experimental-circuit") || crate::binary_field::opt_f_enabled())
+            && let Some((gates, weights)) = source.fast
+        {
+            let w_lo = &weights.lo;
+            let w_hi = &weights.hi;
             let w_mask = w_lo.len() - 1;
-            let w_split = source.weights.split;
+            let w_split = weights.split;
             let use_simd = crate::binary_field::opt_f_enabled();
 
             let mut left_bits = vec![0u8; num_bytes];
@@ -708,7 +656,7 @@ impl ProductTables {
                             let mut byte = 0u8;
                             for bit in 0..8 {
                                 let idx = op_base + bit;
-                                if idx < len && source.operand(idx)[0] {
+                                if idx < len && (source.operands)(idx)[0] {
                                     byte |= 1u8 << bit;
                                 }
                             }
@@ -719,8 +667,8 @@ impl ProductTables {
                             let global_pair = base_pair + p_base + lp;
                             let i0 = 2 * global_pair;
                             let i1 = i0 + 1;
-                            let r0 = source.operand(i0)[1];
-                            let r1 = i1 < len && source.operand(i1)[1];
+                            let r0 = (source.operands)(i0)[1];
+                            let r1 = i1 < len && (source.operands)(i1)[1];
                             if !r0 && !r1 {
                                 continue;
                             }
@@ -730,7 +678,7 @@ impl ProductTables {
                             pair_hi[act_idx] = Gf::ZERO;
                             n_act += 1;
                             if r0 {
-                                let g = source.gates[i0] as usize;
+                                let g = gates[i0] as usize;
                                 lo_buf[n_mul] = w_lo[g & w_mask];
                                 hi_buf[n_mul] = w_hi[g >> w_split];
                                 dst_buf[n_mul] = act_idx << 1;
@@ -749,7 +697,7 @@ impl ProductTables {
                                 }
                             }
                             if r1 {
-                                let g = source.gates[i1] as usize;
+                                let g = gates[i1] as usize;
                                 lo_buf[n_mul] = w_lo[g & w_mask];
                                 hi_buf[n_mul] = w_hi[g >> w_split];
                                 dst_buf[n_mul] = (act_idx << 1) | 1;
@@ -807,7 +755,7 @@ impl ProductTables {
                         let mut byte = 0u8;
                         for bit in 0..8 {
                             let idx = op_base + bit;
-                            if idx < len && source.operand(idx)[0] {
+                            if idx < len && (source.operands)(idx)[0] {
                                 byte |= 1u8 << bit;
                             }
                         }
@@ -848,20 +796,15 @@ impl ProductTables {
             };
         }
 
-        let left_bits = (0..num_bytes)
-            .map(|b| {
-                let base = b * 8;
-                (0..8).fold(0u8, |byte, i| {
-                    let idx = base + i;
-                    if idx < len && source.operand(idx)[0] {
-                        byte | (1u8 << i)
-                    } else {
-                        byte
-                    }
+        let left_bits = (0..source.len)
+            .step_by(8)
+            .map(|first| {
+                (first..source.len).take(8).fold(0, |byte, i| {
+                    byte | (u8::from((source.operands)(i)[0]) << (i - first))
                 })
             })
             .collect();
-        let right = (0..num_pairs)
+        let right = (0..source.len.div_ceil(2))
             .into_par_iter()
             .map(|pair| {
                 let (_, [lo, hi]) = source.pair(pair);
@@ -1306,6 +1249,44 @@ fn fold_columns(sums: &mut [ProductSum], columns: &[Gf]) -> Gf {
     total.sum()
 }
 
+#[cfg(feature = "std")]
+impl<'a> BinaryWeights<'a> {
+    /// Write a prepared projection out as the prover's dense claim. `target`
+    /// already holds the constants.
+    fn into_dense(
+        self,
+        shape: &Shape,
+        columns: core::ops::Range<usize>,
+        target: Gf,
+    ) -> Option<SumClaimGf<'a>> {
+        let BinaryProjection::Prepared { slots, inverse } = self.projection else {
+            return None;
+        };
+        let mut dense = Projection::new(shape, columns.clone());
+        self.layout
+            .for_each_run(slots.len(), slots.ordered(), |bit, run| {
+                dense.copy_run(bit, run)
+            });
+        if let Some(bindings) = &self.layout.bindings {
+            let first = dense.first_bit;
+            slots.write_shared(&mut dense.rows, |slot| {
+                bindings.placement.address(slot) - first
+            });
+        }
+        drop(slots);
+        let rows: Vec<_> = dense.rows.iter_mut().collect();
+        rows.into_par_iter().for_each(|row| {
+            for weight in row {
+                *weight *= inverse;
+            }
+        });
+        if let Some(bindings) = &self.layout.bindings {
+            bindings.apply(|bit, weight| dense.add_bit(bit, weight));
+        }
+        dense.into_claim(shape, columns, target)
+    }
+}
+
 impl BinaryWeights<'_> {
     pub(crate) fn scale(&mut self, scalar: Gf) {
         self.scale *= scalar;
@@ -1510,6 +1491,7 @@ impl<'a> BinaryEvaluation<'a> {
         self,
         start: usize,
         bindings: Option<BindingWeights<'a>>,
+        _lazy: bool,
     ) -> (BinaryWeights<'a>, Gf) {
         let constant = self.constant();
         let weights = BinaryWeights {
@@ -1520,11 +1502,14 @@ impl<'a> BinaryEvaluation<'a> {
         (weights, constant)
     }
 
+    /// Prepare the projection. A `lazy` one may leave a block for the
+    /// terminal evaluation, so only [`BinaryWeights::evaluate`] can read it.
     #[cfg(feature = "std")]
     fn deferred(
         self,
         start: usize,
         bindings: Option<BindingWeights<'a>>,
+        lazy: bool,
     ) -> (BinaryWeights<'a>, Gf) {
         let order = bindings.as_ref().and_then(|b| b.placement.order.as_ref());
         let weights = |projection| BinaryWeights {
@@ -1532,14 +1517,7 @@ impl<'a> BinaryEvaluation<'a> {
             layout: SlotLayout { start, bindings },
             scale: Gf::ONE,
         };
-        let allow_zero_eta =
-            cfg!(feature = "experimental-circuit") && self.relation.gates.is_empty();
-        let Some(plan) = self
-            .relation
-            .projection
-            .as_ref()
-            .filter(|plan| self.eta != Gf::ZERO || plan.is_aligned() || allow_zero_eta)
-        else {
+        let Some(plan) = self.relation.projection.as_ref() else {
             let constant = self.constant();
             return (weights(BinaryProjection::Forward(self)), constant);
         };
@@ -1562,7 +1540,8 @@ impl<'a> BinaryEvaluation<'a> {
                 *high *= scale;
             }
         }
-        let (slots, constant) = if cfg!(feature = "experimental-circuit") {
+        let fast = lazy && cfg!(feature = "experimental-circuit");
+        let (slots, constant) = if fast {
             plan.aligned_project_fast(
                 (&gates.lo, &gates.hi),
                 (&products.lo, &products.hi),
@@ -1573,7 +1552,9 @@ impl<'a> BinaryEvaluation<'a> {
             plan.aligned_project((&gates.lo, &gates.hi), (&products.lo, &products.hi), order)
         }
         .unwrap_or_else(|| {
-            if self.eta == Gf::ZERO {
+            if !lazy {
+                plan.project(|i| gates.at(i), |i| products.at(i))
+            } else if self.eta == Gf::ZERO {
                 plan.project_weights(&TableWeights(&gates.lo, &gates.hi), &ZeroWeights)
             } else if cfg!(feature = "experimental-circuit") || crate::binary_field::opt_f_enabled()
             {
@@ -2032,8 +2013,8 @@ impl<'a> BindingWeights<'a> {
                 debug_assert_eq!(w_off, take);
                 // Cell side: always contiguous.
                 if let BoundBits::Cell(slot) = &binding.bits {
-                    let cell_take = slot.width.saturating_sub(done).min(take);
-                    let mut bit = slot.bit + done;
+                    let cell_take = slot.width().saturating_sub(done).min(take);
+                    let mut bit = slot.bit() + done;
                     let mut c_off = 0usize;
                     let mut rem = cell_take;
                     while rem != 0 {
@@ -2128,9 +2109,9 @@ impl<'a> BindingWeights<'a> {
                         );
                         match &binding.bits {
                             BoundBits::Cell(slot) => {
-                                let cell_take = slot.width.saturating_sub(done).min(take);
+                                let cell_take = slot.width().saturating_sub(done).min(take);
                                 for (k, &w) in w_vals[..cell_take].iter().enumerate() {
-                                    updates.push((slot.bit + done + k, w));
+                                    updates.push((slot.bit() + done + k, w));
                                 }
                             }
                             BoundBits::Constant(value) => {
@@ -2219,7 +2200,9 @@ impl<'a> BindingWeights<'a> {
                     pos += 16;
                     add_bit(self.placement.address(binding.start + i), weight);
                     match &binding.bits {
-                        BoundBits::Cell(slot) if i < slot.width => add_bit(slot.bit + i, weight),
+                        BoundBits::Cell(slot) if i < slot.width() => {
+                            add_bit(slot.bit() + i, weight)
+                        }
                         BoundBits::Constant(value) if value[i / 8] >> (i % 8) & 1 != 0 => {
                             constant += weight;
                         }
@@ -2236,7 +2219,7 @@ impl<'a> BindingWeights<'a> {
                 let weight = Gf::from_bytes(weight);
                 add_bit(self.placement.address(binding.start + i), weight);
                 match &binding.bits {
-                    BoundBits::Cell(slot) if i < slot.width => add_bit(slot.bit + i, weight),
+                    BoundBits::Cell(slot) if i < slot.width() => add_bit(slot.bit() + i, weight),
                     BoundBits::Constant(value) if value[i / 8] >> (i % 8) & 1 != 0 => {
                         constant += weight;
                     }
@@ -2346,6 +2329,32 @@ struct Projection {
 }
 
 impl Projection {
+    /// Zero weights for the packed `columns`.
+    fn new(shape: &Shape, columns: core::ops::Range<usize>) -> Self {
+        let rows = shape.rows();
+        Self {
+            first_bit: columns.start * rows,
+            rows: columns.map(|_| vec![Gf::ZERO; rows]).collect(),
+            row_log: shape.log_rows(),
+        }
+    }
+
+    /// Move the row buffers into the factored opening without copying them.
+    fn into_claim<'a>(
+        self,
+        shape: &Shape,
+        columns: core::ops::Range<usize>,
+        target: Gf,
+    ) -> Option<SumClaimGf<'a>> {
+        let mut terms = Vec::with_capacity(self.rows.len());
+        for (column, row_weights) in columns.zip(self.rows) {
+            let mut column_weights = vec![Gf::ZERO; shape.columns()];
+            *column_weights.get_mut(column)? = Gf::ONE;
+            terms.push((row_weights, column_weights));
+        }
+        SumClaimGf::new(*shape, terms, target)
+    }
+
     fn copy_run(&mut self, bit: usize, mut coefficients: &[Gf]) {
         let mut i = bit - self.first_bit;
         let rows = 1 << self.row_log;
@@ -2402,7 +2411,6 @@ fn gate_coefficients(
     weights: &GateWeights,
     product_weights: &GateWeights,
     eta: Gf,
-    permutations: Option<&[Vec<u32>; 2]>,
 ) -> (Vec<Gf>, Vec<Gf>, Gf) {
     let mut target = Gf::ZERO;
     // Sum contributions to each circuit slot before projecting the slots
@@ -2482,13 +2490,13 @@ fn gate_coefficients(
         };
 
         for (i, (gate, factors)) in relation.gates_with_products().enumerate() {
-            let gi = permutations.map_or(i, |pm| pm[0][i] as usize);
+            let gi = i;
             g_lo_buf[n] = weights.lo[gi & g_mask];
             g_hi_buf[n] = weights.hi[gi >> g_split];
             items[n] = Some((gate, factors));
             if factors.is_some() {
                 debug_assert_eq!(relation.products[product] as usize, i);
-                let pi = permutations.map_or(product, |pm| pm[1][product] as usize);
+                let pi = product;
                 p_lo_buf[m] = product_weights.lo[pi & p_mask];
                 p_hi_buf[m] = product_weights.hi[pi >> p_split];
                 p_gate_idx[m] = n;
@@ -2537,7 +2545,7 @@ fn gate_coefficients(
     }
     let mut product = 0;
     for (i, (gate, factors)) in relation.gates_with_products().enumerate() {
-        let weight = weights.at(permutations.map_or(i, |m| m[0][i] as usize));
+        let weight = weights.at(i);
         binary_coefficients[gate.output as usize] += weight;
         target += accumulate(
             relation,
@@ -2548,8 +2556,7 @@ fn gate_coefficients(
         );
         if let Some([left, right]) = factors {
             debug_assert_eq!(relation.products[product] as usize, i);
-            let product_weight =
-                product_weights.at(permutations.map_or(product, |m| m[1][product] as usize));
+            let product_weight = product_weights.at(product);
             target += accumulate(
                 relation,
                 &mut binary_coefficients,
@@ -2575,20 +2582,11 @@ fn dense_claim<'a>(
     shape: &Shape,
     columns: core::ops::Range<usize>,
     bindings: Option<BindingWeights<'a>>,
-    #[cfg_attr(not(feature = "std"), allow(unused_mut))] mut binary_coefficients: Vec<Gf>,
+    binary_coefficients: Vec<Gf>,
     mut target: Gf,
 ) -> Option<SumClaimGf<'a>> {
-    let rows = shape.rows();
-    #[cfg(feature = "std")]
-    if let Some(order) = bindings.as_ref().and_then(|b| b.placement.order.as_ref()) {
-        binary_coefficients = order.reorder(&binary_coefficients);
-    }
     let layout = SlotLayout { start, bindings };
-    let mut coefficients = Projection {
-        rows: columns.clone().map(|_| vec![Gf::ZERO; rows]).collect(),
-        row_log: shape.log_rows(),
-        first_bit: columns.start * rows,
-    };
+    let mut coefficients = Projection::new(shape, columns.clone());
     layout.for_each_run(
         binary_coefficients.len(),
         core::iter::once(binary_coefficients.as_slice()),
@@ -2598,15 +2596,7 @@ fn dense_claim<'a>(
     if let Some(bindings) = layout.bindings {
         target += bindings.apply(|bit, weight| coefficients.add_bit(bit, weight));
     }
-
-    // Move the row buffers into the factored opening without copying them.
-    let mut terms = Vec::with_capacity(coefficients.rows.len());
-    for (column, row_weights) in columns.zip(coefficients.rows) {
-        let mut column_weights = vec![Gf::ZERO; shape.columns()];
-        *column_weights.get_mut(column)? = Gf::ONE;
-        terms.push((row_weights, column_weights));
-    }
-    SumClaimGf::new(*shape, terms, target)
+    coefficients.into_claim(shape, columns, target)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2619,7 +2609,6 @@ fn project<'a>(
     eta: Gf,
     mut target: Gf,
     verifier: bool,
-    permutations: Option<&[Vec<u32>; 2]>,
     separated: Option<(&'a SeparatedBinary, &mut Blake2sTranscript)>,
 ) -> Option<SumClaimGf<'a>> {
     // This path substitutes only affine definitions.
@@ -2635,17 +2624,64 @@ fn project<'a>(
     }
     let bindings =
         separated.map(|(placement, transcript)| BindingWeights::new(placement, transcript));
-    if verifier {
+    // The prover writes an aligned projection straight into the opening's
+    // rows. Any other plan takes the prepared projection below.
+    #[cfg(feature = "experimental-circuit")]
+    if !verifier
+        && let Some(plan) = relation.projection.as_ref()
+        && plan.is_aligned()
+        && let Some(b) = &bindings
+    {
+        let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
+        let mut scaled_gates = weights.clone();
+        let mut scaled_products = product_weights.clone();
+        if eta != Gf::ZERO {
+            for high in scaled_gates.hi.iter_mut().chain(&mut scaled_products.hi) {
+                *high *= scale;
+            }
+        }
+        let inverse = scale.inverse();
+        if let Some((mut rows_vecs, constant)) = plan.aligned_project_into_rows(
+            (&scaled_gates.lo, &scaled_gates.hi),
+            (&scaled_products.lo, &scaled_products.hi),
+            inverse,
+            b.placement,
+            columns.clone(),
+            shape.log_rows(),
+        ) {
+            let bind_const = b.add_into_rows(
+                &mut rows_vecs,
+                columns.start * shape.rows(),
+                shape.log_rows(),
+            );
+            let mut terms = Vec::with_capacity(rows_vecs.len());
+            for (column, row_weights) in columns.zip(rows_vecs) {
+                let mut column_weights = vec![Gf::ZERO; shape.columns()];
+                *column_weights.get_mut(column)? = Gf::ONE;
+                terms.push((row_weights, column_weights));
+            }
+            return SumClaimGf::new(*shape, terms, target + constant + bind_const);
+        }
+    }
+    #[cfg(feature = "std")]
+    let planned = relation.projection.is_some();
+    #[cfg(not(feature = "std"))]
+    let planned = false;
+    if verifier || planned {
         let evaluation = BinaryEvaluation {
             relation,
             gate_weights: weights.clone(),
             product_weights,
             eta,
         };
-        let (binary, constant) = evaluation.deferred(start, bindings);
+        let (binary, constant) = evaluation.deferred(start, bindings, verifier);
         target += constant;
         if let Some(bindings) = &binary.layout.bindings {
             target += bindings.constant_only();
+        }
+        #[cfg(feature = "std")]
+        if !verifier {
+            return binary.into_dense(shape, columns, target);
         }
         return Some(SumClaimGf::deferred(binary, target));
     }
@@ -2672,76 +2708,8 @@ fn project<'a>(
         ));
     }
 
-    #[cfg(feature = "experimental-circuit")]
-    if let Some(plan) = relation.projection.as_ref() {
-        if plan.is_aligned() {
-            let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
-            let mut scaled_gates = weights.clone();
-            let mut scaled_products = product_weights;
-            if eta != Gf::ZERO {
-                for high in scaled_gates.hi.iter_mut().chain(&mut scaled_products.hi) {
-                    *high *= scale;
-                }
-            }
-            let inverse = scale.inverse();
-            if let Some(b) = &bindings
-                && let Some((mut rows_vecs, constant)) = plan.aligned_project_into_rows(
-                    (&scaled_gates.lo, &scaled_gates.hi),
-                    (&scaled_products.lo, &scaled_products.hi),
-                    inverse,
-                    b.placement,
-                    columns.clone(),
-                    shape.log_rows(),
-                )
-            {
-                let bind_const = b.add_into_rows(
-                    &mut rows_vecs,
-                    columns.start * shape.rows(),
-                    shape.log_rows(),
-                );
-                let mut terms = Vec::with_capacity(rows_vecs.len());
-                for (column, row_weights) in columns.zip(rows_vecs) {
-                    let mut column_weights = vec![Gf::ZERO; shape.columns()];
-                    *column_weights.get_mut(column)? = Gf::ONE;
-                    terms.push((row_weights, column_weights));
-                }
-                return SumClaimGf::new(*shape, terms, target + constant + bind_const);
-            }
-            let (slots, constant) = plan.aligned_project_fast(
-                (&scaled_gates.lo, &scaled_gates.hi),
-                (&scaled_products.lo, &scaled_products.hi),
-                None,
-                false,
-            )?;
-            target += constant * inverse;
-            let binary_coefficients = slots.into_dense_scaled(inverse);
-            return dense_claim(start, shape, columns, bindings, binary_coefficients, target);
-        }
-        if permutations.is_none() {
-            let (slots, constant, inverse) = if eta == Gf::ZERO {
-                let (slots, constant) =
-                    plan.project_weights(&TableWeights(&weights.lo, &weights.hi), &ZeroWeights);
-                (slots, constant, Gf::ONE)
-            } else {
-                let mut scaled_gates = weights.clone();
-                let mut scaled_products = product_weights;
-                for high in scaled_gates.hi.iter_mut().chain(&mut scaled_products.hi) {
-                    *high *= eta;
-                }
-                let (slots, constant) = plan.project_weights(
-                    &TableWeights(&scaled_gates.lo, &scaled_gates.hi),
-                    &TableWeights(&scaled_products.lo, &scaled_products.hi),
-                );
-                (slots, constant, eta.inverse())
-            };
-            target += constant * inverse;
-            let binary_coefficients = slots.into_dense_scaled(inverse);
-            return dense_claim(start, shape, columns, bindings, binary_coefficients, target);
-        }
-    }
-
     let (mut binary_coefficients, mut derived, constant) =
-        gate_coefficients(relation, weights, &product_weights, eta, permutations);
+        gate_coefficients(relation, weights, &product_weights, eta);
     target += constant;
     // Substitute each derived definition once in reverse construction order.
     for (i, affine) in relation.derived.iter().enumerate().rev() {
@@ -2793,6 +2761,18 @@ mod tests {
     // plan's instruction encoding, rescaling and block layout.
     fn transpose(evaluation: &BinaryEvaluation<'_>) -> (Vec<Gf>, Gf) {
         let relation = evaluation.relation;
+        // A full table of derived weights, unlike the prover's window.
+        let accumulate = |relation: &BinaryCircuit,
+                          slots: &mut [Gf],
+                          derived: &mut [Gf],
+                          affine: &Affine,
+                          weight: Gf| {
+            relation.fold_wires(affine, (), |(), wire| match wire {
+                Wire::Witness(slot) => slots[slot as usize] += weight,
+                Wire::Derived(index) => derived[index as usize] += weight,
+            });
+            if affine.constant() { weight } else { Gf::ZERO }
+        };
         let gate_weights = &evaluation.gate_weights;
         let product_weights = &evaluation.product_weights;
         let eta = evaluation.eta;
@@ -2882,18 +2862,22 @@ mod tests {
                     .map(|_| Gf::from_bits(rng.r#gen()))
                     .collect::<Vec<_>>()
             };
-            let mut product_weights =
-                GateWeights::factored(&coordinates(arity(circuit.products.len())));
-            for high in &mut product_weights.hi {
-                *high *= eta;
-            }
-            let evaluation = BinaryEvaluation {
-                relation: &circuit,
-                gate_weights: GateWeights::factored(&coordinates(arity(circuit.gates.len()))),
-                product_weights,
-                eta,
+            let product_point = coordinates(arity(circuit.product_count()));
+            let gate_point = coordinates(arity(circuit.gate_count()));
+            let evaluation = |relation| {
+                let mut product_weights = GateWeights::factored(&product_point);
+                for high in &mut product_weights.hi {
+                    *high *= eta;
+                }
+                BinaryEvaluation {
+                    relation,
+                    gate_weights: GateWeights::factored(&gate_point),
+                    product_weights,
+                    eta,
+                }
             };
-            let (expected, constant) = transpose(&evaluation);
+            let tables = circuit.expand();
+            let (expected, constant) = transpose(&evaluation(&tables));
             let rows = eq_table(&coordinates(4));
             let cols = eq_table(&coordinates(if count > 96 { 8 } else { 3 }));
             let start = rng.gen_range(0..rows.len());
@@ -2901,17 +2885,15 @@ mod tests {
                 .map(|i| rows[i % rows.len()] * cols[i / rows.len()])
                 .collect();
             let value = dot(&expected, &point);
-            assert_eq!(evaluation.evaluate(&point), value, "seed {seed}");
-            let (mut binary, projected) = evaluation.deferred(start, None);
+            let forward = evaluation(&tables);
+            assert_eq!(forward.evaluate(&point), value, "seed {seed}");
+            let (mut binary, projected) = evaluation(&circuit).deferred(start, None, true);
             assert_eq!(constant, projected, "seed {seed}");
-            match &binary.projection {
-                BinaryProjection::Forward(_) => assert_eq!(eta, Gf::ZERO, "seed {seed}"),
-                BinaryProjection::Prepared { slots, inverse } => {
-                    assert_ne!(eta, Gf::ZERO, "seed {seed}");
-                    let actual: Vec<_> = slots.ordered().flatten().map(|&v| v * *inverse).collect();
-                    assert_eq!(actual, expected, "seed {seed}");
-                }
-            }
+            let BinaryProjection::Prepared { slots, inverse } = &binary.projection else {
+                panic!("a circuit with blocks projects through them");
+            };
+            let actual: Vec<_> = slots.ordered().flatten().map(|&v| v * *inverse).collect();
+            assert_eq!(actual, expected, "seed {seed}");
             let scale = Gf::from_bits(rng.r#gen());
             binary.scale(scale);
             assert_eq!(binary.evaluate(&rows, &cols), value * scale, "seed {seed}");
@@ -2966,7 +2948,6 @@ mod tests {
                 if seed % 2 == 0 { 8 } else { 16 }
             );
             let plan = c.projection.as_ref().unwrap();
-            let permutations = plan.permutations().unwrap();
             let eta = match seed % 3 {
                 0 => Gf::ZERO,
                 1 => Gf::ONE,
@@ -2981,30 +2962,40 @@ mod tests {
                 let point: Vec<_> = (0..arity(n)).map(|_| Gf::from_bits(rng.r#gen())).collect();
                 GateWeights::factored(&point)
             };
-            let mut g = table(c.gates.len());
-            let mut l = table(c.products.len());
-            let q = table(c.hidden.len());
+            let tables = c.expand();
+            let mut g = table(tables.gates.len());
+            let mut l = table(tables.products.len());
+            let q = table(tables.hidden.len());
             for high in &mut l.hi {
                 *high *= eta;
             }
+            // The tables keep the order of construction.
+            let orders = plan.permutations();
+            let [table_g, table_l, table_q] = [(&g, 0), (&l, 1), (&q, 2)].map(|(weights, i)| {
+                let hi = orders[i].iter().map(|&i| weights.at(i as usize)).collect();
+                GateWeights {
+                    lo: vec![Gf::ONE],
+                    hi,
+                    split: 0,
+                }
+            });
             let (mut slots, mut derived, mut constant) =
-                gate_coefficients(&c, &g, &l, eta, Some(&permutations));
+                gate_coefficients(&tables, &table_g, &table_l, eta);
             // Substitute every definition once, last first. A single layer
             // of temporaries needs no level program in this order.
-            let mut position = vec![0; c.hidden.len()];
-            for (i, &node) in c.levels[1].products.iter().enumerate() {
-                position[node as usize] = i;
-            }
-            let mut node = c.hidden.len();
-            for idx in (0..c.derived.len()).rev() {
+            let mut temporaries = vec![Gf::ZERO; tables.hidden.len()];
+            let mut node = tables.hidden.len();
+            for idx in (0..tables.derived.len()).rev() {
                 let w = derived[idx];
-                constant += accumulate(&c, &mut slots, &mut derived, &c.derived[idx], w);
-                if node > 0 && c.hidden[node - 1].derived_index as usize == idx {
+                let form = &tables.derived[idx];
+                constant += accumulate(&tables, &mut slots, &mut derived, form, w);
+                if node > 0 && tables.hidden[node - 1].derived_index as usize == idx {
                     node -= 1;
-                    let [left, right] = &c.hidden[node].factors;
-                    let at = q.at(position[node]);
-                    constant += accumulate(&c, &mut slots, &mut derived, left, at * rho);
-                    constant += accumulate(&c, &mut slots, &mut derived, right, at * rho * rho * w);
+                    temporaries[node] = w;
+                    let [left, right] = &tables.hidden[node].factors;
+                    let at = table_q.at(node) * rho;
+                    constant += accumulate(&tables, &mut slots, &mut derived, left, at);
+                    constant += accumulate(&tables, &mut slots, &mut derived, right, at * rho * w);
                 }
             }
             assert_eq!(node, 0);
@@ -3015,6 +3006,10 @@ mod tests {
             let gates = (&g.lo[..], &g.hi[..]);
             let products = (&l.lo[..], &l.hi[..]);
             assert!(plan.aligned_project(gates, products, None).is_none());
+            let weights = plan.temporary_weights(gates, products).unwrap();
+            for (&i, expected) in orders[2].iter().zip(temporaries) {
+                assert_eq!(weights[i as usize], expected * scale, "seed {seed}");
+            }
             let (actual, offset) = plan
                 .layer_project(
                     gates,
@@ -3158,8 +3153,8 @@ mod tests {
         assert_ne!(digest(&circuit), digest(&build(false)));
         assert_eq!(digest(&circuit), digest(&build(true)));
         let plan = circuit.projection.as_ref().unwrap();
-        let [g, l] = plan.permutations().unwrap();
-        for (map, len) in [(&g, circuit.gates.len()), (&l, circuit.products.len())] {
+        let [g, l, _] = plan.permutations();
+        for (map, len) in [(&g, circuit.gate_count()), (&l, circuit.product_count())] {
             let mut sorted = map.clone();
             sorted.sort_unstable();
             assert!(sorted.iter().copied().eq(0..len as u32));
@@ -3375,34 +3370,33 @@ mod tests {
 
     fn compare_prepared_projection(cut: impl Fn(usize) -> bool) {
         let circuit = projection_circuit(cut);
-        assert!(circuit.projection.is_some());
+        let tables = circuit.expand();
         let rows = eq_table(&[Gf::from_bits(7); 6]);
         let columns = eq_table(&[Gf::from_bits(11), Gf::from_bits(19)]);
         for eta in [Gf::ZERO, Gf::ONE, Gf::from_bits(31)] {
-            let mut product_weights =
-                GateWeights::factored(&vec![Gf::from_bits(23); arity(circuit.products.len())]);
-            for high in &mut product_weights.hi {
-                *high *= eta;
-            }
-            let evaluation = BinaryEvaluation {
-                relation: &circuit,
-                gate_weights: GateWeights::factored(&vec![
-                    Gf::from_bits(5);
-                    arity(circuit.gates.len())
-                ]),
-                product_weights,
-                eta,
+            let evaluation = |relation| {
+                let weights = |x, n| GateWeights::factored(&vec![Gf::from_bits(x); arity(n)]);
+                let mut product_weights = weights(23, circuit.product_count());
+                for high in &mut product_weights.hi {
+                    *high *= eta;
+                }
+                BinaryEvaluation {
+                    relation,
+                    gate_weights: weights(5, circuit.gate_count()),
+                    product_weights,
+                    eta,
+                }
             };
             let point: Vec<_> = (3..3 + circuit.bits)
                 .map(|i| rows[i % 64] * columns[i / 64])
                 .collect();
-            let expected = evaluation.evaluate(&point);
-            let constant = evaluation.constant();
-            let (mut binary, projected) = evaluation.deferred(3, None);
-            assert_eq!(
-                matches!(binary.projection, BinaryProjection::Prepared { .. }),
-                eta != Gf::ZERO
-            );
+            let expected = evaluation(&tables).evaluate(&point);
+            let constant = evaluation(&tables).constant();
+            let (mut binary, projected) = evaluation(&circuit).deferred(3, None, true);
+            assert!(matches!(
+                binary.projection,
+                BinaryProjection::Prepared { .. }
+            ));
             assert_eq!(projected, constant);
             binary.scale(Gf::from_bits(17));
             assert_eq!(
@@ -3482,21 +3476,20 @@ mod tests {
                 .all(|(i, value)| factored.at(i) == value)
         );
         for len in 0..=operands.len() {
+            let (operands, gates) = (&operands[..len], &gates[..len]);
             let source = ProductSource {
-                operands: &operands[..len],
-                src_idx: None,
-                gates: &gates[..len],
-                weights: &weights,
+                len,
+                operands: |i: usize| operands[i],
+                weight: |i: usize| weights.at(gates[i] as usize),
+                fast: Some((gates, &weights)),
             };
-            let left: Vec<_> = source
-                .operands
+            let left: Vec<_> = operands
                 .iter()
                 .map(|value| if value[0] { Gf::ONE } else { Gf::ZERO })
                 .collect();
-            let right: Vec<_> = source
-                .operands
+            let right: Vec<_> = operands
                 .iter()
-                .zip(source.gates)
+                .zip(gates)
                 .map(|(value, &gate)| {
                     if value[1] {
                         weights.at(gate as usize)
@@ -3570,7 +3563,7 @@ mod tests {
         let BoundBits::Cell(cell) = &placement.bindings[0].bits else {
             panic!("the first binding refers to a committed cell");
         };
-        assert_eq!(cell.width, 4);
+        assert_eq!(cell.width(), 4);
         assert!(matches!(placement.bindings[2].bits, BoundBits::Constant(_)));
 
         let inputs: Vec<_> = [0b0000_1011u16, 0b1011, 0b0101]
@@ -3594,7 +3587,6 @@ mod tests {
                 Gf::from_bits(7),
                 Gf::ZERO,
                 false,
-                None,
                 Some((placement, &mut transcript)),
             )
             .unwrap()
@@ -3610,8 +3602,8 @@ mod tests {
             binary(9),
             binary(13),
             // The cell's own slot, which two bindings read.
-            cell.bit,
-            cell.bit + 3,
+            cell.bit(),
+            cell.bit() + 3,
         ] {
             packed.words[bit / 64] ^= 1 << (bit % 64);
             assert!(!holds(&packed), "bit {bit}");
@@ -3742,7 +3734,10 @@ mod tests {
         let plan = relation.binary.projection.as_ref().unwrap();
         let order = placement.order.as_ref().unwrap();
 
-        let (gates_n, prods_n) = relation.binary.sumcheck_counts();
+        let (gates_n, prods_n) = (
+            relation.binary.gate_count(),
+            relation.binary.product_count(),
+        );
         let g_pt: Vec<_> = (0..arity(gates_n))
             .map(|i| Gf::from_bits(11 + 29 * i as u128))
             .collect();
@@ -3882,11 +3877,12 @@ mod tests {
             .collect();
         let weights = GateWeights::factored(&g_pt);
 
+        // Read the operands through a permutation, as a planned circuit does.
         let source = ProductSource {
-            operands: &operands,
-            src_idx: Some(&src_idx),
-            gates: &gates,
-            weights: &weights,
+            len: n,
+            operands: |i: usize| operands[src_idx[i] as usize],
+            weight: |i: usize| weights.at(gates[i] as usize),
+            fast: Some((&gates[..], &weights)),
         };
         let mut left: Vec<Gf> = (0..n)
             .map(|i| {

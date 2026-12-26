@@ -21,7 +21,7 @@ use alloc::{vec, vec::Vec};
 
 use super::{
     binary_field::{F128 as F, dot, equality_table},
-    circuit::relation::Packed,
+    circuit::{binary_circuit::Operands, relation::Packed},
     proof::reductions::binary_sumcheck::{BinaryWeights, StreamedProjection},
     transcript::Blake2sTranscript,
 };
@@ -297,7 +297,7 @@ pub(super) struct MaskedCircuit<'a> {
     pub(super) relation: &'a super::BinaryCircuit,
     pub(super) start: usize,
     pub(super) separated: Option<&'a super::circuit::relation::SeparatedBinary>,
-    pub(super) operands: Option<&'a [[bool; 2]]>,
+    pub(super) operands: Option<&'a Operands>,
 }
 
 impl Opening<'_> {

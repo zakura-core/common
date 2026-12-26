@@ -56,49 +56,34 @@ impl<const N: usize, const M: usize> JoinSplitNotes<N, M> {
         inputs: [Note; N],
         outputs: [(Address, NoteValue, [u8; 32]); M],
     ) -> Result<Self, &'static str> {
-        let notes = Self::build(fvk, inputs, |index, rho| {
+        Self::build(fvk, inputs, |index, rho| {
             let (recipient, value, rseed) = outputs[index];
             Option::from(RandomSeed::from_bytes(rseed, &rho))
                 .and_then(|rseed| {
                     Note::from_parts(recipient, value, rho, rseed, NoteVersion::V3).into()
                 })
                 .ok_or("an output's rseed gives no valid note")
-        })?;
-        let nullifiers = &notes.nullifiers;
-        if (1..N).any(|index| nullifiers[..index].contains(&nullifiers[index])) {
-            return Err("a note is in two inputs");
-        }
-        Ok(notes)
+        })
     }
 
     /// Spends `inputs` into the notes that `output` makes, once every input is checked.
     /// Output `i` must be an Ironwood note whose `rho` is the nullifier of input `i`,
-    /// which `output` gets. Unlike [`Self::new`], this takes a note in two inputs, which
-    /// proving refuses.
-    pub(crate) fn build(
+    /// which `output` gets.
+    fn build(
         fvk: &FullViewingKey,
         inputs: [Note; N],
         mut output: impl FnMut(usize, Rho) -> Result<Note, &'static str>,
     ) -> Result<Self, &'static str> {
         const { assert!(M <= N, "each output needs an input of its own") };
-        let ivks = [Scope::External, Scope::Internal].map(|scope| (scope, fvk.to_ivk(scope)));
-        let mut scoped = Vec::with_capacity(N);
-        for note in inputs {
-            if note.version() != NoteVersion::V3 {
-                return Err("an input note is not an Ironwood note");
-            }
-            let recipient = note.recipient();
-            let (scope, _) = ivks
-                .iter()
-                .find(|(_, ivk)| ivk.address(recipient.diversifier()) == recipient)
-                .ok_or("an input note is not for this viewing key")?;
-            scoped.push((note, *scope));
+        let checked = JoinSplitInputs::new(fvk, inputs).map_err(|error| match error {
+            InputError::NotIronwood(_) => "an input note is not an Ironwood note",
+            InputError::NotOwned(_) => "an input note is not for this viewing key",
+        })?;
+        if checked.repeated_input().is_some() {
+            return Err("a note is in two inputs");
         }
-        let inputs: [_; N] = scoped.try_into().expect("one per input");
-
-        let nullifiers = inputs.map(|(note, _)| note.nullifier(fvk));
         let mut outputs = Vec::with_capacity(M);
-        for (index, nullifier) in nullifiers.into_iter().take(M).enumerate() {
+        for (index, nullifier) in checked.nullifiers.into_iter().take(M).enumerate() {
             let rho = Rho::from_nf_old(nullifier);
             let note = output(index, rho)?;
             if note.version() != NoteVersion::V3 || note.rho() != rho {
@@ -108,17 +93,9 @@ impl<const N: usize, const M: usize> JoinSplitNotes<N, M> {
         }
         let outputs: [Note; M] = outputs.try_into().expect("an input for each output");
 
-        let total = |notes: &mut dyn Iterator<Item = &Note>| -> i128 {
-            notes.map(|note| i128::from(note.value().inner())).sum()
-        };
-        let balance = total(&mut inputs.iter().map(|(note, _)| note)) - total(&mut outputs.iter());
-        Ok(Self {
-            inputs,
-            nullifiers,
-            outputs,
-            value_balance: i64::try_from(balance)
-                .map_err(|_| "the value balance is out of range")?,
-        })
+        checked
+            .finish(outputs)
+            .map_err(|_| "the value balance is out of range")
     }
 
     /// The notes that the JoinSplit creates.
@@ -139,6 +116,77 @@ impl<const N: usize, const M: usize> JoinSplitNotes<N, M> {
     /// The value of the inputs minus the value of the outputs.
     pub fn value_balance(&self) -> i64 {
         self.value_balance
+    }
+}
+
+/// Ironwood inputs owned by the viewing key, in transaction order.
+pub(crate) struct JoinSplitInputs<const N: usize> {
+    inputs: [(Note, Scope); N],
+    nullifiers: [Nullifier; N],
+}
+
+#[derive(Debug)]
+pub(crate) enum InputError {
+    NotIronwood(usize),
+    NotOwned(usize),
+}
+
+impl<const N: usize> JoinSplitInputs<N> {
+    pub(crate) fn new(fvk: &FullViewingKey, inputs: [Note; N]) -> Result<Self, InputError> {
+        let ivks = [Scope::External, Scope::Internal].map(|scope| (scope, fvk.to_ivk(scope)));
+        let mut scoped = Vec::with_capacity(N);
+        for (index, note) in inputs.into_iter().enumerate() {
+            if note.version() != NoteVersion::V3 {
+                return Err(InputError::NotIronwood(index));
+            }
+            let recipient = note.recipient();
+            let (scope, _) = ivks
+                .iter()
+                .find(|(_, ivk)| ivk.address(recipient.diversifier()) == recipient)
+                .ok_or(InputError::NotOwned(index))?;
+            scoped.push((note, *scope));
+        }
+        let inputs: [_; N] = scoped.try_into().expect("one per input");
+
+        let nullifiers = inputs.map(|(note, _)| note.nullifier(fvk));
+        Ok(Self { inputs, nullifiers })
+    }
+
+    pub(crate) fn repeated_input(&self) -> Option<usize> {
+        (1..N).find(|&i| self.nullifiers[..i].contains(&self.nullifiers[i]))
+    }
+
+    /// Give each new output the nullifier of its corresponding input as its rho.
+    #[cfg(feature = "recovery-circuit")]
+    pub(crate) fn spend<const M: usize>(
+        self,
+        outputs: [(Address, NoteValue); M],
+        mut rng: impl rand::CryptoRng,
+    ) -> Result<JoinSplitNotes<N, M>, core::num::TryFromIntError> {
+        const { assert!(M <= N, "each output needs an input of its own") };
+        let notes = core::array::from_fn(|index| {
+            let (recipient, value) = outputs[index];
+            let rho = Rho::from_nf_old(self.nullifiers[index]);
+            Note::new(recipient, value, rho, NoteVersion::V3, &mut rng)
+        });
+        self.finish(notes)
+    }
+
+    fn finish<const M: usize>(
+        self,
+        outputs: [Note; M],
+    ) -> Result<JoinSplitNotes<N, M>, core::num::TryFromIntError> {
+        let Self { inputs, nullifiers } = self;
+        let total = |notes: &mut dyn Iterator<Item = &Note>| -> i128 {
+            notes.map(|note| i128::from(note.value().inner())).sum()
+        };
+        let balance = total(&mut inputs.iter().map(|(note, _)| note)) - total(&mut outputs.iter());
+        Ok(JoinSplitNotes {
+            inputs,
+            nullifiers,
+            outputs,
+            value_balance: i64::try_from(balance)?,
+        })
     }
 }
 

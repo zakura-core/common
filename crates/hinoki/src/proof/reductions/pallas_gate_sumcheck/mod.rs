@@ -18,12 +18,16 @@ use super::{
     masked_pallas::{Affine, Exchange},
     sumcheck::{arity, dot_round, eq_table, eq_table_len, fold},
 };
+#[cfg(feature = "multicore")]
+use crate::circuit::relation::Span;
 use crate::circuit::relation::{BitProduct, Relation, SELECTION_LOG, linear_value};
 #[cfg(feature = "multicore")]
 use crate::multicore::prelude::*;
 
 struct Group {
-    terms: Range<usize>,
+    // The relation's product run, unless the group holds bit products alone.
+    run: Option<usize>,
+    terms: usize,
     degree: usize,
     bit_groups: usize,
 }
@@ -46,7 +50,7 @@ fn weighted_bit_sum<F: Field>(products: &[BitProduct], weights: &[F], values: &[
         .map(|product| {
             F::conditional_select(
                 &F::ZERO,
-                &weights[product.equation],
+                &weights[product.equation as usize],
                 !values[product.left as usize].is_zero(),
             )
         })
@@ -106,18 +110,16 @@ impl ProverTables {
 
 impl Layout {
     pub(super) fn new(relation: &Relation) -> Self {
-        let terms = &relation.products;
-        let mut groups = Vec::new();
-        let mut start = 0;
-        for terms in terms.chunk_by(|a, b| a.factors.len() == b.factors.len()) {
-            let end = start + terms.len();
-            groups.push(Group {
-                terms: start..end,
-                degree: terms[0].factors.len(),
+        let mut groups: Vec<_> = relation
+            .product_runs()
+            .enumerate()
+            .map(|(run, products)| Group {
+                run: Some(run),
+                terms: products.len(),
+                degree: products.degree,
                 bit_groups: 0,
-            });
-            start = end;
-        }
+            })
+            .collect();
         let bit_groups = bit_product_groups(&relation.bit_products).count();
         if bit_groups != 0 {
             match groups.first_mut() {
@@ -125,7 +127,8 @@ impl Layout {
                 _ => groups.insert(
                     0,
                     Group {
-                        terms: 0..0,
+                        run: None,
+                        terms: 0,
                         degree: 2,
                         bit_groups,
                     },
@@ -137,7 +140,7 @@ impl Layout {
         let rounds = arity(
             groups
                 .iter()
-                .map(|g| g.terms.len() + g.bit_groups)
+                .map(|g| g.terms + g.bit_groups)
                 .max()
                 .unwrap_or(1),
         );
@@ -169,27 +172,27 @@ impl Layout {
             .iter()
             .map(|group| {
                 #[cfg(feature = "multicore")]
-                if group.terms.len() >= 2048
+                if group.terms >= 2048
                     && cfg!(feature = "experimental-circuit")
                     && crate::multicore::current_num_threads() > 1
+                    && let Some(run) = group.run.map(|run| relation.product_run(run))
                 {
-                    let terms = &relation.products[group.terms.clone()];
                     let deg = group.degree;
                     let mut factors: Vec<Vec<Fp>> = (0..deg)
                         .into_par_iter()
                         .map(|factor_idx| {
-                            let mut col = Vec::with_capacity(terms.len() + group.bit_groups);
+                            let mut col = Vec::with_capacity(run.len() + group.bit_groups);
                             if factor_idx + 1 == deg {
-                                for term in terms {
-                                    let weight = batch.equations[term.equation]
-                                        * relation.coefficient(term.factors.coefficient);
-                                    let form = term.factors.forms().nth(factor_idx).unwrap();
-                                    col.push(linear_value(relation.terms(form), witness) * weight);
+                                for (term, mut forms) in run.iter() {
+                                    let weight = batch.equations[term.equation as usize]
+                                        * relation.coefficient(term.coefficient);
+                                    let form = forms.nth(factor_idx).unwrap();
+                                    col.push(linear_value(relation.terms(&form), witness) * weight);
                                 }
                             } else {
-                                for term in terms {
-                                    let form = term.factors.forms().nth(factor_idx).unwrap();
-                                    col.push(linear_value(relation.terms(form), witness));
+                                for (_, mut forms) in run.iter() {
+                                    let form = forms.nth(factor_idx).unwrap();
+                                    col.push(linear_value(relation.terms(&form), witness));
                                 }
                             }
                             col
@@ -204,13 +207,14 @@ impl Layout {
                     return factors;
                 }
                 let mut factors: Vec<_> = (0..group.degree)
-                    .map(|_| Vec::with_capacity(group.terms.len() + group.bit_groups))
+                    .map(|_| Vec::with_capacity(group.terms + group.bit_groups))
                     .collect();
-                for term in &relation.products[group.terms.clone()] {
-                    let weight = batch.equations[term.equation]
-                        * relation.coefficient(term.factors.coefficient);
-                    for (i, (form, table)) in term.factors.forms().zip(&mut factors).enumerate() {
-                        let value = linear_value(relation.terms(form), witness);
+                let run = group.run.map(|run| relation.product_run(run));
+                for (term, forms) in run.iter().flat_map(|run| run.iter()) {
+                    let weight = batch.equations[term.equation as usize]
+                        * relation.coefficient(term.coefficient);
+                    for (i, (form, table)) in forms.zip(&mut factors).enumerate() {
+                        let value = linear_value(relation.terms(&form), witness);
                         table.push(if i + 1 == group.degree {
                             value * weight
                         } else {
@@ -342,7 +346,7 @@ impl Layout {
         let max_eq_len = self
             .groups
             .iter()
-            .map(|group| group.terms.len() + group.bit_groups)
+            .map(|group| group.terms + group.bit_groups)
             .max()
             .unwrap_or(0);
         let eq = eq_table_len(point, max_eq_len);
@@ -373,27 +377,27 @@ impl Layout {
                 }
                 let bp_r = chunk_range(relation.bit_products.len(), chunk, total);
                 for product in &relation.bit_products[bp_r] {
-                    words[product.output as usize] -= batch.equations[product.equation];
+                    words[product.output as usize] -= batch.equations[product.equation as usize];
                 }
             }
             for (group, weights) in self.groups.iter().zip(&group_weights) {
-                let len = group.terms.len();
-                let r = chunk_range(len, chunk, total);
-                let prod_start = group.terms.start + r.start;
-                let prod_end = group.terms.start + r.end;
-                for (term, &w) in relation.products[prod_start..prod_end].iter().zip(&eq[r]) {
+                let r = chunk_range(group.terms, chunk, total);
+                let run = group
+                    .run
+                    .map(|run| relation.product_run(run).range(r.clone()));
+                for ((term, forms), &w) in run.iter().flat_map(|run| run.iter()).zip(&eq[r]) {
                     let last = relation.scaled_coefficient(
-                        term.factors.coefficient,
-                        w * batch.equations[term.equation],
+                        term.coefficient,
+                        w * batch.equations[term.equation as usize],
                     );
-                    for (i, (form, &weight)) in term.factors.forms().zip(weights).enumerate() {
+                    for (i, (form, &weight)) in forms.zip(weights).enumerate() {
                         let coefficient = weight * if i + 1 == group.degree { last } else { w };
-                        relation.add_scaled_terms(words, form, coefficient);
+                        relation.add_scaled_terms(words, &form, coefficient);
                     }
                 }
                 if group.bit_groups != 0 {
                     let br = chunk_range(bit_groups_slices.len(), chunk, total);
-                    let eq_off = group.terms.len() + br.start;
+                    let eq_off = group.terms + br.start;
                     for (&bits, &w) in bit_groups_slices[br.clone()]
                         .iter()
                         .zip(&eq[eq_off..eq_off + br.len()])
@@ -401,7 +405,8 @@ impl Layout {
                         words[bits[0].right as usize] += weights[0] * w;
                         let w = weights[1] * w;
                         for product in bits {
-                            words[product.left as usize] += w * batch.equations[product.equation];
+                            words[product.left as usize] +=
+                                w * batch.equations[product.equation as usize];
                         }
                     }
                 }
@@ -415,7 +420,7 @@ impl Layout {
         #[cfg(feature = "multicore")]
         {
             let threads = crate::multicore::current_num_threads();
-            let total_work = relation.products.len()
+            let total_work = self.groups.iter().map(|group| group.terms).sum::<usize>()
                 + usize::from(deferred) * (relation.equations.len() + relation.bit_products.len())
                 + bit_groups_slices.len()
                 + selections.iter().map(|s| s.row_count()).sum::<usize>();
@@ -456,7 +461,7 @@ impl Layout {
                             b.vals.push(val);
                         };
                         let push_terms =
-                            |buckets: &mut [StripeBucket], range: &Range<usize>, weight: Fp| {
+                            |buckets: &mut [StripeBucket], range: &Span, weight: Fp| {
                                 for (slot, coeff) in relation.terms(range) {
                                     let delta = if coeff == Fp::ONE {
                                         weight
@@ -488,33 +493,31 @@ impl Layout {
                                     push(
                                         &mut buckets,
                                         product.output,
-                                        -batch.equations[product.equation],
+                                        -batch.equations[product.equation as usize],
                                     );
                                 }
                             }
                             for (group, weights) in self.groups.iter().zip(&group_weights) {
-                                let len = group.terms.len();
-                                let r = chunk_range(len, c, num_chunks);
-                                let prod_start = group.terms.start + r.start;
-                                let prod_end = group.terms.start + r.end;
-                                for (term, &w) in
-                                    relation.products[prod_start..prod_end].iter().zip(&eq[r])
+                                let r = chunk_range(group.terms, c, num_chunks);
+                                let run = group
+                                    .run
+                                    .map(|run| relation.product_run(run).range(r.clone()));
+                                for ((term, forms), &w) in
+                                    run.iter().flat_map(|run| run.iter()).zip(&eq[r])
                                 {
                                     let last = relation.scaled_coefficient(
-                                        term.factors.coefficient,
-                                        w * batch.equations[term.equation],
+                                        term.coefficient,
+                                        w * batch.equations[term.equation as usize],
                                     );
-                                    for (i, (form, &weight)) in
-                                        term.factors.forms().zip(weights).enumerate()
-                                    {
+                                    for (i, (form, &weight)) in forms.zip(weights).enumerate() {
                                         let coefficient =
                                             weight * if i + 1 == group.degree { last } else { w };
-                                        push_terms(&mut buckets, form, coefficient);
+                                        push_terms(&mut buckets, &form, coefficient);
                                     }
                                 }
                                 if group.bit_groups != 0 {
                                     let br = chunk_range(bit_groups_slices.len(), c, num_chunks);
-                                    let eq_off = group.terms.len() + br.start;
+                                    let eq_off = group.terms + br.start;
                                     for (&bits, &w) in bit_groups_slices[br.clone()]
                                         .iter()
                                         .zip(&eq[eq_off..eq_off + br.len()])
@@ -525,7 +528,7 @@ impl Layout {
                                             push(
                                                 &mut buckets,
                                                 product.left,
-                                                w * batch.equations[product.equation],
+                                                w * batch.equations[product.equation as usize],
                                             );
                                         }
                                     }

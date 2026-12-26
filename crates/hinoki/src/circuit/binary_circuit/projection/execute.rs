@@ -84,6 +84,14 @@ impl ProjectedSlots<'_> {
             .map_or(F::ZERO, |d| d.evaluate(self.plan, rows, columns, placement))
     }
 
+    /// Add the weights that [`Self::ordered`] leaves out to the packed
+    /// `columns`, where `address` counts from the first of them.
+    pub(crate) fn write_shared(&self, columns: &mut [Vec<F>], address: impl Fn(usize) -> usize) {
+        if let Some(shared) = &self.shared {
+            shared.write(self.plan, columns, address);
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         if self.shared.is_some() || self.deferred.is_some() {
             return self.buffer.len();
@@ -114,7 +122,7 @@ impl ProjectedSlots<'_> {
     /// Extract slot coefficients in exact slot order `0..self.len()`, scaled by `inverse`.
     /// When `buffer` is already stored contiguously in ascending slot order (independent blocks),
     /// scales in place with zero extra allocation.
-    #[cfg(any(test, feature = "experimental-circuit"))]
+    #[cfg(test)]
     pub(crate) fn into_dense_scaled(mut self, inverse: F) -> Vec<F> {
         let contiguous = self.shared.is_none()
             && self.deferred.is_none()
@@ -1409,6 +1417,7 @@ mod tests {
                 imports: vec![(0, 1); count as usize],
                 gates: [].into(),
                 definitions: [code.into()].into(),
+                shape: Default::default(),
             };
             let mut expected: Vec<_> = (0..end + count).map(|i| F::from_bits(1 << i)).collect();
             let mut actual = expected.clone();
@@ -1445,6 +1454,7 @@ mod tests {
                     imports: vec![],
                     gates: [].into(),
                     definitions: [forms.into(), vec![5, 0, 1, 2, 3, 4, 1, 2, 0].into()].into(),
+                    shape: Default::default(),
                 };
                 let mut reference: Vec<_> =
                     (0..9 + count).map(|i| F::from_bits(1_u128 << i)).collect();

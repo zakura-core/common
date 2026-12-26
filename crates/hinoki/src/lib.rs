@@ -4,9 +4,10 @@
 //! using the BitZ GKR reduction and BEEP. This implementation is experimental
 //! and needs a complete soundness and zero-knowledge analysis.
 //!
-//! On x86-64, enable `runtime-pclmul` to use hardware carryless multiplication
-//! when the CPU supports PCLMULQDQ. Other CPUs keep the portable implementation.
+//! On x86-64, enable `runtime-pclmul` to let a generic build use PCLMULQDQ
+//! when the CPU supports it. Other x86-64 CPUs use portable multiplication.
 //! Builds that target `+pclmulqdq` use the instruction directly.
+//! Runtime detection requires `std`.
 //!
 //! Enable `experimental-field` for batched field arithmetic and runtime CPU detection.
 //! Enable `experimental-hash` to speed up BLAKE2s transcript hashing and
@@ -14,7 +15,7 @@
 //! search independently of this feature.
 //! Enable `experimental-circuit` for circuit storage and scheduling changes.
 //! The default feature set leaves all three experiments off.
-//! Runtime CPU detection and the three experiments enable `std`.
+//! The three experiments enable `std`.
 //!
 //! Without the default `std` feature the crate builds on `core` and `alloc` with
 //! only the low-memory prover, which `device-prover` enables.
