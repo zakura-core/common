@@ -1529,10 +1529,20 @@ impl BinaryCircuitBuilder {
             circuit.finish_tables();
             return Ok(circuit);
         }
+        // The pieces of the final block need its tables, which `end_block`
+        // clears.
+        #[cfg(feature = "parallel-projection")]
+        let tail = (self.alignment != Alignment::Off && !self.nested)
+            .then(|| projection::Tail::compile(&mut self.circuit, self.blocks.end))
+            .flatten();
         self.end_block()?;
         let mut plan = self.blocks.finish();
         if self.alignment != Alignment::Off && !self.nested {
             plan.align();
+            #[cfg(feature = "parallel-projection")]
+            if let Some(tail) = tail {
+                plan.schedule_tail(tail);
+            }
         }
         // Only aligned, depth-one plans can share the projection of
         // temporary products.

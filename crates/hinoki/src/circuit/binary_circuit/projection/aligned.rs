@@ -1,6 +1,8 @@
 //! Interleave repeated blocks over the low coordinates of both sumchecks.
 //! Only the index assignments are part of the key. All weights are proof-local.
 
+#[cfg(feature = "parallel-projection")]
+pub(super) mod parallel;
 pub(super) mod slots;
 use super::{
     Block, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan, ProjectedSlots,
@@ -30,6 +32,8 @@ pub(super) struct Position {
 pub(super) struct Layout {
     positions: Vec<Position>,
     groups: Vec<usize>,
+    #[cfg(feature = "parallel-projection")]
+    parallel: Option<parallel::Schedule>,
 }
 
 impl Plan {
@@ -160,7 +164,12 @@ impl Plan {
         // Aligned execution routes imports directly. The reverse index is
         // needed only to determine eligibility and can be rebuilt on demand.
         self.incoming.take();
-        self.alignment = Some(Layout { positions, groups });
+        self.alignment = Some(Layout {
+            positions,
+            groups,
+            #[cfg(feature = "parallel-projection")]
+            parallel: None,
+        });
     }
 
     pub(in crate::circuit::binary_circuit) fn absorb_alignment(
@@ -2589,6 +2598,17 @@ impl Plan {
                     }
                 });
             }
+        }
+
+        // The schedule covers circuits without temporary products only.
+        #[cfg(feature = "parallel-projection")]
+        if let Some(schedule) = &layout.parallel
+            && hidden.is_none()
+            && !recording
+            && crate::multicore::current_num_threads() > 1
+        {
+            let tables = [gates, products];
+            return Some(schedule.evaluate(self, layout, tables, shared, templates, store));
         }
 
         let bits = self
