@@ -601,8 +601,10 @@ impl ProductTables {
     fn packed_round(&self, point: &[Gf]) -> [Gf; 2] {
         let rounds = point.len();
         let lookup = Self::lookup(point);
-        let mut constant = [Gf::ZERO; 256];
-        let mut quadratic = [Gf::ZERO; 256];
+        // On the heap, to keep this frame small on a device.
+        let patterns = 1 << (1 << rounds);
+        let mut constant = vec![Gf::ZERO; patterns];
+        let mut quadratic = vec![Gf::ZERO; patterns];
         for (pair, right) in self.right.chunks(2).enumerate() {
             let a0 = self.left_pattern(2 * pair, rounds);
             let (a1, b1) = if let Some(&b1) = right.get(1) {
@@ -613,10 +615,9 @@ impl ProductTables {
             constant[a0] += right[0];
             quadratic[a0 ^ a1] += right[0] + b1;
         }
-        let patterns = 1 << (1 << rounds);
         [constant, quadratic].map(|sums| {
             let mut total = ProductSum::default();
-            total.add_pairs(&lookup[1..patterns], &sums[1..patterns]);
+            total.add_pairs(&lookup[1..patterns], &sums[1..]);
             total.sum()
         })
     }
