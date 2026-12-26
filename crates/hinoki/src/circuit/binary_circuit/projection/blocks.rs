@@ -553,30 +553,40 @@ impl Plan {
         }
         section.finish();
         hash.update(&(self.blocks.len() as u64).to_le_bytes());
-        let mut out = Vec::new();
-        for (block, shape) in self.blocks.iter().zip(shapes) {
-            out.clear();
-            for number in [
-                shape as usize,
-                block.slots.start,
-                block.derived.start,
-                block.gate,
-                block.product,
-                block.hidden_start,
-                block.imports.len(),
-            ] {
-                encode_number(&mut out, number as u64);
+        // Where each block is, written on all workers, some blocks at a
+        // time. The hash reads them in order.
+        let placed: Vec<(&Block, u32)> = self.blocks.iter().zip(shapes).collect();
+        for placed in placed.chunks(1 << 12) {
+            for bytes in encode_blocks(placed, 16, |placed| {
+                let mut out = Vec::new();
+                for &(block, shape) in placed {
+                    for number in [
+                        shape as usize,
+                        block.slots.start,
+                        block.derived.start,
+                        block.gate,
+                        block.product,
+                        block.hidden_start,
+                        block.imports.len(),
+                    ] {
+                        encode_number(&mut out, number as u64);
+                    }
+                    // An import as the wire it is, not as where this plan
+                    // holds it.
+                    for import in 0..block.imports.len() {
+                        let register = (block.imports_start() + import) as u32;
+                        let (tag, index) = match self.wire(block, register) {
+                            Wire::Witness(slot) => (0, slot),
+                            Wire::Derived(index) => (1, index),
+                        };
+                        out.push(tag);
+                        out.extend_from_slice(&index.to_le_bytes());
+                    }
+                }
+                out
+            }) {
+                hash.update(&bytes);
             }
-            // An import as the wire it is, not as where this plan holds it.
-            for import in 0..block.imports.len() {
-                let (tag, index) = match self.wire(block, (block.imports_start() + import) as u32) {
-                    Wire::Witness(slot) => (0, slot),
-                    Wire::Derived(index) => (1, index),
-                };
-                out.push(tag);
-                out.extend_from_slice(&index.to_le_bytes());
-            }
-            hash.update(&out);
         }
     }
 
