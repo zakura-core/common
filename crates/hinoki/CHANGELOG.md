@@ -10,6 +10,25 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-25
+
+### Changed
+
+- Sped up witness generation for circuits with a binary witness. The binary
+  gates of a carry chain are now evaluated a word at a time, which makes that
+  stage of proving about three times faster
+  ([#1051](https://github.com/zakura-core/common/pull/1051)).
+- Keys hold one copy of the blocks that repeat between
+  `BinaryCircuitBuilder::projection_boundary` calls. Building a key and
+  proving use less memory, and proofs are faster. Key digests and proofs are
+  unchanged ([#1064](https://github.com/zakura-core/common/pull/1064)).
+
+### Fixed
+
+- Proving keys of circuits with temporary products no longer keep an
+  evaluation schedule, which took gigabytes for a large circuit and sped
+  nothing up ([#1058](https://github.com/zakura-core/common/pull/1058)).
+
 ## [0.2.0] - 2026-12-25
 
 ### Added
