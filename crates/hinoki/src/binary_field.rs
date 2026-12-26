@@ -568,7 +568,16 @@ pub(crate) fn equality_table(point: &[F128]) -> Vec<F128> {
 }
 
 // Select a batch kernel using the build target’s guaranteed CPU features.
+//
+// The kernels that write to a slice stay out of line. A caller such as
+// `NovelBasis::scaled_at_into` passes one stage's output as the next
+// stage's input. With the kernel inlined into that loop, the optimizer
+// applied "`src` and `dst` do not alias", which holds within one call, to
+// two different passes of the loop, and hoisted the next stage's load out
+// of the loop, above this stage's store. Behind a call the fact covers one
+// call only.
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
     assert_eq!(a.len(), b.len());
@@ -594,6 +603,7 @@ pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
     }
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
     assert_eq!(a.len(), b.len());
@@ -618,6 +628,7 @@ pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
     }
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
     assert_eq!(src.len(), dst.len());
@@ -642,6 +653,7 @@ pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
     }
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
     assert_eq!(src.len(), dst.len());
@@ -666,6 +678,7 @@ pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
     }
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
     #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
@@ -689,6 +702,7 @@ pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
     }
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128) {
     assert_eq!(lo.len(), hi.len());
@@ -715,6 +729,7 @@ pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128)
     }
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], scalar: F128) {
     assert_eq!(lo.len(), hi.len());
@@ -740,6 +755,7 @@ pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], sc
     }
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
     #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
@@ -763,6 +779,7 @@ pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
     }
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
     assert_eq!(lo.len(), hi.len());
@@ -811,6 +828,7 @@ pub(crate) fn sumcheck_dot_round(a: &[F128], b: &[F128]) -> [F128; 2] {
     [endpoint.sum(), quadratic.sum()]
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn fold_sumcheck_dot_round(
     left: &mut [F128],
@@ -892,6 +910,7 @@ pub(crate) fn dot_interleaved_pairs(pairs: &[[F128; 2]], weights: &[F128]) -> [F
     sums.map(ProductSum::sum)
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn batch_weights_kernel(weights: &mut [F128], gamma: &[F128], rows: &[Vec<F128>]) {
     assert_eq!(gamma.len(), rows.len() + 1);
@@ -923,6 +942,7 @@ pub(crate) fn batch_weights_kernel(weights: &mut [F128], gamma: &[F128], rows: &
     }
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn batch_interleaved_kernel(
     weights: &mut [F128],
@@ -1002,6 +1022,7 @@ pub(crate) fn gkr_eval_block(
     [endpoint.sum(), quadratic.sum()]
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments, unsafe_code)]
 pub(crate) fn gkr_fold_round_block(
     low: &[F128],
@@ -1062,6 +1083,7 @@ pub(crate) fn gkr_fold_round_block(
     [endpoint.sum(), quadratic.sum()]
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn evaluate_coset_kernel(
     values: &mut [F128],
@@ -1129,6 +1151,7 @@ pub(crate) fn evaluate_coset_kernel(
     }
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn evaluate_rows_kernel(
     coefficients: &[F128],
@@ -1166,6 +1189,7 @@ pub(crate) fn evaluate_rows_kernel(
     }
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn word_images_batch(rows: &[Vec<F128>; 6], exponents: &[u64], out: &mut [F128]) {
     // Five 11-bit windows and the remaining nine bits cover a u64.
@@ -1238,6 +1262,7 @@ pub(crate) fn ring_switch_packed_round(
     [endpoint.sum(), quadratic.sum()]
 }
 
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn ring_switch_bind_and_packed_round(
     words: &[u64],
@@ -1267,6 +1292,7 @@ pub(crate) fn ring_switch_bind_and_packed_round(
     ring_switch_packed_round(words, &weights[..half], lookup, width)
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments, unsafe_code)]
 pub(crate) fn gkr_cross_sums_2fold(
     acc_left: &mut [ProductSum; 8],
