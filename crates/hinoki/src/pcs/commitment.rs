@@ -140,8 +140,7 @@ impl Code {
             let first_row = coset * rows_per_coset;
             let offset = F::from_bits(first_row as u128);
             if let Some(top) = &top {
-                top.evaluate(message, coset, block);
-                basis.evaluate_stages(block, self.lanes(), offset, &twiddles, log - 1);
+                top.evaluate_coset(&basis, message, coset, block, self.lanes(), &twiddles);
             } else {
                 block.copy_from_slice(message);
                 basis.evaluate_coset(block, self.lanes(), offset, &twiddles);
@@ -440,7 +439,10 @@ impl TopStage {
         let products = (0..cosets_log)
             .map(|bit| {
                 let twiddle = basis.subspace(log - 1, F::from_bits(1 << (log + bit)));
-                upper.into_par_iter().map(|&value| value * twiddle).collect()
+                upper
+                    .into_par_iter()
+                    .map(|&value| value * twiddle)
+                    .collect()
             })
             .collect();
         Some(Self { products })
@@ -469,6 +471,83 @@ impl TopStage {
                     *value += product;
                 }
             }
+        }
+    }
+
+    /// Write the evaluations of `message` on `coset` to `block`.
+    fn evaluate_coset(
+        &self,
+        basis: &NovelBasis,
+        message: &[F],
+        coset: usize,
+        block: &mut [F],
+        lanes: usize,
+        twiddles: &[Vec<F>],
+    ) {
+        let log = twiddles.len();
+        let offset = F::from_bits((coset << log) as u128);
+        // The lower stages run two to a pass. An odd one out joins the pass
+        // of the highest stage, so that no stage has a pass to itself.
+        let below = if log >= 2 && log.is_multiple_of(2) {
+            let shift = basis.subspace(log - 2, offset);
+            let next = [twiddles[log - 2][0] + shift, twiddles[log - 2][1] + shift];
+            self.evaluate_two(message, coset, block, next);
+            log - 2
+        } else {
+            self.evaluate(message, coset, block);
+            log - 1
+        };
+        basis.evaluate_stages(block, lanes, offset, twiddles, below);
+    }
+
+    /// Write `message` to `block` after the two highest stages of `coset`,
+    /// given the twiddles of the two blocks of the second stage.
+    fn evaluate_two(&self, message: &[F], coset: usize, block: &mut [F], [left, right]: [F; 2]) {
+        let quarter = message.len() / 4;
+        let (lower, upper) = message.split_at(2 * quarter);
+        let (low, high) = block.split_at_mut(2 * quarter);
+        let (a, b) = low.split_at_mut(quarter);
+        let (c, d) = high.split_at_mut(quarter);
+        let (upper_c, upper_d) = upper.split_at(quarter);
+        let steps = a
+            .chunks_mut(Self::STEP)
+            .zip(b.chunks_mut(Self::STEP))
+            .zip(c.chunks_mut(Self::STEP).zip(d.chunks_mut(Self::STEP)));
+        for (step, ((a, b), (c, d))) in steps.enumerate() {
+            let start = step * Self::STEP;
+            let end = start + a.len();
+            // The highest stage, of which `c` and `d` hold the upper halves.
+            self.lower_step(&lower[start..end], coset, start, a);
+            self.lower_step(
+                &lower[quarter + start..quarter + end],
+                coset,
+                quarter + start,
+                b,
+            );
+            for (c, (&a, &upper)) in c.iter_mut().zip(a.iter().zip(&upper_c[start..end])) {
+                *c = a + upper;
+            }
+            for (d, (&b, &upper)) in d.iter_mut().zip(b.iter().zip(&upper_d[start..end])) {
+                *d = b + upper;
+            }
+            // The stage below it.
+            let butterflies = |low: &mut [F], high: &mut [F], twiddle: F| {
+                let (low_batches, low_tail) = low.as_chunks_mut::<FFT_BATCH>();
+                let (high_batches, high_tail) = high.as_chunks_mut::<FFT_BATCH>();
+                for (low, high) in low_batches.iter_mut().zip(high_batches) {
+                    let scaled = independent_products(*high, [twiddle; FFT_BATCH]);
+                    for ((low, high), product) in low.iter_mut().zip(high).zip(scaled) {
+                        *low += product;
+                        *high += *low;
+                    }
+                }
+                for (low, high) in low_tail.iter_mut().zip(high_tail) {
+                    *low += *high * twiddle;
+                    *high += *low;
+                }
+            };
+            butterflies(a, b, left);
+            butterflies(c, d, right);
         }
     }
 
@@ -567,6 +646,8 @@ fn shared_top_stage_matches_each_coset_transform() {
         (5, 0, 2),
         (10, 0, 2),
         (9, 2, 3),
+        (2, 0, 2),
+        (12, 1, 2),
     ] {
         let lanes = 1 << lanes_log;
         let message: Vec<F> = (0..lanes << log).map(|_| next()).collect();
@@ -578,8 +659,7 @@ fn shared_top_stage_matches_each_coset_transform() {
             let mut expected = message.clone();
             basis.evaluate_coset(&mut expected, lanes, offset, &twiddles);
             let mut block = vec![F::ZERO; message.len()];
-            top.evaluate(&message, coset, &mut block);
-            basis.evaluate_stages(&mut block, lanes, offset, &twiddles, log - 1);
+            top.evaluate_coset(&basis, &message, coset, &mut block, lanes, &twiddles);
             assert_eq!(block, expected, "coset {coset} of 2^{log} rows");
         }
     }
