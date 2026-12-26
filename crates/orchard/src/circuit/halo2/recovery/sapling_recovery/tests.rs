@@ -42,6 +42,21 @@ fn pallas_accepts(circuit: &SaplingRecovery, instance: &Instance) -> bool {
         .is_ok()
 }
 
+// `from_circuit` compiles the field circuit early for these bindings. If the
+// binary circuit bound others, that work would be done twice.
+#[test]
+fn the_binary_circuit_binds_the_cells_named_in_advance() {
+    let (circuit, _) = fixture(FIXTURE_INPUTS);
+    let (cells, hashes) = SaplingRecoveryKey::bound_cells(&circuit).unwrap();
+    let mut expected = super::binary::bindings(&cells, &hashes);
+    let compiled = super::binary::compile(&cells, &hashes).unwrap();
+    let mut bound: alloc::vec::Vec<_> = compiled.bindings().collect();
+    expected.sort_unstable();
+    bound.sort_unstable();
+    assert!(!bound.is_empty());
+    assert_eq!(bound, expected);
+}
+
 /// Whether Hinoki proves the witness under a key of its own, and the proof verifies.
 fn proves(circuit: &SaplingRecovery, instance: &Instance) -> bool {
     let key = SaplingRecoveryKey::from_circuit(circuit).unwrap();
