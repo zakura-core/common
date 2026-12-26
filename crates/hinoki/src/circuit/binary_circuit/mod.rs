@@ -40,7 +40,7 @@ impl Wire {
 }
 
 /// A relative wire offset with its kind in the high bit.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(transparent)]
 struct PackedWireOffset(u32);
 
@@ -1146,12 +1146,69 @@ impl BinaryCircuitBuilder {
         self.fold_constants
     }
 
+    /// Store a form of at most 32 wires whose offsets all pack, which is
+    /// the usual case. The offsets are packed once, into a buffer that
+    /// serves the fingerprint, the comparison with a stored form and the
+    /// stored form itself. `None` for any other form.
+    fn store_packed(&mut self, expression: &AffineBuilder) -> Result<Option<Affine>, &'static str> {
+        use core::hash::Hasher;
+        const SHORT: usize = 32;
+        let count = expression.wires.len();
+        if count > SHORT {
+            return Ok(None);
+        }
+        let mut bases = [u32::MAX; 2];
+        for &wire in expression.wires.iter() {
+            match wire {
+                Wire::Witness(index) => bases[0] = bases[0].min(index),
+                Wire::Derived(index) => bases[1] = bases[1].min(index),
+            }
+        }
+        let mut packed = [PackedWireOffset(0); SHORT];
+        let mut hasher = FormHasher::default();
+        hasher.write_usize(count);
+        for (slot, &wire) in packed.iter_mut().zip(expression.wires.iter()) {
+            let offset = match wire {
+                Wire::Witness(index) => Wire::Witness(index - bases[0]),
+                Wire::Derived(index) => Wire::Derived(index - bases[1]),
+            };
+            let Some(offset) = PackedWireOffset::pack(offset) else {
+                return Ok(None);
+            };
+            hasher.write_u32(offset.0);
+            *slot = offset;
+        }
+        let packed = &packed[..count];
+        // A fingerprint finds a candidate, and the offsets decide.
+        let fingerprint = hasher.finish();
+        let existing = self.shared_forms.get(&fingerprint).copied().filter(|span| {
+            self.circuit.wire_offsets[span.range(&self.circuit.wide_spans)] == *packed
+        });
+        let span = match existing {
+            Some(span) => span,
+            None => {
+                let start = self.circuit.wire_offsets.len();
+                self.circuit.wire_offsets.extend_from_slice(packed);
+                let span = Span::new(start..start + count, false, &mut self.circuit.wide_spans)?;
+                self.shared_forms.entry(fingerprint).or_insert(span);
+                span
+            }
+        };
+        Ok(Some(Affine {
+            span: span.with_constant(expression.constant),
+            bases,
+        }))
+    }
+
     fn store_affine(&mut self, mut expression: AffineBuilder) -> Result<Affine, &'static str> {
         if expression.wires.is_empty() {
             return Ok(Affine {
                 span: Span::new(0..0, expression.constant, &mut self.circuit.wide_spans)?,
                 bases: [0; 2],
             });
+        }
+        if let Some(stored) = self.store_packed(&expression)? {
+            return Ok(stored);
         }
 
         // Reuse an ordered list of offsets across expressions at different indices.
