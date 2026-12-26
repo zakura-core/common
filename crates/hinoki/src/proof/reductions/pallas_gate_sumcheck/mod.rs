@@ -5,7 +5,6 @@
 mod lookup_selection;
 
 use alloc::{vec, vec::Vec};
-use core::ops::Range;
 
 use ff::Field;
 use pasta_curves::pallas::Base as Fp;
@@ -19,7 +18,9 @@ use super::{
 use crate::circuit::relation::{BitProduct, Relation, SELECTION_LOG, linear_value};
 
 struct Group {
-    terms: Range<usize>,
+    // The relation's product run, unless the group holds bit products alone.
+    run: Option<usize>,
+    terms: usize,
     degree: usize,
     bit_groups: usize,
 }
@@ -42,7 +43,7 @@ fn weighted_bit_sum<F: Field>(products: &[BitProduct], weights: &[F], values: &[
         .map(|product| {
             F::conditional_select(
                 &F::ZERO,
-                &weights[product.equation],
+                &weights[product.equation as usize],
                 !values[product.left as usize].is_zero(),
             )
         })
@@ -91,18 +92,16 @@ impl ProverTables {
 
 impl Layout {
     pub(super) fn new(relation: &Relation) -> Self {
-        let terms = &relation.products;
-        let mut groups = Vec::new();
-        let mut start = 0;
-        for terms in terms.chunk_by(|a, b| a.factors.len() == b.factors.len()) {
-            let end = start + terms.len();
-            groups.push(Group {
-                terms: start..end,
-                degree: terms[0].factors.len(),
+        let mut groups: Vec<_> = relation
+            .product_runs()
+            .enumerate()
+            .map(|(run, products)| Group {
+                run: Some(run),
+                terms: products.len(),
+                degree: products.degree,
                 bit_groups: 0,
-            });
-            start = end;
-        }
+            })
+            .collect();
         let bit_groups = bit_product_groups(&relation.bit_products).count();
         if bit_groups != 0 {
             match groups.first_mut() {
@@ -110,7 +109,8 @@ impl Layout {
                 _ => groups.insert(
                     0,
                     Group {
-                        terms: 0..0,
+                        run: None,
+                        terms: 0,
                         degree: 2,
                         bit_groups,
                     },
@@ -122,7 +122,7 @@ impl Layout {
         let rounds = arity(
             groups
                 .iter()
-                .map(|g| g.terms.len() + g.bit_groups)
+                .map(|g| g.terms + g.bit_groups)
                 .max()
                 .unwrap_or(1),
         );
@@ -154,13 +154,14 @@ impl Layout {
             .iter()
             .map(|group| {
                 let mut factors: Vec<_> = (0..group.degree)
-                    .map(|_| Vec::with_capacity(group.terms.len() + group.bit_groups))
+                    .map(|_| Vec::with_capacity(group.terms + group.bit_groups))
                     .collect();
-                for term in &relation.products[group.terms.clone()] {
-                    let weight = batch.equations[term.equation]
-                        * relation.coefficient(term.factors.coefficient);
-                    for (i, (form, table)) in term.factors.forms().zip(&mut factors).enumerate() {
-                        let value = linear_value(relation.terms(form), witness);
+                let run = group.run.map(|run| relation.product_run(run));
+                for (term, forms) in run.iter().flat_map(|run| run.iter()) {
+                    let weight = batch.equations[term.equation as usize]
+                        * relation.coefficient(term.coefficient);
+                    for (i, (form, table)) in forms.zip(&mut factors).enumerate() {
+                        let value = linear_value(relation.terms(&form), witness);
                         table.push(if i + 1 == group.degree {
                             value * weight
                         } else {
@@ -256,24 +257,26 @@ impl Layout {
                 project(next, power);
                 next += 1;
             }
-            for (term, &w) in relation.products[group.terms.clone()].iter().zip(&eq) {
+            let run = group.run.map(|run| relation.product_run(run));
+            for ((term, forms), &w) in run.iter().flat_map(|run| run.iter()).zip(&eq) {
                 let last = relation.scaled_coefficient(
-                    term.factors.coefficient,
-                    w * batch.equations[term.equation],
+                    term.coefficient,
+                    w * batch.equations[term.equation as usize],
                 );
-                for (i, (form, &weight)) in term.factors.forms().zip(&weights).enumerate() {
+                for (i, (form, &weight)) in forms.zip(&weights).enumerate() {
                     let coefficient = weight * if i + 1 == group.degree { last } else { w };
-                    relation.add_scaled_terms(&mut batch.words, form, coefficient);
+                    relation.add_scaled_terms(&mut batch.words, &form, coefficient);
                 }
             }
             if group.bit_groups != 0 {
-                let remaining_weights = eq.iter().skip(group.terms.len());
+                let remaining_weights = eq.iter().skip(group.terms);
                 for (bits, &w) in bit_product_groups(&relation.bit_products).zip(remaining_weights)
                 {
                     batch.words[bits[0].right as usize] += weights[0] * w;
                     let w = weights[1] * w;
                     for product in bits {
-                        batch.words[product.left as usize] += w * batch.equations[product.equation];
+                        batch.words[product.left as usize] +=
+                            w * batch.equations[product.equation as usize];
                     }
                 }
             }

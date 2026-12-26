@@ -682,7 +682,7 @@ fn instance_shape_reduces_widths_and_rejects_invalid_inputs() {
         key.relation
             .slots
             .iter()
-            .map(|slot| slot.width)
+            .map(|slot| slot.width())
             .collect::<Vec<_>>()
     };
     assert_eq!(widths(&unbounded), [Fp::NUM_BITS as usize; 2]);

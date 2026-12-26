@@ -252,8 +252,8 @@ impl SeparatedBinary {
             match &binding.bits {
                 BoundBits::Cell(slot) => {
                     hasher.update(&[0]);
-                    number(hasher, slot.bit);
-                    number(hasher, slot.width);
+                    number(hasher, slot.bit());
+                    number(hasher, slot.width());
                 }
                 BoundBits::Constant(bits) => {
                     hasher.update(&[1]).update(bits);
@@ -282,10 +282,10 @@ impl Compiler {
             let value = self.read(atom)?;
             if let Value::Var(var) = value {
                 let slot = self.relation.slots[var as usize];
-                if slot.width > width {
+                if slot.width() > width {
                     return Err("binary binding cell exceeds its width");
                 }
-                if slot.width == Fp::NUM_BITS as usize && canonical.insert(var) {
+                if slot.width() == Fp::NUM_BITS as usize && canonical.insert(var) {
                     // A 255-bit cell must represent its Pallas value canonically.
                     self.canonical(value)?;
                 }
@@ -305,13 +305,18 @@ impl Compiler {
         // can visit them without allocating rows for every Pallas column.
         let mut region = vec![ARITHMETIC as u8; bits];
         region[offset..].fill(BINARY_ONLY as u8);
-        for slot in self.relation.slots.iter().filter(|slot| slot.bit >= offset) {
-            region[slot.bit..slot.bit + slot.width].fill(WORD_ADDITION as u8);
+        for slot in self
+            .relation
+            .slots
+            .iter()
+            .filter(|slot| slot.bit() >= offset)
+        {
+            region[slot.bit()..slot.bit() + slot.width()].fill(WORD_ADDITION as u8);
         }
         for &(_, _, value) in &resolved {
             if let Value::Var(var) = value {
                 let slot = self.relation.slots[var as usize];
-                region[slot.bit..slot.bit + slot.width].fill(BOUND_CELL as u8);
+                region[slot.bit()..slot.bit() + slot.width()].fill(BOUND_CELL as u8);
             }
         }
         let mut counts = [0usize; REGIONS];
@@ -374,20 +379,20 @@ impl Compiler {
             })
             .collect();
         for slot in &mut self.relation.slots {
-            if slot.width == 0 {
+            if slot.width() == 0 {
                 continue;
             }
-            let start = addresses[slot.bit] as usize;
+            let start = addresses[slot.bit()] as usize;
             // Every bit must keep its offset. A slot that alternates between
             // two adjacent regions can keep its endpoints and swap the rest.
-            let moved = addresses[slot.bit..slot.bit + slot.width]
+            let moved = addresses[slot.bit()..slot.bit() + slot.width()]
                 .iter()
                 .enumerate()
                 .any(|(offset, &address)| address as usize != start + offset);
             if moved {
                 return Err("binary split would break a packed slot");
             }
-            slot.bit = start;
+            *slot = Slot::new(start, slot.width());
         }
         // Cached bit views are keyed by their addresses before the move.
         self.views.clear();
