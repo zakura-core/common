@@ -234,7 +234,7 @@ impl SeparatedBinary {
     }
 
     pub fn absorb(&self, hasher: &mut blake2s_simd::State) {
-        hasher.update(b"separated binary witness v2");
+        hasher.update(b"separated binary witness v3");
         let number = |h: &mut blake2s_simd::State, n: usize| {
             h.update(&(n as u64).to_le_bytes());
         };

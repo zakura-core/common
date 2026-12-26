@@ -1031,7 +1031,7 @@ impl BinaryCircuit {
         }
         let temporaries = self.temporary_count();
         if temporaries != 0 {
-            hash.update(b"layered-products-v3");
+            hash.update(b"layered-products-v4");
             hash.update(&(temporaries as u64).to_le_bytes());
             let mut section = ChunkedSection::new(hash);
             self.absorb_temporaries(&mut section);
@@ -1039,13 +1039,13 @@ impl BinaryCircuit {
         }
         let derived = self.derived_count();
         if derived != 0 {
-            hash.update(b"bitz-binary-circuit-v6");
+            hash.update(b"bitz-binary-circuit-v8");
             hash.update(&(derived as u64).to_le_bytes());
             let mut section = ChunkedSection::new(hash);
             self.absorb_derived(&mut section);
             section.finish();
         } else {
-            hash.update(b"bitz-binary-circuit-v5");
+            hash.update(b"bitz-binary-circuit-v7");
         }
         hash.update(&(self.bits as u64).to_le_bytes());
         hash.update(&(self.inputs.len() as u64).to_le_bytes());
