@@ -56,11 +56,12 @@ impl ProjectedSlots<'_> {
         &self,
         address: &impl Fn(usize) -> usize,
         witness: &(impl Fn(usize) -> u8 + Sync),
-    ) -> Option<Vec<[F; u8::BITS as usize]>> {
+        buckets: super::buckets::Buckets,
+    ) -> Option<Vec<[F; super::buckets::BYTE_LANES]>> {
         Some(
             self.shared
                 .as_ref()?
-                .byte_patterns(self.plan, address, witness),
+                .byte_patterns(self.plan, address, witness, buckets),
         )
     }
 

@@ -23,11 +23,16 @@ use crate::{
 /// assigned yet.
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bonsai-payment/native-pallas/v1";
 
+/// Input and output count of the large payment statement.
+const LARGE_PAYMENT_NOTES: usize = 5;
+
 /// Pins what [`super::pinned_digest`] pins, for a payment of `notes` inputs and outputs.
 const fn pinned_digest(notes: usize) -> &'static [u8] {
     match notes {
         2 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_payment"),
-        5 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_payment_5"),
+        LARGE_PAYMENT_NOTES => {
+            include_bytes!("../../../../../circuit_data/circuit_description_ironwood_payment_5")
+        }
         _ => panic!("a payment has 2 or 5 inputs and outputs"),
     }
 }
@@ -164,8 +169,13 @@ impl<const N: usize> JoinSplitKey<N> {
         let inputs = self
             .recipe
             .witness_inputs(&paths(&circuit.inputs)?, preimages, signature)?;
-        self.key
-            .prove_circuit_with_binary(circuit, &instances, &inputs)
+        if N == LARGE_PAYMENT_NOTES {
+            self.key
+                .prove_circuit_with_binary_wide_buckets(circuit, &instances, &inputs)
+        } else {
+            self.key
+                .prove_circuit_with_binary(circuit, &instances, &inputs)
+        }
     }
 
     /// Keeps only what verifying needs, which takes less memory and verifies faster than

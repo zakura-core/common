@@ -3,7 +3,10 @@
 use alloc::{vec, vec::Vec};
 
 #[cfg(feature = "std")]
-use crate::circuit::binary_circuit::projection::ProjectedSlots;
+use crate::circuit::binary_circuit::projection::{
+    ProjectedSlots,
+    buckets::{BYTE_LANES, Buckets},
+};
 use crate::{
     BinaryCircuit,
     binary_field::{F128 as Gf, ProductSum, equality_table as eq_table, interpolate},
@@ -875,12 +878,13 @@ impl<'a> BinaryWeights<'a> {
     pub(crate) fn shared_patterns(
         &self,
         witness: &(impl Fn(usize) -> u8 + Sync),
-    ) -> Option<Vec<[Gf; u8::BITS as usize]>> {
+        buckets: Buckets,
+    ) -> Option<Vec<[Gf; BYTE_LANES]>> {
         let BinaryProjection::Prepared { slots, .. } = &self.projection else {
             return None;
         };
         let placement = self.layout.bindings.as_ref()?.placement;
-        slots.byte_patterns(&|slot| placement.address(slot), witness)
+        slots.byte_patterns(&|slot| placement.address(slot), witness, buckets)
     }
 }
 

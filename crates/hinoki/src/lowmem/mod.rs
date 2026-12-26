@@ -567,9 +567,10 @@ impl DeviceKey {
         let DeviceAdvice { selection, values } = advice;
         let _mode = LowMemory::enter_device(device, self.seed_key(&values, instance, inputs))
             .ok_or("a device proof is already running")?;
-        self.key.prove_with_advice(instance, inputs, move |cell| {
-            values[selection.rank(cell).expect("compiled advice read")]
-        })
+        self.key
+            .prove_with_advice(instance, inputs, false, move |cell| {
+                values[selection.rank(cell).expect("compiled advice read")]
+            })
     }
 
     /// The secret key that hashes a device proof's seeds. It covers all that
