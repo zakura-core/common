@@ -251,6 +251,102 @@ pub(in crate::circuit::binary_circuit) struct Compiler {
     programs: Programs,
     blocks: Vec<Block>,
     pub(in crate::circuit::binary_circuit) end: Boundary,
+    // The outline of an earlier block and that block's index.
+    repeats: HashMap<Box<[u32]>, usize, FormBuild>,
+    // The number of words that `repeats` holds.
+    retained: usize,
+    // The number of blocks recognized as an earlier block moved.
+    #[cfg(test)]
+    recognized: usize,
+}
+
+// The outlines kept to recognize repeated blocks may hold this many words.
+// A block whose outline does not fit is compiled without one.
+const OUTLINES: usize = 1 << 23;
+
+/// The tables of the block between `from` and `to`, with each index taken
+/// from the start of the block. Two blocks have the same outline only if one
+/// is the other moved: each wire of each form lies at the same distance from
+/// the start of its block. Such blocks compile to the same instructions and
+/// differ in where they are and in which blocks hold their imports.
+///
+/// `None` for a block with a temporary product, for one whose outline does
+/// not fit in `room` words, and for a circuit too large to tell a wire's
+/// index from the mark of a form that has no wire of that kind.
+fn outline(c: &BinaryCircuit, from: Boundary, to: Boundary, room: usize) -> Option<Vec<u32>> {
+    const HEADER: usize = 5;
+    let len = HEADER
+        + 4 * c.gates.len()
+        + c.products.len()
+        + 6 * c.product_factors.len()
+        + 3 * c.derived.len()
+        + 2 * c.derivation_steps.len();
+    if !c.hidden.is_empty() || len > room {
+        return None;
+    }
+    // Every wire's index is below `u32::MAX`, which then only marks a form
+    // without a wire of one kind.
+    u32::try_from(to.bits).ok()?;
+    u32::try_from(to.derived).ok()?;
+    let starts = [from.bits as u32, from.derived as u32];
+    let mut words = Vec::with_capacity(len);
+    for count in [
+        to.bits - from.bits,
+        c.derived.len(),
+        c.gates.len(),
+        c.products.len(),
+        c.derivation_steps.len(),
+    ] {
+        words.push(u32::try_from(count).ok()?);
+    }
+    let form = |words: &mut Vec<u32>, f: &Affine| {
+        words.push(f.span.word());
+        // A span fixes which kinds of wire a form has, and a base matters
+        // only for a kind that it has.
+        if f.span.range(&c.wide_spans).is_empty() {
+            words.extend([0; 2]);
+        } else {
+            for (base, start) in f.bases.into_iter().zip(starts) {
+                words.push(if base == u32::MAX {
+                    base
+                } else {
+                    base.wrapping_sub(start)
+                });
+            }
+        }
+    };
+    for gate in &c.gates {
+        words.push(gate.output.wrapping_sub(starts[0]));
+        form(&mut words, &gate.linear);
+    }
+    words.extend_from_slice(&c.products);
+    for f in c.product_factors.iter().flatten() {
+        form(&mut words, f);
+    }
+    for f in &c.derived {
+        form(&mut words, f);
+    }
+    for &(gate, last) in &c.derivation_steps {
+        words.extend([gate, last]);
+    }
+    debug_assert_eq!(words.len(), len);
+    Some(words)
+}
+
+/// The block that holds `wire` and the wire's register there.
+fn import(blocks: &[Block], wire: Wire) -> (usize, usize) {
+    match wire {
+        Wire::Witness(i) => {
+            let i = i as usize;
+            let b = blocks.partition_point(|block| block.slots.end <= i);
+            (b, 1 + (i - blocks[b].slots.start))
+        }
+        Wire::Derived(i) => {
+            let i = i as usize;
+            let b = blocks.partition_point(|block| block.derived.end <= i);
+            (b, 1 + blocks[b].slots.len() + (i - blocks[b].derived.start))
+        }
+    }
 }
 
 impl Compiler {
@@ -280,12 +376,65 @@ impl Compiler {
             programs,
             blocks,
             end,
+            repeats,
+            retained,
+            #[cfg(test)]
+            recognized,
         } = self;
         let slots = from.bits..to.bits;
         let derived = from.derived..to.derived;
         let base = 1 + slots.len();
         if slots.len() >= PRODUCT as usize {
             return None;
+        }
+        let hidden_start = blocks
+            .last()
+            .map_or(0, |block| block.hidden_start + block.hidden_len);
+        // Most blocks of a circuit with repeated parts are an earlier block
+        // moved. Recognize one from its tables, before translating them.
+        let outline = outline(c, from, to, OUTLINES - *retained);
+        if let Some(&earlier) = outline.as_deref().and_then(|words| repeats.get(words)) {
+            let source = &blocks[earlier];
+            // A wire that the earlier block imports lies as far before this
+            // block as it lay before that one.
+            let imports = source
+                .imports
+                .iter()
+                .map(|&(owner, register)| {
+                    let owner = &blocks[owner];
+                    let wire = match register.checked_sub(1 + owner.slots.len()) {
+                        None => {
+                            let slot = owner.slots.start + register - 1;
+                            Wire::Witness((slot + slots.start - source.slots.start) as u32)
+                        }
+                        Some(index) => {
+                            let index = owner.derived.start + index;
+                            Wire::Derived((index + derived.start - source.derived.start) as u32)
+                        }
+                    };
+                    import(blocks, wire)
+                })
+                .collect();
+            let block = Block {
+                hidden_start,
+                hidden_len: 0,
+                layered: source.layered.clone(),
+                slots,
+                derived,
+                gate: from.gates,
+                product: from.products,
+                imports,
+                shape: source.shape.clone(),
+                gates: source.gates.clone(),
+                definitions: source.definitions.clone(),
+            };
+            blocks.push(block);
+            *end = to;
+            #[cfg(test)]
+            {
+                *recognized += 1;
+            }
+            return Some(());
         }
         let mut imports = Vec::new();
         let mut indices = HashMap::<_, _, FormBuild>::default();
@@ -309,18 +458,7 @@ impl Compiler {
                     }
                     _ => *indices.entry(wire).or_insert_with(|| {
                         let index = base + derived.len() + imports.len();
-                        imports.push(match wire {
-                            Wire::Witness(i) => {
-                                let i = i as usize;
-                                let b = blocks.partition_point(|block| block.slots.end <= i);
-                                (b, 1 + (i - blocks[b].slots.start))
-                            }
-                            Wire::Derived(i) => {
-                                let i = i as usize;
-                                let b = blocks.partition_point(|block| block.derived.end <= i);
-                                (b, 1 + blocks[b].slots.len() + (i - blocks[b].derived.start))
-                            }
-                        });
+                        imports.push(import(blocks, wire));
                         index
                     }),
                 };
@@ -465,9 +603,10 @@ impl Compiler {
             shapes.insert(shape.clone(), compiled.clone());
             (shape, compiled)
         };
-        let hidden_start = blocks
-            .last()
-            .map_or(0, |block| block.hidden_start + block.hidden_len);
+        if let Some(words) = outline {
+            *retained += words.len();
+            repeats.insert(words.into(), blocks.len());
+        }
         blocks.push(Block {
             hidden_start,
             hidden_len: compiled.hidden_len,
@@ -490,6 +629,78 @@ impl Compiler {
 mod tests {
     use super::*;
     use crate::binary_field::F128 as F;
+    use crate::{BinaryCircuitBuilder, BinaryWire};
+
+    /// Rounds of blocks that read the round before them. A round's blocks
+    /// repeat those of the round `period` before it. `room` is the space for
+    /// outlines, and none recognizes no block. Returns the compiled blocks
+    /// and how many of them were recognized as an earlier block moved.
+    fn chained_rounds(period: usize, room: usize) -> (String, usize) {
+        let mut b = BinaryCircuitBuilder::new();
+        b.blocks.retained = OUTLINES - room;
+        let mut state: Vec<_> = (0..5).map(|_| b.input().unwrap()).collect();
+        for round in 0..9 {
+            // Six gates precede each round, in two blocks that are split at
+            // a different gate each time. A round reads the third gate, so a
+            // repeated block finds the same wire in a different block.
+            b.projection_boundary();
+            let mut shared = None;
+            for gate in 0..6 {
+                let wire = b.assign(BinaryWire::constant(gate == 2), None).unwrap();
+                if gate == 2 {
+                    shared = Some(wire);
+                }
+                if gate == round % 5 {
+                    b.projection_boundary();
+                }
+            }
+            b.projection_boundary();
+            let key = b.input().unwrap().xor(&shared.unwrap()).unwrap();
+            for step in 0..40 {
+                let [x, y, z] = [0, 1, 2].map(|i| state[(step + i) % 5].clone());
+                let mixed = x.clone().xor(&y).unwrap().xor(&key).unwrap();
+                let named = b.derive(mixed).unwrap();
+                let flip = BinaryWire::constant((step + round % period).is_multiple_of(3));
+                let linear = z.xor(&flip).unwrap();
+                state[step % 5] = if step % 4 == 0 {
+                    b.assign(linear.xor(&named).unwrap(), None).unwrap()
+                } else {
+                    b.assign(linear, Some([named, y])).unwrap()
+                };
+                if step == 19 {
+                    b.projection_boundary();
+                }
+            }
+        }
+        let recognized = b.blocks.recognized;
+        let circuit = b.build().unwrap();
+        (
+            format!("{:?}", circuit.projection.unwrap().blocks),
+            recognized,
+        )
+    }
+
+    #[test]
+    fn a_moved_block_compiles_as_the_block_it_repeats() {
+        for period in [1, 2, 3] {
+            let (expected, none) = chained_rounds(period, 0);
+            assert_eq!(none, 0);
+            let (blocks, recognized) = chained_rounds(period, OUTLINES);
+            assert_eq!(blocks, expected, "period {period}");
+            // A round has two blocks. The second repeats that of the round
+            // `period` before. The first reads the round before it, and the
+            // first round reads the inputs instead, at other distances. The
+            // two blocks of six gates repeat after five rounds, and two
+            // short ones without the third gate repeat sooner.
+            let expected = (8 - period) + (9 - period) + 8 + 2;
+            assert_eq!(recognized, expected, "period {period}");
+        }
+        // With room for part of the outlines, the rest compile as before.
+        let (expected, _) = chained_rounds(1, 0);
+        let (blocks, recognized) = chained_rounds(1, 400);
+        assert_eq!(blocks, expected);
+        assert!((1..25).contains(&recognized));
+    }
 
     #[test]
     fn feedback_runs_match_individual_gates_on_both_sides() {
@@ -540,7 +751,6 @@ mod tests {
 
     // ---- Compiled shortcuts against a direct walk of the circuit ----
 
-    use crate::{BinaryCircuitBuilder, BinaryWire};
     use proptest::{
         prelude::Rng,
         test_runner::{RngAlgorithm, TestRng},

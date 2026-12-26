@@ -35,6 +35,11 @@ impl Span {
         Ok(Self(NonZeroU32::new(packed | flag).unwrap()))
     }
 
+    /// The encoding, which two spans share only if they are the same span.
+    pub(super) fn word(self) -> u32 {
+        self.0.get()
+    }
+
     pub(super) fn constant(self) -> bool {
         self.0.get() & Self::CONSTANT != 0
     }
