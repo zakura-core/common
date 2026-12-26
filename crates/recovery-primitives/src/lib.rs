@@ -1,0 +1,97 @@
+//! Recovery tree primitives for Sapling, Orchard and Ironwood.
+//!
+//! An indexer appends leaves in chain order to a [RecoveryFrontier]. A reader checks
+//! a [SectionRootsFile] against an independently trusted [TreeState] before using its roots.
+//! Neither checking a frontier nor checking a file authenticates the block or the network.
+#![forbid(unsafe_code)]
+
+pub mod encoding;
+mod file;
+mod frontier;
+mod hash;
+mod sections;
+
+pub use encoding::EncodingError;
+pub use file::{
+    CheckError, FileError, PoolSectionRoots, SectionRootsFile, TreeState, encode_section_roots,
+};
+pub use frontier::RecoveryFrontier;
+pub use hash::{BlockHash, Leaf, LeafLengthError, NodeHash, Pool, PoolMismatch, Rows, parent_hash};
+pub use sections::{
+    SectionLevel, SectionLevelError, SectionListError, SectionRoot, validate_sections,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resumed_tree_and_partial_section_match_independent_roots() {
+        // Five-note cases from wallet-libraries' independent Python vectors.
+        let level = SectionLevel::new(2).unwrap();
+        for (pool, expected) in [
+            (
+                Pool::Sapling,
+                [
+                    0xb9, 0x6c, 0xb6, 0x38, 0x92, 0x13, 0x99, 0x1b, 0x79, 0x6e, 0xc9, 0xda, 0x97,
+                    0xf8, 0x7f, 0x96, 0x1c, 0x7b, 0xc8, 0x49, 0xe8, 0x68, 0xc0, 0xdc, 0x96, 0x57,
+                    0x60, 0x5a, 0xa7, 0x1f, 0xaf, 0x6d,
+                ],
+            ),
+            (
+                Pool::Orchard,
+                [
+                    0x2d, 0xa5, 0xee, 0x69, 0x0f, 0x53, 0xca, 0x5d, 0xc1, 0x99, 0x5c, 0x7d, 0x28,
+                    0xab, 0xd0, 0xa4, 0x9c, 0x79, 0x2a, 0xcd, 0xd5, 0xc5, 0x32, 0xec, 0x82, 0x1d,
+                    0x50, 0x08, 0x81, 0xd3, 0xbd, 0xa5,
+                ],
+            ),
+            (
+                Pool::Ironwood,
+                [
+                    0x3c, 0x3c, 0xc9, 0xc9, 0x08, 0xe1, 0xd9, 0x60, 0x9c, 0x63, 0x42, 0xef, 0x2b,
+                    0x62, 0xc8, 0x03, 0xc8, 0xb7, 0x88, 0xdd, 0x38, 0xdb, 0xa5, 0x06, 0x63, 0x41,
+                    0x47, 0x29, 0x1b, 0x74, 0x3e, 0x98,
+                ],
+            ),
+        ] {
+            let mut tree = RecoveryFrontier::new(pool);
+            let mut sections = Vec::new();
+            for position in 0u32..5 {
+                let bytes = position.to_le_bytes().repeat(pool.leaf_len() / 4);
+                let leaf = Leaf::from_bytes(pool, &bytes).unwrap();
+                assert_eq!(tree.append(&leaf), Some(position));
+                tree = RecoveryFrontier::from_bytes(pool, &tree.to_bytes()).unwrap();
+                if position >= 3 {
+                    sections.push(SectionRoot {
+                        root: tree.section_root(level).unwrap(),
+                        end_height: position + 1,
+                    });
+                }
+            }
+            assert_eq!(tree.root(), Some(expected));
+            let state = TreeState {
+                height: 5,
+                block_hash: [3; 32],
+                notes: 5,
+                root: expected,
+            };
+            let entry = PoolSectionRoots {
+                pool,
+                tree: state,
+                sections,
+            };
+            let mut bytes =
+                encode_section_roots("Regtest", level, std::slice::from_ref(&entry)).unwrap();
+            let file = SectionRootsFile::parse(&bytes, "Regtest", level).unwrap();
+            assert_eq!(file.check(pool, &state).unwrap(), entry.sections);
+            let last_root = bytes.len() - 36;
+            bytes[last_root] ^= 1;
+            let changed = SectionRootsFile::parse(&bytes, "Regtest", level).unwrap();
+            assert_eq!(
+                changed.check(pool, &state),
+                Err(CheckError::SectionsDoNotMatchRoot)
+            );
+        }
+    }
+}

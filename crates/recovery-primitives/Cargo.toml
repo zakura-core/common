@@ -1,0 +1,13 @@
+[package]
+name = "zakura-recovery-primitives"
+version = "0.1.0"
+description = "Recovery tree hashes, frontiers and section files for Sapling, Orchard and Ironwood"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+blake2s_simd = { version = "1", default-features = false }
+thiserror = "2"
