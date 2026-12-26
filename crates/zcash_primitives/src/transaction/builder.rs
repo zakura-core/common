@@ -2046,8 +2046,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// Returns [`Error::PqPairUndefined`] if the coin's format and scheme pair is not
     /// defined at the target height. Returns [`Error::PqInputKeyMismatch`] if the coin
-    /// does not commit to the key's single-key script under its parameter set, or if `public_key` is not that
-    /// parameter set's public-key length. Returns
+    /// does not commit to the key's single-key script under its parameter set, or if
+    /// `public_key` is not that parameter set's public-key length. Returns
     /// [`Error::PqInputNullPrevout`] and [`Error::PqInputDuplicatePrevout`] as
     /// [`Self::add_transparent_pq_input`] does.
     pub fn add_transparent_pq_input_external<FE>(
