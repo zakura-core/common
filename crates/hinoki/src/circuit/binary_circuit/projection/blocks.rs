@@ -136,6 +136,17 @@ pub(super) fn push_step(
     Some(())
 }
 
+/// The first word of a gate's step, as `push_step` writes it: the length of
+/// the gate's form and whether it has factors. `None` as in `push_step`.
+pub(super) fn gate_header(len: u32, product: bool) -> Option<u32> {
+    (len < 1 << (u32::BITS - FLAGS)).then_some(len << FLAGS | if product { PRODUCT } else { 0 })
+}
+
+/// The length of the form of a gate's step and whether it has factors.
+pub(super) fn gate_header_parts(header: u32) -> (u32, bool) {
+    (header >> FLAGS, header & PRODUCT != 0)
+}
+
 impl Shape {
     /// A shape from its register counts and the steps `push_step` wrote.
     pub(super) fn new([slots, derived, imports]: [usize; 3], code: &[u32]) -> Self {
