@@ -1028,22 +1028,36 @@ impl BinaryCircuit {
         #[cfg(feature = "std")]
         if let Some(plan) = self.projection.as_ref() {
             plan.absorb_alignment(hash);
+            if plan.block_digest {
+                hash.update(b"hinoki-block-shapes-v1");
+                plan.absorb_shapes(hash);
+            }
         }
+        // With a digest by blocks, the shapes above hold every gate, derived
+        // wire and temporary product, and only their counts follow.
+        #[cfg(feature = "std")]
+        let listed = !(self.projection.as_ref()).is_some_and(|plan| plan.block_digest);
+        #[cfg(not(feature = "std"))]
+        let listed = true;
         let temporaries = self.temporary_count();
         if temporaries != 0 {
             hash.update(b"layered-products-v4");
             hash.update(&(temporaries as u64).to_le_bytes());
-            let mut section = ChunkedSection::new(hash);
-            self.absorb_temporaries(&mut section);
-            section.finish();
+            if listed {
+                let mut section = ChunkedSection::new(hash);
+                self.absorb_temporaries(&mut section);
+                section.finish();
+            }
         }
         let derived = self.derived_count();
         if derived != 0 {
             hash.update(b"bitz-binary-circuit-v8");
             hash.update(&(derived as u64).to_le_bytes());
-            let mut section = ChunkedSection::new(hash);
-            self.absorb_derived(&mut section);
-            section.finish();
+            if listed {
+                let mut section = ChunkedSection::new(hash);
+                self.absorb_derived(&mut section);
+                section.finish();
+            }
         } else {
             hash.update(b"bitz-binary-circuit-v7");
         }
@@ -1053,9 +1067,11 @@ impl BinaryCircuit {
             hash.update(&slot.to_le_bytes());
         }
         hash.update(&(self.gate_count() as u64).to_le_bytes());
-        let mut section = ChunkedSection::new(hash);
-        self.absorb_gates(&mut section);
-        section.finish();
+        if listed {
+            let mut section = ChunkedSection::new(hash);
+            self.absorb_gates(&mut section);
+            section.finish();
+        }
         if !self.additions.is_empty() {
             hash.update(b"bitz-word-additions-v1");
             hash.update(&(self.additions.len() as u64).to_le_bytes());
@@ -1258,6 +1274,7 @@ pub struct BinaryCircuitBuilder {
     nested: bool,
     alignment: Alignment,
     fold_constants: bool,
+    block_digest: bool,
     compression_blocks: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
@@ -1305,6 +1322,26 @@ impl BinaryCircuitBuilder {
     /// [`Self::with_aligned_projection`].
     pub fn require_aligned_projection(mut self) -> Self {
         self.alignment = Alignment::Required;
+        self
+    }
+
+    /// Hash the circuit into the key digest by its blocks.
+    ///
+    /// The digest of a key is a hash over every gate of its binary circuit,
+    /// and takes most of the time to build a large key. With this option the
+    /// digest holds each distinct block of the circuit once, and for every
+    /// block which one it is, where it starts and what it imports. That
+    /// fixes the same gates in far fewer bytes when blocks repeat, as the
+    /// rounds of a hash do.
+    ///
+    /// The digest then depends on where the blocks end. A circuit built with
+    /// other calls to [`Self::projection_boundary`], or with none, has
+    /// another digest, where without this option the boundaries leave the
+    /// digest as it is. So every party has to build the circuit with the
+    /// same boundaries. The option has no effect on a circuit with temporary
+    /// products outside an aligned layout, which is not held as blocks.
+    pub fn with_block_digest(mut self) -> Self {
+        self.block_digest = true;
         self
     }
 
@@ -1746,7 +1783,8 @@ impl BinaryCircuitBuilder {
     /// finished. The plan caches the routing and one schedule per batch width
     /// used, up to eight. Concurrent proofs and verifications share this
     /// metadata. Each has its own weights.
-    /// Boundaries affect the digest and proof only when alignment forms a group.
+    /// Boundaries affect the digest and proof only when alignment forms a
+    /// group, or with [`Self::with_block_digest`].
     /// Without any calls the verifier retains its ordinary forward evaluation.
     /// A block of 2^31 wires or more makes [`Self::build`] return an error.
     pub fn projection_boundary(&mut self) {
@@ -1791,6 +1829,7 @@ impl BinaryCircuitBuilder {
             .flatten();
         self.end_block()?;
         let mut plan = self.blocks.finish();
+        plan.block_digest = self.block_digest;
         if self.alignment != Alignment::Off && !self.nested {
             plan.align();
             #[cfg(feature = "parallel-projection")]
@@ -2251,6 +2290,93 @@ mod tests {
         assert_ne!(kept_as_blocks.0, digest(true, true).0);
         // A gate with its derived wire took 74 bytes with eight-byte counts.
         assert!(kept_as_blocks.1 < 200 * 40, "{}", kept_as_blocks.1);
+    }
+
+    #[test]
+    fn the_digest_of_repeated_blocks_tells_their_circuits_apart() {
+        // Nine blocks of the same gates. Each reads an output of an earlier
+        // block. A variant changes one thing: a constant in one block, which
+        // block a block reads, which output it reads, a temporary product in
+        // one block, the number of blocks, or a temporary product in every
+        // block, at one of two gates.
+        let digest = |by_blocks: bool, variant: usize| {
+            let mut b = BinaryCircuitBuilder::new().with_aligned_projection();
+            if by_blocks {
+                b = b.with_block_digest();
+            }
+            let y = b.input().unwrap();
+            let mut outputs = vec![vec![b.input().unwrap(), b.input().unwrap()]];
+            b.projection_boundary();
+            let blocks = if variant == 5 { 10 } else { 9 };
+            for block in 0..blocks {
+                let from = if variant == 2 && block == 4 { 2 } else { block };
+                let which = usize::from(variant == 3 && block == 3);
+                let mut x = outputs[from][which].clone();
+                let mut made = Vec::new();
+                for i in 0..70 {
+                    let flip = variant == 1 && block == 2 && i == 41;
+                    let bit = BinaryWire::constant((i % 3 == 0) ^ flip);
+                    let sum = x.clone().xor(&y).unwrap().xor(&bit).unwrap();
+                    let temporary = match variant {
+                        4 => block == 5 && i == 7,
+                        6 => i == 7,
+                        7 => i == 8,
+                        _ => false,
+                    };
+                    let left = if temporary {
+                        b.transient(sum, [x.clone(), y.clone()]).unwrap()
+                    } else {
+                        b.derive(sum).unwrap()
+                    };
+                    x = b.assign(x, Some([left, y.clone()])).unwrap();
+                    made.push(x.clone());
+                }
+                outputs.push(vec![made[69].clone(), made[30].clone()]);
+                b.projection_boundary();
+            }
+            let mut hash = blake2s_simd::State::new();
+            b.build().unwrap().absorb(&mut hash);
+            hash.finalize()
+        };
+        let [listed, by_blocks] =
+            [false, true].map(|by| (0..8).map(|v| digest(by, v)).collect::<Vec<_>>());
+        for a in 0..8 {
+            assert_eq!(by_blocks[a], digest(true, a));
+            // With a temporary product in every block no aligned layout
+            // forms. The circuit is then not held as blocks, and the option
+            // has no effect.
+            assert_eq!(by_blocks[a] == listed[a], a >= 6, "variant {a}");
+            for b in 0..a {
+                assert_ne!(listed[a], listed[b], "variants {a} and {b}");
+                assert_ne!(by_blocks[a], by_blocks[b], "variants {a} and {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_digest_by_blocks_depends_on_where_the_blocks_end() {
+        // The same gates in blocks of `every` gates.
+        let digest = |by_blocks: bool, every: usize| {
+            let mut b = BinaryCircuitBuilder::new();
+            if by_blocks {
+                b = b.with_block_digest();
+            }
+            let mut x = b.input().unwrap();
+            let y = b.input().unwrap();
+            for i in 0..120 {
+                let sum = b.derive(x.clone().xor(&y).unwrap()).unwrap();
+                x = b.assign(x, Some([sum, y.clone()])).unwrap();
+                if i % every == every - 1 {
+                    b.projection_boundary();
+                }
+            }
+            let mut hash = blake2s_simd::State::new();
+            b.build().unwrap().absorb(&mut hash);
+            hash.finalize()
+        };
+        assert_eq!(digest(false, 30), digest(false, 40));
+        assert_ne!(digest(true, 30), digest(true, 40));
+        assert_eq!(digest(true, 30), digest(true, 30));
     }
 
     #[test]
