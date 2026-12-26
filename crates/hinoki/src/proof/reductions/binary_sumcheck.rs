@@ -193,11 +193,7 @@ fn project_layers<'a>(
             bindings,
             target,
         )?;
-        let mut claim = if operands.is_some() {
-            binary.into_dense(shape, columns, target)?
-        } else {
-            SumClaimGf::deferred(binary, target)
-        };
+        let mut claim = SumClaimGf::deferred(binary, target);
         claim.mask_weights = mask_weights;
         return Some(claim);
     }
@@ -583,8 +579,8 @@ impl ProductTables {
     }
 }
 
-/// Dense coefficients belong to the prover. The verifier either evaluates
-/// the circuit at the terminal point or holds a rescaled projection.
+/// A prepared projection can supply the prover's folded columns or be
+/// evaluated at the verifier's terminal point.
 enum BinaryProjection<'a> {
     Forward(BinaryEvaluation<'a>),
     #[cfg(feature = "std")]
@@ -710,39 +706,105 @@ fn fold_columns(sums: &mut [ProductSum], columns: &[Gf]) -> Gf {
 
 #[cfg(feature = "std")]
 impl<'a> BinaryWeights<'a> {
-    /// Write a prepared projection out as the prover's dense claim. `target`
-    /// already holds the constants.
-    fn into_dense(
-        self,
-        shape: &Shape,
-        columns: core::ops::Range<usize>,
-        target: Gf,
-    ) -> Option<SumClaimGf<'a>> {
-        let BinaryProjection::Prepared { slots, inverse } = self.projection else {
+    /// Supply disjoint columns of the prepared projection. Low row
+    /// coordinates can be bound before writing their destination.
+    pub(crate) fn with_columns<T>(
+        &self,
+        shape: Shape,
+        low: &[Gf],
+        consume: impl FnOnce(core::ops::Range<usize>, Gf, &(dyn Fn(usize, &mut [Gf]) + Sync)) -> T,
+    ) -> Option<T> {
+        let BinaryProjection::Prepared { slots, inverse } = &self.projection else {
             return None;
         };
-        let mut dense = Projection::new(shape, columns.clone());
+        let bindings = self.layout.bindings.as_ref();
+        let placement = bindings.map(|b| b.placement);
+        let columns = projection_columns(self.layout.start, slots.len(), &shape, placement)?;
+        if columns.is_empty() {
+            return None;
+        }
+        let rows = shape.rows();
+        let fold = low.len();
+        let index = |bit: usize| (bit / rows - columns.start, bit % rows);
+        let address = |slot| placement.map_or(self.layout.start + slot, |p| p.address(slot));
+
+        let mut fragments = vec![vec![]; columns.len()];
         self.layout
-            .for_each_run(slots.len(), slots.ordered(), |bit, run| {
-                dense.copy_run(bit, run)
+            .for_each_run(slots.len(), slots.ordered(), |mut bit, mut run| {
+                while !run.is_empty() {
+                    let (column, row) = index(bit);
+                    let n = run.len().min(rows - row);
+                    fragments[column].push((row, &run[..n]));
+                    bit += n;
+                    run = &run[n..];
+                }
             });
-        if let Some(bindings) = &self.layout.bindings {
-            let first = dense.first_bit;
-            slots.write_shared(&mut dense.rows, |slot| {
-                bindings.placement.address(slot) - first
-            });
-        }
-        drop(slots);
-        let rows: Vec<_> = dense.rows.iter_mut().collect();
-        rows.into_par_iter().for_each(|row| {
-            for weight in row {
-                *weight *= inverse;
+        let mut additions = vec![vec![]; columns.len()];
+        let mut add = |bit, weight| {
+            let (column, row) = index(bit);
+            let weight = if fold == 1 {
+                weight
+            } else {
+                weight * low[row % fold]
+            };
+            additions[column].push((row / fold, weight));
+        };
+        slots.for_each_shared_update(&address, &mut add);
+        if let Some(bindings) = bindings {
+            if *inverse == Gf::ONE {
+                bindings.apply(add);
+            } else {
+                let scale = inverse.inverse();
+                bindings.apply(|bit, weight| add(bit, weight * scale));
             }
-        });
-        if let Some(bindings) = &self.layout.bindings {
-            bindings.apply(|bit, weight| dense.add_bit(bit, weight));
         }
-        dense.into_claim(shape, columns, target)
+
+        let scale = self.scale * *inverse;
+        let with_columns = |write_shared: &(dyn Fn(usize, &mut [Gf]) + Sync)| {
+            consume(columns.clone(), scale, &|column, out| {
+                out.fill(Gf::ZERO);
+                write_shared(column, out);
+                for &(row, run) in &fragments[column - columns.start] {
+                    if fold == 1 {
+                        out[row..row + run.len()].copy_from_slice(run);
+                    } else {
+                        let mut offset = row;
+                        let mut run = run;
+                        while !run.is_empty() {
+                            let lane = offset % fold;
+                            let n = run.len().min(fold - lane);
+                            let mut sum = ProductSum::default();
+                            sum.add_pairs(&run[..n], &low[lane..lane + n]);
+                            out[offset / fold] += sum.sum();
+                            offset += n;
+                            run = &run[n..];
+                        }
+                    }
+                }
+                for &(index, weight) in &additions[column - columns.start] {
+                    out[index] += weight;
+                }
+            })
+        };
+        // The first pass accounts for shared slots in factored form. The
+        // column writer only needs to expand them after the early rounds.
+        Some(if fold == 1 {
+            with_columns(&|_, _| {})
+        } else {
+            slots.with_shared_column_writer(low, &address, with_columns)
+        })
+    }
+
+    /// Sum the factored shared projection by witness-byte pattern.
+    pub(crate) fn shared_patterns(
+        &self,
+        witness: &(impl Fn(usize) -> u8 + Sync),
+    ) -> Option<Vec<[Gf; u8::BITS as usize]>> {
+        let BinaryProjection::Prepared { slots, .. } = &self.projection else {
+            return None;
+        };
+        let placement = self.layout.bindings.as_ref()?.placement;
+        slots.byte_patterns(&|slot| placement.address(slot), witness)
     }
 }
 
@@ -1645,10 +1707,6 @@ fn project<'a>(
         if let Some(bindings) = &binary.layout.bindings {
             target += bindings.apply(|_, _| {});
         }
-        #[cfg(feature = "std")]
-        if !verifier {
-            return binary.into_dense(shape, columns, target);
-        }
         return Some(SumClaimGf::deferred(binary, target));
     }
 
@@ -2092,6 +2150,152 @@ mod tests {
     fn packs_grouped_slots(binary: BinaryCircuit, rows: usize) -> Result<bool, String> {
         let relation = compile_blocks(binary, Some(rows))?;
         Ok(relation.separated_binary.unwrap().order.is_some())
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    fn projection_with_tail(blocks: usize, depth: usize, linked: bool) -> BinaryCircuit {
+        use crate::BinaryWire;
+        let mut b = BinaryCircuitBuilder::new().require_aligned_projection();
+        let mut x = b.input().unwrap();
+        let y = b.input().unwrap();
+        b.projection_boundary();
+        for _ in 0..blocks {
+            for _ in 0..65 {
+                let left = x.clone().xor(&BinaryWire::constant(true)).unwrap();
+                x = b.assign(x, Some([left, y.clone()])).unwrap();
+            }
+            b.projection_boundary();
+        }
+        // Two chains in the same final block. A single reference to the
+        // preceding chain must prevent the split.
+        let mut link = BinaryWire::constant(false);
+        for chain in 0..2 {
+            let mut a = b.input().unwrap();
+            let c = b.input().unwrap();
+            for step in 0..depth + chain {
+                let d = b
+                    .derive(
+                        a.clone()
+                            .xor(&c)
+                            .unwrap()
+                            .xor(&BinaryWire::constant(step % 3 == 0))
+                            .unwrap(),
+                    )
+                    .unwrap();
+                let left = if step == 0 { d.xor(&link).unwrap() } else { d };
+                a = b.assign(a, Some([left, c.clone()])).unwrap();
+            }
+            if linked {
+                link = a;
+            }
+        }
+        b.build().unwrap()
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    fn with_workers<T: Send>(workers: usize, run: impl FnOnce() -> T + Send) -> T {
+        maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(run)
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    #[test]
+    fn only_independent_chains_use_the_parallel_schedule() {
+        let check = |workers, linked, expected| {
+            let circuit = projection_with_tail(8, 2048, linked);
+            let plan = circuit.projection.as_ref().unwrap();
+            with_workers(workers, || {
+                assert_eq!(plan.use_parallel_projection(), expected)
+            });
+        };
+        check(1, false, false);
+        check(2, true, false);
+        check(2, false, true);
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    proptest::proptest! {
+        #[test]
+        fn aligned_coefficients_match_the_original_gates(
+            blocks in 8usize..26,
+            depth in 2047usize..2112,
+            point in proptest::array::uniform16(proptest::num::u128::ANY),
+            scale in proptest::num::u128::ANY,
+        ) {
+            check_projection(blocks, depth, point.map(Gf::from_bits), Gf::from_bits(scale));
+        }
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    fn check_projection(blocks: usize, depth: usize, point: [Gf; 16], scale: Gf) {
+        let circuit = projection_with_tail(blocks, depth, false);
+        let plan = circuit.projection.as_ref().unwrap();
+        // Walk the original gates in tables, without reading the compiled plan.
+        let original = circuit.expand();
+        let [g, l, _] = plan.permutations();
+        let gates = GateWeights::factored(&point[..arity(g.len())]);
+        let order = plan.slot_order(256, 0, |_| true).unwrap();
+        for eta in [Gf::ZERO, Gf::ONE, scale] {
+            let mut products = GateWeights::factored(&point[16 - arity(l.len())..]);
+            for x in &mut products.hi {
+                *x *= eta;
+            }
+            let mut direct = vec![Gf::ZERO; original.bits];
+            let mut derived = vec![Gf::ZERO; original.derived.len()];
+            let mut constant = Gf::ZERO;
+            let mut product = 0;
+            for (i, (gate, factors)) in original.gates_with_products().enumerate() {
+                let x = gates.at(g[i] as usize);
+                direct[gate.output as usize] += x;
+                constant += accumulate(&original, &mut direct, &mut derived, &gate.linear, x);
+                if let Some([left, right]) = factors {
+                    let y = products.at(l[product] as usize);
+                    product += 1;
+                    constant += accumulate(&original, &mut direct, &mut derived, left, y);
+                    constant += accumulate(&original, &mut direct, &mut derived, right, y * x);
+                }
+            }
+            for (i, form) in original.derived.iter().enumerate().rev() {
+                let x = derived[i];
+                constant += accumulate(&original, &mut direct, &mut derived, form, x);
+            }
+            let expected = order.reorder(&direct);
+            let rows = eq_table(&point[..8]);
+            let cols = eq_table(&point[8..]);
+            let mut total = Gf::ZERO;
+            for (i, &x) in expected[..order.prefix].iter().enumerate() {
+                total += x * rows[i % rows.len()] * cols[i / rows.len()];
+            }
+            // One worker takes the serial path. The others run the pieces.
+            for workers in [1, 2, 5] {
+                with_workers(workers, || {
+                    assert_eq!(plan.use_parallel_projection(), workers > 1);
+                    let project = |order| {
+                        plan.aligned_project(
+                            (&gates.lo, &gates.hi),
+                            (&products.lo, &products.hi),
+                            order,
+                        )
+                        .unwrap()
+                    };
+                    let (dense, c) = project(None);
+                    assert_eq!(c, constant);
+                    assert!(dense.ordered().flatten().eq(direct.iter()));
+                    let (packed, c) = project(Some(&order));
+                    assert_eq!(c, constant);
+                    assert!(
+                        packed
+                            .ordered()
+                            .flatten()
+                            .eq(expected[order.prefix..].iter())
+                    );
+                    assert_eq!(packed.shared_value(&rows, &cols, |i| order.index(i)), total);
+                });
+            }
+        }
     }
 
     #[test]

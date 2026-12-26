@@ -26,12 +26,42 @@ impl ProjectedSlots<'_> {
             .map_or(F::ZERO, |s| s.evaluate(self.plan, rows, columns, address))
     }
 
-    /// Add the weights that [`Self::ordered`] leaves out to the packed
-    /// `columns`, where `address` counts from the first of them.
-    pub(crate) fn write_shared(&self, columns: &mut [Vec<F>], address: impl Fn(usize) -> usize) {
+    /// Visit prepared shared-slot corrections by packed address.
+    pub(crate) fn for_each_shared_update(
+        &self,
+        address: &impl Fn(usize) -> usize,
+        visit: impl FnMut(usize, F),
+    ) {
         if let Some(shared) = &self.shared {
-            shared.write(self.plan, columns, address);
+            shared.for_each_update(self.plan, address, visit);
         }
+    }
+
+    /// Supply shared weights a column at a time, optionally folded.
+    pub(crate) fn with_shared_column_writer<T>(
+        &self,
+        low: &[F],
+        address: &impl Fn(usize) -> usize,
+        use_writer: impl FnOnce(&(dyn Fn(usize, &mut [F]) + Sync)) -> T,
+    ) -> T {
+        if let Some(shared) = &self.shared {
+            shared.with_column_writer(self.plan, low, address, use_writer)
+        } else {
+            use_writer(&|_, _| {})
+        }
+    }
+
+    /// Sum shared slot weights by the witness byte that they multiply.
+    pub(crate) fn byte_patterns(
+        &self,
+        address: &impl Fn(usize) -> usize,
+        witness: &(impl Fn(usize) -> u8 + Sync),
+    ) -> Option<Vec<[F; u8::BITS as usize]>> {
+        Some(
+            self.shared
+                .as_ref()?
+                .byte_patterns(self.plan, address, witness),
+        )
     }
 
     pub(crate) fn len(&self) -> usize {
