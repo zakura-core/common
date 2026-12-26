@@ -103,7 +103,11 @@ enum Wires {
 
 #[cfg(feature = "std")]
 impl Wires {
-    const INLINE: usize = 6;
+    // A longer list makes every copy of a wire larger, and a shorter one
+    // sends more forms to the heap. Four was the fastest to build the
+    // Recovery, payment and key switch keys on an M4, and within one
+    // percent of the fastest on an EPYC.
+    const INLINE: usize = 4;
 
     fn as_slice(&self) -> &[Wire] {
         match self {
