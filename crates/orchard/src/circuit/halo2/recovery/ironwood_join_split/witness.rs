@@ -6,13 +6,13 @@ use core::fmt;
 use rand::CryptoRng;
 
 use super::{
-    InputNote, Instance, OutputNote, SIGHASH_BYTES,
+    InputNote, Instance, JoinSplitRecoveryWitnessError, OutputNote, SIGHASH_BYTES,
     tree::{LegacyLeaf, RecoveryAnchor, RecoveryPath},
 };
 use crate::{
     Address, NoteVersion,
     backend::{group::Curve, halo2_proofs::circuit::Value},
-    hardware_wallet::JoinSplitNotes,
+    hardware_wallet::{InputError, JoinSplitInputs, JoinSplitNotes},
     keys::{Diversifier, FullViewingKey, Scope},
     note::{ExtractedNoteCommitment, Note, Nullifier, Rho},
     value::{NoteValue, ValueSum},
@@ -45,21 +45,39 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
         anchor: RecoveryAnchor,
         inputs: [(Note, RecoveryPath); N],
         outputs: [(Address, NoteValue); M],
-        mut rng: impl CryptoRng,
+        rng: impl CryptoRng,
     ) -> Result<Self, String> {
-        for (note, path) in &inputs {
-            let is_dummy = note.value() == NoteValue::ZERO;
+        Self::build(fvk, anchor, inputs, outputs, rng, |_| Ok(()))
+            .map_err(|error| alloc::format!("{error}"))
+    }
+
+    /// Recovery rejects repeated spends before drawing any output randomness.
+    /// Payment checks them when proving.
+    pub(super) fn build(
+        fvk: FullViewingKey,
+        anchor: RecoveryAnchor,
+        inputs: [(Note, RecoveryPath); N],
+        outputs: [(Address, NoteValue); M],
+        rng: impl CryptoRng,
+        check: impl FnOnce(&JoinSplitInputs<N>) -> Result<(), JoinSplitRecoveryWitnessError>,
+    ) -> Result<Self, JoinSplitRecoveryWitnessError> {
+        use JoinSplitRecoveryWitnessError as Error;
+        let spent = inputs.each_ref().map(|(note, _)| *note);
+        let checked = JoinSplitInputs::new(&fvk, spent).map_err(|error| match error {
+            InputError::NotIronwood(index) => Error::NotIronwood(index),
+            InputError::NotOwned(index) => Error::NotOwned(index),
+        })?;
+        for (index, (note, path)) in inputs.iter().enumerate() {
             if path.leaf != LegacyLeaf::from(note).encoded()
-                || !(is_dummy || path.native_root() == Some(anchor.root))
+                || (note.value() != NoteValue::ZERO && path.root() != anchor)
             {
-                return Err("an input path does not open to its note and the anchor".into());
+                return Err(Error::WrongAnchor(index));
             }
         }
-        let spent = inputs.each_ref().map(|(note, _)| *note);
-        let notes = JoinSplitNotes::build(&fvk, spent, |index, rho| {
-            let (recipient, value) = outputs[index];
-            Ok(Note::new(recipient, value, rho, NoteVersion::V3, &mut rng))
-        })?;
+        check(&checked)?;
+        let notes = checked
+            .spend(outputs, rng)
+            .map_err(|_| Error::ValueBalance)?;
         Ok(Self {
             fvk,
             notes,

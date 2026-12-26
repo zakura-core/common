@@ -16,6 +16,8 @@ pub mod device;
 mod join_split;
 
 pub use join_split::JoinSplitNotes;
+#[cfg(feature = "recovery-circuit")]
+pub(crate) use join_split::{InputError, JoinSplitInputs};
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
