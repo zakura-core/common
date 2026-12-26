@@ -1077,6 +1077,18 @@ jobs:
           -p zakura-hinoki
           --target ${{ matrix.target }}
           ${{ matrix.features }}
+      - name: Test BLAKE2Xs batches
+        if: matrix.name == 'Merkle batches'
+        env:
+          RUSTFLAGS: -C target-feature=+avx2
+        run: |
+          args=()
+          if ! grep -qw avx2 /proc/cpuinfo; then
+            echo "::warning::Runner lacks AVX2. Compile the batch tests without running them."
+            args+=(--no-run)
+          fi
+          cargo +1.97.0 test --release -p zakura-hinoki --features xof-batches \
+            --target x86_64-unknown-linux-gnu "${args[@]}"
 
   hinoki-build:
     name: hinoki / Build ${{ matrix.target }}
