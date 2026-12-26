@@ -21,7 +21,10 @@ use ff::{Field, PrimeField};
 use halo2_proofs::plonk::backend::Assembled;
 use pasta_curves::pallas::Base as Fp;
 
-use crate::{BinaryCircuit, InstanceShape, circuit::binary_circuit::Operands};
+use crate::{
+    BinaryCircuit, InstanceShape,
+    circuit::binary_circuit::{FormBuild, Operands},
+};
 
 use super::layout::{self, Atom, Cell, Expr, Layout};
 #[cfg(test)]
@@ -641,7 +644,8 @@ struct Compiler {
     sources: Vec<Option<Var>>,
     views: BTreeMap<usize, Var>,
     materialized: BTreeMap<Vec<u8>, Var>,
-    coefficient_indices: HashMap<<Fp as PrimeField>::Repr, Coefficient>,
+    // The keys are the compiler's own coefficients, so a plain hash serves.
+    coefficient_indices: HashMap<<Fp as PrimeField>::Repr, Coefficient, FormBuild>,
     // The first slot each step sets, to check that the steps run in slot order.
     step_slots: Vec<Var>,
     // The degree of each product, until `order_products` groups them by it.
@@ -754,7 +758,7 @@ impl Relation {
             sources: vec![None; layout.widths.len()],
             views: BTreeMap::new(),
             materialized: BTreeMap::new(),
-            coefficient_indices: HashMap::new(),
+            coefficient_indices: HashMap::default(),
             step_slots: Vec::new(),
             product_degrees: Vec::new(),
             packed_public: layout.narrowed_public,
@@ -1915,7 +1919,7 @@ mod tests {
             sources: vec![None; relation.advice_len],
             views: BTreeMap::new(),
             materialized: BTreeMap::new(),
-            coefficient_indices: HashMap::new(),
+            coefficient_indices: HashMap::default(),
             step_slots: Vec::new(),
             product_degrees: Vec::new(),
             packed_public: Vec::new(),
