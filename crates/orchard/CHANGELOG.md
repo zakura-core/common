@@ -10,11 +10,6 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
-### Changed
-
-- Use SIMD for bucket updates in 5×5 Ironwood payment proofs on Linux
-  x86-64 CPUs with AVX-512F and AVX2.
-
 ## [8.0.0-alpha.7] - 2026-12-26
 
 ### Added

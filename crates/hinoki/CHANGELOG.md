@@ -10,12 +10,6 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
-### Added
-
-- `HinokiKey::prove_circuit_with_binary_wide_buckets` opts into a SIMD
-  bucket update for prepared binary projections on Linux x86-64 CPUs with
-  AVX-512F and AVX2. It uses the same keys and proof encoding.
-
 ## [0.3.0] - 2026-12-26
 
 ### Added
