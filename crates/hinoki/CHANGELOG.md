@@ -12,9 +12,11 @@ internal implementation details are not tracked here.
 
 ### Changed
 
-- Reduced proving time and peak heap usage for circuits with a prepared
-  binary projection by folding the first three ring-switch rounds before
-  materializing the binary weight columns.
+- Reduced peak proving heap for circuits with a prepared binary projection
+  by folding the first three ring-switch rounds before allocating the
+  binary weight columns. In the 5×5 Ironwood payment benchmark, peak heap
+  fell by 53 MiB on both hosts and proving time fell by 18% on Linux and
+  5% on macOS ([#1084](https://github.com/zakura-core/common/pull/1084)).
 
 ## [0.2.1] - 2026-12-25
 
