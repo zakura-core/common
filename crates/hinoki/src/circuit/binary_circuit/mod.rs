@@ -1024,7 +1024,7 @@ impl BinaryCircuit {
 /// A multiply-and-fold hash for the builder's own tables, whose keys are wire
 /// lists that the builder made itself. Each word is mixed in one multiplication.
 #[derive(Clone, Copy, Debug, Default)]
-struct FormHasher(u64);
+pub(crate) struct FormHasher(u64);
 
 impl core::hash::Hasher for FormHasher {
     #[inline]
@@ -1063,7 +1063,7 @@ impl core::hash::Hasher for FormHasher {
     }
 }
 
-type FormBuild = core::hash::BuildHasherDefault<FormHasher>;
+pub(crate) type FormBuild = core::hash::BuildHasherDefault<FormHasher>;
 
 /// Constructs a binary circuit while checking every wire's origin and range.
 #[cfg(feature = "std")]
