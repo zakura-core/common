@@ -1748,7 +1748,7 @@ mod tests {
         let mut store = |wires: &[Wire]| {
             let form = AffineBuilder {
                 constant: false,
-                wires: wires.iter().copied().collect(),
+                wires: FromIterator::from_iter(wires.iter().copied()),
             };
             let stored = b.store_affine(form).unwrap();
             (stored.span, b.circuit.wire_offsets.len())
