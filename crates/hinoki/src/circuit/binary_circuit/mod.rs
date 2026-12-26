@@ -1697,7 +1697,9 @@ impl BinaryCircuitBuilder {
             self.mark_nonlinear(index);
         }
         let affine = self.store_affine(wire.value)?;
-        self.log_forms(Step::Derived(affine.clone()));
+        if self.recording.is_some() {
+            self.log_forms(Step::Derived(affine.clone()));
+        }
         self.circuit.derived.push(affine);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(index)),
@@ -1795,7 +1797,10 @@ impl BinaryCircuitBuilder {
             })
             .transpose()?;
         let output = self.slot()?;
-        self.log_forms(Step::Gate(linear.clone(), product.clone()));
+        // Without a recording, do not even make the step.
+        if self.recording.is_some() {
+            self.log_forms(Step::Gate(linear.clone(), product.clone()));
+        }
         self.push_gate(Gate { output, linear }, product);
         Ok(self.wire(output))
     }
