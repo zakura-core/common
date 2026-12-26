@@ -37,7 +37,7 @@
 //!   over the BLAKE2b chip. The key switch authorization circuit uses them too;
 //! - `note` encodes the fields of a note and derives its ZIP 2005 randomness;
 //! - `tree` is the rehashed tree, outside the circuit;
-//! - `api` is what a wallet and a validator use to make and check proofs.
+//! - `recovery` lets wallets prove a recovery and validators check it.
 //!
 //! The pinned fixtures are under `src/circuit_data`. The fixed bases, the Sinsemilla
 //! domains, the note and key types, `AddChip` and `assign_free_advice` come from the
@@ -139,20 +139,20 @@ use self::{
 use super::gadget::{keys, prf_expand, prf_expand::INTERNAL_RIVK_DOMAIN};
 use crate::circuit::{AddChip, AddConfig, AddInstruction, assign_free_advice};
 
-mod api;
 mod bonsai_payment;
 pub(super) mod note;
 mod payment;
 pub(super) mod proof;
+mod recovery;
 mod testing;
 pub(super) mod tree;
 mod witness;
 
-pub use api::{
+pub use proof::{BonsaiAuthorization, JoinSplitKey, JoinSplitVerifier};
+pub use recovery::{
     JoinSplitRecoveryInput, JoinSplitRecoveryKey, JoinSplitRecoveryProof,
     JoinSplitRecoveryStatement, JoinSplitRecoveryWitness, JoinSplitRecoveryWitnessError,
 };
-pub use proof::{BonsaiAuthorization, JoinSplitKey, JoinSplitVerifier};
 pub use testing::RecoveryBenchmarkFixture;
 pub use tree::{LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryPath, RecoveryTree};
 pub use witness::JoinSplitWitness;

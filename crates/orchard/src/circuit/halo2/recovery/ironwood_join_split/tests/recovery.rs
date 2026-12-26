@@ -7,7 +7,7 @@ use rand::{SeedableRng, rngs::StdRng};
 use super::{
     super::{
         Instance, JoinSplitKey,
-        api::{
+        recovery::{
             JoinSplitRecoveryInput, JoinSplitRecoveryKey, JoinSplitRecoveryProof,
             JoinSplitRecoveryStatement, JoinSplitRecoveryWitness, JoinSplitRecoveryWitnessError,
         },
@@ -401,6 +401,26 @@ fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
         wallet.spend([u64::MAX, 0]).unwrap_err(),
         JoinSplitRecoveryWitnessError::ValueBalance
     );
+}
+
+#[test]
+fn a_repeated_input_consumes_no_output_randomness() {
+    let wallet = Wallet::new();
+    let mut actual = rng();
+    let inputs = [wallet.input(0), wallet.input(0)];
+    let outputs = [(wallet.recipient(0), NoteValue::ZERO); 2];
+    let result = JoinSplitRecoveryWitness::new(
+        wallet.sk,
+        wallet.tree.anchor(),
+        inputs,
+        outputs,
+        &mut actual,
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        JoinSplitRecoveryWitnessError::RepeatedInput(1)
+    );
+    assert_eq!(actual, rng());
 }
 
 #[test]

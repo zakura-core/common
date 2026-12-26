@@ -14,11 +14,11 @@ use rand::CryptoRng;
 use super::{
     Instance, IronwoodJoinSplit, JoinSplitWitness, SIGHASH_BYTES,
     proof::RecoveryKey,
-    tree::{LegacyLeaf, RecoveryAnchor, RecoveryPath},
+    tree::{RecoveryAnchor, RecoveryPath},
 };
 use crate::backend::halo2_proofs::circuit::Value;
 use crate::{
-    Address, Note, NoteVersion,
+    Address, Note,
     keys::{FullViewingKey, SpendingKey},
     note::{ExtractedNoteCommitment, Nullifier},
     value::NoteValue,
@@ -127,6 +127,16 @@ impl<const N: usize> JoinSplitRecoveryWitness<N> {
     ///
     /// The inputs may be worth more or less than the outputs. The difference is the
     /// statement's value balance.
+    ///
+    /// Only the 2×2 and 5×5 recovery circuits have keys. Other sizes fail to compile.
+    ///
+    /// ```compile_fail,E0080
+    /// use orchard::{circuit::{JoinSplitRecoveryWitness, RecoveryAnchor}, keys::SpendingKey};
+    /// use rand::{SeedableRng, rngs::StdRng};
+    /// let sk = SpendingKey::from_bytes([7; 32]).unwrap();
+    /// let anchor = RecoveryAnchor::from_bytes([0; 32]);
+    /// let _ = JoinSplitRecoveryWitness::<0>::new(sk, anchor, [], [], StdRng::seed_from_u64(1));
+    /// ```
     pub fn new(
         sk: SpendingKey,
         anchor: RecoveryAnchor,
@@ -134,35 +144,20 @@ impl<const N: usize> JoinSplitRecoveryWitness<N> {
         outputs: [(Address, NoteValue); N],
         rng: impl CryptoRng,
     ) -> Result<Self, JoinSplitRecoveryWitnessError> {
-        let fvk = FullViewingKey::from(&sk);
-        for (index, input) in inputs.iter().enumerate() {
-            if input.note.version() != NoteVersion::V3 {
-                return Err(JoinSplitRecoveryWitnessError::NotIronwood(index));
-            }
-            if fvk.scope_for_address(&input.note.recipient()).is_none() {
-                return Err(JoinSplitRecoveryWitnessError::NotOwned(index));
-            }
-            let is_path_of_note = input.path.leaf == LegacyLeaf::from(&input.note).encoded();
-            let needs_anchor = input.note.value() != NoteValue::ZERO;
-            if !is_path_of_note || (needs_anchor && input.path.root() != anchor) {
-                return Err(JoinSplitRecoveryWitnessError::WrongAnchor(index));
-            }
+        const {
+            super::row_log(N, N);
         }
-
-        let nullifiers = inputs.each_ref().map(|input| input.note.nullifier(&fvk));
-        for (index, nullifier) in nullifiers.iter().enumerate() {
-            if nullifiers[..index].contains(nullifier) {
+        let fvk = FullViewingKey::from(&sk);
+        let inputs = inputs.map(|input| (input.note, input.path));
+        let notes = JoinSplitWitness::build(fvk, anchor, inputs, outputs, rng, |checked| {
+            if let Some(index) = checked.repeated_input() {
                 return Err(JoinSplitRecoveryWitnessError::RepeatedInput(index));
             }
-        }
-
-        // The checks above cover every other error of this constructor.
-        let inputs = inputs.map(|input| (input.note, input.path));
-        let notes = JoinSplitWitness::new(fvk, anchor, inputs, outputs, rng)
-            .map_err(|_| JoinSplitRecoveryWitnessError::ValueBalance)?;
+            Ok(())
+        })?;
         let statement = JoinSplitRecoveryStatement {
             anchor,
-            nullifiers,
+            nullifiers: notes.nullifiers(),
             commitments: notes.commitments(),
             value_balance: notes.value_balance(),
         };
