@@ -314,7 +314,7 @@ impl UnifiedAddress {
     ///
     /// Returns an error if the resulting receiver set is not a valid [ZIP 316] Revision 2
     /// address (for example, attaching a post-quantum receiver to an address that also holds
-    /// a P2PKH, P2SH, Sapling, or unknown receiver).
+    /// a P2PKH, P2SH, or Sapling receiver).
     ///
     /// This is a separate step rather than an argument to [`Self::from_receivers`] because a PQ
     /// receiver is not derivable: there is no extended public key for a hash-based signature
@@ -1211,6 +1211,39 @@ mod tests {
                 bare.to_zcash_address(NetworkType::Regtest).to_string()
             );
         }
+    }
+
+    /// ZIP 316 has a consumer ignore a receiver whose typecode it does not recognise, also
+    /// beside a PQ receiver. The wallet keeps the unknown receiver and writes the address
+    /// back unchanged.
+    #[test]
+    fn an_unknown_receiver_beside_a_pq_receiver_is_kept() {
+        use zcash_address::unified::{PqReceiver, PqScheme};
+
+        let commitment = [0x5a; 32];
+        let encoded = unified::Address::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(unified::Receiver::PqTransparent(PqReceiver::new(
+                    PqScheme::Bonsai,
+                    commitment,
+                ))),
+                Uitem::Data(unified::Receiver::Unknown {
+                    typecode: UNASSIGNED_DATA_TYPECODE,
+                    data: UNKNOWN_RECEIVER_DATA.to_vec(),
+                }),
+            ],
+        )
+        .expect("an unknown receiver beside a PQ receiver is ignored")
+        .encode(&NetworkType::Main);
+
+        let ua = UnifiedAddress::decode(&MAIN_NETWORK, &encoded).expect("the address decodes");
+        assert_eq!(ua.pq_transparent(), Some((PqScheme::Bonsai, &commitment)));
+        assert_eq!(
+            ua.unknown(),
+            &[(UNASSIGNED_DATA_TYPECODE, UNKNOWN_RECEIVER_DATA.to_vec())]
+        );
+        assert_eq!(ua.encode(&MAIN_NETWORK), encoded);
     }
 
     #[test]
