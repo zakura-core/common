@@ -25,7 +25,7 @@ use crate::transaction::{
 };
 
 /// A network of `network_type` that activates NU8 at `nu8`, and every earlier upgrade
-/// at height 1.
+/// at height 1. It does not schedule NU9.
 #[derive(Clone)]
 struct Nu8At {
     network_type: NetworkType,
@@ -38,11 +38,11 @@ impl Parameters for Nu8At {
     }
 
     fn activation_height(&self, nu: NetworkUpgrade) -> Option<BlockHeight> {
-        Some(BlockHeight::from_u32(if nu == NetworkUpgrade::Nu8 {
-            self.nu8
-        } else {
-            1
-        }))
+        match nu {
+            NetworkUpgrade::Nu9 => None,
+            NetworkUpgrade::Nu8 => Some(BlockHeight::from_u32(self.nu8)),
+            _ => Some(BlockHeight::from_u32(1)),
+        }
     }
 }
 
@@ -233,6 +233,38 @@ fn only_bonsai_is_defined_and_only_from_nu8() {
     // Each public network defines Bonsai from its own NU8 activation height.
     bonsai_is_defined_from_nu8(&MAIN_NETWORK);
     bonsai_is_defined_from_nu8(&TEST_NETWORK);
+}
+
+/// A local network can schedule NU9 without NU8. The builder and the fee rules start
+/// NU8's rules at NU9 there, and so does the pair rule.
+#[test]
+fn bonsai_is_defined_from_nu9_on_a_network_without_nu8() {
+    use zcash_protocol::local_consensus::LocalNetwork;
+
+    let at = |h: u32| Some(BlockHeight::from_u32(h));
+    let network = LocalNetwork {
+        overwinter: at(1),
+        sapling: at(1),
+        blossom: at(1),
+        heartwood: at(1),
+        canopy: at(1),
+        nu5: at(1),
+        nu6: at(1),
+        nu6_1: at(1),
+        nu6_2: at(1),
+        nu6_3: at(1),
+        nu7: at(1),
+        nu8: None,
+        nu9: at(20),
+    };
+    assert_eq!(pq_parameters_at(&network, 19.into(), 0, 1), None);
+    for height in [20, 21, u32::MAX].map(BlockHeight::from_u32) {
+        assert_eq!(
+            pq_parameters_at(&network, height, 0, 1),
+            Some(ParameterSet::Bonsai)
+        );
+        assert_eq!(pq_parameters_at(&network, height, 0, 2), None);
+    }
 }
 
 /// Checks that `network` defines Bonsai from its NU8 activation height and not before.

@@ -331,6 +331,19 @@ pub fn pq_parameters(format: u8, scheme: u8) -> Option<ParameterSet> {
     defined_pair(format, scheme).map(|pair| pair.parameters)
 }
 
+/// The first height at which the rules of `upgrade` apply on the network that `params`
+/// describes.
+///
+/// A local network can schedule NU9 without NU8. NU8's rules then start with NU9, as
+/// they do for the builder and the fee rules
+/// ([`nu8_activation_height`](zcash_protocol::consensus::nu8_activation_height)).
+fn rules_start<P: Parameters>(params: &P, upgrade: NetworkUpgrade) -> Option<BlockHeight> {
+    match upgrade {
+        NetworkUpgrade::Nu8 => zcash_protocol::consensus::nu8_activation_height(params),
+        other => params.activation_height(other),
+    }
+}
+
 /// Returns the parameter set that an output's format and scheme bytes select in a block
 /// at `height` on the network that `params` describes, or `None` if the pair is not
 /// defined there.
@@ -342,7 +355,8 @@ pub fn pq_parameters(format: u8, scheme: u8) -> Option<ParameterSet> {
 /// [`TransactionData::check_pq_pairs`] applies it to a whole transaction.
 ///
 /// Format 0 with scheme 1 (Bonsai) is defined from the activation height of NU8 on each
-/// network. No other pair is defined at any height.
+/// network, or of NU9 on a local network that schedules NU9 without NU8. No other pair is
+/// defined at any height.
 ///
 /// [`TransactionData::check_pq_pairs`]: crate::transaction::TransactionData::check_pq_pairs
 pub fn pq_parameters_at<P: Parameters>(
@@ -352,7 +366,7 @@ pub fn pq_parameters_at<P: Parameters>(
     scheme: u8,
 ) -> Option<ParameterSet> {
     defined_pair(format, scheme)
-        .filter(|pair| params.is_nu_active(pair.activation, height))
+        .filter(|pair| rules_start(params, pair.activation).is_some_and(|start| start <= height))
         .map(|pair| pair.parameters)
 }
 
