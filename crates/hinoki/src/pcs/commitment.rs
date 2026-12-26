@@ -347,6 +347,21 @@ impl NovelBasis {
         }
     }
 
+    /// The tensor factors of `at(log, point)`: S_0(point), ...,
+    /// S_(log-1)(point). Entry j of that vector is the product of the
+    /// factors at the set bits of j.
+    pub(super) fn factors(&self, log: usize, point: F) -> impl Iterator<Item = F> + '_ {
+        let mut value = point;
+        self.inverses[..log]
+            .iter()
+            .zip(&self.normalizers)
+            .map(move |(&inverse, &norm)| {
+                let factor = value * inverse;
+                value *= value + norm;
+                factor
+            })
+    }
+
     fn subspace(&self, i: usize, mut point: F) -> F {
         for &norm in &self.normalizers[..i] {
             point *= point + norm;
