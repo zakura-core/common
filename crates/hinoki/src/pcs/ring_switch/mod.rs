@@ -6,7 +6,7 @@ mod trace_packing;
 use alloc::{vec, vec::Vec};
 
 use super::{
-    super::binary_field::{ProductSum, dot, equality_table, interpolate},
+    super::binary_field::{self, ProductSum, dot, equality_table, interpolate},
     BinaryMasks, BitLinearMap, Exchange, F, PACKING_LOG, Packed, Shape, SumClaimGf,
 };
 use crate::multicore::{TheBestReduce, prelude::*};
@@ -152,15 +152,40 @@ fn bit_sumcheck_dense(
         .collect();
     let mut point = Vec::with_capacity(shape.log_bits());
     let mut packed = None;
+    // The coefficients of the row tables for the next round, when the
+    // previous round bound the tables and summed them in one pass.
+    let mut prefetched_coeffs: Option<[F; 2]> = None;
+    #[cfg(feature = "multicore")]
+    let use_table_par = |tables_len: usize, row_len: usize| {
+        let threads = crate::multicore::current_num_threads();
+        tables_len > 1 && row_len >= (1 << 12) && threads > 1 && threads <= 12
+    };
     while point.len() < shape.log_rows() {
-        let coefficients = combined
-            .iter()
-            .zip(&rows)
-            .map(|(table, weights)| match &packed {
-                Some(lookup) => table.packed_round(weights, point.len(), lookup),
-                None => table.round(weights),
-            })
-            .fold([F::ZERO; 2], sum_pair);
+        // Prepared binary columns have no row table before the packed
+        // rounds end, so count the rows from the shape.
+        let row_len = shape.rows() >> point.len();
+        let coefficients = prefetched_coeffs.take().unwrap_or_else(|| {
+            let tables = &combined;
+            #[cfg(feature = "multicore")]
+            if crate::binary_field::opt_f_enabled() && use_table_par(tables.len(), row_len) {
+                return tables
+                    .par_iter()
+                    .zip(&rows)
+                    .map(|(table, weights)| match &packed {
+                        Some(lookup) => table.packed_round(weights, point.len(), lookup),
+                        None => table.round(weights),
+                    })
+                    .the_best_reduce(|| [F::ZERO; 2], sum_pair);
+            }
+            tables
+                .iter()
+                .zip(&rows)
+                .map(|(table, weights)| match &packed {
+                    Some(lookup) => table.packed_round(weights, point.len(), lookup),
+                    None => table.round(weights),
+                })
+                .fold([F::ZERO; 2], sum_pair)
+        });
         #[cfg(feature = "std")]
         let coefficients = if let Some((_, scale, patterns)) = &prepared {
             let projected = pattern_round(patterns, &point).map(|c| c * *scale);
@@ -176,11 +201,94 @@ fn bit_sumcheck_dense(
             &mut target,
         )?;
         point.push(challenge);
+        // Bind the row tables and sum the next round in one pass. The round
+        // that ends the packed rounds takes the path below, which unpacks
+        // the tables and materializes the prepared binary columns.
+        if crate::binary_field::opt_f_enabled() && row_len > 2 {
+            let tables = &mut combined;
+            let next_round = point.len();
+            if next_round < PACKED_ROW_ROUNDS {
+                let lookup = BitLinearMap::new(&equality_table(&point)).into_first_table();
+                let next_half = row_len / 2;
+                let width = 1 << next_round;
+                let step = |(table, weights): (&mut RowWitness, &mut Vec<F>)| match table {
+                    RowWitness::Packed { words, coefficient } => {
+                        let [e, q] = binary_field::ring_switch_bind_and_packed_round(
+                            words, weights, challenge, &lookup, width,
+                        );
+                        weights.truncate(next_half);
+                        [e * *coefficient, q * *coefficient]
+                    }
+                    RowWitness::Dense(values) => {
+                        let c = binary_field::fold_sumcheck_dot_round(values, weights, challenge);
+                        values.truncate(next_half);
+                        weights.truncate(next_half);
+                        c
+                    }
+                };
+                #[cfg(feature = "multicore")]
+                let next_c = if use_table_par(tables.len(), row_len) {
+                    tables
+                        .par_iter_mut()
+                        .zip(&mut rows)
+                        .map(step)
+                        .the_best_reduce(|| [F::ZERO; 2], sum_pair)
+                } else {
+                    tables
+                        .iter_mut()
+                        .zip(&mut rows)
+                        .map(step)
+                        .fold([F::ZERO; 2], sum_pair)
+                };
+                #[cfg(not(feature = "multicore"))]
+                let next_c = tables
+                    .iter_mut()
+                    .zip(&mut rows)
+                    .map(step)
+                    .fold([F::ZERO; 2], sum_pair);
+                packed = Some(lookup);
+                prefetched_coeffs = Some(next_c);
+                continue;
+            } else if next_round > PACKED_ROW_ROUNDS {
+                let next_half = row_len / 2;
+                let step = |(table, weights): (&mut RowWitness, &mut Vec<F>)| match table {
+                    RowWitness::Dense(values) => {
+                        let c = binary_field::fold_sumcheck_dot_round(values, weights, challenge);
+                        values.truncate(next_half);
+                        weights.truncate(next_half);
+                        c
+                    }
+                    RowWitness::Packed { .. } => unreachable!("unpacked at PACKED_ROW_ROUNDS"),
+                };
+                #[cfg(feature = "multicore")]
+                let next_c = if use_table_par(tables.len(), row_len) {
+                    tables
+                        .par_iter_mut()
+                        .zip(&mut rows)
+                        .map(step)
+                        .the_best_reduce(|| [F::ZERO; 2], sum_pair)
+                } else {
+                    tables
+                        .iter_mut()
+                        .zip(&mut rows)
+                        .map(step)
+                        .fold([F::ZERO; 2], sum_pair)
+                };
+                #[cfg(not(feature = "multicore"))]
+                let next_c = tables
+                    .iter_mut()
+                    .zip(&mut rows)
+                    .map(step)
+                    .fold([F::ZERO; 2], sum_pair);
+                prefetched_coeffs = Some(next_c);
+                continue;
+            }
+        }
         for weights in &mut rows {
             bind(weights, challenge);
         }
         packed = (point.len() <= PACKED_ROW_ROUNDS)
-            .then(|| BitLinearMap::new(&equality_table(&point)).0.remove(0));
+            .then(|| BitLinearMap::new(&equality_table(&point)).into_first_table());
         for table in &mut combined {
             table.advance(
                 challenge,
@@ -195,7 +303,7 @@ fn bit_sumcheck_dense(
             && let Some((binary, _, _)) = prepared.take()
         {
             let low = equality_table(&point);
-            let lookup = BitLinearMap::new(&low).0.remove(0);
+            let lookup = BitLinearMap::new(&low).into_first_table();
             let folded = binary.with_columns(shape, &low, |range, scale, write| {
                 let lookup = lookup.map(|value| value * scale);
                 range
@@ -614,6 +722,20 @@ fn message_round(
 }
 
 fn round(values: &[F], weights: &[F]) -> [F; 2] {
+    if crate::binary_field::opt_f_enabled() {
+        #[cfg(feature = "multicore")]
+        {
+            const BLOCK: usize = 1 << 11;
+            if crate::multicore::current_num_threads() > 1 && values.len() > BLOCK {
+                return values
+                    .par_chunks(BLOCK)
+                    .zip(weights.par_chunks(BLOCK))
+                    .map(|(v, w)| binary_field::sumcheck_dot_round(v, w))
+                    .the_best_reduce(|| [F::ZERO; 2], sum_pair);
+            }
+        }
+        return binary_field::sumcheck_dot_round(values, weights);
+    }
     const BLOCK: usize = 1 << 10;
     #[cfg(feature = "multicore")]
     let blocks = values.par_chunks(BLOCK).zip(weights.par_chunks(BLOCK));
@@ -638,6 +760,11 @@ fn sum_pair([a, b]: [F; 2], [c, d]: [F; 2]) -> [F; 2] {
 }
 
 fn bind(values: &mut Vec<F>, x: F) {
+    if crate::binary_field::opt_f_enabled() {
+        binary_field::bind_pairs_in_place(values, x);
+        values.truncate(values.len() / 2);
+        return;
+    }
     for i in 0..values.len() / 2 {
         values[i] = interpolate(values[2 * i], values[2 * i + 1], x);
     }
@@ -696,6 +823,10 @@ impl<'a> RowWitness<'a> {
             return self.round(weights);
         };
         let width = 1 << rounds;
+        if crate::binary_field::opt_f_enabled() {
+            let [e, q] = binary_field::ring_switch_packed_round(words, weights, lookup, width);
+            return [e * *coefficient, q * *coefficient];
+        }
         let mut endpoint = ProductSum::default();
         let mut quadratic = ProductSum::default();
         for (&word, weights) in words
@@ -847,7 +978,7 @@ mod tests {
                 point.push(challenge);
                 bind(&mut dense, challenge);
                 bind(&mut weights, challenge);
-                let lookup = BitLinearMap::new(&equality_table(&point)).0.remove(0);
+                let lookup = BitLinearMap::new(&equality_table(&point)).into_first_table();
                 packed.advance(
                     challenge,
                     (point.len() == PACKED_ROW_ROUNDS).then_some(&lookup),

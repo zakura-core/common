@@ -100,6 +100,21 @@ pub(crate) fn compile<const N: usize>(
     Ok((circuit, recipe))
 }
 
+/// The cells that [`compile`] binds for a statement without a signature
+/// check, each with the width of its binding.
+pub(crate) fn bindings<const N: usize>(
+    leaves: &[[CellAddress; LEAF_FIELDS]; N],
+    roots: &[[CellAddress; ROOT_LIMBS]; N],
+    hashes: &[CapturedHash],
+) -> Vec<(CellAddress, usize)> {
+    let leaves = leaves.iter().flatten().map(|&cell| (cell, CANONICAL_BITS));
+    let roots = roots.iter().flatten().map(|&cell| (cell, ROOT_LIMB_BITS));
+    leaves
+        .chain(roots)
+        .chain(hashes.iter().flat_map(CapturedHash::bindings))
+        .collect()
+}
+
 impl Recipe {
     /// Encode inputs without rebuilding, pruning, or otherwise changing gates.
     /// `signature` is the witness of a payment's signature check, and empty otherwise.
