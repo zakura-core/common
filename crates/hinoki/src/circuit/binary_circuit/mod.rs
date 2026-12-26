@@ -616,6 +616,14 @@ impl BinaryCircuit {
         BinaryCircuitBuilder::default()
     }
 
+    /// Each cell that the circuit binds, with the number of bits bound to
+    /// it, in the order of the calls that bound them.
+    pub fn bindings(&self) -> impl Iterator<Item = (CellAddress, usize)> + '_ {
+        self.bindings
+            .iter()
+            .map(|binding| (binding.cell, binding.bits))
+    }
+
     /// Number of externally supplied input bits.
     pub fn input_count(&self) -> usize {
         self.inputs.len()
