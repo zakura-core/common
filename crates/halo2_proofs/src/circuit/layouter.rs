@@ -1,8 +1,15 @@
 //! Implementations of common circuit layouters.
 
-use std::cmp;
+use alloc::string::String;
+use core::cmp;
+use core::fmt;
+
+#[cfg(feature = "std")]
 use std::collections::HashSet;
-use std::fmt;
+
+// Without `std` the planner keys its maps in order instead.
+#[cfg(not(feature = "std"))]
+use alloc::collections::BTreeSet as HashSet;
 
 use ff::Field;
 
@@ -229,6 +236,11 @@ impl RegionShape {
     }
 
     /// Get a reference to the set of `columns` used in a `RegionShape`.
+    ///
+    /// The set is a `HashSet` with the `std` feature and a `BTreeSet` without
+    /// it. A dependent that builds both ways should use only what the two
+    /// share, such as `iter`, `contains` and `len`, and not rely on the
+    /// columns' order.
     pub fn columns(&self) -> &HashSet<RegionColumn> {
         &self.columns
     }

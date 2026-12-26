@@ -151,7 +151,7 @@ pub fn v4_signature_hash<
     if tx.version.has_overwinter() {
         let mut personal = [0; 16];
         personal[..12].copy_from_slice(ZCASH_SIGHASH_PERSONALIZATION_PREFIX);
-        personal[12..].copy_from_slice(&u32::from(tx.consensus_branch_id).to_le_bytes());
+        personal[12..].copy_from_slice(&tx.branch.raw().to_le_bytes());
 
         let mut h = Blake2bParams::new()
             .hash_length(32)
@@ -211,7 +211,7 @@ pub fn v4_signature_hash<
             {
                 let bundle = tx.sprout_bundle.as_ref().unwrap();
                 joinsplits_hash(
-                    tx.consensus_branch_id,
+                    tx.branch.rules(),
                     &bundle.joinsplits,
                     &bundle.joinsplit_pubkey,
                 )

@@ -17,10 +17,7 @@ use ::sapling::{
     value::ValueCommitment,
 };
 use ::transparent::bundle::{self as transparent, TxIn, TxOut};
-use zcash_protocol::{
-    consensus::{BlockHeight, BranchId},
-    value::ZatBalance,
-};
+use zcash_protocol::{consensus::BlockHeight, value::ZatBalance};
 
 use super::{
     Authorization, Authorized, TransactionDigest, TransparentDigests, TxDigests, TxId, TxVersion,
@@ -52,7 +49,7 @@ const ZCASH_SAPLING_OUTPUTS_MEMOS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSOutM
 const ZCASH_SAPLING_OUTPUTS_NONCOMPACT_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSOutN__Hash";
 
 pub(crate) const ZCASH_AUTH_PERSONALIZATION_PREFIX: &[u8; 12] = b"ZTxAuthHash_";
-pub(crate) const ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthTransHash";
+const ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthTransHash";
 const ZCASH_SAPLING_SIGS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthSapliHash";
 const ZCASH_SAPLING_V6_SIGS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthSapliH_v6";
 const ZCASH_SAPLING_V7_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSaplingH_v7";
@@ -270,7 +267,7 @@ pub(crate) fn transparent_digests<A: transparent::Authorization>(
 fn hash_header_txid_data(
     version: TxVersion,
     // we commit to the consensus branch ID with the header
-    consensus_branch_id: BranchId,
+    consensus_branch_id: super::TransactionBranch,
     lock_time: u32,
     expiry_height: BlockHeight,
 ) -> Blake2bHash {
@@ -278,7 +275,7 @@ fn hash_header_txid_data(
 
     h.write_u32_le(version.header()).unwrap();
     h.write_u32_le(version.version_group_id()).unwrap();
-    h.write_u32_le(consensus_branch_id.into()).unwrap();
+    h.write_u32_le(consensus_branch_id.raw()).unwrap();
     h.write_u32_le(lock_time).unwrap();
     h.write_u32_le(expiry_height.into()).unwrap();
 
@@ -407,13 +404,13 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
     fn digest_header(
         &self,
         version: TxVersion,
-        consensus_branch_id: BranchId,
+        consensus_branch_id: super::TransactionBranch,
         lock_time: u32,
         expiry_height: BlockHeight,
     ) -> Self::HeaderDigest {
         if version == TxVersion::V7 {
             return v7::digest::header_digest(&v7::Header {
-                consensus_branch_id: consensus_branch_id.into(),
+                consensus_branch_id: consensus_branch_id.raw(),
                 expiry_height: expiry_height.into(),
             });
         }
@@ -470,8 +467,10 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         coinbase_bundle: Option<&v7::CoinbaseBundle>,
         transparent_lock_time: Option<u32>,
         pq: Option<&v7::PqParts<A::TransparentAuth>>,
+        ironwood_bundle: Option<v7::BundleId>,
     ) -> Self::V7Digest {
         V7TxIdDigests {
+            ironwood_bundle,
             value_pool_deltas_digest: v7::digest::value_pool_deltas_digest(value_pool_deltas),
             coinbase_digest: coinbase_bundle.map(v7::CoinbaseBundle::effects_digest),
             pq_effects_digest: pq
@@ -503,7 +502,7 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
 
 pub(crate) fn to_hash(
     _txversion: TxVersion,
-    consensus_branch_id: BranchId,
+    consensus_branch_id: super::TransactionBranch,
     header_digest: Blake2bHash,
     transparent_digest: Blake2bHash,
     sapling_digest: Option<Blake2bHash>,
@@ -512,7 +511,7 @@ pub(crate) fn to_hash(
     let mut personal = [0; 16];
     personal[..12].copy_from_slice(ZCASH_TX_PERSONALIZATION_PREFIX);
     (&mut personal[12..])
-        .write_u32_le(consensus_branch_id.into())
+        .write_u32_le(consensus_branch_id.raw())
         .unwrap();
 
     let mut h = hasher(&personal);
@@ -539,7 +538,7 @@ pub(crate) fn to_hash(
 }
 
 pub(crate) fn to_hash_v6(
-    consensus_branch_id: BranchId,
+    consensus_branch_id: super::TransactionBranch,
     header_digest: Blake2bHash,
     transparent_digest: Blake2bHash,
     sapling_digest: Option<Blake2bHash>,
@@ -549,7 +548,7 @@ pub(crate) fn to_hash_v6(
     let mut personal = [0; 16];
     personal[..12].copy_from_slice(ZCASH_TX_PERSONALIZATION_PREFIX);
     (&mut personal[12..])
-        .write_u32_le(consensus_branch_id.into())
+        .write_u32_le(consensus_branch_id.raw())
         .unwrap();
 
     let mut h = hasher(&personal);
@@ -597,9 +596,10 @@ pub(crate) fn to_hash_v6(
 /// absent, this substitutes the protocol-defined empty bundle digest for that pool.
 pub fn to_txid(
     txversion: TxVersion,
-    consensus_branch_id: BranchId,
+    consensus_branch_id: impl Into<super::TransactionBranch>,
     digests: &TxDigests<Blake2bHash>,
 ) -> TxId {
+    let consensus_branch_id = consensus_branch_id.into();
     let txid_digest = if txversion == TxVersion::V7 {
         to_hash_v7(consensus_branch_id, digests)
             .expect("TxIdDigester computes the v7 digests of every v7 transaction")
@@ -632,11 +632,11 @@ pub fn to_txid(
 ///
 /// [ZIP 248]: https://zips.z.cash/zip-0248
 pub(crate) fn to_hash_v7(
-    consensus_branch_id: BranchId,
+    consensus_branch_id: super::TransactionBranch,
     digests: &TxDigests<Blake2bHash>,
 ) -> Option<Blake2bHash> {
     Some(v7::digest::txid_digest(
-        consensus_branch_id.into(),
+        consensus_branch_id.raw(),
         digests.header_digest,
         digests.v7_digests.as_ref()?.value_pool_deltas_digest,
         v7::digest::effects_bundles_digest(v7_bundle_effects_digests(digests)?),
@@ -661,23 +661,28 @@ pub(crate) fn v7_bundle_effects_digests(
         (v7::BundleId::COINBASE, v7_digests.coinbase_digest),
         (v7::BundleId::SAPLING, digests.sapling_digest),
         (v7::BundleId::ORCHARD, digests.orchard_digest),
-        (v7::BundleId::IRONWOOD, digests.ironwood_digest),
+        (
+            v7_digests.ironwood_bundle.unwrap_or(v7::BundleId::IRONWOOD),
+            digests.ironwood_digest,
+        ),
     ]))
 }
 
 /// Returns the `bundle_auth_digest` of each bundle in `mAuthBundles` of a v7 transaction,
 /// in encoding order, from the bundle digests of [`BlockTxCommitmentDigester`].
+/// `ironwood_bundle` is the identifier of the Ironwood bundle, which names its variant.
 pub(crate) fn v7_bundle_auth_digests(
     transparent: Option<Blake2bHash>,
     sapling: Option<Blake2bHash>,
     orchard: Option<Blake2bHash>,
     ironwood: Option<Blake2bHash>,
+    ironwood_bundle: v7::BundleId,
 ) -> Vec<(v7::BundleId, [u8; 32])> {
     present_bundles([
         (v7::BundleId::TRANSPARENT, transparent),
         (v7::BundleId::SAPLING, sapling),
         (v7::BundleId::ORCHARD, orchard),
-        (v7::BundleId::IRONWOOD, ironwood),
+        (ironwood_bundle, ironwood),
     ])
 }
 
@@ -715,6 +720,17 @@ pub(crate) fn bytes32(digest: &Blake2bHash) -> [u8; 32] {
         .expect("transaction digests are 32 bytes long")
 }
 
+/// The parts of a v7 transaction's authorizing data commitment that
+/// [`BlockTxCommitmentDigester`] takes from the parts only v7 transactions have.
+#[derive(Clone, Debug)]
+pub struct V7AuthDigests {
+    /// The digest of the post-quantum inputs' authorizing data, present exactly when the
+    /// transparent bundle has a post-quantum input.
+    pq_auth_digest: Option<Blake2bHash>,
+    /// The identifier of the Ironwood bundle, whose variant its authorizing entry names.
+    ironwood_bundle: v7::BundleId,
+}
+
 /// Digester which constructs a digest of only the witness data.
 /// This does not internally commit to the txid, so if that is
 /// desired it should be done using the result of this digest
@@ -725,7 +741,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
     /// We use the header digest to pass the transaction version and consensus
     /// branch ID into where they need to be used for personalization string
     /// construction.
-    type HeaderDigest = (TxVersion, BranchId);
+    type HeaderDigest = (TxVersion, super::TransactionBranch);
     /// The hash state of the transparent bundle's authorizing digest after its legacy
     /// inputs' fields, which [`TransactionDigest::combine`] completes (in v7, with the
     /// post-quantum inputs' digest). `None` when the bundle has no legacy inputs' fields
@@ -738,16 +754,16 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
     type SaplingDigest = Option<Blake2bHash>;
     type OrchardDigest = Option<Blake2bHash>;
     type IronwoodDigest = Option<Blake2bHash>;
-    /// The digest of the post-quantum inputs' authorizing data, present exactly when the
-    /// transparent bundle has a post-quantum input.
-    type V7Digest = Option<Blake2bHash>;
+    /// The digest of the post-quantum inputs' authorizing data, and the identifier of the
+    /// Ironwood bundle.
+    type V7Digest = V7AuthDigests;
 
     type Digest = Blake2bHash;
 
     fn digest_header(
         &self,
         version: TxVersion,
-        consensus_branch_id: BranchId,
+        consensus_branch_id: super::TransactionBranch,
         _lock_time: u32,
         _expiry_height: BlockHeight,
     ) -> Self::HeaderDigest {
@@ -856,11 +872,16 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         _coinbase_bundle: Option<&v7::CoinbaseBundle>,
         _transparent_lock_time: Option<u32>,
         pq: Option<&v7::PqParts<transparent::Authorized>>,
+        ironwood_bundle: Option<v7::BundleId>,
     ) -> Self::V7Digest {
         // The coinbase bundle has no authorizing data, and the deltas and lock time are
         // effects. Only the PQ inputs have authorizing data.
-        pq.filter(|parts| !parts.inputs().is_empty())
-            .map(|parts| v7::pq::parts_auth_digest(Some(parts)))
+        V7AuthDigests {
+            pq_auth_digest: pq
+                .filter(|parts| !parts.inputs().is_empty())
+                .map(|parts| v7::pq::parts_auth_digest(Some(parts))),
+            ironwood_bundle: ironwood_bundle.unwrap_or(v7::BundleId::IRONWOOD),
+        }
     }
 
     fn combine(
@@ -874,13 +895,16 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
     ) -> Self::Digest {
         let (txversion, consensus_branch_id) = tx_context;
         if txversion == TxVersion::V7 {
+            let v7_digests =
+                v7_digests.expect("the v7 digests are computed for every v7 transaction");
             return v7::digest::auth_digest(
-                consensus_branch_id.into(),
+                consensus_branch_id.raw(),
                 v7::digest::auth_bundles_digest(v7_bundle_auth_digests(
-                    v7_transparent_auth_digest(transparent_digest, v7_digests.flatten()),
+                    v7_transparent_auth_digest(transparent_digest, v7_digests.pq_auth_digest),
                     sapling_digest,
                     orchard_digest,
                     ironwood_digest,
+                    v7_digests.ironwood_bundle,
                 )),
             );
         }
@@ -888,7 +912,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         let mut personal = [0; 16];
         personal[..12].copy_from_slice(ZCASH_AUTH_PERSONALIZATION_PREFIX);
         (&mut personal[12..])
-            .write_u32_le(consensus_branch_id.into())
+            .write_u32_le(consensus_branch_id.raw())
             .unwrap();
 
         let (orchard_pool, orchard_version) = orchard_commitment_domain(txversion);

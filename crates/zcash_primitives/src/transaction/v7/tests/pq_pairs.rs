@@ -230,11 +230,22 @@ fn only_bonsai_is_defined_and_only_from_nu8() {
             }
         }
     }
-    // Neither public network has an NU8 activation height yet, so no pair is defined on
-    // either.
-    for height in [0, 1, 3_000_000, u32::MAX].map(BlockHeight::from_u32) {
-        assert_eq!(pq_parameters_at(&MAIN_NETWORK, height, 0, 1), None);
-        assert_eq!(pq_parameters_at(&TEST_NETWORK, height, 0, 1), None);
+    // Each public network defines Bonsai from its own NU8 activation height.
+    bonsai_is_defined_from_nu8(&MAIN_NETWORK);
+    bonsai_is_defined_from_nu8(&TEST_NETWORK);
+}
+
+/// Checks that `network` defines Bonsai from its NU8 activation height and not before.
+fn bonsai_is_defined_from_nu8<P: Parameters>(network: &P) {
+    let activation = network.activation_height(NetworkUpgrade::Nu8).unwrap();
+    for height in [BlockHeight::from_u32(0), activation - 1] {
+        assert_eq!(pq_parameters_at(network, height, 0, 1), None);
+    }
+    for height in [activation, BlockHeight::from_u32(u32::MAX)] {
+        assert_eq!(
+            pq_parameters_at(network, height, 0, 1),
+            Some(ParameterSet::Bonsai)
+        );
     }
 }
 

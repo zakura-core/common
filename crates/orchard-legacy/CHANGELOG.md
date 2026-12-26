@@ -4,6 +4,22 @@ All notable public API changes to this support crate will be documented here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.5] - 2026-12-25
+
+### Added
+
+- Added the `device-prover` feature, which exposes the Halo 2 circuit API and
+  Hinoki's gadgets without `std`, for a hardware wallet's prover
+  ([#960](https://github.com/zakura-core/common/pull/960)).
+
+## [8.0.0-alpha.4] - 2026-12-23
+
+### Added
+
+- Added the `hinoki` feature, which enables the experimental Hinoki backend
+  and the gadgets that delegate hashes to it
+  ([#952](https://github.com/zakura-core/common/pull/952)).
+
 ## [5.2.0] - 2026-11-04
 
 ### Changed

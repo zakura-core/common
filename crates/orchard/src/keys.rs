@@ -34,7 +34,7 @@ use crate::zip32::{self, ExtendedSpendingKey};
 #[cfg(feature = "wallet")]
 pub use ::zip32::DiversifierIndex;
 
-const KDF_ORCHARD_PERSONALIZATION: &[u8; 16] = b"Zcash_OrchardKDF";
+pub(crate) const KDF_ORCHARD_PERSONALIZATION: &[u8; 16] = b"Zcash_OrchardKDF";
 #[cfg(feature = "wallet")]
 const ZIP32_PURPOSE: u32 = 32;
 

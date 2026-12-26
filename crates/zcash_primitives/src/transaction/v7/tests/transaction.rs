@@ -34,8 +34,8 @@ use crate::transaction::{
     sighash::{SighashError, SignableInput, signature_hash},
     v7::{
         BundleData, BundleId, BundleType, BundleVariant, CoinbaseBundle, CoinbaseError, Envelope,
-        LockboxDeposit, LockboxId, MinerPoll, MinerSignal, ShieldedBundleType, ShieldedSignature,
-        V7Fields, ValueDeltas, ValuePoolDelta,
+        LockboxDeposit, LockboxId, MinerPoll, MinerSignal, PqTxOut, ShieldedBundleType,
+        ShieldedSignature, V7Fields, ValueDeltas, ValuePoolDelta,
     },
 };
 
@@ -121,13 +121,27 @@ pub(super) fn with_spent_outputs(
     .expect("the parts come from a v7 transaction, which satisfies the bundle-local rules")
 }
 
-/// The digest of every signature a v7 transaction can carry, with a label naming it.
+/// The digest of every signature a v7 transaction can carry, with a label naming it: `t`
+/// and the input for a legacy transparent input, `s`, the bundle type and the spend,
+/// action or `b` for a shielded signature, and `p` and the input for a PQ input.
+/// `pq_spent` are the PQ coins its PQ inputs spend.
+///
+/// Without PQ inputs, each legacy transparent and shielded digest is also checked against
+/// the one-shot [`signature_hash`], which takes no PQ coins.
 pub(super) fn all_signature_digests(
     tx: &TransactionData<Verifying>,
     txid_parts: &TxDigests<blake2b_simd::Hash>,
+    pq_spent: &[PqTxOut],
 ) -> Vec<(String, [u8; 32])> {
     let mut digests = Vec::new();
-    let prepared = crate::transaction::sighash::V7SignatureHashes::new(tx).unwrap();
+    let prepared = crate::transaction::sighash::V7SignatureHashes::new(tx, pq_spent).unwrap();
+    let one_shot = |signer: &SignableInput<'_>| {
+        if pq_spent.is_empty() {
+            Some(*signature_hash(tx, signer, txid_parts).unwrap().as_ref())
+        } else {
+            None
+        }
+    };
     if let Some(bundle) = tx.transparent_bundle() {
         let amounts = bundle.authorization.input_amounts();
         let scripts = bundle.authorization.input_scriptpubkeys();
@@ -142,12 +156,9 @@ pub(super) fn all_signature_digests(
             )
             .unwrap();
             let signer = SignableInput::Transparent(input);
-            let digest = prepared.signature_hash(&signer).unwrap();
-            assert_eq!(
-                digest.as_ref(),
-                signature_hash(tx, &signer, txid_parts).unwrap().as_ref()
-            );
-            digests.push((alloc::format!("t {index}"), *digest.as_ref()));
+            let digest = *prepared.signature_hash(&signer).unwrap().as_ref();
+            assert!(one_shot(&signer).is_none_or(|one_shot| one_shot == digest));
+            digests.push((alloc::format!("t {index}"), digest));
         }
     }
     let shielded = [
@@ -174,20 +185,21 @@ pub(super) fn all_signature_digests(
                 bundle_type,
                 signature,
             };
-            let digest = prepared.signature_hash(&signer).unwrap();
-            assert_eq!(
-                digest.as_ref(),
-                signature_hash(tx, &signer, txid_parts).unwrap().as_ref()
-            );
+            let digest = *prepared.signature_hash(&signer).unwrap().as_ref();
+            assert!(one_shot(&signer).is_none_or(|one_shot| one_shot == digest));
             let position = match signature {
                 ShieldedSignature::SpendAuth { index } => alloc::format!("{index}"),
                 ShieldedSignature::Binding => "b".into(),
             };
             digests.push((
                 alloc::format!("s {} {position}", BundleType::from(bundle_type).id()),
-                *digest.as_ref(),
+                digest,
             ));
         }
+    }
+    for index in 0..pq_spent.len() {
+        let digest = prepared.pq_signature_hash(index).unwrap();
+        digests.push((alloc::format!("p {index}"), *digest.as_ref()));
     }
     digests
 }
@@ -195,7 +207,7 @@ pub(super) fn all_signature_digests(
 /// Arbitrary bundles with enough inputs, outputs, spends, and actions to cut any vector
 /// from. Their proofs and signatures do not verify, which the digests do not depend on.
 #[derive(Debug)]
-struct VectorParts {
+pub(super) struct VectorParts {
     transparent: transparent::Bundle<transparent::Authorized>,
     sapling: sapling::Bundle<sapling::bundle::Authorized, ZatBalance>,
     orchard: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
@@ -203,7 +215,7 @@ struct VectorParts {
 }
 
 prop_compose! {
-    fn arb_vector_parts()(
+    pub(super) fn arb_vector_parts()(
         transparent in transparent::testing::arb_bundle()
             .prop_filter_map("needs 3 inputs and 2 outputs", |b| {
                 b.filter(|b| b.vin.len() >= 3 && b.vout.len() >= 2)
@@ -223,10 +235,8 @@ prop_compose! {
 
 /// The shape of a vector: which bundles it has, how large they are, and the values they
 /// move. Every vector is shaped like a transaction consensus could accept: its deltas
-/// balance, a coinbase transaction spends nothing, and it uses no NSM delta. ZIP 248 only
-/// says that registration does not activate a bundle; that NU8 does not activate the
-/// NSM bundle is an assumption of this implementation.
-struct Shape {
+/// balance, and a coinbase transaction spends nothing.
+pub(super) struct Shape {
     lock_time: u32,
     expiry_height: u32,
     /// The values of the outputs that the transparent inputs spend.
@@ -243,10 +253,12 @@ struct Shape {
     /// The coinbase bundle and its delta.
     coinbase: Option<(CoinbaseBundle, i64)>,
     fee: i64,
+    /// The ZIP 233 NSM delta: the negated value the transaction removes from circulation.
+    nsm: i64,
 }
 
 /// A spend from every pool, with two of everything.
-fn standard_shape() -> Shape {
+pub(super) fn standard_shape() -> Shape {
     Shape {
         lock_time: 0,
         expiry_height: 3_000_040,
@@ -257,11 +269,12 @@ fn standard_shape() -> Shape {
         ironwood: Some((-1_730_000, true)),
         coinbase: None,
         fee: -20_000,
+        nsm: 0,
     }
 }
 
 /// Three transparent inputs shielded into Ironwood.
-fn shielding_shape() -> Shape {
+pub(super) fn shielding_shape() -> Shape {
     Shape {
         lock_time: 2_999_990,
         expiry_height: 3_000_040,
@@ -272,6 +285,7 @@ fn shielding_shape() -> Shape {
         ironwood: Some((-575_000, false)),
         coinbase: None,
         fee: -25_000,
+        nsm: 0,
     }
 }
 
@@ -287,6 +301,24 @@ fn deshielding_shape() -> Shape {
         ironwood: None,
         coinbase: None,
         fee: -20_000,
+        nsm: 0,
+    }
+}
+
+/// Two transparent inputs paying one transparent output and removing value from
+/// circulation (ZIP 233).
+fn nsm_removal_shape() -> Shape {
+    Shape {
+        lock_time: 0,
+        expiry_height: 3_000_040,
+        spent: &[1_500_000, 700_000],
+        outputs: &[1_180_000],
+        sapling: None,
+        orchard: None,
+        ironwood: None,
+        coinbase: None,
+        fee: -20_000,
+        nsm: -1_000_000,
     }
 }
 
@@ -303,7 +335,7 @@ fn deposit(lockbox_id: LockboxId, value: u64) -> LockboxDeposit {
 /// A coinbase transaction with miner data and a poll response, paying transparent and
 /// Ironwood outputs, and collecting fees less the ZIP 235 contribution. Its block
 /// deposits into both assigned lockboxes.
-fn rich_coinbase_shape() -> Shape {
+pub(super) fn rich_coinbase_shape() -> Shape {
     const DEFERRED: u64 = 18_750_000;
     const FDLDF: u64 = 3_125_000;
     let height = 3_000_000;
@@ -348,6 +380,7 @@ fn rich_coinbase_shape() -> Shape {
         ironwood: Some((-30_000_000, true)),
         coinbase: Some((coinbase, i64::try_from(coinbase_delta).unwrap())),
         fee: i64::try_from(fees).unwrap(),
+        nsm: 0,
     }
 }
 
@@ -373,6 +406,7 @@ fn minimal_coinbase_shape() -> Shape {
         ironwood: None,
         coinbase: Some((coinbase, i64::try_from(SUBSIDY).unwrap())),
         fee: 0,
+        nsm: 0,
     }
 }
 
@@ -389,7 +423,16 @@ fn script_pubkey(seed: u8) -> Script {
 }
 
 /// Cuts a transaction of `shape` from `parts`, with the outputs its inputs spend.
-fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
+pub(super) fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
+    shaped_tx_with_ironwood_actions(parts, shape, 2)
+}
+
+/// Generate vectors with one or two Ironwood Actions.
+pub(super) fn shaped_tx_with_ironwood_actions(
+    parts: &VectorParts,
+    shape: Shape,
+    ironwood_actions: usize,
+) -> (Transaction, SpentOutputs) {
     let balance = |value: i64| ZatBalance::from_i64(value).unwrap();
     let zats = |value: u64| Zatoshis::from_u64(value).unwrap();
 
@@ -426,8 +469,14 @@ fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
     let spends_enabled = shape.coinbase.is_none();
     let orchard_protocol = |bundle: &orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
                             value_balance: i64,
-                            cross_address: bool| {
-        let actions = bundle.actions().iter().take(2).cloned().collect::<Vec<_>>();
+                            cross_address: bool,
+                            count: usize| {
+        let actions = bundle
+            .actions()
+            .iter()
+            .take(count)
+            .cloned()
+            .collect::<Vec<_>>();
         let proof = &bundle.authorization().proof().as_ref()[..2720 + 2272 * actions.len()];
         let version = bundle.bundle_version();
         let flags = u8::from(cross_address) << 2 | 0b10 | u8::from(spends_enabled);
@@ -453,7 +502,7 @@ fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
             transparent: balance(transparent_delta),
             coinbase: balance(coinbase_delta),
             fee: balance(shape.fee),
-            ..ValueDeltas::default()
+            nsm: balance(shape.nsm),
         },
         coinbase_bundle,
     };
@@ -467,10 +516,10 @@ fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
         // The Orchard pool requires `enableCrossAddress = 0`.
         shape
             .orchard
-            .map(|v| orchard_protocol(&parts.orchard, v, false)),
-        shape
-            .ironwood
-            .map(|(v, cross_address)| orchard_protocol(&parts.ironwood, v, cross_address)),
+            .map(|v| orchard_protocol(&parts.orchard, v, false, 2)),
+        shape.ironwood.map(|(v, cross_address)| {
+            orchard_protocol(&parts.ironwood, v, cross_address, ironwood_actions)
+        }),
         fields,
     )
     .expect("the shapes satisfy the bundle-local rules")
@@ -507,47 +556,56 @@ fn dump_vectors_for_oracle() {
         deshielding_shape(),
         rich_coinbase_shape(),
         minimal_coinbase_shape(),
+        nsm_removal_shape(),
     ] {
         let parts = arb_vector_parts().new_tree(&mut runner).unwrap().current();
         let (tx, spent) = shaped_tx(&parts, shape);
-        let mut bytes = Vec::new();
-        tx.write(&mut bytes).unwrap();
-        writeln!(out, "TX {}", hex::encode(&bytes)).unwrap();
-        writeln!(
-            out,
-            "AMOUNTS {}",
-            spent
-                .amounts
-                .iter()
-                .map(|a| alloc::format!("{}", a.into_u64()))
-                .collect::<Vec<_>>()
-                .join(",")
-        )
-        .unwrap();
-        writeln!(
-            out,
-            "SCRIPTS {}",
-            spent
-                .script_pubkeys
-                .iter()
-                .map(|s| hex::encode(&s.0.0))
-                .collect::<Vec<_>>()
-                .join(",")
-        )
-        .unwrap();
-        writeln!(out, "TXID {}", hex::encode(tx.txid().as_ref())).unwrap();
-        writeln!(out, "AUTH {}", hex::encode(tx.auth_commitment().as_bytes())).unwrap();
-        let verifying = with_spent_outputs(&tx, spent);
-        let txid_parts = verifying.digest(TxIdDigester);
-        for (label, digest) in all_signature_digests(&verifying, &txid_parts) {
-            writeln!(out, "SIG {label} {}", hex::encode(digest)).unwrap();
-        }
-        writeln!(out, "END").unwrap();
+        write_vector_for_oracle(&mut out, &tx, spent);
     }
     std::fs::write(std::env::var("V7_VECTOR_DUMP").unwrap(), out).unwrap();
 }
 
-fn verifying_vector(tv: &super::vectors::TestVector) -> (Transaction, TransactionData<Verifying>) {
+/// Writes `tx`, the outputs its transparent inputs spend, and its digests in the format
+/// that `scripts/zip248/oracle.py` reads.
+pub(super) fn write_vector_for_oracle(out: &mut String, tx: &Transaction, spent: SpentOutputs) {
+    let mut bytes = Vec::new();
+    tx.write(&mut bytes).unwrap();
+    writeln!(out, "TX {}", hex::encode(&bytes)).unwrap();
+    writeln!(
+        out,
+        "AMOUNTS {}",
+        spent
+            .amounts
+            .iter()
+            .map(|a| alloc::format!("{}", a.into_u64()))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "SCRIPTS {}",
+        spent
+            .script_pubkeys
+            .iter()
+            .map(|s| hex::encode(&s.0.0))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+    .unwrap();
+    writeln!(out, "TXID {}", hex::encode(tx.txid().as_ref())).unwrap();
+    writeln!(out, "AUTH {}", hex::encode(tx.auth_commitment().as_bytes())).unwrap();
+    let verifying = with_spent_outputs(tx, spent);
+    let txid_parts = verifying.digest(TxIdDigester);
+    for (label, digest) in all_signature_digests(&verifying, &txid_parts, &[]) {
+        writeln!(out, "SIG {label} {}", hex::encode(digest)).unwrap();
+    }
+    writeln!(out, "END").unwrap();
+}
+
+pub(super) fn verifying_vector(
+    tv: &super::vectors::TestVector,
+) -> (Transaction, TransactionData<Verifying>) {
     let bytes = hex::decode(tv.tx.as_bytes()).unwrap();
     let tx = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
     let spent = SpentOutputs {
@@ -579,7 +637,7 @@ fn vectors_match() {
         assert_eq!(hex::encode(&written), tv.tx);
 
         let txid_parts = verifying.digest(TxIdDigester);
-        let digests = all_signature_digests(&verifying, &txid_parts);
+        let digests = all_signature_digests(&verifying, &txid_parts, &[]);
         assert_eq!(digests.len(), tv.sighashes.len());
         for ((label, digest), (expected_label, expected)) in digests.iter().zip(tv.sighashes) {
             assert_eq!(label, expected_label);
@@ -600,6 +658,8 @@ const RICH_COINBASE: usize = 3;
 /// The coinbase vector with no lockbox deposits and only a transparent output, and so no
 /// authorizing data.
 const MINIMAL_COINBASE: usize = 4;
+/// The vector that removes value from circulation (ZIP 233).
+const NSM_REMOVAL: usize = 5;
 
 /// Re-encodes the vector at `index` after `edit` changes its envelope, and decodes it as a
 /// typed transaction.
@@ -619,7 +679,7 @@ fn decode_edited(
     TransactionData::read(&edited[..], BranchId::Nu8)
 }
 
-fn position(map: &[BundleData], bundle_type: BundleType) -> usize {
+pub(super) fn position(map: &[BundleData], bundle_type: BundleType) -> usize {
     map.iter()
         .position(|b| b.bundle.bundle_type == bundle_type)
         .unwrap()
@@ -1219,6 +1279,7 @@ fn envelope_digests_take_supplied_digests_for_unregistered_bundles() {
         auth.digest_sapling(TxVersion::V7, tx.sapling_bundle()),
         auth.digest_orchard(TxVersion::V7, tx.orchard_bundle()),
         auth.digest_ironwood(TxVersion::V7, tx.ironwood_bundle()),
+        BundleId::IRONWOOD,
     );
     auth_digests.push((unknown, [0x88; 32]));
 
@@ -1294,23 +1355,20 @@ fn hand_written_bundle_lists_follow_the_registry() {
         transparent: one,
         coinbase: one,
         fee: one,
+        nsm: one,
     };
     let shielded = ShieldedBalances {
         sapling: one,
         orchard: one,
         ironwood: one,
+        ironwood_bundle: BundleId::IRONWOOD,
     };
     assert_eq!(
         value_pool_deltas(&deltas, &shielded)
             .iter()
             .map(|d| d.bundle)
             .collect::<Vec<_>>(),
-        // The ZIP 233 bundle is registered but not active, so typed data has no delta
-        // for it.
         registered(|r| r.value_pool_delta)
-            .into_iter()
-            .filter(|id| *id != BundleId::NSM)
-            .collect::<Vec<_>>()
     );
 
     // The standard vector has every effecting bundle but the coinbase bundle.
@@ -1327,7 +1385,8 @@ fn hand_written_bundle_lists_follow_the_registry() {
             Some(digest),
             Some(digest),
             Some(digest),
-            Some(digest)
+            Some(digest),
+            BundleId::IRONWOOD,
         )),
         registered(|r| r.authorizing)
     );
@@ -1427,7 +1486,7 @@ fn coinbase_digest_precedes_accounting_validation() {
     // Independently computed by the ZIP 248 Python oracle.
     assert_eq!(
         hex::encode(actual.as_ref()),
-        "549c23a8618a5a34816825a583b6f3a637a6224b9f6489a5cfaaf88b508b3285"
+        "675f62fc1d14976674519285f99cd13b2d0158f5b12b3a7e951ba21b0ab4decb"
     );
     let (header, deltas, mut effects, auth) = envelope.into_parts();
     let cb = effects
@@ -1524,6 +1583,39 @@ fn v7_is_rejected_outside_nu8() {
     assert!(Transaction::read(&edited[..], BranchId::Nu7).is_err());
 }
 
+/// NU9 keeps NU8's transaction versions, so a v7 transaction built for NU9
+/// writes and reads back under NU9 and carries NU9's branch ID.
+#[test]
+fn v7_round_trips_under_nu9() {
+    let bytes = hex::decode(super::vectors::TEST_VECTORS[MINIMAL_COINBASE].tx.as_bytes()).unwrap();
+    let coinbase = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
+    let tx = TransactionData::<Authorized>::from_parts_v7(
+        BranchId::Nu9,
+        coinbase.lock_time(),
+        coinbase.expiry_height(),
+        coinbase.transparent_bundle().cloned(),
+        None,
+        None,
+        None,
+        coinbase.v7_fields().unwrap().clone(),
+    )
+    .unwrap()
+    .freeze()
+    .unwrap();
+    let mut written = Vec::new();
+    tx.write(&mut written).unwrap();
+    assert_ne!(written, bytes);
+
+    let parsed = Transaction::read(&written[..], BranchId::Nu9).unwrap();
+    assert_eq!(parsed.consensus_branch_id(), BranchId::Nu9);
+    assert_eq!(parsed.txid(), tx.txid());
+    let mut rewritten = Vec::new();
+    parsed.write(&mut rewritten).unwrap();
+    assert_eq!(rewritten, written);
+    // The v7 header names its own branch, so a reader that expects NU8 rejects it.
+    assert!(Transaction::read_for_branch(&written[..], BranchId::Nu8.into()).is_err());
+}
+
 #[test]
 fn prepared_signatures_read_previous_outputs_only_once() {
     let tv = &super::vectors::TEST_VECTORS[STANDARD];
@@ -1531,7 +1623,7 @@ fn prepared_signatures_read_previous_outputs_only_once() {
     let bundle = tx.transparent_bundle().unwrap();
     let prev = &bundle.authorization;
     assert!(bundle.vin.len() > 1);
-    let prepared = crate::transaction::sighash::V7SignatureHashes::new(&tx).unwrap();
+    let prepared = crate::transaction::sighash::V7SignatureHashes::new(&tx, &[]).unwrap();
     for index in 0..bundle.vin.len() {
         let script = &prev.script_pubkeys[index];
         let input = TransparentSignableInput::from_parts(
@@ -1685,7 +1777,8 @@ fn pre_v7_signature_digests_reject_v7_signers() {
         None,
         None,
         None,
-    );
+    )
+    .unwrap();
     let txid_parts = tx.digest(TxIdDigester);
     let tx = TransactionData::<Verifying>::from_parts_v6(
         tx.consensus_branch_id(),
@@ -1695,7 +1788,8 @@ fn pre_v7_signature_digests_reject_v7_signers() {
         None,
         None,
         None,
-    );
+    )
+    .unwrap();
     assert_eq!(
         signature_hash(
             &tx,
@@ -1868,6 +1962,19 @@ fn transaction_local_rules_reject_each_violation() {
                 deltas.fee = (deltas.fee - one).unwrap();
             }),
         ),
+        // A ZIP 233 delta can only remove value from circulation.
+        (
+            STANDARD,
+            E::NsmDeltaPositive,
+            Box::new(move |tx| value_deltas(tx).nsm = one),
+        ),
+        // Removing value from circulation unbalances the transaction unless its inputs
+        // pay for it.
+        (
+            STANDARD,
+            E::Unbalanced,
+            Box::new(move |tx| value_deltas(tx).nsm = -one),
+        ),
     ];
     for (index, expected, edit) in cases {
         let mut tx = vector_data(index);
@@ -1932,6 +2039,19 @@ fn transaction_local_rules_reject_each_violation() {
     spends_only.sapling_bundle = None;
     spends_only.ironwood_bundle = None;
     assert_eq!(spends_only.check_v7_transaction_rules(), Err(E::NoOutputs));
+
+    // Removing value from circulation counts as an output: the removal vector still
+    // passes when the removal also takes what its one transparent output paid, and has
+    // no output without it.
+    let mut removal = vector_data(NSM_REMOVAL);
+    removal.transparent_bundle.as_mut().unwrap().vout.clear();
+    let paid = ZatBalance::const_from_i64(1_180_000);
+    let deltas = value_deltas(&mut removal);
+    deltas.transparent = (deltas.transparent + paid).unwrap();
+    deltas.nsm = (deltas.nsm - paid).unwrap();
+    assert_eq!(removal.check_v7_transaction_rules(), Ok(()));
+    value_deltas(&mut removal).nsm = ZatBalance::zero();
+    assert_eq!(removal.check_v7_transaction_rules(), Err(E::NoOutputs));
 }
 
 /// A null previous output marks the coinbase input of earlier transaction versions. No
@@ -2103,29 +2223,30 @@ fn transaction_local_rules_accept_earlier_versions() {
     assert_eq!(v5.check_v7_transaction_rules(), Ok(()));
 }
 
-/// The ZIP 233 bundle is registered for v7 but not active, so a typed transaction cannot
-/// have its delta, whatever its sign. The envelope still parses and identifies it.
+/// A ZIP 233 delta of either sign decodes into the typed NSM delta, and the typed
+/// transaction encodes it back. Only the rules refuse a positive one.
 #[test]
-fn typed_decoding_rejects_a_zip_233_delta() {
+fn typed_decoding_reads_a_zip_233_delta() {
     for value in [-1, 1] {
-        let add_delta = |deltas: &mut Vec<ValuePoolDelta>| {
+        let tx = decode_edited(STANDARD, |deltas, _, _| {
             deltas.push(ValuePoolDelta {
                 bundle: BundleId::NSM,
                 value: core::num::NonZeroI64::new(value).unwrap(),
             })
-        };
-        let error = decode_edited(STANDARD, |deltas, _, _| add_delta(deltas))
-            .expect_err("the ZIP 233 bundle is not active");
-        assert!(
-            alloc::format!("{error}").contains("bundle type 6 is not active"),
-            "{error}"
-        );
+        })
+        .expect("a ZIP 233 delta is well-formed");
+        let fields = tx.v7_fields().unwrap();
+        assert_eq!(fields.value_deltas.nsm, ZatBalance::const_from_i64(value));
 
-        let bytes = hex::decode(super::vectors::TEST_VECTORS[STANDARD].tx.as_bytes()).unwrap();
-        let (header, mut deltas, effects, auths) = Envelope::read(&bytes[..]).unwrap().into_parts();
-        add_delta(&mut deltas);
-        let envelope = Envelope::new(header, deltas, effects, auths).unwrap();
-        envelope.txid(|_| None).unwrap();
+        let tx = tx.freeze().unwrap();
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes).unwrap();
+        let (_, deltas, _, _) = Envelope::read(&bytes[..]).unwrap().into_parts();
+        assert!(
+            deltas
+                .iter()
+                .any(|d| d.bundle == BundleId::NSM && d.value.get() == value)
+        );
     }
 }
 
@@ -2135,7 +2256,7 @@ fn shielded_sighashes_match_each_signature_digest() {
 
     for tv in super::vectors::TEST_VECTORS {
         let (_, verifying) = verifying_vector(tv);
-        let prepared = V7SignatureHashes::new(&verifying).unwrap();
+        let prepared = V7SignatureHashes::new(&verifying, &[]).unwrap();
         let mut expected = tv
             .sighashes
             .iter()

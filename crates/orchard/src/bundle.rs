@@ -5,6 +5,7 @@ use crate::backend::prelude::*;
 use alloc::vec::Vec;
 
 pub mod commitments;
+pub mod opaque_payloads;
 mod signature_digests;
 
 pub(crate) use signature_digests::DigestMismatch;
@@ -25,7 +26,10 @@ use crate::{
     Proof, ProtocolVersion, ValuePool,
     action::Action,
     address::Address,
-    bundle::commitments::{hash_bundle_auth_data, hash_bundle_txid_data},
+    bundle::{
+        commitments::{hash_bundle_auth_data, hash_bundle_txid_data},
+        opaque_payloads::OpaquePayloads,
+    },
     keys::{IncomingViewingKey, OutgoingViewingKey, PreparedIncomingViewingKey},
     note::{Note, NoteVersion},
     note_encryption::BundleDomain,
@@ -470,6 +474,9 @@ pub struct Bundle<T: Authorization, V> {
     /// (see [`Bundle::try_from_parts`] / [`Bundle::from_parts`]), so the bundle is safe to
     /// serialize and commit to without supplying — and possibly mismatching — a version.
     bundle_version: BundleVersion,
+    /// The opaque payloads of the actions, present exactly for an Ironwood bundle of the
+    /// v7 opaque payload variant, in which case it has one entry per action, in action order.
+    opaque_payloads: Option<OpaquePayloads>,
 }
 
 impl<T: Authorization, V: fmt::Debug> fmt::Debug for Bundle<T, V> {
@@ -489,6 +496,7 @@ impl<T: Authorization, V: fmt::Debug> fmt::Debug for Bundle<T, V> {
             .field("anchor", &self.anchor)
             .field("authorization", &self.authorization)
             .field("bundle_version", &self.bundle_version)
+            .field("opaque_payloads", &self.opaque_payloads)
             .finish()
     }
 }
@@ -548,6 +556,7 @@ impl<T: Authorization, V> Bundle<T, V> {
             anchor,
             authorization,
             bundle_version,
+            opaque_payloads: None,
         }
     }
 
@@ -600,6 +609,45 @@ impl<T: Authorization, V> Bundle<T, V> {
             .expect("flags are validated against the bundle version at construction")
     }
 
+    /// Returns the opaque payloads of the actions if this is an Ironwood bundle of the v7
+    /// opaque payload variant, or `None` otherwise.
+    ///
+    /// When present, it has exactly one opaque payload per Action, in Action order.
+    pub fn opaque_payloads(&self) -> Option<&OpaquePayloads> {
+        self.opaque_payloads.as_ref()
+    }
+
+    /// Makes this bundle an Ironwood bundle of the v7 opaque payload variant, with `opaque_payloads`
+    /// as the opaque payloads of its actions, in action order. Any opaque payloads it already
+    /// had are replaced.
+    ///
+    /// This is sound in any authorization state as far as the proof goes, but every
+    /// signature of the transaction commits to the opaque payloads, so the public entry
+    /// points allow it only before signing (`Bundle::with_opaque_payloads`) or while decoding
+    /// ([`Bundle::try_from_parts_with_opaque_payloads`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BundleError::OpaquePayloadsNotSupported`] if this is not an Ironwood bundle,
+    /// or [`BundleError::PayloadCountMismatch`] if `opaque_payloads` does not have one entry per
+    /// action.
+    pub(crate) fn set_opaque_payloads(
+        mut self,
+        opaque_payloads: OpaquePayloads,
+    ) -> Result<Self, BundleError> {
+        if self.bundle_version.value_pool() != ValuePool::Ironwood {
+            return Err(BundleError::OpaquePayloadsNotSupported);
+        }
+        if opaque_payloads.payload_count() != self.actions.len() {
+            return Err(BundleError::PayloadCountMismatch {
+                actions: self.actions.len(),
+                entries: opaque_payloads.payload_count(),
+            });
+        }
+        self.opaque_payloads = Some(opaque_payloads);
+        Ok(self)
+    }
+
     /// Construct a new bundle by applying a transformation that might fail
     /// to the value balance.
     pub fn try_map_value_balance<V0, E, F: FnOnce(V) -> Result<V0, E>>(
@@ -613,6 +661,7 @@ impl<T: Authorization, V> Bundle<T, V> {
             anchor: self.anchor,
             authorization: self.authorization,
             bundle_version: self.bundle_version,
+            opaque_payloads: self.opaque_payloads,
         })
     }
 
@@ -633,6 +682,7 @@ impl<T: Authorization, V> Bundle<T, V> {
             anchor: self.anchor,
             authorization: step(context, authorization),
             bundle_version: self.bundle_version,
+            opaque_payloads: self.opaque_payloads,
         }
     }
 
@@ -657,6 +707,7 @@ impl<T: Authorization, V> Bundle<T, V> {
             anchor: self.anchor,
             authorization: step(context, authorization)?,
             bundle_version: self.bundle_version,
+            opaque_payloads: self.opaque_payloads,
         })
     }
 
@@ -884,6 +935,18 @@ pub enum BundleError {
     /// * cross-address transfers are enabled but the version specifies a post-NU6.3 Orchard pool
     ///   (where cross-address transfers are forbidden).
     UnrepresentableFlags,
+    /// Opaque payloads were attached to a bundle that is not an Ironwood bundle. Only the
+    /// Ironwood bundle of a v7 transaction has an opaque payload variant.
+    OpaquePayloadsNotSupported,
+    /// The opaque payload collection does not have exactly one entry per action.
+    PayloadCountMismatch {
+        /// The number of actions in the bundle.
+        actions: usize,
+        /// The number of opaque payloads supplied.
+        entries: usize,
+    },
+    /// The bundle already has an opaque payload for each action.
+    OpaquePayloadsAlreadySet,
 }
 
 impl fmt::Display for BundleError {
@@ -897,6 +960,16 @@ impl fmt::Display for BundleError {
                 f,
                 "bundle flags are not representable under the bundle's value pool and protocol version",
             ),
+            BundleError::OpaquePayloadsNotSupported => {
+                write!(f, "only an Ironwood bundle can carry opaque payloads")
+            }
+            BundleError::PayloadCountMismatch { actions, entries } => write!(
+                f,
+                "a bundle of {actions} actions has {entries} opaque payloads",
+            ),
+            BundleError::OpaquePayloadsAlreadySet => {
+                write!(f, "the bundle already has opaque payloads")
+            }
         }
     }
 }
@@ -911,7 +984,8 @@ pub enum CommitmentError {
     ///
     /// Ironwood bundles exist only in v6 and v7 transactions, so an Ironwood bundle
     /// (`BundleVersion::ironwood_v3()`) cannot be committed with `TxVersion::V5`. A v7
-    /// transaction has no commitment to an absent bundle.
+    /// transaction has no commitment to an absent bundle. A bundle with opaque payloads
+    /// ([`Bundle::opaque_payloads`]) exists only in v7 transactions.
     InvalidTransactionVersion,
 }
 
@@ -920,7 +994,7 @@ impl fmt::Display for CommitmentError {
         match self {
             CommitmentError::InvalidTransactionVersion => write!(
                 f,
-                "Ironwood bundles can only be committed in a v6 transaction",
+                "the bundle cannot be committed in this transaction version",
             ),
         }
     }
@@ -969,6 +1043,40 @@ impl<V> Bundle<Authorized, V> {
             authorization,
             bundle_version,
         ))
+    }
+
+    /// Constructs an authorized Ironwood bundle of the v7 opaque payload variant from its
+    /// constituent parts, with `opaque_payloads` as the opaque payloads of its actions, in action
+    /// order.
+    ///
+    /// This is for decoding a bundle whose signatures already commit to its opaque payloads.
+    /// It checks what [`Bundle::try_from_parts`] checks, and that the bundle can carry
+    /// `opaque_payloads`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Bundle::try_from_parts`], and
+    /// [`BundleError::OpaquePayloadsNotSupported`] if `bundle_version` is not an Ironwood
+    /// version or [`BundleError::PayloadCountMismatch`] if `opaque_payloads` does not have one
+    /// entry per action.
+    pub fn try_from_parts_with_opaque_payloads(
+        actions: NonEmpty<Action<<Authorized as Authorization>::SpendAuth>>,
+        flags: Flags,
+        value_balance: V,
+        anchor: Anchor,
+        authorization: Authorized,
+        bundle_version: BundleVersion,
+        opaque_payloads: OpaquePayloads,
+    ) -> Result<Self, BundleError> {
+        Self::try_from_parts(
+            actions,
+            flags,
+            value_balance,
+            anchor,
+            authorization,
+            bundle_version,
+        )?
+        .set_opaque_payloads(opaque_payloads)
     }
 
     /// Computes the authorizing-data commitment for this bundle.
@@ -1055,6 +1163,16 @@ pub mod testing {
 
     /// Marker type for a bundle that contains no authorizing data.
     pub type Unauthorized = super::EffectsOnly;
+
+    /// Attaches opaque payloads to a bundle in any authorization state, for tests that make
+    /// arbitrary bundles of the opaque payload variant. The bundle's signatures, if any, do not
+    /// cover the attached data.
+    pub fn with_opaque_payloads_unchecked<T: super::Authorization, V>(
+        bundle: Bundle<T, V>,
+        opaque_payloads: super::OpaquePayloads,
+    ) -> Result<Bundle<T, V>, super::BundleError> {
+        bundle.set_opaque_payloads(opaque_payloads)
+    }
 
     /// Create an arbitrary [`BundleVersion`].
     pub fn arb_bundle_version() -> impl Strategy<Value = BundleVersion> {
@@ -1247,8 +1365,26 @@ pub(crate) mod tests {
     use super::testing::{arb_bundle, arb_flags, arb_flags_ironwood_post_nu6_3};
     use super::{
         Authorized, Bundle, BundleError, BundleVersion, CommitmentError, Flags, TxVersion,
+        commitments::hash_v7_ironwood_effects_with_opaque_payloads,
+        opaque_payloads::{OpaquePayload, OpaquePayloads, testing::arb_opaque_payloads},
     };
     use crate::Proof;
+
+    /// `opaque_payloads` with the first byte of its first entry changed.
+    fn with_first_byte_flipped(opaque_payloads: &OpaquePayloads) -> OpaquePayloads {
+        let mut entries = opaque_payloads
+            .payloads()
+            .map(|entry| OpaquePayload::from_bytes(entry.to_vec()).unwrap())
+            .collect::<alloc::vec::Vec<_>>();
+        let mut first = entries[0].as_bytes().to_vec();
+        first[0] ^= 1;
+        entries[0] = OpaquePayload::from_bytes(first).unwrap();
+        OpaquePayloads::from_payloads(nonempty::NonEmpty::from_vec(entries).unwrap())
+    }
+
+    /// The number of actions of the bundles the opaque payload tests generate: more than one,
+    /// so that a missing entry leaves some.
+    const OPAQUE_PAYLOAD_TEST_ACTIONS: usize = 3;
 
     #[cfg(any(feature = "prover", feature = "verifier"))]
     pub(crate) fn with_cross_address_disabled(
@@ -1533,6 +1669,116 @@ pub(crate) mod tests {
 
             // The restricted flag set has no pre-NU6.3 encoding, so no such bundle can be built.
             prop_assert_eq!(disabled.to_byte(BundleVersion::orchard_v2()), None);
+        }
+
+        /// Opaque payloads attaches only to an Ironwood bundle, with one entry per action,
+        /// and survives authorization transitions.
+        #[test]
+        fn opaque_payloads_are_per_action_and_ironwood_only(
+            bundle in arb_bundle(OPAQUE_PAYLOAD_TEST_ACTIONS),
+            opaque_payloads in arb_opaque_payloads(OPAQUE_PAYLOAD_TEST_ACTIONS),
+            short in arb_opaque_payloads(OPAQUE_PAYLOAD_TEST_ACTIONS - 1),
+        ) {
+            let rebuild = |bundle_version| {
+                Bundle::from_parts_unchecked(
+                    bundle.actions().clone(),
+                    Flags::from_parts(
+                        bundle.flags().spends_enabled(),
+                        bundle.flags().outputs_enabled(),
+                        false,
+                    ),
+                    0i64,
+                    *bundle.anchor(),
+                    bundle.authorization().clone(),
+                    bundle_version,
+                )
+            };
+            prop_assert_eq!(
+                rebuild(BundleVersion::orchard_v3())
+                    .set_opaque_payloads(opaque_payloads.clone())
+                    .err(),
+                Some(BundleError::OpaquePayloadsNotSupported)
+            );
+            prop_assert_eq!(
+                rebuild(BundleVersion::ironwood_v3())
+                    .set_opaque_payloads(short)
+                    .err(),
+                Some(BundleError::PayloadCountMismatch {
+                    actions: OPAQUE_PAYLOAD_TEST_ACTIONS,
+                    entries: OPAQUE_PAYLOAD_TEST_ACTIONS - 1,
+                })
+            );
+
+            let ironwood = rebuild(BundleVersion::ironwood_v3());
+            prop_assert!(ironwood.opaque_payloads().is_none());
+            let with_opaque_payloads = ironwood.set_opaque_payloads(opaque_payloads.clone()).unwrap();
+            prop_assert_eq!(with_opaque_payloads.opaque_payloads(), Some(&opaque_payloads));
+            let mapped = with_opaque_payloads.map_authorization(
+                &mut (),
+                |_, _, sig| sig,
+                |_, auth| auth,
+            );
+            prop_assert_eq!(mapped.opaque_payloads(), Some(&opaque_payloads));
+            let try_mapped = mapped
+                .try_map_authorization::<_, _, ()>(
+                    &mut (),
+                    |_, _, sig| Ok(sig),
+                    |_, auth| Ok(auth),
+                )
+                .unwrap();
+            prop_assert_eq!(try_mapped.opaque_payloads(), Some(&opaque_payloads));
+        }
+
+        /// Only v7 can commit to opaque payloads. Variant 2 appends the payload digest
+        /// to the preimage and uses the `ZTxIdIrnV2Effect` personalization. Changing any
+        /// payload byte or omitting the payloads changes the commitment.
+        #[test]
+        fn opaque_payloads_commitment_is_v7_only_and_covers_each_byte(
+            bundle in arb_bundle(OPAQUE_PAYLOAD_TEST_ACTIONS),
+            opaque_payloads in arb_opaque_payloads(OPAQUE_PAYLOAD_TEST_ACTIONS),
+        ) {
+            let ironwood = Bundle::from_parts_unchecked(
+                bundle.actions().clone(),
+                *bundle.flags(),
+                0i64,
+                *bundle.anchor(),
+                bundle.authorization().clone(),
+                BundleVersion::ironwood_v3(),
+            );
+            let plain: [u8; 32] = ironwood.commitment(TxVersion::V7).unwrap().into();
+            let with_opaque_payloads = ironwood.clone().set_opaque_payloads(opaque_payloads.clone()).unwrap();
+            let committed: [u8; 32] = with_opaque_payloads.commitment(TxVersion::V7).unwrap().into();
+            prop_assert_ne!(committed, plain);
+            prop_assert_eq!(
+                committed,
+                <[u8; 32]>::try_from(
+                    hash_v7_ironwood_effects_with_opaque_payloads(
+                        ironwood.actions(),
+                        ironwood.flag_byte(),
+                        &opaque_payloads,
+                    )
+                    .as_bytes()
+                )
+                .unwrap()
+            );
+            prop_assert!(matches!(
+                with_opaque_payloads.commitment(TxVersion::V6),
+                Err(CommitmentError::InvalidTransactionVersion)
+            ));
+            // The authorizing data is the same as without opaque payloads.
+            prop_assert_eq!(
+                with_opaque_payloads.authorizing_commitment(TxVersion::V7).unwrap().0,
+                ironwood.authorizing_commitment(TxVersion::V7).unwrap().0
+            );
+
+            let changed = with_first_byte_flipped(&opaque_payloads);
+            let changed: [u8; 32] = ironwood
+                .set_opaque_payloads(changed)
+                .unwrap()
+                .commitment(TxVersion::V7)
+                .unwrap()
+                .into();
+            prop_assert_ne!(changed, committed);
         }
 
         #[test]

@@ -14,8 +14,9 @@
 //! Restoring the seed in the other mode gives a different key, and so a different address.
 //!
 //! The body is `PUSH<n>(public key) OP_CHECKPQSIG`, forty-two bytes for Bonsai. It carries no
-//! format or scheme of its own: the output names both and binds them into the signing context, so the same body under a different scheme is a different output
-//! that a signature for one cannot authorize.
+//! format or scheme of its own: the output names both and the signature digest commits to
+//! them, so the same body under a different scheme is a different output that a signature
+//! for one cannot authorize.
 //!
 //! Nothing here restricts what a body may be. Multiple signers, timelocks and recovery branches
 //! remain ordinary bodies, indistinguishable from this one in an output or an address, and the
@@ -27,9 +28,7 @@ use core::fmt;
 
 use zcash_script::{pq::OP_CHECKPQSIG, script::Code};
 
-use crate::util::sha256;
-
-use super::ParameterSet;
+use super::{ParameterSet, output::commitment_to};
 
 /// The largest number of bytes a single byte can push directly.
 ///
@@ -89,7 +88,7 @@ pub fn body(parameters: ParameterSet, public_key: &[u8]) -> Result<Code, Error> 
 
 /// The commitment an output carries for a single signer holding `public_key`.
 pub fn commitment(parameters: ParameterSet, public_key: &[u8]) -> Result<[u8; 32], Error> {
-    body(parameters, public_key).map(|body| sha256::hash(&body.0))
+    body(parameters, public_key).map(|body| commitment_to(&body.0))
 }
 
 #[cfg(test)]
@@ -97,16 +96,12 @@ mod tests {
     use super::*;
     use crate::pq::bonsai;
     use crate::pq::output;
+    use crate::pq::tests::bonsai_key;
     use zcash_address::unified::{
         Address, Container, Encoding, PQ_COMMITMENT_BYTES, PQ_FORMAT_0, PqReceiver, PqScheme,
         Receiver, Revision, Uitem,
     };
     use zcash_protocol::consensus::NetworkType;
-
-    /// The bundled reference vector's public key.
-    fn bonsai_key() -> [u8; bonsai::PUBLIC_KEY_BYTES] {
-        *include_bytes!("test_vectors/bonsai_ledger.pk")
-    }
 
     #[test]
     fn body_is_a_minimal_push_and_a_signature_check() {
@@ -133,7 +128,7 @@ mod tests {
         );
         assert_eq!(
             hex::encode(commitment(ParameterSet::Bonsai, &key).expect("key length matches")),
-            "28e3c0184c4c19c99ba71f135629cc9be25f4ecd0dc8429265e1c6e6cb70012e"
+            "40ea1dc25507b3479d9b268a47f3fd5b69abab599f6291780fb799d9ea5f1303"
         );
     }
 
@@ -143,7 +138,7 @@ mod tests {
         let body = body(ParameterSet::Bonsai, &key).expect("key length matches");
         assert_eq!(
             commitment(ParameterSet::Bonsai, &key).expect("key length matches"),
-            sha256::hash(&body.0)
+            commitment_to(&body.0)
         );
     }
 
@@ -234,5 +229,65 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// The shared lookup vectors that start from a public key: the published Bonsai key's
+    /// commitment is the one this crate computes, and the address carries it as a Bonsai
+    /// receiver on its network, alone or beside Orchard.
+    #[test]
+    fn the_public_key_vectors_match_the_commitment() {
+        use zcash_address::unified::pq_lookup::{self, TEST_VECTORS_JSON};
+
+        let vectors: serde_json::Value =
+            serde_json::from_str(TEST_VECTORS_JSON).expect("the vector file is valid JSON");
+        let mut checked = 0;
+        for case in vectors["cases"].as_array().expect("cases is an array") {
+            let Some(public_key) = case["public_key_hex"].as_str() else {
+                continue;
+            };
+            let name = case["name"].as_str().unwrap();
+            let net = match case["network"].as_str().unwrap() {
+                "main" => NetworkType::Main,
+                "test" => NetworkType::Test,
+                "regtest" => NetworkType::Regtest,
+                other => panic!("unknown network {other}"),
+            };
+            let public_key = hex::decode(public_key).unwrap();
+            // The vectors use the published known-answer key.
+            assert_eq!(public_key, bonsai_key(), "{name}");
+            let parameters = ParameterSet::from_scheme(case["scheme"].as_u64().unwrap() as u8)
+                .expect("a public-key case names a defined scheme");
+            let expected = commitment(parameters, &public_key).expect("key length matches");
+            assert_eq!(
+                case["commitment_hex"].as_str().unwrap(),
+                hex::encode(expected),
+                "{name} ({net:?})"
+            );
+
+            let (found, address) = Address::decode(case["address"].as_str().unwrap())
+                .map(|(found, _, address)| (found, address))
+                .expect("a public-key case is a valid address");
+            assert_eq!(found, net, "{name}");
+            assert!(
+                address
+                    .items()
+                    .contains(&Receiver::PqTransparent(PqReceiver::new(
+                        parameters.address_scheme(),
+                        expected
+                    ))),
+                "{name} ({net:?}) does not carry the key's receiver"
+            );
+            if case["lookup_eligible"].as_bool().unwrap() {
+                let lookup = pq_lookup::parse(case["address"].as_str().unwrap(), net).unwrap();
+                assert_eq!(lookup.commitment(), &expected, "{name}");
+                assert_eq!(
+                    ParameterSet::from_address_scheme(lookup.scheme()),
+                    Some(parameters)
+                );
+            }
+            checked += 1;
+        }
+        // The lookup string and the Orchard pair, on each of three networks.
+        assert_eq!(checked, 6);
     }
 }

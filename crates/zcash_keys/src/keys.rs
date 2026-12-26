@@ -1907,7 +1907,8 @@ impl UnifiedIncomingViewingKey {
             )
             .chain(self.expiry_time.map(unified::MetadataItem::ExpiryTime));
 
-        unified::Uivk::try_from_items(
+        // Preserve unrecognised companions when re-encoding an imported key.
+        unified::Uivk::try_from_decoded_items(
             revision,
             data_items
                 .map(Uitem::Data)
@@ -2766,6 +2767,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn reencoding_imported_pq_uivk_preserves_unknown_companion() {
+        use zcash_address::unified::{Encoding, Ivk, Revision, Uitem, Uivk};
+        use zcash_protocol::consensus::NetworkType;
+
+        let encoded = Uivk::try_from_decoded_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Ivk::Unknown {
+                    typecode: 0x04,
+                    data: vec![1; 33],
+                }),
+                Uitem::Data(Ivk::Unknown {
+                    typecode: 0x05,
+                    data: vec![5; 20],
+                }),
+            ],
+        )
+        .unwrap()
+        .encode(&NetworkType::Main);
+        let imported = super::UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded).unwrap();
+        assert_eq!(imported.encode(&MAIN_NETWORK).unwrap(), encoded);
     }
 
     /// Tests UIVK encoding round-trip and verification against R2 test vectors from

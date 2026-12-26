@@ -1,0 +1,1943 @@
+//! Binary circuits built from affine forms and quadratic gates over bits.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::ops::Range;
+#[cfg(feature = "std")]
+use std::{collections::HashMap, hash::BuildHasher, sync::Arc};
+
+// Without `std` only a compiled circuit's emptied side table uses the map.
+#[cfg(not(feature = "std"))]
+use alloc::collections::BTreeMap as HashMap;
+
+use ff::PrimeField;
+use pasta_curves::Fp;
+
+use super::layout::CellAddress;
+use crate::transcript::BufferedHasher;
+
+mod evaluation;
+pub(crate) use evaluation::Bits;
+// Only `std` builds hold circuits as blocks.
+#[cfg(feature = "std")]
+pub(crate) mod projection;
+mod span;
+pub(crate) mod word_additions;
+use span::Span;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum Wire {
+    Witness(u32),
+    Derived(u32),
+}
+
+impl Wire {
+    fn absolute(self, [witness, derived]: [u32; 2]) -> Self {
+        match self {
+            Self::Witness(index) => Self::Witness(witness + index),
+            Self::Derived(index) => Self::Derived(derived + index),
+        }
+    }
+}
+
+/// A relative wire offset with its kind in the high bit.
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct PackedWireOffset(u32);
+
+impl PackedWireOffset {
+    const DERIVED: u32 = 1 << (u32::BITS - 1);
+    // Reserve one encoding for offsets stored in the full-width side table.
+    const WIDE: Self = Self(u32::MAX);
+
+    fn pack(wire: Wire) -> Option<Self> {
+        let (tag, offset) = match wire {
+            Wire::Witness(offset) => (0, offset),
+            Wire::Derived(offset) => (Self::DERIVED, offset),
+        };
+        let encoded = tag | offset;
+        (offset < Self::DERIVED && encoded != Self::WIDE.0).then_some(Self(encoded))
+    }
+
+    fn unpack_inline(self) -> Wire {
+        if self.0 & Self::DERIVED != 0 {
+            Wire::Derived(self.0 & !Self::DERIVED)
+        } else {
+            Wire::Witness(self.0)
+        }
+    }
+
+    fn unpack(self) -> Option<Wire> {
+        (self.0 != Self::WIDE.0).then(|| self.unpack_inline())
+    }
+}
+
+#[cfg(feature = "std")]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+struct AffineBuilder {
+    constant: bool,
+    wires: Vec<Wire>,
+}
+
+#[cfg(feature = "std")]
+impl AffineBuilder {
+    fn bit(wire: Wire) -> Self {
+        Self {
+            constant: false,
+            wires: vec![wire],
+        }
+    }
+
+    fn xor(mut self, rhs: &Self) -> Self {
+        self.constant ^= rhs.constant;
+        for &wire in &rhs.wires {
+            if let Some(index) = self.wires.iter().position(|&other| wire == other) {
+                self.wires.swap_remove(index);
+            } else {
+                self.wires.push(wire);
+            }
+        }
+        self
+    }
+}
+
+/// Append a form as the digest reads it, with each wire's kind if `tagged`.
+fn encode_form(
+    out: &mut Vec<u8>,
+    tagged: bool,
+    constant: bool,
+    wires: impl ExactSizeIterator<Item = Wire>,
+) {
+    out.push(u8::from(constant));
+    out.extend_from_slice(&(wires.len() as u64).to_le_bytes());
+    for wire in wires {
+        let (tag, index) = match wire {
+            Wire::Witness(slot) => (0, slot),
+            Wire::Derived(index) => (1, index),
+        };
+        if tagged {
+            out.push(tag);
+        }
+        out.extend_from_slice(&index.to_le_bytes());
+    }
+}
+
+/// Encode consecutive blocks of `items`, on the pool when there is one.
+fn encode_blocks<T: Sync>(
+    items: &[T],
+    block: usize,
+    encode: impl Fn(&[T]) -> Vec<u8> + Sync + Send,
+) -> Vec<Vec<u8>> {
+    #[cfg(feature = "multicore")]
+    {
+        use crate::multicore::prelude::*;
+        items.par_chunks(block).map(encode).collect()
+    }
+    #[cfg(not(feature = "multicore"))]
+    {
+        items.chunks(block).map(encode).collect()
+    }
+}
+
+/// An affine form over committed bits and earlier derived forms.
+#[derive(Clone, Debug)]
+pub(crate) struct Affine {
+    span: Span,
+    bases: [u32; 2],
+}
+
+impl Affine {
+    pub(crate) fn constant(&self) -> bool {
+        self.span.constant()
+    }
+}
+
+/// A bit or an affine XOR expression belonging to one circuit builder.
+///
+/// Wires cannot be constructed from unchecked indices. Constants can be used with
+/// any builder; all other wires can only be used with their original builder.
+#[cfg(feature = "std")]
+#[derive(Clone, Debug, Default)]
+pub struct BinaryWire {
+    value: AffineBuilder,
+    owner: Option<Arc<()>>,
+}
+
+#[cfg(feature = "std")]
+impl BinaryWire {
+    /// A constant bit that does not allocate a committed slot.
+    pub fn constant(value: bool) -> Self {
+        Self {
+            value: AffineBuilder {
+                constant: value,
+                wires: Vec::new(),
+            },
+            owner: None,
+        }
+    }
+
+    /// The bit value when this wire is a literal constant.
+    pub fn constant_value(&self) -> Option<bool> {
+        self.value.wires.is_empty().then_some(self.value.constant)
+    }
+
+    /// XOR two affine expressions without allocating a gate.
+    pub fn xor(self, rhs: &Self) -> Result<Self, &'static str> {
+        if let (Some(left), Some(right)) = (&self.owner, &rhs.owner)
+            && !Arc::ptr_eq(left, right)
+        {
+            return Err("binary wire belongs to another builder");
+        }
+        Ok(Self {
+            value: self.value.xor(&rhs.value),
+            owner: self.owner.or_else(|| rhs.owner.clone()),
+        })
+    }
+}
+
+/// In characteristic two the output equals linear + left * right.
+#[derive(Clone, Debug)]
+pub(crate) struct Gate {
+    pub(crate) output: u32,
+    pub(crate) linear: Affine,
+}
+
+/// A contiguous, little-endian group of bits bound to a field cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Binding {
+    pub(crate) start: usize,
+    pub(crate) bits: usize,
+    pub(crate) cell: CellAddress,
+    // Checked against the advice column at key generation. The digest commits
+    // to the gates and bindings themselves, independently of this check.
+    pub(crate) context: Box<[u8]>,
+}
+
+/// A derived wire whose affine part is stored alongside the other derivations.
+#[derive(Clone, Debug)]
+pub(crate) struct TemporaryProduct {
+    pub(crate) derived_index: u32,
+    pub(crate) factors: [Affine; 2],
+}
+
+/// Indices into the derived wires and temporary products at one dependency depth.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProductLevel {
+    pub(crate) affine_forms: Vec<u32>,
+    pub(crate) products: Vec<u32>,
+}
+
+/// Both operands of each product of a circuit, two bits a product.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Operands {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl Operands {
+    const PAIRS: usize = u64::BITS as usize / 2;
+
+    /// `len` pairs of zeros, for [`Self::set`].
+    fn zeros(len: usize) -> Self {
+        Self {
+            words: vec![0; len.div_ceil(Self::PAIRS)],
+            len,
+        }
+    }
+
+    /// Number of products.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The left and right operand of a product.
+    #[inline]
+    pub(crate) fn get(&self, i: usize) -> [bool; 2] {
+        let pair = self.words[i / Self::PAIRS] >> (2 * (i % Self::PAIRS));
+        [pair & 1 != 0, pair & 2 != 0]
+    }
+
+    /// Set a pair that is still zero.
+    #[inline]
+    fn set(&mut self, i: usize, [left, right]: [bool; 2]) {
+        let pair = u64::from(left) | u64::from(right) << 1;
+        self.words[i / Self::PAIRS] |= pair << (2 * (i % Self::PAIRS));
+    }
+
+    /// Append the operands of one more product.
+    fn push(&mut self, pair: [bool; 2]) {
+        if self.len.is_multiple_of(Self::PAIRS) {
+            self.words.push(0);
+        }
+        self.len += 1;
+        self.set(self.len - 1, pair);
+    }
+}
+
+impl FromIterator<[bool; 2]> for Operands {
+    fn from_iter<I: IntoIterator<Item = [bool; 2]>>(pairs: I) -> Self {
+        let mut operands = Self::default();
+        for pair in pairs {
+            operands.push(pair);
+        }
+        operands
+    }
+}
+
+/// A binary relation and its connections to cells in a field circuit.
+///
+/// Inputs are supplied in allocation order. Gate outputs occupy the same bit
+/// vector as inputs, and are evaluated in construction order. Empty circuits and
+/// circuits containing only affine gates are supported.
+#[derive(Clone, Debug, Default)]
+pub struct BinaryCircuit {
+    pub(crate) gates: Vec<Gate>,
+    pub(crate) products: Vec<u32>,
+    // Only the gates in `products` have factor pairs, in the same order.
+    product_factors: Vec<[Affine; 2]>,
+    pub(crate) derived: Vec<Affine>,
+    pub(crate) hidden: Vec<TemporaryProduct>,
+    pub(crate) levels: Vec<ProductLevel>,
+    // Gate index and inclusive last derived-wire index at each prefix change.
+    derivation_steps: Vec<(u32, u32)>,
+    wire_offsets: Vec<PackedWireOffset>,
+    wide_wire_offsets: HashMap<usize, Wire>,
+    wide_spans: Vec<Range<usize>>,
+    pub(crate) bits: usize,
+    pub(crate) inputs: Vec<u32>,
+    pub(crate) bindings: Vec<Binding>,
+    pub(crate) additions: Vec<word_additions::Addition>,
+    // The evaluation schedule of the tables above, made with a proving key
+    // or else by the first evaluation, unless the circuit has temporary
+    // products. Not part of the digest. Code that changes a table afterwards
+    // has to call `forget_evaluation`.
+    #[cfg(feature = "std")]
+    evaluation: std::sync::OnceLock<Result<evaluation::Program, &'static str>>,
+    // Effective constants after substituting the derived wires, in gate,
+    // left-factor and right-factor order. Derived from the hashed circuit.
+    projected_constants: [Vec<u64>; 3],
+    // The gates and derivations of a circuit with block boundaries, whose
+    // tables above are empty.
+    #[cfg(feature = "std")]
+    pub(crate) projection: Option<Arc<projection::Plan>>,
+    // The digest binds the resulting arithmetic relation.
+    pub(super) inline_private_advice: bool,
+    // Not part of the digest: it decides only whether a fallback is an error.
+    #[cfg(feature = "std")]
+    alignment: Alignment,
+    // Set by `compact`, which empties the gate, derivation, addition and input
+    // tables and the projection plan. A device key's bytes hold a circuit in
+    // this form only, see `stored`.
+    pub(crate) compact: Option<Box<crate::lowmem::CompactBinary>>,
+}
+
+#[cfg(feature = "std")]
+/// Why a circuit that required aligned projection cannot build a key.
+pub(crate) const NO_ALIGNED_GROUP: &str = "aligned projection formed no group of repeated blocks";
+
+#[cfg(feature = "std")]
+/// Whether, and how strictly, the builder asked for aligned projection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Alignment {
+    #[default]
+    Off,
+    Preferred,
+    Required,
+}
+
+#[cfg(feature = "std")]
+/// Repeated blocks grouped by [`BinaryCircuitBuilder::with_aligned_projection`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AlignedProjection {
+    /// Groups of identical blocks interleaved in the sumcheck orders. Zero
+    /// means the circuit kept the ordinary layout.
+    pub groups: usize,
+    /// Blocks in those groups.
+    pub grouped_blocks: usize,
+    /// Witness slots of the grouped blocks. A key with a separated binary
+    /// witness packs these with shared low coordinates unless it falls back,
+    /// which [`BinaryCircuitBuilder::require_aligned_projection`] refuses.
+    pub grouped_slots: usize,
+}
+
+impl BinaryCircuit {
+    /// Number of temporary products at each dependency depth.
+    pub(crate) fn temporary_levels(&self) -> Vec<usize> {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            // A plan holds products of depth one only.
+            return Vec::from_iter((plan.temporaries != 0).then_some(plan.temporaries));
+        }
+        let levels = self.levels.iter().skip(1);
+        levels.map(|level| level.products.len()).collect()
+    }
+
+    /// Number of temporary products at every depth.
+    pub(crate) fn temporary_count(&self) -> usize {
+        self.temporary_levels().iter().sum()
+    }
+
+    /// The position in the gate sumcheck of each product's gate, or `None` if
+    /// `products` holds them.
+    pub(crate) fn product_gates(&self) -> Option<Vec<u32>> {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return Some(plan.product_gates());
+        }
+        let compact = self.compact.as_ref()?;
+        Some(compact.product_gates().map(|gate| gate as u32).collect())
+    }
+
+    /// Free what only evaluation and the digest read. A plan is enough to
+    /// verify.
+    #[cfg(feature = "std")]
+    pub(crate) fn discard_witness_tables(&mut self) {
+        if let Some(mut plan) = self.projection.take() {
+            if let Some(plan) = Arc::get_mut(&mut plan) {
+                plan.discard_shapes();
+            }
+            *self = Self {
+                bits: self.bits,
+                projection: Some(plan),
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Prepare complete tables for proving: the constants of their projection
+    /// or the levels of their temporary products.
+    #[cfg(feature = "std")]
+    fn finish_tables(&mut self) {
+        // Growing left up to half of each table unused.
+        self.gates.shrink_to_fit();
+        self.derived.shrink_to_fit();
+        self.hidden.shrink_to_fit();
+        self.products.shrink_to_fit();
+        self.product_factors.shrink_to_fit();
+        self.derivation_steps.shrink_to_fit();
+        self.wire_offsets.shrink_to_fit();
+        self.wide_spans.shrink_to_fit();
+        self.inputs.shrink_to_fit();
+        self.bindings.shrink_to_fit();
+        self.additions.shrink_to_fit();
+        if self.hidden.is_empty() {
+            self.projected_constants = self.project_constants();
+            return;
+        }
+        let mut depths = Vec::<usize>::with_capacity(self.derived.len());
+        let mut next = 0usize;
+        let mut levels = vec![ProductLevel::default()];
+        for (i, linear) in self.derived.iter().enumerate() {
+            let depth = |a: &Affine| {
+                self.wires(a)
+                    .map(|w| match w {
+                        Wire::Witness(_) => 0,
+                        Wire::Derived(k) => depths[k as usize],
+                    })
+                    .max()
+                    .unwrap_or(0)
+            };
+            let mut d = depth(linear);
+            if let Some(product) = self
+                .hidden
+                .get(next)
+                .filter(|product| product.derived_index as usize == i)
+            {
+                let [a, b] = &product.factors;
+                d = 1 + d.max(depth(a)).max(depth(b));
+                if levels.len() == d {
+                    levels.push(ProductLevel::default());
+                }
+                levels[d].products.push(next as u32);
+                next += 1;
+            } else {
+                levels[d].affine_forms.push(i as u32);
+            }
+            depths.push(d);
+        }
+        assert_eq!(next, self.hidden.len());
+        self.levels = levels;
+    }
+
+    fn project_constants(&self) -> [Vec<u64>; 3] {
+        let mut derived = Vec::with_capacity(self.derived.len());
+        let evaluate = |affine: &Affine, derived: &[bool]| {
+            self.fold_wires(affine, affine.constant(), |value, wire| match wire {
+                Wire::Witness(_) => value,
+                Wire::Derived(i) => value ^ derived[i as usize],
+            })
+        };
+        for affine in &self.derived {
+            derived.push(evaluate(affine, &derived));
+        }
+        let pack = |flags: &mut dyn Iterator<Item = bool>| {
+            let mut words = Vec::new();
+            for (i, flag) in flags.enumerate() {
+                if flag {
+                    if i / 64 >= words.len() {
+                        words.resize(i / 64 + 1, 0);
+                    }
+                    words[i / 64] |= 1 << (i % 64);
+                }
+            }
+            words.shrink_to_fit();
+            words
+        };
+        let gates = pack(&mut self.gates.iter().map(|g| evaluate(&g.linear, &derived)));
+        let [left, right] = [0, 1].map(|factor| {
+            pack(
+                &mut self
+                    .product_factors
+                    .iter()
+                    .map(|f| evaluate(&f[factor], &derived)),
+            )
+        });
+        [gates, left, right]
+    }
+
+    pub(crate) fn projection_constant_indices(&self) -> [impl Iterator<Item = usize> + '_; 3] {
+        self.projected_constants.each_ref().map(|words| {
+            words.iter().copied().enumerate().flat_map(|(i, mut bits)| {
+                core::iter::from_fn(move || {
+                    if bits == 0 {
+                        return None;
+                    }
+                    let position = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    Some(i * 64 + position)
+                })
+            })
+        })
+    }
+
+    fn store_wires(&mut self, wires: Vec<Wire>) -> Range<usize> {
+        let start = self.wire_offsets.len();
+        let wide = &mut self.wide_wire_offsets;
+        self.wire_offsets
+            .extend(wires.into_iter().enumerate().map(|(i, wire)| {
+                PackedWireOffset::pack(wire).unwrap_or_else(|| {
+                    wide.insert(start + i, wire);
+                    PackedWireOffset::WIDE
+                })
+            }));
+        start..self.wire_offsets.len()
+    }
+
+    fn offsets(&self, range: Range<usize>) -> impl ExactSizeIterator<Item = Wire> + '_ {
+        let start = range.start;
+        self.wire_offsets[range]
+            .iter()
+            .copied()
+            .enumerate()
+            .map(move |(i, offset)| {
+                offset
+                    .unpack()
+                    .unwrap_or_else(|| self.wide_wire_offsets[&(start + i)])
+            })
+    }
+
+    pub(crate) fn wires(&self, affine: &Affine) -> impl ExactSizeIterator<Item = Wire> + '_ {
+        let bases = affine.bases;
+        self.offsets(affine.span.range(&self.wide_spans))
+            .map(move |wire| wire.absolute(bases))
+    }
+
+    #[inline]
+    pub(crate) fn fold_wires<B>(
+        &self,
+        affine: &Affine,
+        init: B,
+        mut f: impl FnMut(B, Wire) -> B,
+    ) -> B {
+        if self.wide_wire_offsets.is_empty() {
+            let range = affine.span.range(&self.wide_spans);
+            // With an empty wide-offset table, every entry is inline.
+            self.wire_offsets[range].iter().fold(init, |acc, offset| {
+                f(acc, offset.unpack_inline().absolute(affine.bases))
+            })
+        } else {
+            self.wires(affine).fold(init, f)
+        }
+    }
+
+    fn evaluate_affine(&self, affine: &Affine, values: &[bool]) -> bool {
+        self.fold_wires(affine, affine.constant(), |sum, wire| {
+            let index = match wire {
+                Wire::Witness(index) => index as usize,
+                Wire::Derived(index) => self.bits + index as usize,
+            };
+            sum ^ values[index]
+        })
+    }
+
+    #[cfg(feature = "std")]
+    /// The groups formed by aligned projection, or `None` if it was not
+    /// requested. Reports only the circuit; slot packing is decided when
+    /// the key is built.
+    pub fn aligned_projection(&self) -> Option<AlignedProjection> {
+        if self.alignment == Alignment::Off {
+            return None;
+        }
+        let [groups, grouped_blocks, grouped_slots] = self
+            .projection
+            .as_ref()
+            .map_or([0; 3], |plan| plan.alignment_counts());
+        Some(AlignedProjection {
+            groups,
+            grouped_blocks,
+            grouped_slots,
+        })
+    }
+
+    #[cfg(feature = "std")]
+    /// Whether building the key must fail instead of falling back.
+    pub(crate) fn requires_alignment(&self) -> bool {
+        self.alignment == Alignment::Required
+    }
+
+    #[cfg(feature = "std")]
+    /// Refuse a circuit that required aligned projection but formed no
+    /// group. Checked for every key layout; slot packing is checked later,
+    /// only for a separated witness.
+    pub(crate) fn check_alignment(&self) -> Result<(), &'static str> {
+        let aligned = self
+            .projection
+            .as_ref()
+            .is_some_and(|plan| plan.is_aligned());
+        if self.requires_alignment() && self.levels.len() > 2 {
+            return Err("aligned projection does not support nested temporary products");
+        }
+        if self.requires_alignment() && !aligned {
+            return Err(NO_ALIGNED_GROUP);
+        }
+        Ok(())
+    }
+
+    /// Start building a binary circuit.
+    #[cfg(feature = "std")]
+    pub fn builder() -> BinaryCircuitBuilder {
+        BinaryCircuitBuilder::default()
+    }
+
+    /// Number of externally supplied input bits.
+    pub fn input_count(&self) -> usize {
+        self.inputs.len()
+    }
+
+    /// Number of input and gate-output bits in the evaluated witness.
+    pub fn bit_count(&self) -> usize {
+        self.bits
+    }
+
+    /// Make the evaluation schedule now, so that the first evaluation does
+    /// not. It is a function of the circuit alone.
+    #[cfg(feature = "std")]
+    pub(crate) fn prepare_evaluation(&self) -> Result<(), &'static str> {
+        if self.compact.is_some() {
+            return Ok(());
+        }
+        // A circuit held as blocks has a program for each shape instead.
+        if let Some(plan) = &self.projection {
+            plan.prepare_evaluation(&self.additions);
+            return Ok(());
+        }
+        if !self.hidden.is_empty() {
+            return Ok(());
+        }
+        self.evaluation
+            .get_or_init(|| evaluation::Program::new(self))
+            .as_ref()
+            .map(|_| ())
+            .map_err(|&err| err)
+    }
+
+    /// Drop the evaluation schedule: a verifier does not evaluate, and code
+    /// that changes a table the schedule was made from has to make it again.
+    #[cfg(feature = "std")]
+    pub(crate) fn forget_evaluation(&mut self) {
+        self.evaluation = Default::default();
+    }
+
+    /// Evaluate the gates using exactly one value for every allocated input.
+    pub fn evaluate(&self, values: &[bool]) -> Result<Vec<bool>, &'static str> {
+        Ok(self.evaluate_with_operands(values)?.0)
+    }
+
+    /// Evaluate the gates as [`Self::evaluate_packed`] does, with a `bool`
+    /// for each bit.
+    pub(crate) fn evaluate_with_operands(
+        &self,
+        values: &[bool],
+    ) -> Result<(Vec<bool>, Operands), &'static str> {
+        let (bits, operands) = self.evaluate_packed(values)?;
+        Ok((bits.unpack(self.bits), operands))
+    }
+
+    /// Evaluate the gates, also returning the operands of the ordinary
+    /// products and then of the temporary ones. A plan orders each as its
+    /// sumcheck does, and the tables in construction order.
+    pub(crate) fn evaluate_packed(
+        &self,
+        values: &[bool],
+    ) -> Result<(Bits, Operands), &'static str> {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            let mut bits = self.input_bits(values)?;
+            let operands = plan.evaluate(self, &mut bits);
+            return Ok((bits, operands));
+        }
+        let mut operands = Operands::default();
+        let values = self.evaluate_recording_products(values, |pair| operands.push(pair))?;
+        let mut bits = Bits::new(values.len());
+        bits.load(0, &values);
+        Ok((bits, operands))
+    }
+
+    /// The witness bits with only the inputs set.
+    #[cfg(feature = "std")]
+    fn input_bits(&self, values: &[bool]) -> Result<Bits, &'static str> {
+        if values.len() != self.inputs.len() {
+            return Err("binary input length mismatch");
+        }
+        let mut bits = Bits::new(self.bits);
+        for (&slot, &value) in self.inputs.iter().zip(values) {
+            bits.set(slot as usize, value);
+        }
+        Ok(bits)
+    }
+
+    /// Evaluate the tables. Record ordinary product pairs in gate order, then
+    /// temporary pairs in declaration order.
+    pub(crate) fn evaluate_recording_products(
+        &self,
+        values: &[bool],
+        record: impl FnMut([bool; 2]),
+    ) -> Result<Vec<bool>, &'static str> {
+        if let Some(compact) = &self.compact {
+            return compact.evaluate_recording_products(values, record);
+        }
+        if values.len() != self.inputs.len() {
+            return Err("binary input length mismatch");
+        }
+        // The schedule packs no gates in a circuit with temporary products, so
+        // it would only repeat the tables: 2 GB for a 5x5 payment's circuit.
+        if !self.hidden.is_empty() {
+            return self.evaluate_gates(values, record);
+        }
+        #[cfg(feature = "std")]
+        let program = self
+            .evaluation
+            .get_or_init(|| evaluation::Program::new(self))
+            .as_ref()
+            .map_err(|&err| err)?;
+        #[cfg(not(feature = "std"))]
+        let program = &evaluation::Program::new(self)?;
+        #[cfg(not(debug_assertions))]
+        return program.evaluate(self, values, record);
+        // Builds with debug assertions also evaluate gate by gate, and check
+        // that the program agrees.
+        #[cfg(debug_assertions)]
+        {
+            let mut record = record;
+            let mut pairs = Vec::new();
+            let bits = program.evaluate(self, values, |pair| {
+                pairs.push(pair);
+                record(pair);
+            })?;
+            let mut expected = Vec::with_capacity(pairs.len());
+            let reference = self.evaluate_gates(values, |pair| expected.push(pair))?;
+            assert!(
+                bits == reference && pairs == expected,
+                "the evaluation program disagrees with the gates"
+            );
+            Ok(bits)
+        }
+    }
+
+    /// Evaluate the uncompacted gates one at a time, in the order of the
+    /// tables.
+    fn evaluate_gates(
+        &self,
+        values: &[bool],
+        mut record: impl FnMut([bool; 2]),
+    ) -> Result<Vec<bool>, &'static str> {
+        if values.len() != self.inputs.len() {
+            return Err("binary input length mismatch");
+        }
+        // Append derived values in evaluation order so future values remain
+        // outside the initialized witness buffer.
+        let capacity = self
+            .bits
+            .checked_add(self.derived.len())
+            .ok_or("binary witness too large")?;
+        let mut extra = Vec::with_capacity(self.hidden.len());
+        let mut bits = Vec::with_capacity(capacity);
+        bits.resize(self.bits, false);
+        for (&slot, &value) in self.inputs.iter().zip(values) {
+            bits[slot as usize] = value;
+        }
+        let mut additions = self.additions.iter().peekable();
+        for (index, (gate, factors, through)) in self.scheduled_gates().enumerate() {
+            while let Some(addition) = additions.next_if(|add| add.before_gate == index) {
+                addition.evaluate(&mut bits[..self.bits]);
+            }
+            for affine in &self.derived[bits.len() - self.bits..through] {
+                let mut value = self.evaluate_affine(affine, &bits);
+                if let Some(TemporaryProduct {
+                    derived_index: idx,
+                    factors: [a, b],
+                }) = self.hidden.get(extra.len())
+                    && *idx as usize == bits.len() - self.bits
+                {
+                    let pair = [
+                        self.evaluate_affine(a, &bits),
+                        self.evaluate_affine(b, &bits),
+                    ];
+                    extra.push(pair);
+                    value ^= pair[0] & pair[1];
+                }
+                bits.push(value);
+            }
+            let product = factors.is_some_and(|[a, b]| {
+                let a = self.evaluate_affine(a, &bits);
+                let b = self.evaluate_affine(b, &bits);
+                record([a, b]);
+                a & b
+            });
+            bits[gate.output as usize] = self.evaluate_affine(&gate.linear, &bits) ^ product;
+        }
+        for addition in additions {
+            addition.evaluate(&mut bits[..self.bits]);
+        }
+        if extra.len() != self.hidden.len() {
+            return Err("unevaluated product");
+        }
+        for pair in extra {
+            record(pair);
+        }
+        bits.truncate(self.bits);
+        Ok(bits)
+    }
+
+    pub(crate) fn gates_with_products(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&Gate, Option<&[Affine; 2]>)> {
+        self.gates_in(0..self.gates.len()).1
+    }
+
+    /// Iterate over a contiguous block of gates with its first product index.
+    pub(crate) fn gates_in(
+        &self,
+        range: Range<usize>,
+    ) -> (
+        usize,
+        impl ExactSizeIterator<Item = (&Gate, Option<&[Affine; 2]>)>,
+    ) {
+        assert_eq!(self.products.len(), self.product_factors.len());
+        let gate_start = range.start;
+        let product_start = self
+            .products
+            .partition_point(|&gate| (gate as usize) < gate_start);
+        let mut products = self.products[product_start..]
+            .iter()
+            .copied()
+            .zip(&self.product_factors[product_start..]);
+        let mut next = products.next();
+        let gates = range.clone().zip(&self.gates[range]).map(move |(i, gate)| {
+            let factors = match next {
+                Some((index, factors)) if index as usize == i => {
+                    next = products.next();
+                    Some(factors)
+                }
+                _ => None,
+            };
+            (gate, factors)
+        });
+        (product_start, gates)
+    }
+
+    fn scheduled_gates(&self) -> impl Iterator<Item = (&Gate, Option<&[Affine; 2]>, usize)> {
+        let mut schedule = self.derivation_steps.iter().copied();
+        let mut next = schedule.next();
+        let mut through = 0;
+        self.gates_with_products()
+            .enumerate()
+            .map(move |(i, (gate, factors))| {
+                if let Some((index, last)) = next
+                    && index as usize == i
+                {
+                    through = last as usize + 1;
+                    next = schedule.next();
+                }
+                (gate, factors, through)
+            })
+    }
+
+    pub(crate) fn absorb(&self, hash: &mut blake2s_simd::State) {
+        let hash = &mut crate::transcript::BufferedHasher::new(hash);
+        #[cfg(feature = "std")]
+        if let Some(plan) = self.projection.as_ref() {
+            plan.absorb_alignment(hash);
+        }
+        let temporaries = self.temporary_count();
+        if temporaries != 0 {
+            hash.update(b"layered-products-v1");
+            hash.update(&(temporaries as u64).to_le_bytes());
+            self.absorb_temporaries(hash);
+        }
+        let derived = self.derived_count();
+        if derived != 0 {
+            hash.update(b"bitz-binary-circuit-v2");
+            hash.update(&(derived as u64).to_le_bytes());
+            self.absorb_derived(hash);
+        } else {
+            hash.update(b"bitz-binary-circuit-v1");
+        }
+        hash.update(&(self.bits as u64).to_le_bytes());
+        hash.update(&(self.inputs.len() as u64).to_le_bytes());
+        for slot in &self.inputs {
+            hash.update(&slot.to_le_bytes());
+        }
+        hash.update(&(self.gate_count() as u64).to_le_bytes());
+        self.absorb_gates(hash);
+        if !self.additions.is_empty() {
+            hash.update(b"bitz-word-additions-v1");
+            hash.update(&(self.additions.len() as u64).to_le_bytes());
+            for addition in &self.additions {
+                addition.absorb(hash.hasher());
+            }
+        }
+        hash.update(&(self.bindings.len() as u64).to_le_bytes());
+        for binding in &self.bindings {
+            for value in [binding.start, binding.bits, binding.cell.0, binding.cell.1] {
+                hash.update(&(value as u64).to_le_bytes());
+            }
+        }
+    }
+
+    /// Append a form of the tables as the digest reads it.
+    fn encode_affine(&self, out: &mut Vec<u8>, affine: &Affine) {
+        let tagged = !self.derived.is_empty();
+        encode_form(out, tagged, affine.constant(), self.wires(affine));
+    }
+
+    // Each section is encoded in blocks on the pool and hashed in order, so
+    // the digest is that of one pass over the same bytes.
+    const DIGEST_BLOCK: usize = 4096;
+
+    /// Hash the factors of the temporary products.
+    fn absorb_temporaries(&self, hash: &mut BufferedHasher<'_>) {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.absorb_temporaries(hash);
+        }
+        for chunk in self.hidden.chunks(Self::DIGEST_BLOCK) {
+            let mut out = Vec::new();
+            for product in chunk {
+                out.extend_from_slice(&product.derived_index.to_le_bytes());
+                for factor in &product.factors {
+                    self.encode_affine(&mut out, factor);
+                }
+            }
+            hash.update_block(&out);
+        }
+    }
+
+    /// Hash the forms of the derived wires.
+    fn absorb_derived(&self, hash: &mut BufferedHasher<'_>) {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.absorb_derived(hash);
+        }
+        let window = Self::DIGEST_BLOCK * 4 * crate::multicore::current_num_threads().max(1);
+        for values in self.derived.chunks(window) {
+            let blocks = encode_blocks(values, Self::DIGEST_BLOCK, |values| {
+                let mut out = Vec::new();
+                for value in values {
+                    self.encode_affine(&mut out, value);
+                }
+                out
+            });
+            for block in blocks {
+                hash.update_block(&block);
+            }
+        }
+    }
+
+    /// Hash the gates, each with the number of derived wires before it.
+    fn absorb_gates(&self, hash: &mut BufferedHasher<'_>) {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.absorb_gates(hash);
+        }
+        let has_derived = !self.derived.is_empty();
+        let window = Self::DIGEST_BLOCK * 4 * crate::multicore::current_num_threads().max(1);
+        let mut scheduled = self.scheduled_gates();
+        let mut gates = Vec::new();
+        loop {
+            gates.clear();
+            gates.extend(scheduled.by_ref().take(window));
+            if gates.is_empty() {
+                break;
+            }
+            let blocks = encode_blocks(&gates, Self::DIGEST_BLOCK, |gates| {
+                let mut out = Vec::new();
+                for &(gate, factors, through) in gates {
+                    out.extend_from_slice(&gate.output.to_le_bytes());
+                    if has_derived {
+                        out.extend_from_slice(&(through as u64).to_le_bytes());
+                    }
+                    self.encode_affine(&mut out, &gate.linear);
+                    out.push(u8::from(factors.is_some()));
+                    for factor in factors.into_iter().flatten() {
+                        self.encode_affine(&mut out, factor);
+                    }
+                }
+                out
+            });
+            for block in blocks {
+                hash.update_block(&block);
+            }
+        }
+    }
+
+    fn bind_range(
+        &mut self,
+        cell: CellAddress,
+        start: usize,
+        bits: usize,
+        context: &[u8],
+    ) -> Result<(), &'static str> {
+        if bits == 0 || bits > Fp::NUM_BITS as usize {
+            return Err("binary binding width must be between 1 and Fp::NUM_BITS");
+        }
+        if start.checked_add(bits).is_none_or(|end| end > self.bits) {
+            return Err("binary binding range out of bounds");
+        }
+        self.bindings.push(Binding {
+            start,
+            bits,
+            cell,
+            context: context.into(),
+        });
+        Ok(())
+    }
+}
+
+/// A multiply-and-fold hash for the builder's own tables, whose keys are wire
+/// lists that the builder made itself. Each word is mixed in one multiplication.
+#[derive(Clone, Copy, Debug, Default)]
+struct FormHasher(u64);
+
+impl core::hash::Hasher for FormHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, word: u64) {
+        let mixed = u128::from(self.0.wrapping_add(0x9e37_79b9_7f4a_7c15) ^ word)
+            * u128::from(0x2545_f491_4f6c_dd1du64);
+        self.0 = (mixed as u64) ^ ((mixed >> 64) as u64);
+    }
+    #[inline]
+    fn write_u8(&mut self, word: u8) {
+        self.write_u64(word.into());
+    }
+    #[inline]
+    fn write_u32(&mut self, word: u32) {
+        self.write_u64(word.into());
+    }
+    #[inline]
+    fn write_usize(&mut self, word: usize) {
+        self.write_u64(word as u64);
+    }
+    #[inline]
+    fn write_isize(&mut self, word: isize) {
+        self.write_u64(word as u64);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FormBuild = core::hash::BuildHasherDefault<FormHasher>;
+
+/// Constructs a binary circuit while checking every wire's origin and range.
+#[cfg(feature = "std")]
+#[derive(Debug, Default)]
+pub struct BinaryCircuitBuilder {
+    circuit: BinaryCircuit,
+    owner: Arc<()>,
+    shared_forms: HashMap<u64, Span, FormBuild>,
+    // The blocks before the last boundary. The circuit's tables hold only
+    // what came after it, and index their own entries. Wires keep the
+    // positions they have in the whole circuit.
+    blocks: projection::Compiler,
+    // Whether there was a boundary.
+    bounded: bool,
+    // Whether no gate follows the last temporary product.
+    open_temporary: bool,
+    // One bit for each derived wire that depends on a temporary product.
+    nonlinear: Vec<u64>,
+    // Whether a temporary product depends on another.
+    nested: bool,
+    alignment: Alignment,
+    fold_constants: bool,
+    word_addition_budgets: [usize; 2],
+    word_operands: HashMap<AffineBuilder, u32, FormBuild>,
+}
+
+#[cfg(feature = "std")]
+impl BinaryCircuitBuilder {
+    /// Construct an empty builder.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Group identical projection blocks in the gate and product sumchecks.
+    ///
+    /// Call [`Self::projection_boundary`] around each repeatable block.
+    /// Matching blocks can be grouped even when other blocks separate them.
+    /// A group needs at least eight blocks, each with at least 64 gates,
+    /// 64 products and no incoming derived wires. Interleaving a group
+    /// changes the key digest and requires fresh proofs. The verification
+    /// speedup depends on the fraction of work shared and the worker count.
+    ///
+    /// If no group forms, the circuit keeps its ordinary layout. With a
+    /// separated binary witness, the key also tries to interleave grouped
+    /// slots at the start of the binary-only region so each group shares
+    /// low coordinates in the packed commitment. If packing fails, the
+    /// sumchecks stay grouped and the slots keep their ordinary order.
+    /// Witness evaluation, slot indices and public bindings are unchanged.
+    ///
+    /// [`BinaryCircuit::aligned_projection`] reports the groups formed before
+    /// packing. [`Self::require_aligned_projection`] makes either fallback
+    /// a key construction error.
+    pub fn with_aligned_projection(mut self) -> Self {
+        self.alignment = Alignment::Preferred;
+        self
+    }
+
+    /// Like [`Self::with_aligned_projection`], but building the key fails
+    /// instead of falling back: when no group forms, for any key layout, or
+    /// when a separated binary witness cannot pack the grouped slots because
+    /// a grouped block holds a word-addition slot, a group is wider than the
+    /// opening rows, or a group would start at a misaligned packed address.
+    /// The digest of a key that builds is the same as with
+    /// [`Self::with_aligned_projection`].
+    pub fn require_aligned_projection(mut self) -> Self {
+        self.alignment = Alignment::Required;
+        self
+    }
+
+    /// Experimentally inline private arithmetic cells during separated binary
+    /// key generation. Rewritten gates have degree at most six and at most
+    /// 64 expanded terms. This can change the key digest and require new proofs.
+    /// Public inputs, lookup inputs, width restrictions and binary bindings
+    /// are preserved. Disabled by default.
+    pub fn with_private_advice_inlining(mut self) -> Self {
+        self.circuit.inline_private_advice = true;
+        self
+    }
+
+    /// Enable constant folding in participating hash gadgets.
+    ///
+    /// This can change the allocated wire layout and the resulting circuit digest.
+    pub fn with_constant_folding(mut self) -> Self {
+        self.fold_constants = true;
+        self
+    }
+
+    /// Whether participating hash gadgets should fold constant inputs.
+    pub fn folds_constants(&self) -> bool {
+        self.fold_constants
+    }
+
+    fn store_affine(&mut self, mut expression: AffineBuilder) -> Result<Affine, &'static str> {
+        if expression.wires.is_empty() {
+            return Ok(Affine {
+                span: Span::new(0..0, expression.constant, &mut self.circuit.wide_spans)?,
+                bases: [0; 2],
+            });
+        }
+
+        // Reuse an ordered list of offsets across expressions at different indices.
+        let mut bases = [u32::MAX; 2];
+        for &wire in &expression.wires {
+            match wire {
+                Wire::Witness(index) => bases[0] = bases[0].min(index),
+                Wire::Derived(index) => bases[1] = bases[1].min(index),
+            }
+        }
+        for wire in &mut expression.wires {
+            match wire {
+                Wire::Witness(index) => *index -= bases[0],
+                Wire::Derived(index) => *index -= bases[1],
+            }
+        }
+        // A fingerprint finds a candidate. Compare the ordered wire kinds
+        // and offsets before reusing its range.
+        let fingerprint = self.shared_forms.hasher().hash_one(&expression.wires);
+        let existing = self
+            .shared_forms
+            .get(&fingerprint)
+            .filter(|span| {
+                self.circuit
+                    .offsets(span.range(&self.circuit.wide_spans))
+                    .eq(expression.wires.iter().copied())
+            })
+            .copied();
+        let span = if let Some(span) = existing {
+            span
+        } else {
+            let range = self.circuit.store_wires(expression.wires);
+            let span = Span::new(range, false, &mut self.circuit.wide_spans)?;
+            self.shared_forms.entry(fingerprint).or_insert(span);
+            span
+        };
+        Ok(Affine {
+            span: span.with_constant(expression.constant),
+            bases,
+        })
+    }
+
+    /// Number of slots allocated so far.
+    pub fn bit_count(&self) -> usize {
+        self.circuit.bits
+    }
+
+    /// Check that a wire belongs to this builder or is a shared constant.
+    pub fn validate(&self, wire: &BinaryWire) -> Result<(), &'static str> {
+        if let Some(owner) = &wire.owner
+            && !Arc::ptr_eq(owner, &self.owner)
+        {
+            return Err("binary wire belongs to another builder");
+        }
+        if wire.value.wires.iter().any(|&wire| match wire {
+            Wire::Witness(slot) => slot as usize >= self.circuit.bits,
+            Wire::Derived(index) => index as usize >= self.derived_count(),
+        }) {
+            return Err("binary wire index out of range");
+        }
+        Ok(())
+    }
+
+    /// Number of derived wires, including those in finished blocks.
+    fn derived_count(&self) -> usize {
+        self.blocks.end.derived + self.circuit.derived.len()
+    }
+
+    /// Number of gates, including those in finished blocks.
+    fn gate_count(&self) -> usize {
+        self.blocks.end.gates + self.circuit.gates.len()
+    }
+
+    /// Whether a form reads a temporary product, directly or not.
+    fn is_nonlinear(&self, form: &AffineBuilder) -> bool {
+        form.wires.iter().any(|wire| match *wire {
+            Wire::Witness(_) => false,
+            Wire::Derived(i) => {
+                let word = self.nonlinear.get(i as usize / 64);
+                word.is_some_and(|word| word >> (i % 64) & 1 != 0)
+            }
+        })
+    }
+
+    /// Record that a derived wire depends on a temporary product.
+    fn mark_nonlinear(&mut self, index: u32) {
+        let word = index as usize / 64;
+        if word >= self.nonlinear.len() {
+            self.nonlinear.resize(word + 1, 0);
+        }
+        self.nonlinear[word] |= 1 << (index % 64);
+    }
+
+    /// Append a gate, scheduling the derived wires that precede it.
+    fn push_gate(&mut self, gate: Gate, factors: Option<[Affine; 2]>) {
+        // Each gate allocates a slot, so the gate index also fits u32, and
+        // `derive` checks each derived wire's index before adding it.
+        let index = self.circuit.gates.len() as u32;
+        if let Some(factors) = factors {
+            self.circuit.products.push(index);
+            self.circuit.product_factors.push(factors);
+        }
+        if let Some(last) = self.circuit.derived.len().checked_sub(1) {
+            let last = last as u32;
+            let schedule = &mut self.circuit.derivation_steps;
+            if schedule
+                .last()
+                .is_none_or(|&(_, previous)| previous != last)
+            {
+                schedule.push((index, last));
+            }
+        }
+        self.circuit.gates.push(gate);
+        self.open_temporary = false;
+    }
+
+    fn slot(&mut self) -> Result<u32, &'static str> {
+        let slot = self
+            .circuit
+            .bits
+            .try_into()
+            .map_err(|_| "too many binary slots")?;
+        self.circuit.bits = self
+            .circuit
+            .bits
+            .checked_add(1)
+            .ok_or("too many binary slots")?;
+        Ok(slot)
+    }
+
+    fn wire(&self, slot: u32) -> BinaryWire {
+        BinaryWire {
+            value: AffineBuilder::bit(Wire::Witness(slot)),
+            owner: Some(self.owner.clone()),
+        }
+    }
+
+    /// Allocate an input bit, supplied in this method's call order.
+    pub fn input(&mut self) -> Result<BinaryWire, &'static str> {
+        let slot = self.slot()?;
+        self.circuit.inputs.push(slot);
+        Ok(self.wire(slot))
+    }
+
+    /// Form an affine XOR without allocating a gate.
+    pub fn xor(&self, left: &BinaryWire, right: &BinaryWire) -> Result<BinaryWire, &'static str> {
+        self.validate(left)?;
+        self.validate(right)?;
+        left.clone().xor(right)
+    }
+
+    /// Retain an affine expression as a single wire without committing another bit.
+    ///
+    /// A derived wire can be used in later gates and affine expressions. Use
+    /// [`Self::assign`] to give it a committed slot when binding it to a field cell.
+    pub fn derive(&mut self, wire: BinaryWire) -> Result<BinaryWire, &'static str> {
+        self.validate(&wire)?;
+        if wire.value.wires.len() <= 1 {
+            return Ok(wire);
+        }
+        let index = self
+            .derived_count()
+            .try_into()
+            .map_err(|_| "too many binary derivations")?;
+        if self.is_nonlinear(&wire.value) {
+            self.mark_nonlinear(index);
+        }
+        let affine = self.store_affine(wire.value)?;
+        self.circuit.derived.push(affine);
+        Ok(BinaryWire {
+            value: AffineBuilder::bit(Wire::Derived(index)),
+            owner: Some(self.owner.clone()),
+        })
+    }
+
+    /// Derive a temporary bit whose product is checked in a separate masked layer.
+    ///
+    /// Computes `linear XOR (a AND b)` without committing the resulting bit.
+    /// Consume it in a subsequent gate. Use [`Self::assign`] before binding it.
+    /// This opts the circuit into an experimental proof format. Proving and
+    /// verifying share work across aligned groups of depth-one products.
+    /// Nested products always use the full gate tables and fail key generation
+    /// if alignment is required.
+    /// [`Self::build`] returns an error if no gate follows the last temporary.
+    /// Key generation refuses more than 169 nested levels when indexed lookup
+    /// tables give the opening its compact work nonces.
+    ///
+    /// Requires the `unstable-temporary-products` feature, so that no circuit
+    /// adopts this layer unless its crate opts in.
+    #[cfg(any(test, feature = "unstable-temporary-products"))]
+    pub fn transient(
+        &mut self,
+        linear: BinaryWire,
+        [a, b]: [BinaryWire; 2],
+    ) -> Result<BinaryWire, &'static str> {
+        self.validate(&linear)?;
+        self.validate(&a)?;
+        self.validate(&b)?;
+        let idx = self
+            .derived_count()
+            .try_into()
+            .map_err(|_| "too many derivations")?;
+        self.nested |= [&linear, &a, &b]
+            .iter()
+            .any(|wire| self.is_nonlinear(&wire.value));
+        self.mark_nonlinear(idx);
+        self.open_temporary = true;
+        let value = self.store_affine(linear.value)?;
+        let factors = [self.store_affine(a.value)?, self.store_affine(b.value)?];
+        self.circuit.hidden.push(TemporaryProduct {
+            derived_index: self.circuit.derived.len() as u32,
+            factors,
+        });
+        self.circuit.derived.push(value);
+        Ok(BinaryWire {
+            value: AffineBuilder::bit(Wire::Derived(idx)),
+            owner: Some(self.owner.clone()),
+        })
+    }
+
+    /// Allocate a gate computing the AND of two bits or affine expressions.
+    pub fn and(
+        &mut self,
+        left: &BinaryWire,
+        right: &BinaryWire,
+    ) -> Result<BinaryWire, &'static str> {
+        self.assign(BinaryWire::default(), Some([left.clone(), right.clone()]))
+    }
+
+    /// Allocate a gate computing `linear + left * right` in characteristic two.
+    ///
+    /// Omitting the product allocates an affine gate. Constant factors are folded
+    /// into the linear expression, retaining the same allocated output slot.
+    pub fn assign(
+        &mut self,
+        linear: BinaryWire,
+        product: Option<[BinaryWire; 2]>,
+    ) -> Result<BinaryWire, &'static str> {
+        self.validate(&linear)?;
+        if let Some([left, right]) = &product {
+            self.validate(left)?;
+            self.validate(right)?;
+        }
+        let mut linear = linear.value;
+        let mut product = product.map(|[left, right]| [left.value, right.value]);
+        if let Some([left, right]) = &product {
+            if left.wires.is_empty() {
+                if left.constant {
+                    linear = linear.xor(right);
+                }
+                product = None;
+            } else if right.wires.is_empty() {
+                if right.constant {
+                    linear = linear.xor(left);
+                }
+                product = None;
+            }
+        }
+        let linear = self.store_affine(linear)?;
+        let product = product
+            .map(|[left, right]| -> Result<_, &'static str> {
+                Ok([self.store_affine(left)?, self.store_affine(right)?])
+            })
+            .transpose()?;
+        let output = self.slot()?;
+        self.push_gate(Gate { output, linear }, product);
+        Ok(self.wire(output))
+    }
+
+    /// Return a checked slot index for an input or allocated gate output.
+    ///
+    /// An unassigned affine expression is not a slot. Allocate it with `assign`
+    /// before using it in a contiguous group of bound bits.
+    pub fn wire_index(&self, wire: &BinaryWire) -> Result<usize, &'static str> {
+        self.validate(wire)?;
+        match (wire.value.constant, wire.value.wires.as_slice()) {
+            (false, [Wire::Witness(slot)]) => Ok(*slot as usize),
+            _ => Err("binary wire is not an allocated slot"),
+        }
+    }
+
+    /// Bind contiguous slots, least-significant bit first, to a field cell.
+    ///
+    /// Widths from one through `Fp::NUM_BITS` are accepted, including a full-width
+    /// canonical field representation. Field-relation compilation must enforce
+    /// that a full-width value is below the modulus, not just equal modulo it.
+    /// Repeated or noncontiguous slots and unassigned affine forms are rejected.
+    pub fn bind(&mut self, cell: CellAddress, wires: &[BinaryWire]) -> Result<(), &'static str> {
+        self.bind_with_context(cell, wires, &[])
+    }
+
+    /// Bind wires as in [`Self::bind`], checking at key generation that `context`
+    /// matches the one declared by the field circuit for this column.
+    ///
+    /// Use the same parameters here as in the operation that produced the wires.
+    /// See [`ConstraintSystem::require_binary_binding_with_context`].
+    ///
+    /// [`ConstraintSystem::require_binary_binding_with_context`]: halo2_proofs::plonk::ConstraintSystem::require_binary_binding_with_context
+    pub fn bind_with_context(
+        &mut self,
+        cell: CellAddress,
+        wires: &[BinaryWire],
+        context: &[u8],
+    ) -> Result<(), &'static str> {
+        if wires.is_empty() || wires.len() > Fp::NUM_BITS as usize {
+            return Err("binary binding width must be between 1 and Fp::NUM_BITS");
+        }
+        let start = self.wire_index(&wires[0])?;
+        for (offset, wire) in wires.iter().enumerate() {
+            if self.wire_index(wire)? != start + offset {
+                return Err("binary binding slots must be contiguous");
+            }
+        }
+        self.circuit.bind_range(cell, start, wires.len(), context)
+    }
+
+    /// End the current block of a circuit made of repeated subcircuits.
+    ///
+    /// Call between them, such as after each hash compression. The circuit
+    /// then holds one copy of the blocks that repeat, both while it is built
+    /// and in the key, and it is proved and verified from those copies.
+    /// Smaller blocks bound temporary storage but can require more cross-block
+    /// reads. Without alignment, multiple workers can overlap two batches of
+    /// up to eight blocks. Independent blocks can finish together. Workers
+    /// gather updates to final slots in place once all substitutions have
+    /// finished. The plan caches the routing and one schedule per batch width
+    /// used, up to eight. Concurrent proofs and verifications share this
+    /// metadata. Each has its own weights.
+    /// Boundaries affect the digest and proof only when alignment forms a group.
+    /// Without any calls the verifier retains its ordinary forward evaluation.
+    /// A block of 2^31 wires or more makes [`Self::build`] return an error.
+    pub fn projection_boundary(&mut self) {
+        // A block that does not fit stays open, so `build` fails on it too.
+        let _ = self.end_block();
+    }
+
+    /// Move the current block from the tables to `blocks`. If it does not
+    /// fit, return an error and leave the tables as they are.
+    fn end_block(&mut self) -> Result<(), &'static str> {
+        self.bounded = true;
+        self.blocks
+            .push(&self.circuit)
+            .ok_or("too many wires between projection boundaries")?;
+        self.circuit.gates.clear();
+        self.circuit.products.clear();
+        self.circuit.product_factors.clear();
+        self.circuit.derived.clear();
+        self.circuit.hidden.clear();
+        self.circuit.derivation_steps.clear();
+        Ok(())
+    }
+
+    /// Finish construction, returning an error if the final temporary has
+    /// no following gate to schedule its evaluation, or if there are too many
+    /// wires between two calls to [`Self::projection_boundary`].
+    pub fn build(mut self) -> Result<BinaryCircuit, &'static str> {
+        if self.open_temporary {
+            return Err("temporary product requires a subsequent gate");
+        }
+        self.circuit.alignment = self.alignment;
+        if !self.bounded {
+            let mut circuit = self.circuit;
+            circuit.finish_tables();
+            return Ok(circuit);
+        }
+        self.end_block()?;
+        let mut plan = self.blocks.finish();
+        if self.alignment != Alignment::Off && !self.nested {
+            plan.align();
+        }
+        // Only aligned, depth-one plans can share the projection of
+        // temporary products.
+        let tables = plan.temporaries != 0 && !plan.is_aligned();
+        let circuit = BinaryCircuit {
+            bits: self.circuit.bits,
+            inputs: self.circuit.inputs,
+            bindings: self.circuit.bindings,
+            additions: self.circuit.additions,
+            inline_private_advice: self.circuit.inline_private_advice,
+            alignment: self.alignment,
+            projection: Some(Arc::new(plan)),
+            ..BinaryCircuit::default()
+        };
+        Ok(if tables { circuit.expand() } else { circuit })
+    }
+}
+
+/// One step of the evaluation schedule, as [`BinaryCircuit::walk_forward`] visits it.
+#[cfg(feature = "device-key")]
+pub(crate) enum Scheduled<'a> {
+    /// A gate with its product index and factors, if it has a product.
+    Gate {
+        index: usize,
+        gate: &'a Gate,
+        factors: Option<(usize, &'a [Affine; 2])>,
+    },
+    /// A derived wire's definition, scheduled before the first gate that may use it.
+    Derived { index: usize, affine: &'a Affine },
+    /// A word addition writing its output and carry slots.
+    Addition(&'a word_additions::Addition),
+}
+
+impl BinaryCircuit {
+    /// Number of gates, also in a plan or after `compact`.
+    pub(crate) fn gate_count(&self) -> usize {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.gates;
+        }
+        self.compact.as_ref().map_or(self.gates.len(), |c| c.gates)
+    }
+
+    /// Number of product gates, also in a plan or after `compact`.
+    pub(crate) fn product_count(&self) -> usize {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.products;
+        }
+        self.compact
+            .as_ref()
+            .map_or(self.products.len(), |c| c.products)
+    }
+
+    /// Number of derived wires, also in a plan.
+    fn derived_count(&self) -> usize {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.derived;
+        }
+        self.derived.len()
+    }
+
+    /// The same circuit with its gates in tables instead of a plan.
+    #[cfg(feature = "std")]
+    pub(crate) fn expand(&self) -> Self {
+        let Some(plan) = &self.projection else {
+            return self.clone();
+        };
+        let mut circuit = Self {
+            bits: self.bits,
+            inputs: self.inputs.clone(),
+            bindings: self.bindings.clone(),
+            additions: self.additions.clone(),
+            inline_private_advice: self.inline_private_advice,
+            alignment: self.alignment,
+            ..plan.expand()
+        };
+        circuit.finish_tables();
+        circuit
+    }
+
+    /// Replace the evaluation schedule by its compressed form. Proving reads
+    /// it through the compressed form; verifying needs the uncompacted circuit.
+    #[cfg(feature = "device-key")]
+    pub(crate) fn compact(&mut self) {
+        if self.projection.is_some() {
+            *self = self.expand();
+        }
+        let compact = crate::lowmem::CompactBinary::new(self);
+        self.gates = Vec::new();
+        self.products = Vec::new();
+        self.product_factors = Vec::new();
+        self.derived = Vec::new();
+        self.derivation_steps = Vec::new();
+        self.evaluation = Default::default();
+        self.wire_offsets = Vec::new();
+        self.wide_wire_offsets = HashMap::new();
+        self.wide_spans = Vec::new();
+        self.inputs = Vec::new();
+        self.additions = Vec::new();
+        self.compact = Some(Box::new(compact));
+    }
+
+    /// Visit the evaluation schedule of `evaluate_recording_products` in order.
+    #[cfg(feature = "device-key")]
+    pub(crate) fn walk_forward<'a>(&'a self, mut visit: impl FnMut(Scheduled<'a>)) {
+        let mut additions = self.additions.iter().peekable();
+        let mut steps = self.derivation_steps.iter().peekable();
+        let mut next_derived = 0;
+        let mut product = 0;
+        for (index, gate) in self.gates.iter().enumerate() {
+            while let Some(addition) = additions.next_if(|add| add.before_gate == index) {
+                visit(Scheduled::Addition(addition));
+            }
+            if let Some(&(_, last)) = steps.next_if(|step| step.0 as usize == index) {
+                let end = last as usize + 1;
+                for (index, affine) in (next_derived..).zip(&self.derived[next_derived..end]) {
+                    visit(Scheduled::Derived { index, affine });
+                }
+                next_derived = end;
+            }
+            let factors = (self.products.get(product) == Some(&(index as u32))).then(|| {
+                product += 1;
+                (product - 1, &self.product_factors[product - 1])
+            });
+            visit(Scheduled::Gate {
+                index,
+                gate,
+                factors,
+            });
+        }
+        for addition in additions {
+            visit(Scheduled::Addition(addition));
+        }
+    }
+}
+
+/// A compacted circuit as a device key's bytes hold it: its slot count, the
+/// constants its projection adds and its schedule. Serde reaches
+/// [`BinaryCircuit`] only through this module, as the `with` of the relation's
+/// field. So the public type has no serde impls, and a key's bytes can't hold
+/// a circuit that isn't compacted.
+#[cfg(any(feature = "device-key", feature = "device-prover"))]
+pub(crate) mod stored {
+    use alloc::{boxed::Box, vec::Vec};
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::Error};
+
+    use super::BinaryCircuit;
+    use crate::lowmem::CompactBinary;
+
+    /// The stored fields, borrowed to write them and owned to read them.
+    #[derive(Serialize, Deserialize)]
+    struct Fields<Constants, Schedule> {
+        bits: usize,
+        projected_constants: Constants,
+        compact: Schedule,
+    }
+
+    /// Write `circuit`, which must be compacted.
+    pub(crate) fn serialize<S: Serializer>(
+        circuit: &BinaryCircuit,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let compact = circuit
+            .compact
+            .as_deref()
+            .ok_or_else(|| S::Error::custom("a device key's binary circuit is compacted"))?;
+        Fields {
+            bits: circuit.bits,
+            projected_constants: &circuit.projected_constants,
+            compact,
+        }
+        .serialize(serializer)
+    }
+
+    /// Read a compacted circuit.
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BinaryCircuit, D::Error> {
+        let Fields {
+            bits,
+            projected_constants,
+            compact,
+        } = Fields::<[Vec<u64>; 3], Box<CompactBinary>>::deserialize(deserializer)?;
+        Ok(BinaryCircuit {
+            bits,
+            projected_constants,
+            compact: Some(compact),
+            ..BinaryCircuit::default()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_packed_and_full_width_wire_offsets() {
+        let limit = PackedWireOffset::DERIVED;
+        let wires = [
+            Wire::Witness(0),
+            Wire::Derived(0),
+            Wire::Witness(limit - 1),
+            Wire::Derived(limit - 2),
+            Wire::Derived(limit - 1),
+            Wire::Witness(limit),
+            Wire::Derived(limit),
+            Wire::Witness(u32::MAX),
+            Wire::Derived(u32::MAX),
+        ];
+        let mut circuit = BinaryCircuit::default();
+        circuit.store_wires(vec![Wire::Witness(7)]);
+        let range = circuit.store_wires(wires.to_vec());
+
+        assert_eq!(core::mem::size_of::<PackedWireOffset>(), 4);
+        assert_eq!(circuit.wide_wire_offsets.len(), 5);
+        assert_eq!(range, 1..1 + wires.len());
+        assert!(circuit.offsets(range).eq(wires));
+    }
+
+    #[test]
+    fn shares_translated_lists_with_committed_and_derived_wires() {
+        let mut builder = BinaryCircuit::builder();
+        let inputs: [_; 6] = core::array::from_fn(|_| builder.input().unwrap());
+        for (a, b, reversed) in [(0, 1, false), (2, 3, false), (4, 5, true)] {
+            let parity = inputs[a].clone().xor(&inputs[b]).unwrap();
+            let derived = builder.derive(parity).unwrap();
+            let form = if reversed {
+                derived.xor(&inputs[a]).unwrap()
+            } else {
+                inputs[a].clone().xor(&derived).unwrap()
+            };
+            builder.assign(form, None).unwrap();
+        }
+        let circuit = builder.build().unwrap();
+        assert_eq!(circuit.gates[0].linear.span, circuit.gates[1].linear.span);
+        assert_ne!(circuit.gates[1].linear.span, circuit.gates[2].linear.span);
+        let expected = [
+            [Wire::Witness(0), Wire::Derived(0)],
+            [Wire::Witness(2), Wire::Derived(1)],
+            [Wire::Derived(2), Wire::Witness(4)],
+        ];
+        for (gate, expected) in circuit.gates.iter().zip(expected) {
+            assert!(circuit.wires(&gate.linear).eq(expected));
+        }
+        let inputs = [true, true, false, true, false, false];
+        assert_eq!(
+            &circuit.evaluate(&inputs).unwrap()[inputs.len()..],
+            &[true, true, false]
+        );
+    }
+
+    #[test]
+    fn derived_forms_evaluate_across_committed_gates() {
+        let mut builder = BinaryCircuit::builder();
+        let a = builder.input().unwrap();
+        let b = builder.input().unwrap();
+        let parity = builder.derive(a.clone().xor(&b).unwrap()).unwrap();
+        assert!(builder.wire_index(&parity).is_err());
+        let product = builder.and(&parity, &a).unwrap();
+        let shifted = product
+            .clone()
+            .xor(&parity)
+            .unwrap()
+            .xor(&BinaryWire::constant(true))
+            .unwrap();
+        let shifted = builder.derive(shifted).unwrap();
+        let output = builder.assign(shifted, None).unwrap();
+        let index = builder.wire_index(&output).unwrap();
+        let circuit = builder.build().unwrap();
+        assert_eq!(circuit.bit_count(), 4);
+        assert_eq!(circuit.derived.len(), 2);
+        for a in [false, true] {
+            for b in [false, true] {
+                let bits = circuit.evaluate(&[a, b]).unwrap();
+                let parity = a ^ b;
+                assert_eq!(bits[index], (parity & a) ^ parity ^ true);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_affine_and_product_circuits_evaluate() {
+        assert!(BinaryCircuit::default().evaluate(&[]).unwrap().is_empty());
+        let mut builder = BinaryCircuit::builder();
+        let a = builder.input().unwrap();
+        let b = builder.input().unwrap();
+        let parity = builder.xor(&a, &b).unwrap();
+        let parity = builder.assign(parity, None).unwrap();
+        let product = builder.and(&a, &b).unwrap();
+        builder.and(&product, &parity).unwrap();
+        let indices = [
+            builder.wire_index(&parity).unwrap(),
+            builder.wire_index(&product).unwrap(),
+        ];
+        let circuit = builder.build().unwrap();
+        for a in [false, true] {
+            for b in [false, true] {
+                let bits = circuit.evaluate(&[a, b]).unwrap();
+                assert_eq!(bits[indices[0]], a ^ b);
+                assert_eq!(bits[indices[1]], a & b);
+                let mut products = Vec::new();
+                let recorded = circuit
+                    .evaluate_recording_products(&[a, b], |pair| products.push(pair))
+                    .unwrap();
+                assert_eq!(recorded, bits);
+                assert_eq!(products, [[a, b], [a & b, a ^ b]]);
+            }
+        }
+        assert!(circuit.evaluate(&[true]).is_err());
+        assert!(circuit.evaluate(&[true, false, true]).is_err());
+        let mut builder = BinaryCircuit::builder();
+        builder.assign(BinaryWire::constant(true), None).unwrap();
+        let circuit = builder.build().unwrap();
+        assert!(circuit.products.is_empty());
+        assert_eq!(circuit.evaluate(&[]).unwrap(), [true]);
+    }
+
+    #[test]
+    fn foreign_and_invalid_wires_are_rejected_without_mutation() {
+        let mut builder = BinaryCircuit::builder();
+        let own = builder.input().unwrap();
+        let foreign = BinaryCircuit::builder().input().unwrap();
+        assert!(builder.xor(&own, &foreign).is_err());
+        assert!(own.clone().xor(&foreign).is_err());
+        assert!(builder.and(&own, &foreign).is_err());
+        assert!(builder.assign(foreign.clone(), None).is_err());
+        assert!(builder.bind((0, 0), &[foreign]).is_err());
+        let invalid = builder.wire(5);
+        assert!(builder.wire_index(&invalid).is_err());
+        assert!(builder.assign(invalid, None).is_err());
+        assert_eq!(builder.bit_count(), 1);
+        assert_eq!(builder.build().unwrap().evaluate(&[true]).unwrap(), [true]);
+    }
+
+    #[test]
+    fn bindings_accept_full_width_but_require_contiguous_slots() {
+        let mut builder = BinaryCircuit::builder();
+        let wires: Vec<_> = (0..Fp::NUM_BITS)
+            .map(|_| builder.input().unwrap())
+            .collect();
+        builder.bind((3, 7), &wires).unwrap();
+        assert!(builder.bind((3, 8), &[]).is_err());
+        assert!(
+            builder
+                .bind((3, 8), &[wires[1].clone(), wires[0].clone()])
+                .is_err()
+        );
+        let affine = wires[0].clone().xor(&wires[1]).unwrap();
+        assert!(builder.bind((3, 8), &[affine]).is_err());
+        let extra = builder.input().unwrap();
+        let mut too_wide = wires;
+        too_wide.push(extra);
+        assert!(builder.bind((3, 8), &too_wide).is_err());
+        let mut circuit = builder.build().unwrap();
+        assert_eq!(circuit.bindings[0].bits, Fp::NUM_BITS as usize);
+        assert!(circuit.bind_range((3, 8), usize::MAX, 1, &[]).is_err());
+        assert!(circuit.bind_range((3, 8), circuit.bits, 1, &[]).is_err());
+        assert!(circuit.bind_range((3, 8), 0, 0, &[]).is_err());
+        assert_eq!(circuit.bindings.len(), 1);
+    }
+
+    #[test]
+    fn absorption_includes_input_order_and_cell_bindings() {
+        let mut builder = BinaryCircuit::builder();
+        let bit = builder.input().unwrap();
+        let unbound = builder.circuit.clone();
+        builder.bind((2, 3), &[bit]).unwrap();
+        let bound = builder.build().unwrap();
+        let digest = |circuit: &BinaryCircuit| {
+            let mut hash = blake2s_simd::State::new();
+            circuit.absorb(&mut hash);
+            hash.finalize()
+        };
+        assert_ne!(digest(&unbound), digest(&bound));
+        let mut changed = bound.clone();
+        changed.bindings[0].cell.1 += 1;
+        assert_ne!(digest(&bound), digest(&changed));
+        let mut builder = BinaryCircuit::builder();
+        builder.input().unwrap();
+        builder.input().unwrap();
+        let ordered = builder.build().unwrap();
+        let mut reversed = ordered.clone();
+        reversed.inputs.reverse();
+        assert_ne!(digest(&ordered), digest(&reversed));
+    }
+
+    #[test]
+    fn constant_factors_fold_into_affine_gates() {
+        let mut builder = BinaryCircuit::builder();
+        let input = builder.input().unwrap();
+        let true_bit = BinaryWire::constant(true);
+        let false_bit = BinaryWire::constant(false);
+        builder.and(&input, &true_bit).unwrap();
+        builder.and(&false_bit, &input).unwrap();
+        builder
+            .assign(true_bit.clone(), Some([true_bit, input]))
+            .unwrap();
+        let circuit = builder.build().unwrap();
+        assert!(circuit.products.is_empty());
+        for bit in [false, true] {
+            assert_eq!(circuit.evaluate(&[bit]).unwrap(), [bit, bit, false, !bit]);
+        }
+    }
+}

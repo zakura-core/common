@@ -25,11 +25,23 @@ mod bundle_digests;
 /// [ZIP 203]: https://zips.z.cash/zip-0203
 pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = 499_999_999;
 
+/// Largest number of entries in each of the two input lists of a v7 transparent bundle:
+/// the legacy inputs (`tx_in_count`) and the post-quantum inputs (`pq_in_count`).
+///
+/// Variant 0 encodes the zero-based input position in two bytes, so each list
+/// holds at most 2^16 entries. Variant 1 commits to input order through the
+/// transaction ID and omits the position. Both variants use the same list limit,
+/// enforced by decoding and [`TransactionData::check_v7_transaction_rules`].
+///
+/// [`TransactionData::check_v7_transaction_rules`]: super::TransactionData::check_v7_transaction_rules
+pub const MAX_V7_INPUT_COUNT: usize = 1 << 16;
+
 mod coinbase;
 pub(crate) mod digest;
 mod envelope;
 mod fields;
 pub(crate) mod pq;
+pub mod recovery;
 mod registry;
 mod rules;
 pub(crate) mod sighash_info;
@@ -47,12 +59,12 @@ pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePo
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
 pub use pq::{
-    PQ_FORMAT_0, PqParts, PqTxIn, PqTxOut, pq_outpoint, pq_output_index, pq_parameters,
-    pq_parameters_at,
+    PQ_FORMAT_0, PqParts, PqSighashVariant, PqTxIn, PqTxOut, SharedPqError, pq_outpoint,
+    pq_output_index, pq_parameters, pq_parameters_at,
 };
 pub use registry::{BundleId, BundleType, BundleVariant, Registration};
 pub use rules::{BundleRuleError, TransactionRuleError};
-pub(crate) use rules::{check_transaction_local_rules, conform};
+pub(crate) use rules::{check_bundle_local_rules, check_transaction_local_rules, conform};
 pub use sighash_info::SIGHASH_INFO_V0;
 
 /// A v7 bundle whose signatures each sign their own digest: the Sapling, Orchard, or

@@ -41,6 +41,7 @@ zcash_protocol.workspace = true
 zcash_script.workspace = true
 
 [dev-dependencies]
+serde_json = "1"
 assert_matches = "1.5"
 bellman = { workspace = true, features = ["groth16"] }
 bls12_381 = { workspace = true, features = ["default"] }
@@ -111,3 +112,17 @@ check-cfg = [
 name = "note_decryption"
 harness = false
 required-features = ["circuits", "wallet"]
+
+[[test]]
+name = "pq_conformance"
+required-features = ["non-standard-fees", "transparent-inputs", "test-dependencies", "circuits"]
+
+[[bench]]
+name = "pq"
+harness = false
+required-features = ["transparent-inputs", "test-dependencies", "circuits"]
+
+[[bench]]
+name = "pq_heap"
+harness = false
+required-features = ["transparent-inputs", "test-dependencies", "circuits"]

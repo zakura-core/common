@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -19,7 +20,7 @@ def load(name):
 
 
 release = load("publish_crates")
-ci = load("release_ci")
+environment = load("release_environment")
 HEAD = "a" * 40
 PACKAGES = [{"name": "base", "version": "1.0.0", "manifest": "base/Cargo.toml", "dependencies": []},
             {"name": "consumer", "version": "1.0.0", "manifest": "consumer/Cargo.toml", "dependencies": ["base"]}]
@@ -255,52 +256,72 @@ class ReleaseTests(unittest.TestCase):
         wait.assert_called_once_with('base', '1.0.0', '10', HEAD)
 
 
-class CiTests(unittest.TestCase):
-    def run_data(self, **kwargs):
-        return dict(id=1, head_sha=HEAD, head_branch='main', event='push', name='CI', run_number=1, run_attempt=1, status='completed', conclusion='success', html_url='https://github.com/run', **kwargs)
+class ReleasePermissionTests(unittest.TestCase):
+    def test_release_controls_are_owned_by_the_publishers(self):
+        owners = {}
+        for line in (Path(__file__).parents[2] / "CODEOWNERS").read_text().splitlines():
+            if line.strip() and not line.lstrip().startswith("#"):
+                path, *logins = line.split()
+                owners[path] = set(logins)
+        for path in ("CODEOWNERS", "workflows/publish-crates.yml",
+                     "scripts/release_environment.py", "scripts/publish_crates.py"):
+            self.assertEqual(owners[f"/.github/{path}"], {f"@{user}" for user in environment.PUBLISHERS})
 
-    def test_exact_main_ci_and_aggregate_required(self):
-        good = self.run_data()
-        job = {'name': 'test success', 'status': 'completed', 'conclusion': 'success'}
-        with patch.object(ci, 'gh_pages', side_effect=[[{'workflow_runs': [good]}], [{'jobs': [job]}]]) as api:
-            ci.require_ci(ci.REPOSITORY, HEAD)
-        self.assertIn('workflows/ci.yml/runs', api.call_args_list[0].args[0])
-        self.assertIn('/attempts/1/jobs', api.call_args_list[1].args[0])
-        for field, value in (('head_sha', 'b' * 40), ('head_branch', 'feature'), ('event', 'pull_request'), ('name', 'Verify wallet libraries'), ('conclusion', 'failure'), ('status', 'in_progress')):
-            with patch.object(ci, 'gh_pages', return_value=[{'workflow_runs': [dict(good, **{field: value})]}]):
-                with self.assertRaises(ValueError):
-                    ci.require_ci(ci.REPOSITORY, HEAD)
-        for jobs in ([], [dict(job, conclusion='skipped')], [dict(job, conclusion='failure')], [job, job]):
-            with patch.object(ci, 'gh_pages', side_effect=[[{'workflow_runs': [good]}], [{'jobs': jobs}] ]):
-                with self.assertRaises(ValueError):
-                    ci.require_ci(ci.REPOSITORY, HEAD)
+    def run_check(self, mode, actor, triggering_actor):
+        actors = {"GITHUB_ACTOR": actor, "GITHUB_TRIGGERING_ACTOR": triggering_actor}
+        with patch.dict(os.environ, actors), patch("sys.stderr", new_callable=io.StringIO) as error:
+            status = environment.main(["--repository", environment.REPOSITORY, "--mode", mode])
+        return status, error.getvalue()
+
+    def test_maintainers_can_publish_and_rerun_each_others_releases(self):
+        self.assertEqual(environment.PUBLISHERS, {"p0mvn", "ebfull", "czarcas7ic", "ValarDragon"})
+        for actor in environment.PUBLISHERS:
+            for retry in environment.PUBLISHERS:
+                with self.subTest(actor=actor, retry=retry), patch.object(environment, "require_environment") as check:
+                    self.assertEqual(self.run_check("publish", actor, retry), (0, ""))
+                    check.assert_called_once_with(environment.REPOSITORY)
+
+    def test_verify_is_open_to_other_writers(self):
+        with patch.object(environment, "require_environment") as check:
+            self.assertEqual(self.run_check("verify", "writer", "writer"), (0, ""))
+        check.assert_called_once_with(environment.REPOSITORY)
+
+    def test_unlisted_or_missing_actor_cannot_start_or_retry_an_upload(self):
+        for actor, retry in (("writer", "writer"), ("writer", "p0mvn"), ("ebfull", "writer"),
+                             ("", "ebfull"), ("p0mvn", "")):
+            with self.subTest(actor=actor, retry=retry), patch.object(environment, "gh_pages") as github:
+                status, error = self.run_check("publish", actor, retry)
+                self.assertEqual(status, 1)
+                self.assertIn("Only release maintainers", error)
+                github.assert_not_called()
+
+
+class ReleaseEnvironmentTests(unittest.TestCase):
+    def setUp(self):
+        self.env = {"can_admins_bypass": False,
+                    "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+                    "protection_rules": [{"type": "branch_policy"}]}
+        self.main = [{"name": "main", "type": "branch"}]
+
+    def check_environment(self, env, policies):
+        with patch.object(environment, "gh_pages", side_effect=[[env], [{"branch_policies": policies}]]):
+            environment.require_environment(environment.REPOSITORY)
+
+    def test_reviewers_are_optional_during_rollout(self):
+        self.check_environment(self.env, self.main)
+        self.env["protection_rules"].append({"type": "required_reviewers"})
+        self.check_environment(self.env, self.main)
 
     def test_environment_missing_or_weakened_is_rejected(self):
-        env = {"can_admins_bypass": False,
-               "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
-               "protection_rules": [{"type": "required_reviewers", "prevent_self_review": False,
-                                     "reviewers": [{"type": "User", "reviewer": {"login": "ebfull"}}]}]}
-        branches = [{"branch_policies": [{"name": "main", "type": "branch"}]}]
-        with patch.object(ci, 'gh_pages', side_effect=[[env], branches]):
-            ci.require_environment(ci.REPOSITORY)
-        for changed in (dict(env, can_admins_bypass=True), dict(env, protection_rules=[]),
-                        dict(env, deployment_branch_policy=None)):
-            with patch.object(ci, 'gh_pages', side_effect=[[changed], branches]):
-                with self.assertRaises(ValueError):
-                    ci.require_environment(ci.REPOSITORY)
+        for changed in (dict(self.env, can_admins_bypass=True), dict(self.env, protection_rules=[]),
+                        dict(self.env, deployment_branch_policy=None)):
+            with self.assertRaises(ValueError):
+                self.check_environment(changed, self.main)
         for policies in ([], [{"name": "*", "type": "branch"}],
                          [{"name": "main", "type": "tag"}],
                          [{"name": "main", "type": "branch"}, {"name": "dev", "type": "branch"}]):
-            with patch.object(ci, 'gh_pages', side_effect=[[env], [{"branch_policies": policies}]]):
-                with self.assertRaises(ValueError):
-                    ci.require_environment(ci.REPOSITORY)
-
-    def test_newer_failed_attempt_cannot_use_older_success(self):
-        good = self.run_data()
-        failed = dict(good, run_attempt=2, conclusion='failure')
-        with patch.object(ci, 'gh_pages', return_value=[{'workflow_runs': [good, failed]}]):
             with self.assertRaises(ValueError):
-                ci.require_ci(ci.REPOSITORY, HEAD)
+                self.check_environment(self.env, policies)
 
 
 if __name__ == '__main__':

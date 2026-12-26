@@ -1,12 +1,13 @@
 //! Make use of a K-bit lookup table to decompose a field element into K-bit
 //! words.
 
+use alloc::{format, vec, vec::Vec};
+use core::{fmt::Debug, marker::PhantomData};
 use halo2_proofs::{
     circuit::{AssignedCell, Layouter, Region},
     plonk::{Advice, Column, ConstraintSystem, Constraints, Error, Selector, TableColumn},
     poly::Rotation,
 };
-use std::{fmt::Debug, marker::PhantomData};
 
 use crate::sinsemilla::{chip::generator_table::GeneratorTableConfig, primitives as sinsemilla};
 use pasta_curves::pallas;
@@ -17,7 +18,7 @@ use super::*;
 /// The running sum $[z_0, ..., z_W]$. If created in strict mode, $z_W = 0$.
 #[derive(Debug)]
 pub struct RunningSum<F: PrimeField>(Vec<AssignedCell<F, F>>);
-impl<F: PrimeField> std::ops::Deref for RunningSum<F> {
+impl<F: PrimeField> core::ops::Deref for RunningSum<F> {
     type Target = Vec<AssignedCell<F, F>>;
 
     fn deref(&self) -> &Vec<AssignedCell<F, F>> {
@@ -64,6 +65,9 @@ pub struct LookupRangeCheckConfig<F: PrimeField, const K: usize> {
     q_bitshift: Selector,
     running_sum: Column<Advice>,
     table_idx: TableColumn,
+    // Tests can choose the digits and recompute the actual running sums.
+    #[cfg(test)]
+    pub(crate) word_override: Option<F>,
     _marker: PhantomData<F>,
 }
 
@@ -197,9 +201,15 @@ pub trait LookupRangeCheck<F: PrimeField, const K: usize>: Eq + Copy + Debug {
             // z_next = (z_cur - m_cur) / 2^K
             z = {
                 let word = repr.as_ref().map(|repr| {
-                    let word = std::array::from_fn(|bit| le_bit(repr.as_ref(), idx * K + bit));
+                    let word = core::array::from_fn(|bit| le_bit(repr.as_ref(), idx * K + bit));
                     F::from(lebs2ip::<K>(&word))
                 });
+                #[cfg(test)]
+                let word = self
+                    .config()
+                    .word_override
+                    .map(Value::known)
+                    .unwrap_or(word);
                 let z_val = z
                     .value()
                     .zip(word)
@@ -311,6 +321,8 @@ impl<F: PrimeField, const K: usize> LookupRangeCheck<F, K> for LookupRangeCheckC
             q_bitshift,
             running_sum,
             table_idx,
+            #[cfg(test)]
+            word_override: None,
             _marker: PhantomData,
         };
 
@@ -527,6 +539,8 @@ impl<F: PrimeField, const K: usize> LookupRangeCheck4_5BConfig<F, K> {
                 q_bitshift,
                 running_sum,
                 table_idx,
+                #[cfg(test)]
+                word_override: None,
                 _marker: PhantomData,
             },
             q_range_check_4,

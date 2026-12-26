@@ -1,7 +1,7 @@
 //! Gadget and chips for the Sinsemilla hash function.
+use alloc::vec::Vec;
 use ff::{Field, PrimeField};
 use halo2_proofs::circuit::{AssignedCell, Cell, Value};
-use std::fmt::Debug;
 
 /// A [`Message`] composed of several [`MessagePiece`]s.
 #[derive(Clone, Debug)]
@@ -17,7 +17,7 @@ impl<F: PrimeField, const K: usize, const MAX_WORDS: usize> From<Vec<MessagePiec
     }
 }
 
-impl<F: PrimeField, const K: usize, const MAX_WORDS: usize> std::ops::Deref
+impl<F: PrimeField, const K: usize, const MAX_WORDS: usize> core::ops::Deref
     for Message<F, K, MAX_WORDS>
 {
     type Target = [MessagePiece<F, K>];

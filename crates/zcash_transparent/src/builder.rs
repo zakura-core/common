@@ -16,7 +16,7 @@ use zcash_script::{
 
 use crate::{
     address::{Script, TransparentAddress},
-    bundle::{Authorization, Authorized, Bundle, MapAuth, TxIn, TxOut},
+    bundle::{Authorization, Authorized, Bundle, MapAuth, OutPoint, TxIn, TxOut},
     coinbase,
     sighash::{SignableInput, TransparentAuthorizingContext},
 };
@@ -26,10 +26,7 @@ use {crate::pczt, alloc::collections::BTreeMap};
 
 #[cfg(feature = "transparent-inputs")]
 use {
-    crate::{
-        bundle::OutPoint,
-        sighash::{SIGHASH_ALL, SighashType},
-    },
+    crate::sighash::{SIGHASH_ALL, SighashType},
     core::iter,
     zcash_protocol::encoding::CompactSize,
     zcash_script::{pattern::push_script, pv, solver},
@@ -78,6 +75,10 @@ pub enum Error {
     /// A bundle could not be built because required signatures on transparent
     /// inputs were missing.
     MissingSignatures,
+    /// Another input of the transaction already spends this outpoint, so the transaction
+    /// would be invalid. The `zakura-primitives` builder returns this for a transparent
+    /// input at the outpoint of a post-quantum input.
+    DuplicatePrevout(OutPoint),
 }
 
 impl fmt::Display for Error {
@@ -106,6 +107,10 @@ impl fmt::Display for Error {
             Error::MissingSignatures => write!(
                 f,
                 "A bundle could not be built because required signatures on transparent inputs were missing."
+            ),
+            Error::DuplicatePrevout(prevout) => write!(
+                f,
+                "Another input of the transaction already spends outpoint {prevout:?}"
             ),
         }
     }

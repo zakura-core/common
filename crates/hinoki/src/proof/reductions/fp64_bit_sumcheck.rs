@@ -1,0 +1,392 @@
+//! The masked bridge into the fixed fp64 bit sumcheck.
+//!
+//! Split each Pallas slot and coefficient into small digits. The verifier
+//! batches the resulting bounded integer column identities in Fq² after
+//! receiving the XOR-masked column sums.
+
+use alloc::{vec, vec::Vec};
+use ff::PrimeField;
+use pasta_curves::pallas::Base as Fp;
+
+use super::super::proof_encoding::{read_rounds, take, write_rounds};
+
+use super::{
+    bit_sumcheck::{BitChunks, Interval},
+    masked_pallas,
+    sumcheck::{Round, SumcheckField, eq_table, eval_round, replay},
+};
+use crate::{
+    circuit::relation::{Packed, Relation, WordShape},
+    fp64_field::Fq2,
+    pcs::{
+        Shape,
+        bitz::{self, COLUMNS, LIMB_BITS, LIMBS},
+    },
+    transcript::Blake2sTranscript,
+};
+
+const LIMB_MASK: u64 = (1 << LIMB_BITS) - 1;
+
+impl SumcheckField for Fq2 {
+    const SC_ZERO: Self = Self::ZERO;
+    const SC_ONE: Self = Self::ONE;
+    type Bytes = [u8; 16];
+
+    fn encode(self) -> Self::Bytes {
+        self.to_bytes()
+    }
+
+    fn decode(bytes: &mut &[u8]) -> Option<Self> {
+        Self::from_bytes(&take(bytes)?)
+    }
+
+    fn challenge(transcript: &mut Blake2sTranscript) -> Self {
+        Self::sample(transcript)
+    }
+}
+
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
+pub(in crate::proof) struct Layout {
+    // Digits are consecutive within each slot, so only the counts are needed.
+    limb_counts: Vec<u8>,
+    chunks: BitChunks,
+    column_bits: usize,
+}
+
+pub(in crate::proof) struct Proof {
+    pub(in crate::proof) columns: [u64; COLUMNS],
+    rounds: Vec<Round<Fq2>>,
+}
+
+pub(in crate::proof) struct Terminal {
+    pub(in crate::proof) value: Fq2,
+    pub(in crate::proof) point: Vec<Fq2>,
+    pub(in crate::proof) weight: Fq2,
+    pub(in crate::proof) round_weights: Vec<Fq2>,
+    pub(in crate::proof) bridge_weights: [Fq2; COLUMNS],
+}
+
+impl Layout {
+    // The weight evaluation reads one interval per limb, in order. An
+    // interval left over would be silently ignored, so refuse such a
+    // layout while the key is built rather than on each proof.
+    fn new(
+        limb_counts: Vec<u8>,
+        chunks: BitChunks,
+        column_bits: usize,
+    ) -> Result<Self, &'static str> {
+        if chunks.intervals().len() != limb_counts.iter().map(|&n| usize::from(n)).sum::<usize>() {
+            return Err("fp64 limbs and bit intervals differ in number");
+        }
+        Ok(Self {
+            limb_counts,
+            chunks,
+            column_bits,
+        })
+    }
+
+    /// The limb count bounds the bridge columns. Size the opening with this
+    /// bound before building the bit sumcheck for its final grid.
+    pub(in crate::proof) fn with_opening(
+        relation: &Relation,
+        shape: Shape,
+        pallas: masked_pallas::Layout,
+    ) -> Result<(Self, bitz::Layout), &'static str> {
+        let mut limb_counts = Vec::with_capacity(relation.slots.len());
+        let mut words = Vec::new();
+        for span in &relation.slots {
+            if span.width() > LIMBS * LIMB_BITS {
+                return Err("fp64 slot exceeds the limb capacity");
+            }
+            limb_counts.push(span.width().div_ceil(LIMB_BITS) as u8);
+            for offset in (0..span.width()).step_by(LIMB_BITS) {
+                words.push(
+                    Interval::new(WordShape {
+                        bit: span.bit() + offset,
+                        width: (span.width() - offset).min(LIMB_BITS) as u8,
+                    })
+                    .ok_or("fp64 limb exceeds the packed interval bounds")?,
+                );
+            }
+        }
+        let bound = words.len() as u128 * u128::from(LIMB_MASK).pow(2);
+        let column_bits = bound.checked_ilog2().map_or(1, |log| log as usize + 1);
+        // Both the genuine and opened integer columns must fit below q.
+        if column_bits > 63 {
+            return Err("fp64 bridge column bound exceeds the small field");
+        }
+        let arithmetic_bits = relation
+            .separated_binary
+            .as_ref()
+            .map(|placement| placement.arithmetic_bits);
+        let opening = bitz::Layout::new(shape, relation.bits, pallas, column_bits, arithmetic_bits)
+            .ok_or("fp64 bridge pads or product trees do not fit the witness geometry")?;
+        let chunks = BitChunks::from_intervals(
+            words,
+            arithmetic_bits.unwrap_or(relation.bits),
+            opening.shape.log_bits(),
+        );
+        Ok((Self::new(limb_counts, chunks, column_bits)?, opening))
+    }
+
+    fn limbs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.limb_counts
+            .iter()
+            .enumerate()
+            .flat_map(|(slot, &count)| (0..usize::from(count)).map(move |digit| (slot, digit)))
+    }
+
+    fn column_sums(&self, digits: &[[u32; LIMBS]], witness: &Packed) -> [u64; COLUMNS] {
+        let mut sums = [0; COLUMNS];
+        for ((slot, digit), word) in self.limbs().zip(self.chunks.intervals()) {
+            let value = witness.read(word);
+            let columns = &mut sums[digit..digit + LIMBS];
+            for (&digit, sum) in digits[slot].iter().zip(columns) {
+                *sum += value * u64::from(digit);
+            }
+        }
+        sums
+    }
+
+    fn mixes(
+        &self,
+        columns: &[u64; COLUMNS],
+        transcript: &mut Blake2sTranscript,
+    ) -> Option<[Fq2; COLUMNS]> {
+        if columns
+            .iter()
+            .any(|&column| column >= 1 << self.column_bits)
+        {
+            return None;
+        }
+        for column in columns {
+            transcript.absorb_slice(&column.to_le_bytes());
+        }
+        Some(columns.map(|_| Fq2::sample(transcript)))
+    }
+
+    pub(in crate::proof) fn prove(
+        &self,
+        pallas_weights: &[Fp],
+        witness: &Packed,
+        column_pads: &[u64],
+        masks: &[[Fq2; 2]],
+        transcript: &mut Blake2sTranscript,
+    ) -> Option<(Proof, Terminal)> {
+        let digit_table: Vec<_> = pallas_weights.iter().copied().map(digits).collect();
+        let clear = self.column_sums(&digit_table, witness);
+        let mask = (1 << self.column_bits) - 1;
+        let columns = core::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
+        let mixes = self.mixes(&columns, transcript)?;
+        let coordinates = mixes.map(Fq2::coordinates);
+        let mut weights = Vec::with_capacity(self.chunks.intervals().len());
+        weights.extend(
+            self.limbs()
+                .map(|(slot, digit)| limb_weight(&digit_table[slot], &coordinates, digit)),
+        );
+        let target = combine_columns(&clear, &mixes);
+        let (rounds, point, [weight, _]) = self
+            .chunks
+            .prove(&weights, witness, target, transcript, masks)
+            .ok()?;
+        let proof = Proof { columns, rounds };
+        let value = proof.rounds.iter().zip(&point).fold(
+            combine_columns(&proof.columns, &mixes),
+            |value, (round, &at)| eval_round(value, round.coefficients, at),
+        );
+        Some((proof, terminal(value, point, weight, mixes)))
+    }
+
+    pub(in crate::proof) fn verify(
+        &self,
+        pallas_weights: &[Fp],
+        log_bits: usize,
+        proof: &Proof,
+        transcript: &mut Blake2sTranscript,
+    ) -> Option<Terminal> {
+        let mixes = self.mixes(&proof.columns, transcript)?;
+        let initial = combine_columns(&proof.columns, &mixes);
+        let (value, point) = replay(&proof.rounds, log_bits, initial, transcript)?;
+        let weight = self.evaluate_weights(pallas_weights, &mixes, &point);
+        Some(terminal(value, point, weight, mixes))
+    }
+
+    fn evaluate_weights(&self, weights: &[Fp], mixes: &[Fq2; COLUMNS], point: &[Fq2]) -> Fq2 {
+        let (low, high) = point.split_at(point.len().div_ceil(2));
+        let low = eq_table(low);
+        let high = eq_table(high);
+        let mut suffix = vec![Fq2::ZERO; low.len() + 1];
+        for (i, &value) in low.iter().enumerate().rev() {
+            suffix[i] = value + suffix[i + 1].double();
+        }
+        // A full limb wholly inside one row has the same low-address
+        // evaluation in every row. Short and split limbs use the suffixes.
+        let full: Vec<_> = suffix
+            .windows(LIMB_BITS + 1)
+            .map(|w| w[0] - w[LIMB_BITS].scale(1 << LIMB_BITS))
+            .collect();
+        let coordinates = mixes.map(Fq2::coordinates);
+        let mut rows = vec![Fq2::ZERO; high.len()];
+        let mut words = self.chunks.intervals();
+        for (slot, &count) in self.limb_counts.iter().enumerate() {
+            let digits = digits(weights[slot]);
+            for digit in 0..usize::from(count) {
+                let word = words.next().expect("one interval per limb");
+                let weight = limb_weight(&digits, &coordinates, digit);
+                let mut bit = word.bit;
+                let mut remaining = usize::from(word.width);
+                if remaining == LIMB_BITS
+                    && let Some(&interval) = full.get(bit % low.len())
+                {
+                    let row = &mut rows[bit / low.len()];
+                    *row = *row + weight * interval;
+                    continue;
+                }
+                let mut offset = 0;
+                while remaining != 0 {
+                    let start = bit % low.len();
+                    let len = remaining.min(low.len() - start);
+                    let interval = suffix[start] - suffix[start + len].scale(1 << len);
+                    let row = &mut rows[bit / low.len()];
+                    *row = *row + (weight * interval).scale(1 << offset);
+                    bit += len;
+                    remaining -= len;
+                    offset += len;
+                }
+            }
+        }
+        // `Layout::new` checked that the limbs use every interval.
+        high.into_iter()
+            .zip(rows)
+            .fold(Fq2::ZERO, |acc, (h, row)| acc + h * row)
+    }
+}
+
+#[inline]
+fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u128; 2]; COLUMNS], start: usize) -> Fq2 {
+    let mut weighted = [0; 2];
+    for (&digit, mix) in digits.iter().zip(&mixes[start..start + LIMBS]) {
+        weighted[0] += u128::from(digit) * mix[0];
+        weighted[1] += u128::from(digit) * mix[1];
+    }
+    Fq2::from_coordinates(weighted)
+}
+
+fn terminal(value: Fq2, point: Vec<Fq2>, weight: Fq2, mixes: [Fq2; COLUMNS]) -> Terminal {
+    let mut round_weights = vec![Fq2::ZERO; 2 * point.len()];
+    let mut suffix = Fq2::ONE;
+    for (&at, pair) in point.iter().zip(round_weights.as_chunks_mut::<2>().0).rev() {
+        pair[0] = suffix * (Fq2::ONE - at.double());
+        pair[1] = suffix * at * (at - Fq2::ONE);
+        suffix = suffix * at;
+    }
+    let bridge_weights = mixes.map(|mix| Fq2::ZERO - suffix * mix);
+    Terminal {
+        value,
+        point,
+        weight,
+        round_weights,
+        bridge_weights,
+    }
+}
+
+fn combine_columns(columns: &[u64; COLUMNS], mixes: &[Fq2; COLUMNS]) -> Fq2 {
+    columns
+        .iter()
+        .zip(mixes)
+        .fold(Fq2::ZERO, |sum, (&column, &mix)| {
+            sum + mix.scale(u128::from(column))
+        })
+}
+
+impl Proof {
+    pub(in crate::proof) fn encoded_len(log_bits: usize) -> usize {
+        let round = 2 * size_of::<<Fq2 as SumcheckField>::Bytes>() + size_of::<u64>();
+        size_of::<[u64; COLUMNS]>() + log_bits * round
+    }
+
+    pub(in crate::proof) fn write(&self, out: &mut Vec<u8>) {
+        for &column in &self.columns {
+            out.extend_from_slice(&column.to_le_bytes());
+        }
+        write_rounds(out, &self.rounds);
+    }
+
+    pub(in crate::proof) fn read(mut input: &[u8], log_bits: usize) -> Option<Self> {
+        let mut columns = [0; COLUMNS];
+        for column in &mut columns {
+            *column = u64::from_le_bytes(take(&mut input)?);
+        }
+        let rounds = read_rounds(&mut input, log_bits)?;
+        input.is_empty().then_some(Self { columns, rounds })
+    }
+}
+
+fn digits(value: Fp) -> [u32; LIMBS] {
+    let repr = value.to_repr();
+    core::array::from_fn(|limb| {
+        let bit = limb * LIMB_BITS;
+        let byte = bit / 8;
+        let word = u32::from_le_bytes(core::array::from_fn(|i| {
+            repr.as_ref().get(byte + i).copied().unwrap_or(0)
+        }));
+        (word >> (bit % 8)) & LIMB_MASK as u32
+    })
+}
+
+#[test]
+fn streamed_limb_weights_match_individual_bits_across_row_boundaries() {
+    let mixes = std::array::from_fn(|i| Fq2::from_coordinates([i as u128 + 1, 19]));
+    let weights = [-Fp::from(15), Fp::from(42), Fp::from(0)];
+    for log in [6, 9, 10] {
+        let point: Vec<_> = (0..log)
+            .map(|i| Fq2::from_coordinates([17, i as u128 + 3]))
+            .collect();
+        let eq = eq_table(&point);
+        let mut expected = Fq2::ZERO;
+        let mut words = Vec::new();
+        for (slot, digit, bit, width) in
+            [(0, 0, 0, 20), (0, 1, 20, 20), (1, 0, 41, 17), (2, 0, 60, 1)]
+        {
+            let weight = digits(weights[slot])
+                .into_iter()
+                .enumerate()
+                .fold(Fq2::ZERO, |sum, (i, d)| {
+                    sum + mixes[digit + i].scale(u128::from(d))
+                });
+            for k in 0..width {
+                expected = expected + (eq[bit + k] * weight).scale(1 << k);
+            }
+            words.push(
+                Interval::new(WordShape {
+                    bit,
+                    width: width as u8,
+                })
+                .unwrap(),
+            );
+        }
+        let layout = Layout {
+            limb_counts: vec![2, 1, 1],
+            chunks: BitChunks::from_intervals(words, 61, log),
+            column_bits: 40,
+        };
+        assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
+    }
+}
+
+#[test]
+fn layout_refuses_intervals_the_limbs_leave_over() {
+    let words: Vec<_> = [(0, 20), (20, 20), (41, 17)]
+        .into_iter()
+        .map(|(bit, width)| Interval::new(WordShape { bit, width }).unwrap())
+        .collect();
+    let chunks = || BitChunks::from_intervals(words.clone(), 61, 6);
+    assert!(Layout::new(vec![2, 1], chunks(), 40).is_ok());
+    assert_eq!(
+        Layout::new(vec![2], chunks(), 40).err(),
+        Some("fp64 limbs and bit intervals differ in number")
+    );
+}

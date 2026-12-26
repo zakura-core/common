@@ -10,6 +10,62 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.6] - 2026-12-25
+
+### Changed
+
+- Assembling a circuit for Hinoki frees its scratch tables earlier, so building
+  a key uses less memory
+  ([#1068](https://github.com/zakura-core/common/pull/1068)).
+
+## [8.0.0-alpha.5] - 2026-12-25
+
+### Added
+
+- Added `ConstraintSystem::require_advice_width`, which requires every cell of
+  an advice column to hold an integer below a power of two, and
+  `Error::AdviceWidthRequired`, which native key generation returns for a
+  circuit that uses it
+  ([#1010](https://github.com/zakura-core/common/pull/1010)).
+- Added a default `std` feature. Without it the crate builds on `core` and
+  `alloc` with the circuit API and `SimpleFloorPlanner`, and with
+  `unstable-hinoki` also witness synthesis
+  ([#959](https://github.com/zakura-core/common/pull/959)).
+
+### Changed
+
+- `batch`, `multicore`, `dev-graph`, `gadget-traces` and the capture features
+  now enable `std`. A dependent that disables default features must enable
+  `std` to keep the rest of the crate
+  ([#959](https://github.com/zakura-core/common/pull/959)).
+
+## [8.0.0-alpha.4] - 2026-12-23
+
+### Added
+
+- Added `ConstraintSystem::lookup_with_key`, which marks the entries of a
+  lookup that form its table key. It needs no feature, and the native lookup
+  argument ignores the key
+  ([#1003](https://github.com/zakura-core/common/pull/1003)).
+- Added the experimental `unstable-hinoki` feature for circuit assembly and
+  advice collection without preparing univariate polynomials
+  ([#1003](https://github.com/zakura-core/common/pull/1003)).
+- Added the `plonk::backend` module under `unstable-hinoki` to pass a synthesized
+  circuit and its witness to `zakura-hinoki`
+  ([#950](https://github.com/zakura-core/common/pull/950)).
+- Added `ConstraintSystem::require_binary_binding` and the
+  `Error::BinaryBindingRequired` variant under `unstable-hinoki`. With the
+  feature, `keygen_vk` and `keygen_pk` reject a circuit that requires binary
+  bindings ([#950](https://github.com/zakura-core/common/pull/950)).
+- Added `ConstraintSystem::require_binary_binding_with_context` under
+  `unstable-hinoki`. It pairs with `BinaryCircuitBuilder::bind_with_context`
+  in `zakura-hinoki`. Key generation rejects a missing or mismatched context
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+- Added `ConstraintSystem::require_exact_binary_bindings` under
+  `unstable-hinoki`, which requires one binding of the given width per
+  assigned cell and rejects bindings to unassigned cells of the column
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+
 ## [5.4.0] - 2026-11-10
 
 ### Changed

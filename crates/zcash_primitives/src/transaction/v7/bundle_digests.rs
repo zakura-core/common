@@ -63,7 +63,7 @@ pub(super) fn effects_digest(effect: &BundleData) -> Option<Result<[u8; 32], Inv
             sapling_serialization::V7Effects::read(r).map(|effects| effects.effects_digest())
         }),
         BundleId::ORCHARD => orchard_effects(effect).map(|e| e.effects_digest(ValuePool::Orchard)),
-        BundleId::IRONWOOD => {
+        BundleId::IRONWOOD | BundleId::IRONWOOD_OPAQUE_PAYLOADS => {
             orchard_effects(effect).map(|e| e.effects_digest(ValuePool::Ironwood))
         }
         _ => return None,
@@ -99,17 +99,21 @@ pub(super) fn auth_digest(
                 .map(|auth| auth.auth_digest())
         }),
         BundleId::ORCHARD => orchard_auth_digest(effect, auth, ValuePool::Orchard),
-        BundleId::IRONWOOD => orchard_auth_digest(effect, auth, ValuePool::Ironwood),
+        BundleId::IRONWOOD | BundleId::IRONWOOD_OPAQUE_PAYLOADS => {
+            orchard_auth_digest(effect, auth, ValuePool::Ironwood)
+        }
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
 }
 
+/// Decodes the effecting data of an Orchard or Ironwood entry, in the encoding of its
+/// variant.
 fn orchard_effects(
     effect: &BundleData,
 ) -> Result<orchard_serialization::V7Effects, InvalidPayload> {
     decode(effect, MapKind::EffectBundles, |r| {
-        orchard_serialization::V7Effects::read(r)
+        orchard_serialization::V7Effects::read_for(effect.bundle, r)
     })
 }
 

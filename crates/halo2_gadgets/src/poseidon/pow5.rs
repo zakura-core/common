@@ -1,5 +1,6 @@
-use std::convert::TryInto;
-use std::iter;
+use alloc::{format, vec::Vec};
+use core::convert::TryInto;
+use core::iter;
 
 use group::ff::Field;
 use halo2_proofs::{
@@ -147,7 +148,7 @@ impl<F: Field, const WIDTH: usize, const RATE: usize> Pow5Chip<F, WIDTH, RATE> {
 
             Constraints::with_selector(
                 s_partial,
-                std::iter::empty()
+                core::iter::empty()
                     // state[0] round a
                     .chain(Some(pow_5(cur_0 + rc_a0) - mid_0.clone()))
                     // state[0] round b
@@ -441,10 +442,10 @@ impl<F: Field, const WIDTH: usize> Pow5State<F, WIDTH> {
         Self::round(region, config, round, offset, config.s_full, |_| {
             let m = &config.m_reg;
             let state = self.values.map(|state| {
-                let r: [F; WIDTH] = std::array::from_fn(|idx| {
+                let r: [F; WIDTH] = core::array::from_fn(|idx| {
                     Self::pow_5(state[idx] + config.round_constants[round][idx])
                 });
-                std::array::from_fn(|i| (0..WIDTH).fold(F::ZERO, |acc, j| acc + m[i][j] * r[j]))
+                core::array::from_fn(|i| (0..WIDTH).fold(F::ZERO, |acc, j| acc + m[i][j] * r[j]))
             });
 
             Ok((round + 1, state))
@@ -461,24 +462,24 @@ impl<F: Field, const WIDTH: usize> Pow5State<F, WIDTH> {
         Self::round(region, config, round, offset, config.s_partial, |region| {
             let m = &config.m_reg;
             let round_values = self.values.map(|state| {
-                let r: [F; WIDTH] = std::array::from_fn(|i| {
+                let r: [F; WIDTH] = core::array::from_fn(|i| {
                     if i == 0 {
                         Self::pow_5(state[i] + config.round_constants[round][i])
                     } else {
                         state[i] + config.round_constants[round][i]
                     }
                 });
-                let p_mid: [F; WIDTH] = std::array::from_fn(|i| {
+                let p_mid: [F; WIDTH] = core::array::from_fn(|i| {
                     (0..WIDTH).fold(F::ZERO, |acc, j| acc + m[i][j] * r[j])
                 });
-                let r_mid: [F; WIDTH] = std::array::from_fn(|i| {
+                let r_mid: [F; WIDTH] = core::array::from_fn(|i| {
                     if i == 0 {
                         Self::pow_5(p_mid[i] + config.round_constants[round + 1][i])
                     } else {
                         p_mid[i] + config.round_constants[round + 1][i]
                     }
                 });
-                let state = std::array::from_fn(|i| {
+                let state = core::array::from_fn(|i| {
                     (0..WIDTH).fold(F::ZERO, |acc, j| acc + m[i][j] * r_mid[j])
                 });
                 (r[0], state)
@@ -599,8 +600,8 @@ mod tests {
         Hash,
         primitives::{self as poseidon, ConstantLength, P128Pow5T3 as OrchardNullifier, Spec},
     };
-    use std::convert::TryInto;
-    use std::marker::PhantomData;
+    use core::convert::TryInto;
+    use core::marker::PhantomData;
 
     struct MyPermuteCircuit<S: Spec<Fp, WIDTH, RATE>, const WIDTH: usize, const RATE: usize>(
         PhantomData<S>,

@@ -427,7 +427,7 @@ impl AccountPubKey {
                         && coin_type.is_hardened()
                         && coin_type.index() == params.network_type().coin_type()
                         && account_index.is_hardened()
-                        && account_index.index() == expected_account_index.into() =>
+                        && account_index.index() == u32::from(expected_account_index) =>
                 {
                     sub_path
                         .iter()

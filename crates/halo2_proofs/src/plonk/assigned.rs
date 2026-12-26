@@ -1,4 +1,6 @@
-use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+#[cfg(feature = "unstable-hinoki")]
+use alloc::vec::Vec;
+use core::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use group::ff::Field;
 
@@ -363,6 +365,34 @@ impl<F: Field> Assigned<F> {
             }
         }
     }
+}
+
+/// Evaluate assigned columns in column and row order, batching the rational
+/// denominators across columns. A zero denominator evaluates to zero.
+#[cfg(feature = "unstable-hinoki")]
+pub(crate) fn evaluate_columns<F: Field>(assigned: Vec<Vec<Assigned<F>>>) -> Vec<Vec<F>> {
+    use ff::BatchInvert;
+
+    let mut denominators: Vec<F> = assigned
+        .iter()
+        .flatten()
+        .filter_map(Assigned::denominator)
+        .collect();
+    denominators.iter_mut().batch_invert();
+    let mut inverses = denominators.into_iter();
+    assigned
+        .into_iter()
+        .map(|column| {
+            column
+                .into_iter()
+                .map(|value| match value {
+                    Assigned::Zero => F::ZERO,
+                    Assigned::Trivial(value) => value,
+                    Assigned::Rational(numerator, _) => numerator * inverses.next().unwrap(),
+                })
+                .collect()
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -1,4 +1,9 @@
+#[cfg(feature = "std")]
 use std::collections::HashSet;
+
+// Without `std` the column sets are ordered instead.
+#[cfg(not(feature = "std"))]
+use alloc::collections::BTreeSet as HashSet;
 
 use super::NonIdentityEccPoint;
 use halo2_proofs::{
@@ -170,7 +175,7 @@ pub mod tests {
 
     #[allow(clippy::too_many_arguments)]
     pub fn test_add_incomplete<
-        EccChip: EccInstructions<pallas::Affine> + Clone + Eq + std::fmt::Debug,
+        EccChip: EccInstructions<pallas::Affine> + Clone + Eq + core::fmt::Debug,
     >(
         chip: EccChip,
         mut layouter: impl Layouter<pallas::Base>,

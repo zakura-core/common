@@ -3997,6 +3997,7 @@ mod tests {
     fn lookup_with_table(queries: &[(usize, usize, i32)]) -> Argument<pallas::Scalar> {
         Argument {
             input_expressions: Vec::new(),
+            key_positions: Vec::new(),
             table_expressions: queries
                 .iter()
                 .map(|(index, column_index, rotation)| {

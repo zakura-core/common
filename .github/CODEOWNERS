@@ -1,0 +1,5 @@
+# A change to the release controls needs review from another release maintainer.
+/.github/CODEOWNERS                     @p0mvn @ebfull @czarcas7ic @ValarDragon
+/.github/workflows/publish-crates.yml   @p0mvn @ebfull @czarcas7ic @ValarDragon
+/.github/scripts/release_environment.py @p0mvn @ebfull @czarcas7ic @ValarDragon
+/.github/scripts/publish_crates.py      @p0mvn @ebfull @czarcas7ic @ValarDragon

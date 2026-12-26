@@ -31,6 +31,9 @@ use crate::{
 
 // Compacting pays for its scan and allocation once at least a quarter of a
 // fixed polynomial's terms are zero.
+#[cfg(feature = "unstable-hinoki")]
+pub(in crate::plonk) mod assembly;
+
 const SPARSE_FIXED_COMMITMENT_ZERO_FRACTION_DENOMINATOR: usize = 4;
 
 #[cfg(any(feature = "batch", feature = "multicore"))]
@@ -101,6 +104,19 @@ where
     let domain = EvaluationDomain::new(degree as u32, params.k);
 
     (domain, cs, config)
+}
+
+/// This backend has no binary circuit and stores every cell as a field element, so it
+/// cannot check the bindings or the cell widths that a circuit requires.
+#[cfg(feature = "unstable-hinoki")]
+fn reject_hinoki_requirements<F: Field>(cs: &ConstraintSystem<F>) -> Result<(), Error> {
+    if !cs.binary_bound_advice.is_empty() {
+        Err(Error::BinaryBindingRequired)
+    } else if !cs.advice_widths.is_empty() {
+        Err(Error::AdviceWidthRequired)
+    } else {
+        Ok(())
+    }
 }
 
 /// Assembly to be used in circuit synthesis.
@@ -413,6 +429,8 @@ where
     ConcreteCircuit: Circuit<C::Scalar>,
 {
     let (domain, cs, config) = create_domain::<C, ConcreteCircuit>(params);
+    #[cfg(feature = "unstable-hinoki")]
+    reject_hinoki_requirements(&cs)?;
 
     if (params.n as usize) < cs.minimum_rows() {
         return Err(Error::not_enough_rows_available(params.k));
@@ -492,6 +510,8 @@ where
     };
 
     let cs = cs;
+    #[cfg(feature = "unstable-hinoki")]
+    reject_hinoki_requirements(&cs)?;
 
     if (params.n as usize) < cs.minimum_rows() {
         return Err(Error::not_enough_rows_available(params.k));
@@ -886,5 +906,115 @@ mod tests {
     fn compressed_selector_prefix_suffix_matches_independent_products() {
         check_compressed_selector_family::<pallas::Base>();
         check_compressed_selector_family::<vesta::Base>();
+    }
+}
+
+#[cfg(all(test, feature = "unstable-hinoki"))]
+mod binary_binding_tests {
+    use ff::PrimeField;
+    use pasta_curves::{pallas, vesta};
+
+    use super::*;
+    use crate::{
+        circuit::{Layouter, SimpleFloorPlanner, Value},
+        plonk::{Advice, Column},
+    };
+
+    /// Stands for a column with no required width.
+    const NO_WIDTH: usize = usize::MAX;
+
+    /// Assigns one cell of a column that, when `DELEGATED`, only a binary circuit
+    /// constrains, and that has the required width `WIDTH`, unless that is `NO_WIDTH`.
+    struct Delegated<const DELEGATED: bool, const WIDTH: usize = NO_WIDTH>;
+
+    impl<const DELEGATED: bool, const WIDTH: usize> Circuit<pallas::Base>
+        for Delegated<DELEGATED, WIDTH>
+    {
+        type Config = Column<Advice>;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self
+        }
+
+        fn configure(meta: &mut ConstraintSystem<pallas::Base>) -> Self::Config {
+            let column = meta.advice_column();
+            if DELEGATED {
+                meta.require_binary_binding(column);
+            }
+            if WIDTH != NO_WIDTH {
+                meta.require_advice_width(column, WIDTH);
+            }
+            column
+        }
+
+        fn synthesize(
+            &self,
+            column: Self::Config,
+            mut layouter: impl Layouter<pallas::Base>,
+        ) -> Result<(), Error> {
+            layouter.assign_region(
+                || "delegated",
+                |mut region| {
+                    region.assign_advice(
+                        || "cell",
+                        column,
+                        0,
+                        || Value::known(pallas::Base::ONE),
+                    )?;
+                    Ok(())
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn native_keygen_rejects_cells_that_require_binary_bindings() {
+        let params = Params::<vesta::Affine>::new(4);
+        assert!(matches!(
+            keygen_vk(&params, &Delegated::<true>),
+            Err(Error::BinaryBindingRequired)
+        ));
+        let vk = keygen_vk(&params, &Delegated::<false>).unwrap();
+        assert!(matches!(
+            keygen_pk(&params, vk, &Delegated::<true>),
+            Err(Error::BinaryBindingRequired)
+        ));
+    }
+
+    #[test]
+    fn native_keygen_rejects_cells_that_require_a_width() {
+        /// Whether both key generations reject a column that requires `WIDTH` bits.
+        fn rejects<const WIDTH: usize>() -> bool {
+            let params = Params::<vesta::Affine>::new(4);
+            let vk = keygen_vk(&params, &Delegated::<false>).unwrap();
+            matches!(
+                keygen_vk(&params, &Delegated::<false, WIDTH>),
+                Err(Error::AdviceWidthRequired)
+            ) && matches!(
+                keygen_pk(&params, vk, &Delegated::<false, WIDTH>),
+                Err(Error::AdviceWidthRequired)
+            )
+        }
+        assert!(rejects::<4>());
+        // Zero bits and the bits of the field are not widths, and are rejected the same.
+        assert!(rejects::<0>());
+        assert!(rejects::<{ pallas::Base::NUM_BITS as usize }>());
+    }
+
+    #[test]
+    fn a_column_takes_one_valid_width() {
+        let accepts = |widths: &[usize]| {
+            let mut cs = ConstraintSystem::<pallas::Base>::default();
+            let column = cs.advice_column();
+            for &width in widths {
+                cs.require_advice_width(column, width);
+            }
+            assembly::Assembly::new(4, &cs).is_ok()
+        };
+        assert!(accepts(&[4, 4]));
+        assert!(!accepts(&[4, 8]));
+        assert!(!accepts(&[0]));
+        assert!(!accepts(&[pallas::Base::NUM_BITS as usize]));
     }
 }

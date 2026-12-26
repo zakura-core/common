@@ -115,12 +115,12 @@ impl super::Bundle {
                 })?
         }
 
-        // All other data except the UTXO and proprietary fields in the input should be
-        // cleared from the PSBT. The UTXO should be kept to allow Transaction Extractors
-        // to verify the final network serialized transaction.
+        // Clear signing-only metadata from each finalized input. `sequence`,
+        // `required_time_lock_time`, and `required_height_lock_time` MUST NOT be cleared:
+        // the Transaction Extractor computes the transaction's sequence numbers and lock
+        // time from them, and signatures commit to them (ZIP 374). The UTXO fields and
+        // `proprietary` are also kept.
         for input in &mut self.inputs {
-            input.required_time_lock_time = None;
-            input.required_height_lock_time = None;
             input.redeem_script = None;
             input.partial_signatures.clear();
             input.bip32_derivation.clear();
@@ -227,5 +227,50 @@ mod tests {
             finalize(&[0, 1]),
             Err(SpendFinalizerError::UncompressedPubkeyInScript)
         ));
+    }
+
+    /// Per ZIP 374, finalizing a legacy transparent input MUST NOT clear `sequence`,
+    /// `required_time_lock_time`, or `required_height_lock_time`, because the Transaction
+    /// Extractor computes `nLockTime` and sequence numbers from them.
+    #[test]
+    fn finalize_spends_preserves_sequence_and_required_lock_times() {
+        use alloc::collections::BTreeMap;
+
+        let sk = SecretKey::from_secret_bytes([7u8; 32]).unwrap();
+        let pk = sk.public_key();
+        let addr = TransparentAddress::from_pubkey(&pk);
+        let script_pubkey = addr.script().to_bytes();
+
+        let input = crate::pczt::Input::parse(
+            [1u8; 32],
+            0,
+            Some(0xffff_fffe),
+            Some(500_000_001),
+            Some(123_456),
+            None,
+            10_000,
+            script_pubkey,
+            None,
+            BTreeMap::new(),
+            crate::sighash::SighashType::ALL.encode(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let mut bundle = crate::pczt::Bundle::parse(vec![input], vec![]).unwrap();
+        bundle.inputs_mut()[0].sign(0, |_| [0u8; 32], &sk).unwrap();
+        bundle.finalize_spends().unwrap();
+
+        let finalized = &bundle.inputs()[0];
+        assert!(finalized.script_sig().is_some());
+        assert_eq!(*finalized.sequence(), Some(0xffff_fffe));
+        assert_eq!(*finalized.required_time_lock_time(), Some(500_000_001));
+        assert_eq!(*finalized.required_height_lock_time(), Some(123_456));
+        assert!(finalized.partial_signatures().is_empty());
+        assert!(finalized.redeem_script().is_none());
     }
 }

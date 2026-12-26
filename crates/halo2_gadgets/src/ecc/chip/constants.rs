@@ -1,5 +1,6 @@
 //! Constants required for the ECC chip.
 
+use alloc::{vec, vec::Vec};
 use arrayvec::ArrayVec;
 use group::{
     Curve, Group,

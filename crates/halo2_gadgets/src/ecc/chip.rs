@@ -5,6 +5,7 @@ use crate::utilities::{
     UtilitiesInstructions,
     lookup_range_check::{PallasLookupRangeCheck, PallasLookupRangeCheckConfig},
 };
+use alloc::{format, vec::Vec};
 use arrayvec::ArrayVec;
 
 use ff::PrimeField;
@@ -15,19 +16,27 @@ use halo2_proofs::{
 };
 use pasta_curves::{arithmetic::CurveAffine, pallas};
 
-use std::convert::TryInto;
+use core::convert::TryInto;
 
 pub(super) mod add;
 pub(super) mod add_incomplete;
+mod complete_add;
+mod complete_curve;
 pub mod constants;
 #[cfg(test)]
 pub(crate) mod layout_dump;
 pub(super) mod mul;
 pub(super) mod mul_fixed;
 pub(crate) mod projective;
+#[cfg(feature = "unstable-hinoki")]
+mod simplified_swu;
 pub(super) mod witness_point;
 
+pub use complete_add::{CompleteAddChip, CompleteAddConfig};
+pub use complete_curve::CompleteCurveConfig;
 pub use constants::*;
+#[cfg(feature = "unstable-hinoki")]
+pub use simplified_swu::{SimplifiedSwuConfig, twist_abscissa};
 
 // Exposed for Sinsemilla.
 pub(crate) use mul::incomplete::DoubleAndAdd;
@@ -233,7 +242,7 @@ impl FixedScalarKind for BaseFieldElem {
 /// TODO: When associated consts can be used as const generics, introduce a
 /// `const NUM_WINDOWS: usize` associated const, and return `NUM_WINDOWS`-sized
 /// arrays instead of `Vec`s.
-pub trait FixedPoint<C: CurveAffine>: std::fmt::Debug + Eq + Clone {
+pub trait FixedPoint<C: CurveAffine>: core::fmt::Debug + Eq + Clone {
     /// The kind of scalar that this fixed point can be multiplied by.
     type FixedScalarKind: FixedScalarKind;
 
@@ -494,7 +503,7 @@ where
         layouter: &mut impl Layouter<pallas::Base>,
         value: Value<pallas::Affine>,
     ) -> Result<Self::Point, Error> {
-        let config = self.config().witness_point;
+        let config = self.config().witness_point.point;
         layouter.assign_region(
             || "witness point",
             |mut region| config.point(value, 0, &mut region),
@@ -509,7 +518,7 @@ where
         layouter: &mut impl Layouter<pallas::Base>,
         value: pallas::Affine,
     ) -> Result<Self::Point, Error> {
-        let config = self.config().witness_point;
+        let config = self.config().witness_point.point;
         layouter.assign_region(
             || "witness point (constant)",
             |mut region| config.constant_point(value, 0, &mut region),

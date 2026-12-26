@@ -58,6 +58,8 @@ impl std::error::Error for PruneError {}
 /// A Unified Address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnifiedAddress {
+    /// The sender's prefix when an ambiguous address would otherwise encode differently.
+    decoded_r2_prefix: Option<unified::R2AddressPrefix>,
     #[cfg(feature = "orchard")]
     orchard: Option<orchard::Address>,
     #[cfg(feature = "sapling")]
@@ -165,7 +167,22 @@ impl UnifiedAddress {
             }
         }
 
+        let decoded_r2_prefix = ua.r2_prefix().filter(|prefix| {
+            // Expiry already requires Revision 2, and an unknown receiver defaults to
+            // `tu` in that revision. Recording `tu` in this case would make a freshly
+            // pruned address compare unequal to the same address decoded from its string.
+            let needs_override = *prefix == unified::R2AddressPrefix::ShieldedOnly
+                || (expiry_height.is_none() && expiry_time.is_none());
+            transparent.is_none()
+                && pq_transparent.is_none()
+                && needs_override
+                && ua
+                    .items_as_parsed()
+                    .iter()
+                    .any(|item| matches!(item, Uitem::Data(unified::Receiver::Unknown { .. })))
+        });
         Ok(Self {
+            decoded_r2_prefix,
             #[cfg(feature = "orchard")]
             orchard,
             #[cfg(feature = "sapling")]
@@ -208,6 +225,7 @@ impl UnifiedAddress {
 
         if has_orchard || has_sapling || transparent.is_some() {
             Some(Self {
+                decoded_r2_prefix: None,
                 #[cfg(feature = "orchard")]
                 orchard,
                 #[cfg(feature = "sapling")]
@@ -243,6 +261,7 @@ impl UnifiedAddress {
         expiry_time: Option<u64>,
     ) -> Self {
         Self {
+            decoded_r2_prefix: None,
             #[cfg(feature = "orchard")]
             orchard: None,
             #[cfg(feature = "sapling")]
@@ -313,8 +332,11 @@ impl UnifiedAddress {
     /// one the address already carried, if any.
     ///
     /// Returns an error if the resulting receiver set is not a valid [ZIP 316] Revision 2
-    /// address (for example, attaching a post-quantum receiver to an address that also holds
-    /// a P2PKH, P2SH, Sapling, or unknown receiver).
+    /// address that a Producer may write. The post-quantum transparent ZIP lets a Producer
+    /// pair a post-quantum receiver only with one Orchard receiver, so this method returns
+    /// [`unified::ParseError::InvalidPqCompanion`] for an address that also holds a P2PKH,
+    /// P2SH or Sapling receiver, or a receiver of unknown typecode kept from a decoded
+    /// address.
     ///
     /// This is a separate step rather than an argument to [`Self::from_receivers`] because a PQ
     /// receiver is not derivable: there is no extended public key for a hash-based signature
@@ -330,7 +352,7 @@ impl UnifiedAddress {
         commitment: [u8; 32],
     ) -> Result<Self, unified::ParseError> {
         self.pq_transparent = Some(PqReceiver::new(scheme, commitment));
-        self.to_container(Revision::R2)?;
+        unified::Address::try_from_items(Revision::R2, self.container_items())?;
         Ok(self)
     }
 
@@ -390,7 +412,8 @@ impl UnifiedAddress {
             return Err(PruneError::MustUnderstandMetadata(typecode));
         }
 
-        let pruned = Self {
+        let mut pruned = Self {
+            decoded_r2_prefix: self.decoded_r2_prefix,
             #[cfg(feature = "orchard")]
             orchard: self
                 .orchard
@@ -431,6 +454,10 @@ impl UnifiedAddress {
                 .collect(),
         };
 
+        if self.decoded_r2_prefix.is_some() && &pruned != self {
+            // Pruning constructs a new address. Choose its prefix from the remaining items.
+            pruned.decoded_r2_prefix = None;
+        }
         let has_receiver = pruned.has_orchard()
             || pruned.has_sapling()
             || pruned.has_transparent()
@@ -474,22 +501,13 @@ impl UnifiedAddress {
 
     /// Serializes this [`UnifiedAddress`] as a [`ZcashAddress`] for the given network.
     ///
-    /// The encoding contains every receiver and metadata item of this address. It uses
-    /// [ZIP 316] [`Revision::R0`] if that revision can represent the address, and
-    /// [`Revision::R2`] otherwise. At [`Revision::R2`], an address with a transparent
-    /// receiver uses the transparent-including (`tu`) form, and an address without one
-    /// uses the shielded-only (`zu`) form. To encode only some of the receivers, first
-    /// call [`UnifiedAddress::prune_retaining`].
-    ///
-    /// An address with a post-quantum transparent receiver always uses [`Revision::R2`].
-    /// Whether [`Revision::R0`] may carry such a receiver beside an Orchard receiver is an
-    /// open question for the ZIP Editors, so this method does not answer it.
-    /// [`Self::to_zcash_address_revision`] still encodes such an address at
-    /// [`Revision::R0`] on request.
-    ///
-    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    /// Includes every receiver and metadata item. A PQ transparent receiver requires
+    /// Revision 2. A decoded Revision 2 address also keeps its prefix when an unknown
+    /// receiver leaves the choice between `zu` and `tu` ambiguous. Otherwise this uses
+    /// Revision 0 when possible and falls back to Revision 2. To select receivers
+    /// before encoding, use [`Self::prune_retaining`].
     pub fn to_zcash_address(&self, net: NetworkType) -> ZcashAddress {
-        let preferred = if self.has_pq_transparent() {
+        let preferred = if self.has_pq_transparent() || self.decoded_r2_prefix.is_some() {
             Revision::R2
         } else {
             Revision::R0
@@ -506,15 +524,13 @@ impl UnifiedAddress {
     /// Serializes this [`UnifiedAddress`] as a [`ZcashAddress`] for the given network at
     /// the given [ZIP 316] revision.
     ///
-    /// The encoding contains every receiver and metadata item of this address. At
-    /// [`Revision::R2`], an address with a transparent receiver uses the
-    /// transparent-including (`tu`) form, and an address without one uses the
-    /// shielded-only (`zu`) form.
+    /// Includes every receiver and metadata item. At Revision 2, an ambiguous receiver
+    /// list keeps its decoded prefix, or uses `tu` when newly constructed.
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if `revision` cannot encode
     /// every receiver and metadata item of this address. [`Revision::R0`] cannot encode
-    /// expiry metadata or an address whose only receiver is transparent; every address
-    /// has a [`Revision::R2`] encoding.
+    /// expiry metadata, a post-quantum transparent receiver, or an address whose only
+    /// receiver is transparent; every address has a [`Revision::R2`] encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address_revision(
@@ -528,8 +544,23 @@ impl UnifiedAddress {
     }
 
     /// Builds the unified container that holds every item of this address at `revision`.
+    ///
+    /// It applies the rules for a Consumer, so an address decoded with an unknown receiver
+    /// beside its post-quantum receiver re-encodes to the same string. Outside decoding, an
+    /// address gets a post-quantum receiver beside another receiver only from
+    /// [`Self::with_pq_transparent_receiver`], which applies the stricter rules for a
+    /// Producer.
     fn to_container(&self, revision: Revision) -> Result<unified::Address, unified::ParseError> {
-        let items: Vec<Uitem<unified::Receiver>> = core::iter::empty()
+        let items = self.container_items();
+        match (revision, self.decoded_r2_prefix) {
+            (Revision::R2, Some(prefix)) => unified::Address::from_decoded_r2_items(prefix, items),
+            _ => unified::Address::try_from_decoded_items(revision, items),
+        }
+    }
+
+    /// Returns every item of this address, as data and metadata items of a unified container.
+    fn container_items(&self) -> Vec<Uitem<unified::Receiver>> {
+        core::iter::empty()
             .chain(self.unknown.iter().map(|(typecode, data)| {
                 Uitem::Data(unified::Receiver::Unknown {
                     typecode: *typecode,
@@ -588,21 +619,12 @@ impl UnifiedAddress {
                     data: data.clone(),
                 })
             }))
-            .collect();
-
-        unified::Address::try_from_items(revision, items)
+            .collect()
     }
 
     /// Returns the string encoding of this [`UnifiedAddress`] for the given network.
     ///
-    /// The encoding contains every receiver and metadata item of this address. It uses
-    /// [ZIP 316] [`Revision::R0`] if that revision can represent the address, and
-    /// [`Revision::R2`] otherwise. At [`Revision::R2`], an address with a transparent
-    /// receiver uses the transparent-including (`tu`) form, and an address without one
-    /// uses the shielded-only (`zu`) form. An address with a post-quantum transparent
-    /// receiver always uses [`Revision::R2`], as [`Self::to_zcash_address`] explains.
-    ///
-    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    /// Uses the revision and prefix chosen by [`Self::to_zcash_address`].
     pub fn encode<P: consensus::Parameters>(&self, params: &P) -> String {
         self.to_zcash_address(params.network_type()).to_string()
     }
@@ -610,15 +632,13 @@ impl UnifiedAddress {
     /// Returns the string encoding of this [`UnifiedAddress`] for the given network at the
     /// given [ZIP 316] revision.
     ///
-    /// The encoding contains every receiver and metadata item of this address. At
-    /// [`Revision::R2`], an address with a transparent receiver uses the
-    /// transparent-including (`tu`) form, and an address without one uses the
-    /// shielded-only (`zu`) form.
+    /// Includes every receiver and metadata item. At Revision 2, an ambiguous receiver
+    /// list keeps its decoded prefix, or uses `tu` when newly constructed.
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if `revision` cannot encode
     /// every receiver and metadata item of this address. [`Revision::R0`] cannot encode
-    /// expiry metadata or an address whose only receiver is transparent; every address
-    /// has a [`Revision::R2`] encoding.
+    /// expiry metadata, a post-quantum transparent receiver, or an address whose only
+    /// receiver is transparent; every address has a [`Revision::R2`] encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode_revision<P: consensus::Parameters>(
@@ -857,8 +877,8 @@ impl Address {
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if this is a unified address
     /// that `ua_revision` cannot encode in full. [`Revision::R0`] cannot encode expiry
-    /// metadata or an address whose only receiver is transparent; every address has a
-    /// [`Revision::R2`] encoding.
+    /// metadata, a post-quantum transparent receiver, or an address whose only receiver
+    /// is transparent; every address has a [`Revision::R2`] encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address_revision<P: consensus::Parameters>(
@@ -896,12 +916,9 @@ impl Address {
 
     /// Converts this [`Address`] to a [`ZcashAddress`].
     ///
-    /// A unified address is encoded with every receiver and metadata item, at [ZIP 316]
-    /// [`Revision::R0`] if that revision can represent it, and at [`Revision::R2`]
-    /// otherwise. A unified address with a post-quantum transparent receiver always uses
-    /// [`Revision::R2`]. Sapling, transparent, and TEX addresses have a single encoding.
-    ///
-    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    /// Unified addresses use the revision and prefix chosen by
+    /// [`UnifiedAddress::to_zcash_address`]. Sapling, transparent, and TEX addresses
+    /// have a single encoding.
     pub fn to_zcash_address<P: consensus::Parameters>(&self, params: &P) -> ZcashAddress {
         let result: Result<_, Infallible> =
             self.to_zcash_address_with(params.network_type(), |ua, net| {
@@ -915,12 +932,9 @@ impl Address {
 
     /// Returns the string encoding of this [`Address`].
     ///
-    /// A unified address is encoded with every receiver and metadata item, at [ZIP 316]
-    /// [`Revision::R0`] if that revision can represent it, and at [`Revision::R2`]
-    /// otherwise. A unified address with a post-quantum transparent receiver always uses
-    /// [`Revision::R2`]. Sapling, transparent, and TEX addresses have a single encoding.
-    ///
-    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    /// Unified addresses use the revision and prefix chosen by
+    /// [`UnifiedAddress::to_zcash_address`]. Sapling, transparent, and TEX addresses
+    /// have a single encoding.
     pub fn encode<P: consensus::Parameters>(&self, params: &P) -> String {
         self.to_zcash_address(params).to_string()
     }
@@ -933,8 +947,8 @@ impl Address {
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if this is a unified address
     /// that `ua_revision` cannot encode in full. [`Revision::R0`] cannot encode expiry
-    /// metadata or an address whose only receiver is transparent; every address has a
-    /// [`Revision::R2`] encoding.
+    /// metadata, a post-quantum transparent receiver, or an address whose only receiver
+    /// is transparent; every address has a [`Revision::R2`] encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode_revision<P: consensus::Parameters>(
@@ -1082,7 +1096,7 @@ mod tests {
     #[cfg(all(feature = "sapling", feature = "zip32-addresses"))]
     use crate::keys::sapling;
 
-    use zcash_address::unified::Typecode;
+    use zcash_address::unified::{DataTypecode, Typecode};
 
     #[cfg(all(
         feature = "zip32-addresses",
@@ -1107,7 +1121,7 @@ mod tests {
 
         // A PQ receiver arrives from an encoded address, is understood, and is rendered back.
         let parsed = unified::Address::try_from_items(
-            Revision::R0,
+            Revision::R2,
             vec![
                 Uitem::Data(unified::Receiver::Orchard(orchard)),
                 Uitem::Data(unified::Receiver::PqTransparent(unified::PqReceiver::new(
@@ -1137,8 +1151,8 @@ mod tests {
                 .all(|receiver| !matches!(receiver, super::Receiver::Transparent(_)))
         );
 
-        // The address renders at Revision 2, whether Revision 0 may carry a PQ receiver
-        // being open, with the same items.
+        // The address renders at Revision 2, the only revision that defines a PQ receiver,
+        // with the same items.
         let encoded = ua.encode(&MAIN_NETWORK);
         let reparsed = unified::Address::decode(&encoded)
             .map(|(_, _, address)| address)
@@ -1172,12 +1186,15 @@ mod tests {
         );
         assert_eq!(expiring.expiry_time(), Some(1_900_000_000));
 
-        // Revision 0 needs a shielded receiver, and a PQ receiver is transparent.
+        // Revision 0 does not define a PQ receiver.
         assert_matches!(
             bare.to_zcash_address_revision(NetworkType::Main, Revision::R0),
             Err(UnifiedEncodingError::NotRepresentable {
                 revision: Revision::R0,
-                cause: ParseError::OnlyTransparent,
+                cause: ParseError::NotDefinedInRevision {
+                    typecode: Typecode::Data(DataTypecode::PqTransparent),
+                    revision: Revision::R0,
+                },
             })
         );
 
@@ -1211,6 +1228,130 @@ mod tests {
                 bare.to_zcash_address(NetworkType::Regtest).to_string()
             );
         }
+    }
+
+    #[test]
+    fn an_unknown_receiver_keeps_the_r2_prefix_and_the_orchard_fallback() {
+        use unified::R2AddressPrefix::{ShieldedOnly, TransparentIncluding};
+        let orchard = test_vectors::UNIFIED
+            .iter()
+            .find_map(|tv| tv.orchard_raw_addr)
+            .unwrap();
+        let items = vec![
+            Uitem::Data(unified::Receiver::Orchard(orchard)),
+            Uitem::Data(unified::Receiver::Unknown {
+                typecode: UNASSIGNED_DATA_TYPECODE,
+                data: UNKNOWN_RECEIVER_DATA.to_vec(),
+            }),
+        ];
+        for prefix in [ShieldedOnly, TransparentIncluding] {
+            let address = unified::Address::from_decoded_r2_items(prefix, items.clone()).unwrap();
+            let encoded = address.encode(&NetworkType::Main);
+            let wallet = UnifiedAddress::decode(&MAIN_NETWORK, &encoded).unwrap();
+            #[cfg(feature = "orchard")]
+            assert_eq!(wallet.orchard().unwrap().to_raw_address_bytes(), orchard);
+            assert_eq!(wallet.encode(&MAIN_NETWORK), encoded);
+            assert_eq!(
+                wallet.encode_revision(&TEST_NETWORK, Revision::R2).unwrap(),
+                address.encode(&NetworkType::Test)
+            );
+            let unchanged = wallet
+                .prune_retaining(&wallet.receiver_types())
+                .unwrap()
+                .unwrap();
+            assert_eq!(unchanged.encode(&MAIN_NETWORK), encoded);
+            let pruned = wallet
+                .prune_retaining(&[unassigned_data_typecode()])
+                .unwrap()
+                .unwrap();
+            assert!(
+                pruned
+                    .encode_revision(&MAIN_NETWORK, Revision::R2)
+                    .unwrap()
+                    .starts_with("tu1")
+            );
+        }
+    }
+
+    /// ZIP 316 has a consumer ignore a receiver whose typecode it does not recognise, also
+    /// beside a PQ receiver. The wallet keeps the unknown receiver and writes the address
+    /// back unchanged.
+    #[test]
+    fn an_unknown_receiver_beside_a_pq_receiver_is_kept() {
+        use zcash_address::unified::{PqReceiver, PqScheme};
+
+        let commitment = [0x5a; 32];
+        // A Producer must not write this address, so `try_from_items` refuses it.
+        let encoded = unified::Address::try_from_decoded_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(unified::Receiver::PqTransparent(PqReceiver::new(
+                    PqScheme::Bonsai,
+                    commitment,
+                ))),
+                Uitem::Data(unified::Receiver::Unknown {
+                    typecode: UNASSIGNED_DATA_TYPECODE,
+                    data: UNKNOWN_RECEIVER_DATA.to_vec(),
+                }),
+            ],
+        )
+        .expect("a Consumer ignores an unknown receiver beside a PQ receiver")
+        .encode(&NetworkType::Main);
+
+        let ua = UnifiedAddress::decode(&MAIN_NETWORK, &encoded).expect("the address decodes");
+        assert_eq!(ua.pq_transparent(), Some((PqScheme::Bonsai, &commitment)));
+        assert_eq!(
+            ua.unknown(),
+            &[(UNASSIGNED_DATA_TYPECODE, UNKNOWN_RECEIVER_DATA.to_vec())]
+        );
+        assert_eq!(ua.encode(&MAIN_NETWORK), encoded);
+    }
+
+    /// The post-quantum transparent ZIP lets a Producer pair a post-quantum receiver only
+    /// with an Orchard receiver. Attaching one to an address that holds a receiver of
+    /// unknown typecode or a Sapling receiver therefore fails, although a decoder accepts an
+    /// address that pairs a post-quantum receiver with an unknown one.
+    #[test]
+    fn attaching_a_pq_receiver_beside_an_unknown_or_sapling_receiver_fails() {
+        use zcash_address::unified::{PqReceiver, PqScheme};
+
+        let decode = |items: alloc::vec::Vec<Uitem<unified::Receiver>>| {
+            let encoded = unified::Address::try_from_decoded_items(Revision::R2, items)
+                .expect("a Consumer accepts the items")
+                .encode(&NetworkType::Main);
+            UnifiedAddress::decode(&MAIN_NETWORK, &encoded).expect("the address decodes")
+        };
+        let unknown = Uitem::Data(unified::Receiver::Unknown {
+            typecode: UNASSIGNED_DATA_TYPECODE,
+            data: UNKNOWN_RECEIVER_DATA.to_vec(),
+        });
+        let pq = Uitem::Data(unified::Receiver::PqTransparent(PqReceiver::new(
+            PqScheme::Bonsai,
+            [0x5a; 32],
+        )));
+
+        // An address with an unknown receiver alone, and one that pairs it with a
+        // post-quantum receiver already.
+        for items in [vec![unknown.clone()], vec![pq, unknown]] {
+            assert_eq!(
+                decode(items).with_pq_transparent_receiver(PqScheme::Bonsai, [1; 32]),
+                Err(ParseError::InvalidPqCompanion(DataTypecode::Unknown(
+                    UNASSIGNED_DATA_TYPECODE
+                )))
+            );
+        }
+
+        // A build without Sapling support carries a Sapling receiver as an unknown receiver.
+        // The constructor parses it back as Sapling, which the companion rule forbids.
+        let sapling = test_vectors::UNIFIED
+            .iter()
+            .find_map(|tv| tv.sapling_raw_addr)
+            .expect("a test vector carries a Sapling receiver");
+        assert_eq!(
+            decode(vec![Uitem::Data(unified::Receiver::Sapling(sapling))])
+                .with_pq_transparent_receiver(PqScheme::Bonsai, [1; 32]),
+            Err(ParseError::InvalidPqCompanion(DataTypecode::Sapling))
+        );
     }
 
     #[test]
@@ -1256,10 +1397,8 @@ mod tests {
                 "regtest" => NetworkType::Regtest,
                 other => panic!("unknown network {other}"),
             };
-            // BIP 350 makes an all-uppercase string equivalent to its lowercase form, which
-            // the general decoder requires.
-            let address = case["address"].as_str().unwrap().to_ascii_lowercase();
-            let (found, _, container) = unified::Address::decode(&address)
+            let address = case["address"].as_str().unwrap();
+            let (found, _, container) = unified::Address::decode(address)
                 .unwrap_or_else(|e| panic!("{name} ({net:?}): {e}"));
             assert_eq!(found, net, "{name}");
             let ua = UnifiedAddress::try_from(container)
@@ -1333,8 +1472,8 @@ mod tests {
         );
     }
 
-    /// Whether a Revision 0 address may carry a Bonsai receiver is open, so encoding never
-    /// chooses Revision 0 for one, while decoding still accepts it.
+    /// Revision 0 does not define a post-quantum receiver, so encoding chooses Revision 2
+    /// for an address with one and refuses an explicit request for Revision 0.
     #[test]
     #[cfg(feature = "orchard")]
     fn an_address_with_a_pq_receiver_encodes_at_revision_2() {
@@ -1371,12 +1510,16 @@ mod tests {
             Ok(Revision::R2)
         );
 
-        // An explicit Revision 0 encoding remains available, and decodes.
-        let r0 = mixed
-            .encode_revision(&MAIN_NETWORK, Revision::R0)
-            .expect("Revision 0 can encode Orchard + Bonsai");
-        assert!(r0.starts_with("u1"), "{r0}");
-        assert_eq!(UnifiedAddress::decode(&MAIN_NETWORK, &r0), Ok(mixed));
+        assert_eq!(
+            mixed.encode_revision(&MAIN_NETWORK, Revision::R0),
+            Err(UnifiedEncodingError::NotRepresentable {
+                revision: Revision::R0,
+                cause: ParseError::NotDefinedInRevision {
+                    typecode: Typecode::Data(DataTypecode::PqTransparent),
+                    revision: Revision::R0,
+                },
+            })
+        );
     }
 
     #[test]
@@ -1553,6 +1696,43 @@ mod tests {
             Some(&TransparentAddress::PublicKeyHash(P2PKH_HASH))
         );
         assert!(pruned.unknown().is_empty());
+    }
+
+    #[test]
+    fn pruned_expiring_address_compares_equal_after_reloading() {
+        use unified::R2AddressPrefix::ShieldedOnly;
+
+        for expiry in [
+            MetadataItem::ExpiryHeight(EXPIRY_HEIGHT),
+            MetadataItem::ExpiryTime(1_700_000_000),
+        ] {
+            let keep = [unassigned_data_typecode(), expiry.typecode().into()];
+            let remaining = vec![
+                Uitem::Data(unified::Receiver::Unknown {
+                    typecode: UNASSIGNED_DATA_TYPECODE,
+                    data: UNKNOWN_RECEIVER_DATA.to_vec(),
+                }),
+                Uitem::Metadata(expiry),
+            ];
+            let mut items = remaining.clone();
+            items.push(Uitem::Data(unified::Receiver::P2pkh(P2PKH_HASH)));
+            let original = unified::Address::try_from_items(Revision::R2, items).unwrap();
+            let wallet = UnifiedAddress::try_from(original).unwrap();
+            let pruned = wallet.prune_retaining(&keep).unwrap().unwrap();
+            let encoded = pruned.encode(&MAIN_NETWORK);
+            assert!(encoded.starts_with("tu1"));
+            assert_eq!(
+                UnifiedAddress::decode(&MAIN_NETWORK, &encoded).unwrap(),
+                pruned
+            );
+
+            let shielded =
+                unified::Address::from_decoded_r2_items(ShieldedOnly, remaining).unwrap();
+            let zu = shielded.encode(&NetworkType::Main);
+            let wallet = UnifiedAddress::decode(&MAIN_NETWORK, &zu).unwrap();
+            assert_eq!(wallet.encode(&MAIN_NETWORK), zu);
+            assert_ne!(wallet, pruned);
+        }
     }
 
     #[test]

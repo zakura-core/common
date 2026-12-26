@@ -2,30 +2,46 @@
 //! various forms, including computing commitments to them and provably opening
 //! the committed polynomials at arbitrary points.
 
+#[cfg(feature = "std")]
 use crate::arithmetic::{compute_inner_product, parallelize};
+#[cfg(feature = "std")]
 use crate::plonk::Assigned;
 
+#[cfg(feature = "std")]
 use group::ff::{BatchInvert, Field};
+#[cfg(feature = "std")]
 use pasta_curves::{deferred::DeferredField, pallas, vesta};
 
+#[cfg(feature = "std")]
 use std::any::{Any, TypeId};
+#[cfg(feature = "std")]
 use std::fmt::Debug;
+#[cfg(feature = "std")]
 use std::marker::PhantomData;
+#[cfg(feature = "std")]
 use std::ops::{Add, Deref, DerefMut, Index, IndexMut, Mul, RangeFrom, RangeFull};
 
+#[cfg(feature = "std")]
 pub mod commitment;
+#[cfg(feature = "std")]
 mod domain;
+#[cfg(feature = "std")]
 mod evaluator;
+#[cfg(feature = "std")]
 pub mod multiopen;
 
+#[cfg(feature = "std")]
 pub use domain::*;
+#[cfg(feature = "std")]
 pub(crate) use evaluator::*;
 
 // Two residue classes expose independent field multiplications while sharing
 // one squared step. Appending avoids zero-filling the output before it is
 // overwritten; short vectors retain the smaller scalar loop.
+#[cfg(feature = "std")]
 const TWO_LANE_POWER_VECTOR_MIN_LEN: usize = 16;
 
+#[cfg(feature = "std")]
 /// Returns `[1, point, point^2, ...]` with exactly `len` entries.
 pub(crate) fn power_vector<F: Field>(point: F, len: usize) -> Vec<F> {
     if len >= TWO_LANE_POWER_VECTOR_MIN_LEN {
@@ -64,6 +80,7 @@ pub(crate) fn power_vector<F: Field>(point: F, len: usize) -> Vec<F> {
     powers
 }
 
+#[cfg(feature = "std")]
 fn evaluate_polynomial_deferred<F: Field + 'static, T: DeferredField + 'static>(
     polynomial: &dyn Any,
     powers: &dyn Any,
@@ -84,6 +101,7 @@ fn evaluate_polynomial_deferred<F: Field + 'static, T: DeferredField + 'static>(
 }
 
 // A `Vec` is required for safe runtime downcasting to the Pasta field.
+#[cfg(feature = "std")]
 #[allow(clippy::ptr_arg)]
 fn evaluate_polynomial_with_powers<F: Field + 'static>(
     polynomial: &Polynomial<F, Coeff>,
@@ -105,6 +123,7 @@ fn evaluate_polynomial_with_powers<F: Field + 'static>(
 
 /// This is an error that could occur during proving or circuit synthesis.
 // TODO: these errors need to be cleaned up
+#[cfg(feature = "std")]
 #[derive(Debug)]
 pub enum Error {
     /// OpeningProof is not well-formed
@@ -113,25 +132,33 @@ pub enum Error {
     SamplingError,
 }
 
+#[cfg(feature = "std")]
 /// The basis over which a polynomial is described.
 pub trait Basis: Copy + Debug + Send + Sync {}
 
+#[cfg(feature = "std")]
 /// The polynomial is defined as coefficients
 #[derive(Clone, Copy, Debug)]
 pub struct Coeff;
+#[cfg(feature = "std")]
 impl Basis for Coeff {}
 
+#[cfg(feature = "std")]
 /// The polynomial is defined as coefficients of Lagrange basis polynomials
 #[derive(Clone, Copy, Debug)]
 pub struct LagrangeCoeff;
+#[cfg(feature = "std")]
 impl Basis for LagrangeCoeff {}
 
+#[cfg(feature = "std")]
 /// The polynomial is defined as coefficients of Lagrange basis polynomials in
 /// an extended size domain which supports multiplication
 #[derive(Clone, Copy, Debug)]
 pub struct ExtendedLagrangeCoeff;
+#[cfg(feature = "std")]
 impl Basis for ExtendedLagrangeCoeff {}
 
+#[cfg(feature = "std")]
 /// Represents a univariate polynomial defined over a field and a particular
 /// basis.
 #[derive(Clone, Debug)]
@@ -140,6 +167,7 @@ pub struct Polynomial<F, B> {
     _marker: PhantomData<B>,
 }
 
+#[cfg(feature = "std")]
 impl<F, B> Index<usize> for Polynomial<F, B> {
     type Output = F;
 
@@ -148,12 +176,14 @@ impl<F, B> Index<usize> for Polynomial<F, B> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<F, B> IndexMut<usize> for Polynomial<F, B> {
     fn index_mut(&mut self, index: usize) -> &mut F {
         self.values.index_mut(index)
     }
 }
 
+#[cfg(feature = "std")]
 impl<F, B> Index<RangeFrom<usize>> for Polynomial<F, B> {
     type Output = [F];
 
@@ -162,12 +192,14 @@ impl<F, B> Index<RangeFrom<usize>> for Polynomial<F, B> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<F, B> IndexMut<RangeFrom<usize>> for Polynomial<F, B> {
     fn index_mut(&mut self, index: RangeFrom<usize>) -> &mut [F] {
         self.values.index_mut(index)
     }
 }
 
+#[cfg(feature = "std")]
 impl<F, B> Index<RangeFull> for Polynomial<F, B> {
     type Output = [F];
 
@@ -176,12 +208,14 @@ impl<F, B> Index<RangeFull> for Polynomial<F, B> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<F, B> IndexMut<RangeFull> for Polynomial<F, B> {
     fn index_mut(&mut self, index: RangeFull) -> &mut [F] {
         self.values.index_mut(index)
     }
 }
 
+#[cfg(feature = "std")]
 impl<F, B> Deref for Polynomial<F, B> {
     type Target = [F];
 
@@ -190,12 +224,14 @@ impl<F, B> Deref for Polynomial<F, B> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<F, B> DerefMut for Polynomial<F, B> {
     fn deref_mut(&mut self) -> &mut [F] {
         &mut self.values[..]
     }
 }
 
+#[cfg(feature = "std")]
 impl<F, B> Polynomial<F, B> {
     /// Iterate over the values, which are either in coefficient or evaluation
     /// form depending on the basis `B`.
@@ -216,6 +252,7 @@ impl<F, B> Polynomial<F, B> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<F> Polynomial<F, Coeff> {
     /// Constructs a coefficient-basis polynomial without domain padding.
     pub(crate) fn from_coefficients(values: Vec<F>) -> Self {
@@ -226,6 +263,7 @@ impl<F> Polynomial<F, Coeff> {
     }
 }
 
+#[cfg(feature = "std")]
 pub(crate) fn batch_invert_assigned<F: Field>(
     assigned: Vec<Polynomial<Assigned<F>, LagrangeCoeff>>,
 ) -> Vec<Polynomial<F, LagrangeCoeff>> {
@@ -255,6 +293,7 @@ pub(crate) fn batch_invert_assigned<F: Field>(
         .collect()
 }
 
+#[cfg(feature = "std")]
 impl<F: Field> Polynomial<Assigned<F>, LagrangeCoeff> {
     pub(crate) fn invert(
         &self,
@@ -273,6 +312,7 @@ impl<F: Field> Polynomial<Assigned<F>, LagrangeCoeff> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<'a, F: Field, B: Basis> Add<&'a Polynomial<F, B>> for Polynomial<F, B> {
     type Output = Polynomial<F, B>;
 
@@ -287,6 +327,7 @@ impl<'a, F: Field, B: Basis> Add<&'a Polynomial<F, B>> for Polynomial<F, B> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<F: Field> Polynomial<F, LagrangeCoeff> {
     /// Rotates the values in a Lagrange basis polynomial by [`Rotation`].
     pub fn rotate(&self, rotation: Rotation) -> Polynomial<F, LagrangeCoeff> {
@@ -331,6 +372,7 @@ impl<F: Field> Polynomial<F, LagrangeCoeff> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<F: Clone + Copy, B> Polynomial<F, B> {
     #[cfg(test)]
     fn copy_rotated_chunk_helper(
@@ -364,6 +406,7 @@ impl<F: Clone + Copy, B> Polynomial<F, B> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<F: Field, B: Basis> Mul<F> for Polynomial<F, B> {
     type Output = Polynomial<F, B>;
 

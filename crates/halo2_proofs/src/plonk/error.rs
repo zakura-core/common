@@ -1,5 +1,7 @@
-use std::error;
-use std::fmt;
+use alloc::string::String;
+use core::error;
+use core::fmt;
+#[cfg(feature = "std")]
 use std::io;
 
 use super::TableColumn;
@@ -24,6 +26,7 @@ pub enum Error {
     /// Opening error
     Opening,
     /// Transcript error
+    #[cfg(feature = "std")]
     Transcript(io::Error),
     /// `k` is too small for the given circuit.
     NotEnoughRowsAvailable {
@@ -44,8 +47,27 @@ pub enum Error {
     TableError(TableError),
     /// Try to hash from a private point when allow_init_from_private_point is not set.
     IllegalHashFromPrivatePoint,
+    /// The circuit requires a binary circuit to bind cells of a column, and this key
+    /// generation cannot check that binding.
+    ///
+    /// See [`ConstraintSystem::require_binary_binding`].
+    ///
+    /// [`ConstraintSystem::require_binary_binding`]: crate::plonk::ConstraintSystem::require_binary_binding
+    #[cfg(feature = "unstable-hinoki")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-hinoki")))]
+    BinaryBindingRequired,
+    /// The circuit requires a bit width for the cells of an advice column, and this
+    /// key generation cannot enforce one.
+    ///
+    /// See [`ConstraintSystem::require_advice_width`].
+    ///
+    /// [`ConstraintSystem::require_advice_width`]: crate::plonk::ConstraintSystem::require_advice_width
+    #[cfg(feature = "unstable-hinoki")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-hinoki")))]
+    AdviceWidthRequired,
 }
 
+#[cfg(feature = "std")]
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         // The only place we can get io::Error from is the transcript.
@@ -74,6 +96,7 @@ impl fmt::Display for Error {
             Error::ConstraintSystemFailure => write!(f, "The constraint system is not satisfied"),
             Error::BoundsFailure => write!(f, "An out-of-bounds index was passed to the backend"),
             Error::Opening => write!(f, "Multi-opening proof was invalid"),
+            #[cfg(feature = "std")]
             Error::Transcript(e) => write!(f, "Transcript error: {}", e),
             Error::NotEnoughRowsAvailable { current_k } => write!(
                 f,
@@ -96,6 +119,16 @@ impl fmt::Display for Error {
             Error::IllegalHashFromPrivatePoint => {
                 write!(f, "Hashing from private point is disabled")
             }
+            #[cfg(feature = "unstable-hinoki")]
+            Error::BinaryBindingRequired => write!(
+                f,
+                "The circuit requires a binary circuit to bind cells, which this key generation cannot check"
+            ),
+            #[cfg(feature = "unstable-hinoki")]
+            Error::AdviceWidthRequired => write!(
+                f,
+                "The circuit requires a bit width for advice cells, which this key generation cannot enforce"
+            ),
         }
     }
 }
@@ -103,6 +136,7 @@ impl fmt::Display for Error {
 impl error::Error for Error {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
+            #[cfg(feature = "std")]
             Error::Transcript(e) => Some(e),
             _ => None,
         }
