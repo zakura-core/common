@@ -230,7 +230,11 @@ impl Transaction {
     }
 
     fn records(&self) -> impl ExactSizeIterator<Item = &[u8]> {
-        self.0.effect_bundles()[0].data[33..].chunks_exact(Pair::LEN)
+        self.0.effect_bundles()[0].data[33..]
+            .as_chunks::<{ Pair::LEN }>()
+            .0
+            .iter()
+            .map(|pair| pair.as_slice())
     }
 
     /// Pairs in commitment tree order.
