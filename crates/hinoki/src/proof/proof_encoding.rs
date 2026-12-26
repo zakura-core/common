@@ -47,7 +47,7 @@ impl HinokiProof {
         let opening = read_stream(&mut bytes)?;
         let (reduction_len, prefix_len) = key.binary_masks.proof_lengths(
             key.opening,
-            key.relation.binary.sumcheck_counts().0,
+            key.relation.binary.gate_count(),
             key.relation.compact_opening_work(),
         );
         let beep_len = opening.len().checked_sub(prefix_len)?;

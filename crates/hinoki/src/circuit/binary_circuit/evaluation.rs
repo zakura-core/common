@@ -11,7 +11,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use super::{Affine, BinaryCircuit, Wire};
+use super::{Affine, BinaryCircuit, Wire, word_additions::Addition};
 
 const WORD: usize = u64::BITS as usize;
 
@@ -49,28 +49,93 @@ fn distance(from: u32, to: u32) -> i64 {
 }
 
 /// Bits packed into words, lowest bit first.
-struct Bits(Vec<u64>);
+#[derive(Clone, Debug)]
+pub(crate) struct Bits(Vec<u64>);
 
 impl Bits {
-    fn new(len: usize) -> Self {
+    pub(crate) fn new(len: usize) -> Self {
         // A spare word lets a window read the word after its first.
         Self(vec![0; len.div_ceil(WORD) + 1])
     }
 
+    /// Make room for `len` bits, which keep whatever values they have.
+    #[cfg(feature = "std")]
+    pub(super) fn reserve(&mut self, len: usize) {
+        let words = len.div_ceil(WORD) + 1;
+        if self.0.len() < words {
+            self.0.resize(words, 0);
+        }
+    }
+
+    /// Replace the `len` bits from `at` by those of `from` from `start`.
+    pub(crate) fn copy(&mut self, at: usize, from: &Self, start: usize, len: usize) {
+        for done in (0..len).step_by(WORD) {
+            let count = (len - done).min(WORD);
+            self.write(at + done, count, from.window(start + done, count));
+        }
+    }
+
+    /// Replace the bits from `at` by `values`.
+    pub(crate) fn load(&mut self, at: usize, values: &[bool]) {
+        for (i, values) in values.chunks(WORD).enumerate() {
+            let (bytes, tail) = values.as_chunks::<8>();
+            let mut word = 0;
+            for (byte, lanes) in bytes.iter().enumerate() {
+                // Multiplying moves the low bit of each lane into the top
+                // byte, lowest lane first.
+                let lanes = u64::from_le_bytes(lanes.map(u8::from));
+                word |= (lanes.wrapping_mul(0x0102_0408_1020_4080) >> 56) << (byte * 8);
+            }
+            for (bit, &value) in tail.iter().enumerate() {
+                word |= u64::from(value) << (bytes.len() * 8 + bit);
+            }
+            self.write(at + i * WORD, values.len(), word);
+        }
+    }
+
+    /// Copy the bits from `at` to `values`, one to a `bool`.
+    pub(crate) fn store(&self, at: usize, values: &mut [bool]) {
+        self.store_words(at, values, false);
+    }
+
+    /// Copy the bits from `at` to `values`, which are all `false`. A block's
+    /// slots mostly are when its evaluation starts, and a word of them
+    /// without a bit set stays as it is.
+    pub(crate) fn store_over_zeros(&self, at: usize, values: &mut [bool]) {
+        self.store_words(at, values, true);
+    }
+
+    fn store_words(&self, at: usize, values: &mut [bool], zeros: bool) {
+        for (i, values) in values.chunks_mut(WORD).enumerate() {
+            let word = self.window(at + i * WORD, values.len());
+            if zeros && word == 0 {
+                continue;
+            }
+            let (bytes, tail) = values.as_chunks_mut::<8>();
+            for (lanes, byte) in bytes.iter_mut().zip(word.to_le_bytes()) {
+                *lanes = unpack_byte(byte);
+            }
+            let rest = bytes.len() * 8;
+            for (bit, value) in tail.iter_mut().enumerate() {
+                *value = word >> (rest + bit) & 1 != 0;
+            }
+        }
+    }
+
     #[inline]
-    fn get(&self, at: usize) -> bool {
+    pub(crate) fn get(&self, at: usize) -> bool {
         self.0[at / WORD] >> (at % WORD) & 1 != 0
     }
 
     #[inline]
-    fn set(&mut self, at: usize, value: bool) {
+    pub(crate) fn set(&mut self, at: usize, value: bool) {
         let word = &mut self.0[at / WORD];
         *word = *word & !(1 << (at % WORD)) | u64::from(value) << (at % WORD);
     }
 
     /// The `len` bits from `at`, for at most a word.
     #[inline]
-    fn window(&self, at: usize, len: usize) -> u64 {
+    pub(crate) fn window(&self, at: usize, len: usize) -> u64 {
         let shift = at % WORD;
         let above = self.0[at / WORD + 1] << 1 << (WORD - 1 - shift);
         (self.0[at / WORD] >> shift | above) & low(len)
@@ -79,7 +144,7 @@ impl Bits {
     /// Replace the `len` bits from `at` by the low bits of `value`, which has
     /// no others.
     #[inline]
-    fn write(&mut self, at: usize, len: usize, value: u64) {
+    pub(crate) fn write(&mut self, at: usize, len: usize, value: u64) {
         let shift = at % WORD;
         let word = &mut self.0[at / WORD];
         *word = *word & !(low(len) << shift) | value << shift;
@@ -104,19 +169,25 @@ impl Bits {
     }
 
     /// The first `len` bits, one to a `bool`.
-    fn unpack(&self, len: usize) -> Vec<bool> {
+    pub(crate) fn unpack(&self, len: usize) -> Vec<bool> {
         let mut bits = Vec::with_capacity(len.next_multiple_of(WORD));
         for &word in &self.0[..len.div_ceil(WORD)] {
             for byte in word.to_le_bytes() {
-                // Copy the byte to every lane and keep bit i in lane i.
-                let copies = u64::from(byte) * 0x0101_0101_0101_0101;
-                let lanes = (copies & 0x8040_2010_0804_0201).to_le_bytes();
-                bits.extend(lanes.map(|lane| lane != 0));
+                bits.extend(unpack_byte(byte));
             }
         }
         bits.truncate(len);
         bits
     }
+}
+
+/// The bits of a byte, lowest first.
+#[inline]
+fn unpack_byte(byte: u8) -> [bool; 8] {
+    // Copy the byte to every lane and keep bit i in lane i.
+    let copies = u64::from(byte) * 0x0101_0101_0101_0101;
+    let lanes = (copies & 0x8040_2010_0804_0201).to_le_bytes();
+    lanes.map(|lane| lane != 0)
 }
 
 /// A form in a program: the first of a group, whose later members read the
@@ -589,18 +660,32 @@ impl Program {
         &self,
         circuit: &BinaryCircuit,
         values: &[bool],
-        mut record: impl FnMut([bool; 2]),
+        record: impl FnMut([bool; 2]),
     ) -> Result<Vec<bool>, &'static str> {
         if values.len() != circuit.inputs.len() {
             return Err("binary input length mismatch");
         }
-        let code = self.0.as_slice();
         let mut bits = Bits::new(circuit.bits + circuit.derived.len());
         for (&slot, &value) in circuit.inputs.iter().zip(values) {
             bits.set(slot as usize, value);
         }
+        self.run(&circuit.additions, circuit.bits, &mut bits, record);
+        Ok(bits.unpack(circuit.bits))
+    }
+
+    /// Run the program on `bits`: the `slots` witness bits of the circuit it
+    /// was made from, with the inputs set, and then room for its derived
+    /// values. Every other witness bit and every derived value is written.
+    pub(super) fn run(
+        &self,
+        additions: &[Addition],
+        slots: usize,
+        bits: &mut Bits,
+        mut record: impl FnMut([bool; 2]),
+    ) {
+        let code = self.0.as_slice();
         // Where the next derived value goes.
-        let mut frontier = circuit.bits;
+        let mut frontier = slots;
         let mut forms = Vec::new();
         let mut words = Vec::new();
         let mut at = 0;
@@ -609,17 +694,8 @@ impl Program {
             at += 1;
             match operation {
                 ADDITION => {
-                    let add = &circuit.additions[code[at] as usize];
+                    additions[code[at] as usize].evaluate_packed(bits, slots);
                     at += 1;
-                    let total = add.total(|slot| {
-                        assert!(slot < circuit.bits);
-                        bits.get(slot)
-                    });
-                    let outputs = add.output as usize..add.carry() + add.carry_width;
-                    assert!(outputs.end <= circuit.bits);
-                    for (i, at) in outputs.enumerate() {
-                        bits.set(at, total >> i & 1 != 0);
-                    }
                 }
                 DERIVED => {
                     let count = code[at] as usize;
@@ -627,7 +703,7 @@ impl Program {
                     let form = Form::read(code, &mut at, false);
                     for start in (0..count).step_by(WORD) {
                         let len = (count - start).min(WORD);
-                        bits.write(frontier + start, len, form.word(&bits, start, len));
+                        bits.write(frontier + start, len, form.word(bits, start, len));
                     }
                     frontier += count;
                 }
@@ -660,14 +736,14 @@ impl Program {
                         let len = (count - start).min(WORD);
                         // Each form's sum over its settled wires.
                         words.clear();
-                        words.extend(before.iter().map(|form| form.word(&bits, start, len)));
-                        let linear = own[0].word(&bits, start, len);
+                        words.extend(before.iter().map(|form| form.word(bits, start, len)));
+                        let linear = own[0].word(bits, start, len);
                         // Each output is an affine function of the output
                         // before: `fixed ^ (passed & before)`.
                         let (mut fixed, mut passed) = (linear, all(carried[0]));
                         let mut factors = [0; 2];
                         if has_product {
-                            factors = [1, 2].map(|i| own[i].word(&bits, start, len));
+                            factors = [1, 2].map(|i| own[i].word(bits, start, len));
                             let [left, right] = factors;
                             let [left_carried, right_carried] = [all(carried[1]), all(carried[2])];
                             fixed ^= left & right;
@@ -733,7 +809,6 @@ impl Program {
                 _ => unreachable!("a program holds only its own operations"),
             }
         }
-        Ok(bits.unpack(circuit.bits))
     }
 }
 
@@ -909,18 +984,33 @@ mod tests {
     }
 
     fn check(circuit: &BinaryCircuit, inputs: &[bool]) {
+        let tables = circuit.expand();
         let mut pairs = Vec::new();
-        let program = Program::new(circuit).unwrap();
-        let bits = program.evaluate(circuit, inputs, |pair| pairs.push(pair));
+        let program = Program::new(&tables).unwrap();
+        let bits = program.evaluate(&tables, inputs, |pair| pairs.push(pair));
         let mut expected = Vec::new();
-        let reference = circuit.evaluate_gates(inputs, |pair| expected.push(pair));
+        let reference = tables.evaluate_gates(inputs, |pair| expected.push(pair));
         assert_eq!(bits, reference);
         assert_eq!(pairs, expected);
+
+        // A circuit held as blocks has the digest and witness of its tables.
+        let digest = |circuit: &BinaryCircuit| {
+            let mut hash = blake2s_simd::State::new();
+            circuit.absorb(&mut hash);
+            hash.finalize()
+        };
+        assert_eq!(digest(circuit), digest(&tables));
+        let (bits, operands) = circuit.evaluate_with_operands(inputs).unwrap();
+        assert_eq!(Ok(bits), reference);
+        assert_eq!(operands, expected.into_iter().collect());
+        if let Some(gates) = circuit.product_gates() {
+            assert_eq!(gates, tables.products);
+        }
     }
 
     /// The gates in the groups of more than one, and the derived forms.
     fn grouped(circuit: &BinaryCircuit) -> [usize; 2] {
-        let Program(code) = Program::new(circuit).unwrap();
+        let Program(code) = Program::new(&circuit.expand()).unwrap();
         let mut grouped = [0; 2];
         let mut at = 0;
         while at < code.len() {
@@ -1000,6 +1090,76 @@ mod tests {
         }
         // The circuits have to exercise the groups, not only single gates.
         assert!(gates[0] > 20_000 && gates[1] > 20_000, "{gates:?}");
+    }
+
+    #[test]
+    fn blocks_are_evaluated_a_word_at_a_time() {
+        let mut totals = [0; 4];
+        for seed in 0..40 {
+            for width in [7, 64, 130] {
+                let g = BinaryCircuitBuilder::new().with_word_additions(4, 0);
+                let (circuit, inputs) = circuit(g, width, 12, seed * 977 + 13);
+                // `check` compares the blocks with the tables. Here every
+                // block has a program, so the programs are what it compares.
+                check(&circuit, &inputs);
+                // A circuit without a boundary keeps its tables.
+                let Some(plan) = circuit.projection.as_ref() else {
+                    continue;
+                };
+                let [blocks, programs, adding, tail] = plan.word_blocks(&circuit.additions);
+                assert_eq!(programs, blocks);
+                totals = [
+                    totals[0] + blocks,
+                    totals[1] + adding,
+                    totals[2] + tail,
+                    totals[3] + circuit.additions.len(),
+                ];
+            }
+        }
+        // The circuits have to reach a block with a word addition inside, and
+        // a derived form that no gate of its block follows.
+        let [blocks, adding, tail, additions] = totals;
+        assert!(
+            blocks > 300 && adding > 20 && tail > 500 && additions > adding,
+            "{totals:?}"
+        );
+    }
+
+    #[test]
+    fn a_block_with_a_temporary_product_keeps_its_steps() {
+        // Repeated blocks with a temporary product in each gate, which a
+        // circuit keeps as blocks only if they align, and then an adder.
+        let mut g = BinaryCircuitBuilder::new().require_aligned_projection();
+        let mut output = g.input().unwrap();
+        for _ in 0..10 {
+            g.projection_boundary();
+            for _ in 0..65 {
+                let [a, b] = [(); 2].map(|()| g.input().unwrap());
+                let carry = g.transient(a.clone(), [output.clone(), b]).unwrap();
+                output = g.assign(output, Some([a, carry])).unwrap();
+            }
+        }
+        g.projection_boundary();
+        let [a, b]: [Word; 2] = [(); 2].map(|()| (0..64).map(|_| g.input().unwrap()).collect());
+        for bit in add(&mut g, &a, &b, true) {
+            output = g.assign(bit.xor(&output).unwrap(), None).unwrap();
+        }
+        let circuit = g.build().unwrap();
+        circuit.prepare_evaluation().unwrap();
+        let plan = circuit.projection.as_ref().expect("aligned blocks");
+        // Only the first input's block and the adder have a program.
+        let [blocks, programs, ..] = plan.word_blocks(&circuit.additions);
+        assert_eq!((blocks, programs), (12, 2));
+        let tables = circuit.expand();
+        let mut stream = Stream(41);
+        for _ in 0..8 {
+            let inputs: Vec<bool> = (0..circuit.input_count())
+                .map(|_| stream.next(2) == 1)
+                .collect();
+            // A build with debug assertions also compares the operands.
+            let (bits, _) = circuit.evaluate_with_operands(&inputs).unwrap();
+            assert_eq!(Ok(bits), tables.evaluate_gates(&inputs, |_| {}));
+        }
     }
 
     #[test]

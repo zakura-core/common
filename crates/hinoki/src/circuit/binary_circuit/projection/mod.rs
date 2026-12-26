@@ -6,11 +6,13 @@
 //! to the circuit: no proof or key bytes are parsed as instructions.
 
 mod aligned;
+mod blocks;
 mod compile;
 mod execute;
 mod schedule;
 
 pub(crate) use aligned::slots::SlotOrder;
+pub(super) use compile::Compiler;
 pub(crate) use execute::ProjectedSlots;
 
 use std::{
@@ -20,19 +22,26 @@ use std::{
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Boundary {
-    bits: usize,
-    gates: usize,
-    derived: usize,
-    products: usize,
+    pub(super) bits: usize,
+    pub(super) gates: usize,
+    pub(super) derived: usize,
+    pub(super) products: usize,
 }
 
+/// The circuit as blocks, with the counts of what they hold.
 #[derive(Debug)]
 pub(crate) struct Plan {
     blocks: Vec<Block>,
+    pub(super) gates: usize,
+    pub(super) products: usize,
+    pub(super) derived: usize,
+    pub(super) temporaries: usize,
     alignment: Option<aligned::Layout>,
     // Only circuit metadata is shared. Each proof owns all field elements.
     schedules: [OnceLock<schedule::Schedule>; MAX_BATCH],
     incoming: OnceLock<Vec<Incoming>>,
+    // Each block's shape as a program that evaluates it a word at a time.
+    words: OnceLock<Vec<Option<Arc<blocks::Words>>>>,
 }
 
 const MAX_BATCH: usize = 8;
@@ -58,6 +67,7 @@ struct Block {
     product: usize,
     // Each entry names the block and local register receiving this weight.
     imports: Vec<(usize, usize)>,
+    shape: Arc<blocks::Shape>,
     gates: Program,
     definitions: Program,
     hidden_start: usize,
@@ -74,7 +84,7 @@ impl Plan {
     // that is not earlier would arrive after that block has finished and be
     // lost. The compiler only creates backward imports; refuse any other
     // plan once here, while the circuit is built, instead of on each proof.
-    fn new(blocks: Vec<Block>) -> Self {
+    fn new(blocks: Vec<Block>, end: Boundary) -> Self {
         for (source, block) in blocks.iter().enumerate() {
             for &(owner, _) in &block.imports {
                 assert!(
@@ -83,11 +93,17 @@ impl Plan {
                 );
             }
         }
+        let temporaries = blocks.iter().map(|block| block.hidden_len).sum();
         Self {
             blocks,
+            gates: end.gates,
+            products: end.products,
+            derived: end.derived,
+            temporaries,
             alignment: None,
             schedules: Default::default(),
             incoming: Default::default(),
+            words: Default::default(),
         }
     }
 }
@@ -125,12 +141,17 @@ mod tests {
             hidden_start: 0,
             hidden_len: 0,
             layered: Arc::from([]),
+            shape: Default::default(),
         }
+    }
+
+    fn plan(blocks: Vec<Block>) -> Plan {
+        Plan::new(blocks, Boundary::default())
     }
 
     #[test]
     fn accepts_backward_imports() {
-        let plan = Plan::new(vec![
+        let plan = plan(vec![
             block(0..1, 0..1, vec![]),
             block(1..2, 1..2, vec![(0, 2)]),
         ]);
@@ -142,7 +163,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "which is not earlier")]
     fn refuses_an_import_from_a_later_block() {
-        Plan::new(vec![
+        plan(vec![
             block(0..1, 0..1, vec![(1, 2)]),
             block(1..2, 1..2, vec![]),
         ]);
@@ -151,7 +172,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "which is not earlier")]
     fn refuses_an_import_from_the_same_block() {
-        Plan::new(vec![block(0..1, 0..1, vec![(0, 2)])]);
+        plan(vec![block(0..1, 0..1, vec![(0, 2)])]);
     }
 
     // `Plan::new` refuses such plans, so build this one directly to reach
@@ -164,9 +185,7 @@ mod tests {
                 block(0..1, 0..1, vec![(1, 2)]),
                 block(1..2, 1..2, vec![(0, 2)]),
             ],
-            alignment: None,
-            schedules: Default::default(),
-            incoming: Default::default(),
+            ..plan(vec![])
         };
         plan.schedule(1);
     }

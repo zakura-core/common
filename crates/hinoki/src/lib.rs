@@ -4,13 +4,17 @@
 //! using the BitZ GKR reduction and BEEP. This implementation is experimental
 //! and needs a complete soundness and zero-knowledge analysis.
 //!
+//! On x86-64, binary field multiplication uses PCLMULQDQ when the build
+//! target guarantees it (e.g. `-C target-feature=+pclmulqdq` or a compatible
+//! `target-cpu`). Generic builds use portable multiplication.
+//!
 //! Without the default `std` feature the crate builds on `core` and `alloc` with
 //! only the low-memory prover, which `device-prover` enables.
 //!
-//! The `experimental-field` feature enables batched binary field arithmetic.
-//! It requires `std`. On x86-64, SIMD kernels are selected at compile time:
-//! PCLMULQDQ enables 128-bit batches; AVX2 and VPCLMULQDQ additionally enable
-//! 256-bit batches. Targets without PCLMULQDQ use scalar arithmetic.
+//! The `experimental-field` feature requires `std`. Hinoki selects x86-64
+//! batch kernels at compile time. PCLMULQDQ enables 128-bit batches.
+//! Targets with PCLMULQDQ, AVX2 and VPCLMULQDQ also use 256-bit batches.
+//! Targets without PCLMULQDQ use scalar arithmetic.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_debug_implementations)]

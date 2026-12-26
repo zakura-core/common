@@ -1,12 +1,15 @@
 //! Place the arithmetic witness in a prefix of the packed commitment.
 
+use crate::circuit::binary_circuit::Bits;
 #[cfg(feature = "std")]
 use crate::circuit::binary_circuit::{NO_ALIGNED_GROUP, projection::SlotOrder};
 use alloc::{collections::BTreeSet, vec::Vec};
 
 #[cfg(feature = "std")]
 use super::Compiler;
-use super::{Atom, Fp, Packed, PrimeField, Slot, Value, WordShape, word_from_bits};
+#[cfg(test)]
+use super::word_from_bits;
+use super::{Atom, Fp, Packed, PrimeField, Slot, Value, WordShape};
 
 const ARITHMETIC: usize = 0;
 const BOUND_CELL: usize = 1;
@@ -64,9 +67,8 @@ impl AddressBlock {
         })
     }
 
-    fn pack(&self, bits: &[bool], packed: &mut Packed) -> Result<(), &'static str> {
-        let width = bits.len();
-        let mut word = word_from_bits(bits);
+    /// Write the low `width` bits of `word`, which has no others.
+    fn pack(&self, mut word: u64, width: usize, packed: &mut Packed) -> Result<(), &'static str> {
         let full = u64::MAX >> (ADDRESS_BLOCK - width);
         if self.word_additions == 0 || self.word_additions == full {
             let lane = usize::from(self.word_additions != 0);
@@ -207,18 +209,26 @@ impl SeparatedBinary {
         })
     }
 
+    /// Write the `len` evaluated bits of the binary circuit to `packed`.
     pub(super) fn pack_witness(
         &self,
-        bits: &[bool],
+        bits: &Bits,
+        len: usize,
         packed: &mut Packed,
     ) -> Result<(), &'static str> {
-        assert_eq!(bits.len(), self.addresses.len);
+        assert_eq!(len, self.addresses.len);
         #[cfg(feature = "std")]
-        let reordered = self.order.as_ref().map(|o| o.reorder(bits));
+        let reordered = self.order.as_ref().map(|o| o.reorder_bits(bits, len));
         #[cfg(feature = "std")]
-        let bits = reordered.as_deref().unwrap_or(bits);
-        for (block, bits) in self.addresses.blocks.iter().zip(bits.chunks(ADDRESS_BLOCK)) {
-            block.pack(bits, packed)?;
+        let bits = reordered.as_ref().unwrap_or(bits);
+        for (block, start) in self
+            .addresses
+            .blocks
+            .iter()
+            .zip((0..len).step_by(ADDRESS_BLOCK))
+        {
+            let width = (len - start).min(ADDRESS_BLOCK);
+            block.pack(bits.window(start, width), width, packed)?;
         }
         Ok(())
     }
@@ -441,7 +451,9 @@ mod tests {
         let bits: Vec<_> = (0..regions.len()).map(|i| i % 5 < 2).collect();
         let mut packed = Packed::new(2048);
         for (block, bits) in map.blocks.iter().zip(bits.chunks(ADDRESS_BLOCK)) {
-            block.pack(bits, &mut packed).unwrap();
+            block
+                .pack(word_from_bits(bits), bits.len(), &mut packed)
+                .unwrap();
         }
         let mut next = [1024, 123];
         for (slot, &region) in regions.iter().enumerate() {

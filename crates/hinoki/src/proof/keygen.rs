@@ -43,6 +43,9 @@ impl HinokiKey {
         let config = C::configure(&mut cs);
         let data = assemble(k, cs, config, circuit).map_err(debug_error)?;
         let relation = Relation::compile_binary(&data, instance_shape, binary, true, Some(rows))?;
+        // The relation replaces the assembled circuit, which is a few hundred
+        // megabytes, so free it before the digest and the schedule.
+        drop(data);
         Self::from_relation(relation, domain, profile)
     }
 
@@ -56,13 +59,13 @@ impl HinokiKey {
         let (bits, opening) = fp64_bit_sumcheck::Layout::with_opening(&relation, shape, pallas)?;
         let shape = opening.shape;
         let binary_arity =
-            (relation.binary.bits != 0).then(|| arity(relation.binary.products.len()));
+            (relation.binary.bits != 0).then(|| arity(relation.binary.product_count()));
         let mut binary_masks = BinaryMasks::new(opening, binary_arity);
-        for level in relation.binary.levels.iter().skip(1) {
+        for count in relation.binary.temporary_levels() {
             if binary_arity.is_none() {
                 return Err("temporary products require binary slots".into());
             }
-            binary_masks.extend_circuit(arity(level.products.len()));
+            binary_masks.extend_circuit(arity(count));
         }
         // A compact opening stores each work nonce in sixteen bits. Refuse a
         // nesting depth whose batched checks would often need a longer one.
