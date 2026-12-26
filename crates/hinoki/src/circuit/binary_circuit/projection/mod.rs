@@ -57,9 +57,6 @@ pub(crate) struct Plan {
     incoming: OnceLock<Vec<Incoming>>,
     // Each block's shape as a program that evaluates it a word at a time.
     words: OnceLock<Vec<Option<Arc<blocks::Words>>>>,
-    // Whether the digest reads the circuit in its compact form. See
-    // `BinaryCircuitBuilder::with_compact_digest`.
-    pub(super) compact_digest: bool,
 }
 
 const MAX_BATCH: usize = 8;
@@ -122,7 +119,6 @@ impl Plan {
             schedules: Default::default(),
             incoming: Default::default(),
             words: Default::default(),
-            compact_digest: false,
         }
     }
 }

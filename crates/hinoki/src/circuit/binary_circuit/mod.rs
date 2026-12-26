@@ -235,27 +235,6 @@ impl AffineBuilder {
     }
 }
 
-/// Append a form as the digest reads it, with each wire's kind if `tagged`.
-fn encode_form(
-    out: &mut Vec<u8>,
-    tagged: bool,
-    constant: bool,
-    wires: impl ExactSizeIterator<Item = Wire>,
-) {
-    out.push(u8::from(constant));
-    out.extend_from_slice(&(wires.len() as u64).to_le_bytes());
-    for wire in wires {
-        let (tag, index) = match wire {
-            Wire::Witness(slot) => (0, slot),
-            Wire::Derived(index) => (1, index),
-        };
-        if tagged {
-            out.push(tag);
-        }
-        out.extend_from_slice(&index.to_le_bytes());
-    }
-}
-
 /// Append `value` in seven-bit groups, least significant first, with the high
 /// bit set on every byte but the last. Each value has one encoding.
 fn encode_number(out: &mut Vec<u8>, mut value: u64) {
@@ -266,10 +245,9 @@ fn encode_number(out: &mut Vec<u8>, mut value: u64) {
     out.push(value as u8);
 }
 
-/// Append a form as a compact digest reads it. One number holds the count of
-/// wires and, in its lowest bit, the constant. The wires follow as in
-/// [`encode_form`].
-fn encode_form_compact(
+/// Append a form as the digest reads it, with each wire's kind if `tagged`.
+/// One number holds the count of wires and, in its lowest bit, the constant.
+fn encode_form(
     out: &mut Vec<u8>,
     tagged: bool,
     constant: bool,
@@ -1041,24 +1019,21 @@ impl BinaryCircuit {
         let hash = &mut crate::transcript::BufferedHasher::new(hash);
         #[cfg(feature = "std")]
         if let Some(plan) = self.projection.as_ref() {
-            if plan.compact_digest {
-                hash.update(b"hinoki-compact-circuit-digest-v1");
-            }
             plan.absorb_alignment(hash);
         }
         let temporaries = self.temporary_count();
         if temporaries != 0 {
-            hash.update(b"layered-products-v1");
+            hash.update(b"layered-products-v2");
             hash.update(&(temporaries as u64).to_le_bytes());
             self.absorb_temporaries(hash);
         }
         let derived = self.derived_count();
         if derived != 0 {
-            hash.update(b"bitz-binary-circuit-v2");
+            hash.update(b"bitz-binary-circuit-v4");
             hash.update(&(derived as u64).to_le_bytes());
             self.absorb_derived(hash);
         } else {
-            hash.update(b"bitz-binary-circuit-v1");
+            hash.update(b"bitz-binary-circuit-v3");
         }
         hash.update(&(self.bits as u64).to_le_bytes());
         hash.update(&(self.inputs.len() as u64).to_le_bytes());
@@ -1152,7 +1127,7 @@ impl BinaryCircuit {
                 for &(gate, factors, through) in gates {
                     out.extend_from_slice(&gate.output.to_le_bytes());
                     if has_derived {
-                        out.extend_from_slice(&(through as u64).to_le_bytes());
+                        encode_number(&mut out, through as u64);
                     }
                     self.encode_affine(&mut out, &gate.linear);
                     out.push(u8::from(factors.is_some()));
@@ -1264,7 +1239,6 @@ pub struct BinaryCircuitBuilder {
     nested: bool,
     alignment: Alignment,
     fold_constants: bool,
-    compact_digest: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
     // How often `word_operands` was read.
@@ -1311,25 +1285,6 @@ impl BinaryCircuitBuilder {
     /// [`Self::with_aligned_projection`].
     pub fn require_aligned_projection(mut self) -> Self {
         self.alignment = Alignment::Required;
-        self
-    }
-
-    /// Hash the circuit into the key digest in a compact form.
-    ///
-    /// The digest of a key is one hash over every gate of its binary
-    /// circuit, and takes most of the time to build a large key. The
-    /// default form writes the number of wires of each form, and the number
-    /// of derived wires before each gate, in eight bytes. With this option
-    /// they take one to four bytes, which makes the hashed description about
-    /// a quarter shorter. It commits to the same gates.
-    ///
-    /// This changes the digest of the circuit, and so of every key made
-    /// from it, and proofs for one digest do not verify under the other. It
-    /// has an effect only for a circuit that is kept as blocks: one with a
-    /// projection boundary and without temporary products outside an
-    /// aligned layout.
-    pub fn with_compact_digest(mut self) -> Self {
-        self.compact_digest = true;
         self
     }
 
@@ -1797,7 +1752,6 @@ impl BinaryCircuitBuilder {
             .flatten();
         self.end_block()?;
         let mut plan = self.blocks.finish();
-        plan.compact_digest = self.compact_digest;
         if self.alignment != Alignment::Off && !self.nested {
             plan.align();
             #[cfg(feature = "parallel-projection")]
@@ -2228,19 +2182,16 @@ mod tests {
         // A form's count and constant share a number, and its wires follow.
         let wires = [Wire::Witness(7), Wire::Derived(9)];
         let mut out = Vec::new();
-        encode_form_compact(&mut out, true, true, wires.into_iter());
+        encode_form(&mut out, true, true, wires.into_iter());
         assert_eq!(out, [5, 0, 7, 0, 0, 0, 1, 9, 0, 0, 0]);
     }
 
     #[test]
-    fn a_compact_digest_commits_to_the_same_gates_under_another_value() {
+    fn the_digest_changes_with_one_gate_and_not_with_how_a_circuit_is_kept() {
         // A chain of products with derived wires in four blocks, or in none.
         // `flip` changes a constant in one gate.
-        let digest = |compact: bool, flip: bool, blocks: bool| {
+        let digest = |flip: bool, blocks: bool| {
             let mut b = BinaryCircuitBuilder::new();
-            if compact {
-                b = b.with_compact_digest();
-            }
             let mut x = b.input().unwrap();
             let y = b.input().unwrap();
             for i in 0..200 {
@@ -2256,15 +2207,11 @@ mod tests {
             b.build().unwrap().absorb(&mut hash);
             (hash.finalize(), hash.count())
         };
-        let [plain, compact] = [false, true].map(|compact| digest(compact, false, true));
-        assert_ne!(plain.0, compact.0);
-        assert_eq!(compact, digest(true, false, true));
-        assert_ne!(compact.0, digest(true, true, true).0);
-        assert_ne!(plain.0, digest(false, true, true).0);
-        // The compact form is the shorter one.
-        assert!(4 * compact.1 < 3 * plain.1, "{} of {}", compact.1, plain.1);
-        // A circuit that is not kept as blocks has one digest.
-        assert_eq!(digest(true, false, false), digest(false, false, false));
+        let kept_as_blocks = digest(false, true);
+        assert_eq!(kept_as_blocks, digest(false, false));
+        assert_ne!(kept_as_blocks.0, digest(true, true).0);
+        // A gate with its derived wire took 74 bytes with eight-byte counts.
+        assert!(kept_as_blocks.1 < 200 * 40, "{}", kept_as_blocks.1);
     }
 
     #[test]

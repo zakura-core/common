@@ -2,7 +2,7 @@
 
 use super::super::{
     Affine, AffineBuilder, BinaryCircuit, BinaryCircuitBuilder, Gate, Operands, TemporaryProduct,
-    Wire, encode_blocks, encode_form, encode_form_compact, encode_number,
+    Wire, encode_blocks, encode_form, encode_number,
     evaluation::{self, Bits},
     word_additions::Addition,
 };
@@ -113,22 +113,6 @@ macro_rules! with_steps {
             }
         }
     };
-}
-
-/// Append a form as the digest reads it: with a short count for a compact
-/// digest, and with a count of eight bytes otherwise.
-fn encode_form_as(
-    out: &mut Vec<u8>,
-    compact: bool,
-    tagged: bool,
-    constant: bool,
-    wires: impl ExactSizeIterator<Item = Wire>,
-) {
-    if compact {
-        encode_form_compact(out, tagged, constant, wires);
-    } else {
-        encode_form(out, tagged, constant, wires);
-    }
 }
 
 /// Append a step whose form and factors are each a length and its registers.
@@ -510,7 +494,6 @@ impl Plan {
         &self,
         hash: &mut BufferedHasher<'_>,
     ) {
-        let compact = self.compact_digest;
         self.absorb_blocks(hash, |block| {
             let mut out = Vec::new();
             with_steps!(block.shape, |steps| {
@@ -521,7 +504,7 @@ impl Plan {
                             out.extend_from_slice(&index.to_le_bytes());
                             for form in factors {
                                 let (constant, wires) = self.wires(block, form);
-                                encode_form_as(&mut out, compact, true, constant, wires);
+                                encode_form(&mut out, true, constant, wires);
                             }
                         }
                         index += 1;
@@ -534,13 +517,12 @@ impl Plan {
 
     /// See [`BinaryCircuit::absorb_derived`].
     pub(in crate::circuit::binary_circuit) fn absorb_derived(&self, hash: &mut BufferedHasher<'_>) {
-        let compact = self.compact_digest;
         self.absorb_blocks(hash, |block| {
             let mut out = Vec::new();
             with_steps!(block.shape, |steps| for step in steps {
                 if let Step::Derived { form, .. } = step {
                     let (constant, wires) = self.wires(block, form);
-                    encode_form_as(&mut out, compact, true, constant, wires);
+                    encode_form(&mut out, true, constant, wires);
                 }
             });
             out
@@ -550,7 +532,6 @@ impl Plan {
     /// See [`BinaryCircuit::absorb_gates`].
     pub(in crate::circuit::binary_circuit) fn absorb_gates(&self, hash: &mut BufferedHasher<'_>) {
         let has_derived = self.derived != 0;
-        let compact = self.compact_digest;
         self.absorb_blocks(hash, |block| {
             let mut out = Vec::new();
             with_steps!(block.shape, |steps| {
@@ -567,17 +548,15 @@ impl Plan {
                     };
                     let output = block.slots.start as u32 + output - 1;
                     out.extend_from_slice(&output.to_le_bytes());
-                    if has_derived && compact {
+                    if has_derived {
                         encode_number(&mut out, through);
-                    } else if has_derived {
-                        out.extend_from_slice(&through.to_le_bytes());
                     }
                     let (constant, wires) = self.wires(block, form);
-                    encode_form_as(&mut out, compact, has_derived, constant, wires);
+                    encode_form(&mut out, has_derived, constant, wires);
                     out.push(u8::from(factors.is_some()));
                     for form in factors.into_iter().flatten() {
                         let (constant, wires) = self.wires(block, form);
-                        encode_form_as(&mut out, compact, has_derived, constant, wires);
+                        encode_form(&mut out, has_derived, constant, wires);
                     }
                 }
             });
