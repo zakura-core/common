@@ -5,6 +5,8 @@
 
 #[cfg(feature = "std")]
 mod keygen;
+#[cfg(feature = "std")]
+pub use keygen::KeygenOptions;
 mod proof_encoding;
 mod prover;
 pub(super) mod reductions;

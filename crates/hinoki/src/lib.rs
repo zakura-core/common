@@ -55,6 +55,6 @@ pub use instance::{InstanceShape, InstanceValue};
 pub use lowmem::DeviceKey;
 #[cfg(feature = "device-prover")]
 pub use lowmem::{Device, DeviceAdvice};
-#[cfg(feature = "std")]
-pub use proof::HinokiVerifier;
 pub use proof::{HinokiKey, HinokiProof, OpeningProfile};
+#[cfg(feature = "std")]
+pub use proof::{HinokiVerifier, KeygenOptions};

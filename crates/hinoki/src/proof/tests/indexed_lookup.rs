@@ -371,21 +371,23 @@ fn inlining_preserves_binary_bindings_and_indexed_lookup_membership() {
         query_grinding: 0,
         final_log: 0,
     };
-    let compile = |mut builder: crate::BinaryCircuitBuilder| {
+    let compile = |options: crate::KeygenOptions| {
+        let mut builder = BinaryCircuit::builder();
         let wires: Vec<_> = (0..10).map(|_| builder.input().unwrap()).collect();
         builder.bind((0, 0), &wires).unwrap();
-        HinokiKey::from_circuit_with_separated_binary(
-            11,
-            &circuit.without_witnesses(),
-            b"bound lookup",
-            InstanceShape::unbounded([]),
-            builder.build().unwrap(),
-            profile,
-        )
-        .unwrap()
+        options
+            .compile(
+                11,
+                &circuit.without_witnesses(),
+                b"bound lookup",
+                InstanceShape::unbounded([]),
+                builder.build().unwrap(),
+                profile,
+            )
+            .unwrap()
     };
-    let original = compile(BinaryCircuit::builder());
-    let key = compile(BinaryCircuit::builder().with_private_advice_inlining());
+    let original = compile(crate::KeygenOptions::default().without_private_advice_inlining());
+    let key = compile(crate::KeygenOptions::default());
     // The binary section pads the arithmetic prefix to a whole column.
     // Check the actual reads before padding: only the lookup tuple remains.
     assert_eq!(original.relation.advice_cells().count(), 4);

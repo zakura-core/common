@@ -220,7 +220,7 @@ fn binary_circuit(hashes: &[CapturedHash]) -> Result<BinaryCircuit, String> {
 
 /// Compiles the statement under `profile`, without checking the pinned digest.
 fn compile(profile: OpeningProfile<'_>) -> Result<HinokiKey, String> {
-    HinokiKey::from_circuit_with_separated_binary(
+    super::keygen_options().compile(
         ROW_LOG,
         &KeySwitchAuth::unknown(),
         TRANSCRIPT_DOMAIN,

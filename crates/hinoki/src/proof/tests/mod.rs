@@ -480,15 +480,27 @@ fn circuits_without_product_constraints_prove_and_verify() {
     let proof = key.prove_circuit_with_binary(&circuit, &[], &[]).unwrap();
     assert!(key.verify(&[], &proof));
 
-    // A linear gate keeps its witness and still constrains it.
+    // The default solves the sole private equation. Opt out to exercise
+    // the prover's check of the original, nonempty linear witness too.
     let circuit = NoProductCircuit::<true>(Fp::from(2));
-    let key = keygen(
-        &circuit,
-        b"no products",
-        InstanceShape::unbounded([]),
-        profile,
-    )
-    .unwrap();
+    let shape = InstanceShape::unbounded([]);
+    let inlined = keygen(&circuit, b"no products", shape.clone(), profile).unwrap();
+    assert_eq!(inlined.relation.bits, 0);
+    let proof = inlined
+        .prove_circuit_with_binary(&circuit, &[], &[])
+        .unwrap();
+    assert!(inlined.verify(&[], &proof));
+    let key = KeygenOptions::default()
+        .without_private_advice_inlining()
+        .compile(
+            4,
+            &circuit,
+            b"no products",
+            shape,
+            BinaryCircuit::default(),
+            profile,
+        )
+        .unwrap();
     assert!(key.relation.products.is_empty());
     assert_ne!(key.relation.bits, 0);
     let proof = key.prove_circuit_with_binary(&circuit, &[], &[]).unwrap();
@@ -685,7 +697,21 @@ fn instance_shape_reduces_widths_and_rejects_invalid_inputs() {
             .map(|slot| slot.width())
             .collect::<Vec<_>>()
     };
-    assert_eq!(widths(&unbounded), [Fp::NUM_BITS as usize; 2]);
+    // With unrestricted widths, only the public input remains. With a
+    // narrow input, its increment keeps the inferred three-bit bound.
+    assert_eq!(widths(&unbounded), [Fp::NUM_BITS as usize]);
+    let retained = KeygenOptions::default()
+        .without_private_advice_inlining()
+        .compile(
+            4,
+            &circuit,
+            b"test circuit",
+            InstanceShape::unbounded([4]),
+            BinaryCircuit::default(),
+            profile,
+        )
+        .unwrap();
+    assert_eq!(widths(&retained), [Fp::NUM_BITS as usize; 2]);
     let mut narrow = widths(&key);
     narrow.sort_unstable();
     assert_eq!(narrow, [2, 3]);
@@ -818,20 +844,35 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
         final_log: 0,
     };
     let domain = b"private advice inlining";
-    let original = keygen(&circuit, domain, InstanceShape::unbounded([2]), profile).unwrap();
-    let binary = BinaryCircuitBuilder::new()
-        .with_private_advice_inlining()
-        .build()
+    let shape = InstanceShape::unbounded([2]);
+    let key = keygen(&circuit, domain, shape.clone(), profile).unwrap();
+    let original = KeygenOptions::default()
+        .without_private_advice_inlining()
+        .compile(
+            4,
+            &circuit,
+            domain,
+            shape.clone(),
+            BinaryCircuit::default(),
+            profile,
+        )
         .unwrap();
-    let key = HinokiKey::from_circuit_with_separated_binary(
-        4,
-        &circuit,
-        domain,
-        InstanceShape::unbounded([2]),
-        binary,
-        profile,
-    )
-    .unwrap();
+    for builder in [
+        BinaryCircuitBuilder::default(),
+        BinaryCircuitBuilder::new(),
+        BinaryCircuit::builder(),
+    ] {
+        let built = HinokiKey::from_circuit_with_separated_binary(
+            4,
+            &circuit,
+            domain,
+            shape.clone(),
+            builder.build().unwrap(),
+            profile,
+        )
+        .unwrap();
+        assert_eq!(built.key_digest(), key.key_digest());
+    }
     assert!(key.relation.bits < original.relation.bits);
     assert_ne!(key.key_digest(), original.key_digest());
     assert_eq!(
@@ -857,4 +898,73 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
         key.prove_circuit_with_binary(&circuit, &[&changed], &[])
             .is_err()
     );
+}
+
+#[test]
+fn unfactored_products_keep_the_shared_witness() {
+    struct SharedProduct;
+    impl Circuit<Fp> for SharedProduct {
+        type Config = (Column<Advice>, Selector);
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self
+        }
+
+        fn configure(cs: &mut ConstraintSystem<Fp>) -> Self::Config {
+            let x = cs.advice_column();
+            let public = cs.instance_column();
+            let q = cs.selector();
+            cs.create_gate("reuse a product", |meta| {
+                let q = meta.query_selector(q);
+                let x = meta.query_advice(x, Rotation::cur());
+                let [a, b, c, d] = [0, 1, 2, 3].map(|i| meta.query_instance(public, Rotation(i)));
+                [
+                    q.clone() * (x.clone() - a * b),
+                    q.clone() * (x.clone() * c - Expression::Constant(Fp::from(6))),
+                    q * (x * d - Expression::Constant(Fp::from(8))),
+                ]
+            });
+            (x, q)
+        }
+
+        fn synthesize(
+            &self,
+            (x, q): Self::Config,
+            mut layouter: impl Layouter<Fp>,
+        ) -> Result<(), Error> {
+            layouter.assign_region(
+                || "product",
+                |mut region| {
+                    q.enable(&mut region, 0)?;
+                    region.assign_advice(|| "a * b", x, 0, || CircuitValue::known(Fp::from(2)))?;
+                    Ok(())
+                },
+            )
+        }
+    }
+    let profile = OpeningProfile {
+        ladder: "beep-mask-pallas-compact:6-8",
+        row_log: Some(16),
+        recursive_k: 3,
+        query_grinding: 0,
+        final_log: 0,
+    };
+    let compile = |options: KeygenOptions| {
+        options
+            .compile(
+                4,
+                &SharedProduct,
+                b"shared product",
+                InstanceShape::unbounded([4]),
+                BinaryCircuit::default(),
+                profile,
+            )
+            .unwrap()
+    };
+    let key = compile(KeygenOptions::default());
+    let original = compile(KeygenOptions::default().without_private_advice_inlining());
+    assert!(!key.relation.factored);
+    assert_eq!(key.relation.bits, original.relation.bits);
+    assert_eq!(key.key_digest(), original.key_digest());
 }

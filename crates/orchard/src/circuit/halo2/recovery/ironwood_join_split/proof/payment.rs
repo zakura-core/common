@@ -106,9 +106,7 @@ impl<const N: usize> JoinSplitKey<N> {
             .map_err(|_| "expected every cell of the signature check")?;
         let (binary, recipe) = binary::compile(
             // Inlining fits a payment of 2 notes in a commitment of half the size.
-            BinaryCircuitBuilder::new()
-                .with_constant_folding()
-                .with_private_advice_inlining(),
+            BinaryCircuitBuilder::new().with_constant_folding(),
             layout.leaves,
             layout.roots,
             &layout.hashes,

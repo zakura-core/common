@@ -315,7 +315,7 @@ fn rejects_a_key_that_omits_a_delegated_hash() {
     for omitted in 0..hashes.len() {
         let mut kept = hashes.clone();
         kept.remove(omitted);
-        let key = HinokiKey::from_circuit_with_separated_binary(
+        let key = super::super::keygen_options().compile(
             ROW_LOG,
             &KeySwitchAuth::unknown(),
             TRANSCRIPT_DOMAIN,
