@@ -530,6 +530,33 @@ impl CapturedHash {
         self.bind_and_return_input(circuit).map(drop)
     }
 
+    /// Bind the hash as in [`Self::bind`] and return the exact input wires used to hash
+    /// the message. Another check in the same builder can reuse these wires.
+    ///
+    /// The wires follow [`message_bits`] order, least significant bit first within
+    /// each byte. They belong to `circuit` and cannot be used with another builder.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the builder reaches its capacity or rejects a binding.
+    /// An error can leave the builder partially updated.
+    pub fn bind_and_return_input(
+        &self,
+        circuit: &mut BinaryCircuitBuilder,
+    ) -> Result<Vec<BinaryWire>, &'static str> {
+        let message = (0..self.preimage.len() * NIBBLE_BITS)
+            .map(|_| circuit.input())
+            .collect::<Result<Vec<_>, _>>()?;
+        for (&cell, bits) in self.preimage.iter().zip(message.chunks_exact(NIBBLE_BITS)) {
+            circuit.bind_with_context(cell, bits, &self.personalization)?;
+        }
+        let digest = hash(circuit, &self.personalization, &message)?;
+        for (&cell, word) in self.digest.iter().zip(&digest) {
+            circuit.bind_with_context(cell, word, &self.personalization)?;
+        }
+        Ok(message)
+    }
+
     /// Add each of `hashes` to `circuit` as [`Self::bind`] does, in order.
     ///
     /// Two hashes with the same personalization and message length are the
@@ -564,33 +591,6 @@ impl CapturedHash {
             }
         }
         Ok(())
-    }
-
-    /// Bind the hash as in [`Self::bind`] and return the exact input wires used to hash
-    /// the message. Another check in the same builder can reuse these wires.
-    ///
-    /// The wires follow [`message_bits`] order, least significant bit first within
-    /// each byte. They belong to `circuit` and cannot be used with another builder.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the builder reaches its capacity or rejects a binding.
-    /// An error can leave the builder partially updated.
-    pub fn bind_and_return_input(
-        &self,
-        circuit: &mut BinaryCircuitBuilder,
-    ) -> Result<Vec<BinaryWire>, &'static str> {
-        let message = (0..self.preimage.len() * NIBBLE_BITS)
-            .map(|_| circuit.input())
-            .collect::<Result<Vec<_>, _>>()?;
-        for (&cell, bits) in self.preimage.iter().zip(message.chunks_exact(NIBBLE_BITS)) {
-            circuit.bind_with_context(cell, bits, &self.personalization)?;
-        }
-        let digest = hash(circuit, &self.personalization, &message)?;
-        for (&cell, word) in self.digest.iter().zip(&digest) {
-            circuit.bind_with_context(cell, word, &self.personalization)?;
-        }
-        Ok(message)
     }
 }
 
