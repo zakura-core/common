@@ -1009,6 +1009,9 @@ impl BinaryCircuit {
         let hash = &mut crate::transcript::BufferedHasher::new(hash);
         #[cfg(feature = "std")]
         if let Some(plan) = self.projection.as_ref() {
+            if plan.chunked_digest {
+                hash.update(b"hinoki-chunked-block-digest-v1");
+            }
             plan.absorb_alignment(hash);
         }
         let temporaries = self.temporary_count();
@@ -1223,6 +1226,7 @@ pub struct BinaryCircuitBuilder {
     nested: bool,
     alignment: Alignment,
     fold_constants: bool,
+    chunked_digest: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
     // How often `word_operands` was read.
@@ -1269,6 +1273,25 @@ impl BinaryCircuitBuilder {
     /// [`Self::with_aligned_projection`].
     pub fn require_aligned_projection(mut self) -> Self {
         self.alignment = Alignment::Required;
+        self
+    }
+
+    /// Hash the circuit into the key digest by chunks, on all workers.
+    ///
+    /// The digest of a key is one hash over every gate of its binary
+    /// circuit, and takes most of the time to build a large key. With this
+    /// option each block's gates are hashed in chunks of a megabyte, in
+    /// parallel, and the digest absorbs the length of the block's encoding
+    /// and the digest of each chunk in its place. It commits to the same
+    /// gates.
+    ///
+    /// This changes the digest of the circuit, and so of every key made
+    /// from it, and proofs for one digest do not verify under the other. It
+    /// has an effect only for a circuit that is kept as blocks: one with a
+    /// projection boundary and without temporary products outside an
+    /// aligned layout.
+    pub fn with_chunked_digest(mut self) -> Self {
+        self.chunked_digest = true;
         self
     }
 
@@ -1736,6 +1759,7 @@ impl BinaryCircuitBuilder {
             .flatten();
         self.end_block()?;
         let mut plan = self.blocks.finish();
+        plan.chunked_digest = self.chunked_digest;
         if self.alignment != Alignment::Off && !self.nested {
             plan.align();
             #[cfg(feature = "parallel-projection")]

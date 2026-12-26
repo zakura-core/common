@@ -136,6 +136,32 @@ pub(super) fn push_step(
     Some(())
 }
 
+/// The bytes of one chunk of a block's section, for a chunked digest.
+const DIGEST_CHUNK: usize = 1 << 20;
+
+/// The length of `bytes` and the digest of each chunk of them, in order. The
+/// length fixes the number of chunks and the size of the last one, so two
+/// byte strings give the same result only if every chunk has the same
+/// digest.
+fn chunk_digests(bytes: &[u8]) -> Vec<u8> {
+    let digest = |chunk: &[u8]| {
+        let mut hash = crate::suite::domain("zcash/hinoki/binary-circuit/digest-chunk/v1");
+        hash.update(chunk);
+        *hash.finalize().as_array()
+    };
+    #[cfg(feature = "multicore")]
+    let digests: Vec<[u8; 32]> = {
+        use crate::multicore::prelude::*;
+        bytes.par_chunks(DIGEST_CHUNK).map(digest).collect()
+    };
+    #[cfg(not(feature = "multicore"))]
+    let digests: Vec<[u8; 32]> = bytes.chunks(DIGEST_CHUNK).map(digest).collect();
+    let mut out = Vec::with_capacity(8 + 32 * digests.len());
+    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    out.extend(digests.iter().flatten());
+    out
+}
+
 impl Shape {
     /// A shape from its register counts and the steps `push_step` wrote.
     pub(super) fn new([slots, derived, imports]: [usize; 3], code: &[u32]) -> Self {
@@ -456,6 +482,19 @@ impl Plan {
         encode: impl Fn(&Block) -> Vec<u8> + Sync + Send,
     ) {
         let window = 4 * crate::multicore::current_num_threads().max(1);
+        // With a chunked digest the hash below reads, in place of a
+        // block's bytes, their length and the digest of each chunk of them.
+        // The workers that encode a block also hash its chunks, so the one
+        // thread that keeps the order has little left to hash.
+        let chunked = self.chunked_digest;
+        let encode = |block: &Block| {
+            let bytes = encode(block);
+            if chunked {
+                chunk_digests(&bytes)
+            } else {
+                bytes
+            }
+        };
         let encoded = |blocks| encode_blocks(blocks, 1, |block| encode(&block[0]));
         // Hash one window while the next is encoded. The hash reads the
         // windows in order, so the digest is the same.
