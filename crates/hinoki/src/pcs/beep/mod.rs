@@ -169,18 +169,17 @@ impl Policy {
         let fields = self.view_count() - BINDING_SAMPLES;
         let levels = self.levels.len();
         let folds = self.packed_log - self.final_log();
-        let mut fixed = fields * size_of::<F>()
+        let fixed = fields * size_of::<F>()
             + 2 * (folds + levels) * size_of::<u64>()
             + (levels - 1) * size_of::<Hash>();
-        // Each queried row carries a salt. Only the multiproof sibling
-        // count depends on the transcript and is checked exactly in verify.
+        // Only the multiproof sibling count depends on the transcript. It is
+        // checked exactly in verify.
         let mut min = 0;
         let mut max = 0;
         let mut log = self.packed_log;
         for (level, geometry) in self.levels.iter().enumerate() {
             let security = self.security(&self.params(level, log), level);
             let (lo, hi) = commitment::sibling_bounds(security.queries, security.positions);
-            fixed += security.queries * size_of::<Seed>();
             min += lo;
             max += hi;
             log -= geometry.lanes_log;
@@ -427,10 +426,6 @@ fn distinct_queries(positions: usize, agreement: usize, required_bits: usize) ->
         }
     }
     agreement + 1
-}
-
-pub(super) fn commit(params: Code, message: &[F]) -> Option<Oracle> {
-    Some(params.commit_salted(message, random_seed()?))
 }
 
 #[cfg(all(test, feature = "device-key"))]
@@ -906,10 +901,9 @@ fn prove_or_verify(
         } else {
             let new_params = policy.params(level + 1, log);
             let new_security = policy.security(&new_params, level + 1);
-            let new_oracle = match &witness {
-                Some(state) => Some(commit(new_params, &state.message)?),
-                None => None,
-            };
+            let new_oracle = witness
+                .as_ref()
+                .map(|state| new_params.commit(&state.message));
             let new_root =
                 transcript.framed_bytes(1, || vec![new_oracle.as_ref().unwrap().root()])?[0];
             let pins: Vec<_> = transcript
@@ -950,13 +944,9 @@ fn prove_or_verify(
         let siblings = transcript.framed_bytes(hash_count, || {
             witness.as_ref().unwrap().oracle().open(&indices)
         })?;
-        let salts = transcript.framed_bytes(indices.len(), || {
-            witness.as_ref().unwrap().oracle().salts(&indices)
-        })?;
         let leaf_hashes: Vec<_> = opened
             .chunks_exact(width)
-            .zip(&salts)
-            .map(|(row, salt)| commitment::hash_salted_leaf(row, salt))
+            .map(commitment::hash_leaf)
             .collect();
         if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
             return None;
@@ -1172,9 +1162,9 @@ mod tests {
         let first = smaller.security(&smaller.initial_params(), 0);
         let second = smaller.security(&smaller.params(1, 11), 1);
         assert_eq!((first.queries, second.queries), (37, 28));
-        // The opening carries 1,134 fields, 18 nonces, one new root and
-        // 65 salts. The two trees need 15..=434 and 12..=312 siblings.
-        let fixed = 1_134 * 16 + 18 * 8 + size_of::<Hash>() + 65 * 32;
+        // The opening carries 1,134 fields, 18 nonces and one new root. The
+        // two trees need 15..=434 and 12..=312 siblings.
+        let fixed = 1_134 * 16 + 18 * 8 + size_of::<Hash>();
         let min = fixed + (15 + 12) * size_of::<Hash>();
         let max = fixed + (434 + 312) * size_of::<Hash>();
         assert!(smaller.accepts_proof_len(min));

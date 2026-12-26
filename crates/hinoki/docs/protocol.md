@@ -74,7 +74,7 @@ pads and masks the message before encoding.
 The prover interleaves the message into $L$ lanes. Each lane holds a polynomial
 in the additive FFT basis, which the encoder evaluates on the expanded domain.
 At rate $\rho$, a message of $N$ words yields $\frac{N}{\rho}$ field symbols in
-$\frac{N}{\rho L}$ rows. BLAKE2s-256 hashes each row with a salt into a Merkle leaf
+$\frac{N}{\rho L}$ rows. BLAKE2s-256 hashes each row into a Merkle leaf
 and the prover sends the root $R_0$. The [Merkle hash domains](piop.md#hash-domains-and-byte-streams)
 use native personalization so two child digests fit in one BLAKE2s block.
 
@@ -334,20 +334,20 @@ Benchmarks on an M3 Pro, single-threaded:
 ## 10. Zero knowledge
 
 Hinoki and [Longfellow][longfellow] both mask sumcheck messages with additive
-pads, commit to pads alongside the witness, and salt their Merkle leaves.
-Salting randomizes the leaf hashes separately from the transcript masks.
-Longfellow pads the Ligero rows and proves constraints on the padded
-transcript. Hinoki uses committed multiplication triples for masked products
-and batches the resulting checks into the [BitZ][bitz] and [BEEP][beep]
-opening. A sacrificed triple checks each one, alone or in a batch.
+pads and commit to pads alongside the witness. Longfellow pads the Ligero rows,
+salts its Merkle leaves, and proves constraints on the padded transcript.
+Hinoki's leaves carry no salt, so it relies on the compact mask to keep the
+rows behind their hashes unpredictable. It uses committed multiplication
+triples for masked products and batches the resulting checks into the
+[BitZ][bitz] and [BEEP][beep] opening. A sacrificed triple checks each one,
+alone or in a batch.
 
 [Longfellow §4](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-4) · [§5](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-5) · [§6.5](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-6.5) · [Hinoki masks](../src/proof/reductions/masked_pallas.rs)
 
 For the Recovery circuit, Pallas and fp64 sumchecks use additive masks.
 Committed bit pads mask bridge sums, row folds, and quotients. Binary gates,
 GKR, and ring switching carry pad corrections. The BEEP commitment uses the
-compact mask with 2,048 random pad words in a 32,768-word domain and salted
-Merkle leaves.
+compact mask with 2,048 random pad words in a 32,768-word domain.
 
 [Compact BEEP mask](../src/pcs/beep/compact_mask.rs)
 
