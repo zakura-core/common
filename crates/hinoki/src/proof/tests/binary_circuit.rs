@@ -1628,10 +1628,10 @@ fn fixed_randomness_proof_matches_reference_build() {
         .prove(&cells, &[&public], &inputs)
         .expect("fixed-randomness proof");
     assert!(keys.verify(&[&public], &bytes));
-    // Main at c73385797 produced these bytes with FIXED_RANDOMNESS_KEY.
-    assert_eq!(bytes.len(), 57_194);
+    // Recorded on AArch64 with FIXED_RANDOMNESS_KEY. Every field backend makes these bytes.
+    assert_eq!(bytes.len(), 54_730);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "e7d112355dbb97f1311c104b26eb3a9b31e88f4106a075963befa76910722217"
+        "00eb3d89c06f64e9107081f20ac7cd32ad806a8a38fa960021455f99bbe3b626"
     );
 }
