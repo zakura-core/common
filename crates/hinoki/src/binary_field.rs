@@ -102,7 +102,6 @@ impl MulAssign for F128 {
 #[cfg(not(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 )))]
 #[inline(always)]
@@ -117,7 +116,6 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
 #[cfg(not(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 )))]
 #[inline(always)]
@@ -131,7 +129,6 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 ))]
 #[inline(always)]
@@ -162,7 +159,6 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "aes",
-    target_feature = "sha3",
     target_endian = "little"
 ))]
 #[inline(always)]
@@ -171,8 +167,8 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
     use core::arch::aarch64::*;
     use core::mem::transmute;
 
-    // SAFETY: The configured target has NEON, PMULL, and EOR3, and is
-    // little-endian. All transmuted bits are valid.
+    // SAFETY: The little-endian target guarantees NEON and PMULL.
+    // All transmuted bits are valid.
     unsafe {
         let low: uint64x2_t = transmute(low);
         let middle: uint64x2_t = transmute(middle);
@@ -189,7 +185,12 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
         let mid = veorq_u64(middle, upper);
         let spill = vgetq_lane_u64::<0>(high) ^ vgetq_lane_u64::<1>(mid);
         let lower: uint64x2_t = transmute(vmull_p64(spill, 0x87));
-        transmute(veor3q_u64(low, lower, vextq_u64::<1>(zero, mid)))
+        let shifted = vextq_u64::<1>(zero, mid);
+        #[cfg(target_feature = "sha3")]
+        let reduced = veor3q_u64(low, lower, shifted);
+        #[cfg(not(target_feature = "sha3"))]
+        let reduced = veorq_u64(low, veorq_u64(lower, shifted));
+        transmute(reduced)
     }
 }
 
