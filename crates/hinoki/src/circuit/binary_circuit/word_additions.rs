@@ -79,6 +79,19 @@ impl Addition {
         })
     }
 
+    /// Write the sum to `bits`, whose first `slots` bits are the witness.
+    pub(super) fn evaluate_packed(&self, bits: &mut super::evaluation::Bits, slots: usize) {
+        let total = self.total(|slot| {
+            assert!(slot < slots);
+            bits.get(slot)
+        });
+        let outputs = self.output as usize..self.carry() + self.carry_width;
+        assert!(outputs.end <= slots);
+        for (i, at) in outputs.enumerate() {
+            bits.set(at, total >> i & 1 != 0);
+        }
+    }
+
     pub(super) fn evaluate(&self, witness: &mut [bool]) {
         let total = self.total(|slot| witness[slot]);
         let at = self.output as usize;
