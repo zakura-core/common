@@ -32,6 +32,28 @@ pub enum Atom {
     Cell(Cell),
 }
 
+/// The cells of an affine form with the weight of each, in the order of the
+/// cells. A form has few cells, so a sorted vector serves better than a
+/// tree with a node for each.
+#[derive(Default)]
+struct Terms(Vec<(Cell, Fp)>);
+
+impl Terms {
+    /// Add `weight` to the weight of `cell`. The cell stays in the form if
+    /// its weight comes to zero.
+    fn add(&mut self, cell: Cell, weight: Fp) {
+        match self.0.binary_search_by_key(&cell, |&(cell, _)| cell) {
+            Ok(at) => self.0[at].1 += weight,
+            Err(at) => self.0.insert(at, (cell, weight)),
+        }
+    }
+
+    fn without_zeros(mut self) -> Vec<(Cell, Fp)> {
+        self.0.retain(|&(_, weight)| weight != Fp::ZERO);
+        self.0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Expr {
     Atom(Atom),
@@ -106,10 +128,10 @@ impl Expr {
         }
     }
 
-    fn affine(&self, scale: Fp, constant: &mut Fp, terms: &mut BTreeMap<Cell, Fp>) -> Option<()> {
+    fn affine(&self, scale: Fp, constant: &mut Fp, terms: &mut Terms) -> Option<()> {
         match self {
             Self::Atom(Atom::Const(c)) => *constant += scale * c,
-            Self::Atom(Atom::Cell(cell)) => *terms.entry(*cell).or_insert(Fp::ZERO) += scale,
+            Self::Atom(Atom::Cell(cell)) => terms.add(*cell, scale),
             Self::Neg(inner) => inner.affine(-scale, constant, terms)?,
             Self::Scale(c, inner) => inner.affine(scale * c, constant, terms)?,
             Self::Add(a, b) => {
@@ -162,12 +184,11 @@ impl Expr {
             Self::Neg(inner) | Self::Scale(_, inner) => inner.range_factors(limits)?,
             factor => {
                 let mut constant = Fp::ZERO;
-                let mut terms = BTreeMap::new();
+                let mut terms = Terms::default();
                 factor.affine(Fp::ONE, &mut constant, &mut terms)?;
-                let (&cell, &coef) = terms.first_key_value()?;
-                if terms.len() != 1 {
+                let &[(cell, coef)] = &terms.0[..] else {
                     return None;
-                }
+                };
                 let root = if coef == Fp::ONE {
                     -constant
                 } else if coef == -Fp::ONE {
@@ -202,10 +223,9 @@ impl Expr {
         };
         let parse = |expr: &Self| {
             let mut constant = Fp::ZERO;
-            let mut terms = BTreeMap::new();
+            let mut terms = Terms::default();
             expr.affine(Fp::ONE, &mut constant, &mut terms)?;
-            terms.retain(|_, c| *c != Fp::ZERO);
-            Some((constant, terms))
+            Some((constant, terms.without_zeros()))
         };
         let (constant, terms) = parse(a)?;
         let (other_constant, other_terms) = parse(b)?;
@@ -218,7 +238,7 @@ impl Expr {
         {
             return None;
         }
-        Some((constant, terms.into_iter().collect()))
+        Some((constant, terms))
     }
 }
 
@@ -285,19 +305,19 @@ impl Layout {
         let mut definitions = BTreeMap::new();
         self.gates.retain(|(_, gate)| {
             let mut constant = Fp::ZERO;
-            let mut terms = BTreeMap::new();
+            let mut terms = Terms::default();
             if gate.affine(Fp::ONE, &mut constant, &mut terms).is_none() || constant != Fp::ZERO {
                 return true;
             }
-            terms.retain(|_, weight| *weight != Fp::ZERO);
+            let mut terms = terms.without_zeros();
             // Limit expansion of the other gates and keep every definition
             // directly in terms of retained cells.
-            if terms.len() > 5 || terms.keys().any(|cell| definitions.contains_key(cell)) {
+            if terms.len() > 5 || (terms.iter()).any(|(cell, _)| definitions.contains_key(cell)) {
                 return true;
             }
             let Some(cell) = terms
-                .keys()
-                .copied()
+                .iter()
+                .map(|&(cell, _)| cell)
                 .filter(|&cell| {
                     (cell as usize) < self.advice_len
                         && self.widths[cell as usize] == Fp::NUM_BITS as u8
@@ -307,9 +327,10 @@ impl Layout {
             else {
                 return true;
             };
-            let coefficient = -terms.remove(&cell).unwrap();
+            let at = terms.iter().position(|&(other, _)| other == cell).unwrap();
+            let coefficient = -terms.remove(at).1;
             let inverse = coefficient.invert().unwrap();
-            protected.extend(terms.keys().copied());
+            protected.extend(terms.iter().map(|&(cell, _)| cell));
             let definition = terms
                 .into_iter()
                 .map(|(cell, weight)| (cell, weight * inverse))
@@ -810,11 +831,11 @@ fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) {
             (c, terms, 1)
         } else {
             let mut c = Fp::ZERO;
-            let mut terms = BTreeMap::new();
+            let mut terms = Terms::default();
             if gate.affine(Fp::ONE, &mut c, &mut terms).is_none() {
                 continue;
             }
-            (c, terms.into_iter().collect(), 0)
+            (c, terms.0, 0)
         };
         let Some(c) = small_signed(c) else { continue };
         let terms = terms
