@@ -1,15 +1,16 @@
-//! Runs a key switch, a payment and a recovery through the public interface alone, as a
-//! wallet and a transaction validator would.
+//! Exercise a key switch and both forms of Ironwood JoinSplit authorization through the public API.
 
 use bonsai_reference::lite::{KeyMode, SigningKey};
 use orchard::{
     Note, NoteVersion,
     circuit::{
-        BonsaiAuthorization, JoinSplitInstance, JoinSplitKey, JoinSplitRecoveryInput,
-        JoinSplitRecoveryKey, JoinSplitRecoveryProof, JoinSplitRecoveryStatement,
-        JoinSplitRecoveryWitness, JoinSplitWitness, KeyCommitment, KeyCommitmentExtra,
-        KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf, MissingLeftSibling, OrchardRecoveryKey,
-        RecoveryAnchor, RecoveryPath, RecoveryTree,
+        KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf,
+        MissingLeftSibling, OrchardRecoveryKey, RecoveryAnchor, RecoveryPath, RecoveryTree,
+        ironwood_joinsplit::{
+            BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitInstance, JoinSplitWitness,
+            SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
+            SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness,
+        },
     },
     hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
@@ -85,7 +86,7 @@ fn a_switched_note_pays_with_a_signature() {
         public_key: signer.public_key(),
         signature: signer.sign(&sighash, BONSAI_V2.context).unwrap(),
     };
-    let key = JoinSplitKey::<2>::new().unwrap();
+    let key = BonsaiJoinSplitKey::<2>::new().unwrap();
     let proof = key.prove(&authorization, &payment, sighash).unwrap();
 
     // A validator reads these fields from the transaction.
@@ -101,7 +102,7 @@ fn a_switched_note_pays_with_a_signature() {
 }
 
 #[test]
-fn a_spending_key_recovers_a_note() {
+fn a_spending_key_authorizes_a_payment() {
     let mut rng = StdRng::seed_from_u64(2);
     let sk = SpendingKey::from_bytes([7; 32]).unwrap();
     let fvk = FullViewingKey::from(&sk);
@@ -126,24 +127,24 @@ fn a_spending_key_recovers_a_note() {
     assert_eq!(path.root(), tree.anchor());
 
     let inputs = [
-        JoinSplitRecoveryInput::new(notes[1], path),
-        JoinSplitRecoveryInput::dummy(&fvk, &mut rng),
+        SpendingKeyJoinSplitInput::new(notes[1], path),
+        SpendingKeyJoinSplitInput::dummy(&fvk, &mut rng),
     ];
     let outputs = [9, 0].map(|value| (address, NoteValue::from_raw(value)));
     let witness =
-        JoinSplitRecoveryWitness::new(sk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
+        SpendingKeyJoinSplitWitness::new(sk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
     let sighash = [6; 32];
-    let key = JoinSplitRecoveryKey::<2>::new().unwrap();
+    let key = SpendingKeyJoinSplitKey::<2>::new().unwrap();
     let proof = key.prove(&witness, &sighash).unwrap();
 
     // A validator reads these fields from the transaction.
-    let statement = JoinSplitRecoveryStatement {
+    let statement = SpendingKeyJoinSplitStatement {
         anchor: RecoveryAnchor::from_bytes(tree.anchor().to_bytes()),
         nullifiers: witness.statement().nullifiers,
         commitments: witness.statement().commitments,
         value_balance: 1,
     };
-    let proof = JoinSplitRecoveryProof::from_bytes(proof.as_bytes().to_vec());
+    let proof = SpendingKeyJoinSplitProof::from_bytes(proof.as_bytes().to_vec());
     assert!(key.verify(&statement, &sighash, &proof));
 
     // It adds the outputs to the tree from those fields alone. The wallet finds them there.

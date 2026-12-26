@@ -60,9 +60,9 @@ zip32 = { version = "0.2", default-features = false }
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
-# Nodes can verify recovery proofs without wallet features or output encryption.
-recovery-verification = ["backend-halo2", "orchard/recovery-proofs"]
-recovery-transaction = ["recovery-verification", "circuits", "wallet", "orchard/mlkem1024"]
+# Nodes can verify Ironwood JoinSplit proofs without wallet features or output encryption.
+ironwood-joinsplit-verification = ["backend-halo2", "orchard/recovery-proofs"]
+ironwood-joinsplit-transaction = ["ironwood-joinsplit-verification", "circuits", "wallet", "orchard/mlkem1024"]
 backend-halo2 = ["orchard/backend-halo2"]
 backend-sensei = ["orchard/backend-sensei"]
 # Wallet key derivation and spending transaction construction.

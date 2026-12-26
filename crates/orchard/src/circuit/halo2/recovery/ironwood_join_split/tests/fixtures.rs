@@ -1,4 +1,4 @@
-//! Pinned key digest and Hinoki recovery proof.
+//! Pinned key digest and Hinoki spending-key payment proof.
 
 use alloc::{vec, vec::Vec};
 use std::{fs, println, time::Instant};
@@ -51,7 +51,7 @@ fn stored_join_split_proof_verifies() {
         case.extend_from_slice(&bytes);
         fs::write(PROOF_PATH, case).expect("write the proof fixture");
         println!(
-            "recovery proof_bytes={} packed_words={}",
+            "spending-key JoinSplit proof_bytes={} packed_words={}",
             bytes.len(),
             key.packed_words()
         );
