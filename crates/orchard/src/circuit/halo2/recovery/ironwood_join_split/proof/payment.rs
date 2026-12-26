@@ -72,18 +72,18 @@ impl fmt::Debug for BonsaiAuthorization {
 /// Experimental: the hash that ties an address to the key and the transcript domain are
 /// placeholders until assigned, and Hinoki's complete soundness and zero-knowledge
 /// analyses are still open.
-pub struct JoinSplitKey<const N: usize> {
+pub struct BonsaiJoinSplitKey<const N: usize> {
     key: HinokiKey,
     recipe: binary::Recipe,
 }
 
-impl<const N: usize> fmt::Debug for JoinSplitKey<N> {
+impl<const N: usize> fmt::Debug for BonsaiJoinSplitKey<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JoinSplitKey").finish_non_exhaustive()
+        f.debug_struct("BonsaiJoinSplitKey").finish_non_exhaustive()
     }
 }
 
-impl<const N: usize> JoinSplitKey<N> {
+impl<const N: usize> BonsaiJoinSplitKey<N> {
     /// Compiles the statement and checks it against the pinned key digest of its size,
     /// so a prover and a verifier agree on the relation and its opening profile.
     pub fn new() -> Result<Self, String> {
@@ -170,11 +170,11 @@ impl<const N: usize> JoinSplitKey<N> {
 
     /// Keeps only what verifying needs, which takes less memory and verifies faster than
     /// the full key.
-    pub fn into_verifier(self) -> JoinSplitVerifier<N> {
-        JoinSplitVerifier(self.key.into_verifier())
+    pub fn into_verifier(self) -> BonsaiJoinSplitVerifier<N> {
+        BonsaiJoinSplitVerifier(self.key.into_verifier())
     }
 
-    /// Returns whether `proof` proves `instance`, like [`JoinSplitVerifier::verify`] but
+    /// Returns whether `proof` proves `instance`, like [`BonsaiJoinSplitVerifier::verify`] but
     /// slower. A wallet can check its own proof with it.
     pub fn verify(&self, instance: &Instance<N>, proof: &Proof) -> bool {
         let columns = instance.to_halo2_instance();
@@ -189,11 +189,11 @@ impl<const N: usize> JoinSplitKey<N> {
     }
 }
 
-/// The part of a [`JoinSplitKey`] that verifies proofs, for a transaction validator.
+/// The part of a [`BonsaiJoinSplitKey`] that verifies proofs, for a transaction validator.
 #[derive(Debug)]
-pub struct JoinSplitVerifier<const N: usize>(HinokiVerifier);
+pub struct BonsaiJoinSplitVerifier<const N: usize>(HinokiVerifier);
 
-impl<const N: usize> JoinSplitVerifier<N> {
+impl<const N: usize> BonsaiJoinSplitVerifier<N> {
     /// Returns whether `proof` proves `instance`. It rejects an instance that repeats a
     /// nullifier.
     ///
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn keys_match_the_pinned_digests() {
         fn check<const N: usize>(name: &str) {
-            let digest = JoinSplitKey::<N>::compile().unwrap().key.key_digest();
+            let digest = BonsaiJoinSplitKey::<N>::compile().unwrap().key.key_digest();
             if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
                 let path = std::format!("src/circuit_data/circuit_description_{name}");
                 fs::write(path, digest).expect("write the key digest");
@@ -257,7 +257,7 @@ mod tests {
     fn binds_every_public_input<const N: usize>() {
         let (mut wallet, authorization) = Wallet::with_bonsai_key();
         let witness: JoinSplitWitness<N> = wallet.witness();
-        let key = JoinSplitKey::<N>::new().unwrap();
+        let key = BonsaiJoinSplitKey::<N>::new().unwrap();
         let proof = key.prove(&authorization, &witness, SIGHASH).unwrap();
         let instance = witness.instance(SIGHASH);
         assert!(key.verify(&instance, &proof));
@@ -330,9 +330,9 @@ mod tests {
         }
 
         /// Proves this payment with `signature` as the inputs of the signature gates, without
-        /// the checks of [`JoinSplitKey::prove`]. Returns whether the proof verifies, or the
+        /// the checks of [`BonsaiJoinSplitKey::prove`]. Returns whether the proof verifies, or the
         /// error that the prover stopped with.
-        fn proves(&self, key: &JoinSplitKey<2>, signature: &[bool]) -> Result<bool, String> {
+        fn proves(&self, key: &BonsaiJoinSplitKey<2>, signature: &[bool]) -> Result<bool, String> {
             key.prove_circuit(&self.circuit, &self.preimages, signature, &self.columns)
                 .map(|proof| key.key.verify(&instance_refs(&self.columns), &proof))
         }
@@ -352,7 +352,7 @@ mod tests {
         let (mut wallet, authorization) = Wallet::with_bonsai_key();
         let inputs = core::array::from_fn(|_| wallet.input(0));
         let witness = wallet.spend(inputs, 1).unwrap();
-        let key = JoinSplitKey::<2>::new().unwrap();
+        let key = BonsaiJoinSplitKey::<2>::new().unwrap();
         assert!(key.prove(&authorization, &witness, SIGHASH).is_err());
 
         let honest = Honest::spending(witness, authorization);
@@ -374,7 +374,7 @@ mod tests {
     #[test]
     fn takes_only_a_signature_by_the_key_of_the_addresses() {
         let honest = Honest::new();
-        let key = JoinSplitKey::<2>::new().unwrap();
+        let key = BonsaiJoinSplitKey::<2>::new().unwrap();
         let witness = |authorization: &_, sighash| signature::witness(authorization, &sighash);
         let proved = honest.proves(&key, &witness(&honest.authorization, SIGHASH));
         assert_eq!(proved, Ok(true));
@@ -436,7 +436,7 @@ mod tests {
         const KEY_NIBBLES: usize = 4 * WORD_NIBBLES;
 
         let honest = Honest::new();
-        let key = JoinSplitKey::<2>::new().unwrap();
+        let key = BonsaiJoinSplitKey::<2>::new().unwrap();
         let signature = signature::witness(&honest.authorization, &SIGHASH);
         assert_eq!(honest.proves(&key, &signature), Ok(true));
 

@@ -1,6 +1,6 @@
-//! A model of the [IronwoodJoinSplit] statement, which recovers [ZIP 2005] notes.
+//! Ironwood JoinSplit proofs for payments from [ZIP 2005] notes.
 //!
-//! The statement lets a wallet move its Ironwood notes when discrete logarithms on
+//! The spending-key statement lets a wallet move its Ironwood notes when discrete logarithms on
 //! Pallas are no longer hard to find. A RedPallas signature cannot authorize a spend
 //! then, so the proof itself shows knowledge of the spending key.
 //!
@@ -19,8 +19,8 @@
 //! - exposes the signed sum of input note values minus output note values, over
 //!   the integers.
 //!
-//! Two other statements share everything but how they authorize the spend. A payment
-//! checks a Bonsai signature ([`JoinSplitKey`]). A key switch has 10 inputs and 2 outputs,
+//! Two other statements share everything but how they authorize the spend. A Bonsai payment
+//! checks a signature ([`BonsaiJoinSplitKey`]). A key switch has 10 inputs and 2 outputs,
 //! and opens a key commitment ([`KeySwitchValidityKey`]).
 //!
 //! # Relation to the Action circuit
@@ -149,10 +149,10 @@ mod testing;
 pub(super) mod tree;
 mod witness;
 
-pub use proof::{BonsaiAuthorization, JoinSplitKey, JoinSplitVerifier};
+pub use proof::{BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier};
 pub use recovery::{
-    JoinSplitRecoveryInput, JoinSplitRecoveryKey, JoinSplitRecoveryProof,
-    JoinSplitRecoveryStatement, JoinSplitRecoveryWitness, JoinSplitRecoveryWitnessError,
+    SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
+    SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness, SpendingKeyJoinSplitWitnessError,
 };
 #[cfg(feature = "recovery-circuit")]
 pub use testing::RecoveryBenchmarkFixture;

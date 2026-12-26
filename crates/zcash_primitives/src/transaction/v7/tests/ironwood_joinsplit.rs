@@ -1,6 +1,6 @@
 use super::super::{
     Envelope, Header,
-    recovery::{Effects, Error, Pair, RECOVERY, Transaction},
+    ironwood_joinsplit::{Effects, Error, IRONWOOD_JOINSPLIT, Pair, Transaction},
 };
 use alloc::{vec, vec::Vec};
 use zcash_protocol::value::Zatoshis;
@@ -31,16 +31,16 @@ fn effects(pairs: &[Pair]) -> Result<Effects, Error> {
 // The three proof bytes exercise framing only. These are not valid spends.
 #[test]
 fn independent_wire_vectors() {
-    assert!(RECOVERY.registration().is_none());
+    assert!(IRONWOOD_JOINSPLIT.registration().is_none());
     for (n, bytes, id) in [
         (
             2,
-            &include_bytes!("recovery-2.bin")[..],
+            &include_bytes!("ironwood-joinsplit-2x2.bin")[..],
             "b40767079704b207931e37f009a4657ffc695d6bd45f8d0e46d5b5e4a8249f2e",
         ),
         (
             5,
-            &include_bytes!("recovery-5.bin")[..],
+            &include_bytes!("ironwood-joinsplit-5x5.bin")[..],
             "596e02340c4d838ffd4f8691ddf76e02af120682cb2437cd4d749abe6f23e037",
         ),
     ] {
@@ -66,36 +66,36 @@ fn independent_wire_vectors() {
     }
 }
 
-#[cfg(feature = "recovery-verification")]
+#[cfg(feature = "ironwood-joinsplit-verification")]
 #[test]
-fn independent_recovery_signature_digests() {
+fn independent_ironwood_joinsplit_signature_digests() {
     // Python hashlib.blake2b with digest_size=32, using the independent txids
     // above. Hash the three empty lists separately, then hash 00 || txid ||
-    // amounts || scripts || PQ outputs || 04 03 (Ironwood recovery).
+    // amounts || scripts || PQ outputs || 04 03 (Ironwood JoinSplit).
     for (bytes, expected) in [
         (
-            &include_bytes!("recovery-2.bin")[..],
+            &include_bytes!("ironwood-joinsplit-2x2.bin")[..],
             "3458ebfcf53fb65fc4e0f6442d2434c54189ba001123e4ed854c1b87c36d4193",
         ),
         (
-            &include_bytes!("recovery-5.bin")[..],
+            &include_bytes!("ironwood-joinsplit-5x5.bin")[..],
             "697f21a7a16314912cd9a4e8779a8c74a1fa5c3339f859699caa4751c30e900d",
         ),
     ] {
         let tx = Transaction::parse(Envelope::read(bytes).unwrap()).unwrap();
-        let digest = crate::transaction::sighash_v7::recovery_digest(tx.txid());
+        let digest = crate::transaction::sighash_v7::ironwood_joinsplit_digest(tx.txid());
         assert_eq!(hex::encode(digest), expected);
     }
 }
 
 #[test]
-fn malformed_recovery() {
+fn malformed_ironwood_joinsplit() {
     assert!(matches!(effects(&[pair(0)]), Err(Error::Shape)));
     assert!(matches!(
         effects(&[pair(0), pair(0)]),
         Err(Error::DuplicateInput)
     ));
-    let bytes = &include_bytes!("recovery-2.bin")[..];
+    let bytes = &include_bytes!("ironwood-joinsplit-2x2.bin")[..];
     let (header, deltas, effects, auth) = Envelope::read(bytes).unwrap().into_parts();
     for n in [0, 1, 3, 4, 5, 255] {
         let mut changed = effects.clone();
@@ -137,7 +137,7 @@ fn malformed_recovery() {
 
 #[test]
 fn every_output_field_affects_the_id() {
-    let bytes = &include_bytes!("recovery-2.bin")[..];
+    let bytes = &include_bytes!("ironwood-joinsplit-2x2.bin")[..];
     let tx = Transaction::parse(Envelope::read(bytes).unwrap()).unwrap();
     let (header, deltas, effects, auth) = tx.envelope().clone().into_parts();
     for offset in [1, 33, 65, 97, 129, 709, 789, 4744] {
