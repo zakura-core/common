@@ -233,7 +233,7 @@ impl Reader {
                 target_feature = "neon",
                 target_endian = "little"
             ))]
-            if crate::hash_opt::neon_enabled() {
+            {
                 out = self.fill_neon(out);
             }
 
@@ -338,8 +338,7 @@ impl Reader {
                 target_feature = "neon",
                 target_endian = "little"
             ))]
-            if crate::hash_opt::neon_enabled()
-                && out.len() >= neon::BATCH_SIZE * OUTBYTES
+            if out.len() >= neon::BATCH_SIZE * OUTBYTES
                 && self.position.is_multiple_of(OUTBYTES as u64)
             {
                 out = self.fill_neon(out);

@@ -4,10 +4,9 @@ pub(crate) const fn enabled() -> bool {
     cfg!(feature = "experimental-hash")
 }
 
-pub(crate) const fn neon_enabled() -> bool {
-    cfg!(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ))
-}
+/// Whether the build target supports the little-endian AArch64 hash kernel.
+pub(crate) const NEON_ENABLED: bool = cfg!(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+));

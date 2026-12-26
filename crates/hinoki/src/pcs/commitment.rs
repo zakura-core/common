@@ -1559,7 +1559,7 @@ fn hash_salted_leaves_neon<const LANES: usize, const PADDED: usize>(
 }
 
 fn use_neon_leaves(lanes: usize) -> bool {
-    crate::hash_opt::neon_enabled() && matches!(lanes, 8 | 16)
+    crate::hash_opt::NEON_ENABLED && matches!(lanes, 8 | 16)
 }
 
 fn hash_salted_leaves_serial(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
@@ -1570,7 +1570,7 @@ fn hash_salted_leaves_serial(codeword: &[F], salts: &[Seed], lanes: usize, leave
         target_feature = "neon",
         target_endian = "little"
     ))]
-    if crate::hash_opt::neon_enabled() && leaves.len() >= neon::BATCH_SIZE {
+    if leaves.len() >= neon::BATCH_SIZE {
         match lanes {
             8 => {
                 return hash_salted_leaves_neon::<8, { padded_leaf_bytes(8) }>(
@@ -1662,15 +1662,13 @@ fn hash_parents_slice(children: &[Hash], out: &mut [Hash]) {
         target_feature = "neon",
         target_endian = "little"
     ))]
-    let done = if crate::hash_opt::neon_enabled() {
+    let done = {
         let (out, _) = out.as_chunks_mut::<{ neon::BATCH_SIZE }>();
         let (pairs, _) = all_pairs.as_chunks::<{ neon::BATCH_SIZE }>();
         for (out, pairs) in out.iter_mut().zip(pairs) {
             neon::hash_padded(pairs, blake2s_simd::BLOCKBYTES, NODE_PERSONAL, out);
         }
         out.len() * neon::BATCH_SIZE
-    } else {
-        0
     };
     #[cfg(not(any(
         all(feature = "std", target_arch = "x86_64", target_endian = "little"),
@@ -1727,7 +1725,7 @@ fn hash_parents_slice(children: &[Hash], out: &mut [Hash]) {
 }
 
 fn hash_parents(children: &[Hash]) -> Vec<Hash> {
-    if crate::hash_opt::enabled() || crate::hash_opt::neon_enabled() {
+    if crate::hash_opt::enabled() || crate::hash_opt::NEON_ENABLED {
         let count = children.len() / 2;
         let mut parents = vec![[0; size_of::<Hash>()]; count];
         #[cfg(feature = "multicore")]
@@ -1760,7 +1758,7 @@ fn hash_parents(children: &[Hash]) -> Vec<Hash> {
 }
 
 fn hash_parents_into(children: &[Hash], parents: &mut [Hash]) {
-    if crate::hash_opt::enabled() || crate::hash_opt::neon_enabled() {
+    if crate::hash_opt::enabled() || crate::hash_opt::NEON_ENABLED {
         #[cfg(feature = "multicore")]
         if parents.len() >= PARENT_PAR_MIN && crate::multicore::current_num_threads() > 1 {
             const CHUNK: usize = 256;
@@ -1825,7 +1823,7 @@ fn hash_row(mut hash: blake2s_simd::State, row: &[F]) -> Hash {
 }
 
 fn hash_parents_local(children: &[Hash], out: &mut [Hash]) {
-    if crate::hash_opt::enabled() || crate::hash_opt::neon_enabled() {
+    if crate::hash_opt::enabled() || crate::hash_opt::NEON_ENABLED {
         hash_parents_slice(children, out);
     } else {
         for (dst, pair) in out.iter_mut().zip(children.as_chunks::<2>().0) {
