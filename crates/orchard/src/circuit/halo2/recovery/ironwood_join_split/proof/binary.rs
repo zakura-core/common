@@ -74,13 +74,28 @@ pub(crate) fn compile<const N: usize>(
             .require_aligned_projection()
             .with_word_additions(0, 0),
     };
-    for (leaf, roots) in leaves.into_iter().zip(roots) {
+    // Every path is the same gates on its own inputs, bound to its own
+    // cells. Record the first and replay it for the others, which skips the
+    // hash gadgets. If it cannot be recorded, each path is built in turn.
+    let mut first = None;
+    for (index, (leaf, roots)) in leaves.into_iter().zip(roots).enumerate() {
+        if let Some(first) = &first {
+            let cells: Vec<_> = leaf.into_iter().chain(roots).collect();
+            builder.circuit.replay(first, &cells)?;
+            continue;
+        }
+        if index == 0 {
+            builder.circuit.record();
+        }
         let digest = builder.padded_root(leaf)?;
         for (cell, bits) in roots
             .into_iter()
             .zip(digest.as_chunks::<ROOT_LIMB_BITS>().0)
         {
             builder.circuit.bind(cell, bits)?;
+        }
+        if index == 0 {
+            first = builder.circuit.recorded();
         }
     }
     builder.circuit = builder.circuit.with_word_additions(0, prf_budget);

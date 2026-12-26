@@ -1088,6 +1088,53 @@ pub struct BinaryCircuitBuilder {
     fold_constants: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
+    // What the builder has done since `record`, while that can be replayed.
+    recording: Option<Recording>,
+}
+
+/// One change that a builder made to its circuit while recording.
+#[cfg(feature = "std")]
+#[derive(Clone, Debug)]
+enum Step {
+    Input,
+    Derived(Affine),
+    Gate(Affine, Option<[Affine; 2]>),
+    /// The first slot counts from the start of the recording.
+    Bind {
+        start: usize,
+        bits: usize,
+        context: Box<[u8]>,
+    },
+    Boundary,
+}
+
+#[cfg(feature = "std")]
+#[derive(Debug)]
+struct Recording {
+    // The slots and derived wires that the circuit had at the start.
+    start: [u32; 2],
+    steps: Vec<Step>,
+    // Whether every step so far can be replayed for other wires.
+    replayable: bool,
+}
+
+/// A part of a circuit that [`BinaryCircuitBuilder::replay`] can add again.
+/// Made by [`BinaryCircuitBuilder::recorded`].
+#[cfg(feature = "std")]
+#[derive(Debug)]
+pub struct BinaryRecording {
+    owner: Arc<()>,
+    start: [u32; 2],
+    steps: Vec<Step>,
+    bindings: usize,
+}
+
+#[cfg(feature = "std")]
+impl BinaryRecording {
+    /// The number of cells that the recorded part binds.
+    pub fn bindings(&self) -> usize {
+        self.bindings
+    }
 }
 
 #[cfg(feature = "std")]
@@ -1238,6 +1285,7 @@ impl BinaryCircuitBuilder {
 
     /// Record that a derived wire depends on a temporary product.
     fn mark_nonlinear(&mut self, index: u32) {
+        self.stop_recording();
         let word = index as usize / 64;
         if word >= self.nonlinear.len() {
             self.nonlinear.resize(word + 1, 0);
@@ -1289,10 +1337,179 @@ impl BinaryCircuitBuilder {
         }
     }
 
+    /// Add a step to the recording, if there is one.
+    fn log(&mut self, step: Step) {
+        if let Some(recording) = &mut self.recording
+            && recording.replayable
+        {
+            recording.steps.push(step);
+        }
+    }
+
+    /// Add a step with forms to the recording. A form that reads a wire
+    /// from before the recording cannot be moved with the rest, and ends it.
+    fn log_forms(&mut self, step: Step) {
+        let Some(recording) = &self.recording else {
+            return;
+        };
+        let start = recording.start;
+        let inside = |form: &Affine| {
+            form.span.range(&self.circuit.wide_spans).is_empty()
+                || (form.bases.iter().zip(start)).all(|(&base, start)| base >= start)
+        };
+        let replayable = match &step {
+            Step::Derived(form) => inside(form),
+            Step::Gate(linear, factors) => inside(linear) && factors.iter().flatten().all(inside),
+            _ => true,
+        };
+        if replayable {
+            self.log(step);
+        } else {
+            self.stop_recording();
+        }
+    }
+
+    /// Give up a recording: the builder did something that `replay` cannot
+    /// do again.
+    pub(super) fn stop_recording(&mut self) {
+        if let Some(recording) = &mut self.recording {
+            recording.replayable = false;
+            recording.steps = Vec::new();
+        }
+    }
+
+    /// Start recording what the builder adds to the circuit, so that
+    /// [`Self::replay`] can add the same part again without running the
+    /// gadgets that made it. A recording in progress is dropped.
+    ///
+    /// Use it for a part that a circuit repeats on fresh inputs, such as one
+    /// of several hash paths. See [`Self::recorded`].
+    pub fn record(&mut self) {
+        let start = [self.circuit.bits, self.derived_count()].map(u32::try_from);
+        self.recording = match start {
+            [Ok(bits), Ok(derived)] => Some(Recording {
+                start: [bits, derived],
+                steps: Vec::new(),
+                replayable: true,
+            }),
+            // `recorded` then has nothing to return.
+            _ => None,
+        };
+    }
+
+    /// End the recording that [`Self::record`] started and return it.
+    ///
+    /// `None` if the part cannot be replayed: if one of its gates or derived
+    /// wires reads a wire from before the recording, if it binds such a
+    /// wire, or if it used a temporary product or a word addition. The
+    /// circuit is as it would be without recording, and the caller builds
+    /// the other copies as it built this one.
+    pub fn recorded(&mut self) -> Option<BinaryRecording> {
+        let recording = self.recording.take()?;
+        let bindings = (recording.steps.iter())
+            .filter(|step| matches!(step, Step::Bind { .. }))
+            .count();
+        recording.replayable.then(|| BinaryRecording {
+            owner: self.owner.clone(),
+            start: recording.start,
+            steps: recording.steps,
+            bindings,
+        })
+    }
+
+    /// Add the recorded part again, on new inputs. The circuit becomes what
+    /// it would be had the caller run, from here, the same calls that it
+    /// recorded, with `cells` in place of the cells that those calls bound,
+    /// in the same order.
+    ///
+    /// The recorded part read only its own wires, so each form of the copy
+    /// is a recorded form moved by the number of slots and derived wires
+    /// added since the recording began.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a recording of another builder, during another
+    /// recording, for the wrong number of cells, or where the calls would
+    /// have failed. An error can leave the builder partially updated.
+    pub fn replay(
+        &mut self,
+        recorded: &BinaryRecording,
+        cells: &[CellAddress],
+    ) -> Result<(), &'static str> {
+        if !Arc::ptr_eq(&recorded.owner, &self.owner) {
+            return Err("recording belongs to another builder");
+        }
+        if self.recording.is_some() {
+            return Err("cannot replay while recording");
+        }
+        if cells.len() != recorded.bindings {
+            return Err("replay needs one cell for each recorded binding");
+        }
+        const TOO_MANY: &str = "too many binary slots or derivations";
+        let now = [self.circuit.bits, self.derived_count()];
+        let mut moved = [0; 2];
+        for ((moved, now), start) in moved.iter_mut().zip(now).zip(recorded.start) {
+            *moved = u32::try_from(now)
+                .ok()
+                .and_then(|now| now.checked_sub(start))
+                .ok_or(TOO_MANY)?;
+        }
+        let first_slot = now[0];
+        let mut cells = cells.iter();
+        for step in &recorded.steps {
+            // A base of `u32::MAX` marks a form without a wire of that kind.
+            let wide = &self.circuit.wide_spans;
+            let place = |form: &Affine| {
+                let mut form = form.clone();
+                if !form.span.range(wide).is_empty() {
+                    for (base, moved) in form.bases.iter_mut().zip(moved) {
+                        if *base != u32::MAX {
+                            *base = base.checked_add(moved).filter(|&base| base != u32::MAX)?;
+                        }
+                    }
+                }
+                Some(form)
+            };
+            match step {
+                Step::Input => {
+                    self.input()?;
+                }
+                Step::Derived(form) => {
+                    let form = place(form).ok_or(TOO_MANY)?;
+                    u32::try_from(self.derived_count()).map_err(|_| TOO_MANY)?;
+                    self.circuit.derived.push(form);
+                }
+                Step::Gate(linear, factors) => {
+                    let linear = place(linear).ok_or(TOO_MANY)?;
+                    let factors = match factors {
+                        Some([left, right]) => {
+                            Some([place(left).ok_or(TOO_MANY)?, place(right).ok_or(TOO_MANY)?])
+                        }
+                        None => None,
+                    };
+                    let output = self.slot()?;
+                    self.push_gate(Gate { output, linear }, factors);
+                }
+                Step::Bind {
+                    start,
+                    bits,
+                    context,
+                } => {
+                    let cell = *cells.next().expect("one cell for each binding");
+                    self.circuit
+                        .bind_range(cell, first_slot + start, *bits, context)?;
+                }
+                Step::Boundary => self.end_block()?,
+            }
+        }
+        Ok(())
+    }
+
     /// Allocate an input bit, supplied in this method's call order.
     pub fn input(&mut self) -> Result<BinaryWire, &'static str> {
         let slot = self.slot()?;
         self.circuit.inputs.push(slot);
+        self.log(Step::Input);
         Ok(self.wire(slot))
     }
 
@@ -1320,6 +1537,7 @@ impl BinaryCircuitBuilder {
             self.mark_nonlinear(index);
         }
         let affine = self.store_affine(wire.value)?;
+        self.log_forms(Step::Derived(affine.clone()));
         self.circuit.derived.push(affine);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(index)),
@@ -1417,6 +1635,7 @@ impl BinaryCircuitBuilder {
             })
             .transpose()?;
         let output = self.slot()?;
+        self.log_forms(Step::Gate(linear.clone(), product.clone()));
         self.push_gate(Gate { output, linear }, product);
         Ok(self.wire(output))
     }
@@ -1465,7 +1684,19 @@ impl BinaryCircuitBuilder {
                 return Err("binary binding slots must be contiguous");
             }
         }
-        self.circuit.bind_range(cell, start, wires.len(), context)
+        self.circuit.bind_range(cell, start, wires.len(), context)?;
+        if let Some(recording) = &mut self.recording {
+            // A binding of an earlier slot belongs to no other copy.
+            match start.checked_sub(recording.start[0] as usize) {
+                Some(start) => recording.steps.push(Step::Bind {
+                    start,
+                    bits: wires.len(),
+                    context: context.into(),
+                }),
+                None => recording.replayable = false,
+            }
+        }
+        Ok(())
     }
 
     /// End the current block of a circuit made of repeated subcircuits.
@@ -1495,6 +1726,7 @@ impl BinaryCircuitBuilder {
         self.blocks
             .push(&self.circuit)
             .ok_or("too many wires between projection boundaries")?;
+        self.log(Step::Boundary);
         self.circuit.gates.clear();
         self.circuit.products.clear();
         self.circuit.product_factors.clear();
@@ -1727,6 +1959,105 @@ pub(crate) mod stored {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One part of a circuit on six fresh inputs, bound to two cells. With
+    /// `outside`, one gate also reads that wire. With `temporary`, one
+    /// derived wire is a temporary product.
+    fn part(
+        b: &mut BinaryCircuitBuilder,
+        cells: [CellAddress; 2],
+        outside: Option<&BinaryWire>,
+        temporary: bool,
+    ) {
+        let x: Vec<_> = (0..6).map(|_| b.input().unwrap()).collect();
+        b.bind(cells[0], &x[..3]).unwrap();
+        let mut y = x[0].clone();
+        let mut outputs = Vec::new();
+        for step in 0..40 {
+            let flip = BinaryWire::constant(step % 3 == 0);
+            let sum = x[step % 6].clone().xor(&y).unwrap().xor(&flip).unwrap();
+            let named = if temporary && step == 9 {
+                b.transient(sum, [x[1].clone(), x[2].clone()]).unwrap()
+            } else {
+                b.derive(sum).unwrap()
+            };
+            let mut linear = x[(step + 1) % 6].clone();
+            if let (Some(outside), 7) = (outside, step) {
+                linear = linear.xor(outside).unwrap();
+            }
+            y = if step % 5 == 4 {
+                b.assign(BinaryWire::constant(step % 2 == 0), None)
+            } else {
+                b.assign(linear, Some([named, x[(step + 2) % 6].clone()]))
+            }
+            .unwrap();
+            outputs.push(y.clone());
+            if step % 16 == 15 {
+                b.projection_boundary();
+            }
+        }
+        b.bind(cells[1], &outputs[37..]).unwrap();
+    }
+
+    /// A circuit of four parts after a few gates of its own. The parts after
+    /// the first are replayed from it if `replay`, and built otherwise.
+    /// Returns the circuit, and whether the first part could be recorded.
+    fn parts(replay: bool, outside: bool, temporary: bool) -> (String, bool) {
+        let mut b = BinaryCircuitBuilder::new();
+        let first = b.input().unwrap();
+        let second = b.input().unwrap();
+        let earlier = b.assign(first.clone(), Some([first, second])).unwrap();
+        b.projection_boundary();
+        b.assign(BinaryWire::constant(true), None).unwrap();
+        let outside = outside.then_some(&earlier);
+        let cells = |i: usize| [(0, 2 * i), (0, 2 * i + 1)];
+        b.record();
+        part(&mut b, cells(0), outside, temporary);
+        let recording = b.recorded();
+        for i in 1..4 {
+            match recording.as_ref().filter(|_| replay) {
+                Some(recording) => {
+                    assert_eq!(recording.bindings(), 2);
+                    b.replay(recording, &cells(i)).unwrap();
+                }
+                None => part(&mut b, cells(i), outside, temporary),
+            }
+        }
+        b.assign(BinaryWire::constant(false), None).unwrap();
+        (format!("{:?}", b.build().unwrap()), recording.is_some())
+    }
+
+    #[test]
+    fn a_replayed_part_is_the_part_built_again() {
+        let (built, recorded) = parts(false, false, false);
+        assert!(recorded);
+        assert_eq!(parts(true, false, false), (built, true));
+        // A part that reads an earlier wire, or has a temporary product,
+        // is not recorded, and the circuit is built as without recording.
+        for (outside, temporary) in [(true, false), (false, true)] {
+            let (built, recorded) = parts(false, outside, temporary);
+            assert!(!recorded);
+            assert_eq!(parts(true, outside, temporary), (built, false));
+        }
+    }
+
+    #[test]
+    fn a_replay_needs_its_own_builder_and_a_cell_for_each_binding() {
+        let mut b = BinaryCircuitBuilder::new();
+        b.record();
+        part(&mut b, [(0, 0), (0, 1)], None, false);
+        let recording = b.recorded().unwrap();
+        assert!(b.replay(&recording, &[(0, 2)]).is_err());
+        assert!(
+            BinaryCircuitBuilder::new()
+                .replay(&recording, &[(0, 2), (0, 3)])
+                .is_err()
+        );
+        b.record();
+        assert!(b.replay(&recording, &[(0, 2), (0, 3)]).is_err());
+        assert!(b.recorded().is_some());
+        b.replay(&recording, &[(0, 2), (0, 3)]).unwrap();
+    }
 
     #[test]
     fn preserves_packed_and_full_width_wire_offsets() {
