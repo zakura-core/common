@@ -235,15 +235,25 @@ impl AffineBuilder {
     }
 }
 
+/// Append `value` in seven-bit groups, least significant first, with the high
+/// bit set on every byte but the last. Each value has one encoding.
+fn encode_number(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
 /// Append a form as the digest reads it, with each wire's kind if `tagged`.
+/// One number holds the count of wires and, in its lowest bit, the constant.
 fn encode_form(
     out: &mut Vec<u8>,
     tagged: bool,
     constant: bool,
     wires: impl ExactSizeIterator<Item = Wire>,
 ) {
-    out.push(u8::from(constant));
-    out.extend_from_slice(&(wires.len() as u64).to_le_bytes());
+    encode_number(out, (wires.len() as u64) << 1 | u64::from(constant));
     for wire in wires {
         let (tag, index) = match wire {
             Wire::Witness(slot) => (0, slot),
@@ -1021,17 +1031,17 @@ impl BinaryCircuit {
         }
         let temporaries = self.temporary_count();
         if temporaries != 0 {
-            hash.update(b"layered-products-v1");
+            hash.update(b"layered-products-v2");
             hash.update(&(temporaries as u64).to_le_bytes());
             self.absorb_temporaries(hash);
         }
         let derived = self.derived_count();
         if derived != 0 {
-            hash.update(b"bitz-binary-circuit-v2");
+            hash.update(b"bitz-binary-circuit-v4");
             hash.update(&(derived as u64).to_le_bytes());
             self.absorb_derived(hash);
         } else {
-            hash.update(b"bitz-binary-circuit-v1");
+            hash.update(b"bitz-binary-circuit-v3");
         }
         hash.update(&(self.bits as u64).to_le_bytes());
         hash.update(&(self.inputs.len() as u64).to_le_bytes());
@@ -1125,7 +1135,7 @@ impl BinaryCircuit {
                 for &(gate, factors, through) in gates {
                     out.extend_from_slice(&gate.output.to_le_bytes());
                     if has_derived {
-                        out.extend_from_slice(&(through as u64).to_le_bytes());
+                        encode_number(&mut out, through as u64);
                     }
                     self.encode_affine(&mut out, &gate.linear);
                     out.push(u8::from(factors.is_some()));
@@ -1172,9 +1182,15 @@ pub(crate) struct FormHasher(u64);
 impl core::hash::Hasher for FormHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
+        // Read whole words without a call to copy each one. Most keys are
+        // slices of `u32` or `u16`, and long.
+        let (words, rest) = bytes.as_chunks::<8>();
+        for &word in words {
+            self.write_u64(u64::from_le_bytes(word));
+        }
+        if !rest.is_empty() {
             let mut word = [0; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
+            word[..rest.len()].copy_from_slice(rest);
             self.write_u64(u64::from_le_bytes(word));
         }
     }
@@ -2144,6 +2160,66 @@ mod tests {
         let (fifth, len) = store(&long);
         assert!(fifth != first && fifth != fourth);
         assert_eq!(store(&long_moved), (fifth, len));
+    }
+
+    #[test]
+    fn a_number_has_one_short_encoding() {
+        let decode = |bytes: &[u8]| {
+            let (last, rest) = bytes.split_last().unwrap();
+            assert!(*last < 0x80 && rest.iter().all(|byte| *byte >= 0x80));
+            // No encoding ends in a zero group, except that of zero.
+            assert!(*last != 0 || rest.is_empty());
+            let groups = bytes.iter().rev();
+            groups.fold(0u64, |value, byte| value << 7 | u64::from(byte & 0x7f))
+        };
+        for (value, len) in [
+            (0, 1),
+            (1, 1),
+            (127, 1),
+            (128, 2),
+            (16_383, 2),
+            (16_384, 3),
+            (u64::from(u32::MAX), 5),
+            (u64::MAX, 10),
+        ] {
+            let mut out = Vec::new();
+            encode_number(&mut out, value);
+            assert_eq!(out.len(), len, "{value}");
+            assert_eq!(decode(&out), value);
+        }
+        // A form's count and constant share a number, and its wires follow.
+        let wires = [Wire::Witness(7), Wire::Derived(9)];
+        let mut out = Vec::new();
+        encode_form(&mut out, true, true, wires.into_iter());
+        assert_eq!(out, [5, 0, 7, 0, 0, 0, 1, 9, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_digest_changes_with_one_gate_and_not_with_how_a_circuit_is_kept() {
+        // A chain of products with derived wires in four blocks, or in none.
+        // `flip` changes a constant in one gate.
+        let digest = |flip: bool, blocks: bool| {
+            let mut b = BinaryCircuitBuilder::new();
+            let mut x = b.input().unwrap();
+            let y = b.input().unwrap();
+            for i in 0..200 {
+                let bit = BinaryWire::constant((i % 3 == 0) ^ (flip && i == 137));
+                let sum = x.clone().xor(&y).unwrap().xor(&bit).unwrap();
+                let left = b.derive(sum).unwrap();
+                x = b.assign(x, Some([left, y.clone()])).unwrap();
+                if blocks && i % 50 == 49 {
+                    b.projection_boundary();
+                }
+            }
+            let mut hash = blake2s_simd::State::new();
+            b.build().unwrap().absorb(&mut hash);
+            (hash.finalize(), hash.count())
+        };
+        let kept_as_blocks = digest(false, true);
+        assert_eq!(kept_as_blocks, digest(false, false));
+        assert_ne!(kept_as_blocks.0, digest(true, true).0);
+        // A gate with its derived wire took 74 bytes with eight-byte counts.
+        assert!(kept_as_blocks.1 < 200 * 40, "{}", kept_as_blocks.1);
     }
 
     #[test]

@@ -316,13 +316,13 @@ fn separated_words_verify_the_pinned_proof() {
     word_circuit().absorb(&mut circuit);
     assert_eq!(
         circuit.finalize().to_hex().as_str(),
-        "c31505b4297e70b454c87e20c166643abf48a899dfa9a46af4703204a6d7c3f1"
+        "b33fa345ce1b06611311445fe2e6d34eba274267126d5433ea0507de164f29c9"
     );
 
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "7bb0cab47efcfba247881a5897fe5f32106a04dfeadaabe18c139a32a06f50f0"
+        "d837c5d1b101c6b5b54c1ccdeeb0e4f235cc19934108b68514fd2a684cf7a2f6"
     );
 
     let (cells, [public], inputs) = valid_words();
@@ -1604,7 +1604,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "aa5c708fa4f4080b3264c15f1624c9c54fc8de0fe61127d653b69f31fb8dfae1"
+        "66b1bf099852bb74339eb7a56aef577d0bc79d6b1d6a9b0279d8b5884510c34f"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {
@@ -1617,4 +1617,21 @@ fn layered_products_verify_the_pinned_proof() {
     let decoded = verifier.decode_proof(&bytes).unwrap();
     assert!(verifier.verify(&[&[Fp::ZERO]], &decoded));
     assert!(!verifier.verify(&[&[Fp::ONE]], &decoded));
+}
+
+#[cfg(feature = "device-key")]
+#[test]
+fn fixed_randomness_proof_matches_reference_build() {
+    let keys = DeviceKeys::new(separated_word_key);
+    let (cells, public, inputs) = words_witness();
+    let bytes = keys
+        .prove(&cells, &[&public], &inputs)
+        .expect("fixed-randomness proof");
+    assert!(keys.verify(&[&public], &bytes));
+    // Main at c73385797 produced these bytes with FIXED_RANDOMNESS_KEY.
+    assert_eq!(bytes.len(), 57_194);
+    assert_eq!(
+        blake3::hash(&bytes).to_hex().as_str(),
+        "e7d112355dbb97f1311c104b26eb3a9b31e88f4106a075963befa76910722217"
+    );
 }

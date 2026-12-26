@@ -2,7 +2,7 @@
 
 use super::super::{
     Affine, AffineBuilder, BinaryCircuit, BinaryCircuitBuilder, Gate, Operands, TemporaryProduct,
-    Wire, encode_blocks, encode_form,
+    Wire, encode_blocks, encode_form, encode_number,
     evaluation::{self, Bits},
     word_additions::Addition,
 };
@@ -136,15 +136,32 @@ pub(super) fn push_step(
     Some(())
 }
 
+/// The first word of a gate's step, as `push_step` writes it: the length of
+/// the gate's form and whether it has factors. `None` as in `push_step`.
+pub(super) fn gate_header(len: u32, product: bool) -> Option<u32> {
+    (len < 1 << (u32::BITS - FLAGS)).then_some(len << FLAGS | if product { PRODUCT } else { 0 })
+}
+
+/// The length of the form of a gate's step and whether it has factors.
+pub(super) fn gate_header_parts(header: u32) -> (u32, bool) {
+    (header >> FLAGS, header & PRODUCT != 0)
+}
+
 impl Shape {
     /// A shape from its register counts and the steps `push_step` wrote.
     pub(super) fn new([slots, derived, imports]: [usize; 3], code: &[u32]) -> Self {
-        let narrow: Result<Box<[u16]>, _> = code.iter().map(|&word| word.try_into()).collect();
+        // Look for a wide word before copying, so that both passes are
+        // plain loops over the words.
+        let narrow = code.iter().all(|&word| word <= u32::from(u16::MAX));
         Self {
             slots,
             derived,
             imports,
-            code: narrow.map_or_else(|_| Code::Wide(code.into()), Code::Narrow),
+            code: if narrow {
+                Code::Narrow(code.iter().map(|&word| word as u16).collect())
+            } else {
+                Code::Wide(code.into())
+            },
         }
     }
 
@@ -532,7 +549,7 @@ impl Plan {
                     let output = block.slots.start as u32 + output - 1;
                     out.extend_from_slice(&output.to_le_bytes());
                     if has_derived {
-                        out.extend_from_slice(&through.to_le_bytes());
+                        encode_number(&mut out, through);
                     }
                     let (constant, wires) = self.wires(block, form);
                     encode_form(&mut out, has_derived, constant, wires);

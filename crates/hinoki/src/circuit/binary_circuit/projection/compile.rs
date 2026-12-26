@@ -3,7 +3,7 @@
 use super::super::{Affine, BinaryCircuit, FormBuild, Wire};
 use super::{
     Block, Boundary, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan, RIGHT_FEEDBACK, RUN,
-    blocks::{Shape, push_step},
+    blocks::{Shape, gate_header, gate_header_parts, push_step},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -23,6 +23,33 @@ impl Programs {
         let key = pages.iter().map(|page| page.as_ptr() as usize).collect();
         self.0.entry(key).or_insert_with(|| pages.into()).clone()
     }
+}
+
+// The pages compiled before any of them is interned.
+const BATCH: usize = 1024;
+
+/// The length of the first gate in `code`: an output and one form, or three
+/// forms for a product.
+fn gate_len(code: &[u32]) -> usize {
+    let mut len = 1;
+    for _ in 0..if code[1] & PRODUCT == 0 { 1 } else { 3 } {
+        len += 1 + (code[len] & !PRODUCT) as usize;
+    }
+    len
+}
+
+/// The pages of `batch` in order, compiled on the pool when there is one
+/// and the batch is worth sharing out.
+fn compile_pages(
+    batch: core::ops::Range<usize>,
+    page: &(impl Fn(usize) -> Vec<u32> + Sync),
+) -> Vec<Vec<u32>> {
+    #[cfg(feature = "multicore")]
+    if batch.len() >= 16 {
+        use crate::multicore::prelude::*;
+        return batch.into_par_iter().map(page).collect();
+    }
+    batch.map(page).collect()
 }
 
 /// Move `code` into the pool's one copy of its value, leaving it empty.
@@ -392,8 +419,10 @@ impl Compiler {
             }
             assert!(hidden.next().is_none());
         }
-        // The output, then the forms as `form` writes them.
-        let mut gates = Vec::new();
+        // Write each gate's step into the schedule as `push_step` would,
+        // and remember where it lies. Most blocks repeat a shape, and for
+        // those the schedule is all that is needed.
+        let mut steps = Vec::with_capacity(c.gates.len());
         let mut schedule = Vec::new();
         let mut next = 0;
         for (g, product, through) in c.scheduled_gates() {
@@ -406,18 +435,21 @@ impl Compiler {
                 )?;
             }
             next = next.max(through);
-            let start = gates.len();
             let output = 1 + (g.output - slots.start as u32);
             debug_assert!((1..PRODUCT).contains(&output));
-            gates.push(output);
-            let flag = if product.is_some() { PRODUCT } else { 0 };
-            form(&mut gates, &g.linear, flag)?;
-            let linear = start + 2..gates.len();
+            // A header, the output, the form without its length, then the
+            // factors as `form` writes them. `form` puts the length where
+            // the output goes.
+            let start = schedule.len();
+            schedule.push(0);
+            form(&mut schedule, &g.linear, 0)?;
+            schedule[start] = gate_header(schedule[start + 1], product.is_some())?;
+            schedule[start + 1] = output;
+            let factors = schedule.len();
             for f in product.into_iter().flatten() {
-                form(&mut gates, f, 0)?;
+                form(&mut schedule, f, 0)?;
             }
-            let rest = linear.end..gates.len();
-            push_step(&mut schedule, Some(output), &gates[linear], &gates[rest])?;
+            steps.push([start, factors, schedule.len()].map(|at| at as u32));
         }
         for i in next..c.derived.len() {
             push_step(
@@ -429,19 +461,31 @@ impl Compiler {
         }
 
         let shape = Shape::new([slots.len(), derived.len(), imports.len()], &schedule);
-        drop(schedule);
         let (shape, compiled) = if let Some((shape, compiled)) = shapes.get_key_value(&shape) {
             (shape.clone(), compiled.clone())
         } else {
+            // A new shape. Its pages read each gate as an output and the
+            // forms as `form` writes them.
+            let mut gates = Vec::with_capacity(schedule.len());
+            for [start, factors, end] in steps {
+                let [start, factors, end] = [start, factors, end].map(|at| at as usize);
+                let (len, product) = gate_header_parts(schedule[start]);
+                gates.push(schedule[start + 1]);
+                gates.push(len | if product { PRODUCT } else { 0 });
+                gates.extend_from_slice(&schedule[start + 2..factors]);
+                gates.extend_from_slice(&schedule[factors..end]);
+            }
+            drop(schedule);
             let hidden_len = c.hidden.len();
             let layered = intern(layered_pool, &mut extra);
-            let mut sums = HashMap::<_, _, FormBuild>::default();
-            let mut shared = HashMap::<_, _, FormBuild>::default();
             // The layered instructions hold the definitions of a block with
             // temporary products.
             if hidden_len != 0 {
                 ranges.clear();
             }
+            let mut sums = HashMap::<_, _, FormBuild>::default();
+            sums.reserve(ranges.len());
+            let mut shared = HashMap::<_, _, FormBuild>::default();
             for (i, range) in ranges.iter().enumerate() {
                 let terms = &raw[range.clone()];
                 let register = u32::try_from(base + i).ok()?;
@@ -453,31 +497,48 @@ impl Compiler {
                         .or_insert((register, terms));
                 }
             }
-            let mut lookup = Vec::new();
-            let mut code = Vec::new();
-            let mut pages = Vec::new();
-            let mut previous = None;
-            let mut rest = &gates[..];
+            // Where the gates of each page start in `gates`, and where the
+            // last page ends.
+            let mut starts = Vec::with_capacity(c.gates.len() / PAGE + 2);
+            let mut at = 0;
             for i in 0..c.gates.len() {
-                // An output and one form, or three for a product.
-                let mut len = 1;
-                for _ in 0..if rest[1] & PRODUCT == 0 { 1 } else { 3 } {
-                    len += 1 + (rest[len] & !PRODUCT) as usize;
+                if i % PAGE == 0 {
+                    starts.push(at);
                 }
-                let (gate, after) = rest.split_at(len);
-                rest = after;
-                let last = previous.take();
-                if let Some(short) = compact(gate).or_else(|| shared_sum(gate, &sums, &mut lookup))
-                {
-                    previous = append_short(&mut code, last, short);
-                } else {
-                    code.extend_from_slice(gate);
+                at += gate_len(&gates[at..]);
+            }
+            starts.push(at);
+            // A page reads the sums and its own gates, so the pages of a
+            // large block can be compiled at once.
+            let page = |i: usize| {
+                let mut lookup = Vec::new();
+                let mut code = Vec::new();
+                let mut previous = None;
+                let mut rest = &gates[starts[i]..starts[i + 1]];
+                while !rest.is_empty() {
+                    let (gate, after) = rest.split_at(gate_len(rest));
+                    rest = after;
+                    let last = previous.take();
+                    let short = compact(gate).or_else(|| shared_sum(gate, &sums, &mut lookup));
+                    if let Some(short) = short {
+                        previous = append_short(&mut code, last, short);
+                    } else {
+                        code.extend_from_slice(gate);
+                    }
                 }
-                if (i + 1) % PAGE == 0 || i + 1 == c.gates.len() {
+                code
+            };
+            let count = starts.len() - 1;
+            let mut pages = Vec::with_capacity(count);
+            // Keep one copy of each page before compiling the next batch,
+            // so that the copies of a repeated page do not pile up.
+            for first in (0..count).step_by(BATCH) {
+                let batch = first..count.min(first + BATCH);
+                for mut code in compile_pages(batch, &page) {
                     pages.push(intern(pool, &mut code));
-                    previous = None;
                 }
             }
+            let mut code = Vec::new();
             let mut definitions = Vec::new();
             let mut page = Vec::new();
             let count = ranges.len();
