@@ -10,6 +10,11 @@
 //!
 //! Without the default `std` feature the crate builds on `core` and `alloc` with
 //! only the low-memory prover, which `device-prover` enables.
+//!
+//! The `experimental-field` feature requires `std`. Hinoki selects x86-64
+//! batch kernels at compile time. PCLMULQDQ enables 128-bit batches.
+//! Targets with PCLMULQDQ, AVX2 and VPCLMULQDQ also use 256-bit batches.
+//! Targets without PCLMULQDQ use scalar arithmetic.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_debug_implementations)]
@@ -29,6 +34,12 @@ extern crate alloc;
 compile_error!("Without `std` this crate proves on a device: enable `device-prover`.");
 
 mod binary_field;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_endian = "little",
+    feature = "experimental-field"
+))]
+mod binary_field_x86;
 mod circuit;
 mod fp64_field;
 mod instance;

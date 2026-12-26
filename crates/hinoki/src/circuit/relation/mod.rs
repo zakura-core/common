@@ -26,7 +26,7 @@ use crate::{
     circuit::binary_circuit::{FormBuild, Operands},
 };
 
-use super::layout::{self, Atom, Cell, Expr, Layout};
+use super::layout::{self, Atom, Cell, CellAddress, Expr, Layout};
 #[cfg(test)]
 pub(crate) use split_lookup::SelectionRow;
 
@@ -697,6 +697,21 @@ impl Relation {
         options: Option<crate::KeygenOptions>,
         separate_at: Option<usize>,
     ) -> Result<Self, &'static str> {
+        Self::compile_with_field(data, instance_shape, binary, options, separate_at, None)
+    }
+
+    /// Like [`Self::compile_for_key`]. `early` is a [`FieldSide`] made for
+    /// the same `data`, `instance_shape` and `options`, and is used only if
+    /// it was made for the cells and widths that `binary` binds.
+    #[cfg(feature = "std")]
+    pub(crate) fn compile_with_field(
+        data: &Assembled<Fp>,
+        instance_shape: InstanceShape,
+        binary: BinaryCircuit,
+        options: Option<crate::KeygenOptions>,
+        separate_at: Option<usize>,
+        early: Option<FieldSide>,
+    ) -> Result<Self, &'static str> {
         binary.check_alignment()?;
         // Check physical addresses before copy aliases can merge them. Layout
         // compilation checks the other direction, including any missing cells.
@@ -723,16 +738,84 @@ impl Relation {
                 }
             }
         }
-        let (mut layout, aliases) = Layout::compile(data, &instance_shape, &bound)?;
+        drop(bound);
+        let widths: Vec<_> = binary.bindings.iter().map(|b| (b.cell, b.bits)).collect();
+        let field = match early {
+            Some(field) if field.is_for(&widths) => field,
+            _ => FieldSide::compile(data, instance_shape, &widths, options)?,
+        };
+        let FieldSide {
+            compiler: mut c,
+            atoms,
+            active,
+            ..
+        } = field;
         let bindings = binary
             .bindings
             .iter()
-            .map(|binding| {
-                let atom = layout.resolve(&aliases, binding.cell)?;
-                layout.bound(atom, binding.bits)?;
-                Ok((binding.start, binding.bits, atom))
-            })
-            .collect::<Result<Vec<_>, &'static str>>()?;
+            .map(|binding| (binding.start, binding.bits, atoms[&binding.cell]))
+            .collect();
+        c.relation.binary = binary;
+        match separate_at.filter(|_| c.relation.binary.bits != 0) {
+            Some(rows) => c.bind_separated_binary(bindings, rows)?,
+            None => c.bind_binary(bindings)?,
+        }
+        c.check_step_order()?;
+        c.order_products();
+        #[cfg(feature = "std")]
+        if std::env::var_os("HALO2_FULL_BITZ_CENSUS").is_some() {
+            println!(
+                "layout active_rows={} materialized_fields={}",
+                active,
+                c.materialized.len(),
+            );
+        }
+        Self::finish_compile(c)
+    }
+}
+
+/// The part of a relation that the field circuit decides, together with the
+/// cells that the binary circuit binds and the width of each binding. It
+/// reads nothing else of the binary circuit, so it can be compiled while
+/// that circuit is built.
+#[cfg(feature = "std")]
+pub(crate) struct FieldSide {
+    compiler: Compiler,
+    // What each bound cell resolved to.
+    atoms: BTreeMap<CellAddress, Atom>,
+    // The bindings this was compiled for, in order of cell and width.
+    widths: Vec<(CellAddress, usize)>,
+    active: usize,
+}
+
+#[cfg(feature = "std")]
+impl FieldSide {
+    /// Whether this was compiled for bindings of exactly these cells and
+    /// widths, in any order.
+    fn is_for(&self, widths: &[(CellAddress, usize)]) -> bool {
+        let mut widths = widths.to_vec();
+        widths.sort_unstable();
+        widths == self.widths
+    }
+
+    /// Compile the field circuit for a binary circuit with a binding of each
+    /// of these cells and widths. The order of the bindings has no effect.
+    pub(crate) fn compile(
+        data: &Assembled<Fp>,
+        instance_shape: InstanceShape,
+        widths: &[(CellAddress, usize)],
+        options: Option<crate::KeygenOptions>,
+    ) -> Result<Self, &'static str> {
+        let bound = widths.iter().map(|&(cell, _)| cell).collect();
+        let (mut layout, aliases) = Layout::compile(data, &instance_shape, &bound)?;
+        // A binding only lowers the width of its cell, so the bindings can
+        // be applied in any order.
+        let mut atoms = BTreeMap::new();
+        for &(cell, bits) in widths {
+            let atom = layout.resolve(&aliases, cell)?;
+            layout.bound(atom, bits)?;
+            atoms.insert(cell, atom);
+        }
         #[cfg(debug_assertions)]
         let copy_checks = aliases.checks();
         drop(aliases);
@@ -741,7 +824,7 @@ impl Relation {
         let factored = tables.iter().any(Option::is_some);
         if let Some(options) = options {
             layout.eliminate_linear_advice(
-                bindings.iter().filter_map(|&(_, _, atom)| match atom {
+                atoms.values().filter_map(|&atom| match atom {
                     Atom::Cell(cell) => Some(cell),
                     Atom::Const(_) => None,
                 }),
@@ -763,7 +846,7 @@ impl Relation {
             product_degrees: Vec::new(),
             packed_public: layout.narrowed_public,
             widths: layout.widths,
-            relation: Self {
+            relation: Relation {
                 equations: Vec::new(),
                 products: Vec::new(),
                 terms: Vec::new(),
@@ -777,7 +860,8 @@ impl Relation {
                 public: Vec::new(),
                 bits: 0,
                 binary_start: 0,
-                binary,
+                // The caller puts the binary circuit here once it has one.
+                binary: BinaryCircuit::default(),
                 separated_binary: None,
                 instance_shape,
                 instance_columns: data.num_instance_columns(),
@@ -837,20 +921,20 @@ impl Relation {
             c.lookup(lookup, table)?;
         }
         c.bind_packed_public()?;
-        match separate_at.filter(|_| c.relation.binary.bits != 0) {
-            Some(rows) => c.bind_separated_binary(bindings, rows)?,
-            None => c.bind_binary(bindings)?,
-        }
-        c.check_step_order()?;
-        c.order_products();
-        #[cfg(feature = "std")]
-        if std::env::var_os("HALO2_FULL_BITZ_CENSUS").is_some() {
-            println!(
-                "layout active_rows={} materialized_fields={}",
-                layout.active,
-                c.materialized.len(),
-            );
-        }
+        let mut widths = widths.to_vec();
+        widths.sort_unstable();
+        Ok(Self {
+            compiler: c,
+            atoms,
+            widths,
+            active: layout.active,
+        })
+    }
+}
+
+impl Relation {
+    #[cfg(feature = "std")]
+    fn finish_compile(mut c: Compiler) -> Result<Self, &'static str> {
         c.relation.steps.shrink_to_fit();
         c.relation.witness_polys.shrink_to_fit();
         c.relation.witness_products.shrink_to_fit();
