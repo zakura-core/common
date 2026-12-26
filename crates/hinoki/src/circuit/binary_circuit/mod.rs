@@ -16,6 +16,7 @@ use super::layout::CellAddress;
 use crate::transcript::BufferedHasher;
 
 mod evaluation;
+pub(crate) use evaluation::Bits;
 // Only `std` builds hold circuits as blocks.
 #[cfg(feature = "std")]
 pub(crate) mod projection;
@@ -661,13 +662,23 @@ impl BinaryCircuit {
         Ok(self.evaluate_with_operands(values)?.0)
     }
 
-    /// Evaluate the gates, also returning the operands of the ordinary
-    /// products and then of the temporary ones. A plan orders each as its
-    /// sumcheck does, and the tables in construction order.
+    /// Evaluate the gates as [`Self::evaluate_packed`] does, with a `bool`
+    /// for each bit.
     pub(crate) fn evaluate_with_operands(
         &self,
         values: &[bool],
     ) -> Result<(Vec<bool>, Operands), &'static str> {
+        let (bits, operands) = self.evaluate_packed(values)?;
+        Ok((bits.unpack(self.bits), operands))
+    }
+
+    /// Evaluate the gates, also returning the operands of the ordinary
+    /// products and then of the temporary ones. A plan orders each as its
+    /// sumcheck does, and the tables in construction order.
+    pub(crate) fn evaluate_packed(
+        &self,
+        values: &[bool],
+    ) -> Result<(Bits, Operands), &'static str> {
         #[cfg(feature = "std")]
         if let Some(plan) = &self.projection {
             let mut bits = self.input_bits(values)?;
@@ -675,18 +686,21 @@ impl BinaryCircuit {
             return Ok((bits, operands));
         }
         let mut operands = Operands::default();
-        let bits = self.evaluate_recording_products(values, |pair| operands.push(pair))?;
+        let values = self.evaluate_recording_products(values, |pair| operands.push(pair))?;
+        let mut bits = Bits::new(values.len());
+        bits.load(0, &values);
         Ok((bits, operands))
     }
 
     /// The witness bits with only the inputs set.
-    fn input_bits(&self, values: &[bool]) -> Result<Vec<bool>, &'static str> {
+    #[cfg(feature = "std")]
+    fn input_bits(&self, values: &[bool]) -> Result<Bits, &'static str> {
         if values.len() != self.inputs.len() {
             return Err("binary input length mismatch");
         }
-        let mut bits = vec![false; self.bits];
+        let mut bits = Bits::new(self.bits);
         for (&slot, &value) in self.inputs.iter().zip(values) {
-            bits[slot as usize] = value;
+            bits.set(slot as usize, value);
         }
         Ok(bits)
     }

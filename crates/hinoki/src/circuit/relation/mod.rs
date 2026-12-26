@@ -36,6 +36,7 @@ type Var = u32;
 const WORD_BITS: usize = u64::BITS as usize;
 const XOR_TABLE_BITS: usize = 4;
 
+#[cfg(test)]
 fn word_from_bits(bits: &[bool]) -> u64 {
     debug_assert!(bits.len() <= WORD_BITS);
     let (bytes, tail) = bits.as_chunks::<8>();
@@ -840,17 +841,19 @@ impl Relation {
             return Err("wrong instance columns");
         }
         let mut packed = Packed::new(self.bits);
-        let (binary_bits, binary_operands) = self.binary.evaluate_with_operands(inputs)?;
+        let (binary_bits, binary_operands) = self.binary.evaluate_packed(inputs)?;
+        let binary_len = self.binary.bit_count();
         if let Some(placement) = &self.separated_binary {
-            placement.pack_witness(&binary_bits, &mut packed)?;
+            placement.pack_witness(&binary_bits, binary_len, &mut packed)?;
         } else {
-            for (i, word) in binary_bits.chunks(WORD_BITS).enumerate() {
+            for start in (0..binary_len).step_by(WORD_BITS) {
+                let width = (binary_len - start).min(WORD_BITS);
                 packed.write(
                     WordShape {
-                        bit: self.binary_start + i * WORD_BITS,
-                        width: word.len() as u8,
+                        bit: self.binary_start + start,
+                        width: width as u8,
                     },
-                    word_from_bits(word),
+                    binary_bits.window(start, width),
                 )?;
             }
         }
