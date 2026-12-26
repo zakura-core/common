@@ -1451,7 +1451,8 @@ impl RoundWeights {
             .enumerate()
             .map(|(block, (((a0, a1), b0), b1))| {
                 let start = block * size;
-                if crate::binary_field::opt_f_enabled() {
+                // The weighted kernel needs explicit low weights.
+                if self.scaled == 0 && binary_field::opt_f_enabled() {
                     let [e, q] = binary_field::gkr_fold_round_block(
                         &self.low,
                         a0,
