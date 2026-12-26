@@ -220,12 +220,17 @@ fn binary_circuit(hashes: &[CapturedHash]) -> Result<BinaryCircuit, String> {
 
 /// Compiles the statement under `profile`, without checking the pinned digest.
 fn compile(profile: OpeningProfile<'_>) -> Result<HinokiKey, String> {
-    super::keygen_options().compile(
+    let hashes = captured_hashes()?;
+    // Compile the field circuit for these bindings while the binary circuit
+    // is built.
+    let bindings: Vec<_> = hashes.iter().flat_map(CapturedHash::bindings).collect();
+    super::keygen_options().compile_with(
         ROW_LOG,
         &KeySwitchAuth::unknown(),
         TRANSCRIPT_DOMAIN,
         instance_shape(),
-        binary_circuit(&captured_hashes()?)?,
+        &bindings,
+        || binary_circuit(&hashes),
         profile,
     )
 }
