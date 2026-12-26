@@ -1,9 +1,12 @@
 //! Put the repeated, binary-only slots first. All remaining slots retain
 //! their relative order, including every arithmetic word-addition interval.
-use super::{F, Plan, ProductSum, Table, Template, Templates, Weights};
+use super::{Components, F, Plan, ProductSum, Table, Template, Templates, Weights};
 use crate::circuit::binary_circuit::{Bits, NO_ALIGNED_GROUP};
-use crate::multicore::prelude::*;
+use crate::multicore::{TheBestReduce, prelude::*};
 use std::ops::Range;
+
+const LANES_PER_BYTE: usize = u8::BITS as usize;
+const BYTE_PATTERNS: usize = 1 << LANES_PER_BYTE;
 
 struct Segment {
     source: Range<usize>,
@@ -189,69 +192,171 @@ pub(in crate::circuit::binary_circuit::projection) struct Shared {
 }
 
 impl Shared {
-    /// Add the weights of the grouped slots to the packed `columns`, where
-    /// `address` counts from the first of them.
-    pub(in crate::circuit::binary_circuit::projection) fn write(
+    /// Visit the extra slot contributions from other blocks.
+    pub(in crate::circuit::binary_circuit::projection) fn for_each_update(
         &self,
         plan: &Plan,
-        columns: &mut [Vec<F>],
-        address: impl Fn(usize) -> usize,
+        address: &impl Fn(usize) -> usize,
+        mut visit: impl FnMut(usize, F),
     ) {
-        match &self.templates {
-            Templates::Ordinary(t) => Self::write_templates(t, plan, columns, &address),
-            Templates::Layered(t) => Self::write_templates(t, plan, columns, &address),
-        }
         let layout = plan.alignment.as_ref().unwrap();
         for (id, updates) in &self.updates {
             let first = address(plan.blocks[*id].slots.start);
             let stride = layout.positions[*id].width;
             for &(register, weight) in updates {
-                let at = first + (register - 1) * stride;
-                let rows = columns[0].len();
-                columns[at / rows][at % rows] += weight;
+                visit(first + (register - 1) * stride, weight);
             }
         }
     }
 
-    /// Add the weights that all lanes of a group take from its template.
-    /// Consecutive addresses are the lanes of one slot, and a column starts
-    /// at a first lane, so each column fills its part of a group in order.
-    fn write_templates<const N: usize>(
+    /// Prepare a column writer with the low row coordinates already folded
+    /// into the shared lane scales.
+    pub(in crate::circuit::binary_circuit::projection) fn with_column_writer<T>(
+        &self,
+        plan: &Plan,
+        low: &[F],
+        address: &impl Fn(usize) -> usize,
+        use_writer: impl FnOnce(&(dyn Fn(usize, &mut [F]) + Sync)) -> T,
+    ) -> T {
+        match &self.templates {
+            Templates::Ordinary(t) => Self::with_template_writer(t, plan, low, address, use_writer),
+            Templates::Layered(t) => Self::with_template_writer(t, plan, low, address, use_writer),
+        }
+    }
+
+    fn with_template_writer<const N: usize, T>(
         templates: &[Template<N>],
         plan: &Plan,
-        columns: &mut [Vec<F>],
+        low: &[F],
         address: &impl Fn(usize) -> usize,
-    ) {
+        use_writer: impl FnOnce(&(dyn Fn(usize, &mut [F]) + Sync)) -> T,
+    ) -> T {
         let layout = plan.alignment.as_ref().unwrap();
         let groups: Vec<_> = layout
             .groups
             .iter()
             .zip(templates)
-            .map(|(&id, t)| {
+            .map(|(&id, template)| {
                 let slots = &plan.blocks[id].slots;
-                let start = address(slots.start);
-                (start..start + slots.len() * t.scales.len(), t)
+                let start = address(slots.start) / low.len();
+                assert!(template.scales.len().is_multiple_of(low.len()));
+                let scales: Vec<_> = template
+                    .scales
+                    .chunks_exact(low.len())
+                    .map(|lanes| {
+                        let mut sums: [ProductSum; N] =
+                            std::array::from_fn(|_| ProductSum::default());
+                        for (lane, &weight) in lanes.iter().zip(low) {
+                            for (sum, &coordinate) in sums.iter_mut().zip(lane) {
+                                sum.add(coordinate, weight);
+                            }
+                        }
+                        sums.map(ProductSum::sum)
+                    })
+                    .collect();
+                (start..start + slots.len() * scales.len(), template, scales)
             })
             .collect();
-        let columns: Vec<_> = columns.iter_mut().enumerate().collect();
-        columns.into_par_iter().for_each(|(i, column)| {
-            let first = i * column.len();
-            for (group, t) in &groups {
+        use_writer(&|index, column| {
+            let first = index * column.len();
+            for (group, template, scales) in &groups {
                 let start = group.start.max(first);
                 let end = group.end.min(first + column.len());
                 if start >= end {
                     continue;
                 }
-                let width = t.scales.len();
+                let width = scales.len();
                 let lanes = column[start - first..end - first].chunks_mut(width);
                 let slot = 1 + (start - group.start) / width;
-                for (lanes, terms) in lanes.zip(&t.components[slot..]) {
-                    for (weight, scales) in lanes.iter_mut().zip(&t.scales) {
-                        *weight += terms.scaled(scales);
+                for (lanes, terms) in lanes.zip(&template.components[slot..]) {
+                    for (weight, scales) in lanes.iter_mut().zip(scales.iter()) {
+                        *weight = terms.scaled(scales);
                     }
                 }
             }
-        });
+        })
+    }
+
+    /// Accumulate the shared slot components by witness-byte pattern before
+    /// multiplying them by their lane scales.
+    pub(in crate::circuit::binary_circuit::projection) fn byte_patterns(
+        &self,
+        plan: &Plan,
+        address: &impl Fn(usize) -> usize,
+        witness: &(impl Fn(usize) -> u8 + Sync),
+    ) -> Vec<[F; LANES_PER_BYTE]> {
+        match &self.templates {
+            Templates::Ordinary(t) => Self::template_patterns(t, plan, address, witness),
+            Templates::Layered(t) => Self::template_patterns(t, plan, address, witness),
+        }
+    }
+
+    fn template_patterns<const N: usize>(
+        templates: &[Template<N>],
+        plan: &Plan,
+        address: &impl Fn(usize) -> usize,
+        witness: &(impl Fn(usize) -> u8 + Sync),
+    ) -> Vec<[F; LANES_PER_BYTE]> {
+        const SLOTS_PER_TASK: usize = 1 << 14;
+        let layout = plan.alignment.as_ref().unwrap();
+        let tasks: Vec<_> = layout
+            .groups
+            .iter()
+            .zip(templates)
+            .flat_map(|(&id, template)| {
+                let slots = &plan.blocks[id].slots;
+                let first = address(slots.start) / LANES_PER_BYTE;
+                let bytes = template.scales.len() / LANES_PER_BYTE;
+                template.components[1..1 + slots.len()]
+                    .chunks(SLOTS_PER_TASK)
+                    .enumerate()
+                    .map(move |(task, components)| {
+                        (
+                            first + task * SLOTS_PER_TASK * bytes,
+                            &template.scales,
+                            components,
+                        )
+                    })
+            })
+            .collect();
+
+        tasks
+            .into_par_iter()
+            .map(|(first, scales, components)| {
+                let bytes = scales.len() / LANES_PER_BYTE;
+                let mut buckets = vec![[Components([F::ZERO; N]); BYTE_PATTERNS]; bytes];
+                for (slot, &component) in components.iter().enumerate() {
+                    let start = first + slot * bytes;
+                    for (i, bucket) in buckets.iter_mut().enumerate() {
+                        bucket[usize::from(witness(start + i))] += component;
+                    }
+                }
+                let mut patterns = vec![[F::ZERO; LANES_PER_BYTE]; BYTE_PATTERNS];
+                for (bucket, lanes) in buckets
+                    .into_iter()
+                    .zip(scales.as_chunks::<LANES_PER_BYTE>().0)
+                {
+                    for (out, sum) in patterns.iter_mut().zip(bucket) {
+                        if sum.0 != [F::ZERO; N] {
+                            for (out, scale) in out.iter_mut().zip(lanes) {
+                                *out += sum.scaled(scale);
+                            }
+                        }
+                    }
+                }
+                patterns
+            })
+            .the_best_reduce(
+                || vec![[F::ZERO; LANES_PER_BYTE]; BYTE_PATTERNS],
+                |mut a, b| {
+                    for (out, row) in a.iter_mut().zip(b) {
+                        for (out, weight) in out.iter_mut().zip(row) {
+                            *out += weight;
+                        }
+                    }
+                    a
+                },
+            )
     }
 
     // Packed address = base + width * local_slot + lane. The low row

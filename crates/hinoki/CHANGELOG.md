@@ -10,6 +10,12 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+### Changed
+
+- Reduced proving time and peak heap usage for circuits with a prepared
+  binary projection by folding the first three ring-switch rounds before
+  materializing the binary weight columns.
+
 ## [0.2.1] - 2026-12-25
 
 ### Changed

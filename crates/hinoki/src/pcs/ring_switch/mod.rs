@@ -10,6 +10,8 @@ use super::{
     BinaryMasks, BitLinearMap, Exchange, F, PACKING_LOG, Packed, Shape, SumClaimGf,
 };
 use crate::multicore::{TheBestReduce, prelude::*};
+#[cfg(feature = "std")]
+use crate::proof::reductions::binary_sumcheck::BinaryWeights;
 
 pub(super) use self::trace_packing::MASK_WORDS;
 
@@ -107,64 +109,115 @@ fn bit_sumcheck(
     witness: Option<&Packed>,
     masks: Option<&[F]>,
 ) -> Option<Terminal> {
-    if witness.is_none() {
+    let Some(witness) = witness else {
         return verify_bit_sumcheck(exchange, shape, claim);
-    }
+    };
     if crate::lowmem::active() {
-        return bit_sumcheck_lowmem(exchange, shape, claim, witness?, masks);
+        return bit_sumcheck_lowmem(exchange, shape, claim, witness, masks);
     }
     bit_sumcheck_dense(exchange, shape, claim, witness, masks)
 }
 
-/// [`bit_sumcheck`]'s prover with row tables of the full height.
+/// Prove the row rounds, materializing prepared binary columns after
+/// the packed rounds.
 // Not inlined, so a device's small stack does not hold this frame during deeper calls.
 #[inline(never)]
 fn bit_sumcheck_dense(
     exchange: &mut Exchange<'_>,
     shape: Shape,
     claim: SumClaimGf<'_>,
-    witness: Option<&Packed>,
+    witness: &Packed,
     masks: Option<&[F]>,
 ) -> Option<Terminal> {
     let SumClaimGf {
-        terms, mut target, ..
+        terms,
+        binary,
+        mut target,
+        ..
     } = claim;
-    let (mut rows, columns): (Vec<_>, Vec<_>) = terms.into_iter().unzip();
-    let mut combined = witness.map(|witness| {
-        columns
-            .iter()
-            .map(|weights| RowWitness::new(shape, weights, witness))
-            .collect::<Vec<_>>()
-    });
+    #[cfg(not(feature = "std"))]
+    let _ = binary;
+    #[cfg(feature = "std")]
+    let mut prepared = if let Some(binary) = binary {
+        let (scale, patterns) = projected_patterns(&binary, shape, witness)?;
+        Some((binary, scale, patterns))
+    } else {
+        None
+    };
+    #[allow(unused_mut)]
+    let (mut rows, mut columns): (Vec<_>, Vec<_>) = terms.into_iter().unzip();
+    let mut combined: Vec<_> = columns
+        .iter()
+        .map(|weights| RowWitness::new(shape, weights, witness))
+        .collect();
     let mut point = Vec::with_capacity(shape.log_bits());
     let mut packed = None;
-    while rows[0].len() > 1 {
-        let coefficients = combined.as_ref().map(|tables| {
-            tables
-                .iter()
-                .zip(&rows)
-                .map(|(table, weights)| match &packed {
-                    Some(lookup) => table.packed_round(weights, point.len(), lookup),
-                    None => table.round(weights),
-                })
-                .fold([F::ZERO; 2], sum_pair)
-        });
-        let challenge = message_round(exchange, coefficients, masks, point.len(), &mut target)?;
+    while point.len() < shape.log_rows() {
+        let coefficients = combined
+            .iter()
+            .zip(&rows)
+            .map(|(table, weights)| match &packed {
+                Some(lookup) => table.packed_round(weights, point.len(), lookup),
+                None => table.round(weights),
+            })
+            .fold([F::ZERO; 2], sum_pair);
+        #[cfg(feature = "std")]
+        let coefficients = if let Some((_, scale, patterns)) = &prepared {
+            let projected = pattern_round(patterns, &point).map(|c| c * *scale);
+            sum_pair(coefficients, projected)
+        } else {
+            coefficients
+        };
+        let challenge = message_round(
+            exchange,
+            Some(coefficients),
+            masks,
+            point.len(),
+            &mut target,
+        )?;
         point.push(challenge);
         for weights in &mut rows {
             bind(weights, challenge);
         }
-        if let Some(tables) = &mut combined {
-            packed = (point.len() <= PACKED_ROW_ROUNDS)
-                .then(|| BitLinearMap::new(&equality_table(&point)).0.remove(0));
-            for table in tables {
-                table.advance(
-                    challenge,
-                    packed.as_ref().filter(|_| point.len() == PACKED_ROW_ROUNDS),
-                );
-            }
-            if point.len() == PACKED_ROW_ROUNDS {
-                packed = None;
+        packed = (point.len() <= PACKED_ROW_ROUNDS)
+            .then(|| BitLinearMap::new(&equality_table(&point)).0.remove(0));
+        for table in &mut combined {
+            table.advance(
+                challenge,
+                packed.as_ref().filter(|_| point.len() == PACKED_ROW_ROUNDS),
+            );
+        }
+        if point.len() == PACKED_ROW_ROUNDS {
+            packed = None;
+        }
+        #[cfg(feature = "std")]
+        if point.len() == PACKED_ROW_ROUNDS
+            && let Some((binary, _, _)) = prepared.take()
+        {
+            let low = equality_table(&point);
+            let lookup = BitLinearMap::new(&low).0.remove(0);
+            let folded = binary.with_columns(shape, &low, |range, scale, write| {
+                let lookup = lookup.map(|value| value * scale);
+                range
+                    .into_par_iter()
+                    .map(|column| {
+                        let mut row_weights = vec![F::ZERO; shape.rows() / low.len()];
+                        write(column, &mut row_weights);
+                        let mut columns = vec![F::ZERO; shape.columns()];
+                        columns[column] = scale;
+                        let values = column_words(shape, witness, column)
+                            .iter()
+                            .flat_map(|word| word.to_le_bytes())
+                            .map(|byte| lookup[usize::from(byte)])
+                            .collect();
+                        (row_weights, columns, RowWitness::Dense(values))
+                    })
+                    .collect::<Vec<_>>()
+            })?;
+            for (row_weights, column_weights, values) in folded {
+                rows.push(row_weights);
+                columns.push(column_weights);
+                combined.push(values);
             }
         }
     }
@@ -175,21 +228,121 @@ fn bit_sumcheck_dense(
             *weight += column * bound[0];
         }
     }
-    let mut columns = witness.map(|witness| folded_rows(shape, &point, witness));
+    let mut columns = folded_rows(shape, &point, witness);
     while weights.len() > 1 {
-        let coefficients = columns.as_ref().map(|table| round(table, &weights));
-        let challenge = message_round(exchange, coefficients, masks, point.len(), &mut target)?;
+        let coefficients = round(&columns, &weights);
+        let challenge = message_round(
+            exchange,
+            Some(coefficients),
+            masks,
+            point.len(),
+            &mut target,
+        )?;
         point.push(challenge);
         bind(&mut weights, challenge);
-        if let Some(table) = &mut columns {
-            bind(table, challenge);
-        }
+        bind(&mut columns, challenge);
     }
     Some(Terminal {
         point,
         target,
         weight: weights[0],
     })
+}
+
+#[cfg(feature = "std")]
+const PACKED_ROW_BLOCK: usize = 1 << PACKED_ROW_ROUNDS;
+#[cfg(feature = "std")]
+const BYTE_PATTERNS: usize = 1 << u8::BITS;
+#[cfg(feature = "std")]
+const _: () = assert!(PACKED_ROW_BLOCK == u8::BITS as usize);
+
+#[cfg(feature = "std")]
+fn column_words(shape: Shape, witness: &Packed, column: usize) -> &[u64] {
+    let words = shape.rows() / 64;
+    &witness.words[column * words..(column + 1) * words]
+}
+
+#[cfg(feature = "std")]
+fn projected_patterns(
+    binary: &BinaryWeights<'_>,
+    shape: Shape,
+    witness: &Packed,
+) -> Option<(F, Vec<[F; PACKED_ROW_BLOCK]>)> {
+    const COLUMNS_PER_TASK: usize = 4;
+    binary.with_columns(shape, &[F::ONE], |range, scale, write| {
+        let mut patterns = (0..range.len().div_ceil(COLUMNS_PER_TASK))
+            .into_par_iter()
+            .map(|block| {
+                let first = range.start + block * COLUMNS_PER_TASK;
+                let mut patterns = vec![[F::ZERO; PACKED_ROW_BLOCK]; BYTE_PATTERNS];
+                let mut weights = vec![F::ZERO; shape.rows()];
+                for column in first..(first + COLUMNS_PER_TASK).min(range.end) {
+                    write(column, &mut weights);
+                    let bytes = column_words(shape, witness, column)
+                        .iter()
+                        .flat_map(|word| word.to_le_bytes());
+                    for (bits, weights) in bytes.zip(weights.as_chunks::<PACKED_ROW_BLOCK>().0) {
+                        let sums = &mut patterns[usize::from(bits)];
+                        for (sum, &weight) in sums.iter_mut().zip(weights) {
+                            *sum += weight;
+                        }
+                    }
+                }
+                patterns
+            })
+            .the_best_reduce(
+                || vec![[F::ZERO; PACKED_ROW_BLOCK]; BYTE_PATTERNS],
+                |mut a, b| {
+                    for (out, pattern) in a.iter_mut().zip(b) {
+                        for (sum, weight) in out.iter_mut().zip(pattern) {
+                            *sum += weight;
+                        }
+                    }
+                    a
+                },
+            );
+        if let Some(shared) = binary.shared_patterns(&|byte| {
+            let bytes_per_word = size_of::<u64>();
+            let word = witness.words[byte / bytes_per_word];
+            (word >> (u8::BITS as usize * (byte % bytes_per_word))) as u8
+        }) {
+            for (out, row) in patterns.iter_mut().zip(shared) {
+                for (out, weight) in out.iter_mut().zip(row) {
+                    *out += weight;
+                }
+            }
+        }
+        let mut sums = vec![[F::ZERO; PACKED_ROW_BLOCK]; PACKED_ROW_BLOCK];
+        for (bits, weights) in patterns.into_iter().enumerate() {
+            for bit in set_bits(bits as u128) {
+                for (sum, weight) in sums[bit].iter_mut().zip(weights) {
+                    *sum += weight;
+                }
+            }
+        }
+        (scale, sums)
+    })
+}
+
+#[cfg(feature = "std")]
+fn pattern_round(sums: &[[F; PACKED_ROW_BLOCK]], point: &[F]) -> [F; 2] {
+    let eq = equality_table(point);
+    let stride = eq.len();
+    let mut endpoint = F::ZERO;
+    let mut quadratic = F::ZERO;
+    for (bit, weights) in sums.iter().enumerate() {
+        for (lane, &weight) in weights.iter().enumerate() {
+            if bit / (2 * stride) != lane / (2 * stride) {
+                continue;
+            }
+            let term = eq[bit % stride] * eq[lane % stride] * weight;
+            quadratic += term;
+            if (bit | lane) & stride == 0 {
+                endpoint += term;
+            }
+        }
+    }
+    [endpoint, quadratic]
 }
 
 /// Rounds proved from accumulated witness patterns before folding the weights.
