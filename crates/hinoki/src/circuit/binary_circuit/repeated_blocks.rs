@@ -67,8 +67,9 @@ impl BinaryCircuitBuilder {
     /// time, and so are its digest and proofs.
     ///
     /// `body` runs every time if there were gates or inputs since the last
-    /// boundary, while the builder has word additions left to spend, or if
-    /// the block adds inputs, bindings or word additions.
+    /// boundary, or while the builder has word additions left to spend. It
+    /// also does if it adds inputs, bindings or word additions, commits a
+    /// word operand, adds no gate, or ends a block itself.
     ///
     /// # Errors
     ///
@@ -100,10 +101,15 @@ impl BinaryCircuitBuilder {
 
         let outside = |builder: &Self| {
             let circuit = &builder.circuit;
-            let additions = circuit.additions.len();
-            [circuit.inputs.len(), circuit.bindings.len(), additions]
+            [
+                circuit.inputs.len(),
+                circuit.bindings.len(),
+                circuit.additions.len(),
+                builder.word_operand_uses,
+            ]
         };
         let before = outside(self);
+        let block = self.blocks.blocks().len();
         let nested = core::mem::take(&mut self.nested);
         let result = body(self, parameters, inputs, outputs);
         let block_nested = self.nested;
@@ -111,7 +117,7 @@ impl BinaryCircuitBuilder {
         result?;
         self.projection_boundary();
         if outside(self) == before
-            && let Some(template) = self.template(start, &used, outputs, block_nested)
+            && let Some(template) = self.template(block, start, &used, outputs, block_nested)
         {
             self.templates.insert(key, Arc::new(template));
         }
@@ -155,10 +161,12 @@ impl BinaryCircuitBuilder {
         (key, used)
     }
 
-    /// Describe the block that was just built from `start`. `None` if there
-    /// is no block, or if it reads a wire that is not one of its inputs.
+    /// Describe the `block` that was just built from `start`. `None` if it is
+    /// not a single block with a gate, or if it reads a wire that is not one
+    /// of its inputs.
     fn template(
         &self,
+        block: usize,
         start: Boundary,
         inputs: &Inputs,
         outputs: &[BinaryWire],
@@ -166,8 +174,7 @@ impl BinaryCircuitBuilder {
     ) -> Option<Template> {
         let end = self.blocks.end;
         let blocks = self.blocks.blocks();
-        let block = blocks.len().checked_sub(1)?;
-        if end == start || blocks[block].slots.start != start.bits {
+        if blocks.len() != block + 1 || blocks[block].slots.is_empty() {
             return None;
         }
         let places: HashMap<_, _, FormBuild> = inputs
@@ -345,6 +352,12 @@ mod tests {
         (g.build().unwrap(), templates)
     }
 
+    fn digest(circuit: &BinaryCircuit) -> blake2s_simd::Hash {
+        let mut hash = blake2s_simd::State::new();
+        circuit.absorb(&mut hash);
+        hash.finalize()
+    }
+
     #[test]
     fn copied_blocks_give_the_circuit_that_building_them_gives() {
         let (built, _) = chain(false);
@@ -355,11 +368,6 @@ mod tests {
                 1, 1, 2, 3, 3, 4, 5, 5, 6, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 12
             ]
         );
-        let digest = |circuit: &BinaryCircuit| {
-            let mut hash = blake2s_simd::State::new();
-            circuit.absorb(&mut hash);
-            hash.finalize()
-        };
         assert_eq!(digest(&copied), digest(&built));
         for seed in [0u32, 0x00ff_ffff, 0x005a_c3e1, 0x0093_7b2d] {
             let inputs: Vec<_> = (0..3 * WIDTH).map(|i| seed >> i & 1 != 0).collect();
@@ -381,5 +389,89 @@ mod tests {
                 .unwrap();
         }
         assert!(g.templates.is_empty());
+    }
+
+    /// Commit the XOR of two inputs as a word operand, then use it.
+    fn operand(
+        circuit: &mut BinaryCircuitBuilder,
+        _: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        let [a, b, c] = [0, 1, 2].map(|i| &inputs[0][i]);
+        let sum = circuit.commit_word_operand(circuit.xor(a, b)?)?;
+        outputs[0] = circuit.assign(circuit.xor(&sum, c)?, None)?;
+        Ok(())
+    }
+
+    /// Two blocks, the first without a gate.
+    fn split(
+        circuit: &mut BinaryCircuitBuilder,
+        _: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        let [a, b] = [0, 1].map(|i| &inputs[0][i]);
+        outputs[0] = circuit.derive(circuit.xor(a, b)?)?;
+        circuit.projection_boundary();
+        outputs[1] = circuit.and(a, b)?;
+        Ok(())
+    }
+
+    /// A block without a gate.
+    fn derivation(
+        circuit: &mut BinaryCircuitBuilder,
+        _: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        outputs[0] = circuit.derive(circuit.xor(&inputs[0][0], &inputs[0][1])?)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_block_that_cannot_be_copied_is_built_every_time() {
+        for body in [operand as BlockBody, split] {
+            let [built, copied] = [false, true].map(|copy| {
+                let mut g = BinaryCircuitBuilder::new();
+                let [x, y, z] = core::array::from_fn(|_| g.input().unwrap());
+                let sum = g.commit_word_operand(g.xor(&x, &y).unwrap()).unwrap();
+                g.projection_boundary();
+                let mut all = Vec::new();
+                for last in [sum, z] {
+                    let inputs = [x.clone(), y.clone(), last];
+                    let mut outputs = [BinaryWire::default(), BinaryWire::default()];
+                    if copy {
+                        g.repeated_block(&[], &[&inputs], &mut outputs, body)
+                            .unwrap();
+                    } else {
+                        body(&mut g, &[], &[&inputs], &mut outputs).unwrap();
+                        g.projection_boundary();
+                    }
+                    all.extend(outputs);
+                }
+                for wire in all {
+                    g.assign(wire, None).unwrap();
+                }
+                digest(&g.build().unwrap())
+            });
+            assert_eq!(copied, built);
+        }
+    }
+
+    #[test]
+    fn a_block_without_gates_leaves_a_temporary_product_open() {
+        let mut g = BinaryCircuitBuilder::new();
+        let x: Vec<_> = (0..2).map(|_| g.input().unwrap()).collect();
+        g.projection_boundary();
+        let mut outputs = [BinaryWire::default()];
+        g.repeated_block(&[], &[&x], &mut outputs, derivation)
+            .unwrap();
+        g.transient(x[0].clone(), [x[0].clone(), x[1].clone()])
+            .unwrap();
+        g.projection_boundary();
+        g.repeated_block(&[], &[&x], &mut outputs, derivation)
+            .unwrap();
+        assert!(g.build().is_err());
     }
 }

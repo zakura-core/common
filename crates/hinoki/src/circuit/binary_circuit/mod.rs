@@ -1221,6 +1221,8 @@ pub struct BinaryCircuitBuilder {
     fold_constants: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
+    // How often `word_operands` was read.
+    word_operand_uses: usize,
 }
 
 #[cfg(feature = "std")]
