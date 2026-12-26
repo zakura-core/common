@@ -1,0 +1,16 @@
+seed=7 q=rnd gamma0=0 bool=-1 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=98690 x1=738
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ SIGMA (|Sigma|=2022, nk=120, not a transversal): rank(view)=1126  rank(view+24 lanes)=1149
+ UCOORD (all 32256 coordinates of U): rank(view)=1126  rank(view+24 lanes)=1149
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+seed=8 q=rnd gamma0=rnd bool=-1 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=46313 x1=0
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=0   (total with both 1142)
+ MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=0
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 101
+seed=9 q=rnd gamma0=0 bool=-1 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=127102 x1=58682
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ SIGMA (|Sigma|=1938, nk=108, not a transversal): rank(view)=1126  rank(view+24 lanes)=1149
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 105

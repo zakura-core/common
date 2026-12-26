@@ -1,0 +1,35 @@
+# args: mode=r3-eval seed=1 trials=400
+eval: coefficient indices < 2^11, points F::from_bits(p), p < 2^17, 400 trials per family
+E0 vanishing rule X_j(p)=0 <=> p < 2^msb(j): exhaustive p<512, j<512: violations 0
+E0b X_j(p) depends only on p >> tz(j): violations 0/400
+E1 prefix [0,n), n<=48, points random: singular 0/400 (prediction 0)
+E1 prefix [0,n), n<=48, points low [0,2k): singular 0/400 (prediction 0)
+E1 prefix [0,n), n<=48, points low [0,k): singular 0/400 (prediction 0)
+E1 prefix [0,n), n<=48, points one coset p>>6 fixed: singular 0/400 (prediction 0)
+E1 prefix [0,n), n<=48, points pairs p, p^1: singular 0/400 (prediction 0)
+E2 shifted window k0+[0,n), points random: singular 13/400; rank != #{p >= 2^msb(k0)}: 0/400 (prediction 0)
+E2 shifted window k0+[0,n), points low [0,2k): singular 400/400; rank != #{p >= 2^msb(k0)}: 0/400 (prediction 0)
+E2 shifted window k0+[0,n), points low [0,k): singular 400/400; rank != #{p >= 2^msb(k0)}: 0/400 (prediction 0)
+E2 shifted window k0+[0,n), points one coset p>>6 fixed: singular 1/400; rank != #{p >= 2^msb(k0)}: 0/400 (prediction 0)
+E2 shifted window k0+[0,n), points pairs p, p^1: singular 9/400; rank != #{p >= 2^msb(k0)}: 0/400 (prediction 0)
+E3 stride o+2^c[0,n), points random: singular 3/400; rank != #classes(p>>c | X_o(p)!=0): 0/400 (prediction 0)
+E3 stride o+2^c[0,n), points low [0,2k): singular 393/400; rank != #classes(p>>c | X_o(p)!=0): 0/400 (prediction 0)
+E3 stride o+2^c[0,n), points low [0,k): singular 396/400; rank != #classes(p>>c | X_o(p)!=0): 0/400 (prediction 0)
+E3 stride o+2^c[0,n), points one coset p>>6 fixed: singular 338/400; rank != #classes(p>>c | X_o(p)!=0): 0/400 (prediction 0)
+E3 stride o+2^c[0,n), points pairs p, p^1: singular 384/400; rank != #classes(p>>c | X_o(p)!=0): 0/400 (prediction 0)
+E4 points = index set (random J, points p = j for j in J): singular 0/400
+E5 random J (any indices < 2^11), points random: rank defect -> count {0: 395, 1: 5}; rank != term rank of the zero staircase: 0/400
+E5 random J (any indices < 2^11), points low [0,2k): rank defect -> count {1: 13, 2: 8, 3: 15, 4: 8, 5: 9, 6: 9, 7: 10, 8: 11, 9: 9, 10: 11, 11: 13, 12: 9, 13: 13, 14: 10, 15: 11, 16: 16, 17: 11, 18: 10, 19: 10, 20: 11, 21: 9, 22: 11, 23: 15, 24: 8, 25: 10, 26: 13, 27: 14, 28: 9, 29: 8, 30: 19, 31: 7, 32: 12, 33: 9, 34: 6, 35: 6, 36: 11, 37: 8, 38: 3, 39: 5}; rank != term rank of the zero staircase: 2/400
+E5 random J (any indices < 2^11), points low [0,k): rank defect -> count {1: 7, 2: 20, 3: 11, 4: 12, 5: 4, 6: 16, 7: 8, 8: 7, 9: 6, 10: 14, 11: 8, 12: 8, 13: 13, 14: 13, 15: 6, 16: 11, 17: 12, 18: 10, 19: 11, 20: 6, 21: 8, 22: 13, 23: 9, 24: 12, 25: 5, 26: 10, 27: 14, 28: 11, 29: 5, 30: 10, 31: 16, 32: 12, 33: 7, 34: 8, 35: 16, 36: 10, 37: 10, 38: 12, 39: 5, 40: 4}; rank != term rank of the zero staircase: 1/400
+E5 random J (any indices < 2^11), points one coset p>>6 fixed: rank defect -> count {0: 92, 1: 48, 2: 54, 3: 30, 4: 34, 5: 28, 6: 17, 7: 27, 8: 22, 9: 17, 10: 9, 11: 16, 12: 5, 14: 1}; rank != term rank of the zero staircase: 306/400
+E5 random J (any indices < 2^11), points pairs p, p^1: rank defect -> count {0: 120, 1: 126, 2: 66, 3: 37, 4: 25, 5: 14, 6: 8, 7: 4}; rank != term rank of the zero staircase: 280/400
+E5b random J, random points p >= 2^11 (no zero entries): rank defect -> count {0: 400}
+E5c random J, points with pairwise distinct p >> 11: rank defect -> count {0: 400}
+E6 exhaustive 2x2 (indices < 16, points < 32): 15147 singular of 59520; rule (a zero line, or equal classes p>>c with c = tz of the indices after removing common bits) predicts 15147; singular and predicted 15147
+E8 classes p1 < 64 with X_(8k)(8 p1) = X_k(p1) for all k < 64: [0, 1] (S_(3+i)(8 p1) = S_i(p1) only there)
+E9 J = [0,16) + [20,32), 28 random points below 32: singular 338/400; differs from the rule 'singular iff some point of [4,16) is missing': 0/400
+E7 J = [0,16) + [20,20+n) (pad blocks plus occupied blocks, level-1 lane), points random: rank defect -> count {0: 400}
+E7 J = [0,16) + [20,20+n) (pad blocks plus occupied blocks, level-1 lane), points low [0,2k): rank defect -> count {0: 400}
+E7 J = [0,16) + [20,20+n) (pad blocks plus occupied blocks, level-1 lane), points low [0,k): rank defect -> count {0: 374, 1: 26}
+E7 J = [0,16) + [20,20+n) (pad blocks plus occupied blocks, level-1 lane), points one coset p>>6 fixed: rank defect -> count {0: 400}
+E7 J = [0,16) + [20,20+n) (pad blocks plus occupied blocks, level-1 lane), points pairs p, p^1: rank defect -> count {0: 400}

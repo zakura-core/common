@@ -33,7 +33,7 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
   toolchain from `github.com` / `releases.lean-lang.org`). In the environment where this was
   written the cache host was blocked by the proxy, so Mathlib was compiled from source
   (18,445 targets, several hours on 4 cores). With the cache the whole build takes minutes; the
-  eight `HinokiZK` modules themselves compile in well under a minute.
+  nine `HinokiZK` modules themselves compile in well under a minute.
 - Never run `lake update`: it would move the pinned Mathlib revision.
 - Expected output: `Build completed successfully`, with `info:` lines from the `#print axioms`
   commands at the end of each file, all showing exactly `[propext, Classical.choice, Quot.sound]`.
@@ -41,7 +41,7 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
   Lean warnings about the proofs.
 - Check for forbidden constructs:
   `grep -nw 'sorry\|admit\|axiom\|native_decide\|unsafe\|opaque' HinokiZK/*.lean` matches only the
-  six header comments that say "no `sorry`". (`-w` matches whole words, so the `#print axioms` lines
+  seven header comments that say "no `sorry`". (`-w` matches whole words, so the `#print axioms` lines
   do not match.) An independent audit also ran `Lean.collectAxioms` on every constant in the
   `HinokiZK` namespace: all depend only on `propext`, `Classical.choice`, `Quot.sound`.
 
@@ -55,6 +55,7 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
 | `HinokiZK/PositionBound.lean` | position-bound leaf hiding | L5 variant (Zook Lemma B.2) |
 | `HinokiZK/RandomPoly.lean` | polynomial with dedicated random coefficients | L10, single lane |
 | `HinokiZK/RankGeneric.lean` | Schwartz-Zippel for rank drops | L8, abstract core |
+| `HinokiZK/GenericRank.lean` | generic rank in the mixer scales: transversal lower bound, degree-1 Schwartz-Zippel on a grid, specialisation | `notes/beta-research.md`: Theorem R, and step (ii) of Theorem T (abstract cores) |
 | `HinokiZK/Main.lean` | composition: the leaf-hiding hop under the row condition | section 3 / hop G2 -> G3 of section 4 |
 | `HinokiZK/Numbers.lean` | arithmetic of the Recovery instantiation | section 3, 5.3, 5.6 |
 | `experiments/rank/` | Rust rank harness (not Lean; see its own README) | C1 (computed evidence) |
@@ -109,6 +110,32 @@ theory is used.
 | `card_eval_eq_zero_le` | Schwartz-Zippel in counting form | L8 |
 | `card_det_eval_eq_zero_le`, `card_rank_lt_le`, `card_rank_ge_ge` | one certificate point implies rank `>= r` for all but a `(sum deg)/\|F\|` fraction of challenges | L8 |
 
+### GenericRank.lean (abstract cores of Theorems R and T of `notes/beta-research.md`)
+
+Model: `σ` = mixed positions (one scale variable each), `n` = pads, `π : σ → n` the pad selection,
+`padMatrix ΦP ΦM π i j = C (ΦP i j) + Sum_{p : π p = j} X p * C (ΦM i p)` for scale-free
+functionals with pad part `ΦP` and mixed part `ΦM`. `genericRank M` is the rank over the fraction
+field of `MvPolynomial σ F`. `S` is any finite subset of the field (`F`, or `F \ {0}` for scales).
+
+| Lean theorem | Statement in words | Written lemma |
+|---|---|---|
+| `det_add_smul_columns` | `det [A_j + u_j B_j] = Sum_T (Prod_{j in T} u_j) det [B_j (j in T), A_j (else)]` | Theorem T (ii), multilinearity |
+| `coeff_det_optionX`, `det_optionX_ne_zero` | with distinct variables on the chosen columns, the multilinear coefficient of the determinant is the determinant on the chosen coordinates | Theorem T (ii), coefficient extraction |
+| `transversal_minor_ne_zero`, `transversal_le_genericRank` | a partial transversal of the pad clusters on which the scale-free matrix is nonsingular gives a nonzero polynomial minor of `padMatrix`, so `a_gen >= k` | Theorem T (ii) = Lemma L |
+| `exists_minor_ne_zero`, `le_rank_of_minor_ne_zero` | over a field, rank `>= r` iff some `r x r` minor is nonzero | used in Theorem R |
+| `rank_map_eval_le_genericRank` | specialisation never increases rank | Theorem R, first line of the proof |
+| `card_eval_eq_zero_grid_le` | Schwartz-Zippel on `S^σ`: at most `deg * \|S\|^(\|σ\|-1)` zeros | Theorem R |
+| `card_rank_lt_grid_le`, `card_rank_lt_univ_le`, `card_rank_lt_units_le`, `card_rank_lt_units_le'` | entries of degree `<= 1` and a nonzero `k x k` minor: rank `< k` on at most `k * \|S\|^(\|σ\|-1)` points; on `(F*)^σ` at most `k * (\|F\|-1)^(\|σ\|-1)`, a fraction `k/(\|F\|-1)` | Theorem R, events `E_view`, `E_x` |
+| `card_rank_lt_genericRank_le` | the same with `k = genericRank M`, no minor supplied | Theorem R |
+| `card_excess_lt_le` | outside at most `genericRank V' * \|S\|^(\|σ\|-1)` points, `rank V'(θ) - rank V(θ) >= genericRank V' - genericRank V` | Theorem R, `d_x(s) >= d_x^gen` |
+| `rank_eval_ext_le_of_generic_eq` | if `genericRank V' = genericRank V` and the view has its generic rank at `θ`, the row adds no rank at `θ` | Theorem R, gen-S step |
+| `transversal_card_rank_lt_le` | transversal of rank `k` implies pad rank `< k` on at most `k * \|S\|^(\|σ\|-1)` scale vectors | Lemma L + Theorem R |
+
+Not in this file: the union bound over rows (a finite sum of the bounds above), steps (i), (iii)
+(Rado), (iv) of Theorem T, Theorem C, Proposition F, that Hinoki's view has the form `padMatrix`
+(read from `compact_mask.rs`: `message[pos] = word + scale * message[pad]`, not formalised), and
+any bound on `Pr[not Hall]`.
+
 ### Main.lean (composition)
 
 Model: pads `r` uniform on a finite space `E`; data `delta` in a finite type `Dat`; masked message
@@ -157,6 +184,8 @@ Machine-checked (no `sorry`, no `admit`, no added axioms, no `native_decide`):
   position-bound.
 - The single-lane core of L10 and its sharpness.
 - The abstract core of L8.
+- The abstract cores of Theorem R (scale-only Schwartz-Zippel, per event) and of step (ii) of
+  Theorem T (transversal lower bound) of `notes/beta-research.md`, for an abstract pad matrix.
 - The composition in `Main.lean`: **for one fixed public datum of a finite linear model that
   satisfies the row condition, real unsalted leaf digests are indistinguishable, up to the stated
   bound, from [uniform for class H, recomputed from the view for class S]**, for distinguishers
@@ -185,8 +214,10 @@ Not machine-checked, argued on paper only:
 - L4' (pad-only rows), L9 (counting), the per-node refinement of section 5.3, the multi-proof
   sketch of section 5.4.
 - The multi-lane part of L10, and a position-free version of the idealised instance.
-- Theorems R, T, C, F and proposal P1 of `notes/beta-research.md`. Only the arithmetic of R is in
-  `Numbers.lean`.
+- Of `notes/beta-research.md`: steps (i), (iii) (Rado's theorem, cited), (iv) of Theorem T,
+  Theorem C, Proposition F, proposal P1, the union bound over rows in Theorem R, and the claim that
+  Hinoki's view matrix is an instance of `GenericRank.padMatrix`. `GenericRank.lean` has only the
+  abstract cores listed above; the arithmetic of R is in `Numbers.lean`.
 
 Computed, not proved:
 
@@ -216,4 +247,8 @@ Modelling choices to keep in mind when reading the Lean statements:
 - The idealised instance has one field element per row, so its bound is `q/|F|` (128 bits for
   GF(2^128)), not the 2,048 / 896 bits quoted for the measured Hinoki ranks.
 - `RankGeneric` counts challenges over all of `F` in every coordinate; challenges drawn from a
-  proper subset are not covered.
+  proper subset are not covered there. `GenericRank` counts over a grid `S^σ` for any finite
+  `S ⊆ F`, which covers nonzero scales (`S = F \ {0}`).
+- `GenericRank` is about ranks of an abstract polynomial matrix. It does not mention classes H, S,
+  B, the data part of the view (`b`, `b'` of the note are ranks of a second matrix to which the
+  same theorems apply), or `beta`. Its transversal hypothesis is the open Hall condition.

@@ -1,0 +1,8 @@
+Lagrange product formulas verified (n=5): b(P)=sum_y Theta[P,y] c(y), c(y')=sum_y L[y',y] c(y), incl. high points
+shell c=1: square minors of Theta_c: 5, vanishing: 0
+shell c=2: square minors of Theta_c: 69, vanishing: 0
+shell c=3: square minors of Theta_c: 12869, vanishing: 0
+shell c=4: sampled minors (sizes 1..6) 700, vanishing 0
+shell c=5: sampled minors (sizes 1..6) 700, vanishing 0
+shell c=6: sampled minors (sizes 1..6) 700, vanishing 0
+shell c=7: sampled minors (sizes 1..6) 700, vanishing 0

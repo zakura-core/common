@@ -1,0 +1,31 @@
+seed=2 q=rnd gamma0=rnd bool=0 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=32671 x1=16428
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ PAD: 7-lane view omitting level-1 lane 0: rows=1136 rank=1126
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+seed=3 q=rnd gamma0=rnd bool=77 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=50979 x1=41845
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ PAD: 7-lane view omitting level-1 lane 0: rows=1136 rank=1098
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+seed=3 q=rnd gamma0=rnd bool=77 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=50979 x1=41845
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ PAD: 7-lane view omitting level-1 lane 4: rows=1136 rank=1126
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+seed=4 q=rnd gamma0=rnd bool=-1 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=111667 x1=21018
+ PAD: rank(view)=1125  d(x0)=16  d(x1)=7   (total with both 1148)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 107
+seed=5 q=rnd gamma0=rnd bool=-1 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=29178 x1=0
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=3   (total with both 1145)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 104
+seed=5 q=rnd gamma0=rnd bool=127 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=29178 x1=0
+ PAD: rank(view)=1118  d(x0)=16  d(x1)=3   (total with both 1137)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 104
+seed=6 q=rnd gamma0=rnd bool=-1 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=28877 x1=21489
+ PAD: rank(view)=1125  d(x0)=16  d(x1)=7   (total with both 1148)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 101

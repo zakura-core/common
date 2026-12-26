@@ -1,0 +1,16 @@
+trials=200000 n0=38 n1=29 mode=0 nk=96 low0=17 low1=16 : rank(K1)!=rank(all) in 0 trials ; full-space rank deficient (identities) in 7274 trials ; deficiency histogram: 192726 7161 112 1 0 0 0 0
+trials=100000 n0=38 n1=29 mode=1 nk=92 low0=17 low1=16 : rank(K1)!=rank(all) in 0 trials ; full-space rank deficient (identities) in 3655 trials ; deficiency histogram: 96345 3585 69 1 0 0 0 0
+trials=100000 n0=38 n1=29 mode=1 nk=52 low0=17 low1=16 : rank(K1)!=rank(all) in 0 trials ; full-space rank deficient (identities) in 3570 trials ; deficiency histogram: 96430 3521 49 0 0 0 0 0
+trials=100000 n0=38 n1=29 mode=0 nk=51 low0=17 low1=16 : rank(K1)!=rank(all) in 0 trials ; full-space rank deficient (identities) in 3610 trials ; deficiency histogram: 96390 3541 69 0 0 0 0 0
+trials=50000 n0=38 n1=29 mode=0 nk=96 low0=9 low1=8 : rank(K1)!=rank(all) in 0 trials ; full-space rank deficient (identities) in 49999 trials ; deficiency histogram: 1 3 25 155 666 2002 4526 42622
+FAIL trial 0 rankK1=35 rankfull=40
+FAIL trial 16 rankK1=30 rankfull=37
+FAIL trial 17 rankK1=28 rankfull=34
+FAIL trial 1 rankK1=34 rankfull=35
+FAIL trial 32 rankK1=31 rankfull=39
+trials=50000 n0=38 n1=29 mode=1 nk=92 low0=7 low1=6 : rank(K1)!=rank(all) in 47353 trials ; full-space rank deficient (identities) in 50000 trials ; deficiency histogram: 0 0 0 0 0 0 0 50000
+FAIL trial 81 rankK1=65 rankfull=66
+FAIL trial 4484 rankK1=63 rankfull=64
+FAIL trial 4716 rankK1=65 rankfull=66
+FAIL trial 36895 rankK1=65 rankfull=66
+trials=50000 n0=38 n1=29 mode=1 nk=92 low0=11 low1=8 : rank(K1)!=rank(all) in 4 trials ; full-space rank deficient (identities) in 46249 trials ; deficiency histogram: 3751 10849 14151 11386 6356 2490 787 230

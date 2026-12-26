@@ -10,6 +10,12 @@ classifier, `q = 0` certificates, 769 more Recovery-geometry openings, pair
 ranks and small-data sweeps. The sections before it describe round 1 and
 are kept as written, except this paragraph.
 
+Round 3 (section "Round 3" at the end) adds a synthetic-transcript lab:
+specialised challenges, adversarial positions and pad selections, partial
+transversals of the pad clusters, and evaluation matrices of the novel
+basis. Its results qualify some sentences of the earlier sections (the
+identity count, the list of exceptional rows); those sections are unchanged.
+
 ## What it computes
 
 Given the witness data `D`, the committed message is `m = G r + iota(D)` with
@@ -590,3 +596,290 @@ Does not show:
   lowmem/device prover paths, or about zero knowledge of the salted
   protocol (`docs/protocol.md` section 10), which the unsalted question
   inherits.
+
+## Round 3 (`mode=r3-*`, `src/experiment3.rs`)
+
+Purpose: evidence for or against the combinatorial condition Hall(omega) of
+`formal/notes/beta-research.md` ("row condition": no unopened Merkle row is
+class B), which rounds 1 and 2 could only sample at honest transcripts.
+Nothing under `crates/hinoki/src` or `docs` was changed. Changes to the
+harness: `src/experiment3.rs` (new, a child module of `experiment2.rs`),
+two lines of dispatch in `experiment2.rs`, a challenge recorder in `trace`
+(`experiment.rs`, six `log_challenges` calls; inactive unless switched on),
+`summarize3.py`, `r3_probabilities.py`, and the three battery scripts
+`r3_battery_part{1,2,3}.sh` (their completion markers point into a scratch
+directory). Rounds 1 and 2 code paths are otherwise untouched.
+
+### Method
+
+- **Synthetic plan.** `synth` builds the list of view functionals from
+  inputs: all verifier challenges, both position sets, the pad selection
+  and the scales. It is a transcription of the weight updates of `trace`
+  (same calls: `interleaved_evaluation_weights`, `batch_interleaved`,
+  `bind_low`, `batch_weights`, `NovelBasis::at`). Field, basis, layout,
+  code parameters and query counts are the crate's.
+  `mode=r3-validate` runs the real `prove`/`verify`/`trace`, records every
+  challenge `trace` draws, replays them through `synth` and asserts that
+  the plan (binding rows, DEEP rows, weight vectors, fold points, pins,
+  positions) is identical to the traced one (3 proofs, `q` random and
+  `q = 0`: `logs/r3_validate_seed3001.log`).
+- **Per-instance analysis** (`mode=r3-inst`): as in round 2 (matrix
+  `[V G | V iota(d')]`, 17 kernel samples, class of every row of both
+  trees), plus: pads on which all kernel vectors vanish ("pinned given the
+  data", the largest tight set I* of beta-research Theorem C) and those
+  that stay fixed on same-view pairs with different data ("pinned in the
+  clear"); `extra deficit` = (rows - 38 generic identities) - pad-rank;
+  `min a'` = pad-rank + smallest `d` over unopened rows. An unopened row
+  with `a' >= b_up = rows - 37` at *any* specialisation of challenges and
+  scales is generically hidden, given the paper bound "generic view
+  pad-rank <= b_up - 1".
+- `q = 0` by default: then all functionals are scale-free, which is the
+  model `T_0` of beta-research; `q=random` was run as a control.
+- **Inputs.** `pi=` pad selection (`real` = the crate's mixer; all others
+  are sampled in the harness and checked against both mixer rules):
+  `uniform`, `fewpads:C` (all words draw from the first C pad blocks),
+  `blocks:C`, `collide` (one pad per occupied block wherever the rules
+  allow), `lane:M`, `l1lane`, `notlane:M`, `into:B:N` (the first N occupied
+  blocks draw from pad block B), `below:P:N` (from the pads below P).
+  `pos0=`, `pos1=` positions (`a-b*k` = k random positions in [a, b),
+  `x.y.z` explicit, `+` joins), `fill0=`, `fill1=` range for the rest.
+  `fold0=`, `fold1=` one character per fold (`0`, `1`, `b` random boolean,
+  `r` random); `deep=rand|dom|zero|one`; `gamma=rand|g0one|unit`;
+  `scales=rand` or a transversal rule (scales zero outside it).
+- **Transversals** (`mode=r3-trans`, `q = 0`): rank of the view restricted
+  to a partial transversal Sigma of the pad clusters (no scales at all).
+  `exchangepad` / `exchange` construct a transversal basis: start from a
+  nonsingular minor of `V G` at random scales and replace each column by a
+  single coordinate of its cluster, keeping the minor nonzero (possible by
+  multilinearity; inverse kept by rank-one updates); the result is then
+  checked by an independent elimination. For sampled unopened rows each
+  lane functional is reduced modulo the view on Sigma: `D` independent on
+  Sigma, `E` nonzero on a cluster not met by Sigma (so Sigma plus one
+  coordinate is a transversal of rank dim + 1: a scale-free certificate of
+  "generically hidden"), `I` in the span of the view (identity, class S for
+  all scales), `X` neither. Coordinates outside Sigma are compressed to
+  four random combinations (error 2^-128 per test).
+- **Evaluation matrices** (`mode=r3-eval`), **low-row S events**
+  (`mode=r3-sfamily`): exact small computations, see below.
+
+### Commands
+
+```
+cd crates/hinoki/formal/experiments/rank
+cargo build --release
+B=./target/release/hinoki-rank-experiment
+$B mode=r3-validate seed=3001 trials=2; $B mode=r3-validate seed=3002 trials=1 q=zero
+$B mode=r3-eval seed=1 trials=400
+$B mode=r3-sfamily rlog=5 maxo=3 show=30
+./r3_battery_part1.sh    # baseline and one-level boolean scans (see note)
+./r3_battery_part2.sh    # specialisations, adversarial positions and pads
+./r3_battery_part3.sh    # boolean folds with low positions, transversals
+$B mode=r3-inst seed=3560 pos1=2 'pos0=16-32*7'      # one instance; see logs for the rest
+python3 summarize3.py logs/r3_baseline_q*.log logs/r3_spec_*.log logs/r3_adv_*.log > logs/r3_summary.txt
+python3 r3_probabilities.py > logs/r3_probabilities.txt
+```
+
+Every log starts each run with its exact arguments (`# args:`). Part 1 was
+stopped by hand during its `fold1=bbb` scan (7 of 30 instances done; the
+machine was shared with another job) and part 2 is the rest with smaller
+counts. About 4 s per instance on 4 free cores, 10 to 20 s when shared;
+20 to 150 s per transversal rule. Synthetic instances are reproducible from
+`seed=` (no system randomness on this path).
+
+### Results
+
+All numbers are for the Recovery stand-in
+`Policy::new(15,[6,8],18,3,30100,Some([14,10]))`: 1,164 functionals, 38
+generic identities, `b_up = 1127`. One line per configuration is in
+`logs/r3_summary.txt`.
+
+**(iv) Baseline and identity count.** 40 synthetic instances with random
+pad selection, positions and challenges (`q = 0`) and 10 with random `q`:
+pad-rank 1126, no pinned pad, `d = 16` / `7` for all 5.2 + 2.6 million and
+1.3 + 0.66 million unopened rows (`r3_baseline_*.log`). The pad-rank
+equals rows - 38 whenever no opened position is "low". It is smaller by
+further *identities* (never by a clear-view leak; `leak-dim = 0`) in these
+cases, each reproduced and explained:
+
+| event | extra identities | probability |
+|---|---|---|
+| level-1 row j in {0, 1} opened and a level-0 position in [8j, 8j+8) | 1 per such position | 2^-20.0 each |
+| both level-1 rows 2, 3 opened and a level-0 position in [16, 32) (in general: a whole coset [2^t, 2^(t+1)) of level-1 rows and a level-0 position in [8 2^t, 16 2^t)) | 1 per position | about 2^-30 for t = 1 |
+| all 8 level-0 positions of an aligned octet {8c, .., 8c+7} | 1 | at most 2^-81.5 |
+| many level-1 positions below 32 (the zero blocks 16..19 leave 28 coefficients per lane there) | 14 seen (37 together with 37 level-0 positions below 64) | below 2^-300 |
+
+Reason for the first two: the fold of level-0 row p reads the level-1
+message with block weights `X_(8k)(p)`, a level-1 row p1 with `X_k(p1)`,
+and `X_(8k)(8 p1 + i) = X_k(p1)` for all k exactly when p1 is 0 or 1
+(`r3_eval`, E8); for a coset the span of the opened rows contains the
+"doubled" vectors. Reason for the octet: the 8 folds of an octet read 8
+lane-combinations of the level-1 message, one combination of which is the
+public final message. So the statement of rounds 1 and 2 "pad-rank =
+view_count - (1 + Z + s)" holds outside these events, and a count `b_up`
+that uses only the 38 generic identities is wrong with probability about
+2^-19 (rows stay hidden there; only the bookkeeping changes). The first
+row of the table is item (e) of `attempt-linear-algebra.md` 3.2 and is
+counted by `b_up(omega)` in beta-research; the second is the family of
+`review-attack.md` 2.1; the octet and low-level-1 rows are not in the
+earlier lists. A `b_up` that misses identities is too large, which makes
+Hall harder to satisfy, never easier; the cases where that changes a
+verdict (uncounted identities >= `d` of some unopened row) need about as
+many low positions as the class-S events below.
+Related exceptional rows that stay hidden: 7 opened positions of an
+aligned level-0 octet leave the eighth row with `d = 15` (probability at
+most 2^-66.4); k opened positions in {0..7} leave level-1 row 0 with
+`d = 7 - k`.
+
+**(i) Specialised challenges** (`r3_spec_*.log`).
+
+| specialisation (random scales unless stated) | instances | pad-rank | smallest `a'` over all unopened rows | verdict |
+|---|---:|---:|---:|---|
+| level-0 fold point boolean (`fold0=bbbb`) | 30 | 1126 | 1133 | full rank, every row certified |
+| level-1 fold point boolean (`fold1=bbb`) | 7 | 1126 | 1133 | same |
+| all 7 fold points boolean (`fold0=bbbb fold1=bbb`) | 24 | 1126 | 1131 | full rank, every row certified |
+| same, fixed points 1111/111 and 0000/000, leading batching scalars 1 (`gamma=g0one`) | 2 | 1126 | 1132 | certified |
+| same, DEEP points in the evaluation domain (`deep=dom`) | 2 | 1126 | 1132 | certified |
+| same, `q` random | 2 | 1126 | 1132 | certified |
+| same, all batching scalars (1, 0, .., 0) (`gamma=unit`) | 2 | 1113 | 1118 | fails (the 14 fold-coefficient rows degenerate) |
+| same, all DEEP points 0 or all 1 | 4 | 1064..1070 | 1066 | fails |
+| scales 0 except one random mixed word per pad (`scales=mixrand`), generic folds | 1 | 1126 | 1133 | certified |
+| scales 0 except a word of level-0 lane 15 per pad where one exists (`l0lane:15`), generic folds | 1 | 1126 | 1133 | certified |
+| all scales 0 (`scales=pads`) | 2 | 731 | 731 | fails |
+| scales 0 except one final lane; except the lowest / highest mixed word per pad | 6 | 731..983 | | fails |
+| `scales=mixrand` or `l0lane:15` with all folds boolean | 2 | 861, 1053 | 861 | fails |
+
+With all fold points boolean the final message is 256 single words, so
+252 pads are pinned given the data (16 or 17 of them in the clear); the
+rank is unchanged. Boolean folds are not robust to low positions
+(`r3_spec_boolean_low_positions_seed3700.log`): with 4 or 5 opened
+positions in {0..7} (probability 2^-41 and 2^-54) the specialised rank
+drops to 1117..1124 and level-1 row 0 is no longer certified at the
+points 1111/111 or 0000/000 (smallest `a'` 1119..1126), although it is
+hidden at generic folds (`d = 3`, `2`); with at most 2 such positions, or
+level-0 position 0, or level-1 position 0 or 1 alone, every row is
+certified. Boolean folds are not robust to an adversarial pad selection
+either (`pi=collide`: 966 at boolean folds, 1126 at generic folds).
+
+**Transversals** (`logs/r3_trans_seed3800.log`, 4 instances and 3
+adversarial ones).
+
+- rank of the view on the pads alone: 731; on one final lane: 252 (as
+  proved in beta-research, Proposition F); on a random mixed word per pad:
+  1110; greedy in pad order, pad first: 1126 at generic folds (2 of 2), but
+  only 1023 and 1033 at boolean folds.
+- `exchangepad` finds a transversal basis (rank 1126 on 1126 coordinates,
+  about 664 pads and 462 mixed words) in all 7 instances, including both
+  boolean-fold instances, 6 and 7 opened positions in {0..7}, and
+  `pi=collide`. On it, every sampled unopened row is certified by the
+  one-step extension (264 + 264 rows per instance: the 64 lowest and 200
+  random per tree), and the one class-S row (level-1 row 0 with 7 opened
+  positions in {0..7}) is reported as an identity on all 8 lanes.
+- At boolean folds the transversal basis has the block shape one expects:
+  about 37 to 43 pads and 0 to 12 mixed words in each of the 15 level-0
+  lanes that the fold drops, and 65 pads + 458 mixed words in the selected
+  lane.
+
+**(ii) Evaluation submatrices of the novel basis**
+(`logs/r3_eval_seed1.log`; M[p, j] = X_j(p), points are `F::from_bits(p)`).
+
+- `X_j(p) = 0` iff `p < 2^msb(j)` (exhaustive below 512); `X_j(p)` depends
+  on `p >> tz(j)` only.
+- Prefix `[0, n)`: nonsingular for any n distinct points (2,000 trials over
+  five point families, including low and clustered points).
+- Shifted aligned window `k0 + [0, n)`, `k0` a multiple of `2^b >= n`:
+  rank = number of points `p >= 2^msb(k0)` (2,000 of 2,000).
+- Stride set `o + 2^c [0, n)`, `o < 2^c`: rank = min(n, number of distinct
+  classes `p >> c` among the points with `X_o(p) != 0`) (2,000 of 2,000).
+- All 2 x 2 minors with indices below 16 and points below 32: singular iff
+  a zero line or equal classes `p >> c` (c = trailing zeros of the indices
+  after removing common bits): 15,147 of 59,520, rule exact.
+- Arbitrary index sets: no closed rule. For random points the rank equals
+  the term rank of the zero staircase in 400 of 400 trials (395 full),
+  for points above 2^11 or with distinct `p >> 11` it is full in 800 of
+  800; for points in one coset of 64 or in pairs `p, p^1` it is usually
+  deficient.
+- The layout's own non-prefix set `[0,16) + [20,32)` (a level-1 lane below
+  block 32, zero blocks removed) with 28 of the 32 points below 32:
+  singular iff a point of [4, 16) is missing (400 of 400).
+
+**(iii) Adversarial search** (`r3_adv_*.log`, `r3_sfamily_rlog5.log`).
+
+Positions, real pad selection (43 configurations): no class-B row. Class S
+occurs exactly in these cases (each reproduced; `S` = the row is in the
+span of the view functionals, checked on a transversal basis for one):
+
+| cheapest class-S events | probability |
+|---|---|
+| level-1 row 0 unopened, 7 of the level-0 positions {0..7} opened | 2^-80.41 |
+| level-1 row 1 unopened, 7 of {8..15} opened | 2^-80.41 |
+| one of level-1 rows 2, 3 opened, the other not, 7 of the level-0 positions [16, 32) opened (two events) | 2^-81.12 each |
+| total of the four | 2^-78.72 |
+
+The first two are the aliasing events of `attempt-linear-algebra.md` 3.5,
+the third is the family found in `review-attack.md` 2.1; what is added
+here is the enumeration and the probabilities. `mode=r3-sfamily` enumerates, for every
+unopened level-1 row below 32 and every set of at most 3 opened level-1
+rows below 32, the level-0 positions below 256 whose fold gives a relation
+on that row: the four events above are the only minimal ones with
+probability above 2^-95 (the next: three opened rows of the coset {4..7}
+and 7 level-0 positions of [32, 64), 2^-95.3 each;
+`logs/r3_sfamily_rlog5_all.log`). Its
+scope is that mechanism only. Level-0 rows never reached `d = 0` under any
+position set (minimum 15, except in the class-B constructions below).
+
+Pad selections (all satisfy both mixer rules):
+
+| pad selection | result |
+|---|---|
+| `fewpads:8`, `fewpads:4` (all 30,208 words mixed with 1,024 or 512 pads), `blocks:1`, `blocks:2`, `collide` (455 pads in use, clusters of 127), `lane:16`, `l1lane`, `lane:2`, `notlane:16` | pad-rank 1126, `d = 16` / `7` everywhere |
+| `fewpads:3`, `fewpads:2` | collapse *with* a clear-view leak (`leak-dim` 4, pad-rank 1091 / 971, every level-1 row determined) |
+| `into:5:127` (127 blocks draw from pad block 5) | 128 pads pinned given the data, no row affected |
+| `into:0:127` | level-1 row 0 and level-0 rows 0..7 are **class B**, no clear-view leak (`into:0:126`: `d = 1`, hidden) |
+| 6 of {0..7} opened + `into:0:31` | class B (level-1 row 0 and the two unopened level-0 rows below 8); with 30 blocks hidden |
+| 5 of {0..7} + `into:0:47` | class B; with 46 hidden |
+| 7 of {0..7} + `into:0:15` | the unopened level-0 row below 8 is class B (level-1 row 0 is S); with 14 hidden |
+| level-1 row 0 opened + `below:16:15` | level-0 row 0 is class B; with 14 hidden |
+| 31 of the level-0 positions [0, 32) + `below:512:15` | the unopened level-0 row below 32 is class B; with 14 hidden |
+
+The first two class-B designs are the ones predicted in beta-research
+section 5 (there with estimates 2^-64000 and below 2^-15000); here they are
+confirmed by computation with exact thresholds, and the last four are
+cheaper variants (a level-0 row instead of a level-1 row).
+So class B exists for admissible pad selections, at both tree levels, with
+a leak-free clear view (the salts would hide it). The cheapest
+configuration found is the last one: probability about 2^-4151
+(`logs/r3_probabilities.txt`; 2^-369 for the positions, 2^-256 per block,
+15 blocks out of 236). The others: 2^-7683, 2^-13352, 2^-15810, 2^-64789.
+Every class-B instance has the shape of beta-research Theorem C: a set of
+low pads pinned given the data but not in the clear, and an unopened row
+supported on them.
+
+### What round 3 does and does not show
+
+Shows (computed, for the instances listed):
+
+- Hall(omega) held in every instance except the constructed class-B ones:
+  every unopened row was hidden or an identity, including under position
+  sets and pad selections chosen to break it.
+- Specialising all seven fold points to boolean values keeps the full view
+  rank and certifies every unopened row in 24 of 24 random instances, also
+  without any scale (transversal basis with one-step extension, 2 of 2).
+  This supports a proof by specialisation of the fold challenges; such a
+  proof needs an exceptional set for low positions (a different point, or
+  generic folds, for those).
+- The view rank is insensitive to the pad selection down to 512 pads in
+  use, and where it does collapse the clear view leaks as well.
+
+Does not show:
+
+- **A bound on Pr[not Hall].** The search is by hand-chosen families plus
+  one exhaustive enumeration of a single mechanism. The numbers 2^-78.7
+  (class S) and 2^-4151 (class B) are the cheapest events *found*, not
+  proved minima.
+- Anything for other profiles or data sizes: only the Recovery stand-in
+  was run in round 3 (small data behaves differently, see round 2).
+- Kernel-sample verdicts are one-sided probabilistic as in round 2
+  (`d = 0`, class S); class B is reported with an exhibited same-view pair.
+  "Generic" ranks are ranks at random scales and challenges.
+- The transversal certificates were computed for about 3,100 sampled rows, not
+  for all rows.

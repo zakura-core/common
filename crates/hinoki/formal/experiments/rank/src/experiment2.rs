@@ -21,6 +21,9 @@
 use super::*;
 use std::collections::HashSet;
 
+#[path = "experiment3.rs"]
+mod v3;
+
 type Mixer = Vec<(usize, usize, F)>;
 
 struct Geo {
@@ -713,6 +716,10 @@ fn duplicate_report(a: &Analysis, lanes: [usize; 2]) -> String {
 }
 
 pub(crate) fn main() {
+    // Third-round modes (see experiment3.rs) are selected with `mode=r3-*`.
+    if std::env::args().any(|a| a.starts_with("mode=r3")) {
+        return v3::main();
+    }
     let cfg = parse2();
     let pads = compact_mask::PAD_WORDS;
     let mut total = Totals::default();

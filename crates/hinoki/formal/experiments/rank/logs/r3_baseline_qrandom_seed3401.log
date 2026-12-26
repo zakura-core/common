@@ -1,0 +1,73 @@
+# args: mode=r3-inst seed=3401 trials=10 q=random
+policy: packed_log=15 words=32768 data_words=30100 pads=2048 final_lanes=128 first_block=2560 start=2668 occupied_blocks=236 | L0 lanes=16 rows=131072 queries=37 | L1 lanes=8 rows=65536 queries=28 | view_count=1136 generic identities=38
+inst trial 0 seed 3401: pi=real (fallbacks 0; pads in use 2048, largest cluster 26) pos0=rand pos1=rand fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=random
+   rows=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | rows - generic identities = 1126 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=131035 d-hist=[(16, 131035)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1142 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L0: [8425,8728,9704,9718,10070,13007,20817,21096,22641,30436,30973,33710,34139,35667,37501,41194,43687,54459,56077,56658,59242,63323,68681,83922,...]
+   L1: unopened=65508 d-hist=[(7, 65508)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1133 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L1: [2431,2820,2907,3069,5613,6651,7988,12368,12845,16037,19643,20858,22900,23036,24166,28574,30386,34238,36711,36878,49939,51941,53943,56070,...]
+   t=15.5s
+inst trial 1 seed 3401: pi=real (fallbacks 0; pads in use 2048, largest cluster 28) pos0=rand pos1=rand fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=random
+   rows=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | rows - generic identities = 1126 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=131035 d-hist=[(16, 131035)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1142 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L0: [7317,7962,9511,9836,12609,16927,19315,25098,28134,28969,34679,39986,40457,41629,43517,43633,44052,46690,69209,70591,74350,77493,93694,96029,...]
+   L1: unopened=65508 d-hist=[(7, 65508)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1133 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L1: [569,1227,4899,8961,12197,15199,19812,20716,24108,26291,27401,28244,28516,29315,29655,33417,39283,39373,42734,48045,50310,51885,52675,52717,...]
+   t=15.5s
+inst trial 2 seed 3401: pi=real (fallbacks 0; pads in use 2048, largest cluster 29) pos0=rand pos1=rand fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=random
+   rows=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | rows - generic identities = 1126 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=131035 d-hist=[(16, 131035)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1142 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L0: [2386,5395,7065,13267,16448,24362,26127,26674,26742,27234,27428,29255,29881,31508,34678,36930,39541,40258,45068,56672,58087,58632,60252,61665,...]
+   L1: unopened=65508 d-hist=[(7, 65508)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1133 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L1: [1128,2375,4736,6887,9016,10489,14874,20550,21241,25634,26311,28761,29275,30266,32009,33770,35700,45603,52830,56731,57603,57813,58257,59131,...]
+   t=16.9s
+inst trial 3 seed 3401: pi=real (fallbacks 0; pads in use 2048, largest cluster 29) pos0=rand pos1=rand fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=random
+   rows=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | rows - generic identities = 1126 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=131035 d-hist=[(16, 131035)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1142 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L0: [98,4075,14071,14463,14635,16560,17365,20879,23525,28983,33057,35958,40245,47981,49993,56486,61217,66916,69349,83414,93572,93627,94267,95016,...]
+   L1: unopened=65508 d-hist=[(7, 65508)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1133 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L1: [947,1573,2593,2838,6874,7384,8181,9139,12493,17735,18538,20659,24956,25596,26972,27493,28090,29514,30619,35682,47434,48438,48487,48925,...]
+   t=20.1s
+inst trial 4 seed 3401: pi=real (fallbacks 0; pads in use 2048, largest cluster 27) pos0=rand pos1=rand fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=random
+   rows=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | rows - generic identities = 1126 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=131035 d-hist=[(16, 131035)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1142 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L0: [2187,5268,9521,9894,16430,23745,28065,31983,33860,35805,37614,38479,46913,50909,54563,56479,56601,57270,58937,63070,64461,67118,67573,76351,...]
+   L1: unopened=65508 d-hist=[(7, 65508)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1133 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L1: [1669,5337,7998,8211,8737,13825,14340,14605,16774,18404,24483,26023,26459,27389,34108,36671,38210,48280,48892,49078,49219,50563,56631,59353,...]
+   t=18.4s
+inst trial 5 seed 3401: pi=real (fallbacks 0; pads in use 2048, largest cluster 29) pos0=rand pos1=rand fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=random
+   rows=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | rows - generic identities = 1126 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=131035 d-hist=[(16, 131035)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1142 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L0: [938,5859,14218,16117,20130,22363,22496,26980,27697,27980,38549,41070,45024,46073,48417,49507,52666,59175,59336,59469,60147,64258,68099,71462,...]
+   L1: unopened=65508 d-hist=[(7, 65508)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1133 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L1: [5519,7999,10402,12017,12414,14053,14218,18016,18683,24218,25870,26535,28809,30127,32555,33701,35021,37202,38561,40195,41897,46147,48848,49764,...]
+   t=18.1s
+inst trial 6 seed 3401: pi=real (fallbacks 0; pads in use 2048, largest cluster 27) pos0=rand pos1=rand fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=random
+   rows=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | rows - generic identities = 1126 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=131035 d-hist=[(16, 131035)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1142 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L0: [794,8214,8910,11203,13194,18862,24838,27205,27925,36719,38772,39899,44737,45314,49943,52020,54255,56084,56695,60215,61515,67327,77291,78678,...]
+   L1: unopened=65508 d-hist=[(7, 65508)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1133 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L1: [388,1808,3756,5123,5382,8516,8647,10389,12036,13947,15144,19975,20788,21998,22439,26045,29536,33659,37979,39947,42833,45017,47866,50625,...]
+   t=19.5s
+inst trial 7 seed 3401: pi=real (fallbacks 0; pads in use 2048, largest cluster 27) pos0=rand pos1=rand fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=random
+   rows=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | rows - generic identities = 1126 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=131035 d-hist=[(16, 131035)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1142 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L0: [393,5429,5446,10404,12356,16521,18265,18474,26107,29680,36818,43417,51042,54484,56837,57667,59602,65936,66364,68283,77004,77707,78251,80946,...]
+   L1: unopened=65508 d-hist=[(7, 65508)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1133 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L1: [2233,4257,5085,6695,8642,9440,10049,10404,11831,17856,18432,18824,25337,26005,26884,29693,31666,32416,32441,33758,33825,35977,36431,41705,...]
+   t=16.9s
+inst trial 8 seed 3401: pi=real (fallbacks 0; pads in use 2048, largest cluster 28) pos0=rand pos1=rand fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=random
+   rows=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | rows - generic identities = 1126 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=131035 d-hist=[(16, 131035)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1142 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L0: [3101,10161,10734,13691,14836,16803,18239,25782,27570,27577,31837,33655,39519,49051,50681,53116,55609,59386,59919,61307,63085,64571,69204,71828,...]
+   L1: unopened=65508 d-hist=[(7, 65508)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1133 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L1: [3639,4888,5707,9370,12783,15064,16810,20555,22726,24633,24871,25823,28282,28844,28910,29284,34044,37741,38067,38613,41476,41536,42754,50757,...]
+   t=18.7s
+inst trial 9 seed 3401: pi=real (fallbacks 0; pads in use 2048, largest cluster 27) pos0=rand pos1=rand fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=random
+   rows=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | rows - generic identities = 1126 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=131035 d-hist=[(16, 131035)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1142 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L0: [2949,3593,4520,5105,10328,10400,14479,18527,19689,21153,26029,33109,40923,55279,57796,62504,64610,66735,69830,69886,70280,75078,83356,87608,...]
+   L1: unopened=65508 d-hist=[(7, 65508)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1133 (b_up generic = 1127) | rows below full d (first 40): []
+       positions L1: [2486,3299,4780,5280,8049,8248,11490,14065,14126,15152,15286,24624,28120,30618,30951,32393,36447,38952,39607,44608,45434,46387,48050,49193,...]
+   t=16.5s
+TOTAL r3-inst: instances=10 pad-rank->count={1126: 10} d=0 rows=0 S=0 B-or-undetermined=0

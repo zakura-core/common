@@ -1,0 +1,80 @@
+pass1: dim of block-slice space=108 ; information set chosen as K1
+trial seed=5000 PL=15 A=30100 first_block=2560 final_lanes=128 n0=62
+  sigma: prefix pads=992 matched coords=946 (spendable pads=1056) |Sigma|=1938  K1 blocks=108 (mixed full=92) uncovered blocks=0 matching ok
+  D  (lane slices of level-0-type rows + X-row0): dim=62, largest pivot index a=61  => injective on prefix a<62: yes
+  D1 (block slices): dim from level-1-type rows=54, with block slices of D=108 ; pivots outside K1=0 => injective on K1 (|K1|=108): yes
+  final rows not of the form delta_k (x) e: 0
+  rows: view=1164 (+24 lanes of unopened rows)
+  rank on Sigma (coordinates only): view=1126 view+X=1149 | pad-rank at random scales: view=1126 view+X=1149  => EQUAL (Sigma is a transversal information set)
+  opened level0: 2078 7373 10179 14053 17205 20195 23765 29181 31814 32900 35635 35904 37039 50097 51984 57950 59314 60162 60290 60331 65081 65924 68082 78400 78976 79629 80779 83539 85394 91705 94211 99088 112056 112585 118362 120687 121118
+  opened level1: 7740 8782 9947 11111 12421 13967 14235 15836 16511 20363 22149 23821 25462 25606 29227 32024 34985 36886 41611 44695 45037 49193 49365 50032 50039 55503 60103 61838
+pass1: dim of block-slice space=108 ; information set chosen as K1
+trial seed=5001 PL=15 A=30100 first_block=2560 final_lanes=128 n0=62
+  sigma: prefix pads=992 matched coords=946 (spendable pads=1056) |Sigma|=1938  K1 blocks=108 (mixed full=92) uncovered blocks=0 matching ok
+  D  (lane slices of level-0-type rows + X-row0): dim=62, largest pivot index a=61  => injective on prefix a<62: yes
+  D1 (block slices): dim from level-1-type rows=54, with block slices of D=108 ; pivots outside K1=0 => injective on K1 (|K1|=108): yes
+  final rows not of the form delta_k (x) e: 0
+  rows: view=1164 (+24 lanes of unopened rows)
+  rank on Sigma (coordinates only): view=1126 view+X=1149 | pad-rank at random scales: view=1126 view+X=1149  => EQUAL (Sigma is a transversal information set)
+  opened level0: 1349 11230 12191 12939 15732 21647 27665 31797 34456 40687 42984 46932 47493 48175 54268 58124 62199 64650 64922 70863 76525 76542 80955 85836 87284 88452 89798 90611 94805 101039 101102 111821 115188 116902 121268 125827 129714
+  opened level1: 497 3645 4132 4766 4978 17251 17479 17994 20774 21838 26694 27361 29043 30319 31996 37677 39710 40868 43796 49520 50240 51410 51778 54651 55096 59259 60776 63273
+pass1: dim of block-slice space=108 ; information set chosen as K1
+trial seed=5002 PL=15 A=30100 first_block=2560 final_lanes=128 n0=62
+  sigma: prefix pads=992 matched coords=946 (spendable pads=1056) |Sigma|=1938  K1 blocks=108 (mixed full=92) uncovered blocks=0 matching ok
+  D  (lane slices of level-0-type rows + X-row0): dim=62, largest pivot index a=61  => injective on prefix a<62: yes
+  D1 (block slices): dim from level-1-type rows=54, with block slices of D=108 ; pivots outside K1=0 => injective on K1 (|K1|=108): yes
+  final rows not of the form delta_k (x) e: 0
+  rows: view=1164 (+24 lanes of unopened rows)
+  rank on Sigma (coordinates only): view=1126 view+X=1149 | pad-rank at random scales: view=1126 view+X=1149  => EQUAL (Sigma is a transversal information set)
+  opened level0: 4240 9283 9379 12045 18470 21969 23366 24500 28504 29222 29690 33628 44442 52684 56804 57201 67243 69050 70387 70955 73970 78529 88658 92507 93052 93644 97863 99149 99870 103909 107872 112592 118150 120633 122903 124203 126621
+  opened level1: 6142 6380 6690 10572 12352 14167 16841 18226 20466 26212 26912 29568 30247 37482 37830 40065 42358 43010 43531 48690 49205 51083 53305 55003 59462 59845 59949 61673
+pass1: dim of block-slice space=108 ; information set chosen as K1
+trial seed=5003 PL=15 A=30100 first_block=2560 final_lanes=128 n0=62
+  sigma: prefix pads=992 matched coords=946 (spendable pads=1056) |Sigma|=1938  K1 blocks=108 (mixed full=92) uncovered blocks=0 matching ok
+  D  (lane slices of level-0-type rows + X-row0): dim=62, largest pivot index a=61  => injective on prefix a<62: yes
+  D1 (block slices): dim from level-1-type rows=54, with block slices of D=108 ; pivots outside K1=0 => injective on K1 (|K1|=108): yes
+  final rows not of the form delta_k (x) e: 0
+  rows: view=1164 (+24 lanes of unopened rows)
+  rank on Sigma (coordinates only): view=1126 view+X=1149 | pad-rank at random scales: view=1126 view+X=1149  => EQUAL (Sigma is a transversal information set)
+  opened level0: 350 1647 1967 7488 12118 13096 13563 14685 35492 35644 44837 49265 51386 52038 52789 56072 58314 59907 61518 64179 65756 72104 75072 76243 86286 87532 92878 95173 98221 100183 111807 113593 114370 116346 123831 127188 128946
+  opened level1: 1815 2213 6261 9283 9705 11328 13596 16473 17337 19922 19988 26163 28010 31476 34414 36943 37352 39253 42384 48157 49603 51332 52765 55807 56602 59094 59454 61061
+pass1: dim of block-slice space=108 ; information set chosen as K1
+trial seed=5004 PL=15 A=30100 first_block=2560 final_lanes=128 n0=62
+  sigma: prefix pads=992 matched coords=946 (spendable pads=1056) |Sigma|=1938  K1 blocks=108 (mixed full=92) uncovered blocks=0 matching ok
+  D  (lane slices of level-0-type rows + X-row0): dim=62, largest pivot index a=61  => injective on prefix a<62: yes
+  D1 (block slices): dim from level-1-type rows=54, with block slices of D=108 ; pivots outside K1=0 => injective on K1 (|K1|=108): yes
+  final rows not of the form delta_k (x) e: 0
+  rows: view=1164 (+24 lanes of unopened rows)
+  rank on Sigma (coordinates only): view=1126 view+X=1149 | pad-rank at random scales: view=1126 view+X=1149  => EQUAL (Sigma is a transversal information set)
+  opened level0: 1702 3982 10160 13910 14234 16460 17926 21814 23690 25030 29846 32509 36407 38148 39103 41088 46397 49775 58814 61858 63023 70736 74271 76480 80759 82406 89780 93736 94298 94367 106802 106891 108462 116414 116921 128271 130650
+  opened level1: 193 415 4904 5406 5892 9773 9874 11409 12067 18734 19332 20479 21310 22847 23993 27911 29237 30339 30906 37340 38168 42772 45441 46237 47894 54465 54613 60078
+pass1: dim of block-slice space=108 ; information set chosen as K1
+trial seed=5005 PL=15 A=30100 first_block=2560 final_lanes=128 n0=62
+  sigma: prefix pads=992 matched coords=946 (spendable pads=1056) |Sigma|=1938  K1 blocks=108 (mixed full=92) uncovered blocks=0 matching ok
+  D  (lane slices of level-0-type rows + X-row0): dim=62, largest pivot index a=61  => injective on prefix a<62: yes
+  D1 (block slices): dim from level-1-type rows=54, with block slices of D=108 ; pivots outside K1=0 => injective on K1 (|K1|=108): yes
+  final rows not of the form delta_k (x) e: 0
+  rows: view=1164 (+24 lanes of unopened rows)
+  rank on Sigma (coordinates only): view=1126 view+X=1149 | pad-rank at random scales: view=1126 view+X=1149  => EQUAL (Sigma is a transversal information set)
+  opened level0: 9249 12633 13804 16085 17561 20369 22767 26043 32985 39633 41136 42849 43788 52662 54290 62414 69367 74323 75963 79017 81592 83907 86550 90006 90477 91462 94518 99936 101229 107642 109931 110540 114496 117213 117689 118588 126714
+  opened level1: 3979 4698 5852 6356 8594 11255 11357 11397 11470 19881 20664 23970 25065 26125 34489 36178 42181 44654 46858 49861 50590 54635 54779 55464 59122 59387 59626 61031
+pass1: dim of block-slice space=108 ; information set chosen as K1
+trial seed=5006 PL=15 A=30100 first_block=2560 final_lanes=128 n0=62
+  sigma: prefix pads=992 matched coords=946 (spendable pads=1056) |Sigma|=1938  K1 blocks=108 (mixed full=92) uncovered blocks=0 matching ok
+  D  (lane slices of level-0-type rows + X-row0): dim=62, largest pivot index a=61  => injective on prefix a<62: yes
+  D1 (block slices): dim from level-1-type rows=54, with block slices of D=108 ; pivots outside K1=0 => injective on K1 (|K1|=108): yes
+  final rows not of the form delta_k (x) e: 0
+  rows: view=1164 (+24 lanes of unopened rows)
+  rank on Sigma (coordinates only): view=1126 view+X=1149 | pad-rank at random scales: view=1126 view+X=1149  => EQUAL (Sigma is a transversal information set)
+  opened level0: 8179 10116 13181 14913 25846 35873 37520 38613 39739 44413 47588 49536 51387 52222 53692 58888 68480 77966 78197 78952 81021 81799 88930 89528 90291 92859 96397 98565 100515 111149 112106 114230 116743 122461 124095 125311 131068
+  opened level1: 1192 3720 3889 4845 5649 5826 8234 8471 12258 13777 14929 18203 18508 19083 20629 23706 26469 36458 37406 45253 47181 53553 58294 60373 61020 63259 64603 65479
+pass1: dim of block-slice space=108 ; information set chosen as K1
+trial seed=5007 PL=15 A=30100 first_block=2560 final_lanes=128 n0=62
+  sigma: prefix pads=992 matched coords=946 (spendable pads=1056) |Sigma|=1938  K1 blocks=108 (mixed full=92) uncovered blocks=0 matching ok
+  D  (lane slices of level-0-type rows + X-row0): dim=62, largest pivot index a=61  => injective on prefix a<62: yes
+  D1 (block slices): dim from level-1-type rows=54, with block slices of D=108 ; pivots outside K1=0 => injective on K1 (|K1|=108): yes
+  final rows not of the form delta_k (x) e: 0
+  rows: view=1164 (+24 lanes of unopened rows)
+  rank on Sigma (coordinates only): view=1126 view+X=1149 | pad-rank at random scales: view=1126 view+X=1149  => EQUAL (Sigma is a transversal information set)
+  opened level0: 1365 1755 8440 9083 9907 13042 14415 15846 17988 18047 23172 33223 46827 48355 49519 57974 67444 74658 75415 78158 81616 83763 84631 86021 91104 95031 96113 97292 108315 108964 109434 110308 111358 117706 125036 126170 128614
+  opened level1: 691 2874 3963 7041 8175 10006 10423 11919 15180 16687 17052 20486 21919 22865 28703 29721 32243 34769 39242 41379 41443 41922 42240 50047 52617 53161 64207 64985

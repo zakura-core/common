@@ -1,0 +1,9 @@
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ TRI fold 0: columns 16128; rank of N on {m_1=0} = 312; coefficient rows of fold 0 independent there: 0 of 2
+ TRI fold 1: columns 24192; rank of N on {m_2=0} = 476; coefficient rows of fold 1 independent there: 2 of 2
+ TRI fold 2: columns 28224; rank of N on {m_3=0} = 563; coefficient rows of fold 2 independent there: 2 of 2
+ TRI fold 3: columns 30240; rank of N on {m_4=0} = 611; coefficient rows of fold 3 independent there: 2 of 2
+ TRI fold 4: columns 31248; rank of N on {m_5=0} = 777; coefficient rows of fold 4 independent there: 2 of 2
+ TRI fold 5: columns 31752; rank of N on {m_6=0} = 845; coefficient rows of fold 5 independent there: 2 of 2
+ TRI fold 6: columns 32004; rank of N on {m_7=0} = 884; coefficient rows of fold 6 independent there: 2 of 2
+real	1m45.764s

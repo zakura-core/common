@@ -13,6 +13,7 @@ It is a proof document. Every claim carries one of these status marks:
 | **CITED** | A published result, used as stated in its source. |
 | **READ** | A fact about the implementation, read from the source and cross-checked by at least one independent reader. Not machine-checked. |
 | **COMPUTED** | Exact computation on sampled instances by the rank harness in [`../formal/experiments/rank/`](../formal/experiments/rank), with a named log. Evidence for the sampled instances only. |
+| **MODEL** | Exact computation in a standalone model of the view (C or Python, written from the source, not running the crate's code). The scripts and logs are named in the notes and are not in this repository. Evidence for the computed instances only, and weaker than **COMPUTED**. |
 | **HEURISTIC** | An estimate without proof. |
 | **OPEN** | Neither proved nor refuted. |
 
@@ -34,8 +35,8 @@ with one step machine-checked, with two hypotheses that remain open:
   by the clear view alone ("class B", Section 2.6), or the difference of two
   hidden rows of one tree is fixed by the clear view and the data (pair rank
   0, the pair clause of Section 2.7).
-  No bound on $\beta$ is proved. The salted protocol does not need this
-  hypothesis.
+  No cryptographic bound on $\beta$ is proved. The salted protocol does not
+  need this hypothesis. Section 1.1 explains the condition in plain terms.
 
 Under A4 and A5, in the random-oracle model and against a distinguisher that
 makes a bounded number $Q$ of hash queries, the theorem gives
@@ -57,6 +58,130 @@ salts replaces an unconditional step by hypothesis A5. Proposition N
 (Section 3) shows that A5 cannot be dropped: a class-B row under a visible
 sibling digest gives a one-hash test of a witness guess.
 
+### 1.1 What the row condition is and why it matters
+
+This subsection is for the protocol designer. It contains no new claim; the
+precise definitions are in Sections 2.6 and 2.7.
+
+**Setting.** A Merkle leaf is a row of field elements: 16 words in the first
+tree, 8 in the second. A proof opens 37 + 28 rows and shows the digests
+needed to authenticate them, so the verifier also sees digests that depend on
+unopened rows. With salts a leaf digest is $H(\text{salt} \,\|\, \text{row})$.
+The salt of an unopened leaf is 256 fresh random bits that are never shown,
+so its digest looks uniform whatever the row is. Without salts the digest is
+$H(\text{row})$, a fingerprint of the row: anyone who can compute the row can
+confirm it with one hash.
+
+**Three kinds of unopened row.** The committed message is the witness data
+masked by 2,048 random pad words. Everything the verifier sees in clear is a
+list of linear functions of that message. For one unopened row, ask what is
+still unknown about it given the clear part of the proof:
+
+| Class | The row is | Consequence without salts |
+| --- | --- | --- |
+| H, hidden | still random: at least one field element (128 bits) of pad randomness in it is not fixed by the clear view, even to someone who knows the witness | The digest is a hash of an unpredictable value and looks uniform. Safe. |
+| S, view-computable | a public function of the clear view, the same for every witness | The digest reveals nothing new. Safe, but the simulator has to recompute the row rather than draw a random digest. |
+| B, bad | fixed by the clear view *together with the witness*, and it does depend on the witness | The digest is a one-hash test of a guess about the witness. A leak. |
+
+The row condition says that no unopened row of either tree is class B (and,
+for the plain leaf hash, that no two hidden rows of a tree are forced equal
+up to a known shift; that second clause disappears if the leaf hash includes
+the row position). $\beta$ is the probability that it fails for a proof.
+
+**A worked example with two words sharing a pad.** Take one pad word $r$,
+uniform, and two data words $`D_1, D_2`$ masked with that same pad:
+
+```math
+m_1 = D_1 + s_1 r, \qquad m_2 = D_2 + s_2 r, \qquad s_1, s_2 \text{ public and nonzero.}
+```
+
+Suppose the proof shows $`m_1`$ in clear, and one unopened leaf consists of
+the single word $`m_2`$.
+
+- *The clear view is fine.* $`m_1`$ alone is uniform and says nothing about
+  $`D_1`$. With salts this is the end of the story.
+- *The unsalted digest is not.* From $`m_1`$ one gets
+  $`r = (m_1 - D_1)/s_1`$, hence
+  $`m_2 = D_2 + (s_2/s_1)(m_1 - D_1)`$. Someone holding a candidate
+  $`(D_1', D_2')`$ computes the candidate $`m_2'`$ and compares
+  $`H(m_2')`$ with the digest in the proof. The true data passes; a candidate
+  with a different value of $`D_2 - (s_2/s_1) D_1`$ fails. The digest is a
+  test oracle for that combination of the data. If the witness has little
+  entropy, it can be searched offline. In the formal definition the
+  distinguisher knows the witness, runs this test, and tells a real proof
+  from the output of any simulator that does not know the witness.
+- *In rank terms.* Counting pad randomness only, the view has rank 1 (the
+  functional $`s_1 r`$) and adding the row $`s_2 r`$ leaves it at 1. Counting
+  pads and data together, the row is new. That is the definition of class B.
+- *The boundary.* If $`m_2`$ used a second pad that the view does not fix,
+  the row would be class H. If the leaf were $`m_1`$ itself, it would be
+  class S.
+
+In Hinoki the view is 1,164 linear functionals of the message, there are
+2,048 pads, and each of the 30,208 mixed words shares its pad with about 14
+others. The example scales up as follows: class B occurs if the view fixes
+some set of pads *through values that carry data*, and some unopened row lives
+entirely on words mixed with those pads. Whether that happens depends on the
+random pad selection, the query positions and the challenges.
+
+**Why salts make the question irrelevant.** The salted digest hides the row
+for any row contents, so no property of rows is needed. Removing the salts
+turns "is every unopened row unpredictable or recomputable" from a
+non-question into a hypothesis.
+
+**Why "the leaves have plenty of entropy" does not settle it.** Three things
+are missing from that sentence.
+
+1. The entropy must be conditional on the clear view *and on the witness*.
+   In the example, $`m_2`$ has 128 bits of entropy for someone who does not
+   know the data, even after seeing $`m_1`$. It has none for the
+   distinguisher of the zero-knowledge definition.
+2. It must hold for each of the 196,543 unopened rows, in all but a
+   negligible fraction of proofs. Measured rows keep at least 1,920 bits (level 0) and at least 768
+   bits (level 1) given view and witness (§5.4).
+   The open question is not the typical proof but a proof that the
+   exceptions are negligible. Sampling cannot show that: no number of
+   experiments separates $2^{-40}$ from $2^{-100}$.
+3. Exceptions exist. Rows with no entropy at all occur with probability at
+   least $2^{-78.72}$ for Recovery (§6.3). All known ones are class S, which
+   is harmless only because the simulator recomputes them. Class-B rows can
+   be constructed by choosing the pad selection by hand (§6.4); the cheapest
+   construction found has probability about $2^{-4180}$. So the true
+   statement is "class B is extremely rare", not "class B is impossible",
+   and a proof has to control a random combinatorial object, the pad
+   selection, against a structured code.
+
+**What is known now.**
+
+- The condition is necessary: Proposition N (§3).
+- No honestly generated transcript examined so far contains a class-B row:
+  769 real openings (§5.4) and 50 further instances of the Recovery stand-in
+  in round 3 (§5.7).
+- The scales of the mixer are dealt with by proof: outside an event of
+  probability $2^{-99.4}$ it is enough to look at ranks with the scales as
+  indeterminates (Theorem R, §5.2; counting core machine-checked).
+- For the first tree (level 0, 2/3 of the leaves, 37 of the 65 salts) of the
+  Recovery stand-in there is now a proved bound:
+  $`\Pr[\text{some unopened level-0 row is class B}] \le 2^{-12.65}`$ (§5.6).
+  The proof is on paper. Its new parts were written after the two reviews
+  and were re-derived once in a final audit, not by a second adversarial
+  reviewer.
+  This number measures the slack of the proof, not the true probability. It
+  is weak because 13 view rows could not be shown independent of the rest
+  and are therefore charged in full against every row. If that one rank
+  statement, called (K0), is proved, the same argument gives about $2^{-98}$.
+  (K0) held in all 25 instances computed. It is not proved.
+- For the second tree (level 1) there is no unconditional bound. Under two
+  further unproved hypotheses the same method would give about $2^{-51}$,
+  which is an estimate and is not cryptographic either.
+- The pair clause, other profiles and small data are not covered.
+
+So A5 is still a hypothesis. What changed in the last round is that the
+missing step is now an explicit, finite rank statement for one tree, and an
+explicit list of missing lemmas for the other (§9).
+
+### 1.2 Evidence and status
+
 **What supports A5.** In 769 honestly generated openings with the Recovery
 geometry, no class-B row occurred, and every unopened row kept at least 6 of
 its 7 or 15 of its 16 free field dimensions (Section 5.4). The classifier
@@ -64,7 +189,10 @@ reports class B on instances built to contain it. This sample bounds the
 probability of a transcript with a class-B row at 0.39% with 95% confidence
 (the pair clause was checked on 21 transcripts only). It cannot
 separate $2^{-10}$ from $2^{-100}$, and a zero-knowledge statement needs the
-second kind of number.
+second kind of number. Round 3 adds 50 baseline instances, 43 adversarial
+position sets and 34 adversarial pad selections (§5.7): class B appeared
+only for hand-built pad selections of probability at most about $2^{-4180}$.
+The proved part is the level-0 bound $2^{-12.65}$ of §5.6.
 
 **Status table.**
 
@@ -80,14 +208,23 @@ second kind of number.
 | Leaf-hiding hop on one fixed public datum that satisfies the row condition (data and clear view real in both experiments) | **LEAN** | `Main.lean` |
 | Idealised protocol with dedicated coefficients: unsalted hiding, unconditional (single lane) | **LEAN** | `RandomPoly.lean`, `Main.lean` |
 | Schwartz–Zippel bound for rank drops (abstract) | **LEAN** | `RankGeneric.lean` |
+| Generic rank in the mixer scales, abstract: transversal lower bound (`transversal_le_genericRank`), counting core of Theorem R (`card_rank_lt_units_le`, `card_excess_lt_le`), specialisation (`rank_map_eval_le_genericRank`) | **LEAN**; not tied to the Hinoki matrices | `GenericRank.lean`, §5.6 |
 | Arithmetic of the Recovery bounds | **LEAN** | `Numbers.lean` |
 | Averaging over transcripts (the $+\beta$ term), PRG hop, Fiat–Shamir hop, clear-view hop | **PAPER** | §4 |
 | Hinoki fits the linear model (linearity, independence, transcript order) | **READ**, partly asserted by the harness | §2.1 |
 | Ranks for the Recovery stand-in: pad-rank 1126, $d = 16$ and $d = 7$ (15 leaves in 8 transcripts with 15 or 6), no class B in 769 openings | **COMPUTED** | §5.4 |
-| Reduction of the class-B part of $\beta$ to a scale-free Hall condition, plus $2^{-99.4}$ | **PAPER** | §5.3 |
-| A bound on $\beta$ (A5) | **OPEN** | §5, §9 |
+| Round 3: boolean-fold and transversal certificates, adversarial positions and pad selections, enumeration of class-S events | **COMPUTED** | §5.7 |
+| Reduction of the class-B part of $\beta$ to a scale-free Hall condition, plus $2^{-99.4}$ | **PAPER**, re-derived by two reviewers; counting core **LEAN** | §5.2, §5.3 |
+| Fold-through theorem FT: rank on a small coordinate set equals rank on the message coordinates | **PAPER**, re-derived by a reviewer | §5.6 |
+| Lane lemma, coefficient-row count, matching lemma, Theorem RC0 | **PAPER**, written after the reviews; re-derived once in the final audit, no second adversarial review | §5.6 |
+| Level-0 tree, Recovery stand-in, in $`D_{\mathrm{int}}`$: $`\Pr[\text{some unopened level-0 row is class B}] \le 2^{-12.65}`$ | **PAPER** (same caveat) | §5.6 |
+| The same with about $2^{-98}$, if (K0) holds | **PAPER** conditional; (K0) is **OPEN**, held in 25 of 25 instances (**MODEL**) | §5.6 |
+| Level-1 tree: any bound on class B | **OPEN**; about $2^{-51}$ is a conditional **HEURISTIC** estimate | §5.6 |
+| Position-driven identities (octet, alias, shell); some unopened row is class S with probability $\ge 2^{-78.72}$ | **PAPER**; the classification "no other identities" is conditional | §6.3 |
+| Pair clause of the row condition | **OPEN**; not needed with a position-bound leaf hash | §2.7, §8.2 |
+| A cryptographic bound on $\beta$ (A5) | **OPEN** | §5, §9 |
 | Clear-view zero knowledge (A4) | **OPEN**, also with salts | §9 |
-| Lowmem and device prover paths; the real Recovery `data_words` | not examined | §9 |
+| Lowmem and device prover paths; the real Recovery `data_words`; other profiles | not examined | §9 |
 
 No statistical zero-knowledge claim is possible, with or without salts: the
 pads are an expansion of one 256-bit seed, and a proof carries about 750
@@ -697,7 +834,7 @@ facts for the stock path.
   unopened digest uniformly fails whenever a class-S leaf exists, because the
   distinguisher can recompute that leaf from the proof. For small-data
   profiles every level-1 leaf is class S, and for Recovery class-S leaves
-  occur with probability about $2^{-80}$ (§6).
+  occur with probability at least $2^{-78.72}$ (§6.3).
 - **A per-node refinement exists on paper only.** Only the at most 746 sibling
   digests are visible, so one may ask for one designated hidden leaf under
   each sibling node instead of a condition on all leaves. This replaces the
@@ -764,8 +901,9 @@ This is not a bound on $\beta$: the combinatorial datum is fresh in every
 proof, and positions cannot be Schwartz–Zippel variables (row degree up to
 2,047 against a domain of $2^{17}$ points).
 
-**Theorem R (scales alone). PAPER**
-([beta-research note §2](../formal/notes/beta-research.md)). Fix the layout,
+**Theorem R (scales alone). PAPER, counting core LEAN**
+([beta-research note §2](../formal/notes/beta-research.md); re-derived by
+both round-3 reviewers). Fix the layout,
 the pad selection, the positions, all challenges and the packed weights. Call
 a row *generically* H, S or B according to the ranks over the function field
 $F(s)$ in the mixer scales $s$. Then
@@ -787,14 +925,37 @@ and a generically H row is H. $\square$
 
 The degree fact is read from `prove_or_verify` (folds are local to blocks of
 `final_lanes` words, and the pad and mixed regions are unions of such blocks).
-It is not asserted by the harness.
+It is not asserted by the harness. With the first batching scalar
+$`\gamma_0`$ treated as a variable as well (uniform on $F$ in
+$`D_{\mathrm{int}}`$ and independent of the scales and of everything that
+enters the ranks of §5.6), 14 rows have degree 2 and 2,048 becomes 2,062; the
+bound stays below $2^{-99.4}$. This is the variant used in §5.6. It is
+**PAPER** only: the Lean counting statements below assume entries of degree
+at most 1, so they cover the scales-only form; of the variant only the
+arithmetic with 2,062 is in Lean (`Numbers.scale_sz_union`).
+
+The abstract counting statements are **LEAN** in
+[`GenericRank.lean`](../formal/HinokiZK/GenericRank.lean), for a matrix whose
+entries are polynomials of total degree at most 1 over a field $F$:
+`HinokiZK.card_rank_lt_units_le` (if some $k \times k$ minor is a nonzero
+polynomial, at most a fraction $k/(|F| - 1)$ of the points of
+$`(F^\ast)^n`$ have rank below $k$), `card_excess_lt_le` (the excess at a
+point is at least the generic excess outside such a set),
+`rank_eval_ext_le_of_generic_eq` (the generically-S step) and
+`rank_map_eval_le_genericRank` (specialisation never increases rank). Not in
+Lean: the union bound over rows, the fact $k \le 2048$, the degree fact
+above, and that the Hinoki matrices are an instance.
 
 ### 5.3 What the research on $\beta$ established
 
 All results in this subsection are **PAPER**, from
 [the beta-research note](../formal/notes/beta-research.md), with toy checks
-over prime fields on toy instances. None was run on the real protocol, and
-the notes record no independent review of these proofs.
+over prime fields on toy instances. The round-3 reviewers re-derived
+Theorem R and the transversal lower bound of Theorem T, and the latter is now
+**LEAN** in abstract form (`HinokiZK.transversal_minor_ne_zero`,
+`transversal_le_genericRank`). The equality in Theorem T, Theorem C and
+Proposition F were not reviewed again. §5.6 continues from the reduction at
+the end of this subsection.
 
 Notation: each pad $j$ has a *cluster* $`C(\{j\})`$ consisting of the pad word
 and the mixed words that use pad $j$. A *partial transversal* is a set of
@@ -825,13 +986,15 @@ message coordinates that meets every cluster at most once.
 - **Reduction.**
   $`\Pr[\text{some unopened row is class B}] \le \Pr_\omega[\lnot \mathrm{Hall}(\omega)] + 2^{-99.4}`$
   for Recovery. This covers the class-B clause of $\mathrm{Good}$ only. For the
-  pair clause the same Schwartz–Zippel step costs about $2^{-83.9}$ over the
-  $2^{33.1}$ same-tree pairs and needs generic pair ranks $\ge 1$, which are
-  not established. $\mathrm{Hall}(\omega)$ says that every unopened row is an
+  pair clause the same Schwartz–Zippel step costs about $2^{-83.68}$ over the
+  $2^{33.32}$ same-tree pairs and needs generic pair ranks $\ge 1$, which are
+  not established. (Earlier versions of this document and the note give
+  $2^{-83.9}$ and $2^{33.1}$; the review corrected them.) $\mathrm{Hall}(\omega)$ says that every unopened row is an
   identity in the view, or the scale-free space "view at zero batching scalar
   plus the row" has a partial transversal of sufficiently large rank. It
   involves no scales, no data and no hash.
-  **$\Pr[\lnot \mathrm{Hall}]$ is OPEN.**
+  **$\Pr[\lnot \mathrm{Hall}]$ is OPEN.** §5.6 proves a weak bound for the
+  rows of the level-0 tree by a variant of this reduction.
 - **Why the argument stops.** The view needs rank about 1,126 from 2,048
   clusters. A hand argument reaches aligned windows and single final lanes
   (about 252 coordinates). The rest needs evaluation functionals in the novel
@@ -843,9 +1006,10 @@ message coordinates that meets every cluster at most once.
   the extended view.
 - **$\beta > 0$.** Theorem C yields an explicit generic class-B event for the
   Recovery layout: 31 occupied blocks draw all their pads from pad block 0 and
-  6 opened level-0 positions fall below 8. Its probability is below
-  $2^{-15000}$ (**HEURISTIC** estimate). No mechanism of non-negligible
-  probability was found, and none is excluded.
+  6 opened level-0 positions fall below 8. Round 3 built this event and
+  cheaper variants in the harness and confirmed class B with a leak-free
+  clear view (§6.4); the cheapest has probability about $2^{-4180}$. No
+  mechanism of non-negligible probability was found, and none is excluded.
 
 ### 5.4 Computed evidence
 
@@ -926,6 +1090,489 @@ fresh random seeds. It says nothing about events of probability $2^{-80}$,
 some of which are known to exist (§6.3), and it would not see a class-B
 mechanism tied to rare position or pad-selection patterns.
 
+### 5.6 Round 3: a proved bound for the level-0 tree, and what is missing
+
+Sources: the consolidated note
+[row-condition](../formal/notes/row-condition.md), which supersedes the
+others where they differ; the attempts
+[hall-specialize](../formal/notes/hall-specialize.md),
+[hall-matroid](../formal/notes/hall-matroid.md),
+[hall-exceptional](../formal/notes/hall-exceptional.md) and
+[hall-lab](../formal/notes/hall-lab.md); the formalisation note
+[hall-lean-rt](../formal/notes/hall-lean-rt.md); and two adversarial reviews,
+[hall-review-algebra](../formal/notes/hall-review-algebra.md) and
+[hall-review-probability](../formal/notes/hall-review-probability.md).
+
+Everything here is for the Recovery stand-in of §2.1 only, in
+$`D_{\mathrm{int}}`$, and concerns the class-B clause only. Review status:
+Theorem R, Theorem FT and the transversal lower bound were re-derived by the
+reviewers. The lane lemma, the coefficient-row count, the matching lemma and
+Theorems RC0 and RC1 were written after the reviews, in the consolidated
+note. A final audit re-derived the proofs of Lemmas LN and CF and of
+Theorems RC0 and RC1, read the final-check identity of Lemma CF and the
+mixer's draw rule from the source, checked the union bound of Lemma M term
+by term against `matchbound.py`, and re-ran that script for $t = 1, 2, 3$
+with the same results. It found no error in them. That is one pass by one
+reader; these results have **not** had a second adversarial review of the
+kind Theorems R and FT had.
+
+**Result in one table.**
+
+| Statement | Rows | Status | Bound |
+| --- | --- | --- | --- |
+| no unopened row is class B | level-0 tree | **PAPER** | failure $\le 1.56 \cdot 10^{-4} = 2^{-12.65}$ |
+| the same | level-0 tree | **PAPER**, conditional on (K0) | failure $\le$ about $2^{-98} + \Pr[\lnot\text{K0}]$ |
+| the same | level-1 tree | **OPEN** | none; about $2^{-51}$ under unproved hypotheses (**HEURISTIC**) |
+| pair clause; other profiles; small data | | not covered | |
+
+**Coordinates and row types. READ**
+([hall-specialize §1](../formal/notes/hall-specialize.md), checked against
+the code by [hall-review-algebra §1](../formal/notes/hall-review-algebra.md)).
+Write a message index as $j = 128k + 16l' + l$ with block $k < 256$, level-1
+lane $l' < 8$ and level-0 lane $l < 16$, and call $a = 8k + l'$ the *word*
+of $j$. Pads are $[0, 2048)$, the zero region is $[2048, 2560)$ and the mixed
+region is $[2560, 2^{15})$ (236 blocks). $U$ is the set of the 32,256 pad and
+mixed coordinates, and $`\operatorname{rank}_U`$ is the rank of a set of
+functionals on $F^U$, with all coordinates free. Let $`e_0`$ and $`e_1`$ be
+the equality tables of the 4 level-0 and the 3 level-1 fold challenges, so
+that the level-1 message is $`m_1[a] = \sum_l e_0[l]\, m[16a + l]`$ and the
+final word of block $k$ is $`\sum_{l'} e_1[l']\, m_1[8k + l']`$.
+
+The view has 1,164 rows: 1,150 rows that do not depend on the scales (opened
+rows, DEEP values, binding rows, pins, final words; "nc" below) and 14
+fold-coefficient rows, two per fold. Only the coefficient rows depend on the
+scales and on the first batching scalar $`\gamma_0`$, through weights of the
+form $`\gamma_0 \cdot \mathrm{ext}_s(q) + (\text{scale-free})`$. $`T_0`$ is the
+view at $`\gamma_0 = 0`$, which is scale-free. Every row of $`T_0`$ and every
+lane of every row of either tree is a functional $w$ of one of three types:
+
+- type 0: arbitrary, with *lane slices* $a \mapsto w[16a + l]$ (opened level-0
+  rows, lanes of a level-0 row, binding rows, level-0 DEEP rows and fold
+  coefficients);
+- type 1: $`w[16a + l] = e_0[l]\, g(a)`$ for a functional $g$ on the level-1
+  message, with *block slices* $k \mapsto g(8k + l')$ (everything at level 1);
+- type 2: $`e_0 \otimes e_1 \otimes \delta_k`$ (final words).
+
+$D$ is the span of the lane slices of the type-0 rows in play, and $`D_1`$ is
+the span of the block slices of the type-1 rows and of the block slices of
+the elements of $D$. With the lanes of one unopened row included,
+$\dim D \le 62$ and $`\dim D_1 \le 108`$ for every position set (explicit
+spanning sets, [hall-review-algebra §1](../formal/notes/hall-review-algebra.md)).
+
+**Theorem FT (fold-through). PAPER**
+(Theorem F of [hall-specialize §2](../formal/notes/hall-specialize.md);
+re-derived line by line in
+[hall-review-algebra §2.1](../formal/notes/hall-review-algebra.md)).
+Assume (N): no entry of $`e_0`$ or $`e_1`$ is zero, that is, no fold challenge
+is 0 or 1. Let $T$ be a set of functionals of types 0, 1, 2 and let
+$\Sigma \subseteq U$ be such that
+
+- (a) there is a set $`A_0`$ of words with all 16 coordinates in $\Sigma$ and
+  $`D \to F^{A_0}`$ injective;
+- (b) there is a set $`K_1`$ of blocks such that every word of every block of
+  $`K_1`$ has a coordinate in $\Sigma$ ("is covered"), and
+  $`D_1 \to F^{K_1}`$ is injective;
+- (c) every nonzero block contains a covered word.
+
+Then every element of $\operatorname{span}(T)$ that vanishes on $\Sigma$
+vanishes on $U$, so
+$`\operatorname{rank}(T|_\Sigma) = \operatorname{rank}_U(T)`$.
+
+*Proof sketch.* Let $f$ vanish on $\Sigma$. For each lane $l$ the
+combination $`e_0[0] f(\cdot, l) - e_0[l] f(\cdot, 0)`$ cancels the type-1
+and type-2 parts and lies in $D$; it vanishes on $`A_0`$, so it is zero by
+(a). Hence $`f = e_0 \otimes g`$ for a functional $g$ on the level-1 message,
+and $g$ vanishes at every covered word because $`e_0[l] \ne 0`$. The same
+step one level up, with $`e_1`$, $`D_1`$ and (b), gives
+$`g = e_1 \otimes t`$, and (c) gives $t = 0$ on every nonzero block.
+$\square$
+
+The theorem replaces the 32,256 coordinates by a set $\Sigma$ of about 2,000
+that can be chosen to meet every pad cluster at most once. For such a
+$\Sigma$, the transversal lower bound of §5.3 (called Lemma L below and in
+the notes; **LEAN** in abstract form, `HinokiZK.transversal_le_genericRank`)
+gives: the generic pad-rank of a scale-free $T$ is at least
+$`\operatorname{rank}(T|_\Sigma)`$. Here $D$ and $`D_1`$ are read as spaces
+of functions on the words and blocks of $U$; the zero region plays no part.
+
+**The choice of $\Sigma$.**
+
+- $`A_0`$ is the set of words $a < 62$, that is, the 992 pads $[0, 992)$.
+  These pads are *reserved*; the other 1,056 pads are *spendable*.
+  Injectivity of $D$ on this prefix is not automatic: 11 of the 62 slice
+  vectors are evaluations in twisted bases. It holds outside a
+  Schwartz–Zippel event $`E_D`$ in the DEEP points of probability at most
+  $2074/2^{128}$ per unopened row, plus the event that a challenge-derived
+  point coincides with another point (about $2^{-107}$); together below
+  $2^{-99.9}$ over the 131,035 unopened level-0 rows
+  (**PAPER**, [hall-review-algebra §2.1](../formal/notes/hall-review-algebra.md),
+  which also exhibits field points where it fails; the degree count
+  $6 \cdot 244 + 5 \cdot 122$ was not re-derived in the consolidated note,
+  and the $2^{-107}$ figure is quoted from it without a derivation). The original justification in
+  hall-specialize was wrong.
+- $`K_1`$ consists of the 16 pad blocks and a set $`K_{\mathrm{mix}}`$ of at
+  most 92 mixed blocks that completes an information set of $`D_1`$. This
+  always exists: the 28 opened level-1 rows give 28 evaluation vectors at
+  distinct points, which have rank 16 on the 16 pad blocks, and
+  $`\dim D_1 \le 108`$. $`K_1`$ depends on the positions, the challenges
+  and the row $x$ under test, not on the pad selection. Any such choice is
+  called *admissible*.
+- The remaining coordinates come from a bipartite graph
+  $`M(\pi, K_1)`$. Left vertices: the 66 pad words $62, \dots, 127$ (each
+  adjacent to its own 16 pads); each of the 8 words of each block of
+  $`K_{\mathrm{mix}}`$ (16 coordinates, adjacent to the pad of each coordinate
+  if that pad is spendable); one vertex for each other mixed block (128
+  coordinates). Right vertices: the 1,056 spendable pads. A matching picks
+  one coordinate per matched left vertex, with distinct pads. Let
+  $`t = t(\pi, K_1)`$ be the *deficiency*: the number of left vertices that a
+  maximum matching leaves unmatched.
+
+**Lemma LN (lanes). PAPER**
+([row-condition §4](../formal/notes/row-condition.md)). Let $T$ be a span of
+rows of types 0, 1, 2 and $x$ an unopened level-0 row. Assume (N) and that
+the evaluation vector of $x$, restricted to the words $a < 62$, is not in the
+span of the lane slices of $T$ restricted to those words (implied by
+$`\lnot E_D`$). Then
+
+```math
+\operatorname{rank}_U(T + \text{lanes of } x) \;\ge\; \operatorname{rank}_U(T) + 15 .
+```
+
+*Proof.* Lane $l$ of $x$ is a type-0 functional whose lane slice $l$ is the
+evaluation vector $`\mathrm{ev}_x`$ and whose other lane slices are 0. Let
+$`f = \sum_l \lambda_l\, \mathrm{lane}_l - \tau`$ vanish on $U$ with
+$\tau \in T$. As in Theorem FT,
+$`e_0[0] f(\cdot, l) - e_0[l] f(\cdot, 0) = (e_0[0]\lambda_l - e_0[l]\lambda_0)\, \mathrm{ev}_x - (\text{an element of the slice span of } T)`$,
+and this is zero on the prefix. By the hypothesis
+$`e_0[0]\lambda_l = e_0[l]\lambda_0`$ for every $l$, so $\lambda$ is
+proportional to $`e_0`$. The lanes of $x$ meet $T$ in dimension at most 1.
+$\square$
+
+The one direction that can be lost is the $`e_0`$-fold of the row. The lemma holds for
+every position set. In 25 of 25 model runs the gain was 15 or 16, with 15
+exactly in the configurations of §6.3 where an identity fixes the fold
+(**MODEL**).
+
+**Lemma CF (coefficient rows). PAPER**
+([row-condition §4](../formal/notes/row-condition.md)). If all batching
+scalars are nonzero, the generic pad-rank of the view satisfies
+$`a_{\mathrm{gen}}(V) \le \operatorname{rank}_U(\mathrm{nc}) + 13`$.
+
+*Proof.* The verifier's final check is an identity
+$`\sum_i \mu_i R_i = \Gamma \cdot \mathrm{ext}_s(q)`$ among view rows as
+functionals of $m$, in which the first coefficient row of the last fold has
+as its coefficient the leading batching scalar drawn after that fold, hence
+a nonzero one. The functional
+$`\mathrm{ext}_s(q)`$ is pad-free. So on the pad image the 14 coefficient
+rows are dependent modulo the nc rows, also over the function field
+$`F(s, \gamma_0)`$, and the pad-rank of the nc rows is at most
+$`\operatorname{rank}_U(\mathrm{nc})`$. $\square$
+
+The form of the final check is **READ** from `prove_or_verify`, re-read in
+the final audit: the claim starts as $`\gamma_0 \cdot \text{target}`$ plus
+batched pin values (`pcs/beep/mod.rs:802`); each fold replaces it by
+$`c_0 + x\,(\text{claim} + (x + 1)\,c_1)`$ with $`c_0, c_1`$ the two
+coefficient values (`:873`), multiplies by a leading batching scalar and
+adds batched DEEP values (`:881`); the level switch adds batched pin values
+and folded opened rows; the last step tests the claim against the final
+message (`:902`). All other terms are nc values, the target is
+$`\mathrm{ext}_s(q)`$ applied to $m$ (`compact_mask.rs`, `extend_weights`),
+and the identity holds for every message because each step preserves
+claim $=$ weights $\cdot$ message. Only the last leading batching scalar
+has to be nonzero. The count is also matched exactly in the model: pad-rank
+$`= \operatorname{rank}_U(\mathrm{nc}) + 13`$ in every paired run
+($1126 = 1113 + 13$, $1125 = 1112 + 13$, $1122 = 1109 + 13$; **MODEL**).
+
+Define $`\kappa_0 = 13 - \operatorname{rank}_U(\text{coefficient rows of } T_0 \text{ modulo nc}) \in [0, 13]`$.
+($`\kappa_0 \ge 0`$ because at $`\gamma_0 = 0`$ the identity of Lemma CF
+has right-hand side 0 and holds on all of $F^U$.)
+Then $`\dim_U T_0 = \operatorname{rank}_U(\mathrm{nc}) + 13 - \kappa_0`$ and
+Lemma CF reads $`a_{\mathrm{gen}}(V) \le \dim_U T_0 + \kappa_0`$.
+
+> **(K0). OPEN.** $`\kappa_0 = 0`$: the 14 fold-coefficient rows of $`T_0`$
+> have rank 13 modulo the 1,150 other view rows, as functionals on $F^U$.
+
+(K0) involves positions and challenges only; the pad selection and the
+scales do not enter.
+
+**Theorem RC0 (level-0 rows). PAPER**
+(Theorem 5.1 of [row-condition](../formal/notes/row-condition.md)). Assume
+(N), nonzero batching scalars and $`\lnot E_D`$. For every unopened level-0
+row $x$ and every admissible $`K_1`$, the generic excess over
+$`F(s, \gamma_0)`$ satisfies
+
+```math
+d_x^{\mathrm{gen}} \;\ge\; 15 - \kappa_0 - t(\pi, K_1) \;\ge\; 2 - t(\pi, K_1) .
+```
+
+*Proof.* Let $`T' = T_0 + \text{lanes of } x`$. Take $`\Sigma^\ast`$ = all
+coordinates of the words $a < 62$, plus one coordinate for every left vertex
+of $`M(\pi, K_1)`$, the matched one where there is one. It satisfies (a),
+(b), (c), so
+$`\operatorname{rank}(T'|_{\Sigma^\ast}) = \operatorname{rank}_U(T')`$ by
+Theorem FT. Deleting the $t$ unmatched coordinates leaves a partial
+transversal $\Sigma$ with
+$`\operatorname{rank}(T'|_\Sigma) \ge \operatorname{rank}_U(T') - t`$.
+Specialising $`\gamma_0 = 0`$ can only lower a generic rank, so with Lemma L
+the extended view has generic pad-rank at least
+$`\operatorname{rank}_U(T') - t \ge \dim_U T_0 + 15 - t`$, the last step by
+Lemma LN. The view has generic pad-rank at most $`\dim_U T_0 + \kappa_0`$ by
+Lemma CF. Subtract. $\square$
+
+Note the two directions. The view rank is bounded from above by an identity
+that holds for all scales, and the extended rank from below at a
+specialisation. This is the only sound order, because the excess is a
+difference of ranks and is not semicontinuous (§5.3).
+
+**Lemma M (matching). PAPER, numbers by script**
+([row-condition §6](../formal/notes/row-condition.md), `matchbound.py`).
+For the ideal mixer, the probability over the pad selection that
+$`t(\pi, K_1) \ge t`$ for *some* set $`K_{\mathrm{mix}}`$ of at most 92 mixed
+blocks is at most:
+
+| $t$ | 1 | 2 | 3 | 4 | 6 | 8 | 10 | 12 | 15 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| bound | $2^{-5.83}$ | $2^{-12.65}$ | $2^{-20.07}$ | $2^{-27.90}$ | $2^{-44.46}$ | $2^{-61.92}$ | $2^{-80.05}$ | $2^{-98.71}$ | $2^{-127.44}$ |
+
+The real mixer draws pads as `u64 % remaining`, which multiplies every such
+probability by at most $1 + 2^{-38}$
+([hall-review-probability §1](../formal/notes/hall-review-probability.md)).
+
+*Proof sketch.* Deficiency $\ge t$ means some left set $S$ has
+$|N(S)| \le |S| - t$. For a minimal such $S$, $|N(S)| = |S| - t$ and every
+vertex of $N(S)$ has at least two neighbours in $S$. The bound is a union
+over the shape of $S$ (numbers of pad words, mixed words and blocks), over
+$S$, over the target set, and over all admissible $`K_{\mathrm{mix}}`$ at
+once; each term is the probability that all edges out of $S$ land in the
+reserved pads or the target set, bounded as a product over independent final
+lanes, with draws without replacement inside a lane. $\square$
+
+Because the union runs over all $`K_{\mathrm{mix}}`$, the bound needs no
+independence between the pad selection and the positions. The dominant
+event for small $t$ is a *dead word*: a mixed word all 16 of whose
+coordinates drew reserved pads, probability about $9.3 \cdot 10^{-6}$ per
+word; $t$ dead words among the 1,888 mixed words give the first entries of
+the table. With 100 instead of 92 mixed blocks the union bound is vacuous, so
+the argument depends on $`\dim D_1 \le 108`$, which is specific to this
+profile.
+
+**Corollary (level-0 tree, unconditional). PAPER.** In
+$`D_{\mathrm{int}}`$ for the Recovery stand-in,
+
+```math
+\Pr[\text{some unopened level-0 row is class B}]
+ \;\le\; \underbrace{1.551 \cdot 10^{-4}\,(1 + 2^{-38})}_{t \ge 2}
+ + \underbrace{2^{-99.9}}_{E_D}
+ + \underbrace{2^{-99.4}}_{\text{Theorem R}}
+ + \Pr[\lnot \mathrm{N}] + \Pr[\text{a batching scalar is } 0]
+ \;\le\; 1.56 \cdot 10^{-4} \;=\; 2^{-12.65} .
+```
+
+On the complementary event every unopened level-0 row is generically class
+H by Theorem RC0 with $t \le 1$, and Theorem R (in the variant with
+$`\gamma_0`$ as a variable) transfers this to the actual scales. The last
+two probabilities are a few multiples of $2^{-128}$. The statement holds for
+every position set; none of the exceptional position events of §6.3 enters.
+
+**How to read $2^{-12.65}$.** It is the probability of two dead words,
+measured against a slack of 2. Both are artefacts of the proof. The dead
+words come from reserving 992 pads for the prefix; in every paired model run
+the true pad-rank equals $`\dim_U T_0`$ (**MODEL**; whether any of those
+runs contained a dead word was not recorded, so this does not test the
+dead-word case directly). The slack is 2 instead of 15 because, for lack of a proof of
+(K0), all 13 coefficient rows are charged against the row. Nothing suggests
+that level-0 rows are class B with probability anywhere near $2^{-12.65}$.
+Equally, nothing proved excludes it beyond this bound.
+
+**Corollary (level-0 tree, under (K0)). PAPER, conditional.** If (K0) holds,
+a level-0 row can be generically class B only if $t \ge 15$, so the failure
+probability is at most
+$`\Pr[\lnot \text{K0}] + 2^{-127.4} + 2^{-99.9} + 2^{-99.4}`$, about
+$`2^{-98} + \Pr[\lnot \text{K0}]`$. Partial progress counts: if the
+coefficient rows are proved to have rank at least $r$ modulo nc, failure
+needs $t \ge 2 + r$, which gives $2^{-27.9}$ for $r = 2$, $2^{-61.9}$ for
+$r = 6$ and $2^{-98.7}$ for $r = 10$.
+
+**Evidence for (K0). MODEL**
+([row-condition §7](../formal/notes/row-condition.md); exact ranks over
+$`\mathbb{F}_{2^{128}}`$ in a C model, logs `batKF.log`, `batKF2.log`,
+`batK_partial_fullU.log`). The coefficient rows had rank 13 modulo nc in 25
+of 25 runs: two seeds on all 32,256 columns of $U$; 8 random and 10
+hand-built exceptional position sets on a 2,946-column set that satisfies
+Theorem FT (alias, octet, 37 consecutive level-0 positions, 28 consecutive
+level-1 positions, coset patterns); and data sizes 30,720, 3,072, 3,200,
+3,328 and 4,096. Some of the later runs were made at $`\gamma_0 = 0`$ only.
+No proof exists. One attempt by genericity in the challenges failed. A
+triangular route (kill the folds above $f$ and test the two coefficient rows
+of fold $f$) is supported by a single exploratory run and is not worked out.
+
+**Theorem RC1 (level-1 rows). PAPER as stated; its hypotheses are OPEN**
+(Theorem 5.2 of [row-condition](../formal/notes/row-condition.md)). Under
+the assumptions of Theorem RC0, for an unopened level-1 row $x$ put
+$`d_x^U = \operatorname{rank}_U(T_0 + \text{lanes of } x) - \dim_U T_0`$.
+Then $`d_x^{\mathrm{gen}} \ge d_x^U - \kappa_0 - t`$. Moreover, if
+
+> **$`(\mathrm{K}_x)`$. OPEN.** The coefficient rows of $`T_0`$ have rank 13
+> modulo the nc rows and the lanes of $x$,
+
+then $`d_x^U = 0`$ implies that every lane of $x$ is a combination of nc rows
+on $F^U$, an identity for all scales and all $`\gamma_0`$: the row is class S.
+
+So class B at a level-1 row is excluded when $`(\mathrm{K}_x)`$ holds and
+$`d_x^U`$ is 0 or larger than $t$. Two things are missing for a bound:
+
+1. a proof of $`(\mathrm{K}_x)`$, which held in the same model runs as (K0)
+   except at 3,072 data words, where the rank was 12 (so small data is not
+   covered even conditionally);
+2. a proved description of $`d_x^U`$ for all position sets. Generically it
+   is 7, at most lanes $- 1$. Rows with $`d_x^U`$ between 1 and 6 occur with
+   probability about $2^{-7.8}$ (an opened level-0 position below 16, §6.3).
+   The classification of such rows in
+   [hall-exceptional §5](../formal/notes/hall-exceptional.md) is conditional
+   on four general-position hypotheses (§6.3).
+
+If both were available, the same matching bound would give about
+$`\Pr[t \ge 7] + 2^{-7.8} \cdot \Pr[t \ge 6] \approx 2^{-51}`$ for the
+level-1 tree. This is a **HEURISTIC** estimate on unproved hypotheses, and
+even as a theorem it would not be a cryptographic bound. A better one needs
+a $\Sigma$ that reserves fewer pads, which in turn needs independence of
+evaluation functionals on index sets punctured by the pad selection (see
+"other routes" below).
+
+**Relation to $\mathrm{Hall}(\omega)$ of §5.3.** Theorem RC0 does not prove
+$\mathrm{Hall}(\omega)$ as defined there. It replaces the bound $`b_{\mathrm{up}}`$,
+which counts a fixed list of identities and misses some (the coset and octet
+identities of §6.3), by the bound of Lemma CF, and it uses all lanes of the
+row instead of one. A proposal to redefine $`b_{\mathrm{up}}`$ by a rank
+measured at a specialisation was rejected in review: a measured rank is a
+lower bound, and an upper bound is needed.
+
+**Other routes tried. PAPER unless marked.**
+
+- *One good point suffices*
+  ([hall-matroid §2](../formal/notes/hall-matroid.md), Theorem A). For fixed
+  layout, pad selection and positions, one specialisation of scales and
+  challenges at which the extended view has rank at least (rows $-$
+  identities) $+ 1$ makes the row class H outside a Schwartz–Zippel event of
+  $2^{19.8}/(2^{128} - 1)$, as in L8. Scales may be set to 0 and fold
+  challenges to bits at that point. This is valid for the redundant 8-lane
+  view of §2.5; for the literal wire view with one omitted level-1 lane a
+  boolean point can lose rank (1,098 instead of 1,126 in one **MODEL** run).
+- *Boolean fold points*
+  ([hall-matroid §3–4](../formal/notes/hall-matroid.md), Theorem B and
+  Proposition C). With all fold challenges set to bits the view is block
+  triangular over 8 coordinate groups, and the 16 choices of the surviving
+  level-0 lane give 16 attempts that are independent in the pad selection.
+  No per-attempt failure bound below 1 was proved, so this gives no number.
+  It also has a built-in exceptional set: with 4 or more opened level-0
+  positions in $\{0, \dots, 7\}$, probability $2^{-41.28}$, boolean points
+  lose level-1 row 0, which is hidden at generic folds (**COMPUTED**,
+  `logs/r3_spec_boolean_low_positions_seed3700.log`). A route through
+  boolean points therefore cannot do better than $2^{-41.28}$ unless the
+  point is chosen as a proved function of the positions.
+- *Punctured windows* ([hall-matroid §5–6](../formal/notes/hall-matroid.md)).
+  Lemma D reduces independence of $n$ evaluation functionals on a window
+  with holes to a rank condition on a remainder matrix, and Lemma E gives
+  explicit low-weight dependencies, so no MDS-like statement holds
+  unconditionally. What a more economical $\Sigma$ needs is Conjecture X
+  (**OPEN**): outside an explicit small set of position sets, every nonzero
+  combination of the 37 row-evaluation vectors has weight at least about 60
+  on the 128-pad window of a level-0 lane. Using only prefix windows and
+  random matching succeeds with probability only about $e^{-131}$ per attempt
+  (**HEURISTIC**, Proposition G), so that combination gives no bound.
+- *Evaluation matrices of the novel basis* (**PAPER** and **COMPUTED**,
+  `logs/r3_eval_seed1.log`). $`X_j(p) = 0`$ exactly when
+  $`p < 2^{\mathrm{msb}(j)}`$; a prefix index set gives a nonsingular matrix
+  at distinct points; an aligned window $`k_0 + [0, n)`$ has rank equal to
+  the number of points $`\ge 2^{\mathrm{msb}(k_0)}`$, capped at $n$; a stride
+  set has rank equal to the number of distinct classes. No rule is known for
+  arbitrary index sets.
+
+**Machine-checked in this round. LEAN**
+([`GenericRank.lean`](../formal/HinokiZK/GenericRank.lean), namespace
+`HinokiZK`; no `sorry`, standard axioms only; build re-run by a reviewer).
+The model is an abstract pad matrix
+`padMatrix ΦP ΦM π` $`= \Phi_P + \sum_{p:\,\pi(p) = j} X_p \Phi_M`$ with one
+scale variable per mixed position, and `genericRank`, the rank over the
+fraction field.
+
+- `det_add_smul_columns`, `coeff_det_optionX`, `det_optionX_ne_zero`:
+  multilinear expansion of a determinant and extraction of the coefficient
+  of a product of distinct scale variables.
+- `transversal_minor_ne_zero`, `transversal_le_genericRank`: if the
+  scale-free matrix on a partial transversal has a nonzero $k \times k$
+  minor, the pad matrix has generic rank at least $k$ (Lemma L, step (ii) of
+  Theorem T).
+- `card_eval_eq_zero_grid_le`, `card_rank_lt_grid_le`,
+  `card_rank_lt_univ_le`, `card_rank_lt_units_le`,
+  `card_rank_lt_genericRank_le`, `card_excess_lt_le`,
+  `rank_eval_ext_le_of_generic_eq`: the counting core of Theorem R (§5.2).
+- `transversal_card_rank_lt_le`: the two combined for the pad matrix.
+- `exists_minor_ne_zero`, `le_rank_of_minor_ne_zero`,
+  `rank_map_eval_le_genericRank`: rank and minors, specialisation.
+
+Not in Lean: anything about the pad selection, positions or $\beta$;
+Theorem FT, Lemmas LN, CF, M and Theorems RC0, RC1; the equality in
+Theorem T (Rado), Theorem C, Proposition F; the union bound over rows; that
+the Hinoki view is an instance of `padMatrix` (the fold-coefficient rows are
+not of that form when $`\gamma_0 q \ne 0`$).
+
+**Corrections made by the reviews.** Besides those already mentioned
+(prefix injectivity, the pair-count figures, the 8-lane view, the rejected
+redefinition of $`b_{\mathrm{up}}`$): hypothesis (H1) of hall-specialize was
+wrong as stated and unproved, and is replaced by Lemma LN and (K0); the
+guess in hall-matroid that a boolean route would end near $2^{-70}$ to
+$2^{-80}$ is withdrawn; the class-B probabilities of hall-lab ignored
+distinctness of pads within a lane and are corrected in §6.4; the mixer's
+modulo bias was unaccounted and now enters as the factor $1 + 2^{-38}$.
+
+**Not covered by anything in this subsection.** The level-1 tree
+unconditionally; the pair clause; any other profile, including
+`Policy::new(16,[6,7],18,4,33427,None)` of the crate's own recovery-geometry
+test, where $\dim D$, $`\dim D_1`$ and the reserved/spendable split all
+change; small data; the derivation of $`D_{\mathrm{int}}`$ itself, in
+particular the independence of the packed weights $q$ from the scales, which
+is inherited from §2.1 and was not re-read in this round.
+
+### 5.7 Round 3: computed evidence
+
+All of this subsection is **COMPUTED** with round 3 of the harness
+(`src/experiment3.rs`, modes `r3-*`; commands and details in the
+[harness README](../formal/experiments/rank/README.md), analysis in
+[hall-lab](../formal/notes/hall-lab.md)). Round 3 builds the view from
+chosen challenges, positions, pad selection and scales, using the crate's
+field, basis, layout and code parameters, instead of running the prover. On
+3 real proofs the replayed 135 challenges give a plan identical to the one
+traced from the crate's `prove` and `verify`
+(`logs/r3_validate_seed3001.log`). Everything is for the Recovery stand-in.
+Most adversarial configurations are single instances. Summary:
+`logs/r3_summary.txt`.
+
+| Run | Log | Result |
+| --- | --- | --- |
+| Baseline | `r3_baseline_qzero_seed3400.log`, `r3_baseline_qrandom_seed3401.log` | 40 instances with zero weights and 10 with random weights: pad-rank 1126, no leak, $d = 16$ and $7$ on every unopened row, no class S or B |
+| Fold challenges set to bits | `r3_spec_boolean_one_level_seed3410.log`, `r3_spec_boolean_all_folds_seed3412.log` | Level-0 folds only: 30 of 30; level-1 folds only: 7 of 7 (stopped by hand at 7 of 30); all folds: 24 of 24. Pad-rank stays 1126 and every unopened row reaches rank at least 1131 with the view, above the identity bound 1127, so each row is certified generically hidden |
+| Other specialisations | `r3_spec_gamma_deep_seed3420.log`, `r3_spec_scales_seed3430.log` | Rank 1126 is kept with leading batching scalars 1, DEEP points in the domain, random weights. It is lost with unit batching vectors (1113), all DEEP points equal (1064 to 1070), scales supported on pads only (731), on one final lane, or on a fixed one-word-per-pad rule at boolean folds (858 to 1053) |
+| Boolean folds with low positions | `r3_spec_boolean_low_positions_seed3700.log` | With 4, 5 or 6 opened level-0 positions in $\{0..7\}$ the certificate for level-1 rows fails at most boolean points (extended rank 1119 to 1126, below 1127); the rows are hidden at generic folds |
+| Transversals without scales | `r3_trans_seed3800.log` | An exchange construction finds a partial transversal of 1126 coordinates (about 664 pads and 462 mixed words) with rank 1126 in 7 of 7 instances, 2 at boolean folds; about 3,100 sampled unopened rows are certified by a one-step extension. Fixed rules (pads only: 731; one final lane: 252; greedy at boolean folds: 1023, 1033) fail |
+| Evaluation matrices | `r3_eval_seed1.log` | The rules of §5.6: vanishing rule exhaustive for $p, j < 512$; prefix, window and stride rules 2,000 of 2,000 each |
+| Adversarial positions, crate pad selection | `r3_adv_positions_seed3500.log`, `r3_adv_positions_coset_seed3560.log` | 43 configurations: no class B; level-0 rows never below $d = 15$; class S exactly at the low-position events of §6.3 |
+| Enumeration of class-S events | `r3_sfamily_rlog5.log`, `r3_sfamily_rlog5_all.log`, `r3_probabilities.txt` | Level-1 rows below 32, level-0 positions below 256, at most 3 opened level-1 rows: 8 minimal events, §6.3 |
+| Adversarial pad selections obeying both mixer rules | `r3_adv_pads_seed3600.log`, `r3_adv_pads_cheapest_b_seed3670.log` | 34 configurations. Ranks are unaffected down to 512 pads in use and under maximal collisions; with 384 or 256 pads the clear view itself leaks. Class B with a leak-free clear view in six hand-built designs, §6.4 |
+
+What this evidence does and does not show:
+
+- It confirms on instances that the generic picture is the expected one:
+  pad-rank equal to rows minus identities, full excess for every row, and a
+  scale-free transversal of full rank. A transversal found by exchange
+  certifies its own instance and gives no rule.
+- It shows which simplifications a proof cannot use: boolean fold points
+  have an exceptional set of probability $2^{-41.28}$, and any fixed rule
+  for choosing one word per pad loses rank.
+- It does not bound $\beta$. The searches are hand-chosen families plus one
+  exhaustive enumeration of a single mechanism; no optimiser over pad
+  selections was run.
+
 ## 6. The intuition "unopened leaves have plenty of entropy"
 
 ### 6.1 Where it holds
@@ -967,45 +1614,142 @@ free field element in the whole level-1 message: every unopened level-1 leaf
 has $d = 1$ and every sampled pair has pair rank 1
 (`logs/r2_pairs_default_slack_data3200_seed912.log`). All 65,506 unopened
 level-1 leaves are then functions of one unknown element of $F$. Nothing in
-`Policy::new` distinguishes this policy from a generic one. The values
-$d = 6$ at $B = 24$ and $B = 26$ occur although the level-1 message has more
-than 6 free dimensions; this is unexplained.
+`Policy::new` distinguishes this policy from a generic one.
+
+The transition values have an explanation by counting
+([hall-exceptional §8](../formal/notes/hall-exceptional.md)). With
+$|K| = 16 + B$ nonzero blocks, the message after 4, 5 and 6 folds has $7|K|$,
+$3|K|$ and $|K|$ dimensions modulo the final message, and the view contains
+$`n_4, n_5, n_6`$ functionals native to these levels (163, 68, 40 for the
+Recovery slack). The rank of the view on the 4-times-folded message is at
+most $`r_4`$, where $`r_6 = \min(n_6, |K|)`$,
+$`r_5 = \min(n_5 + r_6, 3|K|)`$, $`r_4 = \min(n_4 + r_5, 7|K|)`$
+(**PAPER**). If equality holds, the free dimension $`7|K| - r_4`$ is 0, 3, 9,
+16 at $B = 22, 23, 24, 25$: all level-1 rows class S; $d = 3$ (the total
+freedom); $d = 6$ at $B = 24$ because $`n_6 = |K|`$ there, so the
+6-times-folded message is fully determined and each row loses two
+combinations instead of one; then $d = 7$. The default slack
+($`n_6 = 42`$) gives 1, 6, 7 at $B = 25, 26, 27$ in the same way. Equality
+is matched numerically only (**MODEL**, pad and message-space ranks equal,
+so no class B there), and the third profile was not checked. These are
+capacity effects, the same for every position set.
 
 The Recovery stand-in has 236 occupied blocks and is far from these
 boundaries.
 
 ### 6.3 Where it fails literally: position clustering
 
-**PAPER** estimates for Recovery
-([review-attack note §2.2](../formal/notes/review-attack.md)):
+Round 3 replaced the two estimates that stood here by a theory of
+position-driven identities
+([hall-exceptional](../formal/notes/hall-exceptional.md)) and an enumeration
+in the harness (`logs/r3_sfamily_rlog5_all.log`,
+`logs/r3_probabilities.txt`). Positions are exactly uniform subsets in
+$`D_{\mathrm{int}}`$ (37 of $2^{17}$, 28 of $2^{16}$, independent), so the
+probabilities below are exact hypergeometric values; both reviewers
+recomputed them.
 
-- With probability $2^{-80.4}$ at least 7 of the 37 level-0 positions fall in
-  $[0, 8)$, and then level-1 leaf 0 is class S.
-- With probability $2^{-80.1}$ at least 7 level-0 positions fall in
-  $[16, 32)$ and level-1 row 2 or 3 is opened, and then a single-leaf sibling
-  node is recomputable from the proof.
+**One principle. PAPER.** In the coordinates of §5.6, lane $\mu$ of level-0
+row $p$ is $`e_\mu \otimes a(p) \otimes b(\lfloor p/8 \rfloor)`$, lane
+$\lambda$ of level-1 row $y$ is $`e_0 \otimes e_\lambda \otimes c(y)`$, and a
+final word is $`e_0 \otimes e_1 \otimes \delta_k`$, where $a$, $b$, $c$ are
+vectors of multilinear monomials in $`\mathbb{F}_2`$-linear functions of the
+position. Every position-dependent identity says that a point, or a linear
+dependency among points, is shared between level-0 octets, level-1 rows and
+final words. The families, each proved as an identity on the whole message
+space and each confirmed in a model run (**MODEL**, 19 forced
+configurations):
 
-So "every unopened leaf is hidden" fails with probability about $2^{-80}$ per
-Recovery proof. These leaves are class S, because the relations behind them
-are identities on the message space, and they are harmless only because the
-simulator computes class-S leaves. Partial losses are common: a level-0
-position below 16 occurs in 0.45% of proofs and lowers $d$ of level-1 row 0
-or 1 from 7 to 6, as observed in 7 of 769 transcripts.
+- **Octet.** The final message fixes one combination of the $`e_0`$-folds of
+  the 8 rows of every aligned level-0 octet. With 7 of them opened the 8th
+  row has $d = 15$; with all 8 opened the view has one more identity.
+- **Alias.** Level-1 rows 0 and 1 share their point with level-0 octets 0
+  and 1. Each opened level-0 position in $[0, 8)$ or $[8, 16)$ removes one
+  dimension from level-1 row 0 or 1; with 7 the row is class S. In the other
+  direction, an opened level-1 row 0 or 1 contains the $`e_0`$-fold of every
+  level-0 row of its octet, so those 8 rows have $d = 15$. This explains the
+  8 level-0 leaves with $d = 15$ observed in §5.4.
+- **Shell.** For $c \ge 1$, level-1 rows in $[2^c, 2^{c+1})$ and level-0
+  octets in the same range have their points in a common
+  $2^c$-dimensional space. Example: level-1 row 3 opened and $n$ opened
+  level-0 positions in $[16, 32)$ leave level-1 row 2 with rank $7 - n$.
 
-More generally, for every $j$ an opened level-0 row at a position below
-$8 \cdot 2^j$ gives one public linear relation among level-1 rows
-$0, \dots, 2^j - 1$. **PAPER.** All such relations are identities in $m$,
-hence class S and never class B.
+| Event | Probability |
+| --- | --- |
+| some opened level-0 position below 16 (level-1 row 0 or 1 loses a dimension) | $4.5 \cdot 10^{-3} = 2^{-7.79}$ |
+| level-1 row 0 or 1 opened (8 level-0 rows at $d = 15$) | $8.5 \cdot 10^{-4} = 2^{-10.19}$ |
+| 4 or more opened level-0 positions in $[0, 8)$ | $2^{-41.28}$ |
+| some level-0 octet with 7 or more opened | $\le 2^{-66.41}$ |
+| level-1 row 0 is class S (7 of $[0, 8)$ opened); the same for row 1 | $2^{-80.41}$ each |
+| level-1 row 2 or 3 is class S | $2^{-80.12}$ |
+| some unopened row is class S by one of these | $2.01 \cdot 10^{-24} = 2^{-78.72}$ |
+
+So "every unopened leaf is hidden" fails with probability at least
+$2^{-78.72}$ per Recovery proof (**PAPER**; the earlier figures
+$2^{-80.4}$ and $2^{-80.1}$ were two of the terms). These leaves are class
+S, because the relations behind them are identities on the message space,
+and they are harmless only because the simulator computes class-S leaves.
+
+Three limits of this theory:
+
+- $2^{-78.72}$ is a lower bound for class S. That no *other*
+  position-driven identity exists (Theorem E2 of the note) is proved only
+  under four hypotheses: nonvanishing of all minors of the shell matrices
+  (verified exhaustively for shells 1 to 3, sampled for 4 to 7), general
+  position of lane vectors (verified for one octet pair), independence of
+  the points of rows and octets from 256 upward, and that the
+  challenge-dependent rows add no row-specific relation. All four are
+  **OPEN**.
+- Proved without these hypotheses (Theorem E1): relative to the opened rows
+  of both trees, the final words and all level-1 functionals, every unopened
+  level-0 row keeps rank at least 15, for all positions. Lemma LN of §5.6
+  extends this to the whole view at $`\gamma_0 = 0`$.
+- The theory is about ranks on the message space. That pad-rank equals
+  message-space rank for non-identity rows is the absence of class B, which
+  is the open problem; in the 16 configurations computed on both spaces the
+  row ranks agree (**MODEL**).
 
 ### 6.4 Where class B could come from
 
-Every degeneracy observed is an identity on the message space and is class S.
-Class B needs a relation that holds on the pad image $G F^{2048}$ but not on
-$U$, that is, a coincidence created by the mixer. Theorem C (§5.3) describes
-the only generic mechanism for a scale-free view, and the cheapest instance
-found has probability below $2^{-15000}$ (**HEURISTIC** estimate). For non-generic scales Theorem R gives $2^{-99.4}$. What is
-missing is a bound on the probability, over pad selection and positions, that
-the generic mechanism applies.
+A relation that arises from positions alone is an identity on the message
+space, and a row whose lanes are all fixed by such identities is class S
+(**PAPER**, direct from the definitions). Class B needs
+a relation that holds on the pad image $G F^{2048}$ but not on $U$, that is,
+a coincidence created by the mixer. Position-driven identities are still
+relevant to class B: a row that has lost some of its free dimensions to
+them leaves the mixer fewer to remove, which is the difficulty with level-1
+rows in §5.6. Theorem C (§5.3) describes the only
+generic mechanism for a scale-free view: the view pins a set of pads through
+data-carrying values, and a row lives on words mixed with those pads.
+
+Round 3 built such events in the harness with pad selections that obey both
+mixer rules (**COMPUTED**, `logs/r3_adv_pads_seed3600.log`,
+`logs/r3_adv_pads_cheapest_b_seed3670.log`). In each the clear view has no
+leak and pad-rank 1126, one or more unopened rows are class B, and with one
+block fewer steered the rows are hidden again:
+
+| Design | Class-B rows | $`\log_2`$ of the probability, harness figure |
+| --- | --- | --- |
+| 31 opened level-0 positions in $[0, 32)$, and 15 occupied blocks draw all pads from pads below 512 | the unopened level-0 row below 32 | $-4151$; corrected $-4180$ |
+| 7 opened in $[0, 8)$, and 15 blocks into pad block 0 | the unopened level-0 row below 8 | $-7683$ |
+| level-1 row 0 opened, and 15 blocks into pads below 16 | level-0 row 0 | $-13352$ |
+| 6 opened in $[0, 8)$, and 31 blocks into pad block 0 | level-1 row 0, 2 level-0 rows | $-15810$ |
+| 5 opened in $[0, 8)$, and 47 blocks | level-1 row 0, 3 level-0 rows | $-23952$ |
+| 127 blocks into pad block 0 | level-1 row 0, level-0 rows 0 to 7 | $-64789$; corrected about $-86{,}900$ |
+
+The probabilities are **HEURISTIC**. The harness figures
+(`logs/r3_probabilities.txt`) let each word draw its pad independently and
+ignore that pads within a final lane are distinct. The review computed the
+correction for the first and the last design
+([hall-review-probability §3.3](../formal/notes/hall-review-probability.md));
+the middle four are uncorrected and therefore too large. These are the
+cheapest events *found* by hand-designed families, not proved minima. Every
+design needs at least 15 whole blocks steered into a small pad set; that
+this is necessary is observed, not proved.
+
+So $\beta > 0$, and the known contributions are far below $2^{-128}$. For
+non-generic scales Theorem R gives $2^{-99.4}$. What is missing is a proof
+that nothing else contributes: §5.6 has it for the level-0 tree down to
+$2^{-12.65}$ only.
 
 ### 6.5 Why BCS and BEEP do not give it for free
 
@@ -1071,13 +1815,21 @@ the arithmetic is **LEAN** in
 | $`\varepsilon_{\mathrm{prg}}`$, $`\varepsilon_{\mathrm{fs}}`$ | order $Q/2^{256}$ | **PAPER** |
 | Schwartz–Zippel term of L8 | $< 2^{-90.6}$ | arithmetic **LEAN** `sz_union`; applies per certified combinatorial datum |
 | Schwartz–Zippel term of Theorem R | $< 2^{-99.4}$ | arithmetic **LEAN** `scale_sz_union`; theorem **PAPER** |
-| $\beta$ | no cryptographic bound; class-B part $\le \Pr[\lnot\mathrm{Hall}] + 2^{-99.4}$ with $\Pr[\lnot\mathrm{Hall}]$ open; sampled class-B rate $\le 0.39\%$ at 95% | **OPEN** / **PAPER** / **COMPUTED** |
+| Class-B part of $\beta$, level-0 tree | $\le 1.56 \cdot 10^{-4} = 2^{-12.65}$; about $2^{-98}$ if (K0) holds | **PAPER**, audited once, no second adversarial review, §5.6; (K0) **OPEN** |
+| Class-B part of $\beta$, level-1 tree | no bound; about $2^{-51}$ under unproved hypotheses | **OPEN** / **HEURISTIC**, §5.6 |
+| Pair clause of $\beta$ | no bound; Schwartz–Zippel part $2^{-83.68}$ if generic pair ranks are $\ge 1$ | **OPEN** |
+| $\beta$ | no cryptographic bound; sampled class-B rate $\le 0.39\%$ at 95% | **OPEN** / **COMPUTED** |
+| Probability that some unopened row is class S | $\ge 2^{-78.72}$ | **PAPER**, §6.3 |
 | $`\varepsilon_{\mathrm{int}}`$ | no bound | **OPEN** |
 
 A correction to the consolidated analysis: it quotes $2^{-118.5}$ for
 $746 \cdot 2^{-128}$. The exact value is about $2^{-118.46}$, so $2^{-118.5}$
 is a rounding and not an upper bound; `Numbers.gamma_per_node` proves
 $< 2^{-118.4}$.
+
+The level-0 figure $2^{-12.65}$ cannot be used as $\beta$ in Theorem 1: it
+covers one tree and one clause, and it is not negligible. It is recorded
+here because it is the only proved number.
 
 Reading of the table. If A4 and A5 held and the ranks $d = 16$ and $d = 7$
 held on all good transcripts, the bound of Theorem 1 would be
@@ -1129,7 +1881,10 @@ Each is a hypothesis of the theorem or a fact used in its proof.
 6. The profile satisfies the row condition (A5). No check in the code
    establishes this. The mask-related tests in `Policy::new` are counts
    (`view_count() <= 2048` and a bound on occupied blocks), which are far from
-   sufficient.
+   sufficient. The partial proof of §5.6 is specific to one profile: it uses
+   $`\dim D_1 \le 108`$ and a split of 992 reserved and 1,056 spendable
+   pads, and its matching bound is vacuous already at 100 blocks in place
+   of 92.
 
 ### 8.2 Recommendations
 
@@ -1167,8 +1922,15 @@ None of these has been applied or tested.
 5. **Intermediate option: keep salts on the level-1 tree only.** Level 1 is
    the tight tree: no fresh randomness, lanes $- 1$ free dimensions, entirely
    class S for small data. Level 0 holds two thirds of the leaves and 37 of
-   the 65 salts. The row condition would then be needed for level 0 only. This
-   variant was not analysed separately.
+   the 65 salts. The row condition would then be needed for level 0 only.
+   Round 3 makes this the variant closest to a proof: the class-B clause for
+   level 0 is proved up to $2^{-12.65}$ and would reach about $2^{-98}$ with
+   the single rank statement (K0) of §5.6, whereas level 1 needs two more
+   lemmas and a better construction. It is not there yet: $2^{-12.65}$ is not
+   a security level, (K0) is open, and the pair clause for level 0 still
+   needs either a proof or a position-bound leaf hash (recommendation 1).
+   The hybrid was not analysed as a protocol (for instance, whether the
+   level-1 salts interact with anything else).
 6. **To make the claim provable: a hiding lane (proposal P1). PAPER**
    ([beta-research note §7](../formal/notes/beta-research.md)). Add to each
    tree one lane that encodes a fresh uniform polynomial of degree below
@@ -1198,8 +1960,10 @@ None of these has been applied or tested.
 - **Cost.** One more unproved hypothesis, A5, on top of A4. With salts, the
   Merkle layer is hiding for any row contents; without them, hiding depends
   on a rank property of the compact mask that no check enforces, that fails
-  for some accepted policies, and for which only sampled evidence exists.
-- **Assessment.** If the goal is a proved zero-knowledge statement, the
+  for some accepted policies, and for which there is sampled evidence and a
+  partial proof with a non-cryptographic bound for one tree (§5.6).
+- **Assessment.** Round 3 does not change the assessment. If the goal is a
+  proved zero-knowledge statement, the
   current evidence does not justify removing the salts: the saving is 3.3% of
   the proof and the price is an open hypothesis that salts make unnecessary.
   If the goal is a design that is expected to be zero knowledge in practice,
@@ -1209,12 +1973,38 @@ None of these has been applied or tested.
 
 ## 9. Open problems
 
-1. **$\beta$ (A5).** No bound on the probability that some unopened row is
-   class B. The cleanest open form is $`\Pr_\omega[\lnot\mathrm{Hall}(\omega)]`$
-   of §5.3: a finite statement about the supports of the scale-free view
-   functionals relative to the random pad selection, with no scales, data or
-   hashes. Candidate routes are lower bounds on generalised Hamming weights
-   of the view code, or a random-partition argument over the pad selection.
+1. **$\beta$ (A5).** No cryptographic bound. In order of leverage
+   ([row-condition §10](../formal/notes/row-condition.md)):
+   1. **(K0)** of §5.6: the 14 fold-coefficient rows have rank 13 modulo the
+      other view rows on $F^U$. What is needed is a proof that this holds
+      for every position set outside a challenge event of negligible
+      probability. It is a statement
+      without pad selection and without scales. It would take the level-0
+      bound from $2^{-12.65}$ to about $2^{-98}$, and each unit of rank
+      proved is worth between 7 and 10 bits (the steps of the table of
+      Lemma M).
+   2. **Level-1 rows.** Needs $`(\mathrm{K}_x)`$ and a proved lower bound on
+      $`d_x^U`$ for all position sets, which is the content of the four
+      general-position hypotheses behind the classification of §6.3. Even
+      then the present construction stops near $2^{-51}$.
+   3. **A more economical $\Sigma$**: fewer reserved pads, or a prefix that
+      adapts to the pad selection. This needs independence of evaluation
+      functionals of the novel basis on index sets punctured by the pad
+      selection (Conjecture X of §5.6). It is what would bring either tree
+      to a cryptographic level without relying on slack.
+   4. **A second, adversarial review** of Lemmas LN, CF, M and Theorem RC0
+      (the final audit re-derived them once and re-read the final-check
+      identity from the source), a re-derivation of the degree count and of
+      the point-collision figure behind $`E_D`$, and a formal statement of
+      the $`\gamma_0`$-variant of Theorem R.
+   5. **The pair clause.** Untouched. Not needed with a position-bound leaf
+      hash.
+   6. **Other profiles and small data.** The argument is written for one
+      stand-in policy. $`(\mathrm{K}_x)`$ fails at 3,072 data words.
+   7. **$`D_{\mathrm{int}}`$.** Independence of pad selection, scales,
+      positions, challenges and packed weights is the idealised
+      Fiat–Shamir model of §2.4; the independence of the packed weights
+      from the scales was not re-read in round 3.
 2. **$`\varepsilon_{\mathrm{int}}`$ (A4).** Clear-view zero knowledge with
    the compact mask, open with salts as well. The harness finds no clear-view
    leak at fixed challenges in any sampled transcript, which is evidence for
@@ -1231,15 +2021,25 @@ None of these has been applied or tested.
    written out as hybrids. A per-proof tag in the leaf hash removes the
    cross-proof terms.
 7. **Formalisation gaps.** The averaging step, the PRG and Fiat–Shamir hops,
-   node-hash accounting, the multi-lane form of L10, Theorems R, T, C and
-   Proposition F are not machine-checked. Rado's theorem is cited. The degree
-   fact behind Theorem R is read from the code and not asserted by the
-   harness.
-8. **Unexplained computations.** Why $d = 6$ occurs at 7 or 9 free level-1
-   dimensions (§6.2); a row-by-row check of the 8 level-0 leaves with
-   $d = 15$ (§5.4).
+   node-hash accounting, the multi-lane form of L10, the equality in
+   Theorem T, Theorem C, Proposition F and everything of §5.6 except the
+   abstract tools in `GenericRank.lean` are not machine-checked. Theorem R
+   is machine-checked only as a counting statement about abstract
+   polynomial matrices; its union bound and its application to Hinoki are
+   not. Rado's theorem is cited. The degree fact behind Theorem R is read
+   from the code and not asserted by the harness.
+8. **Computations explained only in part.** The value $d = 6$ in the
+   small-data transitions has a counting explanation whose equality case is
+   matched numerically and not proved, and the third profile was not checked
+   (§6.2). The 8 level-0 leaves with $d = 15$ are explained by the alias
+   identity (§6.3), confirmed in a model, not row by row on that transcript.
 9. **The per-node refinement.** Its equality event rests on one paper
    derivation and should be either formalised or left unused.
+10. **Reproducibility of the round-3 models.** The C and Python models
+   behind the **MODEL** marks (`rk.c`, `rk2.c`, `hall.c`, `exc.c`, `rv.c`,
+   `matchbound.py` and their logs) are in a session scratch directory named
+   in the notes, not in this repository. The harness logs `r3_*` are in the
+   repository.
 
 ## References
 
@@ -1263,7 +2063,8 @@ None of these has been applied or tested.
 - Rank harness, commands and logs:
   [`../formal/experiments/rank/README.md`](../formal/experiments/rank/README.md).
 - Working notes, including the consolidated analysis, the research on
-  $\beta$ and the second round of experiments:
+  $\beta$, the second round of experiments, and the third round on the row
+  condition (`row-condition.md`, `hall-*.md`):
   [`../formal/notes/`](../formal/notes).
 
 [bcs]: https://eprint.iacr.org/2016/116

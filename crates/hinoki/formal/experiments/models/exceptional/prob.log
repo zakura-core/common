@@ -1,0 +1,32 @@
+T1  some opened level-0 position < 16 (level-1 row 0/1 loses 1 dim per position, or alias identity): 0.004507309163418238 2^-7.79
+    some opened level-0 position < 8: 0.002256131010808939
+T2  level-1 row 0 or 1 opened (8 level-0 rows of octet 0/1 at 15): 0.0008543161648475052 2^-10.19
+view_identity_shell<=1 (beyond octet type)    1.928639e-06  2^-18.98
+lvl1_row01_reduced                            4.505386e-03  2^-7.79
+lvl1_row23_reduced                            3.849874e-06  2^-17.99
+any_lvl1_reduced_shell<=1                     4.509219e-03  2^-7.79
+S_row0                                        6.243014e-25  2^-80.41
+S_row1                                        6.243014e-25  2^-80.41
+S_row23                                       7.616389e-25  2^-80.12
+S_any_shell<=1                                2.010242e-24  2^-78.72
+lvl0_some_row_15_shell<=1                     8.544920e-04  2^-10.19
+any_row_reduced_shell<=1                      5.361780e-03  2^-7.54
+some octet with >=7 opened: in [2^-66.41, 2^-66.41]
+some octet fully opened (extra view identity): in [2^-81.50, 2^-81.50]
+P[>=7 of Q0 in [0,8)] = 2^-80.41   P[>=7 in [16,32)] = 2^-69.93
+rows 2,3 both opened: 2^-22.44   rows 4..7 all opened: 2^-45.09
+  shell 2: bound on P[class-S level-1 row in shell] <= 2^-93.47
+  shell 3: bound on P[class-S level-1 row in shell] <= 2^-126.55
+  shell 4: bound on P[class-S level-1 row in shell] <= 2^-174.27
+  shell 5: bound on P[class-S level-1 row in shell] <= 2^-232.84
+  shell 6: bound on P[class-S level-1 row in shell] <= 2^-318.79
+  shell 7: bound on P[class-S level-1 row in shell] <= 2^-448.29
+sum over shells 2..7: 2^-93.47
+P[some unopened row class S] in [2^-78.72, 2^-78.72]  = 2.0102e-24 .. 2.0103e-24
+  shell 2: bound on P[shell saturated: #opened rows + #opened positions >= 2^c] <= 2^-31.19
+  shell 3: bound on P[shell saturated: #opened rows + #opened positions >= 2^c] <= 2^-61.09
+  shell 4: bound on P[shell saturated: #opened rows + #opened positions >= 2^c] <= 2^-122.06
+  shell 5: bound on P[shell saturated: #opened rows + #opened positions >= 2^c] <= 2^-251.59
+  shell 6: bound on P[shell saturated: #opened rows + #opened positions >= 2^c] <= 2^-572.14
+  shell 7: bound on P[shell saturated: #opened rows + #opened positions >= 2^c] <= 0
+sum: 2^-31.19

@@ -1,0 +1,20 @@
+P[>=7 of the 8 level-0 positions {0..7} opened] = 2^-80.41
+  x P[level-1 row 0 unopened] -> 2^-80.41 ; both events (rows 0 and 1, positions {0..7} / {8..15}) union <= 2^-79.41
+  P[>=1 of {0..7}] = 2^-8.79  (level-1 row 0 has d <= 6)
+  P[>=2 of {0..7}] = 2^-18.81  (level-1 row 0 has d <= 5)
+  P[>=3 of {0..7}] = 2^-29.69  (level-1 row 0 has d <= 4)
+  P[>=4 of {0..7}] = 2^-41.28  (level-1 row 0 has d <= 3)
+  P[>=5 of {0..7}] = 2^-53.55  (level-1 row 0 has d <= 2)
+  P[>=6 of {0..7}] = 2^-66.55  (level-1 row 0 has d <= 1)
+  P[>=7 of {0..7}] = 2^-80.41  (level-1 row 0 has d <= 0)
+P[a level-0 position < 16 opened] = 0.00451 ; P[level-0 position 0] = 2^-11.79 ; P[level-1 position 0] = 2^-11.19
+P[all 28 level-1 positions in [0,32)] = 2^-334.9
+B via into:0:127 (no positions):                        2^-64789
+B via 6 of {0..7} + 31 blocks into pad block 0:            2^-15810
+B via 5 of {0..7} + 47 blocks into pad block 0:            2^-23952
+B via 7 of {0..7} + 15 blocks into pad block 0 (L0 row):   2^-7683
+B via L1 row 0 + 15 blocks into pads<16 (L0 row 0):        2^-13352
+B via 31 of [0,32) + 15 blocks into pads<512 (L0 row):     2^-4151
+S: row 0 / row 1 each 2^-80.41 ; rows 2,3 (one opened) each 2^-81.12 ; total 2^-78.72
+identity I1: level-1 row j in {0,1} opened and a level-0 position in [8j,8j+8): each 2^-19.98
+octet rule: 7 of an aligned octet (one level-0 row with d = 15): <= 2^-66.41 ; all 8 (one extra identity): <= 2^-81.50

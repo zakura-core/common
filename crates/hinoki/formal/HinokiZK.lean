@@ -4,5 +4,6 @@ import HinokiZK.LeafHiding
 import HinokiZK.PositionBound
 import HinokiZK.RandomPoly
 import HinokiZK.RankGeneric
+import HinokiZK.GenericRank
 import HinokiZK.Main
 import HinokiZK.Numbers

@@ -1,0 +1,7 @@
+# args: mode=r3-validate seed=3001 trials=2
+policy: packed_log=15 words=32768 data_words=30100 pads=2048 final_lanes=128 first_block=2560 start=2668 occupied_blocks=236 | L0 lanes=16 rows=131072 queries=37 | L1 lanes=8 rows=65536 queries=28 | view_count=1136 generic identities=38
+validate trial 0: real proof 42544 bytes verified; 135 challenges replayed; synthetic plan == traced plan (binding rows, DEEP rows, weights, fold points, pins, positions): OK
+validate trial 1: real proof 42768 bytes verified; 135 challenges replayed; synthetic plan == traced plan (binding rows, DEEP rows, weights, fold points, pins, positions): OK
+# args: mode=r3-validate seed=3002 trials=1 q=zero
+policy: packed_log=15 words=32768 data_words=30100 pads=2048 final_lanes=128 first_block=2560 start=2668 occupied_blocks=236 | L0 lanes=16 rows=131072 queries=37 | L1 lanes=8 rows=65536 queries=28 | view_count=1136 generic identities=38
+validate trial 0: real proof 42960 bytes verified; 135 challenges replayed; synthetic plan == traced plan (binding rows, DEEP rows, weights, fold points, pins, positions): OK

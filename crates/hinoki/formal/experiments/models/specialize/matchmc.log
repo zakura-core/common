@@ -1,0 +1,3 @@
+trials=100000 nk=108 n0=62 A=30100: left vertices<=1000, spendable pads=1056 ; matching failures=748 (of which with a zero-candidate word: 748) ; trials with a zero-candidate word=748
+trials=30000 nk=112 n0=62 A=30100: left vertices<=1028, spendable pads=1056 ; matching failures=231 (of which with a zero-candidate word: 231) ; trials with a zero-candidate word=231
+trials=30000 nk=100 n0=62 A=30100: left vertices<=944, spendable pads=1056 ; matching failures=207 (of which with a zero-candidate word: 207) ; trials with a zero-candidate word=207

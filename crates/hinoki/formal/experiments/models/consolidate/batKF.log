@@ -1,0 +1,142 @@
+### -seed 41
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=7  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=7
+### -seed 42
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=7  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=7
+### -seed 43
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=7  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=7
+### -seed 44
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=7  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=7
+### -seed 45
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=7  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=7
+### -seed 46
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=7  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=7
+### -seed 47
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=7  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=7
+### -seed 48
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=7  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=7
+### -seed 23 -p0 0-6 -x1 0 -x0 7
+ PAD: rank(view)=1126  d(x0)=15  d(x1)=0   (total with both 1141)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=0  +x0 lanes=15  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 100
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=15  d(x1)=0   (total with both 1141)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=15  then +x1 lanes=0
+### -seed 24 -p0 0-3 -x1 0
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=3   (total with both 1145)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=3  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 104
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=16  d(x1)=3   (total with both 1145)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=3
+### -seed 25 -p1 2,3 -p0 17 -x0 18
+ PAD: rank(view)=1125  d(x0)=15  d(x1)=7   (total with both 1147)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1112  +x1 lanes=7  +x0 lanes=15  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1125)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 106
+   [q rnd, gamma0 rnd] PAD: rank(view)=1125  d(x0)=15  d(x1)=7   (total with both 1147)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1126  +x0 lanes=15  then +x1 lanes=7
+### -seed 26 -p0 8000-8007
+ PAD: rank(view)=1125  d(x0)=16  d(x1)=7   (total with both 1148)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1112  +x1 lanes=7  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1125)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 101
+   [q rnd, gamma0 rnd] PAD: rank(view)=1125  d(x0)=16  d(x1)=7   (total with both 1148)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1126  +x0 lanes=16  then +x1 lanes=7
+### -seed 27 -p0 8000-8006 -x0 8007
+ PAD: rank(view)=1126  d(x0)=15  d(x1)=7   (total with both 1148)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=7  +x0 lanes=15  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 101
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=15  d(x1)=7   (total with both 1148)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=15  then +x1 lanes=7
+### -seed 28 -p1 0 -p0 3 -x0 5
+ PAD: rank(view)=1125  d(x0)=15  d(x1)=7   (total with both 1147)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1112  +x1 lanes=7  +x0 lanes=15  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1125)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 106
+   [q rnd, gamma0 rnd] PAD: rank(view)=1125  d(x0)=15  d(x1)=7   (total with both 1147)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1126  +x0 lanes=15  then +x1 lanes=7
+### -seed 29 -p0 17-23 -p1 3 -x1 2 -x0 16
+ PAD: rank(view)=1126  d(x0)=15  d(x1)=0   (total with both 1141)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=0  +x0 lanes=15  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 100
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=15  d(x1)=0   (total with both 1141)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=15  then +x1 lanes=0
+### -seed 30 -p0 0-36 -x1 1
+ PAD: rank(view)=1122  d(x0)=16  d(x1)=0   (total with both 1138)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1109  +x1 lanes=0  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1122)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 75
+   [q rnd, gamma0 rnd] PAD: rank(view)=1122  d(x0)=16  d(x1)=0   (total with both 1138)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1123  +x0 lanes=16  then +x1 lanes=0
+### -seed 34 -p1 0-27 -x1 28
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=0   (total with both 1142)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=0  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 107
+   [q rnd, gamma0 rnd] PAD: rank(view)=1126  d(x0)=16  d(x1)=0   (total with both 1142)
+   [q rnd, gamma0 rnd] MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=0
+### -seed 35 -p0 32-38,40-46 -p1 4,5 -x1 6 -x0 39
+ PAD: rank(view)=1126  d(x0)=15  d(x1)=0   (total with both 1141)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=0  +x0 lanes=15  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 94

@@ -1,0 +1,20 @@
+## -seed 41
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: 108 slice points; rank on the nonzero blocks = 108
+## -seed 30 -p0 0-36 -x1 1
+ PAD: rank(view)=1122  d(x0)=16  d(x1)=0   (total with both 1138)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: 108 slice points; rank on the nonzero blocks = 75
+## -seed 34 -p1 0-27 -x1 28
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=0   (total with both 1142)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: 108 slice points; rank on the nonzero blocks = 107
+## -seed 26 -p0 8000-8007
+ PAD: rank(view)=1125  d(x0)=16  d(x1)=7   (total with both 1148)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: 108 slice points; rank on the nonzero blocks = 101

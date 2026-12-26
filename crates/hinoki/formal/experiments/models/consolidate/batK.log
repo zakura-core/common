@@ -1,0 +1,10 @@
+### -seed 21
+seed=21 q=rnd gamma0=0 bool=-1 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=93771 x1=25820
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ KCHECK (U coords, order nc|x1|x0|coef): rank(nc view rows, 1150)=1113  +x1 lanes=7  +x0 lanes=16  coef rows (14) independent mod all of these=13
+ KCHECK (U coords, order nc|coef): coef rows independent mod nc view rows=13  (dim_U T0=1126)
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: 108 slice points; rank on the nonzero blocks = 108
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ MSG (pads|data): rank(view)=1127  +x0 lanes=16  then +x1 lanes=7
+### -seed 22

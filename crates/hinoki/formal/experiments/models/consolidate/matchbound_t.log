@@ -1,0 +1,24 @@
+NK=91 t= 1  P[deficiency>=t for some K1] <= 1.7634e-02  log2 -5.83
+NK=91 t= 2  P[deficiency>=t for some K1] <= 1.5507e-04  log2 -12.65
+NK=91 t= 7  P[deficiency>=t for some K1] <= 1.0379e-16  log2 -53.10
+NK=91 t=15  P[deficiency>=t for some K1] <= 4.3463e-39  log2 -127.44
+NK=92 t= 1  P[deficiency>=t for some K1] <= 1.7634e-02  log2 -5.83
+NK=92 t= 2  P[deficiency>=t for some K1] <= 1.5507e-04  log2 -12.65
+NK=92 t= 3  P[deficiency>=t for some K1] <= 9.0897e-07  log2 -20.07
+NK=92 t= 4  P[deficiency>=t for some K1] <= 3.9962e-09  log2 -27.90
+NK=92 t= 5  P[deficiency>=t for some K1] <= 1.4059e-11  log2 -36.05
+NK=92 t= 6  P[deficiency>=t for some K1] <= 4.1240e-14  log2 -44.46
+NK=92 t= 7  P[deficiency>=t for some K1] <= 1.0379e-16  log2 -53.10
+NK=92 t= 8  P[deficiency>=t for some K1] <= 2.2888e-19  log2 -61.92
+NK=92 t= 9  P[deficiency>=t for some K1] <= 4.4965e-22  log2 -70.91
+NK=92 t=10  P[deficiency>=t for some K1] <= 7.9752e-25  log2 -80.05
+NK=92 t=11  P[deficiency>=t for some K1] <= 1.2917e-27  log2 -89.32
+NK=92 t=12  P[deficiency>=t for some K1] <= 1.9296e-30  log2 -98.71
+NK=92 t=13  P[deficiency>=t for some K1] <= 2.6840e-33  log2 -108.20
+NK=92 t=14  P[deficiency>=t for some K1] <= 3.5076e-36  log2 -117.78
+NK=92 t=15  P[deficiency>=t for some K1] <= 4.3463e-39  log2 -127.44
+NK=92 t=16  P[deficiency>=t for some K1] <= 5.1542e-42  log2 -137.16
+NK=100 t= 1  P[deficiency>=t for some K1] <= 6.6390e+26  log2 89.10
+NK=100 t= 2  P[deficiency>=t for some K1] <= 6.2219e+26  log2 89.01
+NK=100 t= 7  P[deficiency>=t for some K1] <= 4.2843e+26  log2 88.47
+NK=100 t=15  P[deficiency>=t for some K1] <= 1.9310e+26  log2 87.32

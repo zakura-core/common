@@ -24,6 +24,22 @@ use crate::pcs::commitment::exp_access as code_access;
 use std::collections::HashMap;
 use std::time::Instant;
 
+thread_local! {
+    /// Round 3: when `Some`, `trace` appends every verifier challenge it
+    /// draws (binding points, batching scalars, DEEP points, fold points,
+    /// level pin points), in order, so a synthetic plan can be replayed
+    /// against a real transcript (`experiment3.rs`, `mode=r3-validate`).
+    static CHALLENGE_LOG: std::cell::RefCell<Option<Vec<F>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn log_challenges(values: &[F]) {
+    CHALLENGE_LOG.with(|log| {
+        if let Some(log) = log.borrow_mut().as_mut() {
+            log.extend_from_slice(values);
+        }
+    });
+}
+
 struct Stage {
     /// Dense DEEP rows over the pairs of the current message.
     deep: Vec<Vec<F>>,
@@ -81,6 +97,8 @@ fn trace(policy: &Policy, statement: PackedClaim<'_>, proof: &[u8]) -> Option<(P
     };
     transcript.work(initial.batch_work, Work::Batch)?;
     let gamma = transcript.points(pins.len() + 1);
+    log_challenges(&pins);
+    log_challenges(&gamma);
     let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
     batch_interleaved(
         &mut weights,
@@ -99,6 +117,7 @@ fn trace(policy: &Policy, statement: PackedClaim<'_>, proof: &[u8]) -> Option<(P
             log -= 1;
             let initial_fold = level == 0 && fold == 0;
             let points = transcript.points(security.fold_samples(log));
+            log_challenges(&points);
             let deep_weights: Vec<_> = points
                 .iter()
                 .copied()
@@ -120,6 +139,7 @@ fn trace(policy: &Policy, statement: PackedClaim<'_>, proof: &[u8]) -> Option<(P
                 return None;
             }
             fold_point.push(x);
+            log_challenges(&[x]);
             stages.push(Stage {
                 deep: deep_weights.clone(),
                 weights: weights.clone(),
@@ -129,6 +149,7 @@ fn trace(policy: &Policy, statement: PackedClaim<'_>, proof: &[u8]) -> Option<(P
             bind_low(&mut weights, x);
             transcript.work(security.batch_work, Work::Batch)?;
             let gamma = transcript.points(points.len() + 1);
+            log_challenges(&gamma);
             claim *= gamma[0];
             for (pair, &coeff) in deep_evaluations.as_chunks::<2>().0.iter().zip(&gamma[1..]) {
                 claim += coeff * interpolate(pair[0], pair[1], x);
@@ -149,11 +170,9 @@ fn trace(policy: &Policy, statement: PackedClaim<'_>, proof: &[u8]) -> Option<(P
             let new_params = policy.params(level + 1, log);
             let new_security = policy.security(&new_params, level + 1);
             let new_root = transcript.framed_bytes(1, || unreachable!())?[0];
-            let pins: Vec<_> = transcript
-                .points(new_security.binding_samples(log))
-                .into_iter()
-                .map(|z| basis.at(log, z))
-                .collect();
+            let pin_points = transcript.points(new_security.binding_samples(log));
+            log_challenges(&pin_points);
+            let pins: Vec<_> = pin_points.into_iter().map(|z| basis.at(log, z)).collect();
             let pin_claims = transcript.fields(pins.len(), || unreachable!())?;
             values.extend_from_slice(&pin_claims);
             level_pins = pins.clone();
@@ -210,6 +229,7 @@ fn trace(policy: &Policy, statement: PackedClaim<'_>, proof: &[u8]) -> Option<(P
         let (new_params, new_security, new_root, pins, pin_claims) = next?;
         transcript.work(new_security.batch_work, Work::Batch)?;
         let gamma = transcript.points(1 + pin_claims.len() + indices.len());
+        log_challenges(&gamma);
         let (pin_coefficients, query_coefficients) = gamma[1..].split_at(pin_claims.len());
         claim = gamma[0] * claim
             + dot(pin_coefficients, &pin_claims)

@@ -1,0 +1,256 @@
+=== C1 p0=5 p1=- space=pad
+trial seed=11 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r6=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 0:6
+=== C1 p0=5 p1=- space=U
+trial seed=11 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r6=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 0:6
+=== C2 p0=- p1=1 space=pad
+trial seed=12 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=8 r16=131027 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 8:15 9:15 10:15 11:15 12:15 13:15 14:15 15:15
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C2 p0=- p1=1 space=U
+trial seed=12 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=8 r16=131027 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 8:15 9:15 10:15 11:15 12:15 13:15 14:15 15:15
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C3 p0=- p1=0 space=pad
+trial seed=13 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=8 r16=131027 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 0:15 1:15 2:15 3:15 4:15 5:15 6:15 7:15
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C3 p0=- p1=0 space=U
+trial seed=13 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=8 r16=131027 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 0:15 1:15 2:15 3:15 4:15 5:15 6:15 7:15
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C4 p0=17 p1=2 space=pad
+trial seed=14 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r6=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 3:6
+=== C4 p0=17 p1=2 space=U
+trial seed=14 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r6=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 3:6
+=== C5 p0=17 p1=- space=pad
+trial seed=15 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C5 p0=17 p1=- space=U
+trial seed=15 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C6 p0=- p1=2,3 space=pad
+trial seed=16 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=16 r16=131019 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 16:15 17:15 18:15 19:15 20:15 21:15 22:15 23:15 24:15 25:15 26:15 27:15 28:15 29:15 30:15 31:15
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C6 p0=- p1=2,3 space=U
+trial seed=16 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=16 r16=131019 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 16:15 17:15 18:15 19:15 20:15 21:15 22:15 23:15 24:15 25:15 26:15 27:15 28:15 29:15 30:15 31:15
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C7 p0=8000-8006 p1=- space=pad
+trial seed=17 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=1 r16=131034 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 8007:15
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C7 p0=8000-8006 p1=- space=U
+trial seed=17 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=1 r16=131034 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 8007:15
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C8 p0=8000-8007 p1=- space=pad
+trial seed=18 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1125 dim-of-sample-space=2048 kernel=923 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C8 p0=8000-8007 p1=- space=U
+trial seed=18 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=1224 kernel=98 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C9 p0=17,25 p1=2 space=pad
+trial seed=19 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r5=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 3:5
+=== C9 p0=17,25 p1=2 space=U
+trial seed=19 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r5=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 3:5
+=== C10 p0=- p1=2 space=pad
+trial seed=20 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C10 p0=- p1=2 space=U
+trial seed=20 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C11 p0=33 p1=4,5,6 space=pad
+trial seed=21 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r6=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 7:6
+=== C11 p0=33 p1=4,5,6 space=U
+trial seed=21 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r6=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 7:6
+=== C12 p0=0-6 p1=- space=pad
+trial seed=22 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=1 r16=131034 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 7:15
+  level1: unopened=65508 rank histogram: r0=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 0:0
+=== C12 p0=0-6 p1=- space=U
+trial seed=22 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=1 r16=131034 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 7:15
+  level1: unopened=65508 rank histogram: r0=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 0:0
+=== C13 p0=3 p1=0 space=pad
+trial seed=23 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1125 dim-of-sample-space=2048 kernel=923 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=7 r16=131028 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 0:15 1:15 2:15 4:15 5:15 6:15 7:15
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C13 p0=3 p1=0 space=U
+trial seed=23 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=1224 kernel=98 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=7 r16=131028 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 0:15 1:15 2:15 4:15 5:15 6:15 7:15
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C14 p0=9 p1=2 space=pad
+trial seed=24 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r6=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 1:6
+=== C14 p0=9 p1=2 space=U
+trial seed=24 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r6=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 1:6
+=== C17 p0=17-23 p1=3 space=pad
+trial seed=25 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=9 r16=131026 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 16:15 24:15 25:15 26:15 27:15 28:15 29:15 30:15 31:15
+  level1: unopened=65508 rank histogram: r0=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 2:0
+=== C17 p0=17-23 p1=3 space=U
+trial seed=25 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r15=9 r16=131026 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16: 16:15 24:15 25:15 26:15 27:15 28:15 29:15 30:15 31:15
+  level1: unopened=65508 rank histogram: r0=1 r7=65507 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7: 2:0
+=== C18 p0=33,41 p1=4,5 space=pad
+trial seed=26 space=pad A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1126 dim-of-sample-space=2048 kernel=922 | generic-identity prediction rank=1126
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:
+=== C18 p0=33,41 p1=4,5 space=U
+trial seed=26 space=U A=30100 first_block=2560 occupied_blocks=236 zero_final_words=4 | functionals=1164 rank=1127 dim-of-sample-space=1224 kernel=97 | generic-identity prediction rank=1127
+  rows by tag: bind=2 deep0=12 coef0=2 deep1=12 coef1=2 deep2=10 coef2=2 deep3=10 coef3=2 pin1=2 row0=592 deep4=10 coef4=2 deep5=10 coef5=2 deep6=10 coef6=2 final=256 row1=224
+  self-test (all view functionals vanish on kernel messages): ok
+  level0: unopened=131035 rank histogram: r16=131035 | opened rows nonzero on kernel: 0
+  level0: unopened rows below 16:
+  level1: unopened=65508 rank histogram: r7=65508 | opened rows nonzero on kernel: 0
+  level1: unopened rows below 7:

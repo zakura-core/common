@@ -1,0 +1,7 @@
+# args: mode=r3-trans trials=1 seed=3141 fold0=1111 fold1=111 sigma=greedypad,lane:127,l0lane:15 rows=16
+policy: packed_log=15 words=32768 data_words=30100 pads=2048 final_lanes=128 first_block=2560 start=2668 occupied_blocks=236 | L0 lanes=16 rows=131072 queries=37 | L1 lanes=8 rows=65536 queries=28 | view_count=1136 generic identities=38
+trans trial 0 seed 3141: pi=real pos0=rand pos1=rand fold0=1111 fold1=111 deep=rand gamma=rand | rows=1164 pad-rank at random scales=1126 (rows - generic identities = 1126)
+   sigma=greedypad: |sigma|=1040 (pads 656, mixed 384) rank(view|sigma)=1040 of 1126 | sampled rows: L0 certified 16/16 (identity 0, stuck 0; lanes independent 256), L1 certified 16/16 (identity 0, stuck 0; lanes independent 112) [] | t=141.7s
+   sigma=lane:127: |sigma|=252 (pads 16, mixed 236) rank(view|sigma)=252 of 1126 | sampled rows: L0 certified 16/16 (identity 0, stuck 0; lanes independent 255), L1 certified 16/16 (identity 0, stuck 0; lanes independent 124) [] | t=6.7s
+   sigma=l0lane:15: |sigma|=2048 (pads 771, mixed 1277) rank(view|sigma)=1035 of 1126 | sampled rows: L0 certified 16/16 (identity 0, stuck 0; lanes independent 231), L1 certified 16/16 (identity 0, stuck 0; lanes independent 107) [] | t=70.6s
+   t=226.1s

@@ -1,0 +1,20 @@
+pass1: dim of block-slice space=99 ; information set chosen as K1
+trial seed=5100 PL=15 A=30100 first_block=2560 final_lanes=128 n0=62
+  sigma: prefix pads=992 matched coords=883 (spendable pads=1056) |Sigma|=1875  K1 blocks=99 (mixed full=83) uncovered blocks=0 matching ok
+  D  (lane slices of level-0-type rows + X-row0): dim=62, largest pivot index a=61  => injective on prefix a<62: yes
+  D1 (block slices): dim from level-1-type rows=54, with block slices of D=99 ; pivots outside K1=0 => injective on K1 (|K1|=99): yes
+  final rows not of the form delta_k (x) e: 0
+  rows: view=1164 (+24 lanes of unopened rows)
+  rank on Sigma (coordinates only): view=1117 view+X=1140 | pad-rank at random scales: view=1117 view+X=1140  => EQUAL (Sigma is a transversal information set)
+  opened level0: 0 1 2 3 4 5 6 7 8 3985 4245 5297 5606 5965 13619 16564 18008 27121 28179 30246 33035 36558 45779 50390 53739 54574 74500 79599 87453 102575 115215 116803 117639 118051 118311 124906 129131
+  opened level1: 0 1 2 3 4 5 6 7 8 11140 12911 15187 16948 23232 27275 30212 30696 30726 33041 35750 42547 47865 50515 50899 52110 57566 61650 63998
+pass1: dim of block-slice space=99 ; information set chosen as K1
+trial seed=5101 PL=15 A=30100 first_block=2560 final_lanes=128 n0=62
+  sigma: prefix pads=992 matched coords=883 (spendable pads=1056) |Sigma|=1875  K1 blocks=99 (mixed full=83) uncovered blocks=0 matching ok
+  D  (lane slices of level-0-type rows + X-row0): dim=62, largest pivot index a=61  => injective on prefix a<62: yes
+  D1 (block slices): dim from level-1-type rows=54, with block slices of D=99 ; pivots outside K1=0 => injective on K1 (|K1|=99): yes
+  final rows not of the form delta_k (x) e: 0
+  rows: view=1164 (+24 lanes of unopened rows)
+  rank on Sigma (coordinates only): view=1117 view+X=1140 | pad-rank at random scales: view=1117 view+X=1140  => EQUAL (Sigma is a transversal information set)
+  opened level0: 0 1 2 3 4 5 6 7 8 8533 11724 32996 44188 44404 45403 46287 49042 49507 49779 53401 54045 54802 59456 66822 73671 77066 87653 88769 95288 100956 105751 116233 117494 121567 122822 124860 131010
+  opened level1: 0 1 2 3 4 5 6 7 8 6138 12497 16396 18157 18818 21573 24563 25563 28527 30740 37609 38557 44310 46381 53760 53969 57116 60918 64064

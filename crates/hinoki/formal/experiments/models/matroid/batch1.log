@@ -1,0 +1,33 @@
+smode1 seed=300 boolx=11 rank=1126
+smode1 seed=301 boolx=48 rank=1126
+smode1 seed=302 boolx=85 rank=1126
+smode1 seed=303 boolx=122 rank=1126
+smode1 seed=304 boolx=31 rank=1126
+smode1 seed=305 boolx=68 rank=1126
+smode1 seed=306 boolx=105 rank=1126
+smode1 seed=307 boolx=14 rank=1126
+smode1 seed=308 boolx=51 rank=1126
+smode1 seed=309 boolx=88 rank=1126
+smode1 seed=310 boolx=125 rank=1126
+smode1 seed=311 boolx=34 rank=1126
+smode1 seed=312 boolx=71 rank=1126
+smode1 seed=313 boolx=108 rank=1126
+smode1 seed=314 boolx=17 rank=1126
+smode1 seed=315 boolx=54 rank=1126
+smode4 keep=0.7 rank=1126
+smode4 keep=0.5 rank=1126
+smode4 keep=0.4 rank=1122
+smode4 keep=0.35 rank=1097
+smode5 keep=0.5 rank=1118
+smode5 keep=0.3 rank=1120
+smode5 keep=0.2 rank=1122
+smode1 full check:
+trial seed=100 PL=15 A=30100 first_block=2560 start=2668 final_lanes=128 final_words=256 | view rows=1164 rank=1126 (rows minus identical dependencies=1135) kernel dim=922
+  kernel vector 0: nonzero words in folded difference message m1: 1541 of 2048
+  self-test (final message vanishes on kernel vectors): ok
+  level0: positions=131072 opened=37 (opened rows zero on kernel: 37, nonzero: 0)
+  level0: unopened rows by rank of [R_x G k_1..k_2] : rk0=0 rk1=0 rk2=131035
+  level0: equal adjacent pairs after sorting difference rows (opened rows are all zero, expect 36): 36
+  level1: positions=65536 opened=28 (opened rows zero on kernel: 28, nonzero: 0)
+  level1: unopened rows by rank of [R_x G k_1..k_8] : rk0=0 rk1=0 rk2=0 rk3=0 rk4=0 rk5=0 rk6=0 rk7=65508 rk8=0
+  level1: equal adjacent pairs after sorting difference rows (opened rows are all zero, expect 27): 27
