@@ -44,12 +44,39 @@ impl Tail {
         let mut bounds = vec![from];
         bounds.extend(independent_cuts(c, from));
         bounds.push(end);
+        if bounds.len() < 3 {
+            return None;
+        }
+        // The steps are in gate order and the pieces are consecutive, so one
+        // pass over the steps finds the steps of every piece.
+        let mut next = 0;
+        let steps: Vec<Range<usize>> = bounds[1..]
+            .iter()
+            .map(|b| {
+                let start = next;
+                let gates = b.gates - from.gates;
+                while c
+                    .derivation_steps
+                    .get(next)
+                    .is_some_and(|&(gate, _)| (gate as usize) < gates)
+                {
+                    next += 1;
+                }
+                start..next
+            })
+            .collect();
         // The pieces are compiled without the other blocks, so a wire that
         // leaves its piece has no register to import. Check every piece here
         // instead of relying on the walk that found the cuts.
-        if bounds.len() < 3 || !bounds.windows(2).all(|w| is_closed(c, from, w[0], w[1])) {
+        let tables = &*c;
+        let closed = (0..steps.len()).into_par_iter().all(|i| {
+            let steps = &tables.derivation_steps[steps[i].clone()];
+            is_closed(tables, from, bounds[i], bounds[i + 1], steps)
+        });
+        if !closed {
             return None;
         }
+        let pieces = || bounds.windows(2).zip(&steps);
 
         // Lend the wire tables to a circuit that holds one piece at a time.
         // The compiler reads a block's tables from index zero.
@@ -61,7 +88,7 @@ impl Tail {
         };
         let mut compiler = Compiler::default();
         compiler.end = from;
-        let compiled = bounds.windows(2).try_for_each(|w| {
+        let compiled = pieces().try_for_each(|(w, steps)| {
             let [gates, derived, products] = local(from, w[0], w[1]);
             piece.gates.clear();
             piece.gates.extend_from_slice(&c.gates[gates.clone()]);
@@ -79,9 +106,8 @@ impl Tail {
             piece.derived.extend_from_slice(&c.derived[derived.clone()]);
             piece.derivation_steps.clear();
             piece.derivation_steps.extend(
-                c.derivation_steps
+                c.derivation_steps[steps.clone()]
                     .iter()
-                    .filter(|&&(gate, _)| gates.contains(&(gate as usize)))
                     .map(|&(gate, last)| (gate - gates.start as u32, last - derived.start as u32)),
             );
             piece.bits = w[1].bits;
@@ -111,8 +137,15 @@ fn local(from: Boundary, a: Boundary, b: Boundary) -> [Range<usize>; 3] {
 }
 
 /// Whether the piece between `a` and `b` writes and reads only its own slots
-/// and derived forms, and schedules only its own derived forms.
-fn is_closed(c: &BinaryCircuit, from: Boundary, a: Boundary, b: Boundary) -> bool {
+/// and derived forms, and schedules only its own derived forms. `steps` holds
+/// the derivation steps of the piece's gates.
+fn is_closed(
+    c: &BinaryCircuit,
+    from: Boundary,
+    a: Boundary,
+    b: Boundary,
+    steps: &[(u32, u32)],
+) -> bool {
     let [gates, derived, products] = local(from, a, b);
     let inside = |form: &Affine| {
         c.wires(form).all(|wire| match wire {
@@ -128,10 +161,9 @@ fn is_closed(c: &BinaryCircuit, from: Boundary, a: Boundary, b: Boundary) -> boo
             .all(|&gate| gates.contains(&(gate as usize)))
         && c.product_factors[products].iter().flatten().all(inside)
         && c.derived[derived.clone()].iter().all(inside)
-        && c.derivation_steps
-            .iter()
-            .filter(|&&(gate, _)| gates.contains(&(gate as usize)))
-            .all(|&(_, last)| derived.contains(&(last as usize)))
+        && steps.iter().all(|&(gate, last)| {
+            gates.contains(&(gate as usize)) && derived.contains(&(last as usize))
+        })
 }
 
 // Walk backwards. A cut is legal only if every wire in the suffix belongs
@@ -238,6 +270,13 @@ impl Plan {
             return;
         }
         layout.parallel = Some(Schedule { tail: tail.0 });
+    }
+
+    /// The number of pieces of the final block, if the plan keeps them.
+    #[cfg(test)]
+    pub(crate) fn parallel_pieces(&self) -> Option<usize> {
+        let schedule = self.alignment.as_ref()?.parallel.as_ref()?;
+        Some(schedule.tail.len())
     }
 
     /// Whether this thread pool evaluates the pieces of the final block.

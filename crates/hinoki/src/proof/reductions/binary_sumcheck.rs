@@ -16,7 +16,7 @@ use crate::{
     transcript::Blake2sTranscript,
 };
 
-use super::sumcheck::{arity, dot_round, fold_dot_round};
+use super::sumcheck::{arity, fold_dot_round};
 
 #[cfg(test)]
 fn product_sum(left: &[Gf], right: &[Gf]) -> Gf {
@@ -55,11 +55,17 @@ pub(crate) fn masked_circuit<'a>(
     let positions = prover.and_then(|_| relation.product_gates());
     let gates = positions.as_deref().unwrap_or(&relation.products);
     let source = prover.map(|(operands, _)| {
-        let weights = &weights;
+        let mask = weights.lo.len() - 1;
+        let split = weights.split;
         ProductSource {
             len: products,
             operands: |i: usize| operands.get(i),
-            weight: move |i: usize| weights.at(gates[i] as usize),
+            low: &weights.lo[..],
+            high: &weights.hi[..],
+            index: move |i: usize| {
+                let gate = gates[i] as usize;
+                (gate & mask, gate >> split)
+            },
         }
     });
     let initial = source.as_ref().map(ProductSource::first_round);
@@ -170,12 +176,15 @@ fn project_layers<'a>(
             )?),
             None => None,
         };
+        let rescale = [inverse];
         let witness = operands
             .zip(hidden.as_deref())
             .map(|(operands, weights)| ProductSource {
                 len: weights.len(),
                 operands: move |i: usize| operands.get(products + i),
-                weight: move |i: usize| weights[i] * inverse,
+                low: weights,
+                high: &rescale[..],
+                index: |i: usize| (i, 0),
             });
         let count = relation.temporary_count();
         let layer = reduce_layer(exchange, &mut masks, &mut linear, 1, count, witness)?;
@@ -216,13 +225,12 @@ fn project_layers<'a>(
             break;
         }
         let nodes = &level.products;
-        let weights = &derived;
         let witness = operands.map(|operands| ProductSource {
             len: nodes.len(),
             operands: move |i: usize| operands.get(products + nodes[i] as usize),
-            weight: move |i: usize| {
-                weights[relation.hidden[nodes[i] as usize].derived_index as usize]
-            },
+            low: &derived[..],
+            high: &[Gf::ONE][..],
+            index: move |i: usize| (relation.hidden[nodes[i] as usize].derived_index as usize, 0),
         });
         let LayerChallenge { coords, rho } = reduce_layer(
             exchange,
@@ -286,7 +294,13 @@ fn reduce_layer(
     linear: &mut MaskedValue,
     depth: usize,
     count: usize,
-    source: Option<ProductSource<impl Fn(usize) -> [bool; 2] + Sync, impl Fn(usize) -> Gf + Sync>>,
+    source: Option<
+        ProductSource<
+            '_,
+            impl Fn(usize) -> [bool; 2] + Sync,
+            impl Fn(usize) -> (usize, usize) + Sync,
+        >,
+    >,
 ) -> Option<LayerChallenge> {
     let initial = source.as_ref().map(ProductSource::first_round);
     let mut child = masks.round_field(exchange, || initial.unwrap()[0])?;
@@ -387,46 +401,141 @@ impl GateWeights {
 
 /// The first sumcheck round can read Boolean operands directly. Allocate the
 /// field tables only once those Boolean pairs have been bound.
-struct ProductSource<O, W> {
+///
+/// The weight of product `i` is `low[entry] * high[row]`, where `index(i)` is
+/// `(entry, row)`. The products of a row are adjacent in the gate sumcheck, so
+/// each pass adds up entries and multiplies a row's sum by its factor once.
+struct ProductSource<'a, O, I> {
     len: usize,
     operands: O,
-    weight: W,
+    low: &'a [Gf],
+    high: &'a [Gf],
+    index: I,
 }
 
-impl<O: Fn(usize) -> [bool; 2] + Sync, W: Fn(usize) -> Gf + Sync> ProductSource<O, W> {
-    fn pair(&self, pair: usize) -> ([bool; 2], [Gf; 2]) {
+impl<O: Fn(usize) -> [bool; 2] + Sync, I: Fn(usize) -> (usize, usize) + Sync>
+    ProductSource<'_, O, I>
+{
+    /// Pairs of products that one task of a pass reads.
+    const PAIRS_PER_TASK: usize = 1 << 12;
+
+    /// The two factors of a source with at most one product, which has no
+    /// rounds.
+    fn single(&self) -> [Gf; 2] {
+        let ([left, _], [right, _]) = self.pair(0);
+        [
+            if left { Gf::ONE } else { Gf::ZERO },
+            right.map_or(Gf::ZERO, |(entry, row)| self.low[entry] * self.high[row]),
+        ]
+    }
+
+    /// The left bits of a pair, and the entry and row of each product whose
+    /// right bit is set.
+    #[inline]
+    fn pair(&self, pair: usize) -> ([bool; 2], [Option<(usize, usize)>; 2]) {
         let mut left = [false; 2];
-        let mut right = [Gf::ZERO; 2];
+        let mut right = [None; 2];
         for (lane, i) in (2 * pair..self.len).take(2).enumerate() {
             let operand = (self.operands)(i);
             left[lane] = operand[0];
             if operand[1] {
-                right[lane] = (self.weight)(i);
+                right[lane] = Some((self.index)(i));
             }
         }
         (left, right)
     }
 
-    /// The two factors of a source with one product, which has no rounds.
-    fn single(&self) -> [Gf; 2] {
-        let ([left, _], [right, _]) = self.pair(0);
-        [if left { Gf::ONE } else { Gf::ZERO }, right]
-    }
-
     fn first_round(&self) -> [Gf; 3] {
-        (0..self.len.div_ceil(2))
+        let pairs = self.len.div_ceil(2);
+        (0..pairs.div_ceil(Self::PAIRS_PER_TASK))
             .into_par_iter()
-            .map(|pair| {
-                let ([a0, a1], [b0, b1]) = self.pair(pair);
-                let c0 = if a0 { b0 } else { Gf::ZERO };
-                let at_one = if a1 { b1 } else { Gf::ZERO };
-                let c2 = if a0 ^ a1 { b0 + b1 } else { Gf::ZERO };
-                [c0 + at_one, c0, c2]
+            .map(|task| {
+                let first = task * Self::PAIRS_PER_TASK;
+                // The sum at one, the constant and the quadratic coefficient.
+                let mut totals: [ProductSum; 3] = Default::default();
+                let mut sums = [Gf::ZERO; 3];
+                let mut current = 0;
+                for pair in first..(first + Self::PAIRS_PER_TASK).min(pairs) {
+                    let ([a0, a1], right) = self.pair(pair);
+                    for (lane, product) in right.into_iter().enumerate() {
+                        let Some((entry, row)) = product else {
+                            continue;
+                        };
+                        if row != current {
+                            for (total, sum) in totals.iter_mut().zip(&mut sums) {
+                                total.add(core::mem::take(sum), self.high[current]);
+                            }
+                            current = row;
+                        }
+                        let weight = self.low[entry];
+                        if [a0, a1][lane] {
+                            sums[0] += weight;
+                            if lane == 0 {
+                                sums[1] += weight;
+                            }
+                        }
+                        if a0 ^ a1 {
+                            sums[2] += weight;
+                        }
+                    }
+                }
+                let mut round = [Gf::ZERO; 3];
+                for ((out, mut total), sum) in round.iter_mut().zip(totals).zip(sums) {
+                    total.add(sum, self.high[current]);
+                    *out = total.sum();
+                }
+                round
             })
             .the_best_reduce(
                 || [Gf::ZERO; 3],
                 |a, b| core::array::from_fn(|i| a[i] + b[i]),
             )
+    }
+
+    /// The right factors of each pair of products, bound at `at`.
+    fn bound_right(&self, at: Gf) -> Vec<Gf> {
+        // A table of bound entries pays for itself when the products outnumber it.
+        let tables = (4 * self.low.len() <= self.len).then(|| {
+            let hi: Vec<Gf> = self.low.iter().map(|&entry| entry * at).collect();
+            let lo: Vec<Gf> = self
+                .low
+                .iter()
+                .zip(&hi)
+                .map(|(&entry, &hi)| entry + hi)
+                .collect();
+            [lo, hi]
+        });
+        (0..self.len.div_ceil(2))
+            .into_par_iter()
+            .map(|pair| {
+                let (_, right) = self.pair(pair);
+                match (&tables, right) {
+                    (_, [None, None]) => Gf::ZERO,
+                    (Some([lo, _]), [Some((entry, row)), None]) => lo[entry] * self.high[row],
+                    (Some([_, hi]), [None, Some((entry, row))]) => hi[entry] * self.high[row],
+                    (Some([lo, hi]), [Some((e0, r0)), Some((e1, r1))]) => {
+                        if r0 == r1 {
+                            (lo[e0] + hi[e1]) * self.high[r0]
+                        } else {
+                            lo[e0] * self.high[r0] + hi[e1] * self.high[r1]
+                        }
+                    }
+                    (None, right) => {
+                        let [b0, b1] = right
+                            .map(|product| product.map_or(Gf::ZERO, |(entry, _)| self.low[entry]));
+                        match right.map(|product| product.map(|(_, row)| row)) {
+                            [Some(r0), Some(r1)] if r0 != r1 => {
+                                interpolate(b0 * self.high[r0], b1 * self.high[r1], at)
+                            }
+                            [Some(row), _] | [None, Some(row)] => {
+                                interpolate(b0, b1, at) * self.high[row]
+                            }
+                            [None, None] => Gf::ZERO,
+                        }
+                    }
+                }
+            })
+            .collect()
     }
 }
 
@@ -441,10 +550,10 @@ struct ProductTables {
 impl ProductTables {
     const PACKED_ROUNDS: usize = 3;
 
-    fn new<O, W>(source: &ProductSource<O, W>, at: Gf) -> Self
+    fn new<O, I>(source: &ProductSource<'_, O, I>, at: Gf) -> Self
     where
         O: Fn(usize) -> [bool; 2] + Sync,
-        W: Fn(usize) -> Gf + Sync,
+        I: Fn(usize) -> (usize, usize) + Sync,
     {
         let left_bits = (0..source.len)
             .step_by(8)
@@ -454,13 +563,7 @@ impl ProductTables {
                 })
             })
             .collect();
-        let right = (0..source.len.div_ceil(2))
-            .into_par_iter()
-            .map(|pair| {
-                let (_, [lo, hi]) = source.pair(pair);
-                interpolate(lo, hi, at)
-            })
-            .collect();
+        let right = source.bound_right(at);
         Self {
             left_bits,
             left: Vec::new(),
@@ -479,59 +582,44 @@ impl ProductTables {
         table
     }
 
-    fn packed_left(&self, index: usize, rounds: usize, lookup: &[Gf; 256]) -> Gf {
+    /// The original left bits that the folded value at `index` depends on.
+    #[inline]
+    fn left_pattern(&self, index: usize, rounds: usize) -> usize {
         let offset = index << rounds;
         let mask = (1 << (1 << rounds)) - 1;
         let byte = usize::from(self.left_bits[offset / 8]);
-        lookup[(byte >> (offset % 8)) & mask]
+        (byte >> (offset % 8)) & mask
     }
 
+    fn packed_left(&self, index: usize, rounds: usize, lookup: &[Gf; 256]) -> Gf {
+        lookup[self.left_pattern(index, rounds)]
+    }
+
+    /// A folded left value is one of at most 256, and the table of them is
+    /// linear in the pattern of bits. Add up the right values that each
+    /// pattern multiplies, then multiply once for each pattern.
     fn packed_round(&self, point: &[Gf]) -> [Gf; 2] {
+        let rounds = point.len();
         let lookup = Self::lookup(point);
-        let mut constant = ProductSum::default();
-        let mut quadratic = ProductSum::default();
-        if crate::binary_field::opt_f_enabled() {
-            const STRIP: usize = 64;
-            let mut a0_buf = [Gf::ZERO; STRIP];
-            let mut b0_buf = [Gf::ZERO; STRIP];
-            let mut da_buf = [Gf::ZERO; STRIP];
-            let mut db_buf = [Gf::ZERO; STRIP];
-            let mut n = 0usize;
-            for (pair, right) in self.right.chunks(2).enumerate() {
-                let a0 = self.packed_left(2 * pair, point.len(), &lookup);
-                let (a1, b1) = if let Some(&b1) = right.get(1) {
-                    (self.packed_left(2 * pair + 1, point.len(), &lookup), b1)
-                } else {
-                    (Gf::ZERO, Gf::ZERO)
-                };
-                a0_buf[n] = a0;
-                b0_buf[n] = right[0];
-                da_buf[n] = a0 + a1;
-                db_buf[n] = right[0] + b1;
-                n += 1;
-                if n == STRIP {
-                    constant.add_pairs(&a0_buf, &b0_buf);
-                    quadratic.add_pairs(&da_buf, &db_buf);
-                    n = 0;
-                }
-            }
-            if n > 0 {
-                constant.add_pairs(&a0_buf[..n], &b0_buf[..n]);
-                quadratic.add_pairs(&da_buf[..n], &db_buf[..n]);
-            }
-            return [constant.sum(), quadratic.sum()];
-        }
+        // On the heap, to keep this frame small on a device.
+        let patterns = 1 << (1 << rounds);
+        let mut constant = vec![Gf::ZERO; patterns];
+        let mut quadratic = vec![Gf::ZERO; patterns];
         for (pair, right) in self.right.chunks(2).enumerate() {
-            let a0 = self.packed_left(2 * pair, point.len(), &lookup);
+            let a0 = self.left_pattern(2 * pair, rounds);
             let (a1, b1) = if let Some(&b1) = right.get(1) {
-                (self.packed_left(2 * pair + 1, point.len(), &lookup), b1)
+                (self.left_pattern(2 * pair + 1, rounds), b1)
             } else {
-                (Gf::ZERO, Gf::ZERO)
+                (0, Gf::ZERO)
             };
-            constant.add(a0, right[0]);
-            quadratic.add(a0 + a1, right[0] + b1);
+            constant[a0] += right[0];
+            quadratic[a0 ^ a1] += right[0] + b1;
         }
-        [constant.sum(), quadratic.sum()]
+        [constant, quadratic].map(|sums| {
+            let mut total = ProductSum::default();
+            total.add_pairs(&lookup[1..patterns], &sums[1..]);
+            total.sum()
+        })
     }
 
     fn fold(&mut self, point: &[Gf]) -> [Gf; 2] {
@@ -557,16 +645,15 @@ impl ProductTables {
             }
         }
         self.right.truncate(len.div_ceil(2));
+        let round = self.packed_round(point);
         if point.len() == Self::PACKED_ROUNDS {
             let lookup = Self::lookup(point);
             self.left = (0..self.right.len())
                 .map(|i| self.packed_left(i, point.len(), &lookup))
                 .collect();
             self.left_bits = Vec::new();
-            dot_round(&self.left, &self.right)
-        } else {
-            self.packed_round(point)
         }
+        round
     }
 
     fn terminal(&self, point: &[Gf]) -> [Gf; 2] {
@@ -1753,8 +1840,94 @@ fn project<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::sumcheck::dot_round;
     use super::*;
     use crate::{AlignedProjection, BinaryCircuitBuilder};
+
+    // Each pass over a product source must give the sums and the bound table
+    // of the weights taken one product at a time, whatever rows the products
+    // of a pair or of a task are in.
+    #[test]
+    fn factored_product_weights_match_one_weight_per_product() {
+        let mut seed = 0x243f_6a88_85a3_08d3_u128;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001)
+                .wrapping_add(0x9e37_79b9_7f4a_7c15);
+            seed ^ (seed >> 61)
+        };
+        let low: Vec<Gf> = (0..16).map(|_| Gf::from_bits(next())).collect();
+        let high: Vec<Gf> = (0..1 << 11).map(|_| Gf::from_bits(next())).collect();
+        let at = Gf::from_bits(next());
+        // One more task than a whole number of them, and an odd last pair.
+        for len in [1, 2, 3, 64, 65, (2 << 12) + 7, (4 << 12) + 1] {
+            let operands: Vec<[bool; 2]> = (0..len)
+                .map(|_| {
+                    let bits = next();
+                    [bits & 1 != 0, bits & 6 != 0]
+                })
+                .collect();
+            // Rows that ascend with a few products each, rows that change at
+            // every product, and one row with fewer entries than products.
+            let ascending: Vec<_> = (0..len).map(|i| (i % 16, i / 6)).collect();
+            let scattered: Vec<_> = (0..len)
+                .map(|_| {
+                    let bits = next() as usize;
+                    (bits % 16, (bits >> 8) % high.len())
+                })
+                .collect();
+            let dense: Vec<_> = (0..len).map(|i| (i % 16, 0)).collect();
+            for (index, low, high) in [
+                (&ascending, &low[..], &high[..]),
+                (&scattered, &low[..], &high[..]),
+                (&dense, &low[..], &high[..1]),
+                // Too few products for a table of bound entries.
+                (&dense, &high[..], &low[..1]),
+            ] {
+                let index = |i: usize| {
+                    let (entry, row) = index[i];
+                    (entry % low.len(), row % high.len())
+                };
+                let source = ProductSource {
+                    len,
+                    operands: |i: usize| operands[i],
+                    low,
+                    high,
+                    index,
+                };
+                let weight = |i: usize| {
+                    if i >= len || !operands[i][1] {
+                        return Gf::ZERO;
+                    }
+                    let (entry, row) = index(i);
+                    low[entry] * high[row]
+                };
+                let left = |i: usize| i < len && operands[i][0];
+                let mut expected = [Gf::ZERO; 3];
+                let mut bound = Vec::new();
+                for pair in 0..len.div_ceil(2) {
+                    let (a0, a1) = (left(2 * pair), left(2 * pair + 1));
+                    let (b0, b1) = (weight(2 * pair), weight(2 * pair + 1));
+                    let c0 = if a0 { b0 } else { Gf::ZERO };
+                    expected[0] += c0 + if a1 { b1 } else { Gf::ZERO };
+                    expected[1] += c0;
+                    if a0 ^ a1 {
+                        expected[2] += b0 + b1;
+                    }
+                    bound.push(interpolate(b0, b1, at));
+                }
+                assert_eq!(source.first_round(), expected, "{len} products");
+                assert_eq!(source.bound_right(at), bound, "{len} products");
+                let [one, weight0] = source.single();
+                assert_eq!(one == Gf::ONE, operands[0][0]);
+                assert_eq!(weight0, weight(0));
+                // A source without products has no weight to read.
+                let empty = ProductSource { len: 0, ..source };
+                assert_eq!(empty.single(), [Gf::ZERO; 2]);
+                assert_eq!(empty.first_round(), [Gf::ZERO; 3]);
+            }
+        }
+    }
 
     #[test]
     fn slot_layout_places_every_coefficient() {
@@ -2154,6 +2327,20 @@ mod tests {
 
     #[cfg(feature = "parallel-projection")]
     fn projection_with_tail(blocks: usize, depth: usize, linked: bool) -> BinaryCircuit {
+        // Two chains in the same final block. A single reference to the
+        // preceding chain must prevent the split.
+        projection_with_chains(blocks, &[(depth, |_| true), (depth + 1, |_| true)], linked)
+    }
+
+    /// The length of a chain of gates, and which of its steps read a new
+    /// derived form.
+    #[cfg(feature = "parallel-projection")]
+    type Chain = (usize, fn(usize) -> bool);
+
+    /// Chains of gates in the same final block. If `linked`, each chain
+    /// reads the last output of the chain before it.
+    #[cfg(feature = "parallel-projection")]
+    fn projection_with_chains(blocks: usize, chains: &[Chain], linked: bool) -> BinaryCircuit {
         use crate::BinaryWire;
         let mut b = BinaryCircuitBuilder::new().require_aligned_projection();
         let mut x = b.input().unwrap();
@@ -2166,22 +2353,22 @@ mod tests {
             }
             b.projection_boundary();
         }
-        // Two chains in the same final block. A single reference to the
-        // preceding chain must prevent the split.
         let mut link = BinaryWire::constant(false);
-        for chain in 0..2 {
+        for &(depth, derives) in chains {
             let mut a = b.input().unwrap();
             let c = b.input().unwrap();
-            for step in 0..depth + chain {
-                let d = b
-                    .derive(
-                        a.clone()
-                            .xor(&c)
-                            .unwrap()
-                            .xor(&BinaryWire::constant(step % 3 == 0))
-                            .unwrap(),
-                    )
+            for step in 0..depth {
+                let d = a
+                    .clone()
+                    .xor(&c)
+                    .unwrap()
+                    .xor(&BinaryWire::constant(step % 3 == 0))
                     .unwrap();
+                let d = if derives(step) {
+                    b.derive(d).unwrap()
+                } else {
+                    d
+                };
                 let left = if step == 0 { d.xor(&link).unwrap() } else { d };
                 a = b.assign(a, Some([left, c.clone()])).unwrap();
             }
@@ -2229,9 +2416,40 @@ mod tests {
         }
     }
 
+    /// Chains whose derived forms are unevenly spread over the gates. Two
+    /// pieces schedule no derived form, and one schedules only its last gate.
+    #[cfg(feature = "parallel-projection")]
+    fn irregular_chains() -> [Chain; 5] {
+        [
+            (4200, |_| false),
+            (3800, |step| step % 7 == 3 || (step > 3700 && step % 2 == 0)),
+            (4200, |_| false),
+            (2100, |_| true),
+            (4100, |step| step == 4099),
+        ]
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    #[test]
+    fn pieces_with_irregular_derivation_steps_match_the_original_gates() {
+        let chains = irregular_chains();
+        let circuit = projection_with_chains(8, &chains, false);
+        let plan = circuit.projection.as_ref().unwrap();
+        assert_eq!(plan.parallel_pieces(), Some(chains.len()));
+        let point = std::array::from_fn(|i| Gf::from_bits(0x9e37_79b9 * (i as u128 + 3)));
+        check_circuit(&circuit, point, Gf::from_bits(41));
+        // One wire between two chains leaves the serial walk in charge.
+        let linked = projection_with_chains(8, &chains, true);
+        assert_eq!(linked.projection.as_ref().unwrap().parallel_pieces(), None);
+    }
+
     #[cfg(feature = "parallel-projection")]
     fn check_projection(blocks: usize, depth: usize, point: [Gf; 16], scale: Gf) {
-        let circuit = projection_with_tail(blocks, depth, false);
+        check_circuit(&projection_with_tail(blocks, depth, false), point, scale);
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    fn check_circuit(circuit: &BinaryCircuit, point: [Gf; 16], scale: Gf) {
         let plan = circuit.projection.as_ref().unwrap();
         // Walk the original gates in tables, without reading the compiled plan.
         let original = circuit.expand();
@@ -2650,7 +2868,12 @@ mod tests {
             let source = ProductSource {
                 len,
                 operands: |i: usize| operands[i],
-                weight: |i: usize| weights.at(gates[i] as usize),
+                low: &weights.lo[..],
+                high: &weights.hi[..],
+                index: |i: usize| {
+                    let gate = gates[i] as usize;
+                    (gate & (weights.lo.len() - 1), gate >> weights.split)
+                },
             };
             let left: Vec<_> = operands
                 .iter()

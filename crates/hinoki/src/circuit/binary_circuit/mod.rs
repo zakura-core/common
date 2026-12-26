@@ -20,6 +20,8 @@ pub(crate) use evaluation::Bits;
 // Only `std` builds hold circuits as blocks.
 #[cfg(feature = "std")]
 pub(crate) mod projection;
+#[cfg(feature = "std")]
+pub(crate) mod repeated_blocks;
 mod span;
 pub(crate) mod word_additions;
 use span::Span;
@@ -40,7 +42,7 @@ impl Wire {
 }
 
 /// A relative wire offset with its kind in the high bit.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(transparent)]
 struct PackedWireOffset(u32);
 
@@ -71,11 +73,144 @@ impl PackedWireOffset {
     }
 }
 
+/// Names the builder that made a wire. No two builders share a name, so a
+/// wire can be checked against its builder without a shared allocation, and
+/// copying a wire does not touch a reference count.
+#[cfg(feature = "std")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Owner(u64);
+
+#[cfg(feature = "std")]
+impl Default for Owner {
+    /// A name that no other builder in this process has.
+    fn default() -> Self {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // A 64-bit counter does not wrap in the life of a process.
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// The wires of a form under construction. Most forms have a few wires and
+/// live for one gate, so a short list is kept in place and allocates nothing.
+#[cfg(feature = "std")]
+#[derive(Clone, Debug)]
+enum Wires {
+    Inline {
+        len: u8,
+        wires: [Wire; Wires::INLINE],
+    },
+    Heap(Vec<Wire>),
+}
+
+#[cfg(feature = "std")]
+impl Wires {
+    // A longer list makes every copy of a wire larger, and a shorter one
+    // sends more forms to the heap. Four was the fastest to build the
+    // Recovery, payment and key switch keys on an M4, and within one
+    // percent of the fastest on an EPYC.
+    const INLINE: usize = 4;
+
+    fn as_slice(&self) -> &[Wire] {
+        match self {
+            Self::Inline { len, wires } => &wires[..*len as usize],
+            Self::Heap(wires) => wires,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [Wire] {
+        match self {
+            Self::Inline { len, wires } => &mut wires[..*len as usize],
+            Self::Heap(wires) => wires,
+        }
+    }
+
+    fn push(&mut self, wire: Wire) {
+        match self {
+            Self::Inline { len, wires } => {
+                if let Some(slot) = wires.get_mut(*len as usize) {
+                    *slot = wire;
+                    *len += 1;
+                } else {
+                    let mut heap = Vec::with_capacity(2 * Self::INLINE);
+                    heap.extend_from_slice(wires);
+                    heap.push(wire);
+                    *self = Self::Heap(heap);
+                }
+            }
+            Self::Heap(wires) => wires.push(wire),
+        }
+    }
+
+    /// Remove the wire at `index`, moving the last wire into its place.
+    fn swap_remove(&mut self, index: usize) {
+        match self {
+            Self::Inline { len, wires } => {
+                let last = *len as usize - 1;
+                wires[index] = wires[last];
+                *len -= 1;
+            }
+            Self::Heap(wires) => {
+                wires.swap_remove(index);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl Default for Wires {
+    fn default() -> Self {
+        Self::Inline {
+            len: 0,
+            wires: [Wire::Witness(0); Self::INLINE],
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl core::ops::Deref for Wires {
+    type Target = [Wire];
+
+    fn deref(&self) -> &[Wire] {
+        self.as_slice()
+    }
+}
+
+#[cfg(feature = "std")]
+impl FromIterator<Wire> for Wires {
+    fn from_iter<I: IntoIterator<Item = Wire>>(wires: I) -> Self {
+        let mut list = Self::default();
+        for wire in wires {
+            list.push(wire);
+        }
+        list
+    }
+}
+
+// Two lists are equal when they hold the same wires in the same order,
+// wherever they keep them.
+#[cfg(feature = "std")]
+impl PartialEq for Wires {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+#[cfg(feature = "std")]
+impl Eq for Wires {}
+
+#[cfg(feature = "std")]
+impl core::hash::Hash for Wires {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
+
 #[cfg(feature = "std")]
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 struct AffineBuilder {
     constant: bool,
-    wires: Vec<Wire>,
+    wires: Wires,
 }
 
 #[cfg(feature = "std")]
@@ -83,13 +218,13 @@ impl AffineBuilder {
     fn bit(wire: Wire) -> Self {
         Self {
             constant: false,
-            wires: vec![wire],
+            wires: core::iter::once(wire).collect(),
         }
     }
 
     fn xor(mut self, rhs: &Self) -> Self {
         self.constant ^= rhs.constant;
-        for &wire in &rhs.wires {
+        for &wire in rhs.wires.iter() {
             if let Some(index) = self.wires.iter().position(|&other| wire == other) {
                 self.wires.swap_remove(index);
             } else {
@@ -159,7 +294,7 @@ impl Affine {
 #[derive(Clone, Debug, Default)]
 pub struct BinaryWire {
     value: AffineBuilder,
-    owner: Option<Arc<()>>,
+    owner: Option<Owner>,
 }
 
 #[cfg(feature = "std")]
@@ -169,7 +304,7 @@ impl BinaryWire {
         Self {
             value: AffineBuilder {
                 constant: value,
-                wires: Vec::new(),
+                wires: Wires::default(),
             },
             owner: None,
         }
@@ -182,14 +317,14 @@ impl BinaryWire {
 
     /// XOR two affine expressions without allocating a gate.
     pub fn xor(self, rhs: &Self) -> Result<Self, &'static str> {
-        if let (Some(left), Some(right)) = (&self.owner, &rhs.owner)
-            && !Arc::ptr_eq(left, right)
+        if let (Some(left), Some(right)) = (self.owner, rhs.owner)
+            && left != right
         {
             return Err("binary wire belongs to another builder");
         }
         Ok(Self {
             value: self.value.xor(&rhs.value),
-            owner: self.owner.or_else(|| rhs.owner.clone()),
+            owner: self.owner.or(rhs.owner),
         })
     }
 }
@@ -507,11 +642,11 @@ impl BinaryCircuit {
         })
     }
 
-    fn store_wires(&mut self, wires: Vec<Wire>) -> Range<usize> {
+    fn store_wires(&mut self, wires: &[Wire]) -> Range<usize> {
         let start = self.wire_offsets.len();
         let wide = &mut self.wide_wire_offsets;
         self.wire_offsets
-            .extend(wires.into_iter().enumerate().map(|(i, wire)| {
+            .extend(wires.iter().enumerate().map(|(i, &wire)| {
                 PackedWireOffset::pack(wire).unwrap_or_else(|| {
                     wide.insert(start + i, wire);
                     PackedWireOffset::WIDE
@@ -1024,14 +1159,20 @@ impl BinaryCircuit {
 /// A multiply-and-fold hash for the builder's own tables, whose keys are wire
 /// lists that the builder made itself. Each word is mixed in one multiplication.
 #[derive(Clone, Copy, Debug, Default)]
-struct FormHasher(u64);
+pub(crate) struct FormHasher(u64);
 
 impl core::hash::Hasher for FormHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
+        // Read whole words without a call to copy each one. Most keys are
+        // slices of `u32` or `u16`, and long.
+        let (words, rest) = bytes.as_chunks::<8>();
+        for &word in words {
+            self.write_u64(u64::from_le_bytes(word));
+        }
+        if !rest.is_empty() {
             let mut word = [0; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
+            word[..rest.len()].copy_from_slice(rest);
             self.write_u64(u64::from_le_bytes(word));
         }
     }
@@ -1063,19 +1204,21 @@ impl core::hash::Hasher for FormHasher {
     }
 }
 
-type FormBuild = core::hash::BuildHasherDefault<FormHasher>;
+pub(crate) type FormBuild = core::hash::BuildHasherDefault<FormHasher>;
 
 /// Constructs a binary circuit while checking every wire's origin and range.
 #[cfg(feature = "std")]
 #[derive(Debug, Default)]
 pub struct BinaryCircuitBuilder {
     circuit: BinaryCircuit,
-    owner: Arc<()>,
+    owner: Owner,
     shared_forms: HashMap<u64, Span, FormBuild>,
     // The blocks before the last boundary. The circuit's tables hold only
     // what came after it, and index their own entries. Wires keep the
     // positions they have in the whole circuit.
     blocks: projection::Compiler,
+    // The blocks that `repeated_block` can copy.
+    templates: repeated_blocks::Templates,
     // Whether there was a boundary.
     bounded: bool,
     // Whether no gate follows the last temporary product.
@@ -1088,6 +1231,8 @@ pub struct BinaryCircuitBuilder {
     fold_constants: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
+    // How often `word_operands` was read.
+    word_operand_uses: usize,
 }
 
 #[cfg(feature = "std")]
@@ -1146,6 +1291,60 @@ impl BinaryCircuitBuilder {
         self.fold_constants
     }
 
+    /// Store a form of at most 32 wires whose offsets all pack, which is
+    /// the usual case. The offsets are packed once, into a buffer that
+    /// serves the fingerprint, the comparison with a stored form and the
+    /// stored form itself. `None` for any other form.
+    fn store_packed(&mut self, expression: &AffineBuilder) -> Result<Option<Affine>, &'static str> {
+        use core::hash::Hasher;
+        const SHORT: usize = 32;
+        let count = expression.wires.len();
+        if count > SHORT {
+            return Ok(None);
+        }
+        let mut bases = [u32::MAX; 2];
+        for &wire in expression.wires.iter() {
+            match wire {
+                Wire::Witness(index) => bases[0] = bases[0].min(index),
+                Wire::Derived(index) => bases[1] = bases[1].min(index),
+            }
+        }
+        let mut packed = [PackedWireOffset(0); SHORT];
+        let mut hasher = FormHasher::default();
+        hasher.write_usize(count);
+        for (slot, &wire) in packed.iter_mut().zip(expression.wires.iter()) {
+            let offset = match wire {
+                Wire::Witness(index) => Wire::Witness(index - bases[0]),
+                Wire::Derived(index) => Wire::Derived(index - bases[1]),
+            };
+            let Some(offset) = PackedWireOffset::pack(offset) else {
+                return Ok(None);
+            };
+            hasher.write_u32(offset.0);
+            *slot = offset;
+        }
+        let packed = &packed[..count];
+        // A fingerprint finds a candidate, and the offsets decide.
+        let fingerprint = hasher.finish();
+        let existing = self.shared_forms.get(&fingerprint).copied().filter(|span| {
+            self.circuit.wire_offsets[span.range(&self.circuit.wide_spans)] == *packed
+        });
+        let span = match existing {
+            Some(span) => span,
+            None => {
+                let start = self.circuit.wire_offsets.len();
+                self.circuit.wire_offsets.extend_from_slice(packed);
+                let span = Span::new(start..start + count, false, &mut self.circuit.wide_spans)?;
+                self.shared_forms.entry(fingerprint).or_insert(span);
+                span
+            }
+        };
+        Ok(Some(Affine {
+            span: span.with_constant(expression.constant),
+            bases,
+        }))
+    }
+
     fn store_affine(&mut self, mut expression: AffineBuilder) -> Result<Affine, &'static str> {
         if expression.wires.is_empty() {
             return Ok(Affine {
@@ -1153,16 +1352,19 @@ impl BinaryCircuitBuilder {
                 bases: [0; 2],
             });
         }
+        if let Some(stored) = self.store_packed(&expression)? {
+            return Ok(stored);
+        }
 
         // Reuse an ordered list of offsets across expressions at different indices.
         let mut bases = [u32::MAX; 2];
-        for &wire in &expression.wires {
+        for &wire in expression.wires.iter() {
             match wire {
                 Wire::Witness(index) => bases[0] = bases[0].min(index),
                 Wire::Derived(index) => bases[1] = bases[1].min(index),
             }
         }
-        for wire in &mut expression.wires {
+        for wire in expression.wires.as_mut_slice() {
             match wire {
                 Wire::Witness(index) => *index -= bases[0],
                 Wire::Derived(index) => *index -= bases[1],
@@ -1175,15 +1377,29 @@ impl BinaryCircuitBuilder {
             .shared_forms
             .get(&fingerprint)
             .filter(|span| {
-                self.circuit
-                    .offsets(span.range(&self.circuit.wide_spans))
-                    .eq(expression.wires.iter().copied())
+                let range = span.range(&self.circuit.wide_spans);
+                // Packing is one-to-one, so equal packed offsets are equal
+                // wires. Only an offset in the side table needs unpacking.
+                let stored = &self.circuit.wire_offsets[range.clone()];
+                let packed = stored.len() == expression.wires.len()
+                    && stored
+                        .iter()
+                        .zip(expression.wires.iter())
+                        .all(|(stored, &wire)| {
+                            PackedWireOffset::pack(wire).is_some_and(|wire| wire.0 == stored.0)
+                        });
+                packed
+                    || (!self.circuit.wide_wire_offsets.is_empty()
+                        && self
+                            .circuit
+                            .offsets(range)
+                            .eq(expression.wires.iter().copied()))
             })
             .copied();
         let span = if let Some(span) = existing {
             span
         } else {
-            let range = self.circuit.store_wires(expression.wires);
+            let range = self.circuit.store_wires(&expression.wires);
             let span = Span::new(range, false, &mut self.circuit.wide_spans)?;
             self.shared_forms.entry(fingerprint).or_insert(span);
             span
@@ -1201,9 +1417,7 @@ impl BinaryCircuitBuilder {
 
     /// Check that a wire belongs to this builder or is a shared constant.
     pub fn validate(&self, wire: &BinaryWire) -> Result<(), &'static str> {
-        if let Some(owner) = &wire.owner
-            && !Arc::ptr_eq(owner, &self.owner)
-        {
+        if wire.owner.is_some_and(|owner| owner != self.owner) {
             return Err("binary wire belongs to another builder");
         }
         if wire.value.wires.iter().any(|&wire| match wire {
@@ -1229,11 +1443,14 @@ impl BinaryCircuitBuilder {
     fn is_nonlinear(&self, form: &AffineBuilder) -> bool {
         form.wires.iter().any(|wire| match *wire {
             Wire::Witness(_) => false,
-            Wire::Derived(i) => {
-                let word = self.nonlinear.get(i as usize / 64);
-                word.is_some_and(|word| word >> (i % 64) & 1 != 0)
-            }
+            Wire::Derived(index) => self.is_marked(index),
         })
+    }
+
+    /// Whether a derived wire depends on a temporary product.
+    fn is_marked(&self, index: u32) -> bool {
+        let word = self.nonlinear.get(index as usize / 64);
+        word.is_some_and(|word| word >> (index % 64) & 1 != 0)
     }
 
     /// Record that a derived wire depends on a temporary product.
@@ -1285,7 +1502,7 @@ impl BinaryCircuitBuilder {
     fn wire(&self, slot: u32) -> BinaryWire {
         BinaryWire {
             value: AffineBuilder::bit(Wire::Witness(slot)),
-            owner: Some(self.owner.clone()),
+            owner: Some(self.owner),
         }
     }
 
@@ -1323,7 +1540,7 @@ impl BinaryCircuitBuilder {
         self.circuit.derived.push(affine);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(index)),
-            owner: Some(self.owner.clone()),
+            owner: Some(self.owner),
         })
     }
 
@@ -1368,7 +1585,7 @@ impl BinaryCircuitBuilder {
         self.circuit.derived.push(value);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(idx)),
-            owner: Some(self.owner.clone()),
+            owner: Some(self.owner),
         })
     }
 
@@ -1729,6 +1946,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_form_keeps_its_wires_in_order_past_the_inline_limit() {
+        let hash = |form: &AffineBuilder| FormBuild::default().hash_one(form);
+        // XOR in more wires than fit in place, then cancel them one at a
+        // time. A plain vector is the model.
+        let mut form = AffineBuilder::default();
+        let mut model = Vec::new();
+        let count = 3 * Wires::INLINE as u32;
+        let wire = |i: u32| {
+            if i.is_multiple_of(3) {
+                Wire::Derived(i)
+            } else {
+                Wire::Witness(i)
+            }
+        };
+        for i in (0..count).chain((0..count).map(|i| (7 * i + 2) % count)) {
+            form = form.xor(&AffineBuilder::bit(wire(i)));
+            if let Some(at) = model.iter().position(|&w| w == wire(i)) {
+                model.swap_remove(at);
+            } else {
+                model.push(wire(i));
+            }
+            assert_eq!(form.wires.as_slice(), model);
+            // A form is the same form wherever it keeps its wires.
+            let collected = AffineBuilder {
+                constant: false,
+                wires: model.iter().copied().collect(),
+            };
+            assert_eq!(form, collected);
+            assert_eq!(hash(&form), hash(&collected));
+        }
+        assert!(form.wires.is_empty());
+    }
+
+    #[test]
     fn preserves_packed_and_full_width_wire_offsets() {
         let limit = PackedWireOffset::DERIVED;
         let wires = [
@@ -1743,8 +1994,8 @@ mod tests {
             Wire::Derived(u32::MAX),
         ];
         let mut circuit = BinaryCircuit::default();
-        circuit.store_wires(vec![Wire::Witness(7)]);
-        let range = circuit.store_wires(wires.to_vec());
+        circuit.store_wires(&[Wire::Witness(7)]);
+        let range = circuit.store_wires(&wires);
 
         assert_eq!(core::mem::size_of::<PackedWireOffset>(), 4);
         assert_eq!(circuit.wide_wire_offsets.len(), 5);
@@ -1848,6 +2099,49 @@ mod tests {
         let circuit = builder.build().unwrap();
         assert!(circuit.products.is_empty());
         assert_eq!(circuit.evaluate(&[]).unwrap(), [true]);
+    }
+
+    #[test]
+    fn a_form_reuses_the_stored_wires_of_an_equal_form() {
+        let mut b = BinaryCircuitBuilder::new();
+        let mut store = |wires: &[Wire]| {
+            let form = AffineBuilder {
+                constant: false,
+                wires: FromIterator::from_iter(wires.iter().copied()),
+            };
+            let stored = b.store_affine(form).unwrap();
+            (stored.span, b.circuit.wire_offsets.len())
+        };
+        // An offset this large does not pack and goes to the side table.
+        let far = PackedWireOffset::DERIVED + 7;
+        let near = [Wire::Witness(3), Wire::Derived(9), Wire::Witness(5)];
+        let moved = [Wire::Witness(13), Wire::Derived(10), Wire::Witness(15)];
+        let reordered = [Wire::Witness(3), Wire::Witness(5), Wire::Derived(9)];
+        let wide = [Wire::Witness(3), Wire::Witness(3 + far), Wire::Derived(9)];
+        let wide_moved = [Wire::Witness(4), Wire::Witness(4 + far), Wire::Derived(2)];
+        let wider = [Wire::Witness(3), Wire::Witness(4 + far), Wire::Derived(9)];
+
+        let (first, len) = store(&near);
+        // The same wires at the same distances from the first of each kind.
+        assert_eq!(store(&moved), (first, len));
+        let (second, len) = store(&reordered);
+        assert_ne!(second, first);
+        // A form with a wide offset is found again as well, and one that
+        // differs only in that offset is not taken for it.
+        let (third, len_wide) = store(&wide);
+        assert!(third != first && third != second && len_wide > len);
+        assert_eq!(store(&wide_moved), (third, len_wide));
+        assert_eq!(store(&wide), (third, len_wide));
+        let (fourth, len) = store(&wider);
+        assert!(fourth != third && len > len_wide);
+        assert_eq!(store(&near), (first, len));
+        // A form too long for the packed buffer takes the other path, and
+        // is found again there too.
+        let long: Vec<_> = (0..40).map(|i| Wire::Witness(3 * i + 1)).collect();
+        let long_moved: Vec<_> = (0..40).map(|i| Wire::Witness(3 * i + 8)).collect();
+        let (fifth, len) = store(&long);
+        assert!(fifth != first && fifth != fourth);
+        assert_eq!(store(&long_moved), (fifth, len));
     }
 
     #[test]
