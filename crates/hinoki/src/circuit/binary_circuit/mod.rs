@@ -631,7 +631,15 @@ impl BinaryCircuit {
     /// not. It is a function of the circuit alone.
     #[cfg(feature = "std")]
     pub(crate) fn prepare_evaluation(&self) -> Result<(), &'static str> {
-        if self.compact.is_some() || self.projection.is_some() || !self.hidden.is_empty() {
+        if self.compact.is_some() {
+            return Ok(());
+        }
+        // A circuit held as blocks has a program for each shape instead.
+        if let Some(plan) = &self.projection {
+            plan.prepare_evaluation(&self.additions);
+            return Ok(());
+        }
+        if !self.hidden.is_empty() {
             return Ok(());
         }
         self.evaluation
