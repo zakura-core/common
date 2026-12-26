@@ -28,20 +28,22 @@ pub(crate) use halo2::gadget::{
 };
 
 pub use crate::Proof;
-/// The experimental IronwoodJoinSplit payment statement, and the signature that authorizes
-/// a payment.
+/// Ironwood JoinSplit proofs for 2x2 and 5x5 payments.
+///
+/// The input and output counts include padding. Choose the verifier by how
+/// the spend is authorized, since both authorization methods use both sizes.
 #[cfg(feature = "recovery-proofs")]
-pub use crate::recovery::{BonsaiAuthorization, JoinSplitKey, JoinSplitVerifier};
-/// The notes of an IronwoodJoinSplit with their paths, and its public values.
-#[cfg(feature = "recovery-proofs")]
-pub use crate::recovery::{JoinSplitInstance, JoinSplitWitness};
-/// The experimental IronwoodJoinSplit recovery statement, which moves Ironwood notes with
-/// their spending key, without relying on discrete logarithms being hard to find.
-#[cfg(feature = "recovery-proofs")]
-pub use crate::recovery::{
-    JoinSplitRecoveryInput, JoinSplitRecoveryKey, JoinSplitRecoveryProof,
-    JoinSplitRecoveryStatement, JoinSplitRecoveryWitness, JoinSplitRecoveryWitnessError,
-};
+pub mod ironwood_joinsplit {
+    /// A Bonsai signature authorizes the payment.
+    pub use crate::recovery::{BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier};
+    pub use crate::recovery::{JoinSplitInstance, JoinSplitWitness};
+    /// The proof demonstrates knowledge of the spending key.
+    pub use crate::recovery::{
+        SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
+        SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness,
+        SpendingKeyJoinSplitWitnessError,
+    };
+}
 /// The experimental key switch ZKPs: authorization, which a hardware wallet makes, and
 /// validity, which the wallet with its viewing keys makes.
 #[cfg(feature = "recovery-proofs")]

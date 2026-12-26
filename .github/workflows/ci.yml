@@ -810,7 +810,7 @@ jobs:
           cargo +stable test --verbose --release
           -p zakura-orchard
           --features recovery-circuit,test-rigidity,test-device-key
-          --doc JoinSplitRecoveryWitness
+          --doc SpendingKeyJoinSplitWitness
       # A hardware wallet builds `key-switch-device` alone, for a target that the no_std
       # job compiles and no job can run. The two steps below pin one proof: the first
       # verifies it as a phone does, and the second makes it in the device's feature
@@ -1789,13 +1789,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
         with:
           components: clippy
-      - name: Check recovery verification without wallet or ML-KEM dependencies
+      - name: Check Ironwood JoinSplit verification without wallet or ML-KEM dependencies
         run: |
-          cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features recovery-verification
-          cargo +1.97.0 tree -p zakura-primitives --locked --no-default-features --features recovery-verification \
+          cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features ironwood-joinsplit-verification
+          cargo +1.97.0 tree -p zakura-primitives --locked --no-default-features --features ironwood-joinsplit-verification \
             --edges normal --prefix none --format '{p} {f}' > "$RUNNER_TEMP/recovery-deps"
           if grep -E '^libcrux-ml-kem |^zakura-[^ ]+ .*[, ]wallet(,|$)' "$RUNNER_TEMP/recovery-deps"; then
-            echo "Recovery verification enabled ML-KEM or wallet features"
+            echo "Ironwood JoinSplit verification enabled ML-KEM or wallet features"
             exit 1
           fi
       - name: Check node construction without wallet derivation
