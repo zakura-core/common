@@ -4,10 +4,9 @@
 //! using the BitZ GKR reduction and BEEP. This implementation is experimental
 //! and needs a complete soundness and zero-knowledge analysis.
 //!
-//! On x86-64, enable `runtime-pclmul` to let a generic build use PCLMULQDQ
-//! when the CPU supports it. Other x86-64 CPUs use portable multiplication.
-//! Builds that target `+pclmulqdq` use the instruction directly.
-//! Runtime detection requires `std`.
+//! On x86-64, binary field multiplication uses PCLMULQDQ when the build
+//! target guarantees it (e.g. `-C target-feature=+pclmulqdq` or a compatible
+//! `target-cpu`). Generic builds use portable multiplication.
 //!
 //! Without the default `std` feature the crate builds on `core` and `alloc` with
 //! only the low-memory prover, which `device-prover` enables.
@@ -56,6 +55,6 @@ pub use instance::{InstanceShape, InstanceValue};
 pub use lowmem::DeviceKey;
 #[cfg(feature = "device-prover")]
 pub use lowmem::{Device, DeviceAdvice};
-#[cfg(feature = "std")]
-pub use proof::HinokiVerifier;
 pub use proof::{HinokiKey, HinokiProof, OpeningProfile};
+#[cfg(feature = "std")]
+pub use proof::{HinokiVerifier, KeygenOptions};

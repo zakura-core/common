@@ -672,12 +672,25 @@ impl Relation {
         Self::compile_binary(data, instance_shape, binary, eliminate_linear_advice, None)
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(test)]
     pub(crate) fn compile_binary(
         data: &Assembled<Fp>,
         instance_shape: InstanceShape,
         binary: BinaryCircuit,
         eliminate_linear_advice: bool,
+        separate_at: Option<usize>,
+    ) -> Result<Self, &'static str> {
+        let options = eliminate_linear_advice
+            .then(|| crate::KeygenOptions::default().without_private_advice_inlining());
+        Self::compile_for_key(data, instance_shape, binary, options, separate_at)
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn compile_for_key(
+        data: &Assembled<Fp>,
+        instance_shape: InstanceShape,
+        binary: BinaryCircuit,
+        options: Option<crate::KeygenOptions>,
         separate_at: Option<usize>,
     ) -> Result<Self, &'static str> {
         binary.check_alignment()?;
@@ -720,16 +733,23 @@ impl Relation {
         let copy_checks = aliases.checks();
         drop(aliases);
         layout.propagate_widths();
-        if eliminate_linear_advice {
+        let tables: Vec<_> = layout.lookups.iter().map(indexed_table).collect();
+        let factored = tables.iter().any(Option::is_some);
+        if let Some(options) = options {
             layout.eliminate_linear_advice(
                 bindings.iter().filter_map(|&(_, _, atom)| match atom {
                     Atom::Cell(cell) => Some(cell),
                     Atom::Const(_) => None,
                 }),
-                binary.inline_private_advice,
+                if options.preserve_private_advice {
+                    layout::Inlining::Off
+                } else if factored {
+                    layout::Inlining::Factored
+                } else {
+                    layout::Inlining::Unfactored
+                },
             );
         }
-        let tables: Vec<_> = layout.lookups.iter().map(indexed_table).collect();
         let mut c = Compiler {
             sources: vec![None; layout.widths.len()],
             views: BTreeMap::new(),
@@ -747,7 +767,7 @@ impl Relation {
                 factor_bounds: Vec::new(),
                 coefficients: Vec::new(),
                 bit_products: Vec::new(),
-                factored: tables.iter().any(Option::is_some),
+                factored,
                 selections: Vec::new(),
                 slots: Vec::new(),
                 public: Vec::new(),
@@ -780,7 +800,7 @@ impl Relation {
                 let largest_root = mask.ilog2();
                 let width = u32::BITS - largest_root.leading_zeros();
                 u32::from(c.widths[cell as usize]) <= width
-                    && (!eliminate_linear_advice || (cell as usize) < c.relation.advice_len)
+                    && (options.is_none() || (cell as usize) < c.relation.advice_len)
             });
             if let Some((cell, 7)) = range {
                 let value = c.read(Atom::Cell(cell))?;

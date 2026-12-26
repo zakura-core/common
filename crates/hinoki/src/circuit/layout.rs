@@ -242,6 +242,13 @@ pub struct Layout {
     pub advice_len: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Inlining {
+    Off,
+    Unfactored,
+    Factored,
+}
+
 impl Layout {
     /// Substitute homogeneous linear definitions of unrestricted private advice.
     /// A removed cell can be reconstructed from retained cells in its defining
@@ -249,7 +256,7 @@ impl Layout {
     pub(super) fn eliminate_linear_advice(
         &mut self,
         protected: impl Iterator<Item = Cell>,
-        inline_products: bool,
+        inlining: Inlining,
     ) {
         let mut protected: BTreeSet<_> = protected.collect();
         for lookup in &self.lookups {
@@ -262,7 +269,7 @@ impl Layout {
 
         // The linear pass also protects its dependencies while collecting
         // definitions. They are ordinary cells once those definitions are gone.
-        let reserved = inline_products.then(|| protected.clone());
+        let reserved = (inlining != Inlining::Off).then(|| protected.clone());
         let mut uses = BTreeMap::<Cell, usize>::new();
         for (_, gate) in &self.gates {
             gate.visit_cells(&mut |cell| *uses.entry(cell).or_default() += 1);
@@ -309,7 +316,7 @@ impl Layout {
             }
         }
         if let Some(reserved) = reserved {
-            self.inline_private_advice(&reserved);
+            self.inline_private_advice(&reserved, inlining == Inlining::Factored);
         }
     }
 }
@@ -955,9 +962,11 @@ mod elimination_tests {
             Expr::add(Expr::mul(cell(0), cell(0)), Expr::neg(cell(3))),
         ];
         let mut layout = product_layout(gates.clone());
-        layout.eliminate_linear_advice(std::iter::empty(), false);
+        layout.eliminate_linear_advice(std::iter::empty(), Inlining::Off);
         assert_eq!(layout.gates.len(), 2);
-        layout.eliminate_linear_advice(std::iter::empty(), true);
+        layout.eliminate_linear_advice(std::iter::empty(), Inlining::Unfactored);
+        assert_eq!(layout.gates.len(), 2);
+        layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
         assert_eq!(layout.gates.len(), 1);
         let reduced = &layout.gates[0].1;
         reduced.visit_cells(&mut |index| assert_ne!(index, 0));
@@ -978,10 +987,10 @@ mod elimination_tests {
     #[test]
     fn inlining_preserves_external_bindings_restricted_widths_and_repeated_cells() {
         let mut layout = product_layout(vec![definition(), Expr::mul(cell(0), cell(1))]);
-        layout.eliminate_linear_advice([0].into_iter(), true);
+        layout.eliminate_linear_advice([0].into_iter(), Inlining::Factored);
         assert_eq!(layout.gates.len(), 2);
         layout.widths[0] = 8;
-        layout.eliminate_linear_advice(std::iter::empty(), true);
+        layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
         assert_eq!(layout.gates.len(), 2);
         layout.widths[0] = Fp::NUM_BITS as u8;
         layout.lookups.push(Lookup {
@@ -989,13 +998,13 @@ mod elimination_tests {
             table: vec![vec![Fp::ZERO]],
             key_positions: vec![],
         });
-        layout.eliminate_linear_advice(std::iter::empty(), true);
+        layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
         assert_eq!(layout.gates.len(), 2);
         let mut repeated = product_layout(vec![
             Expr::add(cell(0), Expr::mul(cell(0), cell(1))),
             Expr::add(cell(2), Expr::mul(cell(0), cell(3))),
         ]);
-        repeated.eliminate_linear_advice(std::iter::empty(), true);
+        repeated.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
         assert_eq!(repeated.gates.len(), 2);
     }
 
@@ -1005,7 +1014,7 @@ mod elimination_tests {
         for (n, remaining) in [(3, 2), (4, 3)] {
             let mut layout =
                 product_layout(vec![definition(), Expr::mul(cell(0), cell(1)), power(n)]);
-            layout.eliminate_linear_advice(std::iter::empty(), true);
+            layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
             assert_eq!(layout.gates.len(), remaining);
             if n == 4 {
                 assert_eq!(
@@ -1017,7 +1026,7 @@ mod elimination_tests {
         for (n, remaining) in [(64, 1), (65, 2)] {
             let sum = (1..n).fold(cell(0), |acc, _| Expr::add(acc, cell(0)));
             let mut layout = product_layout(vec![definition(), Expr::mul(sum, cell(1))]);
-            layout.eliminate_linear_advice(std::iter::empty(), true);
+            layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
             assert_eq!(layout.gates.len(), remaining);
         }
     }
@@ -1035,7 +1044,7 @@ mod elimination_tests {
             ),
         ]);
         layout.advice_len = 2;
-        layout.eliminate_linear_advice(std::iter::empty(), true);
+        layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
         assert_eq!(layout.gates.len(), 1);
         let gate = &layout.gates[0].1;
         gate.visit_cells(&mut |i| assert!(i >= 2));
@@ -1053,7 +1062,7 @@ mod elimination_tests {
             let mut gates = vec![definition()];
             gates.extend((1..total).map(|_| Expr::mul(cell(0), cell(3))));
             let mut layout = product_layout(gates);
-            layout.eliminate_linear_advice(std::iter::empty(), true);
+            layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
             assert_eq!(layout.gates.len(), remaining);
             let mut uses = 0;
             for (_, gate) in &layout.gates {
@@ -1100,7 +1109,7 @@ mod elimination_tests {
             active: 1,
             advice_len: 4,
         };
-        layout.eliminate_linear_advice([1, 2].into_iter(), false);
+        layout.eliminate_linear_advice([1, 2].into_iter(), Inlining::Off);
         assert_eq!(layout.gates.len(), 2);
         for (_, gate) in &layout.gates {
             gate.visit_cells(&mut |i| assert_ne!(i, 0));

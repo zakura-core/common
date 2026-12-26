@@ -10,6 +10,58 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+### Added
+
+- Added the opt-in `parallel-projection` feature. Provers and verifiers can
+  evaluate independent aligned blocks in parallel. Eligible keys retain an
+  extra execution schedule. The feature enables `multicore`
+  ([#1063](https://github.com/zakura-core/common/pull/1063)).
+- Added the opt-in `merkle-batches` feature. On x86-64 CPUs with AVX2, the
+  prover can hash eight salted Merkle leaves or eight parent nodes at once
+  ([#1078](https://github.com/zakura-core/common/pull/1078)).
+- Added the opt-in `xof-batches` feature. On x86-64 builds that target AVX2,
+  Hinoki can generate eight BLAKE2Xs output blocks at once
+  ([#1087](https://github.com/zakura-core/common/pull/1087)).
+
+### Changed
+
+- Reduced peak proving heap for circuits with a prepared binary projection
+  by folding the first three ring-switch rounds before allocating the
+  binary weight columns. In the 5×5 Ironwood payment benchmark, peak heap
+  fell by 53 MiB on both hosts and proving time fell by 18% on Linux and
+  5% on macOS ([#1084](https://github.com/zakura-core/common/pull/1084)).
+- **Breaking:** Key generation now inlines eligible private arithmetic by default,
+  regardless of how the binary circuit was built. Unfactored relations keep
+  intermediate products when inlining would nest them in another product.
+  Remove calls to `with_private_advice_inlining()`.
+  Use `KeygenOptions::default().without_private_advice_inlining().compile(...)`
+  to reproduce the previous layout
+  ([#1038](https://github.com/zakura-core/common/pull/1038)).
+- Sped up proving on AArch64 with NEON by batching salted Merkle leaves,
+  Merkle parents, and BLAKE2Xs output blocks
+  ([#1060](https://github.com/zakura-core/common/pull/1060)).
+- Batched additive FFT butterflies in builds targeting little-endian AArch64
+  with both PMULL and EOR3
+  ([#1065](https://github.com/zakura-core/common/pull/1065)).
+- Use the vector PMULL backend for binary-field multiplication when the
+  little-endian AArch64 build target enables PMULL, including targets
+  without SHA3 instructions
+  ([#1066](https://github.com/zakura-core/common/pull/1066)).
+- Keep the evaluated binary witness of a circuit with
+  `BinaryCircuitBuilder::projection_boundary` calls as bits until it is
+  packed, reducing the cost of generating the witness
+  ([#1074](https://github.com/zakura-core/common/pull/1074)).
+- Reduced the memory a proving key holds for a circuit's Pallas constraints
+  to less than half. **Breaking:** Regenerate device keys written by earlier
+  builds because the encoding has changed
+  ([#1083](https://github.com/zakura-core/common/pull/1083)).
+- Select PCLMULQDQ for binary field multiplication on x86-64 at compile
+  time. Builds without the target feature use portable multiplication
+  ([#1061](https://github.com/zakura-core/common/pull/1061),
+  [#1085](https://github.com/zakura-core/common/pull/1085)).
+
 ## [0.2.1] - 2026-12-25
 
 ### Changed

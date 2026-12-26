@@ -319,8 +319,6 @@ pub struct BinaryCircuit {
     // tables above are empty.
     #[cfg(feature = "std")]
     pub(crate) projection: Option<Arc<projection::Plan>>,
-    // The digest binds the resulting arithmetic relation.
-    pub(super) inline_private_advice: bool,
     // Not part of the digest: it decides only whether a fallback is an error.
     #[cfg(feature = "std")]
     alignment: Alignment,
@@ -1135,16 +1133,6 @@ impl BinaryCircuitBuilder {
         self
     }
 
-    /// Experimentally inline private arithmetic cells during separated binary
-    /// key generation. Rewritten gates have degree at most six and at most
-    /// 64 expanded terms. This can change the key digest and require new proofs.
-    /// Public inputs, lookup inputs, width restrictions and binary bindings
-    /// are preserved. Disabled by default.
-    pub fn with_private_advice_inlining(mut self) -> Self {
-        self.circuit.inline_private_advice = true;
-        self
-    }
-
     /// Enable constant folding in participating hash gadgets.
     ///
     /// This can change the allocated wire layout and the resulting circuit digest.
@@ -1529,10 +1517,20 @@ impl BinaryCircuitBuilder {
             circuit.finish_tables();
             return Ok(circuit);
         }
+        // The pieces of the final block need its tables, which `end_block`
+        // clears.
+        #[cfg(feature = "parallel-projection")]
+        let tail = (self.alignment != Alignment::Off && !self.nested)
+            .then(|| projection::Tail::compile(&mut self.circuit, self.blocks.end))
+            .flatten();
         self.end_block()?;
         let mut plan = self.blocks.finish();
         if self.alignment != Alignment::Off && !self.nested {
             plan.align();
+            #[cfg(feature = "parallel-projection")]
+            if let Some(tail) = tail {
+                plan.schedule_tail(tail);
+            }
         }
         // Only aligned, depth-one plans can share the projection of
         // temporary products.
@@ -1542,7 +1540,6 @@ impl BinaryCircuitBuilder {
             inputs: self.circuit.inputs,
             bindings: self.circuit.bindings,
             additions: self.circuit.additions,
-            inline_private_advice: self.circuit.inline_private_advice,
             alignment: self.alignment,
             projection: Some(Arc::new(plan)),
             ..BinaryCircuit::default()
@@ -1607,7 +1604,6 @@ impl BinaryCircuit {
             inputs: self.inputs.clone(),
             bindings: self.bindings.clone(),
             additions: self.additions.clone(),
-            inline_private_advice: self.inline_private_advice,
             alignment: self.alignment,
             ..plan.expand()
         };

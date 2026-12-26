@@ -253,6 +253,11 @@ impl JoinSplitRecoveryProof {
         Self(bytes)
     }
 
+    /// Moves the encoded proof into its transaction without copying it.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+
     /// Returns the encoded proof.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
@@ -298,9 +303,20 @@ impl<const N: usize> JoinSplitRecoveryKey<N> {
         sighash: &[u8; SIGHASH_BYTES],
         proof: &JoinSplitRecoveryProof,
     ) -> bool {
+        self.verify_bytes(statement, sighash, proof.as_bytes())
+    }
+
+    /// Verifies an encoded proof borrowed from a transaction. The caller must
+    /// derive the statement and digest as for [`Self::verify`].
+    pub fn verify_bytes(
+        &self,
+        statement: &JoinSplitRecoveryStatement<N>,
+        sighash: &[u8; SIGHASH_BYTES],
+        proof: &[u8],
+    ) -> bool {
         let instance = statement.instance(sighash);
         self.0
-            .decode_proof(&instance.to_halo2_instance(), proof.as_bytes())
+            .decode_proof(&instance.to_halo2_instance(), proof)
             .is_some_and(|proof| self.0.verify(&instance, &proof))
     }
 }
