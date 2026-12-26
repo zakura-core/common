@@ -130,7 +130,8 @@ impl super::Bundle {
                 .map(|(value, script_pubkey)| TxOut::new(value, script_pubkey))
                 .collect()
         });
-        let coins = self.coins();
+        let coins: Vec<crate::transaction::v7::PqTxOut> =
+            self.inputs.iter().map(|input| input.coin).collect();
         tx.check_transparent_delta(&legacy_coins, &coins)
             .map_err(|_| SignerError::TransparentDeltaMismatch)?;
         let requests = self.signing_requests(tx, variant)?;

@@ -34,7 +34,9 @@ impl Model {
             section.check_shared_authorization(BranchId::Nu9, 0),
             Ok(PqSighashVariant::Shared)
         );
-        assert_eq!(section.coins(), coins);
+        let section_coins: Vec<PqTxOut> =
+            section.coins().into_iter().map(|(_, coin)| coin).collect();
+        assert_eq!(section_coins, coins);
         let inputs = section.inputs();
         let actual: BTreeSet<_> = inputs[0].partial_signatures().keys().cloned().collect();
         assert_eq!(actual, self.signers);

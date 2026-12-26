@@ -319,7 +319,7 @@ fn a_large_shared_sweep_builds_and_verifies() {
     let tx = round_trip(unsigned.finish().unwrap().transaction());
     assert_shared_layout(&tx, count);
     assert!(size(&tx) <= 320_000);
-    tx.prepare_pq_inputs(&[], &coins)
+    tx.prepare_pq_inputs(&[], &tx.paired_with_prevouts(&coins))
         .unwrap()
         .verify_all()
         .unwrap();
@@ -618,8 +618,9 @@ fn check_shared_shielded_spend(payload_len: Option<usize>) {
 
     let shared = verifying_as(&tx, PqSighashVariant::Shared);
     let individual = verifying_as(&tx, PqSighashVariant::Individual);
-    let shared = V7SignatureHashes::new(&shared, &coins).unwrap();
-    let individual = V7SignatureHashes::new(&individual, &coins).unwrap();
+    let shared = V7SignatureHashes::new(&shared, &shared.paired_with_prevouts(&coins)).unwrap();
+    let individual =
+        V7SignatureHashes::new(&individual, &individual.paired_with_prevouts(&coins)).unwrap();
     let shared_pq_digest = *shared.shared_pq_signature_hash().unwrap().as_ref();
     assert_eq!(
         individual.shared_pq_signature_hash().err(),

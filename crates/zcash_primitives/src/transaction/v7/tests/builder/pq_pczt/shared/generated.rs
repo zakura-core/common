@@ -111,7 +111,7 @@ fn payment() {
         );
         assert_eq!(requests[0].pq_input(), 0);
         let tx = effects(&shared);
-        let hashes = V7SignatureHashes::new(&tx, &coins).unwrap();
+        let hashes = V7SignatureHashes::new(&tx, &tx.paired_with_prevouts(&coins)).unwrap();
         let matching = (0..coins.len())
             .filter(|&index| {
                 hashes.pq_signature_hash(index).unwrap().as_ref() == requests[0].digest()
@@ -129,7 +129,7 @@ fn payment() {
         if coins[0].value() != coins[1].value() {
             let mut swapped = coins.clone();
             swapped.swap(0, 1);
-            let other = V7SignatureHashes::new(&tx, &swapped).unwrap();
+            let other = V7SignatureHashes::new(&tx, &tx.paired_with_prevouts(&swapped)).unwrap();
             case.expect(
                 "swap",
                 "Swapping unequal coin values changes the signing message at a fixed total.",
@@ -156,7 +156,9 @@ fn payment() {
             let parsed = round_trip(&tx);
             assert_eq!(bytes(&parsed), bytes(&tx));
             parsed.check_v7_transaction_rules().unwrap();
-            let prepared = parsed.prepare_pq_inputs(&[], &coins).unwrap();
+            let prepared = parsed
+                .prepare_pq_inputs(&[], &parsed.paired_with_prevouts(&coins))
+                .unwrap();
             let mut verified = 0;
             for i in 0..coins.len() {
                 prepared

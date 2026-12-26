@@ -322,12 +322,20 @@ fn a_digest_needs_one_coin_per_pq_input() {
     let more = [coins.clone(), vec![coin(5, 0x66)]].concat();
     for wrong in [&[][..], &coins[..1], &more[..]] {
         assert_eq!(
-            V7SignatureHashes::new(&tx, wrong).err(),
+            V7SignatureHashes::new(&tx, &tx.paired_with_prevouts(wrong)).err(),
             Some(SighashError::SpentOutputMismatch),
             "{} coins",
             wrong.len()
         );
     }
+    // Each coin must also be at its input's previous output. Coins found out of order
+    // are an error, not digests that commit to each coin in another input's place.
+    let mut out_of_order = tx.paired_with_prevouts(&coins);
+    out_of_order.swap(0, 1);
+    assert_eq!(
+        V7SignatureHashes::new(&tx, &out_of_order).err(),
+        Some(SighashError::SpentOutputMismatch)
+    );
 
     let legacy_input = |tx: &TransactionData<Verifying>| {
         let bundle = tx.transparent_bundle().unwrap();
@@ -371,7 +379,7 @@ fn a_digest_needs_one_coin_per_pq_input() {
 fn only_sighash_all_has_a_digest_with_pq_inputs() {
     let tx = mixed();
     let coins = mixed_coins();
-    let prepared = V7SignatureHashes::new(&tx, &coins).unwrap();
+    let prepared = V7SignatureHashes::new(&tx, &tx.paired_with_prevouts(&coins)).unwrap();
     let bundle = tx.transparent_bundle().unwrap();
     let (amount, script) = (
         bundle.authorization.amounts[0],

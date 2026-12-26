@@ -244,7 +244,7 @@ impl Case {
             .unwrap();
         }
         for (i, coin) in self.coins.iter().enumerate() {
-            let point = OutPoint::new([2; 32], i as u32);
+            let point = Self::pq_outpoint(i);
             if let Some(t) = &self.threshold {
                 b.add_transparent_pq_threshold_input::<Infallible>(t, point, *coin)
                     .unwrap();
@@ -327,8 +327,21 @@ impl Case {
             .finalize_spends(&tx)
             .unwrap();
     }
+    /// Each PQ coin with the outpoint that [`Self::inputs`] spends it at.
+    pub fn pq_coins(&self) -> Vec<(OutPoint, PqTxOut)> {
+        self.coins
+            .iter()
+            .enumerate()
+            .map(|(i, coin)| (Self::pq_outpoint(i), *coin))
+            .collect()
+    }
+    fn pq_outpoint(index: usize) -> OutPoint {
+        OutPoint::new([2; 32], index as u32)
+    }
     pub fn verify(&self, tx: &Transaction) {
-        let prepared = tx.prepare_pq_inputs(&self.legacy, &self.coins).unwrap();
+        let prepared = tx
+            .prepare_pq_inputs(&self.legacy, &self.pq_coins())
+            .unwrap();
         prepared.verify_all().unwrap();
     }
 }
