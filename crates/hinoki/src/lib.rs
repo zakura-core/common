@@ -4,12 +4,12 @@
 //! using the BitZ GKR reduction and BEEP. This implementation is experimental
 //! and needs a complete soundness and zero-knowledge analysis.
 //!
-//! On x86-64, enable `runtime-pclmul` to let a generic build use PCLMULQDQ
-//! when the CPU supports it. Other x86-64 CPUs use portable multiplication.
-//! Builds that target `+pclmulqdq` use the instruction directly.
-//! Runtime detection requires `std`.
+//! On x86-64, binary field multiplication uses PCLMULQDQ when the build
+//! target guarantees it (e.g. `-C target-feature=+pclmulqdq` or a compatible
+//! `target-cpu`). Generic builds use portable multiplication.
 //!
-//! Enable `experimental-field` for batched field arithmetic and runtime CPU detection.
+//! Enable `experimental-field` for batched field arithmetic. Its batch kernels
+//! detect CPU support at runtime.
 //! Enable `experimental-hash` to speed up BLAKE2s transcript hashing and
 //! batch Merkle hashes and BLAKE2Xs output. The prover selects its nonce
 //! search independently of this feature.
