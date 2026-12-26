@@ -66,6 +66,28 @@ fn independent_wire_vectors() {
     }
 }
 
+#[cfg(feature = "recovery-transaction")]
+#[test]
+fn independent_recovery_signature_digests() {
+    // Python hashlib.blake2b with digest_size=32, using the independent txids
+    // above. Hash the three empty lists separately, then hash 00 || txid ||
+    // amounts || scripts || PQ outputs || 04 03 (Ironwood recovery).
+    for (bytes, expected) in [
+        (
+            &include_bytes!("recovery-2.bin")[..],
+            "3458ebfcf53fb65fc4e0f6442d2434c54189ba001123e4ed854c1b87c36d4193",
+        ),
+        (
+            &include_bytes!("recovery-5.bin")[..],
+            "697f21a7a16314912cd9a4e8779a8c74a1fa5c3339f859699caa4751c30e900d",
+        ),
+    ] {
+        let tx = Transaction::parse(Envelope::read(bytes).unwrap()).unwrap();
+        let digest = crate::transaction::sighash_v7::recovery_digest(tx.txid());
+        assert_eq!(hex::encode(digest), expected);
+    }
+}
+
 #[test]
 fn malformed_recovery() {
     assert!(matches!(effects(&[pair(0)]), Err(Error::Shape)));

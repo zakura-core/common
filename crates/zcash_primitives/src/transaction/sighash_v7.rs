@@ -103,17 +103,7 @@ impl SighashCommitments {
             feature = "transparent-inputs"
         ))]
         PREFIXES_COMPUTED.with(|count| count.set(count.get() + 1));
-        let mut prefix = hasher(SIGHASH_V7_PERSONALIZATION);
-        prefix.write_all(&[SIGHASH_VARIANT_0]).unwrap();
-        for part in [
-            &self.txid,
-            &spent.amounts_sig_digest(),
-            &spent.scriptpubkeys_sig_digest(),
-            &self.pq_spent_outputs,
-        ] {
-            prefix.write_all(part.as_bytes()).unwrap();
-        }
-        SighashV0Prefix { state: prefix.0 }
+        SighashV0Prefix::new(digest32(&self.txid), spent, &self.pq_spent_outputs)
     }
 
     /// Variant 1 omits both legacy list hashes and the per-input context.
@@ -126,6 +116,20 @@ impl SighashCommitments {
 }
 
 impl SighashV0Prefix {
+    fn new(txid: &[u8; 32], spent: &SpentOutputs, pq_spent_outputs: &Blake2bHash) -> Self {
+        let mut prefix = hasher(SIGHASH_V7_PERSONALIZATION);
+        prefix.write_all(&[SIGHASH_VARIANT_0]).unwrap();
+        prefix.write_all(txid).unwrap();
+        for part in [
+            &spent.amounts_sig_digest(),
+            &spent.scriptpubkeys_sig_digest(),
+            pq_spent_outputs,
+        ] {
+            prefix.write_all(part.as_bytes()).unwrap();
+        }
+        Self { state: prefix.0 }
+    }
+
     /// Completes the digest of a signature in `bundle` with `signature_context` (S.5-S.7).
     pub(crate) fn digest(&self, bundle: BundleId, signature_context: &[u8]) -> Blake2bHash {
         let mut h = StateWrite(self.state.clone());
@@ -411,6 +415,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
 /// The outputs that a transaction's transparent inputs spend, in input order: the
 /// amounts and script public keys of the coins its legacy inputs spend, and the PQ coins
 /// its PQ inputs spend.
+#[derive(Default)]
 pub(crate) struct SpentOutputs {
     amounts: Vec<Zatoshis>,
     script_pubkeys: Vec<Script>,
@@ -654,16 +659,11 @@ impl V7ShieldedSighashes {
 /// the whole bundle, so its context after the bundle identifier is empty.
 #[cfg(feature = "recovery-transaction")]
 pub(super) fn recovery_digest(txid: zcash_protocol::TxId) -> [u8; 32] {
-    let mut h = hasher(SIGHASH_V7_PERSONALIZATION);
-    h.write_all(&[SIGHASH_VARIANT_0]).unwrap();
-    h.write_all(txid.as_ref()).unwrap();
-    for domain in [
-        AMOUNTS_PERSONALIZATION,
-        SCRIPTS_PERSONALIZATION,
-        PQ_SPENT_OUTPUTS_PERSONALIZATION,
-    ] {
-        h.write_all(hasher(domain).finalize().as_bytes()).unwrap();
-    }
-    write_bundle_id(&mut h, super::v7::recovery::RECOVERY).unwrap();
-    *digest32(&h.finalize())
+    let spent = SpentOutputs::default();
+    let prefix = SighashV0Prefix::new(
+        txid.as_ref(),
+        &spent,
+        &SpentOutputs::pq_spent_outputs_digest(&spent.pq),
+    );
+    *digest32(&prefix.digest(super::v7::recovery::RECOVERY, &[]))
 }

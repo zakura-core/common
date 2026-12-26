@@ -4,8 +4,7 @@ use crate::transaction::sighash_v7::recovery_digest;
 use alloc::{string::String, vec::Vec};
 use orchard::{
     circuit::{
-        JoinSplitRecoveryKey, JoinSplitRecoveryProof, JoinSplitRecoveryStatement,
-        JoinSplitRecoveryWitness, RecoveryAnchor,
+        JoinSplitRecoveryKey, JoinSplitRecoveryStatement, JoinSplitRecoveryWitness, RecoveryAnchor,
     },
     keys::OutgoingViewingKey,
     note::{ExtractedNoteCommitment, Nullifier},
@@ -68,41 +67,39 @@ impl Transaction {
             .prove(witness, &recovery_digest(effects.txid()))
             .map_err(ProvingError::Proof)?;
         effects
-            .with_proof(proof.as_bytes().to_vec())
+            .with_proof(proof.into_bytes())
             .map_err(ProvingError::Format)
     }
 
     /// Reconstruct the public statement from the wire data. The caller still
     /// checks the network, activation, root eligibility and spent nullifiers.
     pub fn verify<const N: usize>(&self, key: &JoinSplitRecoveryKey<N>) -> bool {
-        if self.pairs().len() != N {
-            return false;
+        self.recovery_statement().is_some_and(|statement| {
+            key.verify_bytes(&statement, &recovery_digest(self.txid()), self.proof())
+        })
+    }
+
+    fn recovery_statement<const N: usize>(&self) -> Option<JoinSplitRecoveryStatement<N>> {
+        let pairs = self.pairs();
+        if pairs.len() != N {
+            return None;
         }
         let mut nullifiers = Vec::with_capacity(N);
         let mut commitments = Vec::with_capacity(N);
-        for pair in self.pairs() {
-            let Some(nf) = Option::<Nullifier>::from(Nullifier::from_bytes(&pair.nullifier)) else {
-                return false;
-            };
-            let Some(cmx) = Option::<ExtractedNoteCommitment>::from(
+        for pair in pairs {
+            nullifiers.push(Option::<Nullifier>::from(Nullifier::from_bytes(
+                &pair.nullifier,
+            ))?);
+            commitments.push(Option::<ExtractedNoteCommitment>::from(
                 ExtractedNoteCommitment::from_bytes(&pair.cmx),
-            ) else {
-                return false;
-            };
-            nullifiers.push(nf);
-            commitments.push(cmx);
+            )?);
         }
-        let statement = JoinSplitRecoveryStatement {
+        Some(JoinSplitRecoveryStatement {
             anchor: RecoveryAnchor::from_bytes(self.anchor()),
-            nullifiers: nullifiers.try_into().expect("checked pair count"),
-            commitments: commitments.try_into().expect("checked pair count"),
+            nullifiers: nullifiers.try_into().ok()?,
+            commitments: commitments.try_into().ok()?,
             value_balance: self.envelope().value_pool_delta(BundleType::IRONWOOD),
-        };
-        key.verify(
-            &statement,
-            &recovery_digest(self.txid()),
-            &JoinSplitRecoveryProof::from_bytes(self.proof().to_vec()),
-        )
+        })
     }
 }
 
@@ -164,27 +161,25 @@ mod tests {
             consensus_branch_id: 0x3d9f4c21,
             expiry_height: 200,
         };
-        let tx = Transaction::prove(
-            &key,
-            &witness,
-            header,
-            Zatoshis::const_from_u64(800),
-            None,
-            [[0; 512]; N],
-            &mut rng,
-        )
-        .unwrap();
+        let fee = Zatoshis::const_from_u64(800);
+        assert!(matches!(
+            Transaction::prove(
+                &key,
+                &witness,
+                header,
+                Zatoshis::const_from_u64(799),
+                None,
+                [[0; 512]; N],
+                &mut rng,
+            ),
+            Err(ProvingError::FeeMismatch)
+        ));
+        let tx =
+            Transaction::prove(&key, &witness, header, fee, None, [[0; 512]; N], &mut rng).unwrap();
         let mut bytes = Vec::new();
         tx.envelope().write(&mut bytes).unwrap();
         let tx = Transaction::parse(Envelope::read(bytes.as_slice()).unwrap()).unwrap();
-        let start = std::time::Instant::now();
         assert!(tx.verify(&key));
-        std::println!(
-            "pairs={N} tx_bytes={} proof_bytes={} verification={:?}",
-            bytes.len(),
-            tx.proof().len(),
-            start.elapsed()
-        );
         for (i, pair) in tx.pairs().enumerate() {
             let output = JoinSplitOutput::from_parts(
                 ExtractedNoteCommitment::from_bytes(&pair.cmx).unwrap(),
@@ -203,32 +198,58 @@ mod tests {
                     .unwrap();
             assert_eq!(opened, witness.outputs()[i]);
         }
-        let (header, deltas, effects, auth) = tx.envelope().clone().into_parts();
-        for index in [1, 129, 789] {
-            let mut changed = effects.clone();
-            changed[0].data[index] ^= 1;
-            let altered = Envelope::new(header, deltas.clone(), changed, auth.clone()).unwrap();
-            assert!(!Transaction::parse(altered).unwrap().verify(&key));
+        assert_rejects_changes(&tx, &key, header, fee);
+    }
+
+    fn assert_rejects_changes<const N: usize>(
+        tx: &Transaction,
+        key: &JoinSplitRecoveryKey<N>,
+        header: Header,
+        fee: Zatoshis,
+    ) {
+        struct Candidate {
+            header: Header,
+            fee: Zatoshis,
+            anchor: [u8; 32],
+            pairs: Vec<Pair>,
+            proof: Vec<u8>,
         }
-        let mut reordered = effects.clone();
-        let (first, rest) = reordered[0].data[33..].split_at_mut(32);
-        first.swap_with_slice(&mut rest[2356 - 32..2356]);
-        assert!(
-            !Transaction::parse(
-                Envelope::new(header, deltas.clone(), reordered, auth.clone()).unwrap()
-            )
-            .unwrap()
-            .verify(&key)
-        );
-        let mut changed = deltas;
-        for delta in &mut changed {
-            delta.value = core::num::NonZeroI64::new(delta.value.get() * 2).unwrap();
-        }
-        assert!(
-            !Transaction::parse(Envelope::new(header, changed, effects, auth).unwrap())
+
+        // Rebuild from the original fields so mutations cannot leak between cases.
+        let rejects = |edit: fn(&mut Candidate)| {
+            let mut candidate = Candidate {
+                header,
+                fee,
+                anchor: tx.anchor(),
+                pairs: tx.pairs().collect(),
+                proof: tx.proof().to_vec(),
+            };
+            edit(&mut candidate);
+            let Candidate {
+                header,
+                fee,
+                anchor,
+                pairs,
+                proof,
+            } = candidate;
+            let changed = Effects::new(header, fee, anchor, &pairs)
                 .unwrap()
-                .verify(&key)
-        );
+                .with_proof(proof)
+                .unwrap();
+            !changed.verify(key)
+        };
+        assert!(rejects(|tx| tx.header.expiry_height += 1));
+        assert!(rejects(|tx| tx.header.consensus_branch_id ^= 1));
+        assert!(rejects(|tx| tx.fee = Zatoshis::const_from_u64(1600)));
+        assert!(rejects(|tx| tx.anchor[0] ^= 1));
+        assert!(rejects(|tx| tx.pairs[0].enc_ciphertext[0] ^= 1));
+        assert!(rejects(|tx| tx.pairs[0].payload[0] ^= 1));
+        assert!(rejects(|tx| {
+            let (first, rest) = tx.pairs.split_first_mut().unwrap();
+            core::mem::swap(&mut first.nullifier, &mut rest[0].nullifier);
+        }));
+        assert!(rejects(|tx| tx.proof.truncate(tx.proof.len() - 1)));
+        assert!(rejects(|tx| tx.proof.truncate(1)));
     }
 
     #[test]
