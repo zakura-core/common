@@ -8,6 +8,15 @@
 //! target guarantees it (e.g. `-C target-feature=+pclmulqdq` or a compatible
 //! `target-cpu`). Generic builds use portable multiplication.
 //!
+//! Enable `experimental-field` for batched field arithmetic. Its batch kernels
+//! detect CPU support at runtime.
+//! Enable `experimental-hash` to speed up BLAKE2s transcript hashing and
+//! batch Merkle hashes and BLAKE2Xs output. The prover selects its nonce
+//! search independently of this feature.
+//! Enable `experimental-circuit` for circuit storage and scheduling changes.
+//! The default feature set leaves all three experiments off.
+//! The three experiments enable `std`.
+//!
 //! Without the default `std` feature the crate builds on `core` and `alloc` with
 //! only the low-memory prover, which `device-prover` enables.
 
@@ -29,8 +38,15 @@ extern crate alloc;
 compile_error!("Without `std` this crate proves on a device: enable `device-prover`.");
 
 mod binary_field;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_endian = "little",
+    feature = "experimental-field"
+))]
+mod binary_field_x86;
 mod circuit;
 mod fp64_field;
+mod hash_opt;
 mod instance;
 mod lowmem;
 mod multicore;

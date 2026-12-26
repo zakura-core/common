@@ -44,6 +44,17 @@ impl Plan {
         })
     }
 
+    pub(super) fn is_independent(&self) -> bool {
+        *self
+            .independent
+            .get_or_init(|| self.incoming().iter().all(|inc| inc.derived.is_empty()))
+    }
+
+    pub(super) fn slot_offsets(&self) -> &[usize] {
+        self.slot_offsets
+            .get_or_init(|| self.blocks.iter().map(|b| b.slots.start).collect())
+    }
+
     pub(super) fn schedule(&self, width: usize) -> &Schedule {
         self.schedules[width - 1].get_or_init(|| {
             let batches = self.batches(width);

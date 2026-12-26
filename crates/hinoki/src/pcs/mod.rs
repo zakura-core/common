@@ -398,24 +398,25 @@ impl Opening<'_> {
         Ok(PairedProof { reduction, opening })
     }
 
-    pub(super) fn verify_reduction(
+    pub(super) fn verify_reduction_bytes(
         &self,
         layout: bitz::Layout,
         claim: &bitz::Claim<'_>,
-        proof: &PairedProof,
+        reduction: &[u8],
     ) -> Option<SumClaimGf<'static>> {
-        let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::Verify(&proof.reduction));
+        let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::Verify(reduction));
         let arithmetic = bitz::reduce(&mut reduction, layout, claim, None)?;
         reduction.remaining().is_empty().then_some(arithmetic)
     }
 
-    pub(super) fn verify_opening(
+    pub(super) fn verify_opening_bytes(
         &self,
         arithmetic: SumClaimGf<'static>,
-        proof: &PairedProof,
+        reduction: &[u8],
+        opening_bytes: &[u8],
     ) -> Option<()> {
-        let mut opening = self.exchange("Halo2 BitZ ring switch v1", Wire::Verify(&proof.opening));
-        opening.transcript.absorb_slice(&proof.reduction);
+        let mut opening = self.exchange("Halo2 BitZ ring switch v1", Wire::Verify(opening_bytes));
+        opening.transcript.absorb_slice(reduction);
         let binary = self.masked_binary_claim(&mut opening, None)?;
         let claim = batch(&mut opening, arithmetic, binary);
         let (weights, target) =
@@ -601,35 +602,54 @@ impl Exchange<'_> {
 }
 
 /// Lookup tables for a binary linear form in groups of eight coefficients.
-struct BitLinearMap(Vec<[F; 256]>);
+pub(super) struct BitLinearMap {
+    tables: Vec<[F; 256]>,
+}
 
 impl BitLinearMap {
-    fn new(coefficients: &[F]) -> Self {
-        Self(
-            coefficients
-                .chunks(8)
-                .map(|bits| {
-                    let mut table = [F::ZERO; 256];
-                    for (i, &bit) in bits.iter().enumerate() {
-                        let n = 1 << i;
-                        for j in 0..n {
-                            table[j + n] = table[j] + bit;
-                        }
+    pub(super) fn new(coefficients: &[F]) -> Self {
+        let tables = coefficients
+            .chunks(8)
+            .map(|bits| {
+                let mut table = [F::ZERO; 256];
+                for (i, &bit) in bits.iter().enumerate() {
+                    let n = 1 << i;
+                    for j in 0..n {
+                        table[j + n] = table[j] + bit;
                     }
-                    // The short final group has no coefficients for higher bits.
-                    for i in (1 << bits.len())..table.len() {
-                        table[i] = table[i % (1 << bits.len())];
-                    }
-                    table
-                })
-                .collect(),
-        )
+                }
+                // The short final group has no coefficients for higher bits.
+                for i in (1 << bits.len())..table.len() {
+                    table[i] = table[i % (1 << bits.len())];
+                }
+                table
+            })
+            .collect();
+        Self { tables }
     }
 
-    fn at(&self, offset: usize, mask: &[u8]) -> F {
+    pub(super) fn into_first_table(mut self) -> [F; 256] {
+        self.tables.remove(0)
+    }
+
+    #[inline]
+    pub(super) fn at(&self, offset: usize, mask: &[u8]) -> F {
         mask.iter()
-            .zip(&self.0[offset..])
+            .zip(&self.tables[offset..])
             .fold(F::ZERO, |sum, (&byte, table)| sum + table[byte as usize])
+    }
+
+    pub(super) fn apply_into(&self, input: &[F], out: &mut [F]) {
+        assert_eq!(input.len(), out.len());
+        if crate::binary_field::opt_f_enabled() {
+            crate::binary_field::bit_linear_apply_into(&self.tables, input, out);
+            return;
+        }
+        use crate::multicore::prelude::*;
+        input
+            .into_par_iter()
+            .zip(out.into_par_iter())
+            .for_each(|(word, dst)| *dst = self.at(0, &word.to_bytes()));
     }
 }
 

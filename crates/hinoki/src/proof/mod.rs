@@ -33,7 +33,7 @@ use halo2_proofs::plonk::backend::AdviceSelection;
 
 use self::reductions::{
     fp64_bit_sumcheck, masked_pallas,
-    sumcheck::{WORK_BITS, arity, eq_table, sample_eq},
+    sumcheck::{WORK_BITS, arity, eq_table, sample_eq, sample_eq_len},
 };
 
 // This tag is part of the transcript of existing fp64 proofs.
@@ -239,7 +239,69 @@ impl HinokiKey {
             coordinate_mix,
             words,
             constant,
+            deferred: false,
         }
+    }
+
+    /// Verifier-only variant of [`Self::batch`]: computes only the scalar
+    /// `constant` needed before `reduce_masked`, deferring the `words` linear
+    /// accumulation so `pallas_gate_sumcheck::Layout::project_factors` fuses
+    /// all four slot-accumulation loops into one parallel pass.
+    fn batch_deferred(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
+        let relation = &self.relation;
+        let (equations, coordinate_mix) = sample_eq_len(
+            transcript,
+            arity(relation.equations.len()),
+            relation.equations.len(),
+        );
+        #[cfg(feature = "multicore")]
+        let mut constant = if cfg!(feature = "experimental-circuit")
+            && relation.equations.len() >= 8192
+            && crate::multicore::current_num_threads() > 1
+        {
+            use crate::multicore::prelude::*;
+            relation
+                .equations
+                .par_chunks(4096)
+                .zip(equations.par_chunks(4096))
+                .map(|(eqs, ws)| {
+                    let mut sum = Fp::ZERO;
+                    for (equation, &weight) in eqs.iter().zip(ws) {
+                        sum += relation.scaled_coefficient(equation.constant, weight);
+                    }
+                    sum
+                })
+                .reduce(|| Fp::ZERO, |a, b| a + b)
+        } else {
+            let mut sum = Fp::ZERO;
+            for (equation, &weight) in relation.equations.iter().zip(&equations) {
+                sum += relation.scaled_coefficient(equation.constant, weight);
+            }
+            sum
+        };
+        #[cfg(not(feature = "multicore"))]
+        let mut constant = {
+            let mut sum = Fp::ZERO;
+            for (equation, &weight) in relation.equations.iter().zip(&equations) {
+                sum += relation.scaled_coefficient(equation.constant, weight);
+            }
+            sum
+        };
+        for &(equation, cell) in &relation.public {
+            constant -= equations[equation] * relation.public_cell(instance, cell);
+        }
+        Batch {
+            equations,
+            coordinate_mix,
+            words: Vec::new(),
+            constant,
+            deferred: true,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pallas_layout(&self) -> reductions::masked_pallas::Layout {
+        self.pallas
     }
 
     fn masked_circuit<'a>(&'a self, operands: Option<&'a Operands>) -> Option<MaskedCircuit<'a>> {
@@ -262,27 +324,114 @@ fn opening_row_factors(
     (eq_table(low), eq_table(high))
 }
 
+/// Owned row weights for [`bitz::Claim`], stored as `u64` with `experimental-circuit`
+/// to halve memory traffic and footprint.
+pub(in crate::proof) enum OwnedRowWeights {
+    U128([Vec<u128>; 2]),
+    U64([Vec<u64>; 2]),
+}
+
+impl OwnedRowWeights {
+    pub(in crate::proof) fn as_ref(&self) -> bitz::RowWeights<'_> {
+        match self {
+            Self::U128(rows) => bitz::RowWeights::U128(rows),
+            Self::U64(rows) => bitz::RowWeights::U64(rows),
+        }
+    }
+}
+
 /// The opening's row weights as tables of their two coordinates, empty
 /// unless `row_tables`, and its column weights scaled by the terminal weight.
 fn opening_weights(
     key: &HinokiKey,
     terminal: &fp64_bit_sumcheck::Terminal,
     row_tables: bool,
-) -> ([Vec<u128>; 2], Vec<Fq2>) {
+) -> (OwnedRowWeights, Vec<Fq2>) {
     let (row, col) = terminal.point.split_at(key.shape.log_rows());
+    let columns = eq_table(col)
+        .into_iter()
+        .map(|w| w * terminal.weight)
+        .collect();
+    if cfg!(feature = "experimental-circuit") {
+        if !row_tables {
+            return (OwnedRowWeights::U64([Vec::new(), Vec::new()]), columns);
+        }
+        if row.len() >= 10 {
+            let (lo_vars, hi_vars) = row.split_at(row.len() / 2);
+            let eq_lo = eq_table(lo_vars);
+            let eq_hi = eq_table(hi_vars);
+            let low_len = eq_lo.len();
+            let total = low_len * eq_hi.len();
+            let mut lo = vec![0u64; total];
+            let mut hi = vec![0u64; total];
+            #[cfg(feature = "multicore")]
+            let parallel = total >= 4096 && crate::multicore::current_num_threads() > 1;
+            #[cfg(not(feature = "multicore"))]
+            let parallel = false;
+            if parallel {
+                #[cfg(feature = "multicore")]
+                {
+                    use crate::multicore::prelude::*;
+                    lo.par_chunks_exact_mut(low_len)
+                        .zip(hi.par_chunks_exact_mut(low_len))
+                        .zip(eq_hi.par_iter())
+                        .for_each(|((lo_chunk, hi_chunk), &h)| {
+                            for ((dst_lo, dst_hi), &l) in
+                                lo_chunk.iter_mut().zip(hi_chunk.iter_mut()).zip(&eq_lo)
+                            {
+                                let [c0, c1] = (h * l).raw_coordinates();
+                                *dst_lo = c0;
+                                *dst_hi = c1;
+                            }
+                        });
+                }
+            } else {
+                for ((lo_chunk, hi_chunk), &h) in lo
+                    .chunks_exact_mut(low_len)
+                    .zip(hi.chunks_exact_mut(low_len))
+                    .zip(&eq_hi)
+                {
+                    for ((dst_lo, dst_hi), &l) in
+                        lo_chunk.iter_mut().zip(hi_chunk.iter_mut()).zip(&eq_lo)
+                    {
+                        let [c0, c1] = (h * l).raw_coordinates();
+                        *dst_lo = c0;
+                        *dst_hi = c1;
+                    }
+                }
+            }
+            return (OwnedRowWeights::U64([lo, hi]), columns);
+        }
+        let row = eq_table(row);
+        let mut lo = Vec::with_capacity(row.len());
+        let mut hi = Vec::with_capacity(row.len());
+        for w in &row {
+            let [c0, c1] = w.raw_coordinates();
+            lo.push(c0);
+            hi.push(c1);
+        }
+        return (OwnedRowWeights::U64([lo, hi]), columns);
+    }
     let row = if row_tables {
         eq_table(row)
     } else {
         Vec::new()
     };
-    let columns = eq_table(col)
-        .into_iter()
-        .map(|w| w * terminal.weight)
-        .collect();
-    let rows = [
-        row.iter().map(|w| w.coordinates()[0]).collect(),
-        row.iter().map(|w| w.coordinates()[1]).collect(),
-    ];
+    let rows = if crate::binary_field::opt_f_enabled() {
+        let mut r0 = Vec::with_capacity(row.len());
+        let mut r1 = Vec::with_capacity(row.len());
+        for w in &row {
+            let [c0, c1] = w.raw_coordinates();
+            r0.push(u128::from(c0));
+            r1.push(u128::from(c1));
+        }
+        OwnedRowWeights::U128([r0, r1])
+    } else {
+        OwnedRowWeights::U128([
+            row.iter().map(|w| w.coordinates()[0]).collect(),
+            row.iter().map(|w| w.coordinates()[1]).collect(),
+        ])
+    };
     (rows, columns)
 }
 
@@ -290,7 +439,7 @@ fn open_claim<'a>(
     bits: &'a fp64_bit_sumcheck::Proof,
     terminal: &'a fp64_bit_sumcheck::Terminal,
     pallas: &'a masked_pallas::Claim,
-    rows: &'a [Vec<u128>; 2],
+    rows: bitz::RowWeights<'a>,
     columns: &'a [Fq2],
 ) -> bitz::Claim<'a> {
     bitz::Claim {
@@ -311,4 +460,44 @@ struct Batch {
     coordinate_mix: Fp,
     words: Vec<Fp>,
     constant: Fp,
+    deferred: bool,
+}
+
+#[cfg(test)]
+mod opening_weights_tests {
+    use super::*;
+
+    #[test]
+    fn kronecker_opening_weights_match_dense_eq_table() {
+        for log_rows in [8usize, 10, 11, 13] {
+            let point: Vec<Fq2> = (0..log_rows)
+                .map(|i| Fq2::from_coordinates([i as u128 * 17 + 5, i as u128 * 13 + 3]))
+                .collect();
+            let dense = eq_table(&point);
+            let expected_lo: Vec<u64> = dense.iter().map(|w| w.raw_coordinates()[0]).collect();
+            let expected_hi: Vec<u64> = dense.iter().map(|w| w.raw_coordinates()[1]).collect();
+
+            let (lo_vars, hi_vars) = point.split_at(point.len() / 2);
+            let eq_lo = eq_table(lo_vars);
+            let eq_hi = eq_table(hi_vars);
+            let low_len = eq_lo.len();
+            let mut got_lo = vec![0u64; dense.len()];
+            let mut got_hi = vec![0u64; dense.len()];
+            for ((lo_chunk, hi_chunk), &h) in got_lo
+                .chunks_exact_mut(low_len)
+                .zip(got_hi.chunks_exact_mut(low_len))
+                .zip(&eq_hi)
+            {
+                for ((dst_lo, dst_hi), &l) in
+                    lo_chunk.iter_mut().zip(hi_chunk.iter_mut()).zip(&eq_lo)
+                {
+                    let [c0, c1] = (h * l).raw_coordinates();
+                    *dst_lo = c0;
+                    *dst_hi = c1;
+                }
+            }
+            assert_eq!(got_lo, expected_lo, "log_rows={log_rows}");
+            assert_eq!(got_hi, expected_hi, "log_rows={log_rows}");
+        }
+    }
 }

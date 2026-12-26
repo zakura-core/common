@@ -169,7 +169,8 @@ impl LowMemory {
     fn enter() -> Self {
         Self(replace_mode(Mode {
             lowmem: true,
-            ..Mode::STOCK
+            #[cfg(feature = "device-prover")]
+            device: None,
         }))
     }
 

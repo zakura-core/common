@@ -5,15 +5,16 @@
 pub(super) mod parallel;
 pub(super) mod slots;
 use super::{
-    Plan, ProjectedSlots,
-    execute::{Components, Weights},
+    Block, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan, ProjectedSlots,
+    RIGHT_FEEDBACK, RUN,
+    execute::{Components, Weights, combine_components},
 };
 use crate::{
     binary_field::{F128 as F, ProductSum},
     multicore::prelude::*,
     transcript::BufferedHasher,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 /// Where a block's gates and products are in their sumchecks. Those of the
 /// blocks of a group take turns, `width` apart from the `lane` of each.
@@ -195,7 +196,7 @@ impl Plan {
 
 // Factored equality weights with an optional common scale on the high side.
 #[derive(Clone, Copy)]
-struct Table<'a>(&'a [F], &'a [F]);
+pub(super) struct Table<'a>(pub(super) &'a [F], pub(super) &'a [F]);
 impl Weights for Table<'_> {
     #[inline]
     fn at(&self, i: usize) -> F {
@@ -216,6 +217,21 @@ impl Weights for Table<'_> {
         } else {
             std::array::from_fn(|k| self.at(i + k))
         }
+    }
+
+    #[inline]
+    fn four_factored(&self, i: usize) -> Option<([F; 4], F)> {
+        let width = self.0.len();
+        debug_assert!(width.is_power_of_two());
+        let start = i & (width - 1);
+        self.0[start..]
+            .first_chunk::<4>()
+            .map(|&row| (row, self.1[i >> width.trailing_zeros()]))
+    }
+
+    #[inline]
+    fn table_parts(&self) -> Option<(&[F], &[F])> {
+        Some((self.0, self.1))
     }
 }
 
@@ -271,7 +287,1194 @@ enum Templates {
     Layered(Vec<Template<7>>),
 }
 
+/// One self-contained rebased sub-block of a large ungrouped tail block,
+/// together with its precomputed 1-bit constant parity masks for deferral.
+#[derive(Debug)]
+pub(super) struct SubBlock {
+    slot_range: Range<usize>,
+    gate_offset: usize,
+    product_offset: usize,
+    block: Block,
+    const_gates: Vec<u64>,
+    const_left: Vec<u64>,
+    const_right: Vec<(u32, u32)>,
+}
+
+/// Cached lazy decomposition of a self-contained ungrouped tail block.
+#[derive(Debug)]
+pub(super) struct TailSplit {
+    block_idx: usize,
+    subs: Vec<SubBlock>,
+    /// Indices into `subs` sorted by descending `work_len` for LPT scheduling.
+    pub(super) lpt_order: Vec<usize>,
+}
+
+/// Captured weights for deferring the self-contained tail block until terminal
+/// evaluation against `(rows, columns)`.
+pub(super) struct DeferredTail {
+    pub(super) block_idx: usize,
+    gate_lo: Vec<F>,
+    gate_hi: Vec<F>,
+    prod_lo: Vec<F>,
+    prod_hi: Vec<F>,
+}
+
+impl DeferredTail {
+    /// Evaluate a single LPT-ordered sub-block `lpt_idx` directly against `(rows, columns)`.
+    pub(super) fn evaluate_sub(
+        &self,
+        plan: &Plan,
+        lpt_idx: usize,
+        rows: &[F],
+        columns: &[F],
+        placement: &crate::circuit::relation::SeparatedBinary,
+    ) -> F {
+        let tail = plan
+            .tail_split()
+            .expect("deferred tail requires a cached TailSplit");
+        debug_assert_eq!(tail.block_idx, self.block_idx);
+        let layout = plan.alignment.as_ref().unwrap();
+        let p = layout.positions[self.block_idx];
+        let total_slots = placement.slot_count();
+        let last_slots = plan.blocks[self.block_idx].slots.len();
+        let reordered_base = total_slots - last_slots;
+        debug_assert!(
+            placement
+                .order
+                .as_ref()
+                .is_none_or(|o| o.index(plan.blocks[self.block_idx].slots.start) == reordered_base)
+        );
+        let gates = Table(&self.gate_lo, &self.gate_hi);
+        let products = Table(&self.prod_lo, &self.prod_hi);
+        let row_len = rows.len();
+        let row_mask = row_len - 1;
+        let row_log = row_len.trailing_zeros();
+
+        let sub = &tail.subs[tail.lpt_order[lpt_idx]];
+        with_tls_work(sub.block.work_len(), |work| {
+            sub.block.evaluate_at_f(
+                work,
+                &gates,
+                &products,
+                p.gate + sub.gate_offset,
+                p.product + sub.product_offset,
+            );
+            sub.block.propagate_f(work);
+            let coeffs = &work[1..1 + sub.slot_range.len()];
+            let mut off = 0usize;
+            let mut cur_col = usize::MAX;
+            let mut col_sum = ProductSum::default();
+            let mut total = ProductSum::default();
+            for (mut bit, mut len) in placement.reordered_address_runs(
+                reordered_base + sub.slot_range.start..reordered_base + sub.slot_range.end,
+            ) {
+                while len != 0 {
+                    let row = bit & row_mask;
+                    let col = bit >> row_log;
+                    let take = len.min(row_len - row);
+                    if col != cur_col {
+                        if cur_col != usize::MAX {
+                            total.add(std::mem::take(&mut col_sum).sum(), columns[cur_col]);
+                        }
+                        cur_col = col;
+                    }
+                    col_sum.add_pairs(&coeffs[off..off + take], &rows[row..row + take]);
+                    off += take;
+                    bit += take;
+                    len -= take;
+                }
+            }
+            debug_assert_eq!(off, coeffs.len());
+            if cur_col != usize::MAX {
+                total.add(col_sum.sum(), columns[cur_col]);
+            }
+            total.sum()
+        })
+    }
+
+    pub(super) fn evaluate(
+        &self,
+        plan: &Plan,
+        rows: &[F],
+        columns: &[F],
+        placement: &crate::circuit::relation::SeparatedBinary,
+    ) -> F {
+        let tail = plan
+            .tail_split()
+            .expect("deferred tail requires a cached TailSplit");
+        let n = tail.lpt_order.len();
+        #[cfg(feature = "multicore")]
+        if n > 1 && crate::multicore::current_num_threads() > 1 {
+            use crate::multicore::prelude::*;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let next = AtomicUsize::new(0);
+            let workers = crate::multicore::current_num_threads().min(n);
+            return (0..workers)
+                .into_par_iter()
+                .map(|_| {
+                    let mut acc = F::ZERO;
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= n {
+                            break;
+                        }
+                        acc += self.evaluate_sub(plan, idx, rows, columns, placement);
+                    }
+                    acc
+                })
+                .reduce(|| F::ZERO, |a, b| a + b);
+        }
+        (0..n).fold(F::ZERO, |acc, idx| {
+            acc + self.evaluate_sub(plan, idx, rows, columns, placement)
+        })
+    }
+}
+
+#[cfg(feature = "experimental-circuit")]
+fn split_rows_for_runs<'a>(
+    rows_vecs: &'a mut [Vec<F>],
+    first_bit: usize,
+    row_log: usize,
+    task_runs: &[Vec<(usize, usize)>],
+) -> Vec<Vec<&'a mut [F]>> {
+    let rows = 1usize << row_log;
+    let row_mask = rows - 1;
+    let mut piece_counts = Vec::with_capacity(task_runs.len());
+    let mut pieces: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
+    for (task_id, runs) in task_runs.iter().enumerate() {
+        let mut p_idx = 0usize;
+        for &(mut bit, mut len) in runs {
+            while len != 0 {
+                let rel = bit - first_bit;
+                let col = rel >> row_log;
+                let row = rel & row_mask;
+                let take = len.min(rows - row);
+                pieces.push((col, row, row + take, task_id, p_idx));
+                p_idx += 1;
+                bit += take;
+                len -= take;
+            }
+        }
+        piece_counts.push(p_idx);
+    }
+    pieces.sort_unstable_by_key(|&(col, row_start, ..)| (col, row_start));
+
+    let mut out: Vec<Vec<Option<&'a mut [F]>>> = piece_counts
+        .iter()
+        .map(|&n| {
+            let mut v = Vec::with_capacity(n);
+            v.resize_with(n, || None);
+            v
+        })
+        .collect();
+
+    let mut p_cursor = 0usize;
+    for (col, col_vec) in rows_vecs.iter_mut().enumerate() {
+        let mut rem = col_vec.as_mut_slice();
+        let mut cur_row = 0usize;
+        while p_cursor < pieces.len() && pieces[p_cursor].0 == col {
+            let (_, row_start, row_end, task_id, p_idx) = pieces[p_cursor];
+            p_cursor += 1;
+            assert!(
+                row_start >= cur_row,
+                "overlapping packed address runs in aligned_project_into_rows"
+            );
+            let (_, after) = rem.split_at_mut(row_start - cur_row);
+            let (slice, rest) = after.split_at_mut(row_end - row_start);
+            out[task_id][p_idx] = Some(slice);
+            cur_row = row_end;
+            rem = rest;
+        }
+    }
+    debug_assert_eq!(p_cursor, pieces.len());
+    out.into_iter()
+        .map(|v| v.into_iter().map(Option::unwrap).collect())
+        .collect()
+}
+
+fn with_tls_work<R>(len: usize, f: impl FnOnce(&mut [F]) -> R) -> R {
+    thread_local! {
+        static TLS_WORK: std::cell::RefCell<Vec<F>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    TLS_WORK.with(|cell| {
+        let mut fallback;
+        let mut borrowed = cell.try_borrow_mut();
+        let work: &mut Vec<F> = match &mut borrowed {
+            Ok(guard) => guard,
+            Err(_) => {
+                fallback = Vec::new();
+                &mut fallback
+            }
+        };
+        work.clear();
+        work.resize(len, F::ZERO);
+        f(work)
+    })
+}
+
+fn eval_sub_constant(
+    sub: &SubBlock,
+    gates: &Table<'_>,
+    products: &Table<'_>,
+    gate_base: usize,
+    prod_base: usize,
+) -> F {
+    let mut total = ProductSum::default();
+
+    let g_width = gates.0.len();
+    let g_mask = g_width - 1;
+    let g_shift = g_width.trailing_zeros();
+    let g_start = gate_base + sub.gate_offset;
+    let mut cur_hi = usize::MAX;
+    let mut acc = F::ZERO;
+    for (word_idx, &bits_word) in sub.const_gates.iter().enumerate() {
+        let mut bits = bits_word;
+        while bits != 0 {
+            let pos = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let idx = g_start + word_idx * 64 + pos;
+            let hi = idx >> g_shift;
+            if hi != cur_hi {
+                if cur_hi != usize::MAX {
+                    total.add(acc, gates.1[cur_hi]);
+                }
+                cur_hi = hi;
+                acc = F::ZERO;
+            }
+            acc += gates.0[idx & g_mask];
+        }
+    }
+    if cur_hi != usize::MAX {
+        total.add(acc, gates.1[cur_hi]);
+    }
+
+    let l_width = products.0.len();
+    let l_mask = l_width - 1;
+    let l_shift = l_width.trailing_zeros();
+    let p_start = prod_base + sub.product_offset;
+    let mut cur_hi = usize::MAX;
+    let mut acc = F::ZERO;
+    for (word_idx, &bits_word) in sub.const_left.iter().enumerate() {
+        let mut bits = bits_word;
+        while bits != 0 {
+            let pos = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let idx = p_start + word_idx * 64 + pos;
+            let hi = idx >> l_shift;
+            if hi != cur_hi {
+                if cur_hi != usize::MAX {
+                    total.add(acc, products.1[cur_hi]);
+                }
+                cur_hi = hi;
+                acc = F::ZERO;
+            }
+            acc += products.0[idx & l_mask];
+        }
+    }
+    if cur_hi != usize::MAX {
+        total.add(acc, products.1[cur_hi]);
+    }
+
+    const STRIP: usize = 64;
+    let mut p_buf = [F::ZERO; STRIP];
+    let mut g_buf = [F::ZERO; STRIP];
+    let mut n = 0usize;
+    let mut cur_pair = (usize::MAX, usize::MAX);
+    let mut strip_sum = ProductSum::default();
+    for &(pk, gk) in &sub.const_right {
+        let pi = p_start + pk as usize;
+        let gi = g_start + gk as usize;
+        let pair = (pi >> l_shift, gi >> g_shift);
+        if pair != cur_pair {
+            if n > 0 {
+                strip_sum.add_pairs(&p_buf[..n], &g_buf[..n]);
+                n = 0;
+            }
+            if cur_pair.0 != usize::MAX {
+                let coeff = products.1[cur_pair.0] * gates.1[cur_pair.1];
+                total.add(std::mem::take(&mut strip_sum).sum(), coeff);
+            }
+            cur_pair = pair;
+        }
+        p_buf[n] = products.0[pi & l_mask];
+        g_buf[n] = gates.0[gi & g_mask];
+        n += 1;
+        if n == STRIP {
+            strip_sum.add_pairs(&p_buf, &g_buf);
+            n = 0;
+        }
+    }
+    if n > 0 {
+        strip_sum.add_pairs(&p_buf[..n], &g_buf[..n]);
+    }
+    if cur_pair.0 != usize::MAX {
+        let coeff = products.1[cur_pair.0] * gates.1[cur_pair.1];
+        total.add(strip_sum.sum(), coeff);
+    }
+
+    total.sum()
+}
+
+/// Build 1-bit constant parity masks `(const_gates, const_left, const_right)` directly
+/// from a self-contained `Block`'s compiled instruction pages (works on stripped verifier keys).
+fn build_const_masks(block: &Block) -> (Vec<u64>, Vec<u64>, Vec<(u32, u32)>) {
+    let mut val = vec![false; block.work_len()];
+    if !val.is_empty() {
+        val[0] = true;
+    }
+    // Collect definition instructions in forward page order (reverse topological order),
+    // then replay them in reverse to evaluate derived constant parities in construction order.
+    let mut def_insts: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut j = block.imports_start();
+    for (page_idx, page) in block.definitions.iter().enumerate() {
+        let mut off = 0usize;
+        while off < page.len() {
+            let header = page[off];
+            if header & RUN != 0 {
+                let width = (header & !RUN) as usize;
+                let count = page[off + 1] as usize;
+                let end_off = off + 2 + width;
+                def_insts.push((page_idx, off, end_off, j));
+                j -= count;
+                off = end_off;
+            } else {
+                let width = header as usize;
+                let end_off = off + 1 + width;
+                def_insts.push((page_idx, off, end_off, j));
+                j -= 1;
+                off = end_off;
+            }
+        }
+    }
+    debug_assert_eq!(j, 1 + block.slots.len());
+    for &(page_idx, start_off, end_off, top_j) in def_insts.iter().rev() {
+        let code = &block.definitions[page_idx][start_off..end_off];
+        if code[0] & RUN != 0 {
+            let count = code[1] as usize;
+            let ends = &code[2..];
+            let d_lo = top_j - count;
+            for t in 0..count {
+                let mut acc = false;
+                for &last in ends {
+                    acc ^= val[last as usize + 1 - count + t];
+                }
+                val[d_lo + t] = acc;
+            }
+        } else {
+            let mut acc = false;
+            for &r in &code[1..] {
+                acc ^= val[r as usize];
+            }
+            val[top_j - 1] = acc;
+        }
+    }
+
+    let mut const_gates = Vec::new();
+    let mut const_left = Vec::new();
+    let mut const_right = Vec::new();
+    let set_bit = |words: &mut Vec<u64>, idx: usize| {
+        let w = idx / 64;
+        if w >= words.len() {
+            words.resize(w + 1, 0);
+        }
+        words[w] |= 1u64 << (idx % 64);
+    };
+
+    let mut g_idx = 0usize;
+    let mut p_idx = 0usize;
+    for page in block.gates.iter() {
+        let mut code = &page[..];
+        while !code.is_empty() {
+            if code[0] == PRODUCT {
+                let count = code[1] as usize;
+                let kind = code[2];
+                let out = code[3] as usize;
+                let a = code[4] as usize;
+                let sum = code[5] as usize;
+                for k in 0..count {
+                    let vn = val[out + k];
+                    let vo = val[out - 1 + k];
+                    let va = val[a + k];
+                    let vs = val[sum + k];
+                    let (cg, cl, cr) = match kind {
+                        LEFT_SUM => (vn ^ va, vo ^ vs, vo ^ va),
+                        LEFT_FEEDBACK => (vn ^ vo, va ^ vs, vo ^ va),
+                        RIGHT_FEEDBACK => (vn ^ vo, vo ^ va, va ^ vs),
+                        COMPACT_FEEDBACK => (vn ^ va, va ^ vs, vo ^ va),
+                        _ => unreachable!("only compiler-generated runs are evaluated"),
+                    };
+                    if cg {
+                        set_bit(&mut const_gates, g_idx + k);
+                    }
+                    if cl {
+                        set_bit(&mut const_left, p_idx + k);
+                    }
+                    if cr {
+                        const_right.push(((p_idx + k) as u32, (g_idx + k) as u32));
+                    }
+                }
+                g_idx += count;
+                p_idx += count;
+                code = &code[6..];
+                continue;
+            }
+            if code[0] & PRODUCT != 0 {
+                let short = &code[..4];
+                let v0 = val[(short[0] & !PRODUCT) as usize];
+                let (cg, cl, cr) = if short[1] & PRODUCT != 0 {
+                    let v1 = val[(short[1] & !PRODUCT) as usize];
+                    let v2 = val[(short[2] & !PRODUCT) as usize];
+                    let v3 = if short[3] != u32::MAX {
+                        val[short[3] as usize]
+                    } else {
+                        false
+                    };
+                    if short[2] & PRODUCT == 0 {
+                        (v0 ^ v1, v2 ^ v3, v1 ^ v3)
+                    } else {
+                        (v0 ^ v1, v1 ^ v3, v2 ^ v3)
+                    }
+                } else {
+                    let v1 = val[short[1] as usize];
+                    let v2 = val[short[2] as usize];
+                    let v3 = val[short[3] as usize];
+                    (v0 ^ v1, v1 ^ v2, v1 ^ v3)
+                };
+                if cg {
+                    set_bit(&mut const_gates, g_idx);
+                }
+                if cl {
+                    set_bit(&mut const_left, p_idx);
+                }
+                if cr {
+                    const_right.push((p_idx as u32, g_idx as u32));
+                }
+                g_idx += 1;
+                p_idx += 1;
+                code = &code[4..];
+                continue;
+            }
+            let out = code[0] as usize;
+            code = &code[1..];
+            let header = code[0];
+            let len = (header & !PRODUCT) as usize;
+            let mut cg = val[out];
+            for &r in &code[1..1 + len] {
+                cg ^= val[r as usize];
+            }
+            if cg {
+                set_bit(&mut const_gates, g_idx);
+            }
+            code = &code[1 + len..];
+            if header & PRODUCT != 0 {
+                let l_len = code[0] as usize;
+                let mut cl = false;
+                for &r in &code[1..1 + l_len] {
+                    cl ^= val[r as usize];
+                }
+                code = &code[1 + l_len..];
+                let r_len = code[0] as usize;
+                let mut cr = false;
+                for &r in &code[1..1 + r_len] {
+                    cr ^= val[r as usize];
+                }
+                code = &code[1 + r_len..];
+                if cl {
+                    set_bit(&mut const_left, p_idx);
+                }
+                if cr {
+                    const_right.push((p_idx as u32, g_idx as u32));
+                }
+                p_idx += 1;
+            }
+            g_idx += 1;
+        }
+    }
+    const_gates.shrink_to_fit();
+    const_left.shrink_to_fit();
+    const_right.shrink_to_fit();
+    (const_gates, const_left, const_right)
+}
+
+/// Partition a self-contained `Block` (`imports.is_empty()`, `hidden_len == 0`) into
+/// independent contiguous rebased `SubBlock`s with precomputed constant masks.
+fn split_self_contained_block(b: &Block, min_sub_work: usize) -> Option<Vec<SubBlock>> {
+    if b.hidden_len != 0 || !b.imports.is_empty() {
+        return None;
+    }
+    let slot_count = b.slots.len();
+    let der_count = b.derived.len();
+    let base = 1 + slot_count;
+    let work_len = b.work_len();
+    if work_len == 0 {
+        return None;
+    }
+
+    let range_in_one_region = |start: usize, count: usize| -> bool {
+        if count == 0 {
+            return true;
+        }
+        let end = start + count;
+        (start >= 1 && end <= base) || (start >= base && end <= work_len)
+    };
+
+    struct GateInst {
+        page_idx: usize,
+        start_off: usize,
+        end_off: usize,
+        gate_off: usize,
+        prod_off: usize,
+        min_slot: u32,
+        max_slot: u32,
+        min_der: u32,
+        max_der: u32,
+    }
+    struct DefInst {
+        page_idx: usize,
+        start_off: usize,
+        end_off: usize,
+        der_lo: u32,
+        der_hi: u32,
+        min_slot: u32,
+        max_slot: u32,
+        min_der: u32,
+        max_der: u32,
+    }
+
+    let mut gate_insts = Vec::new();
+    let mut g_off = 0usize;
+    let mut p_off = 0usize;
+    let mut can_split = true;
+
+    let touch = |r: usize, min_s: &mut u32, max_s: &mut u32, min_d: &mut u32, max_d: &mut u32| {
+        if r == 0 {
+            return;
+        }
+        if r < base {
+            let s = (r - 1) as u32;
+            *min_s = (*min_s).min(s);
+            *max_s = (*max_s).max(s);
+        } else {
+            let d = (r - base) as u32;
+            *min_d = (*min_d).min(d);
+            *max_d = (*max_d).max(d);
+        }
+    };
+
+    for (page_idx, page) in b.gates.iter().enumerate() {
+        let mut off = 0usize;
+        while off < page.len() {
+            let start_off = off;
+            let (mut min_s, mut max_s) = (u32::MAX, 0u32);
+            let (mut min_d, mut max_d) = (u32::MAX, 0u32);
+            let cur_g = g_off;
+            let cur_p = p_off;
+            if page[off] == PRODUCT {
+                let count = page[off + 1] as usize;
+                let out = page[off + 3] as usize;
+                let a = page[off + 4] as usize;
+                let sum = page[off + 5] as usize;
+                if count > 0 {
+                    if out < 2
+                        || out + count > base
+                        || !range_in_one_region(a, count)
+                        || !range_in_one_region(sum, count)
+                    {
+                        can_split = false;
+                    }
+                    touch(out - 1, &mut min_s, &mut max_s, &mut min_d, &mut max_d);
+                    touch(
+                        out + count - 1,
+                        &mut min_s,
+                        &mut max_s,
+                        &mut min_d,
+                        &mut max_d,
+                    );
+                    touch(a, &mut min_s, &mut max_s, &mut min_d, &mut max_d);
+                    touch(
+                        a + count - 1,
+                        &mut min_s,
+                        &mut max_s,
+                        &mut min_d,
+                        &mut max_d,
+                    );
+                    touch(sum, &mut min_s, &mut max_s, &mut min_d, &mut max_d);
+                    touch(
+                        sum + count - 1,
+                        &mut min_s,
+                        &mut max_s,
+                        &mut min_d,
+                        &mut max_d,
+                    );
+                }
+                g_off += count;
+                p_off += count;
+                off += 6;
+            } else if page[off] & PRODUCT != 0 {
+                touch(
+                    (page[off] & !PRODUCT) as usize,
+                    &mut min_s,
+                    &mut max_s,
+                    &mut min_d,
+                    &mut max_d,
+                );
+                touch(
+                    (page[off + 1] & !PRODUCT) as usize,
+                    &mut min_s,
+                    &mut max_s,
+                    &mut min_d,
+                    &mut max_d,
+                );
+                touch(
+                    (page[off + 2] & !PRODUCT) as usize,
+                    &mut min_s,
+                    &mut max_s,
+                    &mut min_d,
+                    &mut max_d,
+                );
+                if page[off + 3] != u32::MAX {
+                    touch(
+                        page[off + 3] as usize,
+                        &mut min_s,
+                        &mut max_s,
+                        &mut min_d,
+                        &mut max_d,
+                    );
+                }
+                g_off += 1;
+                p_off += 1;
+                off += 4;
+            } else {
+                touch(
+                    page[off] as usize,
+                    &mut min_s,
+                    &mut max_s,
+                    &mut min_d,
+                    &mut max_d,
+                );
+                off += 1;
+                let h0 = page[off];
+                let len0 = (h0 & !PRODUCT) as usize;
+                for &r in &page[off + 1..off + 1 + len0] {
+                    touch(r as usize, &mut min_s, &mut max_s, &mut min_d, &mut max_d);
+                }
+                off += 1 + len0;
+                if h0 & PRODUCT != 0 {
+                    let len1 = page[off] as usize;
+                    for &r in &page[off + 1..off + 1 + len1] {
+                        touch(r as usize, &mut min_s, &mut max_s, &mut min_d, &mut max_d);
+                    }
+                    off += 1 + len1;
+                    let len2 = page[off] as usize;
+                    for &r in &page[off + 1..off + 1 + len2] {
+                        touch(r as usize, &mut min_s, &mut max_s, &mut min_d, &mut max_d);
+                    }
+                    off += 1 + len2;
+                    p_off += 1;
+                }
+                g_off += 1;
+            }
+            gate_insts.push(GateInst {
+                page_idx,
+                start_off,
+                end_off: off,
+                gate_off: cur_g,
+                prod_off: cur_p,
+                min_slot: min_s,
+                max_slot: max_s,
+                min_der: min_d,
+                max_der: max_d,
+            });
+        }
+    }
+
+    let mut def_insts = Vec::new();
+    let mut j = b.imports_start();
+    for (page_idx, page) in b.definitions.iter().enumerate() {
+        let mut off = 0usize;
+        while off < page.len() {
+            let start_off = off;
+            let (mut min_s, mut max_s) = (u32::MAX, 0u32);
+            let (mut min_d, mut max_d) = (u32::MAX, 0u32);
+            let (der_lo, der_hi);
+            if page[off] & RUN != 0 {
+                let width = (page[off] & !RUN) as usize;
+                let count = page[off + 1] as usize;
+                let ends = &page[off + 2..off + 2 + width];
+                der_lo = (j - count - base) as u32;
+                der_hi = (j - 1 - base) as u32;
+                min_d = min_d.min(der_lo);
+                max_d = max_d.max(der_hi);
+                for &last in ends {
+                    let hi = last as usize + 1;
+                    if hi < count || !range_in_one_region(hi - count, count) {
+                        can_split = false;
+                    } else if count > 0 {
+                        touch(hi - count, &mut min_s, &mut max_s, &mut min_d, &mut max_d);
+                        touch(hi - 1, &mut min_s, &mut max_s, &mut min_d, &mut max_d);
+                    }
+                }
+                j -= count;
+                off += 2 + width;
+            } else {
+                let width = page[off] as usize;
+                der_lo = (j - 1 - base) as u32;
+                der_hi = der_lo;
+                min_d = min_d.min(der_lo);
+                max_d = max_d.max(der_hi);
+                for &r in &page[off + 1..off + 1 + width] {
+                    touch(r as usize, &mut min_s, &mut max_s, &mut min_d, &mut max_d);
+                }
+                j -= 1;
+                off += 1 + width;
+            }
+            def_insts.push(DefInst {
+                page_idx,
+                start_off,
+                end_off: off,
+                der_lo,
+                der_hi,
+                min_slot: min_s,
+                max_slot: max_s,
+                min_der: min_d,
+                max_der: max_d,
+            });
+        }
+    }
+    debug_assert_eq!(j, base);
+
+    // Fallback: single unsplit sub-block (still provides constant masks for deferral).
+    let make_single = || {
+        let cloned = Block {
+            slots: 0..slot_count,
+            derived: 0..der_count,
+            gate: 0,
+            product: 0,
+            imports: Vec::new(),
+            gates: b.gates.clone(),
+            definitions: b.definitions.clone(),
+            hidden_start: 0,
+            hidden_len: 0,
+            layered: Arc::from([]),
+            // A copy for projection only: no forward evaluation reads its shape.
+            shape: Default::default(),
+        };
+        let (const_gates, const_left, const_right) = build_const_masks(&cloned);
+        vec![SubBlock {
+            slot_range: 0..slot_count,
+            gate_offset: 0,
+            product_offset: 0,
+            block: cloned,
+            const_gates,
+            const_left,
+            const_right,
+        }]
+    };
+
+    if !can_split || gate_insts.is_empty() {
+        return Some(make_single());
+    }
+
+    // Step 1: Partition derived indices into maximal independent contiguous intervals.
+    let mut der_reach: Vec<u32> = (0..der_count as u32).collect();
+    for g in &gate_insts {
+        if g.min_der <= g.max_der {
+            let slot = &mut der_reach[g.min_der as usize];
+            *slot = (*slot).max(g.max_der);
+        }
+    }
+    for d in &def_insts {
+        if d.min_der <= d.max_der {
+            let slot = &mut der_reach[d.min_der as usize];
+            *slot = (*slot).max(d.max_der);
+        }
+    }
+    let mut der_ends: Vec<u32> = Vec::new();
+    let mut cur_reach = 0u32;
+    for (idx, &r) in der_reach.iter().enumerate() {
+        cur_reach = cur_reach.max(r);
+        if idx as u32 == cur_reach {
+            der_ends.push(idx as u32);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Comp {
+        gi_lo: u32,
+        gi_hi: u32,
+        s_lo: u32,
+        s_hi: u32,
+        d_lo: u32,
+        d_hi: u32,
+    }
+    impl Comp {
+        fn has_gi(&self) -> bool {
+            self.gi_lo <= self.gi_hi
+        }
+        fn has_slot(&self) -> bool {
+            self.s_lo <= self.s_hi
+        }
+        fn has_der(&self) -> bool {
+            self.d_lo <= self.d_hi
+        }
+        fn merge(&mut self, o: Comp) {
+            if o.has_gi() {
+                self.gi_lo = self.gi_lo.min(o.gi_lo);
+                self.gi_hi = self.gi_hi.max(o.gi_hi);
+            }
+            if o.has_slot() {
+                self.s_lo = self.s_lo.min(o.s_lo);
+                self.s_hi = self.s_hi.max(o.s_hi);
+            }
+            if o.has_der() {
+                self.d_lo = self.d_lo.min(o.d_lo);
+                self.d_hi = self.d_hi.max(o.d_hi);
+            }
+        }
+    }
+
+    let mut comps: Vec<Comp> = Vec::with_capacity(der_ends.len() + 64);
+    let mut prev_d = 0u32;
+    for &end_d in &der_ends {
+        comps.push(Comp {
+            gi_lo: u32::MAX,
+            gi_hi: 0,
+            s_lo: u32::MAX,
+            s_hi: 0,
+            d_lo: prev_d,
+            d_hi: end_d,
+        });
+        prev_d = end_d + 1;
+    }
+    for d in &def_insts {
+        let c_idx = der_ends.partition_point(|&end| end < d.der_lo);
+        if d.min_slot <= d.max_slot {
+            comps[c_idx].s_lo = comps[c_idx].s_lo.min(d.min_slot);
+            comps[c_idx].s_hi = comps[c_idx].s_hi.max(d.max_slot);
+        }
+    }
+    for (gi, g) in gate_insts.iter().enumerate() {
+        let gi = gi as u32;
+        if g.min_der <= g.max_der {
+            let c_idx = der_ends.partition_point(|&end| end < g.min_der);
+            let c = &mut comps[c_idx];
+            c.gi_lo = c.gi_lo.min(gi);
+            c.gi_hi = c.gi_hi.max(gi);
+            if g.min_slot <= g.max_slot {
+                c.s_lo = c.s_lo.min(g.min_slot);
+                c.s_hi = c.s_hi.max(g.max_slot);
+            }
+        } else {
+            comps.push(Comp {
+                gi_lo: gi,
+                gi_hi: gi,
+                s_lo: g.min_slot,
+                s_hi: g.max_slot,
+                d_lo: u32::MAX,
+                d_hi: 0,
+            });
+        }
+    }
+
+    // Sort by primary construction order and monotonic-stack merge any overlap on gi, slot, or der.
+    comps.sort_unstable_by_key(|c| (c.gi_lo, c.s_lo, c.d_lo));
+    struct StackItem {
+        comp: Comp,
+        max_gi: u32,
+        max_s: Option<u32>,
+        max_d: Option<u32>,
+    }
+    let mut stack: Vec<StackItem> = Vec::with_capacity(comps.len());
+    for mut cur in comps {
+        while let Some(top) = stack.last() {
+            let gi_overlap = cur.has_gi() && cur.gi_lo <= top.max_gi;
+            let s_overlap = cur.has_slot() && top.max_s.is_some_and(|max_s| cur.s_lo <= max_s);
+            let d_overlap = cur.has_der() && top.max_d.is_some_and(|max_d| cur.d_lo <= max_d);
+            if gi_overlap || s_overlap || d_overlap {
+                cur.merge(stack.pop().unwrap().comp);
+            } else {
+                break;
+            }
+        }
+        let prev_max_gi = stack.last().map_or(0, |t| t.max_gi);
+        let prev_max_s = stack.last().and_then(|t| t.max_s);
+        let prev_max_d = stack.last().and_then(|t| t.max_d);
+        let max_gi = if cur.has_gi() {
+            prev_max_gi.max(cur.gi_hi)
+        } else {
+            prev_max_gi
+        };
+        let max_s = match (prev_max_s, cur.has_slot()) {
+            (Some(p), true) => Some(p.max(cur.s_hi)),
+            (None, true) => Some(cur.s_hi),
+            (p, false) => p,
+        };
+        let max_d = match (prev_max_d, cur.has_der()) {
+            (Some(p), true) => Some(p.max(cur.d_hi)),
+            (None, true) => Some(cur.d_hi),
+            (p, false) => p,
+        };
+        stack.push(StackItem {
+            comp: cur,
+            max_gi,
+            max_s,
+            max_d,
+        });
+    }
+
+    // Coalesce tiny adjacent components (e.g. 32-gate zero-padding head) into their neighbor.
+    let mut merged: Vec<Comp> = Vec::new();
+    for item in stack {
+        let c = item.comp;
+        if let Some(last) = merged.last_mut() {
+            let last_work = (if last.has_slot() {
+                (last.s_hi - last.s_lo + 1) as usize
+            } else {
+                0
+            }) + (if last.has_der() {
+                (last.d_hi - last.d_lo + 1) as usize
+            } else {
+                0
+            });
+            let cur_work = (if c.has_slot() {
+                (c.s_hi - c.s_lo + 1) as usize
+            } else {
+                0
+            }) + (if c.has_der() {
+                (c.d_hi - c.d_lo + 1) as usize
+            } else {
+                0
+            });
+            if last_work < min_sub_work || cur_work < min_sub_work || !last.has_gi() || !c.has_gi()
+            {
+                last.merge(c);
+                continue;
+            }
+        }
+        merged.push(c);
+    }
+    if merged.len() < 2 {
+        return Some(make_single());
+    }
+
+    // Verify all gate instructions are covered contiguously with zero gaps/overlaps.
+    let mut prev_gi_end = 0usize;
+    for c in &merged {
+        if !c.has_gi() || c.gi_lo as usize != prev_gi_end {
+            return Some(make_single());
+        }
+        prev_gi_end = c.gi_hi as usize + 1;
+    }
+    if prev_gi_end != gate_insts.len() {
+        return Some(make_single());
+    }
+
+    // Assign exact contiguous slot_range and der_range covering 0..slot_count and 0..der_count.
+    let mut slot_ranges: Vec<Range<usize>> = Vec::with_capacity(merged.len());
+    let mut der_ranges: Vec<Range<usize>> = Vec::with_capacity(merged.len());
+    let mut s_cursor = 0usize;
+    let mut d_cursor = 0usize;
+    for (idx, c) in merged.iter().enumerate() {
+        let s_end = if idx + 1 == merged.len() {
+            slot_count
+        } else if c.has_slot() {
+            (c.s_hi as usize + 1).max(s_cursor)
+        } else {
+            s_cursor
+        };
+        let d_end = if idx + 1 == merged.len() {
+            der_count
+        } else if c.has_der() {
+            (c.d_hi as usize + 1).max(d_cursor)
+        } else {
+            d_cursor
+        };
+        slot_ranges.push(s_cursor..s_end);
+        der_ranges.push(d_cursor..d_end);
+        s_cursor = s_end;
+        d_cursor = d_end;
+    }
+
+    // Partition definition instructions by sub-block (preserving reverse topological order!).
+    let mut sub_defs_words: Vec<Vec<u32>> = vec![Vec::new(); merged.len()];
+    let mut sub_def_counts: Vec<usize> = vec![0; merged.len()];
+    for d in &def_insts {
+        let sub_idx = der_ranges.partition_point(|r| r.end <= d.der_lo as usize);
+        let sr = &slot_ranges[sub_idx];
+        let dr = &der_ranges[sub_idx];
+        assert!((d.der_hi as usize) < dr.end);
+        let sub_base = 1 + sr.len();
+        let rebase = |reg: u32| -> u32 {
+            if reg == 0 {
+                0
+            } else if (reg as usize) < base {
+                let s = reg as usize - 1;
+                debug_assert!(sr.contains(&s));
+                (1 + (s - sr.start)) as u32
+            } else {
+                let idx = reg as usize - base;
+                debug_assert!(dr.contains(&idx));
+                (sub_base + (idx - dr.start)) as u32
+            }
+        };
+        let src = &b.definitions[d.page_idx][d.start_off..d.end_off];
+        let dst = &mut sub_defs_words[sub_idx];
+        if src[0] & RUN != 0 {
+            let count = src[1] as usize;
+            dst.push(src[0]);
+            dst.push(src[1]);
+            for &last in &src[2..] {
+                dst.push(rebase(last));
+            }
+            sub_def_counts[sub_idx] += count;
+        } else {
+            dst.push(src[0]);
+            for &r in &src[1..] {
+                dst.push(rebase(r));
+            }
+            sub_def_counts[sub_idx] += 1;
+        }
+    }
+
+    // Rebase gate instructions and build each self-contained SubBlock + constant masks.
+    let mut subs = Vec::with_capacity(merged.len());
+    for (sub_idx, c) in merged.iter().enumerate() {
+        let sr = slot_ranges[sub_idx].clone();
+        let dr = der_ranges[sub_idx].clone();
+        assert_eq!(sub_def_counts[sub_idx], dr.len());
+        let sub_base = 1 + sr.len();
+        let rebase = |reg: u32| -> u32 {
+            if reg == 0 {
+                0
+            } else if (reg as usize) < base {
+                let s = reg as usize - 1;
+                debug_assert!(sr.contains(&s));
+                (1 + (s - sr.start)) as u32
+            } else {
+                let idx = reg as usize - base;
+                debug_assert!(dr.contains(&idx));
+                (sub_base + (idx - dr.start)) as u32
+            }
+        };
+        let first_inst = &gate_insts[c.gi_lo as usize];
+        let gate_offset = first_inst.gate_off;
+        let product_offset = first_inst.prod_off;
+        let mut sub_gates = Vec::new();
+        for g in &gate_insts[c.gi_lo as usize..=c.gi_hi as usize] {
+            let src = &b.gates[g.page_idx][g.start_off..g.end_off];
+            if src[0] == PRODUCT {
+                sub_gates.extend_from_slice(&[
+                    PRODUCT,
+                    src[1],
+                    src[2],
+                    rebase(src[3]),
+                    rebase(src[4]),
+                    rebase(src[5]),
+                ]);
+            } else if src[0] & PRODUCT != 0 {
+                sub_gates.extend_from_slice(&[
+                    rebase(src[0] & !PRODUCT) | PRODUCT,
+                    rebase(src[1] & !PRODUCT) | (src[1] & PRODUCT),
+                    rebase(src[2] & !PRODUCT) | (src[2] & PRODUCT),
+                    if src[3] == u32::MAX {
+                        u32::MAX
+                    } else {
+                        rebase(src[3])
+                    },
+                ]);
+            } else {
+                sub_gates.push(rebase(src[0]));
+                let mut pos = 1usize;
+                let h0 = src[pos];
+                let len0 = (h0 & !PRODUCT) as usize;
+                sub_gates.push(h0);
+                for &r in &src[pos + 1..pos + 1 + len0] {
+                    sub_gates.push(rebase(r));
+                }
+                pos += 1 + len0;
+                if h0 & PRODUCT != 0 {
+                    let len1 = src[pos] as usize;
+                    sub_gates.push(src[pos]);
+                    for &r in &src[pos + 1..pos + 1 + len1] {
+                        sub_gates.push(rebase(r));
+                    }
+                    pos += 1 + len1;
+                    let len2 = src[pos] as usize;
+                    sub_gates.push(src[pos]);
+                    for &r in &src[pos + 1..pos + 1 + len2] {
+                        sub_gates.push(rebase(r));
+                    }
+                }
+            }
+        }
+        let gates_prog: super::Program = if sub_gates.is_empty() {
+            Arc::from([])
+        } else {
+            Arc::from([Arc::from(sub_gates)])
+        };
+        let defs_words = std::mem::take(&mut sub_defs_words[sub_idx]);
+        let defs_prog: super::Program = if defs_words.is_empty() {
+            Arc::from([])
+        } else {
+            Arc::from([Arc::from(defs_words)])
+        };
+        let sub_block = Block {
+            slots: 0..sr.len(),
+            derived: 0..dr.len(),
+            gate: 0,
+            product: 0,
+            imports: Vec::new(),
+            gates: gates_prog,
+            definitions: defs_prog,
+            hidden_start: 0,
+            hidden_len: 0,
+            layered: Arc::from([]),
+            // A copy for projection only: no forward evaluation reads its shape.
+            shape: Default::default(),
+        };
+        let (const_gates, const_left, const_right) = build_const_masks(&sub_block);
+        subs.push(SubBlock {
+            slot_range: sr,
+            gate_offset,
+            product_offset,
+            block: sub_block,
+            const_gates,
+            const_left,
+            const_right,
+        });
+    }
+    Some(subs)
+}
+
 impl Plan {
+    pub(super) fn tail_split(&self) -> Option<&TailSplit> {
+        self.tail_split
+            .get_or_init(|| {
+                let layout = self.alignment.as_ref()?;
+                let last_idx = self.blocks.len().checked_sub(1)?;
+                if layout.positions[last_idx].width != 1 {
+                    return None;
+                }
+                let b = &self.blocks[last_idx];
+                if b.hidden_len != 0 || !b.imports.is_empty() || b.work_len() < 4096 {
+                    return None;
+                }
+                let inc = &self.incoming()[last_idx];
+                if !inc.slots.is_empty() || !inc.derived.is_empty() {
+                    return None;
+                }
+                let subs = split_self_contained_block(b, 4096)?;
+                let mut lpt_order: Vec<usize> = (0..subs.len()).collect();
+                lpt_order.sort_unstable_by_key(|&i| std::cmp::Reverse(subs[i].block.work_len()));
+                Some(TailSplit {
+                    block_idx: last_idx,
+                    subs,
+                    lpt_order,
+                })
+            })
+            .as_ref()
+    }
+
     pub(crate) fn aligned_project(
         &self,
         g: (&[F], &[F]),
@@ -279,6 +1482,992 @@ impl Plan {
         order: Option<&slots::SlotOrder>,
     ) -> Option<(ProjectedSlots<'_>, F)> {
         self.layer_project(g, l, order, None)
+    }
+
+    /// Parallel & SIMD-accelerated aligned projection for ordinary circuits (`hidden == None`).
+    /// When `defer_tail` is true and `order` is `Some`, defers evaluation of a self-contained
+    /// large tail block (`blocks.last()`) to `ProjectedSlots::deferred_value`, computing only
+    /// its constant contribution now so the 18+ MiB output slice is never allocated.
+    pub(crate) fn aligned_project_fast(
+        &self,
+        g: (&[F], &[F]),
+        l: (&[F], &[F]),
+        order: Option<&slots::SlotOrder>,
+        defer_tail: bool,
+    ) -> Option<(ProjectedSlots<'_>, F)> {
+        let layout = self.alignment.as_ref()?;
+        if !self.is_independent() || self.blocks.iter().any(|b| b.hidden_len != 0) {
+            return self.aligned_project(g, l, order);
+        }
+        let gates = Table(g.0, g.1);
+        let products = Table(l.0, l.1);
+
+        // 1. Plan output buffer layout (ascending slot order) and optional deferred tail.
+        let tail_split = self.tail_split();
+        let split_block_idx = tail_split.map(|t| t.block_idx);
+        let defer_tail_active = defer_tail && order.is_some() && tail_split.is_some();
+
+        let mut offsets = vec![0usize; self.blocks.len()];
+        let total_buf_len = if order.is_some() {
+            let mut off = 0usize;
+            for (i, b) in self.blocks.iter().enumerate() {
+                if layout.positions[i].width == 1
+                    && !(defer_tail_active && split_block_idx == Some(i))
+                {
+                    offsets[i] = off;
+                    off += b.slots.len();
+                }
+            }
+            off
+        } else {
+            for (i, b) in self.blocks.iter().enumerate() {
+                offsets[i] = b.slots.start;
+            }
+            self.blocks.last().map_or(0, |b| b.slots.end)
+        };
+
+        let mut buffer = vec![F::ZERO; total_buf_len];
+        // Split `buffer` into disjoint per-block (or per-subblock) mutable slices.
+        // Ungrouped blocks & sub-blocks do NOT depend on `templates`, so they overlap with
+        // template construction in Wave 1; grouped blocks run in Wave 2 right after.
+        enum IndepTask<'b> {
+            Block {
+                block_idx: usize,
+                out: &'b mut [F],
+                work_len: usize,
+            },
+            Sub {
+                block_idx: usize,
+                sub_idx: usize,
+                out: &'b mut [F],
+                work_len: usize,
+            },
+        }
+        impl IndepTask<'_> {
+            fn work_len(&self) -> usize {
+                match self {
+                    Self::Block { work_len, .. } | Self::Sub { work_len, .. } => *work_len,
+                }
+            }
+        }
+        struct GroupedTask<'b> {
+            block_idx: usize,
+            out: Option<&'b mut [F]>,
+            work_len: usize,
+        }
+
+        let mut indep_tasks: Vec<IndepTask<'_>> = Vec::with_capacity(self.blocks.len() + 32);
+        let mut grouped_tasks: Vec<GroupedTask<'_>> = Vec::with_capacity(self.blocks.len());
+        let mut remaining = buffer.as_mut_slice();
+        for (i, b) in self.blocks.iter().enumerate() {
+            let p = layout.positions[i];
+            if p.width > 1 {
+                let out = if order.is_none() {
+                    let (slice, rest) = remaining.split_at_mut(b.slots.len());
+                    remaining = rest;
+                    Some(slice)
+                } else {
+                    None
+                };
+                let work_len = b.imports.len() + if order.is_none() { b.slots.len() } else { 0 };
+                grouped_tasks.push(GroupedTask {
+                    block_idx: i,
+                    out,
+                    work_len,
+                });
+                continue;
+            }
+            if defer_tail_active && split_block_idx == Some(i) {
+                continue;
+            }
+            let (mut block_slice, rest) = remaining.split_at_mut(b.slots.len());
+            remaining = rest;
+            if split_block_idx == Some(i)
+                && let Some(ts) = tail_split
+                && ts.subs.len() > 1
+            {
+                for (sub_idx, sub) in ts.subs.iter().enumerate() {
+                    let (sub_out, tail_slice) = block_slice.split_at_mut(sub.slot_range.len());
+                    block_slice = tail_slice;
+                    indep_tasks.push(IndepTask::Sub {
+                        block_idx: i,
+                        sub_idx,
+                        out: sub_out,
+                        work_len: sub.block.work_len(),
+                    });
+                }
+                debug_assert!(block_slice.is_empty());
+            } else {
+                indep_tasks.push(IndepTask::Block {
+                    block_idx: i,
+                    out: block_slice,
+                    work_len: b.work_len(),
+                });
+            }
+        }
+        debug_assert!(remaining.is_empty());
+        // Longest Processing Time first for heterogeneous core load balance.
+        indep_tasks.sort_unstable_by_key(|t| std::cmp::Reverse(t.work_len()));
+        grouped_tasks.sort_unstable_by_key(|t| std::cmp::Reverse(t.work_len));
+
+        // 2. Wave 1: Build shared group templates concurrently with independent blocks & deferred constants.
+        let build_template = |&i: &usize| -> Template<3> {
+            let b = &self.blocks[i];
+            let p = layout.positions[i];
+            let (gs, gl) = gates.split(p.width);
+            let (ls, ll) = products.split(p.width);
+            let scales = gs.into_iter().zip(ls).map(|(x, y)| [x, y, x * y]).collect();
+            let mut work = vec![Components([F::ZERO; 3]); b.work_len()];
+            b.evaluate_at(
+                &mut work,
+                &Table(&gl, g.1),
+                &Table(&ll, l.1),
+                p.gate / p.width,
+                p.product / p.width,
+            );
+            b.propagate_components(&mut work);
+            work.copy_within(b.imports_start().., 1 + b.slots.len());
+            work.truncate(1 + b.slots.len() + b.imports.len());
+            Template {
+                components: work,
+                scales,
+                temporaries: Vec::new(),
+            }
+        };
+
+        type TaskExport = Option<(usize, Box<[F]>)>;
+        let run_indep = |task: IndepTask<'_>| -> (F, TaskExport) {
+            match task {
+                IndepTask::Block { block_idx, out, .. } => {
+                    let b = &self.blocks[block_idx];
+                    let p = layout.positions[block_idx];
+                    with_tls_work(b.work_len(), |work| {
+                        b.evaluate_at_f(work, &gates, &products, p.gate, p.product);
+                        b.propagate_f(work);
+                        out.copy_from_slice(&work[1..1 + b.slots.len()]);
+                        let export = if b.imports.is_empty() {
+                            None
+                        } else {
+                            Some((
+                                block_idx,
+                                Box::<[F]>::from(&work[b.imports_start()..b.work_len()]),
+                            ))
+                        };
+                        (work[0], export)
+                    })
+                }
+                IndepTask::Sub {
+                    block_idx,
+                    sub_idx,
+                    out,
+                    ..
+                } => {
+                    let p = layout.positions[block_idx];
+                    let sub = &tail_split.unwrap().subs[sub_idx];
+                    with_tls_work(sub.block.work_len(), |work| {
+                        sub.block.evaluate_at_f(
+                            work,
+                            &gates,
+                            &products,
+                            p.gate + sub.gate_offset,
+                            p.product + sub.product_offset,
+                        );
+                        sub.block.propagate_f(work);
+                        out.copy_from_slice(&work[1..1 + sub.slot_range.len()]);
+                        (work[0], None)
+                    })
+                }
+            }
+        };
+
+        let eval_deferred_const = || -> F {
+            if !defer_tail_active {
+                return F::ZERO;
+            }
+            let ts = tail_split.unwrap();
+            let p = layout.positions[ts.block_idx];
+            #[cfg(feature = "multicore")]
+            if ts.subs.len() > 1 && crate::multicore::current_num_threads() > 1 {
+                use crate::multicore::prelude::*;
+                return ts
+                    .subs
+                    .par_iter()
+                    .map(|sub| eval_sub_constant(sub, &gates, &products, p.gate, p.product))
+                    .reduce(|| F::ZERO, |a, b| a + b);
+            }
+            ts.subs.iter().fold(F::ZERO, |acc, sub| {
+                acc + eval_sub_constant(sub, &gates, &products, p.gate, p.product)
+            })
+        };
+
+        #[cfg(feature = "multicore")]
+        let (templates, (indep_results, deferred_const)) =
+            if crate::multicore::current_num_threads() > 1 {
+                use crate::multicore::prelude::*;
+                crate::multicore::join(
+                    || {
+                        if layout.groups.len() > 1 {
+                            layout
+                                .groups
+                                .par_iter()
+                                .map(build_template)
+                                .collect::<Vec<_>>()
+                        } else {
+                            layout.groups.iter().map(build_template).collect::<Vec<_>>()
+                        }
+                    },
+                    || {
+                        crate::multicore::join(
+                            || {
+                                indep_tasks
+                                    .into_par_iter()
+                                    .with_min_len(1)
+                                    .map(run_indep)
+                                    .collect::<Vec<_>>()
+                            },
+                            eval_deferred_const,
+                        )
+                    },
+                )
+            } else {
+                (
+                    layout.groups.iter().map(build_template).collect::<Vec<_>>(),
+                    (
+                        indep_tasks.into_iter().map(run_indep).collect::<Vec<_>>(),
+                        eval_deferred_const(),
+                    ),
+                )
+            };
+        #[cfg(not(feature = "multicore"))]
+        let (templates, (indep_results, deferred_const)) = (
+            layout.groups.iter().map(build_template).collect::<Vec<_>>(),
+            (
+                indep_tasks.into_iter().map(run_indep).collect::<Vec<_>>(),
+                eval_deferred_const(),
+            ),
+        );
+
+        // 3. Wave 2: Combine grouped blocks from finished templates.
+        let run_grouped = |task: GroupedTask<'_>| -> (F, TaskExport) {
+            let block_idx = task.block_idx;
+            let b = &self.blocks[block_idx];
+            let p = layout.positions[block_idx];
+            let t = &templates[p.group];
+            let factors = t.scales[p.lane];
+            let mut c0 = [F::ZERO; 1];
+            combine_components(&t.components[0..1], factors, &mut c0);
+            let n = b.slots.len();
+            if let Some(slot_out) = task.out {
+                combine_components(&t.components[1..1 + n], factors, slot_out);
+            }
+            let export = if b.imports.is_empty() {
+                None
+            } else {
+                let imp_len = b.imports.len();
+                let mut imp_out = vec![F::ZERO; imp_len];
+                combine_components(&t.components[1 + n..1 + n + imp_len], factors, &mut imp_out);
+                Some((block_idx, imp_out.into_boxed_slice()))
+            };
+            (c0[0], export)
+        };
+        #[cfg(feature = "multicore")]
+        let grouped_results: Vec<(F, TaskExport)> =
+            if !grouped_tasks.is_empty() && crate::multicore::current_num_threads() > 1 {
+                use crate::multicore::prelude::*;
+                grouped_tasks
+                    .into_par_iter()
+                    .with_min_len(1)
+                    .map(run_grouped)
+                    .collect()
+            } else {
+                grouped_tasks.into_iter().map(run_grouped).collect()
+            };
+        #[cfg(not(feature = "multicore"))]
+        let grouped_results: Vec<(F, TaskExport)> =
+            grouped_tasks.into_iter().map(run_grouped).collect();
+
+        let mut constant = deferred_const;
+        let mut exports: Vec<Box<[F]>> = vec![Box::default(); self.blocks.len()];
+        for (c, exp) in indep_results.into_iter().chain(grouped_results) {
+            constant += c;
+            if let Some((idx, slice)) = exp {
+                exports[idx] = slice;
+            }
+        }
+
+        // 4. Gather incoming slot updates into `buffer` (for ungrouped/dense) and `updates` (for grouped).
+        let incoming = self.incoming();
+        #[cfg(feature = "multicore")]
+        let updates: Vec<(usize, Vec<(usize, F)>)> = if order.is_some() {
+            if crate::multicore::current_num_threads() > 1 && incoming.len() >= 16 {
+                use crate::multicore::prelude::*;
+                incoming
+                    .par_iter()
+                    .enumerate()
+                    .filter_map(|(owner, inc)| {
+                        if inc.slots.is_empty() || layout.positions[owner].width <= 1 {
+                            return None;
+                        }
+                        let block_updates: Vec<(usize, F)> = inc
+                            .slots
+                            .iter()
+                            .map(|u| (u.register, exports[u.source][u.index]))
+                            .collect();
+                        Some((owner, block_updates))
+                    })
+                    .collect()
+            } else {
+                incoming
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(owner, inc)| {
+                        if inc.slots.is_empty() || layout.positions[owner].width <= 1 {
+                            return None;
+                        }
+                        let block_updates: Vec<(usize, F)> = inc
+                            .slots
+                            .iter()
+                            .map(|u| (u.register, exports[u.source][u.index]))
+                            .collect();
+                        Some((owner, block_updates))
+                    })
+                    .collect()
+            }
+        } else {
+            Vec::new()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let updates: Vec<(usize, Vec<(usize, F)>)> = if order.is_some() {
+            incoming
+                .iter()
+                .enumerate()
+                .filter_map(|(owner, inc)| {
+                    if inc.slots.is_empty() || layout.positions[owner].width <= 1 {
+                        return None;
+                    }
+                    let block_updates: Vec<(usize, F)> = inc
+                        .slots
+                        .iter()
+                        .map(|u| (u.register, exports[u.source][u.index]))
+                        .collect();
+                    Some((owner, block_updates))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for (owner, inc) in incoming.iter().enumerate() {
+            if inc.slots.is_empty() || (order.is_some() && layout.positions[owner].width > 1) {
+                continue;
+            }
+            let start = offsets[owner];
+            let out = &mut buffer[start..start + self.blocks[owner].slots.len()];
+            for u in &inc.slots {
+                out[u.register - 1] += exports[u.source][u.index];
+            }
+        }
+
+        let deferred = defer_tail_active.then(|| DeferredTail {
+            block_idx: split_block_idx.unwrap(),
+            gate_lo: g.0.to_vec(),
+            gate_hi: g.1.to_vec(),
+            prod_lo: l.0.to_vec(),
+            prod_hi: l.1.to_vec(),
+        });
+
+        Some((
+            ProjectedSlots {
+                plan: self,
+                buffer,
+                offsets: Some(std::borrow::Cow::Owned(offsets)),
+                shared: order.map(|_| slots::Shared {
+                    templates: Templates::Ordinary(templates),
+                    updates,
+                    #[cfg(test)]
+                    storage: tests::StoragePaths::default(),
+                }),
+                deferred,
+            },
+            constant,
+        ))
+    }
+
+    /// Zero-copy fused prover projection: evaluates aligned templates, ungrouped blocks,
+    /// tail sub-blocks, and incoming updates directly into column-major `rows_vecs` scaled
+    /// by `inverse`, eliminating intermediate `buffer`, `into_dense_scaled`, `SlotOrder::reorder`,
+    /// and `copy_run` allocations and passes.
+    #[cfg(feature = "experimental-circuit")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn aligned_project_into_rows(
+        &self,
+        g: (&[F], &[F]),
+        l: (&[F], &[F]),
+        inverse: F,
+        placement: &crate::circuit::relation::SeparatedBinary,
+        columns: Range<usize>,
+        row_log: usize,
+    ) -> Option<(Vec<Vec<F>>, F)> {
+        let layout = self.alignment.as_ref()?;
+        let order = placement.order.as_ref()?;
+        if !self.is_independent() || self.blocks.iter().any(|b| b.hidden_len != 0) {
+            return None;
+        }
+        let gates = Table(g.0, g.1);
+        let products = Table(l.0, l.1);
+        let rows = 1usize << row_log;
+        let row_mask = rows - 1;
+        let first_bit = columns.start * rows;
+        let num_cols = columns.len();
+
+        // 1. Allocate output column buffers in parallel so page faults scale across cores.
+        #[cfg(feature = "multicore")]
+        let mut rows_vecs: Vec<Vec<F>> = if crate::multicore::current_num_threads() > 1 {
+            use crate::multicore::prelude::*;
+            (0..num_cols)
+                .into_par_iter()
+                .map(|_| vec![F::ZERO; rows])
+                .collect()
+        } else {
+            (0..num_cols).map(|_| vec![F::ZERO; rows]).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let mut rows_vecs: Vec<Vec<F>> = (0..num_cols).map(|_| vec![F::ZERO; rows]).collect();
+
+        // 2. Plan disjoint packed-address runs for every independent task and grouped chunk.
+        let tail_split = self.tail_split();
+        let split_block_idx = tail_split.map(|t| t.block_idx);
+
+        enum RowTaskMeta {
+            Block {
+                block_idx: usize,
+                work_len: usize,
+            },
+            Sub {
+                block_idx: usize,
+                sub_idx: usize,
+                work_len: usize,
+            },
+            GroupChunk {
+                group_idx: usize,
+                slot_range: Range<usize>,
+                width: usize,
+            },
+        }
+
+        let mut task_metas: Vec<RowTaskMeta> = Vec::with_capacity(self.blocks.len() + 128);
+        let mut task_runs: Vec<Vec<(usize, usize)>> = Vec::with_capacity(self.blocks.len() + 128);
+
+        // Grouped chunks (all grouped slots occupy contiguous reordered prefixes per group).
+        for (group_idx, &rep_id) in layout.groups.iter().enumerate() {
+            let b = &self.blocks[rep_id];
+            let p = layout.positions[rep_id];
+            let width = p.width;
+            let n = b.slots.len();
+            if n == 0 {
+                continue;
+            }
+            let first_reordered = order.index(b.slots.start) - p.lane;
+            let chunk_slots = (16_384 / width).max(64);
+            let mut s_lo = 0usize;
+            while s_lo < n {
+                let s_hi = (s_lo + chunk_slots).min(n);
+                let runs: Vec<(usize, usize)> = placement
+                    .reordered_address_runs(
+                        first_reordered + s_lo * width..first_reordered + s_hi * width,
+                    )
+                    .collect();
+                task_metas.push(RowTaskMeta::GroupChunk {
+                    group_idx,
+                    slot_range: s_lo..s_hi,
+                    width,
+                });
+                task_runs.push(runs);
+                s_lo = s_hi;
+            }
+        }
+
+        // Ungrouped blocks and split tail sub-blocks.
+        for (i, b) in self.blocks.iter().enumerate() {
+            if layout.positions[i].width > 1 {
+                continue;
+            }
+            if b.slots.is_empty() {
+                task_metas.push(RowTaskMeta::Block {
+                    block_idx: i,
+                    work_len: b.work_len(),
+                });
+                task_runs.push(Vec::new());
+                continue;
+            }
+            let r_base = order.index(b.slots.start);
+            if split_block_idx == Some(i)
+                && let Some(ts) = tail_split
+                && ts.subs.len() > 1
+            {
+                for (sub_idx, sub) in ts.subs.iter().enumerate() {
+                    let runs: Vec<(usize, usize)> = placement
+                        .reordered_address_runs(
+                            r_base + sub.slot_range.start..r_base + sub.slot_range.end,
+                        )
+                        .collect();
+                    task_metas.push(RowTaskMeta::Sub {
+                        block_idx: i,
+                        sub_idx,
+                        work_len: sub.block.work_len(),
+                    });
+                    task_runs.push(runs);
+                }
+            } else {
+                let runs: Vec<(usize, usize)> = placement
+                    .reordered_address_runs(r_base..r_base + b.slots.len())
+                    .collect();
+                task_metas.push(RowTaskMeta::Block {
+                    block_idx: i,
+                    work_len: b.work_len(),
+                });
+                task_runs.push(runs);
+            }
+        }
+
+        // Safely split `rows_vecs` into disjoint per-task `&mut [F]` slices.
+        let task_slices = split_rows_for_runs(&mut rows_vecs, first_bit, row_log, &task_runs);
+
+        enum IndepRowTask<'b> {
+            Block {
+                block_idx: usize,
+                dst: Vec<&'b mut [F]>,
+                work_len: usize,
+            },
+            Sub {
+                block_idx: usize,
+                sub_idx: usize,
+                dst: Vec<&'b mut [F]>,
+                work_len: usize,
+            },
+        }
+        impl IndepRowTask<'_> {
+            fn work_len(&self) -> usize {
+                match self {
+                    Self::Block { work_len, .. } | Self::Sub { work_len, .. } => *work_len,
+                }
+            }
+        }
+        struct GroupChunkTask<'b> {
+            group_idx: usize,
+            slot_range: Range<usize>,
+            width: usize,
+            dst: Vec<&'b mut [F]>,
+        }
+
+        let mut indep_tasks = Vec::new();
+        let mut group_chunks = Vec::new();
+        for (meta, dst) in task_metas.into_iter().zip(task_slices) {
+            match meta {
+                RowTaskMeta::Block {
+                    block_idx,
+                    work_len,
+                } => indep_tasks.push(IndepRowTask::Block {
+                    block_idx,
+                    dst,
+                    work_len,
+                }),
+                RowTaskMeta::Sub {
+                    block_idx,
+                    sub_idx,
+                    work_len,
+                } => indep_tasks.push(IndepRowTask::Sub {
+                    block_idx,
+                    sub_idx,
+                    dst,
+                    work_len,
+                }),
+                RowTaskMeta::GroupChunk {
+                    group_idx,
+                    slot_range,
+                    width,
+                } => group_chunks.push(GroupChunkTask {
+                    group_idx,
+                    slot_range,
+                    width,
+                    dst,
+                }),
+            }
+        }
+        indep_tasks.sort_unstable_by_key(|t| std::cmp::Reverse(t.work_len()));
+
+        // 3. Wave 1: Build templates (with scales pre-multiplied by `inverse`) concurrently
+        //    with all ungrouped blocks & tail sub-blocks writing directly into `rows_vecs`.
+        struct ScaledTemplate {
+            components: Vec<Components<3>>,
+            scales: Vec<[F; 3]>,
+            // Transposed lane scales for contiguous SIMD writes across all `width` lanes.
+            s0: Vec<F>,
+            s1: Vec<F>,
+            s2: Vec<F>,
+        }
+
+        let build_template = |&i: &usize| -> ScaledTemplate {
+            let b = &self.blocks[i];
+            let p = layout.positions[i];
+            let (gs, gl) = gates.split(p.width);
+            let (ls, ll) = products.split(p.width);
+            let mut scales = Vec::with_capacity(p.width);
+            let mut s0 = Vec::with_capacity(p.width);
+            let mut s1 = Vec::with_capacity(p.width);
+            let mut s2 = Vec::with_capacity(p.width);
+            for (x, y) in gs.into_iter().zip(ls) {
+                let a = x * inverse;
+                let b_s = y * inverse;
+                let c = (x * y) * inverse;
+                scales.push([a, b_s, c]);
+                s0.push(a);
+                s1.push(b_s);
+                s2.push(c);
+            }
+            let mut work = vec![Components([F::ZERO; 3]); b.work_len()];
+            b.evaluate_at(
+                &mut work,
+                &Table(&gl, g.1),
+                &Table(&ll, l.1),
+                p.gate / p.width,
+                p.product / p.width,
+            );
+            b.propagate_components(&mut work);
+            work.copy_within(b.imports_start().., 1 + b.slots.len());
+            work.truncate(1 + b.slots.len() + b.imports.len());
+            ScaledTemplate {
+                components: work,
+                scales,
+                s0,
+                s1,
+                s2,
+            }
+        };
+
+        let scale_slice = |slice: &mut [F]| {
+            if inverse == F::ONE || slice.is_empty() {
+                return;
+            }
+            if crate::binary_field::opt_f_enabled() {
+                crate::binary_field::mul_scalar_in_place(slice, inverse);
+            } else {
+                for v in slice {
+                    *v *= inverse;
+                }
+            }
+        };
+        let copy_to_slices = |src: &[F], dst: &mut [&mut [F]]| {
+            let mut off = 0usize;
+            for slice in dst.iter_mut() {
+                let n = slice.len();
+                slice.copy_from_slice(&src[off..off + n]);
+                off += n;
+            }
+            debug_assert_eq!(off, src.len());
+        };
+
+        type RowExport = Option<(usize, Box<[F]>)>;
+        let run_indep = |task: IndepRowTask<'_>| -> (F, RowExport) {
+            match task {
+                IndepRowTask::Block {
+                    block_idx, mut dst, ..
+                } => {
+                    let b = &self.blocks[block_idx];
+                    let p = layout.positions[block_idx];
+                    with_tls_work(b.work_len(), |work| {
+                        b.evaluate_at_f(work, &gates, &products, p.gate, p.product);
+                        b.propagate_f(work);
+                        let n = b.slots.len();
+                        scale_slice(&mut work[1..1 + n]);
+                        copy_to_slices(&work[1..1 + n], &mut dst);
+                        let export = if b.imports.is_empty() {
+                            None
+                        } else {
+                            let imp_start = b.imports_start();
+                            let imp_end = b.work_len();
+                            scale_slice(&mut work[imp_start..imp_end]);
+                            Some((block_idx, Box::<[F]>::from(&work[imp_start..imp_end])))
+                        };
+                        (work[0] * inverse, export)
+                    })
+                }
+                IndepRowTask::Sub {
+                    block_idx,
+                    sub_idx,
+                    mut dst,
+                    ..
+                } => {
+                    let p = layout.positions[block_idx];
+                    let sub = &tail_split.unwrap().subs[sub_idx];
+                    with_tls_work(sub.block.work_len(), |work| {
+                        sub.block.evaluate_at_f(
+                            work,
+                            &gates,
+                            &products,
+                            p.gate + sub.gate_offset,
+                            p.product + sub.product_offset,
+                        );
+                        sub.block.propagate_f(work);
+                        let n = sub.slot_range.len();
+                        scale_slice(&mut work[1..1 + n]);
+                        copy_to_slices(&work[1..1 + n], &mut dst);
+                        (work[0] * inverse, None)
+                    })
+                }
+            }
+        };
+
+        #[cfg(feature = "multicore")]
+        let (templates, indep_results) = if crate::multicore::current_num_threads() > 1 {
+            use crate::multicore::prelude::*;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            crate::multicore::join(
+                || {
+                    if layout.groups.len() > 1 {
+                        layout
+                            .groups
+                            .par_iter()
+                            .map(build_template)
+                            .collect::<Vec<_>>()
+                    } else {
+                        layout.groups.iter().map(build_template).collect::<Vec<_>>()
+                    }
+                },
+                || {
+                    let n = indep_tasks.len();
+                    if n == 0 {
+                        return Vec::new();
+                    }
+                    let next = AtomicUsize::new(0);
+                    let slots: Vec<std::sync::Mutex<Option<IndepRowTask<'_>>>> = indep_tasks
+                        .into_iter()
+                        .map(|t| std::sync::Mutex::new(Some(t)))
+                        .collect();
+                    let workers = crate::multicore::current_num_threads().min(n);
+                    (0..workers)
+                        .into_par_iter()
+                        .map(|_| {
+                            let mut local = Vec::new();
+                            loop {
+                                let k = next.fetch_add(1, Ordering::Relaxed);
+                                if k >= n {
+                                    break;
+                                }
+                                let task = slots[k].lock().unwrap().take().unwrap();
+                                local.push(run_indep(task));
+                            }
+                            local
+                        })
+                        .flatten()
+                        .collect::<Vec<_>>()
+                },
+            )
+        } else {
+            (
+                layout.groups.iter().map(build_template).collect::<Vec<_>>(),
+                indep_tasks.into_iter().map(run_indep).collect::<Vec<_>>(),
+            )
+        };
+        #[cfg(not(feature = "multicore"))]
+        let (templates, indep_results) = (
+            layout.groups.iter().map(build_template).collect::<Vec<_>>(),
+            indep_tasks.into_iter().map(run_indep).collect::<Vec<_>>(),
+        );
+
+        // 4. Wave 2: Materialize grouped slots directly into `rows_vecs` + grouped exports.
+        let run_group_chunk = |mut chunk: GroupChunkTask<'_>| {
+            let t = &templates[chunk.group_idx];
+            let width = chunk.width;
+            let s0 = &t.s0;
+            let s1 = &t.s1;
+            let s2 = &t.s2;
+            let use_simd = crate::binary_field::opt_f_enabled();
+            let mut cur_s = 0usize;
+            let mut cur_off = 0usize;
+            let mut scratch = Vec::new();
+            let fill_row = |dst: &mut [F], [c0, c1, c2]: [F; 3]| {
+                if use_simd {
+                    crate::binary_field::mul_scalar_into(s0, dst, c0);
+                    crate::binary_field::mul_add_scalar_in_place(dst, s1, c1);
+                    crate::binary_field::mul_add_scalar_in_place(dst, s2, c2);
+                } else {
+                    for l in 0..width {
+                        dst[l] = s0[l] * c0 + s1[l] * c1 + s2[l] * c2;
+                    }
+                }
+            };
+            for j in chunk.slot_range {
+                let comp = t.components[1 + j].0;
+                while cur_s < chunk.dst.len() && cur_off == chunk.dst[cur_s].len() {
+                    cur_s += 1;
+                    cur_off = 0;
+                }
+                if cur_s < chunk.dst.len() && chunk.dst[cur_s].len() - cur_off >= width {
+                    fill_row(&mut chunk.dst[cur_s][cur_off..cur_off + width], comp);
+                    cur_off += width;
+                } else {
+                    if scratch.len() < width {
+                        scratch.resize(width, F::ZERO);
+                    }
+                    fill_row(&mut scratch[..width], comp);
+                    let mut rem = &scratch[..width];
+                    while !rem.is_empty() {
+                        let avail = chunk.dst[cur_s].len() - cur_off;
+                        let take = rem.len().min(avail);
+                        chunk.dst[cur_s][cur_off..cur_off + take].copy_from_slice(&rem[..take]);
+                        rem = &rem[take..];
+                        cur_off += take;
+                        if cur_off == chunk.dst[cur_s].len() {
+                            cur_s += 1;
+                            cur_off = 0;
+                        }
+                    }
+                }
+            }
+        };
+
+        let grouped_block_ids: Vec<usize> = (0..self.blocks.len())
+            .filter(|&i| layout.positions[i].width > 1)
+            .collect();
+        let run_grouped_meta = |&block_idx: &usize| -> (F, RowExport) {
+            let b = &self.blocks[block_idx];
+            let p = layout.positions[block_idx];
+            let t = &templates[p.group];
+            let factors = t.scales[p.lane];
+            let mut c0 = [F::ZERO; 1];
+            combine_components(&t.components[0..1], factors, &mut c0);
+            let n = b.slots.len();
+            let export = if b.imports.is_empty() {
+                None
+            } else {
+                let imp_len = b.imports.len();
+                let mut imp_out = vec![F::ZERO; imp_len];
+                combine_components(&t.components[1 + n..1 + n + imp_len], factors, &mut imp_out);
+                Some((block_idx, imp_out.into_boxed_slice()))
+            };
+            (c0[0], export)
+        };
+
+        #[cfg(feature = "multicore")]
+        let grouped_results: Vec<(F, RowExport)> = if crate::multicore::current_num_threads() > 1 {
+            use crate::multicore::prelude::*;
+            let (_, g_res) = crate::multicore::join(
+                || group_chunks.into_par_iter().for_each(run_group_chunk),
+                || {
+                    grouped_block_ids
+                        .par_iter()
+                        .map(run_grouped_meta)
+                        .collect::<Vec<_>>()
+                },
+            );
+            g_res
+        } else {
+            for chunk in group_chunks {
+                run_group_chunk(chunk);
+            }
+            grouped_block_ids.iter().map(run_grouped_meta).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let grouped_results: Vec<(F, RowExport)> = {
+            for chunk in group_chunks {
+                run_group_chunk(chunk);
+            }
+            grouped_block_ids.iter().map(run_grouped_meta).collect()
+        };
+
+        let mut constant = F::ZERO;
+        let mut exports: Vec<Box<[F]>> = vec![Box::default(); self.blocks.len()];
+        for (c, exp) in indep_results.into_iter().chain(grouped_results) {
+            constant += c;
+            if let Some((idx, slice)) = exp {
+                exports[idx] = slice;
+            }
+        }
+
+        // 5. Wave 3: Add incoming slot updates into `rows_vecs` in parallel per column.
+        let incoming = self.incoming();
+        let owner_updates = |(owner, inc): (usize, &super::Incoming)| -> Vec<(usize, F)> {
+            if inc.slots.is_empty() {
+                return Vec::new();
+            }
+            let width = layout.positions[owner].width;
+            let mut out = Vec::with_capacity(inc.slots.len());
+            if width > 1 {
+                let first = placement.address(self.blocks[owner].slots.start);
+                for u in &inc.slots {
+                    out.push((first + (u.register - 1) * width, exports[u.source][u.index]));
+                }
+            } else {
+                let r_base = order.index(self.blocks[owner].slots.start);
+                for u in &inc.slots {
+                    let bit = placement.address_of_reordered(r_base + u.register - 1);
+                    out.push((bit, exports[u.source][u.index]));
+                }
+            }
+            out
+        };
+
+        #[cfg(feature = "multicore")]
+        let per_owner: Vec<Vec<(usize, F)>> =
+            if crate::multicore::current_num_threads() > 1 && incoming.len() >= 16 {
+                use crate::multicore::prelude::*;
+                incoming
+                    .par_iter()
+                    .enumerate()
+                    .map(owner_updates)
+                    .filter(|v| !v.is_empty())
+                    .collect()
+            } else {
+                incoming
+                    .iter()
+                    .enumerate()
+                    .map(owner_updates)
+                    .filter(|v| !v.is_empty())
+                    .collect()
+            };
+        #[cfg(not(feature = "multicore"))]
+        let per_owner: Vec<Vec<(usize, F)>> = incoming
+            .iter()
+            .enumerate()
+            .map(owner_updates)
+            .filter(|v| !v.is_empty())
+            .collect();
+
+        if !per_owner.is_empty() {
+            let mut by_col: Vec<Vec<(usize, F)>> = vec![Vec::new(); num_cols];
+            for batch in per_owner {
+                for (bit, w) in batch {
+                    let rel = bit - first_bit;
+                    by_col[rel >> row_log].push((rel & row_mask, w));
+                }
+            }
+            #[cfg(feature = "multicore")]
+            if crate::multicore::current_num_threads() > 1 {
+                use crate::multicore::prelude::*;
+                rows_vecs
+                    .par_iter_mut()
+                    .zip(&by_col)
+                    .for_each(|(col_rows, updates)| {
+                        for &(row, w) in updates {
+                            col_rows[row] += w;
+                        }
+                    });
+            } else {
+                for (col_rows, updates) in rows_vecs.iter_mut().zip(&by_col) {
+                    for &(row, w) in updates {
+                        col_rows[row] += w;
+                    }
+                }
+            }
+            #[cfg(not(feature = "multicore"))]
+            for (col_rows, updates) in rows_vecs.iter_mut().zip(&by_col) {
+                for &(row, w) in updates {
+                    col_rows[row] += w;
+                }
+            }
+        }
+
+        Some((rows_vecs, constant))
     }
 
     pub(crate) fn layer_project(
@@ -544,6 +2733,7 @@ impl Plan {
                     #[cfg(test)]
                     storage,
                 }),
+                deferred: None,
             },
             constant,
         ))
@@ -831,7 +3021,7 @@ mod tests {
     fn check_carry_runs(circuit: BinaryCircuit) -> StoragePaths {
         let plan = circuit.projection.as_ref().unwrap();
         let layout = plan.alignment.as_ref().unwrap();
-        let low = 64;
+        let low: usize = 64;
         let gate_count = circuit.gate_count();
         let product_count = circuit.product_count();
         // The first 24 mixing blocks form groups of 16 and 8. Each grouped block
@@ -952,5 +3142,176 @@ mod tests {
             expected
         );
         packed.shared.unwrap().storage
+    }
+
+    #[test]
+    fn tail_split_and_aligned_fast_match_serial_and_direct_walk() {
+        // Grouped mixing blocks followed by a large self-contained tail block
+        // containing 4 disjoint mixing components + a small constant-padding head.
+        let mut b = BinaryCircuitBuilder::new().require_aligned_projection();
+        let mut state: Vec<Vec<BinaryWire>> = (0..5)
+            .map(|_| (0..64).map(|_| b.input().unwrap()).collect())
+            .collect();
+        b.projection_boundary();
+        for _ in 0..8 {
+            let [x, y, z, w, m] = &state[..] else {
+                unreachable!()
+            };
+            let xy = add(&mut b, x, y);
+            let x = add(&mut b, &xy, m);
+            let w = rotate_xor(w, &x, 32);
+            let z = add(&mut b, z, &w);
+            let y = rotate_xor(y, &z, 24);
+            let m = rotate_xor(m, &z, 7);
+            state = [x, y, z, w, m]
+                .iter()
+                .map(|word| {
+                    word.iter()
+                        .map(|bit| b.assign(bit.clone(), None).unwrap())
+                        .collect()
+                })
+                .collect();
+            b.projection_boundary();
+        }
+        // Small zero-padding head + 4 completely independent mixing chains in blocks.last().
+        for i in 0..8 {
+            b.assign(BinaryWire::constant(i % 2 == 1), None).unwrap();
+        }
+        for chain in 0..4 {
+            let mut local: Vec<Vec<BinaryWire>> = (0..5)
+                .map(|_| (0..64).map(|_| b.input().unwrap()).collect())
+                .collect();
+            for step in 0..2 {
+                let [x, y, z, w, m] = &local[..] else {
+                    unreachable!()
+                };
+                let c_const = BinaryWire::constant((chain + step) % 2 == 0);
+                let x_c: Vec<_> = x
+                    .iter()
+                    .map(|bit| bit.clone().xor(&c_const).unwrap())
+                    .collect();
+                let xy = add(&mut b, &x_c, y);
+                let x = add(&mut b, &xy, m);
+                let w = rotate_xor(w, &x, 32);
+                let z = add(&mut b, z, &w);
+                let y = rotate_xor(y, &z, 24);
+                let m = rotate_xor(m, &z, 7);
+                local = [x, y, z, w, m]
+                    .iter()
+                    .map(|word| {
+                        word.iter()
+                            .map(|bit| b.assign(bit.clone(), None).unwrap())
+                            .collect()
+                    })
+                    .collect();
+            }
+        }
+        let circuit = b.build().unwrap();
+        let plan = circuit.projection.as_ref().unwrap();
+        let layout = plan.alignment.as_ref().unwrap();
+        let last = plan.blocks.last().unwrap();
+        assert!(last.imports.is_empty());
+        let subs = split_self_contained_block(last, 128).unwrap();
+        assert!(
+            subs.len() >= 4,
+            "expected >=4 independent sub-blocks, got {}",
+            subs.len()
+        );
+
+        let [g, l, _] = plan.permutations();
+        let mut seed = 0x1234_5678_9abc_def0_u128;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(0x2545_f491_4f6c_dd1d)
+                .wrapping_add(0x6a09_e667);
+            F::from_bits(seed ^ (seed << 64))
+        };
+        let low: usize = 64;
+        let mut make_table = |n: usize| {
+            let point: Vec<F> = (0..low.trailing_zeros()).map(|_| next()).collect();
+            let lo: Vec<F> = (0..low)
+                .map(|i| {
+                    point.iter().enumerate().fold(F::ONE, |acc, (bit, &r)| {
+                        acc * if i >> bit & 1 == 1 { r } else { F::ONE + r }
+                    })
+                })
+                .collect();
+            let hi: Vec<F> = (0..n.div_ceil(low)).map(|_| next()).collect();
+            (lo, hi)
+        };
+        let gates = make_table(circuit.gate_count());
+        let products = make_table(circuit.product_count());
+        let gt = Table(&gates.0, &gates.1);
+        let lt = Table(&products.0, &products.1);
+
+        // 1. Verify each sub-block's constant parity mask matches full evaluation `work[0]`.
+        let p_last = *layout.positions.last().unwrap();
+        let mut full_last_work = vec![F::ZERO; last.work_len()];
+        last.evaluate_at(&mut full_last_work, &gt, &lt, p_last.gate, p_last.product);
+        last.propagate(&mut full_last_work);
+        let mut combined_slots = vec![F::ZERO; last.slots.len()];
+        let mut combined_const = F::ZERO;
+        for sub in &subs {
+            let mut sub_work = vec![F::ZERO; sub.block.work_len()];
+            sub.block.evaluate_at_f(
+                &mut sub_work,
+                &gt,
+                &lt,
+                p_last.gate + sub.gate_offset,
+                p_last.product + sub.product_offset,
+            );
+            sub.block.propagate_f(&mut sub_work);
+            let mask_const = eval_sub_constant(sub, &gt, &lt, p_last.gate, p_last.product);
+            assert_eq!(mask_const, sub_work[0], "sub-block constant mask mismatch");
+            combined_slots[sub.slot_range.clone()]
+                .copy_from_slice(&sub_work[1..1 + sub.slot_range.len()]);
+            combined_const += sub_work[0];
+        }
+        assert_eq!(combined_const, full_last_work[0]);
+        assert_eq!(combined_slots, full_last_work[1..1 + last.slots.len()]);
+
+        // 2. Verify aligned_project_fast (order=None and order=Some with defer_tail) matches
+        // serial aligned_project & direct_walk across both zero and nonzero product weights.
+        let at = |(lo, hi): &(Vec<F>, Vec<F>), i: usize| Table(lo, hi).at(i);
+        let g_exp: Vec<F> = g.iter().map(|&i| at(&gates, i as usize)).collect();
+        let l_exp: Vec<F> = l.iter().map(|&i| at(&products, i as usize)).collect();
+        let (walked, walked_const) = direct_walk(&circuit.expand(), &g_exp, &l_exp);
+        let order = plan.slot_order(low, 0, |_| true).unwrap();
+        let (rows, cols) = make_table(walked.len());
+
+        let (fast_dense, fast_const) = plan
+            .aligned_project_fast(
+                (&gates.0, &gates.1),
+                (&products.0, &products.1),
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(fast_const, walked_const);
+        assert_eq!(fast_dense.into_dense_scaled(F::ONE), walked);
+
+        // Compile separated binary placement to exercise DeferredTail::evaluate end-to-end.
+        let (fast_packed, fast_packed_const) = plan
+            .aligned_project_fast(
+                (&gates.0, &gates.1),
+                (&products.0, &products.1),
+                Some(&order),
+                true,
+            )
+            .unwrap();
+        assert_eq!(fast_packed_const, walked_const);
+        assert!(fast_packed.deferred.is_some());
+        let (serial_packed, serial_const) = plan
+            .aligned_project(
+                (&gates.0, &gates.1),
+                (&products.0, &products.1),
+                Some(&order),
+            )
+            .unwrap();
+        assert_eq!(serial_const, walked_const);
+        assert_eq!(
+            fast_packed.shared_value(&rows, &cols, |i| order.index(i)),
+            serial_packed.shared_value(&rows, &cols, |i| order.index(i))
+        );
     }
 }

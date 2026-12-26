@@ -14,6 +14,7 @@ impl Fq {
     pub(crate) const ZERO: Self = Self(0);
     pub(crate) const ONE: Self = Self(1);
 
+    #[inline]
     pub(crate) fn from_integer(value: u128) -> Self {
         // 2^64 is 59 modulo q.
         Self::reduce_folded(u128::from(value as u64) + u128::from(RADIX_RESIDUE) * (value >> 64))
@@ -39,6 +40,7 @@ impl Fq {
         Self::reduce_folded(low + u128::from(RADIX_RESIDUE) * high)
     }
 
+    #[inline]
     fn from_canonical(value: u64) -> Option<Self> {
         (value < MODULUS).then_some(Self(value))
     }
@@ -47,6 +49,7 @@ impl Fq {
 impl Add for Fq {
     type Output = Self;
 
+    #[inline]
     fn add(self, rhs: Self) -> Self {
         let (sum, carry) = self.0.overflowing_add(rhs.0);
         Self(if carry || sum >= MODULUS {
@@ -60,6 +63,7 @@ impl Add for Fq {
 impl Sub for Fq {
     type Output = Self;
 
+    #[inline]
     fn sub(self, rhs: Self) -> Self {
         let (difference, borrow) = self.0.overflowing_sub(rhs.0);
         Self(if borrow {
@@ -73,6 +77,7 @@ impl Sub for Fq {
 impl Mul for Fq {
     type Output = Self;
 
+    #[inline]
     fn mul(self, rhs: Self) -> Self {
         Self::from_integer(u128::from(self.0) * u128::from(rhs.0))
     }
@@ -88,19 +93,29 @@ impl Fq2 {
     pub(crate) const ZERO: Self = Self([Fq::ZERO; 2]);
     pub(crate) const ONE: Self = Self([Fq::ONE, Fq::ZERO]);
 
+    #[inline]
     pub(crate) fn from_coordinates(coordinates: [u128; 2]) -> Self {
         Self(coordinates.map(Fq::from_integer))
     }
 
+    #[inline]
     pub(crate) fn coordinates(self) -> [u128; 2] {
         self.0.map(|value| u128::from(value.0))
     }
 
+    #[inline]
+    #[allow(dead_code)]
+    pub(crate) fn raw_coordinates(self) -> [u64; 2] {
+        [self.0[0].0, self.0[1].0]
+    }
+
+    #[inline]
     pub(crate) fn scale(self, by: u128) -> Self {
         let by = Fq::from_integer(by);
         Self(self.0.map(|coordinate| coordinate * by))
     }
 
+    #[inline]
     pub(crate) fn double(self) -> Self {
         self + self
     }
@@ -141,6 +156,7 @@ impl From<Fq> for Fq2 {
 impl Add for Fq2 {
     type Output = Self;
 
+    #[inline]
     fn add(self, rhs: Self) -> Self {
         let [a, b] = self.0;
         let [c, d] = rhs.0;
@@ -151,6 +167,7 @@ impl Add for Fq2 {
 impl Sub for Fq2 {
     type Output = Self;
 
+    #[inline]
     fn sub(self, rhs: Self) -> Self {
         let [a, b] = self.0;
         let [c, d] = rhs.0;
@@ -161,6 +178,7 @@ impl Sub for Fq2 {
 impl Mul for Fq2 {
     type Output = Self;
 
+    #[inline]
     fn mul(self, rhs: Self) -> Self {
         let [a, b] = self.0.map(|value| u128::from(value.0));
         let [c, d] = rhs.0.map(|value| u128::from(value.0));

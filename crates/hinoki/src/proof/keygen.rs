@@ -4,7 +4,7 @@ use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
 use crate::{
-    BinaryCircuit, InstanceShape,
+    BinaryCircuit, CircuitLayout, InstanceShape,
     circuit::relation::Relation,
     pcs::{BinaryMasks, Policy, Shape},
 };
@@ -81,6 +81,30 @@ impl HinokiKey {
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
         KeygenOptions::default().compile(k, circuit, domain, instance_shape, binary, profile)
+    }
+
+    /// Compile a separated binary key directly from a pre-synthesized [`CircuitLayout`],
+    /// avoiding a second static Halo 2 synthesis pass.
+    pub fn from_layout_with_separated_binary(
+        layout: CircuitLayout,
+        domain: &'static [u8],
+        instance_shape: InstanceShape,
+        binary: BinaryCircuit,
+        profile: OpeningProfile<'_>,
+    ) -> Result<Self, String> {
+        let rows = profile
+            .row_log
+            .and_then(|log| 1usize.checked_shl(log.try_into().ok()?))
+            .ok_or("separated binary layout requires an explicit opening row log")?;
+        let data = layout.into_assembled();
+        let relation = Relation::compile_for_key(
+            &data,
+            instance_shape,
+            binary,
+            Some(KeygenOptions::default()),
+            Some(rows),
+        )?;
+        Self::from_relation(relation, domain, profile)
     }
 
     pub(super) fn from_relation(

@@ -28,6 +28,7 @@ pub(crate) struct Layout<const N: usize> {
     pub(crate) roots: [[CellAddress; ROOT_LIMBS]; N],
     /// Every delegated BLAKE2b call, in synthesis order.
     pub(crate) hashes: Vec<CapturedHash>,
+    pub(super) circuit_layout: CircuitLayout,
     /// The cells of a payment's signature check, which no other statement has.
     pub(super) signature: Vec<CellAddress>,
 }
@@ -148,6 +149,7 @@ impl<const N: usize> Layout<N> {
             leaves,
             roots,
             hashes,
+            circuit_layout: synthesized,
             signature,
         })
     }

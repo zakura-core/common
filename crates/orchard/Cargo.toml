@@ -79,6 +79,8 @@ libc = "0.2"
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
+# Opt into the Recovery proving and verification fast paths.
+experimental-hinoki = ["recovery-circuit", "hinoki/experimental-circuit", "hinoki/experimental-field", "hinoki/experimental-hash"]
 # Encrypts IronwoodJoinSplit outputs, whose opaque payloads are ML-KEM-1024
 # ciphertexts. Decrypting them does not need it.
 mlkem1024 = ["dep:libcrux-ml-kem"]

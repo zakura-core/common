@@ -397,6 +397,7 @@ impl Schedule {
                 buffer,
                 offsets: Some(std::borrow::Cow::Owned(offsets)),
                 shared,
+                deferred: None,
             },
             constant,
         )

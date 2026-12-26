@@ -9,13 +9,19 @@ mod aligned;
 mod blocks;
 mod compile;
 mod execute;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_endian = "little",
+    feature = "experimental-field"
+))]
+mod execute_x86;
 mod schedule;
 
 #[cfg(feature = "parallel-projection")]
 pub(super) use aligned::parallel::Tail;
 pub(crate) use aligned::slots::SlotOrder;
 pub(super) use compile::Compiler;
-pub(crate) use execute::ProjectedSlots;
+pub(crate) use execute::{ProjectedSlots, TableWeights, ZeroWeights};
 
 use std::{
     ops::Range,
@@ -42,11 +48,14 @@ pub(crate) struct Plan {
     // Only circuit metadata is shared. Each proof owns all field elements.
     schedules: [OnceLock<schedule::Schedule>; MAX_BATCH],
     incoming: OnceLock<Vec<Incoming>>,
+    independent: OnceLock<bool>,
+    slot_offsets: OnceLock<Vec<usize>>,
+    tail_split: OnceLock<Option<aligned::TailSplit>>,
     // Each block's shape as a program that evaluates it a word at a time.
     words: OnceLock<Vec<Option<Arc<blocks::Words>>>>,
 }
 
-const MAX_BATCH: usize = 8;
+const MAX_BATCH: usize = 32;
 
 #[derive(Debug, Default)]
 struct Incoming {
@@ -105,6 +114,9 @@ impl Plan {
             alignment: None,
             schedules: Default::default(),
             incoming: Default::default(),
+            independent: Default::default(),
+            slot_offsets: Default::default(),
+            tail_split: Default::default(),
             words: Default::default(),
         }
     }

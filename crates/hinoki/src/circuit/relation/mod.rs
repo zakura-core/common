@@ -488,6 +488,16 @@ impl<'a> ProductRun<'a> {
         self.products.len()
     }
 
+    /// The products in `range` of this run.
+    pub(crate) fn range(self, range: Range<usize>) -> Self {
+        let width = self.degree + 1;
+        Self {
+            degree: self.degree,
+            products: &self.products[range.clone()],
+            bounds: &self.bounds[range.start * width..range.end * width],
+        }
+    }
+
     /// Each product with its factors, as ranges of the term arena.
     pub(crate) fn iter(
         self,
