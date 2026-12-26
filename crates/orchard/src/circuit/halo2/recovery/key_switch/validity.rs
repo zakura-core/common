@@ -93,7 +93,7 @@ impl KeySwitchValidityKey {
         let primary = primary_len(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS);
         let mut columns = shape_columns(1, primary - ROOT_LIMBS, 0, BALANCE_ROW + 1);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
-        let key = HinokiKey::from_circuit_with_separated_binary(
+        let key = super::keygen_options().compile(
             k,
             &circuit,
             TRANSCRIPT_DOMAIN,
