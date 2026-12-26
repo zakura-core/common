@@ -52,7 +52,9 @@ pub const MAX_LENGTH: usize = 256;
 
 /// The shared lookup vectors as JSON, for tests here and in dependent crates.
 ///
-/// An independent encoder wrote them from the specifications rather than from this crate.
+/// An independent encoder, `scripts/generate_pq_ua_lookup_vectors.py`, wrote them from the
+/// specifications rather than from this crate. `pq_ua_lookup_vectors.README.md`, beside the
+/// file, describes each field and the cases that start from a Bonsai public key.
 #[cfg(any(test, feature = "test-dependencies"))]
 pub const TEST_VECTORS_JSON: &str = include_str!("pq_ua_lookup_vectors.json");
 

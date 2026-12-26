@@ -25,7 +25,12 @@ use zcash_protocol::{
     value::{ZatBalance, Zatoshis},
 };
 
-use super::{LockboxId, fields::value_pool_deltas, registry::BundleType, transparent};
+use super::{
+    LockboxId,
+    fields::value_pool_deltas,
+    registry::{BundleId, BundleType},
+    transparent,
+};
 use crate::transaction::{
     Authorization, TransactionData, components::orchard::bundle_version_for_branch,
     sealed::Token as SealedToken,
@@ -56,6 +61,17 @@ pub enum BundleRuleError {
     /// branch. The version fixes the bundle's flag rules, such as the Orchard pool's
     /// `enableCrossAddress = 0`, and its circuit.
     WrongBundleVersion(BundleType),
+    /// A v7 transaction has a bundle of a variant that is not active in its consensus
+    /// branch, such as the Ironwood opaque payload variant before NU9.
+    InactiveBundleVariant {
+        /// The bundle of the inactive variant.
+        bundle: BundleId,
+        /// The consensus branch of the transaction.
+        branch: BranchId,
+    },
+    /// A transaction before v7 has a bundle that only the v7 format can encode: an
+    /// Ironwood bundle with opaque payloads.
+    BundleVariantBeforeV7(BundleId),
 }
 
 impl fmt::Display for BundleRuleError {
@@ -81,6 +97,13 @@ impl fmt::Display for BundleRuleError {
                 f,
                 "the bundle of type {t} has the version of another pool or branch"
             ),
+            Self::InactiveBundleVariant { bundle, branch } => write!(
+                f,
+                "bundle {bundle} is not active in consensus branch {branch:?}"
+            ),
+            Self::BundleVariantBeforeV7(bundle) => {
+                write!(f, "only a v7 transaction can have bundle {bundle}")
+            }
         }
     }
 }
@@ -119,14 +142,40 @@ pub(crate) fn conform<A: Authorization>(
 pub(crate) fn check_bundle_local_rules<A: Authorization>(
     tx: &TransactionData<A>,
 ) -> Result<(), BundleRuleError> {
+    let ironwood_bundle = tx
+        .ironwood_bundle
+        .as_ref()
+        .map(BundleId::of_ironwood_bundle);
     let Some(fields) = &tx.v7 else {
         if tx.pq.is_some() {
             return Err(BundleRuleError::PqBeforeV7);
         }
+        if let Some(bundle @ BundleId::IRONWOOD_OPAQUE_PAYLOADS) = ironwood_bundle {
+            return Err(BundleRuleError::BundleVariantBeforeV7(bundle));
+        }
+        // Only an Ironwood bundle can carry opaque payloads, so one in the Orchard slot is
+        // an Ironwood opaque payload bundle too.
+        if tx
+            .orchard_bundle
+            .as_ref()
+            .is_some_and(|b| b.opaque_payloads().is_some())
+        {
+            return Err(BundleRuleError::BundleVariantBeforeV7(
+                BundleId::IRONWOOD_OPAQUE_PAYLOADS,
+            ));
+        }
         return Ok(());
     };
-    if !tx.version.valid_in_branch(tx.consensus_branch_id) {
-        return Err(BundleRuleError::UnsupportedBranch(tx.consensus_branch_id));
+    if !tx.version.valid_in_branch(tx.branch.rules()) {
+        return Err(BundleRuleError::UnsupportedBranch(tx.branch.rules()));
+    }
+    if let Some(bundle) = ironwood_bundle
+        && !bundle.is_active_in(tx.branch.rules())
+    {
+        return Err(BundleRuleError::InactiveBundleVariant {
+            bundle,
+            branch: tx.branch.rules(),
+        });
     }
     if fields.coinbase_bundle.is_none()
         && u32::from(tx.expiry_height()) > super::MAX_V7_EXPIRY_HEIGHT
@@ -161,7 +210,7 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         ),
     ] {
         if bundle.as_ref().is_some_and(|b| {
-            Some(b.bundle_version()) != bundle_version_for_branch(tx.consensus_branch_id, pool)
+            Some(b.bundle_version()) != bundle_version_for_branch(tx.branch.rules(), pool)
         }) {
             return Err(BundleRuleError::WrongBundleVersion(bundle_type));
         }
@@ -238,9 +287,8 @@ pub enum TransactionRuleError {
     /// removes from circulation, so it can only take value out of the transaction.
     NsmDeltaPositive,
     /// The legacy or the post-quantum input list has more than
-    /// [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries, so an input's position
-    /// does not fit the two bytes of its signature digest. Decoding rejects such a
-    /// transaction; this covers transaction data built in code.
+    /// [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries. The same limit
+    /// applies to both signing variants and is also enforced during decoding.
     TooManyInputs,
     /// The script of the post-quantum input at this position in the post-quantum input
     /// list is longer than
@@ -271,6 +319,9 @@ pub enum TransactionRuleError {
     /// The value pool deltas do not sum to zero, so the transaction would create or
     /// destroy value.
     Unbalanced,
+    /// The PQ inputs share one authorization (sighash variant 1), but the transaction
+    /// breaks one of the conditions for it that it decides by itself.
+    SharedPqAuthorization(super::SharedPqError),
 }
 
 impl fmt::Display for TransactionRuleError {
@@ -285,6 +336,7 @@ impl fmt::Display for TransactionRuleError {
             Self::UnassignedLockbox(id) => {
                 return write!(f, "lockbox identifier {} is not assigned", id.id());
             }
+            Self::SharedPqAuthorization(error) => return error.fmt(f),
             Self::PqInputScriptTooLarge(index) => {
                 return write!(
                     f,
@@ -345,6 +397,11 @@ impl core::error::Error for TransactionRuleError {}
 /// - for [`Authorized`](crate::transaction::Authorized) only, each post-quantum input
 ///   script is at most
 ///   [`MAX_INPUT_SCRIPT_BYTES`](zcash_script::pq::MAX_INPUT_SCRIPT_BYTES) bytes long;
+/// - if the post-quantum inputs share one authorization (sighash variant 1), the
+///   transaction is in the NU9 branch, has at least two post-quantum inputs and no
+///   legacy inputs, every post-quantum input has the first one's sequence number, and,
+///   for [`Authorized`](crate::transaction::Authorized) only, the first input's script
+///   passes the bounded push scan and every later input's script is empty;
 /// - no transparent or post-quantum input has a null previous output;
 /// - no previous output appears twice among the legacy and post-quantum inputs;
 /// - the legacy and post-quantum transparent outputs are worth at most `MAX_MONEY` in
@@ -466,10 +523,8 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     let (pq_inputs, pq_outputs) = tx.pq.as_ref().map_or((&[][..], &[][..]), |parts| {
         (parts.inputs(), parts.outputs())
     });
-    // Each signature digest of a legacy or post-quantum input commits to the input's
-    // position in its own list in two bytes, so neither list may be longer than 2^16
-    // entries. With a longer list, an input whose script checks no signature would be
-    // valid at a position that has no digest. Decoding rejects such a list too.
+    // Both signing variants use the same list limit, even though only variant 0
+    // encodes the input position explicitly. Decoding enforces this limit too.
     if transparent_inputs.len() > super::MAX_V7_INPUT_COUNT
         || pq_inputs.len() > super::MAX_V7_INPUT_COUNT
     {
@@ -480,12 +535,38 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     //
     // Verifying the spend checks this as well. Checking it here rejects an oversize
     // script without the spent coins, so a caller can refuse it before looking them up.
-    // Only the built-in Authorized state reports script lengths.
+    // Only the built-in Authorized state exposes the script bytes.
     if let Some(index) = pq_inputs.iter().position(|input| {
-        A::pq_input_script_len(SealedToken, input.script_sig())
-            .is_some_and(|len| len > zcash_script::pq::MAX_INPUT_SCRIPT_BYTES)
+        A::pq_input_script(SealedToken, input.script_sig())
+            .is_some_and(|script| script.len() > zcash_script::pq::MAX_INPUT_SCRIPT_BYTES)
     }) {
         return Err(TransactionRuleError::PqInputScriptTooLarge(index));
+    }
+    if tx
+        .pq
+        .as_ref()
+        .is_some_and(|parts| parts.sighash_variant() == super::PqSighashVariant::Shared)
+    {
+        super::pq::check_shared_layout(
+            tx.branch.rules(),
+            transparent_inputs.len(),
+            pq_inputs.iter().map(|input| {
+                (
+                    input.sequence(),
+                    A::pq_input_script(SealedToken, input.script_sig()).map(<[u8]>::len),
+                )
+            }),
+        )
+        .map_err(TransactionRuleError::SharedPqAuthorization)?;
+        // The layout guarantees a first input. Scan its pushes before coin lookup.
+        // Authenticating the body and executing it still require the spent coin.
+        if let Some(script) = A::pq_input_script(SealedToken, pq_inputs[0].script_sig()) {
+            zcash_script::pq::SpendingInput::scan(script).map_err(|_| {
+                TransactionRuleError::SharedPqAuthorization(
+                    super::SharedPqError::MalformedFirstScript,
+                )
+            })?;
+        }
     }
     // > A transparent input in a non-coinbase transaction MUST NOT have a null prevout.
     //

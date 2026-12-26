@@ -13,7 +13,6 @@ use zcash_script::{
     solver,
 };
 
-#[cfg(feature = "transparent-inputs")]
 use crate::util::hash160;
 
 /// A serialized script, used inside transparent inputs and outputs of a transaction.
@@ -191,7 +190,6 @@ impl TransparentAddress {
     }
 
     /// Derives the P2PKH transparent address corresponding to the given pubkey bytes.
-    #[cfg(feature = "transparent-inputs")]
     pub(crate) fn from_pubkey_bytes(pubkey: &[u8; 33]) -> Self {
         TransparentAddress::PublicKeyHash(hash160::hash(pubkey))
     }

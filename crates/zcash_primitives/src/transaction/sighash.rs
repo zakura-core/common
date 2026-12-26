@@ -68,6 +68,10 @@ pub enum SighashError {
     /// The transaction digests lack the parts of a v7 transaction, which
     /// [`TxIdDigester`](super::txid::TxIdDigester) computes for every v7 transaction.
     MissingV7Digests,
+    /// The shared digest of the post-quantum inputs was requested, but they are
+    /// authorized individually, the transaction has none, or it has legacy transparent
+    /// inputs, which shared authorization excludes.
+    NotSharedPqAuthorization,
 }
 
 impl fmt::Display for SighashError {
@@ -91,6 +95,9 @@ impl fmt::Display for SighashError {
                 write!(f, "the spent outputs do not match the transparent inputs")
             }
             Self::MissingV7Digests => write!(f, "the digests lack the v7 transaction parts"),
+            Self::NotSharedPqAuthorization => {
+                write!(f, "the PQ inputs do not share one authorization")
+            }
         }
     }
 }

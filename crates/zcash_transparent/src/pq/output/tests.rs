@@ -250,6 +250,57 @@ fn a_raw_signature_uses_the_all_digest() {
 }
 
 #[test]
+fn shared_spend_requires_a_verified_signature_on_the_executed_path() {
+    let (body, signature) = single_key_spend();
+    // IF <key> CHECKPQSIG ELSE TRUE ENDIF
+    let branch = [vec![0x63], body, vec![0x67, 0x51, 0x68]].concat();
+    let previous = output(&branch);
+    let transaction = CallbackTransactionSignatureChecker {
+        sighash: &fixed_digest,
+        ..checker()
+    };
+    let signed = input(&[push(&signature), vec![0x51]].concat(), &branch);
+    assert_eq!(
+        previous.verify_shared_spend(&signed, &transaction),
+        Ok(true)
+    );
+
+    // The same output and checker can take the other branch on a later evaluation.
+    let skipped = input(&[0x00], &branch);
+    assert_eq!(previous.verify_spend(&skipped, &transaction), Ok(true));
+    assert_eq!(
+        previous.verify_shared_spend(&skipped, &transaction),
+        Err(Error::NoSignatureCheck)
+    );
+    let declined = input(&[0x00, 0x51], &branch);
+    assert_eq!(
+        previous.verify_shared_spend(&declined, &transaction),
+        Ok(false)
+    );
+    let missing = CallbackTransactionSignatureChecker {
+        sighash: &|_, _| None,
+        ..checker()
+    };
+    assert_eq!(
+        previous.verify_shared_spend(&signed, &missing),
+        Err(null_fail(pq_opcode(pq::OP_CHECKPQSIG)))
+    );
+}
+
+#[test]
+fn empty_signature_can_satisfy_an_individual_spend_only() {
+    let (mut body, _) = single_key_spend();
+    body.push(0x91); // NOT
+    let previous = output(&body);
+    let declined = input(&[0x00], &body);
+    assert_eq!(previous.verify_spend(&declined, &checker()), Ok(true));
+    assert_eq!(
+        previous.verify_shared_spend(&declined, &checker()),
+        Err(Error::NoSignatureCheck)
+    );
+}
+
+#[test]
 fn a_signature_of_another_length_fails_the_spend() {
     let (body, signature) = single_key_spend();
     let short = push(&signature[1..]);
@@ -307,14 +358,14 @@ fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
     // The draft ZIP's sizes: a 128-byte body, spent with two signatures by a 15,761-byte
     // input script that pays for two checks. ZIP 317 counts the input as its outpoint and
     // sequence (40), `sighashInfo` (2), the 3-byte length and the script: 15,806 bytes, or
-    // 106 logical actions of 150 bytes.
+    // 99 logical actions of 160 bytes.
     assert_eq!(body.len(), 128);
     let input_script = input(&slots([true, true, false]), &body);
     assert_eq!(input_script.len(), 15_761);
     assert_eq!(input_script.len() / crypto::SIGNATURE_BYTES, 2);
     let fee_bytes = 36 + 4 + 2 + 3 + input_script.len();
     assert_eq!(fee_bytes, 15_806);
-    assert_eq!(fee_bytes.div_ceil(150), 106);
+    assert_eq!(fee_bytes.div_ceil(160), 99);
     // One signature is not enough, and costs one check.
     assert_eq!(spend(&slots([false, false, true]), &body), (Ok(false), 1));
     // A signature in another key's slot is a failed signature, which ends the spend.

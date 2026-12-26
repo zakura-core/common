@@ -28,6 +28,24 @@ pub enum InputSize {
 impl InputSize {
     /// An `InputSize` corresponding to the upper bound on the size of a P2PKH input used by ZIP 317.
     pub const STANDARD_P2PKH: InputSize = InputSize::Known(P2PKH_STANDARD_INPUT_SIZE);
+
+    /// Adds the v7 sighash record to a legacy spend estimate from NU8 onward.
+    /// Proposals can be made before the builder chooses the transaction version.
+    pub fn for_legacy_spend_at<P: zcash_protocol::consensus::Parameters>(
+        self,
+        params: &P,
+        height: zcash_protocol::consensus::BlockHeight,
+    ) -> Self {
+        match self {
+            Self::Known(size)
+                if zcash_protocol::consensus::nu8_activation_height(params)
+                    .is_some_and(|nu8| nu8 <= height) =>
+            {
+                Self::Known(size.saturating_add(crate::transaction::v7::SIGHASH_INFO_V0.len()))
+            }
+            size => size,
+        }
+    }
 }
 
 /// This trait provides a minimized view of a transparent input suitable for use in

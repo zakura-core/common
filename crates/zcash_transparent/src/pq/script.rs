@@ -3,11 +3,13 @@
 //! The caller authenticates the spending script, selects this path explicitly, and
 //! supplies the real transaction digest callback. The context is also caller-supplied:
 //! this module deliberately does not freeze a protocol context or address.
-//! All three PQ signature opcodes use the variant 0 signing mode, `SIGHASH_ALL`.
+//! All three PQ signature opcodes use `SIGHASH_ALL`.
 //! Supplying the digest the spending transaction defines remains the digest callback's
 //! responsibility.
 //! Use [`super::output::PqOutput::verify_spend`] to authenticate a script against the
 //! output that commits to it before selecting PQ execution and its fixed context.
+
+use core::cell::Cell;
 
 use zcash_script::{
     interpreter::{CallbackTransactionSignatureChecker, Error},
@@ -16,7 +18,7 @@ use zcash_script::{
     signature::HashType,
 };
 
-use super::ParameterSet;
+use super::{ParameterSet, output};
 
 // Keep this private: callers enter through verify_script, which selects the
 // bounded PQ parser and shared evaluator together.
@@ -24,6 +26,7 @@ struct Checker<'a, 'tx> {
     transaction: &'a CallbackTransactionSignatureChecker<'tx>,
     context: &'a [u8],
     parameters: ParameterSet,
+    signature_verified: Cell<bool>,
 }
 
 impl pq::SignatureChecker for Checker<'_, '_> {
@@ -53,7 +56,12 @@ impl pq::SignatureChecker for Checker<'_, '_> {
         let Some(digest) = (self.transaction.sighash)(program, &hash_type) else {
             return Ok(false);
         };
-        Ok(super::verify(self.parameters, public_key, &digest, self.context, argument).is_ok())
+        let valid =
+            super::verify(self.parameters, public_key, &digest, self.context, argument).is_ok();
+        if valid {
+            self.signature_verified.set(true);
+        }
+        Ok(valid)
     }
 
     fn check_lock_time(&self, lock_time: i64) -> bool {
@@ -76,7 +84,7 @@ impl pq::SignatureChecker for Checker<'_, '_> {
 /// that is cryptographically incorrect or has no digest. Only an empty signature with a
 /// valid-length key is false.
 ///
-/// The callback supplies the v7 digest for this input.
+/// The callback supplies the individual or shared v7 digest.
 pub(super) fn verify_script(
     parameters: ParameterSet,
     arguments: &[u8],
@@ -84,15 +92,22 @@ pub(super) fn verify_script(
     context: &[u8],
     transaction: &CallbackTransactionSignatureChecker<'_>,
     input_bytes: usize,
-) -> Result<bool, pq::Error> {
-    pq::eval_script(
+    require_signature: bool,
+) -> Result<bool, output::Error> {
+    let checker = Checker {
+        transaction,
+        context,
+        parameters,
+        signature_verified: Cell::new(false),
+    };
+    let success = pq::eval_script(
         arguments,
         program,
-        &Checker {
-            transaction,
-            context,
-            parameters,
-        },
+        &checker,
         parameters.check_budget(input_bytes),
-    )
+    )?;
+    if success && require_signature && !checker.signature_verified.get() {
+        return Err(output::Error::NoSignatureCheck);
+    }
+    Ok(success)
 }

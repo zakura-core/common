@@ -10,16 +10,85 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
-## [7.0.0-alpha.6] - 2026-12-10
+## [8.0.0-alpha.2] - 2026-12-19
 
 ### Added
 
+- Added `PqOutput::verify_shared_spend` to verify the first input's script
+  against a shared digest. The script must succeed and verify at least one
+  signature. Individual spends still use `verify_spend`
+  ([#925](https://github.com/zakura-core/common/pull/925)).
+- Added `pq::output::Error::NoSignatureCheck` for a shared script that succeeds
+  without verifying a signature. Exhaustive matches must handle the new case
+  ([#925](https://github.com/zakura-core/common/pull/925)).
+
+## [7.0.0] - 2026-12-14
+
+### Added
+
+- Added `zip48::P2shFullViewingKey`, `zip48::P2shIncomingViewingKey` and the
+  P2SH viewing key items that ZIP 316 Revision 2 carries
+  ([#782](https://github.com/zakura-core/common/pull/782)). Their constructors and
+  parsers refuse a repeated cosigner public key with
+  `P2shViewingKeyError::DuplicatePubKeys`, as `zip48::FullViewingKey::standard`
+  does.
+- Added the `pq` module, which verifies spends of post-quantum (Bonsai)
+  transparent outputs: `pq::output::PqOutput` with `authenticate_spend` and
+  `verify_spend`, `pq::single_key`, `pq::ParameterSet`, and the Bonsai
+  primitives in `pq::bonsai`
+  ([#790](https://github.com/zakura-core/common/pull/790)).
+- Added `pq::ParameterSet::address_scheme` and `from_address_scheme`, which
+  convert between a parameter set and the `zcash_address::unified::PqScheme`
+  that a Unified Address receiver names
+  ([#806](https://github.com/zakura-core/common/pull/806)).
+- Added `pq::PQ_SCHEME_BONSAI`, the scheme number of Bonsai within format 0
+  ([#810](https://github.com/zakura-core/common/pull/810)).
 - `pq::output::commitment_to` and `pq::output::COMMITMENT_PERSONALIZATION`,
   the format 0 commitment to a PQ spending script
   ([#862](https://github.com/zakura-core/common/pull/862)).
+- `builder::Error::DuplicatePrevout` reports an input whose outpoint another
+  input of the transaction already spends. `builder::Error` is not
+  `#[non_exhaustive]`, so an exhaustive match on it must handle the new variant
+  ([#890](https://github.com/zakura-core/common/pull/890)).
+- Added `pq::threshold::Threshold`, the k-of-n post-quantum body from
+  ZIP 273 over up to 20 sorted keys. It builds the body and its
+  commitment, reads a body back, and writes the spending script from the
+  cosigners' signatures. It checks each selected signature's length and
+  queries each key at most once
+  ([#880](https://github.com/zakura-core/common/pull/880)).
+- Added `pczt::Input::sign_p2pkh_external` and `pczt::ExternalSignerError`, which
+  sign a P2PKH input with a key held outside the process, such as on a hardware
+  wallet. They are available without the `transparent-inputs` feature
+  ([#836](https://github.com/zakura-core/common/pull/836)).
+- Added `pq::threshold::MAX_BODY_KEYS` (`200`), and extended
+  `pq::threshold::Threshold::from_body` to recognize the full ZIP 374
+  threshold body range (`1 <= n <= 200` candidate keys and
+  `1 <= k <= min(n, 20)` required signatures) while `Threshold::sorted`
+  keeps ZIP 48's `2..=20` policy bounds
+  ([#894](https://github.com/zakura-core/common/pull/894)).
+- Wallets can check Bonsai signatures for the smallest qualifying counters with
+  `pq::bonsai::is_canonical` ([#905](https://github.com/zakura-core/common/pull/905)).
 
 ### Changed
 
+- PQ transparent scheme 1 uses the published `zpq-blake2-160` 0.4.0 crate.
+  Bonsai uses BLAKE2s and BLAKE2b and binds the supplied signing context to
+  the message. Keep the original implementation to restore keys or verify
+  signatures made with SHA-2, Bonsai 0.3.0, or Bonsai 0.4.0-rc.1. Keys and
+  signatures made with Bonsai RC2 and RC3 still work. The signer clears its
+  temporary 40-byte secret after key generation. Callers still own and
+  clear the original 60-byte seed
+  ([#838](https://github.com/zakura-core/common/pull/838),
+  [#872](https://github.com/zakura-core/common/pull/872),
+  [#904](https://github.com/zakura-core/common/pull/904),
+  [#913](https://github.com/zakura-core/common/pull/913)).
+- `pq::ParameterSet::check_budget` and `pq::output::PqSpend::sig_op_count`
+  now never exceed twenty checks, whatever the size of the input script
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+- `pq::ParameterSet::from_address_scheme` returns `None` for an address
+  scheme with no parameter set, so a sender refuses that payment before
+  building it
+  ([#812](https://github.com/zakura-core/common/pull/812)).
 - `PqOutput::committing_to` now refuses a body that every spend would
   reject, using `pq::check_body`, so a wallet cannot lock coins to a script
   that holds a refused opcode. It previously checked only the body's size
@@ -39,83 +108,21 @@ internal implementation details are not tracked here.
   ([#871](https://github.com/zakura-core/common/pull/871)).
 - Removed the network argument from `pq::output::PqOutput::verify_spend`
   ([#871](https://github.com/zakura-core/common/pull/871)).
-- Updated `zpq-blake2-160` to the published 0.4.0-rc.2 release. Bonsai now takes the signing context itself and binds it to
-  the message as FIPS 205 pure SLH-DSA does: a zero byte, the context length,
-  the context, then the message. `pq::bonsai::SigningKey::sign` and
-  `pq::bonsai::verify` keep their signatures and pass the context through
-  instead of prefixing it, so every PQ signature changes. The release also
-  derives different keys from the same seeds, so PQ public keys change, and
-  with them the output commitments and addresses made from them. Keep the
-  previous implementation to restore earlier keys and verify their
-  signatures, and give new keys a fresh public seed
-  ([#872](https://github.com/zakura-core/common/pull/872)).
+- The `bip32` requirement now admits `0.6.0-pre.1`, so a hardware wallet that
+  pins that pre-release can use the PCZT signer. Builds with
+  `transparent-inputs` still resolve `0.6.0`
+  ([#836](https://github.com/zakura-core/common/pull/836)).
 
-## [7.0.0-alpha.5] - 2026-12-07
+### Fixed
 
-### Changed
-
-- **Breaking:** Bonsai now uses `zpq-blake2-160` 0.4.0-rc.1. The first 40 bytes of
-  the 60-byte seed form one secret. The revised key derivation and tree hash change
-  public keys and signatures. Keep the 0.3.0 implementation to recover old keys
-  or verify old signatures.
-
-## [7.0.0-alpha.4] - 2026-12-06
-
-### Changed
-
-- PQ transparent scheme 1 now uses Bonsai with BLAKE2s and BLAKE2b.
-  The same seed produces a different public key. SHA-2 signatures no longer
-  verify, even though the key and signature lengths are unchanged
-  ([#838](https://github.com/zakura-core/common/pull/838)).
-
-## [7.0.0-alpha.3] - 2026-12-06
-
-### Changed
-
-- `pq::ParameterSet::from_address_scheme` returns `None` for an address
-  scheme with no parameter set, so a sender refuses that payment before
-  building it
-  ([#812](https://github.com/zakura-core/common/pull/812)).
-
-## [7.0.0-alpha.2] - 2026-12-05
-
-### Added
-
-- Added `pq::ParameterSet::address_scheme` and `from_address_scheme`, which
-  convert between a parameter set and the `zcash_address::unified::PqScheme`
-  that a Unified Address receiver names
-  ([#806](https://github.com/zakura-core/common/pull/806)).
-- Added `pq::PQ_SCHEME_BONSAI`, the scheme number of Bonsai within format 0
-  ([#810](https://github.com/zakura-core/common/pull/810)).
-
-### Changed
-
-- `pq::ParameterSet::check_budget` and `pq::output::PqSpend::sig_op_count`
-  now never exceed twenty checks, whatever the size of the input script
-  ([#810](https://github.com/zakura-core/common/pull/810)).
-
-## [7.0.0-alpha.1] - 2026-12-05
-
-### Added
-
-- Added `zip48::P2shFullViewingKey`, `zip48::P2shIncomingViewingKey` and the
-  P2SH viewing key items that ZIP 316 Revision 2 carries
-  ([#782](https://github.com/zakura-core/common/pull/782)). Their constructors and
-  parsers refuse a repeated cosigner public key with
-  `P2shViewingKeyError::DuplicatePubKeys`, as `zip48::FullViewingKey::standard`
-  does.
-- Added the `pq` module, which verifies spends of post-quantum (Bonsai)
-  transparent outputs: `pq::output::PqOutput` with `authenticate_spend` and
-  `verify_spend`, `pq::single_key`, `pq::ParameterSet`, and the Bonsai
-  primitives in `pq::bonsai`
-  ([#790](https://github.com/zakura-core/common/pull/790)).
-
-### Changed
-
-- Bonsai is now the crates.io `zpq-sha2-160` 0.2.0 release instead of a git
-  revision. Its domain-separation labels all carry v1, so Bonsai keys and
-  signatures differ from those made with the earlier revision
-  ([#802](https://github.com/zakura-core/common/pull/802)).
+- `pczt::Bundle::finalize_spends` no longer clears
+  `required_time_lock_time` or `required_height_lock_time` on finalized
+  legacy transparent inputs, matching ZIP 374 so the Transaction
+  Extractor computes the same `nLockTime` that signatures committed to
+  ([#894](https://github.com/zakura-core/common/pull/894)).
+- `PqOutput::committing_to` now checks conditional balance, operation counts,
+  and forbidden opcodes before a wallet commits funds to a script
+  ([#901](https://github.com/zakura-core/common/pull/901)).
 
 ## [6.0.0-rc.1] - 2026-11-29
 

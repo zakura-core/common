@@ -1,0 +1,551 @@
+//! Eight independent BLAKE2s hashes per batch for the fixed opening and
+//! sumcheck work messages, on x86-64 CPUs that report AVX2 at runtime.
+//!
+//! This is the AVX2 counterpart to `blake2s_neon.rs`. It compresses the fixed
+//! first block once, then hashes eight consecutive nonces per compression.
+//! Every search returns the smallest valid nonce, as the scalar search does,
+//! including the search that splits the nonces across workers.
+
+#![allow(unsafe_code)]
+
+use core::arch::x86_64::{
+    __m256i, _mm256_add_epi32, _mm256_and_si256, _mm256_cmpeq_epi32, _mm256_movemask_epi8,
+    _mm256_or_si256, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setzero_si256,
+    _mm256_shuffle_epi8, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_xor_si256,
+};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::{SUMCHECK_WORK_DOMAIN, WORK_DOMAIN};
+use crate::multicore::prelude::*;
+use crate::suite::PERSONAL;
+
+type Word = __m256i;
+
+// BLAKE2s IV and message schedule (RFC 7693, sections 2.6 and 2.7).
+const IV: [u32; 8] = [
+    0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+];
+
+const SIGMA: [[usize; 16]; 10] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+    [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+    [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+    [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+    [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+    [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+    [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+    [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+    [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+];
+
+/// Scalar single-block BLAKE2s compression used once to precompute block 0.
+fn compress_scalar(h: &[u32; 8], m: &[u32; 16], bytes: u32, last: bool) -> [u32; 8] {
+    let mut v = [0u32; 16];
+    v[..8].copy_from_slice(h);
+    v[8..].copy_from_slice(&IV);
+    v[12] ^= bytes;
+    if last {
+        v[14] = !v[14];
+    }
+    let g = |v: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, x: u32, y: u32| {
+        v[a] = v[a].wrapping_add(v[b]).wrapping_add(x);
+        v[d] = (v[d] ^ v[a]).rotate_right(16);
+        v[c] = v[c].wrapping_add(v[d]);
+        v[b] = (v[b] ^ v[c]).rotate_right(12);
+        v[a] = v[a].wrapping_add(v[b]).wrapping_add(y);
+        v[d] = (v[d] ^ v[a]).rotate_right(8);
+        v[c] = v[c].wrapping_add(v[d]);
+        v[b] = (v[b] ^ v[c]).rotate_right(7);
+    };
+    for s in SIGMA {
+        g(&mut v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
+        g(&mut v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
+        g(&mut v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
+        g(&mut v, 3, 7, 11, 15, m[s[6]], m[s[7]]);
+        g(&mut v, 0, 5, 10, 15, m[s[8]], m[s[9]]);
+        g(&mut v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
+        g(&mut v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
+        g(&mut v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
+    }
+    core::array::from_fn(|i| h[i] ^ v[i] ^ v[i + 8])
+}
+
+#[inline(always)]
+unsafe fn splat(x: u32) -> Word {
+    unsafe { _mm256_set1_epi32(x as i32) }
+}
+
+#[inline(always)]
+unsafe fn shuf_rot16() -> Word {
+    unsafe {
+        _mm256_setr_epi8(
+            2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11,
+            8, 9, 14, 15, 12, 13,
+        )
+    }
+}
+
+#[inline(always)]
+unsafe fn shuf_rot8() -> Word {
+    unsafe {
+        _mm256_setr_epi8(
+            1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12, 1, 2, 3, 0, 5, 6, 7, 4, 9, 10,
+            11, 8, 13, 14, 15, 12,
+        )
+    }
+}
+
+#[inline(always)]
+unsafe fn mix(v: &mut [Word; 16], [a, b, c, d]: [usize; 4], x: Word, y: Word, r16: Word, r8: Word) {
+    unsafe {
+        v[a] = _mm256_add_epi32(_mm256_add_epi32(v[a], v[b]), x);
+        v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), r16);
+        v[c] = _mm256_add_epi32(v[c], v[d]);
+        let t = _mm256_xor_si256(v[b], v[c]);
+        v[b] = _mm256_or_si256(_mm256_srli_epi32::<12>(t), _mm256_slli_epi32::<20>(t));
+
+        v[a] = _mm256_add_epi32(_mm256_add_epi32(v[a], v[b]), y);
+        v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), r8);
+        v[c] = _mm256_add_epi32(v[c], v[d]);
+        let t = _mm256_xor_si256(v[b], v[c]);
+        v[b] = _mm256_or_si256(_mm256_srli_epi32::<7>(t), _mm256_slli_epi32::<25>(t));
+    }
+}
+
+#[inline(always)]
+unsafe fn round(v: &mut [Word; 16], m: &[Word; 16], s: [usize; 16], r16: Word, r8: Word) {
+    unsafe {
+        mix(v, [0, 4, 8, 12], m[s[0]], m[s[1]], r16, r8);
+        mix(v, [1, 5, 9, 13], m[s[2]], m[s[3]], r16, r8);
+        mix(v, [2, 6, 10, 14], m[s[4]], m[s[5]], r16, r8);
+        mix(v, [3, 7, 11, 15], m[s[6]], m[s[7]], r16, r8);
+        mix(v, [0, 5, 10, 15], m[s[8]], m[s[9]], r16, r8);
+        mix(v, [1, 6, 11, 12], m[s[10]], m[s[11]], r16, r8);
+        mix(v, [2, 7, 8, 13], m[s[12]], m[s[13]], r16, r8);
+        mix(v, [3, 4, 9, 14], m[s[14]], m[s[15]], r16, r8);
+    }
+}
+
+#[inline(always)]
+unsafe fn compress_word(
+    h: &[Word; 8],
+    m: &[Word; 16],
+    bytes: u32,
+    r16: Word,
+    r8: Word,
+    out_word: usize,
+) -> Word {
+    unsafe {
+        let mut v = [
+            h[0],
+            h[1],
+            h[2],
+            h[3],
+            h[4],
+            h[5],
+            h[6],
+            h[7],
+            splat(IV[0]),
+            splat(IV[1]),
+            splat(IV[2]),
+            splat(IV[3]),
+            splat(IV[4] ^ bytes),
+            splat(IV[5]),
+            splat(!IV[6]),
+            splat(IV[7]),
+        ];
+        round(&mut v, m, SIGMA[0], r16, r8);
+        round(&mut v, m, SIGMA[1], r16, r8);
+        round(&mut v, m, SIGMA[2], r16, r8);
+        round(&mut v, m, SIGMA[3], r16, r8);
+        round(&mut v, m, SIGMA[4], r16, r8);
+        round(&mut v, m, SIGMA[5], r16, r8);
+        round(&mut v, m, SIGMA[6], r16, r8);
+        round(&mut v, m, SIGMA[7], r16, r8);
+        round(&mut v, m, SIGMA[8], r16, r8);
+        round(&mut v, m, SIGMA[9], r16, r8);
+        _mm256_xor_si256(h[out_word], _mm256_xor_si256(v[out_word], v[out_word + 8]))
+    }
+}
+
+/// Precomputed first-block state and second-block template for opening work.
+/// Safe to share across threads (`Copy + Send + Sync`).
+#[derive(Clone, Copy)]
+struct OpeningWork {
+    state: [u32; 8],
+    block: [u32; 16],
+}
+
+impl OpeningWork {
+    fn new(digest: &[u8; 32], bits: u32) -> Self {
+        let mut h = IV;
+        h[0] ^= 0x0101_0020;
+        h[6] ^= u32::from_le_bytes(PERSONAL[..4].try_into().unwrap());
+        h[7] ^= u32::from_le_bytes(PERSONAL[4..].try_into().unwrap());
+
+        const PREFIX_LEN: usize = 8 + WORK_DOMAIN.len() + 32 + 4;
+        const { assert!(PREFIX_LEN == 79) };
+        let mut bytes = [0u8; 128];
+        let mut dst = &mut bytes[..];
+        for part in [
+            &(WORK_DOMAIN.len() as u64).to_le_bytes()[..],
+            WORK_DOMAIN.as_bytes(),
+            digest,
+            &bits.to_le_bytes(),
+        ] {
+            let (out, rest) = dst.split_at_mut(part.len());
+            out.copy_from_slice(part);
+            dst = rest;
+        }
+        let words: [u32; 32] = core::array::from_fn(|i| {
+            u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap())
+        });
+        let state = compress_scalar(&h, words[..16].try_into().unwrap(), 64, false);
+        Self {
+            state,
+            block: words[16..].try_into().unwrap(),
+        }
+    }
+
+    /// Search aligned range `[start, end)` (`start % 8 == 0`, `end % 8 == 0`),
+    /// stopping early if `bound` drops below `base`.
+    #[target_feature(enable = "avx2")]
+    unsafe fn search_range(
+        &self,
+        start: u64,
+        end: u64,
+        bits: u32,
+        bound: Option<&AtomicU64>,
+    ) -> Option<u64> {
+        debug_assert!((1..=32).contains(&bits));
+        debug_assert_eq!(start % 8, 0);
+        debug_assert_eq!(end % 8, 0);
+        unsafe {
+            let h: [Word; 8] = self.state.map(|x| splat(x));
+            let mut m: [Word; 16] = self.block.map(|x| splat(x));
+            let base_m3 = m[3];
+            let offsets = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+            let r16 = shuf_rot16();
+            let r8 = shuf_rot8();
+            let high_mask = !((1u32 << (32 - bits)) - 1);
+            let mask_vec = splat(high_mask);
+            let zero_vec = _mm256_setzero_si256();
+
+            let mut base = start;
+            let mut iter = 0u32;
+            while base < end {
+                if let Some(best) = bound
+                    && (iter & 63) == 0
+                    && base >= best.load(Ordering::Relaxed)
+                {
+                    return None;
+                }
+                // Nonce starts at byte 15 of block 1; since base % 8 == 0,
+                // (base & 0xff) + 0..7 never carries into byte 1 (m[4]).
+                let nonces_lo = _mm256_add_epi32(splat(base as u32), offsets);
+                m[3] = _mm256_xor_si256(base_m3, _mm256_slli_epi32::<24>(nonces_lo));
+                m[4] = splat((base >> 8) as u32);
+                m[5] = splat((base >> 40) as u32);
+
+                let word1 = compress_word(&h, &m, 87, r16, r8, 1);
+                let eq_zero = _mm256_cmpeq_epi32(_mm256_and_si256(word1, mask_vec), zero_vec);
+                let hit_mask = _mm256_movemask_epi8(eq_zero) as u32;
+                if hit_mask != 0 {
+                    let lane = (hit_mask.trailing_zeros() / 4) as u64;
+                    return Some(base + lane);
+                }
+                match base.checked_add(8) {
+                    Some(next) => base = next,
+                    None => break,
+                }
+                iter = iter.wrapping_add(1);
+            }
+            None
+        }
+    }
+}
+
+pub(crate) fn first_nonce(digest: &[u8; 32], bits: u32, parallel: bool) -> Option<u64> {
+    if !is_x86_feature_detected!("avx2") || !(1..=32).contains(&bits) {
+        return None;
+    }
+    let work = OpeningWork::new(digest, bits);
+    if parallel && bits >= 17 {
+        let threads = crate::multicore::current_num_threads();
+        if threads > 1 {
+            return first_nonce_parallel(&work, bits, threads);
+        }
+    }
+    // SAFETY: `is_x86_feature_detected!("avx2")` checked above.
+    // Search up to `u64::MAX - 7` aligned by 8, then check final 8 nonces if needed.
+    unsafe {
+        if let Some(n) = work.search_range(0, u64::MAX - 7, bits, None) {
+            return Some(n);
+        }
+        // Final aligned group `[u64::MAX - 7 ..= u64::MAX]` (8 nonces)
+        search_final_group(&work, u64::MAX - 7, bits)
+    }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn search_final_group(work: &OpeningWork, base: u64, bits: u32) -> Option<u64> {
+    unsafe {
+        let h: [Word; 8] = work.state.map(|x| splat(x));
+        let mut m: [Word; 16] = work.block.map(|x| splat(x));
+        let offsets = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        let nonces_lo = _mm256_add_epi32(splat(base as u32), offsets);
+        m[3] = _mm256_xor_si256(m[3], _mm256_slli_epi32::<24>(nonces_lo));
+        m[4] = splat((base >> 8) as u32);
+        m[5] = splat((base >> 40) as u32);
+        let word1 = compress_word(&h, &m, 87, shuf_rot16(), shuf_rot8(), 1);
+        let high_mask = !((1u32 << (32 - bits)) - 1);
+        let eq_zero = _mm256_cmpeq_epi32(
+            _mm256_and_si256(word1, splat(high_mask)),
+            _mm256_setzero_si256(),
+        );
+        let hit_mask = _mm256_movemask_epi8(eq_zero) as u32;
+        if hit_mask != 0 {
+            let lane = (hit_mask.trailing_zeros() / 4) as u64;
+            return Some(base + lane);
+        }
+        None
+    }
+}
+
+/// Deterministic multicore search over fixed-size aligned windows: always
+/// returns the exact smallest valid nonce across all threads.
+fn first_nonce_parallel(work: &OpeningWork, bits: u32, threads: usize) -> Option<u64> {
+    // 4,096 nonces = 512 AVX2 batches (~12-18 us/chunk): coarse enough to hide
+    // Rayon dispatch, fine enough to prevent tail overshoot.
+    const CHUNK: u64 = 4_096;
+    let chunks_per_window = (threads as u64).max(2) * 2;
+    let window_size = chunks_per_window * CHUNK;
+    let mut win_start = 0u64;
+
+    loop {
+        let best = AtomicU64::new(u64::MAX);
+        let remaining = (u64::MAX - 7).saturating_sub(win_start);
+        if remaining == 0 {
+            // SAFETY: caller verified AVX2.
+            return unsafe { search_final_group(work, u64::MAX - 7, bits) };
+        }
+        let this_window = remaining.min(window_size);
+        let num_chunks = this_window.div_ceil(CHUNK);
+
+        (0..num_chunks).into_par_iter().for_each(|c| {
+            let start = win_start + c * CHUNK;
+            if start >= best.load(Ordering::Relaxed) {
+                return;
+            }
+            let end = (start + CHUNK).min(win_start + this_window);
+            // SAFETY: caller verified AVX2.
+            if let Some(found) = unsafe { work.search_range(start, end, bits, Some(&best)) } {
+                best.fetch_min(found, Ordering::Relaxed);
+            }
+        });
+
+        let found = best.load(Ordering::Relaxed);
+        if found != u64::MAX {
+            return Some(found);
+        }
+        win_start += this_window;
+    }
+}
+
+/// The first nonce for the sumcheck work of `proof::reductions::sumcheck::grind`,
+/// whose leading zeros are counted in word 0.
+pub(crate) fn first_sumcheck_nonce(seed: &[u8; 32], bits: u32) -> Option<u64> {
+    if !is_x86_feature_detected!("avx2") || !(1..=32).contains(&bits) {
+        return None;
+    }
+    const PREFIX_LEN: usize = 8 + SUMCHECK_WORK_DOMAIN.len() + 32;
+    const { assert!(PREFIX_LEN == 72) };
+
+    let mut h = IV;
+    h[0] ^= 0x0101_0020;
+    h[6] ^= u32::from_le_bytes(PERSONAL[..4].try_into().unwrap());
+    h[7] ^= u32::from_le_bytes(PERSONAL[4..].try_into().unwrap());
+
+    let mut bytes = [0u8; 128];
+    let mut dst = &mut bytes[..];
+    for part in [
+        &(SUMCHECK_WORK_DOMAIN.len() as u64).to_le_bytes()[..],
+        SUMCHECK_WORK_DOMAIN.as_bytes(),
+        seed,
+    ] {
+        let (out, rest) = dst.split_at_mut(part.len());
+        out.copy_from_slice(part);
+        dst = rest;
+    }
+    let words: [u32; 32] =
+        core::array::from_fn(|i| u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap()));
+    let state = compress_scalar(&h, words[..16].try_into().unwrap(), 64, false);
+    let block: [u32; 16] = words[16..].try_into().unwrap();
+    // SAFETY: `is_x86_feature_detected!("avx2")` checked above.
+    unsafe { search_sumcheck_avx2(&state, &block, bits) }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn search_sumcheck_avx2(state: &[u32; 8], block: &[u32; 16], bits: u32) -> Option<u64> {
+    unsafe {
+        let h: [Word; 8] = state.map(|x| splat(x));
+        let mut m: [Word; 16] = block.map(|x| splat(x));
+        let offsets = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        let r16 = shuf_rot16();
+        let r8 = shuf_rot8();
+        let high_mask = !((1u32 << (32 - bits)) - 1);
+        let mask_vec = splat(high_mask);
+        let zero_vec = _mm256_setzero_si256();
+
+        let mut base = 0u64;
+        loop {
+            // Prefix is 72 bytes (64 + 8), so the 8-byte LE nonce occupies
+            // m[2] (low 32 bits) and m[3] (high 32 bits) cleanly aligned!
+            // Because base % 8 == 0, (base as u32) + 0..7 never carries into m[3].
+            m[2] = _mm256_add_epi32(splat(base as u32), offsets);
+            m[3] = splat((base >> 32) as u32);
+
+            let word0 = compress_word(&h, &m, 80, r16, r8, 0);
+            let eq_zero = _mm256_cmpeq_epi32(_mm256_and_si256(word0, mask_vec), zero_vec);
+            let hit_mask = _mm256_movemask_epi8(eq_zero) as u32;
+            if hit_mask != 0 {
+                let lane = (hit_mask.trailing_zeros() / 4) as u64;
+                return Some(base + lane);
+            }
+            base = base.checked_add(8)?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Blake2sTranscript;
+    use super::*;
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn batch_full(work: &OpeningWork, base: u64) -> [[u32; 8]; 8] {
+        unsafe {
+            let h: [Word; 8] = work.state.map(|x| splat(x));
+            let mut m: [Word; 16] = work.block.map(|x| splat(x));
+            let offsets = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+            let nonces_lo = _mm256_add_epi32(splat(base as u32), offsets);
+            m[3] = _mm256_xor_si256(m[3], _mm256_slli_epi32::<24>(nonces_lo));
+            m[4] = splat((base >> 8) as u32);
+            m[5] = splat((base >> 40) as u32);
+            let r16 = shuf_rot16();
+            let r8 = shuf_rot8();
+            let mut v = [
+                h[0],
+                h[1],
+                h[2],
+                h[3],
+                h[4],
+                h[5],
+                h[6],
+                h[7],
+                splat(IV[0]),
+                splat(IV[1]),
+                splat(IV[2]),
+                splat(IV[3]),
+                splat(IV[4] ^ 87),
+                splat(IV[5]),
+                splat(!IV[6]),
+                splat(IV[7]),
+            ];
+            for &sigma in &SIGMA {
+                round(&mut v, &m, sigma, r16, r8);
+            }
+            core::array::from_fn(|w| {
+                let vec = _mm256_xor_si256(h[w], _mm256_xor_si256(v[w], v[w + 8]));
+                let mut lanes = [0u32; 8];
+                core::arch::x86_64::_mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, vec);
+                lanes
+            })
+        }
+    }
+
+    #[test]
+    fn all_eight_avx2_lanes_match_library_across_nonce_carries() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        for bits in [12, 13, 17, 18, 32] {
+            let digest = core::array::from_fn(|i| i as u8);
+            let seed = Blake2sTranscript::work_seed(&digest, bits);
+            let work = OpeningWork::new(&digest, bits);
+            for base in [
+                0,
+                8,
+                248,
+                256,
+                (1u64 << 32) - 8,
+                1u64 << 32,
+                (1u64 << 40) - 8,
+                1u64 << 40,
+                u64::MAX - 7,
+            ] {
+                let hashes = unsafe { batch_full(&work, base) };
+                #[allow(clippy::needless_range_loop)]
+                for lane in 0..8 {
+                    let nonce = base + lane as u64;
+                    let expected = seed.clone().update(&nonce.to_le_bytes()).finalize();
+                    let actual: [[u8; 4]; 8] =
+                        core::array::from_fn(|w| hashes[w][lane].to_le_bytes());
+                    assert_eq!(
+                        actual.as_flattened(),
+                        expected.as_bytes(),
+                        "nonce {nonce}, bits {bits}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_and_parallel_search_return_exact_first_valid_nonce() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        for (digest, bits) in [
+            ([0u8; 32], 12),
+            ([0xff; 32], 13),
+            ([42; 32], 16),
+            ([7; 32], 17),
+            ([99; 32], 18),
+        ] {
+            let seed = Blake2sTranscript::work_seed(&digest, bits);
+            let expected = (0..=u64::MAX).find(|&n| Blake2sTranscript::valid_work(&seed, n, bits));
+            assert_eq!(
+                first_nonce(&digest, bits, false),
+                expected,
+                "serial avx2 bits={bits}"
+            );
+            assert_eq!(
+                first_nonce(&digest, bits, true),
+                expected,
+                "parallel avx2 bits={bits}"
+            );
+        }
+    }
+
+    #[test]
+    fn sumcheck_avx2_matches_scalar_first_nonce() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        for seed in [
+            [0u8; 32],
+            [0x5a; 32],
+            core::array::from_fn(|i| (i * 17) as u8),
+        ] {
+            let mut work = crate::suite::domain(SUMCHECK_WORK_DOMAIN);
+            work.update(&seed);
+            let expected = (0u64..).find(|&n| {
+                let d = work.clone().update(&n.to_le_bytes()).finalize();
+                u32::from_le_bytes(d.as_bytes()[..4].try_into().unwrap()).leading_zeros() >= 10
+            });
+            assert_eq!(first_sumcheck_nonce(&seed, 10), expected);
+        }
+    }
+}

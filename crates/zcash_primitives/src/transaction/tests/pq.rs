@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 // The property tests keep their slow fixtures in `std` statics.
 #[cfg(feature = "std")]
 mod properties;
+mod shared;
 
 use crate::transaction::{
     TransactionData,
@@ -517,7 +518,7 @@ fn authorized(tx: &Fixture) -> crate::transaction::Transaction {
 
     let bundle = tx.transparent_bundle().unwrap();
     TransactionData::<AuthorizedTransaction>::from_parts_v7_with_pq(
-        tx.consensus_branch_id(),
+        tx.transaction_branch(),
         tx.lock_time(),
         tx.expiry_height(),
         Some(Bundle {
@@ -769,4 +770,47 @@ fn output_spends_retain_absolute_locktime() {
             script::Error::Interpreter(_, InterpreterError::UnsatisfiedLockTime)
         )))
     ));
+}
+
+#[test]
+fn pq_signatures_commit_to_the_wallet_replay_domain() {
+    use crate::transaction::Transaction;
+    use crate::transaction::TransactionBranch;
+    let raw = 0x01020304;
+    let future = TransactionBranch::compatible_nu8(raw).unwrap();
+    assert!(BranchId::try_from(raw).is_err());
+    assert!(TransactionBranch::compatible_nu8(BranchId::Nu8.into()).is_none());
+    let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+    let body = program(&key.public_key());
+    let mut tx = transaction(&body);
+    tx.branch = future;
+    let input = signed_input(&key, &tx, &body, CONTEXT);
+    install_input(&mut tx, &input);
+    let mut wire = Vec::new();
+    authorized(&tx).write(&mut wire).unwrap();
+    assert!(Transaction::read(&wire[..], BranchId::Nu8).is_err());
+    assert!(
+        Transaction::read_for_branch(
+            &wire[..],
+            TransactionBranch::compatible_nu8(raw + 1).unwrap()
+        )
+        .is_err()
+    );
+    let parsed = Transaction::read_for_branch(&wire[..], future).unwrap();
+    assert_eq!(parsed.transaction_branch(), future);
+    assert_eq!(parsed.consensus_branch_id(), BranchId::Nu8);
+    let previous = parsed.paired_with_prevouts(&pq_previous_outputs(&tx));
+    assert_eq!(
+        parsed.prepare_pq_inputs(&[], &previous).unwrap().verify(0),
+        Ok(())
+    );
+    tx.branch = BranchId::Nu8.into();
+    let old = authorized(&tx);
+    assert_ne!(parsed.txid(), old.txid());
+    assert!(
+        old.prepare_pq_inputs(&[], &previous)
+            .unwrap()
+            .verify(0)
+            .is_err()
+    );
 }

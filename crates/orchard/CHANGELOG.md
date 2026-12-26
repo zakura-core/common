@@ -10,7 +10,167 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
-## [7.0.0-alpha.3] - 2026-12-06
+## [8.0.0-alpha.6] - 2026-12-25
+
+### Added
+
+- Added `circuit::{JoinSplitRecoveryKey, JoinSplitRecoveryWitness,
+  JoinSplitRecoveryInput, JoinSplitRecoveryStatement, JoinSplitRecoveryProof,
+  JoinSplitRecoveryWitnessError}` behind the `recovery-circuit` feature. A
+  wallet uses them to build and prove the experimental IronwoodJoinSplit
+  recovery statement for 2×2 or 5×5 JoinSplits from its spending key, notes
+  and Merkle paths. A validator verifies the proof from its public statement
+  and the transaction digest
+  ([#1042](https://github.com/zakura-core/common/pull/1042)).
+- Added `circuit::RecoveryPath::{new, root}` and `circuit::MissingLeftSibling`
+  behind the `recovery-circuit` feature, so that a wallet can build a path from
+  its siblings without the whole tree
+  ([#1042](https://github.com/zakura-core/common/pull/1042)).
+
+### Changed
+
+- `JoinSplitKey<2>` is built over 8,192 rows instead of 65,536, which takes
+  less memory. Its key digest changes, so provers and verifiers need the same
+  version, and 2×2 payment proofs from earlier versions no longer verify
+  ([#1068](https://github.com/zakura-core/common/pull/1068)).
+
+### Fixed
+
+- Restored construction of the experimental payment and key switch validity
+  keys, which failed in 8.0.0-alpha.5. The pinned digests now match the
+  circuits after the recovery tree hash changed
+  ([#1055](https://github.com/zakura-core/common/pull/1055))
+
+## [8.0.0-alpha.5] - 2026-12-25
+
+### Added
+
+- Added `circuit::JoinSplitKey` and `circuit::JoinSplitVerifier` behind the
+  `recovery-circuit` feature. They prove and verify the experimental IronwoodJoinSplit
+  payment ZKP for 2 or 5 notes at addresses that commit to a Bonsai Lite key.
+  `circuit::BonsaiAuthorization`, that key and its signature, authorizes a payment and
+  stays private. The hash that ties an address to the key and the transcript domain are
+  placeholders until they are assigned
+  ([#1000](https://github.com/zakura-core/common/pull/1000)).
+- Added `hardware_wallet::bonsai_viewing_key`, which gives the viewing key of a wallet's
+  addresses that commit to a Bonsai key
+  ([#1000](https://github.com/zakura-core/common/pull/1000)).
+- Added `circuit::OrchardRecoveryBenchmarkFixture` and
+  `circuit::SaplingRecoveryBenchmarkFixture` behind `recovery-circuit`.
+  They model spending notes from closed pools without creating Ironwood
+  notes ([#1008](https://github.com/zakura-core/common/pull/1008),
+  [#1013](https://github.com/zakura-core/common/pull/1013),
+  [#1043](https://github.com/zakura-core/common/pull/1043)).
+- Added `circuit::{KeySwitchAuthKey, KeySwitchAuthProof}` behind the
+  `recovery-circuit` feature. They prove and verify the experimental key
+  switch authorization ZKP that a hardware wallet makes: knowledge of a
+  spending key whose full viewing key, with 36 caller-chosen bytes, opens a
+  64-byte commitment, bound to a 32-byte message. A proof is about 60 KB
+  ([#958](https://github.com/zakura-core/common/pull/958)).
+- Added the `hardware-wallet` feature and its `hardware_wallet` module, which
+  needs no prover and builds without `std`: `KeyCommitment`,
+  `KeyCommitmentExtra` and `KeyCommitmentTrapdoor` (also re-exported from
+  `circuit`), `TrapdoorSecret`, the secret a device shares with its phone,
+  which derives each trapdoor from the committed bytes, `DeviceSecrets`, which
+  derives a device's Bonsai secrets and that secret from its spending key, and
+  `BonsaiProfile` with `BONSAI_V2`, whose public key the commitment binds.
+  `KeyCommitmentTrapdoor`, `TrapdoorSecret` and `DeviceSecrets` overwrite their
+  secrets when dropped. The domain bytes, the transcript domain and the payment
+  signing context are placeholders until they are assigned
+  ([#958](https://github.com/zakura-core/common/pull/958)).
+- Added the `test-device-key` feature, which the key switch authorization tests
+  need to write the device prover's data again
+  ([#958](https://github.com/zakura-core/common/pull/958)).
+- Added the `key-switch-device` feature and its `hardware_wallet::device`
+  module, which builds without `std`: the key switch authorization prover a
+  hardware wallet runs. `KeySwitchDeviceKey::decode` reads the statement's
+  low-memory key, which `device::KEY` and `device::FRAMES` ship, and rejects
+  any bytes but `device::KEY`'s by a pinned digest. `synthesize` builds the
+  witness from the spending key, and `synthesize_for_key_switch` builds a key
+  switch's, deriving the committed `extra` and its trapdoor from the
+  transaction's first nullifier. `KeySwitchWitness::prove` proves it with
+  Hinoki's low-memory prover. The proof's only randomness comes from the
+  `device::Device` it is given, which lends that and cache memory. The prover
+  reads the schedule frames from `device::FRAMES` itself, and
+  `KeySwitchAuthKey::verify` checks the proof. The witness overwrites its copy
+  of the BLAKE2b input bits, which hold the spending key, when it is dropped.
+  `device::KEY` (267,330 bytes) and `device::FRAMES` (170,273 bytes) are
+  read-only data that only this module reads
+  ([#960](https://github.com/zakura-core/common/pull/960)).
+- Added `circuit::KeySwitchValidityKey` behind the `recovery-circuit` feature. It
+  proves and verifies the experimental key switch validity ZKP that a wallet makes
+  from viewing keys: an IronwoodJoinSplit of 10 inputs and 2 outputs whose keys open
+  a public `KeyCommitment`. `KeySwitchValidityKey::verify` checks any number of them
+  against one key switch authorization ZKP. The transcript domain is a placeholder
+  until it is assigned ([#979](https://github.com/zakura-core/common/pull/979)).
+- Added `circuit::{JoinSplitWitness, JoinSplitInstance}`, which build a JoinSplit and
+  hold its public values, and `circuit::{RecoveryTree, LegacyLeaf, RecoveryPath,
+  RecoveryAnchor}`, the rehashed note commitment tree that it spends from, behind the
+  `recovery-circuit` feature ([#979](https://github.com/zakura-core/common/pull/979)).
+- Added `hardware_wallet::KeyCommitmentExtra::for_key_switch`, which gives each key
+  switch its own `KeyCommitment` from the transaction's first nullifier, and
+  `hardware_wallet::{KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS}`
+  ([#979](https://github.com/zakura-core/common/pull/979)).
+- Added `hardware_wallet::JoinSplitNotes` behind the `hardware-wallet` feature. It
+  rebuilds the nullifiers, commitments and value balance of an IronwoodJoinSplit
+  from its notes, without `std` or a prover, so a hardware wallet can check what it
+  approves ([#997](https://github.com/zakura-core/common/pull/997)).
+
+### Changed
+
+- Each Ironwood variant 2 Action now carries exactly 1,600 bytes. Builders
+  accept checked payloads without a separate length argument
+  ([#1005](https://github.com/zakura-core/common/pull/1005)).
+- Changed experimental recovery trees to BLAKE2s-256. Ironwood, Orchard and
+  Sapling each use a distinct pool tag. The salt encodes the layer and
+  leftmost leaf position. Nodes with no right child hash only the left child.
+  The final public limb of the Ironwood anchor now holds 64 bits.
+  Regenerate recovery trees, keys and proofs
+  ([#983](https://github.com/zakura-core/common/pull/983),
+  [#1023](https://github.com/zakura-core/common/pull/1023),
+  [#1024](https://github.com/zakura-core/common/pull/1024),
+  [#1047](https://github.com/zakura-core/common/pull/1047)).
+- Reduced the cost of Ironwood recovery by sharing hash rounds and saving
+  two active words per input. The experimental keys also reflect the new
+  Hinoki transcript and commitments ([#981](https://github.com/zakura-core/common/pull/981),
+  [#982](https://github.com/zakura-core/common/pull/982),
+  [#993](https://github.com/zakura-core/common/pull/993),
+  [#1049](https://github.com/zakura-core/common/pull/1049)).
+- `circuit::RecoveryBenchmarkFixture` takes the number of notes as a const
+  parameter, behind the `recovery-circuit` feature. It proves the experimental
+  IronwoodJoinSplit statement with 2 or 5 inputs and as many outputs
+  ([#978](https://github.com/zakura-core/common/pull/978)).
+- `hardware_wallet::JoinSplitNotes` takes a second size, so that a JoinSplit can have
+  fewer outputs than inputs ([#979](https://github.com/zakura-core/common/pull/979)).
+
+## [8.0.0-alpha.4] - 2026-12-23
+
+### Added
+
+- Added the `recovery-circuit` feature, which gates an experimental model of
+  the ZIP 2005 recovery circuit, the IronwoodJoinSplit statement, proved with
+  the Hinoki backend. It also adds `circuit::RecoveryBenchmarkFixture` for
+  the benchmark of that prover
+  ([#952](https://github.com/zakura-core/common/pull/952)).
+
+- Added the `test-rigidity` feature for the Recovery witness-replacement
+  tests. Run them with `recovery-circuit,test-rigidity`
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+
+## [8.0.0-alpha.3] - 2026-12-21
+
+### Added
+
+- Added `OpaquePayloads` to encode one equal-length payload per Ironwood
+  Action and compute the variant 2 effects digest, including a hash per
+  Action for empty payloads ([#943](https://github.com/zakura-core/common/pull/943)).
+- Added reading and preserving Ironwood opaque payloads on bundles
+  ([#945](https://github.com/zakura-core/common/pull/945)).
+- The Ironwood builder keeps each opaque payload with its output when it
+  shuffles actions and adds padding. Wallets can generate a fresh payload in
+  their own format for each padding action ([#947](https://github.com/zakura-core/common/pull/947)).
+
+## [7.0.0] - 2026-12-14
 
 ### Changed
 

@@ -4,16 +4,39 @@ Common releases use `.github/workflows/publish-crates.yml`, following
 [Zakura's workflow](https://raw.githubusercontent.com/zakura-core/zakura/main/.github/workflows/publish-crates.yml)
 and [wallet-libraries' protected release](https://github.com/zakura-core/wallet-libraries/pull/183).
 Only a manual dispatch from `main` in `zakura-core/common` is allowed. Every
-checkout uses the dispatch commit, even if main advances while approval is pending.
+checkout uses the dispatch commit, even if main advances during verification.
 There is one repository-wide release concurrency group; active releases are never
 cancelled by a later dispatch. No versions are bumped and no tags are created.
 
+Anyone with write access can run `verify`. Only `p0mvn`, `ebfull`, `czarcas7ic`
+and `ValarDragon` can start or rerun a publication. The workflow checks both
+the original dispatcher and the person starting the current attempt, including
+when someone reruns just the upload job.
+
 ## One-time setup
+
+Before removing the environment reviewer, a repository administrator must:
+
+1. Merge the workflow and `.github/CODEOWNERS` changes with the existing
+   environment approval still enabled.
+2. In the `main` ruleset, require review from code owners and dismiss stale
+   approvals when changes are pushed. Keep the general approval count at zero.
+   Confirm a change to a protected path requires another release maintainer's
+   approval and an unrelated change can still merge without one.
+3. Check pending deployments and publication runs from the last 30 days.
+   GitHub reruns use the original commit. Keep the reviewer until any old
+   publication that could still upload versions has completed or is no longer
+   eligible for a rerun.
+4. Under **Settings → Environments → crates-io**, clear **Required reviewers**.
+   Confirm the restrictions below and run `verify` from `main`.
+
+Keep the publisher list in `.github/scripts/release_environment.py` and the
+owners of the workflow, both release scripts and `.github/CODEOWNERS` in sync.
+When removing access, account for reruns that still use the old list.
 
 A repository administrator must configure the `crates-io` GitHub Environment:
 
-- Required reviewer: `ebfull` (Sean).
-- Allow Sean to approve his own dispatch (`prevent_self_review: false`).
+- No required reviewers.
 - Disable administrator bypass (`can_admins_bypass: false`).
 - Custom deployment branch policy: only the branch `main`; no tag policies.
 
@@ -25,8 +48,7 @@ For a new environment, an administrator can run:
 gh api --method PUT repos/zakura-core/common/environments/crates-io --input - <<'JSON'
 {
   "wait_timer": 0,
-  "prevent_self_review": false,
-  "reviewers": [{"type": "User", "id": 3794471}],
+  "reviewers": [],
   "can_admins_bypass": false,
   "deployment_branch_policy": {
     "protected_branches": false,
@@ -91,6 +113,7 @@ selection is listed below; this list is documentation, not the workflow's input.
 - `zakura-zip321`
 - `zakura-bellman`
 - `zakura-jubjub`
+- `zakura-hinoki`
 - `zakura-halo2-gadgets`
 - `zakura-reddsa`
 - `zakura-orchard-legacy`
@@ -102,10 +125,12 @@ selection is listed below; this list is documentation, not the workflow's input.
 - `zakura-primitives`
 - `zakura-proofs`
 
-Cargo metadata currently selects all 33 workspace members. Sensei, Udon, Bento,
-and their implementation crates retain independent versions (Udon is `0.2.0`,
-the rest `0.1.0`), as does Zcash Script (`0.0.1`), separate from the coordinated
-Common release.
+Cargo metadata selects all 34 workspace members. Hinoki, Sensei, Udon,
+Bento, their implementation crates and Zcash Script keep independent versions
+outside the coordinated Common release. Hinoki must be available before
+Halo 2 Gadgets and Orchard can be published, even when their experimental
+features are disabled.
+
 New members and publishing policy changes are discovered automatically. Local
 dependencies must also allow crates.io publication; optional, target-specific,
 build, and development edges all participate in the dependency order. A cycle
@@ -114,8 +139,7 @@ checks version requirements.
 
 ## Verify after merge
 
-After the workflow merges and the exact main commit's `CI` workflow and
-`test success` aggregate job both pass, dispatch:
+To verify the package versions at the current `main` commit, dispatch:
 
 ```sh
 gh workflow run publish-crates.yml --repo zakura-core/common --ref main -f mode=verify
@@ -131,17 +155,17 @@ uses Cargo's default package features; broader feature tests remain in CI. The
 receipt records the commit, Git tree, ordered names, versions, manifests,
 dependencies, registry status, and whether verification succeeded.
 
-Only then does the OIDC smoke job request environment approval. Sean must approve
-it. That job exchanges a short-lived token and revokes it in the authentication
-action's post step, without exposing it to repository code or uploading a crate.
+After verification, the OIDC smoke job exchanges a short-lived token and revokes
+it in the authentication action's post step, without exposing it to repository
+code or uploading a crate.
 The action is pinned to the same reviewed commit as Zakura. A successful smoke
 exchange proves authentication works; it does not prove that every selected
 crate has been configured, so owners must read back each publisher separately.
 
-## Publish only with separate authorization
+## Publish as a release maintainer
 
-An explicitly authorized publication uses `mode=publish`. It repeats verification
-and environment approval. Before token exchange, a fresh checkout validates the
+An explicitly authorized publication uses `mode=publish`. It repeats verification.
+Before token exchange, a fresh checkout rechecks authorization and validates the
 receipt against the same clean commit and ordered versions. The upload step
 validates again, uses locked dependencies and `--no-verify`, and skips already
 available versions. Only this step receives the temporary registry token.
@@ -150,7 +174,7 @@ stops and requires verification again; it cannot silently switch a dependency
 from verified local code to newly available registry code. This check runs for
 every selected version before any upload and again immediately before each
 version is uploaded or skipped.
-Toolchain installation, compilation, and environment waiting happen beforehand.
+Toolchain installation and compilation happen beforehand.
 The authentication action revokes the token when the job finishes.
 
 Each newly uploaded version must appear in both the crates.io API and sparse
@@ -180,7 +204,7 @@ owner investigation. Existing versions cannot be overwritten. A yanked version
 requires preparing a new manifest version through normal review.
 
 A verification failure requires a code or packaging fix before a new dispatch.
-An expired/revoked token requires a fresh run with Sean's approval. Do not fall
+An expired or revoked token requires a fresh run by a release maintainer. Do not fall
 back to a permanent publishing token. GitHub artifacts and step summaries are
 retained on failures; no cancellation of an active release is automatic.
 

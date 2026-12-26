@@ -19,6 +19,11 @@ use crate::{
         commitment::{Blind, Params},
     },
 };
+/// Copy cycles after synthesis, without the scratch space used to merge them.
+#[cfg(feature = "unstable-hinoki")]
+#[derive(Debug)]
+pub(crate) struct Mapping(pub(crate) Vec<Vec<(usize, usize)>>);
+
 #[derive(Debug)]
 pub(crate) struct Assembly {
     columns: Vec<Column<Any>>,
@@ -103,6 +108,11 @@ impl Assembly {
         self.mapping[right_column][right_row] = tmp;
 
         Ok(())
+    }
+
+    #[cfg(feature = "unstable-hinoki")]
+    pub(crate) fn into_mapping(self) -> Mapping {
+        Mapping(self.mapping)
     }
 
     pub(crate) fn build_vk<C: CurveAffine>(

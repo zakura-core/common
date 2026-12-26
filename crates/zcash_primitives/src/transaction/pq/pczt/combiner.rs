@@ -1,24 +1,37 @@
-use alloc::collections::BTreeMap;
+use alloc::{collections::BTreeMap, vec::Vec};
 
-use super::{Bundle, Input, Output};
+use super::{Bundle, Input, Output, SHARED_AUTHORIZATION_KEY, parse};
 
 impl Bundle {
     /// Merges another PCZT's PQ section into this one. This is used by the Combiner role.
     ///
-    /// Both sections must have the same inputs and outputs: the same coins, bodies and
+    /// Both sections must have the same inputs and outputs: the same coins and effective
     /// sequence numbers, in the same order. Every PQ signature digest commits to all of
     /// them, so a section cannot gain an input or output once any input is signed.
     /// An omitted sequence number is the final one, so it matches an explicit
     /// `0xffffffff` and no other value.
-    /// Each optional field is taken from whichever section sets it, such as the signature
-    /// of an input that only one signer could sign.
+    /// Both required lock-time fields must match, including their presence.
+    /// Each optional field (`input_script`, `body`, `user_address`) is taken from whichever section sets it, and
+    /// map fields (`partial_signatures`, `key_origins`, `proprietary`) merge by key union.
     ///
-    /// Returns `None` if the sections differ in their inputs or outputs, or if both set a
-    /// field to different values. Two valid signatures with different bytes conflict:
-    /// Bonsai signing is deterministic, but a signer may pick another valid randomizer.
-    /// For the same reason, a merged input's `scriptSig` conflicts with its signature
-    /// unless the Spend Finalizer would write that `scriptSig` from that signature.
+    /// Returns `None` if the sections differ in their inputs or outputs, if both set a
+    /// field or map entry to different values, or if merging an absent `body` with a
+    /// present one reveals a key or `input_script` conflict. Two valid
+    /// signatures with different bytes conflict: Bonsai signing is deterministic, but a
+    /// signer may pick another valid randomizer.
+    ///
+    /// The shared authorization marker ([`SHARED_AUTHORIZATION_KEY`]) is compared rather
+    /// than merged: this returns `None` if either section, or the merged one, breaks a
+    /// condition of shared authorization that the section decides (inputs that disagree
+    /// on the marker, or a shared section with a signature or a non-empty script on an
+    /// input after the first), or if one section's inputs share one authorization and
+    /// the other's do not.
+    ///
+    /// [`SHARED_AUTHORIZATION_KEY`]: super::SHARED_AUTHORIZATION_KEY
     pub fn merge(mut self, other: Self) -> Option<Self> {
+        if self.check_shared_section().is_err() || other.check_shared_section().is_err() {
+            return None;
+        }
         // Destructure `other` to ensure we handle everything.
         let Self { inputs, outputs } = other;
         if self.inputs.len() != inputs.len() || self.outputs.len() != outputs.len() {
@@ -38,30 +51,59 @@ impl Bundle {
                 prevout_txid,
                 prevout_index,
                 sequence,
+                required_time_lock_time,
+                required_height_lock_time,
+                input_script,
                 coin,
                 body,
-                key_origin,
-                signature,
-                script_sig,
+                partial_signatures,
+                key_origins,
                 proprietary,
             } = rhs;
 
+            // Proprietary maps merge by key union, which would let a marked input absorb an
+            // unmarked one, so the marker is compared on its own.
             if lhs.prevout_txid != prevout_txid
                 || lhs.prevout_index != prevout_index
                 || lhs.coin != coin
-                || lhs.body != body
+                || lhs.required_time_lock_time != required_time_lock_time
+                || lhs.required_height_lock_time != required_height_lock_time
+                || lhs.proprietary.get(SHARED_AUTHORIZATION_KEY)
+                    != proprietary.get(SHARED_AUTHORIZATION_KEY)
             {
                 return None;
             }
 
             if !(merge_optional(&mut lhs.sequence, sequence)
-                && merge_optional(&mut lhs.key_origin, key_origin)
-                && merge_optional(&mut lhs.signature, signature)
-                && merge_optional(&mut lhs.script_sig, script_sig)
-                && merge_map(&mut lhs.proprietary, proprietary)
-                && lhs.script_sig_agrees_with_signature())
+                && merge_optional(&mut lhs.input_script, input_script)
+                && merge_optional(&mut lhs.body, body)
+                && merge_map(&mut lhs.partial_signatures, partial_signatures)
+                && merge_map(&mut lhs.key_origins, key_origins)
+                && merge_map(&mut lhs.proprietary, proprietary))
             {
                 return None;
+            }
+
+            // If one side supplied `body` while the other had redacted it, ensure the
+            // merged `input_script`, `key_origins`, and `partial_signatures` still agree
+            // with `body`. The empty script of a later input of a shared authorization
+            // agrees with any body.
+            if let Some(body) = lhs.body.as_deref() {
+                if !lhs.input_script_agrees_with(body) {
+                    return None;
+                }
+                if parse::check_body_keys(
+                    lhs.coin.parameters(),
+                    Some(body),
+                    lhs.key_origins
+                        .keys()
+                        .chain(lhs.partial_signatures.keys())
+                        .map(Vec::as_slice),
+                )
+                .is_err()
+                {
+                    return None;
+                }
             }
         }
 
@@ -69,7 +111,9 @@ impl Bundle {
             // Destructure `rhs` to ensure we handle everything.
             let Output {
                 txout,
-                key_origin,
+                body,
+                key_origins,
+                user_address,
                 proprietary,
             } = rhs;
 
@@ -77,11 +121,28 @@ impl Bundle {
                 return None;
             }
 
-            if !(merge_optional(&mut lhs.key_origin, key_origin)
+            if !(merge_optional(&mut lhs.body, body)
+                && merge_map(&mut lhs.key_origins, key_origins)
+                && merge_optional(&mut lhs.user_address, user_address)
                 && merge_map(&mut lhs.proprietary, proprietary))
             {
                 return None;
             }
+
+            if parse::check_body_keys(
+                lhs.txout.parameters(),
+                lhs.body.as_deref(),
+                lhs.key_origins.keys().map(Vec::as_slice),
+            )
+            .is_err()
+            {
+                return None;
+            }
+        }
+
+        // Only the first input of a shared authorization is signed.
+        if self.check_shared_section().is_err() {
+            return None;
         }
 
         Some(self)

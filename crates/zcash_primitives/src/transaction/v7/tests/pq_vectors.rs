@@ -1,5 +1,4 @@
-//! Fixed vectors for post-quantum inputs and outputs in the v7 transparent bundle (ZIP 248
-//! bundle type 0, variant 0).
+//! Fixed vectors for PQ transparent inputs and outputs in the v7 transparent bundle.
 //!
 //! Five v7 transactions. The legacy-only one has a transparent bundle with one legacy input
 //! and two legacy outputs, so its PQ lists are two zero counts. The mixed one adds two PQ
@@ -59,7 +58,7 @@ const LEGACY_TX: &str = concat!(
 const LEGACY_TXID: &str = "ae82679326a1ce37612a76e988b844714605c02204bc70bdbdd645725bfb71f9";
 /// The legacy-only transaction's authorizing data commitment.
 const LEGACY_AUTH_COMMITMENT: &str =
-    "33c94ced49250111183486755a69939f5f54189411efe54780252bccae38d8ef";
+    "df4276f821e13d2ffcf85740200d133d20689c8175f8df1c3d2afddfd9f21351";
 /// The digest that the signature of the legacy-only transaction's legacy input signs. It
 /// has no PQ inputs, so its S.4b is the digest of no coins.
 const LEGACY_SIGHASHES: [&str; 1] =
@@ -80,13 +79,13 @@ const MIXED_TX: &str = concat!(
 const MIXED_TXID: &str = "bf2c40320aa50fbe578818378378c6a59cdc23f5051b77bb119f3d5b08b7227c";
 /// The mixed transaction's authorizing data commitment.
 const MIXED_AUTH_COMMITMENT: &str =
-    "e16e06a5559c5f800ee83904db357cdeddcca2d5eba2bc173a551cd750438f07";
+    "992c2298731149d2fee3aeee28c32ea9ea6f97410e577000014ab3d6b7489ab2";
 /// The mixed transaction's `transparent_effects_digest`.
 const TRANSPARENT_EFFECTS_DIGEST: &str =
     "77763e6e1539dfe6b7fc2aec77fdae5207a84d9cbb5d98e445a822898177dcd2";
 /// The mixed transaction's `transparent_auth_digest`.
 const TRANSPARENT_AUTH_DIGEST: &str =
-    "8210924fcf12cf45eba47ea510900c4fa54f999785a212f664e0d57a66e25677";
+    "03acb666778d612da5fdafc5751c3baee9c9b6431ea6a44b689c66cacc74d8ce";
 /// The digest of the mixed transaction's PQ lists.
 const PQ_EFFECTS_DIGEST: &str = "16caddad59e8b78ace65951d6ba289524c5fe924ea7617f96d7a18f888be5aaf";
 /// The digest of the mixed transaction's PQ inputs' authorization.
@@ -117,7 +116,7 @@ const PQ_ONLY_TX: &str = concat!(
 const PQ_ONLY_TXID: &str = "d765acc70476c25586e2abb1a03674ad656112465515558bb320f6df3996093d";
 /// The PQ-only transaction's authorizing data commitment.
 const PQ_ONLY_AUTH_COMMITMENT: &str =
-    "9939e5e4801f5781d2fbb4151bf867ef97f8a87f31420e5412dc5d00976b43d2";
+    "a31f3d6baf41ab48d649e172bf76070544f4d7b37cb3a2d2f84a62dda03d7304";
 /// The digest that the signatures of each of the PQ-only transaction's PQ inputs sign,
 /// in input order.
 const PQ_ONLY_SIGHASHES: [&str; 2] = [
@@ -613,8 +612,7 @@ fn a_pq_output_with_an_undefined_format_or_scheme_does_not_decode() {
     }
 }
 
-/// The draft ZIP's worked example: 100 ZEC paid to the commitment of its example key's
-/// single-key body encodes as these 42 bytes.
+/// A 100 ZEC output locked to this single-key script commitment encodes as 42 bytes.
 #[test]
 fn the_draft_zip_worked_example_output_encodes_as_specified() {
     let commitment: [u8; 32] =
@@ -733,4 +731,62 @@ fn print_vectors() {
             .ok()
             .unwrap(),
     );
+}
+
+/// PQ parts with outputs but no inputs carry no `sighashInfo` on the wire, so they are
+/// always authorized individually: asking for shared authorization changes nothing, and
+/// the transaction reads back as it was built.
+#[test]
+fn pq_outputs_without_inputs_cannot_select_shared_authorization() {
+    use crate::transaction::{
+        sighash::{SighashError, V7SignatureHashes},
+        v7::PqSighashVariant,
+    };
+
+    let tx = coinbase();
+    let parts = tx
+        .pq_parts()
+        .unwrap()
+        .clone()
+        .with_sighash_variant(PqSighashVariant::Shared);
+    assert_eq!(parts.sighash_variant(), PqSighashVariant::Individual);
+    let verifying = TransactionData::<super::transaction::Verifying>::from_parts_v7_with_pq(
+        tx.consensus_branch_id(),
+        tx.lock_time(),
+        tx.expiry_height(),
+        None,
+        None,
+        None,
+        None,
+        tx.v7_fields().cloned().unwrap(),
+        Some(parts.clone().map_script_sigs(|script| script)),
+    )
+    .unwrap();
+    assert_eq!(
+        V7SignatureHashes::new(&verifying, &[])
+            .unwrap()
+            .shared_pq_signature_hash()
+            .err(),
+        Some(SighashError::NotSharedPqAuthorization)
+    );
+
+    let marked = TransactionData::<crate::transaction::Authorized>::from_parts_v7_with_pq(
+        tx.consensus_branch_id(),
+        tx.lock_time(),
+        tx.expiry_height(),
+        None,
+        None,
+        None,
+        None,
+        tx.v7_fields().cloned().unwrap(),
+        Some(parts),
+    )
+    .unwrap();
+    let marked = marked.freeze().unwrap();
+    assert_eq!(marked.pq_parts(), tx.pq_parts());
+    let mut bytes = Vec::new();
+    marked.write(&mut bytes).unwrap();
+    let read_back = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
+    assert_eq!(read_back.pq_parts(), marked.pq_parts());
+    assert_eq!(read_back.txid(), tx.txid());
 }
