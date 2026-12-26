@@ -1307,7 +1307,11 @@ mod tests {
                         F::from_bits((i as u128 + 1).wrapping_mul(0x9912_ab43_dc67_8fc2_aa52_1829))
                     })
                     .collect();
-                for offset in [0, 3 << log].map(F::from_bits) {
+                // Cover short twiddles near the limb boundary and the
+                // full-width fallback even in the lowest stage.
+                let last_short = u128::from(u64::MAX) & !((1 << log) - 1);
+                let wide = (1 << 127) | (3 << log);
+                for offset in [0, 3 << log, last_short, wide].map(F::from_bits) {
                     let mut actual = input.clone();
                     basis.evaluate_coset(&mut actual, lanes, offset, &twiddles);
                     for (i, row) in actual.chunks_exact(lanes).enumerate() {
