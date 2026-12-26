@@ -76,8 +76,13 @@ fn ceil_log2(x: usize) -> usize {
 }
 
 impl Policy {
-    /// Build the compact masking policy and check that its mask
-    /// budget covers the number of disclosed linear functions.
+    /// Build the compact masking policy and check that its mask budget
+    /// covers the number of disclosed linear functions with a row to spare.
+    ///
+    /// Merkle leaves carry no salt, so a multiproof also publishes the
+    /// hashes of rows that stay closed. The spare row keeps the disclosed
+    /// values from accounting for every pad. Whether the pads hide a closed
+    /// row is part of the open hiding argument.
     pub(crate) fn new(
         packed_log: usize,
         inverse_rate_logs: [usize; 2],
@@ -129,11 +134,18 @@ impl Policy {
         let hidden_pads_per_lane =
             compact_mask::PAD_WORDS - compact_mask::PAD_WORDS.div_ceil(layout.final_lanes);
         if data_words.div_ceil(layout.final_lanes) > hidden_pads_per_lane
-            || policy.view_count() > compact_mask::PAD_WORDS
+            || policy.view_count() + policy.closed_row_reserve() > compact_mask::PAD_WORDS
         {
             return None;
         }
         Some(policy)
+    }
+
+    /// The pads held back from the disclosed linear functions: as many as
+    /// the wider tree's row has words.
+    fn closed_row_reserve(&self) -> usize {
+        let [first, second] = self.levels;
+        1 << first.lanes_log.max(second.lanes_log)
     }
 
     pub(crate) fn packed_words(&self) -> usize {
@@ -169,18 +181,17 @@ impl Policy {
         let fields = self.view_count() - BINDING_SAMPLES;
         let levels = self.levels.len();
         let folds = self.packed_log - self.final_log();
-        let mut fixed = fields * size_of::<F>()
+        let fixed = fields * size_of::<F>()
             + 2 * (folds + levels) * size_of::<u64>()
             + (levels - 1) * size_of::<Hash>();
-        // Each queried row carries a salt. Only the multiproof sibling
-        // count depends on the transcript and is checked exactly in verify.
+        // Only the multiproof sibling count depends on the transcript. It is
+        // checked exactly in verify.
         let mut min = 0;
         let mut max = 0;
         let mut log = self.packed_log;
         for (level, geometry) in self.levels.iter().enumerate() {
             let security = self.security(&self.params(level, log), level);
             let (lo, hi) = commitment::sibling_bounds(security.queries, security.positions);
-            fixed += security.queries * size_of::<Seed>();
             min += lo;
             max += hi;
             log -= geometry.lanes_log;
@@ -461,10 +472,6 @@ fn distinct_queries(positions: usize, agreement: usize, required_bits: usize) ->
         }
     }
     agreement + 1
-}
-
-pub(super) fn commit(params: Code, message: &[F]) -> Option<Oracle> {
-    Some(params.commit_salted(message, random_seed()?))
 }
 
 #[cfg(all(test, feature = "device-key"))]
@@ -999,10 +1006,9 @@ fn prove_or_verify(
         } else {
             let new_params = policy.params(level + 1, log);
             let new_security = policy.security(&new_params, level + 1);
-            let new_oracle = match &witness {
-                Some(state) => Some(commit(new_params, &state.message)?),
-                None => None,
-            };
+            let new_oracle = witness
+                .as_ref()
+                .map(|state| new_params.commit(&state.message));
             let new_root =
                 transcript.framed_bytes(1, || vec![new_oracle.as_ref().unwrap().root()])?[0];
             let pins: Vec<_> = transcript
@@ -1043,13 +1049,9 @@ fn prove_or_verify(
         let siblings = transcript.framed_bytes(hash_count, || {
             witness.as_ref().unwrap().oracle().open(&indices)
         })?;
-        let salts = transcript.framed_bytes(indices.len(), || {
-            witness.as_ref().unwrap().oracle().salts(&indices)
-        })?;
         let leaf_hashes: Vec<_> = opened
             .chunks_exact(width)
-            .zip(&salts)
-            .map(|(row, salt)| commitment::hash_salted_leaf(row, salt))
+            .map(commitment::hash_leaf)
             .collect();
         if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
             return None;
@@ -1275,9 +1277,9 @@ mod tests {
         let first = smaller.security(&smaller.initial_params(), 0);
         let second = smaller.security(&smaller.params(1, 11), 1);
         assert_eq!((first.queries, second.queries), (37, 28));
-        // The opening carries 1,130 fields, 18 nonces, one new root and
-        // 65 salts. The two trees need 15..=434 and 12..=312 siblings.
-        let fixed = 1_130 * 16 + 18 * 8 + size_of::<Hash>() + 65 * 32;
+        // The opening carries 1,130 fields, 18 nonces and one new root. The
+        // two trees need 15..=434 and 12..=312 siblings.
+        let fixed = 1_130 * 16 + 18 * 8 + size_of::<Hash>();
         let min = fixed + (15 + 12) * size_of::<Hash>();
         let max = fixed + (434 + 312) * size_of::<Hash>();
         assert!(smaller.accepts_proof_len(min));
@@ -1299,6 +1301,33 @@ mod tests {
         );
         assert_eq!([10, 9, 8].map(|log| second.fold_samples(log)), [5, 5, 5]);
         assert!(Policy::new(15, [6, 8], 18, 3, 30_000, Some([15, 10])).is_none());
+    }
+
+    #[test]
+    fn mask_budget_holds_a_row_in_reserve() {
+        let headroom = |policy: Policy| compact_mask::PAD_WORDS - policy.view_count();
+        let schedule = |data_words| Policy::new(15, [4, 5], 0, 4, data_words, Some([9, 8]));
+        let accepted = schedule(29_696).unwrap();
+        assert_eq!(accepted.closed_row_reserve(), 16);
+        assert_eq!(headroom(accepted), 35);
+        // One more final-fold block raises both query counts and leaves
+        // three pads, fewer than a row has words. A full domain leaves none.
+        for (data_words, left) in [(29_952, 3), (30_720, 0)] {
+            let disclosing = Policy {
+                data_words,
+                ..accepted
+            };
+            assert_eq!(headroom(disclosing), left);
+            assert!(schedule(data_words).is_none());
+        }
+
+        // The Recovery profile is tightest on a full domain of 2^17 words.
+        // The key switch validity key occupies 114,688 of them.
+        let recovery = |data_words| Policy::new(17, [6, 8], 18, 3, data_words, Some([14, 10]));
+        assert_eq!(headroom(recovery(129_024).unwrap()), 122);
+        assert_eq!(headroom(recovery(114_688).unwrap()), 250);
+        let authorization = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        assert_eq!(headroom(authorization), 866);
     }
 
     #[test]

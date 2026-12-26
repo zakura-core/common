@@ -36,9 +36,6 @@ pub(super) fn expand(state: &State) -> Reader {
 
 // A keyed stream carries no personalization. Its label names the suite, so a
 // new suite version changes `S1` here as well as `PERSONAL`.
-pub(super) fn salts(seed: &[u8; OUTBYTES]) -> Reader {
-    Reader::new(seed, b"Hinoki/S1/row-salts")
-}
 pub(super) fn masks(seed: &[u8; OUTBYTES]) -> Reader {
     Reader::new(seed, b"Hinoki/S1/field-masks")
 }
@@ -99,7 +96,8 @@ impl Reader {
         }
     }
 
-    pub(super) fn set_position(&mut self, position: u64) {
+    #[cfg(test)]
+    fn set_position(&mut self, position: u64) {
         assert!(position <= LIMIT);
         self.position = position;
     }
@@ -171,10 +169,6 @@ mod tests {
         let seed = std::array::from_fn(|i| i as u8);
         for (mut stream, expected) in [
             (
-                salts(&seed),
-                "241d7c6e9bd9871f9914500c9b8aa7e66363f65d5b1e6fac61250c1244972ec41df366a8d65db44db0c3e61b28a8e035cb176927b53047947c8d6911ee4f7350",
-            ),
-            (
                 masks(&seed),
                 "100a7d626e59717ebd0249e39f205ced21585c7fcece889357578a7cc2a7f3d7a7ba181ff9a1f64628f4e48da86a3fc1ddf59167d90bf8175a4d9995b9256a9e",
             ),
@@ -204,8 +198,8 @@ mod tests {
         use alloc::vec;
 
         let seed = [21; OUTBYTES];
-        let mut batched = salts(&seed);
-        let mut scalar = salts(&seed);
+        let mut batched = masks(&seed);
+        let mut scalar = masks(&seed);
         for position in [
             0,
             1,
@@ -271,7 +265,7 @@ mod tests {
 
     #[test]
     fn oversized_batch_fails_before_writing() {
-        let mut reader = salts(&[0; OUTBYTES]);
+        let mut reader = masks(&[0; OUTBYTES]);
         let start = LIMIT - 8 * OUTBYTES as u64;
         reader.set_position(start);
         let mut out = [0xa5; 8 * OUTBYTES + 1];
@@ -285,7 +279,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "BLAKE2Xs stream exhausted")]
     fn cannot_wrap_the_last_block() {
-        let mut stream = salts(&[0; OUTBYTES]);
+        let mut stream = masks(&[0; OUTBYTES]);
         stream.set_position(LIMIT - 1);
         stream.fill(&mut [0]);
         stream.fill(&mut [0]);
