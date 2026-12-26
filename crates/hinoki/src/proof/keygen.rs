@@ -18,11 +18,56 @@ use super::{
     reductions::{fp64_bit_sumcheck, masked_pallas, sumcheck::arity},
 };
 
+/// Arithmetic layout choices for separated binary key generation.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KeygenOptions {
+    pub(crate) preserve_private_advice: bool,
+}
+
+impl KeygenOptions {
+    /// Retain the earlier layout with only linear advice elimination.
+    /// Use this when reproducing a key made without private advice inlining.
+    pub fn without_private_advice_inlining(mut self) -> Self {
+        self.preserve_private_advice = true;
+        self
+    }
+
+    /// Like [`HinokiKey::from_circuit_with_separated_binary`] with explicit layout choices.
+    pub fn compile<C: Circuit<Fp>>(
+        self,
+        k: u32,
+        circuit: &C,
+        domain: &'static [u8],
+        instance_shape: InstanceShape,
+        binary: BinaryCircuit,
+        profile: OpeningProfile<'_>,
+    ) -> Result<HinokiKey, String> {
+        let rows = profile
+            .row_log
+            .and_then(|log| 1usize.checked_shl(log.try_into().ok()?))
+            .ok_or("separated binary layout requires an explicit opening row log")?;
+        let mut cs = ConstraintSystem::default();
+        let config = C::configure(&mut cs);
+        let data = assemble(k, cs, config, circuit).map_err(debug_error)?;
+        let relation =
+            Relation::compile_for_key(&data, instance_shape, binary, Some(self), Some(rows))?;
+        // The relation replaces the assembled circuit, which is a few hundred
+        // megabytes, so free it before the digest and the schedule.
+        drop(data);
+        HinokiKey::from_relation(relation, domain, profile)
+    }
+}
+
 impl HinokiKey {
     /// Compile a compact masked proof with hash-only columns outside the
     /// arithmetic opening. Keep the word additions in the arithmetic prefix
     /// and check hash bindings as bit equalities in the binary opening.
     /// Pass an empty binary circuit for a circuit with only Pallas constraints.
+    ///
+    /// Key generation inlines eligible private advice, limiting rewritten gates
+    /// to degree six and 64 expanded terms. Only factored relations allow new
+    /// nested products. See [`KeygenOptions::without_private_advice_inlining`]
+    /// to reproduce earlier keys and proofs.
     ///
     /// The instance shape fixes the length of every public column. Native Halo 2
     /// pads a short column with zeros, but these transcripts absorb the lengths,
@@ -35,18 +80,7 @@ impl HinokiKey {
         binary: BinaryCircuit,
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
-        let rows = profile
-            .row_log
-            .and_then(|log| 1usize.checked_shl(log.try_into().ok()?))
-            .ok_or("separated binary layout requires an explicit opening row log")?;
-        let mut cs = ConstraintSystem::default();
-        let config = C::configure(&mut cs);
-        let data = assemble(k, cs, config, circuit).map_err(debug_error)?;
-        let relation = Relation::compile_binary(&data, instance_shape, binary, true, Some(rows))?;
-        // The relation replaces the assembled circuit, which is a few hundred
-        // megabytes, so free it before the digest and the schedule.
-        drop(data);
-        Self::from_relation(relation, domain, profile)
+        KeygenOptions::default().compile(k, circuit, domain, instance_shape, binary, profile)
     }
 
     /// Compile a separated binary key directly from a pre-synthesized [`CircuitLayout`],
@@ -63,7 +97,13 @@ impl HinokiKey {
             .and_then(|log| 1usize.checked_shl(log.try_into().ok()?))
             .ok_or("separated binary layout requires an explicit opening row log")?;
         let data = layout.into_assembled();
-        let relation = Relation::compile_binary(&data, instance_shape, binary, true, Some(rows))?;
+        let relation = Relation::compile_for_key(
+            &data,
+            instance_shape,
+            binary,
+            Some(KeygenOptions::default()),
+            Some(rows),
+        )?;
         Self::from_relation(relation, domain, profile)
     }
 
