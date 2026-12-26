@@ -124,7 +124,7 @@ mod tests {
         let rho = Rho::from_bytes(&[1; 32]).unwrap();
         let note = Note::from_parts(
             sender.address(d, Scope::External),
-            NoteValue::from_raw(10000),
+            NoteValue::from_raw(100_000),
             rho,
             RandomSeed::from_bytes([9; 32], &rho).unwrap(),
             NoteVersion::V3,
@@ -146,7 +146,7 @@ mod tests {
             ),
             1 => (
                 sender.address(d, Scope::Internal),
-                NoteValue::from_raw(3200),
+                NoteValue::from_raw(94_000 - u64::from(super::super::minimum_fee(N).unwrap())),
             ),
             _ => (sender.address(d, Scope::Internal), NoteValue::from_raw(0)),
         });
@@ -165,13 +165,13 @@ mod tests {
             consensus_branch_id: 0x3d9f4c21,
             expiry_height: 200,
         };
-        let fee = Zatoshis::const_from_u64(800);
+        let fee = super::super::minimum_fee(N).unwrap();
         assert!(matches!(
             Transaction::prove(
                 &key,
                 wrong_fee_witness,
                 header,
-                Zatoshis::const_from_u64(799),
+                Zatoshis::from_u64(u64::from(fee) - 1).unwrap(),
                 None,
                 [[0; 512]; N],
                 &mut rng,
