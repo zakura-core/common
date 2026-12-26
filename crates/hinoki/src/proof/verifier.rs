@@ -56,8 +56,9 @@ impl HinokiKey {
     #[cfg(feature = "std")]
     /// Release witness generation data after compiling and pinning the key.
     ///
-    /// Aligned plans evaluate every challenge, including a zero product
-    /// mixer. Other layouts retain the gates used by forward evaluation.
+    /// A circuit held as blocks keeps only their compiled plan, which
+    /// evaluates every challenge. Other circuits retain the gates used by
+    /// forward evaluation.
     pub fn into_verifier(mut self) -> HinokiVerifier {
         self.relation.discard_witness_program();
         self.advice_selection =

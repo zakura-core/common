@@ -15,18 +15,6 @@ pub(crate) struct ProjectedSlots<'a> {
 }
 
 impl ProjectedSlots<'_> {
-    #[cfg(feature = "parallel-projection")]
-    pub(crate) fn into_parallel_coefficients(self) -> Vec<F> {
-        assert!(self.shared.is_none());
-        assert!(self.offsets.as_ref().is_some_and(|offsets| {
-            offsets
-                .iter()
-                .zip(&self.plan.blocks)
-                .all(|(&offset, b)| offset == b.slots.start)
-        }));
-        self.buffer
-    }
-
     pub(crate) fn shared_value(
         &self,
         rows: &[F],
@@ -36,6 +24,14 @@ impl ProjectedSlots<'_> {
         self.shared
             .as_ref()
             .map_or(F::ZERO, |s| s.evaluate(self.plan, rows, columns, address))
+    }
+
+    /// Add the weights that [`Self::ordered`] leaves out to the packed
+    /// `columns`, where `address` counts from the first of them.
+    pub(crate) fn write_shared(&self, columns: &mut [Vec<F>], address: impl Fn(usize) -> usize) {
+        if let Some(shared) = &self.shared {
+            shared.write(self.plan, columns, address);
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -844,6 +840,7 @@ mod tests {
                 imports: vec![(0, 1); count as usize],
                 gates: [].into(),
                 definitions: [code.into()].into(),
+                shape: Default::default(),
             };
             let mut expected: Vec<_> = (0..end + count).map(|i| F::from_bits(1 << i)).collect();
             let mut actual = expected.clone();
@@ -880,6 +877,7 @@ mod tests {
                     imports: vec![],
                     gates: [].into(),
                     definitions: [forms.into(), vec![5, 0, 1, 2, 3, 4, 1, 2, 0].into()].into(),
+                    shape: Default::default(),
                 };
                 let mut reference: Vec<_> =
                     (0..9 + count).map(|i| F::from_bits(1_u128 << i)).collect();

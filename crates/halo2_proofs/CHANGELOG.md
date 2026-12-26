@@ -10,6 +10,14 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.6] - 2026-12-25
+
+### Changed
+
+- Assembling a circuit for Hinoki frees its scratch tables earlier, so building
+  a key uses less memory
+  ([#1068](https://github.com/zakura-core/common/pull/1068)).
+
 ## [8.0.0-alpha.5] - 2026-12-25
 
 ### Added

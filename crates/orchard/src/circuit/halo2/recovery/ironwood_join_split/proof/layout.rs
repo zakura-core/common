@@ -38,12 +38,14 @@ impl<const N: usize> Layout<N> {
     ) -> Result<Self, String> {
         let config = Config::<N>::configure::<BINARY_BLAKE2B>(&mut ConstraintSystem::default());
         let lengths = preimages::lengths(N, N);
-        Self::discover(circuit, &config, BINARY_BLAKE2B.then_some(&lengths[..]))
+        let lengths = BINARY_BLAKE2B.then_some(&lengths[..]);
+        Self::discover(row_log(N, N), circuit, &config, lengths)
     }
 
-    /// Find the cells of a circuit that is built on `config`. If it delegates its
-    /// hashes, they must have `hash_lengths`.
+    /// Find the cells of a circuit over `2^k` rows that is built on `config`. If it
+    /// delegates its hashes, they must have `hash_lengths`.
     pub(crate) fn discover<const M: usize>(
+        k: u32,
         circuit: &impl Circuit<Fp>,
         config: &Config<N, M>,
         hash_lengths: Option<&[usize]>,
@@ -55,20 +57,19 @@ impl<const N: usize> Layout<N> {
         let mut leaves = BTreeMap::<_, Vec<CellAddress>>::new();
         let mut roots = BTreeMap::<_, Vec<CellAddress>>::new();
         let mut signature = Vec::new();
-        let synthesized =
-            CircuitLayout::from_circuit(row_log(N, M), circuit, |region, name, cell| {
-                if name == LEAF_REGION {
-                    leaves.entry(region).or_default().push(cell);
-                } else if name == ROOT_REGION {
-                    roots.entry(region).or_default().push(cell);
-                } else if name == bonsai_payment::REGION {
-                    signature.push(cell);
-                }
-                if let Some(hashes) = &mut hashes {
-                    hashes.visit(region, cell);
-                }
-            })
-            .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
+        let synthesized = CircuitLayout::from_circuit(k, circuit, |region, name, cell| {
+            if name == LEAF_REGION {
+                leaves.entry(region).or_default().push(cell);
+            } else if name == ROOT_REGION {
+                roots.entry(region).or_default().push(cell);
+            } else if name == bonsai_payment::REGION {
+                signature.push(cell);
+            }
+            if let Some(hashes) = &mut hashes {
+                hashes.visit(region, cell);
+            }
+        })
+        .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
         // Key generation looks for missing bindings only where the circuit requires them.
         if synthesized
             .binary_binding_context(config.membership)

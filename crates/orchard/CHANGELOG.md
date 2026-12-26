@@ -10,6 +10,37 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.6] - 2026-12-25
+
+### Added
+
+- Added `circuit::{JoinSplitRecoveryKey, JoinSplitRecoveryWitness,
+  JoinSplitRecoveryInput, JoinSplitRecoveryStatement, JoinSplitRecoveryProof,
+  JoinSplitRecoveryWitnessError}` behind the `recovery-circuit` feature. A
+  wallet uses them to build and prove the experimental IronwoodJoinSplit
+  recovery statement for 2×2 or 5×5 JoinSplits from its spending key, notes
+  and Merkle paths. A validator verifies the proof from its public statement
+  and the transaction digest
+  ([#1042](https://github.com/zakura-core/common/pull/1042)).
+- Added `circuit::RecoveryPath::{new, root}` and `circuit::MissingLeftSibling`
+  behind the `recovery-circuit` feature, so that a wallet can build a path from
+  its siblings without the whole tree
+  ([#1042](https://github.com/zakura-core/common/pull/1042)).
+
+### Changed
+
+- `JoinSplitKey<2>` is built over 8,192 rows instead of 65,536, which takes
+  less memory. Its key digest changes, so provers and verifiers need the same
+  version, and 2×2 payment proofs from earlier versions no longer verify
+  ([#1068](https://github.com/zakura-core/common/pull/1068)).
+
+### Fixed
+
+- Restored construction of the experimental payment and key switch validity
+  keys, which failed in 8.0.0-alpha.5. The pinned digests now match the
+  circuits after the recovery tree hash changed
+  ([#1055](https://github.com/zakura-core/common/pull/1055))
+
 ## [8.0.0-alpha.5] - 2026-12-25
 
 ### Added

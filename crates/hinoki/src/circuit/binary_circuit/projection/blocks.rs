@@ -1,0 +1,800 @@
+//! Hold a circuit's gates as blocks, with one copy of each repeated block.
+
+use super::super::{
+    Affine, AffineBuilder, BinaryCircuit, BinaryCircuitBuilder, Gate, Operands, TemporaryProduct,
+    Wire, encode_blocks, encode_form,
+    evaluation::{self, Bits},
+    word_additions::Addition,
+};
+use super::{Block, Plan};
+use crate::transcript::BufferedHasher;
+use std::{collections::HashMap, sync::Arc};
+
+/// The gates and definitions of a block over its local registers, in the
+/// order that evaluates them. Blocks that differ only in where their
+/// registers live share one.
+#[derive(Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct Shape {
+    pub(super) slots: usize,
+    pub(super) derived: usize,
+    pub(super) imports: usize,
+    code: Code,
+}
+
+/// Nearly every block has few enough registers for the short words.
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum Code {
+    Narrow(Box<[u16]>),
+    Wide(Box<[u32]>),
+}
+
+impl Default for Code {
+    fn default() -> Self {
+        Self::Narrow(Box::default())
+    }
+}
+
+/// A form is a list of registers to XOR. Register zero is the constant one.
+pub(super) enum Step<'a, T> {
+    /// The next derived wire, with the factors of its product if it has one.
+    Derived {
+        form: &'a [T],
+        factors: Option<[&'a [T]; 2]>,
+    },
+    Gate {
+        output: u32,
+        form: &'a [T],
+        factors: Option<[&'a [T]; 2]>,
+    },
+}
+
+/// Set in the first word of a step, above which it holds the form's length.
+const PRODUCT: u32 = 1;
+const DERIVED: u32 = 2;
+const FLAGS: u32 = 2;
+
+pub(super) struct Steps<'a, T>(&'a [T]);
+
+impl<'a, T: Copy + Into<u32>> Steps<'a, T> {
+    /// Take the next word.
+    fn word(&mut self) -> T {
+        let (&word, rest) = self.0.split_first().expect("a complete step");
+        self.0 = rest;
+        word
+    }
+
+    /// Take the next `len` registers.
+    fn form(&mut self, len: u32) -> &'a [T] {
+        let (form, rest) = self.0.split_at(len as usize);
+        self.0 = rest;
+        form
+    }
+}
+
+impl<'a, T: Copy + Into<u32>> Iterator for Steps<'a, T> {
+    type Item = Step<'a, T>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Step<'a, T>> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let header: u32 = self.word().into();
+        let output = (header & DERIVED == 0).then(|| self.word().into());
+        let form = self.form(header >> FLAGS);
+        let factors = (header & PRODUCT != 0).then(|| {
+            [(); 2].map(|()| {
+                let len = self.word().into();
+                self.form(len)
+            })
+        });
+        Some(match output {
+            Some(output) => Step::Gate {
+                output,
+                form,
+                factors,
+            },
+            None => Step::Derived { form, factors },
+        })
+    }
+}
+
+/// Run `$body` with the steps of a shape, for either width of its words.
+macro_rules! with_steps {
+    ($shape:expr, |$steps:ident| $body:expr) => {
+        match &$shape.code {
+            Code::Narrow(code) => {
+                let $steps = Steps(&code[..]);
+                $body
+            }
+            Code::Wide(code) => {
+                let $steps = Steps(&code[..]);
+                $body
+            }
+        }
+    };
+}
+
+/// Append a step whose form and factors are each a length and its registers.
+/// Returns `None` if the length does not fit beside the flags.
+pub(super) fn push_step(
+    code: &mut Vec<u32>,
+    output: Option<u32>,
+    form: &[u32],
+    factors: &[u32],
+) -> Option<()> {
+    let len = u32::try_from(form.len()).ok()?;
+    if len >= 1 << (u32::BITS - FLAGS) {
+        return None;
+    }
+    let product = if factors.is_empty() { 0 } else { PRODUCT };
+    let derived = if output.is_none() { DERIVED } else { 0 };
+    code.push(len << FLAGS | derived | product);
+    code.extend(output);
+    code.extend_from_slice(form);
+    code.extend_from_slice(factors);
+    Some(())
+}
+
+impl Shape {
+    /// A shape from its register counts and the steps `push_step` wrote.
+    pub(super) fn new([slots, derived, imports]: [usize; 3], code: &[u32]) -> Self {
+        let narrow: Result<Box<[u16]>, _> = code.iter().map(|&word| word.try_into()).collect();
+        Self {
+            slots,
+            derived,
+            imports,
+            code: narrow.map_or_else(|_| Code::Wide(code.into()), Code::Narrow),
+        }
+    }
+
+    /// The offset of each product's gate from the block's first gate.
+    fn product_gates(&self) -> Vec<u32> {
+        with_steps!(self, |steps| steps
+            .filter_map(|step| match step {
+                Step::Gate { factors, .. } => Some(factors.is_some()),
+                Step::Derived { .. } => None,
+            })
+            .zip(0..)
+            .filter_map(|(product, gate)| product.then_some(gate))
+            .collect())
+    }
+}
+
+/// A shape for the evaluator that works on a word at a time. Its bits are
+/// the block's slots, then its imports, then the slots outside the block
+/// that its word additions read, then its derived wires.
+#[derive(Debug)]
+pub(super) struct Words {
+    program: evaluation::Program,
+    /// The word additions inside the block, over the bits. Blocks share a
+    /// shape with additions only if they are the same block.
+    additions: Vec<Addition>,
+    /// The circuit slots outside the block that the additions read.
+    outside: Box<[u32]>,
+    /// Where each import is among the imports. The bits of a word that a
+    /// block imports are adjacent there, as they are where they come from,
+    /// so that the program reads them as a word.
+    imports: Box<[u32]>,
+    /// The derived wires after the last gate, which the program leaves out:
+    /// whether each has a constant, and the bits it sums.
+    tail: Vec<(bool, Box<[u32]>)>,
+}
+
+impl Shape {
+    /// The shape's own circuit: its slots, its imports and `outside` are the
+    /// witness bits, with import `i` at `imports[i]` among the imports.
+    /// `additions` read and write those bits. `None` with a temporary
+    /// product, which no program groups.
+    fn words(
+        &self,
+        imports: Box<[u32]>,
+        additions: Vec<Addition>,
+        outside: Box<[u32]>,
+    ) -> Option<Words> {
+        let temporary = with_steps!(self, |steps| steps.into_iter().any(|step| {
+            matches!(
+                step,
+                Step::Derived {
+                    factors: Some(_),
+                    ..
+                }
+            )
+        }));
+        if temporary {
+            return None;
+        }
+        // A program schedules a derived wire before the next gate, so it
+        // holds those before the last gate of the shape.
+        let scheduled = with_steps!(self, |steps| {
+            let (mut derived, mut scheduled) = (0, 0);
+            for step in steps {
+                match step {
+                    Step::Derived { .. } => derived += 1,
+                    Step::Gate { .. } => scheduled = derived,
+                }
+            }
+            scheduled
+        });
+        let settled = self.slots + self.imports + outside.len();
+        let places = (&imports[..], settled);
+        let mut builder = BinaryCircuitBuilder::new();
+        builder.circuit.bits = settled;
+        builder.circuit.additions = additions;
+        let mut tail = Vec::new();
+        with_steps!(self, |steps| {
+            for step in steps {
+                match step {
+                    Step::Derived { form, .. } if builder.circuit.derived.len() < scheduled => {
+                        let form = self.store(&mut builder, places, form);
+                        builder.circuit.derived.push(form);
+                    }
+                    Step::Derived { form, .. } => {
+                        let (constant, registers) = constant_and_registers(form);
+                        let bits = registers.map(|register| self.bit(places, register) as u32);
+                        tail.push((constant, bits.collect()));
+                    }
+                    Step::Gate {
+                        output,
+                        form,
+                        factors,
+                    } => {
+                        let linear = self.store(&mut builder, places, form);
+                        let factors = factors
+                            .map(|forms| forms.map(|form| self.store(&mut builder, places, form)));
+                        let output = output - 1;
+                        builder.push_gate(Gate { output, linear }, factors);
+                    }
+                }
+            }
+        });
+        let program = evaluation::Program::new(&builder.circuit).ok()?;
+        Some(Words {
+            program,
+            additions: builder.circuit.additions,
+            outside,
+            imports,
+            tail,
+        })
+    }
+
+    /// Where the bits of [`Words`] hold a register other than the constant,
+    /// given the place of each import and where the derived wires start.
+    fn bit(&self, (imports, settled): (&[u32], usize), register: usize) -> usize {
+        let derived = 1 + self.slots;
+        let first = derived + self.derived;
+        if register < derived {
+            register - 1
+        } else if register < first {
+            settled + register - derived
+        } else {
+            self.slots + imports[register - first] as usize
+        }
+    }
+
+    /// Store a form in the tables of the shape's own circuit.
+    fn store<T: Copy + Into<u32>>(
+        &self,
+        builder: &mut BinaryCircuitBuilder,
+        places: (&[u32], usize),
+        form: &[T],
+    ) -> Affine {
+        let (constant, registers) = constant_and_registers(form);
+        let derived = 1 + self.slots..1 + self.slots + self.derived;
+        let wires = registers
+            .map(|register| {
+                if derived.contains(&register) {
+                    Wire::Derived((register - derived.start) as u32)
+                } else {
+                    Wire::Witness(self.bit(places, register) as u32)
+                }
+            })
+            .collect();
+        builder
+            .store_affine(AffineBuilder { constant, wires })
+            .expect("a builder stored this form before")
+    }
+}
+
+/// Whether a form starts with the constant, and its other registers.
+fn constant_and_registers<T: Copy + Into<u32>>(
+    form: &[T],
+) -> (bool, impl ExactSizeIterator<Item = usize> + '_) {
+    let constant = form.first().is_some_and(|&first| first.into() == 0);
+    let registers = form[usize::from(constant)..]
+        .iter()
+        .map(|&register| register.into() as usize);
+    (constant, registers)
+}
+
+impl Plan {
+    /// Make the programs of the shapes now, so that the first evaluation
+    /// does not. They are a function of the circuit alone, whose word
+    /// additions are `additions`.
+    pub(in crate::circuit::binary_circuit) fn prepare_evaluation(&self, additions: &[Addition]) {
+        self.words(additions);
+    }
+
+    /// The blocks, those with a program, those of them with a word
+    /// addition inside, and the derived wires that follow the last gate of
+    /// a block with a program.
+    #[cfg(test)]
+    pub(in crate::circuit::binary_circuit) fn word_blocks(
+        &self,
+        additions: &[Addition],
+    ) -> [usize; 4] {
+        let words = self.words(additions).iter().flatten();
+        let start = [self.blocks.len(), 0, 0, 0];
+        words.fold(start, |[blocks, programs, adding, tail], words| {
+            [
+                blocks,
+                programs + 1,
+                adding + usize::from(!words.additions.is_empty()),
+                tail + words.tail.len(),
+            ]
+        })
+    }
+
+    /// The word additions that evaluation runs inside block `i`, given
+    /// those after the blocks before it: the next ones that are scheduled
+    /// from the block's first gate to after its last, and write its slots.
+    fn additions_inside<'a>(
+        &self,
+        i: usize,
+        additions: &mut core::iter::Peekable<core::slice::Iter<'a, Addition>>,
+    ) -> Vec<&'a Addition> {
+        let block = &self.blocks[i];
+        let end = self.blocks.get(i + 1).map_or(self.gates, |next| next.gate);
+        core::iter::from_fn(|| {
+            additions.next_if(|addition| {
+                (block.gate..=end).contains(&addition.before_gate)
+                    && (addition.output as usize) < block.slots.end
+            })
+        })
+        .collect()
+    }
+
+    /// Each block's shape for the evaluator that works on a word at a time,
+    /// if it can take the shape. Blocks that share a shape share it, unless
+    /// they hold word additions.
+    fn words(&self, additions: &[Addition]) -> &[Option<Arc<Words>>] {
+        self.words.get_or_init(|| {
+            let mut shapes = HashMap::new();
+            let mut additions = additions.iter().peekable();
+            let blocks = self.blocks.iter().enumerate();
+            blocks
+                .map(|(i, block)| {
+                    // The bits of a word are adjacent where they come from.
+                    // The order of the first block with a shape serves the
+                    // others: any order is correct.
+                    let places = || {
+                        let mut order: Vec<u32> = (0..block.imports.len() as u32).collect();
+                        order.sort_unstable_by_key(|&import| block.imports[import as usize]);
+                        let mut places = vec![0; order.len()];
+                        for (place, &import) in order.iter().enumerate() {
+                            places[import as usize] = place as u32;
+                        }
+                        places.into_boxed_slice()
+                    };
+                    let inside = self.additions_inside(i, &mut additions);
+                    if inside.is_empty() {
+                        return shapes
+                            .entry(Arc::as_ptr(&block.shape))
+                            .or_insert_with(|| {
+                                let words = block.shape.words(places(), Vec::new(), Box::default());
+                                words.map(Arc::new)
+                            })
+                            .clone();
+                    }
+                    // An addition writes the block's own slots, and reads
+                    // those or slots from outside, which are bits of their
+                    // own after the imports.
+                    let slots = block.slots.len();
+                    let first = (slots + block.imports.len()) as u32;
+                    let mut outside = Vec::new();
+                    let mut indices = HashMap::new();
+                    let mut written = true;
+                    let moved = inside
+                        .iter()
+                        .map(|addition| {
+                            let end = addition.carry() + addition.carry_width;
+                            written &= block.slots.start <= addition.output as usize
+                                && end <= block.slots.end;
+                            addition.moved(addition.before_gate - block.gate, |slot| {
+                                match (slot as usize).checked_sub(block.slots.start) {
+                                    Some(local) if local < slots => local as u32,
+                                    _ => *indices.entry(slot).or_insert_with(|| {
+                                        outside.push(slot);
+                                        first + outside.len() as u32 - 1
+                                    }),
+                                }
+                            })
+                        })
+                        .collect();
+                    let words = block.shape.words(places(), moved, outside.into());
+                    words.filter(|_| written).map(Arc::new)
+                })
+                .collect()
+        })
+    }
+
+    /// The circuit wire that a local register other than the constant names.
+    fn wire(&self, block: &Block, register: u32) -> Wire {
+        let register = register as usize;
+        let imports = block.imports_start();
+        let (block, register) = if register < imports {
+            (block, register)
+        } else {
+            let (owner, register) = block.imports[register - imports];
+            (&self.blocks[owner], register)
+        };
+        let base = 1 + block.slots.len();
+        if register < base {
+            Wire::Witness((block.slots.start + register - 1) as u32)
+        } else {
+            Wire::Derived((block.derived.start + register - base) as u32)
+        }
+    }
+
+    /// A form's constant and its wires, in the order the builder stored them.
+    fn wires<'a, T: Copy + Into<u32>>(
+        &'a self,
+        block: &'a Block,
+        form: &'a [T],
+    ) -> (bool, impl ExactSizeIterator<Item = Wire> + 'a) {
+        let constant = form.first().is_some_and(|&first| first.into() == 0);
+        let wires = form[usize::from(constant)..]
+            .iter()
+            .map(|&register| self.wire(block, register.into()));
+        (constant, wires)
+    }
+
+    /// Hash one section of every block, encoding a few blocks at a time.
+    fn absorb_blocks(
+        &self,
+        hash: &mut BufferedHasher<'_>,
+        encode: impl Fn(&Block) -> Vec<u8> + Sync + Send,
+    ) {
+        let window = 4 * crate::multicore::current_num_threads().max(1);
+        for blocks in self.blocks.chunks(window) {
+            for bytes in encode_blocks(blocks, 1, |block| encode(&block[0])) {
+                hash.update_block(&bytes);
+            }
+        }
+    }
+
+    /// See [`BinaryCircuit::absorb_temporaries`].
+    pub(in crate::circuit::binary_circuit) fn absorb_temporaries(
+        &self,
+        hash: &mut BufferedHasher<'_>,
+    ) {
+        self.absorb_blocks(hash, |block| {
+            let mut out = Vec::new();
+            with_steps!(block.shape, |steps| {
+                let mut index = block.derived.start as u32;
+                for step in steps {
+                    if let Step::Derived { factors, .. } = step {
+                        if let Some(factors) = factors {
+                            out.extend_from_slice(&index.to_le_bytes());
+                            for form in factors {
+                                let (constant, wires) = self.wires(block, form);
+                                encode_form(&mut out, true, constant, wires);
+                            }
+                        }
+                        index += 1;
+                    }
+                }
+            });
+            out
+        });
+    }
+
+    /// See [`BinaryCircuit::absorb_derived`].
+    pub(in crate::circuit::binary_circuit) fn absorb_derived(&self, hash: &mut BufferedHasher<'_>) {
+        self.absorb_blocks(hash, |block| {
+            let mut out = Vec::new();
+            with_steps!(block.shape, |steps| for step in steps {
+                if let Step::Derived { form, .. } = step {
+                    let (constant, wires) = self.wires(block, form);
+                    encode_form(&mut out, true, constant, wires);
+                }
+            });
+            out
+        });
+    }
+
+    /// See [`BinaryCircuit::absorb_gates`].
+    pub(in crate::circuit::binary_circuit) fn absorb_gates(&self, hash: &mut BufferedHasher<'_>) {
+        let has_derived = self.derived != 0;
+        self.absorb_blocks(hash, |block| {
+            let mut out = Vec::new();
+            with_steps!(block.shape, |steps| {
+                let mut through = block.derived.start as u64;
+                for step in steps {
+                    let Step::Gate {
+                        output,
+                        form,
+                        factors,
+                    } = step
+                    else {
+                        through += 1;
+                        continue;
+                    };
+                    let output = block.slots.start as u32 + output - 1;
+                    out.extend_from_slice(&output.to_le_bytes());
+                    if has_derived {
+                        out.extend_from_slice(&through.to_le_bytes());
+                    }
+                    let (constant, wires) = self.wires(block, form);
+                    encode_form(&mut out, has_derived, constant, wires);
+                    out.push(u8::from(factors.is_some()));
+                    for form in factors.into_iter().flatten() {
+                        let (constant, wires) = self.wires(block, form);
+                        encode_form(&mut out, has_derived, constant, wires);
+                    }
+                }
+            });
+            out
+        });
+    }
+
+    /// The position in the gate sumcheck of each product's gate, in the order
+    /// of the product sumcheck.
+    pub(crate) fn product_gates(&self) -> Vec<u32> {
+        let mut offsets = HashMap::<_, Vec<u32>>::new();
+        let mut gates = vec![0; self.products];
+        for (i, block) in self.blocks.iter().enumerate() {
+            let at = self.position(i);
+            if at.lane != 0 {
+                continue;
+            }
+            let offsets = offsets
+                .entry(Arc::as_ptr(&block.shape))
+                .or_insert_with(|| block.shape.product_gates());
+            for (lanes, &offset) in gates[at.product..].chunks_mut(at.width).zip(&*offsets) {
+                let first = at.gate + offset as usize * at.width;
+                for (gate, position) in lanes.iter_mut().zip(first..) {
+                    *gate = position as u32;
+                }
+            }
+        }
+        gates
+    }
+
+    /// Evaluate the blocks in construction order from `bits`, which holds the
+    /// inputs. The operands are in the order of the sumchecks, with those of
+    /// the temporary products after the others.
+    pub(in crate::circuit::binary_circuit) fn evaluate(
+        &self,
+        circuit: &BinaryCircuit,
+        bits: &mut Bits,
+    ) -> Operands {
+        // Builds with debug assertions also evaluate every block a step at
+        // a time, and check that the words agree.
+        #[cfg(debug_assertions)]
+        let expected = {
+            let mut bits = bits.clone();
+            let operands = self.evaluate_blocks(circuit, &mut bits, &[]);
+            (bits.unpack(circuit.bits), operands)
+        };
+        let operands = self.evaluate_blocks(circuit, bits, self.words(&circuit.additions));
+        #[cfg(debug_assertions)]
+        assert!(
+            bits.unpack(circuit.bits) == expected.0 && operands == expected.1,
+            "the evaluation programs disagree with the steps"
+        );
+        operands
+    }
+
+    /// Evaluate the blocks, a word at a time where `words` has the block's
+    /// shape and a step at a time elsewhere.
+    fn evaluate_blocks(
+        &self,
+        circuit: &BinaryCircuit,
+        bits: &mut Bits,
+        words: &[Option<Arc<Words>>],
+    ) -> Operands {
+        let mut derived = vec![false; self.derived];
+        let mut operands = Operands::zeros(self.products + self.temporaries);
+        let mut additions = circuit.additions.iter().peekable();
+        let mut work = Vec::new();
+        let mut packed = Bits::new(0);
+        for (i, block) in self.blocks.iter().enumerate() {
+            let at = self.position(i);
+            if let Some(words) = words.get(i).and_then(Option::as_ref) {
+                // The program runs the block's word additions.
+                let inside = self.additions_inside(i, &mut additions);
+                assert_eq!(inside.len(), words.additions.len());
+                let slots = block.slots.len();
+                let outside = slots + block.imports.len();
+                let settled = outside + words.outside.len();
+                packed.reserve(settled + block.derived.len());
+                packed.copy(0, bits, block.slots.start, slots);
+                for (import, &(owner, register)) in block.imports.iter().enumerate() {
+                    let owner = &self.blocks[owner];
+                    let value = match register.checked_sub(1 + owner.slots.len()) {
+                        None => bits.get(owner.slots.start + register - 1),
+                        Some(index) => derived[owner.derived.start + index],
+                    };
+                    packed.set(slots + words.imports[import] as usize, value);
+                }
+                for (index, &slot) in words.outside.iter().enumerate() {
+                    packed.set(outside + index, bits.get(slot as usize));
+                }
+                let mut product = at.product + at.lane;
+                words
+                    .program
+                    .run(&words.additions, settled, &mut packed, |pair| {
+                        operands.set(product, pair);
+                        product += at.width;
+                    });
+                let first = settled + block.derived.len() - words.tail.len();
+                for (index, (constant, form)) in words.tail.iter().enumerate() {
+                    let value = form
+                        .iter()
+                        .fold(*constant, |sum, &bit| sum ^ packed.get(bit as usize));
+                    packed.set(first + index, value);
+                }
+                bits.copy(block.slots.start, &packed, 0, slots);
+                packed.store(settled, &mut derived[block.derived.clone()]);
+                continue;
+            }
+            work.clear();
+            work.push(true);
+            work.resize(block.imports_start(), false);
+            bits.store_over_zeros(block.slots.start, &mut work[1..1 + block.slots.len()]);
+            work.extend(block.imports.iter().map(|&(owner, register)| {
+                let owner = &self.blocks[owner];
+                match register.checked_sub(1 + owner.slots.len()) {
+                    None => bits.get(owner.slots.start + register - 1),
+                    Some(index) => derived[owner.derived.start + index],
+                }
+            }));
+
+            let mut gate = block.gate;
+            let mut product = at.product + at.lane;
+            let mut temporary = self.products + at.hidden + at.lane;
+            let base = 1 + block.slots.len();
+            let mut register = base;
+            // Word additions read and write the shared bits. The slots before
+            // this one are already there.
+            let mut stored = block.slots.start;
+            let mut add = |gate: usize, work: &mut [bool], stored: &mut usize| {
+                while let Some(addition) = additions.next_if(|addition| {
+                    addition.before_gate == gate && (addition.output as usize) < block.slots.end
+                }) {
+                    // Out of the loop over a block's steps, which is hot.
+                    *stored = add_between_steps(
+                        addition,
+                        bits,
+                        circuit.bits,
+                        &mut work[1..],
+                        block.slots.start,
+                        *stored,
+                    );
+                }
+            };
+            add(gate, &mut work, &mut stored);
+            with_steps!(block.shape, |steps| for step in steps {
+                match step {
+                    Step::Derived { form, factors } => {
+                        let mut value = xor(form, &work);
+                        if let Some(factors) = factors {
+                            let [a, b] = factors.map(|form| xor(form, &work));
+                            operands.set(temporary, [a, b]);
+                            temporary += at.width;
+                            value ^= a & b;
+                        }
+                        work[register] = value;
+                        register += 1;
+                    }
+                    Step::Gate {
+                        output,
+                        form,
+                        factors,
+                    } => {
+                        let mut value = xor(form, &work);
+                        if let Some(factors) = factors {
+                            let [a, b] = factors.map(|form| xor(form, &work));
+                            operands.set(product, [a, b]);
+                            product += at.width;
+                            value ^= a & b;
+                        }
+                        work[output as usize] = value;
+                        gate += 1;
+                        add(gate, &mut work, &mut stored);
+                    }
+                }
+            });
+            bits.load(stored, &work[1 + stored - block.slots.start..base]);
+            derived[block.derived.clone()].copy_from_slice(&work[base..block.imports_start()]);
+        }
+        operands
+    }
+
+    /// Store a block's form in the tables of `builder`.
+    fn store<T: Copy + Into<u32>>(
+        &self,
+        builder: &mut BinaryCircuitBuilder,
+        block: &Block,
+        form: &[T],
+    ) -> Affine {
+        let (constant, wires) = self.wires(block, form);
+        let wires = wires.collect();
+        builder
+            .store_affine(AffineBuilder { constant, wires })
+            .expect("a builder stored this form before")
+    }
+
+    /// Write the blocks out as the tables of a circuit without a plan.
+    pub(in crate::circuit::binary_circuit) fn expand(&self) -> BinaryCircuit {
+        let mut builder = BinaryCircuitBuilder::new();
+        for block in &self.blocks {
+            with_steps!(block.shape, |steps| for step in steps {
+                match step {
+                    Step::Derived { form, factors } => {
+                        let form = self.store(&mut builder, block, form);
+                        if let Some(factors) = factors {
+                            let factors = factors.map(|form| self.store(&mut builder, block, form));
+                            let derived_index = builder.circuit.derived.len() as u32;
+                            builder.circuit.hidden.push(TemporaryProduct {
+                                derived_index,
+                                factors,
+                            });
+                        }
+                        builder.circuit.derived.push(form);
+                    }
+                    Step::Gate {
+                        output,
+                        form,
+                        factors,
+                    } => {
+                        let linear = self.store(&mut builder, block, form);
+                        let factors = factors
+                            .map(|forms| forms.map(|form| self.store(&mut builder, block, form)));
+                        let output = block.slots.start as u32 + output - 1;
+                        builder.push_gate(Gate { output, linear }, factors);
+                    }
+                }
+            });
+        }
+        builder.circuit
+    }
+
+    /// Free what only evaluation and the digest read.
+    pub(in crate::circuit::binary_circuit) fn discard_shapes(&mut self) {
+        self.words = Default::default();
+        let empty = Arc::<Shape>::default();
+        for block in &mut self.blocks {
+            block.shape = empty.clone();
+        }
+    }
+}
+
+/// Run a word addition between two steps of the block whose slots are
+/// `work`, the first of them slot `start` of the circuit. Those before
+/// `stored` are in `bits` already. Returns the slots that are there now.
+#[cold]
+#[inline(never)]
+fn add_between_steps(
+    addition: &Addition,
+    bits: &mut Bits,
+    slots: usize,
+    work: &mut [bool],
+    start: usize,
+    stored: usize,
+) -> usize {
+    let output = addition.output as usize;
+    let end = addition.carry() + addition.carry_width;
+    bits.load(stored, &work[stored - start..output - start]);
+    addition.evaluate_packed(bits, slots);
+    bits.store(output, &mut work[output - start..end - start]);
+    end
+}
+
+/// The value of a form over the block's registers.
+#[inline]
+fn xor<T: Copy + Into<u32>>(form: &[T], work: &[bool]) -> bool {
+    form.iter()
+        .fold(false, |sum, &register| sum ^ work[register.into() as usize])
+}
