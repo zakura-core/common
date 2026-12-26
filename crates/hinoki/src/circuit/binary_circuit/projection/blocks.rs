@@ -139,12 +139,18 @@ pub(super) fn push_step(
 impl Shape {
     /// A shape from its register counts and the steps `push_step` wrote.
     pub(super) fn new([slots, derived, imports]: [usize; 3], code: &[u32]) -> Self {
-        let narrow: Result<Box<[u16]>, _> = code.iter().map(|&word| word.try_into()).collect();
+        // Look for a wide word before copying, so that both passes are
+        // plain loops over the words.
+        let narrow = code.iter().all(|&word| word <= u32::from(u16::MAX));
         Self {
             slots,
             derived,
             imports,
-            code: narrow.map_or_else(|_| Code::Wide(code.into()), Code::Narrow),
+            code: if narrow {
+                Code::Narrow(code.iter().map(|&word| word as u16).collect())
+            } else {
+                Code::Wide(code.into())
+            },
         }
     }
 
