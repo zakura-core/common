@@ -214,7 +214,7 @@ pub struct JoinSplitRecoveryStatement<const N: usize> {
     ///
     /// The proof shows that the note of output `i` has nullifier `i` as its `rho`. The two
     /// are therefore the leaf that output `i` adds to the rehashed tree, which a validator
-    /// builds with [`LegacyLeaf::from_parts`].
+    /// builds with [`LegacyLeaf::from_parts`](crate::circuit::LegacyLeaf::from_parts).
     pub commitments: [ExtractedNoteCommitment; N],
     /// The value of the inputs minus the value of the outputs, which is the value that
     /// leaves the pool.
