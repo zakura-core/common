@@ -249,7 +249,7 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         number(&mut h, relation.binary_start);
         relation.binary.absorb(h.hasher());
         if let Some(placement) = &relation.separated_binary {
-            placement.absorb(h.hasher());
+            placement.absorb(h.hasher(), relation.binary.compact_digest());
         }
     }
     if !relation.bit_products.is_empty() {

@@ -256,6 +256,32 @@ fn encode_form(
     }
 }
 
+/// The bytes of one chunk of what a compact digest hashes in chunks.
+pub(crate) const DIGEST_CHUNK: usize = 1 << 20;
+
+/// The length of `bytes` and the digest of each chunk of them, in order. The
+/// length fixes the number of chunks and the size of the last one, so two
+/// byte strings give the same result only if every chunk has the same
+/// digest.
+pub(crate) fn chunk_digests(bytes: &[u8]) -> Vec<u8> {
+    let digest = |chunk: &[u8]| {
+        let mut hash = crate::suite::domain("zcash/hinoki/binary-circuit/digest-chunk/v1");
+        hash.update(chunk);
+        *hash.finalize().as_array()
+    };
+    #[cfg(feature = "multicore")]
+    let digests: Vec<[u8; 32]> = {
+        use crate::multicore::prelude::*;
+        bytes.par_chunks(DIGEST_CHUNK).map(digest).collect()
+    };
+    #[cfg(not(feature = "multicore"))]
+    let digests: Vec<[u8; 32]> = bytes.chunks(DIGEST_CHUNK).map(digest).collect();
+    let mut out = Vec::with_capacity(8 + 32 * digests.len());
+    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    out.extend(digests.iter().flatten());
+    out
+}
+
 /// Append `value` in seven-bit groups, least significant first, with the high
 /// bit set on every byte but the last. Each value has one encoding.
 fn encode_number(out: &mut Vec<u8>, mut value: u64) {
@@ -1037,12 +1063,22 @@ impl BinaryCircuit {
             })
     }
 
+    /// Whether the key digest holds this circuit in its compact form. See
+    /// [`BinaryCircuitBuilder::with_compact_digest`].
+    pub(crate) fn compact_digest(&self) -> bool {
+        #[cfg(feature = "std")]
+        if let Some(plan) = self.projection.as_ref() {
+            return plan.compact_digest;
+        }
+        false
+    }
+
     pub(crate) fn absorb(&self, hash: &mut blake2s_simd::State) {
         let hash = &mut crate::transcript::BufferedHasher::new(hash);
         #[cfg(feature = "std")]
         if let Some(plan) = self.projection.as_ref() {
             if plan.compact_digest {
-                hash.update(b"hinoki-compact-circuit-digest-v1");
+                hash.update(b"hinoki-compact-circuit-digest-v2");
             }
             plan.absorb_alignment(hash);
         }
@@ -1321,7 +1357,10 @@ impl BinaryCircuitBuilder {
     /// default form writes the number of wires of each form, and the number
     /// of derived wires before each gate, in eight bytes. With this option
     /// they take one to four bytes, which makes the hashed description about
-    /// a quarter shorter. It commits to the same gates.
+    /// a quarter shorter. Each block's part of the description is also
+    /// hashed in chunks of a megabyte on all workers, and the digest absorbs
+    /// the length of that part and the digest of each chunk in its place. It
+    /// commits to the same gates.
     ///
     /// This changes the digest of the circuit, and so of every key made
     /// from it, and proofs for one digest do not verify under the other. It
@@ -2230,6 +2269,43 @@ mod tests {
         let mut out = Vec::new();
         encode_form_compact(&mut out, true, true, wires.into_iter());
         assert_eq!(out, [5, 0, 7, 0, 0, 0, 1, 9, 0, 0, 0]);
+    }
+
+    #[test]
+    fn chunk_digests_bind_the_length_and_every_chunk() {
+        let bytes: Vec<u8> = (0..2 * DIGEST_CHUNK + 5)
+            .map(|i| (i * 31 + i / 251) as u8)
+            .collect();
+        let chunks = |out: &[u8]| out[8..].as_chunks::<32>().0.to_vec();
+        let mut seen = std::collections::BTreeSet::new();
+        for len in [
+            0,
+            1,
+            DIGEST_CHUNK - 1,
+            DIGEST_CHUNK,
+            DIGEST_CHUNK + 1,
+            2 * DIGEST_CHUNK,
+            bytes.len(),
+        ] {
+            let out = chunk_digests(&bytes[..len]);
+            assert_eq!(out[..8], (len as u64).to_le_bytes());
+            assert_eq!(chunks(&out).len(), len.div_ceil(DIGEST_CHUNK));
+            assert!(seen.insert(out), "length {len}");
+        }
+        // A changed byte changes the digest of its chunk and of no other.
+        let whole = chunks(&chunk_digests(&bytes));
+        for at in [0, DIGEST_CHUNK - 1, DIGEST_CHUNK, 2 * DIGEST_CHUNK + 4] {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            let changed = chunks(&chunk_digests(&changed));
+            let differing: Vec<_> = (0..3).filter(|&i| changed[i] != whole[i]).collect();
+            assert_eq!(differing, [at / DIGEST_CHUNK], "byte {at}");
+        }
+        // Builds with and without `multicore` have to agree on the value.
+        assert_eq!(
+            chunk_digests(b"hinoki")[8..16],
+            [34, 43, 71, 207, 243, 148, 55, 118]
+        );
     }
 
     #[test]

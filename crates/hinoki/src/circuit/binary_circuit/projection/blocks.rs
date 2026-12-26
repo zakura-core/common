@@ -2,7 +2,7 @@
 
 use super::super::{
     Affine, AffineBuilder, BinaryCircuit, BinaryCircuitBuilder, Gate, Operands, TemporaryProduct,
-    Wire, encode_blocks, encode_form, encode_form_compact, encode_number,
+    Wire, chunk_digests, encode_blocks, encode_form, encode_form_compact, encode_number,
     evaluation::{self, Bits},
     word_additions::Addition,
 };
@@ -489,6 +489,19 @@ impl Plan {
         encode: impl Fn(&Block) -> Vec<u8> + Sync + Send,
     ) {
         let window = 4 * crate::multicore::current_num_threads().max(1);
+        // With a compact digest the hash below reads, in place of a block's
+        // bytes, their length and the digest of each chunk of them. The
+        // workers that encode a block also hash its chunks, so the one
+        // thread that keeps the order has little left to hash.
+        let chunked = self.compact_digest;
+        let encode = |block: &Block| {
+            let bytes = encode(block);
+            if chunked {
+                chunk_digests(&bytes)
+            } else {
+                bytes
+            }
+        };
         let encoded = |blocks| encode_blocks(blocks, 1, |block| encode(&block[0]));
         // Hash one window while the next is encoded. The hash reads the
         // windows in order, so the digest is the same.
