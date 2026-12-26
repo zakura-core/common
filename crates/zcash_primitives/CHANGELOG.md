@@ -10,6 +10,21 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.7] - 2026-12-26
+
+### Added
+
+- Added experimental encoding and structural decoding for standalone v7
+  Ironwood recovery JoinSplits. The variant remains unregistered
+  ([#1076](https://github.com/zakura-core/common/pull/1076)).
+- Added `recovery-verification` for checking standalone Ironwood recovery
+  transactions without wallet or ML-KEM dependencies when defaults are disabled.
+  The `recovery-transaction` feature also enables construction. Proving consumes
+  the prepared witness to prevent reuse of output randomness across memos
+  ([#1077](https://github.com/zakura-core/common/pull/1077)).
+- Added provisional fee quotes for standalone Ironwood recovery transactions on Regtest
+  ([#1080](https://github.com/zakura-core/common/pull/1080)).
+
 ## [8.0.0-alpha.5] - 2026-12-25
 
 ### Changed
