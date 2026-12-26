@@ -147,12 +147,15 @@ impl Expr {
     }
 }
 
-// The gates that read each cell, in order. A cell has few readers, so a
-// sorted vector serves better than a tree for each.
+// The gates that read each cell that can be inlined, in order. A cell has
+// few readers, so a sorted vector serves better than a tree for each.
 type Users = CellMap<Vec<usize>>;
 
-fn register(users: &mut Users, row: usize, gate: &Expr) {
+fn register(users: &mut Users, row: usize, gate: &Expr, tracked: impl Fn(Cell) -> bool) {
     gate.visit_cells(&mut |cell| {
+        if !tracked(cell) {
+            return;
+        }
         let rows = users.entry(cell).or_default();
         // Rows mostly arrive in order.
         if rows.last().is_none_or(|&last| last < row) {
@@ -165,8 +168,9 @@ fn register(users: &mut Users, row: usize, gate: &Expr) {
 
 fn unregister(users: &mut Users, row: usize, gate: &Expr) {
     gate.visit_cells(&mut |cell| {
-        let rows = users.get_mut(&cell).unwrap();
-        if let Ok(at) = rows.binary_search(&row) {
+        if let Some(rows) = users.get_mut(&cell)
+            && let Ok(at) = rows.binary_search(&row)
+        {
             rows.remove(at);
         }
     });
@@ -174,9 +178,17 @@ fn unregister(users: &mut Users, row: usize, gate: &Expr) {
 
 impl Layout {
     pub(super) fn inline_private_advice(&mut self, reserved: &BTreeSet<Cell>, factored: bool) {
+        // Only unrestricted private advice is ever inlined. Most cells are
+        // not, so the readers of the others are not kept.
+        let (advice_len, widths) = (self.advice_len, &self.widths);
+        let tracked = |cell: Cell| {
+            (cell as usize) < advice_len
+                && widths[cell as usize] == Fp::NUM_BITS as u8
+                && !reserved.contains(&cell)
+        };
         let mut users = Users::default();
         for (row, (_, gate)) in self.gates.iter().enumerate() {
-            register(&mut users, row, gate);
+            register(&mut users, row, gate, tracked);
         }
 
         let mut removed = vec![false; self.gates.len()];
@@ -184,12 +196,7 @@ impl Layout {
             let gate = &self.gates[row].1;
             let mut candidates = Vec::new();
             gate.linear_candidates(Fp::ONE, &mut candidates);
-            candidates.retain(|&(cell, _)| {
-                (cell as usize) < self.advice_len
-                    && self.widths[cell as usize] == Fp::NUM_BITS as u8
-                    && !reserved.contains(&cell)
-                    && users[&cell].len() <= MAX_USERS
-            });
+            candidates.retain(|&(cell, _)| tracked(cell) && users[&cell].len() <= MAX_USERS);
             // Preserve expression order on ties so the selected layout is deterministic.
             candidates.sort_by_key(|(cell, _)| users[cell].len());
             for (cell, coefficient) in candidates {
@@ -234,7 +241,7 @@ impl Layout {
                 for (other, next) in changes {
                     let gate = &mut self.gates[other].1;
                     unregister(&mut users, other, gate);
-                    register(&mut users, other, &next);
+                    register(&mut users, other, &next, tracked);
                     *gate = next;
                 }
                 break;
