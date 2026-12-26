@@ -2,7 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use super::{Atom, BTreeMap, BTreeSet, Cell, Expr, Field, Fp, Layout, PrimeField};
+use super::{Atom, BTreeSet, Cell, CellMap, Expr, Field, Fp, Layout, PrimeField};
 
 const MAX_DEGREE: usize = 6;
 const MAX_TERMS: usize = 64;
@@ -73,7 +73,8 @@ impl Expr {
     }
 }
 
-type Users = BTreeMap<Cell, BTreeSet<usize>>;
+// The gates that read each cell.
+type Users = CellMap<BTreeSet<usize>>;
 
 fn register(users: &mut Users, row: usize, gate: &Expr) {
     gate.visit_cells(&mut |cell| {
@@ -89,7 +90,7 @@ fn unregister(users: &mut Users, row: usize, gate: &Expr) {
 
 impl Layout {
     pub(super) fn inline_private_advice(&mut self, reserved: &BTreeSet<Cell>, factored: bool) {
-        let mut users = Users::new();
+        let mut users = Users::default();
         for (row, (_, gate)) in self.gates.iter().enumerate() {
             register(&mut users, row, gate);
         }
