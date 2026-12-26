@@ -170,6 +170,7 @@ impl Code {
             RowSource::Salted {
                 message: message.to_vec(),
                 seed,
+                top,
             },
             leaves,
         )
@@ -183,6 +184,7 @@ impl Code {
         let source = RowSource::Salted {
             message: message.to_vec(),
             seed,
+            top: None,
         };
         let mut roots = Vec::with_capacity(cosets);
         for coset in 0..cosets {
@@ -203,7 +205,7 @@ impl Code {
         }
     }
 
-    fn evaluate_rows(self, message: &[F], positions: &[usize]) -> Vec<F> {
+    fn evaluate_rows(self, message: &[F], positions: &[usize], top: Option<&TopStage>) -> Vec<F> {
         let lanes = self.lanes();
         let log = self.message_log - self.lanes_log;
         let basis = NovelBasis::new(log);
@@ -224,7 +226,7 @@ impl Code {
         let mut values = vec![F::ZERO; positions.len() * lanes];
         let mut folded = Vec::new();
         for queries in ordered.chunk_by(|a, b| a.0 >> log == b.0 >> log) {
-            if log == 0 || queries.len() == 1 {
+            if log == 0 || (queries.len() == 1 && top.is_none()) {
                 for &(position, index) in queries {
                     evaluate(
                         position,
@@ -238,11 +240,18 @@ impl Code {
             // The highest basis coordinate is constant on each half of
             // this coset. Share its contraction across the queried rows.
             let half = 1 << (log - 1);
-            let mut upper_half = queries[0].0 & half != 0;
-            let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
             let (lo, hi) = message.split_at(message.len() / 2);
-            folded.clear();
-            folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
+            let mut upper_half = false;
+            if let Some(top) = top {
+                // The commitment kept this contraction for every coset.
+                folded.resize(lo.len(), F::ZERO);
+                top.lower(lo, queries[0].0 >> log, &mut folded);
+            } else {
+                upper_half = queries[0].0 & half != 0;
+                let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
+                folded.clear();
+                folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
+            }
             for &(position, index) in queries {
                 if (position & half != 0) != upper_half {
                     for (value, &coefficient) in folded.iter_mut().zip(hi) {
@@ -437,10 +446,9 @@ impl TopStage {
         Some(Self { products })
     }
 
-    /// Write `message` to `block` after the highest stage of `coset`.
-    fn evaluate(&self, message: &[F], coset: usize, block: &mut [F]) {
-        let (lower, upper) = message.split_at(message.len() / 2);
-        let (low, high) = block.split_at_mut(lower.len());
+    /// Write the lower half of `coset` after the highest stage to `low`,
+    /// given the `lower` half of the message.
+    fn lower(&self, lower: &[F], coset: usize, low: &mut [F]) {
         low.copy_from_slice(lower);
         for (bit, products) in self.products.iter().enumerate() {
             if coset >> bit & 1 != 0 {
@@ -449,6 +457,13 @@ impl TopStage {
                 }
             }
         }
+    }
+
+    /// Write `message` to `block` after the highest stage of `coset`.
+    fn evaluate(&self, message: &[F], coset: usize, block: &mut [F]) {
+        let (lower, upper) = message.split_at(message.len() / 2);
+        let (low, high) = block.split_at_mut(lower.len());
+        self.lower(lower, coset, low);
         for ((high, &low), &upper) in high.iter_mut().zip(low.iter()).zip(upper) {
             *high = low + upper;
         }
@@ -714,6 +729,8 @@ enum RowSource {
     Salted {
         message: Vec<F>,
         seed: Seed,
+        /// The products of the highest stage, if the commitment shared them.
+        top: Option<TopStage>,
     },
 }
 
@@ -731,7 +748,7 @@ pub(super) struct Oracle {
 /// the coset's rows and every tree level from its leaves to its root.
 fn coset_subtree(code: Code, source: &RowSource, coset: usize) -> (Vec<F>, Vec<Vec<Hash>>) {
     let (message, seed) = match source {
-        RowSource::Salted { message, seed } => (message, seed),
+        RowSource::Salted { message, seed, .. } => (message, seed),
         #[cfg(test)]
         RowSource::Encoded(_) => unreachable!("salted commitment"),
     };
@@ -839,7 +856,9 @@ impl Oracle {
                     })
                     .collect()
             }
-            RowSource::Salted { message, .. } => self.code.evaluate_rows(message, positions),
+            RowSource::Salted { message, top, .. } => {
+                self.code.evaluate_rows(message, positions, top.as_ref())
+            }
         }
     }
 
