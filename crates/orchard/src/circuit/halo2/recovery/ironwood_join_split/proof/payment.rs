@@ -251,6 +251,35 @@ mod tests {
         value::ValueSum,
     };
 
+    // `compile` compiles the field circuit early for these bindings. If the
+    // binary circuit bound others, that work would be done twice.
+    #[test]
+    fn the_binary_circuit_binds_the_cells_named_in_advance() {
+        const N: usize = 2;
+        let circuit = BonsaiPayment::<N>::unknown();
+        let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
+        let lengths = preimages::payment_lengths(N);
+        let k = const { payment_row_log(N) };
+        let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths)).unwrap();
+        let signature_cells = layout.signature.as_slice().try_into().unwrap();
+        let (leaves, roots, hashes) = (layout.leaves, layout.roots, &layout.hashes);
+        let mut expected = binary::bindings(&leaves, &roots, hashes, Some(signature_cells));
+        let builder = BinaryCircuitBuilder::new().with_constant_folding();
+        let (compiled, _) = binary::compile(
+            builder,
+            leaves,
+            roots,
+            hashes,
+            PRF_WORD_BUDGET,
+            Some(signature_cells),
+        )
+        .unwrap();
+        let mut bound: Vec<_> = compiled.bindings().collect();
+        expected.sort_unstable();
+        bound.sort_unstable();
+        assert_eq!(bound, expected);
+    }
+
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write new digests.
     #[test]
     fn keys_match_the_pinned_digests() {

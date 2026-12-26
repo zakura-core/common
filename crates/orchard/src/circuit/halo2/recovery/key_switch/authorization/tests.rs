@@ -103,6 +103,19 @@ fn rejects(circuit: &KeySwitchAuth, preimages: &[Vec<u8>], instance: &[Vec<Fp>])
         .is_ok_and(|proof| key().verify_instance(instance, &proof.to_bytes()))
 }
 
+// `compile` compiles the field circuit early for the bindings of the hashes.
+// If the binary circuit bound others, that work would be done twice.
+#[test]
+fn the_binary_circuit_binds_the_cells_of_the_hashes() {
+    let hashes = captured_hashes().unwrap();
+    let mut expected: Vec<_> = hashes.iter().flat_map(CapturedHash::bindings).collect();
+    let mut bound: Vec<_> = binary_circuit(&hashes).unwrap().bindings().collect();
+    expected.sort_unstable();
+    bound.sort_unstable();
+    assert!(!bound.is_empty());
+    assert_eq!(bound, expected);
+}
+
 #[test]
 fn key_matches_the_pinned_digest() {
     if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
