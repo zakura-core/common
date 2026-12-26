@@ -14,10 +14,11 @@ mod sapling_recovery;
 pub use ironwood_join_split::RecoveryBenchmarkFixture;
 #[cfg(feature = "recovery-proofs")]
 pub use ironwood_join_split::{
-    BonsaiAuthorization, Instance as JoinSplitInstance, JoinSplitKey, JoinSplitRecoveryInput,
-    JoinSplitRecoveryKey, JoinSplitRecoveryProof, JoinSplitRecoveryStatement,
-    JoinSplitRecoveryWitness, JoinSplitRecoveryWitnessError, JoinSplitVerifier, JoinSplitWitness,
-    LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryPath, RecoveryTree,
+    BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier,
+    Instance as JoinSplitInstance, JoinSplitWitness, LegacyLeaf, MissingLeftSibling,
+    RecoveryAnchor, RecoveryPath, RecoveryTree, SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey,
+    SpendingKeyJoinSplitProof, SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness,
+    SpendingKeyJoinSplitWitnessError,
 };
 #[cfg(feature = "recovery-proofs")]
 pub use key_switch::authorization::{

@@ -1,8 +1,8 @@
 //! The public interface of the IronwoodJoinSplit proof: what a wallet needs to move its
 //! notes, and what a validator needs to check that it did.
 //!
-//! Neither side sees the circuit. A wallet builds a [`JoinSplitRecoveryWitness`] from
-//! its spending key, notes and Merkle paths, puts the witness's [`JoinSplitRecoveryStatement`] in a
+//! Neither side sees the circuit. A wallet builds a [`SpendingKeyJoinSplitWitness`] from
+//! its spending key, notes and Merkle paths, puts the witness's [`SpendingKeyJoinSplitStatement`] in a
 //! transaction, and proves it over the digest of that transaction. A validator reads the
 //! statement back and verifies the proof with the same digest.
 
@@ -27,24 +27,24 @@ use crate::{
 /// A note to recover, with its path in the rehashed commitment tree, which
 /// [`RecoveryAnchor`] describes.
 #[derive(Clone)]
-pub struct JoinSplitRecoveryInput {
+pub struct SpendingKeyJoinSplitInput {
     note: Note,
     path: RecoveryPath,
 }
 
-impl fmt::Debug for JoinSplitRecoveryInput {
+impl fmt::Debug for SpendingKeyJoinSplitInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Deliberately redacted: the note's fields show what the wallet spends.
-        f.debug_struct("JoinSplitRecoveryInput")
+        f.debug_struct("SpendingKeyJoinSplitInput")
             .finish_non_exhaustive()
     }
 }
 
-impl JoinSplitRecoveryInput {
+impl SpendingKeyJoinSplitInput {
     /// Takes a note and its path, from [`RecoveryTree::path`](super::RecoveryTree::path)
     /// or [`RecoveryPath::new`].
     ///
-    /// [`JoinSplitRecoveryWitness::new`] checks that the path leads from this note to the
+    /// [`SpendingKeyJoinSplitWitness::new`] checks that the path leads from this note to the
     /// anchor.
     pub fn new(note: Note, path: RecoveryPath) -> Self {
         Self { note, path }
@@ -64,9 +64,9 @@ impl JoinSplitRecoveryInput {
     }
 }
 
-/// Why a [`JoinSplitRecoveryWitness`] cannot be built. The index is that of the input.
+/// Why a [`SpendingKeyJoinSplitWitness`] cannot be built. The index is that of the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JoinSplitRecoveryWitnessError {
+pub enum SpendingKeyJoinSplitWitnessError {
     /// The input is not an Ironwood note, whose randomness commits to its fields.
     NotIronwood(usize),
     /// The address of the input does not belong to the spending key.
@@ -81,7 +81,7 @@ pub enum JoinSplitRecoveryWitnessError {
     ValueBalance,
 }
 
-impl fmt::Display for JoinSplitRecoveryWitnessError {
+impl fmt::Display for SpendingKeyJoinSplitWitnessError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotIronwood(index) => write!(f, "input {index} is not an Ironwood note"),
@@ -100,50 +100,50 @@ impl fmt::Display for JoinSplitRecoveryWitnessError {
     }
 }
 
-impl core::error::Error for JoinSplitRecoveryWitnessError {}
+impl core::error::Error for SpendingKeyJoinSplitWitnessError {}
 
 /// The private inputs of a JoinSplit that moves `N` Ironwood notes to `N` new ones, where
 /// `N` is 2 or 5: a [`JoinSplitWitness`] with the spending key of its inputs.
-pub struct JoinSplitRecoveryWitness<const N: usize> {
+pub struct SpendingKeyJoinSplitWitness<const N: usize> {
     sk: SpendingKey,
     notes: JoinSplitWitness<N>,
-    statement: JoinSplitRecoveryStatement<N>,
+    statement: SpendingKeyJoinSplitStatement<N>,
 }
 
-impl<const N: usize> fmt::Debug for JoinSplitRecoveryWitness<N> {
+impl<const N: usize> fmt::Debug for SpendingKeyJoinSplitWitness<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JoinSplitRecoveryWitness")
+        f.debug_struct("SpendingKeyJoinSplitWitness")
             .field("statement", &self.statement)
             .finish_non_exhaustive()
     }
 }
 
-impl<const N: usize> JoinSplitRecoveryWitness<N> {
+impl<const N: usize> SpendingKeyJoinSplitWitness<N> {
     /// Moves `inputs`, which `sk` controls and `anchor` contains, to new notes with the
     /// given recipients and values.
     ///
-    /// Fill unused inputs with [`JoinSplitRecoveryInput::dummy`], and unused outputs with
+    /// Fill unused inputs with [`SpendingKeyJoinSplitInput::dummy`], and unused outputs with
     /// ones without value.
     ///
     /// The inputs may be worth more or less than the outputs. The difference is the
     /// statement's value balance.
     ///
-    /// Only the 2×2 and 5×5 recovery circuits have keys. Other sizes fail to compile.
+    /// Only the 2×2 and 5×5 Ironwood JoinSplit circuits have keys. Other sizes fail to compile.
     ///
     /// ```compile_fail,E0080
-    /// use orchard::{circuit::{JoinSplitRecoveryWitness, RecoveryAnchor}, keys::SpendingKey};
+    /// use orchard::{circuit::{ironwood_joinsplit::SpendingKeyJoinSplitWitness, RecoveryAnchor}, keys::SpendingKey};
     /// use rand::{SeedableRng, rngs::StdRng};
     /// let sk = SpendingKey::from_bytes([7; 32]).unwrap();
     /// let anchor = RecoveryAnchor::from_bytes([0; 32]);
-    /// let _ = JoinSplitRecoveryWitness::<0>::new(sk, anchor, [], [], StdRng::seed_from_u64(1));
+    /// let _ = SpendingKeyJoinSplitWitness::<0>::new(sk, anchor, [], [], StdRng::seed_from_u64(1));
     /// ```
     pub fn new(
         sk: SpendingKey,
         anchor: RecoveryAnchor,
-        inputs: [JoinSplitRecoveryInput; N],
+        inputs: [SpendingKeyJoinSplitInput; N],
         outputs: [(Address, NoteValue); N],
         rng: impl CryptoRng,
-    ) -> Result<Self, JoinSplitRecoveryWitnessError> {
+    ) -> Result<Self, SpendingKeyJoinSplitWitnessError> {
         const {
             super::row_log(N, N);
         }
@@ -151,11 +151,11 @@ impl<const N: usize> JoinSplitRecoveryWitness<N> {
         let inputs = inputs.map(|input| (input.note, input.path));
         let notes = JoinSplitWitness::build(fvk, anchor, inputs, outputs, rng, |checked| {
             if let Some(index) = checked.repeated_input() {
-                return Err(JoinSplitRecoveryWitnessError::RepeatedInput(index));
+                return Err(SpendingKeyJoinSplitWitnessError::RepeatedInput(index));
             }
             Ok(())
         })?;
-        let statement = JoinSplitRecoveryStatement {
+        let statement = SpendingKeyJoinSplitStatement {
             anchor,
             nullifiers: notes.nullifiers(),
             commitments: notes.commitments(),
@@ -169,7 +169,7 @@ impl<const N: usize> JoinSplitRecoveryWitness<N> {
     }
 
     /// Returns what the proof shows, which goes in the transaction.
-    pub fn statement(&self) -> &JoinSplitRecoveryStatement<N> {
+    pub fn statement(&self) -> &SpendingKeyJoinSplitStatement<N> {
         &self.statement
     }
 
@@ -205,7 +205,7 @@ impl<const N: usize> JoinSplitRecoveryWitness<N> {
 ///   digest must cover this statement and the ciphertexts of the outputs. The proof does
 ///   not check the ciphertexts, so anyone could replace one that the digest leaves out.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JoinSplitRecoveryStatement<const N: usize> {
+pub struct SpendingKeyJoinSplitStatement<const N: usize> {
     /// The root of the rehashed commitment tree that holds every input with value.
     pub anchor: RecoveryAnchor,
     /// The nullifier of each input.
@@ -221,7 +221,7 @@ pub struct JoinSplitRecoveryStatement<const N: usize> {
     pub value_balance: i64,
 }
 
-impl<const N: usize> JoinSplitRecoveryStatement<N> {
+impl<const N: usize> SpendingKeyJoinSplitStatement<N> {
     fn instance(&self, sighash: &[u8; SIGHASH_BYTES]) -> Instance<N> {
         Instance::from_parts(
             self.anchor,
@@ -235,19 +235,19 @@ impl<const N: usize> JoinSplitRecoveryStatement<N> {
 
 /// An encoded IronwoodJoinSplit proof.
 #[derive(Clone, PartialEq, Eq)]
-pub struct JoinSplitRecoveryProof(Vec<u8>);
+pub struct SpendingKeyJoinSplitProof(Vec<u8>);
 
-impl fmt::Debug for JoinSplitRecoveryProof {
+impl fmt::Debug for SpendingKeyJoinSplitProof {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Only show the proof length, as `orchard::Proof` does.
-        f.debug_tuple("JoinSplitRecoveryProof")
+        f.debug_tuple("SpendingKeyJoinSplitProof")
             .field(&format_args!("{} bytes", self.0.len()))
             .finish()
     }
 }
 
-impl JoinSplitRecoveryProof {
-    /// Wraps an encoded proof. [`JoinSplitRecoveryKey::verify`] rejects one that does not
+impl SpendingKeyJoinSplitProof {
+    /// Wraps an encoded proof. [`SpendingKeyJoinSplitKey::verify`] rejects one that does not
     /// decode.
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         Self(bytes)
@@ -264,17 +264,17 @@ impl JoinSplitRecoveryProof {
     }
 }
 
-/// The compiled IronwoodJoinSplit recovery statement of `N` inputs and `N` outputs, where
-/// `N` is 2 or 5, shared by provers and verifiers. The spending key of the inputs
-/// authorizes it, unlike the payment of [`JoinSplitKey`](super::JoinSplitKey), which takes
-/// a signature.
+/// Proving and verifying key for an Ironwood JoinSplit payment authorized by
+/// knowledge of the spending key. There are `N` inputs and `N` outputs, with
+/// `N` equal to 2 or 5. For signature authorization, use
+/// [`BonsaiJoinSplitKey`](super::BonsaiJoinSplitKey).
 ///
 /// Experimental: the statement and its transcript domain are not final, and Hinoki's
 /// complete soundness and zero-knowledge analyses are still open.
 #[derive(Debug)]
-pub struct JoinSplitRecoveryKey<const N: usize>(RecoveryKey<N>);
+pub struct SpendingKeyJoinSplitKey<const N: usize>(RecoveryKey<N>);
 
-impl<const N: usize> JoinSplitRecoveryKey<N> {
+impl<const N: usize> SpendingKeyJoinSplitKey<N> {
     /// Compiles the statement and checks it against the pinned key digest, so a prover
     /// and a verifier agree on the relation and its opening profile.
     pub fn new() -> Result<Self, String> {
@@ -284,24 +284,24 @@ impl<const N: usize> JoinSplitRecoveryKey<N> {
     /// Proves the statement of `witness` over the transaction digest `sighash`.
     pub fn prove(
         &self,
-        witness: &JoinSplitRecoveryWitness<N>,
+        witness: &SpendingKeyJoinSplitWitness<N>,
         sighash: &[u8; SIGHASH_BYTES],
-    ) -> Result<JoinSplitRecoveryProof, String> {
+    ) -> Result<SpendingKeyJoinSplitProof, String> {
         let circuit = witness.circuit().with_blake2b::<true>();
         self.0
             .prove(&circuit, &witness.statement.instance(sighash))
-            .map(|proof| JoinSplitRecoveryProof(proof.to_bytes()))
+            .map(|proof| SpendingKeyJoinSplitProof(proof.to_bytes()))
     }
 
     /// Returns whether `proof` shows `statement` over the transaction digest `sighash`.
     ///
     /// The caller must compute `sighash` from the transaction, and make the other checks
-    /// that [`JoinSplitRecoveryStatement`] lists.
+    /// that [`SpendingKeyJoinSplitStatement`] lists.
     pub fn verify(
         &self,
-        statement: &JoinSplitRecoveryStatement<N>,
+        statement: &SpendingKeyJoinSplitStatement<N>,
         sighash: &[u8; SIGHASH_BYTES],
-        proof: &JoinSplitRecoveryProof,
+        proof: &SpendingKeyJoinSplitProof,
     ) -> bool {
         self.verify_bytes(statement, sighash, proof.as_bytes())
     }
@@ -310,7 +310,7 @@ impl<const N: usize> JoinSplitRecoveryKey<N> {
     /// derive the statement and digest as for [`Self::verify`].
     pub fn verify_bytes(
         &self,
-        statement: &JoinSplitRecoveryStatement<N>,
+        statement: &SpendingKeyJoinSplitStatement<N>,
         sighash: &[u8; SIGHASH_BYTES],
         proof: &[u8],
     ) -> bool {

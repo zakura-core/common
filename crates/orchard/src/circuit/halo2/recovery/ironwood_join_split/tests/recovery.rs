@@ -6,10 +6,11 @@ use rand::{SeedableRng, rngs::StdRng};
 
 use super::{
     super::{
-        Instance, JoinSplitKey,
+        BonsaiJoinSplitKey, Instance,
         recovery::{
-            JoinSplitRecoveryInput, JoinSplitRecoveryKey, JoinSplitRecoveryProof,
-            JoinSplitRecoveryStatement, JoinSplitRecoveryWitness, JoinSplitRecoveryWitnessError,
+            SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
+            SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness,
+            SpendingKeyJoinSplitWitnessError,
         },
         tree::{
             DEPTH, DIGEST_BYTES, LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryPath,
@@ -30,9 +31,9 @@ const SIGHASH: [u8; 32] = [7; 32];
 const POOL: [u64; 3] = [4, 9, 5];
 
 /// The key, compiled once per test process.
-fn key() -> &'static JoinSplitRecoveryKey<2> {
-    static KEY: OnceLock<JoinSplitRecoveryKey<2>> = OnceLock::new();
-    KEY.get_or_init(|| JoinSplitRecoveryKey::new().unwrap())
+fn key() -> &'static SpendingKeyJoinSplitKey<2> {
+    static KEY: OnceLock<SpendingKeyJoinSplitKey<2>> = OnceLock::new();
+    KEY.get_or_init(|| SpendingKeyJoinSplitKey::new().unwrap())
 }
 
 fn rng() -> StdRng {
@@ -44,9 +45,9 @@ fn address(sk: &SpendingKey, scope: Scope) -> Address {
 }
 
 /// The input of a note that is alone in its tree.
-fn without_siblings(note: Note) -> JoinSplitRecoveryInput {
+fn without_siblings(note: Note) -> SpendingKeyJoinSplitInput {
     let path = RecoveryPath::new(0, LegacyLeaf::from(&note), [None; DEPTH]).unwrap();
-    JoinSplitRecoveryInput::new(note, path)
+    SpendingKeyJoinSplitInput::new(note, path)
 }
 
 /// A wallet whose notes are the only ones in the pool.
@@ -77,8 +78,8 @@ impl Wallet {
         Self { sk, notes, tree }
     }
 
-    fn input(&self, position: usize) -> JoinSplitRecoveryInput {
-        JoinSplitRecoveryInput::new(self.notes[position], self.path(position))
+    fn input(&self, position: usize) -> SpendingKeyJoinSplitInput {
+        SpendingKeyJoinSplitInput::new(self.notes[position], self.path(position))
     }
 
     fn path(&self, position: usize) -> RecoveryPath {
@@ -86,27 +87,27 @@ impl Wallet {
         self.tree.path(position as u32, leaf).unwrap()
     }
 
-    fn filler(&self, rng: &mut StdRng) -> JoinSplitRecoveryInput {
-        JoinSplitRecoveryInput::dummy(&FullViewingKey::from(&self.sk), rng)
+    fn filler(&self, rng: &mut StdRng) -> SpendingKeyJoinSplitInput {
+        SpendingKeyJoinSplitInput::dummy(&FullViewingKey::from(&self.sk), rng)
     }
 
     /// Moves the notes at positions 1 and 2, worth 14, to notes worth `outputs`.
     fn spend(
         &self,
         outputs: [u64; 2],
-    ) -> Result<JoinSplitRecoveryWitness<2>, JoinSplitRecoveryWitnessError> {
+    ) -> Result<SpendingKeyJoinSplitWitness<2>, SpendingKeyJoinSplitWitnessError> {
         self.spend_inputs([self.input(1), self.input(2)], outputs)
     }
 
     fn spend_inputs<const N: usize>(
         &self,
-        inputs: [JoinSplitRecoveryInput; N],
+        inputs: [SpendingKeyJoinSplitInput; N],
         outputs: [u64; N],
-    ) -> Result<JoinSplitRecoveryWitness<N>, JoinSplitRecoveryWitnessError> {
+    ) -> Result<SpendingKeyJoinSplitWitness<N>, SpendingKeyJoinSplitWitnessError> {
         let outputs = core::array::from_fn(|index| {
             (self.recipient(index), NoteValue::from_raw(outputs[index]))
         });
-        JoinSplitRecoveryWitness::new(self.sk, self.tree.anchor(), inputs, outputs, rng())
+        SpendingKeyJoinSplitWitness::new(self.sk, self.tree.anchor(), inputs, outputs, rng())
     }
 
     /// The recipient of the output at `index`: another wallet and this one in turn.
@@ -127,14 +128,14 @@ fn a_validator_accepts_only_the_statement_that_a_wallet_proved() {
 
     // The validator has only the encodings.
     let proof = key().prove(&witness, &SIGHASH).unwrap();
-    let proof = JoinSplitRecoveryProof::from_bytes(proof.as_bytes().to_vec());
-    let statement = JoinSplitRecoveryStatement {
+    let proof = SpendingKeyJoinSplitProof::from_bytes(proof.as_bytes().to_vec());
+    let statement = SpendingKeyJoinSplitStatement {
         anchor: RecoveryAnchor::from_bytes(statement.anchor.to_bytes()),
         ..statement
     };
     assert!(key().verify(&statement, &SIGHASH, &proof));
 
-    let rejects = |change: fn(&mut JoinSplitRecoveryStatement<2>)| {
+    let rejects = |change: fn(&mut SpendingKeyJoinSplitStatement<2>)| {
         let mut changed = statement.clone();
         change(&mut changed);
         assert_ne!(changed, statement);
@@ -158,12 +159,12 @@ fn a_validator_accepts_only_the_statement_that_a_wallet_proved() {
     }
 
     let bytes = proof.as_bytes();
-    let truncated = JoinSplitRecoveryProof::from_bytes(bytes[..bytes.len() - 1].to_vec());
+    let truncated = SpendingKeyJoinSplitProof::from_bytes(bytes[..bytes.len() - 1].to_vec());
     assert!(!key().verify(&statement, &SIGHASH, &truncated));
     assert!(!key().verify(
         &statement,
         &SIGHASH,
-        &JoinSplitRecoveryProof::from_bytes(vec![])
+        &SpendingKeyJoinSplitProof::from_bytes(vec![])
     ));
 }
 
@@ -218,7 +219,7 @@ fn five_inputs_recover_three_notes_and_two_new_fillers() {
     let witness = wallet.spend_inputs(inputs, [8, 0, 6, 0, 3]).unwrap();
     assert_eq!(witness.statement().value_balance, 1);
 
-    let key = JoinSplitRecoveryKey::<5>::new().unwrap();
+    let key = SpendingKeyJoinSplitKey::<5>::new().unwrap();
     let proof = key.prove(&witness, &SIGHASH).unwrap();
     assert!(key.verify(witness.statement(), &SIGHASH, &proof));
     let mut swapped = witness.statement().clone();
@@ -230,7 +231,7 @@ fn five_inputs_recover_three_notes_and_two_new_fillers() {
 /// proofs apart.
 #[test]
 fn a_recovery_and_a_payment_refuse_the_proofs_of_each_other() {
-    let payment_key = JoinSplitKey::<2>::new().unwrap();
+    let payment_key = BonsaiJoinSplitKey::<2>::new().unwrap();
 
     let recovery = Wallet::new().spend([7, 6]).unwrap();
     let statement = recovery.statement();
@@ -252,13 +253,13 @@ fn a_recovery_and_a_payment_refuse_the_proofs_of_each_other() {
         .unwrap();
     let instance = payment.instance(PAYMENT_SIGHASH);
     assert!(payment_key.verify(&instance, &proof));
-    let statement = JoinSplitRecoveryStatement {
+    let statement = SpendingKeyJoinSplitStatement {
         anchor: instance.anchor,
         nullifiers: payment.nullifiers(),
         commitments: payment.commitments(),
         value_balance: payment.value_balance(),
     };
-    let proof = JoinSplitRecoveryProof::from_bytes(proof.as_ref().to_vec());
+    let proof = SpendingKeyJoinSplitProof::from_bytes(proof.as_ref().to_vec());
     assert!(!key().verify(&statement, &PAYMENT_SIGHASH, &proof));
 }
 
@@ -280,11 +281,11 @@ fn a_proof_opens_paths_with_and_without_absent_siblings() {
         let anchor = path.root();
         let outputs = [4, 0].map(|value| (wallet.recipient(0), NoteValue::from_raw(value)));
         let inputs = [
-            JoinSplitRecoveryInput::new(note, path),
+            SpendingKeyJoinSplitInput::new(note, path),
             wallet.filler(&mut rng()),
         ];
         let witness =
-            JoinSplitRecoveryWitness::new(wallet.sk, anchor, inputs, outputs, rng()).unwrap();
+            SpendingKeyJoinSplitWitness::new(wallet.sk, anchor, inputs, outputs, rng()).unwrap();
         let proof = key().prove(&witness, &SIGHASH).unwrap();
         assert!(key().verify(witness.statement(), &SIGHASH, &proof));
         anchor
@@ -332,10 +333,10 @@ fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
     let leaf = LegacyLeaf::from(&wallet.notes[2]);
     let moved = RecoveryPath::new(0, leaf, path.siblings).unwrap();
     assert_ne!(moved.root(), wallet.tree.anchor());
-    let moved = JoinSplitRecoveryInput::new(wallet.notes[2], moved);
+    let moved = SpendingKeyJoinSplitInput::new(wallet.notes[2], moved);
     assert_eq!(
         error([wallet.input(1), moved], [7, 6]),
-        JoinSplitRecoveryWitnessError::WrongAnchor(1)
+        SpendingKeyJoinSplitWitnessError::WrongAnchor(1)
     );
 
     // The path of another note leads to the anchor, but not from this one. That also holds
@@ -348,16 +349,16 @@ fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
         rng(),
     );
     for note in [wallet.notes[2], without_value] {
-        let input = JoinSplitRecoveryInput::new(note, wallet.path(0));
+        let input = SpendingKeyJoinSplitInput::new(note, wallet.path(0));
         assert_eq!(
             error([wallet.input(1), input], [7, 6]),
-            JoinSplitRecoveryWitnessError::WrongAnchor(1)
+            SpendingKeyJoinSplitWitnessError::WrongAnchor(1)
         );
     }
 
     assert_eq!(
         error([wallet.input(1), wallet.input(1)], [7, 6]),
-        JoinSplitRecoveryWitnessError::RepeatedInput(1)
+        SpendingKeyJoinSplitWitnessError::RepeatedInput(1)
     );
     // The repeated input need not follow the one that it repeats.
     assert_eq!(
@@ -367,7 +368,7 @@ fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
                 [0; 5]
             )
             .unwrap_err(),
-        JoinSplitRecoveryWitnessError::RepeatedInput(2)
+        SpendingKeyJoinSplitWitnessError::RepeatedInput(2)
     );
 
     let note = wallet.notes[1];
@@ -381,7 +382,7 @@ fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
     .unwrap();
     assert_eq!(
         error([without_siblings(orchard), wallet.input(2)], [7, 6]),
-        JoinSplitRecoveryWitnessError::NotIronwood(0)
+        SpendingKeyJoinSplitWitnessError::NotIronwood(0)
     );
 
     let stranger = SpendingKey::from_bytes([6; 32]).unwrap();
@@ -394,12 +395,12 @@ fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
     );
     assert_eq!(
         error([wallet.input(1), without_siblings(theirs)], [7, 6]),
-        JoinSplitRecoveryWitnessError::NotOwned(1)
+        SpendingKeyJoinSplitWitnessError::NotOwned(1)
     );
 
     assert_eq!(
         wallet.spend([u64::MAX, 0]).unwrap_err(),
-        JoinSplitRecoveryWitnessError::ValueBalance
+        SpendingKeyJoinSplitWitnessError::ValueBalance
     );
 }
 
@@ -409,7 +410,7 @@ fn a_repeated_input_consumes_no_output_randomness() {
     let mut actual = rng();
     let inputs = [wallet.input(0), wallet.input(0)];
     let outputs = [(wallet.recipient(0), NoteValue::ZERO); 2];
-    let result = JoinSplitRecoveryWitness::new(
+    let result = SpendingKeyJoinSplitWitness::new(
         wallet.sk,
         wallet.tree.anchor(),
         inputs,
@@ -418,7 +419,7 @@ fn a_repeated_input_consumes_no_output_randomness() {
     );
     assert_eq!(
         result.unwrap_err(),
-        JoinSplitRecoveryWitnessError::RepeatedInput(1)
+        SpendingKeyJoinSplitWitnessError::RepeatedInput(1)
     );
     assert_eq!(actual, rng());
 }
@@ -437,12 +438,12 @@ fn debug_output_shows_nothing_secret() {
     let wallet = Wallet::new();
     assert_eq!(
         format!("{:?}", wallet.input(0)),
-        "JoinSplitRecoveryInput { .. }"
+        "SpendingKeyJoinSplitInput { .. }"
     );
     let witness = wallet.spend([7, 6]).unwrap();
     let statement = witness.statement();
     assert_eq!(
         format!("{witness:?}"),
-        format!("JoinSplitRecoveryWitness {{ statement: {statement:?}, .. }}")
+        format!("SpendingKeyJoinSplitWitness {{ statement: {statement:?}, .. }}")
     );
 }

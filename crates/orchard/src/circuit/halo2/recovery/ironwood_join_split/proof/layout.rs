@@ -2,7 +2,7 @@
 //!
 //! Halo 2 supplies the synthesis traversal, and its BLAKE2b gadget finds the hashes
 //! that it delegated. This module interprets the leaf and root regions according to
-//! the recovery statement, and checks the hashes against the protocol's schedule.
+//! the JoinSplit statement, and checks the hashes against the protocol's schedule.
 
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 

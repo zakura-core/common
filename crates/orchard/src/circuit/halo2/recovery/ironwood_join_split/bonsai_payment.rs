@@ -124,7 +124,7 @@ impl<const N: usize> Circuit<Fp> for BonsaiPayment<N> {
         )?;
 
         let rivk = rivk_limbs(
-            // The lane that derives the keys from `sk` in the recovery statement.
+            // The lane that derives the keys from `sk` in the spending-key statement.
             &config.input_hashes[0],
             reduction,
             layouter.namespace(|| "rivk_ext"),
