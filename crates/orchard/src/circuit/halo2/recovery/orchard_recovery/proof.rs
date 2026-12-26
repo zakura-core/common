@@ -5,13 +5,15 @@ use core::fmt;
 
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::{
     DIGEST_WORDS,
-    binary::{CapturedHashes, message_bits},
+    binary::{CapturedHash, CapturedHashes, message_bits},
 };
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::keys::FullViewingKey;
 use crate::{Proof, hardware_wallet::commitment_preimage};
-use hinoki::{CellAddress, CircuitLayout, HinokiKey, HinokiProof, InstanceShape, InstanceValue};
+use hinoki::{
+    CellAddress, CircuitLayout, HinokiKey, HinokiProof, InstanceShape, InstanceValue, KeygenOptions,
+};
 
 use super::super::ironwood_join_split::{
     BALANCE_ROW, ROOT_REGION, SIGHASH_BYTES,
@@ -21,7 +23,7 @@ use super::super::ironwood_join_split::{
 use super::{
     FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, KeyCommitment, KeyCommitmentExtra,
     KeyCommitmentTrapdoor, NOTES, OrchardRecovery, OrchardRecoveryWitness, ROW_LOG, WORDS_REGION,
-    binary::{Cells, compile, witness_input},
+    binary::{Cells, bindings, compile, witness_input},
 };
 
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/orchard-recovery/native-pallas/v1";
@@ -51,6 +53,36 @@ impl OrchardRecoveryKey {
     /// Compiles the statement.
     pub fn new() -> Result<Self, String> {
         let circuit = &OrchardRecovery::unknown();
+        let (cells, hashes) = Self::bound_cells(circuit)?;
+        // The anchor is the only digest, and what each input reveals is a field element.
+        let mut columns = shape_columns(1, NOTES, 0, BALANCE_ROW + 1);
+        columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
+        // Compile the field circuit for these bindings while the binary
+        // circuit is built.
+        let bindings = bindings(&cells, &hashes);
+        let mut input_bits = None;
+        let key = KeygenOptions::default().compile_with(
+            ROW_LOG,
+            circuit,
+            TRANSCRIPT_DOMAIN,
+            InstanceShape::new(columns),
+            &bindings,
+            || {
+                let binary = compile(&cells, &hashes)?;
+                input_bits = Some(binary.input_count());
+                Ok(binary)
+            },
+            PROFILE,
+        )?;
+        let input_bits = input_bits.expect("the key has this binary circuit");
+        Ok(Self { key, input_bits })
+    }
+
+    /// The cells of each input that the binary relation binds, and the
+    /// hashes that the field circuit delegated.
+    pub(super) fn bound_cells(
+        circuit: &OrchardRecovery,
+    ) -> Result<([Cells; NOTES], Vec<CapturedHash>), String> {
         let config = OrchardRecovery::configure(&mut ConstraintSystem::default());
         let capture = config.shared.input_hashes[0]
             .binary_capture()
@@ -78,20 +110,7 @@ impl OrchardRecoveryKey {
             words: words[index],
             root: roots[index],
         });
-        let binary = compile(&cells, &hashes.finish()?)?;
-        let input_bits = binary.input_count();
-        // The anchor is the only digest, and what each input reveals is a field element.
-        let mut columns = shape_columns(1, NOTES, 0, BALANCE_ROW + 1);
-        columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
-        let key = HinokiKey::from_circuit_with_separated_binary(
-            ROW_LOG,
-            circuit,
-            TRANSCRIPT_DOMAIN,
-            InstanceShape::new(columns),
-            binary,
-            PROFILE,
-        )?;
-        Ok(Self { key, input_bits })
+        Ok((cells, hashes.finish()?))
     }
 
     /// Proves that `witness` spends its notes in a transaction with digest `sighash`, and

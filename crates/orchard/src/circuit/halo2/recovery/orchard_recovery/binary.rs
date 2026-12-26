@@ -69,6 +69,26 @@ pub(super) fn compile(
     circuit.build()
 }
 
+/// The cells that [`compile`] binds, each with the width of its binding.
+pub(super) fn bindings(
+    inputs: &[Cells; NOTES],
+    captured: &[CapturedHash],
+) -> Vec<(CellAddress, usize)> {
+    let mut bound = Vec::new();
+    for cells in inputs {
+        bound.extend(cells.fields.iter().map(|&cell| (cell, CANONICAL_BITS)));
+        let limb = ROOT_LIMB_BYTES * BYTE_BITS;
+        bound.extend(cells.root.iter().map(|&cell| (cell, limb)));
+        // The value, and then the words of the digests.
+        let widths = [L_VALUE]
+            .into_iter()
+            .chain(core::iter::repeat(u64::BITS as usize));
+        bound.extend(cells.words.iter().copied().zip(widths));
+    }
+    bound.extend(captured.iter().flat_map(CapturedHash::bindings));
+    bound
+}
+
 /// Decrypt the note of one input, and hash what the parent module lists.
 fn hash_input(circuit: &mut BinaryCircuitBuilder, cells: &Cells) -> Result<(), &'static str> {
     // Binding every bit of a field element also makes its encoding canonical.

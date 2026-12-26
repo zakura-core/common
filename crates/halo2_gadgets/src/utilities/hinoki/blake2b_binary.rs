@@ -554,6 +554,13 @@ impl CapturedHash {
         self.bind_and_return_input(circuit).map(drop)
     }
 
+    /// The cells that [`Self::bind`] binds, each with the number of bits
+    /// bound to it: four for a preimage nibble and 64 for a digest word.
+    pub fn bindings(&self) -> impl Iterator<Item = (CellAddress, usize)> + '_ {
+        let preimage = self.preimage.iter().map(|&cell| (cell, NIBBLE_BITS));
+        preimage.chain(self.digest.iter().map(|&cell| (cell, WORD_BITS)))
+    }
+
     /// Bind the hash as in [`Self::bind`] and return the exact input wires used to hash
     /// the message. Another check in the same builder can reuse these wires.
     ///

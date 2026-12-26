@@ -1046,6 +1046,23 @@ jobs:
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             rustflags: -C target-feature=+pclmulqdq
+          - name: x86-64 portable experimental field
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: -C target-feature=-pclmulqdq,-avx2,-vpclmulqdq
+            features: --features experimental-field
+            test_all_features: true
+          - name: x86-64 128-bit experimental field
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: -C target-feature=+pclmulqdq,-avx2,-vpclmulqdq
+            features: --features experimental-field
+            test_all_features: true
+          - name: x86-64 256-bit experimental field (compile only)
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: -C target-feature=+pclmulqdq,+avx2,+vpclmulqdq
+            compile_only: true
           - name: Merkle batches
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -1077,6 +1094,7 @@ jobs:
         if: matrix.target == 'i686-unknown-linux-gnu'
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib
       - name: Run tests
+        if: ${{ !matrix.compile_only }}
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: >-
@@ -1096,6 +1114,23 @@ jobs:
           fi
           cargo +1.97.0 test --release -p zakura-hinoki --features xof-batches \
             --target x86_64-unknown-linux-gnu "${args[@]}"
+      - name: Execute all-feature tests
+        if: matrix.test_all_features
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: >-
+          cargo +1.97.0 test --locked --release --all-features
+          -p zakura-hinoki --target ${{ matrix.target }}
+      # Execution is a separate check in hinoki-field-256.yml.
+      - name: Compile the 256-bit test binaries
+        if: matrix.compile_only
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo +1.97.0 test --locked --release --no-run -p zakura-hinoki \
+            --features experimental-field --target x86_64-unknown-linux-gnu
+          cargo +1.97.0 test --locked --release --no-run -p zakura-hinoki \
+            --all-features --target x86_64-unknown-linux-gnu
 
   hinoki-build:
     name: hinoki / Build ${{ matrix.target }}

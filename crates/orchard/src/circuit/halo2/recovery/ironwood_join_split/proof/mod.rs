@@ -3,7 +3,8 @@
 use alloc::{string::String, vec, vec::Vec};
 
 use hinoki::{
-    BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue, OpeningProfile,
+    BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue, KeygenOptions,
+    OpeningProfile,
 };
 
 use super::{
@@ -92,22 +93,31 @@ impl<const N: usize> RecoveryKey<N> {
         layout: layout::Layout<N>,
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
-        let (binary, recipe) = binary::compile(
-            BinaryCircuitBuilder::new().with_constant_folding(),
-            layout.leaves,
-            layout.roots,
-            &layout.hashes,
-            PRF_WORD_BUDGET,
-            None,
-        )?;
-        let key = HinokiKey::from_circuit_with_separated_binary(
+        // The binary circuit takes most of the time. The field circuit needs
+        // only its bindings, so compile that side while it is built.
+        let bindings = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes, None);
+        let mut recipe = None;
+        let key = KeygenOptions::default().compile_with(
             const { row_log(N, N) },
             circuit,
             TRANSCRIPT_DOMAIN,
             instance_shape(N),
-            binary,
+            &bindings,
+            || {
+                let (binary, made) = binary::compile(
+                    BinaryCircuitBuilder::new().with_constant_folding(),
+                    layout.leaves,
+                    layout.roots,
+                    &layout.hashes,
+                    PRF_WORD_BUDGET,
+                    None,
+                )?;
+                recipe = Some(made);
+                Ok(binary)
+            },
             profile,
         )?;
+        let recipe = recipe.expect("the key has the binary circuit of this recipe");
         Ok(Self { key, recipe })
     }
 
@@ -295,6 +305,29 @@ mod tests {
     use crate::backend::pasta_curves::vesta;
     use crate::value::{NoteValue, ValueSum};
     use hinoki::{BinaryCircuit, CellAddress};
+
+    // `compile_layout` compiles the field circuit early for these bindings.
+    // If the binary circuit bound others, that work would be done twice.
+    #[test]
+    fn the_binary_circuit_binds_the_cells_named_in_advance() {
+        let circuit = IronwoodJoinSplit::<2, true>::unknown();
+        let layout = layout::Layout::from_circuit(&circuit).unwrap();
+        let mut expected = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes, None);
+        let (compiled, _) = binary::compile(
+            BinaryCircuitBuilder::new().with_constant_folding(),
+            layout.leaves,
+            layout.roots,
+            &layout.hashes,
+            PRF_WORD_BUDGET,
+            None,
+        )
+        .unwrap();
+        let mut bound: Vec<_> = compiled.bindings().collect();
+        expected.sort_unstable();
+        bound.sort_unstable();
+        assert!(!bound.is_empty());
+        assert_eq!(bound, expected);
+    }
 
     #[test]
     fn recovery_circuit_and_verifying_key_are_pinned() {
