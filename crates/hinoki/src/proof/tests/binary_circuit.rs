@@ -1306,7 +1306,7 @@ fn layered_key(circuit: BinaryCircuit, separated: bool) -> HinokiKey {
 }
 
 #[test]
-fn layered_products_round_trip_with_dense_and_grouped_verifiers() {
+fn layered_products_round_trip_with_full_and_stripped_keys() {
     use proptest::{
         prelude::Rng,
         test_runner::{RngAlgorithm, TestRng},
@@ -1491,7 +1491,7 @@ fn one_temporary_product_needs_no_ordinary_product_gate() {
 }
 
 #[test]
-fn both_verifiers_reject_an_incorrect_temporary_product() {
+fn full_and_stripped_keys_reject_an_incorrect_temporary_product() {
     let circuit = layered_circuit(BinaryCircuitBuilder::new().require_aligned_projection(), 1);
     let mut inputs = vec![false; circuit.input_count()];
     inputs[0] = true;
