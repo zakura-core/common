@@ -119,7 +119,7 @@ mod tests {
                 &mut rng,
             )
         };
-        let spent = [9, 5, 0, 0, 0, 0, 0, 0].map(|value| note(value, NoteVersion::V2));
+        let spent = [9, 5, 0, 0, 0, 0, 0, 0, 0, 0].map(|value| note(value, NoteVersion::V2));
         let rebuilt = OrchardRecoveryNotes::new(&fvk, spent).unwrap();
         assert_eq!(rebuilt.value_balance(), 14);
         let k = pallas::Point::hash_to_curve("z.cash:Orchard")(b"K");

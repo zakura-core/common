@@ -51,16 +51,15 @@ pub(super) struct Cells {
 
 /// Hash every input, and add every BLAKE2b call that the Pallas relation captured.
 ///
-/// Every addition is a word addition. They cost more bits, for which this circuit has room
-/// in its commitment, and make verification faster.
+/// No addition is a word addition. They cost more bits, and [`NOTES`] inputs would not fit
+/// the commitment with them.
 pub(super) fn compile(
     inputs: &[Cells; NOTES],
     captured: &[CapturedHash],
 ) -> Result<BinaryCircuit, &'static str> {
     let mut circuit = BinaryCircuitBuilder::new()
         .with_block_digest()
-        .with_constant_folding()
-        .with_word_additions(usize::MAX, usize::MAX);
+        .with_constant_folding();
     for cells in inputs {
         hash_input(&mut circuit, cells)?;
     }
