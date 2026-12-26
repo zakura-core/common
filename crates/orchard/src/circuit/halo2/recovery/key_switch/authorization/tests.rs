@@ -40,43 +40,6 @@ const DEVICE_FRAMES_PATH: &str =
 #[cfg(feature = "test-device-key")]
 const DEVICE_KEY_ZSTD_LEVEL: i32 = 19;
 
-#[cfg(feature = "test-device-key")]
-#[test]
-#[ignore = "local padding benchmark"]
-fn padding_bench_authorization() {
-    use std::time::Instant;
-
-    let key = KeySwitchAuthKey::new().unwrap();
-    let device = compile(PROFILE).unwrap().into_device();
-    let serialized = device.to_bytes();
-    let device = hinoki::DeviceKey::from_bytes(&serialized, TRANSCRIPT_DOMAIN).unwrap();
-    let case = Case::vector(0);
-    let (circuit, preimages) = case.witness();
-    let instance = case.instance();
-    let instance = instance_refs(&instance);
-    let bits = preimage_bits(&preimages);
-    let samples = std::env::var("HINOKI_PADDING_BENCH")
-        .unwrap()
-        .parse::<usize>()
-        .unwrap();
-
-    for sample in 0..=samples {
-        let start = Instant::now();
-        let proof = device
-            .prove_circuit_with_binary(&circuit, &instance, &bits)
-            .unwrap();
-        let prove_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let bytes = proof.to_bytes();
-        let start = Instant::now();
-        assert!(key.verify_instance(&case.instance(), &bytes));
-        let verify_ms = start.elapsed().as_secs_f64() * 1000.0;
-        std::eprintln!(
-            "padding_measure auth {sample} {} {prove_ms:.4} {verify_ms:.4}",
-            bytes.len()
-        );
-    }
-}
-
 /// The key, compiled once per test process.
 fn key() -> &'static KeySwitchAuthKey {
     static KEY: OnceLock<KeySwitchAuthKey> = OnceLock::new();

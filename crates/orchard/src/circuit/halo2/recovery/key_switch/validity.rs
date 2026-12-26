@@ -259,36 +259,6 @@ mod tests {
         (wallet.spend(inputs, 1).unwrap(), notes)
     }
 
-    #[test]
-    #[ignore = "local padding benchmark"]
-    fn padding_bench_validity() {
-        use std::time::Instant;
-
-        let mut wallet = Wallet::new();
-        let witness: Witness = wallet.witness();
-        let (extra, trapdoor) = opening(&wallet.sk, &witness);
-        let commitment = KeyCommitment::derive(&wallet.fvk, &extra, &trapdoor);
-        let key = KeySwitchValidityKey::new().unwrap();
-        let instance = witness.instance(SIGHASH);
-        let samples = std::env::var("HINOKI_PADDING_BENCH")
-            .unwrap()
-            .parse::<usize>()
-            .unwrap();
-
-        for sample in 0..=samples {
-            let start = Instant::now();
-            let proof = key.prove(&witness, &extra, &trapdoor, SIGHASH).unwrap();
-            let prove_ms = start.elapsed().as_secs_f64() * 1000.0;
-            let start = Instant::now();
-            assert!(key.verify_validity(&instance, &commitment, &proof));
-            let verify_ms = start.elapsed().as_secs_f64() * 1000.0;
-            std::eprintln!(
-                "padding_measure validity {sample} {} {prove_ms:.4} {verify_ms:.4}",
-                proof.as_ref().len()
-            );
-        }
-    }
-
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write a new digest.
     #[test]
     fn key_matches_the_pinned_digest() {

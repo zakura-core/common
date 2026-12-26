@@ -111,10 +111,11 @@ To pin a verifier, use the [full key digest](../src/proof/mod.rs).
 Under `zcash/halo2-hinoki/key/v2`, hash the application domain's byte length
 as 8 little-endian bytes, the application domain, the 32-byte relation
 digest, the base-two logarithms of the row count and total witness grid
-size in bits (one byte each), then the six-byte opening frame. Append the
-target and field width (8 bytes each), Johnson slack log (4 bytes), binding
-sample count (8 bytes), the two effective slack logs (one byte each), and
-the sumcheck work threshold (4 bytes), with integers in little-endian order. Concatenate
+size in bits (one byte each), then the six-byte opening frame and the number
+of occupied message words (8 bytes). Append the target and field width
+(8 bytes each), Johnson slack log (4 bytes), binding sample count (8 bytes),
+the two effective slack logs (one byte each), and the sumcheck work
+threshold (4 bytes), with integers in little-endian order. Concatenate
 these fields directly. Only transcript operations use the markers below.
 
 All [BLAKE2Xs](https://www.blake2.net/blake2x.pdf) streams use unknown
@@ -569,21 +570,22 @@ target also bounds each round alone, and the errors of the rounds add up.
   inside the Johnson radius. Proof of work precedes each fold, batching and
   query challenge.
 
-For comparison, the full-degree Recovery estimate uses
+The opening schedule of the Recovery circuit shows the difference. It has
 $2^{15}$ packed words and the profile `beep-mask-pallas-compact:6-8~14-10`,
-with a second fold of three variables and 18 bits of query work. Its BEEP
-opening has 27 rounds: three for each of the seven folds, two that sample
-binding points, two more that batch claims, and two that sample queries.
-Work precedes 18 of them.
+with a second fold of three variables and 18 bits of query work. The figures
+below take 30,100 occupied data words, the case that the opening's unit
+tests pin. The BEEP opening has 27 rounds: three for each of the seven folds,
+two that sample binding points, two more that batch claims, and two that
+sample queries. Work precedes 18 of them.
 
 | BEEP error bound | Largest round | Sum of the rounds |
 | --- | --- | --- |
-| Statistical | $2^{-111.0}$ | $2^{-108.2}$ |
-| Counting work bits | $2^{-128.1}$ | $2^{-124.2}$ |
+| Statistical | $2^{-111.1}$ | $2^{-108.3}$ |
+| Counting work bits | $2^{-128.1}$ | $2^{-124.3}$ |
 
-The largest statistical errors are the two query rounds, at $2^{-111.0}$ and
-$2^{-111.5}$, and the four fold challenges of the first level, at
-$2^{-111.1}$. The DEEP and binding samples have no work and stay below
+The largest statistical errors are the four fold challenges of the first
+level, at $2^{-111.1}$, and the two query rounds, at $2^{-111.4}$ and
+$2^{-111.8}$. The DEEP and binding samples have no work and stay below
 $2^{-192}$. These figures cover BEEP alone. The reductions before it add
 their own rounds.
 
@@ -601,6 +603,6 @@ needs a bound of its own:
   instead of switching to another code,
 - all proof of work.
 
-[BEEP parameters](../src/pcs/beep/mod.rs) · [BEEP Theorem 4.6](https://opencryptology.org/2026/2930) · [Compact BEEP mask](../src/pcs/beep/compact_mask.rs) · [GKR masks](../src/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](../src/pcs/ring_switch/trace_packing.rs) · [Pallas masks](../src/proof/reductions/masked_pallas.rs)
+[BEEP parameters](../src/pcs/beep/mod.rs) · [BEEP Theorem 4.6](https://opencryptology.org/2026/2930/versions/20261128T184421Z.pdf#page=23) · [Compact BEEP mask](../src/pcs/beep/compact_mask.rs) · [GKR masks](../src/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](../src/pcs/ring_switch/trace_packing.rs) · [Pallas masks](../src/proof/reductions/masked_pallas.rs)
 
 </details>

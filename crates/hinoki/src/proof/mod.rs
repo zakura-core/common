@@ -154,7 +154,8 @@ impl HinokiKey {
     }
 
     /// Pin the domain, compiled relation, witness grid, BEEP opening policy
-    /// and its security constants, and the sumcheck proof-of-work threshold.
+    /// with its occupied message words and security constants, and the
+    /// sumcheck proof-of-work threshold.
     pub fn key_digest(&self) -> [u8; 32] {
         let mut h = crate::suite::domain("zcash/halo2-hinoki/key/v2");
         h.update(&(self.domain.len() as u64).to_le_bytes());

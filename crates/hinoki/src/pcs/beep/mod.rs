@@ -254,6 +254,9 @@ impl Policy {
 
     pub(crate) fn update_key_digest(&self, digest: &mut blake2s_simd::State) {
         digest.update(&self.frame());
+        // The occupied words fix each level's code dimension, and with it
+        // the list bounds, work bits and query counts.
+        digest.update(&(self.data_words as u64).to_le_bytes());
         digest.update(&(TARGET as u64).to_le_bytes());
         digest.update(&(FIELD_BITS as u64).to_le_bytes());
         digest.update(&JOHNSON_SLACK_LOG.to_le_bytes());
@@ -910,13 +913,12 @@ fn prove_or_verify(
 
         let (next, final_message) = if level + 1 == policy.levels.len() {
             let used_words = policy.final_message_words();
-            if let Some(state) = &witness {
-                if state.message[used_words..]
+            if let Some(state) = &witness
+                && state.message[used_words..]
                     .iter()
                     .any(|&word| word != F::ZERO)
-                {
-                    return None;
-                }
+            {
+                return None;
             }
             let mut message = transcript.fields(used_words, || {
                 witness.as_ref().unwrap().message[..used_words].to_vec()
@@ -1237,6 +1239,21 @@ mod tests {
             assert_eq!(security.fold_work, 13);
             assert_eq!(params.positions(), 8_192);
         }
+    }
+
+    #[test]
+    fn key_digest_binds_the_occupied_words() {
+        // One more final-fold block keeps the frame and changes the schedule.
+        let digest = |data_words| {
+            let policy = Policy::new(13, [4, 7], 13, 3, data_words, Some([12, 10])).unwrap();
+            let mut state = blake2s_simd::State::new();
+            policy.update_key_digest(&mut state);
+            (policy.frame(), *state.finalize().as_array())
+        };
+        let (frame, pinned) = digest(3_700);
+        let (other_frame, other) = digest(3_713);
+        assert_eq!(frame, other_frame);
+        assert_ne!(pinned, other);
     }
 
     #[test]

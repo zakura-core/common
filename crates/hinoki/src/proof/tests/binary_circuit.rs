@@ -322,7 +322,7 @@ fn separated_words_verify_the_pinned_proof() {
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "23ec3df1924b5964faee191c5ad146e6e3cfcb5fe193c900321ad8dae0cb1e61"
+        "7bb0cab47efcfba247881a5897fe5f32106a04dfeadaabe18c139a32a06f50f0"
     );
 
     let (cells, [public], inputs) = valid_words();
@@ -1559,7 +1559,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "13e418873335314919ccafbe724e8b894a2e04e974582d1e133148ad17622aec"
+        "aa5c708fa4f4080b3264c15f1624c9c54fc8de0fe61127d653b69f31fb8dfae1"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {

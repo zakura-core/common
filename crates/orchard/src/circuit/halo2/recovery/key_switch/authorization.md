@@ -92,12 +92,14 @@ each of the two query stages half of a 2^-128 error budget, so it derives each
 stage's query count from a 129-bit target less the grinding bits
 (`Policy::security` in the `hinoki` crate's BEEP opening). The JoinSplit's profile
 uses the same rule. Both parameter sets fix Johnson slacks and stay inside
-the Johnson radius. The table compares the full-degree JoinSplit reference
-with the reduced lane dimensions of the device's authorization proof.
+the Johnson radius. Each lane's code dimension is its occupied prefix, which
+gives the effective rates below. The table compares the transaction's other
+proof, which uses the JoinSplit's profile, with the device's authorization
+proof, at each key's size.
 
 | Statement | Packed words | Effective rates | Query grinding | Queries (bits) per stage | With grinding |
 |-----------|--------------|-----------------|----------------|--------------------------|---------------|
-| Full-degree JoinSplit reference | 2^15 | 2^-6, 2^-8 | 18 | 37 (111.0), 28 (111.5) | 129.0, 129.5 |
+| Key switch validity | 2^17 | 7296/524288, 912/262144 | 18 | 37 (114.1), 28 (113.7) | 132.1, 131.7 |
 | Key switch authorization | 2^13 | 360/8192, 45/8192 | 13 | 52 (118.0), 31 (116.8) | 131.0, 129.8 |
 
 These are the opening's parameter targets, not a proof of the composed system's
