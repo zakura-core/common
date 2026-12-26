@@ -79,8 +79,9 @@ impl KeySwitchValidityKey {
         let circuit = KeySwitchValidity::unknown();
         let config = KeySwitchValidity::configure(&mut ConstraintSystem::default());
         let lengths = preimages::validity_lengths();
+        let k = const { row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS) };
         let layout =
-            Layout::<KEY_SWITCH_INPUTS>::discover(&circuit, &config.join_split, Some(&lengths))?;
+            Layout::<KEY_SWITCH_INPUTS>::discover(k, &circuit, &config.join_split, Some(&lengths))?;
         let (binary, recipe) = binary::compile(
             BinaryCircuitBuilder::new().with_constant_folding(),
             layout.leaves,
@@ -93,7 +94,7 @@ impl KeySwitchValidityKey {
         let mut columns = shape_columns(1, primary - ROOT_LIMBS, 0, BALANCE_ROW + 1);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
         let key = HinokiKey::from_circuit_with_separated_binary(
-            const { row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS) },
+            k,
             &circuit,
             TRANSCRIPT_DOMAIN,
             InstanceShape::new(columns),
