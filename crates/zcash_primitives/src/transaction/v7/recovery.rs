@@ -1,6 +1,8 @@
 //! Experimental wire format for one recovery JoinSplit. This does not register
 //! the variant or enable it on any network. Parsing checks structure only.
-//! Proof verification, chain state and admission policy are separate checks.
+//! Enable `recovery-verification` to verify proofs without wallet dependencies
+//! (disable default features), or `recovery-transaction` to construct them too.
+//! Nodes must separately enforce anchor eligibility, spent nullifiers and fee policy.
 //!
 //! Effects encode the number of pairs as one byte, a 32-byte recovery root,
 //! then the pairs in proof order. Each input nullifier is also the rho of the
@@ -270,3 +272,10 @@ impl Transaction {
             .expect("32-byte digest")
     }
 }
+
+#[cfg(feature = "recovery-transaction")]
+mod authorization;
+#[cfg(feature = "recovery-verification")]
+mod verification;
+#[cfg(feature = "recovery-transaction")]
+pub use authorization::ProvingError;
