@@ -809,8 +809,9 @@ pub(crate) mod private {
     use corez::io::Write;
 
     use super::{
-        MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, PADDING_LEN,
-        PQ_FORBIDDEN_COMPANIONS, ParseError, Typecode, Uitem, f4jumble,
+        METADATA_TYPECODE_MAX, METADATA_TYPECODE_MIN, MUST_UNDERSTAND_METADATA_MIN, MetadataItem,
+        MetadataTypecode, PADDING_LEN, PQ_FORBIDDEN_COMPANIONS, ParseError, Typecode, Uitem,
+        f4jumble,
     };
     use crate::unified::Revision;
     use zcash_protocol::consensus::NetworkType;
@@ -1095,6 +1096,18 @@ pub(crate) mod private {
 
                 match item {
                     Uitem::Data(d) => {
+                        // A decoder classifies a typecode in the metadata range as a
+                        // metadata item. A data item with such a typecode would carry
+                        // metadata bytes past the metadata rules, so no caller may
+                        // construct one.
+                        if (METADATA_TYPECODE_MIN..=METADATA_TYPECODE_MAX)
+                            .contains(&t.typecode_value())
+                        {
+                            return Err(ParseError::InvalidEncoding(format!(
+                                "Data item typecode {:#x} is inside the metadata range",
+                                t.typecode_value()
+                            )));
+                        }
                         // Revision 0 assigns no meaning to a P2SH viewing key item.
                         if revision == Revision::R0
                             && !Self::IS_ADDRESS
@@ -1423,6 +1436,8 @@ pub trait Encoding: private::SealedContainer {
     ///
     /// A caller may preserve a post-quantum data item as opaque bytes. Its numeric
     /// typecode determines how to parse and validate it, just as it does on the wire.
+    /// A data item whose numeric typecode is in the metadata range (`0xC0..=0xFC`) is
+    /// rejected, because a decoder reads that typecode as a metadata item.
     /// This function will return an error if ZIP 316 invariants are violated.
     fn try_from_items(
         revision: Revision,
@@ -1627,6 +1642,134 @@ mod tests {
                 Address::try_from_items(Revision::R2, items),
                 Err(ParseError::InvalidEncoding(_))
             ));
+        }
+    }
+
+    /// A decoder reads a typecode in `0xC0..=0xFC` as a metadata item. A data item with
+    /// such a typecode would carry expiry or MUST-understand bytes past the metadata
+    /// rules, so no container type accepts one, with or without a post-quantum item.
+    #[test]
+    fn metadata_typecodes_cannot_be_supplied_as_data() {
+        use super::{
+            Address, Encoding, Fvk, Ivk, ParseError, PqReceiver, PqReceivers, PqScheme, Receiver,
+            Revision, Ufvk, Uitem, Uivk,
+        };
+        use alloc::vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        let receiver = PqReceiver::new(PqScheme::Bonsai, [2; 32]);
+        let is_rejected =
+            |result: Result<(), ParseError>| matches!(result, Err(ParseError::InvalidEncoding(_)));
+
+        for typecode in [
+            METADATA_TYPECODE_MIN,
+            MUST_UNDERSTAND_METADATA_MIN - 1,
+            u32::from(MetadataTypecode::ExpiryHeight),
+            u32::from(MetadataTypecode::ExpiryTime),
+            0xe2,
+            METADATA_TYPECODE_MAX,
+        ] {
+            let data = vec![1; 4];
+            let address_item = Uitem::Data(Receiver::Unknown {
+                typecode,
+                data: data.clone(),
+            });
+            let ivk_item = Uitem::Data(Ivk::Unknown {
+                typecode,
+                data: data.clone(),
+            });
+            let fvk_item = Uitem::Data(Fvk::Unknown { typecode, data });
+
+            for revision in [Revision::R0, Revision::R2] {
+                assert!(
+                    is_rejected(
+                        Address::try_from_items(
+                            revision,
+                            vec![
+                                Uitem::Data(Receiver::Orchard([3; 43])),
+                                address_item.clone()
+                            ],
+                        )
+                        .map(|_| ())
+                    ),
+                    "address, typecode {typecode:#x}"
+                );
+                assert!(
+                    is_rejected(
+                        Uivk::try_from_items(
+                            revision,
+                            vec![Uitem::Data(Ivk::Orchard([3; 64])), ivk_item.clone()],
+                        )
+                        .map(|_| ())
+                    ),
+                    "UIVK, typecode {typecode:#x}"
+                );
+                assert!(
+                    is_rejected(
+                        Ufvk::try_from_items(
+                            revision,
+                            vec![Uitem::Data(Fvk::Orchard([3; 96])), fvk_item.clone()],
+                        )
+                        .map(|_| ())
+                    ),
+                    "UFVK, typecode {typecode:#x}"
+                );
+            }
+
+            // The post-quantum companion rule ignores an unrecognised data item. It must
+            // not admit one that a decoder reads as metadata.
+            assert!(
+                is_rejected(
+                    Address::try_from_items(
+                        Revision::R2,
+                        vec![
+                            Uitem::Data(Receiver::PqTransparent(receiver)),
+                            address_item.clone()
+                        ],
+                    )
+                    .map(|_| ())
+                ),
+                "address with a post-quantum receiver, typecode {typecode:#x}"
+            );
+            assert!(
+                is_rejected(
+                    Uivk::try_from_items(
+                        Revision::R2,
+                        vec![
+                            Uitem::Data(Ivk::PqTransparent(PqReceivers::new(&[receiver]).unwrap())),
+                            ivk_item.clone()
+                        ],
+                    )
+                    .map(|_| ())
+                ),
+                "UIVK with a post-quantum item, typecode {typecode:#x}"
+            );
+            // Alone, the item fails the same way: no error for a missing data item
+            // precedes the check.
+            assert!(
+                is_rejected(Address::try_from_items(Revision::R2, vec![address_item]).map(|_| ())),
+                "lone address item, typecode {typecode:#x}"
+            );
+        }
+
+        // The typecodes on either side of the metadata range stay valid unknown data
+        // items, and a decoder reads each back as the same data item.
+        for typecode in [METADATA_TYPECODE_MIN - 1, METADATA_TYPECODE_MAX + 1] {
+            let address = Address::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Receiver::PqTransparent(receiver)),
+                    Uitem::Data(Receiver::Unknown {
+                        typecode,
+                        data: vec![1; 4],
+                    }),
+                ],
+            )
+            .unwrap();
+            assert_eq!(
+                Address::decode(&address.encode(&NetworkType::Main)),
+                Ok((NetworkType::Main, Revision::R2, address))
+            );
         }
     }
 
