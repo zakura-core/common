@@ -263,7 +263,7 @@ pub(in crate::circuit::binary_circuit) struct Compiler {
 // The outlines kept to recognize repeated blocks may hold this many words.
 // A block is still compared with them after they fill this space, unless
 // its own outline is longer than all of it.
-const OUTLINES: usize = 1 << 23;
+const OUTLINES: usize = 1 << 22;
 
 /// The tables of the block between `from` and `to`, with each index taken
 /// from the start of the block. Two blocks have the same outline only if one
