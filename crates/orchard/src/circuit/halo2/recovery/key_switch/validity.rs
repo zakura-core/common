@@ -92,9 +92,8 @@ impl KeySwitchValidityKey {
         // circuit is built.
         let bindings = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes, None);
         let mut recipe = None;
-        let key = super::keygen_options().compile_with(
-            k,
-            &circuit,
+        let key = super::keygen_options().compile_synthesized(
+            layout.synthesized,
             TRANSCRIPT_DOMAIN,
             InstanceShape::new(columns),
             &bindings,

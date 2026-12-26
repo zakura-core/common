@@ -52,8 +52,7 @@ impl fmt::Debug for OrchardRecoveryKey {
 impl OrchardRecoveryKey {
     /// Compiles the statement.
     pub fn new() -> Result<Self, String> {
-        let circuit = &OrchardRecovery::unknown();
-        let (cells, hashes) = Self::bound_cells(circuit)?;
+        let (cells, hashes, synthesized) = Self::bound_cells(&OrchardRecovery::unknown())?;
         // The anchor is the only digest, and what each input reveals is a field element.
         let mut columns = shape_columns(1, NOTES, 0, BALANCE_ROW + 1);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
@@ -61,9 +60,8 @@ impl OrchardRecoveryKey {
         // circuit is built.
         let bindings = bindings(&cells, &hashes);
         let mut input_bits = None;
-        let key = KeygenOptions::default().compile_with(
-            ROW_LOG,
-            circuit,
+        let key = KeygenOptions::default().compile_synthesized(
+            synthesized,
             TRANSCRIPT_DOMAIN,
             InstanceShape::new(columns),
             &bindings,
@@ -82,7 +80,7 @@ impl OrchardRecoveryKey {
     /// hashes that the field circuit delegated.
     pub(super) fn bound_cells(
         circuit: &OrchardRecovery,
-    ) -> Result<([Cells; NOTES], Vec<CapturedHash>), String> {
+    ) -> Result<([Cells; NOTES], Vec<CapturedHash>, CircuitLayout), String> {
         let config = OrchardRecovery::configure(&mut ConstraintSystem::default());
         let capture = config.shared.input_hashes[0]
             .binary_capture()
@@ -92,7 +90,7 @@ impl OrchardRecoveryKey {
         let mut fields = BTreeSet::new();
         let mut words = BTreeSet::new();
         let mut roots = BTreeSet::new();
-        CircuitLayout::from_circuit(ROW_LOG, circuit, |region, name, cell| {
+        let synthesized = CircuitLayout::from_circuit(ROW_LOG, circuit, |region, name, cell| {
             match name {
                 FIELDS_REGION => _ = fields.insert((region, cell)),
                 WORDS_REGION => _ = words.insert((region, cell)),
@@ -110,7 +108,7 @@ impl OrchardRecoveryKey {
             words: words[index],
             root: roots[index],
         });
-        Ok((cells, hashes.finish()?))
+        Ok((cells, hashes.finish()?, synthesized))
     }
 
     /// Proves that `witness` spends its notes in a transaction with digest `sighash`, and

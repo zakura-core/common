@@ -94,7 +94,7 @@ fn a_proof_binds_every_public_input() {
 // binary circuit bound others, that work would be done twice.
 #[test]
 fn the_binary_circuit_binds_the_cells_named_in_advance() {
-    let (cells, hashes) =
+    let (cells, hashes, _) =
         OrchardRecoveryKey::bound_cells(&super::OrchardRecovery::unknown()).unwrap();
     let mut expected = super::binary::bindings(&cells, &hashes);
     let compiled = super::binary::compile(&cells, &hashes).unwrap();
