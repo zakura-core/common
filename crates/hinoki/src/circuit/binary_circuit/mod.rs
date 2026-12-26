@@ -76,7 +76,10 @@ impl PackedWireOffset {
 #[cfg(feature = "std")]
 #[derive(Clone, Debug)]
 enum Wires {
-    Inline { len: u8, wires: [Wire; Wires::INLINE] },
+    Inline {
+        len: u8,
+        wires: [Wire; Wires::INLINE],
+    },
     Heap(Vec<Wire>),
 }
 
@@ -1835,6 +1838,40 @@ pub(crate) mod stored {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_form_keeps_its_wires_in_order_past_the_inline_limit() {
+        let hash = |form: &AffineBuilder| FormBuild::default().hash_one(form);
+        // XOR in more wires than fit in place, then cancel them one at a
+        // time. A plain vector is the model.
+        let mut form = AffineBuilder::default();
+        let mut model = Vec::new();
+        let count = 3 * Wires::INLINE as u32;
+        let wire = |i: u32| {
+            if i % 3 == 0 {
+                Wire::Derived(i)
+            } else {
+                Wire::Witness(i)
+            }
+        };
+        for i in (0..count).chain((0..count).map(|i| (7 * i + 2) % count)) {
+            form = form.xor(&AffineBuilder::bit(wire(i)));
+            if let Some(at) = model.iter().position(|&w| w == wire(i)) {
+                model.swap_remove(at);
+            } else {
+                model.push(wire(i));
+            }
+            assert_eq!(form.wires.as_slice(), model);
+            // A form is the same form wherever it keeps its wires.
+            let collected = AffineBuilder {
+                constant: false,
+                wires: model.iter().copied().collect(),
+            };
+            assert_eq!(form, collected);
+            assert_eq!(hash(&form), hash(&collected));
+        }
+        assert!(form.wires.is_empty());
+    }
 
     #[test]
     fn preserves_packed_and_full_width_wire_offsets() {
