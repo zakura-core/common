@@ -440,7 +440,7 @@ impl TopStage {
         let products = (0..cosets_log)
             .map(|bit| {
                 let twiddle = basis.subspace(log - 1, F::from_bits(1 << (log + bit)));
-                upper.par_iter().map(|&value| value * twiddle).collect()
+                upper.into_par_iter().map(|&value| value * twiddle).collect()
             })
             .collect();
         Some(Self { products })
