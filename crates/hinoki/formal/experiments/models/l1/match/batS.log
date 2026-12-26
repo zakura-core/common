@@ -1,0 +1,54 @@
+### -seed 42
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+ SCHECK SIGMA cols=1938 (n=62 y=0 mask=0x0): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: rank on K1 = 16 pad blocks + first 92 mixed blocks = 108
+ D1: 108 slice points; rank on the nonzero blocks = 108
+### -seed 43
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+ SCHECK SIGMA cols=1938 (n=62 y=0 mask=0x0): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: rank on K1 = 16 pad blocks + first 92 mixed blocks = 108
+ D1: 108 slice points; rank on the nonzero blocks = 108
+### -seed 30 -p0 0-36 -x1 1
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1109 coef=13 dimT0=1122 +x1=0 +x0=0 total=1122
+ SCHECK SIGMA cols=1938 (n=62 y=0 mask=0x0): nc=1109 coef=13 dimT0=1122 +x1=0 +x0=0 total=1122
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: rank on K1 = 16 pad blocks + first 92 mixed blocks = 75
+ D1: 108 slice points; rank on the nonzero blocks = 75
+### -seed 23 -p0 0-6 -x1 0
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+ SCHECK SIGMA cols=1938 (n=62 y=0 mask=0x0): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: rank on K1 = 16 pad blocks + first 92 mixed blocks = 101
+ D1: 108 slice points; rank on the nonzero blocks = 101
+### -seed 24 -p0 0-3 -x1 0
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=3 +x0=0 total=1129
+ SCHECK SIGMA cols=1938 (n=62 y=0 mask=0x0): nc=1113 coef=13 dimT0=1126 +x1=3 +x0=0 total=1129
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: rank on K1 = 16 pad blocks + first 92 mixed blocks = 104
+ D1: 108 slice points; rank on the nonzero blocks = 104
+### -seed 29 -p0 17-23 -p1 3 -x1 2
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+ SCHECK SIGMA cols=1938 (n=62 y=0 mask=0x0): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: rank on K1 = 16 pad blocks + first 92 mixed blocks = 101
+ D1: 108 slice points; rank on the nonzero blocks = 101
+### -seed 26 -p0 8000-8007
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1112 coef=13 dimT0=1125 +x1=7 +x0=0 total=1132
+ SCHECK SIGMA cols=1938 (n=62 y=0 mask=0x0): nc=1112 coef=13 dimT0=1125 +x1=7 +x0=0 total=1132
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: rank on K1 = 16 pad blocks + first 92 mixed blocks = 101
+ D1: 108 slice points; rank on the nonzero blocks = 101
+### -seed 35 -p0 32-38,40-46 -p1 4,5 -x1 6
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+ SCHECK SIGMA cols=1938 (n=62 y=0 mask=0x0): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: rank on K1 = 16 pad blocks + first 92 mixed blocks = 95
+ D1: 108 slice points; rank on the nonzero blocks = 95
+### -seed 34 -p1 0-27 -x1 28
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+ SCHECK SIGMA cols=1938 (n=62 y=0 mask=0x0): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: rank on K1 = 16 pad blocks + first 92 mixed blocks = 107
+ D1: 108 slice points; rank on the nonzero blocks = 107

@@ -1,0 +1,17 @@
+shell  k  Pr[>=k+1 positions]  Pr[>=k rows]  Pr[uncovered] (log2)
+  5    4   2^  -26.40        2^  -29.97    2^  -56.37
+  5    5   2^  -33.01        2^  -38.90    2^  -71.91
+  6    3   2^  -16.15        2^  -18.42    2^  -34.57
+  6    4   2^  -21.44        2^  -25.84    2^  -47.28
+  7    2   2^   -8.37        2^   -9.50    2^  -17.86
+  7    3   2^  -12.29        2^  -15.41    2^  -27.70
+  7    4   2^  -16.58        2^  -21.80    2^  -38.38
+union bound for ((5, 4), (6, 3), (7, 2)) : 2^-17.86
+union bound for ((5, 5), (6, 3), (7, 2)) : 2^-17.86
+union bound for ((5, 5), (6, 3), (7, 3)) : 2^-27.69
+shell 5 k=5: Pr[>=k+1 positions in region] = 2^-33.01 ; Pr[>=k rows in shell] = 2^-38.90
+shell 6 k=3: Pr[>=k+1 positions in region] = 2^-16.15 ; Pr[>=k rows in shell] = 2^-18.42
+shell 7 k=3: Pr[>=k+1 positions in region] = 2^-12.29 ; Pr[>=k rows in shell] = 2^-15.41
+shell 7 k=2: Pr[>=k+1 positions in region] = 2^-8.37 ; Pr[>=k rows in shell] = 2^-9.50
+Pr[(opened rows in [16,32)) + (opened level-0 positions in [128,256)) >= 12] <= 2^-86.1 (union over the split)
+same with >= 16 (shell 4 alone saturated): <= 2^-122.1

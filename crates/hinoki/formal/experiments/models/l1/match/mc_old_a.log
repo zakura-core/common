@@ -1,0 +1,6 @@
+trial 88374: dead=0 def=1
+trial 216950: dead=0 def=1
+mode=0 reserved=992 trials=400000 NK=92 K_mix greedy on dead words
+ dead-word histogram (0..7+): 393082 6855 62 1 0 0 0 0
+ deficiency histogram (0..7+): 393080 6857 62 1 0 0 0 0
+ deficiency>0 without dead word: 2

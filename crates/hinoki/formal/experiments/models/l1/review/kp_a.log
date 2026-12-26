@@ -1,0 +1,14 @@
+SUMMARY fam 0 seed 7: sets 300, non-exceptional (outside E_GP' u E_L1) 300, sets with r>0 0, sets with a Bad octet 0 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 0 (x>=16: 0)
+   (R) rank B+D checked on 0 rows, violations 0, equality k_pos=min(7,n(x)) in 0 | (A) alt D checked on 0 rows, violations 0, equality in 0 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 1 seed 7: sets 300, non-exceptional (outside E_GP' u E_L1) 265, sets with r>0 81, sets with a Bad octet 81 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 229 (x>=16: 36)
+   (R) rank B+D checked on 603 rows, violations 0, equality k_pos=min(7,n(x)) in 603 | (A) alt D checked on 1104 rows, violations 0, equality in 118 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 2 seed 7: sets 300, non-exceptional (outside E_GP' u E_L1) 270, sets with r>0 198, sets with a Bad octet 198 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 367 (x>=16: 0)
+   (R) rank B+D checked on 347 rows, violations 0, equality k_pos=min(7,n(x)) in 347 | (A) alt D checked on 388 rows, violations 0, equality in 291 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 3 seed 7: sets 300, non-exceptional (outside E_GP' u E_L1) 292, sets with r>0 6, sets with a Bad octet 6 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 45 (x>=16: 0)
+   (R) rank B+D checked on 50 rows, violations 0, equality k_pos=min(7,n(x)) in 50 | (A) alt D checked on 53 rows, violations 0, equality in 45 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 4 seed 7: sets 300, non-exceptional (outside E_GP' u E_L1) 47, sets with r>0 279, sets with a Bad octet 279 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 335 (x>=16: 14)
+   (R) rank B+D checked on 643 rows, violations 0, equality k_pos=min(7,n(x)) in 643 | (A) alt D checked on 3785 rows, violations 0, equality in 35 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 5 seed 7: sets 300, non-exceptional (outside E_GP' u E_L1) 235, sets with r>0 295, sets with a Bad octet 295 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 388 (x>=16: 0)
+   (R) rank B+D checked on 3417 rows, violations 0, equality k_pos=min(7,n(x)) in 3417 | (A) alt D checked on 4338 rows, violations 0, equality in 12 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 6 seed 7: sets 300, non-exceptional (outside E_GP' u E_L1) 297, sets with r>0 3, sets with a Bad octet 3 | rows with cbar(x) in span(bbar): cbar=0: 4 ; k_pos>0: 1 (x>=16: 0)
+   (R) rank B+D checked on 0 rows, violations 0, equality k_pos=min(7,n(x)) in 0 | (A) alt D checked on 31 rows, violations 0, equality in 0 | k_pos!=0 with cbar(x) notin span: 0

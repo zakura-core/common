@@ -1,0 +1,31 @@
+Pr[n_max >= j], log2 (union bound over 5 shells):
+  j=1  -7.79   by shell: -8.79 -8.79 -17.99 -38.53 -82.33
+  j=2  -17.81   by shell: -18.82 -18.82 -26.91 -46.41 -89.18
+  j=3  -28.68   by shell: -29.69 -29.69 -36.56 -54.96 -96.69
+  j=4  -40.26   by shell: -41.28 -41.28 -46.77 -64.02 -104.67
+  j=5  -52.51   by shell: -53.55 -53.55 -57.46 -73.49 -113.04
+  j=6  -65.39   by shell: -66.55 -66.55 -68.59 -83.32 -121.74
+  j=7  -78.72   by shell: -80.41 -80.41 -80.12 -93.47 -130.74
+Pr[E_L1] = 2^-114.3 ; Pr[L_0] = 2^-99.2
+profiles 6630, total probability == 1: True
+ m   Pr[N_m>=8]  Pr[N'_m>=8]  Pr[N_m>=8 & E_2low]   (log2)
+ 2   -54.86      -86.58       -64.10
+ 3   -37.37      -56.45       -46.51
+ 4   -24.58      -32.73       -33.63
+ 5   -17.41      -24.88       -26.38
+ 6   -10.77      -17.55       -19.66
+ 7   -4.84      -10.82       -13.65
+Pr[E_GP'] <= 2^-42.97  (unrefined: 2^-36.19)
+   rho=0 term 2^-64.10
+   rho=1 term 2^-52.35
+   rho=2 term 2^-44.83
+   rho=3 term 2^-44.69
+   rho=4 term 2^-45.50
+   rho=5 term 2^-47.25
+   rho>=6 tail 2^-45.33
+l1-rank as written (old reserve): alias/shell part 2^-51.30 ; tau_1*(Pr[E_GP']+Pr[E_L1]) 2^-48.80 ; challenge events 2^-90.46 ; TOTAL 2.405e-15 = 2^-48.56
+l1-rank positional theorem + l1-match reserve (combined, reviewer): alias/shell part 2^-78.32 ; tau_1*(Pr[E_GP']+Pr[E_L1]) 2^-58.12 ; challenge events 2^-90.46 ; TOTAL 3.199e-18 = 2^-58.12
+alt: Pr[a_b+c+m_c >= k], k=1..6: -4.05 -9.10 -14.76 -20.86 -27.31 -34.05
+tau_f reviewer: [0.0067788, 2.2926e-05, 5.1626e-08, 8.709e-11, 1.174e-13, 1.3176e-16]  alt: [0.0067788, 2.2926e-05, 5.1626e-08, 8.709e-11, 1.174e-13, 1.3176e-16]
+l1-alt Theorem L1 as written: exceptional rows E[tau(max(1,7-N))] = 2^-34.091 ; generic rows 2^-53.10 ; TOTAL 5.464e-11 = 2^-34.09
+l1-alt Theorem D + l1-match reserve (tau_all new in place of tau_f): exceptional rows E[tau(max(1,7-N))] = 2^-42.453 ; generic rows 2^-118.33 ; TOTAL 1.661e-13 = 2^-42.45

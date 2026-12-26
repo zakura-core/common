@@ -1,0 +1,14 @@
+SUMMARY fam 0 seed 424242: sets 60, non-exceptional (outside E_GP' u E_L1) 60, sets with r>0 0, sets with a Bad octet 0 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 0 (x>=16: 0)
+   (R) rank B+D checked on 0 rows, violations 0, equality k_pos=min(7,n(x)) in 0 | (A) alt D checked on 0 rows, violations 0, equality in 0 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 1 seed 424242: sets 60, non-exceptional (outside E_GP' u E_L1) 51, sets with r>0 19, sets with a Bad octet 19 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 41 (x>=16: 6)
+   (R) rank B+D checked on 100 rows, violations 0, equality k_pos=min(7,n(x)) in 100 | (A) alt D checked on 187 rows, violations 0, equality in 17 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 2 seed 424242: sets 60, non-exceptional (outside E_GP' u E_L1) 54, sets with r>0 43, sets with a Bad octet 43 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 77 (x>=16: 0)
+   (R) rank B+D checked on 69 rows, violations 0, equality k_pos=min(7,n(x)) in 69 | (A) alt D checked on 77 rows, violations 0, equality in 62 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 3 seed 424242: sets 60, non-exceptional (outside E_GP' u E_L1) 56, sets with r>0 1, sets with a Bad octet 1 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 13 (x>=16: 0)
+   (R) rank B+D checked on 12 rows, violations 0, equality k_pos=min(7,n(x)) in 12 | (A) alt D checked on 13 rows, violations 0, equality in 13 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 4 seed 424242: sets 60, non-exceptional (outside E_GP' u E_L1) 9, sets with r>0 58, sets with a Bad octet 58 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 67 (x>=16: 0)
+   (R) rank B+D checked on 108 rows, violations 0, equality k_pos=min(7,n(x)) in 108 | (A) alt D checked on 782 rows, violations 0, equality in 3 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 5 seed 424242: sets 60, non-exceptional (outside E_GP' u E_L1) 45, sets with r>0 59, sets with a Bad octet 59 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 68 (x>=16: 0)
+   (R) rank B+D checked on 659 rows, violations 0, equality k_pos=min(7,n(x)) in 659 | (A) alt D checked on 857 rows, violations 0, equality in 4 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 6 seed 424242: sets 60, non-exceptional (outside E_GP' u E_L1) 60, sets with r>0 0, sets with a Bad octet 0 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 0 (x>=16: 0)
+   (R) rank B+D checked on 0 rows, violations 0, equality k_pos=min(7,n(x)) in 0 | (A) alt D checked on 0 rows, violations 0, equality in 0 | k_pos!=0 with cbar(x) notin span: 0

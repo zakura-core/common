@@ -1,0 +1,112 @@
+# krv -seed 11 -x 0,300 -kmix 1
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1113 | coef mod nc 13 | dim_U T_0 1126
+ROW x=0: d_nc=7 d_U=7  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=300: d_nc=7 d_U=7  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=0 |Sigma*|=1619 (reserve 37+14 words, kmix mode 1, lane mode 0): D1' rank on K 107, on K1 (108 blocks) 107 [(b) ok] | rank T'|Sigma* = 1113+13+7 = 1133 | rank_U(T') = 1133 | EQUAL
+FPRIME var 0 x=300 |Sigma*|=1619 (reserve 37+14 words, kmix mode 1, lane mode 0): D1' rank on K 107, on K1 (108 blocks) 107 [(b) ok] | rank T'|Sigma* = 1113+13+7 = 1133 | rank_U(T') = 1133 | EQUAL
+
+# krv -seed 12 -pos0 0-36 -x 0,1,2,3,4
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1109 | coef mod nc 13 | dim_U T_0 1122
+ROW x=0: d_nc=0 d_U=0  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=1: d_nc=0 d_U=0  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=2: d_nc=0 d_U=0  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=3: d_nc=0 d_U=0  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=4: d_nc=7 d_U=7  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=0 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 74, on K1 (108 blocks) 74 [(b) ok] | rank T'|Sigma* = 1109+13+0 = 1122 | rank_U(T') = 1122 | EQUAL
+FPRIME var 0 x=1 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 74, on K1 (108 blocks) 74 [(b) ok] | rank T'|Sigma* = 1109+13+0 = 1122 | rank_U(T') = 1122 | EQUAL
+FPRIME var 0 x=2 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 74, on K1 (108 blocks) 74 [(b) ok] | rank T'|Sigma* = 1109+13+0 = 1122 | rank_U(T') = 1122 | EQUAL
+FPRIME var 0 x=3 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 74, on K1 (108 blocks) 74 [(b) ok] | rank T'|Sigma* = 1109+13+0 = 1122 | rank_U(T') = 1122 | EQUAL
+FPRIME var 0 x=4 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 75, on K1 (108 blocks) 75 [(b) ok] | rank T'|Sigma* = 1109+13+7 = 1129 | rank_U(T') = 1129 | EQUAL
+
+# krv -seed 13 -pos0 0-4 -x 0 -lane 1
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1113 | coef mod nc 13 | dim_U T_0 1126
+ROW x=0: d_nc=2 d_U=2  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=0 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 1): D1' rank on K 102, on K1 (108 blocks) 102 [(b) ok] | rank T'|Sigma* = 1113+13+2 = 1128 | rank_U(T') = 1128 | EQUAL
+
+# krv -seed 14 -pos0 16-19,24-27 -x 2,3 -lane 2
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1113 | coef mod nc 13 | dim_U T_0 1126
+ROW x=2: d_nc=6 d_U=6  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=3: d_nc=6 d_U=6  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=2 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 2): D1' rank on K 100, on K1 (108 blocks) 100 [(b) ok] | rank T'|Sigma* = 1113+13+6 = 1132 | rank_U(T') = 1132 | EQUAL
+FPRIME var 0 x=3 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 2): D1' rank on K 100, on K1 (108 blocks) 100 [(b) ok] | rank T'|Sigma* = 1113+13+6 = 1132 | rank_U(T') = 1132 | EQUAL
+
+# krv -seed 15 -pos0 17,25 -pos1 2 -x 3 -kmix 1
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1113 | coef mod nc 13 | dim_U T_0 1126
+ROW x=3: d_nc=5 d_U=5  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=3 |Sigma*|=1619 (reserve 37+14 words, kmix mode 1, lane mode 0): D1' rank on K 105, on K1 (108 blocks) 105 [(b) ok] | rank T'|Sigma* = 1113+13+5 = 1131 | rank_U(T') = 1131 | EQUAL
+
+# krv -seed 16 -pos0 32-38,40-45 -pos1 4,5 -x 6,7
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1113 | coef mod nc 13 | dim_U T_0 1126
+ROW x=6: d_nc=1 d_U=1  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=7: d_nc=1 d_U=1  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=6 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 95, on K1 (108 blocks) 95 [(b) ok] | rank T'|Sigma* = 1113+13+1 = 1127 | rank_U(T') = 1127 | EQUAL
+FPRIME var 0 x=7 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 95, on K1 (108 blocks) 95 [(b) ok] | rank T'|Sigma* = 1113+13+1 = 1127 | rank_U(T') = 1127 | EQUAL
+
+# krv -seed 17 -pos1 16-31 -x 0,1,2,3
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1113 | coef mod nc 13 | dim_U T_0 1126
+ROW x=0: d_nc=0 d_U=0  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=1: d_nc=0 d_U=0  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=2: d_nc=0 d_U=0  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=3: d_nc=0 d_U=0  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=0 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 106, on K1 (108 blocks) 106 [(b) ok] | rank T'|Sigma* = 1113+13+0 = 1126 | rank_U(T') = 1126 | EQUAL
+FPRIME var 0 x=1 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 106, on K1 (108 blocks) 106 [(b) ok] | rank T'|Sigma* = 1113+13+0 = 1126 | rank_U(T') = 1126 | EQUAL
+FPRIME var 0 x=2 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 106, on K1 (108 blocks) 106 [(b) ok] | rank T'|Sigma* = 1113+13+0 = 1126 | rank_U(T') = 1126 | EQUAL
+FPRIME var 0 x=3 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 106, on K1 (108 blocks) 106 [(b) ok] | rank T'|Sigma* = 1113+13+0 = 1126 | rank_U(T') = 1126 | EQUAL
+
+# krv -seed 18 -pos1 0-27 -x 28,29
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1113 | coef mod nc 13 | dim_U T_0 1126
+ROW x=28: d_nc=0 d_U=0  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=29: d_nc=0 d_U=0  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=28 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 106, on K1 (108 blocks) 106 [(b) ok] | rank T'|Sigma* = 1113+13+0 = 1126 | rank_U(T') = 1126 | EQUAL
+FPRIME var 0 x=29 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 106, on K1 (108 blocks) 106 [(b) ok] | rank T'|Sigma* = 1113+13+0 = 1126 | rank_U(T') = 1126 | EQUAL
+
+# krv -seed 19 -pos0 131035-131071 -pos1 65508-65535 -x 0,65000 -kmix 1
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1109 | coef mod nc 13 | dim_U T_0 1122
+ROW x=0: d_nc=7 d_U=7  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=65000: d_nc=7 d_U=7  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=0 |Sigma*|=1619 (reserve 37+14 words, kmix mode 1, lane mode 0): D1' rank on K 75, on K1 (108 blocks) 75 [(b) ok] | rank T'|Sigma* = 1109+13+7 = 1129 | rank_U(T') = 1129 | EQUAL
+FPRIME var 0 x=65000 |Sigma*|=1619 (reserve 37+14 words, kmix mode 1, lane mode 0): D1' rank on K 75, on K1 (108 blocks) 75 [(b) ok] | rank T'|Sigma* = 1109+13+7 = 1129 | rank_U(T') = 1129 | EQUAL
+
+# krv -seed 20 -pos0 0,8,16,24,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192,200,208,216,224,232,240,248,256,264,272,280,288 -pos1 4,5,6 -x 7,0,1,2,3,16
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1113 | coef mod nc 13 | dim_U T_0 1126
+ROW x=7: d_nc=3 d_U=3  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=0: d_nc=6 d_U=6  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=1: d_nc=6 d_U=6  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=2: d_nc=7 d_U=7  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=3: d_nc=7 d_U=7  (K_x) rank coef mod (nc+lanes) = 13
+ROW x=16: d_nc=7 d_U=7  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=7 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 99, on K1 (108 blocks) 99 [(b) ok] | rank T'|Sigma* = 1113+13+3 = 1129 | rank_U(T') = 1129 | EQUAL
+FPRIME var 0 x=0 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 99, on K1 (108 blocks) 99 [(b) ok] | rank T'|Sigma* = 1113+13+6 = 1132 | rank_U(T') = 1132 | EQUAL
+FPRIME var 0 x=1 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 99, on K1 (108 blocks) 99 [(b) ok] | rank T'|Sigma* = 1113+13+6 = 1132 | rank_U(T') = 1132 | EQUAL
+FPRIME var 0 x=2 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 99, on K1 (108 blocks) 99 [(b) ok] | rank T'|Sigma* = 1113+13+7 = 1133 | rank_U(T') = 1133 | EQUAL
+FPRIME var 0 x=3 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 99, on K1 (108 blocks) 99 [(b) ok] | rank T'|Sigma* = 1113+13+7 = 1133 | rank_U(T') = 1133 | EQUAL
+FPRIME var 0 x=16 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 99, on K1 (108 blocks) 99 [(b) ok] | rank T'|Sigma* = 1113+13+7 = 1133 | rank_U(T') = 1133 | EQUAL
+
+# krv -seed 21 -pos0 0-5 -x 0 -kmix 1 -lane 1
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1113 | coef mod nc 13 | dim_U T_0 1126
+ROW x=0: d_nc=1 d_U=1  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=0 |Sigma*|=1619 (reserve 37+14 words, kmix mode 1, lane mode 1): D1' rank on K 101, on K1 (108 blocks) 101 [(b) ok] | rank T'|Sigma* = 1113+13+1 = 1127 | rank_U(T') = 1127 | EQUAL
+
+# krv -seed 22 -pos0 8,9 -pos1 0 -x 1
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1113 | coef mod nc 13 | dim_U T_0 1126
+ROW x=1: d_nc=5 d_U=5  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=1 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 104, on K1 (108 blocks) 104 [(b) ok] | rank T'|Sigma* = 1113+13+5 = 1131 | rank_U(T') = 1131 | EQUAL
+
+# krv -seed 23 -pos0 64-70,72-74 -pos1 8-14 -x 15
+APRIME type-0 rows 646 | rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+FULLU cols 32256: rank nc 1110 | coef mod nc 13 | dim_U T_0 1123
+ROW x=15: d_nc=0 d_U=0  (K_x) rank coef mod (nc+lanes) = 13
+FPRIME var 0 x=15 |Sigma*|=1619 (reserve 37+14 words, kmix mode 0, lane mode 0): D1' rank on K 97, on K1 (108 blocks) 97 [(b) ok] | rank T'|Sigma* = 1110+13+0 = 1123 | rank_U(T') = 1123 | EQUAL
+

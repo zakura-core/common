@@ -1,0 +1,357 @@
+RUN A_both_2_5 cseed=41205 qseed=42205 posseed=44205 A=30100 first_block=2560
+Q0: 1 6 8 9 11 12 15 5171 6065 7266 13790 27730 38947 39489 44101 44274 56629 57902 62025 68845 68948 69614 85114 85791 102803 106123 107796 108633 113637 114668 114686 115462 118749 120780 124924 125083 127147
+Q1: 805 4293 4544 5365 7796 12104 12741 13292 16410 21771 23687 24783 26054 26523 30122 30130 33089 33741 34549 39090 40278 42129 48509 53197 56002 56834 59479 61584
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 90500 rank_vcoef_mod_nc=14 b=1127 | mixer 90501 rank_vcoef_mod_nc=14 b=1127 | mixer 90502 rank_vcoef_mod_nc=14 b=1127 | mixer 90503 rank_vcoef_mod_nc=14 b=1127 | mixer 90504 rank_vcoef_mod_nc=14 b=1127 | mixer 90505 rank_vcoef_mod_nc=14 b=1127 | mixer 90506 rank_vcoef_mod_nc=14 b=1127 | mixer 90507 rank_vcoef_mod_nc=14 b=1127 | mixer 90508 rank_vcoef_mod_nc=14 b=1127 | mixer 90509 rank_vcoef_mod_nc=14 b=1127 | mixer 90510 rank_vcoef_mod_nc=14 b=1127 | mixer 90511 rank_vcoef_mod_nc=14 b=1127 | mixer 90512 rank_vcoef_mod_nc=14 b=1127 | mixer 90513 rank_vcoef_mod_nc=14 b=1127 | mixer 90514 rank_vcoef_mod_nc=14 b=1127 | mixer 90515 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=32
+PADPASS mixer=90500 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90501 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90502 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90503 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90504 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90505 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90506 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90507 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90508 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90509 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90510 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90511 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90512 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90513 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90514 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90515 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dU: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST pred: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV0: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad0: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV1: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad1: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV2: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad2: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV3: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad3: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV4: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad4: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV5: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad5: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV6: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad6: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV7: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad7: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV8: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad8: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV9: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad9: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV10: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad10: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV11: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad11: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV12: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad12: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV13: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad13: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV14: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad14: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dUV15: r2=1 r5=1 r7=65506 | opened_nonzero=0
+HIST dpad15: r2=1 r5=1 r7=65506 | opened_nonzero=0
+ROW 0 dnc=5 dU=5 pred=5 inspan=1 Kx=1 dUV=5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5 dpad=5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5
+ROW 1 dnc=2 dU=2 pred=2 inspan=1 Kx=1 dUV=2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2 dpad=2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2
+SUMMARY A_both_2_5 nonGenericRows=2 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=2 K0=1
+RUN A_oct0_n6 cseed=41200 qseed=42200 posseed=44200 A=30100 first_block=2560
+Q0: 0 1 3 4 6 7 7729 9084 17157 19030 21231 22968 37076 37874 39635 43985 44734 45524 49861 58231 58266 63284 64803 65938 75654 80965 81363 81601 90616 92080 98494 114860 115773 120091 126955 127278 129754
+Q1: 776 2908 4630 6969 8626 9339 15414 19203 19243 21054 21270 26295 27096 28226 29021 30782 34870 34946 35139 40605 44954 45112 51233 52217 52273 54420 57985 59522
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 90000 rank_vcoef_mod_nc=14 b=1127 | mixer 90001 rank_vcoef_mod_nc=14 b=1127 | mixer 90002 rank_vcoef_mod_nc=14 b=1127 | mixer 90003 rank_vcoef_mod_nc=14 b=1127 | mixer 90004 rank_vcoef_mod_nc=14 b=1127 | mixer 90005 rank_vcoef_mod_nc=14 b=1127 | mixer 90006 rank_vcoef_mod_nc=14 b=1127 | mixer 90007 rank_vcoef_mod_nc=14 b=1127 | mixer 90008 rank_vcoef_mod_nc=14 b=1127 | mixer 90009 rank_vcoef_mod_nc=14 b=1127 | mixer 90010 rank_vcoef_mod_nc=14 b=1127 | mixer 90011 rank_vcoef_mod_nc=14 b=1127 | mixer 90012 rank_vcoef_mod_nc=14 b=1127 | mixer 90013 rank_vcoef_mod_nc=14 b=1127 | mixer 90014 rank_vcoef_mod_nc=14 b=1127 | mixer 90015 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=32
+PADPASS mixer=90000 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90001 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90002 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90003 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90004 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90005 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90006 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90007 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90008 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90009 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90010 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90011 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90012 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90013 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90014 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90015 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r1=1 r7=65507 | opened_nonzero=0
+HIST dU: r1=1 r7=65507 | opened_nonzero=0
+HIST pred: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV0: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad0: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV1: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad1: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV2: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad2: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV3: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad3: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV4: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad4: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV5: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad5: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV6: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad6: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV7: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad7: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV8: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad8: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV9: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad9: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV10: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad10: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV11: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad11: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV12: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad12: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV13: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad13: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV14: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad14: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV15: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad15: r1=1 r7=65507 | opened_nonzero=0
+ROW 0 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 dpad=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+SUMMARY A_oct0_n6 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1
+RUN B_row3open_3_3 cseed=41201 qseed=42201 posseed=44201 A=30100 first_block=2560
+Q0: 16 18 21 24 25 28 5327 6732 7734 23113 24905 27692 35660 42977 47381 47808 50298 60534 63279 65589 72528 72848 76596 77707 84967 86665 90103 92225 95512 100309 100759 102836 111106 112657 115032 115178 128986
+Q1: 3 904 4370 8935 9169 11338 19880 23310 25047 30940 31572 32313 33017 35902 35979 39324 42670 42975 48014 49653 49859 51904 55918 57190 57749 62771 64243 64807
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 90100 rank_vcoef_mod_nc=14 b=1127 | mixer 90101 rank_vcoef_mod_nc=14 b=1127 | mixer 90102 rank_vcoef_mod_nc=14 b=1127 | mixer 90103 rank_vcoef_mod_nc=14 b=1127 | mixer 90104 rank_vcoef_mod_nc=14 b=1127 | mixer 90105 rank_vcoef_mod_nc=14 b=1127 | mixer 90106 rank_vcoef_mod_nc=14 b=1127 | mixer 90107 rank_vcoef_mod_nc=14 b=1127 | mixer 90108 rank_vcoef_mod_nc=14 b=1127 | mixer 90109 rank_vcoef_mod_nc=14 b=1127 | mixer 90110 rank_vcoef_mod_nc=14 b=1127 | mixer 90111 rank_vcoef_mod_nc=14 b=1127 | mixer 90112 rank_vcoef_mod_nc=14 b=1127 | mixer 90113 rank_vcoef_mod_nc=14 b=1127 | mixer 90114 rank_vcoef_mod_nc=14 b=1127 | mixer 90115 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=32
+PADPASS mixer=90100 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90101 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90102 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90103 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90104 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90105 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90106 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90107 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90108 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90109 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90110 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90111 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90112 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90113 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90114 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90115 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r1=1 r7=65507 | opened_nonzero=0
+HIST dU: r1=1 r7=65507 | opened_nonzero=0
+HIST pred: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV0: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad0: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV1: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad1: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV2: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad2: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV3: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad3: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV4: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad4: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV5: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad5: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV6: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad6: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV7: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad7: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV8: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad8: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV9: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad9: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV10: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad10: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV11: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad11: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV12: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad12: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV13: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad13: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV14: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad14: r1=1 r7=65507 | opened_nonzero=0
+HIST dUV15: r1=1 r7=65507 | opened_nonzero=0
+HIST dpad15: r1=1 r7=65507 | opened_nonzero=0
+ROW 2 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 dpad=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+SUMMARY B_row3open_3_3 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1
+RUN S2_B2c cseed=41202 qseed=42202 posseed=44202 A=30100 first_block=2560
+Q0: 32 33 34 35 36 37 38 40 41 42 43 44 45 5454 8512 12631 13836 15460 23654 25748 36928 41341 50079 50495 55326 58553 60996 63344 70999 87205 90172 97113 105355 112172 116247 116424 130319
+Q1: 4 5 2313 2608 6305 6538 6813 11097 11960 12500 17049 17551 17644 18078 20736 20904 23131 25666 33757 36668 37553 41494 43366 45068 48107 48162 49534 59885
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 90200 rank_vcoef_mod_nc=14 b=1127 | mixer 90201 rank_vcoef_mod_nc=14 b=1127 | mixer 90202 rank_vcoef_mod_nc=14 b=1127 | mixer 90203 rank_vcoef_mod_nc=14 b=1127 | mixer 90204 rank_vcoef_mod_nc=14 b=1127 | mixer 90205 rank_vcoef_mod_nc=14 b=1127 | mixer 90206 rank_vcoef_mod_nc=14 b=1127 | mixer 90207 rank_vcoef_mod_nc=14 b=1127 | mixer 90208 rank_vcoef_mod_nc=14 b=1127 | mixer 90209 rank_vcoef_mod_nc=14 b=1127 | mixer 90210 rank_vcoef_mod_nc=14 b=1127 | mixer 90211 rank_vcoef_mod_nc=14 b=1127 | mixer 90212 rank_vcoef_mod_nc=14 b=1127 | mixer 90213 rank_vcoef_mod_nc=14 b=1127 | mixer 90214 rank_vcoef_mod_nc=14 b=1127 | mixer 90215 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=26
+PADPASS mixer=90200 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90201 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90202 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90203 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90204 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90205 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90206 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90207 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90208 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90209 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90210 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90211 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90212 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90213 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90214 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90215 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r1=2 r7=65506 | opened_nonzero=0
+HIST dU: r1=2 r7=65506 | opened_nonzero=0
+HIST pred: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV0: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad0: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV1: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad1: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV2: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad2: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV3: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad3: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV4: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad4: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV5: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad5: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV6: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad6: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV7: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad7: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV8: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad8: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV9: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad9: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV10: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad10: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV11: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad11: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV12: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad12: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV13: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad13: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV14: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad14: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV15: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad15: r1=2 r7=65506 | opened_nonzero=0
+ROW 6 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 dpad=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+ROW 7 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 dpad=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+SUMMARY S2_B2c nonGenericRows=2 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=2 K0=1
+RUN S2_all4oct_7each cseed=41203 qseed=42203 posseed=44203 A=30100 first_block=2560
+Q0: 32 33 34 35 36 37 38 40 41 42 43 44 45 46 48 49 50 51 52 53 54 56 57 58 59 60 61 62 12223 14799 56480 59983 87138 89912 107100 113808 118853
+Q1: 3687 5458 6368 7968 9000 15016 17779 19464 20613 27858 28250 30210 31002 32207 32884 35768 38357 38815 39728 44130 46129 50133 51464 51775 54629 60864 62784 63392
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 90300 rank_vcoef_mod_nc=14 b=1127 | mixer 90301 rank_vcoef_mod_nc=14 b=1127 | mixer 90302 rank_vcoef_mod_nc=14 b=1127 | mixer 90303 rank_vcoef_mod_nc=14 b=1127 | mixer 90304 rank_vcoef_mod_nc=14 b=1127 | mixer 90305 rank_vcoef_mod_nc=14 b=1127 | mixer 90306 rank_vcoef_mod_nc=14 b=1127 | mixer 90307 rank_vcoef_mod_nc=14 b=1127 | mixer 90308 rank_vcoef_mod_nc=14 b=1127 | mixer 90309 rank_vcoef_mod_nc=14 b=1127 | mixer 90310 rank_vcoef_mod_nc=14 b=1127 | mixer 90311 rank_vcoef_mod_nc=14 b=1127 | mixer 90312 rank_vcoef_mod_nc=14 b=1127 | mixer 90313 rank_vcoef_mod_nc=14 b=1127 | mixer 90314 rank_vcoef_mod_nc=14 b=1127 | mixer 90315 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=13
+PADPASS mixer=90300 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90301 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90302 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90303 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90304 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90305 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90306 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90307 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90308 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90309 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90310 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90311 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90312 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90313 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90314 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90315 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r0=4 r7=65504 | opened_nonzero=0
+HIST dU: r0=4 r7=65504 | opened_nonzero=0
+HIST pred: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV0: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad0: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV1: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad1: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV2: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad2: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV3: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad3: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV4: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad4: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV5: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad5: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV6: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad6: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV7: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad7: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV8: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad8: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV9: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad9: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV10: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad10: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV11: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad11: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV12: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad12: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV13: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad13: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV14: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad14: r0=4 r7=65504 | opened_nonzero=0
+HIST dUV15: r0=4 r7=65504 | opened_nonzero=0
+HIST dpad15: r0=4 r7=65504 | opened_nonzero=0
+ROW 4 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 dpad=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+ROW 5 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 dpad=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+ROW 6 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 dpad=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+ROW 7 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 dpad=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SUMMARY S2_all4oct_7each nonGenericRows=4 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=4 K0=1
+RUN X3 cseed=41204 qseed=42204 posseed=44204 A=30100 first_block=2560
+Q0: 128 130 133 6799 13729 14436 15306 15838 19664 23424 27492 28440 32415 32469 32766 43303 48357 58609 60528 68165 69065 73956 77966 78918 82173 83491 91429 92664 96284 99701 100959 114361 124232 127951 128800 129957 131023
+Q1: 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 1247 2417 5893 21907 29703 30972 31552 34634 37566 49861 57020 58395 64611
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 90400 rank_vcoef_mod_nc=14 b=1127 | mixer 90401 rank_vcoef_mod_nc=14 b=1127 | mixer 90402 rank_vcoef_mod_nc=14 b=1127 | mixer 90403 rank_vcoef_mod_nc=14 b=1127 | mixer 90404 rank_vcoef_mod_nc=14 b=1127 | mixer 90405 rank_vcoef_mod_nc=14 b=1127 | mixer 90406 rank_vcoef_mod_nc=14 b=1127 | mixer 90407 rank_vcoef_mod_nc=14 b=1127 | mixer 90408 rank_vcoef_mod_nc=14 b=1127 | mixer 90409 rank_vcoef_mod_nc=14 b=1127 | mixer 90410 rank_vcoef_mod_nc=14 b=1127 | mixer 90411 rank_vcoef_mod_nc=14 b=1127 | mixer 90412 rank_vcoef_mod_nc=14 b=1127 | mixer 90413 rank_vcoef_mod_nc=14 b=1127 | mixer 90414 rank_vcoef_mod_nc=14 b=1127 | mixer 90415 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=35
+PADPASS mixer=90400 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90401 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90402 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90403 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90404 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90405 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90406 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90407 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90408 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90409 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90410 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90411 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90412 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90413 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90414 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=90415 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r4=5 r7=65503 | opened_nonzero=0
+HIST dU: r4=5 r7=65503 | opened_nonzero=0
+HIST pred: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV0: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad0: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV1: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad1: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV2: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad2: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV3: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad3: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV4: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad4: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV5: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad5: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV6: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad6: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV7: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad7: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV8: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad8: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV9: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad9: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV10: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad10: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV11: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad11: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV12: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad12: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV13: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad13: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV14: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad14: r4=5 r7=65503 | opened_nonzero=0
+HIST dUV15: r4=5 r7=65503 | opened_nonzero=0
+HIST dpad15: r4=5 r7=65503 | opened_nonzero=0
+ROW 0 dnc=4 dU=4 pred=4 inspan=1 Kx=1 dUV=4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4 dpad=4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4
+ROW 1 dnc=4 dU=4 pred=4 inspan=1 Kx=1 dUV=4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4 dpad=4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4
+ROW 2 dnc=4 dU=4 pred=4 inspan=1 Kx=1 dUV=4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4 dpad=4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4
+ROW 3 dnc=4 dU=4 pred=4 inspan=1 Kx=1 dUV=4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4 dpad=4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4
+ROW 16 dnc=4 dU=4 pred=4 inspan=1 Kx=1 dUV=4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4 dpad=4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4
+SUMMARY X3 nonGenericRows=5 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=5 K0=1

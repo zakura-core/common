@@ -1,0 +1,18 @@
+seed 101 [] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 102 [] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 103 [] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 104 [] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 105 [-pos0 0-36] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 106 [-pos0 131035-131071] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 107 [-pos0 0-7,16-23,32-39,48-55,64-68] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 108 [-pos0 0,8,16,24,32,40,48,56,64,72,80,88,] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 109 [-pos0 0,2048,4096,6144,8192,10240,12288,] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 110 [-pos0 1,2,4,8,16,32,64,128,256,512,1024,] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 111 [-pos0 65536-65572] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 112 [-pos0 100000-100036] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 113 [-pos0 37-73] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+seed 114 [-pos0 0-18,65536-65553] APRIME rank eps on S (37 full words + 14 words x lanes{0,1,2,4,8}; 611 equations) = 603 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') holds
+negative controls:
+APRIME type-0 rows 646 | rank eps on S (37 full words + 13 words x lanes{0,1,2,4,8}; 607 equations) = 602 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') FAILS
+APRIME type-0 rows 646 | rank eps on S (36 full words + 15 words x lanes{0,1,2,4,8}; 600 equations) = 592 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') FAILS
+APRIME type-0 rows 646 | rank eps on S (37 full words + 12 words x lanes{0,1,2,4,8}; 603 equations) = 599 | rank delta on 428 words (128 pad + 300 mixed) = 603 | (a') FAILS

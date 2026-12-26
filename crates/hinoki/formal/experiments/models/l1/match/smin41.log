@@ -1,0 +1,13 @@
+seed=41 q=rnd gamma0=0 bool=-1 A=30100 first_block=2560 rows(view, 8 lanes)=1164 x0=55926 x1=13787
+ P0: 124598 116447 88024 130653 6213 109621 66212 110478 125046 45495 81307 89440 97970 21741 69773 3451 16064 102016 90721 50757 26663 54407 64224 129507 48696 82666 98990 5568 7314 87279 126792 93830 93268 39712 117105 42230 13233
+ P1: 32659 22523 50706 32147 61775 59920 55257 61792 26988 58402 35976 64467 38241 10379 21534 24737 5575 30587 21100 34477 32074 44816 8282 38592 5686 49717 61646 9743
+ PAD: rank(view)=0  d(x0)=0  d(x1)=0   (total with both 0)
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+ SCHECK SIGMA cols=1615 (n=37 y=13 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+ SCHECK SIGMA cols=1611 (n=37 y=12 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+ SCHECK SIGMA cols=1938 (n=62 y=0 mask=0x0): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+ SCHECK SIGMA cols=1605 (n=37 y=14 mask=0x17): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+ D: 62 slice points (51 untwisted, 5 twist-1, 6 twist-2); rank on prefix a<62 = 62
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: rank on K1 = 16 pad blocks + first 92 mixed blocks = 108
+ D1: 108 slice points; rank on the nonzero blocks = 108

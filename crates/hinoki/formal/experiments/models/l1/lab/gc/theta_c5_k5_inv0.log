@@ -1,0 +1,11 @@
+shell c=5 n=32: cross-shell Theta entries nonzero (must be 0): 0
+  Theta_5 size 1: minors 1024 vanishing 0 (expected count C(32,1)^2 = 1024)
+  Theta_5 size 2: minors 246016 vanishing 0 (expected count C(32,2)^2 = 246016)
+  Theta_5 size 3: minors 24601600 vanishing 0 (expected count C(32,3)^2 = 24601600)
+  Theta_5 size 4: minors 1293121600 vanishing 0 (expected count C(32,4)^2 = 1293121600)
+  Theta_5 size 5: minors 40552293376 vanishing 0 (expected count C(32,5)^2 = 40552293376)
+Theta_5 TOTAL sizes 1..5: minors 41870263616 vanishing 0
+
+real	12m3.622s
+user	10m54.551s
+sys	0m0.546s

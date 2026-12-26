@@ -1,0 +1,8 @@
+  membership with cy>=2: cy=2 c1=2 c2=3
+  membership with cy>=2: cy=3 c1=2 c2=3
+c2: 268959744 tests (cy<2^11, c1<=c2<2^9); memberships 131842; with cy in {0,1} (y<64): 131840; with cy>=2: 2
+c2: Theta_5 (shell 5): 246016 of 246016 2x2 minors nonzero
+
+real	0m38.453s
+user	0m11.699s
+sys	0m0.004s

@@ -1,0 +1,9 @@
+trial 6: dead=1 def=0
+trial 9: dead=1 def=0
+trial 19: dead=1 def=0
+trial 32: dead=1 def=0
+trial 103: dead=1 def=0
+mode=0 reserved=992 trials=150000 NK=92 fixed K_mix = first NK mixed blocks
+ dead-word histogram (0..7+): 147334 2649 17 0 0 0 0 0
+ deficiency histogram (0..7+): 148910 1085 5 0 0 0 0 0
+ deficiency>0 without dead word: 2

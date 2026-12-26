@@ -1,0 +1,21 @@
+field and basis self-test ok (W_b F2-linear on samples, kernel V_b, W_b=1 on y>>b=1, nonzero iff y>>b!=0)
+(F4) exhaustive over y<2^17, b<=10: violations 0
+Theorem C kernel map F2^16 x F2^14 -> F^3: F2-rank 19, kernel dimension 11; kernel generators (bits 0-15 = y, 16-29 = P): 00000001 00000002 00000004 00000008 00000010 00010000 00020000 00040000 00080000 00100000 00200020
+Theta_1 (2x2): b(P)=sum Theta c(y) on 256 coords: 0 violations; product formula mismatches 0; zero entries 0
+Theta_2 (4x4): b(P)=sum Theta c(y) on 256 coords: 0 violations; product formula mismatches 0; zero entries 0
+Theta_3 (8x8): b(P)=sum Theta c(y) on 256 coords: 0 violations; product formula mismatches 0; zero entries 0
+Theta_4 (16x16): b(P)=sum Theta c(y) on 256 coords: 0 violations; product formula mismatches 0; zero entries 0
+Theta_5 (32x32): b(P)=sum Theta c(y) on 256 coords: 0 violations; product formula mismatches 0; zero entries 0
+Theta_6 (64x64): b(P)=sum Theta c(y) on 256 coords: 0 violations; product formula mismatches 0; zero entries 0
+Theta_5   2x2 minors: 246016, vanishing 0
+Theta_6   2x2 minors: 4064256, vanishing 0
+relation space N: sanity violations 0
+N restricted to rows [16,32) (c-version, Theorem D): 1820 minors of size 4, vanishing 0
+N + Theta_4[P], P in [16,32): 69888 minors of size 5, vanishing 0
+nu-space restricted to octets [16,32) (b-version, Lemma 6.1): 1820 minors of size 4, vanishing 0
+EXH-1: 268959744 class triples; memberships 131842 = (y<32: 131328) + (y in [32,64) with some P_i in [32,64): 512) + (y in [64,128), {P1,P2}>>5={2,3}: 2) + other 0
+SUMMARY z5=0 z6=0
+
+real	0m3.581s
+user	0m13.266s
+sys	0m0.008s

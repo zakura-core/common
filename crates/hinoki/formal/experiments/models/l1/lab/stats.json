@@ -1,0 +1,526 @@
+{
+ "NRUNS": 652,
+ "NE1": 320,
+ "NE2": 288,
+ "NE3": 32,
+ "NE4": 6,
+ "NE5": 6,
+ "NPAIRS": 1304,
+ "NROWS": 42711216,
+ "NPADS": 85422432,
+ "HALL": 0,
+ "PADABOVE": 0,
+ "PREDMIS": 0,
+ "K0FAIL": 0,
+ "KXFAIL": 0,
+ "UVDIFF": 0,
+ "NZERO": 579,
+ "CLASSB": 0,
+ "SELFFAIL": 0,
+ "OPENBAD": 0,
+ "NRED": 613,
+ "NREDROWS": 174,
+ "NREDRUNS": 98,
+ "NZEROROWS": 244,
+ "MINRNC": 1055,
+ "VIEWDROP": 109,
+ "INSPAN7": 717,
+ "INSPANHIGH": 0,
+ "NONGEN_HIGH": 0,
+ "CAPPED": [],
+ "RQ_LT28": [
+  "E2 L dense low-index",
+  "E2 X cross-shell via K (new)",
+  "E3_challenges",
+  "E4_level0"
+ ],
+ "NANOM": 82,
+ "ANOM_NON_E2": [],
+ "ANOM_E2_RUNS": [
+  "E2_adv/I_bothrun_16_2",
+  "E2_adv/I_bothrun_64_8",
+  "E2_adv/I_p1run_1",
+  "E2_adv/I_p1run_2",
+  "E2_adv/L_p0lt128_p1lt32_1",
+  "E2_adv/L_p0lt2048_p1lt32_0",
+  "E2_adv/L_p0lt256_p1lt32_1",
+  "E2_adv/L_p0lt4096_p1lt32_0",
+  "E2_adv/L_p0lt512_p1lt32_0",
+  "E2_adv/L_p0lt512_p1lt32_1",
+  "E2_adv/L_p0lt64_p1lt32_0",
+  "E2_adv/L_p0rand_p1lt32",
+  "E2_adv/S4_rand07",
+  "E2_adv/S4_rand10",
+  "E2_adv/S4_rand15",
+  "E2_adv/X10_rows18_31_oct16_17x8_row0open",
+  "E2_adv/X11_rows1_3_and_16_28",
+  "E2_adv/X13_rows0_1_and_16_29",
+  "E2_adv/X1_shell4_all16rows",
+  "E2_adv/X2_rows17_31_oct16x7",
+  "E2_adv/X3_rows17_31_oct16x3",
+  "E2_adv/X6_rows16_31_oct0x3_oct2x2",
+  "E2_adv/X7_rows20_31_oct16_19x7",
+  "E3_challenges/X2_c0",
+  "E3_challenges/X2_c1",
+  "E3_challenges/X2_c2",
+  "E3_challenges/X2_c3",
+  "E4_level0/X2",
+  "E5_manymix/X3"
+ ],
+ "E3_groups": 8,
+ "E3_consistent": 8,
+ "E3_sizes": [
+  4,
+  4,
+  4,
+  4,
+  4,
+  4,
+  4,
+  4
+ ],
+ "E5": [
+  [
+   "A_both_2_5",
+   16,
+   0,
+   0,
+   2
+  ],
+  [
+   "A_oct0_n6",
+   16,
+   0,
+   0,
+   1
+  ],
+  [
+   "B_row3open_3_3",
+   16,
+   0,
+   0,
+   1
+  ],
+  [
+   "S2_B2c",
+   16,
+   0,
+   0,
+   2
+  ],
+  [
+   "S2_all4oct_7each",
+   16,
+   0,
+   0,
+   4
+  ],
+  [
+   "X3",
+   16,
+   0,
+   0,
+   5
+  ]
+ ],
+ "E4": [
+  [
+   "A_oct0_n3",
+   [
+    [
+     "L0dU",
+     "r16=131035"
+    ],
+    [
+     "L0dpad0",
+     "r16=131035"
+    ],
+    [
+     "L0dpad1",
+     "r16=131035"
+    ]
+   ],
+   0
+  ],
+  [
+   "L_low",
+   [
+    [
+     "L0dU",
+     "r15=155 r16=130880"
+    ],
+    [
+     "L0dpad0",
+     "r15=155 r16=130880"
+    ],
+    [
+     "L0dpad1",
+     "r15=155 r16=130880"
+    ]
+   ],
+   155
+  ],
+  [
+   "O7_high",
+   [
+    [
+     "L0dU",
+     "r15=1 r16=131034"
+    ],
+    [
+     "L0dpad0",
+     "r15=1 r16=131034"
+    ],
+    [
+     "L0dpad1",
+     "r15=1 r16=131034"
+    ]
+   ],
+   1
+  ],
+  [
+   "S2_B2c",
+   [
+    [
+     "L0dU",
+     "r15=1 r16=131034"
+    ],
+    [
+     "L0dpad0",
+     "r15=1 r16=131034"
+    ],
+    [
+     "L0dpad1",
+     "r15=1 r16=131034"
+    ]
+   ],
+   1
+  ],
+  [
+   "X2",
+   [
+    [
+     "L0dU",
+     "r15=153 r16=130882"
+    ],
+    [
+     "L0dpad0",
+     "r15=153 r16=130882"
+    ],
+    [
+     "L0dpad1",
+     "r15=153 r16=130882"
+    ]
+   ],
+   153
+  ],
+  [
+   "rand",
+   [
+    [
+     "L0dU",
+     "r16=131035"
+    ],
+    [
+     "L0dpad0",
+     "r16=131035"
+    ],
+    [
+     "L0dpad1",
+     "r16=131035"
+    ]
+   ],
+   0
+  ]
+ ],
+ "FAMS": {
+  "E1 random": {
+   "runs": 320,
+   "mixers": 386,
+   "nonGeneric": 2,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 2,
+   "reducedRuns": 2,
+   "K0fail": 0,
+   "viewdrop": 0,
+   "classB": 0,
+   "zero": 0
+  },
+  "E2 A alias shells -1,0": {
+   "runs": 33,
+   "mixers": 99,
+   "nonGeneric": 30,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 30,
+   "reducedRuns": 24,
+   "K0fail": 0,
+   "viewdrop": 13,
+   "classB": 0,
+   "zero": 11
+  },
+  "E2 B shell 1": {
+   "runs": 27,
+   "mixers": 81,
+   "nonGeneric": 31,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 31,
+   "reducedRuns": 21,
+   "K0fail": 0,
+   "viewdrop": 9,
+   "classB": 0,
+   "zero": 11
+  },
+  "E2 I consecutive runs": {
+   "runs": 24,
+   "mixers": 48,
+   "nonGeneric": 34,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 34,
+   "reducedRuns": 9,
+   "K0fail": 0,
+   "viewdrop": 15,
+   "classB": 0,
+   "zero": 33
+  },
+  "E2 J shared between trees": {
+   "runs": 8,
+   "mixers": 16,
+   "nonGeneric": 24,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 24,
+   "reducedRuns": 1,
+   "K0fail": 0,
+   "viewdrop": 2,
+   "classB": 0,
+   "zero": 0
+  },
+  "E2 K cosets/subspaces": {
+   "runs": 18,
+   "mixers": 36,
+   "nonGeneric": 37,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 37,
+   "reducedRuns": 6,
+   "K0fail": 0,
+   "viewdrop": 5,
+   "classB": 0,
+   "zero": 0
+  },
+  "E2 L dense low-index": {
+   "runs": 56,
+   "mixers": 168,
+   "nonGeneric": 338,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 338,
+   "reducedRuns": 44,
+   "K0fail": 0,
+   "viewdrop": 25,
+   "classB": 0,
+   "zero": 36
+  },
+  "E2 O octets": {
+   "runs": 6,
+   "mixers": 18,
+   "nonGeneric": 1,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 1,
+   "reducedRuns": 1,
+   "K0fail": 0,
+   "viewdrop": 3,
+   "classB": 0,
+   "zero": 1
+  },
+  "E2 S2 shell 2": {
+   "runs": 42,
+   "mixers": 126,
+   "nonGeneric": 67,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 67,
+   "reducedRuns": 18,
+   "K0fail": 0,
+   "viewdrop": 15,
+   "classB": 0,
+   "zero": 27
+  },
+  "E2 S3 shell 3": {
+   "runs": 24,
+   "mixers": 72,
+   "nonGeneric": 78,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 78,
+   "reducedRuns": 7,
+   "K0fail": 0,
+   "viewdrop": 9,
+   "classB": 0,
+   "zero": 11
+  },
+  "E2 S4 shell 4": {
+   "runs": 16,
+   "mixers": 48,
+   "nonGeneric": 136,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 136,
+   "reducedRuns": 3,
+   "K0fail": 0,
+   "viewdrop": 1,
+   "classB": 0,
+   "zero": 5
+  },
+  "E2 S5 shell 5": {
+   "runs": 14,
+   "mixers": 42,
+   "nonGeneric": 108,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 108,
+   "reducedRuns": 2,
+   "K0fail": 0,
+   "viewdrop": 3,
+   "classB": 0,
+   "zero": 8
+  },
+  "E2 S6 shell 6": {
+   "runs": 4,
+   "mixers": 12,
+   "nonGeneric": 109,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 109,
+   "reducedRuns": 0,
+   "K0fail": 0,
+   "viewdrop": 0,
+   "classB": 0,
+   "zero": 0
+  },
+  "E2 S7 shell 7": {
+   "runs": 2,
+   "mixers": 6,
+   "nonGeneric": 0,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 0,
+   "reducedRuns": 0,
+   "K0fail": 0,
+   "viewdrop": 0,
+   "classB": 0,
+   "zero": 0
+  },
+  "E2 X cross-shell via K (new)": {
+   "runs": 14,
+   "mixers": 38,
+   "nonGeneric": 50,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 50,
+   "reducedRuns": 10,
+   "K0fail": 0,
+   "viewdrop": 4,
+   "classB": 0,
+   "zero": 37
+  },
+  "E3_challenges": {
+   "runs": 32,
+   "mixers": 0,
+   "nonGeneric": 64,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 64,
+   "reducedRuns": 24,
+   "K0fail": 0,
+   "viewdrop": 4,
+   "classB": 0,
+   "zero": 52
+  },
+  "E4_level0": {
+   "runs": 6,
+   "mixers": 12,
+   "nonGeneric": 11,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 11,
+   "reducedRuns": 4,
+   "K0fail": 0,
+   "viewdrop": 1,
+   "classB": 0,
+   "zero": 8
+  },
+  "E5_manymix": {
+   "runs": 6,
+   "mixers": 96,
+   "nonGeneric": 15,
+   "KxFail": 0,
+   "predMismatch": 0,
+   "hallGap": 0,
+   "UVdiff": 0,
+   "padAbove": 0,
+   "inspan": 15,
+   "reducedRuns": 6,
+   "K0fail": 0,
+   "viewdrop": 0,
+   "classB": 0,
+   "zero": 4
+  }
+ }
+}

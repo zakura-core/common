@@ -1,0 +1,20 @@
+Pr[N>=n] bounds, n=1..7: 2^0.00 2^-3.29 2^-7.55 2^-11.98 2^-16.45 2^-21.06 2^-25.73
+  (with no spurious Bad octets, roots=0): 2^0.00 2^-4.84 2^-10.71 2^-17.22 2^-24.20 2^-31.56 2^-39.24
+E[tau_f(max(1,7-N))]   = 3.3601e-09 = 2^-28.15
+E[tau_all(max(1,7-N))] = 9.9655e-09 = 2^-26.58
+other terms: tau_all(7)+K_x+CH+Delta_A+K0+R+N = 1.0379e-16 = 2^-53.10
+TOTAL (Theorem L1)            = 3.3601e-09 = 2^-28.15
+TOTAL with all-K1 tails only  = 9.9655e-09 = 2^-26.58
+conditional on 'no Bad octets' (not proved): E = 2^-37.97, total 2^-37.97
+  sensitivity:  1 extra roots per step: total 2^-35.23
+  sensitivity:  4 extra roots per step: total 2^-33.15
+  sensitivity:  8 extra roots per step: total 2^-31.84
+  sensitivity: 16 extra roots per step: total 2^-30.22
+Pr[n_0 = 1] = 2^-8.79   (d_x^U <= 6 for row 0 when unopened)
+Pr[n_0 = 2] = 2^-18.82   (d_x^U <= 5 for row 0 when unopened)
+Pr[n_0 = 3] = 2^-29.69   (d_x^U <= 4 for row 0 when unopened)
+Pr[n_0 = 4] = 2^-41.28   (d_x^U <= 3 for row 0 when unopened)
+Pr[n_0 = 5] = 2^-53.55   (d_x^U <= 2 for row 0 when unopened)
+Pr[n_0 = 6] = 2^-66.55   (d_x^U <= 1 for row 0 when unopened)
+Pr[n_0 = 7] = 2^-80.41   (d_x^U <= 0 for row 0 when unopened)
+Pr[n_0 in {5,6}] = 2^-53.55 ; rows 0 and 1 (union, minus intersection<=square) ~ 2^-52.55

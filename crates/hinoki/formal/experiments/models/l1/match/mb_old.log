@@ -1,0 +1,11 @@
+old NK=92 allK1 t= 1  bound=1.7634e-02  log2=   -5.83  refined=17382  top(term,i,j,h): 1.75e-02/0,1,0 5.87e-15/15,736,0 5.46e-15/14,736,0
+old NK=92 allK1 t= 2  bound=1.5507e-04  log2=  -12.65  refined=16016  top(term,i,j,h): 1.54e-04/0,2,0 1.10e-17/15,736,0 1.04e-17/14,736,0
+old NK=92 allK1 t= 3  bound=9.0897e-07  log2=  -20.07  refined=14760  top(term,i,j,h): 8.99e-07/0,3,0 2.03e-20/15,736,0 1.98e-20/14,736,0
+old NK=92 allK1 t= 4  bound=3.9962e-09  log2=  -27.90  refined=13574  top(term,i,j,h): 3.94e-09/0,4,0 3.74e-23/15,736,0 3.71e-23/14,736,0
+old NK=92 allK1 t= 5  bound=1.4059e-11  log2=  -36.05  refined=12464  top(term,i,j,h): 1.38e-11/0,5,0 6.90e-26/14,736,0 6.80e-26/15,736,0
+old NK=92 allK1 t= 6  bound=4.1240e-14  log2=  -44.46  refined=11423  top(term,i,j,h): 4.02e-14/0,6,0 1.27e-28/14,736,0 1.23e-28/15,736,0
+old NK=92 allK1 t= 7  bound=1.0379e-16  log2=  -53.10  refined=10428  top(term,i,j,h): 1.00e-16/0,7,0 2.32e-31/14,736,0 2.19e-31/15,736,0
+old NK=92 allK1 t= 8  bound=2.2888e-19  log2=  -61.92  refined=9498  top(term,i,j,h): 2.20e-19/0,8,0 4.21e-34/14,736,0 3.88e-34/15,736,0
+old NK=92 allK1 t=10  bound=7.9752e-25  log2=  -80.05  refined=7783  top(term,i,j,h): 7.45e-25/0,10,0 1.34e-39/14,736,0 1.22e-39/13,736,0
+old NK=92 allK1 t=12  bound=1.9296e-30  log2=  -98.71  refined=6268  top(term,i,j,h): 1.72e-30/0,12,0 4.13e-45/14,736,0 3.91e-45/13,736,0
+old NK=92 allK1 t=15  bound=4.3463e-39  log2= -127.44  refined=4374  top(term,i,j,h): 3.33e-39/0,15,0 2.10e-53/13,736,0 2.08e-53/14,736,0

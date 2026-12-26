@@ -1,0 +1,6 @@
+structural check (shell-4 points have the form (v,v,0,...)): violations 0
+MERGE: maximal minors of the 32 x 12 matrix (shell-4 points modulo span(delta_0..delta_3) on K): 225792840 (C(32,12) = 225792840), vanishing 0
+
+real	10m10.908s
+user	5m24.099s
+sys	0m0.004s

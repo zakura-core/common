@@ -1,0 +1,22 @@
+shell c=4 n=16: cross-shell Theta entries nonzero (must be 0): 0
+  Theta_4^-1 size 1: minors 256 vanishing 0 (expected count C(16,1)^2 = 256)
+  Theta_4^-1 size 2: minors 14400 vanishing 0 (expected count C(16,2)^2 = 14400)
+  Theta_4^-1 size 3: minors 313600 vanishing 0 (expected count C(16,3)^2 = 313600)
+  Theta_4^-1 size 4: minors 3312400 vanishing 0 (expected count C(16,4)^2 = 3312400)
+  Theta_4^-1 size 5: minors 19079424 vanishing 0 (expected count C(16,5)^2 = 19079424)
+  Theta_4^-1 size 6: minors 64128064 vanishing 0 (expected count C(16,6)^2 = 64128064)
+  Theta_4^-1 size 7: minors 130873600 vanishing 0 (expected count C(16,7)^2 = 130873600)
+  Theta_4^-1 size 8: minors 165636900 vanishing 0 (expected count C(16,8)^2 = 165636900)
+  Theta_4^-1 size 9: minors 130873600 vanishing 0 (expected count C(16,9)^2 = 130873600)
+  Theta_4^-1 size 10: minors 64128064 vanishing 0 (expected count C(16,10)^2 = 64128064)
+  Theta_4^-1 size 11: minors 19079424 vanishing 0 (expected count C(16,11)^2 = 19079424)
+  Theta_4^-1 size 12: minors 3312400 vanishing 0 (expected count C(16,12)^2 = 3312400)
+  Theta_4^-1 size 13: minors 313600 vanishing 0 (expected count C(16,13)^2 = 313600)
+  Theta_4^-1 size 14: minors 14400 vanishing 0 (expected count C(16,14)^2 = 14400)
+  Theta_4^-1 size 15: minors 256 vanishing 0 (expected count C(16,15)^2 = 256)
+  Theta_4^-1 size 16: minors 1 vanishing 0 (expected count C(16,16)^2 = 1)
+Theta_4^-1 TOTAL sizes 1..16: minors 601080389 vanishing 0
+
+real	0m16.518s
+user	0m16.430s
+sys	0m0.012s

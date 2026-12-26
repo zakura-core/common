@@ -1,0 +1,352 @@
+RUN A_oct0_n3_c0 cseed=71000 qseed=41910 posseed=43000 A=30100 first_block=2560
+Q0: 0 3 6 4820 10074 15084 15507 24791 27257 28800 44571 45408 46934 48615 52942 56682 57070 59759 66162 68197 74680 75854 77973 81121 95319 95847 96751 99608 101033 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 9695 10098 10144 13229 17717 21211 22335 25774 29810 31769 33009 35255 35262 35593 35685 36490 38635 39133 41778 43522 44329 46571 51240 60695 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=35
+HIST dnc: r4=1 r7=65507 | opened_nonzero=0
+HIST dU: r4=1 r7=65507 | opened_nonzero=0
+HIST pred: r4=1 r7=65507 | opened_nonzero=0
+ROW 0 dnc=4 dU=4 pred=4 inspan=1 Kx=1 dUV= dpad=
+SUMMARY A_oct0_n3_c0 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1
+RUN A_oct0_n3_c1 cseed=71101 qseed=41911 posseed=43000 A=30100 first_block=2560
+Q0: 0 3 6 4820 10074 15084 15507 24791 27257 28800 44571 45408 46934 48615 52942 56682 57070 59759 66162 68197 74680 75854 77973 81121 95319 95847 96751 99608 101033 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 9695 10098 10144 13229 17717 21211 22335 25774 29810 31769 33009 35255 35262 35593 35685 36490 38635 39133 41778 43522 44329 46571 51240 60695 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=35
+HIST dnc: r4=1 r7=65507 | opened_nonzero=0
+HIST dU: r4=1 r7=65507 | opened_nonzero=0
+HIST pred: r4=1 r7=65507 | opened_nonzero=0
+ROW 0 dnc=4 dU=4 pred=4 inspan=1 Kx=1 dUV= dpad=
+SUMMARY A_oct0_n3_c1 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1
+RUN A_oct0_n3_c2 cseed=71202 qseed=41912 posseed=43000 A=30100 first_block=2560
+Q0: 0 3 6 4820 10074 15084 15507 24791 27257 28800 44571 45408 46934 48615 52942 56682 57070 59759 66162 68197 74680 75854 77973 81121 95319 95847 96751 99608 101033 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 9695 10098 10144 13229 17717 21211 22335 25774 29810 31769 33009 35255 35262 35593 35685 36490 38635 39133 41778 43522 44329 46571 51240 60695 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=35
+HIST dnc: r4=1 r7=65507 | opened_nonzero=0
+HIST dU: r4=1 r7=65507 | opened_nonzero=0
+HIST pred: r4=1 r7=65507 | opened_nonzero=0
+ROW 0 dnc=4 dU=4 pred=4 inspan=1 Kx=1 dUV= dpad=
+SUMMARY A_oct0_n3_c2 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1
+RUN A_oct0_n3_c3 cseed=71303 qseed=41913 posseed=43000 A=30100 first_block=2560
+Q0: 0 3 6 4820 10074 15084 15507 24791 27257 28800 44571 45408 46934 48615 52942 56682 57070 59759 66162 68197 74680 75854 77973 81121 95319 95847 96751 99608 101033 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 9695 10098 10144 13229 17717 21211 22335 25774 29810 31769 33009 35255 35262 35593 35685 36490 38635 39133 41778 43522 44329 46571 51240 60695 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=35
+HIST dnc: r4=1 r7=65507 | opened_nonzero=0
+HIST dU: r4=1 r7=65507 | opened_nonzero=0
+HIST pred: r4=1 r7=65507 | opened_nonzero=0
+ROW 0 dnc=4 dU=4 pred=4 inspan=1 Kx=1 dUV= dpad=
+SUMMARY A_oct0_n3_c3 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1
+RUN B_row3open_3_4_c0 cseed=71400 qseed=41914 posseed=43000 A=30100 first_block=2560
+Q0: 16 18 21 24 25 28 31 4820 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3 3203 3262 9695 10074 10098 10144 13229 15585 17717 21211 25774 29810 31769 33009 35255 35262 35497 35593 36490 39133 41778 43522 44329 46571 52942 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r0=1 r7=65507 | opened_nonzero=0
+HIST dU: r0=1 r7=65507 | opened_nonzero=0
+HIST pred: r0=1 r7=65507 | opened_nonzero=0
+ROW 2 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY B_row3open_3_4_c0 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1
+RUN B_row3open_3_4_c1 cseed=71501 qseed=41915 posseed=43000 A=30100 first_block=2560
+Q0: 16 18 21 24 25 28 31 4820 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3 3203 3262 9695 10074 10098 10144 13229 15585 17717 21211 25774 29810 31769 33009 35255 35262 35497 35593 36490 39133 41778 43522 44329 46571 52942 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r0=1 r7=65507 | opened_nonzero=0
+HIST dU: r0=1 r7=65507 | opened_nonzero=0
+HIST pred: r0=1 r7=65507 | opened_nonzero=0
+ROW 2 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY B_row3open_3_4_c1 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1
+RUN B_row3open_3_4_c2 cseed=71602 qseed=41916 posseed=43000 A=30100 first_block=2560
+Q0: 16 18 21 24 25 28 31 4820 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3 3203 3262 9695 10074 10098 10144 13229 15585 17717 21211 25774 29810 31769 33009 35255 35262 35497 35593 36490 39133 41778 43522 44329 46571 52942 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r0=1 r7=65507 | opened_nonzero=0
+HIST dU: r0=1 r7=65507 | opened_nonzero=0
+HIST pred: r0=1 r7=65507 | opened_nonzero=0
+ROW 2 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY B_row3open_3_4_c2 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1
+RUN B_row3open_3_4_c3 cseed=71703 qseed=41917 posseed=43000 A=30100 first_block=2560
+Q0: 16 18 21 24 25 28 31 4820 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3 3203 3262 9695 10074 10098 10144 13229 15585 17717 21211 25774 29810 31769 33009 35255 35262 35497 35593 36490 39133 41778 43522 44329 46571 52942 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r0=1 r7=65507 | opened_nonzero=0
+HIST dU: r0=1 r7=65507 | opened_nonzero=0
+HIST pred: r0=1 r7=65507 | opened_nonzero=0
+ROW 2 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY B_row3open_3_4_c3 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1
+RUN L_low_c0 cseed=73000 qseed=41930 posseed=43000 A=30100 first_block=2560
+Q0: 0 2 4 6 7 8 13 17 18 19 21 23 24 25 26 28 29 30 32 34 35 36 38 39 41 42 45 46 48 51 53 55 56 58 59 61 62
+Q1: 0 1 2 3 4 5 6 7 8 9 10 11 12 14 15 16 17 18 19 20 21 22 23 24 28 29 30 31
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1069 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1082
+PRED rank c(y)|K (y in Q1)=27 rank bbar(P)=0
+HIST dnc: r0=3 r7=65505 | opened_nonzero=0
+HIST dU: r0=3 r7=65505 | opened_nonzero=0
+HIST pred: r0=3 r7=65505 | opened_nonzero=0
+ROW 25 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 26 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 27 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY L_low_c0 nonGenericRows=3 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=3 K0=1
+RUN L_low_c1 cseed=73101 qseed=41931 posseed=43000 A=30100 first_block=2560
+Q0: 0 2 4 6 7 8 13 17 18 19 21 23 24 25 26 28 29 30 32 34 35 36 38 39 41 42 45 46 48 51 53 55 56 58 59 61 62
+Q1: 0 1 2 3 4 5 6 7 8 9 10 11 12 14 15 16 17 18 19 20 21 22 23 24 28 29 30 31
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1069 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1082
+PRED rank c(y)|K (y in Q1)=27 rank bbar(P)=0
+HIST dnc: r0=3 r7=65505 | opened_nonzero=0
+HIST dU: r0=3 r7=65505 | opened_nonzero=0
+HIST pred: r0=3 r7=65505 | opened_nonzero=0
+ROW 25 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 26 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 27 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY L_low_c1 nonGenericRows=3 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=3 K0=1
+RUN L_low_c2 cseed=73202 qseed=41932 posseed=43000 A=30100 first_block=2560
+Q0: 0 2 4 6 7 8 13 17 18 19 21 23 24 25 26 28 29 30 32 34 35 36 38 39 41 42 45 46 48 51 53 55 56 58 59 61 62
+Q1: 0 1 2 3 4 5 6 7 8 9 10 11 12 14 15 16 17 18 19 20 21 22 23 24 28 29 30 31
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1069 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1082
+PRED rank c(y)|K (y in Q1)=27 rank bbar(P)=0
+HIST dnc: r0=3 r7=65505 | opened_nonzero=0
+HIST dU: r0=3 r7=65505 | opened_nonzero=0
+HIST pred: r0=3 r7=65505 | opened_nonzero=0
+ROW 25 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 26 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 27 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY L_low_c2 nonGenericRows=3 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=3 K0=1
+RUN L_low_c3 cseed=73303 qseed=41933 posseed=43000 A=30100 first_block=2560
+Q0: 0 2 4 6 7 8 13 17 18 19 21 23 24 25 26 28 29 30 32 34 35 36 38 39 41 42 45 46 48 51 53 55 56 58 59 61 62
+Q1: 0 1 2 3 4 5 6 7 8 9 10 11 12 14 15 16 17 18 19 20 21 22 23 24 28 29 30 31
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1069 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1082
+PRED rank c(y)|K (y in Q1)=27 rank bbar(P)=0
+HIST dnc: r0=3 r7=65505 | opened_nonzero=0
+HIST dU: r0=3 r7=65505 | opened_nonzero=0
+HIST pred: r0=3 r7=65505 | opened_nonzero=0
+ROW 25 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 26 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 27 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY L_low_c3 nonGenericRows=3 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=3 K0=1
+RUN O7_high_c0 cseed=73400 qseed=41934 posseed=43000 A=30100 first_block=2560
+Q0: 4820 8000 8001 8002 8003 8004 8005 8006 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 9695 10074 10098 10144 13229 15585 17717 21211 25774 29810 31769 33009 35255 35262 35497 35593 36490 39133 41778 43522 44329 46571 52942 60695 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r7=65508 | opened_nonzero=0
+HIST dU: r7=65508 | opened_nonzero=0
+HIST pred: r7=65508 | opened_nonzero=0
+SUMMARY O7_high_c0 nonGenericRows=0 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=0 K0=1
+RUN O7_high_c1 cseed=73501 qseed=41935 posseed=43000 A=30100 first_block=2560
+Q0: 4820 8000 8001 8002 8003 8004 8005 8006 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 9695 10074 10098 10144 13229 15585 17717 21211 25774 29810 31769 33009 35255 35262 35497 35593 36490 39133 41778 43522 44329 46571 52942 60695 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r7=65508 | opened_nonzero=0
+HIST dU: r7=65508 | opened_nonzero=0
+HIST pred: r7=65508 | opened_nonzero=0
+SUMMARY O7_high_c1 nonGenericRows=0 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=0 K0=1
+RUN O7_high_c2 cseed=73602 qseed=41936 posseed=43000 A=30100 first_block=2560
+Q0: 4820 8000 8001 8002 8003 8004 8005 8006 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 9695 10074 10098 10144 13229 15585 17717 21211 25774 29810 31769 33009 35255 35262 35497 35593 36490 39133 41778 43522 44329 46571 52942 60695 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r7=65508 | opened_nonzero=0
+HIST dU: r7=65508 | opened_nonzero=0
+HIST pred: r7=65508 | opened_nonzero=0
+SUMMARY O7_high_c2 nonGenericRows=0 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=0 K0=1
+RUN O7_high_c3 cseed=73703 qseed=41937 posseed=43000 A=30100 first_block=2560
+Q0: 4820 8000 8001 8002 8003 8004 8005 8006 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 9695 10074 10098 10144 13229 15585 17717 21211 25774 29810 31769 33009 35255 35262 35497 35593 36490 39133 41778 43522 44329 46571 52942 60695 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r7=65508 | opened_nonzero=0
+HIST dU: r7=65508 | opened_nonzero=0
+HIST pred: r7=65508 | opened_nonzero=0
+SUMMARY O7_high_c3 nonGenericRows=0 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=0 K0=1
+RUN S2_B2c_c0 cseed=71800 qseed=41918 posseed=43000 A=30100 first_block=2560
+Q0: 32 33 34 35 36 37 38 40 41 42 43 44 45 4820 15084 15507 24791 27257 28800 46934 48615 56682 57070 59759 66162 68197 74680 95847 96751 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 4 5 3262 9695 10074 10098 10318 12437 13229 15585 17717 21211 29783 29810 33009 34072 35255 35262 35497 36490 39133 41778 44571 45408 46571 52942 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=26
+HIST dnc: r1=2 r7=65506 | opened_nonzero=0
+HIST dU: r1=2 r7=65506 | opened_nonzero=0
+HIST pred: r1=2 r7=65506 | opened_nonzero=0
+ROW 6 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV= dpad=
+ROW 7 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV= dpad=
+SUMMARY S2_B2c_c0 nonGenericRows=2 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=2 K0=1
+RUN S2_B2c_c1 cseed=71901 qseed=41919 posseed=43000 A=30100 first_block=2560
+Q0: 32 33 34 35 36 37 38 40 41 42 43 44 45 4820 15084 15507 24791 27257 28800 46934 48615 56682 57070 59759 66162 68197 74680 95847 96751 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 4 5 3262 9695 10074 10098 10318 12437 13229 15585 17717 21211 29783 29810 33009 34072 35255 35262 35497 36490 39133 41778 44571 45408 46571 52942 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=26
+HIST dnc: r1=2 r7=65506 | opened_nonzero=0
+HIST dU: r1=2 r7=65506 | opened_nonzero=0
+HIST pred: r1=2 r7=65506 | opened_nonzero=0
+ROW 6 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV= dpad=
+ROW 7 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV= dpad=
+SUMMARY S2_B2c_c1 nonGenericRows=2 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=2 K0=1
+RUN S2_B2c_c2 cseed=72002 qseed=41920 posseed=43000 A=30100 first_block=2560
+Q0: 32 33 34 35 36 37 38 40 41 42 43 44 45 4820 15084 15507 24791 27257 28800 46934 48615 56682 57070 59759 66162 68197 74680 95847 96751 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 4 5 3262 9695 10074 10098 10318 12437 13229 15585 17717 21211 29783 29810 33009 34072 35255 35262 35497 36490 39133 41778 44571 45408 46571 52942 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=26
+HIST dnc: r1=2 r7=65506 | opened_nonzero=0
+HIST dU: r1=2 r7=65506 | opened_nonzero=0
+HIST pred: r1=2 r7=65506 | opened_nonzero=0
+ROW 6 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV= dpad=
+ROW 7 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV= dpad=
+SUMMARY S2_B2c_c2 nonGenericRows=2 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=2 K0=1
+RUN S2_B2c_c3 cseed=72103 qseed=41921 posseed=43000 A=30100 first_block=2560
+Q0: 32 33 34 35 36 37 38 40 41 42 43 44 45 4820 15084 15507 24791 27257 28800 46934 48615 56682 57070 59759 66162 68197 74680 95847 96751 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 4 5 3262 9695 10074 10098 10318 12437 13229 15585 17717 21211 29783 29810 33009 34072 35255 35262 35497 36490 39133 41778 44571 45408 46571 52942 61514 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=26
+HIST dnc: r1=2 r7=65506 | opened_nonzero=0
+HIST dU: r1=2 r7=65506 | opened_nonzero=0
+HIST pred: r1=2 r7=65506 | opened_nonzero=0
+ROW 6 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV= dpad=
+ROW 7 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV= dpad=
+SUMMARY S2_B2c_c3 nonGenericRows=2 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=2 K0=1
+RUN S2_all4oct_7each_c0 cseed=72200 qseed=41922 posseed=43000 A=30100 first_block=2560
+Q0: 32 33 34 35 36 37 38 40 41 42 43 44 45 46 48 49 50 51 52 53 54 56 57 58 59 60 61 62 28800 48615 56682 59759 74680 101173 104210 110641 112580
+Q1: 626 2661 4820 10074 10098 10318 12437 15084 15507 15585 24791 27257 29783 29810 30311 31215 34072 35497 42506 44571 45408 46934 49859 50017 52942 57070 60237 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=13
+HIST dnc: r0=4 r7=65504 | opened_nonzero=0
+HIST dU: r0=4 r7=65504 | opened_nonzero=0
+HIST pred: r0=4 r7=65504 | opened_nonzero=0
+ROW 4 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 5 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 6 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 7 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY S2_all4oct_7each_c0 nonGenericRows=4 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=4 K0=1
+RUN S2_all4oct_7each_c1 cseed=72301 qseed=41923 posseed=43000 A=30100 first_block=2560
+Q0: 32 33 34 35 36 37 38 40 41 42 43 44 45 46 48 49 50 51 52 53 54 56 57 58 59 60 61 62 28800 48615 56682 59759 74680 101173 104210 110641 112580
+Q1: 626 2661 4820 10074 10098 10318 12437 15084 15507 15585 24791 27257 29783 29810 30311 31215 34072 35497 42506 44571 45408 46934 49859 50017 52942 57070 60237 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=13
+HIST dnc: r0=4 r7=65504 | opened_nonzero=0
+HIST dU: r0=4 r7=65504 | opened_nonzero=0
+HIST pred: r0=4 r7=65504 | opened_nonzero=0
+ROW 4 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 5 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 6 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 7 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY S2_all4oct_7each_c1 nonGenericRows=4 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=4 K0=1
+RUN S2_all4oct_7each_c2 cseed=72402 qseed=41924 posseed=43000 A=30100 first_block=2560
+Q0: 32 33 34 35 36 37 38 40 41 42 43 44 45 46 48 49 50 51 52 53 54 56 57 58 59 60 61 62 28800 48615 56682 59759 74680 101173 104210 110641 112580
+Q1: 626 2661 4820 10074 10098 10318 12437 15084 15507 15585 24791 27257 29783 29810 30311 31215 34072 35497 42506 44571 45408 46934 49859 50017 52942 57070 60237 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=13
+HIST dnc: r0=4 r7=65504 | opened_nonzero=0
+HIST dU: r0=4 r7=65504 | opened_nonzero=0
+HIST pred: r0=4 r7=65504 | opened_nonzero=0
+ROW 4 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 5 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 6 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 7 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY S2_all4oct_7each_c2 nonGenericRows=4 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=4 K0=1
+RUN S2_all4oct_7each_c3 cseed=72503 qseed=41925 posseed=43000 A=30100 first_block=2560
+Q0: 32 33 34 35 36 37 38 40 41 42 43 44 45 46 48 49 50 51 52 53 54 56 57 58 59 60 61 62 28800 48615 56682 59759 74680 101173 104210 110641 112580
+Q1: 626 2661 4820 10074 10098 10318 12437 15084 15507 15585 24791 27257 29783 29810 30311 31215 34072 35497 42506 44571 45408 46934 49859 50017 52942 57070 60237 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=13
+HIST dnc: r0=4 r7=65504 | opened_nonzero=0
+HIST dU: r0=4 r7=65504 | opened_nonzero=0
+HIST pred: r0=4 r7=65504 | opened_nonzero=0
+ROW 4 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 5 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 6 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 7 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY S2_all4oct_7each_c3 nonGenericRows=4 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=4 K0=1
+RUN X2_c0 cseed=72600 qseed=41926 posseed=43000 A=30100 first_block=2560
+Q0: 128 129 130 131 132 133 134 4820 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 3262 10074 10098 15585 17717 21211 29810 33009 35262 35497 41778 52942 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r0=5 r7=65503 | opened_nonzero=0
+HIST dU: r0=5 r7=65503 | opened_nonzero=0
+HIST pred: r0=5 r7=65503 | opened_nonzero=0
+ROW 0 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 1 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 2 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 3 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 16 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY X2_c0 nonGenericRows=5 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=5 K0=1
+RUN X2_c1 cseed=72701 qseed=41927 posseed=43000 A=30100 first_block=2560
+Q0: 128 129 130 131 132 133 134 4820 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 3262 10074 10098 15585 17717 21211 29810 33009 35262 35497 41778 52942 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r0=5 r7=65503 | opened_nonzero=0
+HIST dU: r0=5 r7=65503 | opened_nonzero=0
+HIST pred: r0=5 r7=65503 | opened_nonzero=0
+ROW 0 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 1 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 2 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 3 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 16 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY X2_c1 nonGenericRows=5 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=5 K0=1
+RUN X2_c2 cseed=72802 qseed=41928 posseed=43000 A=30100 first_block=2560
+Q0: 128 129 130 131 132 133 134 4820 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 3262 10074 10098 15585 17717 21211 29810 33009 35262 35497 41778 52942 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r0=5 r7=65503 | opened_nonzero=0
+HIST dU: r0=5 r7=65503 | opened_nonzero=0
+HIST pred: r0=5 r7=65503 | opened_nonzero=0
+ROW 0 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 1 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 2 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 3 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 16 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY X2_c2 nonGenericRows=5 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=5 K0=1
+RUN X2_c3 cseed=72903 qseed=41929 posseed=43000 A=30100 first_block=2560
+Q0: 128 129 130 131 132 133 134 4820 15084 15507 24791 27257 28800 44571 45408 46934 48615 56682 57070 59759 66162 68197 74680 75854 77973 95319 95847 96751 99608 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 3262 10074 10098 15585 17717 21211 29810 33009 35262 35497 41778 52942 64536
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+HIST dnc: r0=5 r7=65503 | opened_nonzero=0
+HIST dU: r0=5 r7=65503 | opened_nonzero=0
+HIST pred: r0=5 r7=65503 | opened_nonzero=0
+ROW 0 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 1 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 2 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 3 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+ROW 16 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV= dpad=
+SUMMARY X2_c3 nonGenericRows=5 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=5 K0=1
+RUN rand_c0 cseed=73800 qseed=41938 posseed=43000 A=30100 first_block=2560
+Q0: 4820 10074 10098 15084 15507 24791 27257 28800 29810 44571 45408 46934 48615 52942 56682 57070 59759 64536 66162 68197 74680 75854 77973 81121 95319 95847 96751 99608 101033 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 7863 9695 10144 13229 17717 21211 22335 25774 31769 33009 35255 35262 35593 35685 36490 38635 39133 40620 41778 43522 44329 46571 50368 51240 60695 61514
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=37
+HIST dnc: r7=65508 | opened_nonzero=0
+HIST dU: r7=65508 | opened_nonzero=0
+HIST pred: r7=65508 | opened_nonzero=0
+SUMMARY rand_c0 nonGenericRows=0 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=0 K0=1
+RUN rand_c1 cseed=73901 qseed=41939 posseed=43000 A=30100 first_block=2560
+Q0: 4820 10074 10098 15084 15507 24791 27257 28800 29810 44571 45408 46934 48615 52942 56682 57070 59759 64536 66162 68197 74680 75854 77973 81121 95319 95847 96751 99608 101033 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 7863 9695 10144 13229 17717 21211 22335 25774 31769 33009 35255 35262 35593 35685 36490 38635 39133 40620 41778 43522 44329 46571 50368 51240 60695 61514
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=37
+HIST dnc: r7=65508 | opened_nonzero=0
+HIST dU: r7=65508 | opened_nonzero=0
+HIST pred: r7=65508 | opened_nonzero=0
+SUMMARY rand_c1 nonGenericRows=0 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=0 K0=1
+RUN rand_c2 cseed=74002 qseed=41940 posseed=43000 A=30100 first_block=2560
+Q0: 4820 10074 10098 15084 15507 24791 27257 28800 29810 44571 45408 46934 48615 52942 56682 57070 59759 64536 66162 68197 74680 75854 77973 81121 95319 95847 96751 99608 101033 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 7863 9695 10144 13229 17717 21211 22335 25774 31769 33009 35255 35262 35593 35685 36490 38635 39133 40620 41778 43522 44329 46571 50368 51240 60695 61514
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=37
+HIST dnc: r7=65508 | opened_nonzero=0
+HIST dU: r7=65508 | opened_nonzero=0
+HIST pred: r7=65508 | opened_nonzero=0
+SUMMARY rand_c2 nonGenericRows=0 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=0 K0=1
+RUN rand_c3 cseed=74103 qseed=41941 posseed=43000 A=30100 first_block=2560
+Q0: 4820 10074 10098 15084 15507 24791 27257 28800 29810 44571 45408 46934 48615 52942 56682 57070 59759 64536 66162 68197 74680 75854 77973 81121 95319 95847 96751 99608 101033 101173 104210 108042 110641 112580 115395 115553 125773
+Q1: 3203 3262 7863 9695 10144 13229 17717 21211 22335 25774 31769 33009 35255 35262 35593 35685 36490 38635 39133 40620 41778 43522 44329 46571 50368 51240 60695 61514
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=37
+HIST dnc: r7=65508 | opened_nonzero=0
+HIST dU: r7=65508 | opened_nonzero=0
+HIST pred: r7=65508 | opened_nonzero=0
+SUMMARY rand_c3 nonGenericRows=0 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=0 K0=1

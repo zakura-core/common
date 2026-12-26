@@ -1,0 +1,429 @@
+RUN A_oct0_n3 cseed=40942 qseed=41942 posseed=43942 A=30100 first_block=2560
+Q0: 0 3 6 5614 8112 13553 14297 15820 24023 27844 29760 31987 32001 41061 42601 44095 51852 54363 54486 55086 58423 65648 65747 66950 68227 69678 72475 74162 74358 75215 91745 108045 112875 117568 119184 119582 121916
+Q1: 1077 1116 2972 4559 5378 9551 12083 13490 13551 16402 18390 20401 29552 34080 34978 36025 36991 39053 39503 45466 46903 46984 47947 51038 54470 58353 59671 63832
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 57536 rank_vcoef_mod_nc=14 b=1127 | mixer 57537 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=35
+PADPASS mixer=57536 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=57537 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r4=1 r7=65507 | opened_nonzero=0
+HIST dU: r4=1 r7=65507 | opened_nonzero=0
+HIST pred: r4=1 r7=65507 | opened_nonzero=0
+HIST dUV0: r4=1 r7=65507 | opened_nonzero=0
+HIST dpad0: r4=1 r7=65507 | opened_nonzero=0
+HIST dUV1: r4=1 r7=65507 | opened_nonzero=0
+HIST dpad1: r4=1 r7=65507 | opened_nonzero=0
+HIST L0dU: r16=131035 | opened_nonzero=0
+HIST L0dpad0: r16=131035 | opened_nonzero=0
+HIST L0dpad1: r16=131035 | opened_nonzero=0
+ROW 0 dnc=4 dU=4 pred=4 inspan=1 Kx=1 dUV=4,4 dpad=4,4
+SUMMARY A_oct0_n3 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1
+RUN L_low cseed=40946 qseed=41946 posseed=43946 A=30100 first_block=2560
+Q0: 0 2 4 6 7 8 13 17 18 19 21 23 24 25 26 28 29 30 32 34 35 36 38 39 41 42 45 46 48 51 53 55 56 58 59 61 62
+Q1: 0 1 2 3 4 5 6 7 8 9 10 11 12 14 15 16 17 18 19 20 21 22 23 24 28 29 30 31
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1069 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1082 | mixer 57568 rank_vcoef_mod_nc=14 b=1083 | mixer 57569 rank_vcoef_mod_nc=14 b=1083
+PRED rank c(y)|K (y in Q1)=27 rank bbar(P)=0
+PADPASS mixer=57568 functionals=1164 a=1082 kernel=966 selftest=ok
+PADPASS mixer=57569 functionals=1164 a=1082 kernel=966 selftest=ok
+HIST dnc: r0=3 r7=65505 | opened_nonzero=0
+HIST dU: r0=3 r7=65505 | opened_nonzero=0
+HIST pred: r0=3 r7=65505 | opened_nonzero=0
+HIST dUV0: r0=3 r7=65505 | opened_nonzero=0
+HIST dpad0: r0=3 r7=65505 | opened_nonzero=0
+HIST dUV1: r0=3 r7=65505 | opened_nonzero=0
+HIST dpad1: r0=3 r7=65505 | opened_nonzero=0
+HIST L0dU: r15=155 r16=130880 | opened_nonzero=0
+HIST L0dpad0: r15=155 r16=130880 | opened_nonzero=0
+HIST L0dpad1: r15=155 r16=130880 | opened_nonzero=0
+L0ROW 1 dU=15 dpad=15,15
+L0ROW 3 dU=15 dpad=15,15
+L0ROW 5 dU=15 dpad=15,15
+L0ROW 9 dU=15 dpad=15,15
+L0ROW 10 dU=15 dpad=15,15
+L0ROW 11 dU=15 dpad=15,15
+L0ROW 12 dU=15 dpad=15,15
+L0ROW 14 dU=15 dpad=15,15
+L0ROW 15 dU=15 dpad=15,15
+L0ROW 16 dU=15 dpad=15,15
+L0ROW 20 dU=15 dpad=15,15
+L0ROW 22 dU=15 dpad=15,15
+L0ROW 27 dU=15 dpad=15,15
+L0ROW 31 dU=15 dpad=15,15
+L0ROW 33 dU=15 dpad=15,15
+L0ROW 37 dU=15 dpad=15,15
+L0ROW 40 dU=15 dpad=15,15
+L0ROW 43 dU=15 dpad=15,15
+L0ROW 44 dU=15 dpad=15,15
+L0ROW 47 dU=15 dpad=15,15
+L0ROW 49 dU=15 dpad=15,15
+L0ROW 50 dU=15 dpad=15,15
+L0ROW 52 dU=15 dpad=15,15
+L0ROW 54 dU=15 dpad=15,15
+L0ROW 57 dU=15 dpad=15,15
+L0ROW 60 dU=15 dpad=15,15
+L0ROW 63 dU=15 dpad=15,15
+L0ROW 128 dU=15 dpad=15,15
+L0ROW 129 dU=15 dpad=15,15
+L0ROW 130 dU=15 dpad=15,15
+L0ROW 131 dU=15 dpad=15,15
+L0ROW 132 dU=15 dpad=15,15
+L0ROW 133 dU=15 dpad=15,15
+L0ROW 134 dU=15 dpad=15,15
+L0ROW 135 dU=15 dpad=15,15
+L0ROW 136 dU=15 dpad=15,15
+L0ROW 137 dU=15 dpad=15,15
+L0ROW 138 dU=15 dpad=15,15
+L0ROW 139 dU=15 dpad=15,15
+L0ROW 140 dU=15 dpad=15,15
+L0ROW 141 dU=15 dpad=15,15
+L0ROW 142 dU=15 dpad=15,15
+L0ROW 143 dU=15 dpad=15,15
+L0ROW 144 dU=15 dpad=15,15
+L0ROW 145 dU=15 dpad=15,15
+L0ROW 146 dU=15 dpad=15,15
+L0ROW 147 dU=15 dpad=15,15
+L0ROW 148 dU=15 dpad=15,15
+L0ROW 149 dU=15 dpad=15,15
+L0ROW 150 dU=15 dpad=15,15
+L0ROW 151 dU=15 dpad=15,15
+L0ROW 152 dU=15 dpad=15,15
+L0ROW 153 dU=15 dpad=15,15
+L0ROW 154 dU=15 dpad=15,15
+L0ROW 155 dU=15 dpad=15,15
+L0ROW 156 dU=15 dpad=15,15
+L0ROW 157 dU=15 dpad=15,15
+L0ROW 158 dU=15 dpad=15,15
+L0ROW 159 dU=15 dpad=15,15
+L0ROW 160 dU=15 dpad=15,15
+L0ROW 161 dU=15 dpad=15,15
+L0ROW 162 dU=15 dpad=15,15
+L0ROW 163 dU=15 dpad=15,15
+L0ROW 164 dU=15 dpad=15,15
+L0ROW 165 dU=15 dpad=15,15
+L0ROW 166 dU=15 dpad=15,15
+L0ROW 167 dU=15 dpad=15,15
+L0ROW 168 dU=15 dpad=15,15
+L0ROW 169 dU=15 dpad=15,15
+L0ROW 170 dU=15 dpad=15,15
+L0ROW 171 dU=15 dpad=15,15
+L0ROW 172 dU=15 dpad=15,15
+L0ROW 173 dU=15 dpad=15,15
+L0ROW 174 dU=15 dpad=15,15
+L0ROW 175 dU=15 dpad=15,15
+L0ROW 176 dU=15 dpad=15,15
+L0ROW 177 dU=15 dpad=15,15
+L0ROW 178 dU=15 dpad=15,15
+L0ROW 179 dU=15 dpad=15,15
+L0ROW 180 dU=15 dpad=15,15
+L0ROW 181 dU=15 dpad=15,15
+L0ROW 182 dU=15 dpad=15,15
+L0ROW 183 dU=15 dpad=15,15
+L0ROW 184 dU=15 dpad=15,15
+L0ROW 185 dU=15 dpad=15,15
+L0ROW 186 dU=15 dpad=15,15
+L0ROW 187 dU=15 dpad=15,15
+L0ROW 188 dU=15 dpad=15,15
+L0ROW 189 dU=15 dpad=15,15
+L0ROW 190 dU=15 dpad=15,15
+L0ROW 191 dU=15 dpad=15,15
+L0ROW 192 dU=15 dpad=15,15
+L0ROW 193 dU=15 dpad=15,15
+L0ROW 194 dU=15 dpad=15,15
+L0ROW 195 dU=15 dpad=15,15
+L0ROW 196 dU=15 dpad=15,15
+L0ROW 197 dU=15 dpad=15,15
+L0ROW 198 dU=15 dpad=15,15
+L0ROW 199 dU=15 dpad=15,15
+L0ROW 200 dU=15 dpad=15,15
+L0ROW 201 dU=15 dpad=15,15
+L0ROW 202 dU=15 dpad=15,15
+L0ROW 203 dU=15 dpad=15,15
+L0ROW 204 dU=15 dpad=15,15
+L0ROW 205 dU=15 dpad=15,15
+L0ROW 206 dU=15 dpad=15,15
+L0ROW 207 dU=15 dpad=15,15
+L0ROW 208 dU=15 dpad=15,15
+L0ROW 209 dU=15 dpad=15,15
+L0ROW 210 dU=15 dpad=15,15
+L0ROW 211 dU=15 dpad=15,15
+L0ROW 212 dU=15 dpad=15,15
+L0ROW 213 dU=15 dpad=15,15
+L0ROW 214 dU=15 dpad=15,15
+L0ROW 215 dU=15 dpad=15,15
+L0ROW 216 dU=15 dpad=15,15
+L0ROW 217 dU=15 dpad=15,15
+L0ROW 218 dU=15 dpad=15,15
+L0ROW 219 dU=15 dpad=15,15
+L0ROW 220 dU=15 dpad=15,15
+L0ROW 221 dU=15 dpad=15,15
+L0ROW 222 dU=15 dpad=15,15
+L0ROW 223 dU=15 dpad=15,15
+L0ROW 224 dU=15 dpad=15,15
+L0ROW 225 dU=15 dpad=15,15
+L0ROW 226 dU=15 dpad=15,15
+L0ROW 227 dU=15 dpad=15,15
+L0ROW 228 dU=15 dpad=15,15
+L0ROW 229 dU=15 dpad=15,15
+L0ROW 230 dU=15 dpad=15,15
+L0ROW 231 dU=15 dpad=15,15
+L0ROW 232 dU=15 dpad=15,15
+L0ROW 233 dU=15 dpad=15,15
+L0ROW 234 dU=15 dpad=15,15
+L0ROW 235 dU=15 dpad=15,15
+L0ROW 236 dU=15 dpad=15,15
+L0ROW 237 dU=15 dpad=15,15
+L0ROW 238 dU=15 dpad=15,15
+L0ROW 239 dU=15 dpad=15,15
+L0ROW 240 dU=15 dpad=15,15
+L0ROW 241 dU=15 dpad=15,15
+L0ROW 242 dU=15 dpad=15,15
+L0ROW 243 dU=15 dpad=15,15
+L0ROW 244 dU=15 dpad=15,15
+L0ROW 245 dU=15 dpad=15,15
+L0ROW 246 dU=15 dpad=15,15
+L0ROW 247 dU=15 dpad=15,15
+L0ROW 248 dU=15 dpad=15,15
+L0ROW 249 dU=15 dpad=15,15
+L0ROW 250 dU=15 dpad=15,15
+L0ROW 251 dU=15 dpad=15,15
+L0ROW 252 dU=15 dpad=15,15
+L0ROW 253 dU=15 dpad=15,15
+L0ROW 254 dU=15 dpad=15,15
+L0ROW 255 dU=15 dpad=15,15
+ROW 25 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0 dpad=0,0
+ROW 26 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0 dpad=0,0
+ROW 27 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0 dpad=0,0
+SUMMARY L_low nonGenericRows=3 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=3 K0=1
+RUN O7_high cseed=40944 qseed=41944 posseed=43944 A=30100 first_block=2560
+Q0: 8000 8001 8002 8003 8004 8005 8006 17073 18300 18971 19819 20807 30285 37391 52546 54874 58463 60340 61829 63692 69724 78238 79255 84018 86588 87422 88262 89351 97569 98768 99475 101176 106696 107844 125275 125994 129026
+Q1: 5350 7663 12099 15957 16201 16649 23415 27349 28166 28526 33902 34139 36040 36229 37715 44623 45652 50996 52272 53402 53474 54513 58241 58453 58500 58508 63084 64145
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 57552 rank_vcoef_mod_nc=14 b=1127 | mixer 57553 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+PADPASS mixer=57552 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=57553 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r7=65508 | opened_nonzero=0
+HIST dU: r7=65508 | opened_nonzero=0
+HIST pred: r7=65508 | opened_nonzero=0
+HIST dUV0: r7=65508 | opened_nonzero=0
+HIST dpad0: r7=65508 | opened_nonzero=0
+HIST dUV1: r7=65508 | opened_nonzero=0
+HIST dpad1: r7=65508 | opened_nonzero=0
+HIST L0dU: r15=1 r16=131034 | opened_nonzero=0
+HIST L0dpad0: r15=1 r16=131034 | opened_nonzero=0
+HIST L0dpad1: r15=1 r16=131034 | opened_nonzero=0
+L0ROW 8007 dU=15 dpad=15,15
+SUMMARY O7_high nonGenericRows=0 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=0 K0=1
+RUN S2_B2c cseed=40943 qseed=41943 posseed=43943 A=30100 first_block=2560
+Q0: 32 33 34 35 36 37 38 40 41 42 43 44 45 7033 29618 31846 47523 48930 50980 53526 59105 65809 69015 70056 72768 77745 79676 82004 102531 108588 115878 118774 119516 121029 123299 128231 128450
+Q1: 4 5 1913 3879 4455 8157 12278 12354 12718 12730 13121 16984 19807 20848 24044 26683 28677 29756 33664 34304 36757 42013 46485 48739 56015 56788 57077 60099
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 57544 rank_vcoef_mod_nc=14 b=1127 | mixer 57545 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=26
+PADPASS mixer=57544 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=57545 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r1=2 r7=65506 | opened_nonzero=0
+HIST dU: r1=2 r7=65506 | opened_nonzero=0
+HIST pred: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV0: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad0: r1=2 r7=65506 | opened_nonzero=0
+HIST dUV1: r1=2 r7=65506 | opened_nonzero=0
+HIST dpad1: r1=2 r7=65506 | opened_nonzero=0
+HIST L0dU: r15=1 r16=131034 | opened_nonzero=0
+HIST L0dpad0: r15=1 r16=131034 | opened_nonzero=0
+HIST L0dpad1: r15=1 r16=131034 | opened_nonzero=0
+L0ROW 39 dU=15 dpad=15,15
+ROW 6 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV=1,1 dpad=1,1
+ROW 7 dnc=1 dU=1 pred=1 inspan=1 Kx=1 dUV=1,1 dpad=1,1
+SUMMARY S2_B2c nonGenericRows=2 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=2 K0=1
+RUN X2 cseed=40945 qseed=41945 posseed=43945 A=30100 first_block=2560
+Q0: 128 129 130 131 132 133 134 4541 11379 12944 25179 29621 30945 31073 34341 34428 44273 49501 58111 61219 61319 65961 68026 77385 81268 82571 84305 88287 96098 96334 108183 112213 124039 125784 127555 128768 130434
+Q1: 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 4019 4042 6662 9669 10394 21647 23418 36040 36834 38387 47628 49206 63183
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 57560 rank_vcoef_mod_nc=14 b=1127 | mixer 57561 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=31
+PADPASS mixer=57560 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=57561 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r0=5 r7=65503 | opened_nonzero=0
+HIST dU: r0=5 r7=65503 | opened_nonzero=0
+HIST pred: r0=5 r7=65503 | opened_nonzero=0
+HIST dUV0: r0=5 r7=65503 | opened_nonzero=0
+HIST dpad0: r0=5 r7=65503 | opened_nonzero=0
+HIST dUV1: r0=5 r7=65503 | opened_nonzero=0
+HIST dpad1: r0=5 r7=65503 | opened_nonzero=0
+HIST L0dU: r15=153 r16=130882 | opened_nonzero=0
+HIST L0dpad0: r15=153 r16=130882 | opened_nonzero=0
+HIST L0dpad1: r15=153 r16=130882 | opened_nonzero=0
+L0ROW 0 dU=15 dpad=15,15
+L0ROW 1 dU=15 dpad=15,15
+L0ROW 2 dU=15 dpad=15,15
+L0ROW 3 dU=15 dpad=15,15
+L0ROW 4 dU=15 dpad=15,15
+L0ROW 5 dU=15 dpad=15,15
+L0ROW 6 dU=15 dpad=15,15
+L0ROW 7 dU=15 dpad=15,15
+L0ROW 8 dU=15 dpad=15,15
+L0ROW 9 dU=15 dpad=15,15
+L0ROW 10 dU=15 dpad=15,15
+L0ROW 11 dU=15 dpad=15,15
+L0ROW 12 dU=15 dpad=15,15
+L0ROW 13 dU=15 dpad=15,15
+L0ROW 14 dU=15 dpad=15,15
+L0ROW 15 dU=15 dpad=15,15
+L0ROW 16 dU=15 dpad=15,15
+L0ROW 17 dU=15 dpad=15,15
+L0ROW 18 dU=15 dpad=15,15
+L0ROW 19 dU=15 dpad=15,15
+L0ROW 20 dU=15 dpad=15,15
+L0ROW 21 dU=15 dpad=15,15
+L0ROW 22 dU=15 dpad=15,15
+L0ROW 23 dU=15 dpad=15,15
+L0ROW 24 dU=15 dpad=15,15
+L0ROW 25 dU=15 dpad=15,15
+L0ROW 26 dU=15 dpad=15,15
+L0ROW 27 dU=15 dpad=15,15
+L0ROW 28 dU=15 dpad=15,15
+L0ROW 29 dU=15 dpad=15,15
+L0ROW 30 dU=15 dpad=15,15
+L0ROW 31 dU=15 dpad=15,15
+L0ROW 135 dU=15 dpad=15,15
+L0ROW 136 dU=15 dpad=15,15
+L0ROW 137 dU=15 dpad=15,15
+L0ROW 138 dU=15 dpad=15,15
+L0ROW 139 dU=15 dpad=15,15
+L0ROW 140 dU=15 dpad=15,15
+L0ROW 141 dU=15 dpad=15,15
+L0ROW 142 dU=15 dpad=15,15
+L0ROW 143 dU=15 dpad=15,15
+L0ROW 144 dU=15 dpad=15,15
+L0ROW 145 dU=15 dpad=15,15
+L0ROW 146 dU=15 dpad=15,15
+L0ROW 147 dU=15 dpad=15,15
+L0ROW 148 dU=15 dpad=15,15
+L0ROW 149 dU=15 dpad=15,15
+L0ROW 150 dU=15 dpad=15,15
+L0ROW 151 dU=15 dpad=15,15
+L0ROW 152 dU=15 dpad=15,15
+L0ROW 153 dU=15 dpad=15,15
+L0ROW 154 dU=15 dpad=15,15
+L0ROW 155 dU=15 dpad=15,15
+L0ROW 156 dU=15 dpad=15,15
+L0ROW 157 dU=15 dpad=15,15
+L0ROW 158 dU=15 dpad=15,15
+L0ROW 159 dU=15 dpad=15,15
+L0ROW 160 dU=15 dpad=15,15
+L0ROW 161 dU=15 dpad=15,15
+L0ROW 162 dU=15 dpad=15,15
+L0ROW 163 dU=15 dpad=15,15
+L0ROW 164 dU=15 dpad=15,15
+L0ROW 165 dU=15 dpad=15,15
+L0ROW 166 dU=15 dpad=15,15
+L0ROW 167 dU=15 dpad=15,15
+L0ROW 168 dU=15 dpad=15,15
+L0ROW 169 dU=15 dpad=15,15
+L0ROW 170 dU=15 dpad=15,15
+L0ROW 171 dU=15 dpad=15,15
+L0ROW 172 dU=15 dpad=15,15
+L0ROW 173 dU=15 dpad=15,15
+L0ROW 174 dU=15 dpad=15,15
+L0ROW 175 dU=15 dpad=15,15
+L0ROW 176 dU=15 dpad=15,15
+L0ROW 177 dU=15 dpad=15,15
+L0ROW 178 dU=15 dpad=15,15
+L0ROW 179 dU=15 dpad=15,15
+L0ROW 180 dU=15 dpad=15,15
+L0ROW 181 dU=15 dpad=15,15
+L0ROW 182 dU=15 dpad=15,15
+L0ROW 183 dU=15 dpad=15,15
+L0ROW 184 dU=15 dpad=15,15
+L0ROW 185 dU=15 dpad=15,15
+L0ROW 186 dU=15 dpad=15,15
+L0ROW 187 dU=15 dpad=15,15
+L0ROW 188 dU=15 dpad=15,15
+L0ROW 189 dU=15 dpad=15,15
+L0ROW 190 dU=15 dpad=15,15
+L0ROW 191 dU=15 dpad=15,15
+L0ROW 192 dU=15 dpad=15,15
+L0ROW 193 dU=15 dpad=15,15
+L0ROW 194 dU=15 dpad=15,15
+L0ROW 195 dU=15 dpad=15,15
+L0ROW 196 dU=15 dpad=15,15
+L0ROW 197 dU=15 dpad=15,15
+L0ROW 198 dU=15 dpad=15,15
+L0ROW 199 dU=15 dpad=15,15
+L0ROW 200 dU=15 dpad=15,15
+L0ROW 201 dU=15 dpad=15,15
+L0ROW 202 dU=15 dpad=15,15
+L0ROW 203 dU=15 dpad=15,15
+L0ROW 204 dU=15 dpad=15,15
+L0ROW 205 dU=15 dpad=15,15
+L0ROW 206 dU=15 dpad=15,15
+L0ROW 207 dU=15 dpad=15,15
+L0ROW 208 dU=15 dpad=15,15
+L0ROW 209 dU=15 dpad=15,15
+L0ROW 210 dU=15 dpad=15,15
+L0ROW 211 dU=15 dpad=15,15
+L0ROW 212 dU=15 dpad=15,15
+L0ROW 213 dU=15 dpad=15,15
+L0ROW 214 dU=15 dpad=15,15
+L0ROW 215 dU=15 dpad=15,15
+L0ROW 216 dU=15 dpad=15,15
+L0ROW 217 dU=15 dpad=15,15
+L0ROW 218 dU=15 dpad=15,15
+L0ROW 219 dU=15 dpad=15,15
+L0ROW 220 dU=15 dpad=15,15
+L0ROW 221 dU=15 dpad=15,15
+L0ROW 222 dU=15 dpad=15,15
+L0ROW 223 dU=15 dpad=15,15
+L0ROW 224 dU=15 dpad=15,15
+L0ROW 225 dU=15 dpad=15,15
+L0ROW 226 dU=15 dpad=15,15
+L0ROW 227 dU=15 dpad=15,15
+L0ROW 228 dU=15 dpad=15,15
+L0ROW 229 dU=15 dpad=15,15
+L0ROW 230 dU=15 dpad=15,15
+L0ROW 231 dU=15 dpad=15,15
+L0ROW 232 dU=15 dpad=15,15
+L0ROW 233 dU=15 dpad=15,15
+L0ROW 234 dU=15 dpad=15,15
+L0ROW 235 dU=15 dpad=15,15
+L0ROW 236 dU=15 dpad=15,15
+L0ROW 237 dU=15 dpad=15,15
+L0ROW 238 dU=15 dpad=15,15
+L0ROW 239 dU=15 dpad=15,15
+L0ROW 240 dU=15 dpad=15,15
+L0ROW 241 dU=15 dpad=15,15
+L0ROW 242 dU=15 dpad=15,15
+L0ROW 243 dU=15 dpad=15,15
+L0ROW 244 dU=15 dpad=15,15
+L0ROW 245 dU=15 dpad=15,15
+L0ROW 246 dU=15 dpad=15,15
+L0ROW 247 dU=15 dpad=15,15
+L0ROW 248 dU=15 dpad=15,15
+L0ROW 249 dU=15 dpad=15,15
+L0ROW 250 dU=15 dpad=15,15
+L0ROW 251 dU=15 dpad=15,15
+L0ROW 252 dU=15 dpad=15,15
+L0ROW 253 dU=15 dpad=15,15
+L0ROW 254 dU=15 dpad=15,15
+L0ROW 255 dU=15 dpad=15,15
+ROW 0 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0 dpad=0,0
+ROW 1 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0 dpad=0,0
+ROW 2 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0 dpad=0,0
+ROW 3 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0 dpad=0,0
+ROW 16 dnc=0 dU=0 pred=0 inspan=1 Kx=1 dUV=0,0 dpad=0,0
+SUMMARY X2 nonGenericRows=5 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=5 K0=1
+RUN rand cseed=40947 qseed=41947 posseed=43947 A=30100 first_block=2560
+Q0: 9896 13435 16375 16533 17495 18370 22869 27967 39392 40828 47573 49141 50079 52482 56846 58979 59541 71855 71980 72494 75071 75182 77325 78775 80994 98453 101262 101907 103777 104012 121440 121565 126064 128178 128384 129191 129733
+Q1: 686 4400 5077 7953 8976 11197 11802 13804 14561 16677 20290 20412 29656 31443 36427 39084 39510 39824 40459 44705 46133 47939 53133 54160 55028 55427 56153 57057
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 57576 rank_vcoef_mod_nc=14 b=1127 | mixer 57577 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=37
+PADPASS mixer=57576 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=57577 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r7=65508 | opened_nonzero=0
+HIST dU: r7=65508 | opened_nonzero=0
+HIST pred: r7=65508 | opened_nonzero=0
+HIST dUV0: r7=65508 | opened_nonzero=0
+HIST dpad0: r7=65508 | opened_nonzero=0
+HIST dUV1: r7=65508 | opened_nonzero=0
+HIST dpad1: r7=65508 | opened_nonzero=0
+HIST L0dU: r16=131035 | opened_nonzero=0
+HIST L0dpad0: r16=131035 | opened_nonzero=0
+HIST L0dpad1: r16=131035 | opened_nonzero=0
+SUMMARY rand nonGenericRows=0 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=0 K0=1

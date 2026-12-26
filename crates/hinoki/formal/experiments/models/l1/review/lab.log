@@ -1,0 +1,15 @@
+X2: 225792840 maximal minors of the 32 x 12 matrix (shell-4 points mod span(delta_0..3)); vanishing: 0
+  pair candidate (coordinate 1 equal): octet 0, row 0 : EQUAL on K
+  pair candidate (coordinate 1 equal): octet 1, row 1 : EQUAL on K
+  pair candidate (coordinate 1 equal): octet 2, row 278 : different on K
+  pair candidate (coordinate 1 equal): octet 3, row 279 : different on K
+pairs: 4 candidates
+  dependent triple without alias pair: c2 c3 b2
+  dependent triple without alias pair: c2 c3 b3
+  dependent triple without alias pair: c2 b2 b3
+  dependent triple without alias pair: c3 b2 b3
+low-region triples (rows<32, octets<32): 41664 triples, dependent on K 128 (those not listed contain an alias pair c0=b0 or c1=b1)
+
+real	0m51.951s
+user	3m26.626s
+sys	0m0.008s

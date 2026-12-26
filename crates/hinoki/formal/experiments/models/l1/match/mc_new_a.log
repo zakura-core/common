@@ -1,0 +1,2 @@
+mode=1 reserved=662 trials=400000 NK=92 K_mix greedy on dead words
+ dead-word histogram (0..7+): 399990 10 0 0 0 0 0 0

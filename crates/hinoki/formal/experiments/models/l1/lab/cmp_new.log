@@ -1,0 +1,19 @@
+RUN A_oct0_n3 cseed=40004 qseed=41004 posseed=43004 A=30100 first_block=2560
+Q0: 0 3 7 11779 11989 14584 21975 23417 26720 35360 37431 42718 43426 49111 53570 66828 67110 73967 79021 81965 82285 82472 85432 85809 87150 93708 99523 103965 106535 111267 113617 118839 119666 121150 124425 129178 130909
+Q1: 811 7310 12720 13318 17989 18600 24712 25197 30062 31539 34730 35331 36441 38530 40902 42668 44264 46558 48463 49041 50321 50588 52615 55142 55565 58010 58860 59031
+UPASS functionals=1164 nc=1150 coef0=14 rank_nc=1113 sample_dim=1166 rank_coef0_mod_nc=13 (K0 holds) dimU_T0=1126 | mixer 50032 rank_vcoef_mod_nc=14 b=1127 | mixer 50033 rank_vcoef_mod_nc=14 b=1127 | mixer 50034 rank_vcoef_mod_nc=14 b=1127
+PRED rank c(y)|K (y in Q1)=28 rank bbar(P)=35
+PADPASS mixer=50032 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=50033 functionals=1164 a=1126 kernel=922 selftest=ok
+PADPASS mixer=50034 functionals=1164 a=1126 kernel=922 selftest=ok
+HIST dnc: r4=1 r7=65507 | opened_nonzero=0
+HIST dU: r4=1 r7=65507 | opened_nonzero=0
+HIST pred: r4=1 r7=65507 | opened_nonzero=0
+HIST dUV0: r4=1 r7=65507 | opened_nonzero=0
+HIST dpad0: r4=1 r7=65507 | opened_nonzero=0
+HIST dUV1: r4=1 r7=65507 | opened_nonzero=0
+HIST dpad1: r4=1 r7=65507 | opened_nonzero=0
+HIST dUV2: r4=1 r7=65507 | opened_nonzero=0
+HIST dpad2: r4=1 r7=65507 | opened_nonzero=0
+ROW 0 dnc=4 dU=4 pred=4 inspan=1 Kx=1 dUV=4,4,4 dpad=4,4,4
+SUMMARY A_oct0_n3 nonGenericRows=1 KxFail=0 predMismatch=0 hallGap=0 UVdiff=0 padAbove=0 inspan=1 K0=1

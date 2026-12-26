@@ -155,23 +155,35 @@ are missing from that sentence.
 
 Not proved:
 
-- A5 as a whole. There is no bound of any kind for the second tree
-  (level 1), none for the pair clause, and nothing for any profile other
-  than the Recovery stand-in or for small data.
+- A5 as a whole. There is no bound for the pair clause, and nothing for
+  any profile other than the Recovery stand-in or for small data. For the
+  second tree (level 1) there is now a bound on class B, $2^{-58.1}$, which
+  is not at a cryptographic level.
 - The independence that every probability below rests on. The bounds of
   §5.6 treat the challenges as uniform field elements that are independent
-  of each other and of the opened positions. The idealised model
+  of each other and of the opened positions; the level-1 bound also treats
+  the two sets of opened positions as uniform and independent of each
+  other, and the pad selection as independent of both. The idealised model
   $`D_{\mathrm{int}}`$ of §2.4 is meant to provide this, but the argument
-  that it does is only sketched. The independence is assumed, and the rank
-  statement (K0) below is proved per fixed position set, so without it
-  there is no probability bound at all.
-- That the models agree with the prover. The row formulas behind (K0) were
-  read from the source for three separately written row builders whose
-  exact models agree (only one of them, the reviewer's, shares no code with
-  the others); none of them was compared with a running prover.
-- Nothing in the argument for the level-0 bound is machine-checked beyond
-  the abstract tools of §5.6, and the parts of it written in round 3 have
-  had one audit, not a second adversarial review.
+  that it does is only sketched. The independence is assumed. The rank
+  statements are proved per fixed position set, so without it there is no
+  probability bound at all.
+- A general-position statement for the level-1 tree: that the evaluation
+  vectors of three or more opened level-0 octets are independent of those
+  of the opened level-1 rows outside a small explicit set of positions. It
+  is proved for one and two octets. In its place the level-1 bound uses a
+  weak count over random positions, and that count, not any observed
+  effect, sets the size of $2^{-58.1}$.
+- That the models agree with the prover. The row formulas were read from
+  the source for several separately written models that agree with each
+  other; none of them was compared with a running prover.
+- Nothing in these arguments is machine-checked beyond the abstract tools
+  of §5.6. The older parts of the level-0 argument have had one audit, not
+  a second adversarial review; the level-1 argument was written in three
+  proof notes and a numeric lab, its proofs were re-derived by one
+  adversarial reviewer (who did not repeat the lab's 652 runs), and the
+  step that combines them has had a final audit by one further reader but
+  no adversarial review of its own.
 
 Proved or measured:
 
@@ -195,19 +207,32 @@ Proved or measured:
   all challenges: it fails on explicit challenge values of total probability
   above $2^{-123.92}$. With it the same argument gives
   $`\Pr[\text{some unopened level-0 row is class B}] \le 2^{-98.6}`$,
-  subject to the last three points under "Not proved". Almost all of
+  subject to the points under "Not proved". Almost all of
   $2^{-98.6}$ comes from two older terms of the argument, not from (K0).
-- For the second tree (level 1) there is no unconditional bound. One of the
-  two hypotheses it needed, $`(\mathrm{K}_x)`$, now has a proof of the same
-  kind as (K0). The other, a description of how many free dimensions an
-  unopened level-1 row keeps for every position set, is open, and even with
-  it the method would stop near $2^{-51}$, which is an estimate and is not
-  cryptographic.
+- For the second tree (level 1) of the Recovery stand-in,
+  $`\Pr[\text{some unopened level-1 row is class B}] \le 2^{-58.1}`$
+  (Theorem L1, §5.6), on paper, under the same assumptions and the
+  additional one that the opened positions are uniform. Three things were
+  proved for it. First, the number of free dimensions of an unopened
+  level-1 row is, outside a challenge event, a function of the opened
+  positions alone, and outside an explicit set of position sets it is 7
+  except for rows below 16 whose shell is otherwise opened, where it drops
+  by at most the number of opened level-0 positions in the matching octets.
+  Second, the proof's coordinate set can do with 662 reserved pads instead
+  of 992, which lowers the probability of one "dead word" from $2^{-5.83}$
+  to $2^{-15.14}$. Third, the explicit set of position sets has probability
+  at most $2^{-42.97}$. The bound is the product of the last two numbers.
+  Both are artefacts of the proof: no dead word has been seen to cost rank,
+  and the position event is bounded by the weak count mentioned above.
+  With no assumption on the law of the positions the same argument gives
+  $2^{-15.1}$.
 
-So A5 is still a hypothesis. What changed in the last round is that the
-level-0 class-B clause of the Recovery stand-in went from $2^{-12.65}$ to
-$2^{-98.6}$ on paper, in the idealised model, and that the list of missing
-lemmas for the other tree is shorter by one (§9).
+So A5 is still a hypothesis. What changed in the last two rounds is that
+the class-B clause of the Recovery stand-in went, on paper and in the
+idealised model, from $2^{-12.65}$ to $2^{-98.6}$ for the level-0 tree and
+from no bound to $2^{-58.1}$ for the level-1 tree, and that the list of
+missing lemmas for the level-1 tree is now one general-position statement
+and a better coordinate set (§9).
 
 ### 1.2 Evidence and status
 
@@ -221,10 +246,11 @@ separate $2^{-10}$ from $2^{-100}$, and a zero-knowledge statement needs the
 second kind of number. Round 3 adds 50 baseline instances, 43 adversarial
 position sets and 34 adversarial pad selections (§5.7): class B appeared
 only for hand-built pad selections of probability at most about $2^{-4180}$.
-The proved part is the level-0 bound of §5.6: $2^{-12.65}$ from round 3 and
-$2^{-98.6}$ with Theorem K0, both on paper, both in the idealised model with
-independent challenges, neither covering the level-1 tree or the pair
-clause.
+The proved part is in §5.6: for the level-0 tree $2^{-12.65}$ from round 3
+and $2^{-98.6}$ with Theorem K0, and for the level-1 tree $2^{-58.1}$
+(Theorem L1), all on paper, all in the idealised model with independent
+challenges, the last also with uniform positions. None covers the pair
+clause, and $2^{-58.1}$ is not a cryptographic bound.
 
 **Status table.**
 
@@ -251,13 +277,18 @@ clause.
 | Lane lemma, coefficient-row count, matching lemma, Theorem RC0 | **PAPER**, written after the reviews; re-derived once in the final audit, no second adversarial review | §5.6 |
 | Level-0 tree, Recovery stand-in, in $`D_{\mathrm{int}}`$: $`\Pr[\text{some unopened level-0 row is class B}] \le 2^{-12.65}`$ | **PAPER** (same caveat) | §5.6 |
 | Independence of the challenges from each other and from the opened positions, used by every Schwartz–Zippel bound of §5.6 | assumed; a lazy-sampling argument in $`D_{\mathrm{int}}`$ is sketched, not written | §2.4, §5.6, §9 |
+| Uniform and mutually independent opened position sets, and independence of the pad selection from positions and challenges, used by Theorem L1 | assumed; not derived | §5.6, §9 |
 | Agreement of the row models with the executing prover | not tested; three separately written row builders agree, one of them sharing no code with the others (**MODEL**) | §5.6, §9 |
 | (K0) for all challenges | false: fails on 17 explicit hypersurfaces, probability $> 2^{-123.92}$ (**PAPER**) | §5.6 |
 | Theorem K0: for every position set of the Recovery stand-in, (K0) holds outside a challenge event (zero set of polynomials of bounded degree) of probability $< 2^{-111.1}$ | **PAPER**, two independent proofs, one adversarial review; probability under the independence assumption; 341 of 341 unspecialised instances (**MODEL**) | §5.6 |
 | Level-0 tree with Theorem K0: $`\Pr[\text{some unopened level-0 row is class B}] \le 2^{-98.6}`$ | **PAPER**; Lemmas LN, CF, M and Theorem RC0 still have one audit and no second adversarial review; $`E_D`$ not re-derived; same assumption | §5.6 |
 | $`(\mathrm{K}_x)`$ for one fixed row, outside an event of probability $< 2^{-106.6}$; $< 2^{-90.6}$ over all level-1 rows | **PAPER**, one proof, reviewed; same assumption | §5.6 |
-| Level-1 tree: any bound on class B | **OPEN**; about $2^{-51}$ is a conditional **HEURISTIC** estimate | §5.6 |
-| Position-driven identities (octet, alias, shell); some unopened row is class S with probability $\ge 2^{-78.72}$ | **PAPER**; the classification "no other identities" is conditional | §6.3 |
+| General position of three or more level-0 octet vectors against the opened level-1 vectors (what would bring level 1 to about $2^{-78.7}$) | **OPEN**; one and two octets **PAPER** with exhaustive exact computations (**MODEL**) | §5.6, §9 |
+| Level-1 rows: outside a challenge event and an explicit position event, the free dimension $`d_x^U`$ of an unopened level-1 row is 0 (class S) or at least $7 - n(x)$ (Theorem P1) | **PAPER**, re-derived by one adversarial reviewer; exhaustive parts recomputed with separate code (**MODEL**) | §5.6 |
+| Fold-through with 662 reserved pads (Theorem FT$'$) and its matching bound (Lemma M$'$) | **PAPER**, re-derived by one adversarial reviewer; numbers by three scripts | §5.6 |
+| Level-1 tree, Recovery stand-in: $`\Pr[\text{some unopened level-1 row is class B}] \le 2^{-58.1}`$ (Theorem L1) | **PAPER**; assumes independent challenges, uniform independent position sets and pad selection independent of both; the combining step has had no adversarial review; not a cryptographic bound | §5.6 |
+| The same with no assumption on the law of the positions: $\le 2^{-15.1}$ | **PAPER**; same remaining assumptions | §5.6 |
+| Position-driven identities (octet, alias, shell); some unopened row is class S with probability $\ge 2^{-78.72}$ | **PAPER**; the classification "no other identities" is conditional, and its list is incomplete for all position sets (shell merge, §5.6) | §6.3 |
 | Pair clause of the row condition | **OPEN**; not needed with a position-bound leaf hash | §2.7, §8.2 |
 | A cryptographic bound on $\beta$ (A5) | **OPEN** | §5, §9 |
 | Clear-view zero knowledge (A4) | **OPEN**, also with salts | §9 |
@@ -1145,16 +1176,31 @@ For (K0), added after round 3: the consolidated note
 the numeric lab [k0-lab](../formal/notes/k0-lab.md) and the adversarial
 review [k0-review](../formal/notes/k0-review.md); where they differ, k0
 is the corrected version.
+For the level-1 tree, added after that: the consolidated note
+[level1](../formal/notes/level1.md), the attempts
+[l1-rank](../formal/notes/l1-rank.md), [l1-alt](../formal/notes/l1-alt.md)
+and [l1-match](../formal/notes/l1-match.md), the numeric lab
+[l1-lab](../formal/notes/l1-lab.md) and the adversarial review
+[l1-review](../formal/notes/l1-review.md); where they differ, level1 is the
+corrected version.
 
 Everything here is for the Recovery stand-in of §2.1 only, in
 $`D_{\mathrm{int}}`$, and concerns the class-B clause only.
 
-**What this subsection does not establish.** (i) Any bound for the level-1
-tree, the pair clause, another profile or small data. (ii) The independence
+**What this subsection does not establish.** (i) A cryptographic bound for
+the level-1 tree: the bound proved for it is $2^{-58.1}$, and its size comes
+from a general-position statement that is still **OPEN** (three or more
+level-0 octets against the opened level-1 rows) and from the proof's fixed
+choice of reserved pads. Nothing for the pair clause, another profile or
+small data. (ii) The independence
 it assumes: every Schwartz–Zippel bound below ($`E_D`$, Theorem K0,
-$`(\mathrm{K}_x)`$) is proved for a fixed position set and needs the
+$`(\mathrm{K}_x)`$, the challenge events of Theorems P1 and FT$'$) is proved
+for a fixed position set and needs the
 challenges to be uniform, mutually independent and independent of the opened
-positions. In the protocol the level-0 positions are drawn after the level-0
+positions. The level-1 bound needs in addition that the two sets of opened
+positions are uniform and independent of each other (called H-pos in the
+notes) and that the pad selection is independent of positions and
+challenges. In the protocol the level-0 positions are drawn after the level-0
 challenges and before the level-1 ones, all from one hash transcript, and the
 two header binding points are a hash of the root and the mixer seed under
 their own domain. $`D_{\mathrm{int}}`$ (§2.4) supplies every
@@ -1189,13 +1235,46 @@ re-ran the reviewer's model on seven new configurations
 ([k0 §11](../formal/notes/k0.md)); it found no error in the mathematics. It
 did not re-derive the second proof, so (d) and $`(\mathrm{K}_x)`$ rest on
 their author and the one reviewer.
+The level-1 results (Theorems P1, FT$'$, RC1$'$, Lemma M$'$) were written in
+three separate attempts and re-derived by one adversarial reviewer, who
+repeated every exhaustive computation that a proof rests on with separately
+written field and basis code and found no error in a theorem; three repairs
+to labels and bookkeeping were applied
+([l1-review](../formal/notes/l1-review.md),
+[level1 §12](../formal/notes/level1.md)). Theorem L1 combines two of the
+attempts. The combination was first written by the reviewer, then
+re-derived and recomputed for the consolidated note; it has had no
+adversarial review of its own. The level-1 results inherit Theorem R,
+Lemmas L and CF, the second part of Theorem RC1, $`(\mathrm{K}_x)`$,
+condition A and the distinct-degree lemma of Theorem K0, the row table of
+[k0 §1](../formal/notes/k0.md) and the bound $`\dim D_1 \le 108`$ without a
+new audit. A final audit by a further reader
+([level1 §15](../formal/notes/level1.md)) re-derived Theorems P1 (parts
+(a) to (c), with the two-octet and low-region steps), FT$'$ (the theorem,
+not the proof that (a$'$) holds outside $`E'_D`$), RC1$'$ and the
+combining step of Theorem L1 line by line, re-read the row, basis, mixer
+and position-sampling code they cite, recomputed the bound with its own
+script ($3.199 \cdot 10^{-18}$), rebuilt and re-ran the reviewer's
+exhaustive program and the positional tester (420 new position sets, 948
+rows, no violation) and the full model (4 new position sets, 12 probe
+rows: $`d_x^U = 7 - n(x)`$ with values 7, 2 and 1, and the equality of
+Theorem FT$'$ on all of $U$ each time), and repeated part of the
+exhaustive computations (the kernel of the $`\mathbb{F}_2`$-linear map, the
+transition matrices up to $32 \times 32$ with their $2 \times 2$ minors,
+the 1,820 minors) in a third, separately written implementation. It
+found no error in the mathematics and corrected wording in eight places
+of this document (listed there). It is one reader's pass, not an adversarial review of the combining
+step, and it did not re-derive the proof of (a$'$), the degree counts, or
+any inherited result.
 
 **Result in one table.**
 
 | Statement | Rows | Status | Bound |
 | --- | --- | --- | --- |
-| no unopened row is class B | level-1 tree | **OPEN** | none; about $2^{-51}$ under unproved hypotheses (**HEURISTIC**) |
+| general position for three or more level-0 octets against the opened level-1 rows | | **OPEN** | would give about $2^{-78.7}$ for level 1 |
 | pair clause; other profiles; small data | | not covered | |
+| no unopened row is class B | level-1 tree | **PAPER** (Theorem L1); uniform positions assumed | failure $\le 3.2 \cdot 10^{-18} < 2^{-58.1}$ |
+| no unopened row is class B | level-1 tree | **PAPER**, no assumption on the law of the positions | failure $\le 2.76 \cdot 10^{-5} = 2^{-15.1}$ |
 | no unopened row is class B | level-0 tree | **PAPER**, without Theorem K0 | failure $\le 1.56 \cdot 10^{-4} = 2^{-12.65}$ |
 | (K0) for the transcript's positions and challenges | | **PAPER** (Theorem K0) | failure $< 2^{-111.1}$ and $> 2^{-123.92}$ |
 | no unopened row is class B | level-0 tree | **PAPER**, with Theorem K0 | failure $\le 2^{-98.6}$ |
@@ -1626,7 +1705,7 @@ single audit of Lemmas LN, CF, M and Theorem RC0, and the independence
 assumption. It is a statement about one tree and one clause of the row
 condition in an idealised model, not a bound on $\beta$.
 
-**Theorem RC1 (level-1 rows). PAPER as stated; what a bound needs beyond it is OPEN**
+**Theorem RC1 (level-1 rows). PAPER**
 (Theorem 5.2 of [row-condition](../formal/notes/row-condition.md)). Under
 the assumptions of Theorem RC0, for an unopened level-1 row $x$ put
 $`d_x^U = \operatorname{rank}_U(T_0 + \text{lanes of } x) - \dim_U T_0`$.
@@ -1639,32 +1718,281 @@ then $`d_x^U = 0`$ implies that every lane of $x$ is a combination of nc rows
 on $F^U$, an identity for all scales and all $`\gamma_0`$: the row is class S.
 
 So class B at a level-1 row is excluded when $`(\mathrm{K}_x)`$ holds and
-$`d_x^U`$ is 0 or larger than $t$. Two things are missing for a bound:
+$`d_x^U`$ is 0 or larger than $t$. A bound needs two more things:
 
-1. $`(\mathrm{K}_x)`$. This is now **PAPER** for the Recovery stand-in:
+1. $`(\mathrm{K}_x)`$. This is **PAPER** for the Recovery stand-in:
    the lanes of a fixed row $x$ have the form of an opened row, so the
    second proof of Theorem K0 applies with 38 (or 29) opened rows, and
    $`(\mathrm{K}_x)`$ holds outside a challenge event of probability below
    $2^{-106.6}$ for one row and below $2^{-90.6}$ over all $2^{16}$ level-1
    rows, under the independence assumption of Theorem K0 (c)
    ([k0 §5](../formal/notes/k0.md); one proof, reviewed). It held for all
-   6,371 probe rows of the lab (**MODEL**). It fails at 3,072 data words,
+   6,371 probe rows of the first lab and for all 42,711,216 rows of the
+   level-1 lab (**MODEL**). It fails at 3,072 data words,
    where the rank is 12 and the proof's dimension condition is violated, so
    small data is not covered;
-2. still **OPEN**: a proved description of $`d_x^U`$ for all position sets. Generically it
+2. a description of $`d_x^U`$ for all position sets. Generically it
    is 7, at most lanes $- 1$. Rows with $`d_x^U`$ between 1 and 6 occur with
    probability about $2^{-7.8}$ (an opened level-0 position below 16, §6.3).
-   The classification of such rows in
-   [hall-exceptional §5](../formal/notes/hall-exceptional.md) is conditional
-   on four general-position hypotheses (§6.3).
+   Theorem P1 below is such a description, outside an explicit set of
+   position sets. The conditional classification of
+   [hall-exceptional §5](../formal/notes/hall-exceptional.md) and its four
+   general-position hypotheses are not used.
 
-If the second were available as well, the same matching bound would give about
-$`\Pr[t \ge 7] + 2^{-7.8} \cdot \Pr[t \ge 6] \approx 2^{-51}`$ for the
-level-1 tree. This is a **HEURISTIC** estimate on unproved hypotheses, and
-even as a theorem it would not be a cryptographic bound. A better one needs
-a $\Sigma$ that reserves fewer pads, which in turn needs independence of
-evaluation functionals on index sets punctured by the pad selection (see
-"other routes" below).
+With the coordinate set $\Sigma$ of Theorem RC0 (992 reserved pads) these
+give $2^{-48.6}$ for the level-1 tree
+([l1-rank](../formal/notes/l1-rank.md)); the earlier **HEURISTIC** estimate
+"about $2^{-51}$" is superseded. The bound below uses a smaller reserve.
+
+**Level-1 rows: positional objects. READ**
+(`commitment.rs:204-219`, `:266-304`; `compact_mask.rs:47-50`; checked by
+the reviewer and in three models). Row $y$ of a tree is `basis.at` of the
+field element with the bits of $y$, the same code for both trees. Write
+$K = [0, 16) \cup [20, 256)$ for the 252 nonzero blocks. With
+$`c(y) = (X_k(y))_{k < 256}`$, $`b(P) = (X_{8k}(8P))_{k < 256}`$ and
+$`a(p) = (X_{l'}(p))_{l' < 8}`$, lane $\lambda$ of level-1 row $y$ is
+$`e_0 \otimes e_\lambda \otimes c(y)`$, and the $`e_0`$-combination of the
+16 lanes of an opened level-0 row $p$ is
+$`e_0 \otimes a(p) \otimes b(p \gg 3)`$. $P = p \gg 3$ is the *octet* of
+$p$. The *shell* of a row or octet index is $\{0\}$, $\{1\}$, or
+$[2^s, 2^{s+1})$. The normalised subspace polynomial $`W_i(y)`$ depends
+only on $y \gg i$ and is 0 or 1 exactly when $y \gg i$ is; hence
+$c(0) = b(0)$ and $c(1) = b(1)$ (the aliases of §6.3), and for $P < 64$,
+$b(P)$ is a combination of the $c(y)$, $y$ in the shell of $P$, with all
+coefficients nonzero (exhaustive, **MODEL**).
+
+For an unopened level-1 row $x$ and opened sets $`Q_0`$, $`Q_1`$ define
+
+```math
+n(x) \;=\; \#\{\, p \in Q_0 : p \gg 3 \in \operatorname{shell}(x) \,\}
+\quad\text{if } x < 16 \text{ and } \operatorname{shell}(x) \setminus \{x\} \subseteq Q_1 ,
+\qquad n(x) = 0 \text{ otherwise,}
+```
+
+and let $`k_{\mathrm{pos}}(x)`$ be the dimension of the space of
+$`\bar v \in F^8 / F e_1`$ for which
+$`\bar v \otimes c(x) + \sum_{q \in Q_1} \bar w_q \otimes c(q) = \sum_{p \in Q_0} t_p\, \bar a(p) \otimes b(p \gg 3)`$
+on $K$ has a solution. It depends on the positions and on $`e_1`$ only.
+
+**Theorem P1 (free dimensions of a level-1 row). PAPER, with exhaustive
+exact computations**
+([level1 §3–7](../formal/notes/level1.md); Theorems A–D of
+[l1-rank](../formal/notes/l1-rank.md), re-derived in
+[l1-review §2](../formal/notes/l1-review.md)). Recovery stand-in.
+
+- (a) For all positions and challenges,
+  $`d_x^U \le 7 - k_{\mathrm{pos}}(x)`$.
+- (b) If $`(\mathrm{K}_x)`$ holds, condition A of Theorem K0 holds, and the
+  41 challenge block slices are independent on $K$ modulo the 66 positional
+  ones (condition $`\mathrm{B}_x`$), then
+  $`d_x^U = 7 - k_{\mathrm{pos}}(x)`$. For every position set and row,
+  $`\mathrm{B}_x`$ is the non-vanishing of a nonzero polynomial of degree at
+  most 255,765 in the challenges.
+- (c) Let $`n_P`$ be the number of opened positions in octet $P$, $r$ the
+  number of linear relations among the vectors $b(P)$ of the occupied
+  octets modulo the opened $c(q)$ on $K$, $`N_m`$ the sum of the $m$ largest
+  $`n_P`$ and $`N'_m`$ the same after removing one largest. Outside the
+  challenge event $`E_{e_1}`$ (some 7 opened level-0 positions have
+  $`a(p)`$ dependent modulo $`e_1`$) and for every position set outside
+  $`E_{\mathrm{GP}} = \{N'_{r+2} \ge 8\} \cup \{N_{r+2} \ge 8 \text{ and two occupied octets are below } 32\}`$
+  (called $`E_{\mathrm{GP}'}`$ in the notes) and
+  $`E_{\mathrm{L1}} = \{\text{at least 11 opened level-1 rows in } [16, 32)\}`$:
+  either $c(x)$ lies in the span of the opened $c(q)$ on $K$, and then
+  $`k_{\mathrm{pos}}(x) = 7`$; or $`k_{\mathrm{pos}}(x) \le n(x)`$.
+
+So when the conditions of (b) hold for the row, $`E_{e_1}`$ does not occur
+and the position set is outside $`E_{\mathrm{GP}} \cup E_{\mathrm{L1}}`$,
+an unopened level-1 row has $`d_x^U = 0`$ (and
+is class S by Theorem RC1) or $`d_x^U \ge 7 - n(x)`$: a row can lose
+dimensions without being class S only if it is below 16, the rest of its
+shell is opened, and level-0 positions are opened in the octets of its
+shell.
+
+*Proof sketch.* (a), (b): a solution of the system lifts to a combination
+of opened rows and final words equal to $`e_0 \otimes v \otimes c(x)`$;
+conversely, a relation between the lanes of $x$ and the nc rows is sorted
+by lane slice and then by block slice as in the first proof of Theorem K0,
+and conditions A and $`\mathrm{B}_x`$ force the challenge rows out of it.
+(c) is three steps. *Tensor lemma:* reading the system modulo the opened
+$c(q)$, the coefficients form a tensor whose column space has dimension at
+most $r + 1$; either every octet in it has $b(P)$ proportional to $c(x)$
+modulo the opened rows, or the spans of the $`\bar a(p)`$ of at most
+$r + 2$ octets are not independent, which outside $`E_{e_1}`$ needs 8
+positions in them. *One and two octets, for all position sets:* writing the
+block index as $j + 32\kappa$ splits $c(y)$ and $b(P)$ as tensors, and a
+relation between one or two $b(P)$ and at most 29 vectors $c(y)$ on $K$
+forces all points below 32; this uses the kernel of one $`\mathbb{F}_2`$-linear
+map on the whole domain, an enumeration of 268,959,744 class triples, and
+the non-vanishing of all $2 \times 2$ minors of two transition matrices.
+*Low region:* for points below 32 the relations on $K$ form a
+4-dimensional space (the four missing blocks 16 to 19) which is MDS on the
+indices $[16, 32)$, checked on all 1,820 and 69,888 minors; outside
+$`E_{\mathrm{L1}}`$ this leaves only the shell relations. $\square$
+
+No general-position assumption on the positions is used: each positional
+statement is for all position sets or excludes an explicit event. The
+exhaustive computations were run in `pos.c` and repeated by the reviewer
+with separately written field and basis code (**MODEL**, logs in
+[`../formal/experiments/models/l1/`](../formal/experiments/models/l1)).
+The exception is real: with positions 16 to 19 and 24 to 27 opened and
+neither of the rows 2, 3 opened, those two rows lose one dimension although
+$n = 0$ (**MODEL**).
+
+*Probabilities.* Under the independence assumption on the challenges,
+$`\mathrm{B}_x`$ fails for some row with probability below $2^{-94.0}$ and
+$`\Pr[E_{e_1}] < 2^{-103.1}`$. If $`Q_0`$ and $`Q_1`$ are uniform and
+independent, $`\Pr[E_{\mathrm{L1}}] = 2^{-114.3}`$ and
+
+```math
+\Pr[E_{\mathrm{GP}}] \;\le\; 2^{-42.97} .
+```
+
+The last bound (**PAPER**, [level1 §7](../formal/notes/level1.md)) comes
+from an exact enumeration of the 6,630 occupancy profiles of the octets
+and from a count for $r$: when the opened level-1 rows are drawn one at a
+time, at most 41 of the remaining rows can create a new relation, so each
+draw does so with probability at most $2^{-10.6}$. That count is weak. In
+20,000 uniform position sets no relation occurred at all (**MODEL**). A
+proof that $r = 0$ outside a low-region event would replace $2^{-42.97}$ by
+about $2^{-64.1}$; this is the **OPEN** general-position statement for
+three or more octets.
+
+**Theorem FT$'$ (fold-through with a smaller reserve). PAPER**
+([level1 §8](../formal/notes/level1.md); Theorem F$'$ and Proposition A$'$
+of [l1-match](../formal/notes/l1-match.md), re-derived in
+[l1-review §4](../formal/notes/l1-review.md)). Let $T$ be a set of
+functionals whose type-0 members are the 646 type-0 rows of $`T_0`$ (as for
+$`T_0`$ plus the lanes of a level-1 row; not for a level-0 row, whose lanes
+are type 0), and let $`D_1`$ contain the block slices of the type-1 members
+of $T$ and of every element of $D$. Then in Theorem FT hypothesis (a)
+can be replaced by: $\Sigma$ contains the 662 pads
+$`\Sigma_0`$ = all 16 lanes of the words $a < 37$ and lanes
+$\{0, 1, 2, 4, 8\}$ of the words $37 \le a < 51$, and
+
+- (a$'$) for every $f$ in the span of the type-0 rows of $`T_0`$: if
+  $`e_0[0] f(a, l) + e_0[l] f(a, 0) = 0`$ for the pairs $(l, a)$ readable
+  on $`\Sigma_0`$, then it is 0 for all lanes and all words of $U$.
+
+For every position set, (a$'$) holds outside a challenge event $`E'_D`$
+with $`\Pr[E'_D] \le 19{,}216 / (2^{128} - 1) < 2^{-113.7}`$ under the
+independence assumption. The event does not depend on the row $x$, so
+there is no union over rows.
+
+*Proof sketch.* The classes
+$`f \mapsto (e_0[0] f(\cdot, l) + e_0[l] f(\cdot, 0))_l`$ of the 646 type-0
+rows span a space of dimension at most 603 for all challenge values (43
+explicit relations). (a$'$) holds as soon as the 611 equations on
+$`\Sigma_0`$ already have rank 603, that is, wherever one 603-minor is
+nonzero. That
+minor is not identically zero for any set of 37 distinct opened positions:
+the opened rows give rank 555 on the 37 full words, and on the 14 further
+words four lane functionals, one per level-0 fold, separate 8, 14, 14 and
+12 challenge rows, by the distinct-degree argument of Theorem K0. This is a
+rank with a proved upper bound, so the direction of semicontinuity is the
+safe one. $\square$
+
+The sizes are sharp for this construction: with 13 further words instead
+of 14 the rank is 602, and without lane 4 or 8 it is 591 (**MODEL**). The
+equality $`\operatorname{rank}(T'|_{\Sigma^\ast}) = \operatorname{rank}_U(T')`$
+was confirmed on all 32,256 coordinates of $U$ in 33 of 33 probe rows
+(**MODEL**). A more economical $\Sigma$ was listed as needing Conjecture X
+below; Theorem FT$'$ gets one without it, by asking injectivity only on the
+classes that the view rows produce.
+
+**Lemma M$'$ (matching, smaller reserve). PAPER, numbers by script**
+([level1 §8.3](../formal/notes/level1.md)). With $`\Sigma_0`$ reserved, the
+graph of Lemma M has 77 pad words and 1,386 spendable pads, and a final
+lane is allowed at most 658 reserved pads. The same union bound gives, for
+the probability that the deficiency $t'$ is at least $r$ for some
+admissible $`K_1`$:
+
+| $r$ | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| bound | $2^{-15.14}$ | $2^{-31.29}$ | $2^{-48.02}$ | $2^{-65.17}$ | $2^{-82.64}$ | $2^{-100.37}$ | $2^{-118.33}$ |
+
+times $1 + 2^{-38}$. A mixed word is dead with probability at most
+$1.47 \cdot 10^{-8}$ instead of about $9.3 \cdot 10^{-6}$. The sum was evaluated
+by three scripts with the same result, and its leading terms in exact
+rationals.
+
+**Theorem RC1$'$. PAPER.** Assume (N), nonzero batching scalars and
+$`\lnot E'_D`$. For every unopened level-1 row $x$ and every admissible
+$`K_1`$, $`d_x^{\mathrm{gen}} \ge d_x^U - \kappa_0 - t'(\pi, K_1)`$. (Proof
+of Theorem RC0 with Theorem FT$'$ in place of Theorem FT and without
+Lemma LN.)
+
+**Theorem L1 (level-1 tree). PAPER**
+([level1 §9](../formal/notes/level1.md)). For the Recovery stand-in, in
+$`D_{\mathrm{int}}`$, with the challenges independent of each other and of
+the positions, the two position sets uniform and independent of each
+other, and the pad selection independent of positions and challenges:
+
+```math
+\Pr[\text{some unopened level-1 row is class B}]
+ \;\le\; \underbrace{2^{-80.3}}_{\text{alias and shell rows}}
+ + \underbrace{2^{-15.14} \cdot 2^{-42.97}}_{\text{one dead word and } E_{\mathrm{GP}}}
+ + \underbrace{2^{-90.5}}_{\text{challenge events, Theorem R}}
+ \;\le\; 3.2 \cdot 10^{-18} \;<\; 2^{-58.1} .
+```
+
+*Proof.* Outside the challenge events ($`(\mathrm{K}_x)`$ and
+$`\mathrm{B}_x`$ for all rows, condition A, $`E_{e_1}`$, $`E'_D`$, (N), a
+zero batching scalar; together below $2^{-90.5}$ with the $2^{-99.4}$ of
+Theorem R), $`\kappa_0 = 0`$ and a level-1 row can be generically class B
+only if $`1 \le d_x^U \le t'`$ (Theorems RC1 and RC1$'$). By Theorem P1,
+outside $`E_{\mathrm{GP}} \cup E_{\mathrm{L1}}`$ this needs
+$`t' \ge \max(1, 7 - \max_x n(x))`$, and on that event it needs
+$t' \ge 1$. Which $`K_1`$ are admissible depends on the row, the positions
+and the challenges, but the bound of Lemma M$'$ is for the largest
+deficiency over all choices of at most 92 mixed blocks, which is a function
+of the pad selection alone; the other quantities are functions of the
+positions. Since the pad selection is assumed independent of the positions,
+the probabilities multiply:
+$`\Pr[t' \ge 7] + \sum_{j=1}^{6} \Pr[\max_x n(x) \ge j]\, \Pr[t' \ge 7 - j]`$
+for the first term, with $`\Pr[\max_x n(x) \ge j]`$ equal to
+$2^{-7.79}$, $2^{-17.81}$, $2^{-28.68}$, $2^{-40.26}$, $2^{-52.51}$,
+$2^{-65.39}$ for $j = 1, \dots, 6$ (exact hypergeometric values, union over
+the five shells below 16), and
+$`\Pr[t' \ge 1]\,(\Pr[E_{\mathrm{GP}}] + \Pr[E_{\mathrm{L1}}])`$ for the
+second. $\square$
+
+The theorem also uses, without a new audit, the inherited results named
+under "Review status" above (Theorem R, Lemmas L and CF, the second part
+of Theorem RC1, $`(\mathrm{K}_x)`$ and condition A of Theorem K0).
+
+Without the assumption on the law of the positions and without Theorem P1
+the same argument stops at one dead word:
+$`\Pr[\text{some unopened level-1 row is class B}] \le 2.76 \cdot 10^{-5} = 2^{-15.1}`$
+(**PAPER**).
+
+**How to read $2^{-58.1}$.** It is one dead word times the position event
+$`E_{\mathrm{GP}}`$. Neither is an observed failure. In the level-1 lab the
+pad-rank excess of a row equalled $`d_x^U`$ in all 85,422,432 sampled
+(row, pad selection) pairs, including 613 with $`1 \le d_x^U \le 6`$, and
+$`d_x^U`$ equalled $`7 - k_{\mathrm{pos}}(x)`$ in all 42,711,216 rows of
+652 position sets (**MODEL**). $`E_{\mathrm{GP}}`$ is charged in full
+because nothing is proved about the row on it, and most of its bound comes
+from the weak count for $r$. With the open general-position statement the
+bound would be about $2^{-78.7}$, and then the leading event is an alias
+row with 6 opened positions in its octet together with one dead word
+(about $2^{-80.5}$); that row exists (positions 8 to 13 opened,
+row 1 unopened, $`d_x^U = 1`$; **MODEL**). Getting further needs a
+coordinate set without dead words. The number is not a cryptographic bound
+and is not of the size of the level-0 bound.
+
+**What is known from below.** Part (a) of Theorem P1 holds always, so
+reduced rows are real: outside $`E_{e_1}`$ an unopened row 0 with 5 or 6
+opened positions in $[0, 8)$ has $`d_x^U \le 2`$, and such rows occur with
+probability about
+$2^{-52.6}$ ([l1-alt §8](../formal/notes/l1-alt.md)). The list of
+identities in the conditional classification of §6.3 is incomplete as a
+statement for all position sets: on $K$ the shells of rows 0, 1, 2 to 3 and
+16 to 31 merge, because the zero blocks 16 to 19 are the coordinates that
+separate them, and if the 16 level-1 rows 16 to 31 are opened then rows 0
+to 3 are class S with no opened level-0 position
+([l1-lab §5](../formal/notes/l1-lab.md); **PAPER** and **MODEL**). That
+position set lies in $`E_{\mathrm{L1}}`$, so it does not contradict
+Theorem P1.
 
 **Relation to $\mathrm{Hall}(\omega)$ of §5.3.** Theorem RC0 does not prove
 $\mathrm{Hall}(\omega)$ as defined there. It replaces the bound $`b_{\mathrm{up}}`$,
@@ -1701,7 +2029,9 @@ lower bound, and an upper bound is needed.
   Lemma D reduces independence of $n$ evaluation functionals on a window
   with holes to a rank condition on a remainder matrix, and Lemma E gives
   explicit low-weight dependencies, so no MDS-like statement holds
-  unconditionally. What a more economical $\Sigma$ needs is Conjecture X
+  unconditionally. Theorem FT$'$ above lowers the reserve from 992 to 662
+  pads without any such statement. What a $\Sigma$ that adapts to the pad
+  selection would need is Conjecture X
   (**OPEN**): outside an explicit small set of position sets, every nonzero
   combination of the 37 row-evaluation vectors has weight at least about 60
   on the 128-pad window of a level-0 lane. Using only prefix windows and
@@ -1739,7 +2069,8 @@ fraction field.
   `rank_map_eval_le_genericRank`: rank and minors, specialisation.
 
 Not in Lean: anything about the pad selection, positions or $\beta$;
-Theorem FT, Lemmas LN, CF, M and Theorems RC0, RC1, K0; the equality in
+Theorem FT, Lemmas LN, CF, M and Theorems RC0, RC1, K0; the level-1 results
+(Theorems P1, FT$'$, RC1$'$, L1 and Lemma M$'$); the equality in
 Theorem T (Rado), Theorem C, Proposition F; the union bound over rows; that
 the Hinoki view is an instance of `padMatrix` (the fold-coefficient rows are
 not of that form when $`\gamma_0 q \ne 0`$).
@@ -1753,10 +2084,11 @@ $2^{-80}$ is withdrawn; the class-B probabilities of hall-lab ignored
 distinctness of pads within a lane and are corrected in §6.4; the mixer's
 modulo bias was unaccounted and now enters as the factor $1 + 2^{-38}$.
 
-**Not covered by anything in this subsection.** The level-1 tree
-unconditionally; the pair clause; the independence of the challenges from
-the positions under Fiat–Shamir; agreement of the row models with the
-running prover; any other profile, including
+**Not covered by anything in this subsection.** The level-1 tree at a
+cryptographic level; general position for three or more octets; the pair
+clause; the independence of the challenges from the positions, of the two
+position sets from each other and of the pad selection from both, under
+Fiat–Shamir; agreement of the row models with the running prover; any other profile, including
 `Policy::new(16,[6,7],18,4,33427,None)` of the crate's own recovery-geometry
 test, where $\dim D$, $`\dim D_1`$ and the reserved/spendable split all
 change; small data; the derivation of $`D_{\mathrm{int}}`$ itself, in
@@ -2045,10 +2377,13 @@ the arithmetic is **LEAN** in
 | $`\varepsilon_{\mathrm{prg}}`$, $`\varepsilon_{\mathrm{fs}}`$ | order $Q/2^{256}$ | **PAPER** |
 | Schwartz–Zippel term of L8 | $< 2^{-90.6}$ | arithmetic **LEAN** `sz_union`; applies per certified combinatorial datum |
 | Schwartz–Zippel term of Theorem R | $< 2^{-99.4}$ | arithmetic **LEAN** `scale_sz_union`; theorem **PAPER** |
-| Class-B part of $\beta$, level-1 tree | no bound; about $2^{-51}$ under an unproved hypothesis on $`d_x^U`$ | **OPEN** / **HEURISTIC**, §5.6 |
+| Class-B part of $\beta$, level-1 tree (Theorem L1) | $\le 3.2 \cdot 10^{-18} < 2^{-58.1}$; $2^{-15.14}$ (one dead word, 662 reserved pads) times $2^{-42.97}$ (position event), plus $2^{-80.3}$ and $2^{-90.5}$ | **PAPER**; assumes independent challenges, uniform independent position sets, pad selection independent of both; combining step not adversarially reviewed; not a cryptographic bound, §5.6 |
+| The same with no assumption on the law of the positions | $\le 2.76 \cdot 10^{-5} = 2^{-15.1}$ | **PAPER**, §5.6 |
+| The same if general position for three or more octets were proved | about $2^{-78.7}$ | **OPEN**, §5.6 |
 | Class-B part of $\beta$, level-0 tree, without Theorem K0 | $\le 1.56 \cdot 10^{-4} = 2^{-12.65}$ | **PAPER**, audited once, no second adversarial review, §5.6 |
 | $`\Pr[\kappa_0 \ne 0]`$, that is, (K0) fails | $< 2^{-111.1}$ and $> 2^{-123.92}$ | **PAPER**, two proofs, one adversarial review; assumes challenges independent of each other and of the positions, §5.6 |
 | Class-B part of $\beta$, level-0 tree, with Theorem K0 | $\le 2^{-98.6}$, at matching deficiency $t \ge 15$ | **PAPER**; same audit caveat and same assumption; $`E_D`$ ($2^{-99.9}$) and Theorem R ($2^{-99.4}$) make up 99.98% of it, §5.6 |
+| Class-B part of $\beta$, both trees | $< 2^{-58.1}$ (sum of the level-0 and level-1 bounds) | **PAPER**; all caveats of the two bounds, §5.6 |
 | Pair clause of $\beta$ | no bound; Schwartz–Zippel part $2^{-83.68}$ if generic pair ranks are $\ge 1$ | **OPEN** |
 | $\beta$ | no cryptographic bound; sampled class-B rate $\le 0.39\%$ at 95% | **OPEN** / **COMPUTED** |
 | Probability that some unopened row is class S | $\ge 2^{-78.72}$ | **PAPER**, §6.3 |
@@ -2059,13 +2394,19 @@ $746 \cdot 2^{-128}$. The exact value is about $2^{-118.46}$, so $2^{-118.5}$
 is a rounding and not an upper bound; `Numbers.gamma_per_node` proves
 $< 2^{-118.4}$.
 
-Neither level-0 figure can be used as $\beta$ in Theorem 1: each covers one
-tree and one clause, and there is no bound for the level-1 tree or the pair
-clause. $2^{-12.65}$ is not negligible. $2^{-98.6}$ is of the size of the
-other Schwartz–Zippel terms of this table, but it holds in the idealised
-model with independent challenges, for the stand-in profile, on paper, and
-its row formulas were never compared with a running prover. They are
-recorded here because they are the only proved numbers.
+None of these figures can be used as $\beta$ in Theorem 1. There is no
+bound for the pair clause, so $\beta$ as defined in §2.7 is unbounded; with
+a position-bound leaf hash (§8.2) the pair clause is not needed and the
+class-B figure for both trees, $2^{-58.1}$, is what the arguments of §5.6
+give. That figure is not negligible at a cryptographic level. It is set by
+the level-1 tree, where it is the product of two artefacts of the proof
+(§5.6), and it rests on an open general-position statement being replaced
+by a weak count. $2^{-98.6}$ for the level-0 tree is of the size of the
+other Schwartz–Zippel terms of this table. All of them hold in the
+idealised model with independent challenges (the level-1 one also with
+uniform positions), for the stand-in profile, on paper, and their row
+formulas were never compared with a running prover. They are recorded here
+because they are the only proved numbers.
 
 Reading of the table. If A4 and A5 held and the ranks $d = 16$ and $d = 7$
 held on all good transcripts, the bound of Theorem 1 would be
@@ -2119,8 +2460,8 @@ Each is a hypothesis of the theorem or a fact used in its proof.
    (`view_count() <= 2048` and a bound on occupied blocks), which are far from
    sufficient. The partial proof of §5.6 is specific to one profile: it uses
    $`\dim D_1 \le 108`$ and a split of 992 reserved and 1,056 spendable
-   pads, and its matching bound is vacuous already at 100 blocks in place
-   of 92.
+   pads (662 and 1,386 for the level-1 tree), and its matching bound is
+   vacuous already at 100 blocks in place of 92.
 
 ### 8.2 Recommendations
 
@@ -2161,7 +2502,8 @@ None of these has been applied or tested.
    the 65 salts. The row condition would then be needed for level 0 only.
    This is the variant closest to a proof: with Theorem K0 the class-B
    clause for level 0 is proved up to $2^{-98.6}$ on paper (§5.6), whereas
-   level 1 needs one more lemma and a better construction. It is not there
+   the level-1 bound is $2^{-58.1}$ and needs one more general-position
+   lemma and a better coordinate set to go further. It is not there
    yet: the bound holds in the idealised model with independent challenges
    and for the stand-in profile only, its older parts have had one audit,
    its row model was not compared with the running prover, and the pair
@@ -2199,10 +2541,11 @@ None of these has been applied or tested.
   Merkle layer is hiding for any row contents; without them, hiding depends
   on a rank property of the compact mask that no check enforces, that fails
   for some accepted policies, and for which there is sampled evidence and a
-  partial proof on paper, for one tree of one profile, with no bound for
-  the other tree (§5.6).
-- **Assessment.** Neither round 3 nor Theorem K0 changes the assessment:
-  A5 is still open for the level-1 tree and the pair clause. If the goal is a
+  partial proof on paper for one profile: $2^{-98.6}$ for one tree and
+  $2^{-58.1}$ for the other, class-B clause only (§5.6).
+- **Assessment.** Round 3, Theorem K0 and Theorem L1 do not change the
+  assessment: A5 is still open. The level-1 bound is not cryptographic, the
+  pair clause has no bound, and every number is in the idealised model. If the goal is a
   proved zero-knowledge statement, the
   current evidence does not justify removing the salts: the saving is 3.3% of
   the proof and the price is an open hypothesis that salts make unnecessary.
@@ -2231,28 +2574,52 @@ None of these has been applied or tested.
       $252 - 28 - 37 \ge 79$ are specific to the stand-in, and the second
       proof does not apply at 3,072 data words); whether the 17 known
       hypersurfaces are the only failures.
-   2. **Level-1 rows.** $`(\mathrm{K}_x)`$ is now proved in the same sense
-      as (K0), by one proof. Still needed: a proved lower bound on
-      $`d_x^U`$ for all position sets, which is the content of the four
-      general-position hypotheses behind the classification of §6.3. Even
-      then the present construction stops near $2^{-51}$.
-   3. **A more economical $\Sigma$**: fewer reserved pads, or a prefix that
-      adapts to the pad selection. This needs independence of evaluation
+   2. **Level-1 rows: general position for three or more octets**
+      (§5.6, [level1 §13](../formal/notes/level1.md)). The level-1 bound
+      is $2^{-58.1}$ (Theorem L1). Open: that the vectors $b(P)$ of the
+      occupied level-0 octets are independent modulo the opened level-1
+      vectors $c(q)$ on the nonzero blocks, outside an explicit low-region
+      event. One and two octets are proved for all position sets; the
+      tensor argument used for them does not extend as it stands. With
+      this statement the same proof gives about $2^{-78.7}$. Also open:
+      what happens to a row on the excluded position event, where the
+      bound charges the event in full although it contains rows that lose
+      only one dimension.
+   3. **A coordinate set without dead words.** After item 2 the level-1
+      bound would be one dead word ($2^{-15.14}$) times an alias event.
+      The reserve is 662 fixed pads (Theorem FT$'$); the construction is
+      sharp for a fixed reserve. Unproved leads
+      ([l1-match §7](../formal/notes/l1-match.md)): the 14 partly reserved
+      words can be any 14 pad words, so they could be moved away from a
+      dead word (about 2.5 bits per unit of deficiency); a reserve that
+      adapts to the pad selection, which needs independence of evaluation
       functionals of the novel basis on index sets punctured by the pad
-      selection (Conjecture X of §5.6). It is what would bring either tree
-      to a cryptographic level without relying on slack.
-   4. **A second, adversarial review** of Lemmas LN, CF, M and Theorem RC0,
+      selection (Conjecture X of §5.6) or a positional price; a direct
+      proof that a dead word does not cost rank, which is what every
+      model run shows. A profile with more pad words would lower the
+      dead-word probability, but every count in §5.6 is specific to the
+      stand-in and nothing was re-derived for another profile.
+   4. **The assumptions behind the level-1 bound.** Besides the
+      independence of the challenges (item 1), Theorem L1 needs the two
+      position sets to be uniform and independent of each other and the
+      pad selection to be independent of both. In the protocol the
+      level-1 positions are drawn after the level-1 challenges from the
+      same transcript. No derivation in $`D_{\mathrm{int}}`$ is written.
+      The step that combines the positional theorem with the matching
+      bound has had no adversarial review, and the level-1 results
+      inherit $`(\mathrm{K}_x)`$, which has one proof.
+   5. **A second, adversarial review** of Lemmas LN, CF, M and Theorem RC0,
       on which the level-0 bound rests with or without Theorem K0
       (the final audit re-derived them once and re-read the final-check
       identity from the source), a re-derivation of the degree count and of
       the point-collision figure behind $`E_D`$, and a formal statement of
       the $`\gamma_0`$-variant of Theorem R.
-   5. **The pair clause.** Untouched. Not needed with a position-bound leaf
+   6. **The pair clause.** Untouched. Not needed with a position-bound leaf
       hash.
-   6. **Other profiles and small data.** The argument, Theorem K0
+   7. **Other profiles and small data.** The argument, Theorem K0
       included, is written for one stand-in policy. $`(\mathrm{K}_x)`$
       fails at 3,072 data words.
-   7. **$`D_{\mathrm{int}}`$.** Independence of pad selection, scales,
+   8. **$`D_{\mathrm{int}}`$.** Independence of pad selection, scales,
       positions, challenges and packed weights is the idealised
       Fiat–Shamir model of §2.4; the independence of the packed weights
       from the scales was not re-read in round 3.
@@ -2274,7 +2641,8 @@ None of these has been applied or tested.
 7. **Formalisation gaps.** The averaging step, the PRG and Fiat–Shamir hops,
    node-hash accounting, the multi-lane form of L10, the equality in
    Theorem T, Theorem C, Proposition F and everything of §5.6 except the
-   abstract tools in `GenericRank.lean` (so also Theorem K0) are not
+   abstract tools in `GenericRank.lean` (so also Theorem K0 and the
+   level-1 results, including their exhaustive computations) are not
    machine-checked. Theorem R
    is machine-checked only as a counting statement about abstract
    polynomial matrices; its union bound and its application to Hinoki are
@@ -2296,7 +2664,14 @@ None of these has been applied or tested.
    (sources and logs, no binaries; the lab's per-run logs are kept as one
    file per experiment). Of these, only the reviewer's `kr.c` was rebuilt
    from that directory and re-run, on seven configurations, in the final
-   audit (`audit/`); the other models were not re-run from it.
+   audit (`audit/`); the other models were not re-run from it. The models
+   and logs behind the level-1 results are in
+   [`../formal/experiments/models/l1/`](../formal/experiments/models/l1)
+   (sources and logs, no binaries). Of these, only the reviewer's
+   `exh.c`, `kp.c` and `krv.c`, the two matching scripts and
+   `l1numbers.py` were rebuilt from that directory and re-run in the
+   final audit (`audit/`, with a third field implementation `third.py`);
+   the other models, the lab among them, were not re-run from it.
 
 ## References
 
@@ -2322,7 +2697,8 @@ None of these has been applied or tested.
 - Working notes, including the consolidated analysis, the research on
   $\beta$, the second round of experiments, the third round on the row
   condition (`row-condition.md`, `hall-*.md`), and the notes on (K0)
-  (`k0.md`, `k0-*.md`):
+  (`k0.md`, `k0-*.md`), and the notes on the level-1 tree (`level1.md`,
+  `l1-*.md`):
   [`../formal/notes/`](../formal/notes).
 
 [bcs]: https://eprint.iacr.org/2016/116

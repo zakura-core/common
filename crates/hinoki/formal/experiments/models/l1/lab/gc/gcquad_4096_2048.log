@@ -1,0 +1,7 @@
+QUADS window c(y) y<4096, b(P) P<2048: points 6144; anchor pairs 18871294 (skipped, equal in k=1,2,3: 2); (pair,q) evaluations 38635829251
+  q on the line p1p2 in coordinates k<4: 8195, of which dependent triples on K: 8195 (all containing a known dependent pair/triple unless listed)
+  coplanar candidates (k<4): 17016; dependent on K: 8196; dependent on K and NOT containing {c0,b0}, {c1,b1} or 3 of {c2,c3,b2,b3}: 0
+
+real	33m5.383s
+user	18m58.030s
+sys	0m0.140s

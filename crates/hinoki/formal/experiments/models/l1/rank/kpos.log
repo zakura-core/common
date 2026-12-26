@@ -1,0 +1,22 @@
+# kpos 1
+rank S = 485 (q0 37 q1 28; generic 252+7*28+37 = 485)
+rows tested 768 ; histogram of k_pos: 0:768 1:0 2:0 3:0 4:0 5:0 6:0 7:0 ; mismatches with prediction: 0
+# kpos 2 -pos0 5 -x 0,1,2,77
+rank S = 485 (q0 37 q1 28; generic 252+7*28+37 = 485)
+x=0  k_pos=1  d=7-k=6  predicted n(x)=1
+x=1  k_pos=0  d=7-k=7  predicted n(x)=0
+x=2  k_pos=0  d=7-k=7  predicted n(x)=0
+x=77  k_pos=0  d=7-k=7  predicted n(x)=0
+# kpos 3 -pos0 0-6 -x 0,1
+rank S = 485 (q0 37 q1 28; generic 252+7*28+37 = 485)
+x=0  k_pos=7  d=7-k=0  predicted n(x)=7
+x=1  k_pos=0  d=7-k=7  predicted n(x)=0
+# kpos 4 -pos0 17,25,26 -pos1 3 -x 2,0
+rank S = 485 (q0 37 q1 28; generic 252+7*28+37 = 485)
+x=2  k_pos=3  d=7-k=4  predicted n(x)=3
+x=0  k_pos=0  d=7-k=7  predicted n(x)=0
+# kpos 5 -pos0 9,10,12,3 -pos1 2 -x 0,1,3
+rank S = 485 (q0 37 q1 28; generic 252+7*28+37 = 485)
+x=0  k_pos=1  d=7-k=6  predicted n(x)=1
+x=1  k_pos=3  d=7-k=4  predicted n(x)=3
+x=3  k_pos=0  d=7-k=7  predicted n(x)=0

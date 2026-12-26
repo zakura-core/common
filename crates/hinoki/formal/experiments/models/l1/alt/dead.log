@@ -1,0 +1,49 @@
+### rk2d -seed 61 -g0z -sigma -nk 108 -dead 0
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ SIGMA (|Sigma|=1938, nk=108, not a transversal): rank(view)=1126  rank(view+24 lanes)=1149
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: 108 slice points; rank on the nonzero blocks = 108
+### rk2d -seed 61 -g0z -sigma -nk 108 -dead 1
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ DEAD word (block 40, lane' 0) left uncovered
+ SIGMA (|Sigma|=1937, nk=108, not a transversal): rank(view)=1126  rank(view+24 lanes)=1149
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: 108 slice points; rank on the nonzero blocks = 108
+### rk2d -seed 61 -g0z -sigma -nk 108 -dead 3
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ DEAD word (block 40, lane' 0) left uncovered
+ DEAD word (block 40, lane' 1) left uncovered
+ DEAD word (block 40, lane' 2) left uncovered
+ SIGMA (|Sigma|=1935, nk=108, not a transversal): rank(view)=1126  rank(view+24 lanes)=1149
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: 108 slice points; rank on the nonzero blocks = 108
+### rk2d -seed 61 -g0z -sigma -nk 108 -dead 8
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=7   (total with both 1149)
+ DEAD word (block 40, lane' 0) left uncovered
+ DEAD word (block 40, lane' 1) left uncovered
+ DEAD word (block 40, lane' 2) left uncovered
+ DEAD word (block 40, lane' 3) left uncovered
+ DEAD word (block 40, lane' 4) left uncovered
+ DEAD word (block 40, lane' 5) left uncovered
+ DEAD word (block 40, lane' 6) left uncovered
+ DEAD word (block 40, lane' 7) left uncovered
+ SIGMA (|Sigma|=1930, nk=108, not a transversal): rank(view)=1125  rank(view+24 lanes)=1148
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: 108 slice points; rank on the nonzero blocks = 108
+### alias row: -p0 0-2 -x1 0 (d_x^U=4) with 1 dead word
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=4   (total with both 1146)
+ SIGMA (|Sigma|=1938, nk=108, not a transversal): rank(view)=1126  rank(view+24 lanes)=1146
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: 108 slice points; rank on the nonzero blocks = 104
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=4   (total with both 1146)
+ DEAD word (block 40, lane' 0) left uncovered
+ SIGMA (|Sigma|=1937, nk=108, not a transversal): rank(view)=1126  rank(view+24 lanes)=1146
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: 108 slice points; rank on the nonzero blocks = 104
+ PAD: rank(view)=1126  d(x0)=16  d(x1)=4   (total with both 1146)
+ DEAD word (block 40, lane' 0) left uncovered
+ DEAD word (block 40, lane' 1) left uncovered
+ DEAD word (block 40, lane' 2) left uncovered
+ SIGMA (|Sigma|=1935, nk=108, not a transversal): rank(view)=1126  rank(view+24 lanes)=1146
+ D1: untwisted slice points 34; their rank on the 16 pad blocks = 16
+ D1: 108 slice points; rank on the nonzero blocks = 104

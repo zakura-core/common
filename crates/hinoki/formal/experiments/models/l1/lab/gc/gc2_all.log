@@ -1,0 +1,5 @@
+GC2: D in [1,16384): matrices 16383, minors 210832827, vanishing 0, D with a vanishing minor 0
+
+real	0m2.841s
+user	0m2.835s
+sys	0m0.000s

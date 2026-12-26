@@ -1,0 +1,5 @@
+theoremc seed 1: 25600 membership tests (29 level-1 points vs one octet, on K), 132 dependent, violations of Theorem C: 0
+
+real	0m1.504s
+user	0m0.875s
+sys	0m0.000s

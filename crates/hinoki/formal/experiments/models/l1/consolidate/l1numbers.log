@@ -1,0 +1,26 @@
+p'_r (log2), r=1..7: -15.145 -31.291 -48.023 -65.170 -82.640 -100.374 -118.332
+Pr[n_max >= j] (log2), j=1..7: -7.79 -17.81 -28.68 -40.26 -52.51 -65.39 -78.72
+Pr[E_L1] = 2^-114.3   Pr[L_0] = 2^-99.2
+profiles 6630 total probability exactly 1
+  m=2  Pr[N_m>=8]=2^-54.86  Pr[N'_m>=8]=2^-86.58  Pr[N_m>=8,E_2low]=2^-64.10
+  m=3  Pr[N_m>=8]=2^-37.37  Pr[N'_m>=8]=2^-56.45  Pr[N_m>=8,E_2low]=2^-46.51
+  m=4  Pr[N_m>=8]=2^-24.58  Pr[N'_m>=8]=2^-32.73  Pr[N_m>=8,E_2low]=2^-33.63
+  m=5  Pr[N_m>=8]=2^-17.41  Pr[N'_m>=8]=2^-24.88  Pr[N_m>=8,E_2low]=2^-26.38
+  m=6  Pr[N_m>=8]=2^-10.77  Pr[N'_m>=8]=2^-17.55  Pr[N_m>=8,E_2low]=2^-19.66
+  m=7  Pr[N_m>=8]=2^-4.84  Pr[N'_m>=8]=2^-10.82  Pr[N_m>=8,E_2low]=2^-13.65
+Pr[E_GP'] <= 2^-42.97 ; rho terms: -64.10 -52.35 -44.83 -44.69 -45.50 -47.25 ; tail -45.33
+  (K_x), all 2^16 rows                     2^-90.6
+  (B_x), all 2^16 rows                     2^-94.0
+  (A)                                      2^-115.2
+  E_e1                                     2^-103.1
+  E'_D                                     2^-113.8
+  not N                                    2^-124.2
+  a batching scalar is 0 (2^-121, l1-match) 2^-121.0
+  Theorem R                                2^-99.4
+alias/shell rows against the matching tail: 2^-80.38
+   terms: p'_7 = 2^-118.33 ; j=1: 2^-108.17 j=2: 2^-100.45 j=3: 2^-93.85 j=4: 2^-88.28 j=5: 2^-83.80 j=6: 2^-80.53
+p'_1 (Pr[E_GP'] + Pr[E_L1]): 2^-58.12
+challenge and scale events: 2^-90.51
+TOTAL  Pr[some unopened level-1 row is class B] <= 3.199e-18 = 2^-58.12
+if r = 0 were proved (not proved): 2^-78.71
+both trees, class-B clause: <= 2^-58.12

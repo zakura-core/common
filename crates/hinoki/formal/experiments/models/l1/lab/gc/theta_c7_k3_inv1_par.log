@@ -1,0 +1,9 @@
+shell c=7 n=128: cross-shell Theta entries nonzero (must be 0): 0
+  Theta_7^-1 size 1: minors 16384 vanishing 0 (expected count C(128,1)^2 = 16384)
+  Theta_7^-1 size 2: minors 66064384 vanishing 0 (expected count C(128,2)^2 = 66064384)
+  Theta_7^-1 size 3: minors 116537573376 vanishing 0 (expected count C(128,3)^2 = 116537573376)
+Theta_7^-1 TOTAL sizes 1..3: minors 116603654144 vanishing 0
+
+real	31m10.425s
+user	23m9.226s
+sys	0m0.123s

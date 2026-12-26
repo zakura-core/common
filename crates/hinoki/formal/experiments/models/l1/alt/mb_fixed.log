@@ -1,0 +1,12 @@
+t=1 fixedK1(91 mixed) 6.7788e-03 log2 -7.20 | allK1(<=92) 1.7634e-02
+t=2 fixedK1(91 mixed) 2.2926e-05 log2 -15.41 | allK1(<=92) 1.5507e-04
+t=3 fixedK1(91 mixed) 5.1626e-08 log2 -24.21 | allK1(<=92) nan
+t=4 fixedK1(91 mixed) 8.7090e-11 log2 -33.42 | allK1(<=92) nan
+t=5 fixedK1(91 mixed) 1.1740e-13 log2 -42.95 | allK1(<=92) nan
+t=6 fixedK1(91 mixed) 1.3176e-16 log2 -52.75 | allK1(<=92) nan
+t=7 fixedK1(91 mixed) 1.2665e-19 log2 -62.78 | allK1(<=92) 1.0379e-16
+t=8 fixedK1(91 mixed) 1.0645e-22 log2 -72.99 | allK1(<=92) nan
+
+real	0m19.824s
+user	0m14.856s
+sys	0m0.024s

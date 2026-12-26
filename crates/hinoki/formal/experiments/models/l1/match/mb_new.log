@@ -1,0 +1,8 @@
+new NK=92 allK1 t= 1  bound=2.7596e-05  log2=  -15.15  refined=51  top(term,i,j,h): 2.76e-05/0,1,0 4.92e-61/0,0,1 5.88e-85/1,16,0
+new NK=92 allK1 t= 2  bound=3.8057e-10  log2=  -31.29  refined=46  top(term,i,j,h): 3.81e-10/0,2,0 1.36e-65/0,1,1 3.42e-90/1,17,0
+new NK=92 allK1 t= 3  bound=3.4970e-15  log2=  -48.02  refined=40  top(term,i,j,h): 3.50e-15/0,3,0 1.87e-70/0,2,1 1.80e-95/1,18,0
+new NK=92 allK1 t= 4  bound=2.4087e-20  log2=  -65.17  refined=36  top(term,i,j,h): 2.41e-20/0,4,0 1.72e-75/0,3,1 8.67e-101/1,19,0
+new NK=92 allK1 t= 5  bound=1.3266e-25  log2=  -82.64  refined=31  top(term,i,j,h): 1.33e-25/0,5,0 1.18e-80/0,4,1 4.09e-105/1,20,0
+new NK=92 allK1 t= 6  bound=6.0854e-31  log2= -100.37  refined=28  top(term,i,j,h): 6.08e-31/0,6,0 6.52e-86/0,5,1 7.82e-111/1,21,0
+new NK=92 allK1 t= 7  bound=2.3914e-36  log2= -118.33  refined=24  top(term,i,j,h): 2.39e-36/0,7,0 2.99e-91/0,6,1 1.42e-116/1,22,0
+new NK=92 allK1 t= 8  bound=8.2188e-42  log2= -136.48  refined=21  top(term,i,j,h): 8.22e-42/0,8,0 1.18e-96/0,7,1 2.48e-122/1,23,0

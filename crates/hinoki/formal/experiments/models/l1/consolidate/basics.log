@@ -1,0 +1,5 @@
+tensor form basis.at(11,p) = a(p) (x) b(p>>3): 20 random p ok
+(F4) on 8096 points: ok
+aliases c(0) = b(0) = e_0, c(1) = b(1): ok
+b(P) in span c(shell(P)) on all 256 coordinates with all coefficients nonzero, P = 2..15: ok
+b(2), b(3) in span(c(2), c(3)): ok (shell 1)

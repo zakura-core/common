@@ -1,0 +1,10 @@
+SUMMARY fam 1 seed 9101: sets 150, non-exceptional (outside E_GP' u E_L1) 130, sets with r>0 36, sets with a Bad octet 36 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 123 (x>=16: 18)
+   (R) rank B+D checked on 291 rows, violations 0, equality k_pos=min(7,n(x)) in 291 | (A) alt D checked on 561 rows, violations 0, equality in 61 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 2 seed 9101: sets 150, non-exceptional (outside E_GP' u E_L1) 142, sets with r>0 93, sets with a Bad octet 93 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 176 (x>=16: 0)
+   (R) rank B+D checked on 182 rows, violations 0, equality k_pos=min(7,n(x)) in 182 | (A) alt D checked on 193 rows, violations 0, equality in 149 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 3 seed 9101: sets 150, non-exceptional (outside E_GP' u E_L1) 146, sets with r>0 0, sets with a Bad octet 0 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 19 (x>=16: 0)
+   (R) rank B+D checked on 19 rows, violations 0, equality k_pos=min(7,n(x)) in 19 | (A) alt D checked on 21 rows, violations 0, equality in 19 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 4 seed 9101: sets 150, non-exceptional (outside E_GP' u E_L1) 21, sets with r>0 142, sets with a Bad octet 142 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 156 (x>=16: 0)
+   (R) rank B+D checked on 353 rows, violations 0, equality k_pos=min(7,n(x)) in 353 | (A) alt D checked on 2090 rows, violations 0, equality in 16 | k_pos!=0 with cbar(x) notin span: 0
+SUMMARY fam 5 seed 9101: sets 150, non-exceptional (outside E_GP' u E_L1) 119, sets with r>0 146, sets with a Bad octet 146 | rows with cbar(x) in span(bbar): cbar=0: 0 ; k_pos>0: 180 (x>=16: 0)
+   (R) rank B+D checked on 1669 rows, violations 0, equality k_pos=min(7,n(x)) in 1669 | (A) alt D checked on 2110 rows, violations 0, equality in 2 | k_pos!=0 with cbar(x) notin span: 0

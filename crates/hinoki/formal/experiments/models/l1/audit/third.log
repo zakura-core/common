@@ -1,0 +1,17 @@
+tensor form of level-0 rows ok
+(F4) on 300 random points ok
+aliases ok
+EXH-K rank 19 kernel dim 11
+kernel = {y>>5 = P>>5 in {0,1}}: True
+Theta_1: b(P)=sum Theta c(y) on 256 coords, violations 0, zero entries 0
+Theta_2: b(P)=sum Theta c(y) on 256 coords, violations 0, zero entries 0
+Theta_3: b(P)=sum Theta c(y) on 256 coords, violations 0, zero entries 0
+Theta_4: b(P)=sum Theta c(y) on 256 coords, violations 0, zero entries 0
+Theta_5: b(P)=sum Theta c(y) on 256 coords, violations 0, zero entries 0
+Theta_5 2x2 minors 246016 vanishing 0
+EXH-N: 4x4 minors of N on [16,32): 1820 vanishing 0
+b(2),b(3) in span(c(2),c(3)): Theta_1 = [['0x115', '0x114'], ['0x114', '0x115']] det!=0: True
+
+real	0m58.186s
+user	0m58.137s
+sys	0m0.004s

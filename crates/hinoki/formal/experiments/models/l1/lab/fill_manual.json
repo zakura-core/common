@@ -1,0 +1,12 @@
+{
+ "K7": "3",
+ "C7": "116,603,654,144 minors each for Theta_7 and Theta_7^{-1}",
+ "T7A": "sizes <= 3: 116,603,654,144",
+ "T7B": "sizes <= 3: 116,603,654,144",
+ "GCUNCOV": "2^-27.69",
+ "GCCOVTEXT": "With the completed checks (shell 5 size 5, shell 6 size 3, shell 7 size 3) the union bound over the three shells is 2^-27.69 (`gc/coverage.log`); it is dominated by shell 7.",
+ "QY": "4096",
+ "QP": "2048",
+ "QN": "6,144",
+ "QUADTEXT": "rows y < 2048 with octets P < 1024 (3,072 points, 4,717,054 anchor pairs, 4.8e9 evaluations, `gc/gcquad_2048_1024.log`) and rows y < 4096 with octets P < 2048 (6,144 points, 18,871,294 anchor pairs, 3.9e10 evaluations, `gc/gcquad_4096_2048.log`)."
+}

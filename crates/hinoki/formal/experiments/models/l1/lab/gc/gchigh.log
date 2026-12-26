@@ -1,0 +1,19 @@
+conic identities: c-points failing 0 of 65536, b-points failing 0 of 16384
+  same xi_0: c(0) b(0)  equal on K: YES
+  same xi_0: c(1) b(1)  equal on K: YES
+  same xi_0: c(278) b(2)  equal on K: no
+  same xi_0: c(279) b(3)  equal on K: no
+PAIRS: points 81920 (65536 c + 16384 b); pairs with equal coordinate k=1 (xi_0): 4; pairs equal on all of K: 2
+V_b membership self-test failures: 0 ; non-member test (1+u): 1
+  DEPENDENT triple on K: c(0) c(1) b(1) (rank 2)
+  DEPENDENT triple on K: c(2) c(3) b(2) (rank 2)
+  DEPENDENT triple on K: c(2) c(3) b(3) (rank 2)
+TRIPLES (b; c,c'): anchors 16384 x 65536; skipped (t=u) 4; tangent 2; plane-collinear candidates 201; dependent on K 3
+  DEPENDENT triple on K: c(1) b(0) b(1) (rank 2)
+  DEPENDENT triple on K: c(2) b(2) b(3) (rank 2)
+  DEPENDENT triple on K: c(3) b(2) b(3) (rank 2)
+TRIPLES (c; b,b'): anchors 65536 x 16384; skipped (u=t) 4; tangent 0; plane-collinear candidates 5; dependent on K 3
+
+real	2m12.314s
+user	2m10.219s
+sys	0m0.056s

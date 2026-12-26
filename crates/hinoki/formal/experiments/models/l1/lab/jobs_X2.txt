@@ -1,0 +1,4 @@
+E2_adv X11_rows1_3_and_16_28 -cseed 40950 -qseed 41950 -sseed 42950 -posseed 43950 -pseeds 57600,57601 -hi -p0 - -p1 1,2,3,16-28
+E2_adv X12_rows1_3_and_16_27 -cseed 40951 -qseed 41951 -sseed 42951 -posseed 43951 -pseeds 57608,57609 -hi -p0 - -p1 1,2,3,16-27
+E2_adv X13_rows0_1_and_16_29 -cseed 40952 -qseed 41952 -sseed 42952 -posseed 43952 -pseeds 57616,57617 -hi -p0 - -p1 0,1,16-29
+E2_adv X14_rows16_28_only -cseed 40953 -qseed 41953 -sseed 42953 -posseed 43953 -pseeds 57624,57625 -hi -p0 - -p1 16-28

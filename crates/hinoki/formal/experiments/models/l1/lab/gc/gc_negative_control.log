@@ -1,0 +1,6 @@
+  VANISHING minor size 4 rows: 0 1 2 3 cols: 1 2 3 4
+  Theta_3 size 1: minors 64 vanishing 0 (expected count C(8,1)^2 = 64)
+  Theta_3 size 2: minors 784 vanishing 0 (expected count C(8,2)^2 = 784)
+  Theta_3 size 3: minors 3136 vanishing 56 (expected count C(8,3)^2 = 3136)
+  Theta_3 size 4: minors 4900 vanishing 350 (expected count C(8,4)^2 = 4900)
+Theta_3 TOTAL sizes 1..4: minors 8884 vanishing 406

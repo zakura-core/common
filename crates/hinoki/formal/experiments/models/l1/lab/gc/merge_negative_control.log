@@ -1,0 +1,8 @@
+negative control (c21 := c19 + b20; expected vanishing C(29,9) = 10015005):
+
+real	10m23.306s
+user	5m15.281s
+sys	0m0.307s
+
+[exited with code 0]
+3
