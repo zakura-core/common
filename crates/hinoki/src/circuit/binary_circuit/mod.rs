@@ -1041,7 +1041,7 @@ impl BinaryCircuit {
         let listed = true;
         let temporaries = self.temporary_count();
         if temporaries != 0 {
-            hash.update(b"layered-products-v3");
+            hash.update(b"layered-products-v4");
             hash.update(&(temporaries as u64).to_le_bytes());
             if listed {
                 let mut section = ChunkedSection::new(hash);
@@ -1051,7 +1051,7 @@ impl BinaryCircuit {
         }
         let derived = self.derived_count();
         if derived != 0 {
-            hash.update(b"bitz-binary-circuit-v6");
+            hash.update(b"bitz-binary-circuit-v8");
             hash.update(&(derived as u64).to_le_bytes());
             if listed {
                 let mut section = ChunkedSection::new(hash);
@@ -1059,7 +1059,7 @@ impl BinaryCircuit {
                 section.finish();
             }
         } else {
-            hash.update(b"bitz-binary-circuit-v5");
+            hash.update(b"bitz-binary-circuit-v7");
         }
         hash.update(&(self.bits as u64).to_le_bytes());
         hash.update(&(self.inputs.len() as u64).to_le_bytes());
@@ -2259,6 +2259,8 @@ mod tests {
         let kept_as_blocks = digest(false, true);
         assert_eq!(kept_as_blocks, digest(false, false));
         assert_ne!(kept_as_blocks.0, digest(true, true).0);
+        // A gate with its derived wire took 74 bytes with eight-byte counts.
+        assert!(kept_as_blocks.1 < 200 * 40, "{}", kept_as_blocks.1);
     }
 
     #[test]

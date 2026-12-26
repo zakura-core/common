@@ -98,8 +98,8 @@ fn binary_circuit_answers_are_pinned() {
     let key = key(4, &cells, shape, word_circuit());
     check_digests(
         &key,
-        "4d08a405dfe4ed1da359af7c48f0d5f1c976a01e87314ea6264bd1ceb43c14fe",
-        "b0d38498c560e76df6f787ff8f31826429d1138af6fb7b37abf2d10bff2459fa",
+        "b1437621390963271c84f58b011a533794c2dcf88727468aab91c90dd1609b56",
+        "7c62c990e2024c0aff9278e4bfd574af1077281c337b34cac835c7bb93b915de",
     );
     check_stored_proof(&key, "binary_circuit_proof.bin", &[&public], || {
         key.prove_circuit_with_binary(&cells, &[&public], &inputs)

@@ -2,10 +2,12 @@
 
 use alloc::{format, string::String, vec::Vec};
 
-use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::CapturedHashes;
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
+    CapturedHash, CapturedHashes,
+};
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
 use crate::backend::pasta_curves::pallas::Base as Fp;
-use hinoki::{CircuitLayout, HinokiKey, HinokiProof};
+use hinoki::{CircuitLayout, HinokiKey, HinokiProof, KeygenOptions};
 
 use super::super::{
     gadget::NOTES,
@@ -19,7 +21,7 @@ use super::super::{
 use super::{
     CONDITIONS_REGION, COORDINATE_REGION, FIXED_DIGITS_REGION, Instance, NULLIFIER_REGION,
     PRE_QUANTUM_REGION, SaplingRecovery, VARIABLE_DIGITS_REGION, WORDS_REGION,
-    binary::{Cells, compile, witness_input, witness_keys},
+    binary::{Cells, bindings, compile, witness_input, witness_keys},
 };
 
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/sapling-recovery/native-pallas/v1";
@@ -36,6 +38,34 @@ pub(super) struct SaplingRecoveryKey {
 impl SaplingRecoveryKey {
     /// Compile the relation. The circuit needs no witness.
     pub(super) fn from_circuit(circuit: &SaplingRecovery) -> Result<Self, String> {
+        let (cells, hashes) = Self::bound_cells(circuit)?;
+        // Compile the field circuit for these bindings while the binary
+        // circuit is built.
+        let bindings = bindings(&cells, &hashes);
+        let mut input_bits = None;
+        let key = KeygenOptions::default().compile_with(
+            row_log(NOTES, NOTES),
+            circuit,
+            TRANSCRIPT_DOMAIN,
+            // The anchor and each nullifier are digests, and the flag follows them.
+            shape(1 + NOTES, 0, 1, BALANCE_ROW + 1),
+            &bindings,
+            || {
+                let binary = compile(&cells, &hashes)?;
+                input_bits = Some(binary.input_count());
+                Ok(binary)
+            },
+            PROFILE,
+        )?;
+        let input_bits = input_bits.expect("the key has this binary circuit");
+        Ok(Self { key, input_bits })
+    }
+
+    /// The cells that the binary relation binds, and the hashes that the
+    /// field circuit delegated.
+    pub(super) fn bound_cells(
+        circuit: &SaplingRecovery,
+    ) -> Result<(Cells, Vec<CapturedHash>), String> {
         let config = SaplingRecovery::configure(&mut ConstraintSystem::default());
         let capture = config.shared.input_hashes[0]
             .binary_capture()
@@ -74,18 +104,7 @@ impl SaplingRecoveryKey {
             pre_quantum: pre_quantum.ok_or("missing the cell of the pre-quantum flag")?,
             conditions: conditions.ok_or("missing the cell of the conditions")?,
         };
-        let binary = compile(&cells, &hashes.finish()?)?;
-        let input_bits = binary.input_count();
-        let key = HinokiKey::from_circuit_with_separated_binary(
-            row_log(NOTES, NOTES),
-            circuit,
-            TRANSCRIPT_DOMAIN,
-            // The anchor and each nullifier are digests, and the flag follows them.
-            shape(1 + NOTES, 0, 1, BALANCE_ROW + 1),
-            binary,
-            PROFILE,
-        )?;
-        Ok(Self { key, input_bits })
+        Ok((cells, hashes.finish()?))
     }
 
     /// Prove the statement of `circuit` for the public inputs of `instance`, which have

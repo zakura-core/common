@@ -801,7 +801,50 @@ pub(crate) unsafe fn gkr_fold_round_block_128(
 /// 128-bit butterfly stage helpers for `evaluate_coset`.
 #[inline]
 #[target_feature(enable = "pclmulqdq")]
+unsafe fn coset_twiddle_product_128<const SHORT: bool>(
+    value: __m128i,
+    twiddle: __m128i,
+    twiddle_xor: __m128i,
+    poly: __m128i,
+) -> __m128i {
+    unsafe {
+        if SHORT {
+            let low = _mm_clmulepi64_si128::<0x00>(value, twiddle);
+            let high = _mm_clmulepi64_si128::<0x01>(value, twiddle);
+            // A short twiddle has no high limb product. The spill from
+            // the cross product needs one fold, as in the portable path.
+            let spill = _mm_clmulepi64_si128::<0x01>(high, poly);
+            _mm_xor_si128(low, _mm_xor_si128(_mm_slli_si128::<8>(high), spill))
+        } else {
+            mul_const_128(value, twiddle, twiddle_xor, poly)
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "pclmulqdq")]
 unsafe fn coset_two_stage_128(
+    block: &mut [F128],
+    high: F128,
+    low_left: F128,
+    low_right: F128,
+    poly: __m128i,
+) {
+    // Twiddles depend on the public coset and block. Select once per block.
+    unsafe {
+        if (low_left.bits() | low_right.bits()) >> 64 != 0 {
+            coset_two_stage_128_inner::<false, false>(block, high, low_left, low_right, poly);
+        } else if high.low_limb().is_some() {
+            coset_two_stage_128_inner::<true, true>(block, high, low_left, low_right, poly);
+        } else {
+            coset_two_stage_128_inner::<false, true>(block, high, low_left, low_right, poly);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "pclmulqdq")]
+unsafe fn coset_two_stage_128_inner<const SHORT_HIGH: bool, const SHORT_LOW: bool>(
     block: &mut [F128],
     high: F128,
     low_left: F128,
@@ -822,13 +865,25 @@ unsafe fn coset_two_stage_128(
             let b = load_128(ptr.add(n + k));
             let c = load_128(ptr.add(2 * n + k));
             let d = load_128(ptr.add(3 * n + k));
-            let upper_a = _mm_xor_si128(a, mul_const_128(c, vh, vh_x, poly));
-            let upper_b = _mm_xor_si128(b, mul_const_128(d, vh, vh_x, poly));
+            let upper_a = _mm_xor_si128(
+                a,
+                coset_twiddle_product_128::<SHORT_HIGH>(c, vh, vh_x, poly),
+            );
+            let upper_b = _mm_xor_si128(
+                b,
+                coset_twiddle_product_128::<SHORT_HIGH>(d, vh, vh_x, poly),
+            );
             let upper_c = _mm_xor_si128(upper_a, c);
             let upper_d = _mm_xor_si128(upper_b, d);
-            let out_a = _mm_xor_si128(upper_a, mul_const_128(upper_b, vll, vll_x, poly));
+            let out_a = _mm_xor_si128(
+                upper_a,
+                coset_twiddle_product_128::<SHORT_LOW>(upper_b, vll, vll_x, poly),
+            );
             let out_b = _mm_xor_si128(out_a, upper_b);
-            let out_c = _mm_xor_si128(upper_c, mul_const_128(upper_d, vlr, vlr_x, poly));
+            let out_c = _mm_xor_si128(
+                upper_c,
+                coset_twiddle_product_128::<SHORT_LOW>(upper_d, vlr, vlr_x, poly),
+            );
             let out_d = _mm_xor_si128(out_c, upper_d);
             store_128(ptr.add(k), out_a);
             store_128(ptr.add(n + k), out_b);
@@ -842,6 +897,22 @@ unsafe fn coset_two_stage_128(
 #[target_feature(enable = "pclmulqdq")]
 unsafe fn coset_one_stage_128(block: &mut [F128], twiddle: F128, poly: __m128i) {
     unsafe {
+        if twiddle.low_limb().is_some() {
+            coset_one_stage_128_inner::<true>(block, twiddle, poly);
+        } else {
+            coset_one_stage_128_inner::<false>(block, twiddle, poly);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "pclmulqdq")]
+unsafe fn coset_one_stage_128_inner<const SHORT: bool>(
+    block: &mut [F128],
+    twiddle: F128,
+    poly: __m128i,
+) {
+    unsafe {
         let half = block.len() / 2;
         let vt = from_u128(twiddle.bits());
         let vt_x = _mm_xor_si128(vt, _mm_srli_si128::<8>(vt));
@@ -849,7 +920,7 @@ unsafe fn coset_one_stage_128(block: &mut [F128], twiddle: F128, poly: __m128i) 
         for k in 0..half {
             let a = load_128(ptr.add(k));
             let b = load_128(ptr.add(half + k));
-            let out_a = _mm_xor_si128(a, mul_const_128(b, vt, vt_x, poly));
+            let out_a = _mm_xor_si128(a, coset_twiddle_product_128::<SHORT>(b, vt, vt_x, poly));
             let out_b = _mm_xor_si128(b, out_a);
             store_128(ptr.add(k), out_a);
             store_128(ptr.add(half + k), out_b);
@@ -2417,7 +2488,50 @@ pub(crate) unsafe fn gkr_fold_round_block_256(
 
 #[inline]
 #[target_feature(enable = "avx2,pclmulqdq,vpclmulqdq")]
+unsafe fn coset_twiddle_product_256<const SHORT: bool>(
+    value: __m256i,
+    twiddle: __m256i,
+    twiddle_xor: __m256i,
+    poly: __m256i,
+) -> __m256i {
+    unsafe {
+        if SHORT {
+            let low = _mm256_clmulepi64_epi128::<0x00>(value, twiddle);
+            let high = _mm256_clmulepi64_epi128::<0x01>(value, twiddle);
+            // A short twiddle has no high limb product. The spill from
+            // the cross product needs one fold, as in the portable path.
+            let spill = _mm256_clmulepi64_epi128::<0x01>(high, poly);
+            _mm256_xor_si256(low, _mm256_xor_si256(_mm256_slli_si256::<8>(high), spill))
+        } else {
+            mul_const_256(value, twiddle, twiddle_xor, poly)
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2,pclmulqdq,vpclmulqdq")]
 unsafe fn coset_two_stage_256(
+    block: &mut [F128],
+    high: F128,
+    low_left: F128,
+    low_right: F128,
+    poly: __m256i,
+) {
+    // Twiddles depend on the public coset and block. Select once per block.
+    unsafe {
+        if (low_left.bits() | low_right.bits()) >> 64 != 0 {
+            coset_two_stage_256_inner::<false, false>(block, high, low_left, low_right, poly);
+        } else if high.low_limb().is_some() {
+            coset_two_stage_256_inner::<true, true>(block, high, low_left, low_right, poly);
+        } else {
+            coset_two_stage_256_inner::<false, true>(block, high, low_left, low_right, poly);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2,pclmulqdq,vpclmulqdq")]
+unsafe fn coset_two_stage_256_inner<const SHORT_HIGH: bool, const SHORT_LOW: bool>(
     block: &mut [F128],
     high: F128,
     low_left: F128,
@@ -2427,7 +2541,7 @@ unsafe fn coset_two_stage_256(
     unsafe {
         let n = block.len() / 4;
         if n < 2 {
-            coset_two_stage_128(
+            coset_two_stage_128_inner::<SHORT_HIGH, SHORT_LOW>(
                 block,
                 high,
                 low_left,
@@ -2449,13 +2563,25 @@ unsafe fn coset_two_stage_256(
             let b = load_256(ptr.add(n + k));
             let c = load_256(ptr.add(2 * n + k));
             let d = load_256(ptr.add(3 * n + k));
-            let upper_a = _mm256_xor_si256(a, mul_const_256(c, vh, vh_x, poly));
-            let upper_b = _mm256_xor_si256(b, mul_const_256(d, vh, vh_x, poly));
+            let upper_a = _mm256_xor_si256(
+                a,
+                coset_twiddle_product_256::<SHORT_HIGH>(c, vh, vh_x, poly),
+            );
+            let upper_b = _mm256_xor_si256(
+                b,
+                coset_twiddle_product_256::<SHORT_HIGH>(d, vh, vh_x, poly),
+            );
             let upper_c = _mm256_xor_si256(upper_a, c);
             let upper_d = _mm256_xor_si256(upper_b, d);
-            let out_a = _mm256_xor_si256(upper_a, mul_const_256(upper_b, vll, vll_x, poly));
+            let out_a = _mm256_xor_si256(
+                upper_a,
+                coset_twiddle_product_256::<SHORT_LOW>(upper_b, vll, vll_x, poly),
+            );
             let out_b = _mm256_xor_si256(out_a, upper_b);
-            let out_c = _mm256_xor_si256(upper_c, mul_const_256(upper_d, vlr, vlr_x, poly));
+            let out_c = _mm256_xor_si256(
+                upper_c,
+                coset_twiddle_product_256::<SHORT_LOW>(upper_d, vlr, vlr_x, poly),
+            );
             let out_d = _mm256_xor_si256(out_c, upper_d);
             store_256(ptr.add(k), out_a);
             store_256(ptr.add(n + k), out_b);
@@ -2471,7 +2597,7 @@ unsafe fn coset_two_stage_256(
             let d = load_128(ptr.add(3 * n + k));
             let upper_a = _mm_xor_si128(
                 a,
-                mul_const_128(
+                coset_twiddle_product_128::<SHORT_HIGH>(
                     c,
                     _mm256_castsi256_si128(vh),
                     _mm256_castsi256_si128(vh_x),
@@ -2480,7 +2606,7 @@ unsafe fn coset_two_stage_256(
             );
             let upper_b = _mm_xor_si128(
                 b,
-                mul_const_128(
+                coset_twiddle_product_128::<SHORT_HIGH>(
                     d,
                     _mm256_castsi256_si128(vh),
                     _mm256_castsi256_si128(vh_x),
@@ -2491,7 +2617,7 @@ unsafe fn coset_two_stage_256(
             let upper_d = _mm_xor_si128(upper_b, d);
             let out_a = _mm_xor_si128(
                 upper_a,
-                mul_const_128(
+                coset_twiddle_product_128::<SHORT_LOW>(
                     upper_b,
                     _mm256_castsi256_si128(vll),
                     _mm256_castsi256_si128(vll_x),
@@ -2501,7 +2627,7 @@ unsafe fn coset_two_stage_256(
             let out_b = _mm_xor_si128(out_a, upper_b);
             let out_c = _mm_xor_si128(
                 upper_c,
-                mul_const_128(
+                coset_twiddle_product_128::<SHORT_LOW>(
                     upper_d,
                     _mm256_castsi256_si128(vlr),
                     _mm256_castsi256_si128(vlr_x),
@@ -2521,9 +2647,25 @@ unsafe fn coset_two_stage_256(
 #[target_feature(enable = "avx2,pclmulqdq,vpclmulqdq")]
 unsafe fn coset_one_stage_256(block: &mut [F128], twiddle: F128, poly: __m256i) {
     unsafe {
+        if twiddle.low_limb().is_some() {
+            coset_one_stage_256_inner::<true>(block, twiddle, poly);
+        } else {
+            coset_one_stage_256_inner::<false>(block, twiddle, poly);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2,pclmulqdq,vpclmulqdq")]
+unsafe fn coset_one_stage_256_inner<const SHORT: bool>(
+    block: &mut [F128],
+    twiddle: F128,
+    poly: __m256i,
+) {
+    unsafe {
         let half = block.len() / 2;
         if half < 2 {
-            coset_one_stage_128(block, twiddle, _mm256_castsi256_si128(poly));
+            coset_one_stage_128_inner::<SHORT>(block, twiddle, _mm256_castsi256_si128(poly));
             return;
         }
         let vt = broadcast_256(twiddle);
@@ -2533,7 +2675,7 @@ unsafe fn coset_one_stage_256(block: &mut [F128], twiddle: F128, poly: __m256i) 
         while k + 2 <= half {
             let a = load_256(ptr.add(k));
             let b = load_256(ptr.add(half + k));
-            let out_a = _mm256_xor_si256(a, mul_const_256(b, vt, vt_x, poly));
+            let out_a = _mm256_xor_si256(a, coset_twiddle_product_256::<SHORT>(b, vt, vt_x, poly));
             let out_b = _mm256_xor_si256(b, out_a);
             store_256(ptr.add(k), out_a);
             store_256(ptr.add(half + k), out_b);
@@ -2545,7 +2687,7 @@ unsafe fn coset_one_stage_256(block: &mut [F128], twiddle: F128, poly: __m256i) 
             let b = load_128(ptr.add(half + k));
             let out_a = _mm_xor_si128(
                 a,
-                mul_const_128(
+                coset_twiddle_product_128::<SHORT>(
                     b,
                     _mm256_castsi256_si128(vt),
                     _mm256_castsi256_si128(vt_x),

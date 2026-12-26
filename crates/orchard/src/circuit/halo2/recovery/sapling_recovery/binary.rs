@@ -120,6 +120,30 @@ pub(super) fn compile(
     circuit.build()
 }
 
+/// The cells that [`compile`] binds, each with the width of its binding.
+pub(super) fn bindings(cells: &Cells, captured: &[CapturedHash]) -> Vec<(CellAddress, usize)> {
+    let mut bound = vec![(cells.pre_quantum, 1), (cells.conditions, 1)];
+    for coordinate in &cells.coordinates {
+        bound.extend(coordinate.iter().copied().zip(LIMB_WIDTHS));
+    }
+    for (cells, width) in [
+        (&cells.variable_digits, VARIABLE_WINDOW),
+        (&cells.fixed_digits, FIXED_WINDOW),
+        (&cells.words, WORD_BITS),
+    ] {
+        bound.extend(cells.iter().map(|&cell| (cell, width)));
+    }
+    // A root comes in whole limbs. A nullifier is 256 bits, so its last limb
+    // is short.
+    let limb = ROOT_LIMB_BYTES * BYTE_BITS;
+    bound.extend(cells.roots.iter().map(|&cell| (cell, limb)));
+    let digest = FIELD_BYTES * BYTE_BITS;
+    let widths = (0..digest.div_ceil(limb)).map(|i| limb.min(digest - i * limb));
+    bound.extend(cells.nullifiers.iter().copied().zip(widths.cycle()));
+    bound.extend(captured.iter().flat_map(CapturedHash::bindings));
+    bound
+}
+
 /// Allocate a slot for each of `bits` in turn, and bind them to `cell`.
 fn bind_derived(
     circuit: &mut BinaryCircuitBuilder,

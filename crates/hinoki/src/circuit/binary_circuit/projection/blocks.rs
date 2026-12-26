@@ -148,47 +148,38 @@ pub(super) fn gate_header_parts(header: u32) -> (u32, bool) {
 }
 
 impl Shape {
-    /// The shape written out for the key digest: the number of bytes that
-    /// follow, its register counts, and then each step. A step is a byte
-    /// that says whether it is a gate and whether it has factors, the gate's
-    /// output register, and its form and factors, each as a count and its
-    /// registers. Register zero is the constant one, then come the slots,
-    /// the derived wires and the imports. Every number is written as
-    /// `encode_number` writes it, whichever width the shape stores its
-    /// words in.
-    fn bytes(&self) -> Vec<u8> {
-        let mut body = Vec::new();
-        for count in [self.slots, self.derived, self.imports] {
-            encode_number(&mut body, count as u64);
+    /// The shape as the key digest reads it, in pieces: its register counts,
+    /// the bytes of one of its words (two or four), the number of words,
+    /// and then the words as they are stored, each least significant byte
+    /// first. `Shape::new` stores the short words whenever every word fits,
+    /// so equal shapes have equal words and no others do.
+    ///
+    /// The words are the steps that `push_step` and the gate compiler write:
+    /// a header with a length and whether there is a product, an output
+    /// register for a gate, and the registers of each form. Register zero
+    /// is the constant one, then come the slots, the derived wires and the
+    /// imports.
+    fn bytes(&self) -> Vec<Vec<u8>> {
+        // The words of a large shape are copied out on all workers.
+        const PIECE: usize = 1 << 16;
+        fn pieces<T: Copy + Sync, const N: usize>(
+            words: &[T],
+            bytes: impl Fn(T) -> [u8; N] + Sync + Send,
+        ) -> Vec<Vec<u8>> {
+            encode_blocks(words, PIECE, |words| {
+                words.iter().flat_map(|&word| bytes(word)).collect()
+            })
         }
-        fn form<T: Copy + Into<u32>>(out: &mut Vec<u8>, form: &[T]) {
-            encode_number(out, form.len() as u64);
-            for &register in form {
-                encode_number(out, register.into().into());
-            }
+        let (width, len, mut words) = match &self.code {
+            Code::Narrow(code) => (2, code.len(), pieces(code, u16::to_le_bytes)),
+            Code::Wide(code) => (4, code.len(), pieces(code, u32::to_le_bytes)),
+        };
+        let mut head = Vec::new();
+        for number in [self.slots, self.derived, self.imports, width, len] {
+            encode_number(&mut head, number as u64);
         }
-        with_steps!(self, |steps| for step in steps {
-            let (output, linear, factors) = match step {
-                Step::Gate {
-                    output,
-                    form,
-                    factors,
-                } => (Some(output), form, factors),
-                Step::Derived { form, factors } => (None, form, factors),
-            };
-            body.push(u8::from(output.is_some()) | u8::from(factors.is_some()) << 1);
-            if let Some(output) = output {
-                encode_number(&mut body, output.into());
-            }
-            form(&mut body, linear);
-            for factor in factors.into_iter().flatten() {
-                form(&mut body, factor);
-            }
-        });
-        let mut out = Vec::with_capacity(body.len() + 5);
-        encode_number(&mut out, body.len() as u64);
-        out.extend_from_slice(&body);
-        out
+        words.insert(0, head);
+        words
     }
 
     /// A shape from its register counts and the steps `push_step` wrote.
@@ -554,12 +545,11 @@ impl Plan {
             })
             .collect();
         hash.update(&(distinct.len() as u64).to_le_bytes());
-        // The shapes are written out on all workers, a few at a time, and
-        // hashed in chunks. Each starts with its length.
-        let window = 4 * crate::multicore::current_num_threads().max(1);
+        // A shape is hashed as it is stored, so nothing has to be written
+        // out but the bytes of its words.
         let mut section = ChunkedSection::new(hash);
-        for shapes in distinct.chunks(window) {
-            section.update(&encode_blocks(shapes, 1, |shape| shape[0].bytes()));
+        for shape in distinct {
+            section.update(&shape.bytes());
         }
         section.finish();
         hash.update(&(self.blocks.len() as u64).to_le_bytes());

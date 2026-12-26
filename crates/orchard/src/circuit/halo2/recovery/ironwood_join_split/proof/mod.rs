@@ -95,7 +95,7 @@ impl<const N: usize> RecoveryKey<N> {
     ) -> Result<Self, String> {
         // The binary circuit takes most of the time. The field circuit needs
         // only its bindings, so compile that side while it is built.
-        let bindings = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes);
+        let bindings = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes, None);
         let mut recipe = None;
         let key = KeygenOptions::default().compile_with(
             const { row_log(N, N) },
@@ -312,7 +312,7 @@ mod tests {
     fn the_binary_circuit_binds_the_cells_named_in_advance() {
         let circuit = IronwoodJoinSplit::<2, true>::unknown();
         let layout = layout::Layout::from_circuit(&circuit).unwrap();
-        let mut expected = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes);
+        let mut expected = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes, None);
         let (compiled, _) = binary::compile(
             BinaryCircuitBuilder::new().with_constant_folding(),
             layout.leaves,
@@ -334,9 +334,9 @@ mod tests {
         // Pin the compiled relation separately from the domain and opening parameters.
         // This covers the shared BLAKE2s-256 parent rounds and the captured BLAKE2b-512 calls.
         const CIRCUIT_DIGEST: [u8; 32] = [
-            0x48, 0xe7, 0xea, 0xaa, 0x0b, 0x5f, 0xa2, 0x37, 0xb9, 0x96, 0x78, 0xfb, 0x7a, 0x68,
-            0xe7, 0x6f, 0xe6, 0x27, 0x6d, 0xc7, 0x59, 0x5c, 0xc5, 0x41, 0x6b, 0x5d, 0x11, 0x42,
-            0xbc, 0xa3, 0xd7, 0x10,
+            0x49, 0x88, 0x1d, 0xac, 0x03, 0xe7, 0xd0, 0xb8, 0x83, 0xa3, 0x64, 0xfd, 0x1f, 0x50,
+            0x47, 0xb5, 0x1e, 0xa0, 0x20, 0x7b, 0x2c, 0x7d, 0xcd, 0xc1, 0x8c, 0x19, 0x0e, 0x6f,
+            0xad, 0xff, 0x42, 0x40,
         ];
         let (circuit, _) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>().without_witnesses();
