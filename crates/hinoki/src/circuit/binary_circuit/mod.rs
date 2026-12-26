@@ -2163,6 +2163,38 @@ mod tests {
     }
 
     #[test]
+    fn a_chunked_digest_commits_to_the_same_gates_under_another_value() {
+        // A chain of products in four blocks, or in none. `flip` changes a
+        // constant in one gate.
+        let digest = |chunked: bool, flip: bool, blocks: bool| {
+            let mut b = BinaryCircuitBuilder::new();
+            if chunked {
+                b = b.with_chunked_digest();
+            }
+            let mut x = b.input().unwrap();
+            let y = b.input().unwrap();
+            for i in 0..200 {
+                let bit = BinaryWire::constant((i % 3 == 0) ^ (flip && i == 137));
+                let left = x.clone().xor(&bit).unwrap();
+                x = b.assign(x, Some([left, y.clone()])).unwrap();
+                if blocks && i % 50 == 49 {
+                    b.projection_boundary();
+                }
+            }
+            let mut hash = blake2s_simd::State::new();
+            b.build().unwrap().absorb(&mut hash);
+            hash.finalize()
+        };
+        let [plain, chunked] = [false, true].map(|chunked| digest(chunked, false, true));
+        assert_ne!(plain, chunked);
+        assert_eq!(chunked, digest(true, false, true));
+        assert_ne!(chunked, digest(true, true, true));
+        assert_ne!(plain, digest(false, true, true));
+        // A circuit that is not kept as blocks has one digest.
+        assert_eq!(digest(true, false, false), digest(false, false, false));
+    }
+
+    #[test]
     fn foreign_and_invalid_wires_are_rejected_without_mutation() {
         let mut builder = BinaryCircuit::builder();
         let own = builder.input().unwrap();

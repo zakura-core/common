@@ -846,3 +846,44 @@ fn xor<T: Copy + Into<u32>>(form: &[T], work: &[bool]) -> bool {
     form.iter()
         .fold(false, |sum, &register| sum ^ work[register.into() as usize])
 }
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::*;
+
+    #[test]
+    fn chunk_digests_bind_the_length_and_every_chunk() {
+        let bytes: Vec<u8> = (0..2 * DIGEST_CHUNK + 5)
+            .map(|i| (i * 31 + i / 251) as u8)
+            .collect();
+        let chunks = |out: &[u8]| out[8..].as_chunks::<32>().0.to_vec();
+        let mut seen = std::collections::BTreeSet::new();
+        for len in [
+            0,
+            1,
+            DIGEST_CHUNK - 1,
+            DIGEST_CHUNK,
+            DIGEST_CHUNK + 1,
+            2 * DIGEST_CHUNK,
+            bytes.len(),
+        ] {
+            let out = chunk_digests(&bytes[..len]);
+            assert_eq!(out[..8], (len as u64).to_le_bytes());
+            assert_eq!(chunks(&out).len(), len.div_ceil(DIGEST_CHUNK));
+            assert!(seen.insert(out), "length {len}");
+        }
+        // A changed byte changes the digest of its chunk and of no other.
+        let whole = chunks(&chunk_digests(&bytes));
+        for at in [0, DIGEST_CHUNK - 1, DIGEST_CHUNK, 2 * DIGEST_CHUNK + 4] {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            let changed = chunks(&chunk_digests(&changed));
+            let differing: Vec<_> = (0..3).filter(|&i| changed[i] != whole[i]).collect();
+            assert_eq!(differing, [at / DIGEST_CHUNK], "byte {at}");
+        }
+        // Builds with and without `multicore` have to agree on the value.
+        assert_eq!(chunk_digests(b"hinoki")[8..16], PINNED);
+    }
+
+    const PINNED: [u8; 8] = [34, 43, 71, 207, 243, 148, 55, 118];
+}
