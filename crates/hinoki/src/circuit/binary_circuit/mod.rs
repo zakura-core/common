@@ -267,7 +267,7 @@ fn encode_form(
 }
 
 /// Encode consecutive blocks of `items`, on the pool when there is one.
-fn encode_blocks<T: Sync>(
+pub(crate) fn encode_blocks<T: Sync>(
     items: &[T],
     block: usize,
     encode: impl Fn(&[T]) -> Vec<u8> + Sync + Send,
@@ -1075,8 +1075,17 @@ impl BinaryCircuit {
         if !self.additions.is_empty() {
             hash.update(b"bitz-word-additions-v1");
             hash.update(&(self.additions.len() as u64).to_le_bytes());
-            for addition in &self.additions {
-                addition.absorb(hash.hasher());
+            // Written on all workers. The hash reads them in order.
+            for additions in self.additions.chunks(1 << 14) {
+                for bytes in encode_blocks(additions, 64, |additions| {
+                    let mut out = Vec::new();
+                    for addition in additions {
+                        addition.encode(&mut out);
+                    }
+                    out
+                }) {
+                    hash.update(&bytes);
+                }
             }
         }
         hash.update(&(self.bindings.len() as u64).to_le_bytes());
@@ -1266,6 +1275,7 @@ pub struct BinaryCircuitBuilder {
     alignment: Alignment,
     fold_constants: bool,
     block_digest: bool,
+    compression_blocks: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
     // How often `word_operands` was read.
@@ -1346,6 +1356,25 @@ impl BinaryCircuitBuilder {
     /// Whether participating hash gadgets should fold constant inputs.
     pub fn folds_constants(&self) -> bool {
         self.fold_constants
+    }
+
+    /// Make each compression of a participating hash gadget a block of its
+    /// own, between two [`Self::projection_boundary`] calls.
+    ///
+    /// A circuit of many hashes then holds each distinct compression once
+    /// and copies it with [`Self::repeated_block`], where it would build
+    /// every one gate by gate into one long block. The gates are the same.
+    /// The boundaries are new, so the option can change the layout of an
+    /// aligned circuit, and with it the digest and the proofs.
+    pub fn with_compression_blocks(mut self) -> Self {
+        self.compression_blocks = true;
+        self
+    }
+
+    /// Whether participating hash gadgets should make each compression a
+    /// block of its own.
+    pub fn compression_blocks(&self) -> bool {
+        self.compression_blocks
     }
 
     /// Store a form of at most 32 wires whose offsets all pack, which is

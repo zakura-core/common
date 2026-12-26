@@ -73,6 +73,80 @@ impl Expr {
     }
 }
 
+/// What an expression that `substituted` returns is, as far as its cost and
+/// the constructors of [`Expr`] can tell: a constant, or anything else with
+/// its cost.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outcome {
+    Constant(Fp),
+    Other(usize, usize),
+}
+
+impl Outcome {
+    fn of(expr: &Expr) -> Self {
+        match expr.constant_value() {
+            Some(value) => Self::Constant(value),
+            None => {
+                let (degree, terms) = expr.cost();
+                Self::Other(degree, terms)
+            }
+        }
+    }
+
+    fn cost(self) -> (usize, usize) {
+        match self {
+            Self::Constant(_) => (0, 1),
+            Self::Other(degree, terms) => (degree, terms),
+        }
+    }
+
+    // As `Expr::scale`. A wrapper around an expression leaves its cost.
+    fn scale(self, factor: Fp) -> Self {
+        match self {
+            _ if factor == Fp::ZERO => Self::Constant(Fp::ZERO),
+            Self::Constant(value) => Self::Constant(value * factor),
+            other => other,
+        }
+    }
+}
+
+impl Expr {
+    /// The [`Outcome`] of `self.substituted(needle, r)` for a replacement
+    /// `r` of outcome `replacement`, without building it. `substituted`
+    /// builds every node again with the constructors, which fold constants,
+    /// so this folds them the same way.
+    fn substituted_outcome(&self, needle: Cell, replacement: Outcome) -> Outcome {
+        use Outcome::{Constant, Other};
+        match self {
+            Self::Atom(Atom::Cell(c)) if *c == needle => replacement,
+            Self::Atom(Atom::Cell(_)) => Other(1, 1),
+            Self::Atom(Atom::Const(value)) => Constant(*value),
+            Self::Neg(a) => a.substituted_outcome(needle, replacement).scale(-Fp::ONE),
+            Self::Scale(k, a) => a.substituted_outcome(needle, replacement).scale(*k),
+            Self::Add(a, b) => {
+                let a = a.substituted_outcome(needle, replacement);
+                let b = b.substituted_outcome(needle, replacement);
+                match (a, b) {
+                    (Constant(a), Constant(b)) => Constant(a + b),
+                    (Constant(c), value) | (value, Constant(c)) if c == Fp::ZERO => value,
+                    (a, b) => {
+                        let ((x, n), (y, m)) = (a.cost(), b.cost());
+                        Other(x.max(y), n.saturating_add(m))
+                    }
+                }
+            }
+            Self::Mul(a, b) => {
+                let a = a.substituted_outcome(needle, replacement);
+                let b = b.substituted_outcome(needle, replacement);
+                match (a, b) {
+                    (Constant(c), value) | (value, Constant(c)) => value.scale(c),
+                    (Other(x, n), Other(y, m)) => Other(x.saturating_add(y), n.saturating_mul(m)),
+                }
+            }
+        }
+    }
+}
+
 // The gates that read each cell.
 type Users = CellMap<BTreeSet<usize>>;
 
@@ -128,21 +202,23 @@ impl Layout {
                 let avoid_nesting = !factored && value.cost().0 > 1;
                 // Commit the substitution only if every use fits, including
                 // uses introduced into earlier rows by previous substitutions.
-                let changes: Option<Vec<_>> = users[&cell]
-                    .iter()
-                    .copied()
-                    .filter(|&other| other != row)
-                    .map(|other| {
-                        let gate = &self.gates[other].1;
-                        if avoid_nesting && gate.used_in_product(cell) {
-                            return None;
-                        }
-                        let next = gate.substituted(cell, &value);
-                        let (degree, terms) = next.cost();
-                        (degree <= MAX_DEGREE && terms <= MAX_TERMS).then_some((other, next))
-                    })
+                // Most do not, so work out what each use would cost before
+                // building any.
+                let others = || users[&cell].iter().copied().filter(|&other| other != row);
+                let outcome = Outcome::of(&value);
+                let fits = others().all(|other| {
+                    let gate = &self.gates[other].1;
+                    let (degree, terms) = gate.substituted_outcome(cell, outcome).cost();
+                    !(avoid_nesting && gate.used_in_product(cell))
+                        && degree <= MAX_DEGREE
+                        && terms <= MAX_TERMS
+                });
+                if !fits {
+                    continue;
+                }
+                let changes: Vec<_> = others()
+                    .map(|other| (other, self.gates[other].1.substituted(cell, &value)))
                     .collect();
-                let Some(changes) = changes else { continue };
                 unregister(&mut users, row, &self.gates[row].1);
                 *remove = true;
                 for (other, next) in changes {
@@ -156,5 +232,70 @@ impl Layout {
         }
         let mut removed = removed.into_iter();
         self.gates.retain(|_| !removed.next().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An expression over four cells from the bits of `seed`. Constants of
+    /// zero, one and minus one, and the nodes that the constructors would
+    /// have folded, are all in reach.
+    fn expr(seed: &mut u64, depth: usize) -> Expr {
+        let mut next = |n: u64| {
+            *seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (*seed >> 33) % n
+        };
+        let constants = [
+            Fp::ZERO,
+            Fp::ONE,
+            -Fp::ONE,
+            Fp::from(2),
+            Fp::from(2).invert().unwrap(),
+        ];
+        let leaf = depth == 0 || next(4) == 0;
+        match if leaf { next(2) } else { 2 + next(4) } {
+            0 => Expr::Atom(Atom::Cell(next(4) as Cell)),
+            1 => Expr::constant(constants[next(5) as usize]),
+            2 => Expr::Neg(Box::new(expr(seed, depth - 1))),
+            3 => {
+                let factor = constants[next(5) as usize];
+                Expr::Scale(factor, Box::new(expr(seed, depth - 1)))
+            }
+            4 => Expr::Add(
+                Box::new(expr(seed, depth - 1)),
+                Box::new(expr(seed, depth - 1)),
+            ),
+            _ => Expr::Mul(
+                Box::new(expr(seed, depth - 1)),
+                Box::new(expr(seed, depth - 1)),
+            ),
+        }
+    }
+
+    #[test]
+    fn the_outcome_of_a_substitution_is_that_of_the_expression_it_builds() {
+        let mut seed = 7;
+        let zero = Expr::constant(Fp::ZERO);
+        let mut constants = 0;
+        for _ in 0..20_000 {
+            let gate = expr(&mut seed, 5);
+            // A replacement is itself built by the constructors.
+            let replacement = expr(&mut seed, 4).substituted(3, &zero);
+            let built = gate.substituted(0, &replacement);
+            let outcome = gate.substituted_outcome(0, Outcome::of(&replacement));
+            assert_eq!(
+                outcome,
+                Outcome::of(&built),
+                "{gate:?} with {replacement:?}"
+            );
+            assert_eq!(outcome.cost(), built.cost());
+            constants += usize::from(built.constant_value().is_some());
+        }
+        // Both kinds of outcome were tried.
+        assert!((1_000..19_000).contains(&constants), "{constants}");
     }
 }

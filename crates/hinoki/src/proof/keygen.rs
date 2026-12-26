@@ -265,31 +265,52 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         number(&mut h, slot.bit());
         number(&mut h, slot.width());
     }
-    for equation in &relation.equations {
-        h.update(relation.coefficient(equation.constant).to_repr().as_ref());
-        number(&mut h, equation.linear.len());
-        for (slot, coefficient) in relation.terms(&equation.linear) {
-            h.update(&slot.to_le_bytes())
-                .update(coefficient.to_repr().as_ref());
+    // The equations and products are written on all workers, some at a
+    // time. The hash reads them in order.
+    use crate::circuit::binary_circuit::encode_blocks;
+    let number_to = |out: &mut Vec<u8>, x: usize| out.extend_from_slice(&(x as u64).to_le_bytes());
+    for equations in relation.equations.chunks(1 << 14) {
+        for bytes in encode_blocks(equations, 64, |equations| {
+            let mut out = Vec::new();
+            for equation in equations {
+                out.extend_from_slice(relation.coefficient(equation.constant).to_repr().as_ref());
+                number_to(&mut out, equation.linear.len());
+                for (slot, coefficient) in relation.terms(&equation.linear) {
+                    out.extend_from_slice(&slot.to_le_bytes());
+                    out.extend_from_slice(coefficient.to_repr().as_ref());
+                }
+            }
+            out
+        }) {
+            h.update(&bytes);
         }
     }
     if relation.factored {
         h.update(b"factored Pallas gates v1");
     }
-    for (run, (term, factors)) in relation
-        .product_runs()
-        .flat_map(|run| run.iter().map(move |product| (run.degree, product)))
-    {
-        number(&mut h, term.equation as usize);
-        number(&mut h, run);
-        for form in factors {
-            number(&mut h, form.len());
-            for (slot, coefficient) in relation.terms(&form) {
-                h.update(&slot.to_le_bytes())
-                    .update(coefficient.to_repr().as_ref());
+    let runs: Vec<_> = (relation.product_runs())
+        .flat_map(|run| run.pieces(64))
+        .collect();
+    for runs in runs.chunks(1 << 8) {
+        for bytes in encode_blocks(runs, 1, |run| {
+            let run = run[0];
+            let mut out = Vec::new();
+            for (term, factors) in run.iter() {
+                number_to(&mut out, term.equation as usize);
+                number_to(&mut out, run.degree);
+                for form in factors {
+                    number_to(&mut out, form.len());
+                    for (slot, coefficient) in relation.terms(&form) {
+                        out.extend_from_slice(&slot.to_le_bytes());
+                        out.extend_from_slice(coefficient.to_repr().as_ref());
+                    }
+                }
+                out.extend_from_slice(relation.coefficient(term.coefficient).to_repr().as_ref());
             }
+            out
+        }) {
+            h.update(&bytes);
         }
-        h.update(relation.coefficient(term.coefficient).to_repr().as_ref());
     }
     for &(equation, cell) in &relation.public {
         number(&mut h, equation);

@@ -16,13 +16,14 @@ pub(crate) enum Bit {
 }
 
 impl Bit {
-    fn absorb(self, hash: &mut blake2s_simd::State) {
+    fn encode(self, out: &mut Vec<u8>) {
         match self {
-            Self::Constant(value) => hash.update(&[u8::from(value)]),
-            Self::Witness { slot, inverted } => hash
-                .update(&[2 + u8::from(inverted)])
-                .update(&slot.to_le_bytes()),
-        };
+            Self::Constant(value) => out.push(u8::from(value)),
+            Self::Witness { slot, inverted } => {
+                out.push(2 + u8::from(inverted));
+                out.extend_from_slice(&slot.to_le_bytes());
+            }
+        }
     }
 }
 
@@ -103,7 +104,8 @@ impl Addition {
         }
     }
 
-    pub(super) fn absorb(&self, hash: &mut blake2s_simd::State) {
+    /// Append the addition as the key digest reads it.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) {
         for x in [
             self.width,
             self.output as usize,
@@ -111,10 +113,10 @@ impl Addition {
             self.before_gate,
             self.inputs.len(),
         ] {
-            hash.update(&(x as u64).to_le_bytes());
+            out.extend_from_slice(&(x as u64).to_le_bytes());
         }
         for &bit in &self.inputs {
-            bit.absorb(hash);
+            bit.encode(out);
         }
     }
 }
