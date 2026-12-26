@@ -115,27 +115,6 @@ macro_rules! with_steps {
     };
 }
 
-/// Append a step whose form and factors are each a length and its registers.
-/// Returns `None` if the length does not fit beside the flags.
-pub(super) fn push_step(
-    code: &mut Vec<u32>,
-    output: Option<u32>,
-    form: &[u32],
-    factors: &[u32],
-) -> Option<()> {
-    let len = u32::try_from(form.len()).ok()?;
-    if len >= 1 << (u32::BITS - FLAGS) {
-        return None;
-    }
-    let product = if factors.is_empty() { 0 } else { PRODUCT };
-    let derived = if output.is_none() { DERIVED } else { 0 };
-    code.push(len << FLAGS | derived | product);
-    code.extend(output);
-    code.extend_from_slice(form);
-    code.extend_from_slice(factors);
-    Some(())
-}
-
 /// The bytes of one chunk of a block's section, for a chunked digest.
 const DIGEST_CHUNK: usize = 1 << 20;
 
@@ -160,6 +139,27 @@ fn chunk_digests(bytes: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     out.extend(digests.iter().flatten());
     out
+}
+
+/// Append a step whose form and factors are each a length and its registers.
+/// Returns `None` if the length does not fit beside the flags.
+pub(super) fn push_step(
+    code: &mut Vec<u32>,
+    output: Option<u32>,
+    form: &[u32],
+    factors: &[u32],
+) -> Option<()> {
+    let len = u32::try_from(form.len()).ok()?;
+    if len >= 1 << (u32::BITS - FLAGS) {
+        return None;
+    }
+    let product = if factors.is_empty() { 0 } else { PRODUCT };
+    let derived = if output.is_none() { DERIVED } else { 0 };
+    code.push(len << FLAGS | derived | product);
+    code.extend(output);
+    code.extend_from_slice(form);
+    code.extend_from_slice(factors);
+    Some(())
 }
 
 impl Shape {
