@@ -224,6 +224,7 @@ impl BinaryCircuitBuilder {
                 inverted: form.constant,
             }),
             _ => {
+                self.word_operand_uses += 1;
                 let slot = if let Some(&slot) = self.word_operands.get(form) {
                     slot
                 } else {

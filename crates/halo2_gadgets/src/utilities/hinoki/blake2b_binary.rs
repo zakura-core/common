@@ -443,6 +443,43 @@ fn compress<const W: usize>(
         }
         _ => BLOCK_WORDS,
     };
+    let all = DIGEST_WORDS * W;
+    let [derived, committed, temporary] = match layout {
+        CompressionLayout::Standard => [0; 3],
+        // Keep intermediate bits as one expression when chaining blocks.
+        CompressionLayout::Chained if !last => [1, 0, 0],
+        #[cfg(feature = "unstable-hinoki-temporary-products")]
+        CompressionLayout::Temporary(plan) => [0, plan.committed_bits(all), 1],
+        _ => [0, all, 0],
+    };
+    let parameters = [derived, committed, temporary];
+    let inputs = [&block[..words], &h[..], &state[..]].map(<[Word<W>]>::as_flattened);
+    let mut next = array::from_fn(|_| constant_word(0));
+    let outputs = next.as_flattened_mut();
+    if matches!(layout, CompressionLayout::Standard) {
+        mix_and_feed_forward::<W>(circuit, &parameters, &inputs, outputs)?;
+    } else {
+        circuit.repeated_block(&parameters, &inputs, outputs, mix_and_feed_forward::<W>)?;
+    }
+    *h = next;
+    Ok(())
+}
+
+/// The rounds of a compression and its next chaining value. `inputs` holds
+/// the message, the chaining value and the initial state. `parameters` says
+/// whether to derive the output bits, how many of them to commit, and whether
+/// to use temporary products.
+fn mix_and_feed_forward<const W: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    parameters: &[usize],
+    inputs: &[&[BinaryWire]],
+    outputs: &mut [BinaryWire],
+) -> Result<(), &'static str> {
+    let (&[derived, committed, temporary], &[block, h, state]) = (parameters, inputs) else {
+        return Err("a compression has three parameters and three inputs");
+    };
+    let block = block.as_chunks::<W>().0;
+    let mut state = state.as_chunks::<W>().0.to_vec();
     let (rounds, rotations) = if W == 32 {
         (SIGMA.len(), BLAKE2S_ROTATIONS)
     } else {
@@ -452,9 +489,9 @@ fn compress<const W: usize>(
         let order = SIGMA[round % SIGMA.len()];
         for (lane, positions) in MIX_COLUMNS.into_iter().enumerate() {
             let pair = order.as_chunks::<2>().0[lane];
-            let mixing = match layout {
+            let mixing = match temporary {
                 #[cfg(feature = "unstable-hinoki-temporary-products")]
-                CompressionLayout::Temporary(_) => Mixing::Temporary {
+                1 => Mixing::Temporary {
                     // The last four mixes are the diagonal step of the final round.
                     final_use: round + 1 == rounds && lane >= MIX_COLUMNS.len() / 2,
                 },
@@ -464,31 +501,21 @@ fn compress<const W: usize>(
                 circuit,
                 &mut state,
                 positions,
-                pair.map(|i| block[..words].get(i)),
+                pair.map(|i| block.get(i)),
                 rotations,
             )?;
         }
     }
-    for (i, word) in h.iter_mut().enumerate() {
-        let next = try_word(|bit| {
-            word[bit]
-                .clone()
-                .xor(&state[i][bit])?
-                .xor(&state[i + DIGEST_WORDS][bit])
-        })?;
-        *word = match layout {
-            CompressionLayout::Standard => next,
-            // Keep intermediate bits as one expression when chaining blocks.
-            CompressionLayout::Chained if !last => {
-                try_word(|bit| circuit.derive(next[bit].clone()))?
-            }
-            #[cfg(feature = "unstable-hinoki-temporary-products")]
-            CompressionLayout::Temporary(plan) => plan.commit(circuit, i, next)?,
-            _ => commit_word(circuit, next)?,
+    let (low, high) = state.as_flattened().split_at(h.len());
+    for (i, output) in outputs.iter_mut().enumerate() {
+        let next = h[i].clone().xor(&low[i])?.xor(&high[i])?;
+        *output = if derived != 0 {
+            circuit.derive(next)?
+        } else if i < committed {
+            circuit.assign(next, None)?
+        } else {
+            next
         };
-    }
-    if !matches!(layout, CompressionLayout::Standard) {
-        circuit.projection_boundary();
     }
     Ok(())
 }
