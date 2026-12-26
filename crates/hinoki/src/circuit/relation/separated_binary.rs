@@ -337,9 +337,24 @@ impl Compiler {
                 region[slot.bit()..slot.bit() + slot.width()].fill(BOUND_CELL as u8);
             }
         }
+        // Count the bits of each class in pieces, on all workers. The
+        // counts of the pieces before a piece say where its bits go.
+        const PIECE: usize = 1 << 16;
+        let piece_counts = |piece: &[u8]| -> [usize; REGIONS] {
+            core::array::from_fn(|class| piece.iter().filter(|&&c| usize::from(c) == class).count())
+        };
+        #[cfg(feature = "multicore")]
+        let pieces: Vec<[usize; REGIONS]> = {
+            use crate::multicore::prelude::*;
+            region.par_chunks(PIECE).map(piece_counts).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let pieces: Vec<[usize; REGIONS]> = region.chunks(PIECE).map(piece_counts).collect();
         let mut counts = [0usize; REGIONS];
-        for &class in &region {
-            counts[usize::from(class)] += 1;
+        for piece in &pieces {
+            for (count, piece) in counts.iter_mut().zip(piece) {
+                *count += piece;
+            }
         }
         let projection_start = counts[ARITHMETIC];
         let binary_start = projection_start + counts[BOUND_CELL];
