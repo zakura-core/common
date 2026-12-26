@@ -1,0 +1,21 @@
+seed=41 spec=0 A=30100 first_block=2560 rows=1164 q0n=37 q1n=28
+ P0: 53017 9963 118543 5358 355 51281 6760 67394 50015 39314 120578 57201 8406 11364 126530 85673 95431 11850 4985 37205 38820 102154 41362 96498 8619 119787 10971 23403 78613 92716 89802 73616 112214 6598 66396 2820 948
+ P1: 27839 56839 20431 6439 48073 37323 809 43188 9624 48716 39864 33876 1897 22838 47906 43797 35497 65180 1175 14357 65160 49878 60453 33121 24725 23137 15510 17428
+ CHECK fold 0: parameters 16128 = |U|(1-2^-1) = 16128 ; nonzero entries of m_1: 0 ; nonzero in zero region: 0
+ TRI fold 0: cols 4000; rank nc on {m_1=0} = 304; fold-0 rows independent on W_0: 0 of 2; folds 0..0 rows on W_0: rank 0 of 2  [00]
+ CHECK fold 1: parameters 24192 = |U|(1-2^-2) = 24192 ; nonzero entries of m_2: 0 ; nonzero in zero region: 0
+ TRI fold 1: cols 4000; rank nc on {m_2=0} = 464; fold-1 rows independent on W_1: 2 of 2; folds 0..1 rows on W_1: rank 2 of 4  [1100]
+ CHECK fold 2: parameters 28224 = |U|(1-2^-3) = 28224 ; nonzero entries of m_3: 0 ; nonzero in zero region: 0
+ TRI fold 2: cols 4000; rank nc on {m_3=0} = 549; fold-2 rows independent on W_2: 2 of 2; folds 0..2 rows on W_2: rank 5 of 6  [111110]
+ CHECK fold 3: parameters 30240 = |U|(1-2^-4) = 30240 ; nonzero entries of m_4: 0 ; nonzero in zero region: 0
+ TRI fold 3: cols 4000; rank nc on {m_4=0} = 596; fold-3 rows independent on W_3: 2 of 2; folds 0..3 rows on W_3: rank 7 of 8  [11111110]
+ CHECK fold 4: parameters 31248 = |U|(1-2^-5) = 31248 ; nonzero entries of m_5: 0 ; nonzero in zero region: 0
+ TRI fold 4: cols 4000; rank nc on {m_5=0} = 757; fold-4 rows independent on W_4: 2 of 2; folds 0..4 rows on W_4: rank 9 of 10  [1111111110]
+ CHECK fold 5: parameters 31752 = |U|(1-2^-6) = 31752 ; nonzero entries of m_6: 0 ; nonzero in zero region: 0
+ TRI fold 5: cols 4000; rank nc on {m_6=0} = 823; fold-5 rows independent on W_5: 2 of 2; folds 0..5 rows on W_5: rank 11 of 12  [111111111110]
+ CHECK fold 6: parameters 32004 = |U|(1-2^-7) = 32004 ; nonzero entries of m_7: 0 ; nonzero in zero region: 0
+ TRI fold 6: cols 4000; rank nc on {m_7=0} = 861; fold-6 rows independent on W_6: 2 of 2; folds 0..6 rows on W_6: rank 13 of 14  [11111111111110]
+
+real	0m45.508s
+user	0m44.930s
+sys	0m0.531s

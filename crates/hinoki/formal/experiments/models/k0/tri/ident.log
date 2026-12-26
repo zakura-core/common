@@ -1,0 +1,33 @@
+ok   Pi_k odd = zeta * even
+ok   Pi_k odd = zeta * even
+ok   c0_0 = sum g_k p_k
+ok   c1_0 = sum g_k (1+zeta_k)(p_k+q_k)
+ok   <D*,m_1> = (1+x0) e + x0 o
+ok   bind(Pi_k,x0) = eps_k Pi'_k
+ok   Pi'_k odd = zeta^2 * even
+ok   bind(Pi_k,x0) = eps_k Pi'_k
+ok   Pi'_k odd = zeta^2 * even
+ok   D* odd = z * even
+ok   beta_k = (1+x0)p+x0 q = p'+zeta^2 q'
+ok   beta_k = (1+x0)p+x0 q = p'+zeta^2 q'
+ok   <D*,m_1> = d_e + z d_o
+ok   c0_1 = gam0 sum g eps p' + g* d_e
+ok   c1_1
+ok   bind(Pi'_k,x1) = eps'_k Pi''_k
+ok   Pi''_k odd = zeta^4 * even
+ok   <Pi''_k,m_2> = (1+x1)p'+x1 q'
+ok   bind(Pi'_k,x1) = eps'_k Pi''_k
+ok   Pi''_k odd = zeta^4 * even
+ok   <Pi''_k,m_2> = (1+x1)p'+x1 q'
+ok   bind(D*,x1) = eta D'
+ok   D' odd = z^2 * even
+ok   <D',m_2> = (1+x1) d_e + x1 d_o
+ok   c0_2
+ok   c1_2
+ok   fold 1: bind^f(Pi_1) odd = tau_f * even, tau_f = zeta^2
+ok   fold 2: bind^f(Pi_1) odd = tau_f * even, tau_f = zeta^4
+ok   fold 3: bind^f(Pi_1) odd = tau_f * even, tau_f = zeta^8
+ok   fold 4: bind^f(Pi_1) odd = tau_f * even, tau_f = zeta^16
+ok   fold 5: bind^f(Pi_1) odd = tau_f * even, tau_f = X_2(zeta^16)
+ok   fold 6: bind^f(Pi_1) odd = tau_f * even, tau_f = X_4(zeta^16)
+ALL OK

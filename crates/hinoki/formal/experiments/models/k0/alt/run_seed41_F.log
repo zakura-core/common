@@ -1,0 +1,17 @@
+### seed=41 deg=none dup=(-1,0) cols=2931 (proof coordinates only)
+ P0: 53017 9963 118543 5358 355 51281 6760 67394 50015 39314 120578 57201 8406 11364 126530 85673 95431 11850 4985 37205 38820 102154 41362 96498 8619 119787 10971 23403 78613 92716 89802 73616 112214 6598 66396 2820 94823
+ P1: 27839 56839 20431 6439 48073 37323 809 43188 9624 48716 39864 33876 1897 22838 47906 43797 35497 65180 1175 14357 65160 49878 60453 33121 24725 23137 15510 17428
+ nc rows=1150 rank_U(nc)=1113 ; sources=78 ; coef rows=14
+ level-5 3x3 determinant: det=6b5ce06fa4c496962b4e9655a7346ccf (nonzero)
+ scalar conditions (C),(D): all hold
+ (A) rank of the 61 level-0 slice vectors on words a<61: 61
+ (B) on the first 106 nonzero blocks: positional block slices 65 (rank 65); with the 41 challenge block slices: rank 106 (need 106)
+ (B) on all 252 nonzero blocks: positional block slices 65 (rank 65); with the 41 challenge block slices: rank 106 (need 106)
+ identities I0-I4 as exact vector equalities on all 32768 coordinates: 220 tested, 0 FAIL
+ O_s modulo nc: 13 chosen -> 13 ; then the other 18 challenge sources -> +18 ; then the 37 query sources -> +37
+ leading forms Lambda_0..5, K_0..5, K'_6 modulo nc: rank 13 of 13
+ (K0): coefficient rows modulo nc: rank 13 of 14 (pattern 11111111111110) -> kappa_0=0
+
+real	0m7.515s
+user	0m7.365s
+sys	0m0.052s

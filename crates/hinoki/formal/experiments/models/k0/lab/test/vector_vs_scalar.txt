@@ -1,0 +1,1 @@
+vector (AVX-512 VPCLMULQDQ) build output identical to scalar build on seed 1 -full (test/v1.log vs test/s1.log)

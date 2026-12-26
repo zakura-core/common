@@ -1,0 +1,56 @@
+### seed=41 deg=none dup=(-1,0) cols=32256 (all of U)
+ nc rows=1150 rank_U(nc)=1113 ; sources=78 ; coef rows=14
+ level-5 3x3 determinant: det=6b5ce06fa4c496962b4e9655a7346ccf (nonzero)
+ scalar conditions (C),(D): all hold
+ (A) rank of the 61 level-0 slice vectors on words a<61: 61
+ (B) on the first 106 nonzero blocks: positional block slices 65 (rank 65); with the 41 challenge block slices: rank 106 (need 106)
+ (B) on all 252 nonzero blocks: positional block slices 65 (rank 65); with the 41 challenge block slices: rank 106 (need 106)
+ identities I0-I4 as exact vector equalities on all 32768 coordinates: 220 tested, 0 FAIL
+ O_s modulo nc: 13 chosen -> 13 ; then the other 18 challenge sources -> +18 ; then the 37 query sources -> +37
+ leading forms Lambda_0..5, K_0..5, K'_6 modulo nc: rank 13 of 13
+ (K0): coefficient rows modulo nc: rank 13 of 14 (pattern 11111111111110) -> kappa_0=0
+### seed=21 deg=none dup=(-1,0) cols=32256 (all of U)
+ nc rows=1150 rank_U(nc)=1113 ; sources=78 ; coef rows=14
+ level-5 3x3 determinant: det=aa1b5fc0beb0f0bcdd0bbbf38e618122 (nonzero)
+ scalar conditions (C),(D): all hold
+ (A) rank of the 61 level-0 slice vectors on words a<61: 61
+ (B) on the first 106 nonzero blocks: positional block slices 65 (rank 65); with the 41 challenge block slices: rank 106 (need 106)
+ (B) on all 252 nonzero blocks: positional block slices 65 (rank 65); with the 41 challenge block slices: rank 106 (need 106)
+ identities I0-I4 as exact vector equalities on all 32768 coordinates: 220 tested, 0 FAIL
+ O_s modulo nc: 13 chosen -> 13 ; then the other 18 challenge sources -> +18 ; then the 37 query sources -> +37
+ leading forms Lambda_0..5, K_0..5, K'_6 modulo nc: rank 13 of 13
+ (K0): coefficient rows modulo nc: rank 13 of 14 (pattern 11111111111110) -> kappa_0=0
+### seed=36 deg=none dup=(-1,0) cols=32256 (all of U)
+ nc rows=1150 rank_U(nc)=1076 ; sources=78 ; coef rows=14
+ level-5 3x3 determinant: det=a5ceda06f33bb650112b110702d6bc5d (nonzero)
+ scalar conditions (C),(D): all hold
+ (A) rank of the 61 level-0 slice vectors on words a<61: 61
+ (B) on the first 106 nonzero blocks: positional block slices 65 (rank 28); with the 41 challenge block slices: rank 69 (need 69)
+ (B) on all 252 nonzero blocks: positional block slices 65 (rank 28); with the 41 challenge block slices: rank 69 (need 69)
+ identities I0-I4 as exact vector equalities on all 32768 coordinates: 220 tested, 0 FAIL
+ O_s modulo nc: 13 chosen -> 13 ; then the other 18 challenge sources -> +18 ; then the 37 query sources -> +0
+ leading forms Lambda_0..5, K_0..5, K'_6 modulo nc: rank 13 of 13
+ (K0): coefficient rows modulo nc: rank 13 of 14 (pattern 11111111111110) -> kappa_0=0
+### seed=26 deg=none dup=(-1,0) cols=32256 (all of U)
+ nc rows=1150 rank_U(nc)=1112 ; sources=78 ; coef rows=14
+ level-5 3x3 determinant: det=89e7cc8aa9eba14f5c806ac57c57b3fd (nonzero)
+ scalar conditions (C),(D): all hold
+ (A) rank of the 61 level-0 slice vectors on words a<61: 61
+ (B) on the first 106 nonzero blocks: positional block slices 65 (rank 58); with the 41 challenge block slices: rank 99 (need 99)
+ (B) on all 252 nonzero blocks: positional block slices 65 (rank 58); with the 41 challenge block slices: rank 99 (need 99)
+ identities I0-I4 as exact vector equalities on all 32768 coordinates: 220 tested, 0 FAIL
+ O_s modulo nc: 13 chosen -> 13 ; then the other 18 challenge sources -> +18 ; then the 37 query sources -> +29
+ leading forms Lambda_0..5, K_0..5, K'_6 modulo nc: rank 13 of 13
+ (K0): coefficient rows modulo nc: rank 13 of 14 (pattern 11111111111110) -> kappa_0=0
+### seed=301 deg=hpin_inv dup=(-1,0) cols=32256 (all of U)
+ nc rows=1150 rank_U(nc)=1113 ; sources=78 ; coef rows=14
+ pair determinant ZERO at level 0
+ level-5 3x3 determinant: det=220db093c317b3f5a508575a9d715d81 (nonzero)
+ scalar conditions (C),(D): SOME FAIL
+ (A) rank of the 61 level-0 slice vectors on words a<61: 61
+ (B) on the first 106 nonzero blocks: positional block slices 65 (rank 65); with the 41 challenge block slices: rank 106 (need 106)
+ (B) on all 252 nonzero blocks: positional block slices 65 (rank 65); with the 41 challenge block slices: rank 106 (need 106)
+ identities I0-I4 as exact vector equalities on all 32768 coordinates: 220 tested, 0 FAIL
+ O_s modulo nc: 13 chosen -> 13 ; then the other 18 challenge sources -> +18 ; then the 37 query sources -> +37
+ leading forms Lambda_0..5, K_0..5, K'_6 modulo nc: rank 12 of 13
+ (K0): coefficient rows modulo nc: rank 12 of 14 (pattern 10111111111110) -> kappa_0=1

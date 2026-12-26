@@ -1,0 +1,8 @@
+block f=2: nc 446734 + fold rows 12096 + 5 target rows of degree <= 32774 : 622700
+block f=3: nc 446734 + fold rows 8064 + 2 target rows of degree <= 32777 : 520352
+block f=4: nc 446734 + fold rows 5040 + 2 target rows of degree <= 32781 : 517336
+block f=5: nc 446734 + fold rows 3024 + 2 target rows of degree <= 32784 : 515326
+block f=6: nc 446734 + fold rows 1764 + 2 target rows of degree <= 32787 : 514072
+D <= 2689786 = 2^21.36 ; D/2^128 = 2^-106.64
+split-free bound: D <= 6881673 = 2^22.71
+six per-fold minors: D12 <= 3119874 = 2^21.57

@@ -1,0 +1,5 @@
+{'positions': 131072, 'list': 4780, 'queries': 37, 'fsb': 576, 'bad': 114680}
+{'positions': 65536, 'list': 430, 'queries': 28, 'fsb': 577, 'bad': 61376}
+fold samples [6, 6, 5, 5] [5, 5, 5]
+binding samples level0 (must be <=2): 2  level-1 pins: 2
+view_count 1136

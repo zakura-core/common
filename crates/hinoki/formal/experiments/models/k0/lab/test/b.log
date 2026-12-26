@@ -1,0 +1,22 @@
+RUN tag=rnd seed=6 ov=x3=0 A=30100 rows=1252(view 1164) full=1
+ P0: 81899 68893 88531 64403 52454 106489 24306 53758 130338 122542 117359 125940 9023 112214 108321 111038 50024 112782 55375 27780 32359 91797 105258 61474 65810 94625 74265 101064 54607 127675 99263 48635 88910 100545 64534 25725 40304
+ P1: 50409 64917 18584 62913 7516 27449 64728 20482 64902 16321 24950 23162 20265 51740 63570 37615 57032 60310 46519 49373 29882 8224 21685 61036 63582 44538 33989 42161
+ MAIN cols=3456 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=11111101111111 pair=2222222 rank_without_fold(a=0)=lllmmmm rank_c0s=7 rank_c1s=7
+ PROBE level=0 row=81898 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=1669 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=58361 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=10237 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1528 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=63731 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=768 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=1152 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=1344 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=1440 rank_nc_on_ker=596 rank_coef_f=1 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=2448 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=2952 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=3204 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=rnd seed=6 ov=x3=0 Dok=1 full=1 verify=ok tri=0221222 cum=acfhjln hi=0000000

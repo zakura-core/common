@@ -1,0 +1,9 @@
+identities I1 I2 I3 D2 H_f, 50 random points: OK
+D3 determinant nonzero at 10 of 10 random points
+D3 with two equal points: 0
+deg A 7140 deg B 109327 total 116600 log2 Pr -111.16879173702478
+PJ degree 61 lambda degree 35
+tri log2 -106.64094003448129  Kx union -90.64085421934901
+lower -123.91253715874966
+level-0 total log2 -98.62820410968966 inherited share 0.999831865539387
+with tri -98.62287013391895

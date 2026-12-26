@@ -1,0 +1,10 @@
+random point 0 rank C 5 rank first five rows 5
+random point 1 rank C 5 rank first five rows 5
+random point 2 rank C 5 rank first five rows 5
+random point 3 rank C 5 rank first five rows 5
+random point 4 rank C 5 rank first five rows 5
+random point 5 rank C 5 rank first five rows 5
+zeta2=zeta1: rank 3 3
+zeta2=1/zeta1: rank 4 4
+g*=0: rank 4 4
+z=zeta1^2 (matrix only): rank 4 4

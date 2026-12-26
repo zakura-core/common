@@ -1,0 +1,9 @@
+seed=41 spec=2 A=30100 first_block=2560 rows=1164 q0n=37 q1n=28
+ P0: 53017 9963 118543 5358 355 51281 6760 67394 50015 39314 120578 57201 8406 11364 126530 85673 95431 11850 4985 37205 38820 102154 41362 96498 8619 119787 10971 23403 78613 92716 89802 73616 112214 6598 66396 2820 94823
+ P1: 27839 56839 20431 6439 48073 37323 809 43188 9624 48716 39864 33876 1897 22838 47906 43797 35497 65180 1175 14357 65160 49878 60453 33121 24725 23137 15510 17428
+ TRI fold 1: cols 3000; rank nc on {m_2=0} = 464; fold-1 rows independent on W_1: 2 of 2; folds 0..1 rows on W_1: rank 2 of 4  [1100]
+ TRI fold 2: cols 3000; rank nc on {m_3=0} = 549; fold-2 rows independent on W_2: 2 of 2; folds 0..2 rows on W_2: rank 4 of 6  [111100]
+ TRI fold 3: cols 3000; rank nc on {m_4=0} = 596; fold-3 rows independent on W_3: 2 of 2; folds 0..3 rows on W_3: rank 6 of 8  [11111100]
+ TRI fold 4: cols 3000; rank nc on {m_5=0} = 757; fold-4 rows independent on W_4: 2 of 2; folds 0..4 rows on W_4: rank 8 of 10  [1111111100]
+ TRI fold 5: cols 3000; rank nc on {m_6=0} = 823; fold-5 rows independent on W_5: 2 of 2; folds 0..5 rows on W_5: rank 10 of 12  [111111111100]
+ TRI fold 6: cols 3000; rank nc on {m_7=0} = 861; fold-6 rows independent on W_6: 2 of 2; folds 0..6 rows on W_6: rank 12 of 14  [11111111111100]

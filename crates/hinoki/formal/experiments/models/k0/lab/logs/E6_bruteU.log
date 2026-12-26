@@ -1,0 +1,343 @@
+RUN tag=hg_all_0 seed=8 ov=hg*=0 A=30100 rows=1252(view 1164) full=1
+ P0: 71199 48797 109968 60164 120678 104201 4059 18154 5775 121220 22163 6463 16507 98296 5278 99044 118249 1262 3900 19296 18842 86287 10453 106857 70707 101554 82290 34714 7031 31057 35984 43735 120615 81976 113316 29393 83146
+ P1: 39903 56439 24094 24666 9902 35048 31167 14341 49968 45771 31215 55027 7491 19144 60307 58397 18549 61055 54964 19747 21869 6676 9934 57311 44505 31971 15540 48186
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=11 kappa0=2 asc=00111111111110 desc=00101111111111 pair=0222222 rank_without_fold(a=0)=lkkkkkk rank_c0s=6 rank_c1s=6
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=71198 d_nc=16 rank_coef_mod_nc+x=11 Kx=FAIL d_T0=16
+ PROBE level=0 row=92529 d_nc=16 rank_coef_mod_nc+x=11 Kx=FAIL d_T0=16
+ PROBE level=0 row=116782 d_nc=16 rank_coef_mod_nc+x=11 Kx=FAIL d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=11 Kx=FAIL d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=11 Kx=FAIL d_T0=7
+ PROBE level=1 row=8899 d_nc=7 rank_coef_mod_nc+x=11 Kx=FAIL d_T0=7
+ PROBE level=1 row=52769 d_nc=7 rank_coef_mod_nc+x=11 Kx=FAIL d_T0=7
+ PROBE level=1 row=56422 d_nc=7 rank_coef_mod_nc+x=11 Kx=FAIL d_T0=7
+ VERIFY main: 45 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 700 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=3 rank_coef_folds>f=0 verify: 612 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 563 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 400 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 332 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 292 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=hg_all_0 seed=8 ov=hg*=0 Dok=1 full=1 verify=ok tri=0022222 cum=aadfhjl hi=0000000
+RUN tag=low_both_s2005 seed=2005 ov=- A=30100 rows=1308(view 1164) full=1
+ P0: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36
+ P1: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1076 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=37 d_nc=15 rank_coef_mod_nc+x=13 Kx=ok d_T0=15
+ PROBE level=0 row=39 d_nc=15 rank_coef_mod_nc+x=13 Kx=ok d_T0=15
+ PROBE level=0 row=40 d_nc=15 rank_coef_mod_nc+x=13 Kx=ok d_T0=15
+ PROBE level=0 row=224 d_nc=15 rank_coef_mod_nc+x=13 Kx=ok d_T0=15
+ PROBE level=0 row=56415 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=4067 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=28 d_nc=0 rank_coef_mod_nc+x=13 Kx=ok d_T0=0
+ PROBE level=1 row=29 d_nc=0 rank_coef_mod_nc+x=13 Kx=ok d_T0=0
+ PROBE level=1 row=31 d_nc=0 rank_coef_mod_nc+x=13 Kx=ok d_T0=0
+ PROBE level=1 row=32 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=28209 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=21963 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 106 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=720 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 435 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=786 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 367 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=824 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 327 relations, 0 failed
+ D: 67 slice vectors (incl. 6 probes); rank on prefix a<96 = 67; rank on all nonzero words = 67  => Theorem-F column set exact
+RES tag=low_both_s2005 seed=2005 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=rnd1001 seed=1001 ov=- A=30100 rows=1252(view 1164) full=1
+ P0: 41587 71989 48713 3955 11051 99233 15930 87848 227 76178 73904 40670 37553 73226 57345 124483 7207 87402 106439 21585 46185 95792 130814 15865 95991 81010 21749 39138 47580 48245 21460 44920 40604 67042 49386 11429 53473
+ P1: 28485 31598 10765 35311 62210 7337 65082 23097 55756 33213 53758 1670 52370 51049 25361 9698 1115 56603 30541 53340 28662 42942 38911 62289 57514 17355 9543 41123
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=41586 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=49782 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=60125 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=5198 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=18784 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=65377 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=rnd1001 seed=1001 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=rnd1002 seed=1002 ov=- A=30100 rows=1252(view 1164) full=1
+ P0: 97698 8924 28831 29010 114628 23213 128403 13251 9671 52898 121833 1405 17459 43345 43901 11085 129700 14725 91605 127861 97352 85380 94592 6983 13441 82703 122147 130828 29676 19240 24596 128564 35356 125039 5667 29123 35185
+ P1: 14422 62681 1606 52354 31871 401 29974 36083 37384 25485 757 63423 49663 35357 53801 54081 24612 32494 21389 14810 14451 31669 29234 6344 42808 35500 57184 63399
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=97699 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=54133 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=5247 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=12212 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=30032 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=27183 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=rnd1002 seed=1002 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=rnd1003 seed=1003 ov=- A=30100 rows=1252(view 1164) full=1
+ P0: 130055 85224 115463 24273 18267 41176 123162 41389 46244 75101 91170 40425 49347 120738 9010 61694 115482 105882 52987 58042 67556 125185 111283 85877 64861 52200 79003 94146 54598 53385 37703 49040 37265 38424 7875 32284 2624
+ P1: 25846 4192 58844 9919 55427 22486 48257 13457 16185 24497 44463 56496 13964 16908 12430 25358 31459 31704 12939 20245 11537 19383 47052 31946 27292 51227 30483 22529
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=130054 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=93267 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=95533 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=16256 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=57282 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=3840 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=rnd1003 seed=1003 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=rnd1004 seed=1004 ov=- A=30100 rows=1252(view 1164) full=1
+ P0: 51291 9335 61405 6921 8801 77330 97428 75670 55187 18810 118021 52201 81480 63201 98590 395 70996 28392 21623 74992 63344 44881 130250 40886 95914 7116 12021 98427 85968 41142 110902 76908 15519 13629 93116 13839 93836
+ P1: 9339 9196 27048 63999 44784 24273 40935 4161 48284 59470 57512 50203 12412 24143 59299 52859 19310 59682 17052 9790 58268 2258 17229 5915 38505 16426 24125 8263
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=51290 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=90491 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=59181 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=6411 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=14512 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=36763 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=rnd1004 seed=1004 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=rnd1005 seed=1005 ov=- A=30100 rows=1252(view 1164) full=1
+ P0: 36449 118942 124479 5958 68707 34513 105274 116994 91697 28428 103603 113476 131005 20451 26791 55367 23964 123787 8871 93103 109966 2478 53716 80201 39938 111277 99767 77650 91817 126439 4174 75079 85966 32708 35894 344 91963
+ P1: 40899 1839 12109 34765 16376 43565 20726 59722 16577 37335 3677 30418 3735 3964 9242 2721 23609 5063 48326 8067 51942 58054 24408 56549 40439 11383 27150 11393
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=36448 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=119503 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=97410 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=4556 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=16953 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=11523 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=rnd1005 seed=1005 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=rnd1006 seed=1006 ov=- A=30100 rows=1252(view 1164) full=1
+ P0: 49177 74089 28090 76756 47388 39104 81213 126826 88388 5544 109950 118152 10924 23861 34915 96546 57404 45251 55922 108971 82700 94712 71767 65099 59547 16185 106889 37832 105571 275 60566 77562 85526 127825 84517 121292 6249
+ P1: 62864 6412 9135 47505 62395 15546 19162 13934 511 8952 14799 7680 48970 31900 37786 23978 20868 33782 52156 7746 53164 21849 16725 44426 44648 42854 1834 19596
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=49176 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=112500 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=123897 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=6147 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=49497 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=14527 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=rnd1006 seed=1006 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=rnd1007 seed=1007 ov=- A=30100 rows=1252(view 1164) full=1
+ P0: 86875 27926 65855 102889 14841 77402 118879 79596 21290 42244 42892 5067 127411 7878 31400 90277 30847 86070 94732 75255 18825 40922 38375 3855 105828 41267 75442 100548 4829 74725 75581 26769 70189 123534 98474 79116 101816
+ P1: 33103 46956 40088 33706 41202 55941 41500 57074 55303 50395 29371 12484 13392 26940 12965 17144 38801 36831 35341 44508 14334 16209 63109 46756 31834 42897 14955 33473
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=86874 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=121699 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=2167 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=10859 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=4347 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=56459 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=rnd1007 seed=1007 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=rnd1008 seed=1008 ov=- A=30100 rows=1252(view 1164) full=1
+ P0: 72409 49303 9680 25144 122063 28168 24147 111881 119930 125958 119353 2559 55587 68971 46813 59031 1793 105733 78170 45529 52495 20873 115972 16686 100943 91038 121298 103014 35180 113976 72629 89792 29706 52136 33459 37440 62999
+ P1: 34163 54082 30813 10472 7737 47907 23763 46987 41130 42958 13239 22591 41513 63967 51719 48687 1747 2114 9841 4947 31578 60922 63336 27917 47433 45796 50123 1221
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=72408 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=79191 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=30666 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=9051 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=65316 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=39749 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=rnd1008 seed=1008 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=rnd1009 seed=1009 ov=- A=30100 rows=1252(view 1164) full=1
+ P0: 78657 57214 1302 130422 20537 117236 115060 13511 20357 39885 73008 13819 75843 16928 28915 76942 6504 62799 67659 119740 38008 111729 29164 40975 106793 58728 113313 16614 104740 42318 22021 106757 94657 51730 48980 55013 75129
+ P1: 11997 63442 54774 34111 31165 53200 47393 32888 27993 18746 62767 62485 62259 51591 39619 42557 64506 8863 55861 41822 36688 29573 65497 34181 5455 44109 64037 55815
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=78656 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=8105 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=15137 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=9832 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=8693 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=19410 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=rnd1009 seed=1009 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=rnd1010 seed=1010 ov=- A=30100 rows=1252(view 1164) full=1
+ P0: 64668 19759 118995 71018 98194 114587 6388 47299 11775 88497 33715 27524 102842 95274 121455 68146 114545 88823 115705 65432 104141 85549 15838 75528 85919 21210 67051 26121 62344 14901 13501 32954 4944 52635 8399 88143 63779
+ P1: 307 58998 2437 7391 47022 34461 21405 14356 59257 32127 24736 41635 50859 53208 46420 53764 49993 13557 2322 5080 43026 12200 37698 33171 45387 4456 30987 49025
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=64669 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=125921 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=29063 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=8083 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=39747 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=293 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=rnd1010 seed=1010 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=shell2_sat_s2025 seed=2025 ov=- A=30100 rows=1292(view 1164) full=1
+ P0: 32 33 34 35 36 37 38 40 41 42 43 44 45 46 111321 104347 75705 117646 78820 125364 26935 16291 88739 129408 11071 120906 3013 82589 93579 35833 20189 31 7085 81894 44845 67599 120544
+ P1: 4 5 44454 33076 44340 20047 503 31403 53541 49602 34274 16771 65443 65172 3186 34942 60570 28436 39498 60056 13374 13217 48429 26507 22398 33757 13807 10352
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (14 nonzero coefficients)
+ PROBE level=0 row=39 d_nc=15 rank_coef_mod_nc+x=13 Kx=ok d_T0=15
+ PROBE level=0 row=47 d_nc=15 rank_coef_mod_nc+x=13 Kx=ok d_T0=15
+ PROBE level=0 row=48 d_nc=15 rank_coef_mod_nc+x=13 Kx=ok d_T0=15
+ PROBE level=0 row=75622 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=91457 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=6 d_nc=0 rank_coef_mod_nc+x=13 Kx=ok d_T0=0
+ PROBE level=1 row=7 d_nc=0 rank_coef_mod_nc+x=13 Kx=ok d_T0=0
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1548 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=43774 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 61 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=751 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 404 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=821 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 332 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 66 slice vectors (incl. 5 probes); rank on prefix a<96 = 66; rank on all nonzero words = 66  => Theorem-F column set exact
+RES tag=shell2_sat_s2025 seed=2025 ov=- Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000
+RUN tag=xall_1_s3015 seed=3015 ov=x*=1 A=30100 rows=1252(view 1164) full=1
+ P0: 67197 8098 6267 50313 123960 102541 2784 33223 70326 61135 83234 54945 101060 77480 63982 70848 81790 23163 86841 7005 37045 104984 75265 33259 126278 22842 101331 125018 8008 81824 113924 66111 17536 92684 128097 68599 49900
+ P1: 11624 4029 24053 35382 63863 52306 11050 41303 60778 60082 34480 59531 31924 49202 63711 44782 811 26360 61662 56792 30348 45289 4227 17941 19486 15030 52682 61948
+ BRUTE: column set = all 32256 U coordinates (no Theorem-F reduction)
+ MAIN cols=32256 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111101 desc=01111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=6 rank_c1s=7
+ CLAIMREL: predicted relation sum_f prod(fg,x)(c0_f + x_f(x_f+1) c1_f) = 0 mod nc: holds (7 nonzero coefficients)
+ PROBE level=0 row=67196 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=78370 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=0 row=22452 d_nc=16 rank_coef_mod_nc+x=13 Kx=ok d_T0=16
+ PROBE level=1 row=0 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=1 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=8399 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=19135 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ PROBE level=1 row=7319 d_nc=7 rank_coef_mod_nc+x=13 Kx=ok d_T0=7
+ VERIFY main: 43 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=16128 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=24192 rank_nc_on_ker=464 rank_coef_f=2 rank_coef_folds<=f=2 rank_coef_folds>f=0 verify: 698 relations, 0 failed
+ TRI f=2 cols=28224 rank_nc_on_ker=549 rank_coef_f=2 rank_coef_folds<=f=5 rank_coef_folds>f=0 verify: 610 relations, 0 failed
+ TRI f=3 cols=30240 rank_nc_on_ker=596 rank_coef_f=2 rank_coef_folds<=f=7 rank_coef_folds>f=0 verify: 561 relations, 0 failed
+ TRI f=4 cols=31248 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=31752 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=32004 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 64 slice vectors (incl. 3 probes); rank on prefix a<96 = 64; rank on all nonzero words = 64  => Theorem-F column set exact
+RES tag=xall_1_s3015 seed=3015 ov=x*=1 Dok=1 full=1 verify=ok tri=0222222 cum=acfhjln hi=0000000

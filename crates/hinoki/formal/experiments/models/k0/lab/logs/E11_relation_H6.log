@@ -1,0 +1,64 @@
+COND tag=h6_1 C1(hg zero)=0 C2(hz1 in {hz0,1/hz0})=0 C3(dz0.s=hz_t^2)=0 C4(fg5=0)=0 C5(dg0..4=qg=lg=0)=0 any=0
+RUN tag=h6_1 seed=8037 ov=fg6=0 A=30100 rows=1164(view 1164) full=0
+ P0: 96747 61893 39995 114082 21778 51255 40571 80473 40630 68321 76252 27449 74536 94598 78728 3210 85320 127457 77447 104420 57929 7348 96051 111770 106172 52075 111655 127698 55506 59825 48250 35159 26173 79818 63422 58032 103540
+ P1: 19422 33979 14800 52692 49592 62397 57842 13852 59761 54 57142 6085 58923 33628 41963 35299 15977 38981 42864 11096 20388 52365 18154 50611 47246 54807 24587 22857
+ MAIN cols=3456 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL(H6): H_6 = 0 mod nc with the coefficients of section 3.1: holds (14 nonzero coefficients)
+ D: 61 slice vectors (incl. 0 probes); rank on prefix a<96 = 61; rank on all nonzero words = 61  => Theorem-F column set exact
+RES tag=h6_1 seed=8037 ov=fg6=0 Dok=1 full=0 verify=- tri= cum= hi=
+COND tag=h6_2 C1(hg zero)=1 C2(hz1 in {hz0,1/hz0})=0 C3(dz0.s=hz_t^2)=0 C4(fg5=0)=1 C5(dg0..4=qg=lg=0)=1 any=1
+RUN tag=h6_2 seed=3115 ov=allg=0 A=30100 rows=1164(view 1164) full=0
+ P0: 38752 18608 122902 74072 126824 74653 71261 114449 81075 71732 103951 118804 14906 92749 126553 57074 81500 108546 35681 66800 122811 122492 110065 1730 128959 126333 45359 31470 91376 33009 62654 92860 76524 74069 8011 10998 104551
+ P1: 10696 64856 23167 59206 43475 3247 48360 50180 4001 20545 13127 37668 18487 26206 22056 14527 42807 62197 43025 9591 28177 47627 47421 38815 31895 11812 35915 4982
+ MAIN cols=3456 rank_nc=1113 (of 1150) rank_coef_mod_nc=0 kappa0=13 asc=00000000000000 desc=00000000000000 pair=0000000 rank_without_fold(a=0)=aaaaaaa rank_c0s=0 rank_c1s=0
+ CLAIMREL(H6): H_6 = 0 mod nc with the coefficients of section 3.1: holds (2 nonzero coefficients)
+ D: 61 slice vectors (incl. 0 probes); rank on prefix a<96 = 61; rank on all nonzero words = 61  => Theorem-F column set exact
+RES tag=h6_2 seed=3115 ov=allg=0 Dok=1 full=0 verify=- tri= cum= hi=
+COND tag=h6_3 C1(hg zero)=0 C2(hz1 in {hz0,1/hz0})=0 C3(dz0.s=hz_t^2)=0 C4(fg5=0)=0 C5(dg0..4=qg=lg=0)=0 any=0
+RUN tag=h6_3 seed=1001 ov=- A=30100 rows=1164(view 1164) full=0
+ P0: 41587 71989 48713 3955 11051 99233 15930 87848 227 76178 73904 40670 37553 73226 57345 124483 7207 87402 106439 21585 46185 95792 130814 15865 95991 81010 21749 39138 47580 48245 21460 44920 40604 67042 49386 11429 53473
+ P1: 28485 31598 10765 35311 62210 7337 65082 23097 55756 33213 53758 1670 52370 51049 25361 9698 1115 56603 30541 53340 28662 42942 38911 62289 57514 17355 9543 41123
+ MAIN cols=3456 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL(H6): H_6 = 0 mod nc with the coefficients of section 3.1: holds (14 nonzero coefficients)
+ D: 61 slice vectors (incl. 0 probes); rank on prefix a<96 = 61; rank on all nonzero words = 61  => Theorem-F column set exact
+RES tag=h6_3 seed=1001 ov=- Dok=1 full=0 verify=- tri= cum= hi=
+COND tag=h6_4 C1(hg zero)=0 C2(hz1 in {hz0,1/hz0})=0 C3(dz0.s=hz_t^2)=0 C4(fg5=0)=0 C5(dg0..4=qg=lg=0)=0 any=0
+RUN tag=h6_4 seed=3015 ov=x*=1 A=30100 rows=1164(view 1164) full=0
+ P0: 67197 8098 6267 50313 123960 102541 2784 33223 70326 61135 83234 54945 101060 77480 63982 70848 81790 23163 86841 7005 37045 104984 75265 33259 126278 22842 101331 125018 8008 81824 113924 66111 17536 92684 128097 68599 49900
+ P1: 11624 4029 24053 35382 63863 52306 11050 41303 60778 60082 34480 59531 31924 49202 63711 44782 811 26360 61662 56792 30348 45289 4227 17941 19486 15030 52682 61948
+ MAIN cols=3456 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111101 desc=01111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=6 rank_c1s=7
+ CLAIMREL(H6): H_6 = 0 mod nc with the coefficients of section 3.1: holds (7 nonzero coefficients)
+ D: 61 slice vectors (incl. 0 probes); rank on prefix a<96 = 61; rank on all nonzero words = 61  => Theorem-F column set exact
+RES tag=h6_4 seed=3015 ov=x*=1 Dok=1 full=0 verify=- tri= cum= hi=
+COND tag=h6_5 C1(hg zero)=0 C2(hz1 in {hz0,1/hz0})=0 C3(dz0.s=hz_t^2)=0 C4(fg5=0)=1 C5(dg0..4=qg=lg=0)=0 any=1
+RUN tag=h6_5 seed=3111 ov=fg*=0 A=30100 rows=1164(view 1164) full=0
+ P0: 27036 110865 49050 130545 60880 112055 94940 52393 44172 55006 88635 14798 68103 91180 23090 19779 68380 99772 59914 73144 104714 99118 79893 61758 81443 65469 26372 77954 83125 20773 10086 111566 68495 87093 118085 13139 82351
+ P1: 9670 47725 62160 64617 22637 34192 27159 28437 57248 25800 54035 38195 48293 60216 3532 52084 24751 5002 57785 5329 57739 46567 41867 49015 49760 56571 60439 53513
+ MAIN cols=3456 rank_nc=1113 (of 1150) rank_coef_mod_nc=12 kappa0=1 asc=11111111111100 desc=11111111111100 pair=2222220 rank_without_fold(a=0)=kkkkkkm rank_c0s=6 rank_c1s=6
+ CLAIMREL(H6): H_6 = 0 mod nc with the coefficients of section 3.1: holds (2 nonzero coefficients)
+ D: 61 slice vectors (incl. 0 probes); rank on prefix a<96 = 61; rank on all nonzero words = 61  => Theorem-F column set exact
+RES tag=h6_5 seed=3111 ov=fg*=0 Dok=1 full=0 verify=- tri= cum= hi=
+COND tag=h6_6 C1(hg zero)=0 C2(hz1 in {hz0,1/hz0})=0 C3(dz0.s=hz_t^2)=0 C4(fg5=0)=0 C5(dg0..4=qg=lg=0)=0 any=0
+RUN tag=h6_6 seed=3089 ov=sw=0 A=30100 rows=1164(view 1164) full=0
+ P0: 97380 1608 114208 67864 64360 50128 11453 68609 6788 111084 118915 102661 69429 91105 99560 45244 59711 126734 52608 99320 79504 129299 30877 128610 130021 122178 242 109305 17659 88200 44719 111157 47221 15761 68805 13226 25015
+ P1: 25325 42548 16330 55215 37060 59561 46398 39995 5945 57162 3897 29365 48075 8619 3708 56799 33802 44488 48428 4911 1112 44882 30490 56688 36358 62838 30407 64596
+ MAIN cols=3456 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=11111111101111 pair=2222222 rank_without_fold(a=0)=llllmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL(H6): H_6 = 0 mod nc with the coefficients of section 3.1: holds (6 nonzero coefficients)
+ D: 61 slice vectors (incl. 0 probes); rank on prefix a<96 = 61; rank on all nonzero words = 61  => Theorem-F column set exact
+RES tag=h6_6 seed=3089 ov=sw=0 Dok=1 full=0 verify=- tri= cum= hi=
+COND tag=h6_7 C1(hg zero)=0 C2(hz1 in {hz0,1/hz0})=0 C3(dz0.s=hz_t^2)=0 C4(fg5=0)=0 C5(dg0..4=qg=lg=0)=0 any=0
+RUN tag=h6_7 seed=2005 ov=- A=30100 rows=1164(view 1164) full=0
+ P0: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36
+ P1: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
+ MAIN cols=3456 rank_nc=1076 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ CLAIMREL(H6): H_6 = 0 mod nc with the coefficients of section 3.1: holds (14 nonzero coefficients)
+ D: 61 slice vectors (incl. 0 probes); rank on prefix a<96 = 61; rank on all nonzero words = 61  => Theorem-F column set exact
+RES tag=h6_7 seed=2005 ov=- Dok=1 full=0 verify=- tri= cum= hi=
+COND tag=h6_8 C1(hg zero)=0 C2(hz1 in {hz0,1/hz0})=1 C3(dz0.s=hz_t^2)=1 C4(fg5=0)=0 C5(dg0..4=qg=lg=0)=0 any=1
+RUN tag=h6_8 seed=3058 ov=allz=0 A=30100 rows=1164(view 1164) full=0
+ P0: 51501 121488 57819 81635 73534 79895 129345 59238 110966 110896 120122 70084 32686 127441 5330 98450 88880 100234 69558 54095 23530 107581 91857 4656 42477 76931 31937 13915 16414 77500 130789 18411 95388 36762 52033 70407 118946
+ P1: 7334 42076 34651 8547 29534 20974 44303 52873 19039 17908 3311 62730 54189 10319 4871 33512 22705 26670 23932 62960 30249 35772 30483 44157 51471 32658 3861 19831
+ MAIN cols=3456 rank_nc=1047 (of 1150) rank_coef_mod_nc=5 kappa0=8 asc=00000000111110 desc=00000000101111 pair=0000222 rank_without_fold(a=0)=ffffeee rank_c0s=3 rank_c1s=3
+ CLAIMREL(H6): H_6 = 0 mod nc with the coefficients of section 3.1: holds (14 nonzero coefficients)
+ D: 61 slice vectors (incl. 0 probes); rank on prefix a<96 = 38; rank on all nonzero words = 38  => Theorem-F column set exact
+RES tag=h6_8 seed=3058 ov=allz=0 Dok=1 full=0 verify=- tri= cum= hi=

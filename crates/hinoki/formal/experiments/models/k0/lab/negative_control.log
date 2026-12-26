@@ -1,0 +1,11 @@
+ MAIN cols=2616 rank_nc=1113 (of 1150) rank_coef_mod_nc=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 rank_without_fold(a=0)=mmmmmmm rank_c0s=7 rank_c1s=7
+ VERIFY main: 41 relations checked on all 32256 U coordinates, 0 failed
+ TRI f=0 cols=320 rank_nc_on_ker=304 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 860 relations, 0 failed
+ TRI f=1 cols=480 rank_nc_on_ker=464 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 700 relations, 4 failed
+ TRI f=2 cols=560 rank_nc_on_ker=544 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 620 relations, 16 failed
+ TRI f=3 cols=600 rank_nc_on_ker=584 rank_coef_f=0 rank_coef_folds<=f=0 rank_coef_folds>f=0 verify: 580 relations, 27 failed
+ TRI f=4 cols=1608 rank_nc_on_ker=757 rank_coef_f=2 rank_coef_folds<=f=9 rank_coef_folds>f=0 verify: 398 relations, 0 failed
+ TRI f=5 cols=2112 rank_nc_on_ker=823 rank_coef_f=2 rank_coef_folds<=f=11 rank_coef_folds>f=0 verify: 330 relations, 0 failed
+ TRI f=6 cols=2364 rank_nc_on_ker=861 rank_coef_f=2 rank_coef_folds<=f=13 rank_coef_folds>f=0 verify: 290 relations, 0 failed
+ D: 62 slice vectors (incl. 1 probes); rank on prefix a<40 = 40; rank on all nonzero words = 62  => Theorem-F column set NOT JUSTIFIED
+RES tag=rnd seed=1 ov=- Dok=0 full=1 verify=FAIL tri=0000222 cum=aaaajln hi=0000000

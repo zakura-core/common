@@ -1,0 +1,224 @@
+# kr -seed 31 -tri -nofull -cols 4000
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 757 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 823 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 861 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 32 -tri -nofull -cols 4000 -mode hdronly
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 4 of 6 | five rows J_2: 4 of 5
+TRI f=3 cols 4000: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 6 of 8
+TRI f=4 cols 4000: rank nc on V_f 757 | own 2 of 2 | cum(folds<=f) 8 of 10
+TRI f=5 cols 4000: rank nc on V_f 823 | own 2 of 2 | cum(folds<=f) 10 of 12
+TRI f=6 cols 4000: rank nc on V_f 861 | own 2 of 2 | cum(folds<=f) 12 of 14
+# kr -seed 33 -tri -nofull -cols 4000 -mode hdr1deep
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 757 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 823 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 861 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 34 -tri -nofull -cols 4000 -pos0 0-36 -pos1 0-27
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 107 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 115 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 151 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 142 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 239 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 299 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 338 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 35 -tri -nofull -cols 4000 -mode hdronly -pos0 0-36 -pos1 0-27
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 102 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 129 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 141 | own 2 of 2 | cum(folds<=f) 4 of 6 | five rows J_2: 4 of 5
+TRI f=3 cols 4000: rank nc on V_f 163 | own 2 of 2 | cum(folds<=f) 6 of 8
+TRI f=4 cols 4000: rank nc on V_f 244 | own 2 of 2 | cum(folds<=f) 8 of 10
+TRI f=5 cols 4000: rank nc on V_f 305 | own 2 of 2 | cum(folds<=f) 10 of 12
+TRI f=6 cols 4000: rank nc on V_f 311 | own 2 of 2 | cum(folds<=f) 12 of 14
+# kr -seed 36 -tri -nofull -cols 4000 -mode hdr1deep -pos0 0-36 -pos1 0-27
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 94 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 133 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 150 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 147 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 247 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 292 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 305 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 34 -tri -nofull -cols 4000 -pos0 8000-8007,20000-20028 -pos1 1000-1027
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 739 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 814 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 857 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 35 -tri -nofull -cols 4000 -mode hdronly -pos0 8000-8007,20000-20028 -pos1 1000-1027
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 4 of 6 | five rows J_2: 4 of 5
+TRI f=3 cols 4000: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 6 of 8
+TRI f=4 cols 4000: rank nc on V_f 739 | own 2 of 2 | cum(folds<=f) 8 of 10
+TRI f=5 cols 4000: rank nc on V_f 814 | own 2 of 2 | cum(folds<=f) 10 of 12
+TRI f=6 cols 4000: rank nc on V_f 857 | own 2 of 2 | cum(folds<=f) 12 of 14
+# kr -seed 36 -tri -nofull -cols 4000 -mode hdr1deep -pos0 8000-8007,20000-20028 -pos1 1000-1027
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 739 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 814 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 857 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 34 -tri -nofull -cols 4000 -pos0 0-6,16-45 -pos1 0-3,100-123
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 129 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 126 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 160 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 153 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 271 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 334 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 376 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 35 -tri -nofull -cols 4000 -mode hdronly -pos0 0-6,16-45 -pos1 0-3,100-123
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 125 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 141 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 151 | own 2 of 2 | cum(folds<=f) 4 of 6 | five rows J_2: 4 of 5
+TRI f=3 cols 4000: rank nc on V_f 165 | own 2 of 2 | cum(folds<=f) 6 of 8
+TRI f=4 cols 4000: rank nc on V_f 274 | own 2 of 2 | cum(folds<=f) 8 of 10
+TRI f=5 cols 4000: rank nc on V_f 341 | own 2 of 2 | cum(folds<=f) 10 of 12
+TRI f=6 cols 4000: rank nc on V_f 359 | own 2 of 2 | cum(folds<=f) 12 of 14
+# kr -seed 36 -tri -nofull -cols 4000 -mode hdr1deep -pos0 0-6,16-45 -pos1 0-3,100-123
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 113 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 154 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 164 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 157 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 272 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 323 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 357 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 37 -tri -nofull -cols 4000 -mode hdronly -unitrows 1
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 75 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 100 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 95 | own 2 of 2 | cum(folds<=f) 4 of 6 | five rows J_2: 4 of 5
+TRI f=3 cols 4000: rank nc on V_f 115 | own 2 of 2 | cum(folds<=f) 6 of 8
+TRI f=4 cols 4000: rank nc on V_f 249 | own 2 of 2 | cum(folds<=f) 8 of 10
+TRI f=5 cols 4000: rank nc on V_f 301 | own 2 of 2 | cum(folds<=f) 10 of 12
+TRI f=6 cols 4000: rank nc on V_f 344 | own 2 of 2 | cum(folds<=f) 12 of 14
+# kr -seed 38 -tri -nofull -cols 4000 -mode hdr1deep -unitrows 1
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 93 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 92 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 103 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 109 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 231 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 300 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 344 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 37 -tri -nofull -cols 4000 -mode hdronly -unitrows 2
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 4 of 6 | five rows J_2: 4 of 5
+TRI f=3 cols 4000: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 6 of 8
+TRI f=4 cols 4000: rank nc on V_f 757 | own 2 of 2 | cum(folds<=f) 8 of 10
+TRI f=5 cols 4000: rank nc on V_f 823 | own 2 of 2 | cum(folds<=f) 10 of 12
+TRI f=6 cols 4000: rank nc on V_f 861 | own 2 of 2 | cum(folds<=f) 12 of 14
+# kr -seed 38 -tri -nofull -cols 4000 -mode hdr1deep -unitrows 2
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 757 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 823 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 861 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 37 -tri -nofull -cols 4000 -mode hdronly -unitrows 3
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 84 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 111 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 101 | own 2 of 2 | cum(folds<=f) 4 of 6 | five rows J_2: 4 of 5
+TRI f=3 cols 4000: rank nc on V_f 112 | own 2 of 2 | cum(folds<=f) 6 of 8
+TRI f=4 cols 4000: rank nc on V_f 243 | own 2 of 2 | cum(folds<=f) 8 of 10
+TRI f=5 cols 4000: rank nc on V_f 298 | own 2 of 2 | cum(folds<=f) 10 of 12
+TRI f=6 cols 4000: rank nc on V_f 345 | own 2 of 2 | cum(folds<=f) 12 of 14
+# kr -seed 38 -tri -nofull -cols 4000 -mode hdr1deep -unitrows 3
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 84 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 105 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 103 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 120 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 244 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 304 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 352 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 37 -tri -nofull -cols 4000 -mode hdronly -unitrows 4
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 16 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 32 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 45 | own 2 of 2 | cum(folds<=f) 4 of 6 | five rows J_2: 4 of 5
+TRI f=3 cols 4000: rank nc on V_f 56 | own 2 of 2 | cum(folds<=f) 6 of 8
+TRI f=4 cols 4000: rank nc on V_f 181 | own 2 of 2 | cum(folds<=f) 8 of 10
+TRI f=5 cols 4000: rank nc on V_f 247 | own 2 of 2 | cum(folds<=f) 10 of 12
+TRI f=6 cols 4000: rank nc on V_f 285 | own 2 of 2 | cum(folds<=f) 12 of 14
+# kr -seed 38 -tri -nofull -cols 4000 -mode hdr1deep -unitrows 4
+rows 1164  nc 1150  q0 37 q1 28
+TRI f=0 cols 4000: rank nc on V_f 16 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 32 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 45 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 56 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 181 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 247 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 285 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 39 -tri -nofull -cols 4000 -mode hdronly -unitrows 2 -q0 145
+rows 2892  nc 2878  q0 145 q1 28
+TRI f=0 cols 4000: rank nc on V_f 1168 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 1760 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 2061 | own 2 of 2 | cum(folds<=f) 4 of 6 | five rows J_2: 4 of 5
+TRI f=3 cols 4000: rank nc on V_f 2216 | own 2 of 2 | cum(folds<=f) 6 of 8
+TRI f=4 cols 4000: rank nc on V_f 2485 | own 2 of 2 | cum(folds<=f) 8 of 10
+TRI f=5 cols 4000: rank nc on V_f 2551 | own 2 of 2 | cum(folds<=f) 10 of 12
+TRI f=6 cols 4000: rank nc on V_f 2589 | own 2 of 2 | cum(folds<=f) 12 of 14
+# kr -seed 40 -tri -nofull -cols 4000 -mode hdr1deep -unitrows 2 -q0 145
+rows 2892  nc 2878  q0 145 q1 28
+TRI f=0 cols 4000: rank nc on V_f 1168 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 1760 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 2061 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 2216 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 2485 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 2551 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 2589 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 41 -tri -nofull -cols 4000 -mode hdronly -q1 136
+rows 2028  nc 2014  q0 37 q1 136
+TRI f=0 cols 4000: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 4 of 6 | five rows J_2: 4 of 5
+TRI f=3 cols 4000: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 6 of 8
+TRI f=4 cols 4000: rank nc on V_f 1189 | own 2 of 2 | cum(folds<=f) 8 of 10
+TRI f=5 cols 4000: rank nc on V_f 1471 | own 2 of 2 | cum(folds<=f) 10 of 12
+TRI f=6 cols 4000: rank nc on V_f 1617 | own 2 of 2 | cum(folds<=f) 12 of 14
+# kr -seed 42 -tri -nofull -cols 4000 -mode hdr1deep -q1 136
+rows 2028  nc 2014  q0 37 q1 136
+TRI f=0 cols 4000: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 4000: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 4000: rank nc on V_f 1189 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 4000: rank nc on V_f 1471 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 4000: rank nc on V_f 1617 | own 2 of 2 | cum(folds<=f) 13 of 14
+# kr -seed 43 -tri -nofull -cols 4000 -mode hdronly -q1 216
+rows 2668  nc 2654  q0 37 q1 216
+TRI f=0 cols 4000: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 4000: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 4000: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 4 of 6 | five rows J_2: 4 of 5
+TRI f=3 cols 4000: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 6 of 8
+TRI f=4 cols 4000: rank nc on V_f 1495 | own 0 of 2 | cum(folds<=f) 6 of 10
+(seed 44 line of bat2.sh was not run: 1937 opened rows exceed the model's row table; seed 43 stopped after f=4)

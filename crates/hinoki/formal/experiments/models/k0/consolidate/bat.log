@@ -1,0 +1,26 @@
+# kr -seed 901 -src
+rows 1203  nc 1150  q0 37 q1 28
+FULL cols 32256: rank nc 1113 | identity rows indep mod nc 0 of 26 (expect 0) | chosen O_s mod nc 13 of 13 | coef mod (nc+O) 11 | pattern 00000000000000000000000000 1111111111111 00111111111110 
+FULL cols 32256: rank nc 1113 | coef mod nc 13 of 14 | pattern 11111111111110 
+# kr -seed 902 -src -pos0 131035-131071 -pos1 65508-65535
+rows 1203  nc 1150  q0 37 q1 28
+FULL cols 32256: rank nc 1109 | identity rows indep mod nc 0 of 26 (expect 0) | chosen O_s mod nc 13 of 13 | coef mod (nc+O) 11 | pattern 00000000000000000000000000 1111111111111 00111111111110 
+FULL cols 32256: rank nc 1109 | coef mod nc 13 of 14 | pattern 11111111111110 
+# kr -seed 903 -src -pos0 0-15,65536-65556 -pos1 0-13,32768-32781
+rows 1203  nc 1150  q0 37 q1 28
+FULL cols 32256: rank nc 1095 | identity rows indep mod nc 0 of 26 (expect 0) | chosen O_s mod nc 13 of 13 | coef mod (nc+O) 11 | pattern 00000000000000000000000000 1111111111111 00111111111110 
+FULL cols 32256: rank nc 1095 | coef mod nc 13 of 14 | pattern 11111111111110 
+# kr -seed 904 -src -pos0 5,13,21,29,37,45,53,61,69,77,85,93,101,109,117,125,133,141,149,157,165,173,181,189,197,205,213,221,229,237,245,253,261,269,277,285,293 -pos1 0-27
+rows 1203  nc 1150  q0 37 q1 28
+FULL cols 32256: rank nc 1081 | identity rows indep mod nc 0 of 26 (expect 0) | chosen O_s mod nc 13 of 13 | coef mod (nc+O) 11 | pattern 00000000000000000000000000 1111111111111 00111111111110 
+FULL cols 32256: rank nc 1081 | coef mod nc 13 of 14 | pattern 11111111111110 
+# kr -seed 905 -mode ce2
+rows 1164  nc 1150  q0 37 q1 28
+FULL cols 32256: rank nc 1113 | coef mod nc 12 of 14 | pattern 10111111111110 
+# kr -seed 906 -mode c3
+rows 1164  nc 1150  q0 37 q1 28
+FULL cols 32256: rank nc 1112 | coef mod nc 12 of 14 | pattern 10111111111110 
+
+real	2m34.147s
+user	10m1.410s
+sys	0m2.436s

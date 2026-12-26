@@ -1,0 +1,7 @@
+alt: A 7140 B 109327 C 39 D2 15 D3 18 PJ 61 total 116600 log2 Pr <= -111.16879173702478
+tri: log2 Pr < -106.64094003448129 ; with x0 != 0 conditioning -106.64094003448129
+tri K_x union over 2^16 level-1 rows: -90.64085421934901
+lower bound log2: -123.91253715874966
+level-0: K0 -111.17  t>=15 -127.44  E_D -99.90  R -99.40  total -98.628
+level-0 with the tri bound instead: -98.6228705063534
+share of inherited terms: 0.9998321246039449

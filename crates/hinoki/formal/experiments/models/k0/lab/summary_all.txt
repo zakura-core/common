@@ -1,0 +1,92 @@
+runs parsed: 695
+| experiment | runs | kappa0 = 0 | kappa0 > 0 | kappa0 < 0 | tri patterns | probes L0 / L1 | K_x drops L0 / L1 | verify ok | D prefix ok |
+|---|---|---|---|---|---|---|---|---|---|
+| E10_control_small_data | 2 | 2 | 0 | 0 | {'0222022': 1, '0222222': 1} | 6 / 18 | 0 / 9 | 2 | 2 |
+| E1_random | 220 | 220 | 0 | 0 | {'0222222': 220} | 659 / 1100 | 0 / 0 | 220 | 220 |
+| E2_positions | 69 | 69 | 0 | 0 | {'0222222': 69} | 298 / 403 | 0 / 0 | 69 | 69 |
+| E3_challenges | 118 | 103 | 15 | 0 | {'0000000': 3, '0122222': 5, '0222222': 89, '0020122': 1, '0000022': 1, '0022222': 4, '0202222': 1, '0220222': 1, '0222022': 2, '0222202': 1, '0222220': 1, '0212222': 1, '0221222': 1, '0222122': 1, '0222212': 1, '0222221': 1, '0121212': 1, '0111222': 1, '0222111': 1, '0111111': 1} | 355 / 591 | 0 / 0 | 118 | 118 |
+| E4_combined | 16 | 15 | 1 | 0 | {'0222222': 13, '0222111': 1, '0122222': 1, '0121212': 1} | 44 / 60 | 0 / 0 | 16 | 16 |
+| E5_probes | 10 | 10 | 0 | 0 | {'0222222': 10} | 100 / 164 | 0 / 0 | 10 | 10 |
+| E6_bruteU | 14 | 13 | 1 | 0 | {'0022222': 1, '0222222': 13} | 47 / 72 | 0 / 0 | 14 | 14 |
+| E7_dense_low | 30 | 30 | 0 | 0 | {'0222222': 30} | 244 / 248 | 0 / 0 | 30 | 30 |
+| E8_characterise | 58 | 35 | 23 | 0 | {'0010022': 1, '0020122': 1, '0022222': 1, '0222222': 39, '0222202': 2, '0122222': 7, '0111122': 1, '0000022': 1, '0222220': 2, '0222200': 1, '0012222': 1, '0222022': 1} | 174 / 290 | 0 / 0 | 58 | 58 |
+| E9_special_x_positions | 158 | 158 | 0 | 0 | {'0222222': 143, '0111111': 15} | 632 / 890 | 0 / 0 | 158 | 158 |
+
+runs with kappa0 != 0 or tri != 0222222 or K_x drop or rank_nc != 1113:
+ E10_control_small_data A3072_s31 ov=- rank_nc=901 rkC=13 kappa0=0 asc=11111111111110 desc=10111111111111 pair=2222222 tri=0222022 cum=acfhhln hi=0000000 kx0drop=[] kx1drop=[('0', '7', '12', '6'), ('1', '7', '12', '6'), ('8474', '7', '12', '6'), ('37598', '7', '12', '6'), ('31411', '7', '12', '6'), ('65529', '7', '12', '6'), ('40710', '7', '12', '6'), ('20205', '7', '12', '6'), ('14840', '7', '12', '6')] verify=ok Dok=1
+ E3_challenges allg_0_s3115 ov=allg=0 rank_nc=1113 rkC=0 kappa0=13 asc=00000000000000 desc=00000000000000 pair=0000000 tri=0000000 cum=aaaaaaa hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges allz_equal_s3030 ov=allz=@dz0.0 rank_nc=1054 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abdgikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges allz_sub2_s3052 ov=allz=sub2 rank_nc=1065 rkC=8 kappa0=5 asc=00101010111110 desc=00001100111111 pair=0121222 tri=0020122 cum=aaccdgi hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges allz_zero_s3058 ov=allz=0 rank_nc=1047 rkC=5 kappa0=8 asc=00000000111110 desc=00000000101111 pair=0000222 tri=0000022 cum=aaaaadf hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges deep_f0_sq_hdr_both_s3072 ov=dz0.0=^hz0,dz0.1=^hz1 rank_nc=1111 rkC=11 kappa0=2 asc=00111111111110 desc=00101111111111 pair=0222222 tri=0022222 cum=aadfhjl hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges deep_f0_sq_hdr_s3071 ov=dz0.0=^hz0 rank_nc=1112 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges dg_qg_lg_0_s3117 ov=dg*=0,qg*=0,lg*=0 rank_nc=1113 rkC=12 kappa0=1 asc=11111111111100 desc=00111111111111 pair=2222222 tri=0222222 cum=acegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges fg0_0_s3095 ov=fg0=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11101111111111 pair=2222222 tri=0022222 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges fg1_0_s3096 ov=fg1=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11111011111111 pair=2222222 tri=0202222 cum=acehjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges fg2_0_s3097 ov=fg2=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11111110111111 pair=2222222 tri=0220222 cum=acfgjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges fg3_0_s3098 ov=fg3=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11111111101111 pair=2222222 tri=0222022 cum=acfhiln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges fg4_0_s3099 ov=fg4=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11111111111011 pair=2222222 tri=0222202 cum=acfhjkn hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges fg5_0_s3100 ov=fg5=0 rank_nc=1113 rkC=12 kappa0=1 asc=11111111111100 desc=11111111111100 pair=2222220 tri=0222220 cum=acfhjlm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges fg_all_0_s3111 ov=fg*=0 rank_nc=1113 rkC=12 kappa0=1 asc=11111111111100 desc=11111111111100 pair=2222220 tri=0000000 cum=acegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges fg_sw_all_0_s3114 ov=fg*=0,sw=0 rank_nc=1113 rkC=12 kappa0=1 asc=11111111111100 desc=11111111111100 pair=2222220 tri=0000000 cum=acegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges hdr_equal_s3073 ov=hz1=@hz0 rank_nc=1112 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges hg0_0_s3087 ov=hg0=0 rank_nc=1113 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges hg_0_fg0_0_s3116 ov=hg*=0,fg0=0 rank_nc=1113 rkC=11 kappa0=2 asc=00111111111110 desc=00101111111111 pair=0222222 tri=0022222 cum=aadfhjl hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges hg_all_0_s3088 ov=hg*=0 rank_nc=1113 rkC=11 kappa0=2 asc=00111111111110 desc=00101111111111 pair=0222222 tri=0022222 cum=aadfhjl hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges only_hg_s3118 ov=dg*=0,qg*=0,lg*=0,fg*=1,sw=1 rank_nc=1113 rkC=12 kappa0=1 asc=11111111111100 desc=00111111111111 pair=2222222 tri=0222222 cum=acegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges sw_0_s3089 ov=sw=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11111111101111 pair=2222222 tri=0222022 cum=acfhiln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges x1_eq_0_s3002 ov=x1=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11011111111111 pair=2222222 tri=0122222 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges x2_eq_0_s3003 ov=x2=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11110111111111 pair=2222222 tri=0212222 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges x3_eq_0_s3004 ov=x3=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11111101111111 pair=2222222 tri=0221222 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges x4_eq_0_s3005 ov=x4=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11111111011111 pair=2222222 tri=0222122 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges x5_eq_0_s3006 ov=x5=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11111111110111 pair=2222222 tri=0222212 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges x6_eq_0_s3007 ov=x6=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0222221 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges x_alt01_s3022 ov=x0=1,x1=0,x2=1,x3=0,x4=1,x5=0,x6=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111110111 pair=2222222 tri=0121212 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges x_lvl0_0_s3018 ov=x0=0,x1=0,x2=0,x3=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11111101111111 pair=2222222 tri=0111222 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges x_lvl1_0_s3019 ov=x4=0,x5=0,x6=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0222111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E3_challenges xall_0_s3016 ov=x*=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E4_combined alias_x_lvl1_0_s4006 ov=x4=0,x5=0,x6=0 rank_nc=1112 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0222111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E4_combined coset_spread5_deep_sub4_s4014 ov=allz=sub4 rank_nc=1097 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E4_combined low_both_xalt_s4016 ov=x0=1,x1=0,x2=1,x3=0,x4=1,x5=0,x6=1 rank_nc=1076 rkC=13 kappa0=0 asc=11111111111101 desc=11111111110111 pair=2222222 tri=0121212 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E6_bruteU hg_all_0 ov=hg*=0 rank_nc=1113 rkC=11 kappa0=2 asc=00111111111110 desc=00101111111111 pair=0222222 tri=0022222 cum=aadfhjl hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise allz_one_s8054 ov=allz=1 rank_nc=1053 rkC=6 kappa0=7 asc=00100000111110 desc=00001000101111 pair=0110222 tri=0010022 cum=aabbbeg hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise allz_sub2_b_s8051 ov=allz=sub2 rank_nc=1065 rkC=8 kappa0=5 asc=00101010111110 desc=00001100111111 pair=0121222 tri=0020122 cum=aaccdgi hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise allz_sub4_b_s8052 ov=allz=sub4 rank_nc=1101 rkC=11 kappa0=2 asc=00111111111110 desc=00101111111111 pair=0222222 tri=0022222 cum=aadfhjl hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise allz_sub4_c_s8053 ov=allz=sub4 rank_nc=1101 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0222222 cum=acegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise dg5_0_fg4_0_s8036 ov=dg5.*=0,fg4=0 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11111111111011 pair=2222222 tri=0222202 cum=acfhjkn hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise dg_but_dg5_qg_lg_s8031 ov=dg*=0,dg5.0=rnd,qg*=0,lg*=0 rank_nc=1113 rkC=12 kappa0=1 asc=11111111111100 desc=00111111111111 pair=2222222 tri=0222222 cum=acegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise dg_qg_lg_0_b_s8025 ov=dg*=0,qg*=0,lg*=0 rank_nc=1113 rkC=12 kappa0=1 asc=11111111111100 desc=00111111111111 pair=2222222 tri=0222222 cum=acegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise dz00_sq_hz0_dz01_sq_hz0_s8016 ov=dz0.0=^hz0,dz0.1=^hz0 rank_nc=1110 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise dz0_all_sq_hz0_s8015 ov=dz0.*=^hz0 rank_nc=1102 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abdgikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise dz_hz_equal_s8055 ov=dz*=@dz0.0,hz*=@dz0.0 rank_nc=1056 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abdgikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise dz_zero_hz0_zero_s8050 ov=dz*=0,hz0=0 rank_nc=1050 rkC=9 kappa0=4 asc=10101010111110 desc=00101010111111 pair=1222222 tri=0111122 cum=abcdehj hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise dz_zero_hz_zero_s8049 ov=dz*=0,hz*=0 rank_nc=1049 rkC=5 kappa0=8 asc=00000000111110 desc=00000000101111 pair=0000222 tri=0000022 cum=aaaaadf hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise fg4_0_dg5_but_one_s8041 ov=fg4=0,dg5.*=0,dg5.0=rnd rank_nc=1113 rkC=13 kappa0=0 asc=11111111111110 desc=11111111111011 pair=2222222 tri=0222202 cum=acfhjkn hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise fg5_0_b_s8038 ov=fg5=0 rank_nc=1113 rkC=12 kappa0=1 asc=11111111111100 desc=11111111111100 pair=2222220 tri=0222220 cum=acfhjlm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise fg5_0_x6_0_s8039 ov=fg5=0,x6=0 rank_nc=1113 rkC=12 kappa0=1 asc=11111111111100 desc=11111111111100 pair=2222220 tri=0222220 cum=acfhjlm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise fg5_fg4_0_s8040 ov=fg5=0,fg4=0 rank_nc=1113 rkC=12 kappa0=1 asc=11111111111100 desc=11111111111100 pair=2222220 tri=0222200 cum=acfhjkm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise hz1_inv_hz0_b_s8002 ov=hz1=/hz0 rank_nc=1113 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0222222 cum=acegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise hz1_inv_hz0_s8001 ov=hz1=/hz0 rank_nc=1113 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0222222 cum=acegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise hz_both_one_s8005 ov=hz*=1 rank_nc=1112 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise hz_both_zero_s8006 ov=hz*=0 rank_nc=1112 rkC=12 kappa0=1 asc=01111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise hz_lz_equal_s8057 ov=hz*=@hz0,lz*=@hz0 rank_nc=1111 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise hz_sub2_b_s8010 ov=hz*=sub2 rank_nc=1113 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0222222 cum=acegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise hz_sub2_s8009 ov=hz*=sub2 rank_nc=1113 rkC=12 kappa0=1 asc=10111111111110 desc=00111111111111 pair=1222222 tri=0222222 cum=acegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise hz_zero_dz0_zero_s8047 ov=hz*=0,dz0.*=0 rank_nc=1101 rkC=10 kappa0=3 asc=00011111111110 desc=00001111111111 pair=0122222 tri=0012222 cum=aabegik hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise hz_zero_lz_zero_s8046 ov=hz*=0,lz*=0 rank_nc=1111 rkC=12 kappa0=1 asc=01111111111110 desc=00111111111111 pair=1222222 tri=0122222 cum=abegikm hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E8_characterise lz_equal_sw0_s8045 ov=lz1=@lz0,sw=0 rank_nc=1112 rkC=13 kappa0=0 asc=11111111111110 desc=11111111101111 pair=2222222 tri=0222022 cum=acfhiln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9001__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9002__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9003__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9004__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9005__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9006__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9007__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9008__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9009__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9010__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9011__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9012__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9013__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9014__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1
+ E9_special_x_positions rnd9015__x0g1 ov=x*=0,x0=1,allg=1 rank_nc=1113 rkC=13 kappa0=0 asc=11111111111101 desc=11111111111101 pair=2222221 tri=0111111 cum=acfhjln hi=0000000 kx0drop=[] kx1drop=[] verify=ok Dok=1

@@ -1,0 +1,15 @@
+# kr -seed 21 -src -cols 6000 -mode xzero
+rows 1203  nc 1150  q0 37 q1 28
+FULL cols 6000: rank nc 951 | identity rows indep mod nc 0 of 26 (expect 0) | chosen O_s mod nc 13 of 13 | coef mod (nc+O) 11 | pattern 00000000000000000000000000 1111111111111 00111111111101 
+FULL cols 6000: rank nc 950 | coef mod nc 13 of 14 | pattern 11111111111101 
+# kr -seed 22 -src -cols 6000 -mode xzero -pos0 0-36 -pos1 0-27
+rows 1203  nc 1150  q0 37 q1 28
+FULL cols 6000: rank nc 344 | identity rows indep mod nc 0 of 26 (expect 0) | chosen O_s mod nc 13 of 13 | coef mod (nc+O) 11 | pattern 00000000000000000000000000 1111111111111 00111111111101 
+FULL cols 6000: rank nc 355 | coef mod nc 13 of 14 | pattern 11111111111101 
+# kr -seed 23 -cols 6000 -q0 38 -q1 29
+rows 1188  nc 1174  q0 38 q1 29
+FULL cols 6000: rank nc 1136 | coef mod nc 13 of 14 | pattern 11111111111110 
+# kr -seed 24 -cols 8000 -pos0 0-15,32-47,64-68 -pos1 0-7,16-23,32-43 -src
+rows 1203  nc 1150  q0 37 q1 28
+FULL cols 8000: rank nc 781 | identity rows indep mod nc 0 of 26 (expect 0) | chosen O_s mod nc 13 of 13 | coef mod (nc+O) 11 | pattern 00000000000000000000000000 1111111111111 00111111111110 
+FULL cols 8000: rank nc 770 | coef mod nc 13 of 14 | pattern 11111111111110 

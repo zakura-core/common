@@ -1,0 +1,10 @@
+# kr -seed 50 -tri
+rows 1164  nc 1150  q0 37 q1 28
+FULL cols 32256: rank nc 1113 | coef mod nc 13 of 14 | pattern 11111111111110 
+TRI f=0 cols 16128: rank nc on V_f 304 | own 0 of 2 | cum(folds<=f) 0 of 2
+TRI f=1 cols 24192: rank nc on V_f 464 | own 2 of 2 | cum(folds<=f) 2 of 4
+TRI f=2 cols 28224: rank nc on V_f 549 | own 2 of 2 | cum(folds<=f) 5 of 6 | five rows J_2: 5 of 5
+TRI f=3 cols 30240: rank nc on V_f 596 | own 2 of 2 | cum(folds<=f) 7 of 8
+TRI f=4 cols 31248: rank nc on V_f 757 | own 2 of 2 | cum(folds<=f) 9 of 10
+TRI f=5 cols 31752: rank nc on V_f 823 | own 2 of 2 | cum(folds<=f) 11 of 12
+TRI f=6 cols 32004: rank nc on V_f 861 | own 2 of 2 | cum(folds<=f) 13 of 14

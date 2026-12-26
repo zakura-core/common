@@ -1,0 +1,8 @@
+# kr -seed 1 -src
+rows 1203  nc 1150  q0 37 q1 28
+FULL cols 32256: rank nc 1113 | identity rows indep mod nc 0 of 26 (expect 0) | chosen O_s mod nc 13 of 13 | coef mod (nc+O) 11 | pattern 00000000000000000000000000 1111111111111 00111111111110 
+FULL cols 32256: rank nc 1113 | coef mod nc 13 of 14 | pattern 11111111111110 
+
+real	0m30.543s
+user	1m59.373s
+sys	0m0.464s
