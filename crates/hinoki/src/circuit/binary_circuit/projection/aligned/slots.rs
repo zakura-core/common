@@ -353,8 +353,9 @@ mod tests {
         let mut stream = Stream(3);
         for side in [1, 2, 4, 8, 16, 32, 64] {
             let low = u64::MAX >> (64 - side);
+            // A draw fits the word of a 32-bit target.
             let rows: Vec<u64> = (0..side)
-                .map(|_| ((stream.next(1 << 32) as u64) << 32 | stream.next(1 << 32) as u64) & low)
+                .map(|_| (0..4).fold(0, |row, _| row << 16 | stream.next(1 << 16) as u64) & low)
                 .collect();
             let mut transposed = rows.clone();
             transpose(&mut transposed);
