@@ -1,4 +1,4 @@
-//! Verify the proof using only the decoded transaction and the recovery key.
+//! Verify the proof using only the decoded transaction and the spending-key JoinSplit verifying key.
 use super::{BundleType, Transaction};
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use alloc::vec::Vec;

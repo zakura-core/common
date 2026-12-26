@@ -128,7 +128,7 @@ impl<const N: usize> SpendingKeyJoinSplitWitness<N> {
     /// The inputs may be worth more or less than the outputs. The difference is the
     /// statement's value balance.
     ///
-    /// Only the 2×2 and 5×5 recovery circuits have keys. Other sizes fail to compile.
+    /// Only the 2×2 and 5×5 Ironwood JoinSplit circuits have keys. Other sizes fail to compile.
     ///
     /// ```compile_fail,E0080
     /// use orchard::{circuit::{ironwood_joinsplit::SpendingKeyJoinSplitWitness, RecoveryAnchor}, keys::SpendingKey};
@@ -264,10 +264,10 @@ impl SpendingKeyJoinSplitProof {
     }
 }
 
-/// The compiled IronwoodJoinSplit recovery statement of `N` inputs and `N` outputs, where
-/// `N` is 2 or 5, shared by provers and verifiers. The spending key of the inputs
-/// authorizes it, unlike the payment of [`BonsaiJoinSplitKey`](super::BonsaiJoinSplitKey), which takes
-/// a signature.
+/// Proving and verifying key for an Ironwood JoinSplit payment authorized by
+/// knowledge of the spending key. There are `N` inputs and `N` outputs, with
+/// `N` equal to 2 or 5. For signature authorization, use
+/// [`BonsaiJoinSplitKey`](super::BonsaiJoinSplitKey).
 ///
 /// Experimental: the statement and its transcript domain are not final, and Hinoki's
 /// complete soundness and zero-knowledge analyses are still open.
