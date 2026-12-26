@@ -13,7 +13,7 @@ use ff::PrimeField;
 use pasta_curves::Fp;
 
 use super::layout::CellAddress;
-use crate::transcript::BufferedHasher;
+use crate::transcript::ChunkedSection;
 
 mod evaluation;
 pub(crate) use evaluation::Bits;
@@ -1031,17 +1031,21 @@ impl BinaryCircuit {
         }
         let temporaries = self.temporary_count();
         if temporaries != 0 {
-            hash.update(b"layered-products-v2");
+            hash.update(b"layered-products-v3");
             hash.update(&(temporaries as u64).to_le_bytes());
-            self.absorb_temporaries(hash);
+            let mut section = ChunkedSection::new(hash);
+            self.absorb_temporaries(&mut section);
+            section.finish();
         }
         let derived = self.derived_count();
         if derived != 0 {
-            hash.update(b"bitz-binary-circuit-v4");
+            hash.update(b"bitz-binary-circuit-v6");
             hash.update(&(derived as u64).to_le_bytes());
-            self.absorb_derived(hash);
+            let mut section = ChunkedSection::new(hash);
+            self.absorb_derived(&mut section);
+            section.finish();
         } else {
-            hash.update(b"bitz-binary-circuit-v3");
+            hash.update(b"bitz-binary-circuit-v5");
         }
         hash.update(&(self.bits as u64).to_le_bytes());
         hash.update(&(self.inputs.len() as u64).to_le_bytes());
@@ -1049,7 +1053,9 @@ impl BinaryCircuit {
             hash.update(&slot.to_le_bytes());
         }
         hash.update(&(self.gate_count() as u64).to_le_bytes());
-        self.absorb_gates(hash);
+        let mut section = ChunkedSection::new(hash);
+        self.absorb_gates(&mut section);
+        section.finish();
         if !self.additions.is_empty() {
             hash.update(b"bitz-word-additions-v1");
             hash.update(&(self.additions.len() as u64).to_le_bytes());
@@ -1071,12 +1077,12 @@ impl BinaryCircuit {
         encode_form(out, tagged, affine.constant(), self.wires(affine));
     }
 
-    // Each section is encoded in blocks on the pool and hashed in order, so
-    // the digest is that of one pass over the same bytes.
+    // Each section is encoded in blocks on the pool and hashed in chunks,
+    // which do not depend on the blocks. See `ChunkedSection`.
     const DIGEST_BLOCK: usize = 4096;
 
     /// Hash the factors of the temporary products.
-    fn absorb_temporaries(&self, hash: &mut BufferedHasher<'_>) {
+    fn absorb_temporaries(&self, hash: &mut ChunkedSection<'_, '_>) {
         #[cfg(feature = "std")]
         if let Some(plan) = &self.projection {
             return plan.absorb_temporaries(hash);
@@ -1089,12 +1095,12 @@ impl BinaryCircuit {
                     self.encode_affine(&mut out, factor);
                 }
             }
-            hash.update_block(&out);
+            hash.update(&[out]);
         }
     }
 
     /// Hash the forms of the derived wires.
-    fn absorb_derived(&self, hash: &mut BufferedHasher<'_>) {
+    fn absorb_derived(&self, hash: &mut ChunkedSection<'_, '_>) {
         #[cfg(feature = "std")]
         if let Some(plan) = &self.projection {
             return plan.absorb_derived(hash);
@@ -1108,14 +1114,12 @@ impl BinaryCircuit {
                 }
                 out
             });
-            for block in blocks {
-                hash.update_block(&block);
-            }
+            hash.update(&blocks);
         }
     }
 
     /// Hash the gates, each with the number of derived wires before it.
-    fn absorb_gates(&self, hash: &mut BufferedHasher<'_>) {
+    fn absorb_gates(&self, hash: &mut ChunkedSection<'_, '_>) {
         #[cfg(feature = "std")]
         if let Some(plan) = &self.projection {
             return plan.absorb_gates(hash);
@@ -1145,9 +1149,7 @@ impl BinaryCircuit {
                 }
                 out
             });
-            for block in blocks {
-                hash.update_block(&block);
-            }
+            hash.update(&blocks);
         }
     }
 

@@ -3,12 +3,12 @@
 use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
 
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
-    CapturedHashes, message_bits,
+    CapturedHash, CapturedHashes, message_bits,
 };
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::keys::FullViewingKey;
-use hinoki::{CellAddress, CircuitLayout, HinokiKey, HinokiProof};
+use hinoki::{CellAddress, CircuitLayout, HinokiKey, HinokiProof, KeygenOptions};
 
 use super::super::{
     gadget::NOTES,
@@ -21,7 +21,7 @@ use super::super::{
 };
 use super::{
     FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, OrchardRecovery, WORDS_REGION,
-    binary::{Cells, compile, witness_input},
+    binary::{Cells, bindings, compile, witness_input},
 };
 
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/orchard-recovery/native-pallas/v1";
@@ -38,6 +38,34 @@ pub(super) struct OrchardRecoveryKey {
 impl OrchardRecoveryKey {
     /// Compile the relation. The circuit needs no witness.
     pub(super) fn from_circuit(circuit: &OrchardRecovery) -> Result<Self, String> {
+        let (cells, hashes) = Self::bound_cells(circuit)?;
+        // Compile the field circuit for these bindings while the binary
+        // circuit is built.
+        let bindings = bindings(&cells, &hashes);
+        let mut input_bits = None;
+        let key = KeygenOptions::default().compile_with(
+            row_log(NOTES, NOTES),
+            circuit,
+            TRANSCRIPT_DOMAIN,
+            // The anchor is the only digest, and what each input reveals is a field element.
+            shape(1, NOTES, 0, BALANCE_ROW + 1),
+            &bindings,
+            || {
+                let binary = compile(&cells, &hashes)?;
+                input_bits = Some(binary.input_count());
+                Ok(binary)
+            },
+            PROFILE,
+        )?;
+        let input_bits = input_bits.expect("the key has this binary circuit");
+        Ok(Self { key, input_bits })
+    }
+
+    /// The cells of each input that the binary relation binds, and the
+    /// hashes that the field circuit delegated.
+    pub(super) fn bound_cells(
+        circuit: &OrchardRecovery,
+    ) -> Result<([Cells; NOTES], Vec<CapturedHash>), String> {
         let config = OrchardRecovery::configure(&mut ConstraintSystem::default());
         let capture = config.shared.input_hashes[0]
             .binary_capture()
@@ -65,18 +93,7 @@ impl OrchardRecoveryKey {
             words: words[index],
             root: roots[index],
         });
-        let binary = compile(&cells, &hashes.finish()?)?;
-        let input_bits = binary.input_count();
-        let key = HinokiKey::from_circuit_with_separated_binary(
-            row_log(NOTES, NOTES),
-            circuit,
-            TRANSCRIPT_DOMAIN,
-            // The anchor is the only digest, and what each input reveals is a field element.
-            shape(1, NOTES, 0, BALANCE_ROW + 1),
-            binary,
-            PROFILE,
-        )?;
-        Ok(Self { key, input_bits })
+        Ok((cells, hashes.finish()?))
     }
 
     pub(super) fn prove(

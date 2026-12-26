@@ -88,6 +88,21 @@ fn spends_orchard_notes_of_both_scopes() {
     assert!(!key.decode_and_verify(&repeated, &proof));
 }
 
+// `from_circuit` compiles the field circuit early for these bindings. If the
+// binary circuit bound others, that work would be done twice.
+#[test]
+fn the_binary_circuit_binds_the_cells_named_in_advance() {
+    let (circuit, _) = fixture(FIXTURE_INPUTS);
+    let (cells, hashes) = OrchardRecoveryKey::bound_cells(&circuit.without_witnesses()).unwrap();
+    let mut expected = super::binary::bindings(&cells, &hashes);
+    let compiled = super::binary::compile(&cells, &hashes).unwrap();
+    let mut bound: alloc::vec::Vec<_> = compiled.bindings().collect();
+    expected.sort_unstable();
+    bound.sort_unstable();
+    assert!(!bound.is_empty());
+    assert_eq!(bound, expected);
+}
+
 #[test]
 fn the_balance_is_the_total_of_the_inputs() {
     let (circuit, mut instance) = fixture(FIXTURE_INPUTS);
