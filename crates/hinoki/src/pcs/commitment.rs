@@ -19,7 +19,43 @@ use crate::{
     target_feature = "neon",
     target_endian = "little"
 ))]
-use crate::transcript::blake2s_neon as neon;
+mod batch {
+    pub(super) use crate::transcript::blake2s_neon::{BATCH_SIZE, hash_padded};
+
+    pub(super) fn enabled() -> bool {
+        true
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "merkle-batches"))]
+mod batch {
+    use blake2s_simd::{PERSONALBYTES, Params, many};
+
+    // Fill all eight AVX2 lanes with independent messages.
+    pub(super) const BATCH_SIZE: usize = 8;
+
+    pub(super) fn enabled() -> bool {
+        many::degree() == BATCH_SIZE
+    }
+
+    pub(super) fn hash_padded<const PADDED: usize>(
+        input: &[[u8; PADDED]; BATCH_SIZE],
+        len: usize,
+        personal: &[u8; PERSONALBYTES],
+        out: &mut [super::Hash; BATCH_SIZE],
+    ) {
+        let mut params = Params::new();
+        params.personal(personal);
+        // The library pads each message. Exclude the staging buffer's padding.
+        let mut jobs = input
+            .each_ref()
+            .map(|bytes| many::HashManyJob::new(&params, &bytes[..len]));
+        many::hash_many(&mut jobs);
+        for (digest, job) in out.iter_mut().zip(jobs) {
+            *digest = *job.to_hash().as_array();
+        }
+    }
+}
 
 pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
 /// Salts and secret seeds retain their original width.
@@ -427,20 +463,23 @@ fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
 }
 
 fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
+    #[cfg(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(target_arch = "x86_64", feature = "merkle-batches")
     ))]
-    if leaves.len() >= neon::BATCH_SIZE {
+    if leaves.len() >= batch::BATCH_SIZE && batch::enabled() {
         match lanes {
             8 => {
-                return hash_salted_leaves_neon::<8, { padded_leaf_bytes(8) }>(
+                return hash_salted_leaves_batched::<8, { padded_leaf_bytes(8) }>(
                     codeword, salts, leaves,
                 );
             }
             16 => {
-                return hash_salted_leaves_neon::<16, { padded_leaf_bytes(16) }>(
+                return hash_salted_leaves_batched::<16, { padded_leaf_bytes(16) }>(
                     codeword, salts, leaves,
                 );
             }
@@ -454,21 +493,27 @@ fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut
         .for_each(|((row, salt), leaf)| *leaf = hash_salted_leaf(row, salt));
 }
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", feature = "merkle-batches")
 ))]
 const fn padded_leaf_bytes(lanes: usize) -> usize {
     (size_of::<Seed>() + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
 }
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", feature = "merkle-batches")
 ))]
-fn hash_salted_leaves_neon<const LANES: usize, const PADDED: usize>(
+fn hash_salted_leaves_batched<const LANES: usize, const PADDED: usize>(
     codeword: &[F],
     salts: &[Seed],
     leaves: &mut [Hash],
@@ -476,15 +521,15 @@ fn hash_salted_leaves_neon<const LANES: usize, const PADDED: usize>(
     let (rows, row_tail) = codeword
         .as_chunks::<LANES>()
         .0
-        .as_chunks::<{ neon::BATCH_SIZE }>();
-    let (salts, salt_tail) = salts.as_chunks::<{ neon::BATCH_SIZE }>();
-    let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ neon::BATCH_SIZE }>();
+        .as_chunks::<{ batch::BATCH_SIZE }>();
+    let (salts, salt_tail) = salts.as_chunks::<{ batch::BATCH_SIZE }>();
+    let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ batch::BATCH_SIZE }>();
     leaves
         .into_par_iter()
         .zip(rows)
         .zip(salts)
         .for_each(|((out, rows), salts)| {
-            let input: [[u8; PADDED]; neon::BATCH_SIZE] = core::array::from_fn(|i| {
+            let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
                 let mut bytes = [0; PADDED];
                 bytes[..size_of::<Seed>()].copy_from_slice(&salts[i]);
                 for (&field, dst) in rows[i]
@@ -495,7 +540,7 @@ fn hash_salted_leaves_neon<const LANES: usize, const PADDED: usize>(
                 }
                 bytes
             });
-            neon::hash_padded(
+            batch::hash_padded(
                 &input,
                 size_of::<Seed>() + LANES * size_of::<F>(),
                 SALTED_LEAF_PERSONAL,
@@ -508,23 +553,26 @@ fn hash_salted_leaves_neon<const LANES: usize, const PADDED: usize>(
 }
 
 fn hash_parents(children: &[Hash]) -> Vec<Hash> {
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
+    #[cfg(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(target_arch = "x86_64", feature = "merkle-batches")
     ))]
-    if children.len() >= 2 * neon::BATCH_SIZE {
+    if children.len() >= 2 * batch::BATCH_SIZE && batch::enabled() {
         use blake2s_simd::BLOCKBYTES;
 
         let mut parents = vec![[0; size_of::<Hash>()]; children.len() / 2];
-        let (parents_batch, parents_tail) = parents.as_chunks_mut::<{ neon::BATCH_SIZE }>();
-        let (children_batch, children_tail) = children.as_chunks::<{ 2 * neon::BATCH_SIZE }>();
+        let (parents_batch, parents_tail) = parents.as_chunks_mut::<{ batch::BATCH_SIZE }>();
+        let (children_batch, children_tail) = children.as_chunks::<{ 2 * batch::BATCH_SIZE }>();
         parents_batch
             .into_par_iter()
             .zip(children_batch)
             .for_each(|(out, children)| {
                 let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
-                neon::hash_padded(blocks.try_into().unwrap(), BLOCKBYTES, NODE_PERSONAL, out);
+                batch::hash_padded(blocks.try_into().unwrap(), BLOCKBYTES, NODE_PERSONAL, out);
             });
         for (parent, pair) in parents_tail
             .iter_mut()
@@ -862,13 +910,8 @@ mod tests {
         );
     }
 
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ))]
     #[test]
-    fn neon_parent_batches_match_individual_hashes() {
+    fn parent_batches_match_individual_hashes() {
         let children: [Hash; 65] =
             core::array::from_fn(|i| core::array::from_fn(|j| (i * 37 + j * 71 + i * j) as u8));
         for n in 0..=children.len() {
@@ -882,13 +925,8 @@ mod tests {
         }
     }
 
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ))]
     #[test]
-    fn neon_salted_leaf_batches_match_individual_hashes() {
+    fn salted_leaf_batches_match_individual_hashes() {
         for lanes in [8, 16] {
             for count in 0..=17 {
                 let codeword: Vec<_> = (0..count * lanes)
@@ -902,6 +940,34 @@ mod tests {
                     .collect();
                 let mut actual = vec![[0; size_of::<Hash>()]; count];
                 hash_salted_leaves(&codeword, &salts, lanes, &mut actual);
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn salted_merkle_levels_match_individual_hashes(
+            lanes in proptest::sample::select(vec![4usize, 8, 16]),
+            rows in proptest::collection::vec(proptest::arbitrary::any::<([u128; 16], Seed)>(), 1..=65)
+        ) {
+            let mut fields = Vec::new();
+            let mut salts = Vec::new();
+            for (row, salt) in rows {
+                fields.extend(row[..lanes].iter().copied().map(F::from_bits));
+                salts.push(salt);
+            }
+            let mut actual = vec![[0; size_of::<Hash>()]; salts.len()];
+            hash_salted_leaves(&fields, &salts, lanes, &mut actual);
+            let mut expected: Vec<_> = fields.chunks_exact(lanes).zip(&salts)
+                .map(|(row, salt)| hash_salted_leaf(row, salt))
+                .collect();
+            assert_eq!(actual, expected);
+            while actual.len() > 1 {
+                actual = hash_parents(&actual);
+                expected = expected.chunks_exact(2)
+                    .map(|pair| hash_node(&pair[0], &pair[1]))
+                    .collect();
                 assert_eq!(actual, expected);
             }
         }

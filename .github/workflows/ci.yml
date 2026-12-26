@@ -1040,6 +1040,11 @@ jobs:
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             rustflags: -C target-feature=+pclmulqdq
+          - name: Merkle batches
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: ""
+            features: --features merkle-batches
           - name: Windows
             os: windows-latest
             target: x86_64-pc-windows-msvc
