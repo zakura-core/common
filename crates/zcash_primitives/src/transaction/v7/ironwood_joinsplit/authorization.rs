@@ -1,16 +1,16 @@
-//! Bind a single recovery statement to the complete v7 effecting data.
+//! Bind a single spending-key JoinSplit statement to the complete v7 effecting data.
 use super::{Effects, Error, Header, Pair, Transaction};
-use crate::transaction::sighash_v7::recovery_digest;
+use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use alloc::{string::String, vec::Vec};
 use orchard::{
-    circuit::{JoinSplitRecoveryKey, JoinSplitRecoveryWitness},
+    circuit::ironwood_joinsplit::{SpendingKeyJoinSplitKey, SpendingKeyJoinSplitWitness},
     keys::OutgoingViewingKey,
     note_encryption::JoinSplitOutput,
 };
 use rand_core::CryptoRng;
 use zcash_protocol::value::Zatoshis;
 
-/// Failure before a recovery transaction is ready to send.
+/// Failure before a Ironwood JoinSplit transaction is ready to send.
 #[derive(Debug)]
 pub enum ProvingError {
     /// The notes do not pay the quoted fee.
@@ -19,7 +19,7 @@ pub enum ProvingError {
     Encryption,
     /// Malformed standalone transaction.
     Format(Error),
-    /// The recovery prover returned an error.
+    /// The Ironwood JoinSplit prover returned an error.
     Proof(String),
 }
 
@@ -27,11 +27,11 @@ impl core::fmt::Display for ProvingError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::FeeMismatch => {
-                f.write_str("the input surplus does not match the quoted recovery fee")
+                f.write_str("the input surplus does not match the quoted JoinSplit fee")
             }
-            Self::Encryption => f.write_str("failed to encrypt an Ironwood recovery output"),
-            Self::Format(error) => write!(f, "invalid recovery transaction: {error:?}"),
-            Self::Proof(error) => write!(f, "recovery proof failed: {error}"),
+            Self::Encryption => f.write_str("failed to encrypt an Ironwood JoinSplit output"),
+            Self::Format(error) => write!(f, "invalid Ironwood JoinSplit transaction: {error:?}"),
+            Self::Proof(error) => write!(f, "Ironwood JoinSplit proof failed: {error}"),
         }
     }
 }
@@ -48,18 +48,18 @@ impl Transaction {
     /// randomness to change a memo or expiry.
     ///
     /// ```compile_fail,E0382
-    /// use orchard::circuit::{JoinSplitRecoveryKey, JoinSplitRecoveryWitness};
-    /// use zcash_primitives::transaction::v7::{Header, recovery::Transaction};
+    /// use orchard::circuit::ironwood_joinsplit::{SpendingKeyJoinSplitKey, SpendingKeyJoinSplitWitness};
+    /// use zcash_primitives::transaction::v7::{Header, ironwood_joinsplit::Transaction};
     /// use zcash_protocol::value::Zatoshis;
-    /// fn retry(key: &JoinSplitRecoveryKey<2>, witness: JoinSplitRecoveryWitness<2>,
+    /// fn retry(key: &SpendingKeyJoinSplitKey<2>, witness: SpendingKeyJoinSplitWitness<2>,
     ///          header: Header, fee: Zatoshis, rng: &mut impl rand_core::CryptoRng) {
     ///     let _ = Transaction::prove(key, witness, header, fee, None, [[0; 512]; 2], rng);
     ///     let _ = Transaction::prove(key, witness, header, fee, None, [[1; 512]; 2], rng);
     /// }
     /// ```
     pub fn prove<const N: usize>(
-        key: &JoinSplitRecoveryKey<N>,
-        witness: JoinSplitRecoveryWitness<N>,
+        key: &SpendingKeyJoinSplitKey<N>,
+        witness: SpendingKeyJoinSplitWitness<N>,
         header: Header,
         fee: Zatoshis,
         ovk: Option<&OutgoingViewingKey>,
@@ -92,7 +92,7 @@ impl Transaction {
         let effects = Effects::new(header, fee, statement.anchor.to_bytes(), &pairs)
             .map_err(ProvingError::Format)?;
         let proof = key
-            .prove(&witness, &recovery_digest(effects.txid()))
+            .prove(&witness, &ironwood_joinsplit_digest(effects.txid()))
             .map_err(ProvingError::Proof)?;
         effects
             .with_proof(proof.into_bytes())
@@ -106,7 +106,7 @@ mod tests {
     use crate::transaction::v7::Envelope;
     use orchard::{
         Note,
-        circuit::{JoinSplitRecoveryInput, LegacyLeaf, RecoveryTree},
+        circuit::{LegacyLeaf, RecoveryTree, ironwood_joinsplit::SpendingKeyJoinSplitInput},
         keys::{Diversifier, FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
         note::{ExtractedNoteCommitment, NoteVersion, RandomSeed, Rho},
         note_encryption::IronwoodDomain,
@@ -134,9 +134,9 @@ mod tests {
         let tree = RecoveryTree::build([leaf]).unwrap();
         let inputs: [_; N] = core::array::from_fn(|index| {
             if index == 0 {
-                JoinSplitRecoveryInput::new(note, tree.path(0, leaf).unwrap())
+                SpendingKeyJoinSplitInput::new(note, tree.path(0, leaf).unwrap())
             } else {
-                JoinSplitRecoveryInput::dummy(&sender, &mut rng)
+                SpendingKeyJoinSplitInput::dummy(&sender, &mut rng)
             }
         });
         let outputs = core::array::from_fn(|i| match i {
@@ -151,8 +151,14 @@ mod tests {
             _ => (sender.address(d, Scope::Internal), NoteValue::from_raw(0)),
         });
         let mut prepare = || {
-            JoinSplitRecoveryWitness::<N>::new(sk, tree.anchor(), inputs.clone(), outputs, &mut rng)
-                .unwrap()
+            SpendingKeyJoinSplitWitness::<N>::new(
+                sk,
+                tree.anchor(),
+                inputs.clone(),
+                outputs,
+                &mut rng,
+            )
+            .unwrap()
         };
         let wrong_fee_witness = prepare();
         let witness = prepare();
@@ -160,7 +166,7 @@ mod tests {
         let memos = core::array::from_fn(|i| [i as u8 + 1; 512]);
         let sender_ovk = sender.to_ovk(Scope::External);
         let ovk = with_ovk.then_some(&sender_ovk);
-        let key = JoinSplitRecoveryKey::<N>::new().unwrap();
+        let key = SpendingKeyJoinSplitKey::<N>::new().unwrap();
         let header = Header {
             consensus_branch_id: 0x3d9f4c21,
             expiry_height: 200,
@@ -183,7 +189,7 @@ mod tests {
         tx.envelope().write(&mut bytes).unwrap();
         let tx = Transaction::parse(Envelope::read(bytes.as_slice()).unwrap()).unwrap();
         assert!(tx.verify(&key));
-        assert!(!tx.verify(&JoinSplitRecoveryKey::<OTHER>::new().unwrap()));
+        assert!(!tx.verify(&SpendingKeyJoinSplitKey::<OTHER>::new().unwrap()));
         for (i, pair) in tx.pairs().enumerate() {
             let output = JoinSplitOutput::from_parts(
                 ExtractedNoteCommitment::from_bytes(&pair.cmx).unwrap(),
@@ -218,7 +224,7 @@ mod tests {
 
     fn assert_rejects_changes<const N: usize>(
         tx: &Transaction,
-        key: &JoinSplitRecoveryKey<N>,
+        key: &SpendingKeyJoinSplitKey<N>,
         header: Header,
         fee: Zatoshis,
     ) {

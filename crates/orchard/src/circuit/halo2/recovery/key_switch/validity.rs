@@ -85,25 +85,33 @@ impl KeySwitchValidityKey {
         let k = const { row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS) };
         let layout =
             Layout::<KEY_SWITCH_INPUTS>::discover(k, &circuit, &config.join_split, Some(&lengths))?;
-        let (binary, recipe) = binary::compile(
-            BinaryCircuitBuilder::new().with_constant_folding(),
-            layout.leaves,
-            layout.roots,
-            &layout.hashes,
-            PRF_WORD_BUDGET,
-            None,
-        )?;
         let primary = primary_len(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS);
         let mut columns = shape_columns(1, primary - ROOT_LIMBS, 0, BALANCE_ROW + 1);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
-        let key = super::keygen_options().compile(
-            k,
-            &circuit,
+        // Compile the field circuit for these bindings while the binary
+        // circuit is built.
+        let bindings = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes, None);
+        let mut recipe = None;
+        let key = super::keygen_options().compile_synthesized(
+            layout.synthesized,
             TRANSCRIPT_DOMAIN,
             InstanceShape::new(columns),
-            binary,
+            &bindings,
+            || {
+                let (binary, made) = binary::compile(
+                    BinaryCircuitBuilder::new().with_constant_folding(),
+                    layout.leaves,
+                    layout.roots,
+                    &layout.hashes,
+                    PRF_WORD_BUDGET,
+                    None,
+                )?;
+                recipe = Some(made);
+                Ok(binary)
+            },
             PROFILE,
         )?;
+        let recipe = recipe.expect("the key has the binary circuit of this recipe");
         Ok(Self { key, recipe })
     }
 
@@ -169,9 +177,9 @@ impl KeySwitchValidityKey {
             && join_splits
                 .iter()
                 .all(|(instance, validity)| self.verify_validity(instance, commitment, validity))
-            && recoveries
-                .iter()
-                .all(|(instance, proof)| orchard_key.verify_spend(instance, commitment, proof))
+            && recoveries.iter().all(|(instance, proof)| {
+                orchard_key.decode_and_verify(&instance.columns(commitment), proof.as_ref())
+            })
     }
 
     /// Returns whether `validity` alone holds, which doesn't authorize the key switch.
@@ -441,7 +449,13 @@ mod tests {
             let witness =
                 OrchardRecoveryWitness::new(fvk, tree.anchor(), &paths, &mut wallet.rng).unwrap();
             let proof = orchard_key.prove(&witness, extra, trapdoor, sighash);
-            (witness.instance(sighash), proof.unwrap())
+            let instance = OrchardRecoveryInstance::from_parts(
+                tree.anchor(),
+                witness.nullifiers(),
+                sighash,
+                witness.value_balance(),
+            );
+            (instance, proof.unwrap())
         };
         let recovery = recover(&extra, &trapdoor, SIGHASH);
         let again = recover(&extra, &trapdoor, SIGHASH);

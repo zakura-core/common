@@ -26,7 +26,7 @@ use super::{
 };
 
 /// The values of the inputs, of which the last has none.
-pub(super) const FIXTURE_INPUTS: [u64; NOTES] = [9, 5, 3, 1, 4, 1, 5, 0];
+pub(super) const FIXTURE_INPUTS: [u64; NOTES] = [9, 5, 3, 1, 4, 1, 5, 2, 6, 0];
 
 /// A statement and what it takes to prove it.
 pub(super) struct Fixture {

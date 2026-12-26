@@ -522,7 +522,7 @@ impl Instance {
 
     /// The instance columns: the limbs of the anchor and then what each input reveals, the
     /// transaction digest, the balance, and the words of `commitment`.
-    fn columns(&self, commitment: &KeyCommitment) -> Vec<Vec<Fp>> {
+    pub(super) fn columns(&self, commitment: &KeyCommitment) -> Vec<Vec<Fp>> {
         let mut primary = self.anchor.limbs().to_vec();
         primary.extend(self.nullifiers.map(|nullifier| nullifier.inner()));
         let mut columns = instance_columns(primary, &self.sighash, &[self.orchard_balance]);

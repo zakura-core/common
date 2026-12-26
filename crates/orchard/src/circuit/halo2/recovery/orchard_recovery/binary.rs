@@ -51,15 +51,15 @@ pub(super) struct Cells {
 
 /// Hash every input, and add every BLAKE2b call that the Pallas relation captured.
 ///
-/// Every addition is a word addition. They cost more bits, for which this circuit has room
-/// in its commitment, and make verification faster.
+/// No addition is a word addition. They cost more bits, and [`NOTES`] inputs would not fit
+/// the commitment with them.
 pub(super) fn compile(
     inputs: &[Cells; NOTES],
     captured: &[CapturedHash],
 ) -> Result<BinaryCircuit, &'static str> {
     let mut circuit = BinaryCircuitBuilder::new()
-        .with_constant_folding()
-        .with_word_additions(usize::MAX, usize::MAX);
+        .with_block_digest()
+        .with_constant_folding();
     for cells in inputs {
         hash_input(&mut circuit, cells)?;
     }
@@ -67,6 +67,26 @@ pub(super) fn compile(
         hash.bind(&mut circuit)?;
     }
     circuit.build()
+}
+
+/// The cells that [`compile`] binds, each with the width of its binding.
+pub(super) fn bindings(
+    inputs: &[Cells; NOTES],
+    captured: &[CapturedHash],
+) -> Vec<(CellAddress, usize)> {
+    let mut bound = Vec::new();
+    for cells in inputs {
+        bound.extend(cells.fields.iter().map(|&cell| (cell, CANONICAL_BITS)));
+        let limb = ROOT_LIMB_BYTES * BYTE_BITS;
+        bound.extend(cells.root.iter().map(|&cell| (cell, limb)));
+        // The value, and then the words of the digests.
+        let widths = [L_VALUE]
+            .into_iter()
+            .chain(core::iter::repeat(u64::BITS as usize));
+        bound.extend(cells.words.iter().copied().zip(widths));
+    }
+    bound.extend(captured.iter().flat_map(CapturedHash::bindings));
+    bound
 }
 
 /// Decrypt the note of one input, and hash what the parent module lists.

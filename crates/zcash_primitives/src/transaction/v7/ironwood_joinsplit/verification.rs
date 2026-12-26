@@ -1,9 +1,12 @@
-//! Verify the proof using only the decoded transaction and the recovery key.
+//! Verify the proof using only the decoded transaction and the spending-key JoinSplit verifying key.
 use super::{BundleType, Transaction};
-use crate::transaction::sighash_v7::recovery_digest;
+use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use alloc::vec::Vec;
 use orchard::{
-    circuit::{JoinSplitRecoveryKey, JoinSplitRecoveryStatement, RecoveryAnchor},
+    circuit::{
+        RecoveryAnchor,
+        ironwood_joinsplit::{SpendingKeyJoinSplitKey, SpendingKeyJoinSplitStatement},
+    },
     note::{ExtractedNoteCommitment, Nullifier},
 };
 
@@ -12,13 +15,17 @@ impl Transaction {
     /// checks network activation, root eligibility, spent nullifiers and fees.
     /// In particular, a proof with only filler inputs does not establish that
     /// its root belongs to the chain or that its fee meets admission policy.
-    pub fn verify<const N: usize>(&self, key: &JoinSplitRecoveryKey<N>) -> bool {
-        self.recovery_statement().is_some_and(|statement| {
-            key.verify_bytes(&statement, &recovery_digest(self.txid()), self.proof())
+    pub fn verify<const N: usize>(&self, key: &SpendingKeyJoinSplitKey<N>) -> bool {
+        self.payment_statement().is_some_and(|statement| {
+            key.verify_bytes(
+                &statement,
+                &ironwood_joinsplit_digest(self.txid()),
+                self.proof(),
+            )
         })
     }
 
-    fn recovery_statement<const N: usize>(&self) -> Option<JoinSplitRecoveryStatement<N>> {
+    fn payment_statement<const N: usize>(&self) -> Option<SpendingKeyJoinSplitStatement<N>> {
         let pairs = self.pairs();
         if pairs.len() != N {
             return None;
@@ -33,7 +40,7 @@ impl Transaction {
                 ExtractedNoteCommitment::from_bytes(&pair.cmx),
             )?);
         }
-        Some(JoinSplitRecoveryStatement {
+        Some(SpendingKeyJoinSplitStatement {
             anchor: RecoveryAnchor::from_bytes(self.anchor()),
             nullifiers: nullifiers.try_into().ok()?,
             commitments: commitments.try_into().ok()?,

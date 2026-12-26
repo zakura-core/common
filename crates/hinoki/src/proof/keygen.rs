@@ -1,16 +1,17 @@
 //! Build the Hinoki key from a Halo 2 circuit and its binary bindings.
 
+use crate::CircuitLayout;
 use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
 use crate::{
-    BinaryCircuit, InstanceShape,
-    circuit::relation::Relation,
+    BinaryCircuit, CellAddress, InstanceShape,
+    circuit::relation::{FieldSide, Relation},
     pcs::{BinaryMasks, Policy, Shape},
 };
 use halo2_proofs::plonk::{
     Circuit, ConstraintSystem,
-    backend::{AdviceSelection, assemble},
+    backend::{AdviceSelection, Assembled, assemble},
 };
 
 use super::{
@@ -53,6 +54,94 @@ impl KeygenOptions {
             Relation::compile_for_key(&data, instance_shape, binary, Some(self), Some(rows))?;
         // The relation replaces the assembled circuit, which is a few hundred
         // megabytes, so free it before the digest and the schedule.
+        drop(data);
+        HinokiKey::from_relation(relation, domain, profile)
+    }
+
+    /// Like [`Self::compile`], but `binary` builds the binary circuit. With
+    /// the `multicore` feature it can run while the field circuit is
+    /// compiled. The key is the same as [`Self::compile`] makes from the
+    /// circuit that `binary` returns.
+    ///
+    /// `bindings` says what [`BinaryCircuit::bindings`] of that circuit will
+    /// be, in any order. Nothing else of the binary circuit affects the
+    /// field side of the key, so it is compiled for these bindings without
+    /// waiting. If `binary` returns a circuit with other bindings, the field
+    /// side is compiled again for those, and only the time is lost.
+    ///
+    /// If `binary` fails, the error is its error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_with<C: Circuit<Fp> + Sync>(
+        self,
+        k: u32,
+        circuit: &C,
+        domain: &'static [u8],
+        instance_shape: InstanceShape,
+        bindings: &[(CellAddress, usize)],
+        binary: impl FnOnce() -> Result<BinaryCircuit, String> + Send,
+        profile: OpeningProfile<'_>,
+    ) -> Result<HinokiKey, String> {
+        let assembled = || {
+            let mut cs = ConstraintSystem::default();
+            let config = C::configure(&mut cs);
+            assemble(k, cs, config, circuit).map_err(debug_error)
+        };
+        self.compile_assembled(assembled, domain, instance_shape, bindings, binary, profile)
+    }
+
+    /// Like [`Self::compile_with`], for a circuit that
+    /// [`CircuitLayout::from_circuit`] has already synthesized.
+    ///
+    /// A caller that looks for the cells its binary circuit binds has run
+    /// the circuit's synthesis to find them. The layout it got holds all
+    /// that a key needs of the circuit, so this does not synthesize it a
+    /// second time. The key is the same as [`Self::compile_with`] makes from
+    /// the circuit and row count that the layout was made from.
+    pub fn compile_synthesized(
+        self,
+        layout: CircuitLayout,
+        domain: &'static [u8],
+        instance_shape: InstanceShape,
+        bindings: &[(CellAddress, usize)],
+        binary: impl FnOnce() -> Result<BinaryCircuit, String> + Send,
+        profile: OpeningProfile<'_>,
+    ) -> Result<HinokiKey, String> {
+        let assembled = || Ok(layout.into_assembled());
+        self.compile_assembled(assembled, domain, instance_shape, bindings, binary, profile)
+    }
+
+    fn compile_assembled(
+        self,
+        assembled: impl FnOnce() -> Result<Assembled<Fp>, String> + Send,
+        domain: &'static [u8],
+        instance_shape: InstanceShape,
+        bindings: &[(CellAddress, usize)],
+        binary: impl FnOnce() -> Result<BinaryCircuit, String> + Send,
+        profile: OpeningProfile<'_>,
+    ) -> Result<HinokiKey, String> {
+        let rows = profile
+            .row_log
+            .and_then(|log| 1usize.checked_shl(log.try_into().ok()?))
+            .ok_or("separated binary layout requires an explicit opening row log")?;
+        let (binary, field) = crate::multicore::join(binary, || {
+            let data = assembled()?;
+            // A failure here is found again below, after the errors that
+            // `compile` reports first.
+            let field =
+                FieldSide::compile(&data, instance_shape.clone(), bindings, Some(self)).ok();
+            Ok::<_, String>((data, field))
+        });
+        let binary = binary?;
+        let (data, field) = field?;
+        let relation = Relation::compile_with_field(
+            &data,
+            instance_shape,
+            binary,
+            Some(self),
+            Some(rows),
+            field,
+        )?;
+        // As in `compile`, free the assembled circuit before the digest.
         drop(data);
         HinokiKey::from_relation(relation, domain, profile)
     }
@@ -213,31 +302,52 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         number(&mut h, slot.bit());
         number(&mut h, slot.width());
     }
-    for equation in &relation.equations {
-        h.update(relation.coefficient(equation.constant).to_repr().as_ref());
-        number(&mut h, equation.linear.len());
-        for (slot, coefficient) in relation.terms(&equation.linear) {
-            h.update(&slot.to_le_bytes())
-                .update(coefficient.to_repr().as_ref());
+    // The equations and products are written on all workers, some at a
+    // time. The hash reads them in order.
+    use crate::circuit::binary_circuit::encode_blocks;
+    let number_to = |out: &mut Vec<u8>, x: usize| out.extend_from_slice(&(x as u64).to_le_bytes());
+    for equations in relation.equations.chunks(1 << 14) {
+        for bytes in encode_blocks(equations, 64, |equations| {
+            let mut out = Vec::new();
+            for equation in equations {
+                out.extend_from_slice(relation.coefficient(equation.constant).to_repr().as_ref());
+                number_to(&mut out, equation.linear.len());
+                for (slot, coefficient) in relation.terms(&equation.linear) {
+                    out.extend_from_slice(&slot.to_le_bytes());
+                    out.extend_from_slice(coefficient.to_repr().as_ref());
+                }
+            }
+            out
+        }) {
+            h.update(&bytes);
         }
     }
     if relation.factored {
         h.update(b"factored Pallas gates v1");
     }
-    for (run, (term, factors)) in relation
-        .product_runs()
-        .flat_map(|run| run.iter().map(move |product| (run.degree, product)))
-    {
-        number(&mut h, term.equation as usize);
-        number(&mut h, run);
-        for form in factors {
-            number(&mut h, form.len());
-            for (slot, coefficient) in relation.terms(&form) {
-                h.update(&slot.to_le_bytes())
-                    .update(coefficient.to_repr().as_ref());
+    let runs: Vec<_> = (relation.product_runs())
+        .flat_map(|run| run.pieces(64))
+        .collect();
+    for runs in runs.chunks(1 << 8) {
+        for bytes in encode_blocks(runs, 1, |run| {
+            let run = run[0];
+            let mut out = Vec::new();
+            for (term, factors) in run.iter() {
+                number_to(&mut out, term.equation as usize);
+                number_to(&mut out, run.degree);
+                for form in factors {
+                    number_to(&mut out, form.len());
+                    for (slot, coefficient) in relation.terms(&form) {
+                        out.extend_from_slice(&slot.to_le_bytes());
+                        out.extend_from_slice(coefficient.to_repr().as_ref());
+                    }
+                }
+                out.extend_from_slice(relation.coefficient(term.coefficient).to_repr().as_ref());
             }
+            out
+        }) {
+            h.update(&bytes);
         }
-        h.update(relation.coefficient(term.coefficient).to_repr().as_ref());
     }
     for &(equation, cell) in &relation.public {
         number(&mut h, equation);

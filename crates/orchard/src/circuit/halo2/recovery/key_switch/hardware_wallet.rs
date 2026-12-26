@@ -38,7 +38,7 @@ pub const KEY_SWITCH_INPUTS: usize = 10;
 pub const KEY_SWITCH_OUTPUTS: usize = 2;
 /// The inputs of each OrchardRecovery proof in a key switch. A wallet with fewer old Orchard
 /// notes fills the rest with zero-value ones, and one with none makes no such proof.
-pub const KEY_SWITCH_ORCHARD_INPUTS: usize = 8;
+pub const KEY_SWITCH_ORCHARD_INPUTS: usize = 10;
 /// The byte length of an Orchard spending key.
 pub(crate) const KEY_BYTES: usize = 32;
 /// The `PRF^expand` domain `D` of the key commitment. Not yet assigned in the

@@ -64,15 +64,41 @@ impl CrossSums {
                             }
                         }
                     }
-                    for (fold, &fold_weight) in folds.iter().enumerate().take(forest.images.len()) {
-                        let scale = row_weight * fold_weight;
-                        let left = left_rows.map(|r| (F::ONE + forest.images.at(fold, r)) * scale);
-                        let right = right_rows.map(|r| F::ONE + forest.images.at(fold, r));
-                        for i in 0..CORNERS {
-                            acc.left[i].add(left[i], left_sums[i]);
-                            acc.right[i].add(scale * right[i], right_sums[i]);
-                            for (j, &r) in right.iter().enumerate() {
-                                acc.cross[i][j].add(left[i], r * intersections[i][j]);
+                    if crate::binary_field::opt_f_enabled() && forest.images.len() == 2 {
+                        let scale0 = row_weight * folds[0];
+                        let scale1 = row_weight * folds[1];
+                        let left0 = left_rows.map(|r| (F::ONE + forest.images.at(0, r)) * scale0);
+                        let right0 = right_rows.map(|r| F::ONE + forest.images.at(0, r));
+                        let left1 = left_rows.map(|r| (F::ONE + forest.images.at(1, r)) * scale1);
+                        let right1 = right_rows.map(|r| F::ONE + forest.images.at(1, r));
+                        crate::binary_field::gkr_cross_sums_2fold(
+                            &mut acc.left,
+                            &mut acc.right,
+                            &mut acc.cross,
+                            &left0,
+                            &right0,
+                            scale0,
+                            &left1,
+                            &right1,
+                            scale1,
+                            &left_sums,
+                            &right_sums,
+                            &intersections,
+                        );
+                    } else {
+                        for (fold, &fold_weight) in
+                            folds.iter().enumerate().take(forest.images.len())
+                        {
+                            let scale = row_weight * fold_weight;
+                            let left =
+                                left_rows.map(|r| (F::ONE + forest.images.at(fold, r)) * scale);
+                            let right = right_rows.map(|r| F::ONE + forest.images.at(fold, r));
+                            for i in 0..CORNERS {
+                                acc.left[i].add(left[i], left_sums[i]);
+                                acc.right[i].add(scale * right[i], right_sums[i]);
+                                for (j, &r) in right.iter().enumerate() {
+                                    acc.cross[i][j].add(left[i], r * intersections[i][j]);
+                                }
                             }
                         }
                     }

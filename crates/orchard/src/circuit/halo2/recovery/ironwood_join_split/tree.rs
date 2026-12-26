@@ -1,4 +1,4 @@
-//! The BLAKE2s-256 tree that the recovery proof opens. A leaf hashes the canonical
+//! The BLAKE2s-256 tree that the JoinSplit proof opens. A leaf hashes the canonical
 //! encoding of a note’s extracted commitment and rho. Each hash binds its layer
 //! and the position of its leftmost leaf in the BLAKE2s salt.
 

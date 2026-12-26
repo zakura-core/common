@@ -2,7 +2,7 @@
 //!
 //! Halo 2 supplies the synthesis traversal, and its BLAKE2b gadget finds the hashes
 //! that it delegated. This module interprets the leaf and root regions according to
-//! the recovery statement, and checks the hashes against the protocol's schedule.
+//! the JoinSplit statement, and checks the hashes against the protocol's schedule.
 
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
@@ -30,6 +30,9 @@ pub(crate) struct Layout<const N: usize> {
     pub(crate) hashes: Vec<CapturedHash>,
     /// The cells of a payment's signature check, which no other statement has.
     pub(super) signature: Vec<CellAddress>,
+    /// The circuit as the synthesis that found these cells left it. A key
+    /// is compiled from it, so that the circuit is synthesized once.
+    pub(crate) synthesized: CircuitLayout,
 }
 
 impl<const N: usize> Layout<N> {
@@ -149,6 +152,7 @@ impl<const N: usize> Layout<N> {
             roots,
             hashes,
             signature,
+            synthesized,
         })
     }
 }

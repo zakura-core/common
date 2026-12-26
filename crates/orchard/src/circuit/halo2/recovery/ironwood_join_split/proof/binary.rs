@@ -70,7 +70,13 @@ pub(crate) fn compile<const N: usize>(
     // Shared parent rounds need binary gates for every addition. Restore the
     // word-addition budget only after all membership paths are complete.
     let mut builder = Builder {
+        // The paths and hashes repeat their rounds, so the key digest holds
+        // each distinct block once.
+        // The captured hashes and the signature repeat a few compressions
+        // many times. Build each distinct one once.
         circuit: circuit
+            .with_block_digest()
+            .with_compression_blocks()
             .require_aligned_projection()
             .with_word_additions(0, 0),
     };
@@ -98,6 +104,23 @@ pub(crate) fn compile<const N: usize>(
         hash_bytes,
     };
     Ok((circuit, recipe))
+}
+
+/// The cells that [`compile`] binds for the same arguments, each with the
+/// width of its binding.
+pub(crate) fn bindings<const N: usize>(
+    leaves: &[[CellAddress; LEAF_FIELDS]; N],
+    roots: &[[CellAddress; ROOT_LIMBS]; N],
+    hashes: &[CapturedHash],
+    signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
+) -> Vec<(CellAddress, usize)> {
+    let leaves = leaves.iter().flatten().map(|&cell| (cell, CANONICAL_BITS));
+    let roots = roots.iter().flatten().map(|&cell| (cell, ROOT_LIMB_BITS));
+    leaves
+        .chain(roots)
+        .chain(hashes.iter().flat_map(CapturedHash::bindings))
+        .chain(signature_cells.into_iter().flat_map(signature::bindings))
+        .collect()
 }
 
 impl Recipe {

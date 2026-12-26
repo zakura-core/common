@@ -316,13 +316,13 @@ fn separated_words_verify_the_pinned_proof() {
     word_circuit().absorb(&mut circuit);
     assert_eq!(
         circuit.finalize().to_hex().as_str(),
-        "b33fa345ce1b06611311445fe2e6d34eba274267126d5433ea0507de164f29c9"
+        "2a7039140873f3b8f6f3b71e94fdb78fecda91320753600085025aa60785b6aa"
     );
 
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "d837c5d1b101c6b5b54c1ccdeeb0e4f235cc19934108b68514fd2a684cf7a2f6"
+        "03996e263a220ca8211c770318a837c077f865be3e6ba8e91d66eeb56a44e985"
     );
 
     let (cells, [public], inputs) = valid_words();
@@ -361,6 +361,81 @@ fn separated_binary_gates_bind_words_and_reject_tampering() {
             HinokiProof::from_bytes(&key, bytes).is_some_and(|proof| key.verify(&[public], &proof))
         },
     );
+}
+
+// A key compiled from the synthesis that found its cells is the key that
+// is compiled from the circuit, and that synthesis visits every advice cell.
+#[test]
+fn a_key_compiled_from_a_synthesis_is_the_same_key() {
+    let stock = separated_word_key();
+    let mut visited = Vec::new();
+    let layout = crate::CircuitLayout::from_circuit(4, &Words::default(), |_, _, cell| {
+        visited.push(cell);
+    })
+    .unwrap();
+    let bindings: Vec<_> = word_circuit().bindings().collect();
+    assert!(bindings.iter().all(|(cell, _)| visited.contains(cell)));
+    let key = crate::KeygenOptions::default()
+        .compile_synthesized(
+            layout,
+            b"test separated words",
+            InstanceShape::unbounded([1]),
+            &bindings,
+            || Ok(word_circuit()),
+            word_profile("beep-mask-pallas-compact:6-8", Some(16)),
+        )
+        .unwrap();
+    assert_eq!(key.key_digest(), stock.key_digest());
+    let (cells, public, inputs) = valid_words();
+    let proof = stock
+        .prove_circuit_with_binary(&cells, &[&public], &inputs)
+        .unwrap();
+    assert!(key.verify(&[&public], &proof));
+}
+
+// A key compiled while its binary circuit is built is the key that is
+// compiled afterwards, whether or not the caller named the right bindings.
+#[test]
+fn a_key_compiled_beside_its_binary_circuit_is_the_same_key() {
+    let stock = separated_word_key();
+    let compile = |bindings: &[(crate::CellAddress, usize)], binary: Result<_, String>| {
+        crate::KeygenOptions::default().compile_with(
+            4,
+            &Words::default(),
+            b"test separated words",
+            InstanceShape::unbounded([1]),
+            bindings,
+            || binary,
+            word_profile("beep-mask-pallas-compact:6-8", Some(16)),
+        )
+    };
+    let bindings: Vec<_> = word_circuit().bindings().collect();
+    assert_eq!(bindings.len(), 4);
+    let reversed: Vec<_> = bindings.iter().rev().copied().collect();
+    let mut narrower = bindings.clone();
+    narrower[0].1 -= 1;
+    let mut elsewhere = bindings.clone();
+    elsewhere[3].0.1 += 1;
+    let mut twice = bindings.clone();
+    twice.push(bindings[2]);
+    let (cells, public, inputs) = valid_words();
+    for expected in [
+        &bindings[..],
+        &reversed,
+        &[],
+        &bindings[1..],
+        &narrower,
+        &elsewhere,
+        &twice,
+    ] {
+        let key = compile(expected, Ok(word_circuit())).unwrap();
+        assert_eq!(key.key_digest(), stock.key_digest());
+        // The digest does not cover how a key computes its witness.
+        let proof = key.prove_circuit_with_binary(&cells, &[&public], &inputs);
+        assert!(stock.verify(&[&public], &proof.unwrap()));
+    }
+    let failed = compile(&bindings, Err("no binary circuit".into()));
+    assert_eq!(failed.err().unwrap(), "no binary circuit");
 }
 
 /// The key that seeds every random draw in the device key tests.
@@ -1559,7 +1634,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "66b1bf099852bb74339eb7a56aef577d0bc79d6b1d6a9b0279d8b5884510c34f"
+        "0831b0484677d24f4a08c5d9b8653f3171b408c4228463b97deba2f3aa51f6f7"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {
@@ -1572,4 +1647,21 @@ fn layered_products_verify_the_pinned_proof() {
     let decoded = verifier.decode_proof(&bytes).unwrap();
     assert!(verifier.verify(&[&[Fp::ZERO]], &decoded));
     assert!(!verifier.verify(&[&[Fp::ONE]], &decoded));
+}
+
+#[cfg(feature = "device-key")]
+#[test]
+fn fixed_randomness_proof_matches_reference_build() {
+    let keys = DeviceKeys::new(separated_word_key);
+    let (cells, public, inputs) = words_witness();
+    let bytes = keys
+        .prove(&cells, &[&public], &inputs)
+        .expect("fixed-randomness proof");
+    assert!(keys.verify(&[&public], &bytes));
+    // Main at c73385797 produced these bytes with FIXED_RANDOMNESS_KEY.
+    assert_eq!(bytes.len(), 56_490);
+    assert_eq!(
+        blake3::hash(&bytes).to_hex().as_str(),
+        "e5fbf72e01317e4a030779e2111585d40a120386fc13905c17cb3bce932e0bc2"
+    );
 }

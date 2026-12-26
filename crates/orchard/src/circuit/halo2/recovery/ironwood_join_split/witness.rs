@@ -6,7 +6,7 @@ use core::fmt;
 use rand::CryptoRng;
 
 use super::{
-    InputNote, Instance, JoinSplitRecoveryWitnessError, OutputNote, SIGHASH_BYTES,
+    InputNote, Instance, OutputNote, SIGHASH_BYTES, SpendingKeyJoinSplitWitnessError,
     tree::{LegacyLeaf, RecoveryAnchor, RecoveryPath},
 };
 use crate::{
@@ -59,9 +59,9 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
         inputs: [(Note, RecoveryPath); N],
         outputs: [(Address, NoteValue); M],
         rng: impl CryptoRng,
-        check: impl FnOnce(&JoinSplitInputs<N>) -> Result<(), JoinSplitRecoveryWitnessError>,
-    ) -> Result<Self, JoinSplitRecoveryWitnessError> {
-        use JoinSplitRecoveryWitnessError as Error;
+        check: impl FnOnce(&JoinSplitInputs<N>) -> Result<(), SpendingKeyJoinSplitWitnessError>,
+    ) -> Result<Self, SpendingKeyJoinSplitWitnessError> {
+        use SpendingKeyJoinSplitWitnessError as Error;
         let spent = inputs.each_ref().map(|(note, _)| *note);
         let checked = JoinSplitInputs::new(&fvk, spent).map_err(|error| match error {
             InputError::WrongVersion(index) => Error::NotIronwood(index),

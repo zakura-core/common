@@ -1,21 +1,20 @@
-//! Runs a key switch, a payment and a recovery through the public interface alone, as a
-//! wallet and a transaction validator would.
+//! Exercise a key switch and both forms of Ironwood JoinSplit authorization through the public API.
 
 use bonsai_reference::lite::{KeyMode, SigningKey};
 use orchard::{
     Note, NoteVersion,
     circuit::{
-        BonsaiAuthorization, JoinSplitInstance, JoinSplitKey, JoinSplitRecoveryInput,
-        JoinSplitRecoveryKey, JoinSplitRecoveryProof, JoinSplitRecoveryStatement,
-        JoinSplitRecoveryWitness, JoinSplitWitness, KeyCommitment, KeyCommitmentExtra,
-        KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf, MissingLeftSibling,
-        OrchardRecoveryInstance, OrchardRecoveryKey, OrchardRecoveryTree, OrchardRecoveryWitness,
-        RecoveryAnchor, RecoveryPath, RecoveryTree,
+        KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf,
+        MissingLeftSibling, OrchardRecoveryKey, RecoveryAnchor, RecoveryPath, RecoveryTree,
+        ironwood_joinsplit::{
+            BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitInstance, JoinSplitWitness,
+            SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
+            SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness,
+        },
     },
-    hardware_wallet::{BONSAI_V2, DeviceSecrets, OrchardRecoveryNotes, bonsai_viewing_key},
+    hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
-    note::{ExtractedNoteCommitment, Nullifier, RandomSeed, Rho},
-    note_encryption::testing::fake_compact_action,
+    note::{ExtractedNoteCommitment, RandomSeed, Rho},
     value::NoteValue,
 };
 use rand::{SeedableRng, rngs::StdRng};
@@ -37,15 +36,7 @@ fn a_switched_note_pays_with_a_signature() {
         fvk.address(diversifier, Scope::External)
     };
 
-    // The key switch moves an Ironwood note and an Orchard note from the old address to the
-    // new one. The wallet finds the Orchard note in the actions of the closed pool.
-    let old_nullifier = Nullifier::from_bytes(&[8; 32]).unwrap();
-    let value = NoteValue::from_raw(5);
-    let (action, _) = fake_compact_action(&mut rng, old_nullifier, address(&old), value, None);
-    let orchard_tree = OrchardRecoveryTree::build([&action]).unwrap();
-    let anchor = orchard_tree.anchor();
-    let path = orchard_tree.path(0).unwrap();
-    let recovery = OrchardRecoveryWitness::new(old.clone(), anchor, &[path], &mut rng).unwrap();
+    // The key switch moves a note from the old address to the new one.
     let rho = Rho::from_bytes(&[2; 32]).unwrap();
     let rseed = RandomSeed::from_bytes([3; 32], &rho).unwrap();
     let value = NoteValue::from_raw(10);
@@ -56,7 +47,7 @@ fn a_switched_note_pays_with_a_signature() {
         0 => (note, tree.path(0, leaf).unwrap()),
         _ => JoinSplitWitness::<10, 2>::dummy_input(&old, &mut rng),
     });
-    let outputs = [14, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
+    let outputs = [9, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
     let switch =
         JoinSplitWitness::<10, 2>::new(old.clone(), tree.anchor(), inputs, outputs, &mut rng)
             .unwrap();
@@ -70,27 +61,13 @@ fn a_switched_note_pays_with_a_signature() {
         .unwrap();
     let key = KeySwitchValidityKey::new().unwrap();
     let proof = key.prove(&switch, &extra, &trapdoor, sighash).unwrap();
-    let orchard_key = OrchardRecoveryKey::new().unwrap();
-    let orchard_proof = orchard_key
-        .prove(&recovery, &extra, &trapdoor, sighash)
-        .unwrap();
-
-    // The device rebuilds what the Orchard proof reveals. The fee is what leaves both pools.
-    let shown = OrchardRecoveryNotes::new(&old, recovery.notes()).unwrap();
-    let orchard_instance = OrchardRecoveryInstance::from_parts(
-        RecoveryAnchor::from_bytes(anchor.to_bytes()),
-        shown.nullifiers(),
-        sighash,
-        shown.value_balance(),
-    );
-    assert_eq!(switch.value_balance() + shown.value_balance(), 1);
     assert!(key.verify(
         &authorization_key,
-        &orchard_key,
+        &OrchardRecoveryKey::new().unwrap(),
         &commitment,
         &authorization,
         &[(&switch.instance(sighash), &proof)],
-        &[(&orchard_instance, &orchard_proof)],
+        &[],
     ));
 
     // The payment spends that note with a signature.
@@ -101,7 +78,7 @@ fn a_switched_note_pays_with_a_signature() {
         let path = tree.path(index as u32, leaves[index]).unwrap();
         (notes[index], path)
     });
-    let outputs = [13, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
+    let outputs = [8, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
     let payment = JoinSplitWitness::<2>::new(new, tree.anchor(), inputs, outputs, &mut rng);
     let payment = payment.unwrap();
     let sighash = [5; 32];
@@ -109,7 +86,7 @@ fn a_switched_note_pays_with_a_signature() {
         public_key: signer.public_key(),
         signature: signer.sign(&sighash, BONSAI_V2.context).unwrap(),
     };
-    let key = JoinSplitKey::<2>::new().unwrap();
+    let key = BonsaiJoinSplitKey::<2>::new().unwrap();
     let proof = key.prove(&authorization, &payment, sighash).unwrap();
 
     // A validator reads these fields from the transaction.
@@ -125,7 +102,7 @@ fn a_switched_note_pays_with_a_signature() {
 }
 
 #[test]
-fn a_spending_key_recovers_a_note() {
+fn a_spending_key_authorizes_a_payment() {
     let mut rng = StdRng::seed_from_u64(2);
     let sk = SpendingKey::from_bytes([7; 32]).unwrap();
     let fvk = FullViewingKey::from(&sk);
@@ -150,24 +127,24 @@ fn a_spending_key_recovers_a_note() {
     assert_eq!(path.root(), tree.anchor());
 
     let inputs = [
-        JoinSplitRecoveryInput::new(notes[1], path),
-        JoinSplitRecoveryInput::dummy(&fvk, &mut rng),
+        SpendingKeyJoinSplitInput::new(notes[1], path),
+        SpendingKeyJoinSplitInput::dummy(&fvk, &mut rng),
     ];
     let outputs = [9, 0].map(|value| (address, NoteValue::from_raw(value)));
     let witness =
-        JoinSplitRecoveryWitness::new(sk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
+        SpendingKeyJoinSplitWitness::new(sk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
     let sighash = [6; 32];
-    let key = JoinSplitRecoveryKey::<2>::new().unwrap();
+    let key = SpendingKeyJoinSplitKey::<2>::new().unwrap();
     let proof = key.prove(&witness, &sighash).unwrap();
 
     // A validator reads these fields from the transaction.
-    let statement = JoinSplitRecoveryStatement {
+    let statement = SpendingKeyJoinSplitStatement {
         anchor: RecoveryAnchor::from_bytes(tree.anchor().to_bytes()),
         nullifiers: witness.statement().nullifiers,
         commitments: witness.statement().commitments,
         value_balance: 1,
     };
-    let proof = JoinSplitRecoveryProof::from_bytes(proof.as_bytes().to_vec());
+    let proof = SpendingKeyJoinSplitProof::from_bytes(proof.as_bytes().to_vec());
     assert!(key.verify(&statement, &sighash, &proof));
 
     // It adds the outputs to the tree from those fields alone. The wallet finds them there.

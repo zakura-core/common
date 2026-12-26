@@ -234,7 +234,7 @@ impl SeparatedBinary {
     }
 
     pub fn absorb(&self, hasher: &mut blake2s_simd::State) {
-        hasher.update(b"separated binary witness v1");
+        hasher.update(b"separated binary witness v3");
         let number = |h: &mut blake2s_simd::State, n: usize| {
             h.update(&(n as u64).to_le_bytes());
         };
@@ -242,8 +242,26 @@ impl SeparatedBinary {
         number(hasher, self.projection_start);
         number(hasher, self.end);
         number(hasher, self.addresses.len);
-        for slot in 0..self.addresses.len {
-            hasher.update(&(self.address(slot) as u32).to_le_bytes());
+        // One address for each slot is long enough to hash in chunks.
+        {
+            let mut hash = crate::transcript::BufferedHasher::new(hasher);
+            let mut section = crate::transcript::ChunkedSection::new(&mut hash);
+            // The addresses are worked out on all workers, some at a time.
+            const PIECE: usize = 1 << 14;
+            let pieces: Vec<usize> = (0..self.addresses.len).step_by(PIECE).collect();
+            for pieces in pieces.chunks(1 << 8) {
+                section.update(&crate::circuit::binary_circuit::encode_blocks(
+                    pieces,
+                    1,
+                    |start| {
+                        let slots = start[0]..self.addresses.len.min(start[0] + PIECE);
+                        slots
+                            .flat_map(|slot| (self.address(slot) as u32).to_le_bytes())
+                            .collect()
+                    },
+                ));
+            }
+            section.finish();
         }
         number(hasher, self.bindings.len());
         for binding in &self.bindings {
@@ -319,9 +337,24 @@ impl Compiler {
                 region[slot.bit()..slot.bit() + slot.width()].fill(BOUND_CELL as u8);
             }
         }
+        // Count the bits of each class in pieces, on all workers. The
+        // counts of the pieces before a piece say where its bits go.
+        const PIECE: usize = 1 << 16;
+        let piece_counts = |piece: &[u8]| -> [usize; REGIONS] {
+            core::array::from_fn(|class| piece.iter().filter(|&&c| usize::from(c) == class).count())
+        };
+        #[cfg(feature = "multicore")]
+        let pieces: Vec<[usize; REGIONS]> = {
+            use crate::multicore::prelude::*;
+            region.par_chunks(PIECE).map(piece_counts).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let pieces: Vec<[usize; REGIONS]> = region.chunks(PIECE).map(piece_counts).collect();
         let mut counts = [0usize; REGIONS];
-        for &class in &region {
-            counts[usize::from(class)] += 1;
+        for piece in &pieces {
+            for (count, piece) in counts.iter_mut().zip(piece) {
+                *count += piece;
+            }
         }
         let projection_start = counts[ARITHMETIC];
         let binary_start = projection_start + counts[BOUND_CELL];

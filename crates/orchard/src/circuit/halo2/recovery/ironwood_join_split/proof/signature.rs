@@ -29,6 +29,19 @@ fn input_bytes(
     (0..count * BYTE_BITS).map(|_| circuit.input()).collect()
 }
 
+/// The cells that [`add`] binds, each with the width of its binding.
+pub(super) fn bindings(cells: &[CellAddress; CELLS]) -> impl Iterator<Item = (CellAddress, usize)> {
+    let qk = FIELD_BYTES * BYTE_BITS / WORD_BITS;
+    let sighash = SIGHASH_BYTES / SIGHASH_WORD_BYTES;
+    let widths = core::iter::repeat_n(WORD_BITS, qk)
+        .chain(core::iter::repeat_n(
+            SIGHASH_WORD_BYTES * BYTE_BITS,
+            sighash,
+        ))
+        .chain([1]);
+    cells.iter().copied().zip(widths)
+}
+
 /// Add the gates, bound to the cells of
 /// [`bonsai_payment::REGION`](super::super::bonsai_payment::REGION) in their order.
 /// [`witness`] encodes the inputs in the order that this allocates them.

@@ -6,7 +6,7 @@
 //! mask and the trace masks under the original witness commitment.
 
 use crate::LazyLock;
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 
 use super::super::{BitLinearMap, Exchange, F, PACKING_LOG, dot};
 use crate::multicore::prelude::*;
@@ -92,8 +92,12 @@ pub(super) fn reduce(
         let mut values = core::array::from_fn::<_, LANES, _>(|i| {
             let seed = seeds[i];
             let bit = claim.target.bits() >> i & 1;
-            seed * seed
-                + seed
+            let sq = if crate::binary_field::opt_f_enabled() {
+                seed.square()
+            } else {
+                seed * seed
+            };
+            sq + seed
                 + basis.dual[i] * mask_eval
                 + F::from_bits(rho.bits() & 0u128.wrapping_sub(bit))
         });
@@ -101,14 +105,18 @@ pub(super) fn reduce(
         // Q_{word,k} is a bit-linear map of the word weight. Evaluate it
         // against the existing tensor slices locally. None of those slices
         // are sent to the verifier.
-        for (i, &slice) in slices.iter().enumerate() {
-            let beta = F::from_bits(1 << i);
-            for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
-                let contribution = dual * slice;
-                let mut coordinates = (beta * weight).bits();
-                while coordinates != 0 {
-                    values[coordinates.trailing_zeros() as usize] += contribution;
-                    coordinates &= coordinates - 1;
+        if crate::binary_field::opt_f_enabled() {
+            accumulate_shifted(&mut values, claim.lane_weights, &basis.dual, slices);
+        } else {
+            for (i, &slice) in slices.iter().enumerate() {
+                let beta = F::from_bits(1 << i);
+                for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
+                    let contribution = dual * slice;
+                    let mut coordinates = (beta * weight).bits();
+                    while coordinates != 0 {
+                        values[coordinates.trailing_zeros() as usize] += contribution;
+                        coordinates &= coordinates - 1;
+                    }
                 }
             }
         }
@@ -123,7 +131,13 @@ pub(super) fn reduce(
     }
 
     let delta = exchange.challenge(LANES)?;
-    let gamma: Vec<_> = delta.iter().map(|&d| d * d).collect();
+    let gamma: Vec<_> = if crate::binary_field::opt_f_enabled() {
+        let mut g = vec![F::ZERO; delta.len()];
+        crate::binary_field::square_slice(&delta, &mut g);
+        g
+    } else {
+        delta.iter().map(|&d| d * d).collect()
+    };
     let a = exchange.field(|| {
         let (_, seeds, blind) = prover.as_ref().unwrap();
         *blind + dot(seeds, &delta)
@@ -133,36 +147,115 @@ pub(super) fn reduce(
     // Batch both linear checks after A has been absorbed. Squaring A
     // cancels the quadratic seed terms without an extra product proof.
     let batch = BitLinearMap::new(&gamma);
+    let a_sq = if crate::binary_field::opt_f_enabled() {
+        a.square()
+    } else {
+        a * a
+    };
     let target =
-        dot(&gamma, &values) + rho * batch.at(0, &claim.target.to_bytes()) + a * a + eta * a;
-    let packed_map = (0..LANES)
-        .map(|i| {
-            let beta = F::from_bits(1 << i);
-            claim
-                .lane_weights
-                .iter()
-                .zip(&basis.dual)
-                .fold(F::ZERO, |sum, (&weight, &dual)| {
-                    sum + dual * batch.at(0, &(beta * weight).to_bytes())
-                })
-        })
-        .collect::<Vec<_>>();
+        dot(&gamma, &values) + rho * batch.at(0, &claim.target.to_bytes()) + a_sq + eta * a;
+    let packed_map = if crate::binary_field::opt_f_enabled() {
+        let mut sums = vec![F::ZERO; LANES];
+        for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
+            let mut cur = weight;
+            for dst in &mut sums {
+                *dst += dual * batch.at(0, &cur.to_bytes());
+                cur = cur.mul_by_x();
+            }
+        }
+        sums
+    } else {
+        (0..LANES)
+            .map(|i| {
+                let beta = F::from_bits(1 << i);
+                claim
+                    .lane_weights
+                    .iter()
+                    .zip(&basis.dual)
+                    .fold(F::ZERO, |sum, (&weight, &dual)| {
+                        sum + dual * batch.at(0, &(beta * weight).to_bytes())
+                    })
+            })
+            .collect::<Vec<_>>()
+    };
     let packed_map = BitLinearMap::new(&packed_map);
     let mask_multiplier = dot(&basis.dual, &gamma);
-    let mut weights = claim
-        .word_weights
-        .into_par_iter()
-        .map(|word| packed_map.at(0, &word.to_bytes()))
-        .collect::<Vec<_>>();
-    weights.extend(claim.sumcheck_weights.iter().map(|&w| w * mask_multiplier));
+    let mut weights = if crate::binary_field::opt_f_enabled() {
+        packed_map.apply_slice(claim.word_weights)
+    } else {
+        claim
+            .word_weights
+            .into_par_iter()
+            .map(|word| packed_map.at(0, &word.to_bytes()))
+            .collect::<Vec<_>>()
+    };
+    if crate::binary_field::opt_f_enabled() {
+        let base = weights.len();
+        weights.resize(base + claim.sumcheck_weights.len(), F::ZERO);
+        crate::binary_field::mul_scalar_into(
+            claim.sumcheck_weights,
+            &mut weights[base..],
+            mask_multiplier,
+        );
+    } else {
+        weights.extend(claim.sumcheck_weights.iter().map(|&w| w * mask_multiplier));
+    }
     weights.extend(delta.iter().zip(&gamma).map(|(&d, &g)| g + eta * d));
     weights.extend([eta, F::ONE]);
     Some((weights, target))
 }
 
+/// Add the slice contributions with one rolling row of shifted weights.
+// Keep the prover's row out of the verifier's frame.
+#[inline(never)]
+fn accumulate_shifted(
+    values: &mut [F; LANES],
+    lane_weights: &[F; LANES],
+    dual: &[F; LANES],
+    slices: &[F; LANES],
+) {
+    let mut shifted = *lane_weights;
+    for &slice in slices {
+        for (weight, &dual) in shifted.iter_mut().zip(dual) {
+            let contribution = dual * slice;
+            let mut coordinates = weight.bits();
+            while coordinates != 0 {
+                values[coordinates.trailing_zeros() as usize] += contribution;
+                coordinates &= coordinates - 1;
+            }
+            *weight = weight.mul_by_x();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shifted_row_matches_direct_polynomial_products() {
+        let weights = core::array::from_fn(|i| {
+            let bit = 1u128 << i;
+            F::from_bits(bit | bit.rotate_left(17))
+        });
+        let slices = core::array::from_fn(|i| F::from_bits((i as u128).rotate_left(123)));
+        let mut expected = [F::ONE; LANES];
+        for (i, &slice) in slices.iter().enumerate() {
+            let beta = F::from_bits(1 << i);
+            for (&weight, &dual) in weights.iter().zip(&BASIS.dual) {
+                let contribution = dual * slice;
+                let coordinates = (beta * weight).bits();
+                for (j, value) in expected.iter_mut().enumerate() {
+                    if (coordinates >> j) & 1 != 0 {
+                        *value += contribution;
+                    }
+                }
+            }
+        }
+        let mut actual = [F::ONE; LANES];
+        accumulate_shifted(&mut actual, &weights, &BASIS.dual, &slices);
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn trace_dual_extracts_each_coordinate() {

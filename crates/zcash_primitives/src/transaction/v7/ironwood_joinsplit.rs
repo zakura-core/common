@@ -1,7 +1,7 @@
-//! Experimental wire format for one recovery JoinSplit. This does not register
+//! Experimental wire format for one spending-key Ironwood JoinSplit. This does not register
 //! the variant or enable it on any network. Parsing checks structure only.
-//! Enable `recovery-verification` to verify proofs without wallet dependencies
-//! (disable default features), or `recovery-transaction` to construct them too.
+//! Enable `ironwood-joinsplit-verification` to verify proofs without wallet dependencies
+//! (disable default features), or `ironwood-joinsplit-transaction` to construct them too.
 //! Nodes must separately enforce anchor eligibility, spent nullifiers and fee policy.
 //!
 //! Effects encode the number of pairs as one byte, a 32-byte recovery root,
@@ -21,7 +21,7 @@ use super::{
 };
 
 /// Provisional identifier, pending registration.
-pub const RECOVERY: BundleId = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(3));
+pub const IRONWOOD_JOINSPLIT: BundleId = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(3));
 
 /// One input and its associated encrypted output, including padding.
 #[derive(Clone, PartialEq, Eq)]
@@ -101,7 +101,7 @@ fn digest(domain: &[u8; 16], bundle: &BundleData) -> Result<[u8; 32], Infallible
         .expect("32-byte digest"))
 }
 
-fn recovery_txid(envelope: &Envelope) -> TxId {
+fn ironwood_joinsplit_txid(envelope: &Envelope) -> TxId {
     envelope
         .txid_with_bundle_digests(|b| digest(b"ZTxIdIWRecovery_", b))
         .unwrap()
@@ -134,7 +134,7 @@ impl Effects {
             None => vec![],
             Some(value) => vec![
                 ValuePoolDelta {
-                    bundle: RECOVERY,
+                    bundle: IRONWOOD_JOINSPLIT,
                     value,
                 },
                 ValuePoolDelta {
@@ -147,7 +147,7 @@ impl Effects {
             header,
             deltas,
             vec![BundleData {
-                bundle: RECOVERY,
+                bundle: IRONWOOD_JOINSPLIT,
                 data,
             }],
             vec![],
@@ -158,7 +158,7 @@ impl Effects {
 
     /// Commits to the complete encrypted outputs independently of the proof.
     pub fn txid(&self) -> TxId {
-        recovery_txid(&self.0)
+        ironwood_joinsplit_txid(&self.0)
     }
 
     /// Attach the proof without changing the transaction identifier.
@@ -172,7 +172,7 @@ impl Effects {
             deltas,
             effects,
             vec![BundleData {
-                bundle: RECOVERY,
+                bundle: IRONWOOD_JOINSPLIT,
                 data: proof,
             }],
         )
@@ -181,11 +181,11 @@ impl Effects {
     }
 }
 
-/// A structurally valid recovery envelope. The proof is still unverified.
+/// A structurally valid Ironwood JoinSplit envelope. The proof is still unverified.
 pub struct Transaction(Envelope);
 
 impl Transaction {
-    /// Parses a standalone recovery transaction, rejecting any other bundles.
+    /// Parses a standalone Ironwood JoinSplit transaction, rejecting any other bundles.
     pub fn parse(envelope: Envelope) -> Result<Self, Error> {
         let [effects] = envelope.effect_bundles() else {
             return Err(Error::Bundles);
@@ -193,7 +193,7 @@ impl Transaction {
         let [auth] = envelope.auth_bundles() else {
             return Err(Error::Bundles);
         };
-        if effects.bundle != RECOVERY || auth.bundle != RECOVERY {
+        if effects.bundle != IRONWOOD_JOINSPLIT || auth.bundle != IRONWOOD_JOINSPLIT {
             return Err(Error::Bundles);
         }
         if auth.data.is_empty() {
@@ -205,7 +205,7 @@ impl Transaction {
         match envelope.value_pool_deltas() {
             [] => {}
             [a, b]
-                if a.bundle == RECOVERY
+                if a.bundle == IRONWOOD_JOINSPLIT
                     && b.bundle == BundleId::FEE
                     && Zatoshis::from_nonnegative_i64(a.value.get()).is_ok()
                     && b.value.get() == -a.value.get() => {}
@@ -259,7 +259,7 @@ impl Transaction {
 
     /// Identifier of the transaction effects.
     pub fn txid(&self) -> TxId {
-        recovery_txid(&self.0)
+        ironwood_joinsplit_txid(&self.0)
     }
 
     /// Authorizing data commitment, including the proof.
@@ -273,11 +273,11 @@ impl Transaction {
     }
 }
 
-#[cfg(feature = "recovery-transaction")]
+#[cfg(feature = "ironwood-joinsplit-transaction")]
 mod authorization;
-#[cfg(feature = "recovery-verification")]
+#[cfg(feature = "ironwood-joinsplit-verification")]
 mod verification;
-#[cfg(feature = "recovery-transaction")]
+#[cfg(feature = "ironwood-joinsplit-transaction")]
 pub use authorization::ProvingError;
 
 /// Regtest relay policy for the standalone variant with one 1,600-byte
