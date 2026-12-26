@@ -10,7 +10,10 @@ use zcash_note_encryption::{
 
 use super::super::{
     gadget::static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, StaticLeaf, StaticPath, StaticTree},
-    ironwood_join_split::{SIGHASH_BYTES, tree::RecoveryAnchor},
+    ironwood_join_split::{
+        SIGHASH_BYTES,
+        tree::{Digest, RecoveryAnchor},
+    },
 };
 use super::{InputNote, Instance, NOTES};
 use crate::{
@@ -51,7 +54,41 @@ impl OrchardRecoveryTree {
 
 /// The path of an Orchard note in an [`OrchardRecoveryTree`], with the note's ciphertext.
 #[derive(Clone, Debug)]
-pub struct OrchardRecoveryPath(StaticPath);
+pub struct OrchardRecoveryPath(pub(super) StaticPath);
+
+impl OrchardRecoveryPath {
+    /// The path of the note that `action` made at `position` in the pool, for a wallet that
+    /// doesn't hold the whole tree. `siblings` are the nodes beside it in the rehashed tree,
+    /// from the leaf up.
+    ///
+    /// Pass `None` for a sibling on the right that has no notes below it. The sibling at
+    /// index `level` is on the right if bit `level` of the position is 0, and on the left if
+    /// it is 1. There is no path if a sibling on the left is missing, since the tree fills
+    /// from the left, or if the position is past the notes that the tree can hold.
+    ///
+    /// Any other mistake in the action, the position or the siblings leads to another root.
+    /// Compare [`Self::root`] with the anchor to find it.
+    pub fn new(
+        position: u32,
+        action: &CompactAction,
+        siblings: [Option<Digest>; DEPTH],
+    ) -> Option<Self> {
+        let path = StaticPath {
+            leaf: leaf(action),
+            position,
+            siblings,
+        };
+        path.root(Pool::Orchard).map(|_| Self(path))
+    }
+
+    /// The root that this path leads to.
+    pub fn root(&self) -> RecoveryAnchor {
+        let root = self.0.root(Pool::Orchard);
+        RecoveryAnchor {
+            root: root.expect("every constructor makes sure that the path has a root"),
+        }
+    }
+}
 
 /// The notes of an OrchardRecovery proof, the viewing key that they are under, and the path
 /// of each note to one anchor.

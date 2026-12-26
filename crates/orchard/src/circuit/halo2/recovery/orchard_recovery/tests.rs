@@ -10,12 +10,14 @@ use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::circuit::{KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor};
 use crate::hardware_wallet::{KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES};
 use crate::keys::{FullViewingKey, Scope, SpendingKey};
-use crate::note::ExtractedNoteCommitment;
+use crate::note::{ExtractedNoteCommitment, Nullifier};
+use crate::note_encryption::testing::fake_compact_action;
 use crate::value::{NoteValue, ValueSum};
 use crate::{Note, NoteVersion};
+use rand::{SeedableRng, rngs::StdRng};
 
 use super::super::{
-    gadget::static_tree::{CIPHERTEXT_BYTES, Pool, StaticLeaf},
+    gadget::static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, StaticLeaf},
     ironwood_join_split::{
         NULLIFIER_ROW, PRIMARY_COLUMN, key_bytes, proof::preimages::known, tree::DIGEST_BYTES,
     },
@@ -24,7 +26,8 @@ use super::super::{
 #[cfg(feature = "test-rigidity")]
 use super::ZERO_GATE;
 use super::{
-    FIELDS, NOTES, OrchardRecoveryKey, ROW_LOG,
+    FIELDS, NOTES, OrchardRecoveryKey, OrchardRecoveryPath, OrchardRecoveryTree,
+    OrchardRecoveryWitness, ROW_LOG,
     binary::CANONICAL_BITS,
     testing::{FIXTURE_INPUTS, Fixture},
 };
@@ -313,6 +316,32 @@ fn a_commitment_cannot_open_to_another_value_than_its_ciphertext() {
             proof.is_ok_and(|proof| key.decode_and_verify(&fixture.columns(), &proof.to_bytes()));
         assert_eq!(proved, accepted, "value {value}");
     }
+}
+
+/// A wallet that gets the siblings of its note from a server has the path that the tree gives.
+#[test]
+fn a_path_from_its_siblings_is_the_one_of_the_tree() {
+    let mut rng = StdRng::seed_from_u64(1);
+    let fvk = FullViewingKey::from(&SpendingKey::random(&mut rng));
+    // The wallet's note is change, and the second of the pool's three.
+    let address = fvk.address_at(0u32, Scope::Internal);
+    let actions: [_; 3] = core::array::from_fn(|_| {
+        let nullifier = Nullifier::dummy(&mut rng);
+        fake_compact_action(&mut rng, nullifier, address, NoteValue::from_raw(5), None).0
+    });
+    let tree = OrchardRecoveryTree::build(&actions).unwrap();
+    let siblings = tree.path(1).unwrap().0.siblings;
+    let path = OrchardRecoveryPath::new(1, &actions[1], siblings).unwrap();
+    assert_eq!(path.root(), tree.anchor());
+    let witness = OrchardRecoveryWitness::new(fvk, tree.anchor(), &[path], &mut rng);
+    assert_eq!(witness.unwrap().value_balance(), 5);
+
+    // The note is a right child, so it has a sibling on its left, and the tree has no
+    // place for a note past its last leaf.
+    let mut missing = siblings;
+    missing[0] = None;
+    assert!(OrchardRecoveryPath::new(1, &actions[1], missing).is_none());
+    assert!(OrchardRecoveryPath::new(1 << DEPTH, &actions[1], siblings).is_none());
 }
 
 #[test]
