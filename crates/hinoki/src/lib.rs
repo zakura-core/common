@@ -8,7 +8,9 @@
 //! only the low-memory prover, which `device-prover` enables.
 //!
 //! The `experimental-field` feature enables batched binary field arithmetic.
-//! It requires `std` and checks x86-64 CPU support before using SIMD.
+//! It requires `std`. On x86-64, SIMD kernels are selected at compile time:
+//! PCLMULQDQ enables 128-bit batches; AVX2 and VPCLMULQDQ additionally enable
+//! 256-bit batches. Targets without PCLMULQDQ use scalar arithmetic.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_debug_implementations)]

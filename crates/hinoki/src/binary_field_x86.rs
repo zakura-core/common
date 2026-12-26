@@ -1,7 +1,8 @@
 //! Pure-XMM 128-bit PCLMULQDQ and 256-bit VEX AVX2+VPCLMULQDQ kernels for
 //! `GF(2^128)` modulo `X^128 + X^7 + X^2 + X + 1`.
 //!
-//! The safe wrappers in `binary_field` check operand lengths and CPU features.
+//! The safe wrappers in `binary_field` check operand lengths and use kernels
+//! only when the build target guarantees their CPU features.
 //! The 256-bit paths also need PCLMULQDQ to process tails. Each 128-bit
 //! load reads one field element. Each 256-bit load reads two.
 
