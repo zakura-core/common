@@ -456,10 +456,19 @@ impl Plan {
         encode: impl Fn(&Block) -> Vec<u8> + Sync + Send,
     ) {
         let window = 4 * crate::multicore::current_num_threads().max(1);
-        for blocks in self.blocks.chunks(window) {
-            for bytes in encode_blocks(blocks, 1, |block| encode(&block[0])) {
-                hash.update_block(&bytes);
-            }
+        let encoded = |blocks| encode_blocks(blocks, 1, |block| encode(&block[0]));
+        // Hash one window while the next is encoded. The hash reads the
+        // windows in order, so the digest is the same.
+        let mut windows = self.blocks.chunks(window);
+        let mut ready = windows.next().map(encoded);
+        while let Some(current) = ready {
+            let next = windows.next();
+            let hashed = || {
+                for bytes in &current {
+                    hash.update_block(bytes);
+                }
+            };
+            ((), ready) = crate::multicore::join(hashed, || next.map(encoded));
         }
     }
 
