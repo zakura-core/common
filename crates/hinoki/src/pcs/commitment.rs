@@ -10,7 +10,7 @@ use spin::Mutex;
 
 use crate::{
     LazyLock,
-    binary_field::{F128 as F, ProductSum, independent_products},
+    binary_field::{F128 as F, ProductSum, independent_products, low_limb_products},
     multicore::prelude::*,
 };
 
@@ -366,44 +366,22 @@ impl NovelBasis {
                     let (left, right) = block.split_at_mut(2 * n);
                     let (a, b) = left.split_at_mut(n);
                     let (c, d) = right.split_at_mut(n);
-                    let processed = if AARCH64_FFT_BATCHES {
-                        fused_butterfly_batches(a, b, c, d, [high, low_left, low_right])
-                    } else {
-                        0
-                    };
-                    for k in processed..n {
-                        let upper_a = a[k] + c[k] * high;
-                        let upper_b = b[k] + d[k] * high;
-                        let upper_c = upper_a + c[k];
-                        let upper_d = upper_b + d[k];
-                        a[k] = upper_a + upper_b * low_left;
-                        b[k] = a[k] + upper_b;
-                        c[k] = upper_c + upper_d * low_right;
-                        d[k] = c[k] + upper_d;
+                    // The lowest stage's twiddles are the points themselves,
+                    // which are short for the domains in use.
+                    match low_left.low_limb().zip(low_right.low_limb()) {
+                        Some((left, right)) => {
+                            fused_butterflies(a, b, c, d, high, [Short(left), Short(right)])
+                        }
+                        None => fused_butterflies(a, b, c, d, high, [low_left, low_right]),
                     }
                 }
             } else {
                 for (block, &twiddle) in values.chunks_exact_mut(block_width).zip(&twiddles[i]) {
                     let (low, high) = block.split_at_mut(block_width / 2);
                     let twiddle = twiddle + shifts[i];
-                    let processed = if AARCH64_FFT_BATCHES {
-                        let (low, _) = low.as_chunks_mut::<FFT_BATCH>();
-                        let (high, _) = high.as_chunks_mut::<FFT_BATCH>();
-                        let processed = low.len() * FFT_BATCH;
-                        for (low, high) in low.iter_mut().zip(high) {
-                            let scaled = independent_products(*high, [twiddle; FFT_BATCH]);
-                            for ((a, b), product) in low.iter_mut().zip(high).zip(scaled) {
-                                *a += product;
-                                *b += *a;
-                            }
-                        }
-                        processed
-                    } else {
-                        0
-                    };
-                    for (a, b) in low[processed..].iter_mut().zip(&mut high[processed..]) {
-                        *a += *b * twiddle;
-                        *b += *a;
+                    match twiddle.low_limb() {
+                        Some(short) => butterflies(low, high, Short(short)),
+                        None => butterflies(low, high, twiddle),
                     }
                 }
             }
@@ -569,38 +547,102 @@ const AARCH64_FFT_BATCHES: bool = cfg!(all(
 
 const FFT_BATCH: usize = 4;
 
-// A group shares its three twiddles. Issue the independent PMULL products for
-// each step before reducing them, then store both fused stages together.
-#[inline]
-fn fused_butterfly_batches(
+/// What a butterfly multiplies by.
+trait Twiddle: Copy {
+    fn products<const N: usize>(self, values: [F; N]) -> [F; N];
+}
+
+impl Twiddle for F {
+    #[inline(always)]
+    fn products<const N: usize>(self, values: [F; N]) -> [F; N] {
+        independent_products(values, [self; N])
+    }
+}
+
+/// A twiddle of degree below 64, which costs three carryless products in
+/// place of a full multiplication.
+#[derive(Clone, Copy)]
+struct Short(u64);
+
+impl Twiddle for Short {
+    #[inline(always)]
+    fn products<const N: usize>(self, values: [F; N]) -> [F; N] {
+        low_limb_products(values, self.0)
+    }
+}
+
+#[inline(always)]
+fn butterflies<T: Twiddle>(low: &mut [F], high: &mut [F], twiddle: T) {
+    let processed = if AARCH64_FFT_BATCHES {
+        let (low, _) = low.as_chunks_mut::<FFT_BATCH>();
+        let (high, _) = high.as_chunks_mut::<FFT_BATCH>();
+        for (low, high) in low.iter_mut().zip(high) {
+            let scaled = twiddle.products(*high);
+            for ((a, b), product) in low.iter_mut().zip(high).zip(scaled) {
+                *a += product;
+                *b += *a;
+            }
+        }
+        low.len() * FFT_BATCH
+    } else {
+        0
+    };
+    for (a, b) in low[processed..].iter_mut().zip(&mut high[processed..]) {
+        let [product] = twiddle.products([*b]);
+        *a += product;
+        *b += *a;
+    }
+}
+
+// Two fused stages of one group, which shares its three twiddles. Where the
+// target batches, issue the independent PMULL products for each step before
+// reducing them, then store both stages together.
+#[inline(always)]
+fn fused_butterflies<T: Twiddle>(
     a: &mut [F],
     b: &mut [F],
     c: &mut [F],
     d: &mut [F],
-    [high, low_left, low_right]: [F; 3],
-) -> usize {
-    let (a, _) = a.as_chunks_mut::<FFT_BATCH>();
-    let (b, _) = b.as_chunks_mut::<FFT_BATCH>();
-    let (c, _) = c.as_chunks_mut::<FFT_BATCH>();
-    let (d, _) = d.as_chunks_mut::<FFT_BATCH>();
-    let processed = a.len() * FFT_BATCH;
-    for (((a, b), c), d) in a.iter_mut().zip(b).zip(c).zip(d) {
-        let high_c = independent_products(*c, [high; FFT_BATCH]);
-        let high_d = independent_products(*d, [high; FFT_BATCH]);
-        let upper_a: [F; FFT_BATCH] = core::array::from_fn(|i| a[i] + high_c[i]);
-        let upper_b: [F; FFT_BATCH] = core::array::from_fn(|i| b[i] + high_d[i]);
-        let upper_c: [F; FFT_BATCH] = core::array::from_fn(|i| upper_a[i] + c[i]);
-        let upper_d: [F; FFT_BATCH] = core::array::from_fn(|i| upper_b[i] + d[i]);
-        let left = independent_products(upper_b, [low_left; FFT_BATCH]);
-        let right = independent_products(upper_d, [low_right; FFT_BATCH]);
-        for i in 0..FFT_BATCH {
-            a[i] = upper_a[i] + left[i];
-            b[i] = a[i] + upper_b[i];
-            c[i] = upper_c[i] + right[i];
-            d[i] = c[i] + upper_d[i];
+    high: F,
+    [low_left, low_right]: [T; 2],
+) {
+    let processed = if AARCH64_FFT_BATCHES {
+        let (a, _) = a.as_chunks_mut::<FFT_BATCH>();
+        let (b, _) = b.as_chunks_mut::<FFT_BATCH>();
+        let (c, _) = c.as_chunks_mut::<FFT_BATCH>();
+        let (d, _) = d.as_chunks_mut::<FFT_BATCH>();
+        for (((a, b), c), d) in a.iter_mut().zip(b).zip(c).zip(d) {
+            let high_c = high.products(*c);
+            let high_d = high.products(*d);
+            let upper_a: [F; FFT_BATCH] = core::array::from_fn(|i| a[i] + high_c[i]);
+            let upper_b: [F; FFT_BATCH] = core::array::from_fn(|i| b[i] + high_d[i]);
+            let upper_c: [F; FFT_BATCH] = core::array::from_fn(|i| upper_a[i] + c[i]);
+            let upper_d: [F; FFT_BATCH] = core::array::from_fn(|i| upper_b[i] + d[i]);
+            let left = low_left.products(upper_b);
+            let right = low_right.products(upper_d);
+            for i in 0..FFT_BATCH {
+                a[i] = upper_a[i] + left[i];
+                b[i] = a[i] + upper_b[i];
+                c[i] = upper_c[i] + right[i];
+                d[i] = c[i] + upper_d[i];
+            }
         }
+        a.len() * FFT_BATCH
+    } else {
+        0
+    };
+    for k in processed..a.len() {
+        let upper_a = a[k] + c[k] * high;
+        let upper_b = b[k] + d[k] * high;
+        let upper_c = upper_a + c[k];
+        let upper_d = upper_b + d[k];
+        let [left] = low_left.products([upper_b]);
+        let [right] = low_right.products([upper_d]);
+        a[k] = upper_a + left;
+        b[k] = a[k] + upper_b;
+        c[k] = upper_c + right;
+        d[k] = c[k] + upper_d;
     }
-    processed
 }
 
 // Personalization occupies the parameter block, leaving exactly one block for both children.
