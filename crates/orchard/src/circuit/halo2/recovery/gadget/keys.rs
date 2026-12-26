@@ -102,7 +102,7 @@ pub(crate) fn rivk_limbs(
     reduction.reduce::<Scalar>(layouter.namespace(|| "rivk mod Fq"), &digest)
 }
 
-#[cfg(all(test, feature = "recovery-circuit"))]
+#[cfg(all(test, feature = "recovery-proofs"))]
 mod tests {
     use alloc::{vec, vec::Vec};
 
