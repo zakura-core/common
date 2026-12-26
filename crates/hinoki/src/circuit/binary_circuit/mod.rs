@@ -1078,21 +1078,31 @@ impl BinaryCircuit {
         #[cfg(feature = "std")]
         if let Some(plan) = self.projection.as_ref() {
             if plan.compact_digest {
-                hash.update(b"hinoki-compact-circuit-digest-v2");
+                hash.update(b"hinoki-compact-circuit-digest-v3");
             }
             plan.absorb_alignment(hash);
+            if plan.compact_digest {
+                plan.absorb_shapes(hash);
+            }
         }
+        // In a compact digest the shapes above hold every gate, derived
+        // wire and temporary product, and only their counts follow.
+        let compact = self.compact_digest();
         let temporaries = self.temporary_count();
         if temporaries != 0 {
             hash.update(b"layered-products-v1");
             hash.update(&(temporaries as u64).to_le_bytes());
-            self.absorb_temporaries(hash);
+            if !compact {
+                self.absorb_temporaries(hash);
+            }
         }
         let derived = self.derived_count();
         if derived != 0 {
             hash.update(b"bitz-binary-circuit-v2");
             hash.update(&(derived as u64).to_le_bytes());
-            self.absorb_derived(hash);
+            if !compact {
+                self.absorb_derived(hash);
+            }
         } else {
             hash.update(b"bitz-binary-circuit-v1");
         }
@@ -1102,7 +1112,9 @@ impl BinaryCircuit {
             hash.update(&slot.to_le_bytes());
         }
         hash.update(&(self.gate_count() as u64).to_le_bytes());
-        self.absorb_gates(hash);
+        if !compact {
+            self.absorb_gates(hash);
+        }
         if !self.additions.is_empty() {
             hash.update(b"bitz-word-additions-v1");
             hash.update(&(self.additions.len() as u64).to_le_bytes());
@@ -1353,14 +1365,12 @@ impl BinaryCircuitBuilder {
     /// Hash the circuit into the key digest in a compact form.
     ///
     /// The digest of a key is one hash over every gate of its binary
-    /// circuit, and takes most of the time to build a large key. The
-    /// default form writes the number of wires of each form, and the number
-    /// of derived wires before each gate, in eight bytes. With this option
-    /// they take one to four bytes, which makes the hashed description about
-    /// a quarter shorter. Each block's part of the description is also
-    /// hashed in chunks of a megabyte on all workers, and the digest absorbs
-    /// the length of that part and the digest of each chunk in its place. It
-    /// commits to the same gates.
+    /// circuit, and takes most of the time to build a large key. With this
+    /// option the digest holds each distinct block of the circuit once,
+    /// with short numbers, and for every block which one it is, where it
+    /// starts and what it imports. The distinct blocks are hashed in chunks
+    /// of a megabyte on all workers, and the digest absorbs each one's
+    /// length and chunk digests. It commits to the same gates.
     ///
     /// This changes the digest of the circuit, and so of every key made
     /// from it, and proofs for one digest do not verify under the other. It
@@ -2341,6 +2351,74 @@ mod tests {
         assert!(4 * compact.1 < 3 * plain.1, "{} of {}", compact.1, plain.1);
         // A circuit that is not kept as blocks has one digest.
         assert_eq!(digest(true, false, false), digest(false, false, false));
+    }
+
+    #[test]
+    fn a_compact_digest_tells_apart_what_the_default_digest_tells_apart() {
+        // Nine blocks of the same gates. Each reads an output of an earlier
+        // block. A variant changes one thing: a constant in one block, which
+        // block a block reads, which output it reads, a temporary product in
+        // one block, the number of blocks, or a temporary product in every
+        // block, at one of two gates.
+        let digest = |compact: bool, variant: usize| {
+            let mut b = BinaryCircuitBuilder::new();
+            if compact {
+                b = b.with_compact_digest().with_aligned_projection();
+            } else {
+                b = b.with_aligned_projection();
+            }
+            let y = b.input().unwrap();
+            let mut outputs = vec![vec![b.input().unwrap(), b.input().unwrap()]];
+            b.projection_boundary();
+            let blocks = if variant == 5 { 10 } else { 9 };
+            for block in 0..blocks {
+                let from = if variant == 2 && block == 4 { 2 } else { block };
+                let which = usize::from(variant == 3 && block == 3);
+                let mut x = outputs[from][which].clone();
+                let mut made = Vec::new();
+                for i in 0..70 {
+                    let flip = variant == 1 && block == 2 && i == 41;
+                    let bit = BinaryWire::constant((i % 3 == 0) ^ flip);
+                    let sum = x.clone().xor(&y).unwrap().xor(&bit).unwrap();
+                    let temporary = match variant {
+                        4 => block == 5 && i == 7,
+                        6 => i == 7,
+                        7 => i == 8,
+                        _ => false,
+                    };
+                    let left = if temporary {
+                        b.transient(sum, [x.clone(), y.clone()]).unwrap()
+                    } else {
+                        b.derive(sum).unwrap()
+                    };
+                    x = b.assign(x, Some([left, y.clone()])).unwrap();
+                    made.push(x.clone());
+                }
+                outputs.push(vec![made[69].clone(), made[30].clone()]);
+                b.projection_boundary();
+            }
+            let mut hash = blake2s_simd::State::new();
+            b.build().unwrap().absorb(&mut hash);
+            hash.finalize()
+        };
+        let variants = 0..8;
+        let [plain, compact] = [false, true].map(|compact| {
+            variants
+                .clone()
+                .map(|v| digest(compact, v))
+                .collect::<Vec<_>>()
+        });
+        for a in variants.clone() {
+            // With a temporary product in every block no aligned layout
+            // forms. The circuit is then not kept as blocks, and the option
+            // has no effect.
+            assert_eq!(plain[a] == compact[a], a >= 6, "variant {a}");
+            assert_eq!(compact[a], digest(true, a));
+            for b in 0..a {
+                assert_ne!(plain[a], plain[b], "variants {a} and {b}");
+                assert_ne!(compact[a], compact[b], "variants {a} and {b}");
+            }
+        }
     }
 
     #[test]
