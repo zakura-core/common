@@ -3188,6 +3188,20 @@ mod tests {
 
     #[cfg(feature = "parallel-projection")]
     fn projection_with_tail(blocks: usize, depth: usize, linked: bool) -> BinaryCircuit {
+        // Two chains in the same final block. A single reference to the
+        // preceding chain must prevent the split.
+        projection_with_chains(blocks, &[(depth, |_| true), (depth + 1, |_| true)], linked)
+    }
+
+    /// The length of a chain of gates, and which of its steps read a new
+    /// derived form.
+    #[cfg(feature = "parallel-projection")]
+    type Chain = (usize, fn(usize) -> bool);
+
+    /// Chains of gates in the same final block. If `linked`, each chain
+    /// reads the last output of the chain before it.
+    #[cfg(feature = "parallel-projection")]
+    fn projection_with_chains(blocks: usize, chains: &[Chain], linked: bool) -> BinaryCircuit {
         use crate::BinaryWire;
         let mut b = BinaryCircuitBuilder::new().require_aligned_projection();
         let mut x = b.input().unwrap();
@@ -3200,22 +3214,22 @@ mod tests {
             }
             b.projection_boundary();
         }
-        // Two chains in the same final block. A single reference to the
-        // preceding chain must prevent the split.
         let mut link = BinaryWire::constant(false);
-        for chain in 0..2 {
+        for &(depth, derives) in chains {
             let mut a = b.input().unwrap();
             let c = b.input().unwrap();
-            for step in 0..depth + chain {
-                let d = b
-                    .derive(
-                        a.clone()
-                            .xor(&c)
-                            .unwrap()
-                            .xor(&BinaryWire::constant(step % 3 == 0))
-                            .unwrap(),
-                    )
+            for step in 0..depth {
+                let d = a
+                    .clone()
+                    .xor(&c)
+                    .unwrap()
+                    .xor(&BinaryWire::constant(step % 3 == 0))
                     .unwrap();
+                let d = if derives(step) {
+                    b.derive(d).unwrap()
+                } else {
+                    d
+                };
                 let left = if step == 0 { d.xor(&link).unwrap() } else { d };
                 a = b.assign(a, Some([left, c.clone()])).unwrap();
             }
@@ -3263,9 +3277,40 @@ mod tests {
         }
     }
 
+    /// Chains whose derived forms are unevenly spread over the gates. Two
+    /// pieces schedule no derived form, and one schedules only its last gate.
+    #[cfg(feature = "parallel-projection")]
+    fn irregular_chains() -> [Chain; 5] {
+        [
+            (4200, |_| false),
+            (3800, |step| step % 7 == 3 || (step > 3700 && step % 2 == 0)),
+            (4200, |_| false),
+            (2100, |_| true),
+            (4100, |step| step == 4099),
+        ]
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    #[test]
+    fn pieces_with_irregular_derivation_steps_match_the_original_gates() {
+        let chains = irregular_chains();
+        let circuit = projection_with_chains(8, &chains, false);
+        let plan = circuit.projection.as_ref().unwrap();
+        assert_eq!(plan.parallel_pieces(), Some(chains.len()));
+        let point = std::array::from_fn(|i| Gf::from_bits(0x9e37_79b9 * (i as u128 + 3)));
+        check_circuit(&circuit, point, Gf::from_bits(41));
+        // One wire between two chains leaves the serial walk in charge.
+        let linked = projection_with_chains(8, &chains, true);
+        assert_eq!(linked.projection.as_ref().unwrap().parallel_pieces(), None);
+    }
+
     #[cfg(feature = "parallel-projection")]
     fn check_projection(blocks: usize, depth: usize, point: [Gf; 16], scale: Gf) {
-        let circuit = projection_with_tail(blocks, depth, false);
+        check_circuit(&projection_with_tail(blocks, depth, false), point, scale);
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    fn check_circuit(circuit: &BinaryCircuit, point: [Gf; 16], scale: Gf) {
         let plan = circuit.projection.as_ref().unwrap();
         // Walk the original gates in tables, without reading the compiled plan.
         let original = circuit.expand();
