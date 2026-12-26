@@ -38,14 +38,13 @@ pub(super) struct OrchardRecoveryKey {
 impl OrchardRecoveryKey {
     /// Compile the relation. The circuit needs no witness.
     pub(super) fn from_circuit(circuit: &OrchardRecovery) -> Result<Self, String> {
-        let (cells, hashes) = Self::bound_cells(circuit)?;
+        let (cells, hashes, synthesized) = Self::bound_cells(circuit)?;
         // Compile the field circuit for these bindings while the binary
         // circuit is built.
         let bindings = bindings(&cells, &hashes);
         let mut input_bits = None;
-        let key = KeygenOptions::default().compile_with(
-            row_log(NOTES, NOTES),
-            circuit,
+        let key = KeygenOptions::default().compile_synthesized(
+            synthesized,
             TRANSCRIPT_DOMAIN,
             // The anchor is the only digest, and what each input reveals is a field element.
             shape(1, NOTES, 0, BALANCE_ROW + 1),
@@ -65,7 +64,7 @@ impl OrchardRecoveryKey {
     /// hashes that the field circuit delegated.
     pub(super) fn bound_cells(
         circuit: &OrchardRecovery,
-    ) -> Result<([Cells; NOTES], Vec<CapturedHash>), String> {
+    ) -> Result<([Cells; NOTES], Vec<CapturedHash>, CircuitLayout), String> {
         let config = OrchardRecovery::configure(&mut ConstraintSystem::default());
         let capture = config.shared.input_hashes[0]
             .binary_capture()
@@ -75,16 +74,17 @@ impl OrchardRecoveryKey {
         let mut fields = BTreeSet::new();
         let mut words = BTreeSet::new();
         let mut roots = BTreeSet::new();
-        CircuitLayout::from_circuit(row_log(NOTES, NOTES), circuit, |region, name, cell| {
-            match name {
-                FIELDS_REGION => _ = fields.insert((region, cell)),
-                WORDS_REGION => _ = words.insert((region, cell)),
-                ROOT_REGION => _ = roots.insert((region, cell)),
-                _ => {}
-            }
-            hashes.visit(region, cell);
-        })
-        .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
+        let synthesized =
+            CircuitLayout::from_circuit(row_log(NOTES, NOTES), circuit, |region, name, cell| {
+                match name {
+                    FIELDS_REGION => _ = fields.insert((region, cell)),
+                    WORDS_REGION => _ = words.insert((region, cell)),
+                    ROOT_REGION => _ = roots.insert((region, cell)),
+                    _ => {}
+                }
+                hashes.visit(region, cell);
+            })
+            .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
         let fields = by_input::<FIELDS>(fields)?;
         let words = by_input::<INPUT_WORDS>(words)?;
         let roots = by_input::<ROOT_LIMBS>(roots)?;
@@ -93,7 +93,7 @@ impl OrchardRecoveryKey {
             words: words[index],
             root: roots[index],
         });
-        Ok((cells, hashes.finish()?))
+        Ok((cells, hashes.finish()?, synthesized))
     }
 
     pub(super) fn prove(

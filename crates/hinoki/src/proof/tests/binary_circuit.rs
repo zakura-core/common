@@ -363,6 +363,36 @@ fn separated_binary_gates_bind_words_and_reject_tampering() {
     );
 }
 
+// A key compiled from the synthesis that found its cells is the key that
+// is compiled from the circuit, and that synthesis visits every advice cell.
+#[test]
+fn a_key_compiled_from_a_synthesis_is_the_same_key() {
+    let stock = separated_word_key();
+    let mut visited = Vec::new();
+    let layout = crate::CircuitLayout::from_circuit(4, &Words::default(), |_, _, cell| {
+        visited.push(cell);
+    })
+    .unwrap();
+    let bindings: Vec<_> = word_circuit().bindings().collect();
+    assert!(bindings.iter().all(|(cell, _)| visited.contains(cell)));
+    let key = crate::KeygenOptions::default()
+        .compile_synthesized(
+            layout,
+            b"test separated words",
+            InstanceShape::unbounded([1]),
+            &bindings,
+            || Ok(word_circuit()),
+            word_profile("beep-mask-pallas-compact:6-8", Some(16)),
+        )
+        .unwrap();
+    assert_eq!(key.key_digest(), stock.key_digest());
+    let (cells, public, inputs) = valid_words();
+    let proof = stock
+        .prove_circuit_with_binary(&cells, &[&public], &inputs)
+        .unwrap();
+    assert!(key.verify(&[&public], &proof));
+}
+
 // A key compiled while its binary circuit is built is the key that is
 // compiled afterwards, whether or not the caller named the right bindings.
 #[test]

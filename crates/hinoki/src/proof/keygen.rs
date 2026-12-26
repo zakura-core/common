@@ -1,5 +1,6 @@
 //! Build the Hinoki key from a Halo 2 circuit and its binary bindings.
 
+use crate::CircuitLayout;
 use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
@@ -10,7 +11,7 @@ use crate::{
 };
 use halo2_proofs::plonk::{
     Circuit, ConstraintSystem,
-    backend::{AdviceSelection, assemble},
+    backend::{AdviceSelection, Assembled, assemble},
 };
 
 use super::{
@@ -80,14 +81,50 @@ impl KeygenOptions {
         binary: impl FnOnce() -> Result<BinaryCircuit, String> + Send,
         profile: OpeningProfile<'_>,
     ) -> Result<HinokiKey, String> {
+        let assembled = || {
+            let mut cs = ConstraintSystem::default();
+            let config = C::configure(&mut cs);
+            assemble(k, cs, config, circuit).map_err(debug_error)
+        };
+        self.compile_assembled(assembled, domain, instance_shape, bindings, binary, profile)
+    }
+
+    /// Like [`Self::compile_with`], for a circuit that
+    /// [`CircuitLayout::from_circuit`] has already synthesized.
+    ///
+    /// A caller that looks for the cells its binary circuit binds has run
+    /// the circuit's synthesis to find them. The layout it got holds all
+    /// that a key needs of the circuit, so this does not synthesize it a
+    /// second time. The key is the same as [`Self::compile_with`] makes from
+    /// the circuit and row count that the layout was made from.
+    pub fn compile_synthesized(
+        self,
+        layout: CircuitLayout,
+        domain: &'static [u8],
+        instance_shape: InstanceShape,
+        bindings: &[(CellAddress, usize)],
+        binary: impl FnOnce() -> Result<BinaryCircuit, String> + Send,
+        profile: OpeningProfile<'_>,
+    ) -> Result<HinokiKey, String> {
+        let assembled = || Ok(layout.into_assembled());
+        self.compile_assembled(assembled, domain, instance_shape, bindings, binary, profile)
+    }
+
+    fn compile_assembled(
+        self,
+        assembled: impl FnOnce() -> Result<Assembled<Fp>, String> + Send,
+        domain: &'static [u8],
+        instance_shape: InstanceShape,
+        bindings: &[(CellAddress, usize)],
+        binary: impl FnOnce() -> Result<BinaryCircuit, String> + Send,
+        profile: OpeningProfile<'_>,
+    ) -> Result<HinokiKey, String> {
         let rows = profile
             .row_log
             .and_then(|log| 1usize.checked_shl(log.try_into().ok()?))
             .ok_or("separated binary layout requires an explicit opening row log")?;
         let (binary, field) = crate::multicore::join(binary, || {
-            let mut cs = ConstraintSystem::default();
-            let config = C::configure(&mut cs);
-            let data = assemble(k, cs, config, circuit).map_err(debug_error)?;
+            let data = assembled()?;
             // A failure here is found again below, after the errors that
             // `compile` reports first.
             let field =

@@ -47,7 +47,7 @@ fn pallas_accepts(circuit: &SaplingRecovery, instance: &Instance) -> bool {
 #[test]
 fn the_binary_circuit_binds_the_cells_named_in_advance() {
     let (circuit, _) = fixture(FIXTURE_INPUTS);
-    let (cells, hashes) = SaplingRecoveryKey::bound_cells(&circuit).unwrap();
+    let (cells, hashes, _) = SaplingRecoveryKey::bound_cells(&circuit).unwrap();
     let mut expected = super::binary::bindings(&cells, &hashes);
     let compiled = super::binary::compile(&cells, &hashes).unwrap();
     let mut bound: alloc::vec::Vec<_> = compiled.bindings().collect();

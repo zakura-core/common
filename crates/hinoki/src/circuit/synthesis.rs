@@ -28,6 +28,11 @@ impl CircuitLayout {
         self.0.binary_binding_context(advice_column_index(column))
     }
 
+    /// The synthesized circuit, for a key.
+    pub(crate) fn into_assembled(self) -> Assembled<Fp> {
+        self.0
+    }
+
     /// Run static synthesis, visiting advice assignments with their region index,
     /// region name, advice column, and absolute row. Advice values are not evaluated.
     /// Use this when the delegated hash boundaries depend on floor planning.

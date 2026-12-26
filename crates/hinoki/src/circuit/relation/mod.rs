@@ -889,13 +889,26 @@ impl FieldSide {
                 witness_tables: Vec::new(),
             },
         };
-        for (_, gate) in layout.gates {
+        // Whether a gate is a range check depends on the gate alone, so look
+        // at all of them on all workers before the gates are compiled in order.
+        #[cfg(feature = "multicore")]
+        let ranges: Vec<_> = {
+            use crate::multicore::prelude::*;
+            (layout.gates.par_iter())
+                .map(|(_, gate)| gate.range())
+                .collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let ranges: Vec<_> = (layout.gates.iter())
+            .map(|(_, gate)| gate.range())
+            .collect();
+        for ((_, gate), range) in layout.gates.into_iter().zip(ranges) {
             // A rewritten gate may expose a range that was absent when the
             // slot widths were inferred. Use the packed range checks only when
             // the stored width is already small enough. Keep public checks
             // explicit in the reduced layout so they bind to their instances.
             // A packed range on a public cell still needs its bound slot.
-            let range = gate.range().filter(|&(cell, mask)| {
+            let range = range.filter(|&(cell, mask)| {
                 let largest_root = mask.ilog2();
                 let width = u32::BITS - largest_root.leading_zeros();
                 u32::from(c.widths[cell as usize]) <= width
