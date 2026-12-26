@@ -46,6 +46,9 @@ impl Boundary {
 /// The circuit as blocks, with the counts of what they hold.
 #[derive(Debug)]
 pub(crate) struct Plan {
+    // Whether the key digest holds the blocks in place of every gate. See
+    // `BinaryCircuitBuilder::with_block_digest`.
+    pub(super) block_digest: bool,
     blocks: Vec<Block>,
     pub(super) gates: usize,
     pub(super) products: usize,
@@ -57,9 +60,6 @@ pub(crate) struct Plan {
     incoming: OnceLock<Vec<Incoming>>,
     // Each block's shape as a program that evaluates it a word at a time.
     words: OnceLock<Vec<Option<Arc<blocks::Words>>>>,
-    // Whether the digest reads the circuit in its compact form. See
-    // `BinaryCircuitBuilder::with_compact_digest`.
-    pub(super) compact_digest: bool,
 }
 
 const MAX_BATCH: usize = 8;
@@ -113,6 +113,7 @@ impl Plan {
         }
         let temporaries = blocks.iter().map(|block| block.hidden_len).sum();
         Self {
+            block_digest: false,
             blocks,
             gates: end.gates,
             products: end.products,
@@ -122,7 +123,6 @@ impl Plan {
             schedules: Default::default(),
             incoming: Default::default(),
             words: Default::default(),
-            compact_digest: false,
         }
     }
 }

@@ -316,13 +316,13 @@ fn separated_words_verify_the_pinned_proof() {
     word_circuit().absorb(&mut circuit);
     assert_eq!(
         circuit.finalize().to_hex().as_str(),
-        "c31505b4297e70b454c87e20c166643abf48a899dfa9a46af4703204a6d7c3f1"
+        "c919ec21ef0a6cc2f3ec45d67f9513ac203a8a0bb6f20144d87d939301d7f20f"
     );
 
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "7bb0cab47efcfba247881a5897fe5f32106a04dfeadaabe18c139a32a06f50f0"
+        "128f18ee6a526c255bf486cd4a923af57251bdc8b54d3d8733d567e2e4981752"
     );
 
     let (cells, [public], inputs) = valid_words();
@@ -1559,7 +1559,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "aa5c708fa4f4080b3264c15f1624c9c54fc8de0fe61127d653b69f31fb8dfae1"
+        "6f4dcda95044b54ba203244540006e409aa31cdf7ce3ddd47830018b068afb4f"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {

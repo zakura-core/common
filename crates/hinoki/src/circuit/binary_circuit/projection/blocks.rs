@@ -2,12 +2,12 @@
 
 use super::super::{
     Affine, AffineBuilder, BinaryCircuit, BinaryCircuitBuilder, Gate, Operands, TemporaryProduct,
-    Wire, chunk_digests, encode_blocks, encode_form, encode_form_compact, encode_number,
+    Wire, encode_blocks, encode_form, encode_number,
     evaluation::{self, Bits},
     word_additions::Addition,
 };
 use super::{Block, Plan};
-use crate::transcript::BufferedHasher;
+use crate::transcript::{BufferedHasher, ChunkedSection};
 use std::{collections::HashMap, sync::Arc};
 
 /// The gates and definitions of a block over its local registers, in the
@@ -115,22 +115,6 @@ macro_rules! with_steps {
     };
 }
 
-/// Append a form as the digest reads it: with a short count for a compact
-/// digest, and with a count of eight bytes otherwise.
-fn encode_form_as(
-    out: &mut Vec<u8>,
-    compact: bool,
-    tagged: bool,
-    constant: bool,
-    wires: impl ExactSizeIterator<Item = Wire>,
-) {
-    if compact {
-        encode_form_compact(out, tagged, constant, wires);
-    } else {
-        encode_form(out, tagged, constant, wires);
-    }
-}
-
 /// Append a step whose form and factors are each a length and its registers.
 /// Returns `None` if the length does not fit beside the flags.
 pub(super) fn push_step(
@@ -164,17 +148,18 @@ pub(super) fn gate_header_parts(header: u32) -> (u32, bool) {
 }
 
 impl Shape {
-    /// The shape written out for a compact digest: its register counts, and
-    /// then each step. A step is a byte that says whether it is a gate and
-    /// whether it has factors, the gate's output register, and its form and
-    /// factors, each as a count and its registers. Register zero is the
-    /// constant one, then come the slots, the derived wires and the imports.
-    /// Every number is written as `encode_number` writes it, whichever width
-    /// the shape stores its words in.
+    /// The shape written out for the key digest: the number of bytes that
+    /// follow, its register counts, and then each step. A step is a byte
+    /// that says whether it is a gate and whether it has factors, the gate's
+    /// output register, and its form and factors, each as a count and its
+    /// registers. Register zero is the constant one, then come the slots,
+    /// the derived wires and the imports. Every number is written as
+    /// `encode_number` writes it, whichever width the shape stores its
+    /// words in.
     fn bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut body = Vec::new();
         for count in [self.slots, self.derived, self.imports] {
-            encode_number(&mut out, count as u64);
+            encode_number(&mut body, count as u64);
         }
         fn form<T: Copy + Into<u32>>(out: &mut Vec<u8>, form: &[T]) {
             encode_number(out, form.len() as u64);
@@ -191,15 +176,18 @@ impl Shape {
                 } => (Some(output), form, factors),
                 Step::Derived { form, factors } => (None, form, factors),
             };
-            out.push(u8::from(output.is_some()) | u8::from(factors.is_some()) << 1);
+            body.push(u8::from(output.is_some()) | u8::from(factors.is_some()) << 1);
             if let Some(output) = output {
-                encode_number(&mut out, output.into());
+                encode_number(&mut body, output.into());
             }
-            form(&mut out, linear);
+            form(&mut body, linear);
             for factor in factors.into_iter().flatten() {
-                form(&mut out, factor);
+                form(&mut body, factor);
             }
         });
+        let mut out = Vec::with_capacity(body.len() + 5);
+        encode_number(&mut out, body.len() as u64);
+        out.extend_from_slice(&body);
         out
     }
 
@@ -524,41 +512,24 @@ impl Plan {
     /// Hash one section of every block, encoding a few blocks at a time.
     fn absorb_blocks(
         &self,
-        hash: &mut BufferedHasher<'_>,
+        hash: &mut ChunkedSection<'_, '_>,
         encode: impl Fn(&Block) -> Vec<u8> + Sync + Send,
     ) {
         let window = 4 * crate::multicore::current_num_threads().max(1);
-        // With a compact digest the hash below reads, in place of a block's
-        // bytes, their length and the digest of each chunk of them. The
-        // workers that encode a block also hash its chunks, so the one
-        // thread that keeps the order has little left to hash.
-        let chunked = self.compact_digest;
-        let encode = |block: &Block| {
-            let bytes = encode(block);
-            if chunked {
-                chunk_digests(&bytes)
-            } else {
-                bytes
-            }
-        };
         let encoded = |blocks| encode_blocks(blocks, 1, |block| encode(&block[0]));
         // Hash one window while the next is encoded. The hash reads the
-        // windows in order, so the digest is the same.
+        // windows in order, and its chunks do not depend on the windows.
         let mut windows = self.blocks.chunks(window);
         let mut ready = windows.next().map(encoded);
         while let Some(current) = ready {
             let next = windows.next();
-            let hashed = || {
-                for bytes in &current {
-                    hash.update_block(bytes);
-                }
-            };
+            let hashed = || hash.update(&current);
             ((), ready) = crate::multicore::join(hashed, || next.map(encoded));
         }
     }
 
-    /// Hash the blocks for a compact digest: each distinct shape once, and
-    /// then where each block puts its shape and what it imports.
+    /// Hash the blocks: each distinct shape once, and then where each block
+    /// puts its shape and what it imports.
     ///
     /// A shape is every gate, derived wire and temporary product of a block
     /// over the block's own registers. A block's wires follow from its
@@ -583,10 +554,14 @@ impl Plan {
             })
             .collect();
         hash.update(&(distinct.len() as u64).to_le_bytes());
-        // The workers that write out a shape also hash it, in chunks.
-        for digests in encode_blocks(&distinct, 1, |shape| chunk_digests(&shape[0].bytes())) {
-            hash.update(&digests);
+        // The shapes are written out on all workers, a few at a time, and
+        // hashed in chunks. Each starts with its length.
+        let window = 4 * crate::multicore::current_num_threads().max(1);
+        let mut section = ChunkedSection::new(hash);
+        for shapes in distinct.chunks(window) {
+            section.update(&encode_blocks(shapes, 1, |shape| shape[0].bytes()));
         }
+        section.finish();
         hash.update(&(self.blocks.len() as u64).to_le_bytes());
         let mut out = Vec::new();
         for (block, shape) in self.blocks.iter().zip(shapes) {
@@ -618,9 +593,8 @@ impl Plan {
     /// See [`BinaryCircuit::absorb_temporaries`].
     pub(in crate::circuit::binary_circuit) fn absorb_temporaries(
         &self,
-        hash: &mut BufferedHasher<'_>,
+        hash: &mut ChunkedSection<'_, '_>,
     ) {
-        let compact = self.compact_digest;
         self.absorb_blocks(hash, |block| {
             let mut out = Vec::new();
             with_steps!(block.shape, |steps| {
@@ -631,7 +605,7 @@ impl Plan {
                             out.extend_from_slice(&index.to_le_bytes());
                             for form in factors {
                                 let (constant, wires) = self.wires(block, form);
-                                encode_form_as(&mut out, compact, true, constant, wires);
+                                encode_form(&mut out, true, constant, wires);
                             }
                         }
                         index += 1;
@@ -643,14 +617,16 @@ impl Plan {
     }
 
     /// See [`BinaryCircuit::absorb_derived`].
-    pub(in crate::circuit::binary_circuit) fn absorb_derived(&self, hash: &mut BufferedHasher<'_>) {
-        let compact = self.compact_digest;
+    pub(in crate::circuit::binary_circuit) fn absorb_derived(
+        &self,
+        hash: &mut ChunkedSection<'_, '_>,
+    ) {
         self.absorb_blocks(hash, |block| {
             let mut out = Vec::new();
             with_steps!(block.shape, |steps| for step in steps {
                 if let Step::Derived { form, .. } = step {
                     let (constant, wires) = self.wires(block, form);
-                    encode_form_as(&mut out, compact, true, constant, wires);
+                    encode_form(&mut out, true, constant, wires);
                 }
             });
             out
@@ -658,9 +634,11 @@ impl Plan {
     }
 
     /// See [`BinaryCircuit::absorb_gates`].
-    pub(in crate::circuit::binary_circuit) fn absorb_gates(&self, hash: &mut BufferedHasher<'_>) {
+    pub(in crate::circuit::binary_circuit) fn absorb_gates(
+        &self,
+        hash: &mut ChunkedSection<'_, '_>,
+    ) {
         let has_derived = self.derived != 0;
-        let compact = self.compact_digest;
         self.absorb_blocks(hash, |block| {
             let mut out = Vec::new();
             with_steps!(block.shape, |steps| {
@@ -677,17 +655,15 @@ impl Plan {
                     };
                     let output = block.slots.start as u32 + output - 1;
                     out.extend_from_slice(&output.to_le_bytes());
-                    if has_derived && compact {
+                    if has_derived {
                         encode_number(&mut out, through);
-                    } else if has_derived {
-                        out.extend_from_slice(&through.to_le_bytes());
                     }
                     let (constant, wires) = self.wires(block, form);
-                    encode_form_as(&mut out, compact, has_derived, constant, wires);
+                    encode_form(&mut out, has_derived, constant, wires);
                     out.push(u8::from(factors.is_some()));
                     for form in factors.into_iter().flatten() {
                         let (constant, wires) = self.wires(block, form);
-                        encode_form_as(&mut out, compact, has_derived, constant, wires);
+                        encode_form(&mut out, has_derived, constant, wires);
                     }
                 }
             });

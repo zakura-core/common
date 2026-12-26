@@ -80,6 +80,7 @@ pub(super) fn compile(
 ) -> Result<BinaryCircuit, &'static str> {
     let mut relation = Relation {
         circuit: BinaryCircuitBuilder::new()
+            .with_block_digest()
             .with_constant_folding()
             .with_word_additions(usize::MAX, usize::MAX),
         coordinates: cells.coordinates.iter(),

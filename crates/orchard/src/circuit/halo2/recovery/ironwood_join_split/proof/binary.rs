@@ -70,7 +70,10 @@ pub(crate) fn compile<const N: usize>(
     // Shared parent rounds need binary gates for every addition. Restore the
     // word-addition budget only after all membership paths are complete.
     let mut builder = Builder {
+        // The paths and hashes repeat their rounds, so the key digest holds
+        // each distinct block once.
         circuit: circuit
+            .with_block_digest()
             .require_aligned_projection()
             .with_word_additions(0, 0),
     };

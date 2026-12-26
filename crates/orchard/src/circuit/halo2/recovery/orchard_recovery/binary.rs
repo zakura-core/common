@@ -59,6 +59,7 @@ pub(super) fn compile(
     captured: &[CapturedHash],
 ) -> Result<BinaryCircuit, &'static str> {
     let mut circuit = BinaryCircuitBuilder::new()
+        .with_block_digest()
         .with_constant_folding()
         .with_word_additions(usize::MAX, usize::MAX);
     for cells in inputs {
