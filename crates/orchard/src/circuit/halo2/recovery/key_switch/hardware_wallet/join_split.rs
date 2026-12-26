@@ -76,7 +76,7 @@ impl<const N: usize, const M: usize> JoinSplitNotes<N, M> {
     ) -> Result<Self, &'static str> {
         const { assert!(M <= N, "each output needs an input of its own") };
         let checked = JoinSplitInputs::new(fvk, inputs).map_err(|error| match error {
-            InputError::NotIronwood(_) => "an input note is not an Ironwood note",
+            InputError::WrongVersion(_) => "an input note is not an Ironwood note",
             InputError::NotOwned(_) => "an input note is not for this viewing key",
         })?;
         if checked.repeated_input().is_some() {
@@ -127,27 +127,36 @@ pub(crate) struct JoinSplitInputs<const N: usize> {
 
 #[derive(Debug)]
 pub(crate) enum InputError {
-    NotIronwood(usize),
+    WrongVersion(usize),
     NotOwned(usize),
+}
+
+/// Each of `notes` with the scope of its address, if all of them are notes of `version` for
+/// `fvk`.
+pub(super) fn owned_notes<const N: usize>(
+    fvk: &FullViewingKey,
+    notes: [Note; N],
+    version: NoteVersion,
+) -> Result<[(Note, Scope); N], InputError> {
+    let ivks = [Scope::External, Scope::Internal].map(|scope| (scope, fvk.to_ivk(scope)));
+    let mut scoped = Vec::with_capacity(N);
+    for (index, note) in notes.into_iter().enumerate() {
+        if note.version() != version {
+            return Err(InputError::WrongVersion(index));
+        }
+        let recipient = note.recipient();
+        let (scope, _) = ivks
+            .iter()
+            .find(|(_, ivk)| ivk.address(recipient.diversifier()) == recipient)
+            .ok_or(InputError::NotOwned(index))?;
+        scoped.push((note, *scope));
+    }
+    Ok(scoped.try_into().expect("one per input"))
 }
 
 impl<const N: usize> JoinSplitInputs<N> {
     pub(crate) fn new(fvk: &FullViewingKey, inputs: [Note; N]) -> Result<Self, InputError> {
-        let ivks = [Scope::External, Scope::Internal].map(|scope| (scope, fvk.to_ivk(scope)));
-        let mut scoped = Vec::with_capacity(N);
-        for (index, note) in inputs.into_iter().enumerate() {
-            if note.version() != NoteVersion::V3 {
-                return Err(InputError::NotIronwood(index));
-            }
-            let recipient = note.recipient();
-            let (scope, _) = ivks
-                .iter()
-                .find(|(_, ivk)| ivk.address(recipient.diversifier()) == recipient)
-                .ok_or(InputError::NotOwned(index))?;
-            scoped.push((note, *scope));
-        }
-        let inputs: [_; N] = scoped.try_into().expect("one per input");
-
+        let inputs = owned_notes(fvk, inputs, NoteVersion::V3)?;
         let nullifiers = inputs.map(|(note, _)| note.nullifier(fvk));
         Ok(Self { inputs, nullifiers })
     }
