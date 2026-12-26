@@ -95,7 +95,7 @@ impl<const N: usize> RecoveryKey<N> {
     ) -> Result<Self, String> {
         // The binary circuit takes most of the time. The field circuit needs
         // only its bindings, so compile that side while it is built.
-        let bindings = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes);
+        let bindings = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes, None);
         let mut recipe = None;
         let key = KeygenOptions::default().compile_with(
             const { row_log(N, N) },
@@ -312,7 +312,7 @@ mod tests {
     fn the_binary_circuit_binds_the_cells_named_in_advance() {
         let circuit = IronwoodJoinSplit::<2, true>::unknown();
         let layout = layout::Layout::from_circuit(&circuit).unwrap();
-        let mut expected = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes);
+        let mut expected = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes, None);
         let (compiled, _) = binary::compile(
             BinaryCircuitBuilder::new().with_constant_folding(),
             layout.leaves,
