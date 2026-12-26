@@ -224,6 +224,8 @@ impl BinaryCircuitBuilder {
         inputs: &[Wire],
         outputs: &mut [BinaryWire],
     ) -> Result<(), &'static str> {
+        // A copied block adds no gate that a recording could log.
+        self.stop_recording();
         let start = self.blocks.end;
         let end = start.after(template.range);
         // The indices of the last slot and derived wire have to fit u32.

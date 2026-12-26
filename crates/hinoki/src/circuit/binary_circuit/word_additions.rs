@@ -140,6 +140,8 @@ impl BinaryCircuitBuilder {
             return false;
         }
         *remaining -= 1;
+        // A replay would not spend the budget again.
+        self.stop_recording();
         true
     }
 
@@ -178,6 +180,8 @@ impl BinaryCircuitBuilder {
                 inputs.push(self.word_operand(wire)?);
             }
         }
+        // A replay adds gates, derived wires, inputs and bindings only.
+        self.stop_recording();
         let carry_width = words.len() - 1;
         let output = self.slot()?;
         for _ in 1..N + carry_width {
@@ -226,6 +230,7 @@ impl BinaryCircuitBuilder {
                 } else {
                     let output = self.assign(wire.clone(), None)?;
                     let slot = self.wire_index(&output)? as u32;
+                    self.log_operand(form);
                     self.word_operands.insert(form.clone(), slot);
                     slot
                 };

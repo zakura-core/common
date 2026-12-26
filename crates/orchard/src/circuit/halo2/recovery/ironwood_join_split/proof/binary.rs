@@ -74,7 +74,19 @@ pub(crate) fn compile<const N: usize>(
             .require_aligned_projection()
             .with_word_additions(0, 0),
     };
-    for (leaf, roots) in leaves.into_iter().zip(roots) {
+    // Every path is the same gates on its own inputs, bound to its own
+    // cells. Record the first and replay it for the others, which skips the
+    // hash gadgets. If it cannot be recorded, each path is built in turn.
+    let mut first = None;
+    for (index, (leaf, roots)) in leaves.into_iter().zip(roots).enumerate() {
+        if let Some(first) = &first {
+            let cells: Vec<_> = leaf.into_iter().chain(roots).collect();
+            builder.circuit.replay(first, &cells)?;
+            continue;
+        }
+        if index == 0 {
+            builder.circuit.record();
+        }
         let digest = builder.padded_root(leaf)?;
         for (cell, bits) in roots
             .into_iter()
@@ -82,13 +94,14 @@ pub(crate) fn compile<const N: usize>(
         {
             builder.circuit.bind(cell, bits)?;
         }
+        if index == 0 {
+            first = builder.circuit.recorded();
+        }
     }
     builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
-    let mut hash_bytes = Vec::with_capacity(hashes.len());
-    for hash in hashes {
-        hash.bind(&mut builder.circuit)?;
-        hash_bytes.push(hash.message_bytes());
-    }
+    // A hash that repeats an earlier one is replayed from it.
+    CapturedHash::bind_all(hashes, &mut builder.circuit)?;
+    let hash_bytes = hashes.iter().map(CapturedHash::message_bytes).collect();
     if let Some(cells) = signature_cells {
         signature::add(&mut builder.circuit, cells)?;
     }

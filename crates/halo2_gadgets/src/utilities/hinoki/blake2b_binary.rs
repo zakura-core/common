@@ -5,7 +5,10 @@ use core::array;
 use std::collections::BTreeMap;
 
 use halo2_proofs::plonk::Circuit;
-use hinoki::{BinaryCircuitBuilder, BinaryWire, CellAddress, CircuitLayout, advice_column_index};
+use hinoki::{
+    BinaryCircuitBuilder, BinaryRecording, BinaryWire, CellAddress, CircuitLayout,
+    advice_column_index,
+};
 use pasta_curves::pallas;
 
 use crate::utilities::hinoki::binary_arx::{
@@ -579,6 +582,42 @@ impl CapturedHash {
             circuit.bind_with_context(cell, word, &self.personalization)?;
         }
         Ok(message)
+    }
+
+    /// Add each of `hashes` to `circuit` as [`Self::bind`] does, in order.
+    ///
+    /// Two hashes with the same personalization and message length are the
+    /// same gates on their own inputs. Where the builder can record the
+    /// first of them, the later ones are replayed from it, which gives the
+    /// same circuit without running the hash again. A hash that spends the
+    /// builder's budget for word additions is not recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error as [`Self::bind`] does.
+    pub fn bind_all(
+        hashes: &[Self],
+        circuit: &mut BinaryCircuitBuilder,
+    ) -> Result<(), &'static str> {
+        let same = |a: &Self, b: &Self| {
+            a.personalization == b.personalization && a.preimage.len() == b.preimage.len()
+        };
+        let mut recorded: Vec<(&Self, BinaryRecording)> = Vec::new();
+        for (index, hash) in hashes.iter().enumerate() {
+            if let Some((_, recording)) = recorded.iter().find(|(other, _)| same(other, hash)) {
+                let cells: Vec<_> = hash.preimage.iter().chain(&hash.digest).copied().collect();
+                circuit.replay(recording, &cells)?;
+            } else if hashes[index + 1..].iter().any(|later| same(later, hash)) {
+                // Recording costs a little, so do it only for a hash that
+                // comes again.
+                circuit.record();
+                hash.bind(circuit)?;
+                recorded.extend(circuit.recorded().map(|recording| (hash, recording)));
+            } else {
+                hash.bind(circuit)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1298,6 +1337,44 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    // `bind_all` replays a hash that repeats an earlier one. The circuit has
+    // to be the one that binding each hash in turn gives, also while the
+    // first hashes spend the budget for word additions.
+    #[test]
+    fn binding_all_hashes_gives_the_circuit_of_binding_each() {
+        let hash = |index: usize, bytes: usize, tag: u8| CapturedHash {
+            preimage: (0..bytes * NIBBLES_PER_BYTE)
+                .map(|row| (index, row))
+                .collect(),
+            digest: core::array::from_fn(|row| (100 + index, row)),
+            personalization: [tag; PERSONALIZATION_BYTES],
+        };
+        let hashes = [
+            hash(0, 5, 1),
+            hash(1, 5, 1),
+            hash(2, 7, 1),
+            hash(3, 5, 1),
+            hash(4, 5, 2),
+            hash(5, 7, 1),
+            hash(6, 5, 1),
+        ];
+        for budget in [0, 250, usize::MAX] {
+            let builder = || {
+                BinaryCircuitBuilder::new()
+                    .with_constant_folding()
+                    .with_word_additions(0, budget)
+            };
+            let mut each = builder();
+            for hash in &hashes {
+                hash.bind(&mut each).unwrap();
+            }
+            let mut all = builder();
+            CapturedHash::bind_all(&hashes, &mut all).unwrap();
+            let [each, all] = [each, all].map(|circuit| format!("{:?}", circuit.build().unwrap()));
+            assert!(each == all, "budget {budget}");
+        }
+    }
 
     const MAX_MESSAGE_BYTES: usize = 2 * BLOCK_BYTES + 1;
     // Each case tests several message lengths and two personalizations.
