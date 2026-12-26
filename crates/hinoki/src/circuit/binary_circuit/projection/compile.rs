@@ -3,7 +3,7 @@
 use super::super::{Affine, BinaryCircuit, FormBuild, Wire};
 use super::{
     Block, Boundary, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan, RIGHT_FEEDBACK, RUN,
-    blocks::{Shape, push_step},
+    blocks::{Shape, gate_header, gate_header_parts, push_step},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -355,8 +355,10 @@ impl Compiler {
             }
             assert!(hidden.next().is_none());
         }
-        // The output, then the forms as `form` writes them.
-        let mut gates = Vec::new();
+        // Write each gate's step into the schedule as `push_step` would,
+        // and remember where it lies. Most blocks repeat a shape, and for
+        // those the schedule is all that is needed.
+        let mut steps = Vec::with_capacity(c.gates.len());
         let mut schedule = Vec::new();
         let mut next = 0;
         for (g, product, through) in c.scheduled_gates() {
@@ -369,18 +371,21 @@ impl Compiler {
                 )?;
             }
             next = next.max(through);
-            let start = gates.len();
             let output = 1 + (g.output - slots.start as u32);
             debug_assert!((1..PRODUCT).contains(&output));
-            gates.push(output);
-            let flag = if product.is_some() { PRODUCT } else { 0 };
-            form(&mut gates, &g.linear, flag)?;
-            let linear = start + 2..gates.len();
+            // A header, the output, the form without its length, then the
+            // factors as `form` writes them. `form` puts the length where
+            // the output goes.
+            let start = schedule.len();
+            schedule.push(0);
+            form(&mut schedule, &g.linear, 0)?;
+            schedule[start] = gate_header(schedule[start + 1], product.is_some())?;
+            schedule[start + 1] = output;
+            let factors = schedule.len();
             for f in product.into_iter().flatten() {
-                form(&mut gates, f, 0)?;
+                form(&mut schedule, f, 0)?;
             }
-            let rest = linear.end..gates.len();
-            push_step(&mut schedule, Some(output), &gates[linear], &gates[rest])?;
+            steps.push([start, factors, schedule.len()].map(|at| at as u32));
         }
         for i in next..c.derived.len() {
             push_step(
@@ -392,10 +397,21 @@ impl Compiler {
         }
 
         let shape = Shape::new([slots.len(), derived.len(), imports.len()], &schedule);
-        drop(schedule);
         let (shape, compiled) = if let Some((shape, compiled)) = shapes.get_key_value(&shape) {
             (shape.clone(), compiled.clone())
         } else {
+            // A new shape. Its pages read each gate as an output and the
+            // forms as `form` writes them.
+            let mut gates = Vec::with_capacity(schedule.len());
+            for [start, factors, end] in steps {
+                let [start, factors, end] = [start, factors, end].map(|at| at as usize);
+                let (len, product) = gate_header_parts(schedule[start]);
+                gates.push(schedule[start + 1]);
+                gates.push(len | if product { PRODUCT } else { 0 });
+                gates.extend_from_slice(&schedule[start + 2..factors]);
+                gates.extend_from_slice(&schedule[factors..end]);
+            }
+            drop(schedule);
             let hidden_len = c.hidden.len();
             let layered = intern(layered_pool, &mut extra);
             let mut sums = HashMap::<_, _, FormBuild>::default();
