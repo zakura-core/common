@@ -1,0 +1,22 @@
+policy: packed_log=16 words=65536 data_words=33427 pads=2048 final_lanes=256 final_words=256 frame=[d0, 12, 04, 06, 04, 07]
+layout: start=32109 first_block=32000 zero_words=29952 filler_words=109 occupied_blocks=131
+claim weights q: random
+level0: lanes=16 rows=262144 queries=39 | level1: lanes=16 rows=32768 queries=34 | view_count=1496
+
+=== trial 0 (seed 13) ===
+check: build(pads, data) equals Layout::mask
+proof: 51456 bytes, verified; 1530 disclosed field elements (1530 = view_count + 34 reconstructed lanes) all reproduced by the linear functionals; siblings [470, 312]; t=0.5s
+matrix: 1530 x 2049 assembled; t=34.6s
+diagnostic: rank of pads -> m1 (level-1 message) = 2048 of 4096 words
+diagnostic: rank of pads -> m2 (final message) = 139 of 256 words
+
+-- extras level0=0 level1=0 rows: functionals=1530 pad-rank=1373 kernel-dim=675 data-column-pivot(clear-view leak)=false t=93.4s
+   view_count=1496 => dependent functionals among the view: 123 (pad-rank 1373 = view_count - 123)
+   check: full encoding matches Code::evaluate_rows at probe rows
+   level 0: unopened leaves=262105 min d=16 histogram d->count [(16, 262105)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   level 1: unopened leaves=32734 min d=15 histogram d->count [(15, 32734)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   t=104.0s
+
+SUMMARY (real view, no extras) over 1 trial(s): min d level0=16 level1=15; d=0 unopened leaves=0; BAD leaves=0

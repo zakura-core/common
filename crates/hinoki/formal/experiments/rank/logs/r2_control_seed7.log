@@ -1,0 +1,72 @@
+$ RAYON_NUM_THREADS=1 ./target/release/hinoki-rank-experiment mode=control seed=7 trials=3
+policy: mode=control packed_log=15 words=32768 data_words=30100 pads=2048 final_lanes=128 final_words=256 zero_words=512 occupied_blocks=236 q=random samples=17
+level0: lanes=16 rows=131072 queries=37 | level1: lanes=8 rows=65536 queries=28 | view_count=1136
+=== control trial 0 (seed 7) ===
+control A: artificial mixer (pads restricted to the word's residue mod 16, pads repeat within a final lane), target level-0 row x=18254; real proof of 42704 bytes verified (q = 0)
+   ground truth (Code::evaluate_rows): row x vanishes on all 2048 pad columns G e_j: true; row x of iota(d') is nonzero: true
+   classifier: functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0
+   L0: unopened=131035 rank-hist=[(0, 1), (16, 131034)] S=0 B=1 undet=0 | nodes=399 (leaf-level 37) hid=399 pub=0 bad=0 hid-with-B=1
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=298 (leaf-level 28) hid=298 pub=0 bad=0 hid-with-B=0
+   classifier verdict for row x: rank on kernel=0 class=3 (3 = BAD); all BAD level-0 rows: [18254]; exhibited same-view pair moves row x: true
+   CONTROL A PASS: exactly the constructed row is reported BAD
+control B (what-if, view functionals of the proof above, mixer replaced): unopened level-0 row x=5465 = y ^ 1, opened row y=5464
+   ground truth (Code::evaluate_rows): rows x and y agree on all 2048 pad columns: true; they differ on iota(d'): true
+   classifier: pad-rank=1126 kernel-dim=922 leak-dim=0
+   L0: unopened=131035 rank-hist=[(0, 1), (16, 131034)] S=0 B=1 undet=0 | nodes=399 (leaf-level 37) hid=398 pub=0 bad=1 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=298 (leaf-level 28) hid=298 pub=0 bad=0 hid-with-B=0
+   classifier verdict for row x: rank on kernel=0 class=3; all BAD level-0 rows: [5465]
+   CONTROL B PASS: exactly the constructed row is reported BAD, and its single-leaf sibling node is the only bad node
+control C (what-if, view functionals of the proof above, mixer replaced): unopened level-1 row x=42753
+   ground truth (bind_low + Code::evaluate_rows): row x vanishes on all 2048 pad columns: true; row x of the folded iota(d') is nonzero: true
+   classifier: pad-rank=1125 kernel-dim=923 leak-dim=1
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=399 (leaf-level 37) hid=399 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(0, 1), (7, 65507)] S=0 B=1 undet=0 | nodes=298 (leaf-level 28) hid=298 pub=0 bad=0 hid-with-B=1
+   classifier verdict for row x: rank on kernel=0 class=3; all BAD level-1 rows: [42753]
+   CONTROL C PASS: exactly the constructed row is reported BAD
+   t=57.3s
+=== control trial 1 (seed 7) ===
+control A: artificial mixer (pads restricted to the word's residue mod 16, pads repeat within a final lane), target level-0 row x=46361; real proof of 42736 bytes verified (q = 0)
+   ground truth (Code::evaluate_rows): row x vanishes on all 2048 pad columns G e_j: true; row x of iota(d') is nonzero: true
+   classifier: functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0
+   L0: unopened=131035 rank-hist=[(0, 1), (16, 131034)] S=0 B=1 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=1
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   classifier verdict for row x: rank on kernel=0 class=3 (3 = BAD); all BAD level-0 rows: [46361]; exhibited same-view pair moves row x: true
+   CONTROL A PASS: exactly the constructed row is reported BAD
+control B (what-if, view functionals of the proof above, mixer replaced): unopened level-0 row x=8014 = y ^ 1, opened row y=8015
+   ground truth (Code::evaluate_rows): rows x and y agree on all 2048 pad columns: true; they differ on iota(d'): true
+   classifier: pad-rank=1126 kernel-dim=922 leak-dim=0
+   L0: unopened=131035 rank-hist=[(0, 1), (16, 131034)] S=0 B=1 undet=0 | nodes=407 (leaf-level 37) hid=406 pub=0 bad=1 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   classifier verdict for row x: rank on kernel=0 class=3; all BAD level-0 rows: [8014]
+   CONTROL B PASS: exactly the constructed row is reported BAD, and its single-leaf sibling node is the only bad node
+control C (what-if, view functionals of the proof above, mixer replaced): unopened level-1 row x=40719
+   ground truth (bind_low + Code::evaluate_rows): row x vanishes on all 2048 pad columns: true; row x of the folded iota(d') is nonzero: true
+   classifier: pad-rank=1125 kernel-dim=923 leak-dim=1
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(0, 1), (7, 65507)] S=0 B=1 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=1
+   classifier verdict for row x: rank on kernel=0 class=3; all BAD level-1 rows: [40719]
+   CONTROL C PASS: exactly the constructed row is reported BAD
+   t=59.6s
+=== control trial 2 (seed 7) ===
+control A: artificial mixer (pads restricted to the word's residue mod 16, pads repeat within a final lane), target level-0 row x=13473; real proof of 41872 bytes verified (q = 0)
+   ground truth (Code::evaluate_rows): row x vanishes on all 2048 pad columns G e_j: true; row x of iota(d') is nonzero: true
+   classifier: functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0
+   L0: unopened=131035 rank-hist=[(0, 1), (16, 131034)] S=0 B=1 undet=0 | nodes=390 (leaf-level 37) hid=390 pub=0 bad=0 hid-with-B=1
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=281 (leaf-level 28) hid=281 pub=0 bad=0 hid-with-B=0
+   classifier verdict for row x: rank on kernel=0 class=3 (3 = BAD); all BAD level-0 rows: [13473]; exhibited same-view pair moves row x: true
+   CONTROL A PASS: exactly the constructed row is reported BAD
+control B (what-if, view functionals of the proof above, mixer replaced): unopened level-0 row x=14855 = y ^ 1, opened row y=14854
+   ground truth (Code::evaluate_rows): rows x and y agree on all 2048 pad columns: true; they differ on iota(d'): true
+   classifier: pad-rank=1126 kernel-dim=922 leak-dim=0
+   L0: unopened=131035 rank-hist=[(0, 1), (16, 131034)] S=0 B=1 undet=0 | nodes=390 (leaf-level 37) hid=389 pub=0 bad=1 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=281 (leaf-level 28) hid=281 pub=0 bad=0 hid-with-B=0
+   classifier verdict for row x: rank on kernel=0 class=3; all BAD level-0 rows: [14855]
+   CONTROL B PASS: exactly the constructed row is reported BAD, and its single-leaf sibling node is the only bad node
+control C (what-if, view functionals of the proof above, mixer replaced): unopened level-1 row x=43193
+   ground truth (bind_low + Code::evaluate_rows): row x vanishes on all 2048 pad columns: true; row x of the folded iota(d') is nonzero: true
+   classifier: pad-rank=1125 kernel-dim=923 leak-dim=1
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=390 (leaf-level 37) hid=390 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(0, 1), (7, 65507)] S=0 B=1 undet=0 | nodes=281 (leaf-level 28) hid=281 pub=0 bad=0 hid-with-B=1
+   classifier verdict for row x: rank on kernel=0 class=3; all BAD level-1 rows: [43193]
+   CONTROL C PASS: exactly the constructed row is reported BAD
+   t=56.7s

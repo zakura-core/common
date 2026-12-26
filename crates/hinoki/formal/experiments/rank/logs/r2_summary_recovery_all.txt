@@ -1,0 +1,10 @@
+complete transcripts: 769
+pad-rank -> transcripts: {1126: 769}
+leak-dim -> transcripts: {0: 769}
+transcripts with a level-0 position below 16: 7
+max sibling digests per proof: L0 428, L1 306
+L0: unopened leaves 100765915; kernel rank -> leaves {15: 8, 16: 100765907}; S 0; B 0; undetermined 0; transcripts with more than one rank value 1
+    sibling nodes 310791 (leaf-level 28451); pub 0; bad 0; hid-with-B 0
+L1: unopened leaves 50375652; kernel rank -> leaves {6: 7, 7: 50375645}; S 0; B 0; undetermined 0; transcripts with more than one rank value 7
+    sibling nodes 222200 (leaf-level 21524); pub 0; bad 0; hid-with-B 0
+zero transcripts with a class-B or undetermined row in 769: one-sided 95% upper confidence bound 1 - 0.05^(1/n) = 0.00389

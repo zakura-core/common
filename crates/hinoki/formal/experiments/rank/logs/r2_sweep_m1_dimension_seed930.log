@@ -1,0 +1,61 @@
+$ RAYON_NUM_THREADS=1 ./target/release/hinoki-rank-experiment mode=scan seed=930 trials=1 samples=48 verbose=1 data_words=2816,2944,3072,3200,3328
+policy: mode=scan packed_log=15 words=32768 data_words=2816 pads=2048 final_lanes=128 final_words=256 zero_words=27904 occupied_blocks=22 q=random samples=48
+level0: lanes=16 rows=131072 queries=37 | level1: lanes=8 rows=65536 queries=28 | view_count=1136
+trial 0 seed 930: proof=42640B siblings=[413, 282] functionals=1164 pad-rank=907 kernel-dim=1141 leak-dim=0 | min-pos L0=6148 L1=1522 | L0<16:0 | t=22.1s
+   rank of the level-1 message over the 48 kernel samples: 0 (= min(samples, dimension in which the level-1 message is free given view and data))
+   L0: unopened=131035 rank-hist=[(15, 131035)] S=0 B=0 undet=0 | nodes=413 (leaf-level 37) hid=413 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): [(0, 15, 1), (1, 15, 1), (2, 15, 1), (3, 15, 1), (4, 15, 1), (5, 15, 1), (6, 15, 1), (7, 15, 1), (8, 15, 1), (9, 15, 1), (10, 15, 1), (11, 15, 1), (12, 15, 1), (13, 15, 1), (14, 15, 1), (15, 15, 1), (16, 15, 1), (17, 15, 1), (18, 15, 1), (19, 15, 1), (20, 15, 1), (21, 15, 1), (22, 15, 1), (23, 15, 1), (24, 15, 1), (25, 15, 1), (26, 15, 1), (27, 15, 1), (28, 15, 1), (29, 15, 1), (30, 15, 1), (31, 15, 1), (32, 15, 1), (33, 15, 1), (34, 15, 1), (35, 15, 1), (36, 15, 1), (37, 15, 1), (38, 15, 1), (39, 15, 1), (40, 15, 1), (41, 15, 1), (42, 15, 1), (43, 15, 1), (44, 15, 1), (45, 15, 1), (46, 15, 1), (47, 15, 1)]
+      positions: [6148, 8164, 9234, 17600, 24753, 32404, 35575, 36500, 38579, 49051, 54606, 55884, 58394, 60630, 61186, 67129, 69591, 70164, 78299, 82725, 89656, 93255, 98756, 99631, 100322, 101773, 109502, 109921, 111159, 112554, 116035, 119157, 124658, 127256, 127795, 129789, 131057]
+   L1: unopened=65508 rank-hist=[(0, 65508)] S=65508 B=0 undet=0 | nodes=282 (leaf-level 28) hid=0 pub=282 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): [(0, 0, 2), (1, 0, 2), (2, 0, 2), (3, 0, 2), (4, 0, 2), (5, 0, 2), (6, 0, 2), (7, 0, 2), (8, 0, 2), (9, 0, 2), (10, 0, 2), (11, 0, 2), (12, 0, 2), (13, 0, 2), (14, 0, 2), (15, 0, 2), (16, 0, 2), (17, 0, 2), (18, 0, 2), (19, 0, 2), (20, 0, 2), (21, 0, 2), (22, 0, 2), (23, 0, 2), (24, 0, 2), (25, 0, 2), (26, 0, 2), (27, 0, 2), (28, 0, 2), (29, 0, 2), (30, 0, 2), (31, 0, 2), (32, 0, 2), (33, 0, 2), (34, 0, 2), (35, 0, 2), (36, 0, 2), (37, 0, 2), (38, 0, 2), (39, 0, 2), (40, 0, 2), (41, 0, 2), (42, 0, 2), (43, 0, 2), (44, 0, 2), (45, 0, 2), (46, 0, 2), (47, 0, 2)]
+      positions: [1522, 1990, 2300, 4871, 5641, 5652, 7171, 10403, 12608, 12670, 19815, 21136, 21877, 24646, 25071, 30330, 31454, 32208, 34001, 34708, 37685, 38030, 40984, 50654, 56017, 63072, 63206, 64071]
+   t=22.1s
+policy: mode=scan packed_log=15 words=32768 data_words=2944 pads=2048 final_lanes=128 final_words=256 zero_words=27776 occupied_blocks=23 q=random samples=48
+level0: lanes=16 rows=131072 queries=37 | level1: lanes=8 rows=65536 queries=28 | view_count=1136
+trial 0 seed 930: proof=43056B siblings=[412, 296] functionals=1164 pad-rank=912 kernel-dim=1136 leak-dim=0 | min-pos L0=781 L1=1732 | L0<16:0 | t=20.4s
+   rank of the level-1 message over the 48 kernel samples: 3 (= min(samples, dimension in which the level-1 message is free given view and data))
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=412 (leaf-level 37) hid=412 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [781, 9041, 10363, 12475, 12856, 13497, 15311, 17308, 25462, 32319, 35729, 38568, 38594, 41262, 46050, 47625, 49310, 52521, 53622, 54912, 61032, 65183, 72833, 74255, 82212, 84151, 88687, 93463, 95987, 103328, 115824, 119295, 120763, 121310, 121666, 123430, 124278]
+   L1: unopened=65508 rank-hist=[(3, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): [(0, 3, 1), (1, 3, 1), (2, 3, 1), (3, 3, 1), (4, 3, 1), (5, 3, 1), (6, 3, 1), (7, 3, 1), (8, 3, 1), (9, 3, 1), (10, 3, 1), (11, 3, 1), (12, 3, 1), (13, 3, 1), (14, 3, 1), (15, 3, 1), (16, 3, 1), (17, 3, 1), (18, 3, 1), (19, 3, 1), (20, 3, 1), (21, 3, 1), (22, 3, 1), (23, 3, 1), (24, 3, 1), (25, 3, 1), (26, 3, 1), (27, 3, 1), (28, 3, 1), (29, 3, 1), (30, 3, 1), (31, 3, 1), (32, 3, 1), (33, 3, 1), (34, 3, 1), (35, 3, 1), (36, 3, 1), (37, 3, 1), (38, 3, 1), (39, 3, 1), (40, 3, 1), (41, 3, 1), (42, 3, 1), (43, 3, 1), (44, 3, 1), (45, 3, 1), (46, 3, 1), (47, 3, 1)]
+      positions: [1732, 4404, 8824, 12447, 12849, 13607, 15179, 15347, 16914, 18058, 19454, 22512, 22707, 25527, 27599, 28451, 34016, 34954, 37237, 41689, 42413, 45724, 46473, 50902, 50977, 53077, 55684, 64377]
+   t=20.4s
+policy: mode=scan packed_log=15 words=32768 data_words=3072 pads=2048 final_lanes=128 final_words=256 zero_words=27648 occupied_blocks=24 q=random samples=48
+level0: lanes=16 rows=131072 queries=37 | level1: lanes=8 rows=65536 queries=28 | view_count=1136
+trial 0 seed 930: proof=42832B siblings=[403, 298] functionals=1164 pad-rank=914 kernel-dim=1134 leak-dim=0 | min-pos L0=954 L1=3924 | L0<16:0 | t=24.6s
+   rank of the level-1 message over the 48 kernel samples: 9 (= min(samples, dimension in which the level-1 message is free given view and data))
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [954, 1472, 3315, 6255, 13425, 14406, 14443, 24704, 29842, 32970, 39858, 40723, 48145, 49774, 55824, 56321, 60026, 62282, 63960, 67879, 74095, 75886, 85075, 86648, 89432, 90484, 90752, 92852, 94076, 100516, 100531, 103670, 107679, 118056, 118458, 124255, 130083]
+   L1: unopened=65508 rank-hist=[(6, 65508)] S=0 B=0 undet=0 | nodes=298 (leaf-level 28) hid=298 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): [(0, 6, 1), (1, 6, 1), (2, 6, 1), (3, 6, 1), (4, 6, 1), (5, 6, 1), (6, 6, 1), (7, 6, 1), (8, 6, 1), (9, 6, 1), (10, 6, 1), (11, 6, 1), (12, 6, 1), (13, 6, 1), (14, 6, 1), (15, 6, 1), (16, 6, 1), (17, 6, 1), (18, 6, 1), (19, 6, 1), (20, 6, 1), (21, 6, 1), (22, 6, 1), (23, 6, 1), (24, 6, 1), (25, 6, 1), (26, 6, 1), (27, 6, 1), (28, 6, 1), (29, 6, 1), (30, 6, 1), (31, 6, 1), (32, 6, 1), (33, 6, 1), (34, 6, 1), (35, 6, 1), (36, 6, 1), (37, 6, 1), (38, 6, 1), (39, 6, 1), (40, 6, 1), (41, 6, 1), (42, 6, 1), (43, 6, 1), (44, 6, 1), (45, 6, 1), (46, 6, 1), (47, 6, 1)]
+      positions: [3924, 6500, 7643, 9330, 10636, 12223, 16209, 16565, 16786, 24284, 28328, 32828, 34848, 35351, 36812, 36959, 41428, 42979, 43608, 44134, 47098, 47283, 51024, 54550, 56738, 57119, 61704, 65169]
+   t=24.7s
+policy: mode=scan packed_log=15 words=32768 data_words=3200 pads=2048 final_lanes=128 final_words=256 zero_words=27520 occupied_blocks=25 q=random samples=48
+level0: lanes=16 rows=131072 queries=37 | level1: lanes=8 rows=65536 queries=28 | view_count=1136
+trial 0 seed 930: proof=42000B siblings=[397, 278] functionals=1164 pad-rank=915 kernel-dim=1133 leak-dim=0 | min-pos L0=333 L1=368 | L0<16:0 | t=24.0s
+   rank of the level-1 message over the 48 kernel samples: 16 (= min(samples, dimension in which the level-1 message is free given view and data))
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [333, 18236, 18761, 21749, 21997, 23038, 37051, 37663, 39673, 41765, 45060, 48452, 51775, 52274, 53102, 56016, 65223, 65734, 70598, 70623, 73363, 76521, 83136, 84262, 85083, 85381, 86392, 87873, 88223, 89114, 91680, 94810, 96324, 102003, 114052, 118943, 121996]
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=278 (leaf-level 28) hid=278 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [368, 2242, 2645, 8152, 14309, 21289, 24305, 25603, 25980, 26056, 26154, 27221, 27266, 28209, 28528, 29287, 29978, 31659, 31748, 46524, 48872, 49506, 54150, 59750, 60160, 60295, 60902, 61683]
+   t=24.0s
+policy: mode=scan packed_log=15 words=32768 data_words=3328 pads=2048 final_lanes=128 final_words=256 zero_words=27392 occupied_blocks=26 q=random samples=48
+level0: lanes=16 rows=131072 queries=37 | level1: lanes=8 rows=65536 queries=28 | view_count=1136
+trial 0 seed 930: proof=42800B siblings=[408, 292] functionals=1164 pad-rank=916 kernel-dim=1132 leak-dim=0 | min-pos L0=5793 L1=7082 | L0<16:0 | t=22.9s
+   rank of the level-1 message over the 48 kernel samples: 23 (= min(samples, dimension in which the level-1 message is free given view and data))
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [5793, 6528, 10836, 13080, 15427, 18440, 30485, 32395, 37390, 40350, 46725, 49113, 50998, 51396, 55674, 63063, 69734, 70296, 71436, 74665, 76902, 79004, 79022, 80817, 81519, 84527, 89936, 91163, 98754, 104106, 105186, 106228, 116845, 121295, 121532, 122049, 123027]
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=292 (leaf-level 28) hid=292 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [7082, 9213, 11501, 15416, 16048, 19195, 21320, 21578, 22792, 25607, 27062, 27860, 31567, 32325, 34254, 35600, 37699, 41476, 45532, 45740, 46113, 46871, 49410, 51350, 51707, 52451, 52600, 61973]
+   t=22.9s
+
+TOTAL: transcripts=5 without-BAD-or-undetermined-row=5 clear-view-leaks=0 pad-rank->count={907: 1, 912: 1, 914: 1, 915: 1, 916: 1}
+TOTAL L0: unopened leaves=655175 rank->count=[(15, 131035), (16, 524140)] S=0 B=0 undet=0 | sibling nodes=2033 pub=0 bad=0
+TOTAL L1: unopened leaves=327540 rank->count=[(0, 65508), (3, 65508), (6, 65508), (7, 131016)] S=65508 B=0 undet=0 | sibling nodes=1446 pub=282 bad=0
+TOTAL: zero bad transcripts in 5: one-sided 95% upper confidence bound on the bad-transcript probability = 1 - 0.05^(1/n) = 0.4507

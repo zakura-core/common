@@ -1,0 +1,26 @@
+policy: packed_log=15 words=32768 data_words=30100 pads=2048 final_lanes=128 final_words=256 frame=[cf, 12, 04, 76, 03, 38]
+layout: start=2668 first_block=2560 zero_words=512 filler_words=108 occupied_blocks=236
+claim weights q: random
+level0: lanes=16 rows=131072 queries=37 | level1: lanes=8 rows=65536 queries=28 | view_count=1136
+
+=== trial 0 (seed 1) ===
+check: build(pads, data) equals Layout::mask
+proof: 41648 bytes, verified; 1164 disclosed field elements (1164 = view_count + 28 reconstructed lanes) all reproduced by the linear functionals; siblings [391, 273]; t=0.4s
+level0 positions: [12175, 13111, 16351, 22308, 22564, 27184, 44782, 48610, 49105, 53772, 58141, 58372, 63662, 65280, 67108, 67465, 71244, 72512, 76158, 76331, 79506, 81480, 81507, 87398, 88909, 89933, 99020, 99829, 100097, 106627, 111622, 113750, 114124, 123235, 123355, 125369, 128038]
+level1 positions: [849, 1293, 1883, 9518, 11441, 12051, 13038, 13316, 17020, 17194, 22714, 24004, 25557, 25772, 26353, 27564, 28852, 29282, 29610, 38883, 39630, 43294, 43310, 49976, 50912, 52835, 52889, 53124]
+matrix: 1164 x 2049 assembled; t=13.0s
+diagnostic: rank of pads -> m1 (level-1 message) = 2016 of 2048 words
+diagnostic: rank of pads -> m2 (final message) = 252 of 256 words
+
+-- extras level0=0 level1=0 rows: functionals=1164 pad-rank=1126 kernel-dim=922 data-column-pivot(clear-view leak)=false t=53.9s
+   view_count=1136 => dependent functionals among the view: 10 (pad-rank 1126 = view_count - 10)
+   check: full encoding matches Code::evaluate_rows at probe rows
+   level 0: unopened leaves=131035 min d=16 histogram d->count [(16, 131035)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+            leaves below the maximal d (first 64): []
+   level 1: unopened leaves=65508 min d=7 histogram d->count [(7, 65508)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+            leaves below the maximal d (first 64): []
+   t=60.8s
+
+SUMMARY (real view, no extras) over 1 trial(s): min d level0=16 level1=7; d=0 unopened leaves=0; BAD leaves=0

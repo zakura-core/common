@@ -1,0 +1,48 @@
+$ RAYON_NUM_THREADS=1 ./target/release/hinoki-rank-experiment mode=scan seed=920 trials=1 rates=4,7 slacks=12,11 data_words=2816,2944,3072,3584,4096,4608,5120
+policy: mode=scan packed_log=15 words=32768 data_words=2816 pads=2048 final_lanes=128 final_words=256 zero_words=27904 occupied_blocks=22 q=random samples=17
+level0: lanes=16 rows=32768 queries=56 | level1: lanes=8 rows=32768 queries=32 | view_count=1464
+trial 0 seed 920: proof=50832B siblings=[469, 295] functionals=1496 pad-rank=1188 kernel-dim=860 leak-dim=0 | min-pos L0=183 L1=1146 | L0<16:0 | t=14.4s
+   L0: unopened=32712 rank-hist=[(15, 32712)] S=0 B=0 undet=0 | nodes=469 (leaf-level 56) hid=469 pub=0 bad=0 hid-with-B=0
+   L1: unopened=32736 rank-hist=[(0, 32736)] S=32736 B=0 undet=0 | nodes=295 (leaf-level 32) hid=0 pub=295 bad=0 hid-with-B=0
+   t=14.4s
+policy: mode=scan packed_log=15 words=32768 data_words=2944 pads=2048 final_lanes=128 final_words=256 zero_words=27776 occupied_blocks=23 q=random samples=17
+level0: lanes=16 rows=32768 queries=56 | level1: lanes=8 rows=32768 queries=32 | view_count=1464
+trial 0 seed 920: proof=51120B siblings=[471, 302] functionals=1496 pad-rank=1196 kernel-dim=852 leak-dim=0 | min-pos L0=262 L1=1052 | L0<16:0 | t=12.3s
+   L0: unopened=32712 rank-hist=[(15, 32712)] S=0 B=0 undet=0 | nodes=471 (leaf-level 56) hid=471 pub=0 bad=0 hid-with-B=0
+   L1: unopened=32736 rank-hist=[(0, 32736)] S=32736 B=0 undet=0 | nodes=302 (leaf-level 32) hid=0 pub=302 bad=0 hid-with-B=0
+   t=12.3s
+policy: mode=scan packed_log=15 words=32768 data_words=3072 pads=2048 final_lanes=128 final_words=256 zero_words=27648 occupied_blocks=24 q=random samples=17
+level0: lanes=16 rows=32768 queries=56 | level1: lanes=8 rows=32768 queries=32 | view_count=1464
+trial 0 seed 920: proof=50384B siblings=[461, 289] functionals=1496 pad-rank=1204 kernel-dim=844 leak-dim=0 | min-pos L0=130 L1=225 | L0<16:0 | t=14.1s
+   L0: unopened=32712 rank-hist=[(15, 32712)] S=0 B=0 undet=0 | nodes=461 (leaf-level 56) hid=461 pub=0 bad=0 hid-with-B=0
+   L1: unopened=32736 rank-hist=[(0, 32736)] S=32736 B=0 undet=0 | nodes=289 (leaf-level 32) hid=0 pub=289 bad=0 hid-with-B=0
+   t=14.1s
+policy: mode=scan packed_log=15 words=32768 data_words=3584 pads=2048 final_lanes=128 final_words=256 zero_words=27136 occupied_blocks=28 q=random samples=17
+level0: lanes=16 rows=32768 queries=56 | level1: lanes=8 rows=32768 queries=32 | view_count=1464
+trial 0 seed 920: proof=51056B siblings=[471, 300] functionals=1496 pad-rank=1236 kernel-dim=812 leak-dim=0 | min-pos L0=476 L1=2373 | L0<16:0 | t=16.7s
+   L0: unopened=32712 rank-hist=[(15, 32712)] S=0 B=0 undet=0 | nodes=471 (leaf-level 56) hid=471 pub=0 bad=0 hid-with-B=0
+   L1: unopened=32736 rank-hist=[(0, 32736)] S=32736 B=0 undet=0 | nodes=300 (leaf-level 32) hid=0 pub=300 bad=0 hid-with-B=0
+   t=16.7s
+policy: mode=scan packed_log=15 words=32768 data_words=4096 pads=2048 final_lanes=128 final_words=256 zero_words=26624 occupied_blocks=32 q=random samples=17
+level0: lanes=16 rows=32768 queries=56 | level1: lanes=8 rows=32768 queries=32 | view_count=1464
+trial 0 seed 920: proof=50512B siblings=[468, 286] functionals=1496 pad-rank=1250 kernel-dim=798 leak-dim=0 | min-pos L0=125 L1=70 | L0<16:0 | t=16.0s
+   L0: unopened=32712 rank-hist=[(16, 32712)] S=0 B=0 undet=0 | nodes=468 (leaf-level 56) hid=468 pub=0 bad=0 hid-with-B=0
+   L1: unopened=32736 rank-hist=[(7, 32736)] S=0 B=0 undet=0 | nodes=286 (leaf-level 32) hid=286 pub=0 bad=0 hid-with-B=0
+   t=16.0s
+policy: mode=scan packed_log=15 words=32768 data_words=4608 pads=2048 final_lanes=128 final_words=256 zero_words=26112 occupied_blocks=36 q=random samples=17
+level0: lanes=16 rows=32768 queries=56 | level1: lanes=8 rows=32768 queries=32 | view_count=1464
+trial 0 seed 920: proof=50448B siblings=[451, 301] functionals=1496 pad-rank=1254 kernel-dim=794 leak-dim=0 | min-pos L0=121 L1=1184 | L0<16:0 | t=16.6s
+   L0: unopened=32712 rank-hist=[(16, 32712)] S=0 B=0 undet=0 | nodes=451 (leaf-level 54) hid=451 pub=0 bad=0 hid-with-B=0
+   L1: unopened=32736 rank-hist=[(7, 32736)] S=0 B=0 undet=0 | nodes=301 (leaf-level 32) hid=301 pub=0 bad=0 hid-with-B=0
+   t=16.6s
+policy: mode=scan packed_log=15 words=32768 data_words=5120 pads=2048 final_lanes=128 final_words=256 zero_words=25600 occupied_blocks=40 q=random samples=17
+level0: lanes=16 rows=32768 queries=56 | level1: lanes=8 rows=32768 queries=32 | view_count=1464
+trial 0 seed 920: proof=51024B siblings=[476, 294] functionals=1496 pad-rank=1258 kernel-dim=790 leak-dim=0 | min-pos L0=598 L1=2835 | L0<16:0 | t=15.9s
+   L0: unopened=32712 rank-hist=[(16, 32712)] S=0 B=0 undet=0 | nodes=476 (leaf-level 56) hid=476 pub=0 bad=0 hid-with-B=0
+   L1: unopened=32736 rank-hist=[(7, 32736)] S=0 B=0 undet=0 | nodes=294 (leaf-level 32) hid=294 pub=0 bad=0 hid-with-B=0
+   t=15.9s
+
+TOTAL: transcripts=7 without-BAD-or-undetermined-row=7 clear-view-leaks=0 pad-rank->count={1188: 1, 1196: 1, 1204: 1, 1236: 1, 1250: 1, 1254: 1, 1258: 1}
+TOTAL L0: unopened leaves=228984 rank->count=[(15, 130848), (16, 98136)] S=0 B=0 undet=0 | sibling nodes=3267 pub=0 bad=0
+TOTAL L1: unopened leaves=229152 rank->count=[(0, 130944), (7, 98208)] S=130944 B=0 undet=0 | sibling nodes=2067 pub=1186 bad=0
+TOTAL: zero bad transcripts in 7: one-sided 95% upper confidence bound on the bad-transcript probability = 1 - 0.05^(1/n) = 0.3482

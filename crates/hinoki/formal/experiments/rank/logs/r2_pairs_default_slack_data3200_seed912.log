@@ -1,0 +1,21 @@
+$ RAYON_NUM_THREADS=1 ./target/release/hinoki-rank-experiment mode=pairs seed=912 trials=1 slacks=none data_words=3200
+policy: mode=pairs packed_log=15 words=32768 data_words=3200 pads=2048 final_lanes=128 final_words=256 zero_words=27520 occupied_blocks=25 q=random samples=17
+level0: lanes=16 rows=131072 queries=39 | level1: lanes=8 rows=65536 queries=30 | view_count=1182
+trial 0 seed 912: proof=44496B siblings=[426, 300] functionals=1212 pad-rank=960 kernel-dim=1088 leak-dim=0 | min-pos L0=1426 L1=2715 | L0<16:0 | t=15.4s
+   L0: unopened=131033 rank-hist=[(16, 131033)] S=0 B=0 undet=0 | nodes=426 (leaf-level 39) hid=426 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65506 rank-hist=[(1, 65506)] S=0 B=0 undet=0 | nodes=300 (leaf-level 30) hid=300 pub=0 bad=0 hid-with-B=0
+   L0: hidden rows equal to an earlier hidden row on kernel sample 0: 0; per-lane repeated values [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+   L1: hidden rows equal to an earlier hidden row on kernel sample 0: 0; per-lane repeated values [0, 0, 0, 0, 0, 0, 0, 0]
+   L0 pair rank, 20000 random pairs of hidden rows: [(16, 20000)]
+   L0 pair rank, 5321 pairs (x, x ^ 2^b), every bit b: [(16, 5321)]
+   L0 pair rank, all 4560 pairs of hidden rows below 96: [(16, 4560)]
+   L1 pair rank, 20000 random pairs of hidden rows: [(1, 20000)]
+   L1 pair rank, 5008 pairs (x, x ^ 2^b), every bit b: [(1, 5008)]
+   L1 pair rank, all 4560 pairs of hidden rows below 96: [(1, 4560)]
+   cross-tree: lane counts differ (16 vs 8), rows have different lengths
+   t=18.0s
+
+TOTAL: transcripts=1 without-BAD-or-undetermined-row=1 clear-view-leaks=0 pad-rank->count={960: 1}
+TOTAL L0: unopened leaves=131033 rank->count=[(16, 131033)] S=0 B=0 undet=0 | sibling nodes=426 pub=0 bad=0
+TOTAL L1: unopened leaves=65506 rank->count=[(1, 65506)] S=0 B=0 undet=0 | sibling nodes=300 pub=0 bad=0
+TOTAL: zero bad transcripts in 1: one-sided 95% upper confidence bound on the bad-transcript probability = 1 - 0.05^(1/n) = 0.9500

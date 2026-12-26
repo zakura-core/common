@@ -1,0 +1,808 @@
+$ RAYON_NUM_THREADS=1 ./target/release/hinoki-rank-experiment mode=scan seed=2000 first=200 trials=200
+policy: mode=scan packed_log=15 words=32768 data_words=30100 pads=2048 final_lanes=128 final_words=256 zero_words=512 occupied_blocks=236 q=random samples=17
+level0: lanes=16 rows=131072 queries=37 | level1: lanes=8 rows=65536 queries=28 | view_count=1136
+trial 200 seed 2000: proof=43184B siblings=[415, 297] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4620 L1=796 | L0<16:0 | t=31.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=415 (leaf-level 37) hid=415 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=297 (leaf-level 28) hid=297 pub=0 bad=0 hid-with-B=0
+   t=31.2s
+trial 201 seed 2000: proof=42576B siblings=[397, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=17067 L1=3642 | L0<16:0 | t=33.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=33.1s
+trial 202 seed 2000: proof=42224B siblings=[393, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1744 L1=3736 | L0<16:0 | t=34.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=393 (leaf-level 37) hid=393 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=34.9s
+trial 203 seed 2000: proof=42672B siblings=[408, 288] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2777 L1=2807 | L0<16:0 | t=30.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=288 (leaf-level 28) hid=288 pub=0 bad=0 hid-with-B=0
+   t=30.6s
+trial 204 seed 2000: proof=42256B siblings=[398, 285] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=101 L1=3121 | L0<16:0 | t=34.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=285 (leaf-level 28) hid=285 pub=0 bad=0 hid-with-B=0
+   t=34.9s
+trial 205 seed 2000: proof=42320B siblings=[402, 283] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1648 L1=7285 | L0<16:0 | t=35.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=283 (leaf-level 28) hid=283 pub=0 bad=0 hid-with-B=0
+   t=35.9s
+trial 206 seed 2000: proof=42512B siblings=[403, 288] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=7780 L1=265 | L0<16:0 | t=32.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=288 (leaf-level 28) hid=288 pub=0 bad=0 hid-with-B=0
+   t=32.4s
+trial 207 seed 2000: proof=43024B siblings=[413, 294] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=908 L1=4808 | L0<16:0 | t=36.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=413 (leaf-level 37) hid=413 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=294 (leaf-level 28) hid=294 pub=0 bad=0 hid-with-B=0
+   t=36.3s
+trial 208 seed 2000: proof=42032B siblings=[397, 279] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=10514 L1=2914 | L0<16:0 | t=36.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=279 (leaf-level 28) hid=279 pub=0 bad=0 hid-with-B=0
+   t=36.0s
+trial 209 seed 2000: proof=42320B siblings=[395, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1547 L1=2139 | L0<16:0 | t=35.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=395 (leaf-level 37) hid=395 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=35.5s
+trial 210 seed 2000: proof=42832B siblings=[405, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=7162 L1=967 | L0<16:0 | t=33.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=405 (leaf-level 37) hid=405 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=33.7s
+trial 211 seed 2000: proof=42640B siblings=[410, 285] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=104 L1=3436 | L0<16:0 | t=33.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=410 (leaf-level 37) hid=410 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=285 (leaf-level 28) hid=285 pub=0 bad=0 hid-with-B=0
+   t=33.9s
+trial 212 seed 2000: proof=42352B siblings=[395, 291] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5572 L1=4045 | L0<16:0 | t=39.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=395 (leaf-level 37) hid=395 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   t=39.3s
+trial 213 seed 2000: proof=42704B siblings=[407, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4917 L1=3441 | L0<16:0 | t=38.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=38.1s
+trial 214 seed 2000: proof=42896B siblings=[408, 295] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1258 L1=376 | L0<16:0 | t=45.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=295 (leaf-level 28) hid=295 pub=0 bad=0 hid-with-B=0
+   t=45.2s
+trial 215 seed 2000: proof=42736B siblings=[402, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2397 L1=2016 | L0<16:0 | t=40.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=40.9s
+trial 216 seed 2000: proof=42992B siblings=[417, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=7 L1=1744 | L0<16:1 | t=38.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=417 (leaf-level 37) hid=417 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(6, 1), (7, 65507)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=38.7s
+trial 217 seed 2000: proof=42800B siblings=[415, 285] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3669 L1=6288 | L0<16:0 | t=40.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=415 (leaf-level 37) hid=415 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=285 (leaf-level 28) hid=285 pub=0 bad=0 hid-with-B=0
+   t=40.4s
+trial 218 seed 2000: proof=42608B siblings=[398, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=517 L1=191 | L0<16:0 | t=42.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=42.2s
+trial 219 seed 2000: proof=42448B siblings=[400, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2544 L1=3838 | L0<16:0 | t=36.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=400 (leaf-level 37) hid=400 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=36.5s
+trial 220 seed 2000: proof=42160B siblings=[390, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1347 L1=1668 | L0<16:0 | t=37.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=390 (leaf-level 37) hid=390 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=37.7s
+trial 221 seed 2000: proof=42256B siblings=[402, 281] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=6102 L1=3082 | L0<16:0 | t=38.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=281 (leaf-level 28) hid=281 pub=0 bad=0 hid-with-B=0
+   t=38.2s
+trial 222 seed 2000: proof=41904B siblings=[383, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=9546 L1=152 | L0<16:0 | t=35.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=383 (leaf-level 37) hid=383 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=35.3s
+trial 223 seed 2000: proof=42896B siblings=[413, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1649 L1=581 | L0<16:0 | t=35.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=413 (leaf-level 37) hid=413 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=35.6s
+trial 224 seed 2000: proof=42416B siblings=[393, 295] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1863 L1=3114 | L0<16:0 | t=36.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=393 (leaf-level 37) hid=393 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=295 (leaf-level 28) hid=295 pub=0 bad=0 hid-with-B=0
+   t=36.0s
+trial 225 seed 2000: proof=41904B siblings=[397, 275] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1558 L1=809 | L0<16:0 | t=41.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=275 (leaf-level 28) hid=275 pub=0 bad=0 hid-with-B=0
+   t=41.0s
+trial 226 seed 2000: proof=42128B siblings=[399, 280] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=6744 L1=623 | L0<16:0 | t=39.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=399 (leaf-level 37) hid=399 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=280 (leaf-level 26) hid=280 pub=0 bad=0 hid-with-B=0
+   t=39.6s
+trial 227 seed 2000: proof=42960B siblings=[412, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=6349 L1=789 | L0<16:0 | t=35.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=412 (leaf-level 37) hid=412 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=35.7s
+trial 228 seed 2000: proof=42576B siblings=[407, 286] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2325 L1=1197 | L0<16:0 | t=36.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=286 (leaf-level 28) hid=286 pub=0 bad=0 hid-with-B=0
+   t=36.4s
+trial 229 seed 2000: proof=42672B siblings=[406, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5335 L1=884 | L0<16:0 | t=41.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=406 (leaf-level 37) hid=406 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=41.5s
+trial 230 seed 2000: proof=43184B siblings=[413, 299] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5332 L1=2111 | L0<16:0 | t=42.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=413 (leaf-level 37) hid=413 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=299 (leaf-level 28) hid=299 pub=0 bad=0 hid-with-B=0
+   t=42.9s
+trial 231 seed 2000: proof=42672B siblings=[402, 294] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1710 L1=5777 | L0<16:0 | t=27.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=294 (leaf-level 28) hid=294 pub=0 bad=0 hid-with-B=0
+   t=27.5s
+trial 232 seed 2000: proof=42832B siblings=[402, 299] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3588 L1=1826 | L0<16:0 | t=28.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=299 (leaf-level 28) hid=299 pub=0 bad=0 hid-with-B=0
+   t=28.4s
+trial 233 seed 2000: proof=43024B siblings=[416, 291] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3212 L1=2213 | L0<16:0 | t=25.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=416 (leaf-level 37) hid=416 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   t=25.3s
+trial 234 seed 2000: proof=42896B siblings=[408, 295] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2259 L1=1447 | L0<16:0 | t=16.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=295 (leaf-level 28) hid=295 pub=0 bad=0 hid-with-B=0
+   t=16.1s
+trial 235 seed 2000: proof=42416B siblings=[399, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=343 L1=289 | L0<16:0 | t=19.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=399 (leaf-level 37) hid=399 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=19.2s
+trial 236 seed 2000: proof=42192B siblings=[396, 285] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=695 L1=1053 | L0<16:0 | t=18.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=396 (leaf-level 37) hid=396 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=285 (leaf-level 28) hid=285 pub=0 bad=0 hid-with-B=0
+   t=18.2s
+trial 237 seed 2000: proof=41872B siblings=[388, 283] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=432 L1=1277 | L0<16:0 | t=16.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=388 (leaf-level 37) hid=388 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=283 (leaf-level 28) hid=283 pub=0 bad=0 hid-with-B=0
+   t=16.3s
+trial 238 seed 2000: proof=42640B siblings=[398, 297] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=8359 L1=628 | L0<16:0 | t=17.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=297 (leaf-level 28) hid=297 pub=0 bad=0 hid-with-B=0
+   t=17.8s
+trial 239 seed 2000: proof=42800B siblings=[409, 291] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=459 L1=5320 | L0<16:0 | t=16.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   t=16.3s
+trial 240 seed 2000: proof=42320B siblings=[392, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=933 L1=4130 | L0<16:0 | t=17.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=392 (leaf-level 37) hid=392 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=17.9s
+trial 241 seed 2000: proof=42096B siblings=[394, 284] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=15 L1=5875 | L0<16:1 | t=15.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=394 (leaf-level 37) hid=394 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(6, 1), (7, 65507)] S=0 B=0 undet=0 | nodes=284 (leaf-level 28) hid=284 pub=0 bad=0 hid-with-B=0
+   t=15.4s
+trial 242 seed 2000: proof=42352B siblings=[391, 295] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2468 L1=7356 | L0<16:0 | t=18.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=391 (leaf-level 37) hid=391 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=295 (leaf-level 28) hid=295 pub=0 bad=0 hid-with-B=0
+   t=18.4s
+trial 243 seed 2000: proof=42416B siblings=[399, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5017 L1=3970 | L0<16:0 | t=15.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=399 (leaf-level 37) hid=399 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=15.1s
+trial 244 seed 2000: proof=42544B siblings=[404, 288] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4543 L1=1154 | L0<16:0 | t=18.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=288 (leaf-level 28) hid=288 pub=0 bad=0 hid-with-B=0
+   t=18.8s
+trial 245 seed 2000: proof=43056B siblings=[407, 301] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=410 L1=1414 | L0<16:0 | t=17.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=301 (leaf-level 28) hid=301 pub=0 bad=0 hid-with-B=0
+   t=17.8s
+trial 246 seed 2000: proof=42960B siblings=[411, 294] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3690 L1=6895 | L0<16:0 | t=14.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=411 (leaf-level 37) hid=411 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=294 (leaf-level 28) hid=294 pub=0 bad=0 hid-with-B=0
+   t=14.5s
+trial 247 seed 2000: proof=43024B siblings=[410, 297] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=11071 L1=1053 | L0<16:0 | t=14.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=410 (leaf-level 37) hid=410 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=297 (leaf-level 28) hid=297 pub=0 bad=0 hid-with-B=0
+   t=14.5s
+trial 248 seed 2000: proof=42928B siblings=[411, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1538 L1=743 | L0<16:0 | t=17.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=411 (leaf-level 37) hid=411 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=17.5s
+trial 249 seed 2000: proof=43056B siblings=[409, 299] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3558 L1=2380 | L0<16:0 | t=15.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=299 (leaf-level 28) hid=299 pub=0 bad=0 hid-with-B=0
+   t=15.1s
+trial 250 seed 2000: proof=42416B siblings=[392, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2151 L1=761 | L0<16:0 | t=14.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=392 (leaf-level 37) hid=392 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=14.1s
+trial 251 seed 2000: proof=42352B siblings=[397, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1696 L1=296 | L0<16:0 | t=14.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=14.8s
+trial 252 seed 2000: proof=42576B siblings=[404, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1140 L1=584 | L0<16:0 | t=14.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=14.1s
+trial 253 seed 2000: proof=42032B siblings=[391, 285] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=13627 L1=77 | L0<16:0 | t=14.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=391 (leaf-level 37) hid=391 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=285 (leaf-level 28) hid=285 pub=0 bad=0 hid-with-B=0
+   t=14.7s
+trial 254 seed 2000: proof=42512B siblings=[398, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3737 L1=583 | L0<16:0 | t=18.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=18.8s
+trial 255 seed 2000: proof=42576B siblings=[408, 285] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2198 L1=1117 | L0<16:0 | t=18.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=285 (leaf-level 28) hid=285 pub=0 bad=0 hid-with-B=0
+   t=18.3s
+trial 256 seed 2000: proof=42768B siblings=[397, 302] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=859 L1=1723 | L0<16:0 | t=17.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=302 (leaf-level 28) hid=302 pub=0 bad=0 hid-with-B=0
+   t=17.2s
+trial 257 seed 2000: proof=42736B siblings=[401, 297] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3664 L1=1265 | L0<16:0 | t=23.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=401 (leaf-level 37) hid=401 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=297 (leaf-level 28) hid=297 pub=0 bad=0 hid-with-B=0
+   t=23.9s
+trial 258 seed 2000: proof=42704B siblings=[410, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3160 L1=376 | L0<16:0 | t=28.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=410 (leaf-level 37) hid=410 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=28.5s
+trial 259 seed 2000: proof=42160B siblings=[398, 282] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=989 L1=99 | L0<16:0 | t=29.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=282 (leaf-level 28) hid=282 pub=0 bad=0 hid-with-B=0
+   t=29.3s
+trial 260 seed 2000: proof=42320B siblings=[397, 288] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5614 L1=551 | L0<16:0 | t=24.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=288 (leaf-level 28) hid=288 pub=0 bad=0 hid-with-B=0
+   t=24.9s
+trial 261 seed 2000: proof=42320B siblings=[399, 286] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1487 L1=996 | L0<16:0 | t=26.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=399 (leaf-level 37) hid=399 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=286 (leaf-level 28) hid=286 pub=0 bad=0 hid-with-B=0
+   t=26.1s
+trial 262 seed 2000: proof=42416B siblings=[398, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1083 L1=658 | L0<16:0 | t=29.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=29.5s
+trial 263 seed 2000: proof=42768B siblings=[408, 291] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1758 L1=2790 | L0<16:0 | t=29.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   t=29.9s
+trial 264 seed 2000: proof=42672B siblings=[415, 281] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5107 L1=3469 | L0<16:0 | t=18.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=415 (leaf-level 37) hid=415 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=281 (leaf-level 28) hid=281 pub=0 bad=0 hid-with-B=0
+   t=18.8s
+trial 265 seed 2000: proof=42960B siblings=[401, 304] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=689 L1=2892 | L0<16:0 | t=19.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=401 (leaf-level 37) hid=401 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=304 (leaf-level 28) hid=304 pub=0 bad=0 hid-with-B=0
+   t=19.5s
+trial 266 seed 2000: proof=42512B siblings=[411, 280] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2040 L1=2580 | L0<16:0 | t=18.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=411 (leaf-level 37) hid=411 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=280 (leaf-level 28) hid=280 pub=0 bad=0 hid-with-B=0
+   t=18.7s
+trial 267 seed 2000: proof=42576B siblings=[398, 295] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2854 L1=8348 | L0<16:0 | t=24.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=295 (leaf-level 28) hid=295 pub=0 bad=0 hid-with-B=0
+   t=24.1s
+trial 268 seed 2000: proof=42832B siblings=[403, 298] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4351 L1=150 | L0<16:0 | t=25.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=298 (leaf-level 28) hid=298 pub=0 bad=0 hid-with-B=0
+   t=25.4s
+trial 269 seed 2000: proof=42768B siblings=[402, 297] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=13279 L1=291 | L0<16:0 | t=29.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=297 (leaf-level 28) hid=297 pub=0 bad=0 hid-with-B=0
+   t=29.9s
+trial 270 seed 2000: proof=42672B siblings=[403, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1035 L1=4981 | L0<16:0 | t=26.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=26.1s
+trial 271 seed 2000: proof=42736B siblings=[397, 301] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4653 L1=778 | L0<16:0 | t=37.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=301 (leaf-level 28) hid=301 pub=0 bad=0 hid-with-B=0
+   t=37.3s
+trial 272 seed 2000: proof=42640B siblings=[407, 288] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3117 L1=4255 | L0<16:0 | t=26.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=288 (leaf-level 28) hid=288 pub=0 bad=0 hid-with-B=0
+   t=26.9s
+trial 273 seed 2000: proof=42576B siblings=[398, 295] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1532 L1=1387 | L0<16:0 | t=27.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=295 (leaf-level 28) hid=295 pub=0 bad=0 hid-with-B=0
+   t=27.5s
+trial 274 seed 2000: proof=42896B siblings=[404, 299] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=876 L1=4382 | L0<16:0 | t=23.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=299 (leaf-level 28) hid=299 pub=0 bad=0 hid-with-B=0
+   t=23.6s
+trial 275 seed 2000: proof=42544B siblings=[405, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=222 L1=7020 | L0<16:0 | t=16.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=405 (leaf-level 37) hid=405 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=16.4s
+trial 276 seed 2000: proof=42928B siblings=[411, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3280 L1=689 | L0<16:0 | t=19.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=411 (leaf-level 37) hid=411 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=19.4s
+trial 277 seed 2000: proof=42832B siblings=[408, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4486 L1=2536 | L0<16:0 | t=18.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=18.0s
+trial 278 seed 2000: proof=42160B siblings=[401, 279] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1228 L1=1555 | L0<16:0 | t=18.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=401 (leaf-level 37) hid=401 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=279 (leaf-level 28) hid=279 pub=0 bad=0 hid-with-B=0
+   t=18.8s
+trial 279 seed 2000: proof=42768B siblings=[410, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1074 L1=1274 | L0<16:0 | t=19.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=410 (leaf-level 37) hid=410 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=19.0s
+trial 280 seed 2000: proof=43280B siblings=[428, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=193 L1=2772 | L0<16:0 | t=17.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=428 (leaf-level 37) hid=428 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=17.1s
+trial 281 seed 2000: proof=42672B siblings=[402, 294] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2686 L1=862 | L0<16:0 | t=18.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=294 (leaf-level 28) hid=294 pub=0 bad=0 hid-with-B=0
+   t=18.2s
+trial 282 seed 2000: proof=42512B siblings=[409, 282] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=11585 L1=675 | L0<16:0 | t=16.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=282 (leaf-level 28) hid=282 pub=0 bad=0 hid-with-B=0
+   t=16.2s
+trial 283 seed 2000: proof=42512B siblings=[408, 283] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2326 L1=5321 | L0<16:0 | t=23.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=283 (leaf-level 28) hid=283 pub=0 bad=0 hid-with-B=0
+   t=23.2s
+trial 284 seed 2000: proof=43120B siblings=[414, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=291 L1=3249 | L0<16:0 | t=18.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=414 (leaf-level 37) hid=414 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=18.7s
+trial 285 seed 2000: proof=42640B siblings=[403, 292] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5806 L1=6896 | L0<16:0 | t=17.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=292 (leaf-level 28) hid=292 pub=0 bad=0 hid-with-B=0
+   t=17.7s
+trial 286 seed 2000: proof=42416B siblings=[403, 285] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1056 L1=5639 | L0<16:0 | t=21.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=285 (leaf-level 28) hid=285 pub=0 bad=0 hid-with-B=0
+   t=21.6s
+trial 287 seed 2000: proof=43120B siblings=[416, 294] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4353 L1=7851 | L0<16:0 | t=24.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=416 (leaf-level 37) hid=416 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=294 (leaf-level 28) hid=294 pub=0 bad=0 hid-with-B=0
+   t=24.2s
+trial 288 seed 2000: proof=42448B siblings=[403, 286] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=376 L1=182 | L0<16:0 | t=18.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=286 (leaf-level 28) hid=286 pub=0 bad=0 hid-with-B=0
+   t=18.7s
+trial 289 seed 2000: proof=42704B siblings=[406, 291] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1457 L1=2399 | L0<16:0 | t=18.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=406 (leaf-level 37) hid=406 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   t=18.1s
+trial 290 seed 2000: proof=43024B siblings=[411, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=255 L1=269 | L0<16:0 | t=18.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=411 (leaf-level 37) hid=411 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=18.3s
+trial 291 seed 2000: proof=42640B siblings=[406, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2157 L1=327 | L0<16:0 | t=22.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=406 (leaf-level 37) hid=406 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=22.9s
+trial 292 seed 2000: proof=41872B siblings=[389, 282] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1194 L1=174 | L0<16:0 | t=20.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=389 (leaf-level 37) hid=389 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=282 (leaf-level 28) hid=282 pub=0 bad=0 hid-with-B=0
+   t=20.5s
+trial 293 seed 2000: proof=42736B siblings=[407, 291] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2401 L1=1200 | L0<16:0 | t=18.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   t=18.7s
+trial 294 seed 2000: proof=42512B siblings=[398, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=7057 L1=1707 | L0<16:0 | t=18.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=18.5s
+trial 295 seed 2000: proof=42960B siblings=[409, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=6731 L1=3281 | L0<16:0 | t=17.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=17.0s
+trial 296 seed 2000: proof=42704B siblings=[403, 294] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=505 L1=3367 | L0<16:0 | t=16.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=294 (leaf-level 28) hid=294 pub=0 bad=0 hid-with-B=0
+   t=16.7s
+trial 297 seed 2000: proof=42256B siblings=[410, 273] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3679 L1=5951 | L0<16:0 | t=17.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=410 (leaf-level 37) hid=410 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=273 (leaf-level 28) hid=273 pub=0 bad=0 hid-with-B=0
+   t=17.2s
+trial 298 seed 2000: proof=42448B siblings=[405, 284] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=60 L1=43 | L0<16:0 | t=17.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=405 (leaf-level 37) hid=405 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=284 (leaf-level 28) hid=284 pub=0 bad=0 hid-with-B=0
+   t=17.9s
+trial 299 seed 2000: proof=42960B siblings=[405, 300] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=9561 L1=1625 | L0<16:0 | t=15.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=405 (leaf-level 37) hid=405 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=300 (leaf-level 28) hid=300 pub=0 bad=0 hid-with-B=0
+   t=15.9s
+trial 300 seed 2000: proof=43056B siblings=[413, 295] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2178 L1=2115 | L0<16:0 | t=16.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=413 (leaf-level 37) hid=413 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=295 (leaf-level 28) hid=295 pub=0 bad=0 hid-with-B=0
+   t=16.4s
+trial 301 seed 2000: proof=42800B siblings=[411, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5280 L1=660 | L0<16:0 | t=18.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=411 (leaf-level 37) hid=411 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=18.8s
+trial 302 seed 2000: proof=42448B siblings=[408, 281] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=427 L1=7865 | L0<16:0 | t=18.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=281 (leaf-level 28) hid=281 pub=0 bad=0 hid-with-B=0
+   t=18.9s
+trial 303 seed 2000: proof=42896B siblings=[409, 294] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=137 L1=288 | L0<16:0 | t=18.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=294 (leaf-level 28) hid=294 pub=0 bad=0 hid-with-B=0
+   t=18.3s
+trial 304 seed 2000: proof=42928B siblings=[401, 303] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=346 L1=1163 | L0<16:0 | t=18.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=401 (leaf-level 37) hid=401 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=303 (leaf-level 28) hid=303 pub=0 bad=0 hid-with-B=0
+   t=18.1s
+trial 305 seed 2000: proof=42576B siblings=[404, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5758 L1=1744 | L0<16:0 | t=14.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=14.9s
+trial 306 seed 2000: proof=42832B siblings=[415, 286] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1042 L1=68 | L0<16:0 | t=16.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=415 (leaf-level 37) hid=415 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=286 (leaf-level 28) hid=286 pub=0 bad=0 hid-with-B=0
+   t=16.9s
+trial 307 seed 2000: proof=42896B siblings=[408, 295] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2494 L1=769 | L0<16:0 | t=18.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=295 (leaf-level 28) hid=295 pub=0 bad=0 hid-with-B=0
+   t=18.0s
+trial 308 seed 2000: proof=42416B siblings=[399, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2175 L1=1785 | L0<16:0 | t=17.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=399 (leaf-level 37) hid=399 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=17.7s
+trial 309 seed 2000: proof=42768B siblings=[406, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=19 L1=403 | L0<16:0 | t=16.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=406 (leaf-level 37) hid=406 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=16.2s
+trial 310 seed 2000: proof=42352B siblings=[400, 286] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=8440 L1=1099 | L0<16:0 | t=14.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=400 (leaf-level 37) hid=400 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=286 (leaf-level 28) hid=286 pub=0 bad=0 hid-with-B=0
+   t=14.6s
+trial 311 seed 2000: proof=42608B siblings=[414, 280] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1817 L1=3790 | L0<16:0 | t=15.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=414 (leaf-level 37) hid=414 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=280 (leaf-level 28) hid=280 pub=0 bad=0 hid-with-B=0
+   t=15.5s
+trial 312 seed 2000: proof=42704B siblings=[401, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3039 L1=3265 | L0<16:0 | t=14.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=401 (leaf-level 37) hid=401 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=14.4s
+trial 313 seed 2000: proof=42640B siblings=[402, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=42 L1=353 | L0<16:0 | t=14.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=14.5s
+trial 314 seed 2000: proof=42448B siblings=[400, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5297 L1=902 | L0<16:0 | t=16.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=400 (leaf-level 37) hid=400 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=16.7s
+trial 315 seed 2000: proof=42928B siblings=[411, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2615 L1=95 | L0<16:0 | t=15.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=411 (leaf-level 37) hid=411 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=15.8s
+trial 316 seed 2000: proof=42960B siblings=[410, 295] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1863 L1=1356 | L0<16:0 | t=15.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=410 (leaf-level 37) hid=410 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=295 (leaf-level 28) hid=295 pub=0 bad=0 hid-with-B=0
+   t=15.5s
+trial 317 seed 2000: proof=42320B siblings=[397, 288] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2310 L1=6591 | L0<16:0 | t=15.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=288 (leaf-level 28) hid=288 pub=0 bad=0 hid-with-B=0
+   t=15.5s
+trial 318 seed 2000: proof=42480B siblings=[403, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1665 L1=259 | L0<16:0 | t=13.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=13.9s
+trial 319 seed 2000: proof=42160B siblings=[399, 281] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2057 L1=2837 | L0<16:0 | t=16.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=399 (leaf-level 37) hid=399 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=281 (leaf-level 28) hid=281 pub=0 bad=0 hid-with-B=0
+   t=16.2s
+trial 320 seed 2000: proof=42480B siblings=[407, 283] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3962 L1=2021 | L0<16:0 | t=17.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=283 (leaf-level 28) hid=283 pub=0 bad=0 hid-with-B=0
+   t=17.8s
+trial 321 seed 2000: proof=42608B siblings=[402, 292] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1322 L1=356 | L0<16:0 | t=17.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=292 (leaf-level 28) hid=292 pub=0 bad=0 hid-with-B=0
+   t=17.8s
+trial 322 seed 2000: proof=42992B siblings=[408, 298] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3420 L1=2563 | L0<16:0 | t=15.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=298 (leaf-level 28) hid=298 pub=0 bad=0 hid-with-B=0
+   t=16.0s
+trial 323 seed 2000: proof=42608B siblings=[404, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=829 L1=704 | L0<16:0 | t=16.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=16.7s
+trial 324 seed 2000: proof=42736B siblings=[408, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5503 L1=122 | L0<16:0 | t=14.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=14.0s
+trial 325 seed 2000: proof=42064B siblings=[384, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1084 L1=3573 | L0<16:0 | t=14.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=384 (leaf-level 37) hid=384 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=14.7s
+trial 326 seed 2000: proof=42544B siblings=[403, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=6394 L1=310 | L0<16:0 | t=16.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=16.7s
+trial 327 seed 2000: proof=42192B siblings=[407, 274] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1437 L1=5375 | L0<16:0 | t=16.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=274 (leaf-level 28) hid=274 pub=0 bad=0 hid-with-B=0
+   t=16.6s
+trial 328 seed 2000: proof=42992B siblings=[407, 299] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3131 L1=1596 | L0<16:0 | t=16.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=299 (leaf-level 28) hid=299 pub=0 bad=0 hid-with-B=0
+   t=16.4s
+trial 329 seed 2000: proof=42672B siblings=[409, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=8385 L1=3697 | L0<16:0 | t=16.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=16.7s
+trial 330 seed 2000: proof=42032B siblings=[390, 286] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2066 L1=2246 | L0<16:0 | t=15.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=390 (leaf-level 37) hid=390 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=286 (leaf-level 28) hid=286 pub=0 bad=0 hid-with-B=0
+   t=15.5s
+trial 331 seed 2000: proof=43024B siblings=[415, 292] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=618 L1=2096 | L0<16:0 | t=14.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=415 (leaf-level 37) hid=415 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=292 (leaf-level 28) hid=292 pub=0 bad=0 hid-with-B=0
+   t=14.3s
+trial 332 seed 2000: proof=41808B siblings=[392, 277] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=10344 L1=3846 | L0<16:0 | t=15.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=392 (leaf-level 37) hid=392 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=277 (leaf-level 28) hid=277 pub=0 bad=0 hid-with-B=0
+   t=15.4s
+trial 333 seed 2000: proof=42960B siblings=[418, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1440 L1=225 | L0<16:0 | t=17.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=418 (leaf-level 37) hid=418 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=17.8s
+trial 334 seed 2000: proof=42640B siblings=[404, 291] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=557 L1=4380 | L0<16:0 | t=18.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   t=18.7s
+trial 335 seed 2000: proof=42832B siblings=[409, 292] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=6095 L1=5115 | L0<16:0 | t=17.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=292 (leaf-level 28) hid=292 pub=0 bad=0 hid-with-B=0
+   t=17.9s
+trial 336 seed 2000: proof=42352B siblings=[406, 280] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5815 L1=2198 | L0<16:0 | t=15.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=406 (leaf-level 37) hid=406 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=280 (leaf-level 28) hid=280 pub=0 bad=0 hid-with-B=0
+   t=15.2s
+trial 337 seed 2000: proof=42704B siblings=[401, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=414 L1=3232 | L0<16:0 | t=18.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=401 (leaf-level 37) hid=401 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=18.3s
+trial 338 seed 2000: proof=42832B siblings=[414, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4711 L1=166 | L0<16:0 | t=18.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=414 (leaf-level 37) hid=414 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=18.2s
+trial 339 seed 2000: proof=42672B siblings=[396, 300] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4616 L1=312 | L0<16:0 | t=18.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=396 (leaf-level 37) hid=396 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=300 (leaf-level 28) hid=300 pub=0 bad=0 hid-with-B=0
+   t=18.6s
+trial 340 seed 2000: proof=42768B siblings=[412, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3699 L1=309 | L0<16:0 | t=14.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=412 (leaf-level 37) hid=412 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=14.6s
+trial 341 seed 2000: proof=42768B siblings=[398, 301] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=136 L1=204 | L0<16:0 | t=17.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=301 (leaf-level 28) hid=301 pub=0 bad=0 hid-with-B=0
+   t=17.0s
+trial 342 seed 2000: proof=42800B siblings=[404, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=11609 L1=5822 | L0<16:0 | t=16.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=16.3s
+trial 343 seed 2000: proof=42576B siblings=[405, 288] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4641 L1=1602 | L0<16:0 | t=16.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=405 (leaf-level 37) hid=405 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=288 (leaf-level 28) hid=288 pub=0 bad=0 hid-with-B=0
+   t=16.4s
+trial 344 seed 2000: proof=42320B siblings=[403, 282] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=8063 L1=401 | L0<16:0 | t=17.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=282 (leaf-level 28) hid=282 pub=0 bad=0 hid-with-B=0
+   t=17.6s
+trial 345 seed 2000: proof=42384B siblings=[400, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2470 L1=950 | L0<16:0 | t=17.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=400 (leaf-level 37) hid=400 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=17.9s
+trial 346 seed 2000: proof=42576B siblings=[402, 291] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=75 L1=110 | L0<16:0 | t=17.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   t=17.9s
+trial 347 seed 2000: proof=42608B siblings=[404, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=8289 L1=1336 | L0<16:0 | t=17.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=17.8s
+trial 348 seed 2000: proof=42288B siblings=[408, 276] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2154 L1=1255 | L0<16:0 | t=18.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=408 (leaf-level 37) hid=408 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=276 (leaf-level 28) hid=276 pub=0 bad=0 hid-with-B=0
+   t=18.4s
+trial 349 seed 2000: proof=42256B siblings=[398, 285] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2619 L1=3566 | L0<16:0 | t=18.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=285 (leaf-level 28) hid=285 pub=0 bad=0 hid-with-B=0
+   t=18.3s
+trial 350 seed 2000: proof=42736B siblings=[410, 288] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2035 L1=220 | L0<16:0 | t=16.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=410 (leaf-level 37) hid=410 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=288 (leaf-level 28) hid=288 pub=0 bad=0 hid-with-B=0
+   t=16.9s
+trial 351 seed 2000: proof=42672B siblings=[410, 286] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=5691 L1=790 | L0<16:0 | t=18.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=410 (leaf-level 37) hid=410 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=286 (leaf-level 28) hid=286 pub=0 bad=0 hid-with-B=0
+   t=18.3s
+trial 352 seed 2000: proof=42192B siblings=[395, 286] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4016 L1=3319 | L0<16:0 | t=19.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=395 (leaf-level 37) hid=395 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=286 (leaf-level 28) hid=286 pub=0 bad=0 hid-with-B=0
+   t=19.2s
+trial 353 seed 2000: proof=42416B siblings=[397, 291] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3918 L1=5831 | L0<16:0 | t=19.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   t=19.0s
+trial 354 seed 2000: proof=42512B siblings=[405, 286] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3155 L1=1897 | L0<16:0 | t=19.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=405 (leaf-level 37) hid=405 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=286 (leaf-level 28) hid=286 pub=0 bad=0 hid-with-B=0
+   t=19.1s
+trial 355 seed 2000: proof=42928B siblings=[405, 299] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1213 L1=2201 | L0<16:0 | t=18.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=405 (leaf-level 37) hid=405 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=299 (leaf-level 28) hid=299 pub=0 bad=0 hid-with-B=0
+   t=18.6s
+trial 356 seed 2000: proof=42608B siblings=[402, 292] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=6435 L1=949 | L0<16:0 | t=17.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=292 (leaf-level 28) hid=292 pub=0 bad=0 hid-with-B=0
+   t=17.4s
+trial 357 seed 2000: proof=42800B siblings=[403, 297] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=7429 L1=1020 | L0<16:0 | t=18.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=297 (leaf-level 28) hid=297 pub=0 bad=0 hid-with-B=0
+   t=18.9s
+trial 358 seed 2000: proof=42384B siblings=[397, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=21 L1=614 | L0<16:0 | t=18.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=18.9s
+trial 359 seed 2000: proof=42416B siblings=[407, 281] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2044 L1=3323 | L0<16:0 | t=17.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=281 (leaf-level 28) hid=281 pub=0 bad=0 hid-with-B=0
+   t=17.4s
+trial 360 seed 2000: proof=42352B siblings=[404, 282] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=960 L1=428 | L0<16:0 | t=17.2s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=282 (leaf-level 28) hid=282 pub=0 bad=0 hid-with-B=0
+   t=17.2s
+trial 361 seed 2000: proof=42928B siblings=[416, 288] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2613 L1=1839 | L0<16:0 | t=18.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=416 (leaf-level 37) hid=416 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=288 (leaf-level 28) hid=288 pub=0 bad=0 hid-with-B=0
+   t=18.3s
+trial 362 seed 2000: proof=42224B siblings=[400, 282] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=11090 L1=70 | L0<16:0 | t=17.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=400 (leaf-level 37) hid=400 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=282 (leaf-level 28) hid=282 pub=0 bad=0 hid-with-B=0
+   t=17.4s
+trial 363 seed 2000: proof=41840B siblings=[398, 272] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1657 L1=582 | L0<16:0 | t=18.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=272 (leaf-level 28) hid=272 pub=0 bad=0 hid-with-B=0
+   t=18.5s
+trial 364 seed 2000: proof=42800B siblings=[404, 296] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1427 L1=586 | L0<16:0 | t=19.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=296 (leaf-level 28) hid=296 pub=0 bad=0 hid-with-B=0
+   t=19.0s
+trial 365 seed 2000: proof=42480B siblings=[400, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=274 L1=1335 | L0<16:0 | t=18.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=400 (leaf-level 37) hid=400 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=18.3s
+trial 366 seed 2000: proof=42448B siblings=[395, 294] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2893 L1=4380 | L0<16:0 | t=18.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=395 (leaf-level 37) hid=395 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=294 (leaf-level 28) hid=294 pub=0 bad=0 hid-with-B=0
+   t=18.9s
+trial 367 seed 2000: proof=42544B siblings=[409, 283] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=938 L1=9470 | L0<16:0 | t=18.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=283 (leaf-level 28) hid=283 pub=0 bad=0 hid-with-B=0
+   t=18.1s
+trial 368 seed 2000: proof=42544B siblings=[403, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=649 L1=4352 | L0<16:0 | t=17.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=17.5s
+trial 369 seed 2000: proof=42640B siblings=[397, 298] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1448 L1=1499 | L0<16:0 | t=20.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=298 (leaf-level 28) hid=298 pub=0 bad=0 hid-with-B=0
+   t=20.0s
+trial 370 seed 2000: proof=42480B siblings=[401, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=331 L1=3127 | L0<16:0 | t=18.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=401 (leaf-level 37) hid=401 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=18.2s
+trial 371 seed 2000: proof=42704B siblings=[407, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1262 L1=604 | L0<16:0 | t=18.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+   t=18.4s
+trial 372 seed 2000: proof=42288B siblings=[398, 286] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3650 L1=4745 | L0<16:0 | t=17.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=398 (leaf-level 37) hid=398 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=286 (leaf-level 28) hid=286 pub=0 bad=0 hid-with-B=0
+   t=17.9s
+trial 373 seed 2000: proof=42288B siblings=[400, 284] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=8744 L1=154 | L0<16:0 | t=18.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=400 (leaf-level 37) hid=400 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=284 (leaf-level 28) hid=284 pub=0 bad=0 hid-with-B=0
+   t=18.1s
+trial 374 seed 2000: proof=42672B siblings=[409, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=437 L1=752 | L0<16:0 | t=17.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=17.7s
+trial 375 seed 2000: proof=42384B siblings=[402, 285] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4457 L1=544 | L0<16:0 | t=18.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=402 (leaf-level 37) hid=402 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=285 (leaf-level 28) hid=285 pub=0 bad=0 hid-with-B=0
+   t=18.0s
+trial 376 seed 2000: proof=43280B siblings=[417, 298] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2460 L1=1037 | L0<16:0 | t=17.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=417 (leaf-level 37) hid=417 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=298 (leaf-level 28) hid=298 pub=0 bad=0 hid-with-B=0
+   t=17.9s
+trial 377 seed 2000: proof=42864B siblings=[400, 302] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=293 L1=4154 | L0<16:0 | t=17.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=400 (leaf-level 37) hid=400 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=302 (leaf-level 28) hid=302 pub=0 bad=0 hid-with-B=0
+   t=17.8s
+trial 378 seed 2000: proof=42512B siblings=[403, 288] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=536 L1=850 | L0<16:0 | t=18.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=288 (leaf-level 28) hid=288 pub=0 bad=0 hid-with-B=0
+   t=18.2s
+trial 379 seed 2000: proof=42416B siblings=[406, 282] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4235 L1=2643 | L0<16:0 | t=16.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=406 (leaf-level 37) hid=406 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=282 (leaf-level 28) hid=282 pub=0 bad=0 hid-with-B=0
+   t=16.4s
+trial 380 seed 2000: proof=42384B siblings=[404, 283] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3400 L1=3770 | L0<16:0 | t=14.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=283 (leaf-level 28) hid=283 pub=0 bad=0 hid-with-B=0
+   t=14.7s
+trial 381 seed 2000: proof=42224B siblings=[400, 282] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=986 L1=1332 | L0<16:0 | t=15.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=400 (leaf-level 37) hid=400 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=282 (leaf-level 28) hid=282 pub=0 bad=0 hid-with-B=0
+   t=15.5s
+trial 382 seed 2000: proof=42256B siblings=[394, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2230 L1=1628 | L0<16:0 | t=18.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=394 (leaf-level 37) hid=394 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=18.0s
+trial 383 seed 2000: proof=42704B siblings=[410, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=479 L1=3002 | L0<16:0 | t=17.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=410 (leaf-level 37) hid=410 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=17.9s
+trial 384 seed 2000: proof=42448B siblings=[403, 286] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3785 L1=2733 | L0<16:0 | t=16.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=286 (leaf-level 28) hid=286 pub=0 bad=0 hid-with-B=0
+   t=16.5s
+trial 385 seed 2000: proof=43024B siblings=[414, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=369 L1=258 | L0<16:0 | t=17.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=414 (leaf-level 37) hid=414 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=17.9s
+trial 386 seed 2000: proof=42576B siblings=[404, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=6003 L1=544 | L0<16:0 | t=18.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=18.4s
+trial 387 seed 2000: proof=42704B siblings=[399, 298] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=938 L1=7069 | L0<16:0 | t=18.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=399 (leaf-level 37) hid=399 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=298 (leaf-level 28) hid=298 pub=0 bad=0 hid-with-B=0
+   t=18.4s
+trial 388 seed 2000: proof=42864B siblings=[409, 293] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4554 L1=3650 | L0<16:0 | t=18.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=293 (leaf-level 28) hid=293 pub=0 bad=0 hid-with-B=0
+   t=18.6s
+trial 389 seed 2000: proof=41776B siblings=[387, 281] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=10896 L1=664 | L0<16:0 | t=18.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=387 (leaf-level 37) hid=387 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=281 (leaf-level 28) hid=281 pub=0 bad=0 hid-with-B=0
+   t=18.8s
+trial 390 seed 2000: proof=42736B siblings=[409, 289] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=4375 L1=352 | L0<16:0 | t=16.5s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=289 (leaf-level 28) hid=289 pub=0 bad=0 hid-with-B=0
+   t=16.5s
+trial 391 seed 2000: proof=41520B siblings=[369, 291] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=2997 L1=5549 | L0<16:0 | t=15.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=369 (leaf-level 37) hid=369 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   t=15.9s
+trial 392 seed 2000: proof=42512B siblings=[403, 288] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3856 L1=1197 | L0<16:0 | t=15.9s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=403 (leaf-level 37) hid=403 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=288 (leaf-level 28) hid=288 pub=0 bad=0 hid-with-B=0
+   t=15.9s
+trial 393 seed 2000: proof=42800B siblings=[409, 291] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=420 L1=445 | L0<16:0 | t=17.7s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=409 (leaf-level 37) hid=409 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=291 (leaf-level 28) hid=291 pub=0 bad=0 hid-with-B=0
+   t=17.7s
+trial 394 seed 2000: proof=42736B siblings=[406, 292] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=396 L1=3036 | L0<16:0 | t=18.0s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=406 (leaf-level 37) hid=406 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=292 (leaf-level 28) hid=292 pub=0 bad=0 hid-with-B=0
+   t=18.0s
+trial 395 seed 2000: proof=42864B siblings=[404, 298] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=757 L1=2651 | L0<16:0 | t=18.3s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=298 (leaf-level 28) hid=298 pub=0 bad=0 hid-with-B=0
+   t=18.3s
+trial 396 seed 2000: proof=42384B siblings=[400, 287] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=7773 L1=30 | L0<16:0 | t=17.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=400 (leaf-level 37) hid=400 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=287 (leaf-level 28) hid=287 pub=0 bad=0 hid-with-B=0
+   t=17.8s
+trial 397 seed 2000: proof=42288B siblings=[404, 280] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3045 L1=3629 | L0<16:0 | t=18.1s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=404 (leaf-level 37) hid=404 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=280 (leaf-level 28) hid=280 pub=0 bad=0 hid-with-B=0
+   t=18.1s
+trial 398 seed 2000: proof=42608B siblings=[397, 297] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=1339 L1=372 | L0<16:0 | t=17.8s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=397 (leaf-level 37) hid=397 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=297 (leaf-level 28) hid=297 pub=0 bad=0 hid-with-B=0
+   t=17.8s
+trial 399 seed 2000: proof=42832B siblings=[407, 294] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | min-pos L0=3419 L1=2019 | L0<16:0 | t=18.6s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=407 (leaf-level 37) hid=407 pub=0 bad=0 hid-with-B=0
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=294 (leaf-level 28) hid=294 pub=0 bad=0 hid-with-B=0
+   t=18.6s
+
+TOTAL: transcripts=200 without-BAD-or-undetermined-row=200 clear-view-leaks=0 pad-rank->count={1126: 200}
+TOTAL L0: unopened leaves=26207000 rank->count=[(16, 26207000)] S=0 B=0 undet=0 | sibling nodes=80707 pub=0 bad=0
+TOTAL L1: unopened leaves=13101600 rank->count=[(6, 2), (7, 13101598)] S=0 B=0 undet=0 | sibling nodes=57963 pub=0 bad=0
+TOTAL: zero bad transcripts in 200: one-sided 95% upper confidence bound on the bad-transcript probability = 1 - 0.05^(1/n) = 0.0149

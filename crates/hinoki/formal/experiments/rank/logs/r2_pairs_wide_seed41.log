@@ -1,0 +1,42 @@
+$ RAYON_NUM_THREADS=1 ./target/release/hinoki-rank-experiment mode=pairs seed=41 trials=2 packed_log=16 rates=6,7 slacks=none second_fold_log=4 data_words=33427
+policy: mode=pairs packed_log=16 words=65536 data_words=33427 pads=2048 final_lanes=256 final_words=256 zero_words=29952 occupied_blocks=131 q=random samples=17
+level0: lanes=16 rows=262144 queries=39 | level1: lanes=16 rows=32768 queries=34 | view_count=1496
+trial 0 seed 41: proof=50848B siblings=[460, 303] functionals=1530 pad-rank=1373 kernel-dim=675 leak-dim=0 | min-pos L0=31 L1=350 | L0<16:0 | t=27.8s
+   L0: unopened=262105 rank-hist=[(16, 262105)] S=0 B=0 undet=0 | nodes=460 (leaf-level 39) hid=460 pub=0 bad=0 hid-with-B=0
+   L1: unopened=32734 rank-hist=[(14, 1), (15, 32733)] S=0 B=0 undet=0 | nodes=303 (leaf-level 34) hid=303 pub=0 bad=0 hid-with-B=0
+   L0: hidden rows equal to an earlier hidden row on kernel sample 0: 0; per-lane repeated values [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+   L1: hidden rows equal to an earlier hidden row on kernel sample 0: 0; per-lane repeated values [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+   cross-tree (equal lanes): hidden rows repeated in the union of both trees on kernel sample 0: 0
+   L0 pair rank, 20000 random pairs of hidden rows: [(16, 20000)]
+   L0 pair rank, 5634 pairs (x, x ^ 2^b), every bit b: [(16, 5634)]
+   L0 pair rank, all 4465 pairs of hidden rows below 96: [(16, 4465)]
+   L1 pair rank, 20000 random pairs of hidden rows: [(15, 20000)]
+   L1 pair rank, 4695 pairs (x, x ^ 2^b), every bit b: [(15, 4695)]
+   L1 pair rank, all 4560 pairs of hidden rows below 96: [(15, 4560)]
+   cross-tree pair rank, 20000 random (L0 row, L1 row) pairs: [(16, 20000)]
+   cross-tree pair rank, 5001 pairs same index (x, x mod n1): [(16, 5001)]
+   cross-tree pair rank, 5001 pairs (x, x >> 1): [(16, 5001)]
+   cross-tree pair rank, 5001 pairs (x, x >> (log n0 - log n1)): [(16, 5001)]
+   t=33.8s
+trial 1 seed 41: proof=51328B siblings=[455, 323] functionals=1530 pad-rank=1373 kernel-dim=675 leak-dim=0 | min-pos L0=10579 L1=925 | L0<16:0 | t=28.9s
+   L0: unopened=262105 rank-hist=[(16, 262105)] S=0 B=0 undet=0 | nodes=455 (leaf-level 39) hid=455 pub=0 bad=0 hid-with-B=0
+   L1: unopened=32734 rank-hist=[(15, 32734)] S=0 B=0 undet=0 | nodes=323 (leaf-level 34) hid=323 pub=0 bad=0 hid-with-B=0
+   L0: hidden rows equal to an earlier hidden row on kernel sample 0: 0; per-lane repeated values [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+   L1: hidden rows equal to an earlier hidden row on kernel sample 0: 0; per-lane repeated values [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+   cross-tree (equal lanes): hidden rows repeated in the union of both trees on kernel sample 0: 0
+   L0 pair rank, 20000 random pairs of hidden rows: [(16, 20000)]
+   L0 pair rank, 5634 pairs (x, x ^ 2^b), every bit b: [(16, 5634)]
+   L0 pair rank, all 4560 pairs of hidden rows below 96: [(16, 4560)]
+   L1 pair rank, 20000 random pairs of hidden rows: [(15, 20000)]
+   L1 pair rank, 4695 pairs (x, x ^ 2^b), every bit b: [(15, 4695)]
+   L1 pair rank, all 4560 pairs of hidden rows below 96: [(15, 4560)]
+   cross-tree pair rank, 20000 random (L0 row, L1 row) pairs: [(16, 20000)]
+   cross-tree pair rank, 5001 pairs same index (x, x mod n1): [(16, 5001)]
+   cross-tree pair rank, 5001 pairs (x, x >> 1): [(16, 5001)]
+   cross-tree pair rank, 5001 pairs (x, x >> (log n0 - log n1)): [(16, 5001)]
+   t=33.5s
+
+TOTAL: transcripts=2 without-BAD-or-undetermined-row=2 clear-view-leaks=0 pad-rank->count={1373: 2}
+TOTAL L0: unopened leaves=524210 rank->count=[(16, 524210)] S=0 B=0 undet=0 | sibling nodes=915 pub=0 bad=0
+TOTAL L1: unopened leaves=65468 rank->count=[(14, 1), (15, 65467)] S=0 B=0 undet=0 | sibling nodes=626 pub=0 bad=0
+TOTAL: zero bad transcripts in 2: one-sided 95% upper confidence bound on the bad-transcript probability = 1 - 0.05^(1/n) = 0.7764
