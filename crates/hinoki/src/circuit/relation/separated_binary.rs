@@ -337,9 +337,24 @@ impl Compiler {
                 region[slot.bit()..slot.bit() + slot.width()].fill(BOUND_CELL as u8);
             }
         }
+        // Count the bits of each class in pieces, on all workers. The
+        // counts of the pieces before a piece say where its bits go.
+        const PIECE: usize = 1 << 16;
+        let piece_counts = |piece: &[u8]| -> [usize; REGIONS] {
+            core::array::from_fn(|class| piece.iter().filter(|&&c| usize::from(c) == class).count())
+        };
+        #[cfg(feature = "multicore")]
+        let pieces: Vec<[usize; REGIONS]> = {
+            use crate::multicore::prelude::*;
+            region.par_chunks(PIECE).map(piece_counts).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let pieces: Vec<[usize; REGIONS]> = region.chunks(PIECE).map(piece_counts).collect();
         let mut counts = [0usize; REGIONS];
-        for &class in &region {
-            counts[usize::from(class)] += 1;
+        for piece in &pieces {
+            for (count, piece) in counts.iter_mut().zip(piece) {
+                *count += piece;
+            }
         }
         let projection_start = counts[ARITHMETIC];
         let binary_start = projection_start + counts[BOUND_CELL];
@@ -386,16 +401,41 @@ impl Compiler {
                 counts[BINARY_ONLY],
             );
         }
+        // Each class is laid out in order from where it starts.
         let mut next = [0, projection_start, binary_start, arithmetic_bits];
-        let addresses: Vec<_> = region
-            .into_iter()
-            .map(|class| {
-                let next = &mut next[usize::from(class)];
-                let address = *next;
-                *next += 1;
-                address as u32
+        let starts: Vec<[usize; REGIONS]> = pieces
+            .iter()
+            .map(|piece| {
+                let start = next;
+                for (next, count) in next.iter_mut().zip(piece) {
+                    *next += count;
+                }
+                start
             })
             .collect();
+        let mut addresses = vec![0u32; region.len()];
+        let place = |((addresses, classes), start): ((&mut [u32], &[u8]), &[usize; REGIONS])| {
+            let mut next = *start;
+            for (address, &class) in addresses.iter_mut().zip(classes) {
+                let next = &mut next[usize::from(class)];
+                *address = *next as u32;
+                *next += 1;
+            }
+        };
+        #[cfg(feature = "multicore")]
+        {
+            use crate::multicore::prelude::*;
+            (addresses.par_chunks_mut(PIECE))
+                .zip(region.par_chunks(PIECE))
+                .zip(&starts)
+                .for_each(place);
+        }
+        #[cfg(not(feature = "multicore"))]
+        (addresses.chunks_mut(PIECE))
+            .zip(region.chunks(PIECE))
+            .zip(&starts)
+            .for_each(place);
+        drop(region);
         for slot in &mut self.relation.slots {
             if slot.width() == 0 {
                 continue;
