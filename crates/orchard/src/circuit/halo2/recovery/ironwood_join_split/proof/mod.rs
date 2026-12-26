@@ -10,7 +10,7 @@ use hinoki::{
 use super::{
     BALANCE_COLUMN, BALANCE_ROW, Fp, INSTANCE_COLUMNS, InputNote, Instance, IronwoodJoinSplit,
     NULLIFIER_ROW, PRIMARY_COLUMN, ROOT_LIMBS, ROOT_ROW, SIGHASH_COLUMN, SIGHASH_WORD_BYTES,
-    SIGHASH_WORDS, commitment_row, primary_len, row_log,
+    SIGHASH_WORDS, commitment_row, primary_len,
     tree::{DIGEST_BYTES, ROOT_LIMB_BYTES, RecoveryPath},
 };
 
@@ -65,14 +65,11 @@ impl<const N: usize> RecoveryKey<N> {
     /// Only the layout with both membership and PRFexpand in the binary circuit
     /// has a pinned Recovery key.
     pub(super) fn from_circuit(circuit: &IronwoodJoinSplit<N, true>) -> Result<Self, String> {
-        Self::from_layout(circuit, layout::Layout::from_circuit(circuit)?)
+        Self::from_layout(layout::Layout::from_circuit(circuit)?)
     }
 
-    fn from_layout(
-        circuit: &IronwoodJoinSplit<N, true>,
-        layout: layout::Layout<N>,
-    ) -> Result<Self, String> {
-        let key = Self::compile_layout(circuit, layout, PROFILE)?;
+    fn from_layout(layout: layout::Layout<N>) -> Result<Self, String> {
+        let key = Self::compile_layout(layout, PROFILE)?;
         if key.key_digest() != pinned_digest(N) {
             return Err("compiled Recovery key differs from the pinned digest".into());
         }
@@ -85,11 +82,11 @@ impl<const N: usize> RecoveryKey<N> {
         circuit: &IronwoodJoinSplit<N, true>,
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
-        Self::compile_layout(circuit, layout::Layout::from_circuit(circuit)?, profile)
+        Self::compile_layout(layout::Layout::from_circuit(circuit)?, profile)
     }
 
+    /// Compile the circuit that `layout` was found in.
     fn compile_layout(
-        circuit: &IronwoodJoinSplit<N, true>,
         layout: layout::Layout<N>,
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
@@ -97,9 +94,8 @@ impl<const N: usize> RecoveryKey<N> {
         // only its bindings, so compile that side while it is built.
         let bindings = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes, None);
         let mut recipe = None;
-        let key = KeygenOptions::default().compile_with(
-            const { row_log(N, N) },
-            circuit,
+        let key = KeygenOptions::default().compile_synthesized(
+            layout.synthesized,
             TRANSCRIPT_DOMAIN,
             instance_shape(N),
             &bindings,
@@ -293,6 +289,7 @@ pub(crate) fn shape_columns(
 
 #[cfg(test)]
 mod tests {
+    use super::super::row_log;
     use super::super::testing::{
         FIXTURE_INPUTS, NOTES, fixture_with_output_rho, join_split_fixture,
     };
@@ -421,7 +418,7 @@ mod tests {
         let mut layout = layout::Layout::from_circuit(&circuit).unwrap();
         layout.roots.swap(0, 1);
         assert_eq!(
-            RecoveryKey::from_layout(&circuit, layout).unwrap_err(),
+            RecoveryKey::from_layout(layout).unwrap_err(),
             "compiled Recovery key differs from the pinned digest"
         );
     }
