@@ -302,12 +302,15 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         number(&mut h, slot.bit());
         number(&mut h, slot.width());
     }
-    // The equations and products are written on all workers, some at a
-    // time. The hash reads them in order.
-    use crate::circuit::binary_circuit::encode_blocks;
+    // The equations and products are tens of megabytes. They are written
+    // on all workers, some at a time, and each of the two is hashed in
+    // chunks as a `ChunkedSection`.
+    use crate::{circuit::binary_circuit::encode_blocks, transcript::ChunkedSection};
+    h.update(b"chunked Pallas equations and products v1");
     let number_to = |out: &mut Vec<u8>, x: usize| out.extend_from_slice(&(x as u64).to_le_bytes());
+    let mut section = ChunkedSection::new(&mut h);
     for equations in relation.equations.chunks(1 << 14) {
-        for bytes in encode_blocks(equations, 64, |equations| {
+        section.update(&encode_blocks(equations, 64, |equations| {
             let mut out = Vec::new();
             for equation in equations {
                 out.extend_from_slice(relation.coefficient(equation.constant).to_repr().as_ref());
@@ -318,18 +321,18 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
                 }
             }
             out
-        }) {
-            h.update(&bytes);
-        }
+        }));
     }
+    section.finish();
     if relation.factored {
         h.update(b"factored Pallas gates v1");
     }
     let runs: Vec<_> = (relation.product_runs())
         .flat_map(|run| run.pieces(64))
         .collect();
+    let mut section = ChunkedSection::new(&mut h);
     for runs in runs.chunks(1 << 8) {
-        for bytes in encode_blocks(runs, 1, |run| {
+        section.update(&encode_blocks(runs, 1, |run| {
             let run = run[0];
             let mut out = Vec::new();
             for (term, factors) in run.iter() {
@@ -345,10 +348,9 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
                 out.extend_from_slice(relation.coefficient(term.coefficient).to_repr().as_ref());
             }
             out
-        }) {
-            h.update(&bytes);
-        }
+        }));
     }
+    section.finish();
     for &(equation, cell) in &relation.public {
         number(&mut h, equation);
         h.update(&cell.to_le_bytes());
