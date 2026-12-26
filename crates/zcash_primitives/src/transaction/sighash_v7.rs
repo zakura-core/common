@@ -649,3 +649,21 @@ impl V7ShieldedSighashes {
         }
     }
 }
+
+/// A standalone recovery has no transparent inputs. One proof authorizes
+/// the whole bundle, so its context after the bundle identifier is empty.
+#[cfg(feature = "recovery-transaction")]
+pub(super) fn recovery_digest(txid: zcash_protocol::TxId) -> [u8; 32] {
+    let mut h = hasher(SIGHASH_V7_PERSONALIZATION);
+    h.write_all(&[SIGHASH_VARIANT_0]).unwrap();
+    h.write_all(txid.as_ref()).unwrap();
+    for domain in [
+        AMOUNTS_PERSONALIZATION,
+        SCRIPTS_PERSONALIZATION,
+        PQ_SPENT_OUTPUTS_PERSONALIZATION,
+    ] {
+        h.write_all(hasher(domain).finalize().as_bytes()).unwrap();
+    }
+    write_bundle_id(&mut h, super::v7::recovery::RECOVERY).unwrap();
+    *digest32(&h.finalize())
+}

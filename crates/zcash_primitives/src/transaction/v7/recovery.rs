@@ -266,3 +266,8 @@ impl Transaction {
             .expect("32-byte digest")
     }
 }
+
+#[cfg(feature = "recovery-transaction")]
+mod authorization;
+#[cfg(feature = "recovery-transaction")]
+pub use authorization::ProvingError;
