@@ -48,11 +48,11 @@ const WORD_ADDITIONS: usize = usize::MAX;
 /// products of 2^16 rows of 16, and the witness does not fit 2^12.
 const ROW_LOG: u32 = 14;
 /// The opening profile that the hardware wallet proves with: inverse rates 16 and
-/// 128, a second fold of 3, Johnson slacks 2^-12 and 2^-11 and 13 bits of query
+/// 128, a second fold of 3, Johnson slacks 2^-12 and 2^-10 and 13 bits of query
 /// grinding. The security section of the module documentation compares it with
 /// the JoinSplit's.
 const PROFILE: OpeningProfile<'static> = OpeningProfile {
-    ladder: "beep-mask-pallas-compact:4-7~12-11",
+    ladder: "beep-mask-pallas-compact:4-7~12-10",
     recursive_k: 3,
     query_grinding: 13,
     row_log: Some(ROW_LOG as usize),
