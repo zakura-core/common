@@ -106,24 +106,7 @@ pub(super) fn reduce(
         // against the existing tensor slices locally. None of those slices
         // are sent to the verifier.
         if crate::binary_field::opt_f_enabled() {
-            let mut shifted_weights = [[F::ZERO; LANES]; LANES];
-            for (j, &weight) in claim.lane_weights.iter().enumerate() {
-                let mut cur = weight;
-                for row in &mut shifted_weights {
-                    row[j] = cur;
-                    cur = cur.mul_by_x();
-                }
-            }
-            for (i, &slice) in slices.iter().enumerate() {
-                for (j, &dual) in basis.dual.iter().enumerate() {
-                    let contribution = dual * slice;
-                    let mut coordinates = shifted_weights[i][j].bits();
-                    while coordinates != 0 {
-                        values[coordinates.trailing_zeros() as usize] += contribution;
-                        coordinates &= coordinates - 1;
-                    }
-                }
-            }
+            accumulate_shifted(&mut values, claim.lane_weights, &basis.dual, slices);
         } else {
             for (i, &slice) in slices.iter().enumerate() {
                 let beta = F::from_bits(1 << i);
@@ -222,9 +205,57 @@ pub(super) fn reduce(
     Some((weights, target))
 }
 
+/// Add the slice contributions with one rolling row of shifted weights.
+// Keep the prover's row out of the verifier's frame.
+#[inline(never)]
+fn accumulate_shifted(
+    values: &mut [F; LANES],
+    lane_weights: &[F; LANES],
+    dual: &[F; LANES],
+    slices: &[F; LANES],
+) {
+    let mut shifted = *lane_weights;
+    for &slice in slices {
+        for (weight, &dual) in shifted.iter_mut().zip(dual) {
+            let contribution = dual * slice;
+            let mut coordinates = weight.bits();
+            while coordinates != 0 {
+                values[coordinates.trailing_zeros() as usize] += contribution;
+                coordinates &= coordinates - 1;
+            }
+            *weight = weight.mul_by_x();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shifted_row_matches_direct_polynomial_products() {
+        let weights = core::array::from_fn(|i| {
+            let bit = 1u128 << i;
+            F::from_bits(bit | bit.rotate_left(17))
+        });
+        let slices = core::array::from_fn(|i| F::from_bits((i as u128).rotate_left(123)));
+        let mut expected = [F::ONE; LANES];
+        for (i, &slice) in slices.iter().enumerate() {
+            let beta = F::from_bits(1 << i);
+            for (&weight, &dual) in weights.iter().zip(&BASIS.dual) {
+                let contribution = dual * slice;
+                let coordinates = (beta * weight).bits();
+                for (j, value) in expected.iter_mut().enumerate() {
+                    if (coordinates >> j) & 1 != 0 {
+                        *value += contribution;
+                    }
+                }
+            }
+        }
+        let mut actual = [F::ONE; LANES];
+        accumulate_shifted(&mut actual, &weights, &BASIS.dual, &slices);
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn trace_dual_extracts_each_coordinate() {
