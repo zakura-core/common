@@ -23,12 +23,43 @@ pub enum ProvingError {
     Proof(String),
 }
 
+impl core::fmt::Display for ProvingError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::FeeMismatch => {
+                f.write_str("the input surplus does not match the quoted recovery fee")
+            }
+            Self::Encryption => f.write_str("failed to encrypt an Ironwood recovery output"),
+            Self::Format(error) => write!(f, "invalid recovery transaction: {error:?}"),
+            Self::Proof(error) => write!(f, "recovery proof failed: {error}"),
+        }
+    }
+}
+
+impl core::error::Error for ProvingError {}
+
 impl Transaction {
     /// Encrypt the witness's outputs in order, then authorize the exact bytes
     /// that will be sent. The fee must have been reserved before proving.
+    ///
+    /// This consumes the witness even on error. Reusing its output randomness
+    /// with different memos would reuse the encryption key and nonce. Resend
+    /// the saved transaction unchanged, or prepare a new witness with fresh
+    /// randomness to change a memo or expiry.
+    ///
+    /// ```compile_fail,E0382
+    /// use orchard::circuit::{JoinSplitRecoveryKey, JoinSplitRecoveryWitness};
+    /// use zcash_primitives::transaction::v7::{Header, recovery::Transaction};
+    /// use zcash_protocol::value::Zatoshis;
+    /// fn retry(key: &JoinSplitRecoveryKey<2>, witness: JoinSplitRecoveryWitness<2>,
+    ///          header: Header, fee: Zatoshis, rng: &mut impl rand_core::CryptoRng) {
+    ///     let _ = Transaction::prove(key, witness, header, fee, None, [[0; 512]; 2], rng);
+    ///     let _ = Transaction::prove(key, witness, header, fee, None, [[1; 512]; 2], rng);
+    /// }
+    /// ```
     pub fn prove<const N: usize>(
         key: &JoinSplitRecoveryKey<N>,
-        witness: &JoinSplitRecoveryWitness<N>,
+        witness: JoinSplitRecoveryWitness<N>,
         header: Header,
         fee: Zatoshis,
         ovk: Option<&OutgoingViewingKey>,
@@ -61,7 +92,7 @@ impl Transaction {
         let effects = Effects::new(header, fee, statement.anchor.to_bytes(), &pairs)
             .map_err(ProvingError::Format)?;
         let proof = key
-            .prove(witness, &recovery_digest(effects.txid()))
+            .prove(&witness, &recovery_digest(effects.txid()))
             .map_err(ProvingError::Proof)?;
         effects
             .with_proof(proof.into_bytes())
@@ -84,7 +115,7 @@ mod tests {
     use rand::{SeedableRng, rngs::StdRng};
     use zcash_note_encryption::{EphemeralKeyBytes, try_note_decryption};
 
-    fn round_trip<const N: usize>() {
+    fn round_trip<const N: usize, const OTHER: usize>(with_ovk: bool) {
         let mut rng = StdRng::seed_from_u64(123);
         let sk = SpendingKey::from_bytes([7; 32]).unwrap();
         let sender = FullViewingKey::from(&sk);
@@ -101,7 +132,7 @@ mod tests {
         .unwrap();
         let leaf = LegacyLeaf::from(&note);
         let tree = RecoveryTree::build([leaf]).unwrap();
-        let inputs = core::array::from_fn(|index| {
+        let inputs: [_; N] = core::array::from_fn(|index| {
             if index == 0 {
                 JoinSplitRecoveryInput::new(note, tree.path(0, leaf).unwrap())
             } else {
@@ -119,9 +150,16 @@ mod tests {
             ),
             _ => (sender.address(d, Scope::Internal), NoteValue::from_raw(0)),
         });
-        let witness =
-            JoinSplitRecoveryWitness::<N>::new(sk, tree.anchor(), inputs, outputs, &mut rng)
-                .unwrap();
+        let mut prepare = || {
+            JoinSplitRecoveryWitness::<N>::new(sk, tree.anchor(), inputs.clone(), outputs, &mut rng)
+                .unwrap()
+        };
+        let wrong_fee_witness = prepare();
+        let witness = prepare();
+        let notes = *witness.outputs();
+        let memos = core::array::from_fn(|i| [i as u8 + 1; 512]);
+        let sender_ovk = sender.to_ovk(Scope::External);
+        let ovk = with_ovk.then_some(&sender_ovk);
         let key = JoinSplitRecoveryKey::<N>::new().unwrap();
         let header = Header {
             consensus_branch_id: 0x3d9f4c21,
@@ -131,7 +169,7 @@ mod tests {
         assert!(matches!(
             Transaction::prove(
                 &key,
-                &witness,
+                wrong_fee_witness,
                 header,
                 Zatoshis::const_from_u64(799),
                 None,
@@ -140,12 +178,12 @@ mod tests {
             ),
             Err(ProvingError::FeeMismatch)
         ));
-        let tx =
-            Transaction::prove(&key, &witness, header, fee, None, [[0; 512]; N], &mut rng).unwrap();
+        let tx = Transaction::prove(&key, witness, header, fee, ovk, memos, &mut rng).unwrap();
         let mut bytes = Vec::new();
         tx.envelope().write(&mut bytes).unwrap();
         let tx = Transaction::parse(Envelope::read(bytes.as_slice()).unwrap()).unwrap();
         assert!(tx.verify(&key));
+        assert!(!tx.verify(&JoinSplitRecoveryKey::<OTHER>::new().unwrap()));
         for (i, pair) in tx.pairs().enumerate() {
             let output = JoinSplitOutput::from_parts(
                 ExtractedNoteCommitment::from_bytes(&pair.cmx).unwrap(),
@@ -153,16 +191,27 @@ mod tests {
                 pair.enc_ciphertext,
                 pair.out_ciphertext,
             );
-            let domain = IronwoodDomain::for_rho(Rho::from_bytes(&pair.nullifier).unwrap());
+            let rho = Rho::from_bytes(&pair.nullifier).unwrap();
+            let domain = IronwoodDomain::for_rho(rho);
             let ivk = if i == 0 {
                 recipient.to_ivk(Scope::External)
             } else {
                 sender.to_ivk(Scope::Internal)
             };
-            let (opened, _, _) =
+            let (opened, address, memo) =
                 try_note_decryption(&domain, &PreparedIncomingViewingKey::new(&ivk), &output)
                     .unwrap();
-            assert_eq!(opened, witness.outputs()[i]);
+            assert_eq!(opened, notes[i]);
+            assert_eq!(memo, memos[i]);
+            assert_eq!(
+                output.recover(&sender_ovk, rho),
+                with_ovk.then_some((notes[i], address, memos[i]))
+            );
+            assert!(
+                output
+                    .recover(&recipient.to_ovk(Scope::External), rho)
+                    .is_none()
+            );
         }
         assert_rejects_changes(&tx, &key, header, fee);
     }
@@ -219,12 +268,12 @@ mod tests {
     }
 
     #[test]
-    fn authorize_two_pairs() {
-        round_trip::<2>()
+    fn authorize_two_pairs_with_sender_recovery() {
+        round_trip::<2, 5>(true)
     }
 
     #[test]
-    fn authorize_five_pairs() {
-        round_trip::<5>()
+    fn authorize_five_pairs_without_sender_recovery() {
+        round_trip::<5, 2>(false)
     }
 }
