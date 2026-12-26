@@ -32,6 +32,16 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
     }
 }
 
+/// Circuit domain size for a payment of `notes` inputs and outputs. All its BLAKE2b is in
+/// the binary circuit, so 2 notes fit in fewer rows than [`row_log`] leaves for a layout
+/// that checks BLAKE2b in its gates.
+const fn payment_row_log(notes: usize) -> u32 {
+    match notes {
+        2 => 13,
+        _ => row_log(notes, notes),
+    }
+}
+
 /// What authorizes a payment: a Bonsai signature, and the key that made it. Keep both
 /// private, since either links the wallet's payments.
 #[derive(Clone)]
@@ -89,7 +99,8 @@ impl<const N: usize> JoinSplitKey<N> {
         let circuit = BonsaiPayment::<N>::unknown();
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
-        let layout = Layout::<N>::discover(&circuit, &config, Some(&lengths))?;
+        let k = const { payment_row_log(N) };
+        let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths))?;
         let signature_cells = (layout.signature.as_slice())
             .try_into()
             .map_err(|_| "expected every cell of the signature check")?;
@@ -105,7 +116,7 @@ impl<const N: usize> JoinSplitKey<N> {
             Some(signature_cells),
         )?;
         let key = HinokiKey::from_circuit_with_separated_binary(
-            const { row_log(N, N) },
+            k,
             &circuit,
             TRANSCRIPT_DOMAIN,
             instance_shape(N),
@@ -317,8 +328,7 @@ mod tests {
         }
 
         fn mock(&self) -> MockProver<Fp> {
-            let rows = row_log(2, 2);
-            MockProver::run(rows, &self.circuit, self.columns.clone()).unwrap()
+            MockProver::run(payment_row_log(2), &self.circuit, self.columns.clone()).unwrap()
         }
 
         /// Proves this payment with `signature` as the inputs of the signature gates, without
