@@ -127,6 +127,7 @@ impl Code {
         let rows_per_coset = 1 << log;
         let basis = NovelBasis::new(log);
         let twiddles = basis.twiddles(log);
+        let top = TopStage::new(&basis, message, log, self.log_inv_rate);
         let mut leaves = vec![[0; size_of::<Hash>()]; self.positions()];
         let scratch = || {
             (
@@ -137,13 +138,14 @@ impl Code {
         let hash_coset = |(block, salts): &mut (Vec<F>, Vec<Seed>),
                           (coset, leaves): (usize, &mut [Hash])| {
             let first_row = coset * rows_per_coset;
-            block.copy_from_slice(message);
-            basis.evaluate_coset(
-                block,
-                self.lanes(),
-                F::from_bits(first_row as u128),
-                &twiddles,
-            );
+            let offset = F::from_bits(first_row as u128);
+            if let Some(top) = &top {
+                top.evaluate(message, coset, block);
+                basis.evaluate_stages(block, self.lanes(), offset, &twiddles, log - 1);
+            } else {
+                block.copy_from_slice(message);
+                basis.evaluate_coset(block, self.lanes(), offset, &twiddles);
+            }
 
             let mut stream = crate::suite::salts(&seed);
             stream.set_position((first_row * size_of::<Seed>()) as u64);
@@ -326,7 +328,19 @@ impl NovelBasis {
             .collect()
     }
 
-    fn evaluate_coset(&self, values: &mut [F], lanes: usize, mut offset: F, twiddles: &[Vec<F>]) {
+    fn evaluate_coset(&self, values: &mut [F], lanes: usize, offset: F, twiddles: &[Vec<F>]) {
+        self.evaluate_stages(values, lanes, offset, twiddles, twiddles.len());
+    }
+
+    /// The butterflies of the lowest `stages` stages, after those above them.
+    fn evaluate_stages(
+        &self,
+        values: &mut [F],
+        lanes: usize,
+        mut offset: F,
+        twiddles: &[Vec<F>],
+        stages: usize,
+    ) {
         let shifts: Vec<_> = self
             .normalizers
             .iter()
@@ -340,7 +354,7 @@ impl NovelBasis {
 
         // Combine consecutive butterflies so each four-lane group is read
         // once per two stages. The cosets share the twiddles by linearity.
-        let mut stages = (0..twiddles.len()).rev();
+        let mut stages = (0..stages).rev();
         while let Some(i) = stages.next() {
             let block_width = lanes << (i + 1);
             if let Some(j) = stages.next() {
@@ -393,6 +407,50 @@ impl NovelBasis {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The highest butterfly stage of every coset of one message. That stage has
+/// a single twiddle, which is linear over GF(2) in the offset of the coset, so
+/// its products for a coset are sums of those for the bits of the coset's
+/// index.
+struct TopStage {
+    /// The upper half of the message times the twiddle of each index bit.
+    products: Vec<Vec<F>>,
+}
+
+impl TopStage {
+    /// `None` for a code with too few cosets to share the products, or with
+    /// a single row in each.
+    fn new(basis: &NovelBasis, message: &[F], log: usize, cosets_log: usize) -> Option<Self> {
+        if log == 0 || cosets_log < 2 {
+            return None;
+        }
+        let (_, upper) = message.split_at(message.len() / 2);
+        let products = (0..cosets_log)
+            .map(|bit| {
+                let twiddle = basis.subspace(log - 1, F::from_bits(1 << (log + bit)));
+                upper.par_iter().map(|&value| value * twiddle).collect()
+            })
+            .collect();
+        Some(Self { products })
+    }
+
+    /// Write `message` to `block` after the highest stage of `coset`.
+    fn evaluate(&self, message: &[F], coset: usize, block: &mut [F]) {
+        let (lower, upper) = message.split_at(message.len() / 2);
+        let (low, high) = block.split_at_mut(lower.len());
+        low.copy_from_slice(lower);
+        for (bit, products) in self.products.iter().enumerate() {
+            if coset >> bit & 1 != 0 {
+                for (value, &product) in low.iter_mut().zip(products) {
+                    *value += product;
+                }
+            }
+        }
+        for ((high, &low), &upper) in high.iter_mut().zip(low.iter()).zip(upper) {
+            *high = low + upper;
         }
     }
 }
@@ -456,6 +514,35 @@ static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain
 static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiL1"));
 static SALTED_LEAF_HASHER: LazyLock<blake2s_simd::State> =
     LazyLock::new(|| tree_domain(SALTED_LEAF_PERSONAL));
+
+#[cfg(test)]
+#[test]
+fn shared_top_stage_matches_each_coset_transform() {
+    let mut seed = 0x6a09_e667_f3bc_c908_u128;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001)
+            .wrapping_add(0x9e37_79b9_7f4a_7c15);
+        F::from_bits(seed ^ (seed >> 59))
+    };
+    // An odd and an even number of stages, and one stage alone.
+    for (log, lanes_log, cosets_log) in [(1, 0, 2), (3, 1, 3), (4, 2, 6), (5, 0, 2)] {
+        let lanes = 1 << lanes_log;
+        let message: Vec<F> = (0..lanes << log).map(|_| next()).collect();
+        let basis = NovelBasis::new(log);
+        let twiddles = basis.twiddles(log);
+        let top = TopStage::new(&basis, &message, log, cosets_log).unwrap();
+        for coset in 0..1 << cosets_log {
+            let offset = F::from_bits((coset << log) as u128);
+            let mut expected = message.clone();
+            basis.evaluate_coset(&mut expected, lanes, offset, &twiddles);
+            let mut block = vec![F::ZERO; message.len()];
+            top.evaluate(&message, coset, &mut block);
+            basis.evaluate_stages(&mut block, lanes, offset, &twiddles, log - 1);
+            assert_eq!(block, expected, "coset {coset} of 2^{log} rows");
+        }
+    }
+}
 
 #[cfg(test)]
 fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
