@@ -20,7 +20,7 @@ mod payment;
 pub(crate) mod preimages;
 mod signature;
 
-pub use payment::{BonsaiAuthorization, JoinSplitKey, JoinSplitVerifier};
+pub use payment::{BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier};
 
 /// Preserve the domain of the original signed recovery transcript.
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pallas/v1";

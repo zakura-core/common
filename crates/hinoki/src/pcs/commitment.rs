@@ -1296,6 +1296,31 @@ mod tests {
         }
     }
 
+    // Each stage of the expansion reads what the stage before it wrote.
+    #[test]
+    fn basis_rows_are_products_of_the_subspace_polynomials() {
+        let log = 6;
+        let basis = NovelBasis::new(log);
+        let points = [
+            F::ZERO,
+            F::ONE,
+            F::from_bits(0xbeef),
+            F::from_bits(u128::MAX),
+        ];
+        for point in points {
+            for log in 0..=log {
+                let row = basis.at(log, point);
+                assert_eq!(row.len(), 1 << log);
+                for (j, &entry) in row.iter().enumerate() {
+                    let product = (0..log)
+                        .filter(|bit| j >> bit & 1 == 1)
+                        .fold(F::ONE, |product, bit| product * basis.subspace(bit, point));
+                    assert_eq!(entry, product, "log {log} entry {j} at {point:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn cosets_match_direct_evaluation_for_odd_and_even_stage_counts() {
         for log in 1..=4 {
