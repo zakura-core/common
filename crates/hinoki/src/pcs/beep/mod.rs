@@ -23,6 +23,7 @@ const JOHNSON_SLACK_LOG: u32 = 8;
 const MIN_SLACK_LOG: u8 = 8;
 const MAX_SLACK_LOG: u8 = 14;
 const FIRST_FOLD_LOG: usize = 4;
+const MAX_SECOND_FOLD_LOG: usize = 4;
 // The transcript frame binds the compact mask and the trailing-zero layout.
 const COMPACT_MASK_FLAGS: u8 = 0b1110_0000;
 const BINDING_SAMPLES: usize = 2;
@@ -92,7 +93,7 @@ impl Policy {
         if !(10..=18).contains(&packed_log)
             || !(4..=7).contains(&first)
             || !(5..=8).contains(&second)
-            || !(3..=4).contains(&second_fold_log)
+            || !(3..=MAX_SECOND_FOLD_LOG).contains(&second_fold_log)
             || query_work > 24
             || slack_logs.is_some_and(|logs| {
                 logs.iter()
@@ -1304,10 +1305,11 @@ mod tests {
     #[test]
     fn mask_budget_bounds_the_disclosed_values() {
         // Each final-fold block adds a word to the final message. The first
-        // schedule discloses as many values as the mask has pads.
+        // schedule leaves one row of pads to spare. The second would disclose
+        // one value more than the mask has pads.
         let schedule = |data_words| Policy::new(18, [4, 5], 0, 3, data_words, None);
-        let full = schedule(195_200).unwrap();
-        assert_eq!(full.view_count(), compact_mask::PAD_WORDS);
+        let spare = compact_mask::PAD_WORDS - schedule(193_152).unwrap().view_count();
+        assert_eq!(spare, 1 << FIRST_FOLD_LOG);
         assert!(schedule(195_201).is_none());
     }
 

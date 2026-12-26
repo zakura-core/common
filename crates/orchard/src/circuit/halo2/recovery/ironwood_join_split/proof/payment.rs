@@ -279,20 +279,25 @@ mod tests {
         assert_eq!(bound, expected);
     }
 
+    /// Each key matches its pinned digest and keeps its opening domain. A payment of
+    /// 2 notes is close to the next domain, which would double its commitment.
+    ///
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write new digests.
     #[test]
     fn keys_match_the_pinned_digests() {
-        fn check<const N: usize>(name: &str) {
-            let digest = JoinSplitKey::<N>::compile().unwrap().key.key_digest();
+        fn check<const N: usize>(name: &str, packed_words: usize) {
+            let key = JoinSplitKey::<N>::compile().unwrap().key;
+            let digest = key.key_digest();
             if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
                 let path = std::format!("src/circuit_data/circuit_description_{name}");
                 fs::write(path, digest).expect("write the key digest");
                 return;
             }
             assert_eq!(digest, pinned_digest(N));
+            assert_eq!(key.packed_words(), packed_words);
         }
-        check::<2>("ironwood_payment");
-        check::<5>("ironwood_payment_5");
+        check::<2>("ironwood_payment", 1 << 16);
+        check::<5>("ironwood_payment_5", 1 << 17);
     }
 
     /// Proves a payment of `N` notes and checks that changing any public input fails.

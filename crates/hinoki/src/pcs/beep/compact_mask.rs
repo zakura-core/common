@@ -17,6 +17,12 @@ use std::io::{BufReader, Read};
 
 pub(super) const PAD_WORDS: usize = 3072;
 
+// The pads fill whole final-fold blocks at the widest second fold. A pad's
+// lane is then its index modulo the lane count, and each level's code
+// dimension divides the occupied prefix.
+const _: () =
+    assert!(PAD_WORDS.is_multiple_of(1 << (super::FIRST_FOLD_LOG + super::MAX_SECOND_FOLD_LOG)));
+
 /// Reads the XOF without a buffer in builds without `std`, for the same bytes.
 #[cfg(not(feature = "std"))]
 struct BufReader(crate::suite::Reader);

@@ -1207,7 +1207,8 @@ fn separated_fp64_sizes_only_the_actual_bridge() {
             profile,
         )
     };
-    // Sizing every column for the arithmetic opening rejected even the first of these.
+    // Only the arithmetic prefix is sized for the arithmetic opening, so both
+    // of these fit the smaller domain.
     for bits in [1_579_265, 1_594_752] {
         let key = compile(bits).unwrap();
         assert_eq!(key.opening_columns(), (1, 32));
