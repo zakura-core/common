@@ -241,6 +241,22 @@ struct Compiled {
     hidden_len: usize,
 }
 
+/// The block that holds a wire, and the wire's local register in it.
+pub(in crate::circuit::binary_circuit) fn locate(blocks: &[Block], wire: Wire) -> (usize, usize) {
+    match wire {
+        Wire::Witness(i) => {
+            let i = i as usize;
+            let b = blocks.partition_point(|block| block.slots.end <= i);
+            (b, 1 + (i - blocks[b].slots.start))
+        }
+        Wire::Derived(i) => {
+            let i = i as usize;
+            let b = blocks.partition_point(|block| block.derived.end <= i);
+            (b, 1 + blocks[b].slots.len() + (i - blocks[b].derived.start))
+        }
+    }
+}
+
 /// Turns each finished block of a circuit into a [`Block`], keeping one copy
 /// of the blocks that repeat.
 #[derive(Debug, Default)]
@@ -334,26 +350,41 @@ fn outline(c: &BinaryCircuit, from: Boundary, to: Boundary) -> Option<Vec<u32>> 
     Some(words)
 }
 
-/// The block that holds `wire` and the wire's register there.
-fn import(blocks: &[Block], wire: Wire) -> (usize, usize) {
-    match wire {
-        Wire::Witness(i) => {
-            let i = i as usize;
-            let b = blocks.partition_point(|block| block.slots.end <= i);
-            (b, 1 + (i - blocks[b].slots.start))
-        }
-        Wire::Derived(i) => {
-            let i = i as usize;
-            let b = blocks.partition_point(|block| block.derived.end <= i);
-            (b, 1 + blocks[b].slots.len() + (i - blocks[b].derived.start))
-        }
-    }
-}
-
 impl Compiler {
     /// The plan of all blocks pushed.
     pub(in crate::circuit::binary_circuit) fn finish(self) -> Plan {
         Plan::new(self.blocks, self.end)
+    }
+
+    /// The blocks pushed so far.
+    pub(in crate::circuit::binary_circuit) fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    /// Append a copy of a block that ends at `end` and reads `imports`.
+    pub(in crate::circuit::binary_circuit) fn copy(
+        &mut self,
+        block: usize,
+        end: Boundary,
+        imports: Vec<(usize, usize)>,
+    ) {
+        let from = self.end;
+        self.blocks.push(Block {
+            slots: from.bits..end.bits,
+            derived: from.derived..end.derived,
+            gate: from.gates,
+            product: from.products,
+            hidden_start: self.hidden_end(),
+            imports,
+            ..self.blocks[block].clone()
+        });
+        self.end = end;
+    }
+
+    /// The number of temporary products in the blocks pushed so far.
+    fn hidden_end(&self) -> usize {
+        let last = self.blocks.last();
+        last.map_or(0, |block| block.hidden_start + block.hidden_len)
     }
 
     /// Take the block whose tables `c` holds, which starts where the previous
@@ -361,6 +392,7 @@ impl Compiler {
     /// not fit the instructions.
     pub(in crate::circuit::binary_circuit) fn push(&mut self, c: &BinaryCircuit) -> Option<()> {
         let from = self.end;
+        let hidden_start = self.hidden_end();
         let to = Boundary {
             bits: c.bits,
             gates: from.gates + c.gates.len(),
@@ -388,9 +420,6 @@ impl Compiler {
         if slots.len() >= PRODUCT as usize {
             return None;
         }
-        let hidden_start = blocks
-            .last()
-            .map_or(0, |block| block.hidden_start + block.hidden_len);
         // Most blocks of a circuit with repeated parts are an earlier block
         // moved. Recognize one from its tables, before translating them.
         let outline = outline(c, from, to);
@@ -413,7 +442,7 @@ impl Compiler {
                             Wire::Derived((index + derived.start - source.derived.start) as u32)
                         }
                     };
-                    import(blocks, wire)
+                    locate(blocks, wire)
                 })
                 .collect();
             let block = Block {
@@ -459,7 +488,7 @@ impl Compiler {
                     }
                     _ => *indices.entry(wire).or_insert_with(|| {
                         let index = base + derived.len() + imports.len();
-                        imports.push(import(blocks, wire));
+                        imports.push(locate(blocks, wire));
                         index
                     }),
                 };
