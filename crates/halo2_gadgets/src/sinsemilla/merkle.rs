@@ -1,5 +1,6 @@
 //! Gadgets for implementing a Merkle tree with Sinsemilla.
 
+use alloc::{format, vec::Vec};
 use group::ff::PrimeField;
 use halo2_proofs::{
     circuit::{AssignedCell, Chip, Layouter, Value},

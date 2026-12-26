@@ -780,7 +780,7 @@ impl<M: PrimeModulus> Kernel<'_, '_, '_, M> {
     fn forward_store(&self, value: PastaField<M>, index: usize) -> PastaField<M> {
         self.run
             .factor
-            .map_or_else(|| value, |factor| scale_loose(value, &factor[index]))
+            .map_or(value, |factor| scale_loose(value, &factor[index]))
     }
 
     fn finish(

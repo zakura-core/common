@@ -4,9 +4,8 @@
 //! implementation of the ZIP 248 digests written in Python from the ZIP text alone
 //! (`scripts/zip248/oracle.py`); `scripts/zip248/README.md` describes how to regenerate
 //! them. Each transaction is shaped like one consensus could accept: its value pool
-//! deltas balance, a coinbase transaction spends nothing, and none has an NSM delta,
-//! which this implementation assumes NU8 does not activate. Their signatures and proofs
-//! do not verify.
+//! deltas balance, a coinbase transaction spends nothing, and an NSM delta (ZIP 233) is
+//! not positive. Their signatures and proofs do not verify.
 
 pub(crate) struct TestVector {
     /// A human-readable summary of the bundles present.
@@ -521,7 +520,7 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
             "a9143b3c3d3e3f404142434445464748494a4b4c4d4e87",
         ],
         txid: "25ee0e74580b4ed2137976abceec4499b05f603d17c3669894f40f477565cc05",
-        auth_digest: "146531d2e47cc76875b143f820045da2c14a4d59c18647b383bce462798fcf29",
+        auth_digest: "68c31a4d61fdbbbb23acef12ac3c6eb95fd49de9ff628d4333084bda73fe7e30",
         sighashes: &[
             (
                 "t 0",
@@ -805,7 +804,7 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
             "76a9145a5b5c5d5e5f606162636465666768696a6b6c6d88ac",
         ],
         txid: "637ddaf4b7d5ad788187cf0c057d8bf8f41ee629c925941c97deb35f266d4892",
-        auth_digest: "a878a89966ce093ac7f4f758ea5c1c40d531cb6f2132351de46e739e46541462",
+        auth_digest: "0f968d61ff4c9d5931e9cfdac5e841aafbd17f5350e38c21f83939ed44440c4d",
         sighashes: &[
             (
                 "t 0",
@@ -1127,5 +1126,35 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
         txid: "3e3161920559d92d85435638e7b8e86bbe256022678f0dc63c6021fcdf385d08",
         auth_digest: "a5891b683e8e0a1d1ace1b32fda78f7e99d343d5fe9f26cb8489fbe18a0e2291",
         sighashes: &[],
+    },
+    TestVector {
+        bundles: "deltas: transparent, fee, NSM; effects: transparent; auth: transparent",
+        tx: concat!(
+            "0700008020a387879230e142e8c62d0003000060900f00000000000500e0b1ffffffffffff0600c0bdf0ffff",
+            "ffffff0100007a0244cdcf18462cd975f32d02233acaf533e343ac7a3534aace380fa910326252ca4b000000",
+            "4fea1c3d9d32fc717f347140c19e2a02c37e404e6daefb4558c031649c79f950b905aaa26000000015ffd08a",
+            "0160011200000000001976a914000102030405060708090a0b0c0d0e0f1011121388ac000000000000010000",
+            "a70100095165ac52ac6a6a656301009853ac526352636aac516500536a6551515165536a515153516352006a",
+            "656aac6a536a63516563ac51515253006aac005352ac6553516a5151005363006552ac535352530065525352",
+            "6551636565636352526300000000526552636aac65ac53ac525351636a006a006a6552526a63005163006553",
+            "650000ac006365ac00656a6a656353656a6a63ac53006a51ac6300526a63516a5351006a",
+        ),
+        amounts: &[1500000, 700000],
+        script_pubkeys: &[
+            "76a9141c1d1e1f202122232425262728292a2b2c2d2e2f88ac",
+            "a9143b3c3d3e3f404142434445464748494a4b4c4d4e87",
+        ],
+        txid: "a091ed255c2a01b03fa467e4e9fe9cb87bf4668721a810beddeeea1e98e53406",
+        auth_digest: "43be9eac16d13fdc1fe60eb0128a95a46329c0226357df14bbff93dd6849b4b1",
+        sighashes: &[
+            (
+                "t 0",
+                "025fe8cbb89354bbdfa541eb91b3a3c21f1391fbddf0f72bf058ec46106036bc",
+            ),
+            (
+                "t 1",
+                "fe4fa2ff2f2f0276c17c735c165514bc5b9abfea51be1e38ef9984423fbcc665",
+            ),
+        ],
     },
 ];

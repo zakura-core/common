@@ -1,3 +1,5 @@
+mod compact;
+
 use super::EccPoint;
 
 use group::ff::PrimeField;
@@ -8,7 +10,12 @@ use halo2_proofs::{
 };
 use pasta_curves::pallas;
 
+#[cfg(feature = "std")]
 use std::collections::HashSet;
+
+// Without `std` the column sets are ordered instead.
+#[cfg(not(feature = "std"))]
+use alloc::collections::BTreeSet as HashSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Config {
@@ -31,6 +38,7 @@ pub struct Config {
     gamma: Column<Advice>,
     // δ = inv0(y_p + y_q) if x_q = x_p, 0 otherwise
     delta: Column<Advice>,
+    compact: Option<compact::CompactAddition>,
 }
 
 impl Config {
@@ -63,11 +71,42 @@ impl Config {
             beta,
             gamma,
             delta,
+            compact: None,
         };
 
         config.create_gate(meta);
 
         config
+    }
+
+    /// Configures the homogeneous gate over two coordinate pairs and three identity
+    /// indicators.
+    pub(super) fn configure_compact(
+        meta: &mut ConstraintSystem<pallas::Base>,
+        advices: [Column<Advice>; 7],
+    ) -> Self {
+        let [x_p, y_p, x_qr, y_qr, p_identity, q_identity, r_identity] = advices;
+        let compact = compact::CompactAddition::configure(
+            meta,
+            [x_p, y_p],
+            [x_qr, y_qr],
+            [p_identity, q_identity, r_identity],
+        );
+        // The compact gate has no inverse hints. `assign_region` dispatches to it
+        // before it reads any hint column, so these fields are never used.
+        Self {
+            q_add: compact.enabled,
+            x_p,
+            y_p,
+            x_qr,
+            y_qr,
+            lambda: p_identity,
+            alpha: q_identity,
+            beta: r_identity,
+            gamma: r_identity,
+            delta: r_identity,
+            compact: Some(compact),
+        }
     }
 
     pub(crate) fn output_columns(&self) -> HashSet<Column<Advice>> {
@@ -200,6 +239,9 @@ impl Config {
         region: &mut Region<'_, pallas::Base>,
     ) -> Result<EccPoint, Error> {
         // Enable `q_add` selector
+        if let Some(compact) = self.compact {
+            return compact.assign(p, q, offset, region);
+        }
         self.q_add.enable(region, offset)?;
 
         // Copy point `p` into `x_p`, `y_p` columns
@@ -336,7 +378,7 @@ pub mod tests {
 
     #[allow(clippy::too_many_arguments)]
     pub fn test_add<
-        EccChip: EccInstructions<pallas::Affine, Point = EccPoint> + Clone + Eq + std::fmt::Debug,
+        EccChip: EccInstructions<pallas::Affine, Point = EccPoint> + Clone + Eq + core::fmt::Debug,
     >(
         chip: EccChip,
         mut layouter: impl Layouter<pallas::Base>,

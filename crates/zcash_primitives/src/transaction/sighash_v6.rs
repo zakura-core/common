@@ -37,7 +37,7 @@ pub(crate) fn v6_signature_hash<
     );
 
     to_hash_v6(
-        tx.consensus_branch_id,
+        tx.branch,
         txid_parts.header_digest,
         transparent_sig_digest(
             tx.transparent_bundle

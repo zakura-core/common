@@ -88,6 +88,23 @@ RAYON_NUM_THREADS=10 IRONWOOD_K11_PROVER_THREADS=10 \
     --bench ironwood_k11_prover
 ```
 
+## Recovery
+
+The circuit benchmark has a Recovery mode for measuring synthesis plus proving,
+decoding plus verification, proof bytes, and peak process RSS on macOS and Linux.
+
+```console
+cargo +1.97.1 bench --locked -p zakura-orchard --bench circuit \
+    --features recovery-circuit -- --recovery
+```
+
+For a build with `--no-default-features`, select
+`recovery-circuit,zip32-addresses`. The mode uses one Rayon worker by default
+and honors `RAYON_NUM_THREADS`.
+It measures ten proofs after one warm-up. Set `HINOKI_MASKED_FP64_SAMPLES` to
+select the number of measured proofs, and `RECOVERY_NOTES=5` to measure the
+five-note JoinSplit instead of the two-note one.
+
 ## Proving-key generation
 
 The proving-key benchmark uses the post-NU6.3 circuit shared by the Orchard

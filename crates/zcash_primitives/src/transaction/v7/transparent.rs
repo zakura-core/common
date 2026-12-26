@@ -1,4 +1,4 @@
-//! The ZIP 248 transparent bundle encoding, bundle type 0, variant 0.
+//! The v7 transparent bundle encoding (bundle type 0, variant 0).
 //!
 //! The bundle carries legacy transparent inputs and outputs and, after them, the
 //! post-quantum (PQ) inputs and outputs:
@@ -12,18 +12,15 @@
 //!   inputs' `sighashInfo` and `scriptSig`, then the PQ inputs' in the same form. No
 //!   count precedes either list: the effecting data fixes both.
 //!
-//! The PQ lists are always encoded and digested, as two zero counts when there are none.
-//! They are a proposed extension of ZIP 248, whose draft ends the effecting data with the
-//! lock time right after the legacy outputs.
-//!
-//! `lock_time` follows the PQ lists so that a transaction spending only PQ coins still
-//! has one, for `OP_CHECKLOCKTIMEVERIFY` and finality.
+//! Both PQ counts are encoded and hashed even when zero. The lock time follows
+//! both lists so it also applies to transactions spending only PQ coins.
+//! Finality checks and `OP_CHECKLOCKTIMEVERIFY` use this lock time.
 //!
 //! `transparent_effects_digest` is the BLAKE2b-256 hash, personalized with
 //! `ZTxIdTranspaH_v7`, of the legacy `prevouts_digest`, `sequence_digest` and
 //! `outputs_digest`, the PQ effects digest, and then `lock_time` when it is present, in
 //! encoding order. `transparent_auth_digest` is the
-//! BLAKE2b-256 hash, personalized with `ZTxAuthTransHash`, of the legacy inputs'
+//! BLAKE2b-256 hash, personalized with `ZTxAuthTransH_v7`, of the legacy inputs'
 //! authorizing fields followed by the PQ auth digest. The PQ effects digest is the
 //! BLAKE2b-256 hash, personalized with `ZTxIdPqTrnspHash`, of the PQ lists' effecting
 //! encoding (from the PQ input count to the last PQ output), and the PQ auth digest the
@@ -49,12 +46,11 @@ use super::{
 };
 use crate::{
     encoding::{ReadBytesExt, StateWrite, WriteBytesExt},
-    transaction::{
-        Authorization, Authorized, TransactionData, TransparentDigests,
-        txid::{self, ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION},
-    },
+    transaction::{Authorization, Authorized, TransactionData, TransparentDigests, txid},
 };
 
+/// The v7 transparent authorizing digest covers sighash information and the PQ auth digest.
+const TRANSPARENT_AUTH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthTransH_v7";
 /// The PQ effects digest, over the PQ lists of the effecting data.
 pub(crate) const PQ_EFFECTS_PERSONALIZATION: &[u8; 16] = b"ZTxIdPqTrnspHash";
 /// The PQ auth digest, over the PQ inputs' authorizing data.
@@ -98,8 +94,7 @@ pub(crate) fn pq_input_count<A: Authorization>(tx: &TransactionData<A>) -> usize
 
 /// Reads the `compactSize` count of the legacy or the PQ input list, before any entry.
 ///
-/// Each list holds at most [`MAX_V7_INPUT_COUNT`] entries, so that every input's
-/// position fits the two bytes of its signature digest whatever its script does.
+/// Each list holds at most [`MAX_V7_INPUT_COUNT`] entries for either signing variant.
 pub(crate) fn read_input_count<R: Read>(reader: R) -> io::Result<usize> {
     let count: usize = CompactSize::read_t(reader)?;
     if count > MAX_V7_INPUT_COUNT {
@@ -176,9 +171,10 @@ impl Effects {
         Ok(Auth { legacy, pq })
     }
 
-    /// Assembles the typed parts from these effects and the authorizing data, each of
-    /// which must use sighash variant 0. A legacy bundle with neither inputs nor outputs
-    /// is `None`, as are PQ parts with neither.
+    /// Assembles the typed parts from these effects and the authorizing data.
+    /// Legacy inputs require sighash variant 0. PQ inputs must agree on variant 0 or 1.
+    /// The legacy bundle and the PQ parts are each `None` if their own inputs and
+    /// outputs are both empty.
     pub(crate) fn into_parts(self, auth: Auth) -> io::Result<Parts> {
         assert_eq!(
             self.inputs.len(),
@@ -311,7 +307,7 @@ pub(crate) fn typed_effects_digest(
 pub(crate) fn legacy_auth_state<'a>(
     inputs: impl IntoIterator<Item = (&'a [u8], &'a Script)>,
 ) -> State {
-    let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
+    let mut h = hasher(TRANSPARENT_AUTH_PERSONALIZATION);
     for (sighash_info, script_sig) in inputs {
         h.write_all(sighash_info).unwrap();
         script_sig.write(&mut h).unwrap();

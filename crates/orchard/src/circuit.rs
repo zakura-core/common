@@ -20,7 +20,45 @@ use halo2 as selected;
 #[cfg(feature = "backend-sensei")]
 use sensei as selected;
 
+#[cfg(feature = "recovery-circuit")]
+pub(crate) use halo2::gadget::{
+    AddInstruction,
+    add_chip::{AddChip, AddConfig},
+    assign_free_advice,
+};
+
 pub use crate::Proof;
+/// The experimental IronwoodJoinSplit payment statement, and the signature that authorizes
+/// a payment.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{BonsaiAuthorization, JoinSplitKey, JoinSplitVerifier};
+/// The notes of an IronwoodJoinSplit with their paths, and its public values.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{JoinSplitInstance, JoinSplitWitness};
+/// The experimental IronwoodJoinSplit recovery statement, which moves Ironwood notes with
+/// their spending key, without relying on discrete logarithms being hard to find.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{
+    JoinSplitRecoveryInput, JoinSplitRecoveryKey, JoinSplitRecoveryProof,
+    JoinSplitRecoveryStatement, JoinSplitRecoveryWitness, JoinSplitRecoveryWitnessError,
+};
+/// The experimental key switch ZKPs: authorization, which a hardware wallet makes, and
+/// validity, which the wallet with its viewing keys makes.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{
+    KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
+    KeySwitchValidityKey,
+};
+/// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{
+    LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryPath, RecoveryTree,
+};
+/// Checked fixtures for benchmarking the experimental recovery provers.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{
+    OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture, SaplingRecoveryBenchmarkFixture,
+};
 #[cfg(feature = "prover")]
 pub(crate) use selected::Circuit;
 #[cfg(feature = "prover")]

@@ -13,9 +13,6 @@ use super::{coinbase::CoinbaseBundle, envelope::ValuePoolDelta, registry::Bundle
 /// The shielded bundles carry their balancing values as their own value balances, so
 /// they are not repeated here. A zero delta is an absent entry.
 ///
-/// The ZIP 233 bundle has no delta here: it is registered for v7, but this library
-/// assumes that NU8 does not activate it, so a typed v7 transaction cannot have one.
-///
 /// It is non-exhaustive while ZIP 248 is a draft; construct it from
 /// [`ValueDeltas::default`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +28,9 @@ pub struct ValueDeltas {
     /// The fee bundle's delta (ZIP 2002): the negated fee of a non-coinbase transaction,
     /// or the fees a coinbase transaction collects.
     pub fee: ZatBalance,
+    /// The ZIP 233 NSM bundle's delta: the negated amount the transaction removes from
+    /// circulation (`zip233_amount`).
+    pub nsm: ZatBalance,
 }
 
 impl Default for ValueDeltas {
@@ -39,6 +39,7 @@ impl Default for ValueDeltas {
             transparent: ZatBalance::zero(),
             coinbase: ZatBalance::zero(),
             fee: ZatBalance::zero(),
+            nsm: ZatBalance::zero(),
         }
     }
 }
@@ -64,6 +65,8 @@ pub(crate) struct ShieldedBalances {
     pub(crate) sapling: ZatBalance,
     pub(crate) orchard: ZatBalance,
     pub(crate) ironwood: ZatBalance,
+    /// The identifier of the Ironwood bundle, whose variant its delta entry carries.
+    pub(crate) ironwood_bundle: BundleId,
 }
 
 impl Default for ShieldedBalances {
@@ -72,6 +75,7 @@ impl Default for ShieldedBalances {
             sapling: ZatBalance::zero(),
             orchard: ZatBalance::zero(),
             ironwood: ZatBalance::zero(),
+            ironwood_bundle: BundleId::IRONWOOD,
         }
     }
 }
@@ -86,8 +90,9 @@ pub(crate) fn value_pool_deltas(
         (BundleId::COINBASE, value_deltas.coinbase),
         (BundleId::SAPLING, shielded.sapling),
         (BundleId::ORCHARD, shielded.orchard),
-        (BundleId::IRONWOOD, shielded.ironwood),
+        (shielded.ironwood_bundle, shielded.ironwood),
         (BundleId::FEE, value_deltas.fee),
+        (BundleId::NSM, value_deltas.nsm),
     ]
     .into_iter()
     .filter_map(|(bundle, value)| {

@@ -6,7 +6,7 @@ use {
     crate::{
         ToAddress, ZcashAddress,
         unified::{
-            self, Revision, Uitem,
+            self, Uitem,
             address::{Receiver, test_vectors::TEST_VECTORS},
         },
     },
@@ -50,7 +50,7 @@ fn unified() {
         let expected_addr = ZcashAddress::from_unified(
             NetworkType::Main,
             unified::Address {
-                revision: Revision::R0,
+                r2_prefix: None,
                 items,
             },
         );

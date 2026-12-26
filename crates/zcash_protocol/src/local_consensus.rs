@@ -33,6 +33,7 @@ use crate::consensus::{BlockHeight, NetworkType, NetworkUpgrade, Parameters};
 ///         nu6_3: Some(BlockHeight::from_u32(1)),
 ///         nu7: Some(BlockHeight::from_u32(1)),
 ///         nu8: None,
+///         nu9: None,
 ///     };
 ///     ```
 ///
@@ -50,6 +51,7 @@ pub struct LocalNetwork {
     pub nu6_3: Option<BlockHeight>,
     pub nu7: Option<BlockHeight>,
     pub nu8: Option<BlockHeight>,
+    pub nu9: Option<BlockHeight>,
 }
 
 /// Parameters implementation for `LocalNetwork`
@@ -72,6 +74,7 @@ impl Parameters for LocalNetwork {
             NetworkUpgrade::Nu6_3 => self.nu6_3,
             NetworkUpgrade::Nu7 => self.nu7,
             NetworkUpgrade::Nu8 => self.nu8,
+            NetworkUpgrade::Nu9 => self.nu9,
         }
     }
 }
@@ -111,6 +114,7 @@ mod tests {
             nu6_3: Some(expected_nu6_3),
             nu7: Some(expected_nu7),
             nu8: None,
+            nu9: None,
         };
 
         assert!(regtest.is_nu_active(NetworkUpgrade::Overwinter, expected_overwinter));
@@ -154,6 +158,7 @@ mod tests {
             nu6_3: Some(expected_nu6_3),
             nu7: Some(expected_nu7),
             nu8: None,
+            nu9: None,
         };
 
         assert_eq!(
@@ -229,6 +234,7 @@ mod tests {
             nu6_3: Some(expected_nu6_3),
             nu7: Some(expected_nu7),
             nu8: None,
+            nu9: None,
         };
 
         assert_eq!(regtest.coin_type(), constants::regtest::COIN_TYPE);

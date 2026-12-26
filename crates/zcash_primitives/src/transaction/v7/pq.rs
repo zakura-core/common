@@ -1,5 +1,4 @@
-//! The post-quantum inputs and outputs of the v7 transparent bundle (ZIP 248 bundle type
-//! 0, variant 0).
+//! PQ transparent inputs and outputs in the v7 transparent bundle (type 0, variant 0).
 //!
 //! A post-quantum (PQ) output is not a script. It is a value, an output format, a
 //! signature scheme within that format, and a 32-byte commitment to the script that a
@@ -21,7 +20,10 @@
 //! - authorizing data: per PQ input, in order, a `sighashInfo` and a
 //!   `compactSize`-prefixed `scriptSig`: the spend's arguments followed by the committed
 //!   script, as [`PqOutput::verify_spend`] consumes them. No count precedes them, since
-//!   the effecting data fixes it.
+//!   the effecting data fixes it. Every PQ input of a transaction selects the same
+//!   sighash variant, [`PqSighashVariant`]: `01 00` for individual authorization, or
+//!   `01 01` for shared authorization, where only the first input carries a script and
+//!   every later input an empty one (see [Shared authorization](#shared-authorization)).
 //! - value: PQ coins are transparent value. The transparent bundle's one
 //!   `mValuePoolDeltas` entry is the value of every coin its legacy and PQ inputs spend,
 //!   less the value of every legacy and PQ output it creates.
@@ -42,6 +44,18 @@
 //! output; the node enforces this from the kind of coin it stores with each unspent
 //! output, since one transaction cannot tell.
 //!
+//! # Shared authorization
+//!
+//! By default each PQ input carries its own script and signatures, which sign a digest
+//! naming that input (sighash variant 0). From NU9 a transaction may instead authorize
+//! all of its PQ inputs together (sighash variant 1). This requires at least two PQ
+//! inputs, no legacy transparent inputs and the same sequence number on every input.
+//! All spent PQ coins must have the same format, scheme and commitment.
+//!
+//! The first input carries the script and its signatures. Each later script is empty.
+//! The validator runs the first script once. It must succeed and verify at least one
+//! nonempty signature over a digest that covers the transaction and every spent PQ coin.
+//!
 //! [`PqOutput::verify_spend`]: ::transparent::pq::output::PqOutput::verify_spend
 
 use alloc::vec::Vec;
@@ -55,6 +69,7 @@ use ::transparent::{
 };
 use zcash_protocol::{
     TxId,
+    consensus::BranchId,
     encoding::{Array, CompactSize, Vector},
     value::Zatoshis,
 };
@@ -68,9 +83,206 @@ use super::{
 };
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
-/// The only output format defined so far, in which the commitment is the SHA-256 hash of
-/// the committed script.
+/// The only output format defined so far, in which the commitment is the personalized
+/// BLAKE2b-256 hash of the committed script.
 pub const PQ_FORMAT_0: u8 = 0;
+
+/// How the PQ inputs of a v7 transaction are authorized: the sighash variant that every
+/// PQ input's `sighashInfo` selects. Every PQ input of a transaction selects the same one.
+///
+/// A later upgrade may define another variant, so a match on it outside this crate needs
+/// a wildcard arm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PqSighashVariant {
+    /// Each PQ input carries its own script and signs a digest identifying that
+    /// input (variant 0). This remains the default after NU9 activation.
+    #[default]
+    Individual,
+    /// From NU9, all PQ inputs can share a single authorization (variant 1).
+    /// The first input carries the script and signatures. Later scripts are empty.
+    /// The digest covers all inputs and spent coins. See [`SharedPqError`] for the
+    /// requirements.
+    Shared,
+}
+
+impl PqSighashVariant {
+    /// The `sighashVariant` byte for individual (`00`) or shared (`01`) authorization.
+    pub const fn variant_byte(self) -> u8 {
+        match self {
+            Self::Individual => sighash_info::SIGHASH_INFO_V0[1],
+            Self::Shared => 1,
+        }
+    }
+
+    /// The field encoding of each PQ input's `sighashInfo` under this variant: a length of
+    /// one, then the variant byte, with no associated data.
+    pub(crate) fn sighash_info(self) -> &'static [u8; 2] {
+        match self {
+            Self::Individual => &sighash_info::SIGHASH_INFO_V0,
+            Self::Shared => &sighash_info::SIGHASH_INFO_SHARED,
+        }
+    }
+}
+
+/// A transaction whose PQ inputs share one authorization breaks one of the conditions for
+/// it. Positions count among the PQ inputs, from zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SharedPqError {
+    /// The transaction's consensus branch is not NU9, the first upgrade that allows
+    /// shared authorization.
+    InactiveBranch(BranchId),
+    /// The transaction has fewer than two PQ inputs.
+    InputCount(usize),
+    /// The transaction has a legacy transparent input. Every transparent input of a
+    /// shared spend is a PQ input.
+    LegacyInputs,
+    /// The PQ input at this position has a sequence number other than the first input's.
+    SequenceMismatch(usize),
+    /// The first PQ input's script is empty, so it reveals no script to run.
+    EmptyFirstScript,
+    /// The first PQ input is nonempty but fails the bounded scan of its pushes and body.
+    MalformedFirstScript,
+    /// The PQ input at this position, after the first, has a script that is not empty.
+    /// A later input carries an empty script, which encodes as the single byte `00`; a
+    /// script holding `OP_0` (`01 00`) is not empty.
+    LaterScriptNotEmpty(usize),
+    /// The coin the PQ input at this position spends is not a format 0, Bonsai coin.
+    UnsupportedCoin(usize),
+    /// The coin the PQ input at this position spends has a format, scheme or commitment
+    /// other than that of the coin the first input spends.
+    CoinMismatch(usize),
+    /// The first input's script succeeded without running any signature check with a
+    /// non-empty signature, so nothing bound it to the transaction.
+    NoSignatureCheck,
+}
+
+impl core::fmt::Display for SharedPqError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InactiveBranch(branch) => write!(
+                f,
+                "shared PQ authorization is not valid in consensus branch {branch:?}"
+            ),
+            Self::InputCount(count) => write!(
+                f,
+                "shared PQ authorization needs at least two PQ inputs, got {count}"
+            ),
+            Self::LegacyInputs => {
+                f.write_str("a transaction with shared PQ authorization has a legacy input")
+            }
+            Self::SequenceMismatch(index) => write!(
+                f,
+                "PQ input {index} has a sequence number other than the first input's"
+            ),
+            Self::EmptyFirstScript => {
+                f.write_str("the first input of a shared PQ authorization has no script")
+            }
+            Self::MalformedFirstScript => {
+                f.write_str("the first input of a shared PQ authorization has a malformed script")
+            }
+            Self::LaterScriptNotEmpty(index) => write!(
+                f,
+                "PQ input {index} of a shared PQ authorization has a script that is not empty"
+            ),
+            Self::UnsupportedCoin(index) => write!(
+                f,
+                "PQ input {index} spends a coin that shared authorization does not support"
+            ),
+            Self::CoinMismatch(index) => write!(
+                f,
+                "PQ input {index} spends a coin locked differently from the first input's"
+            ),
+            Self::NoSignatureCheck => f.write_str(
+                "the shared PQ authorization ran no signature check with a non-empty signature",
+            ),
+        }
+    }
+}
+
+impl core::error::Error for SharedPqError {}
+
+/// Whether transactions of `branch` may share one authorization across their PQ inputs:
+/// from NU9 on.
+///
+/// The match lists every branch, so that adding a later network upgrade fails to compile
+/// here until it decides whether to keep shared authorization, as later upgrades keep
+/// the rules of earlier ones unless they say otherwise.
+pub(crate) fn shares_pq_authorization(branch: BranchId) -> bool {
+    use BranchId::*;
+    match branch {
+        Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1
+        | Nu6_2 | Nu6_3 | Nu7 | Nu8 => false,
+        Nu9 => true,
+    }
+}
+
+/// Checks the conditions of shared authorization that the transaction alone decides, in
+/// a transaction of consensus branch `branch` with `legacy_inputs` legacy transparent
+/// inputs, and these PQ inputs: each one's sequence number and, where known, the length
+/// of its script without its length prefix.
+///
+/// The coins spent and the script's evaluation are checked when the inputs are verified.
+pub(crate) fn check_shared_layout(
+    branch: BranchId,
+    legacy_inputs: usize,
+    inputs: impl ExactSizeIterator<Item = (u32, Option<usize>)>,
+) -> Result<(), SharedPqError> {
+    if !shares_pq_authorization(branch) {
+        return Err(SharedPqError::InactiveBranch(branch));
+    }
+    if legacy_inputs != 0 {
+        return Err(SharedPqError::LegacyInputs);
+    }
+    check_shared_inputs(inputs)
+}
+
+/// The conditions of [`check_shared_layout`] that the PQ inputs alone decide, without the
+/// consensus branch or the legacy inputs: at least two inputs, one
+/// sequence number, and a script only on the first input, where script lengths are known.
+pub(crate) fn check_shared_inputs(
+    inputs: impl ExactSizeIterator<Item = (u32, Option<usize>)>,
+) -> Result<(), SharedPqError> {
+    let count = inputs.len();
+    if count < 2 {
+        return Err(SharedPqError::InputCount(count));
+    }
+    let mut first_sequence = None;
+    for (index, (sequence, script_len)) in inputs.enumerate() {
+        if *first_sequence.get_or_insert(sequence) != sequence {
+            return Err(SharedPqError::SequenceMismatch(index));
+        }
+        match script_len {
+            Some(0) if index == 0 => return Err(SharedPqError::EmptyFirstScript),
+            Some(len) if index > 0 && len != 0 => {
+                return Err(SharedPqError::LaterScriptNotEmpty(index));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Checks the coins that the PQ inputs of a shared authorization spend, in input order:
+/// each must be a format 0, Bonsai coin locked exactly as the first one is (the same
+/// format, scheme and commitment). Their values may differ. With no coins this passes;
+/// the input count is [`check_shared_layout`]'s to check.
+pub(crate) fn check_shared_coins<'a>(
+    coins: impl IntoIterator<Item = &'a PqTxOut>,
+) -> Result<(), SharedPqError> {
+    let mut first = None;
+    for (index, coin) in coins.into_iter().enumerate() {
+        if coin.format() != PQ_FORMAT_0 || coin.parameters() != ParameterSet::Bonsai {
+            return Err(SharedPqError::UnsupportedCoin(index));
+        }
+        let first = first.get_or_insert(coin);
+        if coin.parameters() != first.parameters() || coin.commitment() != first.commitment() {
+            return Err(SharedPqError::CoinMismatch(index));
+        }
+    }
+    Ok(())
+}
 
 /// Returns the parameter set that an output's format and scheme bytes select, or `None`
 /// if no rules define the pair. An output with an undefined pair does not decode.
@@ -242,6 +454,7 @@ impl<A: transparent::Authorization> PqTxIn<A> {
 pub struct PqParts<A: transparent::Authorization> {
     inputs: Vec<PqTxIn<A>>,
     outputs: Vec<PqTxOut>,
+    sighash_variant: PqSighashVariant,
 }
 
 impl<A: transparent::Authorization> Clone for PqParts<A> {
@@ -249,21 +462,54 @@ impl<A: transparent::Authorization> Clone for PqParts<A> {
         Self {
             inputs: self.inputs.clone(),
             outputs: self.outputs.clone(),
+            sighash_variant: self.sighash_variant,
         }
     }
 }
 
 impl<A: transparent::Authorization> PartialEq for PqParts<A> {
     fn eq(&self, other: &Self) -> bool {
-        self.inputs == other.inputs && self.outputs == other.outputs
+        self.inputs == other.inputs
+            && self.outputs == other.outputs
+            && self.sighash_variant == other.sighash_variant
     }
 }
 
 impl<A: transparent::Authorization> PqParts<A> {
-    /// Constructs the PQ inputs and outputs. A v7 transaction drops them when there are
-    /// neither inputs nor outputs, since the encoding then holds two zero counts.
+    /// Constructs the PQ inputs and outputs, with individual authorization. A v7
+    /// transaction drops them when there are neither inputs nor outputs, since the
+    /// encoding then holds two zero counts.
     pub fn from_parts(inputs: Vec<PqTxIn<A>>, outputs: Vec<PqTxOut>) -> Self {
-        Self { inputs, outputs }
+        Self {
+            inputs,
+            outputs,
+            sighash_variant: PqSighashVariant::Individual,
+        }
+    }
+
+    /// These parts with every PQ input authorized under `sighash_variant`.
+    ///
+    /// The encoding carries the variant only on PQ inputs, so parts with none are always
+    /// [`PqSighashVariant::Individual`]: choosing [`PqSighashVariant::Shared`] for them
+    /// has no effect, and they read back as they were written.
+    ///
+    /// Choosing [`PqSighashVariant::Shared`] here does not check its conditions:
+    /// [`TransactionData::check_v7_transaction_rules`] checks those that the transaction
+    /// alone decides, and
+    /// [`TransactionData::prepare_pq_inputs`] checks them again with the spent coins.
+    ///
+    /// [`TransactionData::check_v7_transaction_rules`]: crate::transaction::TransactionData::check_v7_transaction_rules
+    /// [`TransactionData::prepare_pq_inputs`]: crate::transaction::TransactionData::prepare_pq_inputs
+    pub fn with_sighash_variant(mut self, sighash_variant: PqSighashVariant) -> Self {
+        if !self.inputs.is_empty() {
+            self.sighash_variant = sighash_variant;
+        }
+        self
+    }
+
+    /// The sighash variant every PQ input is authorized under.
+    pub fn sighash_variant(&self) -> PqSighashVariant {
+        self.sighash_variant
     }
 
     /// The PQ inputs.
@@ -303,6 +549,7 @@ impl<A: transparent::Authorization> PqParts<A> {
                 })
                 .collect(),
             outputs: self.outputs,
+            sighash_variant: self.sighash_variant,
         }
     }
 }
@@ -347,8 +594,8 @@ impl Effects {
     }
 
     /// Assembles the PQ parts from these effects and the authorizing data of each PQ
-    /// input, which must use sighash variant 0. Returns `None` if there are neither
-    /// inputs nor outputs.
+    /// input. Every input must select the same sighash variant, 0 or 1, with no
+    /// associated data. Returns `None` if there are neither inputs nor outputs.
     pub(crate) fn into_parts(
         self,
         auth: Vec<InputAuth>,
@@ -361,19 +608,26 @@ impl Effects {
         if self.is_empty() {
             return Ok(None);
         }
+        let mut sighash_variant = None;
         let inputs = self
             .inputs
             .into_iter()
             .zip(auth)
             .map(|((prevout, sequence), auth)| {
                 let (sighash_info, script_sig) = auth.into_parts();
-                sighash_info.require_v0()?;
+                let variant = sighash_info.pq_variant()?;
+                if *sighash_variant.get_or_insert(variant) != variant {
+                    return Err(invalid(
+                        "the PQ inputs of a transaction must all use the same sighash variant",
+                    ));
+                }
                 Ok(PqTxIn::from_parts(prevout, script_sig, sequence))
             })
             .collect::<io::Result<_>>()?;
         Ok(Some(PqParts {
             inputs,
             outputs: self.outputs,
+            sighash_variant: sighash_variant.unwrap_or_default(),
         }))
     }
 }
@@ -407,10 +661,11 @@ pub(crate) fn parts_effects_digest<A: transparent::Authorization>(
 /// The PQ auth digest of typed, authorized PQ parts; with none, that of no inputs.
 pub(crate) fn parts_auth_digest(parts: Option<&PqParts<transparent::Authorized>>) -> Blake2bHash {
     auth_digest_of(parts.into_iter().flat_map(|parts| {
+        let sighash_info = &parts.sighash_variant.sighash_info()[..];
         parts
             .inputs
             .iter()
-            .map(|input| (&sighash_info::SIGHASH_INFO_V0[..], &input.script_sig))
+            .map(move |input| (sighash_info, &input.script_sig))
     }))
 }
 
@@ -470,9 +725,12 @@ pub(crate) fn write_auth<W: Write>(
     mut writer: W,
     parts: Option<&PqParts<transparent::Authorized>>,
 ) -> io::Result<()> {
-    for input in parts.into_iter().flat_map(|parts| &parts.inputs) {
-        sighash_info::write_v0(&mut writer)?;
-        input.script_sig.write(&mut writer)?;
+    if let Some(parts) = parts {
+        let sighash_info = parts.sighash_variant.sighash_info();
+        for input in &parts.inputs {
+            writer.write_all(sighash_info)?;
+            input.script_sig.write(&mut writer)?;
+        }
     }
     Ok(())
 }

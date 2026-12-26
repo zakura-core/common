@@ -1,10 +1,17 @@
+use alloc::{vec, vec::Vec};
+
 use super::circuit::{Any, Column};
+#[cfg(feature = "std")]
 use crate::{
     arithmetic::CurveAffine,
     poly::{Coeff, ExtendedLagrangeCoeff, LagrangeCoeff, Polynomial},
 };
+
+#[cfg(feature = "std")]
 pub(crate) mod keygen;
+#[cfg(feature = "std")]
 pub(crate) mod prover;
+#[cfg(feature = "std")]
 pub(crate) mod verifier;
 
 const PERMUTATION_PRODUCT_DEGREE_OVERHEAD: usize = 2;
@@ -83,11 +90,13 @@ impl Argument {
 }
 
 /// The verifying key for a single permutation argument.
+#[cfg(feature = "std")]
 #[derive(Clone, Debug)]
 pub(crate) struct VerifyingKey<C: CurveAffine> {
     commitments: Vec<C>,
 }
 
+#[cfg(feature = "std")]
 impl<C: CurveAffine> VerifyingKey<C> {
     /// The commitments to the permutation columns (one per column).
     #[cfg(any(feature = "batch", feature = "unstable-verifier-fingerprint"))]
@@ -97,6 +106,7 @@ impl<C: CurveAffine> VerifyingKey<C> {
 }
 
 /// The proving key for a single permutation argument.
+#[cfg(feature = "std")]
 #[derive(Clone, Debug)]
 pub(crate) struct ProvingKey<C: CurveAffine> {
     permutations: Vec<Polynomial<C::Scalar, LagrangeCoeff>>,
@@ -152,8 +162,8 @@ impl<F: Copy> ActivePermutationSet<F> {
         row_count: usize,
     ) -> Self
     where
-        I: std::ops::Index<usize, Output = F>,
-        P: std::ops::Index<usize, Output = F>,
+        I: core::ops::Index<usize, Output = F>,
+        P: core::ops::Index<usize, Output = F>,
     {
         assert_eq!(columns.len(), identity_cells.len());
         assert_eq!(columns.len(), identities.len());
@@ -244,7 +254,7 @@ impl IdentityCells {
         self.0.len()
     }
 
-    fn chunks(&self, chunk_size: usize) -> std::slice::Chunks<'_, Vec<u8>> {
+    fn chunks(&self, chunk_size: usize) -> core::slice::Chunks<'_, Vec<u8>> {
         self.0.chunks(chunk_size)
     }
 

@@ -42,6 +42,15 @@ use zcash_protocol::value::ZatBalance;
 pub mod data;
 
 #[test]
+fn authorization_is_dyn_compatible() {
+    let _: &dyn Authorization<
+        TransparentAuth = transparent::Authorized,
+        SaplingAuth = sapling::bundle::Authorized,
+        OrchardAuth = orchard::bundle::Authorized,
+    > = &super::Authorized;
+}
+
+#[test]
 fn tx_read_write() {
     let data = &self::data::tx_read_write::TX_READ_WRITE;
     let tx = Transaction::read(&data[..], BranchId::Canopy).unwrap();
@@ -201,6 +210,7 @@ fn v6_empty_auth_commitment_uses_v6_shielded_personalizations() {
 
     let tx =
         TransactionData::from_parts_v6(BranchId::Nu6_3, 0, 0u32.into(), None, None, None, None)
+            .unwrap()
             .freeze()
             .unwrap();
 
@@ -215,7 +225,8 @@ fn v6_empty_orchard_txid_uses_v6_orchard_personalization() {
     }
 
     let tx_data =
-        TransactionData::from_parts_v6(BranchId::Nu6_3, 0, 0u32.into(), None, None, None, None);
+        TransactionData::from_parts_v6(BranchId::Nu6_3, 0, 0u32.into(), None, None, None, None)
+            .unwrap();
     let txid_parts = tx_data.digest(TxIdDigester);
     let tx = tx_data.freeze().unwrap();
 
@@ -253,6 +264,7 @@ fn v6_branch_reconstruction_preserves_ironwood_bundle() {
         None,
         Some(ironwood_bundle),
     )
+    .unwrap()
     .freeze()
     .unwrap();
 
@@ -288,6 +300,7 @@ fn v6_branch_reconstruction_preserves_ironwood_bundle() {
         tx_data.orchard_bundle().cloned(),
         tx_data.ironwood_bundle().cloned(),
     )
+    .unwrap()
     .freeze()
     .unwrap();
 
@@ -536,6 +549,7 @@ fn v6_tx_with_orchard_bundle(
         Some(disable_cross_address(orchard_bundle)),
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap()
 }
@@ -553,6 +567,7 @@ fn v6_tx_with_sapling_bundle(
         None,
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap()
 }
@@ -570,6 +585,7 @@ fn v6_tx_data_with_sapling_bundle(
         None,
         None,
     )
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -585,6 +601,7 @@ fn v6_tx_data_with_orchard_bundle(
         Some(disable_cross_address(orchard_bundle)),
         None,
     )
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -600,6 +617,7 @@ fn v6_tx_with_ironwood_bundle(
         None,
         Some(ironwood_bundle),
     )
+    .unwrap()
     .freeze()
     .unwrap()
 }
@@ -617,6 +635,7 @@ fn v6_tx_data_with_ironwood_bundle(
         None,
         Some(ironwood_bundle),
     )
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -856,13 +875,135 @@ fn v6_orchard_non_anchor_bundle_data_still_changes_txid_and_sighash() {
     assert_ne!(tx_a.auth_commitment(), tx_b.auth_commitment());
 }
 
+/// The v6 format writes an Orchard or Ironwood bundle only under its NU6.3 bundle version.
+/// Decoding refuses a non-empty bundle under a consensus branch before NU6.3, so every v6
+/// transaction that decodes also encodes.
+///
+/// The test patches the consensus branch of each transaction to every branch. A v6
+/// transaction without an Orchard-protocol bundle decodes under every branch, a v5
+/// transaction with an Orchard bundle under every branch from NU5, and a v7 transaction
+/// with Orchard and Ironwood bundles under NU8 alone. Each transaction that decodes
+/// encodes to the bytes it was decoded from.
+#[cfg(test)]
+#[test]
+fn v6_shielded_bundle_under_a_branch_before_nu6_3_is_refused_at_decode() {
+    use zcash_protocol::consensus::OrchardProtocolRevision;
+
+    let mut runner = proptest::test_runner::TestRunner::default();
+    let orchard = disable_cross_address(test_orchard_bundle(&mut runner));
+    let ironwood = test_ironwood_bundle(&mut runner);
+    let v6 = |orchard, ironwood| {
+        TransactionData::<crate::transaction::Authorized>::from_parts_v6(
+            BranchId::Nu6_3,
+            0,
+            1u32.into(),
+            None,
+            None,
+            orchard,
+            ironwood,
+        )
+        .unwrap()
+        .freeze()
+        .unwrap()
+    };
+    let v7 = TransactionData::<crate::transaction::Authorized>::from_parts_v7(
+        BranchId::Nu8,
+        0,
+        1u32.into(),
+        None,
+        None,
+        Some(orchard.clone()),
+        Some(ironwood.clone()),
+        Default::default(),
+    )
+    .unwrap()
+    .freeze()
+    .unwrap();
+    // The branches under which each transaction decodes.
+    fn from_nu5(branch: BranchId) -> bool {
+        branch.orchard_protocol_revision().is_some()
+    }
+    fn from_nu6_3(branch: BranchId) -> bool {
+        branch.orchard_protocol_revision() == Some(OrchardProtocolRevision::V3)
+    }
+    fn always(_: BranchId) -> bool {
+        true
+    }
+    fn from_nu8(branch: BranchId) -> bool {
+        matches!(branch, BranchId::Nu8 | BranchId::Nu9)
+    }
+    let cases = [
+        (
+            "v6 Orchard",
+            v6(Some(orchard.clone()), None),
+            from_nu6_3 as fn(BranchId) -> bool,
+        ),
+        ("v6 Ironwood", v6(None, Some(ironwood.clone())), from_nu6_3),
+        (
+            "v6 Orchard and Ironwood",
+            v6(Some(orchard.clone()), Some(ironwood)),
+            from_nu6_3,
+        ),
+        ("v6 without either", v6(None, None), always),
+        ("v5 Orchard", v5_tx_with_orchard_bundle(orchard), from_nu5),
+        ("v7 Orchard and Ironwood", v7, from_nu8),
+    ];
+    for (name, tx, decodes) in cases {
+        let bytes = tx_bytes(&tx);
+        // The consensus branch ID follows the 4-byte header and the version group ID.
+        for branch in [
+            BranchId::Sprout,
+            BranchId::Overwinter,
+            BranchId::Sapling,
+            BranchId::Blossom,
+            BranchId::Heartwood,
+            BranchId::Canopy,
+            BranchId::Nu5,
+            BranchId::Nu6,
+            BranchId::Nu6_1,
+            BranchId::Nu6_2,
+            BranchId::Nu6_3,
+            BranchId::Nu7,
+            BranchId::Nu8,
+            BranchId::Nu9,
+        ] {
+            let mut patched = bytes.clone();
+            patched[8..12].copy_from_slice(&u32::from(branch).to_le_bytes());
+            match Transaction::read(&patched[..], branch) {
+                Ok(decoded) => {
+                    let mut encoded = Vec::new();
+                    let written = decoded.write(&mut encoded);
+                    assert!(
+                        decodes(branch),
+                        "decoded a {name} transaction under {branch:?}, and encoding it gives \
+                         {written:?}"
+                    );
+                    written.unwrap();
+                    assert_eq!(encoded, patched, "{name} under {branch:?}");
+                }
+                Err(e) => {
+                    assert!(
+                        !decodes(branch),
+                        "refused a {name} transaction under {branch:?}: {e}"
+                    );
+                    assert_eq!(e.kind(), corez::io::ErrorKind::InvalidData);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
     let mut txn_bytes = vec![];
     tx.write(&mut txn_bytes).unwrap();
-    let txo = Transaction::read(&txn_bytes[..], tx.consensus_branch_id).unwrap();
+    let txo = Transaction::read(&txn_bytes[..], tx.consensus_branch_id()).unwrap();
 
     prop_assert_eq!(tx.v7_fields(), txo.v7_fields());
+    prop_assert_eq!(
+        tx.ironwood_bundle().and_then(|b| b.opaque_payloads()),
+        txo.ironwood_bundle().and_then(|b| b.opaque_payloads())
+    );
     // The v5 generator may give spends different anchors even though the wire format
     // encodes one shared anchor. From v6 onward the anchor is authorizing data.
     if matches!(tx.version, TxVersion::V6 | TxVersion::V7) {
@@ -981,6 +1122,27 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(10))]
     #[test]
     fn tx_serialization_roundtrip_nu6_3(tx in arb_tx(BranchId::Nu6_3)) {
+        check_roundtrip(tx)?;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(10))]
+    /// NU9 transactions include v7 Ironwood bundles with opaque payloads.
+    #[test]
+    fn tx_serialization_roundtrip_nu9(tx in arb_tx(BranchId::Nu9)) {
+        check_roundtrip(tx)?;
+    }
+
+    /// Every case here has an Ironwood bundle with opaque payloads, so the opaque payload variant
+    /// is covered however rarely the general strategy produces it.
+    #[test]
+    fn tx_serialization_roundtrip_nu9_opaque_payloads(
+        tx in arb_tx(BranchId::Nu9).prop_filter(
+            "an Ironwood bundle with opaque payloads",
+            |tx| tx.ironwood_bundle().is_some_and(|b| b.opaque_payloads().is_some()),
+        )
+    ) {
         check_roundtrip(tx)?;
     }
 }
@@ -1377,5 +1539,84 @@ fn invalid_sapling_value_commitments_parse_and_fail_verification() {
         assert!(!batch_ok);
         assert!(!outputs_ok[0]);
         assert!(!sum_ok);
+    }
+}
+
+#[test]
+fn wallet_branches_preserve_the_wire_id_without_relaxing_normal_reads() {
+    use super::TransactionBranch;
+
+    for version in [TxVersion::V5, TxVersion::V6] {
+        let tx = TransactionData::from_parts(
+            version,
+            BranchId::Nu8,
+            0,
+            25.into(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .freeze()
+        .unwrap();
+        let mut wire = Vec::new();
+        tx.write(&mut wire).unwrap();
+        let known = Transaction::read_for_branch(&wire[..], BranchId::Nu8.into()).unwrap();
+        assert_eq!(known.txid(), tx.txid());
+        assert_eq!(known.auth_commitment(), tx.auth_commitment());
+        let future = TransactionBranch::compatible_nu8(0x12345678).unwrap();
+        assert!(Transaction::read_for_branch(&wire[..], future).is_err());
+        wire[8..12].copy_from_slice(&future.raw().to_le_bytes());
+        assert!(Transaction::read(&wire[..], BranchId::Nu8).is_err());
+        let parsed = Transaction::read_for_branch(&wire[..], future).unwrap();
+        let built = TransactionData::from_parts_on_branch(
+            version,
+            future,
+            0,
+            25.into(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .freeze()
+        .unwrap();
+        assert_eq!(built.txid(), parsed.txid());
+        assert_eq!(built.auth_commitment(), parsed.auth_commitment());
+        let mut built_bytes = Vec::new();
+        built.write(&mut built_bytes).unwrap();
+        assert_eq!(built_bytes, wire);
+        assert_eq!(parsed.transaction_branch(), future);
+        assert_ne!(parsed.txid(), tx.txid());
+        assert_ne!(parsed.auth_commitment(), tx.auth_commitment());
+        let mut encoded = Vec::new();
+        parsed.write(&mut encoded).unwrap();
+        assert_eq!(encoded, wire);
+    }
+}
+
+#[test]
+fn wallet_branches_require_a_supported_transaction_version() {
+    let future = super::TransactionBranch::compatible_nu8(0x12345678).unwrap();
+    for (version, branch) in [
+        (TxVersion::V4, future),
+        (TxVersion::V7, future),
+        (TxVersion::V5, BranchId::Canopy.into()),
+        (TxVersion::V6, BranchId::Nu5.into()),
+    ] {
+        assert!(
+            TransactionData::<super::Authorized>::from_parts_on_branch(
+                version,
+                branch,
+                0,
+                25.into(),
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_none()
+        );
     }
 }

@@ -4,6 +4,10 @@
 //! bundle ([`PqParts`](super::v7::PqParts)). Every one of them spends a PQ output, so
 //! there is no fallback to legacy script verification: an input either satisfies the
 //! script its previous output commits to, or the transaction is invalid.
+//!
+//! When PQ inputs share one authorization ([`PqSighashVariant::Shared`]), the first
+//! script's verdict applies to every input. [`PreparedPqInputs::verify_all`] runs
+//! that script once against the shared digest and skips the later empty scripts.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -13,22 +17,25 @@ use transparent::{
     pq::output,
     sighash::TransparentAuthorizingContext,
 };
-use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
+use zcash_protocol::{
+    encoding::CompactSize,
+    value::{BalanceError, Zatoshis},
+};
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
 #[cfg(test)]
 use super::sighash::V7SignatureHashes;
 use super::{
     Authorization, TransactionData, TxIdDigester,
-    sighash_v7::{SighashPrefix, SpentOutputs},
-    v7::{PqTxIn, PqTxOut},
+    sighash_v7::{SighashCommitments, SighashV0Prefix, SpentOutputs},
+    v7::{PqSighashVariant, PqTxIn, PqTxOut, SharedPqError},
 };
 
 #[cfg(feature = "pczt")]
 pub mod pczt;
 
 /// A PQ input could not be verified.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PqInputError {
     /// The transaction has no PQ input at this index.
     MissingInput,
@@ -42,6 +49,9 @@ pub enum PqInputError {
     ScriptFalse,
     /// The previous output or its spending script failed PQ validation.
     Output(output::Error),
+    /// The PQ inputs share one authorization, and the transaction, its spent coins or the
+    /// first input's evaluation breaks a condition for it.
+    SharedAuthorization(SharedPqError),
 }
 
 impl fmt::Display for PqInputError {
@@ -56,6 +66,7 @@ impl fmt::Display for PqInputError {
             ),
             Self::ScriptFalse => f.write_str("the PQ spending script evaluated to false"),
             Self::Output(e) => e.fmt(f),
+            Self::SharedAuthorization(e) => e.fmt(f),
         }
     }
 }
@@ -64,6 +75,7 @@ impl core::error::Error for PqInputError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Output(e) => Some(e),
+            Self::SharedAuthorization(e) => Some(e),
             _ => None,
         }
     }
@@ -92,16 +104,15 @@ impl<A: Authorization> TransactionData<A>
 where
     A::TransparentAuth: bundle::Authorization<ScriptSig = Script>,
 {
-    /// Does the work that verifying the transaction's post-quantum inputs shares, once:
-    /// checks the previous outputs and the transparent value pool delta, and computes the parts of every PQ
-    /// signature digest that do not depend on the input. Verify each input with
-    /// [`PreparedPqInputs::verify`], in time proportional to that input.
+    /// Checks the previous outputs and the transparent value pool delta, then prepares
+    /// the signature digests for all PQ inputs. Use [`PreparedPqInputs::verify_all`]
+    /// to check them together or [`PreparedPqInputs::verify`] to check one input.
     ///
-    /// The caller resolves every outpoint and decides whether post-quantum inputs and
-    /// outputs are active. `transparent_previous_outputs` are the outputs the legacy
-    /// transparent inputs spend, one per legacy input in input order (empty without
-    /// any), and `pq_previous_outputs` the PQ outputs the PQ inputs spend, one per PQ
-    /// input in input order. Every v7 signature digest commits to both; see
+    /// The caller resolves each outpoint and checks that PQ inputs and outputs are
+    /// active. Supply the spent coins in input order, separately for legacy inputs
+    /// (`transparent_previous_outputs`) and PQ inputs (`pq_previous_outputs`).
+    /// Variant 0 commits to both lists. Shared authorization commits to the PQ
+    /// coins and requires the legacy list to be empty. See
     /// [`V7SignatureHashes::pq_signature_hash`].
     ///
     /// Returns [`PqInputError::MissingInput`] if the transaction has no PQ inputs or
@@ -118,6 +129,16 @@ where
     /// caller prepares it anyway. The caller also checks what one transaction cannot: that
     /// each PQ input spends a PQ output, and that each legacy input spends a legacy one.
     ///
+    /// For shared authorization, this checks the NU9 branch, the input count and kind,
+    /// equal sequences, and the placement of the input script. The spent coins must
+    /// all be format 0 Bonsai coins with the same commitment. A violation returns
+    /// [`PqInputError::SharedAuthorization`].
+    ///
+    /// A validator must also run [`TransactionData::check_v7_transaction_rules`] to
+    /// reject duplicate outpoints and scan the first shared script before looking up
+    /// coins. The caller must check the branch against the block height and obtain
+    /// the spent coins from chain state before verifying signatures.
+    ///
     /// [`V7SignatureHashes::pq_signature_hash`]: super::sighash::V7SignatureHashes::pq_signature_hash
     pub fn prepare_pq_inputs(
         &self,
@@ -132,36 +153,83 @@ where
             return Err(PqInputError::PreviousOutputCount);
         }
         self.check_transparent_delta(transparent_previous_outputs, pq_previous_outputs)?;
+        let inputs = parts.inputs();
+        // Defer hashing until the selected authorization has passed its input checks.
+        let commitments = || {
+            SighashCommitments::new(self.branch, &self.digest(TxIdDigester), pq_previous_outputs)
+        };
+        if parts.sighash_variant() == PqSighashVariant::Shared {
+            check_shared_spend(
+                self.branch.rules(),
+                transparent_inputs,
+                inputs,
+                pq_previous_outputs,
+            )
+            .map_err(PqInputError::SharedAuthorization)?;
+            // The layout requires at least two inputs. The count check above pairs
+            // each with a coin, and they all share the first coin's lock.
+            let first = &inputs[0];
+            let shared = SharedAuthInputs {
+                count: inputs.len(),
+                script: first.script_sig().clone(),
+                lock_time: self.lock_time(),
+                is_final: first.sequence() == u32::MAX,
+                output: pq_previous_outputs[0].pq_output(),
+                digest: commitments().ok().map(|c| *c.shared_pq_digest().as_ref()),
+                #[cfg(feature = "std")]
+                verdict: std::sync::OnceLock::new(),
+            };
+            return Ok(PreparedPqInputs(PreparedAuthorization::Shared(shared)));
+        }
         // An undefined digest fails a signature check, but the committed script
         // may succeed without checking any signatures.
         let prefix = SpentOutputs::from_context(
             transparent_inputs,
             &PreviousOutputs(transparent_previous_outputs),
-            parts.inputs().len(),
+            inputs.len(),
             pq_previous_outputs,
         )
-        .and_then(|spent| {
-            SighashPrefix::new(self.consensus_branch_id, &self.digest(TxIdDigester), &spent)
-        })
+        .and_then(|spent| commitments().map(|c| c.v0_prefix(&spent)))
         .ok();
-        Ok(PreparedPqInputs {
+        let inputs = inputs
+            .iter()
+            .zip(pq_previous_outputs)
+            .map(|(input, &previous)| {
+                let input = PqTxIn::from_parts(
+                    input.prevout().clone(),
+                    input.script_sig().clone(),
+                    input.sequence(),
+                );
+                (input, previous)
+            })
+            .collect();
+        let individual = IndividualAuthInputs {
             prefix,
+            inputs,
             lock_time: self.lock_time(),
-            inputs: parts
-                .inputs()
-                .iter()
-                .zip(pq_previous_outputs)
-                .map(|(input, &previous)| {
-                    let input = PqTxIn::from_parts(
-                        input.prevout().clone(),
-                        input.script_sig().clone(),
-                        input.sequence(),
-                    );
-                    (input, previous)
-                })
-                .collect(),
-        })
+        };
+        Ok(PreparedPqInputs(PreparedAuthorization::Individual(
+            individual,
+        )))
     }
+}
+
+/// Checks the conditions of a shared authorization that the transaction and its spent
+/// coins decide, before any script runs.
+fn check_shared_spend(
+    branch: zcash_protocol::consensus::BranchId,
+    legacy_inputs: usize,
+    inputs: &[PqTxIn<impl bundle::Authorization<ScriptSig = Script>>],
+    coins: &[PqTxOut],
+) -> Result<(), SharedPqError> {
+    super::v7::pq::check_shared_layout(
+        branch,
+        legacy_inputs,
+        inputs
+            .iter()
+            .map(|input| (input.sequence(), Some(input.script_sig().0.0.len()))),
+    )?;
+    super::v7::pq::check_shared_coins(coins)
 }
 
 impl<A: Authorization> TransactionData<A> {
@@ -206,38 +274,140 @@ impl<A: Authorization> TransactionData<A> {
 /// [`TransactionData::prepare_pq_inputs`] after it checked the number of previous
 /// outputs and the transparent value pool delta against them.
 ///
-/// Owns the PQ inputs, their previous outputs and the lock time alongside the digests.
+/// Individual verification keeps each input and coin. Shared verification keeps
+/// only the first script, the common lock and finality, the input count and the digest.
 /// The transaction can be dropped after preparation. Prepare a new verifier whenever
 /// the transaction changes, including when only an input script changes.
+///
+/// Threads may verify inputs in any order. With `std`, the first caller to verify
+/// any input of a shared spend evaluates the first script and caches its verdict
+/// for all callers. Without `std`, use [`Self::verify_all`] to run the script once.
+///
+/// # Signature operations
+///
+/// A shared authorization counts the signature operations of its first input only:
+/// count it as an individual input is counted
+/// ([`PqSpend::sig_op_count`](transparent::pq::output::PqSpend::sig_op_count)), and
+/// count each later input as zero. A later input's empty script authenticates no spend,
+/// so counting it that way also gives zero.
 #[derive(Clone, Debug)]
-pub struct PreparedPqInputs {
-    /// The digest state that every signature digest of the transaction continues, or
-    /// `None` if its digests are undefined. It commits to every legacy and PQ previous
-    /// output.
-    prefix: Option<SighashPrefix>,
-    lock_time: u32,
+pub struct PreparedPqInputs(PreparedAuthorization);
+
+#[derive(Clone, Debug)]
+enum PreparedAuthorization {
+    Individual(IndividualAuthInputs),
+    Shared(SharedAuthInputs),
+}
+
+#[derive(Clone, Debug)]
+struct IndividualAuthInputs {
+    prefix: Option<SighashV0Prefix>,
     inputs: Vec<(PqTxIn<bundle::Authorized>, PqTxOut)>,
+    lock_time: u32,
+}
+
+#[derive(Clone, Debug)]
+struct SharedAuthInputs {
+    count: usize,
+    script: Script,
+    lock_time: u32,
+    is_final: bool,
+    output: output::PqOutput,
+    // An undefined digest fails when the script checks a signature.
+    digest: Option<[u8; 32]>,
+    #[cfg(feature = "std")]
+    verdict: std::sync::OnceLock<Result<(), PqInputError>>,
 }
 
 impl PreparedPqInputs {
-    /// Checks the PQ input at `index` of the prepared transaction, in time proportional
-    /// to that input. Returns [`PqInputError::MissingInput`] for an out-of-range index.
+    /// Checks the PQ input at `index` of the prepared transaction.
+    /// Returns [`PqInputError::MissingInput`] for an out-of-range index.
     ///
-    /// The input's `scriptSig` must push the committed script last, hashing to the
-    /// previous output's commitment, and that script must then succeed.
+    /// For individual authorization, the input's `scriptSig` must push the committed
+    /// script last. That script must hash to the previous output's commitment and succeed.
+    ///
+    /// For shared authorization, every index in range gets the first script's verdict.
+    /// A successful script must also verify at least one nonempty signature over the
+    /// shared digest ([`SharedPqError::NoSignatureCheck`] otherwise). With `std`, the verdict is
+    /// computed once and kept, so verifying every input costs one evaluation. Without
+    /// `std` nothing is kept, and each call evaluates the first input's script again.
+    /// Call [`Self::verify_all`] to evaluate it once with or without `std`.
     ///
     /// A different transaction cannot supply the input for a cached signature digest.
     /// ```compile_fail,E0061
     /// use zcash_primitives::transaction::{Transaction, pq::PreparedPqInputs};
-    /// use zcash_protocol::consensus::NetworkType;
     /// fn substitute(prepared: &PreparedPqInputs, other: &Transaction) {
-    ///     let _ = prepared.verify(other, NetworkType::Main, 0);
+    ///     let _ = prepared.verify(other, 0);
     /// }
     /// ```
-    pub fn verify(&self, network: NetworkType, index: usize) -> Result<(), PqInputError> {
+    pub fn verify(&self, index: usize) -> Result<(), PqInputError> {
+        match &self.0 {
+            PreparedAuthorization::Individual(individual) => individual.verify(index),
+            PreparedAuthorization::Shared(shared) if index < shared.count => shared.verify(),
+            PreparedAuthorization::Shared(_) => Err(PqInputError::MissingInput),
+        }
+    }
+
+    /// Checks every PQ input of the prepared transaction, as [`Self::verify`] checks
+    /// each, and returns the position and error of the first that fails.
+    ///
+    /// A shared authorization is evaluated once, with or without `std`, and its verdict
+    /// applies to every input, so a failure names the first input.
+    pub fn verify_all(&self) -> Result<(), (usize, PqInputError)> {
+        match &self.0 {
+            PreparedAuthorization::Individual(individual) => (0..individual.inputs.len())
+                .try_for_each(|index| individual.verify(index).map_err(|e| (index, e))),
+            PreparedAuthorization::Shared(shared) => shared.verify().map_err(|e| (0, e)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn input_digest(&self, index: usize) -> Option<[u8; 32]> {
+        match &self.0 {
+            PreparedAuthorization::Individual(individual) => individual.input_digest(index),
+            PreparedAuthorization::Shared(shared) if index < shared.count => shared.digest,
+            PreparedAuthorization::Shared(_) => None,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    pub(super) static SHARED_EVALUATIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+impl SharedAuthInputs {
+    fn verify(&self) -> Result<(), PqInputError> {
+        #[cfg(feature = "std")]
+        let result = self.verdict.get_or_init(|| self.evaluate()).clone();
+        #[cfg(not(feature = "std"))]
+        let result = self.evaluate();
+        result
+    }
+
+    fn evaluate(&self) -> Result<(), PqInputError> {
+        #[cfg(all(test, feature = "std"))]
+        SHARED_EVALUATIONS.with(|count| count.set(count.get() + 1));
+        let checker = CallbackTransactionSignatureChecker {
+            sighash: &|_, _| self.digest,
+            lock_time: i64::from(self.lock_time),
+            is_final: self.is_final,
+        };
+        match self.output.verify_shared_spend(&self.script.0.0, &checker) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(PqInputError::ScriptFalse),
+            Err(output::Error::NoSignatureCheck) => Err(PqInputError::SharedAuthorization(
+                SharedPqError::NoSignatureCheck,
+            )),
+            Err(error) => Err(PqInputError::Output(error)),
+        }
+    }
+}
+
+impl IndividualAuthInputs {
+    fn verify(&self, index: usize) -> Result<(), PqInputError> {
         let (input, previous) = self.inputs.get(index).ok_or(PqInputError::MissingInput)?;
-        // The variant 0 digest does not depend on the hash type, so one digest serves every
-        // check in the script; the PQ rules refuse any hash type but `SIGHASH_ALL` first.
+        // Every PQ signature check in this input uses the same variant 0 digest.
         let digest = core::cell::OnceCell::new();
         let sighash = |_: &zcash_script::script::Code, _: &zcash_script::signature::HashType| {
             *digest.get_or_init(|| self.input_digest(index))
@@ -245,7 +415,6 @@ impl PreparedPqInputs {
         let valid = previous
             .pq_output()
             .verify_spend(
-                network,
                 &input.script_sig().0.0,
                 &CallbackTransactionSignatureChecker {
                     sighash: &sighash,
@@ -261,9 +430,7 @@ impl PreparedPqInputs {
         }
     }
 
-    /// The digest that the signatures of the PQ input at `index` sign, or `None` if it
-    /// is undefined.
-    pub(crate) fn input_digest(&self, index: usize) -> Option<[u8; 32]> {
+    fn input_digest(&self, index: usize) -> Option<[u8; 32]> {
         let (input, previous) = self.inputs.get(index)?;
         let digest = self
             .prefix
@@ -338,8 +505,7 @@ fn verifier_sighashes<'a, A: Authorization>(
     V7SignatureHashes::with_spent_outputs(tx, &tx.digest(TxIdDigester), spent).ok()
 }
 
-/// Builds the `scriptSig` that spends a PQ output paying a single Bonsai key: the
-/// signature with its `SIGHASH_ALL` byte, then the committed script.
+/// Builds a single-key PQ `scriptSig` by pushing the raw signature and then the committed script.
 #[cfg(any(feature = "circuits", feature = "pczt"))]
 pub(crate) fn single_key_script_sig(signature: &[u8], body: &[u8]) -> Script {
     let mut script_sig = Vec::with_capacity(signature.len() + body.len() + 8);
@@ -366,8 +532,13 @@ fn push(script: &mut Vec<u8>, value: &[u8]) {
 }
 
 /// The size of the `scriptSig` that spends a single-key output under `parameters`, whose
-/// committed script is `body_len` bytes long.
-pub(crate) fn single_key_script_sig_len(
+/// committed script is `body_len` bytes long: a push of the signature, then a push of the
+/// script.
+///
+/// `body_len` is the length of
+/// [`single_key::body`](transparent::pq::single_key::body) for the output's key, 42 bytes
+/// for a Bonsai key, which gives a 7,858-byte `scriptSig`.
+pub fn single_key_script_sig_len(
     parameters: transparent::pq::ParameterSet,
     body_len: usize,
 ) -> usize {
@@ -380,5 +551,238 @@ pub(crate) fn single_key_script_sig_len(
             3
         }
     };
-    push_len(parameters.signature_bytes() + 1) + push_len(body_len)
+    push_len(parameters.signature_bytes()) + push_len(body_len)
+}
+
+// Previous output reference and sequence number in the transparent effects payload.
+const PQ_INPUT_EFFECT_BYTES: usize = 36 + 4;
+
+/// The serialized size of one post-quantum input whose `scriptSig` is `script_sig_len`
+/// bytes long, as ZIP 317 counts it with the transparent inputs and as it adds to the
+/// transaction's payloads: its 36-byte previous output, its 4-byte sequence number, its
+/// `sighashInfo`, and the `scriptSig` with its CompactSize length.
+///
+/// A Bonsai single-key input, whose `scriptSig` is
+/// [`single_key_script_sig_len`]`(ParameterSet::Bonsai, 42)` = 7,858 bytes, is 7,903 bytes.
+///
+/// # Relay limits
+///
+/// The node, not consensus, sets how large a relayed transaction may be. As of this
+/// writing the Zakura node (`zakura-core/zakura`) relays a post-quantum input whose
+/// `scriptSig` is at most 166,912 bytes (`MAX_STANDARD_PQ_SCRIPTSIG_SIZE` in
+/// `crates/zakura-script/src/standard.rs`), so a single-key input is far inside it. Its
+/// mempool accepts a transaction of at most `mempool.max_transaction_bytes` serialized
+/// bytes, a setting of each node that defaults to 320,000, ZIP 273's limit on the whole
+/// serialized transaction (`DEFAULT_MAX_TRANSACTION_BYTES` in
+/// `crates/zakurad/src/components/mempool/config.rs`), and at most 4,000 signature
+/// operations (`MAX_STANDARD_TX_SIGOPS` in `crates/zakura-script/src/standard.rs`), where a
+/// single-key input counts one. A block holds at most 2,000,000 bytes and 20,000 signature
+/// operations. Those figures can change, and the size limit differs between nodes, so this
+/// crate does not copy them: a caller passes the limit it relays under to
+/// [`max_pq_inputs`].
+pub fn pq_input_size(script_sig_len: usize) -> usize {
+    pq_input_overhead(script_sig_len) + script_sig_len
+}
+
+fn pq_input_overhead(script_sig_len: usize) -> usize {
+    PQ_INPUT_EFFECT_BYTES
+        + super::v7::SIGHASH_INFO_V0.len()
+        + CompactSize::serialized_size(script_sig_len)
+}
+
+/// Fixed serialized bytes of a v7 transaction planned with one or more PQ inputs.
+/// Each field excludes the PQ inputs themselves.
+#[derive(Clone, Copy, Debug)]
+pub struct PqSweepOverhead {
+    /// All bytes outside the two transparent payloads, including both bundle IDs
+    /// and all other envelope fields. Exclude both payload length prefixes.
+    pub outside_payloads: usize,
+    /// Bytes in the transparent effects payload, including lock time, outputs, and
+    /// legacy inputs. Exclude the PQ input count and its entries.
+    pub effects: usize,
+    /// Bytes in the transparent authorization payload contributed by legacy inputs.
+    /// Zero for a sweep spending only PQ coins.
+    pub auth: usize,
+}
+
+/// The most identical PQ inputs that fit in `max_tx_bytes` serialized bytes alongside
+/// `overhead`, capped at [the consensus input limit](super::v7::MAX_V7_INPUT_COUNT).
+/// Returns zero when even one input cannot fit. The input count and both transparent
+/// payload lengths are encoded separately, each at the width required by the candidate
+/// transaction. Pass the size limit of the nodes the transaction must relay through
+/// (see [`pq_input_size`]). A sweep must also pay its fee ([`zip317_pq_inputs_fee`]).
+pub fn max_pq_inputs(
+    script_sig_len: usize,
+    overhead: PqSweepOverhead,
+    max_tx_bytes: usize,
+) -> usize {
+    let available = max_tx_bytes
+        .saturating_sub(overhead.outside_payloads)
+        .saturating_sub(overhead.effects)
+        .saturating_sub(overhead.auth);
+    let Some(input_size) = script_sig_len.checked_add(pq_input_overhead(script_sig_len)) else {
+        return 0;
+    };
+    let count = (available / input_size).min(super::v7::MAX_V7_INPUT_COUNT);
+    if count == 0 {
+        return 0;
+    }
+
+    let spare = available - count * input_size;
+    let count_prefix = CompactSize::serialized_size(count);
+    // Only add the count prefix to the effects length once we know it fits in the budget.
+    if spare >= count_prefix {
+        let effects = overhead.effects + count * PQ_INPUT_EFFECT_BYTES + count_prefix;
+        let auth = overhead.auth + count * (input_size - PQ_INPUT_EFFECT_BYTES);
+        let prefixes = count_prefix
+            + CompactSize::serialized_size(effects)
+            + CompactSize::serialized_size(auth);
+        if spare >= prefixes {
+            return count;
+        }
+    }
+
+    // Removing one input frees at least 43 bytes, more than all three prefixes together.
+    count - 1
+}
+
+/// The ZIP 317 fee of a transaction that spends `count` post-quantum inputs, each with a
+/// `scriptSig` of `script_sig_len` bytes, and creates legacy transparent outputs of the
+/// serialized sizes `transparent_output_sizes` and `pq_outputs` post-quantum outputs, with
+/// no other inputs and no shielded parts.
+///
+/// The standard rule rounds the total PQ input size up to whole 800-byte actions.
+pub fn zip317_pq_inputs_fee(
+    fee_rule: &super::fees::zip317::FeeRule,
+    count: usize,
+    script_sig_len: usize,
+    transparent_output_sizes: impl IntoIterator<Item = usize>,
+    pq_outputs: usize,
+) -> Result<Zatoshis, super::fees::zip317::FeeError> {
+    // PQ spends are only valid from NU8 onward.
+    fee_rule.fee_for_upgrade(
+        true,
+        [],
+        core::iter::repeat_n(pq_input_size(script_sig_len), count),
+        [],
+        transparent_output_sizes
+            .into_iter()
+            .chain(core::iter::repeat_n(PqTxOut::SERIALIZED_SIZE, pq_outputs)),
+        0,
+        0,
+        0,
+        super::fees::IronwoodFeeInputs::default(),
+    )
+}
+
+/// ZIP 317 weights the first input separately from all later inputs combined.
+fn shared_pq_input_sizes(count: usize, script_sig_len: usize) -> Option<(usize, usize)> {
+    if count == 0 {
+        return Some((0, 0));
+    }
+    let first = script_sig_len.checked_add(pq_input_overhead(script_sig_len))?;
+    let later = (count - 1).checked_mul(pq_input_size(0))?;
+    Some((first, later))
+}
+
+/// The total serialized size of `count` post-quantum inputs that share one authorization,
+/// whose first input has a `scriptSig` of `script_sig_len` bytes: the first input's
+/// [`pq_input_size`], and 43 bytes for each later input. Returns `Some(0)` for no inputs
+/// and `None` if the total size does not fit in a `usize`.
+///
+/// Three Bonsai single-key inputs (`scriptSig` 7,858 bytes) are 7,989 bytes, where they
+/// are 23,709 bytes when each carries its own signature; ten are 8,290 bytes, where they
+/// are 79,030; and 512 are 29,876 bytes.
+pub fn shared_pq_inputs_size(count: usize, script_sig_len: usize) -> Option<usize> {
+    let (first, later) = shared_pq_input_sizes(count, script_sig_len)?;
+    first.checked_add(later)
+}
+
+/// The most post-quantum inputs that can share one authorization in a transaction of at
+/// most `max_tx_bytes` serialized bytes alongside `overhead`, where the first input has a
+/// `scriptSig` of `script_sig_len` bytes and every later one an empty `scriptSig`.
+///
+/// This is [`max_pq_inputs`] for shared authorization: it uses the general v7
+/// input count limit, and returns zero when fewer than two inputs fit, since
+/// sharing needs at least two. The input count and both transparent payload lengths are
+/// encoded at the width the candidate transaction requires. A sweep must also pay its fee
+/// ([`zip317_shared_pq_inputs_fee`]).
+pub fn max_shared_pq_inputs(
+    script_sig_len: usize,
+    overhead: PqSweepOverhead,
+    max_tx_bytes: usize,
+) -> usize {
+    let Some(first) = script_sig_len.checked_add(pq_input_overhead(script_sig_len)) else {
+        return 0;
+    };
+    let later = pq_input_size(0);
+    // The serialized size of the transaction with `count` inputs, length prefixes included.
+    let size = |count: usize| -> Option<usize> {
+        let effects = overhead
+            .effects
+            .checked_add(CompactSize::serialized_size(count))?
+            .checked_add(count.checked_mul(PQ_INPUT_EFFECT_BYTES)?)?;
+        let auth = overhead
+            .auth
+            .checked_add(first - PQ_INPUT_EFFECT_BYTES)?
+            .checked_add((count - 1).checked_mul(later - PQ_INPUT_EFFECT_BYTES)?)?;
+        overhead
+            .outside_payloads
+            .checked_add(CompactSize::serialized_size(effects))?
+            .checked_add(effects)?
+            .checked_add(CompactSize::serialized_size(auth))?
+            .checked_add(auth)
+    };
+    // An upper bound that leaves out the length prefixes, then step down until they fit.
+    let available = max_tx_bytes
+        .saturating_sub(overhead.outside_payloads)
+        .saturating_sub(overhead.effects)
+        .saturating_sub(overhead.auth);
+    let Some(after_first) = available.checked_sub(first) else {
+        return 0;
+    };
+    let mut count = (1 + after_first / later).min(super::v7::MAX_V7_INPUT_COUNT);
+    while count >= 2 && size(count).is_none_or(|size| size > max_tx_bytes) {
+        count -= 1;
+    }
+    if count >= 2 { count } else { 0 }
+}
+
+/// The ZIP 317 fee of a transaction that spends `count` post-quantum inputs sharing one
+/// authorization, whose first input has a `scriptSig` of `script_sig_len` bytes, and
+/// creates legacy transparent outputs of the serialized sizes `transparent_output_sizes`
+/// and `pq_outputs` post-quantum outputs, with no other inputs and no shielded parts.
+///
+/// This size-only estimate assumes NU9 is active. For a target height, use
+/// [`super::fees::FeeRule::fee_required_with_shared_pq`].
+/// Returns a balance overflow error if either input size contribution or the fee
+/// cannot be represented.
+/// The standard rule counts the first input at the PQ rate of 800 bytes per action and
+/// each later input's 43 bytes at the legacy rate of 160 bytes per action, since it
+/// carries no signature but still costs a coin lookup and a state update, and rounds the
+/// total up once for the transaction (ZIP TBD, shared authorization of PQ transparent
+/// inputs): ten single-key inputs count 13 input actions where they count 99 each signing
+/// alone, and 512 count 148 where they would count 5,058.
+pub fn zip317_shared_pq_inputs_fee(
+    fee_rule: &super::fees::zip317::FeeRule,
+    count: usize,
+    script_sig_len: usize,
+    transparent_output_sizes: impl IntoIterator<Item = usize>,
+    pq_outputs: usize,
+) -> Result<Zatoshis, super::fees::zip317::FeeError> {
+    let (first, later) =
+        shared_pq_input_sizes(count, script_sig_len).ok_or(BalanceError::Overflow)?;
+    fee_rule.fee_for_upgrade(
+        true,
+        [],
+        [first],
+        [later],
+        transparent_output_sizes
+            .into_iter()
+            .chain(core::iter::repeat_n(PqTxOut::SERIALIZED_SIZE, pq_outputs)),
+        0,
+        0,
+        0,
+        super::fees::IronwoodFeeInputs::default(),
+    )
 }

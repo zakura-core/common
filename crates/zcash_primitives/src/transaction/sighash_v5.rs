@@ -149,7 +149,7 @@ pub(crate) fn v5_signature_hash<
 
     to_hash(
         tx.version,
-        tx.consensus_branch_id,
+        tx.branch,
         txid_parts.header_digest,
         transparent_sig_digest(
             tx.transparent_bundle

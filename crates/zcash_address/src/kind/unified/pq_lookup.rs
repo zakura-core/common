@@ -52,7 +52,9 @@ pub const MAX_LENGTH: usize = 256;
 
 /// The shared lookup vectors as JSON, for tests here and in dependent crates.
 ///
-/// An independent encoder wrote them from the specifications rather than from this crate.
+/// An independent encoder, `scripts/generate_pq_ua_lookup_vectors.py`, wrote them from the
+/// specifications rather than from this crate. `pq_ua_lookup_vectors.README.md`, beside the
+/// file, describes each field and the cases that start from a Bonsai public key.
 #[cfg(any(test, feature = "test-dependencies"))]
 pub const TEST_VECTORS_JSON: &str = include_str!("pq_ua_lookup_vectors.json");
 
@@ -379,6 +381,62 @@ mod tests {
                     prop_assert_eq!(lookup.canonical(), canonical.as_str());
                 }
             }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        /// A lookup string that carries metadata items a consumer ignores (an expiry
+        /// height, an expiry time, unknown SHOULD-understand metadata) names the same key
+        /// as the string without them: its canonical string is the metadata-free encoding,
+        /// and that string is its own canonical string.
+        #[test]
+        fn metadata_does_not_change_the_canonical_string(
+            scheme in proptest::prelude::any::<u8>(),
+            commitment in proptest::prelude::any::<[u8; 32]>(),
+            net in proptest::sample::select(alloc::vec![
+                NetworkType::Main,
+                NetworkType::Test,
+                NetworkType::Regtest,
+            ]),
+            expiry_height in proptest::option::of(proptest::prelude::any::<u32>()),
+            expiry_time in proptest::option::of(proptest::prelude::any::<u64>()),
+            unknown in proptest::option::of((
+                0xC0u32..0xE0,
+                proptest::collection::vec(proptest::prelude::any::<u8>(), 0..=8),
+            )),
+            uppercase in proptest::prelude::any::<bool>(),
+        ) {
+            use proptest::prop_assert_eq;
+
+            use crate::kind::unified::{
+                Container, MetadataItem, Receiver, Revision, Uitem,
+            };
+
+            let receiver = PqReceiver::new(PqScheme::from_byte(scheme), commitment);
+            let canonical = encode(net, receiver);
+            let mut items = alloc::vec![Uitem::Data(Receiver::PqTransparent(receiver))];
+            items.extend(expiry_height.map(|h| Uitem::Metadata(MetadataItem::ExpiryHeight(h))));
+            items.extend(expiry_time.map(|t| Uitem::Metadata(MetadataItem::ExpiryTime(t))));
+            items.extend(unknown.map(|(typecode, data)| {
+                Uitem::Metadata(MetadataItem::Unknown { typecode, data })
+            }));
+            let address = Address::try_from_items(Revision::R2, items).unwrap();
+            let mut s = address.encode(&net);
+            if uppercase {
+                s = s.to_ascii_uppercase();
+            }
+
+            let lookup = parse(&s, net).unwrap();
+            prop_assert_eq!(lookup.receiver(), receiver);
+            prop_assert_eq!(lookup.canonical(), canonical.as_str());
+            let reparsed = parse(&canonical, net).unwrap();
+            prop_assert_eq!(reparsed.canonical(), canonical.as_str());
+            // The canonical string holds the receiver alone.
+            let (_, _, decoded) = Address::decode(&canonical).unwrap();
+            let alone = [Uitem::Data(Receiver::PqTransparent(receiver))];
+            prop_assert_eq!(decoded.items_as_parsed(), &alone[..]);
         }
     }
 

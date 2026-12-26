@@ -3,8 +3,8 @@
 //! 160-bit hashes and every copy opcode but `DUP`), and that legacy scripts keep their
 //! meaning.
 //!
-//! A stand-in signer keeps these exact and fast: a signature is valid when every byte but its
-//! last, the hash type, equals the first byte of its four-byte key, and every check with a
+//! A stand-in signer keeps these exact and fast: a signature is valid when every byte
+//! equals the first byte of its four-byte key, and every check with a
 //! non-empty signature that reaches the signer is counted, so each test can assert both the
 //! outcome and how much cryptography ran.
 
@@ -17,7 +17,7 @@ use sha2::Sha256;
 
 use super::{
     CheckBudget, Error, MAX_INPUT_CHECKS, OP_CHECKPQSIG, OP_CHECKPQSIGADD, OP_CHECKPQSIGVERIFY,
-    SIGHASH_ALL, SignatureChecker, eval_script, signature_check_count,
+    SignatureChecker, check_body, eval_script, signature_check_count,
 };
 use crate::{
     interpreter::{self, Flags},
@@ -89,10 +89,7 @@ impl SignatureChecker for Signer {
             return Ok(false);
         }
         self.checks.set(self.checks.get() + 1);
-        Ok(signature.len() == SIG
-            && signature[..SIG - 1]
-                .iter()
-                .all(|byte| *byte == public_key[0]))
+        Ok(signature.len() == SIG && signature.iter().all(|byte| *byte == public_key[0]))
     }
 
     fn check_lock_time(&self, _: i64) -> bool {
@@ -104,11 +101,9 @@ fn key(id: u8) -> Vec<u8> {
     vec![id; KEY]
 }
 
-/// A valid signature by `key(id)`, naming `SIGHASH_ALL`.
+/// A valid signature by `key(id)`.
 fn sig(id: u8) -> Vec<u8> {
-    let mut signature = vec![id; SIG - 1];
-    signature.push(SIGHASH_ALL);
-    signature
+    vec![id; SIG]
 }
 
 /// The shortest push of `data`, as both the input and a script body must use.
@@ -724,46 +719,23 @@ fn each_check(signature: &[u8]) -> Vec<(u8, Result<bool, Error>, usize)> {
 }
 
 #[test]
-fn every_checking_opcode_requires_sighash_all_before_the_signer_runs() {
+fn every_checking_opcode_passes_the_full_signature_to_the_checker() {
     for (opcode, result, checks) in each_check(&sig(1)) {
         assert_eq!((result, checks), (Ok(true), 1), "{opcode:#x}");
     }
-    // NONE, SINGLE and the ANYONECANPAY forms of all three, though the signer would accept
-    // every one of these signatures: the evaluator refuses them, not the signer.
-    for hash_type in [0x02, 0x03, 0x81, 0x82, 0x83] {
-        let mut renamed = sig(1);
-        *renamed.last_mut().unwrap() = hash_type;
-        for (opcode, result, checks) in each_check(&renamed) {
-            assert!(
-                failed_with(&result, interpreter::Error::SigHashNotAll),
-                "{opcode:#x} with hash type {hash_type:#04x}: {result:?}"
-            );
-            assert_eq!(checks, 0, "{opcode:#x}");
-        }
-    }
-    // A byte that is no hash type at all is reported as that.
-    let mut undefined = sig(1);
-    *undefined.last_mut().unwrap() = 0x04;
-    for (opcode, result, checks) in each_check(&undefined) {
+    let mut invalid = sig(1);
+    *invalid.last_mut().unwrap() = 0x81;
+    for (opcode, result, checks) in each_check(&invalid) {
         assert!(
-            matches!(
-                result,
-                Err(Error::Script(script::Error::Interpreter(
-                    _,
-                    interpreter::Error::SignatureEncoding(_)
-                )))
-            ),
-            "{opcode:#x}: {result:?}"
+            failed_with(&result, interpreter::Error::PqNullFail),
+            "{opcode:#x}"
         );
-        assert_eq!(checks, 0, "{opcode:#x}");
+        assert_eq!(checks, 1);
     }
 }
 
-/// A check is charged to the input's byte budget before its signature is examined, and the
-/// hash type is part of the signature. So a refused hash type in an input that cannot pay for
-/// the check is reported as over budget, and as a refused hash type only once it is paid for.
 #[test]
-fn a_refused_hash_type_is_reported_after_the_budget_charge() {
+fn an_invalid_signature_is_checked_after_the_budget_charge() {
     let mut body = push(&key(1));
     body.push(CHECKSIG);
     let mut renamed = sig(1);
@@ -783,8 +755,8 @@ fn a_refused_hash_type_is_reported_after_the_budget_charge() {
     assert!(failed_with(&result, interpreter::Error::PqCheckBudget));
     assert_eq!(checks, 0);
     let (result, checks) = run_with(SIG);
-    assert!(failed_with(&result, interpreter::Error::SigHashNotAll));
-    assert_eq!(checks, 0);
+    assert!(failed_with(&result, interpreter::Error::PqNullFail));
+    assert_eq!(checks, 1);
 }
 
 #[test]
@@ -836,4 +808,140 @@ fn the_neighbours_of_the_pq_opcodes_are_not_defined() {
     }
     // An unknown byte in a branch that never runs is harmless, as in legacy scripts.
     assert_eq!(run(&[], &[0x00, IF, 0xbd, ENDIF, number(1)]), (Ok(true), 0));
+}
+
+const NOP: u8 = 0x61;
+const VERIF: u8 = 0x65;
+const VERNOTIF: u8 = 0x66;
+const ELSE: u8 = 0x67;
+const RETURN: u8 = 0x6a;
+const TOALTSTACK: u8 = 0x6b;
+
+/// The error `check_body` gives `body`, if it refuses it, at the level a spend reports it.
+fn body_error(body: &[u8]) -> Option<interpreter::Error> {
+    match check_body(&script::Code(body.to_vec())) {
+        Ok(()) => None,
+        Err(Error::Script(script::Error::Interpreter(_, error))) => Some(error),
+        Err(Error::Script(script::Error::UnclosedConditional(_))) => {
+            Some(interpreter::Error::UnbalancedConditional)
+        }
+        Err(other) => panic!("unexpected {other:?}"),
+    }
+}
+
+/// A body that no argument can rescue fails `check_body` with the error each spend gives it.
+#[test]
+fn check_body_refuses_what_fails_every_spend() {
+    let mut too_many_operations = vec![NOP; 202];
+    too_many_operations.push(number(1));
+    let mut enough_operations = vec![NOP; 201];
+    enough_operations.push(number(1));
+    for (body, expected) in [
+        (
+            vec![0x00, IF, VERIF, ENDIF, number(1)],
+            Some(interpreter::Error::BadOpcode),
+        ),
+        (
+            vec![0x00, IF, VERNOTIF, ENDIF, number(1)],
+            Some(interpreter::Error::BadOpcode),
+        ),
+        (too_many_operations, Some(interpreter::Error::OpCount)),
+        (enough_operations, None),
+        (
+            vec![number(1), ENDIF],
+            Some(interpreter::Error::UnbalancedConditional),
+        ),
+        (
+            vec![number(1), ELSE],
+            Some(interpreter::Error::UnbalancedConditional),
+        ),
+        (
+            vec![number(1), IF, number(1)],
+            Some(interpreter::Error::UnbalancedConditional),
+        ),
+        (vec![0x00, IF, ELSE, ENDIF, number(1)], None),
+        (vec![0x00, IF, CHECKSIG, ENDIF, number(1)], None),
+        // `VER` and `RESERVED` fail only where they run.
+        (vec![0x00, IF, 0x62, 0x50, ENDIF, number(1)], None),
+    ] {
+        assert_eq!(body_error(&body), expected, "{body:x?}");
+        if expected.is_some() {
+            for arguments in [vec![], vec![vec![]], vec![vec![1]]] {
+                assert!(run(&arguments, &body).0.is_err(), "{body:x?}");
+            }
+        }
+    }
+}
+
+/// Over every body of up to two bytes, and every three-byte body from opcodes of each kind,
+/// a body `check_body` refuses fails each spend tried with it.
+#[test]
+fn every_body_check_body_refuses_fails_a_spend() {
+    let argument_sets: [Vec<Vec<u8>>; 4] =
+        [vec![], vec![vec![]], vec![vec![1]], vec![vec![1], vec![1]]];
+    let check = |body: &[u8]| {
+        if check_body(&script::Code(body.to_vec())).is_err() {
+            for arguments in &argument_sets {
+                assert!(
+                    run(arguments, body).0.is_err(),
+                    "{body:x?} on {arguments:x?}"
+                );
+            }
+        }
+    };
+    for first in 0..=u8::MAX {
+        check(&[first]);
+        for second in 0..=u8::MAX {
+            check(&[first, second]);
+        }
+    }
+    let kinds = [
+        0x00,
+        0x01,
+        0x4c,
+        0x4f,
+        0x50,
+        0x51,
+        0x52,
+        NOP,
+        0x62,
+        IF,
+        0x64,
+        VERIF,
+        VERNOTIF,
+        ELSE,
+        ENDIF,
+        0x69,
+        RETURN,
+        TOALTSTACK,
+        0x6c,
+        IFDUP,
+        DROP,
+        DUP,
+        0x7a,
+        SWAP,
+        0x7e,
+        0x82,
+        0x87,
+        EQUALVERIFY,
+        NUMEQUAL,
+        RIPEMD160,
+        SHA256,
+        LEGACY_CHECKSIG,
+        CHECKMULTISIG,
+        0xb1,
+        0xb2,
+        CHECKSIG,
+        CHECKSIGVERIFY,
+        CHECKSIGADD,
+        0xbd,
+        0xff,
+    ];
+    for a in kinds {
+        for b in kinds {
+            for c in kinds {
+                check(&[a, b, c]);
+            }
+        }
+    }
 }

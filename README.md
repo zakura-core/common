@@ -64,6 +64,7 @@ includes it for the dedicated FROST crate.
   all three Orchard circuit versions, and provides RedPallas signatures.
 - [`zakura-sensei-shared`](crates/sensei-shared): circuit descriptions and prover record layouts.
 - [`zakura-sensei-artifacts`](crates/sensei-artifacts) and [`zakura-sensei-macros`](crates/sensei-macros): host-side data and code generators.
+- [`zakura-hinoki`](crates/hinoki): experimental Hinoki proof system for Halo 2 circuits; not yet published.
 
 ## Rust toolchain
 
