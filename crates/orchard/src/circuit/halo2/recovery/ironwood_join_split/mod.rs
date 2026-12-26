@@ -85,9 +85,9 @@
 //! The Pallas circuit binds the leaf data to the note and exposes it to the
 //! backend, which proves every BLAKE2s-256 path against the public anchor. Key
 //! generation rejects a binary circuit that leaves a leaf or root cell unbound.
-//! The module is compiled only with the experimental
-//! `recovery-circuit` feature. Its tests synthesize the circuit many times over, so run
-//! them in release mode:
+//! The experimental `recovery-proofs` feature enables this module.
+//! Enable `recovery-circuit` for benchmark fixtures and test dependencies.
+//! The tests synthesize the circuit many times, so run them in release mode:
 //!
 //! ```sh
 //! cargo test --release -p zakura-orchard --features recovery-circuit recovery::ironwood_join_split
@@ -144,6 +144,7 @@ pub(super) mod note;
 mod payment;
 pub(super) mod proof;
 mod recovery;
+#[cfg(any(test, feature = "recovery-circuit"))]
 mod testing;
 pub(super) mod tree;
 mod witness;
@@ -153,6 +154,7 @@ pub use recovery::{
     JoinSplitRecoveryInput, JoinSplitRecoveryKey, JoinSplitRecoveryProof,
     JoinSplitRecoveryStatement, JoinSplitRecoveryWitness, JoinSplitRecoveryWitnessError,
 };
+#[cfg(feature = "recovery-circuit")]
 pub use testing::RecoveryBenchmarkFixture;
 pub use tree::{LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryPath, RecoveryTree};
 pub use witness::JoinSplitWitness;

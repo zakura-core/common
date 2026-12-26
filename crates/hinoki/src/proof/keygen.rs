@@ -176,8 +176,8 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         number(&mut h, n);
     }
     for slot in &relation.slots {
-        number(&mut h, slot.bit);
-        number(&mut h, slot.width);
+        number(&mut h, slot.bit());
+        number(&mut h, slot.width());
     }
     for equation in &relation.equations {
         h.update(relation.coefficient(equation.constant).to_repr().as_ref());
@@ -190,22 +190,20 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
     if relation.factored {
         h.update(b"factored Pallas gates v1");
     }
-    for term in &relation.products {
-        number(&mut h, term.equation);
-        number(&mut h, term.factors.len());
-        for form in term.factors.forms() {
+    for (run, (term, factors)) in relation
+        .product_runs()
+        .flat_map(|run| run.iter().map(move |product| (run.degree, product)))
+    {
+        number(&mut h, term.equation as usize);
+        number(&mut h, run);
+        for form in factors {
             number(&mut h, form.len());
-            for (slot, coefficient) in relation.terms(form) {
+            for (slot, coefficient) in relation.terms(&form) {
                 h.update(&slot.to_le_bytes())
                     .update(coefficient.to_repr().as_ref());
             }
         }
-        h.update(
-            relation
-                .coefficient(term.factors.coefficient)
-                .to_repr()
-                .as_ref(),
-        );
+        h.update(relation.coefficient(term.coefficient).to_repr().as_ref());
     }
     for &(equation, cell) in &relation.public {
         number(&mut h, equation);
@@ -224,7 +222,7 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         h.update(b"batched Pallas bit products v1");
         number(&mut h, relation.bit_products.len());
         for product in &relation.bit_products {
-            number(&mut h, product.equation);
+            number(&mut h, product.equation as usize);
             for slot in [product.output, product.left, product.right] {
                 h.update(&slot.to_le_bytes());
             }

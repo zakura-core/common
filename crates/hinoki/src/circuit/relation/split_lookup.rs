@@ -251,7 +251,7 @@ impl Compiler {
                 }
                 Ok(value)
             }
-            Value::Var(var) if self.relation.slots[var as usize].width > bits => {
+            Value::Var(var) if self.relation.slots[var as usize].width() > bits => {
                 self.assign(Poly::value(value), bits).map(Value::Var)
             }
             Value::Var(_) => Ok(value),
@@ -289,17 +289,17 @@ impl Compiler {
                         // assume both operands are single committed bits.
                         if [left, right]
                             .iter()
-                            .any(|&operand| self.relation.slots[operand as usize].width != 1)
+                            .any(|&operand| self.relation.slots[operand as usize].width() != 1)
                         {
                             return Err("indexed lookup product operand is not a bit");
                         }
                         let output = self.allocate(1);
-                        self.relation.steps.push(Step::BitProduct {
-                            output,
-                            left,
-                            right,
-                        });
-                        let equation = self.relation.equations.len();
+                        let index = u32::try_from(self.relation.bit_products.len())
+                            .map_err(|_| "too many bit products")?;
+                        self.step(Step::BitProduct(index), output)?;
+                        self.relation.witness_bit_operands.push([left, right]);
+                        let equation = u32::try_from(self.relation.equations.len())
+                            .map_err(|_| "too many equations")?;
                         self.emit(Poly::default())?;
                         self.relation.bit_products.push(BitProduct {
                             equation,
