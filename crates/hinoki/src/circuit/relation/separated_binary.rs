@@ -234,7 +234,7 @@ impl SeparatedBinary {
     }
 
     pub fn absorb(&self, hasher: &mut blake2s_simd::State) {
-        hasher.update(b"separated binary witness v1");
+        hasher.update(b"separated binary witness v2");
         let number = |h: &mut blake2s_simd::State, n: usize| {
             h.update(&(n as u64).to_le_bytes());
         };
@@ -242,8 +242,16 @@ impl SeparatedBinary {
         number(hasher, self.projection_start);
         number(hasher, self.end);
         number(hasher, self.addresses.len);
+        // One address for each slot is long enough to hash in chunks.
+        let mut addresses = Vec::with_capacity(4 * self.addresses.len);
         for slot in 0..self.addresses.len {
-            hasher.update(&(self.address(slot) as u32).to_le_bytes());
+            addresses.extend_from_slice(&(self.address(slot) as u32).to_le_bytes());
+        }
+        {
+            let mut hash = crate::transcript::BufferedHasher::new(hasher);
+            let mut section = crate::transcript::ChunkedSection::new(&mut hash);
+            section.update(&[addresses]);
+            section.finish();
         }
         number(hasher, self.bindings.len());
         for binding in &self.bindings {
