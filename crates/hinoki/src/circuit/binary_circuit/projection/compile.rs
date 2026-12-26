@@ -261,7 +261,8 @@ pub(in crate::circuit::binary_circuit) struct Compiler {
 }
 
 // The outlines kept to recognize repeated blocks may hold this many words.
-// A block whose outline does not fit is compiled without one.
+// A block is still compared with them after they fill this space, unless
+// its own outline is longer than all of it.
 const OUTLINES: usize = 1 << 23;
 
 /// The tables of the block between `from` and `to`, with each index taken
@@ -270,10 +271,10 @@ const OUTLINES: usize = 1 << 23;
 /// the start of its block. Such blocks compile to the same instructions and
 /// differ in where they are and in which blocks hold their imports.
 ///
-/// `None` for a block with a temporary product, for one whose outline does
-/// not fit in `room` words, and for a circuit too large to tell a wire's
+/// `None` for a block with a temporary product, for one whose outline is
+/// longer than `OUTLINES`, and for a circuit too large to tell a wire's
 /// index from the mark of a form that has no wire of that kind.
-fn outline(c: &BinaryCircuit, from: Boundary, to: Boundary, room: usize) -> Option<Vec<u32>> {
+fn outline(c: &BinaryCircuit, from: Boundary, to: Boundary) -> Option<Vec<u32>> {
     const HEADER: usize = 5;
     let len = HEADER
         + 4 * c.gates.len()
@@ -281,7 +282,7 @@ fn outline(c: &BinaryCircuit, from: Boundary, to: Boundary, room: usize) -> Opti
         + 6 * c.product_factors.len()
         + 3 * c.derived.len()
         + 2 * c.derivation_steps.len();
-    if !c.hidden.is_empty() || len > room {
+    if !c.hidden.is_empty() || len > OUTLINES {
         return None;
     }
     // Every wire's index is below `u32::MAX`, which then only marks a form
@@ -392,7 +393,7 @@ impl Compiler {
             .map_or(0, |block| block.hidden_start + block.hidden_len);
         // Most blocks of a circuit with repeated parts are an earlier block
         // moved. Recognize one from its tables, before translating them.
-        let outline = outline(c, from, to, OUTLINES - *retained);
+        let outline = outline(c, from, to);
         if let Some(&earlier) = outline.as_deref().and_then(|words| repeats.get(words)) {
             let source = &blocks[earlier];
             // A wire that the earlier block imports lies as far before this
@@ -603,7 +604,7 @@ impl Compiler {
             shapes.insert(shape.clone(), compiled.clone());
             (shape, compiled)
         };
-        if let Some(words) = outline {
+        if let Some(words) = outline.filter(|words| words.len() <= OUTLINES - *retained) {
             *retained += words.len();
             repeats.insert(words.into(), blocks.len());
         }
@@ -633,7 +634,7 @@ mod tests {
 
     /// Rounds of blocks that read the round before them. A round's blocks
     /// repeat those of the round `period` before it. `room` is the space for
-    /// outlines, and none recognizes no block. Returns the compiled blocks
+    /// outlines, and without any no block is recognized. Returns the compiled blocks
     /// and how many of them were recognized as an earlier block moved.
     fn chained_rounds(period: usize, room: usize) -> (String, usize) {
         let mut b = BinaryCircuitBuilder::new();
