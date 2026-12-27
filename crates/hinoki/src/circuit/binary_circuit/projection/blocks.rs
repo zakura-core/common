@@ -68,6 +68,7 @@ const PRODUCT: u32 = 1;
 const DERIVED: u32 = 2;
 const FLAGS: u32 = 2;
 
+#[derive(Clone)]
 pub(super) struct Steps<'a, T>(&'a [T]);
 
 impl<'a, T: Copy + Into<u32>> Steps<'a, T> {
@@ -275,55 +276,31 @@ impl Shape {
         additions: Vec<Addition>,
         outside: Box<[u32]>,
     ) -> Option<Words> {
-        // A program schedules a derived wire before the next gate, so it
-        // holds those before the last gate of the shape.
-        let (scheduled, gates, products, derivation_steps) = with_steps!(self, |steps| {
-            let mut derived = 0;
-            let mut scheduled = 0;
-            let mut gates = 0;
-            let mut products = 0;
-            let mut derivation_steps = 0;
-            for step in steps {
-                match step {
-                    Step::Derived {
-                        factors: Some(_), ..
-                    } => return None,
-                    Step::Derived { factors: None, .. } => derived += 1,
-                    Step::Gate { factors, .. } => {
-                        gates += 1;
-                        products += usize::from(factors.is_some());
-                        derivation_steps += usize::from(derived != scheduled);
-                        scheduled = derived;
-                    }
-                }
-            }
-            (scheduled, gates, products, derivation_steps)
-        });
         let settled = self.slots + self.imports + outside.len();
         let places = (&imports[..], settled);
         let mut builder = BinaryCircuitBuilder::new();
         builder.circuit.bits = settled;
         builder.circuit.additions = additions;
-        builder.circuit.gates.reserve_exact(gates);
-        builder.circuit.products.reserve_exact(products);
-        builder.circuit.product_factors.reserve_exact(products);
-        builder.circuit.derived.reserve_exact(scheduled);
-        builder
-            .circuit
-            .derivation_steps
-            .reserve_exact(derivation_steps);
-        let mut tail = Vec::with_capacity(self.derived - scheduled);
+        // Every gate writes a slot of its own, and the circuit is dropped
+        // with the builder, so room for the most there can be costs nothing.
+        builder.circuit.gates.reserve_exact(self.slots);
+        builder.circuit.derived.reserve_exact(self.derived);
+        // A program schedules a derived wire before the next gate, so it
+        // holds those before the last gate of the shape. The others are
+        // kept as they are.
+        let mut tail = Vec::new();
         with_steps!(self, |steps| {
-            for step in steps {
+            let mut steps = steps;
+            let mut scheduled = 0;
+            let mut after_last_gate = steps.clone();
+            while let Some(step) = steps.next() {
                 match step {
-                    Step::Derived { form, .. } if builder.circuit.derived.len() < scheduled => {
+                    Step::Derived {
+                        factors: Some(_), ..
+                    } => return None,
+                    Step::Derived { form, .. } => {
                         let form = self.store(&mut builder, places, form);
                         builder.circuit.derived.push(form);
-                    }
-                    Step::Derived { form, .. } => {
-                        let (constant, registers) = constant_and_registers(form);
-                        let bits = registers.map(|register| self.bit(places, register) as u32);
-                        tail.push((constant, bits.collect()));
                     }
                     Step::Gate {
                         output,
@@ -335,7 +312,17 @@ impl Shape {
                             .map(|forms| forms.map(|form| self.store(&mut builder, places, form)));
                         let output = output - 1;
                         builder.push_gate(Gate { output, linear }, factors);
+                        scheduled = builder.circuit.derived.len();
+                        after_last_gate = steps.clone();
                     }
+                }
+            }
+            builder.circuit.derived.truncate(scheduled);
+            for step in after_last_gate {
+                if let Step::Derived { form, .. } = step {
+                    let (constant, registers) = constant_and_registers(form);
+                    let bits = registers.map(|register| self.bit(places, register) as u32);
+                    tail.push((constant, bits.collect()));
                 }
             }
         });
