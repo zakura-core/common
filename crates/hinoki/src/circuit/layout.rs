@@ -975,9 +975,19 @@ impl Layout {
                 leaf_expression => leaf(leaf_expression),
             }
         }
+        // The row that a rotation of a row is. A circuit has a power of two
+        // rows, and then no division finds it.
+        let mask = rows.is_power_of_two().then(|| rows - 1);
+        let rotated = move |row: usize, rotation: i32| {
+            let at = row as i64 + i64::from(rotation);
+            match mask {
+                Some(mask) => at as usize & mask,
+                None => at.rem_euclid(rows as i64) as usize,
+            }
+        };
         // What a leaf of a gate is on a row.
         let atom_at = |leaf: &Expression<Fp>, row: usize| {
-            let at = |rotation| (row as i64 + i64::from(rotation)).rem_euclid(rows as i64) as usize;
+            let at = |rotation| rotated(row, rotation);
             match leaf {
                 Expression::Constant(value) => Atom::Const(*value),
                 Expression::Selector(_) => unreachable!("compressed selectors"),
@@ -1032,7 +1042,7 @@ impl Layout {
             }
         }
         let constant_at = |expr: &Expression<Fp>, row| {
-            let at = |rotation| (row as i64 + i64::from(rotation)).rem_euclid(rows as i64) as usize;
+            let at = |rotation| rotated(row, rotation);
             let constant = |atom| match atom {
                 Atom::Const(value) => Some(value),
                 Atom::Cell(_) => None,
@@ -1157,6 +1167,49 @@ impl Layout {
                 (leaves, Kinds::default())
             })
             .collect();
+        // Which kind of row a row is depends on a fixed leaf only through
+        // its value, and most fixed columns have few values, mostly in
+        // runs. So the values of such a column that a gate reads are
+        // numbered once, zero as zero, and a row is asked for a number in
+        // place of a value. A column of a table has a value for each row,
+        // and numbering those would cost more than it saves, so a column
+        // with more than a few values is left without numbers.
+        const NUMBERED: usize = 64;
+        let mut numbered = vec![false; data.fixed.len()];
+        for leaf in kinds.iter().flat_map(|(leaves, _)| leaves) {
+            if let Expression::Fixed(query) = leaf {
+                numbered[query.column_index()] = true;
+            }
+        }
+        let numbers: Vec<Vec<u32>> = (0..data.fixed.len())
+            .into_par_iter()
+            .map(|column| {
+                if !numbered[column] {
+                    return Vec::new();
+                }
+                let mut known: Vec<Fp> = Vec::new();
+                let mut last = (Fp::ZERO, 0);
+                let numbers: Option<Vec<u32>> = (data.fixed[column].iter())
+                    .map(|&value| {
+                        if value != last.0 {
+                            let number = if value == Fp::ZERO {
+                                0
+                            } else if let Some(at) = known.iter().position(|&v| v == value) {
+                                at as u32 + 1
+                            } else if known.len() < NUMBERED {
+                                known.push(value);
+                                known.len() as u32
+                            } else {
+                                return None;
+                            };
+                            last = (value, number);
+                        }
+                        Some(last.1)
+                    })
+                    .collect();
+                numbers.unwrap_or_default()
+            })
+            .collect();
         // Not a cell.
         const CONSTANT: Cell = Cell::MAX;
         let check_gate = |gate: &Gate, blinded| match gate {
@@ -1164,6 +1217,20 @@ impl Layout {
             // The error is that of the last cell at fault in the order of
             // the expression.
             gate => check_advice(&gate.to_expr(), blinded),
+        };
+        // Keep a gate of a kind, with the leaves of the gate on its row.
+        let keep = |kind: &Kind, id: usize, cells: &[Cell], kept: &mut Vec<(usize, Gate)>| {
+            match kind {
+                Kind::Zero => {}
+                Kind::Fails => return Err("constant gate fails"),
+                Kind::Shape(shape, leaves) => {
+                    let cells = leaves.iter().map(|&leaf| cells[leaf as usize]);
+                    let gate = Gate::Shaped(shape.clone(), cells.collect());
+                    check_gate(&gate, "gate queries blinded advice")?;
+                    kept.push((id, gate));
+                }
+            }
+            Ok(())
         };
         const BLOCK: usize = 256;
         let blocks: Vec<Result<Vec<(usize, Gate)>, &'static str>> = (0..rows.div_ceil(BLOCK))
@@ -1174,6 +1241,11 @@ impl Layout {
                 // says which kind of row it is.
                 let mut cells: Vec<Cell> = Vec::new();
                 let mut key: Vec<u8> = Vec::new();
+                // A gate is mostly of one kind on the rows that follow each
+                // other. So the kind of the last row of each gate is kept
+                // here with what said so, and the kinds of the gate are
+                // asked only when a row says otherwise.
+                let mut last: Vec<Option<(Vec<u8>, Kind)>> = kinds.iter().map(|_| None).collect();
                 for row in block * BLOCK..rows.min((block + 1) * BLOCK) {
                     for (id, gate) in data.gate_polynomials().enumerate() {
                         if guards[id].is_some_and(|column| column[row] == Fp::ZERO) {
@@ -1183,6 +1255,21 @@ impl Layout {
                         cells.clear();
                         key.clear();
                         for leaf in leaves {
+                            if let Expression::Fixed(query) = leaf
+                                && let numbers = &numbers[query.column_index()]
+                                && !numbers.is_empty()
+                            {
+                                let at = rotated(row, query.rotation().0);
+                                match numbers[at] {
+                                    0 => key.push(0),
+                                    number => {
+                                        key.push(3);
+                                        key.extend_from_slice(&number.to_le_bytes());
+                                    }
+                                }
+                                cells.push(CONSTANT);
+                                continue;
+                            }
                             match atom_at(leaf, row) {
                                 Atom::Const(value) => {
                                     if value == Fp::ZERO {
@@ -1202,6 +1289,12 @@ impl Layout {
                                     cells.push(cell);
                                 }
                             }
+                        }
+                        let last = &mut last[id];
+                        if let Some((_, kind)) = (last.as_ref()).filter(|(known, _)| *known == key)
+                        {
+                            keep(kind, id, &cells, &mut kept)?;
+                            continue;
                         }
                         let kind = known
                             .read()
@@ -1228,21 +1321,22 @@ impl Layout {
                             let mut known = known.write().expect("no panic with the lock");
                             known.entry(key.clone()).or_insert(kind).clone()
                         });
-                        match kind {
-                            Kind::Zero => {}
-                            Kind::Fails => return Err("constant gate fails"),
-                            Kind::Shape(shape, leaves) => {
-                                let cells = leaves.iter().map(|&leaf| cells[leaf as usize]);
-                                let gate = Gate::Shaped(shape, cells.collect());
-                                check_gate(&gate, "gate queries blinded advice")?;
-                                kept.push((id, gate));
+                        keep(&kind, id, &cells, &mut kept)?;
+                        match last {
+                            Some((known, of)) => {
+                                known.clone_from(&key);
+                                *of = kind;
                             }
+                            None => *last = Some((key.clone(), kind)),
                         }
                     }
                 }
                 Ok(kept)
             })
             .collect();
+        // One allocation for all of them, in place of one that grows.
+        let kept = |block: &Result<Vec<_>, _>| block.as_ref().map_or(0, Vec::len);
+        gates.reserve_exact(blocks.iter().map(kept).sum());
         for block in blocks {
             gates.extend(block?);
         }
@@ -1252,25 +1346,73 @@ impl Layout {
         // grouped in order afterwards. The first error in the order of the
         // lookups, and of the rows within one, is the one reported.
         type Table = Vec<Vec<<Fp as PrimeField>::Repr>>;
-        let read = |index: usize| -> Result<(Table, Vec<Vec<Expr>>), &'static str> {
+        // Whether two expressions are the same on every row.
+        fn same(a: &Expression<Fp>, b: &Expression<Fp>) -> bool {
+            use Expression::*;
+            match (a, b) {
+                (Constant(a), Constant(b)) => a == b,
+                (Fixed(a), Fixed(b)) => {
+                    (a.column_index(), a.rotation().0) == (b.column_index(), b.rotation().0)
+                }
+                (Advice(a), Advice(b)) => {
+                    (a.column_index(), a.rotation().0) == (b.column_index(), b.rotation().0)
+                }
+                (Instance(a), Instance(b)) => {
+                    (a.column_index(), a.rotation().0) == (b.column_index(), b.rotation().0)
+                }
+                (Negated(a), Negated(b)) => same(a, b),
+                (Sum(a, c), Sum(b, d)) | (Product(a, c), Product(b, d)) => same(a, b) && same(c, d),
+                (Scaled(a, c), Scaled(b, d)) => c == d && same(a, b),
+                _ => false,
+            }
+        }
+        // Most lookups of a circuit are in one of a few tables, and a table
+        // is read on every row. So each distinct table is read once: by the
+        // first lookup that has its expressions.
+        let table_of: Vec<usize> = (0..data.lookups().len())
+            .map(|index| {
+                let table = &data.lookups()[index].table_expressions;
+                let first = data.lookups()[..index].iter().position(|earlier| {
+                    let earlier = &earlier.table_expressions;
+                    earlier.len() == table.len()
+                        && earlier.iter().zip(table).all(|(a, b)| same(a, b))
+                });
+                first.unwrap_or(index)
+            })
+            .collect();
+        let read_table = |index: usize| -> Option<Result<Table, &'static str>> {
+            if table_of[index] != index {
+                return None;
+            }
             let lookup = &data.lookups()[index];
             // The distinct rows of the table, in order. Outside the table
             // itself one row repeats, so drop the runs of equal rows before
             // sorting what is left.
-            let table_rows: Vec<_> = (0..active)
+            // A row is kept only where it differs from the one before it,
+            // so that a run takes one allocation.
+            const PIECE: usize = 1 << 10;
+            let pieces: Vec<Option<Vec<Vec<Fp>>>> = (0..active.div_ceil(PIECE))
                 .into_par_iter()
-                .map(|row| {
-                    lookup
-                        .table_expressions
-                        .iter()
-                        .map(|expr| constant_at(expr, row))
-                        .collect::<Option<Vec<_>>>()
+                .map(|piece| {
+                    let mut kept: Vec<Vec<Fp>> = Vec::new();
+                    let mut values = Vec::with_capacity(lookup.table_expressions.len());
+                    for row in piece * PIECE..active.min((piece + 1) * PIECE) {
+                        values.clear();
+                        for expr in &lookup.table_expressions {
+                            values.push(constant_at(expr, row)?);
+                        }
+                        if kept.last() != Some(&values) {
+                            kept.push(values.clone());
+                        }
+                    }
+                    Some(kept)
                 })
                 .collect();
-            let mut table_rows = table_rows
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
-                .ok_or("private table")?;
+            let table_rows = pieces.into_iter().collect::<Option<Vec<_>>>();
+            let Some(table_rows) = table_rows else {
+                return Some(Err("private table"));
+            };
+            let mut table_rows: Vec<Vec<Fp>> = table_rows.into_iter().flatten().collect();
             // Only a row that differs from the one before it is turned into
             // bytes.
             table_rows.dedup();
@@ -1280,6 +1422,18 @@ impl Layout {
                 .collect();
             table.sort_unstable();
             table.dedup();
+            Some(Ok(table))
+        };
+        let tables: Vec<_> = (0..data.lookups().len())
+            .into_par_iter()
+            .map(read_table)
+            .collect();
+        let read = |index: usize| -> Result<(Table, Vec<Vec<Expr>>), &'static str> {
+            let lookup = &data.lookups()[index];
+            let table = tables[table_of[index]]
+                .as_ref()
+                .expect("the first lookup in a table reads it");
+            let table = table.as_ref().map_err(|&error| error)?;
             // An input that begins with a fixed column is zero on the rows
             // where the column is zero, as a gate is. On a row where every
             // input is, the row is all zeros, which is in the table or not
@@ -1330,7 +1484,7 @@ impl Layout {
             for values in input_rows {
                 inputs.extend(values?);
             }
-            Ok((table, inputs))
+            Ok((table.clone(), inputs))
         };
         let read: Vec<_> = (0..data.lookups().len())
             .into_par_iter()

@@ -71,7 +71,7 @@ fn node(pool: Pool, level: usize, position: u32, left: &Digest, right: Option<&D
 }
 
 /// What the tree keeps of a note: its commitment, and what its owner needs to decrypt it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct StaticLeaf {
     /// The encoding of the extracted commitment.
     pub(crate) cmx: [u8; FIELD_BYTES],
@@ -101,7 +101,7 @@ impl StaticLeaf {
 }
 
 /// A path from a leaf of the tree to its root.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct StaticPath {
     pub(crate) leaf: StaticLeaf,
     pub(crate) position: u32,
@@ -131,6 +131,7 @@ impl StaticPath {
 }
 
 /// Every node of a pool's tree, by level.
+#[derive(Debug)]
 pub(crate) struct StaticTree {
     leaves: Vec<StaticLeaf>,
     levels: Vec<Vec<Digest>>,

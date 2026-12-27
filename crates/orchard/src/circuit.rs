@@ -51,6 +51,13 @@ pub use crate::recovery::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
     KeySwitchValidityKey,
 };
+/// The experimental ZKP with which a key switch spends old Orchard notes, and the rehashed
+/// tree of the closed Orchard pool that they are in.
+#[cfg(feature = "recovery-proofs")]
+pub use crate::recovery::{
+    KeySwitchOrchardInstance, KeySwitchOrchardKey, KeySwitchOrchardWitness, OrchardRecoveryPath,
+    OrchardRecoveryTree,
+};
 /// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
 #[cfg(feature = "recovery-proofs")]
 pub use crate::recovery::{
