@@ -59,12 +59,9 @@ class QueryBudget(unittest.TestCase):
             for probability in (model.agreement_probability, model.integer_upper_bound):
                 scale = 1 << (model.TARGET - model.QUERY_WORK)
                 saved_query = scale * probability(first.positions, first.agreement, q1 - 1)
-                less_work = (scale << 3) * probability(first.positions, first.agreement, q1)
                 second_cost = scale * probability(second.positions, second.agreement, q2)
                 self.assertGreater(saved_query, Fraction(1, 2))
-                self.assertLess(less_work, Fraction(1, 2))
                 self.assertLess(saved_query + second_cost, 1)
-                self.assertLess(less_work + second_cost, 1)
 
     @staticmethod
     def levels(words, minimum_log):

@@ -154,18 +154,14 @@ def report(words, minimum_log):
     print(f"occupied={words} prefix={prefix} packed={1 << packed_log}")
     site_counts = ", ".join(f"{level.positions}/{level.agreement}" for level in levels)
     print(f"sites/agreement: {site_counts}")
-    print("option              q1+q2   g1+g2       exact       upper   model"
-          "     rows+salts    siblings    mean bytes     bytes range    views  query trials")
-    for name, queries, work in (
-        ("current", current, (QUERY_WORK, QUERY_WORK)),
-        ("one fewer query", (q1 - 1, q2), (QUERY_WORK, QUERY_WORK)),
-        ("less grinding", current, (QUERY_WORK - 3, QUERY_WORK)),
-    ):
+    print("option              q1+q2       exact       upper   model"
+          "     rows+salts    siblings    mean bytes     bytes range    views")
+    scale = 1 << (TARGET - QUERY_WORK)
+    for name, queries in (("current", current), ("one fewer query", (q1 - 1, q2))):
         exact = upper = siblings = Fraction(0)
         low = high = 0
-        for level, q, g in zip(levels, queries, work):
+        for level, q in zip(levels, queries):
             positions, agreement = level.positions, level.agreement
-            scale = 1 << (TARGET - g)
             exact += scale * agreement_probability(positions, agreement, q)
             upper += scale * integer_upper_bound(positions, agreement, q)
             siblings += expected_siblings(positions, q)
@@ -182,13 +178,12 @@ def report(words, minimum_log):
         fixed += nonce_count * NONCE_BYTES + HASH_BYTES  # Intermediate root.
         expected = fixed + HASH_BYTES * siblings
         length_range = f"{fixed + HASH_BYTES * low}..{fixed + HASH_BYTES * high}"
-        trials = sum(1 << g for g in work)
         budget = "within" if upper <= 1 else "over"
-        print(f"{name:<19} {queries[0]}+{queries[1]}   {work[0]}+{work[1]}   "
+        print(f"{name:<19} {queries[0]}+{queries[1]}   "
               f"{float(exact):10.6f}  {float(upper):10.6f}  {budget:>6}     "
               f"{row_bytes:5}+{salt_bytes:<5} "
               f"{float(siblings):9.2f} {float(expected):12.1f} {length_range:>16} "
-              f"{views:8} {trials:13}")
+              f"{views:8}")
         if exact <= 1 < upper:
             print("  The exact subtotal meets the model budget, but the integer upper bound does not.")
         data_per_lane = ceil_div(words, BLOCK)
@@ -208,7 +203,7 @@ def main():
         parser.error("--occupied-words requires --notes")
     if args.neighbor_blocks < 0:
         parser.error("--neighbor-blocks must be nonnegative")
-    print("Sampling subtotal model only. Sizes and cost estimates cover the BEEP opening.")
+    print(f"BEEP opening model with {QUERY_WORK} bits of query work per level.")
     for notes in [args.notes] if args.notes else PAYMENTS:
         default_words, minimum_log = PAYMENTS[notes]
         words = default_words if args.occupied_words is None else args.occupied_words

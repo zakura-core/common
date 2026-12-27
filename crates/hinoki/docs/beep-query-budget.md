@@ -1,12 +1,11 @@
 # Joint BEEP query budget for Bonsai payments
 
-The 2×2 and 5×5 Bonsai payments have room in the modeled sampling subtotal
-for either a smaller proof or less first-level query grinding. Keep the
-current schedule until a composed soundness argument covers BEEP's adaptive
-transcripts and proof of work. One fewer first-level query saves an
-estimated 622 and 657 bytes for the two payment sizes. Reducing the first work
-threshold from 18 to 15 bits cuts expected work on that nonce by 8× and
-leaves the sampled row counts the same.
+At 18 bits of query work per level, removing one first-level query
+saves an estimated 622 bytes for a 2×2 Bonsai payment and 657 bytes for
+a 5×5 payment. Both candidates fit the modeled joint sampling subtotal
+and exceed the current first-level half-budget. Keep the current
+schedule until a composed soundness argument covers BEEP's adaptive
+transcripts and proof of work.
 
 ## Sampling model and composition
 
@@ -63,11 +62,9 @@ the sampling subtotal.
 
 The current explicit-slack rule allocates half of the modeled sampling
 subtotal to each level. The smaller-proof candidates exceed that half
-at level one, so adopting them would require a justification for relaxing
-the per-level budget. At the two pinned occupancies the 15-bit work
-candidates meet both halves under the trial model, including conservative
-rounding. Any minimum work threshold beyond the per-level sampling
-constraint must come from the composed argument.
+at level one, so adopting them requires justifying the joint budget. The
+2×2 first-level term is 0.500140 in units of the full sampling subtotal,
+missing the half-budget by about 0.0004 bits. The 5×5 term is 0.558196.
 
 ## Offline results
 
@@ -94,14 +91,12 @@ Johnson slack logs 14 and 10, and 3,072 pad words.
 | 2×2 | 62,280 | 65,536 | 262,144 / 65,536 | 32,784 / 4,160 |
 | 5×5 | 100,656 | 103,936 | 524,288 / 131,072 | 58,392 / 7,423 |
 
-| Payment | Option | Queries | Query work bits | Level 1 | Level 2 | Subtotal | Expected BEEP bytes |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: |
-| 2×2 | Current | 38 + 28 | 18 + 18 | 0.062486 | 0.354348 | 0.416835 | 48,217.1 |
-| 2×2 | One fewer query | 37 + 28 | 18 + 18 | 0.500140 | 0.354348 | 0.854489 | 47,595.0 |
-| 2×2 | Less grinding | 38 + 28 | 15 + 18 | 0.499890 | 0.354348 | 0.854239 | 48,217.1 |
-| 5×5 | Current | 36 + 27 | 18 + 18 | 0.062135 | 0.267165 | 0.329300 | 50,861.8 |
-| 5×5 | One fewer query | 35 + 27 | 18 + 18 | 0.558196 | 0.267165 | 0.825361 | 50,205.2 |
-| 5×5 | Less grinding | 36 + 27 | 15 + 18 | 0.497082 | 0.267165 | 0.764247 | 50,861.8 |
+| Payment | Option | Queries | Level 1 | Level 2 | Subtotal | Expected BEEP bytes |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2×2 | Current | 38 + 28 | 0.062486 | 0.354348 | 0.416835 | 48,217.1 |
+| 2×2 | One fewer query | 37 + 28 | 0.500140 | 0.354348 | 0.854489 | 47,595.0 |
+| 5×5 | Current | 36 + 27 | 0.062135 | 0.267165 | 0.329300 | 50,861.8 |
+| 5×5 | One fewer query | 35 + 27 | 0.558196 | 0.267165 | 0.825361 | 50,205.2 |
 
 A first-level row sends 16 fields and one salt. The final level sends
 15 fields and one salt per row. An omitted first-level row saves 256
@@ -113,14 +108,14 @@ $\binom{N-s}{q}/\binom{N}{q}$.
 
 The compact mask counts 1,390 and 1,495 disclosed field values for the
 current schedules, including the binding evaluations in the proof
-header. One fewer first-level query reduces each count by 16, and less
-work has the same count as the current schedule. Both cases fit the pad
-count and the per-lane pad selection limit. The length model includes the
-intermediate root and every nonce. It leaves out the initial binding
+header. One fewer first-level query reduces each count by 16. Both
+payment sizes fit the pad count and the per-lane pad selection limit.
+The length model includes the intermediate root and every nonce. It leaves out the initial binding
 evaluations because the proof header carries them outside the BEEP
-opening. The two query nonces together take an expected 524,288 trials
-at 18 + 18 bits and 294,912 trials at 15 + 18 bits, under the same work
-model. This estimate covers query grinding only.
+opening. At 18 bits per query nonce, the trial model gives 524,288
+expected query nonce trials per proof in either schedule. The candidate
+removes a first-level row from the prover's opening and the verifier's
+authentication work.
 
 The query count changes across the 62,208 and 100,096 occupied-word
 boundaries. At 62,465 words, the 2×2 shape also needs a larger packed
@@ -153,20 +148,18 @@ rank over the 30 measured samples per size.
 | 2×2 | 69,968 (69,328–70,480) | 541.4 / 566.7 | 38.0 / 39.4 | 14.3 / 45.0 | 71.1 / 106.3 |
 | 5×5 | 74,532 (73,892–75,108) | 860.3 / 949.1 | 59.5 / 61.7 | 16.9 / 54.0 | 110.7 / 197.9 |
 
-The candidate size and trial counts above are model estimates. Judge
-proving and verification gains using paired measurements if a reviewed
-proof supports a candidate.
+The candidate savings amount to about 0.9% of the measured median
+payment size. Measure proving and verification gains on the same
+fixtures if a reviewed proof supports the query reduction.
 
 A future implementation would derive the schedule from the public
 profile and occupied words, version the derivation in the opening frame
 and key digest, and update the proof-length checks and the pinned
-payment keys together. Per-level query work needs an encoding that
-binds both values because the current frame carries one shared value. A proof made for a new schedule needs a matching
-verifier and key pin. Keep fold and batch work outside the query tuning.
-Before adoption, compare serialized size, proving p50/p95, query
-grinding and verification on the same fixtures, and test occupied-length
-boundaries, wrong profiles, altered nonces, malformed proofs,
-cross-profile rejection, and the Recovery and device key pins.
+payment keys together. A proof made for a new schedule needs a matching
+verifier and key pin. Before adoption, compare serialized size, proving
+p50/p95, query grinding, and verification on the same fixtures. Test
+occupied-length boundaries, wrong profiles, altered nonces, malformed
+proofs, cross-profile rejection, and the Recovery and device key pins.
 
 See the [protocol error budget](piop.md#error-budget) and
 [issue #1155](https://github.com/zakura-core/common/issues/1155).
