@@ -2489,6 +2489,55 @@ impl Compiler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The key that finds a compiled gate for a rewritten one has to tell
+    /// apart every two expressions that compile differently, and nothing
+    /// but the cells may be left out of it.
+    #[test]
+    fn an_expression_key_leaves_out_only_which_cells_are_read() {
+        let cell = |cell| Box::new(Expr::Atom(Atom::Cell(cell)));
+        let scale = |factor: u64, value| Box::new(Expr::Scale(Fp::from(factor), value));
+        let key = |expression: &Expr| {
+            let (mut key, mut cells) = (Vec::new(), Vec::new());
+            Compiler::expression_key(expression, &mut key, &mut cells).unwrap();
+            (key, cells)
+        };
+        let gate = |a, b, c, factor| {
+            Expr::Add(
+                Box::new(Expr::Mul(cell(a), cell(b))),
+                scale(factor, Box::new(Expr::Neg(cell(c)))),
+            )
+        };
+        let (first, cells) = key(&gate(7, 3, 7, 5));
+        assert_eq!(cells, [7, 3]);
+        // Other cells in the same places.
+        assert_eq!(key(&gate(2, 9, 2, 5)), (first.clone(), vec![2, 9]));
+        // A cell that is read again elsewhere, or not again.
+        assert_ne!(key(&gate(2, 9, 9, 5)).0, first);
+        assert_ne!(key(&gate(2, 9, 4, 5)).0, first);
+        // Another constant, also where the first is one or its negation.
+        assert_ne!(key(&gate(7, 3, 7, 6)).0, first);
+        let one = key(&gate(7, 3, 7, 1)).0;
+        assert_ne!(one, first);
+        assert_ne!(
+            key(&Expr::Scale(-Fp::ONE, cell(1))).0,
+            key(&Expr::Scale(Fp::ONE, cell(1))).0
+        );
+        assert_ne!(
+            key(&Expr::Scale(Fp::ONE, cell(1))).0,
+            key(&Expr::Neg(cell(1))).0
+        );
+        // A sum is not a product, and a constant is not a scaling.
+        assert_ne!(
+            key(&Expr::Add(cell(1), cell(2))).0,
+            key(&Expr::Mul(cell(1), cell(2))).0
+        );
+        // An expression with too many cells to number has no key.
+        let many =
+            (1..=1 << u8::BITS).fold(*cell(0), |sum, next| Expr::Add(Box::new(sum), cell(next)));
+        let (mut key, mut cells) = (Vec::new(), Vec::new());
+        assert!(Compiler::expression_key(&many, &mut key, &mut cells).is_none());
+    }
     use halo2_proofs::{
         circuit::{Layouter, SimpleFloorPlanner, Value as CircuitValue},
         plonk::{
