@@ -284,6 +284,23 @@ pub(in crate::circuit::binary_circuit) fn locate(blocks: &[Block], wire: Wire) -
     }
 }
 
+/// [`locate`], trying block `near` first.
+fn locate_near(blocks: &[Block], wire: Wire, near: usize) -> (usize, usize) {
+    if let Some(block) = blocks.get(near) {
+        match wire {
+            Wire::Witness(i) if block.slots.contains(&(i as usize)) => {
+                return (near, 1 + (i as usize - block.slots.start));
+            }
+            Wire::Derived(i) if block.derived.contains(&(i as usize)) => {
+                let local = i as usize - block.derived.start;
+                return (near, 1 + block.slots.len() + local);
+            }
+            _ => {}
+        }
+    }
+    locate(blocks, wire)
+}
+
 /// Turns each finished block of a circuit into a [`Block`], keeping one copy
 /// of the blocks that repeat.
 #[derive(Debug, Default)]
@@ -364,6 +381,9 @@ impl Compiler {
         }
         let mut imports = Vec::new();
         let mut indices = HashMap::<_, _, FormBuild>::default();
+        // The wires a block imports mostly come a word at a time from one
+        // earlier block. Try the block of the last import before searching.
+        let mut last = 0;
         let mut form = |code: &mut Vec<u32>, f: &Affine, flag| {
             let wires = c.wires(f);
             let len = u32::try_from(wires.len() + usize::from(f.constant())).ok()?;
@@ -384,7 +404,9 @@ impl Compiler {
                     }
                     _ => *indices.entry(wire).or_insert_with(|| {
                         let index = base + derived.len() + imports.len();
-                        imports.push(locate(blocks, wire));
+                        let place = locate_near(blocks, wire, last);
+                        last = place.0;
+                        imports.push(place);
                         index
                     }),
                 };
