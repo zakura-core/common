@@ -54,50 +54,45 @@ impl Transaction {
     /// separately require Regtest activation at the candidate height and check
     /// the branch, anchors, spent nullifiers and proofs before admission.
     pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
-        let statement = match envelope.recovery_bundles() {
+        let (withdrawal, balance) = match envelope.recovery_bundles() {
             Ok(None) => return from_envelope(envelope, None)?.freeze(),
             Err(_) => return Err(invalid("invalid NU9 recovery bundles")),
-            Ok(Some(b)) => b.withdrawal().map(|w| w.statement()),
+            Ok(Some(checked)) => checked.into_metadata(),
         };
-        let (header, deltas, effects, auth) = envelope.into_parts();
         let mut fields = V7Fields::default();
-        let mut sapling_bundle = None;
-        let mut orchard_bundle = None;
-        let mut ironwood_bundle = None;
-        let balance = |id| {
-            let value = deltas
-                .iter()
-                .find(|d| d.bundle == id)
-                .map_or(0, |d| d.value.get());
-            ZatBalance::from_i64(value).map_err(|_| invalid("recovery delta out of range"))
+        fields.value_deltas.fee = ZatBalance::from_i64(envelope.value_pool_delta(BundleType::FEE))
+            .map_err(|_| invalid("recovery fee out of range"))?;
+        let (header, _, mut effects, mut auth) = envelope.into_parts();
+        // The checked maps end in the JoinSplit. A withdrawal, when present,
+        // occupies the preceding entry in both maps.
+        let mut pop_proof = || {
+            auth.pop()
+                .map(|a| a.data)
+                .ok_or_else(|| invalid("missing proof"))
         };
-        fields.value_deltas.fee = balance(BundleId::FEE)?;
-        // The checked view guarantees one proof for each effect, in map order.
-        for (effect, proof) in effects.into_iter().zip(auth) {
-            let id = effect.bundle;
-            match id {
-                BundleId::SAPLING_RECOVERY | BundleId::ORCHARD_RECOVERY => {
-                    let data = WithdrawalData {
-                        effect,
-                        proof: proof.data,
-                        statement: statement.ok_or_else(|| invalid("missing withdrawal"))?,
-                    };
-                    if id == BundleId::SAPLING_RECOVERY {
-                        sapling_bundle = Some(SaplingBundle::Withdrawal(data));
-                    } else {
-                        orchard_bundle = Some(OrchardBundle::Withdrawal(data));
-                    }
+        let ironwood_bundle = Some(IronwoodBundle::JoinSplit(JoinSplitData {
+            effects: effects
+                .pop()
+                .ok_or_else(|| invalid("missing JoinSplit"))?
+                .data,
+            proof: pop_proof()?,
+            balance,
+        }));
+        let (sapling_bundle, orchard_bundle) = match withdrawal {
+            Some(w) => {
+                let data = WithdrawalData {
+                    fields: w.fields,
+                    balance: w.balance,
+                    proof: pop_proof()?,
+                };
+                match w.source {
+                    BundleId::SAPLING_RECOVERY => (Some(SaplingBundle::Withdrawal(data)), None),
+                    BundleId::ORCHARD_RECOVERY => (None, Some(OrchardBundle::Withdrawal(data))),
+                    _ => return Err(invalid("unexpected withdrawal source")),
                 }
-                BundleId::IRONWOOD_JOINSPLIT => {
-                    ironwood_bundle = Some(IronwoodBundle::JoinSplit(JoinSplitData {
-                        effects: effect.data,
-                        proof: proof.data,
-                        balance: balance(id)?,
-                    }));
-                }
-                _ => return Err(invalid("unexpected recovery bundle")),
             }
-        }
+            None => (None, None),
+        };
         TransactionData {
             version: TxVersion::V7,
             branch: BranchId::Nu9.into(),

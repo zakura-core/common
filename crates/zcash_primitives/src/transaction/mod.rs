@@ -765,7 +765,7 @@ impl<A: Authorization> TransactionData<A> {
                 .as_ref()
                 .map_or(ZatBalance::zero(), |b| match b {
                     v7::OrchardBundle::Standard(b) => *b.value_balance(),
-                    v7::OrchardBundle::Withdrawal(w) => w.balance(),
+                    v7::OrchardBundle::Withdrawal(w) => w.balance,
                 }),
             ironwood: self
                 .ironwood_bundle
@@ -1042,7 +1042,7 @@ impl<A: Authorization> TransactionData<A> {
 impl<A: Authorization> TransactionData<A> {
     pub fn sapling_value_balance(&self) -> ZatBalance {
         if let Some(v7::SaplingBundle::Withdrawal(data)) = &self.sapling_bundle {
-            return data.balance();
+            return data.balance;
         }
         self.sapling_bundle()
             .map_or(ZatBalance::zero(), |b| *b.value_balance())
