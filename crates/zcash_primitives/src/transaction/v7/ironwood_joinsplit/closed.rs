@@ -1,9 +1,10 @@
 //! Experimental closed-pool withdrawal with two Ironwood outputs.
-//! Both proofs authorize the same transaction. Only the combined verifier
-//! is exposed so a caller cannot accept just the output proof.
-use super::{
-    BundleId, BundleType, BundleVariant, Envelope, Error, IRONWOOD_JOINSPLIT, Pair, Transaction,
-};
+//! The borrowed view exposes each proof separately for inspection. Parsing
+//! verifies neither proof. With `closed-pool-verification`, use `Transfer::verify`
+//! to check both proofs against the same transaction before accepting a transfer.
+#[cfg(any(test, feature = "closed-pool-transaction"))]
+use super::IRONWOOD_JOINSPLIT;
+use super::{BundleId, Envelope, Error, Pair, Transaction};
 #[cfg(feature = "closed-pool-verification")]
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use orchard::ClosedPoolStatement;
@@ -11,7 +12,9 @@ use orchard::ClosedPoolStatement;
 use orchard::circuit::{
     OrchardRecoveryKey, SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey,
 };
-use zcash_protocol::{TxId, value::Zatoshis};
+use zcash_protocol::TxId;
+#[cfg(any(test, feature = "closed-pool-transaction"))]
+use zcash_protocol::value::Zatoshis;
 #[cfg(feature = "closed-pool-transaction")]
 use {
     super::{
@@ -28,9 +31,9 @@ use {
 };
 
 /// Experimental source identifiers.
-pub const SAPLING: BundleId = BundleId::new(BundleType::SAPLING, BundleVariant::new(3));
+pub const SAPLING: BundleId = BundleId::SAPLING_RECOVERY;
 /// Experimental Orchard withdrawal.
-pub const ORCHARD: BundleId = BundleId::new(BundleType::ORCHARD, BundleVariant::new(3));
+pub const ORCHARD: BundleId = BundleId::ORCHARD_RECOVERY;
 
 /// A checked transaction shape. The caller must still verify both proofs
 /// and check both anchors and all nullifiers against the parent chain.
@@ -58,67 +61,15 @@ pub enum Source<'a> {
 }
 
 impl Transfer {
-    /// Decode precisely one source, one two-pair Ironwood bundle and a fee.
+    /// Decode precisely one source, one two-pair Ironwood bundle and a fee on NU9.
     pub fn parse(envelope: Envelope) -> Result<Self, Error> {
-        let [source, output] = envelope.effect_bundles() else {
-            return Err(Error::Bundles);
-        };
-        let [proof, auth] = envelope.auth_bundles() else {
-            return Err(Error::Bundles);
-        };
-        if !matches!(source.bundle, SAPLING | ORCHARD)
-            || source.bundle != proof.bundle
-            || output.bundle != IRONWOOD_JOINSPLIT
-            || auth.bundle != output.bundle
-        {
+        if envelope.effect_bundles().len() != 2 {
             return Err(Error::Bundles);
         }
-        if proof.data.is_empty() {
-            return Err(Error::MissingProof);
-        }
-        let [withdraw, deposit, fee] = envelope.value_pool_deltas() else {
-            return Err(Error::Balance);
-        };
-        let balance = withdraw.value.get();
-        if withdraw.bundle != source.bundle
-            || deposit.bundle != IRONWOOD_JOINSPLIT
-            || fee.bundle != BundleId::FEE
-            || Zatoshis::from_nonnegative_i64(balance).is_err()
-            || deposit.value.get() >= 0
-            || fee.value.get() >= 0
-            || balance
-                .checked_add(deposit.value.get())
-                .and_then(|x| x.checked_add(fee.value.get()))
-                != Some(0)
-        {
-            return Err(Error::Balance);
-        }
-        let (fields, remainder) = source.data.as_chunks::<32>();
-        let [_, a, b] = fields else {
-            return Err(Error::Shape);
-        };
-        if !remainder.is_empty() {
-            return Err(Error::Shape);
-        }
-        if a == b {
-            return Err(Error::DuplicateInput);
-        }
-        let source = ClosedPoolStatement {
-            root: fields[0],
-            nullifiers: [*a, *b],
-            balance,
-        };
-        // Reuse all pair, header and proof length checks of the standalone parser.
-        let single = Envelope::new(
-            *envelope.header(),
-            alloc::vec![],
-            alloc::vec![output.clone()],
-            alloc::vec![auth.clone()],
-        )
-        .map_err(Error::Envelope)?;
-        if Transaction::parse(single)?.pairs().len() != 2 {
-            return Err(Error::Shape);
-        }
+        let source = super::RecoveryBundles::parse(&envelope)?
+            .withdrawal()
+            .ok_or(Error::Bundles)?
+            .statement();
         Ok(Self {
             inner: Transaction(envelope),
             source,
@@ -285,7 +236,7 @@ mod tests {
 
     /// Changes to a proved transfer that still parse, by the part they change. Both proofs
     /// are made over the transaction digest, so each has to make verification fail.
-    const TAMPERING: [(&str, Change); 18] = [
+    const TAMPERING: [(&str, Change); 17] = [
         ("closed pool root", |_, _, effects, _| {
             effects[0].data[0] ^= 1
         }),
@@ -309,9 +260,6 @@ mod tests {
             shift(&mut deltas[2], 1);
         }),
         ("expiry height", |header, _, _, _| header.expiry_height += 1),
-        ("consensus branch", |header, _, _, _| {
-            header.consensus_branch_id ^= 1
-        }),
         ("Ironwood anchor", |_, _, effects, _| {
             effects[1].data[1] ^= 1
         }),
@@ -532,6 +480,9 @@ mod tests {
             let parsed = Transaction::parse(Envelope::read(wire.as_slice()).unwrap()).unwrap();
             assert!(parsed.verify(&iw));
 
+            let wrong_branch =
+                changed(&envelope, |header, _, _, _| header.consensus_branch_id ^= 1);
+            assert!(matches!(Transfer::parse(wrong_branch), Err(Error::Branch)));
             for (part, change) in TAMPERING {
                 let tampered = Transfer::parse(changed(&envelope, change))
                     .unwrap_or_else(|error| panic!("{part} no longer parses: {error:?}"));
@@ -610,7 +561,7 @@ mod parsing {
     /// closed pool, seven enter Ironwood and three pay the fee.
     fn transfer(pairs: u8) -> Envelope {
         let header = Header {
-            consensus_branch_id: 1,
+            consensus_branch_id: u32::from(zcash_protocol::consensus::BranchId::Nu9),
             expiry_height: 10,
         };
         let pairs: Vec<_> = (0..pairs)
