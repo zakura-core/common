@@ -401,16 +401,43 @@ impl Compiler {
                 counts[BINARY_ONLY],
             );
         }
+        // Each class numbers its bits in order from where the class starts.
+        // The counts of the pieces before a piece say where it goes on.
         let mut next = [0, projection_start, binary_start, arithmetic_bits];
-        let addresses: Vec<_> = region
-            .into_iter()
-            .map(|class| {
+        let fill = |(addresses, classes, mut next): (&mut [u32], &[u8], [usize; REGIONS])| {
+            for (address, &class) in addresses.iter_mut().zip(classes) {
                 let next = &mut next[usize::from(class)];
-                let address = *next;
+                *address = *next as u32;
                 *next += 1;
-                address as u32
+            }
+        };
+        let starts: Vec<[usize; REGIONS]> = pieces
+            .iter()
+            .map(|piece| {
+                let start = next;
+                for (next, count) in next.iter_mut().zip(piece) {
+                    *next += count;
+                }
+                start
             })
             .collect();
+        let mut addresses = vec![0u32; region.len()];
+        #[cfg(feature = "multicore")]
+        {
+            use crate::multicore::prelude::*;
+            addresses
+                .par_chunks_mut(PIECE)
+                .zip(region.par_chunks(PIECE))
+                .zip(starts)
+                .for_each(|((addresses, classes), start)| fill((addresses, classes, start)));
+        }
+        #[cfg(not(feature = "multicore"))]
+        addresses
+            .chunks_mut(PIECE)
+            .zip(region.chunks(PIECE))
+            .zip(starts)
+            .for_each(|((addresses, classes), start)| fill((addresses, classes, start)));
+        drop(region);
         for slot in &mut self.relation.slots {
             if slot.width() == 0 {
                 continue;
