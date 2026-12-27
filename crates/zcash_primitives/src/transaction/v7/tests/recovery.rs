@@ -231,6 +231,7 @@ fn signed_wire_vectors() {
         let output = bundles.joinsplit();
         assert_eq!(bundles.withdrawal().map(|w| w.bundle()), f.source);
         assert_eq!(output.pairs().len(), f.pairs);
+        assert!(output.pairs().eq(pairs.iter().cloned()));
         assert_eq!(output.opaque_payloads().len(), f.pairs);
         for (payload, pair) in output.opaque_payloads().zip(&pairs) {
             assert_eq!(payload, pair.payload);
