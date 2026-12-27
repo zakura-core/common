@@ -146,7 +146,7 @@ impl Envelope {
     /// For variant 1 recovery effects, this checks only the payload length and, for
     /// JoinSplits, the pair count. It hashes the bytes without decoding individual fields.
     ///
-    /// Variant 0 payloads must be consumed exactly and pass the typed field checks:
+    /// Variant 0 payloads, and the variant 4 payloads of key switches and Bonsai payments, must be consumed exactly and pass the typed field checks:
     ///
     /// - a transparent, Sapling, Orchard or Ironwood bundle is not empty;
     /// - the legacy and the PQ input lists each have at most
@@ -199,6 +199,7 @@ impl Envelope {
     /// Orchard and Ironwood proofs are hashed at any length.
     ///
     /// For variant 1, each supplied recovery proof must be nonempty and is hashed as is.
+    /// For variant 4, there must be a nonempty proof for each statement of the effect.
     ///
     /// Effects without an authorization entry are skipped. To check that all required
     /// proofs are present, use [`Transaction::parse`](super::ironwood_joinsplit::Transaction::parse)

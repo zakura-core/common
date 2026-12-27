@@ -8,8 +8,8 @@
 //!
 //! [Envelope::recovery_bundles] checks standalone payments and closed-pool
 //! withdrawals without copying the payloads. The typed reader
-//! [super::Transaction::from_v7_envelope_with_recovery] accepts both on NU9.
-//! Ordinary reads still reject recovery.
+//! [super::Transaction::from_v7_envelope_with_recovery] accepts both on NU9, and the
+//! transactions of [bonsai_joinsplit] too. Ordinary reads still reject recovery.
 //!
 //! The typed layer represents the bundles ZIP 248 registers in a
 //! [`TransactionData`](super::TransactionData): the coinbase bundle and the value pool
@@ -41,6 +41,7 @@ pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = 499_999_999;
 /// [`TransactionData::check_v7_transaction_rules`]: super::TransactionData::check_v7_transaction_rules
 pub const MAX_V7_INPUT_COUNT: usize = 1 << 16;
 
+pub mod bonsai_joinsplit;
 mod coinbase;
 pub(crate) mod digest;
 mod envelope;

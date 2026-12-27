@@ -19,7 +19,7 @@ use super::{
         row_log,
         tree::ROOT_LIMBS,
     },
-    authorization::{KeySwitchAuthKey, KeySwitchAuthProof},
+    authorization::KeySwitchAuthKey,
     hardware_wallet::{
         KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, KeyCommitment, KeyCommitmentExtra,
         KeyCommitmentTrapdoor, commitment_preimage,
@@ -156,7 +156,7 @@ impl KeySwitchValidityKey {
         authorization_key: &KeySwitchAuthKey,
         orchard_key: &KeySwitchOrchardKey,
         commitment: &KeyCommitment,
-        authorization: &KeySwitchAuthProof,
+        authorization: &[u8],
         join_splits: &[(&KeySwitchInstance, &Proof)],
         recoveries: &[(&KeySwitchOrchardInstance, &Proof)],
     ) -> bool {
@@ -171,7 +171,7 @@ impl KeySwitchValidityKey {
         }) && recoveries.iter().all(|(instance, _)| {
             instance.sighash == first.sighash
                 && (instance.nullifiers.iter()).all(|nf| orchard.insert(nf.to_bytes()))
-        }) && authorization_key.verify(commitment, &first.sighash, authorization)
+        }) && authorization_key.verify_bytes(commitment, &first.sighash, authorization)
             && join_splits
                 .iter()
                 .all(|(instance, validity)| self.verify_validity(instance, commitment, validity))
@@ -229,8 +229,11 @@ mod tests {
     use std::fs;
 
     use super::{
-        super::super::ironwood_join_split::{
-            NULLIFIER_ROW, OutputNote, PRIMARY_COLUMN, SIGHASH_COLUMN,
+        super::{
+            super::ironwood_join_split::{
+                NULLIFIER_ROW, OutputNote, PRIMARY_COLUMN, SIGHASH_COLUMN,
+            },
+            authorization::KeySwitchAuthProof,
         },
         *,
     };
@@ -392,14 +395,16 @@ mod tests {
         let [first, second] =
             (witnesses.each_ref()).map(|witness| prove(witness, &extra, &trapdoor, SIGHASH));
         let orchard_key = KeySwitchOrchardKey::new().unwrap();
-        let verify = |authorization: &_, join_splits: &[&(_, _)], recoveries: &[&(_, _)]| {
+        let verify = |authorization: &KeySwitchAuthProof,
+                      join_splits: &[&(_, _)],
+                      recoveries: &[&(_, _)]| {
             let join_splits: Vec<_> = join_splits.iter().map(|(i, p)| (i, p)).collect();
             let recoveries: Vec<_> = recoveries.iter().map(|(i, p)| (i, p)).collect();
             key.verify(
                 &authorization_key,
                 &orchard_key,
                 &commitment,
-                authorization,
+                authorization.as_bytes(),
                 &join_splits,
                 &recoveries,
             )

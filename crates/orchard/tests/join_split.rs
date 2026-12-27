@@ -66,7 +66,7 @@ fn a_switched_note_pays_with_a_signature() {
         &authorization_key,
         &KeySwitchOrchardKey::new().unwrap(),
         &commitment,
-        &authorization,
+        authorization.as_bytes(),
         &[(&switch.instance(sighash), &proof)],
         &[],
     ));
