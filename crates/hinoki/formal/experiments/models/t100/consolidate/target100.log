@@ -1,0 +1,66 @@
+occupancy profiles: 6630, total probability exactly 1: True
+log2 Pr[A_rho], rho=0..6: -64.102 -46.513 -32.115 -24.447 -17.254 -10.632 0.000
+log2 Pr[L_0] = -99.206, Pr[E_L1] = -114.301
+log2 Pr[E_4] <= -94.868
+Corollary 7.4 of level1.md: Pr[E_GP'] <= 2^-42.973
+log2 Pr[r_low >= l], l=1..8: -23.69 -34.14 -45.25 -57.01 -69.34 -82.19 -95.53 -109.31
+   with E_2low:              -27.77 -43.17 -54.37 -66.21 -78.64 -91.58 -105.01 -118.90
+log2 Pr[x_{<=5} >= l], l=1..8: -27.81 -50.24 -65.25 -81.84 -98.63 -116.04 -134.02 -152.56
+   with E_2low:                -27.81 -54.61 -67.13 -90.85 -107.73 -125.14 -143.06 -161.60
+GP7: rho=1..5 -59.23 -52.36 -52.69 -53.88 -55.96 tail -54.32 low -64.54  A_0 -64.10  => Pr[E_GP°] <= 2^-51.044
+GP6': rho=1..5 -67.20 -60.95 -61.81 -63.46 -65.98 tail -64.74 low7 -64.54 joint-low -72.34 => Pr[E_GP°] <= 2^-59.921
+log2 Pr[n_max >= j], j=1..7: -7.79 -17.81 -28.68 -40.26 -52.51 -65.39 -78.72
+log2 Pr[exactly 6 opened positions in a fixed octet] = -66.553 ; x2 alias octets, row unopened: -65.553
+P=2048: Pr[not G] <= 2^-90.510, Theorem R term (degree bound P) 2^-99.416, sum 2^-90.507
+P=2560: Pr[not G] <= 2^-90.510, Theorem R term (degree bound P) 2^-99.094, sum 2^-90.506
+P=3072: Pr[not G] <= 2^-90.510, Theorem R term (degree bound P) 2^-98.831, sum 2^-90.505
+P=4096: Pr[not G] <= 2^-90.510, Theorem R term (degree bound P) 2^-98.416, sum 2^-90.504
+E_D bound used: 2^-99.973
+== P = 2048 pads ==  level 0 (Theorem L0+): 2^-114.131
+   GP7                      d>=2: line -67.55 | positional -51.04 | floor -65.39 | challenge+R -90.51 | level 1 -51.044 | both trees -51.044
+   GP7                      d>=1: line -80.38 | positional -66.19 | floor -inf | challenge+R -90.51 | level 1 -66.189 | both trees -66.189
+   GP6'                     d>=2: line -67.55 | positional -59.92 | floor -65.39 | challenge+R -90.51 | level 1 -59.881 | both trees -59.881
+   GP6'                     d>=1: line -80.38 | positional -75.07 | floor -inf | challenge+R -90.51 | level 1 -75.029 | both trees -75.029
+   rho=0 only (NOT proved)  d>=2: line -67.55 | positional -64.10 | floor -65.39 | challenge+R -90.51 | level 1 -63.516 | both trees -63.516
+   rho=0 only (NOT proved)  d>=1: line -80.38 | positional -79.25 | floor -inf | challenge+R -90.51 | level 1 -78.705 | both trees -78.705
+   old E_GP'                d>=2: line -67.55 | positional -42.97 | floor -65.39 | challenge+R -90.51 | level 1 -42.973 | both trees -42.973
+   old E_GP'                d>=1: line -80.38 | positional -58.12 | floor -inf | challenge+R -90.51 | level 1 -58.118 | both trees -58.118
+== P = 2560 pads ==  level 0 (Theorem L0+): 2^-114.276
+   GP7                      d>=2: line -72.80 | positional -51.04 | floor -65.39 | challenge+R -90.51 | level 1 -51.044 | both trees -51.044
+   GP7                      d>=1: line -85.68 | positional -71.34 | floor -inf | challenge+R -90.51 | level 1 -71.340 | both trees -71.340
+   GP6'                     d>=2: line -72.80 | positional -59.92 | floor -65.39 | challenge+R -90.51 | level 1 -59.888 | both trees -59.888
+   GP6'                     d>=1: line -85.68 | positional -80.22 | floor -inf | challenge+R -90.51 | level 1 -80.183 | both trees -80.183
+   rho=0 only (NOT proved)  d>=2: line -72.80 | positional -64.10 | floor -65.39 | challenge+R -90.51 | level 1 -63.604 | both trees -63.604
+   rho=0 only (NOT proved)  d>=1: line -85.68 | positional -84.40 | floor -inf | challenge+R -90.51 | level 1 -83.886 | both trees -83.886
+   old E_GP'                d>=2: line -72.80 | positional -42.97 | floor -65.39 | challenge+R -90.51 | level 1 -42.973 | both trees -42.973
+   old E_GP'                d>=1: line -85.68 | positional -63.27 | floor -inf | challenge+R -90.51 | level 1 -63.269 | both trees -63.269
+== P = 3072 pads ==  level 0 (Theorem L0+): 2^-114.276
+   GP7                      d>=2: line -77.03 | positional -51.04 | floor -65.39 | challenge+R -90.51 | level 1 -51.044 | both trees -51.044
+   GP7                      d>=1: line -89.92 | positional -75.57 | floor -inf | challenge+R -90.51 | level 1 -75.572 | both trees -75.572
+   GP6'                     d>=2: line -77.03 | positional -59.92 | floor -65.39 | challenge+R -90.51 | level 1 -59.888 | both trees -59.888
+   GP6'                     d>=1: line -89.92 | positional -84.45 | floor -inf | challenge+R -90.51 | level 1 -84.396 | both trees -84.396
+   rho=0 only (NOT proved)  d>=2: line -77.03 | positional -64.10 | floor -65.39 | challenge+R -90.51 | level 1 -63.606 | both trees -63.606
+   rho=0 only (NOT proved)  d>=1: line -89.92 | positional -88.63 | floor -inf | challenge+R -90.51 | level 1 -87.880 | both trees -87.880
+   old E_GP'                d>=2: line -77.03 | positional -42.97 | floor -65.39 | challenge+R -90.51 | level 1 -42.973 | both trees -42.973
+   old E_GP'                d>=1: line -89.92 | positional -67.50 | floor -inf | challenge+R -90.51 | level 1 -67.502 | both trees -67.502
+== P = 4096 pads ==  level 0 (Theorem L0+): 2^-114.276
+   GP7                      d>=2: line -83.73 | positional -51.04 | floor -65.39 | challenge+R -90.50 | level 1 -51.044 | both trees -51.044
+   GP7                      d>=1: line -96.61 | positional -82.26 | floor -inf | challenge+R -90.50 | level 1 -82.259 | both trees -82.259
+   GP6'                     d>=2: line -83.73 | positional -59.92 | floor -65.39 | challenge+R -90.50 | level 1 -59.888 | both trees -59.888
+   GP6'                     d>=1: line -96.61 | positional -91.14 | floor -inf | challenge+R -90.50 | level 1 -89.774 | both trees -89.774
+   rho=0 only (NOT proved)  d>=2: line -83.73 | positional -64.10 | floor -65.39 | challenge+R -90.50 | level 1 -63.606 | both trees -63.606
+   rho=0 only (NOT proved)  d>=1: line -96.61 | positional -95.32 | floor -inf | challenge+R -90.50 | level 1 -90.433 | both trees -90.433
+   old E_GP'                d>=2: line -83.73 | positional -42.97 | floor -65.39 | challenge+R -90.50 | level 1 -42.973 | both trees -42.973
+   old E_GP'                d>=1: line -96.61 | positional -74.19 | floor -inf | challenge+R -90.50 | level 1 -74.193 | both trees -74.193
+== P = 2048, adaptive reserve of t100-dead (d>=1 only; + Pr[E_Sh] p'_1) ==  log2 Pr[E_Sh] = -95.50
+   GP7    d>=1: level 1 -79.943 | both trees -79.943
+   GP6'   d>=1: level 1 -88.398 | both trees -88.398
+graded form, GP7 at 2,048 pads: per-query coefficient Pr[E_2] 2^-128 + 2^-256 <= 2^-179.04 (position-bound); x196,543 position-free: 2^-161.46
+graded form, GP6' at 2,048 pads: per-query coefficient Pr[E_2] 2^-128 + 2^-256 <= 2^-187.88 (position-bound); x196,543 position-free: 2^-170.30
+-- extra digits --
+2048 -90.5096 -90.5066 -67.5547 -51.0440 -80.3827 -66.1885 -67.5547 -59.8812 -80.3827 -75.0293 -67.5547 -63.5157 -80.3827 -78.7053 level0 -114.1310
+2560 -90.5096 -90.5058 -72.7991 -51.0440 -85.6784 -71.3395 -72.7991 -59.8881 -85.6784 -80.1825 -72.7991 -63.6037 -85.6784 -83.8857 level0 -114.2763
+3072 -90.5096 -90.5051 -77.0346 -51.0440 -89.9154 -75.5725 -77.0346 -59.8883 -89.9154 -84.3957 -77.0346 -63.6061 -89.9154 -87.8796 level0 -114.2763
+4096 -90.5096 -90.5036 -83.7258 -51.0440 -96.6066 -82.2588 -83.7258 -59.8883 -96.6066 -89.7743 -83.7258 -63.6062 -96.6066 -90.4332 level0 -114.2763
+GP7 -51.0441 GP6' -59.9205 A_0 -64.1023 n_max>=6 -65.3871 n_max>=5 -52.5063 n_max>=4 -40.2604
+(K_x) union -90.6409 (B_x) union -94.0355 E_e1 -103.1195

@@ -1,0 +1,19 @@
+pinned vectors of transcript/mod.rs reproduced: nonce 908; 4 challenges after 513 fields
+labels: ['Halo2 BEEP compact mixer v1', 'Halo2 BEEP opening v1', 'Halo2 BEEP witness binding v1', 'Halo2 BitZ opening proof of work v1']
+opening transcript: squeezes = 198  grinds = 18  raw position draws = [37, 28]
+binding transcript: squeezes = 2
+   header binding points              2
+   batching scalars                   87
+   DEEP points                        37
+   fold challenge                     7
+   level-1 pin points                 2
+   position draws (level 0)           37
+   position draws (level 1)           28
+field challenges of H-ind (binding 2 + DEEP + pins + fold + batching): 135
+minimum squeezes in the opening transcript (no duplicate position draws): 198
+hash inputs logged: H = 219  G(xof) = 201  work-accepting = 18
+all H inputs pairwise distinct strings; lengths strictly increasing per transcript: OK
+run 2 raw draws [37, 28] opening finalisations 216
+run 3 raw draws [37, 28] opening finalisations 216
+run 4 raw draws [37, 28] opening finalisations 216
+run 5 raw draws [37, 28] opening finalisations 216

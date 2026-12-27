@@ -1,0 +1,7 @@
+PADS=2560 FB=2560 mixed blocks=236 mixed words=1888 trials=40000 NK=88 seed=11
+ reserve 992 (F): trials by number of dead words (0..7+): 39978 22 0 0 0 0 0 0
+   words by number of spendable pads (0..16): 22 520 5794 43073 221984 841656 2437959 5503981 9787238 13749753 15218145 13117897 8637838 4201140 1422513 300870 29617
+   deficiency histogram (0..7+): 39978 22 0 0 0 0 0 0   deficiency>0 without dead word: 0
+ reserve 662 (F'): trials by number of dead words (0..7+): 40000 0 0 0 0 0 0 0
+   words by number of spendable pads (0..16): 0 2 26 363 3805 25284 134142 550106 1775688 4520280 9076024 14191541 16962002 14950845 9186698 3514293 628901
+   deficiency histogram (0..7+): 40000 0 0 0 0 0 0 0   deficiency>0 without dead word: 0

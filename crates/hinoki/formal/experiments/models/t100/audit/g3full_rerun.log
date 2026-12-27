@@ -1,0 +1,12 @@
+field self-tests: 0 failures in 300000 identities
+class-constancy / zero-set checks (W_6,W_7 on 2^16 rows; W_9,W_10 on 2^14 octets): 0 failures
+W_6(64)=1:1 W_7(128)=1:1 W_9(8*64)=1:1 W_10(8*128)=1:1
+octet class 1 has the class vector of row class 1
+distinct nonzero class vectors: 1277 (rows 1023, octets added 254, coincidences 1)
+pairs with equal a: 0 ; vectors with a=0: 0
+dependent triple: row2 row3 octet2
+dependent triple: row2 row3 octet3
+dependent triple: row2 octet2 octet3
+dependent triple: row3 octet2 octet3
+proportional pairs: 0
+triples checked: 346258550 ; dependent: 4

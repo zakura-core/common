@@ -1,0 +1,6 @@
+shell s=1 (points 2..3): M_s invertible; min column weight of the dual basis = 2 of 2; zero entries 0
+shell s=2 (points 4..7): M_s invertible; min column weight of the dual basis = 4 of 4; zero entries 0
+shell s=3 (points 8..15): M_s invertible; min column weight of the dual basis = 8 of 8; zero entries 0
+shell s=4 (points 16..31): M_s invertible; min column weight of the dual basis = 16 of 16; zero entries 0
+shell s=5 (points 32..63): M_s invertible; min column weight of the dual basis = 32 of 32; zero entries 0
+shell s=6 (points 64..127): M_s invertible; min column weight of the dual basis = 64 of 64; zero entries 0

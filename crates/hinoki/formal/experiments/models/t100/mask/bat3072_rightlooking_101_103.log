@@ -1,0 +1,138 @@
+seed=101 PADS=3072 q=rnd gamma0=0 A=29696 start=3072 first_block=3072 pad_blocks=24 zero_blocks=0 mixed_blocks=232 rows(view, 8 lanes)=1164 probes 4+10
+ P0: 39460 41249 62928 117090 66502 78767 101912 67656 48000 18635 84634 21252 83281 2866 53842 27643 51749 46978 23763 88337 46785 6305 77988 2597 19488 56229 22848 7529 35450 56631 62592 2077 119943 48334 107031 101197 121216
+ P1: 46146 52574 13555 18389 45492 65173 45212 5061 15883 5499 2209 25670 796 39242 27326 35273 6510 60092 64314 8247 22011 24009 36072 58057 52939 13343 51621 27536
+ PI: dead words (all 16 pads reserved): reserve 992 -> 0, reserve 662 -> 0 ; least number of spendable pads of a mixed word: 5 / 7
+ PAD (3072 pads, through pi and scales): rank(nc)=1117  +coef=13  rank(view)=1130
+ UCOORD (all 32768 coordinates of U): rank_U(nc)=1117 (of 1150 rows; 33 identities)  coef mod nc=13  dim_U(view)=1130
+ D1: 108 slice points (34 untwisted); rank on 256 nonzero blocks=108; untwisted on the 24 pad blocks=24; all on pad blocks=24; on K1 (first 108 nonzero blocks)=108 [(b) ok]
+ D: 62 slice points; rank on prefix a<62 = 62
+ SIGMA (992 reserved) (|Sigma*|=1942; K1 = first 108 nonzero blocks): rank(view)=1130  [rank_U=1130: EQUAL]  probes with d_Sigma != d_U: 0 of 14
+ SIGMA' (662 reserved) (|Sigma*|=1623; K1 = first 108 nonzero blocks): rank(view)=1130  [rank_U=1130: EQUAL]  probes with d_Sigma != d_U: 0 of 10 (level-1 probes only)
+ ROW L0 x=18380: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L0 x=78830: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L0 x=30085: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L0 x=27437: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L1 x=0: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=1: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=2: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=3: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=56995: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=9946: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=60127: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=17892: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=49430: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=28410: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+seed=101 PADS=3072 q=rnd gamma0=rnd A=29696 start=3072 first_block=3072 pad_blocks=24 zero_blocks=0 mixed_blocks=232 rows(view, 8 lanes)=1164 probes 4+10
+ P0: 39460 41249 62928 117090 66502 78767 101912 67656 48000 18635 84634 21252 83281 2866 53842 27643 51749 46978 23763 88337 46785 6305 77988 2597 19488 56229 22848 7529 35450 56631 62592 2077 119943 48334 107031 101197 121216
+ P1: 46146 52574 13555 18389 45492 65173 45212 5061 15883 5499 2209 25670 796 39242 27326 35273 6510 60092 64314 8247 22011 24009 36072 58057 52939 13343 51621 27536
+ PI: dead words (all 16 pads reserved): reserve 992 -> 0, reserve 662 -> 0 ; least number of spendable pads of a mixed word: 5 / 7
+ PAD (3072 pads, through pi and scales): rank(nc)=1117  +coef=13  rank(view)=1130
+ MSG (pads|data, 32768 columns): rank(view)=1131   b-a=1
+ D1: 108 slice points (34 untwisted); rank on 256 nonzero blocks=108; untwisted on the 24 pad blocks=24; all on pad blocks=24; on K1 (first 108 nonzero blocks)=108 [(b) ok]
+ D: 62 slice points; rank on prefix a<62 = 62
+ ROW L0 x=18380: d_pad=16 msg_excess=16 class=H
+ ROW L0 x=78830: d_pad=16 msg_excess=16 class=H
+ ROW L0 x=30085: d_pad=16 msg_excess=16 class=H
+ ROW L0 x=27437: d_pad=16 msg_excess=16 class=H
+ ROW L1 x=0: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=1: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=2: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=3: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=56995: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=9946: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=60127: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=17892: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=49430: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=28410: d_pad=7 msg_excess=7 class=H
+seed=102 PADS=3072 q=rnd gamma0=0 A=29696 start=3072 first_block=3072 pad_blocks=24 zero_blocks=0 mixed_blocks=232 rows(view, 8 lanes)=1164 probes 4+10
+ P0: 99265 23408 49195 12447 85404 23202 52009 41626 99537 23001 16303 62805 76505 124605 32315 8859 79243 6722 106779 118498 49034 47075 46458 5279 10955 90107 874 49817 76055 95220 88373 81444 17579 129136 28793 99309 101526
+ P1: 39339 30218 58109 29988 47119 627 39679 49495 6837 19177 25369 53792 1784 5301 57185 1874 40940 18622 42568 21933 11102 64831 39123 54001 5104 59280 45680 30835
+ PI: dead words (all 16 pads reserved): reserve 992 -> 0, reserve 662 -> 0 ; least number of spendable pads of a mixed word: 4 / 6
+ PAD (3072 pads, through pi and scales): rank(nc)=1117  +coef=13  rank(view)=1130
+ UCOORD (all 32768 coordinates of U): rank_U(nc)=1117 (of 1150 rows; 33 identities)  coef mod nc=13  dim_U(view)=1130
+ D1: 108 slice points (34 untwisted); rank on 256 nonzero blocks=108; untwisted on the 24 pad blocks=24; all on pad blocks=24; on K1 (first 108 nonzero blocks)=108 [(b) ok]
+ D: 62 slice points; rank on prefix a<62 = 62
+ SIGMA (992 reserved) (|Sigma*|=1942; K1 = first 108 nonzero blocks): rank(view)=1130  [rank_U=1130: EQUAL]  probes with d_Sigma != d_U: 0 of 14
+ SIGMA' (662 reserved) (|Sigma*|=1623; K1 = first 108 nonzero blocks): rank(view)=1130  [rank_U=1130: EQUAL]  probes with d_Sigma != d_U: 0 of 10 (level-1 probes only)
+ ROW L0 x=4188: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L0 x=99364: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L0 x=91560: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L0 x=83216: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L1 x=0: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=1: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=2: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=3: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=58497: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=59107: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=62383: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=16790: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=9241: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=52964: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+seed=102 PADS=3072 q=rnd gamma0=rnd A=29696 start=3072 first_block=3072 pad_blocks=24 zero_blocks=0 mixed_blocks=232 rows(view, 8 lanes)=1164 probes 4+10
+ P0: 99265 23408 49195 12447 85404 23202 52009 41626 99537 23001 16303 62805 76505 124605 32315 8859 79243 6722 106779 118498 49034 47075 46458 5279 10955 90107 874 49817 76055 95220 88373 81444 17579 129136 28793 99309 101526
+ P1: 39339 30218 58109 29988 47119 627 39679 49495 6837 19177 25369 53792 1784 5301 57185 1874 40940 18622 42568 21933 11102 64831 39123 54001 5104 59280 45680 30835
+ PI: dead words (all 16 pads reserved): reserve 992 -> 0, reserve 662 -> 0 ; least number of spendable pads of a mixed word: 4 / 6
+ PAD (3072 pads, through pi and scales): rank(nc)=1117  +coef=13  rank(view)=1130
+ MSG (pads|data, 32768 columns): rank(view)=1131   b-a=1
+ D1: 108 slice points (34 untwisted); rank on 256 nonzero blocks=108; untwisted on the 24 pad blocks=24; all on pad blocks=24; on K1 (first 108 nonzero blocks)=108 [(b) ok]
+ D: 62 slice points; rank on prefix a<62 = 62
+ ROW L0 x=4188: d_pad=16 msg_excess=16 class=H
+ ROW L0 x=99364: d_pad=16 msg_excess=16 class=H
+ ROW L0 x=91560: d_pad=16 msg_excess=16 class=H
+ ROW L0 x=83216: d_pad=16 msg_excess=16 class=H
+ ROW L1 x=0: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=1: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=2: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=3: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=58497: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=59107: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=62383: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=16790: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=9241: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=52964: d_pad=7 msg_excess=7 class=H
+seed=103 PADS=3072 q=rnd gamma0=0 A=29696 start=3072 first_block=3072 pad_blocks=24 zero_blocks=0 mixed_blocks=232 rows(view, 8 lanes)=1164 probes 4+10
+ P0: 76590 29888 98939 201 6361 125312 8351 43704 76963 10616 47739 59699 127589 13152 52261 129831 63703 22336 3184 64248 92887 4788 40476 85741 87227 13704 84736 15851 90994 69700 104394 18912 86230 95764 73808 73606 34097
+ P1: 18062 1185 50729 6124 806 64517 51764 50469 43295 1632 58127 61105 4874 65245 2711 57756 50790 15379 46736 48314 32906 23275 32480 15915 38694 26442 53373 33339
+ PI: dead words (all 16 pads reserved): reserve 992 -> 0, reserve 662 -> 0 ; least number of spendable pads of a mixed word: 5 / 6
+ PAD (3072 pads, through pi and scales): rank(nc)=1117  +coef=13  rank(view)=1130
+ UCOORD (all 32768 coordinates of U): rank_U(nc)=1117 (of 1150 rows; 33 identities)  coef mod nc=13  dim_U(view)=1130
+ D1: 108 slice points (34 untwisted); rank on 256 nonzero blocks=108; untwisted on the 24 pad blocks=24; all on pad blocks=24; on K1 (first 108 nonzero blocks)=108 [(b) ok]
+ D: 62 slice points; rank on prefix a<62 = 62
+ SIGMA (992 reserved) (|Sigma*|=1942; K1 = first 108 nonzero blocks): rank(view)=1130  [rank_U=1130: EQUAL]  probes with d_Sigma != d_U: 0 of 14
+ SIGMA' (662 reserved) (|Sigma*|=1623; K1 = first 108 nonzero blocks): rank(view)=1130  [rank_U=1130: EQUAL]  probes with d_Sigma != d_U: 0 of 10 (level-1 probes only)
+ ROW L0 x=116737: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L0 x=41610: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L0 x=7767: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L0 x=40035: d_pad=16 d_nc=16 d_U=16 (K_x)=13
+ ROW L1 x=0: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=1: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=2: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=3: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=38628: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=26838: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=18546: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=3720: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=15285: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+ ROW L1 x=4736: d_pad=7 d_nc=7 d_U=7 (K_x)=13
+seed=103 PADS=3072 q=rnd gamma0=rnd A=29696 start=3072 first_block=3072 pad_blocks=24 zero_blocks=0 mixed_blocks=232 rows(view, 8 lanes)=1164 probes 4+10
+ P0: 76590 29888 98939 201 6361 125312 8351 43704 76963 10616 47739 59699 127589 13152 52261 129831 63703 22336 3184 64248 92887 4788 40476 85741 87227 13704 84736 15851 90994 69700 104394 18912 86230 95764 73808 73606 34097
+ P1: 18062 1185 50729 6124 806 64517 51764 50469 43295 1632 58127 61105 4874 65245 2711 57756 50790 15379 46736 48314 32906 23275 32480 15915 38694 26442 53373 33339
+ PI: dead words (all 16 pads reserved): reserve 992 -> 0, reserve 662 -> 0 ; least number of spendable pads of a mixed word: 5 / 6
+ PAD (3072 pads, through pi and scales): rank(nc)=1117  +coef=13  rank(view)=1130
+ MSG (pads|data, 32768 columns): rank(view)=1131   b-a=1
+ D1: 108 slice points (34 untwisted); rank on 256 nonzero blocks=108; untwisted on the 24 pad blocks=24; all on pad blocks=24; on K1 (first 108 nonzero blocks)=108 [(b) ok]
+ D: 62 slice points; rank on prefix a<62 = 62
+ ROW L0 x=116737: d_pad=16 msg_excess=16 class=H
+ ROW L0 x=41610: d_pad=16 msg_excess=16 class=H
+ ROW L0 x=7767: d_pad=16 msg_excess=16 class=H
+ ROW L0 x=40035: d_pad=16 msg_excess=16 class=H
+ ROW L1 x=0: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=1: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=2: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=3: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=38628: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=26838: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=18546: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=3720: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=15285: d_pad=7 msg_excess=7 class=H
+ ROW L1 x=4736: d_pad=7 msg_excess=7 class=H

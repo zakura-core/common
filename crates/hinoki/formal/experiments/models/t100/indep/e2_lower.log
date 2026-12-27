@@ -1,0 +1,8 @@
+Pr[exactly 5 of Q0 in a fixed octet] = 2^-53.553
+Pr[exactly 6 of Q0 in a fixed octet] = 2^-66.553
+Pr[exactly 7 of Q0 in a fixed octet] = 2^-80.405
+Pr[exactly 8 of Q0 in a fixed octet] = 2^-95.498
+Pr[other 31 in distinct octets >= 32 | 6 in the octet] = 0.91978
+Pr[row unopened and r_1 = 0 | Q0] >= 0.98205
+Pr[A_P] >= 2^-66.699
+Pr[E_2] >= 2 Pr[A_P] (1 - p'_1) - 2^-90 - 2^-99 - 2^-114 >= 2^-65.699

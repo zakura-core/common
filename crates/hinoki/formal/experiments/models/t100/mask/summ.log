@@ -1,0 +1,280 @@
+== bat3072.log: 18 complete runs, 9 transcripts (seeds 101..109)
+   D                                                              {'D: 62 slice points; rank on prefix a<62 = 62': 9}
+   D1 rank all/padblocks(untw)/padblocks/K1                       {'108/24/24/108 (ok) K1=108 blocks': 9}
+   L0 (K_x)                                                       {'13': 36}
+   L0 class                                                       {'H': 36}
+   L0 d_U                                                         {'16': 36}
+   L0 d_nc - d_U                                                  {'0': 36}
+   L0 d_pad gamma0=0                                              {'16': 36}
+   L0 d_pad gamma0=rnd                                            {'16': 36}
+   L0 d_pad(T_0) - d_U                                            {'0': 36}
+   L0 msg_excess - d_pad                                          {'0': 36}
+   L1 (K_x)                                                       {'13': 90}
+   L1 class                                                       {'H': 90}
+   L1 d_U                                                         {'7': 90}
+   L1 d_nc - d_U                                                  {'0': 90}
+   L1 d_pad gamma0=0                                              {'7': 90}
+   L1 d_pad gamma0=rnd                                            {'7': 90}
+   L1 d_pad(T_0) - d_U                                            {'0': 90}
+   L1 msg_excess - d_pad                                          {'0': 90}
+   Theorem F column set: probes d_Sigma != d_U / checked          {'bad': 0, 'checked': 126}
+   Theorem F column set: rank(view) vs rank_U                     {'EQUAL': 9}
+   Theorem F' column set: probes d_Sigma != d_U / checked         {'bad': 0, 'checked': 90}
+   Theorem F' column set: rank(view) vs rank_U                    {'EQUAL': 9}
+   b-a                                                            {'1': 9}
+   coef mod nc                                                    {'13': 9}
+   dead662                                                        {'0': 9}
+   dead992                                                        {'0': 9}
+   dim_U T_0                                                      {'1130': 9}
+   minspend662                                                    {'7': 4, '6': 3, '5': 2}
+   minspend992                                                    {'5': 2, '4': 4, '3': 3}
+   msg rank(view)                                                 {'1131': 9}
+   pad rank(view) gamma0=0                                        {'1130': 9}
+   pad rank(view) gamma0=rnd                                      {'1130': 9}
+   rank_U(nc)                                                     {'1117': 9}
+== bat3072_b.log: 96 complete runs, 48 transcripts (seeds 109..156)
+   D                                                              {'D: 62 slice points; rank on prefix a<62 = 62': 48}
+   D1 rank all/padblocks(untw)/padblocks/K1                       {'108/24/24/108 (ok) K1=108 blocks': 46, '107/24/24/107 (ok) K1=108 blocks': 2}
+   L0 (K_x)                                                       {'13': 144}
+   L0 d_U                                                         {'16': 144}
+   L0 d_nc - d_U                                                  {'0': 144}
+   L0 d_pad gamma0=0                                              {'16': 144}
+   L0 d_pad gamma0=rnd                                            {'16': 144}
+   L0 d_pad(T_0) - d_U                                            {'0': 144}
+   L1 (K_x)                                                       {'13': 288}
+   L1 d_U                                                         {'7': 288}
+   L1 d_nc - d_U                                                  {'0': 288}
+   L1 d_pad gamma0=0                                              {'7': 288}
+   L1 d_pad gamma0=rnd                                            {'7': 288}
+   L1 d_pad(T_0) - d_U                                            {'0': 288}
+   Theorem F column set: probes d_Sigma != d_U / checked          {'bad': 0, 'checked': 432}
+   Theorem F column set: rank(view) vs rank_U                     {'EQUAL': 48}
+   Theorem F' column set: probes d_Sigma != d_U / checked         {'bad': 0, 'checked': 288}
+   Theorem F' column set: rank(view) vs rank_U                    {'EQUAL': 48}
+   coef mod nc                                                    {'13': 48}
+   dead662                                                        {'0': 48}
+   dead992                                                        {'0': 48}
+   dim_U T_0                                                      {'1130': 48}
+   minspend662                                                    {'5': 5, '7': 26, '6': 17}
+   minspend992                                                    {'4': 25, '5': 15, '2': 1, '3': 6, '1': 1}
+   pad rank(view) gamma0=0                                        {'1130': 48}
+   pad rank(view) gamma0=rnd                                      {'1130': 48}
+   rank_U(nc)                                                     {'1117': 48}
+== bat_forced.log: 9 complete runs, 5 transcripts (seeds 201..205)
+   D                                                              {'D: 62 slice points; rank on prefix a<62 = 62': 5}
+   D1 rank all/padblocks(untw)/padblocks/K1                       {'102/24/24/102 (ok) K1=108 blocks': 2, '103/24/24/103 (ok) K1=108 blocks': 1, '101/24/24/101 (ok) K1=108 blocks': 2}
+   L0 (K_x)                                                       {'13': 10}
+   L0 class                                                       {'H': 8}
+   L0 d_U                                                         {'16': 10}
+   L0 d_nc - d_U                                                  {'0': 10}
+   L0 d_pad gamma0=0                                              {'16': 10}
+   L0 d_pad gamma0=rnd                                            {'16': 8}
+   L0 d_pad(T_0) - d_U                                            {'0': 10}
+   L0 msg_excess - d_pad                                          {'0': 8}
+   L1 (K_x)                                                       {'13': 20}
+   L1 class                                                       {'H': 15, 'S': 1}
+   L1 d_U                                                         {'1': 2, '7': 14, '2': 1, '0': 1, '6': 2}
+   L1 d_nc - d_U                                                  {'0': 20}
+   L1 d_pad gamma0=0                                              {'1': 2, '7': 14, '2': 1, '0': 1, '6': 2}
+   L1 d_pad gamma0=rnd                                            {'1': 2, '7': 12, '2': 1, '0': 1}
+   L1 d_pad(T_0) - d_U                                            {'0': 20}
+   L1 msg_excess - d_pad                                          {'0': 16}
+   Theorem F column set: probes d_Sigma != d_U / checked          {'bad': 0, 'checked': 30}
+   Theorem F column set: rank(view) vs rank_U                     {'EQUAL': 5}
+   Theorem F' column set: probes d_Sigma != d_U / checked         {'bad': 0, 'checked': 20}
+   Theorem F' column set: rank(view) vs rank_U                    {'EQUAL': 5}
+   b-a                                                            {'1': 4}
+   coef mod nc                                                    {'13': 5}
+   dead662                                                        {'0': 5}
+   dead992                                                        {'0': 5}
+   dim_U T_0                                                      {'1130': 5}
+   minspend662                                                    {'5': 1, '6': 2, '7': 1, '8': 1}
+   minspend992                                                    {'4': 4, '5': 1}
+   msg rank(view)                                                 {'1131': 4}
+   pad rank(view) gamma0=0                                        {'1130': 5}
+   pad rank(view) gamma0=rnd                                      {'1130': 4}
+   rank_U(nc)                                                     {'1117': 5}
+== bat_forced2.log: 10 complete runs, 4 transcripts (seeds 201..207)
+   D                                                              {'D: 62 slice points; rank on prefix a<62 = 62': 5}
+   D1 rank all/padblocks(untw)/padblocks/K1                       {'101/24/24/101 (ok) K1=108 blocks': 1, '108/24/24/108 (ok) K1=108 blocks': 1, '103/24/24/103 (ok) K1=108 blocks': 1, '107/16/16/107 (ok) K1=108 blocks': 1, '102/16/16/102 (ok) K1=108 blocks': 1}
+   L0 (K_x)                                                       {'13': 10}
+   L0 class                                                       {'H': 10}
+   L0 d_U                                                         {'16': 10}
+   L0 d_nc - d_U                                                  {'0': 10}
+   L0 d_pad gamma0=0                                              {'16': 10}
+   L0 d_pad gamma0=rnd                                            {'16': 10}
+   L0 d_pad(T_0) - d_U                                            {'0': 10}
+   L0 msg_excess - d_pad                                          {'0': 10}
+   L1 (K_x)                                                       {'13': 24}
+   L1 class                                                       {'H': 20, 'S': 4}
+   L1 d_U                                                         {'6': 2, '7': 16, '2': 1, '0': 4, '1': 1}
+   L1 d_nc - d_U                                                  {'0': 24}
+   L1 d_pad gamma0=0                                              {'6': 2, '7': 16, '2': 1, '0': 4, '1': 1}
+   L1 d_pad gamma0=rnd                                            {'6': 2, '7': 16, '2': 1, '0': 4, '1': 1}
+   L1 d_pad(T_0) - d_U                                            {'0': 24}
+   L1 msg_excess - d_pad                                          {'0': 24}
+   Theorem F column set: probes d_Sigma != d_U / checked          {'bad': 0, 'checked': 34}
+   Theorem F column set: rank(view) vs rank_U                     {'EQUAL': 5}
+   Theorem F' column set: probes d_Sigma != d_U / checked         {'bad': 0, 'checked': 24}
+   Theorem F' column set: rank(view) vs rank_U                    {'EQUAL': 5}
+   b-a                                                            {'1': 5}
+   coef mod nc                                                    {'13': 5}
+   dead662                                                        {'0': 5}
+   dead992                                                        {'0': 5}
+   dim_U T_0                                                      {'1130': 3, '1126': 2}
+   minspend662                                                    {'8': 1, '7': 1, '6': 1, '4': 1, '3': 1}
+   minspend992                                                    {'5': 3, '2': 2}
+   msg rank(view)                                                 {'1131': 3, '1127': 2}
+   pad rank(view) gamma0=0                                        {'1130': 3, '1126': 2}
+   pad rank(view) gamma0=rnd                                      {'1130': 3, '1126': 2}
+   rank_U(nc)                                                     {'1117': 3, '1113': 2}
+== bat3072split.log: 8 complete runs, 4 transcripts (seeds 601..607)
+   D                                                              {'D: 62 slice points; rank on prefix a<62 = 62': 4}
+   D1 rank all/padblocks(untw)/padblocks/K1                       {'108/24/24/108 (ok) K1=108 blocks': 2, '107/24/24/107 (ok) K1=108 blocks': 1, '102/24/24/102 (ok) K1=108 blocks': 1}
+   L0 (K_x)                                                       {'13': 11}
+   L0 class                                                       {'H': 11}
+   L0 d_U                                                         {'16': 11}
+   L0 d_nc - d_U                                                  {'0': 11}
+   L0 d_pad gamma0=0                                              {'16': 11}
+   L0 d_pad gamma0=rnd                                            {'16': 11}
+   L0 d_pad(T_0) - d_U                                            {'0': 11}
+   L0 msg_excess - d_pad                                          {'0': 11}
+   L1 (K_x)                                                       {'13': 22}
+   L1 class                                                       {'H': 22}
+   L1 d_U                                                         {'7': 21, '1': 1}
+   L1 d_nc - d_U                                                  {'0': 22}
+   L1 d_pad gamma0=0                                              {'7': 21, '1': 1}
+   L1 d_pad gamma0=rnd                                            {'7': 21, '1': 1}
+   L1 d_pad(T_0) - d_U                                            {'0': 22}
+   L1 msg_excess - d_pad                                          {'0': 22}
+   Theorem F column set: probes d_Sigma != d_U / checked          {'bad': 0, 'checked': 33}
+   Theorem F column set: rank(view) vs rank_U                     {'EQUAL': 4}
+   Theorem F' column set: probes d_Sigma != d_U / checked         {'bad': 0, 'checked': 22}
+   Theorem F' column set: rank(view) vs rank_U                    {'EQUAL': 4}
+   b-a                                                            {'1': 4}
+   coef mod nc                                                    {'13': 4}
+   dead662                                                        {'0': 4}
+   dead992                                                        {'0': 4}
+   dim_U T_0                                                      {'1130': 4}
+   minspend662                                                    {'16': 4}
+   minspend992                                                    {'16': 4}
+   msg rank(view)                                                 {'1131': 4}
+   pad rank(view) gamma0=0                                        {'1130': 4}
+   pad rank(view) gamma0=rnd                                      {'1130': 4}
+   rank_U(nc)                                                     {'1117': 4}
+== bat2560.log: 8 complete runs, 4 transcripts (seeds 301..304)
+   D                                                              {'D: 62 slice points; rank on prefix a<62 = 62': 4}
+   D1 rank all/padblocks(untw)/padblocks/K1                       {'108/20/20/108 (ok) K1=108 blocks': 4}
+   L0 (K_x)                                                       {'13': 12}
+   L0 class                                                       {'H': 12}
+   L0 d_U                                                         {'16': 12}
+   L0 d_nc - d_U                                                  {'0': 12}
+   L0 d_pad gamma0=0                                              {'16': 12}
+   L0 d_pad gamma0=rnd                                            {'16': 12}
+   L0 d_pad(T_0) - d_U                                            {'0': 12}
+   L0 msg_excess - d_pad                                          {'0': 12}
+   L1 (K_x)                                                       {'13': 24}
+   L1 class                                                       {'H': 24}
+   L1 d_U                                                         {'7': 24}
+   L1 d_nc - d_U                                                  {'0': 24}
+   L1 d_pad gamma0=0                                              {'7': 24}
+   L1 d_pad gamma0=rnd                                            {'7': 24}
+   L1 d_pad(T_0) - d_U                                            {'0': 24}
+   L1 msg_excess - d_pad                                          {'0': 24}
+   Theorem F column set: probes d_Sigma != d_U / checked          {'bad': 0, 'checked': 36}
+   Theorem F column set: rank(view) vs rank_U                     {'EQUAL': 4}
+   Theorem F' column set: probes d_Sigma != d_U / checked         {'bad': 0, 'checked': 24}
+   Theorem F' column set: rank(view) vs rank_U                    {'EQUAL': 4}
+   b-a                                                            {'1': 4}
+   coef mod nc                                                    {'13': 4}
+   dead662                                                        {'0': 4}
+   dead992                                                        {'0': 4}
+   dim_U T_0                                                      {'1130': 4}
+   minspend662                                                    {'6': 2, '5': 2}
+   minspend992                                                    {'3': 2, '4': 2}
+   msg rank(view)                                                 {'1131': 4}
+   pad rank(view) gamma0=0                                        {'1130': 4}
+   pad rank(view) gamma0=rnd                                      {'1130': 4}
+   rank_U(nc)                                                     {'1117': 4}
+== bat4096.log: 8 complete runs, 4 transcripts (seeds 401..404)
+   D                                                              {'D: 62 slice points; rank on prefix a<62 = 62': 4}
+   D1 rank all/padblocks(untw)/padblocks/K1                       {'108/32/32/108 (ok) K1=112 blocks': 4}
+   L0 (K_x)                                                       {'13': 12}
+   L0 class                                                       {'H': 12}
+   L0 d_U                                                         {'16': 12}
+   L0 d_nc - d_U                                                  {'0': 12}
+   L0 d_pad gamma0=0                                              {'16': 12}
+   L0 d_pad gamma0=rnd                                            {'16': 12}
+   L0 d_pad(T_0) - d_U                                            {'0': 12}
+   L0 msg_excess - d_pad                                          {'0': 12}
+   L1 (K_x)                                                       {'13': 24}
+   L1 class                                                       {'H': 24}
+   L1 d_U                                                         {'7': 24}
+   L1 d_nc - d_U                                                  {'0': 24}
+   L1 d_pad gamma0=0                                              {'7': 24}
+   L1 d_pad gamma0=rnd                                            {'7': 24}
+   L1 d_pad(T_0) - d_U                                            {'0': 24}
+   L1 msg_excess - d_pad                                          {'0': 24}
+   Theorem F column set: probes d_Sigma != d_U / checked          {'bad': 0, 'checked': 36}
+   Theorem F column set: rank(view) vs rank_U                     {'EQUAL': 4}
+   Theorem F' column set: probes d_Sigma != d_U / checked         {'bad': 0, 'checked': 24}
+   Theorem F' column set: rank(view) vs rank_U                    {'EQUAL': 4}
+   b-a                                                            {'1': 4}
+   coef mod nc                                                    {'13': 4}
+   dead662                                                        {'0': 4}
+   dead992                                                        {'0': 4}
+   dim_U T_0                                                      {'1130': 4}
+   minspend662                                                    {'8': 2, '7': 2}
+   minspend992                                                    {'6': 2, '4': 1, '7': 1}
+   msg rank(view)                                                 {'1131': 4}
+   pad rank(view) gamma0=0                                        {'1130': 4}
+   pad rank(view) gamma0=rnd                                      {'1130': 4}
+   rank_U(nc)                                                     {'1117': 4}
+== bat3072_other.log: 4 complete runs, 2 transcripts (seeds 501..511)
+   D                                                              {'D: 62 slice points; rank on prefix a<62 = 62': 2}
+   D1 rank all/padblocks(untw)/padblocks/K1                       {'108/24/24/108 (ok) K1=108 blocks': 2}
+   L0 (K_x)                                                       {'13': 6}
+   L0 class                                                       {'H': 6}
+   L0 d_U                                                         {'16': 6}
+   L0 d_nc - d_U                                                  {'0': 6}
+   L0 d_pad gamma0=0                                              {'16': 6}
+   L0 d_pad gamma0=rnd                                            {'16': 6}
+   L0 d_pad(T_0) - d_U                                            {'0': 6}
+   L0 msg_excess - d_pad                                          {'0': 6}
+   L1 (K_x)                                                       {'13': 12}
+   L1 class                                                       {'H': 12}
+   L1 d_U                                                         {'7': 12}
+   L1 d_nc - d_U                                                  {'0': 12}
+   L1 d_pad gamma0=0                                              {'7': 12}
+   L1 d_pad gamma0=rnd                                            {'7': 12}
+   L1 d_pad(T_0) - d_U                                            {'0': 12}
+   L1 msg_excess - d_pad                                          {'0': 12}
+   Theorem F column set: probes d_Sigma != d_U / checked          {'bad': 0, 'checked': 18}
+   Theorem F column set: rank(view) vs rank_U                     {'EQUAL': 2}
+   Theorem F' column set: probes d_Sigma != d_U / checked         {'bad': 0, 'checked': 12}
+   Theorem F' column set: rank(view) vs rank_U                    {'EQUAL': 2}
+   b-a                                                            {'1': 2}
+   coef mod nc                                                    {'13': 2}
+   dead662                                                        {'0': 2}
+   dead992                                                        {'0': 2}
+   dim_U T_0                                                      {'1130': 1, '1125': 1}
+   minspend662                                                    {'6': 1, '7': 1}
+   minspend992                                                    {'4': 2}
+   msg rank(view)                                                 {'1131': 1, '1126': 1}
+   pad rank(view) gamma0=0                                        {'1130': 1, '1125': 1}
+   pad rank(view) gamma0=rnd                                      {'1130': 1, '1125': 1}
+   rank_U(nc)                                                     {'1117': 1, '1112': 1}
+mc2048.log P=2048 reserve F  trials 400000: trials with >=1 dead word 6835 (exact E[dead words] x trials = 6933.93); words with k spendable pads, observed vs exact expectation: k=0: 6895 vs 6933.9 (z=-0.5) k=1: 118271 vs 118099.9 (z=+0.5) k=2: 943473 vs 942889.4 (z=+0.6) k=3: 4681307 vs 4684011.7 (z=-1.2) k=4: 16204240 vs 16205113.4 (z=-0.2)
+mc2048.log P=2048 reserve F' trials 400000: trials with >=1 dead word 13 (exact E[dead words] x trials = 10.73); words with k spendable pads, observed vs exact expectation: k=0: 13 vs 10.7 (z=+0.7) k=1: 370 vs 359.4 (z=+0.6) k=2: 5685 vs 5643.0 (z=+0.6) k=3: 55166 vs 55134.5 (z=+0.1) k=4: 376186 vs 375154.0 (z=+1.7)
+mc2560.log P=2560 reserve F  trials 1000000: trials with >=1 dead word 493 (exact E[dead words] x trials = 487.93); words with k spendable pads, observed vs exact expectation: k=0: 493 vs 487.9 (z=+0.2) k=1: 12388 vs 12339.9 (z=+0.4) k=2: 146180 vs 146286.9 (z=-0.3) k=3: 1081074 vs 1079058.7 (z=+1.9) k=4: 5545174 vs 5543211.3 (z=+0.8)
+mc2560.log P=2560 reserve F' trials 1000000: trials with >=1 dead word 1 (exact E[dead words] x trials = 0.75); words with k spendable pads, observed vs exact expectation: k=0: 1 vs 0.8 (z=+0.3) k=1: 30 vs 34.6 (z=-0.8) k=2: 774 vs 744.7 (z=+1.1) k=3: 9848 vs 9963.3 (z=-1.2) k=4: 93363 vs 92837.2 (z=+1.7)
+mc2560_match.log P=2560 reserve F  trials 40000: trials with >=1 dead word 22 (exact E[dead words] x trials = 19.52); words with k spendable pads, observed vs exact expectation: k=0: 22 vs 19.5 (z=+0.6) k=1: 520 vs 493.6 (z=+1.2) k=2: 5794 vs 5851.5 (z=-0.8) k=3: 43073 vs 43162.3 (z=-0.4) k=4: 221984 vs 221728.5 (z=+0.5)  | deficiency histogram (0..7+): 39978 22 0 0 0 0 0 0   deficiency>0 without dead word: 0
+mc2560_match.log P=2560 reserve F' trials 40000: trials with >=1 dead word 0 (exact E[dead words] x trials = 0.03); words with k spendable pads, observed vs exact expectation: k=0: 0 vs 0.0 (z=-0.2) k=1: 2 vs 1.4 (z=+0.5) k=2: 26 vs 29.8 (z=-0.7) k=3: 363 vs 398.5 (z=-1.8) k=4: 3805 vs 3713.5 (z=+1.5)  | deficiency histogram (0..7+): 40000 0 0 0 0 0 0 0   deficiency>0 without dead word: 0
+mc3072.log P=3072 reserve F  trials 3000000: trials with >=1 dead word 61 (exact E[dead words] x trials = 77.83); words with k spendable pads, observed vs exact expectation: k=0: 61 vs 77.8 (z=-1.9) k=1: 2604 vs 2611.1 (z=-0.1) k=2: 41306 vs 41061.8 (z=+1.2) k=3: 402102 vs 401785.9 (z=+0.5) k=4: 2739706 vs 2737968.1 (z=+1.1)
+mc3072.log P=3072 reserve F' trials 3000000: trials with >=1 dead word 0 (exact E[dead words] x trials = 0.12); words with k spendable pads, observed vs exact expectation: k=0: 0 vs 0.1 (z=-0.3) k=1: 10 vs 7.0 (z=+1.1) k=2: 211 vs 191.5 (z=+1.4) k=3: 3173 vs 3253.6 (z=-1.4) k=4: 38519 vs 38494.9 (z=+0.1)
+mc3072_match.log P=3072 reserve F  trials 40000: trials with >=1 dead word 0 (exact E[dead words] x trials = 1.04); words with k spendable pads, observed vs exact expectation: k=0: 0 vs 1.0 (z=-1.0) k=1: 32 vs 34.8 (z=-0.5) k=2: 533 vs 547.5 (z=-0.6) k=3: 5276 vs 5357.1 (z=-1.1) k=4: 36607 vs 36506.2 (z=+0.5)  | deficiency histogram (0..7+): 40000 0 0 0 0 0 0 0   deficiency>0 without dead word: 0
+mc3072_match.log P=3072 reserve F' trials 40000: trials with >=1 dead word 0 (exact E[dead words] x trials = 0.00); words with k spendable pads, observed vs exact expectation: k=0: 0 vs 0.0 (z=-0.0) k=1: 0 vs 0.1 (z=-0.3) k=2: 1 vs 2.6 (z=-1.0) k=3: 45 vs 43.4 (z=+0.2) k=4: 486 vs 513.3 (z=-1.2)  | deficiency histogram (0..7+): 40000 0 0 0 0 0 0 0   deficiency>0 without dead word: 0
+mc4096.log P=4096 reserve F  trials 1000000: trials with >=1 dead word 0 (exact E[dead words] x trials = 0.25); words with k spendable pads, observed vs exact expectation: k=0: 0 vs 0.3 (z=-0.5) k=1: 12 vs 12.6 (z=-0.2) k=2: 297 vs 295.0 (z=+0.1) k=3: 4379 vs 4307.1 (z=+1.1) k=4: 43501 vs 43800.7 (z=-1.4)
+mc4096.log P=4096 reserve F' trials 1000000: trials with >=1 dead word 0 (exact E[dead words] x trials = 0.00); words with k spendable pads, observed vs exact expectation: k=0: 0 vs 0.0 (z=-0.0) k=1: 0 vs 0.0 (z=-0.2) k=2: 0 vs 1.3 (z=-1.1) k=3: 34 vs 30.4 (z=+0.7) k=4: 512 vs 511.9 (z=+0.0)
+mc4096_match.log P=4096 reserve F  trials 20000: trials with >=1 dead word 0 (exact E[dead words] x trials = 0.01); words with k spendable pads, observed vs exact expectation: k=0: 0 vs 0.0 (z=-0.1) k=1: 0 vs 0.3 (z=-0.5) k=2: 5 vs 5.9 (z=-0.4) k=3: 93 vs 86.1 (z=+0.7) k=4: 906 vs 876.0 (z=+1.0)  | deficiency histogram (0..7+): 20000 0 0 0 0 0 0 0   deficiency>0 without dead word: 0
+mc4096_match.log P=4096 reserve F' trials 20000: trials with >=1 dead word 0 (exact E[dead words] x trials = 0.00); words with k spendable pads, observed vs exact expectation: k=0: 0 vs 0.0 (z=-0.0) k=1: 0 vs 0.0 (z=-0.0) k=2: 0 vs 0.0 (z=-0.2) k=3: 0 vs 0.6 (z=-0.8) k=4: 14 vs 10.2 (z=+1.2)  | deficiency histogram (0..7+): 20000 0 0 0 0 0 0 0   deficiency>0 without dead word: 0

@@ -1,0 +1,16 @@
+### -seed 24 -p0 8-15
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1112 coef=13 dimT0=1125 +x1=7 +x0=0 total=1132
+### -seed 35 -p0 32-38,40-46 -p1 4,5 -x1 6
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+### -seed 35 -p0 32-38,40-46 -p1 4,5 -x1 6 -X 34 9 -X 20 7 -X 8 15
+ SCHECK SIGMA cols=1808 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+### -seed 35 -p0 32-38,40-46 -p1 4,5 -x1 6 -X 34 9 -X 20 7 -X 8 15 -nocol
+ SCHECK SIGMA cols=1616 (n=37 y=14 mask=0x117): nc=1110 coef=13 dimT0=1123 +x1=0 +x0=0 total=1123
+### -seed 29 -p0 17-23 -p1 3 -x1 2
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+### -seed 29 -p0 17-23 -p1 3 -x1 2 -X 17 5 -X 36 6
+ SCHECK SIGMA cols=1745 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=0 +x0=0 total=1126
+### -seed 61 -p0 8-13 -x1 1
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=1 +x0=0 total=1127
+### -seed 61 -p0 8-13 -x1 1 -X 8 3 -X 15 14 -X 36 10
+ SCHECK SIGMA cols=1808 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=1 +x0=0 total=1127

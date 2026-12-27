@@ -1,0 +1,21 @@
+pd_k (log2), k=1..8: -15.15 -31.29 -48.02 -65.17 -82.64 -100.37 -118.33 -136.48
+q_t  (log2), t=1..7: -30.40 -45.79 -61.93 -78.56 -95.55 -112.82 -130.32
+rho0 (dead word without candidate pad) = 2^-30.09 ; rho1 (one candidate lane, it fails) = 2^-37.76 ; rho2 (two candidate lanes fail) = 2^-35.01 ; rho = 2^-30.04
+p''_1 = 2^-28.90   (pd_{r+1} 2^-31.29 ; sum_t pd_{r-t} q_t 2^-30.40 ; pd_{r-1} rho 2^-30.04)   old p'_1 = 2^-15.15
+p''_2 = 2^-43.82   (pd_{r+1} 2^-48.02 ; sum_t pd_{r-t} q_t 2^-44.66 ; pd_{r-1} rho 2^-45.18)   old p'_2 = 2^-31.29
+p''_3 = 2^-59.40   (pd_{r+1} 2^-65.17 ; sum_t pd_{r-t} q_t 2^-59.87 ; pd_{r-1} rho 2^-61.33)   old p'_3 = 2^-48.02
+p''_4 = 2^-75.37   (pd_{r+1} 2^-82.64 ; sum_t pd_{r-t} q_t 2^-75.62 ; pd_{r-1} rho 2^-78.06)   old p'_4 = 2^-65.17
+p''_5 = 2^-91.62   (pd_{r+1} 2^-100.37 ; sum_t pd_{r-t} q_t 2^-91.75 ; pd_{r-1} rho 2^-95.21)   old p'_5 = 2^-82.64
+p''_6 = 2^-108.12   (pd_{r+1} 2^-118.33 ; sum_t pd_{r-t} q_t 2^-108.18 ; pd_{r-1} rho 2^-112.68)   old p'_6 = 2^-100.37
+Pr[n_max>=j] (log2), j=1..7: -7.79 -17.81 -28.68 -40.26 -52.51 -65.39 -78.72
+Pr[E_Sh] (a whole shell [8,16), [16,32) or [32,64) of level-0 positions opened) = 2^-95.50
+old fixed reserve p'   criterion d>=1: alias line 2^-80.38 ; exceptional positions 2^-58.12 ; E_Sh fallback 2^-inf ; challenges 2^-90.51 ; TOTAL 2^-58.12 ; if E_GP' were replaced by its rho=0 part (NOT proved) 2^-78.70
+old fixed reserve p'   criterion d>=2: alias line 2^-65.10 ; exceptional positions 2^-42.97 ; E_Sh fallback 2^-inf ; challenges 2^-90.51 ; TOTAL 2^-42.97 ; if E_GP' were replaced by its rho=0 part (NOT proved) 2^-63.51
+adaptive reserve p''   criterion d>=1: alias line 2^-93.94 ; exceptional positions 2^-71.87 ; E_Sh fallback 2^-110.64 ; challenges 2^-90.51 ; TOTAL 2^-71.87 ; if E_GP' were replaced by its rho=0 part (NOT proved) 2^-90.16
+      alias terms: p_7 2^-118.33 ; j=1: 2^-115.91 j=2: 2^-109.44 j=3: 2^-104.05 j=4: 2^-99.66 j=5: 2^-96.33 j=6: 2^-94.29
+adaptive reserve p''   criterion d>=2: alias line 2^-65.39 ; exceptional positions 2^-42.97 ; E_Sh fallback 2^-110.64 ; challenges 2^-90.51 ; TOTAL 2^-42.97 ; if E_GP' were replaced by its rho=0 part (NOT proved) 2^-63.60
+      alias terms: p_6 2^-108.12 ; j=1: 2^-99.41 j=2: 2^-93.18 j=3: 2^-88.08 j=4: 2^-84.08 j=5: 2^-81.41 ; Pr[n_max>=6] 2^-65.39
+lower bound, criterion d>=2: Pr[row 0 or row 1 of the level-1 tree is unopened and has >= 6 opened positions in its octet] >= 2^-65.55 ; with exactly 6: 2^-65.55
+   same with >= 5 (rows with d <= 2): 2^-52.55 ; >= 4 (d <= 3): 2^-40.28
+level 0, criterion d>=1: needs t>=15, matching 2^-127.44 ; total with K0 2^-111.1, E_D 2^-99.9, Theorem R 2^-99.4: 2^-98.63
+level 0, criterion d>=2: needs t>=14, matching 2^-117.78 ; total with K0 2^-111.1, E_D 2^-99.9, Theorem R 2^-99.4: 2^-98.63

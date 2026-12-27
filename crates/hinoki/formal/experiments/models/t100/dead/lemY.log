@@ -1,0 +1,17 @@
+uniform                            Bad0=[]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+uniform                            Bad0=[]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+0..15 + random                     Bad0=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+0..7 + random                      Bad0=[0, 1, 2, 3, 4, 5, 6, 7]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+8..15 + random                     Bad0=[]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+4..7 + random                      Bad0=[]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+low mix                            Bad0=[0, 1, 2, 3]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+0..36                              Bad0=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+27..63                             Bad0=[]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+32..63 + random                    Bad0=[]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+16..31 + random                    Bad0=[]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+30 of [0,64) + 7 random            Bad0=[0, 2]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+30 of [0,64) + 7 random            Bad0=[]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+30 of [0,64) + 7 random            Bad0=[0, 1]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+30 of [0,64) + 7 random            Bad0=[]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+30 of [0,64) + 7 random            Bad0=[0, 1]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0
+30 of [0,64) + 7 random            Bad0=[]  violations of 'Bad0 subset of {a0: shell(a0) in Q0}': 0

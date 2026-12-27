@@ -51,6 +51,46 @@ probability of A5, and the remaining terms are hash terms. Section 7 evaluates
 them for the Recovery parameters, using ranks that were computed on sampled
 transcripts and are not proved.
 
+**A sharper, two-tier target was examined and is not met.** The target: a
+bad event over the honest prover's randomness and the challenges, of
+probability at most $2^{-100}$, outside which every unopened row that is not
+view-computable keeps at least two free field elements ($`d_x \ge 2`$), so
+that the hash terms are those of 32-byte salts. The findings, all **PAPER**
+and for the Recovery stand-in in an ideal-hash model (§4.6, §5.6,
+[target100](../formal/notes/target100.md)):
+
+- The bad event has true probability at least $2^{-65.70}$ for the present
+  protocol, at each pad size examined (2,048, 2,560, 3,072 and 4,096
+  words, in the layouts of §5.6 with $2^{15}$ message words). Two rows of
+  the second tree coincide with two octets of the first tree's evaluation
+  domain; if exactly 6 of the 37 opened positions fall in such an octet and
+  the row is not opened, the row keeps at most one free field element for
+  every pad selection and every pad count, and exactly one outside small
+  events. No proof can remove this, and no pad count in these layouts
+  changes it. It needs a change of protocol or of the target. For $2^{16}$
+  message words neither the lower nor the upper bound was derived.
+- The best proved upper bound for the bad event is $2^{-51.04}$
+  (adversarially reviewed), or $2^{-59.88}$ with a repaired argument that
+  has had a second reader but no adversarial review. Both are set by a
+  positional event of the second tree on which the proof knows nothing
+  about the rows; no row has been seen to lose a free element there, but
+  that is not proved, and a part of it of probability $2^{-64.10}$ is
+  outside the reach of the method.
+- Raising the pad region from 2,048 to about 3,000 words does not move
+  either number. It moves only terms that do not bind. With the stand-in's
+  30,100 data words, 3,072 pads do not fit in $2^{15}$ message words and the
+  code would move to $2^{16}$, for which nothing is proved.
+- For the first tree alone the first-tier bound holds on paper: some
+  unopened level-0 row has $`d_x \le 1`$ with probability at most
+  $2^{-114.13}$ (one adversarial review; inherits earlier results that
+  were read, not re-proved). This suggests a variant that keeps salts on
+  the second tree only. That is a reading of the level-0 bound, not a
+  result about a protocol: the variant is not specified, and its theorem is
+  not written (§8.2).
+- The second tier is a conditional theorem (Theorem 2T, §4.6): it needs A4,
+  and it reaches the level of salts only for a leaf hash that includes the
+  row position, which the crate does not implement.
+
 **What removing the salts changes.** Salts make leaf hiding independent of the
 row contents. Without them leaf hiding depends on the conditional distribution
 of every unopened row given everything else the verifier sees. So removing the
@@ -152,38 +192,72 @@ are missing from that sentence.
    selection, against a structured code.
 
 **What is known now.** First what is still missing, then what is proved.
+All numbers are for the Recovery stand-in of §2.1 and on paper. Since the
+last round the question has been sharpened to a two-tier target: a bad event
+of probability at most $2^{-100}$, and outside it at least two free field
+elements in every unopened row that is not class S. Class H with
+$`d_x = 1`$ is safe in the sense of the table above but gives a hash term of
+$2^{-128}$ per query for that row; with $`d_x \ge 2`$ everywhere the hash
+terms equal those of 32-byte salts (§4.6, §7).
 
 Not proved:
 
+- **The two-tier target. It is false as stated for the present protocol.**
+  The event "some unopened row is not class S and has $`d_x \le 1`$" has
+  probability at least $2^{-65.70}$ at each pad size examined, in the
+  layouts of §5.6 with $2^{15}$ message words
+  (Proposition FL, §5.6). The cause is positional: level-1 rows 0 and 1
+  have the same evaluation vectors as level-0 octets 0 and 1, so every
+  opened level-0 position in such an octet fixes one more combination of
+  the lanes of that row. The pad selection cannot give the row more than
+  $7 - n$ free elements when $n$ positions of its octet are opened.
+- **A proof that the bad event is at least that rare.** The best proved
+  upper bound is $2^{-51.04}$ (Theorem GP7, adversarially reviewed) or
+  $2^{-59.88}$ (Theorem GP6$'$: the reviewer's repair of a theorem whose
+  exhaustive input turned out false; re-derived by one further reader, no
+  adversarial review). Both are set by a position event of the level-1
+  tree on which nothing is proved about the rows. A general-position
+  statement for three or more level-0 octets against the opened level-1
+  rows is still **OPEN**; with it the proved bound would be about
+  $2^{-63.5}$, close to the floor and far from $2^{-100}$.
+- **Any benefit of a larger pad region for that target.** With 2,560, 3,072
+  or 4,096 pad words the bounds for the bad event are the same to the
+  printed digits. For 3,072 and 4,096 they hold only for a layout with
+  $2^{15}$ message words and a data size just below $2^{15}$ minus the pad
+  count; the stand-in's 30,100 data words do not fit, the code would switch
+  to $2^{16}$ message words, and nothing is proved there.
 - A5 as a whole. There is no bound for the pair clause, and nothing for
   any profile other than the Recovery stand-in or for small data. For the
-  second tree (level 1) there is now a bound on class B, $2^{-58.1}$, which
-  is not at a cryptographic level.
-- The independence that every probability below rests on. The bounds of
-  §5.6 treat the challenges as uniform field elements that are independent
-  of each other and of the opened positions; the level-1 bound also treats
-  the two sets of opened positions as uniform and independent of each
-  other, and the pad selection as independent of both. The idealised model
-  $`D_{\mathrm{int}}`$ of §2.4 is meant to provide this, but the argument
-  that it does is only sketched. The independence is assumed. The rank
-  statements are proved per fixed position set, so without it there is no
-  probability bound at all.
-- A general-position statement for the level-1 tree: that the evaluation
-  vectors of three or more opened level-0 octets are independent of those
-  of the opened level-1 rows outside a small explicit set of positions. It
-  is proved for one and two octets. In its place the level-1 bound uses a
-  weak count over random positions, and that count, not any observed
-  effect, sets the size of $2^{-58.1}$.
+  class-B clause alone the bound for both trees is now $2^{-66.18}$
+  (reviewed) or $2^{-75.02}$ (second reader), which is not at a
+  cryptographic level.
+- A4, and with it both tiers of the two-tier theorem.
+- A leaf hash that includes the row position. Without it the second tier
+  needs pair rank at least 2 for all pairs of hidden rows of a tree, for
+  which there is no bound of any kind. The crate's leaf hash is
+  position-free.
+- That the idealisation holds. The independence that every probability
+  below rests on is now derived, for the honest prover of one proof, in an
+  ideal-hash model (BLAKE2s and its expander as random functions;
+  Proposition IND, §4.6). It is a model statement, not a statement about
+  BLAKE2s, and it uses one fact about the layers before the opening that
+  was not re-read in this round (§2.1).
 - That the models agree with the prover. The row formulas were read from
   the source for several separately written models that agree with each
   other; none of them was compared with a running prover.
 - Nothing in these arguments is machine-checked beyond the abstract tools
-  of §5.6. The older parts of the level-0 argument have had one audit, not
-  a second adversarial review; the level-1 argument was written in three
-  proof notes and a numeric lab, its proofs were re-derived by one
-  adversarial reviewer (who did not repeat the lab's 652 runs), and the
-  step that combines them has had a final audit by one further reader but
-  no adversarial review of its own.
+  of §5.6 and the leaf-hiding hop of §4. The results of the last round were
+  written in five separate notes and examined by one adversarial reviewer,
+  who recomputed the exhaustive inputs and the composed numbers with
+  separate code (not the rank models, and not one 17-case check behind the
+  adaptive reserve), found one false finite statement and repaired the
+  theorem that used it; a consolidating reader re-derived the repair and
+  recomputed it; a final audit re-read the main arguments, recomputed the
+  bounds once more and re-ran that 17-case check and a few rank runs
+  (§5.6). The repaired theorem still has no adversarial review.
+  The results they build on (the fold-through theorems, the positional
+  theorem of the level-1 tree, the matching bounds, the degree counts of
+  the challenge events) were read, not re-proved, in that review.
 
 Proved or measured:
 
@@ -191,48 +265,47 @@ Proved or measured:
 - No honestly generated transcript examined so far contains a class-B row:
   769 real openings (§5.4) and 50 further instances of the Recovery stand-in
   in round 3 (§5.7).
-- The scales of the mixer are dealt with by proof: outside an event of
-  probability $2^{-99.4}$ it is enough to look at ranks with the scales as
-  indeterminates (Theorem R, §5.2; counting core machine-checked).
-- For the first tree (level 0, 2/3 of the leaves, 37 of the 65 salts) of the
-  Recovery stand-in, round 3 proved
-  $`\Pr[\text{some unopened level-0 row is class B}] \le 2^{-12.65}`$ (§5.6).
-  That number was weak because 13 view rows could not be shown independent
-  of the rest and were charged in full against every row. The missing rank
-  statement, called (K0), is now proved on paper for every position set
-  outside an event in the challenges, the zero set of polynomials of bounded
-  degree, of probability below
-  $2^{-111.1}$ (Theorem K0, §5.6; two independent proofs, one adversarial
-  review, under the independence assumption above). (K0) is not true for
-  all challenges: it fails on explicit challenge values of total probability
-  above $2^{-123.92}$. With it the same argument gives
-  $`\Pr[\text{some unopened level-0 row is class B}] \le 2^{-98.6}`$,
-  subject to the points under "Not proved". Almost all of
-  $2^{-98.6}$ comes from two older terms of the argument, not from (K0).
-- For the second tree (level 1) of the Recovery stand-in,
-  $`\Pr[\text{some unopened level-1 row is class B}] \le 2^{-58.1}`$
-  (Theorem L1, §5.6), on paper, under the same assumptions and the
-  additional one that the opened positions are uniform. Three things were
-  proved for it. First, the number of free dimensions of an unopened
-  level-1 row is, outside a challenge event, a function of the opened
-  positions alone, and outside an explicit set of position sets it is 7
-  except for rows below 16 whose shell is otherwise opened, where it drops
-  by at most the number of opened level-0 positions in the matching octets.
-  Second, the proof's coordinate set can do with 662 reserved pads instead
-  of 992, which lowers the probability of one "dead word" from $2^{-5.83}$
-  to $2^{-15.14}$. Third, the explicit set of position sets has probability
-  at most $2^{-42.97}$. The bound is the product of the last two numbers.
-  Both are artefacts of the proof: no dead word has been seen to cost rank,
-  and the position event is bounded by the weak count mentioned above.
-  With no assumption on the law of the positions the same argument gives
-  $2^{-15.1}$.
+- The independence of the pad selection, the scales, the 135 field
+  challenges and the two position sets, for the honest prover of one proof
+  in the ideal-hash model, up to a statistical distance of at most
+  $2^{-217}$ if the layers before the opening make at most $2^{20}$
+  transcript squeezes (Proposition IND, §4.6). Earlier rounds assumed it.
+- A two-tier form of the main theorem (Theorem 2T, §4.6): outside the bad
+  event, and with a position-bound leaf hash, the leaf-hiding term is
+  $2^{-256}$ per hash query, conditional on A4. The pre-query term of the
+  Fiat–Shamir hop is $2^{-256}$ per query with no rank hypothesis
+  (Lemma K).
+- For the first tree (level 0, 2/3 of the leaves, 37 of the 65 salts):
+  $`\Pr[\text{some unopened level-0 row has } d_x \le 1] \le 2^{-114.13}`$
+  (Theorem L0+, §5.6), for every position set, at the actual mixer scales,
+  with no union over rows in any leading term. This replaces the earlier
+  $2^{-98.6}$ for class B (and $2^{-12.65}$ before Theorem K0) and no longer
+  uses Theorem R or (K0) for this tree. Outside a challenge event, every
+  unopened level-0 row keeps at least 15 free elements (12 on a further
+  challenge event for that row) minus the losses that the bound counts. At
+  2,048 pads the bound uses the inherited bound for that further event
+  ($`E_D`$, $2^{-99.97}$); from 2,560 pads on it does not.
+- For the second tree (level 1): the free dimension of an unopened row is,
+  outside a challenge event, a function of the opened positions alone, and
+  outside an explicit position event it is 0 (class S) or at least
+  $7 - n(x)$ (Theorem P1). The position event now has probability at most
+  $2^{-51.04}$ (Theorem GP7) or $2^{-59.92}$ (Theorem GP6$'$) instead of
+  $2^{-42.97}$. For class B this gives $2^{-66.18}$, resp. $2^{-75.02}$, in
+  place of $2^{-58.1}$; with a reserve of pads that adapts to the pad
+  selection, $2^{-79.94}$, resp. $2^{-88.39}$ (2,048 pads only).
+- The mixer scales are still dealt with by Theorem R (§5.2) for the level-1
+  tree: outside an event of probability $2^{-99.4}$ it is enough to look at
+  ranks with the scales as indeterminates.
 
-So A5 is still a hypothesis. What changed in the last two rounds is that
-the class-B clause of the Recovery stand-in went, on paper and in the
-idealised model, from $2^{-12.65}$ to $2^{-98.6}$ for the level-0 tree and
-from no bound to $2^{-58.1}$ for the level-1 tree, and that the list of
-missing lemmas for the level-1 tree is now one general-position statement
-and a better coordinate set (§9).
+So A5 is still a hypothesis, and the two-tier target is not met. What the
+last round changed is: the independence assumptions became a derivation in
+an ideal-hash model; the level-0 tree went to $2^{-114.13}$ for the stronger
+event; the level-1 tree has a proved obstruction at $2^{-65.70}$ that is a
+property of the evaluation points and not of the mask; and of the remaining
+distance between the proved $2^{-51.04}$ and that obstruction, the part
+down to about $2^{-63.5}$ is one open general-position statement (§9). The
+rest is a position event of probability $2^{-64.10}$ on which the method
+says nothing.
 
 ### 1.2 Evidence and status
 
@@ -246,11 +319,15 @@ separate $2^{-10}$ from $2^{-100}$, and a zero-knowledge statement needs the
 second kind of number. Round 3 adds 50 baseline instances, 43 adversarial
 position sets and 34 adversarial pad selections (§5.7): class B appeared
 only for hand-built pad selections of probability at most about $2^{-4180}$.
-The proved part is in §5.6: for the level-0 tree $2^{-12.65}$ from round 3
-and $2^{-98.6}$ with Theorem K0, and for the level-1 tree $2^{-58.1}$
-(Theorem L1), all on paper, all in the idealised model with independent
-challenges, the last also with uniform positions. None covers the pair
-clause, and $2^{-58.1}$ is not a cryptographic bound.
+The proved part is in §5.6. For class B: level-0 tree $2^{-12.65}$ from
+round 3, $2^{-98.6}$ with Theorem K0 and $2^{-114.13}$ with Theorem L0+;
+level-1 tree $2^{-58.1}$ (Theorem L1) and $2^{-66.18}$ or $2^{-75.02}$ with
+Theorems GP7 and GP6$'$. For the stronger event of the two-tier target
+("not class S and $`d_x \le 1`$"): at most $2^{-51.04}$ (or $2^{-59.88}$)
+and at least $2^{-65.70}$. All on paper, all in the ideal-hash model. None
+covers the pair clause, none of the level-1 figures is a cryptographic
+bound, and the lower bound shows that the two-tier target cannot be met
+for the protocol as it is.
 
 **Status table.**
 
@@ -276,21 +353,29 @@ clause, and $2^{-58.1}$ is not a cryptographic bound.
 | Fold-through theorem FT: rank on a small coordinate set equals rank on the message coordinates | **PAPER**, re-derived by a reviewer | §5.6 |
 | Lane lemma, coefficient-row count, matching lemma, Theorem RC0 | **PAPER**, written after the reviews; re-derived once in the final audit, no second adversarial review | §5.6 |
 | Level-0 tree, Recovery stand-in, in $`D_{\mathrm{int}}`$: $`\Pr[\text{some unopened level-0 row is class B}] \le 2^{-12.65}`$ | **PAPER** (same caveat) | §5.6 |
-| Independence of the challenges from each other and from the opened positions, used by every Schwartz–Zippel bound of §5.6 | assumed; a lazy-sampling argument in $`D_{\mathrm{int}}`$ is sketched, not written | §2.4, §5.6, §9 |
-| Uniform and mutually independent opened position sets, and independence of the pad selection from positions and challenges, used by Theorem L1 | assumed; not derived | §5.6, §9 |
+| Independence of the pad selection, the scales, the 135 field challenges and the two (uniform) position sets, used by every probability of §5.6 | **PAPER** for the honest prover of one proof in an ideal-hash model, up to $2^{-217}$ (Proposition IND), one adversarial review; outside that model an assumption; uses one fact about the pre-opening layers that was not re-read | §4.6, §9 |
+| Two-tier target: bad event "some unopened row is not class S and has $`d_x \le 1`$" of probability $\le 2^{-100}$ | **not met; false as stated**: the event has probability $\ge 2^{-65.70}$ at each pad size examined, in the layouts of §5.6 (Proposition FL, **PAPER**, reviewed; uses inherited results) | §4.6, §5.6 |
+| Upper bound for that bad event, both trees | **PAPER**: $\le 2^{-51.04}$ (Theorem GP7, one adversarial review); $\le 2^{-59.88}$ (Theorem GP6$'$, reviewer's repair, second reader, no adversarial review); the same at 2,048, 2,560, 3,072 and 4,096 pad words | §5.6 |
+| Two-tier theorem 2T: outside the bad event the leaf-hiding term is $2^{-256}$ per query with a position-bound leaf hash | **PAPER**, conditional on A1–A4; the hop on one public datum is **LEAN** (existing theorems at $d = 2$); with the implemented position-free hash there is no bound for the pair part of the bad event | §4.6 |
+| Lemma K: the pre-query leaf term of the Fiat–Shamir hop is $2^{-256}$ per query, no rank hypothesis | **PAPER**, reviewed | §4.6 |
+| Level-0 tree: $`\Pr[\text{some unopened level-0 row has } d_x \le 1] \le 2^{-114.13}`$ (Theorem L0+), every position set, actual scales | **PAPER**, one adversarial review; inherits Theorem FT, Lemma M and the row tables of Theorem K0 | §5.6 |
+| Level-1 position event: $2^{-51.04}$ (Theorem GP7), $2^{-59.92}$ (Theorem GP6$'$), was $2^{-42.97}$ | **PAPER** with exhaustive exact computations (**MODEL**); review status as two rows above | §5.6 |
+| Larger pad region (2,560, 3,072, 4,096 words): transfer of the rank statements, new matching tails | **PAPER** (monotonicity lemma, reviewed), tails recomputed by three scripts; for 3,072 and 4,096 only a $2^{15}$-word layout whose data just fills the message; the stand-in's data does not fit | §5.6 |
+| The stand-in or the real Recovery data with 3,072 pads ($2^{16}$ message words) | not examined | §5.6, §9 |
 | Agreement of the row models with the executing prover | not tested; three separately written row builders agree, one of them sharing no code with the others (**MODEL**) | §5.6, §9 |
 | (K0) for all challenges | false: fails on 17 explicit hypersurfaces, probability $> 2^{-123.92}$ (**PAPER**) | §5.6 |
 | Theorem K0: for every position set of the Recovery stand-in, (K0) holds outside a challenge event (zero set of polynomials of bounded degree) of probability $< 2^{-111.1}$ | **PAPER**, two independent proofs, one adversarial review; probability under the independence assumption; 341 of 341 unspecialised instances (**MODEL**) | §5.6 |
-| Level-0 tree with Theorem K0: $`\Pr[\text{some unopened level-0 row is class B}] \le 2^{-98.6}`$ | **PAPER**; Lemmas LN, CF, M and Theorem RC0 still have one audit and no second adversarial review; $`E_D`$ not re-derived; same assumption | §5.6 |
+| Level-0 tree with Theorem K0: $`\Pr[\text{some unopened level-0 row is class B}] \le 2^{-98.6}`$ | **PAPER**; Lemmas LN, CF, M and Theorem RC0 still have one audit and no second adversarial review; $`E_D`$ re-derived in the last round ($2^{-99.97}$); superseded by Theorem L0+ | §5.6 |
 | $`(\mathrm{K}_x)`$ for one fixed row, outside an event of probability $< 2^{-106.6}$; $< 2^{-90.6}$ over all level-1 rows | **PAPER**, one proof, reviewed; same assumption | §5.6 |
-| General position of three or more level-0 octet vectors against the opened level-1 vectors (what would bring level 1 to about $2^{-78.7}$) | **OPEN**; one and two octets **PAPER** with exhaustive exact computations (**MODEL**) | §5.6, §9 |
+| General position of three or more level-0 octet vectors against the opened level-1 vectors (what would bring the level-1 position event to $2^{-64.1}$, class B to about $2^{-78.7}$) | **OPEN**; one and two octets **PAPER** with exhaustive exact computations (**MODEL**); partial substitutes: Theorems GP7, GP6$'$ | §5.6, §9 |
 | Level-1 rows: outside a challenge event and an explicit position event, the free dimension $`d_x^U`$ of an unopened level-1 row is 0 (class S) or at least $7 - n(x)$ (Theorem P1) | **PAPER**, re-derived by one adversarial reviewer; exhaustive parts recomputed with separate code (**MODEL**) | §5.6 |
 | Fold-through with 662 reserved pads (Theorem FT$'$) and its matching bound (Lemma M$'$) | **PAPER**, re-derived by one adversarial reviewer; numbers by three scripts | §5.6 |
-| Level-1 tree, Recovery stand-in: $`\Pr[\text{some unopened level-1 row is class B}] \le 2^{-58.1}`$ (Theorem L1) | **PAPER**; assumes independent challenges, uniform independent position sets and pad selection independent of both; the combining step has had no adversarial review; not a cryptographic bound | §5.6 |
+| Level-1 tree, Recovery stand-in: $`\Pr[\text{some unopened level-1 row is class B}] \le 2^{-58.1}`$ (Theorem L1) | **PAPER**; independence as in the first row of this group; the combining step has had no adversarial review; superseded by the next row; not a cryptographic bound | §5.6 |
+| The same with Theorems GP7 / GP6$'$: $\le 2^{-66.18}$ / $\le 2^{-75.02}$; with the adaptive reserve (2,048 pads only) $\le 2^{-79.94}$ / $\le 2^{-88.39}$ | **PAPER**; review status of GP7 and GP6$'$ as above; not a cryptographic bound | §5.6 |
 | The same with no assumption on the law of the positions: $\le 2^{-15.1}$ | **PAPER**; same remaining assumptions | §5.6 |
 | Position-driven identities (octet, alias, shell); some unopened row is class S with probability $\ge 2^{-78.72}$ | **PAPER**; the classification "no other identities" is conditional, and its list is incomplete for all position sets (shell merge, §5.6) | §6.3 |
 | Pair clause of the row condition | **OPEN**; not needed with a position-bound leaf hash | §2.7, §8.2 |
-| A cryptographic bound on $\beta$ (A5) | **OPEN** | §5, §9 |
+| A cryptographic bound on $\beta$ (A5) | **OPEN**; for the stronger two-tier bad event a bound below $2^{-65.70}$ is impossible for the present protocol | §5, §9 |
 | Clear-view zero knowledge (A4) | **OPEN**, also with salts | §9 |
 | Lowmem and device prover paths; the real Recovery `data_words`; other profiles | not examined | §9 |
 
@@ -579,6 +664,11 @@ salted zero knowledge is proved.
 **Not covered by Theorem 1.** Several proofs under one oracle (a sketch
 exists, §9); the lowmem and device prover paths; the real Recovery
 `data_words`; quantum oracle queries; statistical zero knowledge.
+
+**Two-tier form.** §4.6 restates Theorem 1 with the bad event taken out of
+both experiments and with the stronger requirement $`d_x \ge 2`$
+(Theorem 2T). It is conditional on A1–A4, and its first tier is not met at
+the level asked for (§5.6).
 
 ## 4. Proof of Theorem 1
 
@@ -911,6 +1001,174 @@ facts for the stock path.
   one paper derivation ([synthesis note §5.3](../formal/notes/synthesis.md)).
   Theorem 1 does not use it.
 
+### 4.6 The two-tier form
+
+Sources: [t100-indep](../formal/notes/t100-indep.md) for the statements and
+proofs, [t100-review](../formal/notes/t100-review.md) for the review, and
+the consolidated note [target100](../formal/notes/target100.md), which is
+the corrected version where they differ.
+
+**What this subsection does not establish.** A4, which stays **OPEN**. A
+bound of $2^{-100}$ for the bad event: §5.6 shows that the event has
+probability at least $2^{-65.70}$. Anything for the position-free leaf hash
+that the crate implements, beyond a statement with an unbounded pair
+clause. Anything for a prover that chooses its seeds, for several proofs,
+or for BLAKE2s as it is rather than as a random function. Only the
+leaf-hiding hop on one fixed public datum is machine-checked.
+
+**The target.** Theorem 1 pays $\beta$ for the proofs whose public datum is
+not good, and its hash term $\gamma$ is only as small as the smallest
+excess of a hidden row allows: with $`d_x = 1`$ somewhere it is $2^{-128}$
+per query for that row. The two-tier form asks for (tier 1) a bad event of
+small probability over the honest prover's randomness and the challenges,
+and (tier 2) outside it, hash terms at the level of 32-byte salts. That
+needs $`d_x \ge 2`$ for every unopened row that is not class S.
+
+**Events.** For a public datum $\omega$, with $`d_x`$ the excess of §2.6 at
+the actual scales and the actual $`\gamma_0`$:
+
+- $`E_1(\omega)`$: some unopened leaf is class B.
+- $`E_2(\omega)`$: some unopened leaf is not class S and has $`d_x \le 1`$.
+- $`E_2^{\mathrm{pf}}(\omega)`$: $`E_2`$, or two distinct class-H leaves of
+  one tree have pair rank at most 1.
+
+All three are functions of $\omega$ and are computable from a proof,
+because the mixer seed is absorbed in clear (**READ**).
+
+**Ideal-hash model (M).** A1 made concrete: BLAKE2s under the transcript
+personalisation is a random function $H$; the unkeyed expander is an
+independent random function from 256-bit digests to streams; the keyed
+expander streams are independent random functions of their key; leaf and
+node hashes are further independent random functions.
+
+**Proposition IND (independence for the honest prover). PAPER, in (M)
+under A2 and the READ facts of §2.1; one adversarial review.** For the
+honest prover of one proof there is an experiment $I$, at statistical
+distance at most $`\varepsilon_{\mathrm{coll}}`$ from the real one, in
+which the following are mutually independent: the pads (uniform), the
+mixer's index draws (uniform 64-bit integers, from which the pad selection
+is computed), the scales (uniform nonzero), each of the 135 field
+challenges (uniform; the first fold challenge uniform nonzero given no
+abort), the level-0 position set (a uniform 37-subset of $2^{17}$), the
+level-1 position set (a uniform 28-subset of $2^{16}$), the grinding nonces,
+and the block of everything computed before the opening. Here
+$`\varepsilon_{\mathrm{coll}} \le (\mathbb{E}\binom{n}{2} + 3)/2^{256}`$
+for $n$ hash finalisations: at most $2^{-240.7}$ for the opening alone and
+$2^{-217}$ with $2^{20}$ earlier squeezes.
+
+*Proof idea.* Within one transcript every hash input is a strictly longer
+string than the previous one, and different transcripts, the mixer and the
+proof of work use different labels, so all inputs of one honest proof are
+distinct strings. By lazy sampling every answer is fresh given the past,
+unless two digests collide. A set of the first $c$ distinct values of
+uniform draws is a uniform $c$-subset. Grinding conditions a separate work
+hash, not a challenge. Details and the transcript schedule:
+[t100-indep §1–5](../formal/notes/t100-indep.md). $\square$
+
+This replaces the independence assumptions of §5.6 (called
+$`D_{\mathrm{int}}`$, H-ind and H-pos in the notes) by a derivation in (M).
+It says nothing for chosen seeds, for several openings of one commitment,
+or for several proofs. The fact that the packed opening weights are
+independent of the mixer rests on the statement of §2.1 that only binding
+and the opening read the masked message, which was not re-read.
+
+**Lemma K (pre-query leaf term). PAPER, reviewed.** For every level-0 row,
+every pad selection and all data, the probability over the scales that the
+row has rank at most 1 on the pads is at most $`(2/(2^{128}-1))^8`$. Hence
+$`2^{-k_0} \le 2^{-256}(1 + 2^{-760})`$ in Theorem 1, with no rank
+hypothesis. This replaces the **COMPUTED** entry for $`k_0`$ in §7.
+
+**Theorem 2T (two-tier form of Theorem 1). PAPER, conditional on A1 in
+the form (M) and on A2–A4; one adversarial review, which confirms it as a
+conditional theorem.** Fix $(x, w)$ and a distinguisher $\mathcal{D}$ that
+knows $w$. Let
+$`\varepsilon_{\mathrm{bad}} = \sup_{(x,w)} \Pr_I[E_2]`$.
+
+*Tier 1.*
+$`\Pr_{\mathrm{real}}[E_2] \le \varepsilon_{\mathrm{bad}} + \varepsilon_{\mathrm{coll}}`$.
+
+*Tier 2, leaf hash $`H_L(\text{level}, \text{index}, \text{row})`$.*
+
+```math
+\left| \Pr_{\mathrm{real}}[\mathcal{D} = 1 \wedge \lnot E_2] - \Pr_{\mathrm{sim}}[\mathcal{D} = 1 \wedge \lnot E_2] \right|
+\;\le\; \varepsilon_{\mathrm{int}} + (Q_L + n_S + 65)\,|F|^{-2} + \varepsilon_{\mathrm{fs}} + \varepsilon_{\mathrm{prg}} \;=:\; \Delta_2 ,
+```
+
+with $`|F|^{-2} = 2^{-256}`$, $`n_S \le 2{,}237`$ (L9),
+$`\varepsilon_{\mathrm{fs}} \le Q_L 2^{-k_0} + (2 N Q_N + 4 (Q_T + n))/2^{256}`$
+and $`k_0`$ from Lemma K.
+
+*Tier 2, leaf hash $`H_L(\text{row})`$, as implemented.* The same with
+$`E_2^{\mathrm{pf}}`$ in place of $`E_2`$ and
+$`(Q_L + n_S + 65)\,\gamma_2 + \delta_2`$ in place of
+$`(Q_L + n_S + 65)\,|F|^{-2}`$, where
+$`\gamma_2 \le 196{,}543 \cdot 2^{-256} < 2^{-238.4}`$ and
+$`\delta_2 < 2^{-222.6}`$. There is no bound for
+$`\Pr[E_2^{\mathrm{pf}} \setminus E_2]`$: the pair clause is **OPEN**.
+
+*Conditional form.*
+$`|\Pr_{\mathrm{real}}[\mathcal{D} = 1 \mid \lnot E_2] - \Pr_{\mathrm{sim}}[\mathcal{D} = 1 \mid \lnot E_2]| \le 2\Delta_2 / (1 - \varepsilon_{\mathrm{bad}} - \varepsilon_{\mathrm{coll}} - \Delta_2)`$.
+
+*Proof.* Tier 1 is Proposition IND. For tier 2 let $\mathcal{D}'$ replay
+the verifier's transcript on the proof it receives, compute $\omega$,
+output 0 if $`E_2(\omega)`$ holds and otherwise run $\mathcal{D}$. Run the
+hybrids of §4.3 for $\mathcal{D}'$. In the hop $`G_2 \to G_3`$, on a public
+datum in $`E_2`$ both games output 0. On a public datum outside $`E_2`$ no
+leaf is class B and every class-H leaf has excess at least 2, which is
+`Main.RowCondition` with $d = 2$, and
+`HinokiZK.Main.unsalted_leaf_hiding_position_bound` gives
+$`q\,|F|^{-2}`$ with $`q = Q_L + n_S + |I|`$ (**LEAN** for one fixed public
+datum; the Lean statement has one row space, and its use for two trees
+with different lane counts is on paper). The other hops are unchanged,
+with $`Q_T + n`$ transcript queries and with A4 applied to a distinguisher
+that also evaluates $`E_2`$. The conditional form follows from the joint
+one applied to $\mathcal{D}$ and to the constant 1. Full proof:
+[t100-indep §7](../formal/notes/t100-indep.md). $\square$
+
+**Corollary G (graded form, averaged). PAPER, conditional on A1–A4 like
+Theorem 2T; written in the consolidation, read once in the final audit,
+no adversarial review.** With a position-bound leaf hash, for every
+$\mathcal{D}$:
+
+```math
+\left| \Pr_{\mathrm{real}}[\mathcal{D} = 1] - \Pr_{\mathrm{sim}}[\mathcal{D} = 1] \right|
+\;\le\; \varepsilon_{\mathrm{int}} + \Pr[E_1] + \varepsilon_{\mathrm{coll}}
+ + (Q_L + n_S + 65)\left( \Pr[E_2]\,|F|^{-1} + |F|^{-2} \right) + \varepsilon_{\mathrm{fs}} + \varepsilon_{\mathrm{prg}} .
+```
+
+*Proof.* Step (c) of §4.3 averages a bound that holds for each public
+datum. Outside $`E_1`$ the row condition holds with the least excess of a
+hidden leaf, which is at least 1 and at least 2 outside $`E_2`$. $\square$
+
+This is a statement about the average proof, not about every proof
+outside a bad event: in a proof that contains a row with $`d_x = 1`$, that
+row is guessable at $2^{-128}$ per query. It also carries the additive
+term $`\Pr[E_1]`$, for which the best proved bound is $2^{-66.18}$
+(Theorem GP7) or $2^{-75.02}$ (Theorem GP6$'$) at 2,048 pads (§5.6). So
+the graded form does not give a first tier of $2^{-100}$ either; only its
+per-query coefficient is small.
+
+**Numbers for Recovery.** Arithmetic by exact script
+([`models/t100/indep/`](../formal/experiments/models/t100/indep)); five
+numerals for $d = 2$ compile against the Lean library in a scratch file
+([`models/t100/indep/Scratch.lean`](../formal/experiments/models/t100/indep/Scratch.lean))
+that is not part of the Lean build.
+
+| Per hash query | only $`d_x \ge 1`$ | $`d_x \ge 2`$ | 32-byte salts |
+| --- | --- | --- | --- |
+| position-free leaf hash | $196{,}543 \cdot 2^{-128} = 2^{-110.42}$ | $196{,}543 \cdot 2^{-256} = 2^{-238.42}$ | $196{,}608 \cdot 2^{-256} = 2^{-238.42}$ |
+| position-bound leaf hash | $2^{-128}$ | $2^{-256}$ | |
+| pair constant per proof, position-free | $2^{-94.68}$ if pair rank $\ge 1$ (unproved) | $2^{-222.68}$ if pair rank $\ge 2$ (unproved) | $2^{-220.83}$ |
+| Corollary G with the bounds of §5.6 (2,048 pads) | | averaged coefficient at most $2^{-179.04}$ (Theorem GP7) or $2^{-187.88}$ (Theorem GP6$'$), the $2^{-256}$ included; plus the additive $`\Pr[E_1]`$ | |
+
+**What tier 1 comes to.** §5.6 bounds
+$`\varepsilon_{\mathrm{bad}}`$ from both sides:
+$`2^{-65.70} \le \varepsilon_{\mathrm{bad}} \le 2^{-51.04}`$ (or
+$2^{-59.88}$), at every pad size examined. A first tier of $2^{-100}$ is
+therefore out of reach for $`E_2`$ and the present protocol. For the
+level-0 tree alone the corresponding event has probability at most
+$2^{-114.13}$.
+
 ## 5. The row condition
 
 ### 5.1 What it says about a row
@@ -1183,16 +1441,40 @@ and [l1-match](../formal/notes/l1-match.md), the numeric lab
 [l1-lab](../formal/notes/l1-lab.md) and the adversarial review
 [l1-review](../formal/notes/l1-review.md); where they differ, level1 is the
 corrected version.
+For the two-tier target ($`d_x \ge 2`$, larger pad regions), added last:
+the consolidated note [target100](../formal/notes/target100.md), the
+attack notes [t100-mask](../formal/notes/t100-mask.md),
+[t100-gp](../formal/notes/t100-gp.md),
+[t100-dead](../formal/notes/t100-dead.md),
+[t100-lvl0](../formal/notes/t100-lvl0.md) and
+[t100-indep](../formal/notes/t100-indep.md), and the adversarial review
+[t100-review](../formal/notes/t100-review.md); where they differ,
+target100 is the corrected version. One of the attack notes (t100-gp) was
+written without running any computation; its exhaustive statement EXH-G3
+is false and its Theorem GP6 is replaced by Theorem GP6$'$ below.
 
 Everything here is for the Recovery stand-in of §2.1 only, in
-$`D_{\mathrm{int}}`$, and concerns the class-B clause only.
+$`D_{\mathrm{int}}`$. Up to and including Theorem L1 it concerns the
+class-B clause only; the last block ("The two-tier target") concerns the
+stronger event that some unopened row is not class S and has
+$`d_x \le 1`$.
 
-**What this subsection does not establish.** (i) A cryptographic bound for
-the level-1 tree: the bound proved for it is $2^{-58.1}$, and its size comes
+**What this subsection does not establish.** (o) The two-tier target. The
+bad event "some unopened row is not class S and has $`d_x \le 1`$" has
+probability at least $2^{-65.70}$ at each pad size examined, in the
+layouts named below (Proposition FL
+below), so it cannot be bounded by $2^{-100}$ for the present protocol;
+the proved upper bound is $2^{-51.04}$, or $2^{-59.88}$ with an argument
+that has had no adversarial review; a larger pad region changes neither.
+(i) A cryptographic bound for
+the level-1 tree: the bound proved for class B is $2^{-58.1}$ in
+Theorem L1 and $2^{-66.18}$ (or $2^{-75.02}$) with the last block, and its
+size comes
 from a general-position statement that is still **OPEN** (three or more
 level-0 octets against the opened level-1 rows) and from the proof's fixed
 choice of reserved pads. Nothing for the pair clause, another profile or
-small data. (ii) The independence
+small data, and nothing for $2^{16}$ message words, which is what the code
+selects for the stand-in's data size with 3,072 or more pad words. (ii) The independence
 it assumes: every Schwartz–Zippel bound below ($`E_D`$, Theorem K0,
 $`(\mathrm{K}_x)`$, the challenge events of Theorems P1 and FT$'$) is proved
 for a fixed position set and needs the
@@ -1207,9 +1489,11 @@ their own domain. $`D_{\mathrm{int}}`$ (§2.4) supplies every
 challenge-derivation answer from a fresh random function, which makes the
 independence plausible by lazy sampling (distinct inputs, grinding under a
 separate domain, the header points counted among the answers). That
-argument is only sketched
-([k0-review §6](../formal/notes/k0-review.md)); the independence is used
-here as an assumption. (iii) That the
+argument is now written for the honest prover of one proof in an
+ideal-hash model (Proposition IND, §4.6; **PAPER**, one adversarial
+review). Within that model the independence is derived; as a statement
+about BLAKE2s it remains an assumption, and the derivation uses one fact
+about the layers before the opening that was not re-read. (iii) That the
 row formulas used are those of the running prover: they were read from the
 source and are **MODEL**-checked only. (iv) A machine check of any step
 beyond the abstract tools listed at the end.
@@ -1266,12 +1550,64 @@ found no error in the mathematics and corrected wording in eight places
 of this document (listed there). It is one reader's pass, not an adversarial review of the combining
 step, and it did not re-derive the proof of (a$'$), the degree counts, or
 any inherited result.
+The results of the last block (Proposition IND, Theorem 2T, Lemma K,
+Theorems L0+, B$^\circ$, GP7, the transfer lemma, the adaptive reserve,
+Proposition FL) were written in five separate notes and examined by one
+adversarial reviewer ([t100-review](../formal/notes/t100-review.md)), who
+re-derived the proofs, re-ran every exhaustive input with separately
+written field code, recomputed the position laws in exact rationals and
+the matching tails with an own implementation, and found them correct,
+with one exception: the exhaustive statement EXH-G3 behind Theorem GP6 is
+false (four dependent triples), so Lemmas 5.1, 5.2 and Theorem GP6 of
+t100-gp were unproved as written. The reviewer repaired them (Theorem
+GP6$'$). The consolidating reader re-derived the repair, recomputed the
+corrected exhaustive statement over all 346,258,550 triples with a
+further field implementation, and recomputed the bounds in exact integers
+([target100 §5.4, §11](../formal/notes/target100.md)); two small
+omissions of the repair were filled, without a change in any printed
+digit. That is a second reader for Theorem GP6$'$, not an adversarial
+review. Not re-run by the reviewer or the consolidation: the rank models
+of the last round, one 17-case check behind the adaptive reserve, the
+Lean build, the Monte Carlo of the mixer. Not re-derived by either: the
+inherited results named in
+[target100 §1.1](../formal/notes/target100.md), among them Theorems FT
+and FT$'$, Theorem P1, Lemmas L and CF, $`(\mathrm{K}_x)`$ and the degree
+counts of the challenge events. The matching tails are sums in floating
+point, checked by three implementations and in their leading terms by
+exact rationals; they are not exact certificates.
+
+A final audit by one further reader, who wrote none of it, re-read the
+proofs of Theorems GP7 and GP6$'$ (with Lemmas 5.1$'$, 5.2$'$ and the
+level-6 count), the statement and composition of Theorem L0+, Lemma K,
+Corollary G and the level-1 composition, and found no error; recomputed
+the matching tails for the four pad sizes with a fourth implementation
+and every position law and composed bound with a separate exact script
+(the same values to the printed digits); re-ran the corrected EXH-G3 and
+the 17-case check from source (4 dependent triples; 0 violations);
+rebuilt the rank model and ran three transcripts at each pad size; and
+ran `lake build` (succeeds; no Lean file was changed in this round).
+Files: [`models/t100/audit/`](../formal/experiments/models/t100/audit).
+This is a third reading of Theorem GP6$'$, still not an adversarial
+review, and it did not re-derive the inherited results, Proposition IND,
+the proofs behind Theorem L0+ (Proposition C, the lemmas of its §5), the
+proof of Theorem 2T, the adaptive reserve, or the other exhaustive
+inputs. The audit corrected the wording of this document in several
+places where it said more than the notes: the floor and the upper bounds
+are derived for $2^{15}$ message words only; the general-position
+statement would close the gap only down to about $2^{-63.5}$; the
+graded form (Corollary G) is conditional on A4 and carries the additive
+term $`\Pr[E_1]`$; and the variant with salts on the level-1 tree is a
+reading of the level-0 bound, not a result about a protocol.
 
 **Result in one table.**
 
 | Statement | Rows | Status | Bound |
 | --- | --- | --- | --- |
-| general position for three or more level-0 octets against the opened level-1 rows | | **OPEN** | would give about $2^{-78.7}$ for level 1 |
+| two-tier target: no unopened row is "not class S with $`d_x \le 1`$", failure $\le 2^{-100}$ | both trees | **not met**; false for the present protocol (**PAPER**, Proposition FL) | failure $\ge 2^{-65.70}$ at each pad size examined ($2^{15}$-word layouts) |
+| the same event, upper bound | both trees | **PAPER** (Theorem GP7 reviewed; Theorem GP6$'$ second reader only) | failure $\le 2^{-51.04}$; $\le 2^{-59.88}$; the same with 2,560, 3,072, 4,096 pads |
+| general position for three or more level-0 octets against the opened level-1 rows | | **OPEN** | would give about $2^{-78.7}$ for class B at level 1 and about $2^{-63.5}$ for the two-tier event |
+| no unopened row has $`d_x \le 1`$ | level-0 tree | **PAPER** (Theorem L0+), reviewed | failure $\le 2^{-114.13}$ ($2^{-114.27}$ from 2,560 pads on) |
+| no unopened row is class B | level-1 tree | **PAPER** (Theorems GP7 / GP6$'$) | failure $\le 2^{-66.18}$ / $2^{-75.02}$; adaptive reserve $2^{-79.94}$ / $2^{-88.39}$ |
 | pair clause; other profiles; small data | | not covered | |
 | no unopened row is class B | level-1 tree | **PAPER** (Theorem L1); uniform positions assumed | failure $\le 3.2 \cdot 10^{-18} < 2^{-58.1}$ |
 | no unopened row is class B | level-1 tree | **PAPER**, no assumption on the law of the positions | failure $\le 2.76 \cdot 10^{-5} = 2^{-15.1}$ |
@@ -1994,6 +2330,201 @@ to 3 are class S with no opened level-0 position
 position set lies in $`E_{\mathrm{L1}}`$, so it does not contradict
 Theorem P1.
 
+**The two-tier target: $`d_x \ge 2`$ and larger pad regions. PAPER**
+([target100](../formal/notes/target100.md); statements and proofs in the
+sections cited). The bad event is $`E_2`$ of §4.6: some unopened row is not
+class S and has $`d_x \le 1`$. Pad regions of 2,048 words (the code) and
+2,560, 3,072, 4,096 words (the constant `PAD_WORDS` changed).
+
+*Not established, first.* The target $`\Pr[E_2] \le 2^{-100}`$: it is
+false for the present protocol by Proposition FL. An upper bound better
+than $2^{-51.04}$ with an adversarial review, or better than $2^{-59.88}$
+at all. Anything for $2^{16}$ message words, in either direction: the
+upper bounds and the floor are both derived for $2^{15}$ message words
+only. (The two identities behind the floor, that level-1 rows 0 and 1
+have the evaluation vectors of level-0 octets 0 and 1, do not involve the
+message size; they were rechecked on all 256 coordinates in the final
+audit. So there is no reason to expect the floor to vanish there, but its
+value was not computed.) Anything on the position
+event's part that no statement about relations can remove (two low octets
+holding 8 opened positions, probability $2^{-64.10}$): whether rows
+actually lose dimensions there is not examined.
+
+*The pad region in the code.* **READ** (`pcs/beep/compact_mask.rs`,
+`pcs/beep/mod.rs`). `PAD_WORDS = 2048` is a constant. It is not bound into
+the frame, the key digest or the mixer's domain string, so changing it is
+a silent protocol change. The layout needs the pad region to end at or
+below the block of the first data word, and `Policy::new` raises the
+message size to hold data and pads. With the stand-in's 30,100 data words:
+2,560 pads fit and leave no zero region; 3,072 or 4,096 pads give
+$30{,}100 + 3{,}072 > 2^{15}$, so the policy becomes one with $2^{16}$
+message words, twice the rows in both trees and other query counts. The
+largest data size at $2^{15}$ words is 30,720, 30,208, 29,696, 28,672 for
+2,048, 2,560, 3,072, 4,096 pads. The bounds below for 3,072 and 4,096 pads
+are for a $2^{15}$-word layout whose data fills the message up to the last
+block (29,569 to 29,696 words, resp. 28,545 to 28,672), so that there is no
+zero region; they are not bounds for the stand-in.
+
+*Proposition FL (a floor for the bad event). PAPER, reviewed; uses
+Theorems P1 and RC1$'$, Lemma M$'$ and Theorem R.*
+$`\Pr[E_2] \ge 2^{-65.70}`$, at each of the four pad sizes in the layouts
+named above. For every public datum
+and every unopened level-1 row, $`d_x \le 7 - k_{\mathrm{pos}}(x)`$
+(part (a) of Theorem P1: the identities are between view rows and lanes
+of the row, so no pad selection, scale or pad count can raise the
+excess). Level-1 rows 0 and 1 have the evaluation vectors of level-0
+octets 0 and 1. If exactly 6 of the 37 opened level-0 positions lie in
+such an octet and the row is unopened, then
+$`k_{\mathrm{pos}} \ge 6`$ outside $`E_{e_1}`$, and by Theorem P1 the row
+has $`d_x^U = 1`$ and is not class S; with no dead word it is class H
+with excess exactly 1. The probability of exactly 6 positions in a fixed
+octet is $2^{-66.553}$ (exact); with the deductions for the other
+conditions and two octets, $2^{-65.70}$. For the larger pad regions the
+same follows from the transfer lemma below. **MODEL**: positions 0 to 5
+with row 0 unopened, and 8 to 13 with row 1 unopened, give excess 1 and
+class H at 2,048 and at 3,072 pads; in the final audit the same was found
+on new seeds at all four pad sizes (one run each, model rebuilt from
+source).
+
+*Theorem L0+ (level-0 tree). PAPER, one adversarial review*
+([t100-lvl0 §3–7](../formal/notes/t100-lvl0.md)). For every position set,
+with $`d_x`$ at the actual scales and the actual $`\gamma_0`$, and with
+$\rho = 1/(2^{128}-1)$:
+
+```math
+\Pr[\text{some unopened level-0 row has } d_x \le 1]
+ \;\le\; c\,\rho + (1 + 2^{-37})\Big( p_{14} + \Pr[E_D]\, p_{11} + \sum_{j \ge 1} (p_{14-j} + p_{11-j})\, Q_j \Big)
+ \;\le\; 2^{-114.13} ,
+```
+
+with $c = 13{,}768$ (two determinant conditions in the challenge points,
+of degrees 7,140 and 6,540, and small terms), $`p_t`$ the tail of Lemma M
+and $`Q_j = 131{,}035 \binom{1192}{j} \rho^j`$. From 2,560 pads on,
+$c = 13{,}528$ and the bound is $2^{-114.27}$, with no use of $`E_D`$. The
+proof replaces Theorem R and Lemma L by a graded statement (a scale-free
+row space loses $d$ units of rank through the mixer with probability at
+most $`\binom{k}{d} \rho^d`$, because the columns of the pad matrix are
+independent), brings in the 14 fold-coefficient rows at the actual
+$`\gamma_0`$ by a second graded bound over 13 batching scalars in place of
+(K0), and shows that a row still gains 12 lanes on $`E_D`$. No leading
+term has a union over rows. Outside the challenge conditions every
+unopened level-0 row has excess at least
+$16 - 1 - t - (\text{graded losses})$, with 4 in place of 1 on $`E_D`$ for
+that row. At 2,048 pads the bound needs the inherited bound
+$`\Pr[E_D] \le 2^{-99.97}`$; without it the total would be $2^{-89.3}$.
+Inherited:
+Theorem FT, Lemma M, the row tables and Proposition 4.3 of the (K0) proof.
+For 3,072 and 4,096 pads the reviewer found no further use of the pad
+count in the proof, but nothing beyond the matching tail was re-derived.
+
+*Theorem B$^\circ$ and Theorems GP7, GP6$'$ (the position event of the
+level-1 tree). PAPER with exhaustive exact computations (**MODEL**)*
+([target100 §5](../formal/notes/target100.md)). Octets whose vector lies
+in the span of the opened level-1 vectors (alias type) are removed before
+the relation count $r$ of Theorem P1 is taken; call the result $r^\circ$
+and the position event $`E_{\mathrm{GP}}^\circ`$. Theorem P1 holds with it.
+A relation between occupied octet vectors and opened level-1 vectors that
+is not confined to rows and octets below 256 yields further relations one
+level down in the tensor structure of the basis: one more at level 7
+(Theorem GP7), two more at level 6 (Theorem GP6$'$). So $\rho$ relations
+cost $\rho + 1$, resp. $\rho + 2$, dependent steps in the count over the
+random level-1 positions, instead of $\rho$. Relations confined to the
+region below 256 are described exactly by the shell structure. With
+$`A_\rho`$ the occupancy event of Theorem P1 for $r = \rho$:
+
+```math
+\Pr[E_{\mathrm{GP}}^\circ] \le 2^{-51.04} \ \text{(GP7)}, \qquad
+\Pr[E_{\mathrm{GP}}^\circ] \le 2^{-59.92} \ \text{(GP6}'\text{)}, \qquad
+\Pr[A_0] = 2^{-64.10} .
+```
+
+Theorem GP7 was reviewed and found correct. Theorem GP6 as first written
+rested on a finite statement that had not been run and is false: the four
+level-6 class vectors of the points in $[128, 256)$ lie in one plane, so
+four triples among the 1,277 class vectors are dependent (all others are
+independent; exhaustive, three computations). Theorem GP6$'$ is the
+reviewer's repair: the low region is taken up to 256 instead of 128, and
+the level-6 steps are counted on the rows from 64 on, conditionally on the
+low rows. It was re-derived by one further reader and has had no
+adversarial review. The last term, $`\Pr[A_0]`$, is outside the reach of
+any statement about relations.
+
+*Transfer to a larger pad region. PAPER, reviewed*
+([t100-mask §2–4](../formal/notes/t100-mask.md)). If the nonzero
+coordinates of one layout contain those of another and the rows are the
+same functionals, every rank of one row set modulo another can only grow.
+For the layouts without zero region this carries (K0),
+$`(\mathrm{K}_x)`$, Lemma LN, $`E_D`$, $`E'_D`$ and the lower bound of
+Theorem P1 over with the same events and probabilities. Theorems FT and
+FT$'$ hold by re-reading their proofs, the reserves of 992 and 662 pads
+are unchanged, and at most $108 - \min(B, 28)$ mixed blocks are needed
+with $B$ pad blocks. The tails of Lemmas M and M$'$ were recomputed
+(three implementations): one dead word of the 662-pad reserve has
+probability $2^{-15.14}$, $2^{-20.29}$, $2^{-24.52}$, $2^{-31.21}$ at 2,048,
+2,560, 3,072, 4,096 pads. A layout with more pads and a zero region
+elsewhere is not covered.
+
+*Composition for the level-1 tree.* Outside the challenge events, a row
+that is not class S and has generic excess at most 1 has
+$`1 \le d_x^U \le 1 + t'`$. With the pad selection independent of the
+positions, and Theorem R for the step to the actual scales:
+
+```math
+\Pr[\text{some unopened level-1 row is not S and has } d_x \le 1]
+ \;\le\; \Pr[t' \ge 6] + \sum_{j=1}^{5} \Pr[\max_x n(x) \ge j]\,\Pr[t' \ge 6 - j]
+ + \Pr[\max_x n(x) \ge 6] + \Pr[E_{\mathrm{GP}}^\circ] + \Pr[E_{\mathrm{L1}}] + 2^{-90.50} .
+```
+
+| Term ($\log_2$) | 2,048 | 2,560 | 3,072 | 4,096 | Nature |
+| --- | --- | --- | --- | --- | --- |
+| dead words with positions in a low shell | $-67.55$ | $-72.79$ | $-77.03$ | $-83.72$ | proof; the only term the pad count moves |
+| $`\Pr[\max_x n(x) \ge 6]`$ | $-65.38$ | $-65.38$ | $-65.38$ | $-65.38$ | real (Proposition FL) |
+| position event, GP7 | $-51.04$ | $-51.04$ | $-51.04$ | $-51.04$ | proof artefact |
+| position event, GP6$'$ | $-59.92$ | $-59.92$ | $-59.92$ | $-59.92$ | proof artefact |
+| challenge events and Theorem R | $-90.50$ | $-90.50$ | $-90.50$ | $-90.50$ | proof artefact (union of $`(\mathrm{K}_x)`$ over rows) |
+| level-0 tree (Theorem L0+) | $-114.13$ | $-114.27$ | $-114.27$ | $-114.27$ | |
+| **both trees, GP7** | $-51.04$ | $-51.04$ | $-51.04$ | $-51.04$ | |
+| **both trees, GP6$'$** | $-59.88$ | $-59.88$ | $-59.88$ | $-59.88$ | |
+| lower bound | $-65.70$ | $-65.70$ | $-65.70$ | $-65.70$ | |
+
+Every entry is rounded so that it is an upper bound (the last row: a
+lower bound). The same composition for class B (one more dead word
+everywhere, and the position event multiplied by one dead word) gives
+$2^{-66.18}$, $2^{-71.33}$, $2^{-75.57}$, $2^{-82.25}$ with Theorem GP7 and
+$2^{-75.02}$, $2^{-80.18}$, $2^{-84.39}$, $2^{-89.77}$ with Theorem GP6$'$.
+
+*Adaptive reserve. PAPER, reviewed; 2,048 pads only*
+([t100-dead](../formal/notes/t100-dead.md)). One reserved pad may be
+exchanged against a column of 64 pads outside the reserve, unless a whole
+shell of level-0 positions is opened (probability $2^{-95.50}$). A dead
+word then costs rank only together with one of three further events, and
+the tail of one unit of deficiency drops from $2^{-15.14}$ to $2^{-28.90}$.
+For class B this gives $2^{-79.94}$ (GP7) and $2^{-88.39}$ (GP6$'$). It does
+not enter the two-tier event, where no dead word is needed.
+
+*How to read these numbers.* Under the two-tier criterion the level-1
+bound is no longer a product with a dead word: on the position event
+nothing is known about the rows, and a row with one free element is
+already a failure, so the event is charged in full. That is why the pad
+count does not matter. Between the proved $2^{-51.04}$ and the floor
+$2^{-65.70}$ lie two things: the open general-position statement, which
+would bring the proved bound to about $2^{-63.5}$, and the event
+$`A_0`$ ($2^{-64.10}$), on which the positional theorem says nothing and
+which would need a sharper theorem or a proof that rows do lose
+dimensions there. Below the floor there is nothing to prove for this
+protocol. What could remove the floor
+is a change that makes the alias rows impossible (never opening the 128
+lowest level-0 positions, another evaluation domain, always opening the
+16 lowest level-1 rows), none of which was analysed, or keeping the salts
+on the level-1 tree (§8.2).
+
+*Cut in consolidation.* Theorem GP6 and Lemmas 5.1, 5.2 of t100-gp as
+written, and the hand arithmetic of that note; the level-1 chain of
+t100-lvl0 §8 (a reduction without a total, so the challenge events stay
+at $2^{-90.50}$); the bracketed "re-derived" figures and the unmixed
+reserve of t100-mask §9 (a change of the mixer rule, not reviewed); any
+figure for $2^{16}$ message words.
+
 **Relation to $\mathrm{Hall}(\omega)$ of §5.3.** Theorem RC0 does not prove
 $\mathrm{Hall}(\omega)$ as defined there. It replaces the bound $`b_{\mathrm{up}}`$,
 which counts a fixed list of identities and misses some (the coset and octet
@@ -2070,7 +2601,10 @@ fraction field.
 
 Not in Lean: anything about the pad selection, positions or $\beta$;
 Theorem FT, Lemmas LN, CF, M and Theorems RC0, RC1, K0; the level-1 results
-(Theorems P1, FT$'$, RC1$'$, L1 and Lemma M$'$); the equality in
+(Theorems P1, FT$'$, RC1$'$, L1 and Lemma M$'$); everything of the block
+on the two-tier target (Proposition FL, Theorems L0+, B$^\circ$, GP7,
+GP6$'$, the transfer lemma, the adaptive reserve) and Proposition IND and
+Lemma K of §4.6; the equality in
 Theorem T (Rado), Theorem C, Proposition F; the union bound over rows; that
 the Hinoki view is an instance of `padMatrix` (the fold-coefficient rows are
 not of that form when $`\gamma_0 q \ne 0`$).
@@ -2084,11 +2618,13 @@ $2^{-80}$ is withdrawn; the class-B probabilities of hall-lab ignored
 distinctness of pads within a lane and are corrected in §6.4; the mixer's
 modulo bias was unaccounted and now enters as the factor $1 + 2^{-38}$.
 
-**Not covered by anything in this subsection.** The level-1 tree at a
+**Not covered by anything in this subsection.** The two-tier target; the
+level-1 tree at a
 cryptographic level; general position for three or more octets; the pair
-clause; the independence of the challenges from the positions, of the two
-position sets from each other and of the pad selection from both, under
-Fiat–Shamir; agreement of the row models with the running prover; any other profile, including
+clause; the independence of the challenges, positions and pad selection
+outside the ideal-hash model of §4.6; $2^{16}$ message words and any
+layout with a larger pad region other than those named in the last block;
+agreement of the row models with the running prover; any other profile, including
 `Policy::new(16,[6,7],18,4,33427,None)` of the crate's own recovery-geometry
 test, where $\dim D$, $`\dim D_1`$ and the reserved/spendable split all
 change; small data; the derivation of $`D_{\mathrm{int}}`$ itself, in
@@ -2309,9 +2845,9 @@ this is necessary is observed, not proved.
 
 So $\beta > 0$, and the known contributions are far below $2^{-128}$. For
 non-generic scales Theorem R gives $2^{-99.4}$. What is missing is a proof
-that nothing else contributes: §5.6 has it for the level-0 tree only, down
-to $2^{-98.6}$ on paper in the idealised model, and not at all for the
-level-1 tree.
+that nothing else contributes: §5.6 has it for the level-0 tree, down to
+$2^{-114.13}$ on paper in the ideal-hash model, and for the level-1 tree
+only down to $2^{-66.18}$ (or $2^{-75.02}$).
 
 ### 6.5 Why BCS and BEEP do not give it for free
 
@@ -2371,19 +2907,25 @@ the arithmetic is **LEAN** in
 | $\gamma$ if only $`d_x \ge 1`$ is known | $196{,}543 \cdot 2^{-128} \le 2^{-110.4}$ | **LEAN** `gamma_worst_case` |
 | the same with the per-node refinement | $746 \cdot 2^{-128} < 2^{-118.4}$ | **LEAN** `gamma_per_node`; refinement **PAPER** only |
 | the same with a position-bound leaf hash | $2^{-128}$ per query | **LEAN** `Main.unsalted_leaf_hiding_position_bound` |
+| $\gamma$ if $`d_x \ge 2`$ for every hidden row (tier 2 of Theorem 2T) | $196{,}543 \cdot 2^{-256} < 2^{-238.4}$ position-free; $2^{-256}$ per query position-bound; salts: $196{,}608 \cdot 2^{-256}$ | hop **LEAN** for one public datum; theorem **PAPER**, conditional on A4, §4.6 |
+| Averaged per-query coefficient with a position-bound leaf hash (Corollary G) | $\le 2^{-179.04}$ (Theorem GP7) or $2^{-187.88}$ (Theorem GP6$'$), the $2^{-256}$ included; the corollary also has the additive term $`\Pr[E_1]`$, bounded only by $2^{-66.18}$ or $2^{-75.02}$ | **PAPER**, conditional on A4, no adversarial review, §4.6 |
 | $\delta$ at pair rank $\ge 1$ | $(\binom{131035}{2} + \binom{65508}{2}) \cdot 2^{-128} < 2^{-94}$ | arithmetic **LEAN** `delta_pair_rank_one`; pair rank $\ge 1$ **COMPUTED** on the 21 transcripts where it was checked (§5.4) |
 | $\delta$ at the sampled pair ranks 16 and 7 | at most (pairs) $\cdot 2^{-896}$ | **COMPUTED** on sampled pairs only |
-| $`k_0`$ | 2,048 bits if $`\operatorname{rank}(R_{j_0} G) = 16`$ for all but a negligible fraction of mixers; rank 16 on every sampled mixer ($`\operatorname{rank}(R_x G) \ge d_x`$) | **COMPUTED** on samples |
+| $`k_0`$ | $`2^{-k_0} \le 2^{-256}(1 + 2^{-760})`$ with no rank hypothesis (Lemma K, §4.6); rank 16 on every sampled mixer would give 2,048 bits | **PAPER**, reviewed; the rank-16 figure **COMPUTED** on samples |
 | $`\varepsilon_{\mathrm{prg}}`$, $`\varepsilon_{\mathrm{fs}}`$ | order $Q/2^{256}$ | **PAPER** |
 | Schwartz–Zippel term of L8 | $< 2^{-90.6}$ | arithmetic **LEAN** `sz_union`; applies per certified combinatorial datum |
 | Schwartz–Zippel term of Theorem R | $< 2^{-99.4}$ | arithmetic **LEAN** `scale_sz_union`; theorem **PAPER** |
-| Class-B part of $\beta$, level-1 tree (Theorem L1) | $\le 3.2 \cdot 10^{-18} < 2^{-58.1}$; $2^{-15.14}$ (one dead word, 662 reserved pads) times $2^{-42.97}$ (position event), plus $2^{-80.3}$ and $2^{-90.5}$ | **PAPER**; assumes independent challenges, uniform independent position sets, pad selection independent of both; combining step not adversarially reviewed; not a cryptographic bound, §5.6 |
+| **Two-tier bad event** (some unopened row not class S with $`d_x \le 1`$), both trees | $\ge 2^{-65.70}$ and $\le 2^{-51.04}$ (Theorem GP7) or $\le 2^{-59.88}$ (Theorem GP6$'$); the same at 2,048, 2,560, 3,072, 4,096 pad words; target $2^{-100}$ **not met** | **PAPER**; ideal-hash model; GP7 one adversarial review, GP6$'$ second reader only; larger pad regions only for the layouts of §5.6 |
+| The same event, level-0 tree alone (Theorem L0+) | $\le 2^{-114.13}$; $2^{-114.27}$ from 2,560 pads on | **PAPER**, one adversarial review, §5.6 |
+| Level-1 position event | $\le 2^{-51.04}$ (GP7), $\le 2^{-59.92}$ (GP6$'$); was $2^{-42.97}$; part outside the reach of relation counts $2^{-64.10}$ | **PAPER** with exhaustive computations (**MODEL**), §5.6 |
+| Class-B part of $\beta$, both trees, with these | $\le 2^{-66.18}$ (GP7), $\le 2^{-75.02}$ (GP6$'$); adaptive reserve $2^{-79.94}$, $2^{-88.39}$; at 3,072 pads (layout of §5.6) $2^{-75.57}$, $2^{-84.39}$ | **PAPER**; not a cryptographic bound, §5.6 |
+| Class-B part of $\beta$, level-1 tree (Theorem L1) | $\le 3.2 \cdot 10^{-18} < 2^{-58.1}$; $2^{-15.14}$ (one dead word, 662 reserved pads) times $2^{-42.97}$ (position event), plus $2^{-80.3}$ and $2^{-90.5}$ | **PAPER**; independence now derived in the ideal-hash model (§4.6); combining step not adversarially reviewed; superseded by the row above; not a cryptographic bound, §5.6 |
 | The same with no assumption on the law of the positions | $\le 2.76 \cdot 10^{-5} = 2^{-15.1}$ | **PAPER**, §5.6 |
 | The same if general position for three or more octets were proved | about $2^{-78.7}$ | **OPEN**, §5.6 |
 | Class-B part of $\beta$, level-0 tree, without Theorem K0 | $\le 1.56 \cdot 10^{-4} = 2^{-12.65}$ | **PAPER**, audited once, no second adversarial review, §5.6 |
 | $`\Pr[\kappa_0 \ne 0]`$, that is, (K0) fails | $< 2^{-111.1}$ and $> 2^{-123.92}$ | **PAPER**, two proofs, one adversarial review; assumes challenges independent of each other and of the positions, §5.6 |
 | Class-B part of $\beta$, level-0 tree, with Theorem K0 | $\le 2^{-98.6}$, at matching deficiency $t \ge 15$ | **PAPER**; same audit caveat and same assumption; $`E_D`$ ($2^{-99.9}$) and Theorem R ($2^{-99.4}$) make up 99.98% of it, §5.6 |
-| Class-B part of $\beta$, both trees | $< 2^{-58.1}$ (sum of the level-0 and level-1 bounds) | **PAPER**; all caveats of the two bounds, §5.6 |
+| Class-B part of $\beta$, both trees, before the last round | $< 2^{-58.1}$ (sum of the level-0 and level-1 bounds) | **PAPER**; all caveats of the two bounds; superseded, §5.6 |
 | Pair clause of $\beta$ | no bound; Schwartz–Zippel part $2^{-83.68}$ if generic pair ranks are $\ge 1$ | **OPEN** |
 | $\beta$ | no cryptographic bound; sampled class-B rate $\le 0.39\%$ at 95% | **OPEN** / **COMPUTED** |
 | Probability that some unopened row is class S | $\ge 2^{-78.72}$ | **PAPER**, §6.3 |
@@ -2397,16 +2939,27 @@ $< 2^{-118.4}$.
 None of these figures can be used as $\beta$ in Theorem 1. There is no
 bound for the pair clause, so $\beta$ as defined in §2.7 is unbounded; with
 a position-bound leaf hash (§8.2) the pair clause is not needed and the
-class-B figure for both trees, $2^{-58.1}$, is what the arguments of §5.6
-give. That figure is not negligible at a cryptographic level. It is set by
-the level-1 tree, where it is the product of two artefacts of the proof
-(§5.6), and it rests on an open general-position statement being replaced
-by a weak count. $2^{-98.6}$ for the level-0 tree is of the size of the
-other Schwartz–Zippel terms of this table. All of them hold in the
-idealised model with independent challenges (the level-1 one also with
-uniform positions), for the stand-in profile, on paper, and their row
-formulas were never compared with a running prover. They are recorded here
-because they are the only proved numbers.
+class-B figure for both trees, $2^{-66.18}$ (or $2^{-75.02}$), is what the
+arguments of §5.6 give. That figure is not negligible at a cryptographic
+level. It is set by the level-1 tree, where it is the product of two
+artefacts of the proof (§5.6), and it rests on an open general-position
+statement being replaced by a weaker count.
+
+For the two-tier target the situation is different in kind. The bad event
+"some unopened row is not class S and has $`d_x \le 1`$" is bounded above
+by $2^{-51.04}$ (or $2^{-59.88}$) and below by $2^{-65.70}$. The lower
+bound is not an artefact: it is the probability that 6 opened level-0
+positions fall in one of the two octets that alias a level-1 row. A first
+tier of $2^{-100}$ is therefore not reachable for this event and this
+protocol, at any of the pad sizes and layouts examined (nothing was
+derived for $2^{16}$ message words). The level-0 tree alone is at
+$2^{-114.13}$, of the size of the other Schwartz–Zippel terms of this
+table.
+
+All of these hold in the ideal-hash model (§4.6), for the stand-in profile
+or, for the larger pad regions, the layouts named in §5.6, on paper, and
+their row formulas were never compared with a running prover. They are
+recorded here because they are the only proved numbers.
 
 Reading of the table. If A4 and A5 held and the ranks $d = 16$ and $d = 7$
 held on all good transcripts, the bound of Theorem 1 would be
@@ -2462,6 +3015,15 @@ Each is a hypothesis of the theorem or a fact used in its proof.
    $`\dim D_1 \le 108`$ and a split of 992 reserved and 1,056 spendable
    pads (662 and 1,386 for the level-1 tree), and its matching bound is
    vacuous already at 100 blocks in place of 92.
+7. For the hash terms to be at the level of salts (tier 2 of Theorem 2T),
+   every unopened row that is not class S must have $`d_x \ge 2`$, and
+   the leaf hash must include the row position. For the present protocol
+   the first fails with probability at least $2^{-65.70}$ (§5.6); the
+   second is not implemented.
+8. `PAD_WORDS` is a protocol constant that is not bound into the frame,
+   the key digest or the mixer's domain. If it is changed, prover and
+   verifier must change together, and the policy for a given data size may
+   change with it (§5.6).
 
 ### 8.2 Recommendations
 
@@ -2479,7 +3041,10 @@ None of these has been applied or tested.
    rows as well, so $`q = Q_L + n_S + |I|`$. The cross-proof claim is **PAPER**
    (sketch). The class-B clause of the row condition is still needed: a
    position in the hash does not hide a row that is fixed by the view and the
-   witness. Whether BLAKE2s parameter-block
+   witness. For the two-tier form this recommendation is a requirement:
+   Theorem 2T reaches $2^{-256}$ per query only with a position-bound leaf
+   hash, and for the position-free hash its bad event contains a pair
+   clause with no bound (§4.6). Whether BLAKE2s parameter-block
    fields can carry the position without an extra compression was not checked
    against the SIMD hashing code.
 2. **Add an explicit rank margin to `Policy::new`.** The residual pad
@@ -2500,15 +3065,19 @@ None of these has been applied or tested.
    the tight tree: no fresh randomness, lanes $- 1$ free dimensions, entirely
    class S for small data. Level 0 holds two thirds of the leaves and 37 of
    the 65 salts. The row condition would then be needed for level 0 only.
-   This is the variant closest to a proof: with Theorem K0 the class-B
-   clause for level 0 is proved up to $2^{-98.6}$ on paper (§5.6), whereas
-   the level-1 bound is $2^{-58.1}$ and needs one more general-position
-   lemma and a better coordinate set to go further. It is not there
-   yet: the bound holds in the idealised model with independent challenges
-   and for the stand-in profile only, its older parts have had one audit,
-   its row model was not compared with the running prover, and the pair
-   clause for level 0 still needs either a proof or a position-bound leaf
-   hash (recommendation 1).
+   This is the variant closest to a proof, and the only one examined so
+   far under which the two-tier target could hold: by Theorem L0+ some
+   unopened level-0 row has $`d_x \le 1`$ with probability at most
+   $2^{-114.13}$ on paper (§5.6), whereas for the level-1 tree the
+   corresponding event has probability at least $2^{-65.70}$. The saving
+   would be 37 of the 65 salts, 1,184 of 2,080 bytes. It is not there
+   yet: the hybrid's two-tier theorem is not written (it would combine
+   the salted hop for level 1 with the hop of Theorem 2T for level 0); the
+   bound holds in the ideal-hash model and for the stand-in profile only;
+   it has one adversarial review and inherits results that were read, not
+   re-proved; its row model was not compared with the running prover; A4
+   is open; and salt-level hash terms for level 0 still need a
+   position-bound leaf hash (recommendation 1) or a bound on pair ranks.
    The hybrid was not analysed as a protocol (for instance, whether the
    level-1 salts interact with anything else).
 6. **To make the claim provable: a hiding lane (proposal P1). PAPER**
@@ -2528,6 +3097,32 @@ None of these has been applied or tested.
    argued only informally (the lane is unconstrained, like a salt). The
    Zook-style alternative of dedicated low pad coefficients does not fit
    level 1 within 2,048 pad words (sketch only).
+7. **Do not expect a larger pad region to give the two-tier target.**
+   **PAPER**, §5.6. Raising `PAD_WORDS` from 2,048 to 2,560, 3,072 or 4,096
+   leaves the proved bound for the bad event at $2^{-51.04}$ (or
+   $2^{-59.88}$) and its true probability at $2^{-65.70}$ or more. It
+   lowers only the dead-word terms, which bind for the class-B clause
+   ($2^{-66.18}$ becomes $2^{-75.57}$ at 3,072 pads, with Theorem GP7) and
+   not for $`d_x \ge 2`$. It has costs that were not analysed: with the
+   stand-in's 30,100 data words, 3,072 pads force $2^{16}$ message words,
+   a different policy for which no statement of this document holds;
+   2,560 is the largest pad count that keeps the stand-in's geometry, and
+   only if the real `data_words` is at most 30,208.
+8. **If the two-tier target is wanted for both trees, the alias rows have
+   to go.** Not analysed; listed as leads only. The floor of $2^{-65.70}$
+   needs 6 opened level-0 positions below 16, and the whole mechanism
+   charged at $2^{-65.38}$ needs opened positions below 128. Candidates:
+   never open the positions below 128 (soundness must then account for
+   128 untested positions of $2^{17}$, and every positional statement has
+   to be re-read for the changed position law); evaluate on a coset on
+   which the aliases do not exist (changes every positional statement of
+   §5.6); always open the 16 lowest level-1 rows. Each
+   changes the protocol and the view. Even then the proved bound stays at
+   $2^{-51.04}$ until the general-position problem of §9 is solved, and
+   the challenge events cap it at $2^{-90.5}$ until a union over level-1
+   rows is removed (§9). The alternative is to keep the protocol and state
+   the guarantee in graded form (Corollary G, §4.6), which is an average
+   over proofs and not a statement outside a bad event.
 
 ### 8.3 Cost and benefit of removing the salts
 
@@ -2541,42 +3136,89 @@ None of these has been applied or tested.
   Merkle layer is hiding for any row contents; without them, hiding depends
   on a rank property of the compact mask that no check enforces, that fails
   for some accepted policies, and for which there is sampled evidence and a
-  partial proof on paper for one profile: $2^{-98.6}$ for one tree and
-  $2^{-58.1}$ for the other, class-B clause only (§5.6).
-- **Assessment.** Round 3, Theorem K0 and Theorem L1 do not change the
-  assessment: A5 is still open. The level-1 bound is not cryptographic, the
-  pair clause has no bound, and every number is in the idealised model. If the goal is a
+  partial proof on paper for one profile: for the class-B clause
+  $2^{-114.13}$ for one tree and $2^{-66.18}$ (or $2^{-75.02}$) for the
+  other (§5.6). With salts the hash terms are $2^{-256}$ per query; without
+  them that level needs two free elements in every hidden row, which the
+  level-1 tree misses with probability at least $2^{-65.70}$.
+- **Assessment.** Round 3, Theorem K0, Theorem L1 and the last round do not
+  change the assessment: A5 is still open. The last round adds a negative
+  result: the two-tier target (bad event at most $2^{-100}$, salt-level
+  hash terms outside it) cannot be met for both trees by the present
+  protocol in the layouts examined, and a larger pad region does not help
+  there. The level-1 bound is not
+  cryptographic, the
+  pair clause has no bound, and every number is in an ideal-hash model. If the goal is a
   proved zero-knowledge statement, the
   current evidence does not justify removing the salts: the saving is 3.3% of
   the proof and the price is an open hypothesis that salts make unnecessary.
   If the goal is a design that is expected to be zero knowledge in practice,
   the sampled ranks for Recovery are consistent with large entropy margins,
   and recommendations 1 to 4 reduce the exposure. The hiding lane of
-  recommendation 6 keeps half the saving and removes A5.
+  recommendation 6 keeps half the saving and removes A5. Keeping the salts
+  on the level-1 tree only (recommendation 5) keeps 57% of the saving and
+  is the one partly unsalted variant for which the bound that its first
+  tier would need (Theorem L0+, level-0 rows only) is proved on paper at
+  the level asked for; the variant is not specified and its theorem is not
+  written, so this is not yet a result about a protocol.
 
 ## 9. Open problems
 
+0. **The two-tier target.** Not met; in order of leverage
+   ([target100 §10](../formal/notes/target100.md)):
+   1. **The alias rows.** $`\Pr[E_2] \ge 2^{-65.70}`$ for the present
+      protocol (Proposition FL). Needs a protocol change that removes
+      them, a hybrid with salts on the level-1 tree, or a graded target
+      (recommendations 5 and 8 of §8.2). None is analysed. For the hybrid:
+      write its two-tier theorem.
+   2. **The level-1 position event**, $2^{-51.04}$ (GP7) or $2^{-59.92}$
+      (GP6$'$). Open: general position for three or more octets (item
+      1.2), which would leave $2^{-64.10}$; and a graded form of the
+      positional theorem ("$`k_{\mathrm{pos}}(x) \ge 6`$ forces 6 opened
+      positions in the shell of $x$, outside an event of probability
+      $2^{-100}$"), which is what the two-tier target actually needs and
+      for which nothing is proved. A growth of $2\dim + 1$ instead of
+      $\dim + 2$ in the level-6 step would give about $2^{-63.5}$.
+   3. **A4**, and a position-bound leaf hash (or a bound on pair rank
+      $\ge 2$, for which nothing exists).
+   4. **The union of $`(\mathrm{K}_x)`$ over the level-1 rows**,
+      $2^{-90.5}$. Binding once items 1 and 2 are solved. A reduction
+      that would avoid it is sketched in
+      [t100-lvl0 §8](../formal/notes/t100-lvl0.md); it has no total and
+      needs Theorem FT$'$ for a larger row set.
+   5. **The dead-word line**, $2^{-67.55}$ at 2,048 pads and $2^{-77.03}$
+      at 3,072. Binding after items 1, 2 and 4. The adaptive reserve is
+      proved for the class-B clause at 2,048 pads only; a reserve that is
+      never mixed into the data is a lead with a recomputed tail and no
+      review, and it changes the mixer rule.
+   6. **$2^{16}$ message words**, which is what 3,072 pads mean for the
+      stand-in's data size, and the real Recovery `data_words`.
+   7. **Reviews.** Theorem GP6$'$ has no adversarial review; Corollary G
+      and the consolidation's own corrections have none at all; Theorem
+      L0+ was not re-derived for the larger pad regions; the inherited
+      results (item 1.5) were read, not re-proved; the fact that the
+      layers before the opening do not read the mask was not re-read;
+      the matching tails are floating-point sums.
 1. **$\beta$ (A5).** No cryptographic bound. In order of leverage
    ([row-condition §10](../formal/notes/row-condition.md)):
    1. **What Theorem K0 leaves open** (§5.6,
       [k0 §10](../formal/notes/k0.md)). (K0) itself is proved for the
       Recovery stand-in outside a challenge event, and the level-0 bound is
-      $2^{-98.6}$ with it. Open: a written derivation, in
-      $`D_{\mathrm{int}}`$ for the actual transcript order, of the
-      independence of the challenges from
-      each other and from the opened positions, including the two header
-      binding points, which are a separate hash of the root and the mixer
-      seed and are shared by all openings of one commitment (the code facts
-      that would support a lazy-sampling argument are listed in
-      [k0-review §6](../formal/notes/k0-review.md); the argument is not
-      written); a comparison of the row model with the executing prover;
+      $2^{-98.6}$ with it ($2^{-114.13}$ by Theorem L0+, which no longer
+      uses (K0)). The derivation of the independence of the challenges
+      from each other and from the opened positions is now written for
+      the honest prover of one proof in an ideal-hash model (Proposition
+      IND, §4.6); open there: several openings of one commitment, which
+      share the two header binding points, several proofs, a prover that
+      chooses its seeds, and the pre-opening code fact. Still open: a comparison of the row model with the executing prover;
       the same theorem for other profiles (the counts 61, 106 and
       $252 - 28 - 37 \ge 79$ are specific to the stand-in, and the second
       proof does not apply at 3,072 data words); whether the 17 known
       hypersurfaces are the only failures.
    2. **Level-1 rows: general position for three or more octets**
       (§5.6, [level1 §13](../formal/notes/level1.md)). The level-1 bound
-      is $2^{-58.1}$ (Theorem L1). Open: that the vectors $b(P)$ of the
+      for class B is $2^{-58.1}$ (Theorem L1), and $2^{-66.18}$ or
+      $2^{-75.02}$ with the partial substitutes GP7 and GP6$'$. Open: that the vectors $b(P)$ of the
       occupied level-0 octets are independent modulo the opened level-1
       vectors $c(q)$ on the nonzero blocks, outside an explicit low-region
       event. One and two octets are proved for all position sets; the
@@ -2596,33 +3238,42 @@ None of these has been applied or tested.
       functionals of the novel basis on index sets punctured by the pad
       selection (Conjecture X of §5.6) or a positional price; a direct
       proof that a dead word does not cost rank, which is what every
-      model run shows. A profile with more pad words would lower the
-      dead-word probability, but every count in §5.6 is specific to the
-      stand-in and nothing was re-derived for another profile.
+      model run shows. The adaptive reserve is now proved in a weaker
+      form that pays a positional price (§5.6: $2^{-28.90}$ in place of
+      $2^{-15.14}$, 2,048 pads); Conjecture X itself is still open. A
+      larger pad region lowers the dead-word probability ($2^{-24.52}$ at
+      3,072 pads) for the layouts of §5.6 only, and does not affect the
+      two-tier event.
    4. **The assumptions behind the level-1 bound.** Besides the
       independence of the challenges (item 1), Theorem L1 needs the two
       position sets to be uniform and independent of each other and the
       pad selection to be independent of both. In the protocol the
       level-1 positions are drawn after the level-1 challenges from the
-      same transcript. No derivation in $`D_{\mathrm{int}}`$ is written.
+      same transcript. Derived in the ideal-hash model by Proposition IND
+      (§4.6), for the honest prover of one proof.
       The step that combines the positional theorem with the matching
       bound has had no adversarial review, and the level-1 results
       inherit $`(\mathrm{K}_x)`$, which has one proof.
    5. **A second, adversarial review** of Lemmas LN, CF, M and Theorem RC0,
       on which the level-0 bound rests with or without Theorem K0
       (the final audit re-derived them once and re-read the final-check
-      identity from the source), a re-derivation of the degree count and of
-      the point-collision figure behind $`E_D`$, and a formal statement of
-      the $`\gamma_0`$-variant of Theorem R.
+      identity from the source), and a formal statement of
+      the $`\gamma_0`$-variant of Theorem R. The degree count and the
+      point-collision figure behind $`E_D`$ were re-derived in the last
+      round ($2^{-99.97}$); Theorem L0+ needs $`E_D`$ only at 2,048 pads
+      and does not need Theorem R for the level-0 tree.
    6. **The pair clause.** Untouched. Not needed with a position-bound leaf
       hash.
    7. **Other profiles and small data.** The argument, Theorem K0
       included, is written for one stand-in policy. $`(\mathrm{K}_x)`$
       fails at 3,072 data words.
    8. **$`D_{\mathrm{int}}`$.** Independence of pad selection, scales,
-      positions, challenges and packed weights is the idealised
-      Fiat–Shamir model of §2.4; the independence of the packed weights
-      from the scales was not re-read in round 3.
+      positions, challenges and packed weights is derived in the
+      ideal-hash model for the honest prover of one proof (Proposition
+      IND); the independence of the packed weights from the scales rests
+      on the fact that the layers before the opening do not read the
+      masked message, which was not re-read. Outside that model it is an
+      assumption.
 2. **$`\varepsilon_{\mathrm{int}}`$ (A4).** Clear-view zero knowledge with
    the compact mask, open with salts as well. The harness finds no clear-view
    leak at fixed challenges in any sampled transcript, which is evidence for
@@ -2642,7 +3293,9 @@ None of these has been applied or tested.
    node-hash accounting, the multi-lane form of L10, the equality in
    Theorem T, Theorem C, Proposition F and everything of §5.6 except the
    abstract tools in `GenericRank.lean` (so also Theorem K0 and the
-   level-1 results, including their exhaustive computations) are not
+   level-1 results, including their exhaustive computations, and
+   everything of the last round: Proposition IND, Lemma K, the reduction
+   in Theorem 2T, Theorems L0+, GP7, GP6$'$, Proposition FL) are not
    machine-checked. Theorem R
    is machine-checked only as a counting statement about abstract
    polynomial matrices; its union bound and its application to Hinoki are
@@ -2671,7 +3324,18 @@ None of these has been applied or tested.
    `exh.c`, `kp.c` and `krv.c`, the two matching scripts and
    `l1numbers.py` were rebuilt from that directory and re-run in the
    final audit (`audit/`, with a third field implementation `third.py`);
-   the other models, the lab among them, were not re-run from it.
+   the other models, the lab among them, were not re-run from it. The
+   scripts, models and logs of the last round are in
+   [`../formal/experiments/models/t100/`](../formal/experiments/models/t100)
+   (sources and logs, no binaries). The logs there are those of the
+   session runs, and the notes cite the session paths. The final audit of
+   that round (`t100/audit/`) recomputed the matching tails for the four
+   pad sizes and every composed bound with separately written scripts
+   (same values to the printed digits), rebuilt the rank model from source
+   and ran three transcripts at each pad size, re-ran the corrected
+   exhaustive statement EXH-G3 from source, and ran `lake build`. It did
+   not re-run the other exhaustive inputs, the Monte Carlo of the mixer,
+   the transcript model or the earlier batteries of rank runs.
 
 ## References
 
@@ -2697,8 +3361,9 @@ None of these has been applied or tested.
 - Working notes, including the consolidated analysis, the research on
   $\beta$, the second round of experiments, the third round on the row
   condition (`row-condition.md`, `hall-*.md`), and the notes on (K0)
-  (`k0.md`, `k0-*.md`), and the notes on the level-1 tree (`level1.md`,
-  `l1-*.md`):
+  (`k0.md`, `k0-*.md`), the notes on the level-1 tree (`level1.md`,
+  `l1-*.md`), and the notes on the two-tier target (`target100.md`,
+  `t100-*.md`):
   [`../formal/notes/`](../formal/notes).
 
 [bcs]: https://eprint.iacr.org/2016/116

@@ -1,0 +1,39 @@
+@unsalted_leaf_hiding : ∀ {F : Type u_1} {E : Type u_2} {U : Type u_3} {W : Type u_4} {Dat : Type u_5} [inst : Field F]
+  [inst_1 : Fintype F] [inst_2 : AddCommGroup E] [inst_3 : Module F E] [inst_4 : Fintype E] [inst_5 : AddCommGroup U]
+  [inst_6 : Module F U] [inst_7 : AddCommGroup W] [inst_8 : Module F W] [Fintype W] [inst_10 : Fintype Dat]
+  {J : Type u_6} {Rows : Type u_7} {Dig : Type u_8} [inst_11 : Fintype J] [inst_12 : Fintype Rows]
+  [inst_13 : Fintype Dig] {K : J → Type u_9} [inst_14 : (x : J) → AddCommGroup (K x)]
+  [inst_15 : (x : J) → Module F (K x)] (G : E →ₗ[F] U) (Vu : U →ₗ[F] W) (ι : Dat → U) (Au : (x : J) → U →ₗ[F] K x)
+  (enc : (x : J) → K x → Rows),
+  (∀ (x : J), Function.Injective (enc x)) →
+    ∀ (Λ : (x : J) → W →ₗ[F] K x) (d q : ℕ),
+      RowCondition G Vu Au d →
+        (∀ (x : J), ¬IsHidden G Vu (Au x) → Au x = Λ x ∘ₗ Vu) →
+          ∀ (D : Dat × W → (J → Dig) → LeafHiding.Tree Rows Dig),
+            (∀ (z0 : Dat × W) (a : J → Dig), (D z0 a).DepthLE q) →
+              ↑(Fintype.card F ^ d) *
+                  |↑{c | realAccept G Vu ι Au enc D c = true}.card - ↑{c | simAccept G Vu ι Au Λ enc D c = true}.card| ≤
+                ↑((q + Fintype.card (SimIdx G Vu Au)) * Fintype.card (HiddenIdx G Vu Au) * Fintype.card (Dat × E) *
+                      Fintype.card ((Rows → Dig) × (HiddenIdx G Vu Au → Dig)) +
+                    Fintype.card F ^ d * LeafHiding.collCount (hiddenRows G Vu ι Au enc) *
+                      Fintype.card ((Rows → Dig) × (HiddenIdx G Vu Au → Dig)))
+@unsalted_leaf_hiding_position_bound : ∀ {F : Type u_1} {E : Type u_2} {U : Type u_3} {W : Type u_4} {Dat : Type u_5}
+  [inst : Field F] [inst_1 : Fintype F] [inst_2 : AddCommGroup E] [inst_3 : Module F E] [inst_4 : Fintype E]
+  [inst_5 : AddCommGroup U] [inst_6 : Module F U] [inst_7 : AddCommGroup W] [inst_8 : Module F W] [Fintype W]
+  [inst_10 : Fintype Dat] {JH : Type u_6} {Q : Type u_7} {Dig : Type u_8} [inst_11 : Fintype JH] [inst_12 : Fintype Q]
+  [inst_13 : Fintype Dig] {K0 : Type u_9} [inst_14 : AddCommGroup K0] [inst_15 : Module F K0] (G : E →ₗ[F] U)
+  (Vu : U →ₗ[F] W) (ι : Dat → U) (Au : JH → U →ₗ[F] K0) (enc : JH → K0 → Q),
+  PositionBound.EncInj enc →
+    ∀ (d q : ℕ),
+      (∀ (i : JH), d ≤ excess (Vu ∘ₗ G) (Au i ∘ₗ G)) →
+        ∀ (D : Dat × W → (JH → Dig) → PositionBound.Client Q Dig),
+          (∀ (z0 : Dat × W) (u : JH → Dig), (D z0 u).QueryBounded q) →
+            |↑(Finset.filter (PositionBound.realAcc D (view G Vu ι) (fun ω i => (Au i) (msg G ι ω)) enc)
+                          Finset.univ).card -
+                    ↑(Finset.filter (PositionBound.idealAcc D (view G Vu ι)) Finset.univ).card| *
+                ↑(Fintype.card F ^ d) ≤
+              ↑q * ↑(Fintype.card (PositionBound.Coins (Dat × E) Q JH Dig))
+
+real	0m12.273s
+user	0m2.067s
+sys	0m2.508s

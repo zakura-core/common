@@ -1,0 +1,8 @@
+base  t=1  p'_t=2.7596e-05 (2^-15.15)   dead term (0,t,0)=2.7595e-05 (2^-15.15)   q_t (all other shapes, AB=2024)=7.0724e-10 (2^-30.40)
+base  t=2  p'_t=3.8057e-10 (2^-31.29)   dead term (0,t,0)=3.8055e-10 (2^-31.29)   q_t (all other shapes, AB=2024)=1.6382e-14 (2^-45.79)
+base  t=3  p'_t=3.4970e-15 (2^-48.02)   dead term (0,t,0)=3.4968e-15 (2^-48.02)   q_t (all other shapes, AB=2024)=2.2711e-19 (2^-61.93)
+base  t=4  p'_t=2.4087e-20 (2^-65.17)   dead term (0,t,0)=2.4086e-20 (2^-65.17)   q_t (all other shapes, AB=2024)=2.2432e-24 (2^-78.56)
+base  t=5  p'_t=1.3266e-25 (2^-82.64)   dead term (0,t,0)=1.3265e-25 (2^-82.64)   q_t (all other shapes, AB=2024)=1.7262e-29 (2^-95.55)
+base  t=6  p'_t=6.0854e-31 (2^-100.37)   dead term (0,t,0)=6.0847e-31 (2^-100.37)   q_t (all other shapes, AB=2024)=1.0922e-34 (2^-112.82)
+base  t=7  p'_t=2.3914e-36 (2^-118.33)   dead term (0,t,0)=2.3911e-36 (2^-118.33)   q_t (all other shapes, AB=2024)=5.8904e-40 (2^-130.32)
+column graph (R + col(l): RES=722, SP=1322, OWN=15)  t=1  q_col=1.2186e-04 (2^-13.00)  single-word term=1.2185e-04 (2^-13.00)  q_col^beta=1.0912e-08 (2^-26.45)

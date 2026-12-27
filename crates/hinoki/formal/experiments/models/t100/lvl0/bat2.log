@@ -1,0 +1,98 @@
+### rkx2 -seed 71 -q0 -zero 0
+xseed=71 q=0 gamma0=rnd coll=0 zeroed: 0  x0=50217 x1=59541 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=12  a=1125
+ PAD x0: (nc+lanes)G: +16 ; coef mod that=12 ; a'=1141  d(x0)=16
+ PAD x0: (nc+O)G: +13 ; lanes mod that=16 ; rank((nc+O+lanes x0)G)=1142   a' - that = -1  (must be >= -1)
+ PAD x1: (nc+lanes)G: +7 ; coef mod that=12 ; a'=1132  d(x1)=7
+ PAD x1: rank((nc+O+lanes x1)G)=1133   a' - that = -1  (must be >= -1)
+ UCOL (2946 columns, Theorem-F set): rank(nc)=1113  O mod nc=13  identity rows (29) mod nc+O=0  lanes x0 mod nc+O=16
+ UCOL: identity rows (29) mod nc alone=0
+ UCOL: lanes x1 mod nc+O=7
+ UCOL: lanes x0 mod nc=16  O mod nc+lanes x0=13
+ UCOL: lanes x1 mod nc=7  O mod nc+lanes x1=13  coef mod nc+lanes x1+O=11
+ UCOL: coef mod nc=12  (gamma0 random: not T_0)
+ CHECK: a=1125 <= rank_U(nc)+13=1126 : ok ;  d(x0)=16 d(x1)=7
+### rkx2 -seed 72 -q0 -zero 0,1
+xseed=72 q=0 gamma0=rnd coll=0 zeroed: 0 1  x0=15614 x1=23777 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=11  a=1124
+ PAD x0: (nc+lanes)G: +16 ; coef mod that=11 ; a'=1140  d(x0)=16
+ PAD x0: (nc+O)G: +13 ; lanes mod that=16 ; rank((nc+O+lanes x0)G)=1142   a' - that = -2  (must be >= -2)
+ PAD x1: (nc+lanes)G: +7 ; coef mod that=11 ; a'=1131  d(x1)=7
+ PAD x1: rank((nc+O+lanes x1)G)=1133   a' - that = -2  (must be >= -2)
+ UCOL (2946 columns, Theorem-F set): rank(nc)=1113  O mod nc=13  identity rows (29) mod nc+O=0  lanes x0 mod nc+O=16
+ UCOL: identity rows (29) mod nc alone=0
+ UCOL: lanes x1 mod nc+O=7
+ UCOL: lanes x0 mod nc=16  O mod nc+lanes x0=13
+ UCOL: lanes x1 mod nc=7  O mod nc+lanes x1=13  coef mod nc+lanes x1+O=11
+ UCOL: coef mod nc=11  (gamma0 random: not T_0)
+ CHECK: a=1124 <= rank_U(nc)+13=1126 : ok ;  d(x0)=16 d(x1)=7
+### rkx2 -seed 73 -g0z -zero 2,3,4,5
+xseed=73 q=rnd gamma0=0 coll=0 zeroed: 2 3 4 5  x0=57051 x1=13334 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ PAD x0: (nc+lanes)G: +16 ; coef mod that=13 ; a'=1142  d(x0)=16
+ PAD x0: (nc+O)G: +13 ; lanes mod that=16 ; rank((nc+O+lanes x0)G)=1142   a' - that = 0  (must be >= -4)
+ PAD x1: (nc+lanes)G: +7 ; coef mod that=13 ; a'=1133  d(x1)=7
+ PAD x1: rank((nc+O+lanes x1)G)=1133   a' - that = 0  (must be >= -4)
+ UCOL (2946 columns, Theorem-F set): rank(nc)=1113  O mod nc=13  identity rows (29) mod nc+O=0  lanes x0 mod nc+O=16
+ UCOL: identity rows (29) mod nc alone=0
+ UCOL: lanes x1 mod nc+O=7
+ UCOL: lanes x0 mod nc=16  O mod nc+lanes x0=13
+ UCOL: lanes x1 mod nc=7  O mod nc+lanes x1=13  coef mod nc+lanes x1+O=11
+ UCOL: coef mod nc=13  (gamma0 =0)
+ CHECK: a=1126 <= rank_U(nc)+13=1126 : ok ;  d(x0)=16 d(x1)=7
+### rkx2 -seed 74 -q0 -zero 8,9,10,11,12
+xseed=74 q=0 gamma0=rnd coll=0 zeroed: 8 9 10 11 12  x0=28286 x1=26759 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ PAD x0: (nc+lanes)G: +16 ; coef mod that=13 ; a'=1142  d(x0)=16
+ PAD x0: (nc+O)G: +13 ; lanes mod that=16 ; rank((nc+O+lanes x0)G)=1142   a' - that = 0  (must be >= -5)
+ PAD x1: (nc+lanes)G: +7 ; coef mod that=13 ; a'=1133  d(x1)=7
+ PAD x1: rank((nc+O+lanes x1)G)=1133   a' - that = 0  (must be >= -5)
+ UCOL (2946 columns, Theorem-F set): rank(nc)=1113  O mod nc=13  identity rows (29) mod nc+O=0  lanes x0 mod nc+O=16
+ UCOL: identity rows (29) mod nc alone=0
+ UCOL: lanes x1 mod nc+O=7
+ UCOL: lanes x0 mod nc=16  O mod nc+lanes x0=13
+ UCOL: lanes x1 mod nc=7  O mod nc+lanes x1=13  coef mod nc+lanes x1+O=11
+ UCOL: coef mod nc=13  (gamma0 random: not T_0)
+ CHECK: a=1126 <= rank_U(nc)+13=1126 : ok ;  d(x0)=16 d(x1)=7
+### rkx2 -seed 75 -q0 -zero 0,1,2,3,4,5,6,7,8,9,10,11,12
+xseed=75 q=0 gamma0=rnd coll=0 zeroed: 0 1 2 3 4 5 6 7 8 9 10 11 12  x0=108747 x1=6837 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=11  a=1124
+ PAD x0: (nc+lanes)G: +16 ; coef mod that=11 ; a'=1140  d(x0)=16
+ PAD x0: (nc+O)G: +13 ; lanes mod that=16 ; rank((nc+O+lanes x0)G)=1142   a' - that = -2  (must be >= -13)
+ PAD x1: (nc+lanes)G: +7 ; coef mod that=11 ; a'=1131  d(x1)=7
+ PAD x1: rank((nc+O+lanes x1)G)=1133   a' - that = -2  (must be >= -13)
+ UCOL (2946 columns, Theorem-F set): rank(nc)=1113  O mod nc=13  identity rows (29) mod nc+O=0  lanes x0 mod nc+O=16
+ UCOL: identity rows (29) mod nc alone=0
+ UCOL: lanes x1 mod nc+O=7
+ UCOL: lanes x0 mod nc=16  O mod nc+lanes x0=13
+ UCOL: lanes x1 mod nc=7  O mod nc+lanes x1=13  coef mod nc+lanes x1+O=11
+ UCOL: coef mod nc=11  (gamma0 random: not T_0)
+ CHECK: a=1124 <= rank_U(nc)+13=1126 : ok ;  d(x0)=16 d(x1)=7
+### rkx2 -seed 76 -q0 -zero 0,1 -x0 70001 -coll 3
+xseed=76 q=0 gamma0=rnd coll=3 zeroed: 0 1  x0=70001 x1=22031 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=11  a=1124
+ PAD x0: (nc+lanes)G: +14 ; coef mod that=11 ; a'=1138  d(x0)=14
+ PAD x0: (nc+O)G: +13 ; lanes mod that=13 ; rank((nc+O+lanes x0)G)=1139   a' - that = -1  (must be >= -2)
+ PAD x1: (nc+lanes)G: +7 ; coef mod that=11 ; a'=1131  d(x1)=7
+ PAD x1: rank((nc+O+lanes x1)G)=1133   a' - that = -2  (must be >= -2)
+ UCOL (2946 columns, Theorem-F set): rank(nc)=1113  O mod nc=13  identity rows (29) mod nc+O=0  lanes x0 mod nc+O=13
+ UCOL: identity rows (29) mod nc alone=0
+ UCOL: lanes x1 mod nc+O=7
+ UCOL: lanes x0 mod nc=14  O mod nc+lanes x0=12
+ UCOL: lanes x1 mod nc=7  O mod nc+lanes x1=13  coef mod nc+lanes x1+O=11
+ UCOL: coef mod nc=11  (gamma0 random: not T_0)
+ CHECK: a=1124 <= rank_U(nc)+13=1126 : ok ;  d(x0)=14 d(x1)=7
+### rkx2 -seed 77 -p0 0-6 -x1 0 -x0 7 -q0 -zero 10,11
+xseed=77 q=0 gamma0=rnd coll=0 zeroed: 10 11  x0=7 x1=0 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ PAD x0: (nc+lanes)G: +15 ; coef mod that=13 ; a'=1141  d(x0)=15
+ PAD x0: (nc+O)G: +13 ; lanes mod that=15 ; rank((nc+O+lanes x0)G)=1141   a' - that = 0  (must be >= -2)
+ PAD x1: (nc+lanes)G: +0 ; coef mod that=13 ; a'=1126  d(x1)=0
+ PAD x1: rank((nc+O+lanes x1)G)=1126   a' - that = 0  (must be >= -2)
+ UCOL (2946 columns, Theorem-F set): rank(nc)=1113  O mod nc=13  identity rows (29) mod nc+O=0  lanes x0 mod nc+O=15
+ UCOL: identity rows (29) mod nc alone=0
+ UCOL: lanes x1 mod nc+O=0
+ UCOL: lanes x0 mod nc=15  O mod nc+lanes x0=13
+ UCOL: lanes x1 mod nc=0  O mod nc+lanes x1=13  coef mod nc+lanes x1+O=11
+ UCOL: coef mod nc=13  (gamma0 random: not T_0)
+ CHECK: a=1126 <= rank_U(nc)+13=1126 : ok ;  d(x0)=15 d(x1)=0

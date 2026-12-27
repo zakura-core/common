@@ -1,0 +1,52 @@
+profiles: 6630 total prob == 1: True
+m     Pr[N_m>=8]  Pr[N'_m>=8]  Pr[N_m>=8 & E2low]
+ 2     -54.86     -86.58     -64.10
+ 3     -37.37     -56.45     -46.51
+ 4     -24.58     -32.73     -33.63
+ 5     -17.41     -24.88     -26.38
+ 6     -10.77     -17.55     -19.66
+ 7      -4.84     -10.82     -13.65
+Pr[A_rho] exact union, rho=0..6: ['-64.10', '-46.51', '-32.12', '-24.45', '-17.25', '-10.63', '0.00']
+Pr[L_0] = 2^-99.21  Pr[E_L1] = 2^-114.30
+Corollary 7.4 (level1.md): terms rho=0..5: ['-64.10', '-52.35', '-44.84', '-44.70', '-45.50', '-47.26'] tail -45.33  Pr[E_GP'] <= 2^-42.973
+   same with Pr[A_rho] <= sum of the two columns: 2^-42.972
+Pr[n_max>=j], j=1..7: ['-7.79', '-17.81', '-28.68', '-40.26', '-52.51', '-65.39', '-78.72']
+Pr[exactly 6 of Q0 in a fixed octet] = 2^-66.553 ; two alias octets, row unopened: 2^-65.553
+Pr[E_Sh] = 2^-95.50
+Pr[E_4] <= 2^-94.87
+low DP with 2x2 minors (verified here)
+   Pr[r_low>=l], l=1..4: ['-23.69', '-34.14', '-45.25', '-57.01']  with E2low: ['-27.77', '-43.17', '-54.37', '-66.21']
+   Pr[x_<=5>=l], l=1..4: ['-27.81', '-50.24', '-65.25', '-81.84']  with E2low: ['-27.81', '-54.61', '-67.13', '-90.85']
+low DP with 3x3 minors (verified here for Theta_5,6; Theta_7 pending)
+   Pr[r_low>=l], l=1..4: ['-27.80', '-45.25', '-57.00', '-69.34']  with E2low: ['-27.81', '-53.51', '-65.60', '-78.64']
+   Pr[x_<=5>=l], l=1..4: ['-27.81', '-54.66', '-67.14', '-95.30']  with E2low: ['-27.81', '-54.66', '-67.14', '-95.45']
+GP7 (kthr=2): rho=1..5 terms ['-59.23', '-52.36', '-52.69', '-53.88', '-55.96'] tail -54.32 low -64.54  => Pr[E_GP°] <= 2^-51.044
+GP6 repaired (kthr=2): m'=3..8 terms ['-67.20', '-60.95', '-61.81', '-63.46', '-65.98', '-64.74']  sum(m'>=3) -60.07  low7 -64.54  joint low -72.34  => Pr[E_GP°] <= 2^-59.920
+GP7 (kthr=3): rho=1..5 terms ['-59.23', '-52.36', '-52.69', '-53.88', '-55.96'] tail -54.32 low -65.18  => Pr[E_GP°] <= 2^-51.044
+GP6 repaired (kthr=3): m'=3..8 terms ['-67.20', '-60.95', '-61.81', '-63.46', '-65.98', '-64.74']  sum(m'>=3) -60.07  low7 -65.18  joint low -72.34  => Pr[E_GP°] <= 2^-59.942
+rho=0 floor of the positional event: Pr[A_0] = 2^-64.10
+E_GP' (level1.md, Lemma 7.2)     P=2048  d>=1: alias -80.38 pos -58.12 total -58.12 | d>=2: line -67.56 pos -42.97 floor -65.39 total -42.97
+E_GP' (level1.md, Lemma 7.2)     P=2560  d>=1: alias -85.68 pos -63.27 total -63.27 | d>=2: line -72.80 pos -42.97 floor -65.39 total -42.97
+E_GP' (level1.md, Lemma 7.2)     P=3072  d>=1: alias -89.92 pos -67.50 total -67.50 | d>=2: line -77.04 pos -42.97 floor -65.39 total -42.97
+E_GP' (level1.md, Lemma 7.2)     P=4096  d>=1: alias -96.61 pos -74.19 total -74.19 | d>=2: line -83.73 pos -42.97 floor -65.39 total -42.97
+E_GP' (level1.md, Lemma 7.2)     P=2048 adaptive reserve (t100-dead) d>=1: alias -93.94 pos -71.87 total -71.87 | d>=2: line -81.18 total -42.97
+E_GP° GP7                        P=2048  d>=1: alias -80.38 pos -66.19 total -66.19 | d>=2: line -67.56 pos -51.04 floor -65.39 total -51.04
+E_GP° GP7                        P=2560  d>=1: alias -85.68 pos -71.34 total -71.34 | d>=2: line -72.80 pos -51.04 floor -65.39 total -51.04
+E_GP° GP7                        P=3072  d>=1: alias -89.92 pos -75.57 total -75.57 | d>=2: line -77.04 pos -51.04 floor -65.39 total -51.04
+E_GP° GP7                        P=4096  d>=1: alias -96.61 pos -82.26 total -82.26 | d>=2: line -83.73 pos -51.04 floor -65.39 total -51.04
+E_GP° GP7                        P=2048 adaptive reserve (t100-dead) d>=1: alias -93.94 pos -79.94 total -79.94 | d>=2: line -81.18 total -51.04
+E_GP° GP6 repaired               P=2048  d>=1: alias -80.38 pos -75.07 total -75.03 | d>=2: line -67.56 pos -59.92 floor -65.39 total -59.88
+E_GP° GP6 repaired               P=2560  d>=1: alias -85.68 pos -80.22 total -80.18 | d>=2: line -72.80 pos -59.92 floor -65.39 total -59.89
+E_GP° GP6 repaired               P=3072  d>=1: alias -89.92 pos -84.45 total -84.40 | d>=2: line -77.04 pos -59.92 floor -65.39 total -59.89
+E_GP° GP6 repaired               P=4096  d>=1: alias -96.61 pos -91.14 total -89.78 | d>=2: line -83.73 pos -59.92 floor -65.39 total -59.89
+E_GP° GP6 repaired               P=2048 adaptive reserve (t100-dead) d>=1: alias -93.94 pos -88.82 total -88.40 | d>=2: line -81.18 total -59.89
+rho=0 part only (NOT proved)     P=2048  d>=1: alias -80.38 pos -79.25 total -78.71 | d>=2: line -67.56 pos -64.10 floor -65.39 total -63.52
+rho=0 part only (NOT proved)     P=2560  d>=1: alias -85.68 pos -84.40 total -83.89 | d>=2: line -72.80 pos -64.10 floor -65.39 total -63.60
+rho=0 part only (NOT proved)     P=3072  d>=1: alias -89.92 pos -88.63 total -87.88 | d>=2: line -77.04 pos -64.10 floor -65.39 total -63.61
+rho=0 part only (NOT proved)     P=4096  d>=1: alias -96.61 pos -95.32 total -90.44 | d>=2: line -83.73 pos -64.10 floor -65.39 total -63.61
+rho=0 part only (NOT proved)     P=2048 adaptive reserve (t100-dead) d>=1: alias -93.94 pos -93.00 total -90.16 | d>=2: line -81.18 total -63.61
+level 0, P=2048: Theorem L0+ total 2^-114.131 ; old route (K0 + t>=14 + E_D + Theorem R with degree P) 2^-98.67
+level 0, P=2560: Theorem L0+ total 2^-114.276 ; old route (K0 + t>=14 + E_D + Theorem R with degree P) 2^-98.47
+level 0, P=3072: Theorem L0+ total 2^-114.276 ; old route (K0 + t>=14 + E_D + Theorem R with degree P) 2^-98.29
+level 0, P=4096: Theorem L0+ total 2^-114.276 ; old route (K0 + t>=14 + E_D + Theorem R with degree P) 2^-97.99
+Q_1 = 2^-100.78, 13768 rho = 2^-114.251, Theorem R term 2048*196544*rho = 2^-99.416, E_D union 2074*131035/2^128 = 2^-99.982

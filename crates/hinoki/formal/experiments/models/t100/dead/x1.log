@@ -1,0 +1,10 @@
+### -seed 42
+ SCHECK SIGMA cols=1619 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+### -seed 42 -X 20 7
+ SCHECK SIGMA cols=1682 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+### -seed 42 -X 20 7 -nocol
+ SCHECK SIGMA cols=1618 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+
+real	0m15.483s
+user	0m9.384s
+sys	0m1.063s

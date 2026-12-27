@@ -1,0 +1,48 @@
+challenge events: level 1 (no Theorem R) 2^-90.51 ; level 0 (no Theorem R) 2^-99.90 ; Theorem R 2^-99.40
+Pr[row 0 or row 1 unopened with exactly 6 opened positions in its octet] >= 2^-65.55 (union of two, Bonferroni lower bound not taken)
+P=2048 level 1 [as level1.md positional theorem: 41 roots/step, L_0 yes, shells [1, 1, 2, 4, 8]]
+   Pr[E_GP'] <= 2^-42.97 (rho=0 part 2^-64.10)  Pr[E_L1] 2^-114.3  Pr[n_max>=j] j=1..7: -7.79 -17.81 -28.68 -40.26 -52.51 -65.39 -78.72
+   p'_r r=1..7: -15.15 -31.29 -48.02 -65.17 -82.64 -100.37 -118.33
+   d>=1: alias line 2^-80.38  exception line p'_1 Pr[E] 2^-58.12  challenge 2^-90.51  TOTAL 2^-58.12 (with Theorem R 2^-58.12)
+   d>=2: mask-dependent part of the alias line 2^-67.56 [terms j=1..5: -90.43 -82.98 -76.70 -71.55 -67.65 ; p'_6 2^-100.37]  Pr[n_max>=6] 2^-65.39  exception line Pr[E] 2^-42.97  challenge 2^-90.51  TOTAL 2^-42.97
+   d>=2 if r = 0 were proved (NOT proved): 2^-63.52 ; if in addition (K_x) needed no union over rows: 2^-63.52
+P=2048 level 0: Pr[t>=15] 2^-127.44  Pr[t>=14] 2^-117.78 ; d>=1: 2^-99.899 (with Theorem R 2^-98.626) ; d>=2: 2^-99.899 (with a Theorem-R-type term 2^-98.626)
+P=2560 level 1 [rederived positional theorem: 37 roots/step, L_0 no, shells [1, 1, 2, 4, 8, 16]]
+   Pr[E_GP'] <= 2^-43.49 (rho=0 part 2^-64.10)  Pr[E_L1] 2^-inf  Pr[n_max>=j] j=1..7: -7.79 -17.81 -28.68 -40.26 -52.51 -65.39 -78.72
+   p'_r r=1..7: -20.30 -41.59 -63.48 -85.77 -108.39 -131.28 -154.39
+   d>=1: alias line 2^-85.68  exception line p'_1 Pr[E] 2^-63.78  challenge 2^-90.51  TOTAL 2^-63.78 (with Theorem R 2^-63.78)
+   d>=2: mask-dependent part of the alias line 2^-72.80 [terms j=1..5: -116.19 -103.59 -92.16 -81.85 -72.80 ; p'_6 2^-131.28]  Pr[n_max>=6] 2^-65.39  exception line Pr[E] 2^-43.49  challenge 2^-90.51  TOTAL 2^-43.49
+   d>=2 if r = 0 were proved (NOT proved): 2^-63.60 ; if in addition (K_x) needed no union over rows: 2^-63.60
+P=2560 level 1 [transferred positional theorem: 41 roots/step, L_0 yes, shells [1, 1, 2, 4, 8]]
+   Pr[E_GP'] <= 2^-42.97 (rho=0 part 2^-64.10)  Pr[E_L1] 2^-114.3  Pr[n_max>=j] j=1..7: -7.79 -17.81 -28.68 -40.26 -52.51 -65.39 -78.72
+   p'_r r=1..7: -20.30 -41.59 -63.48 -85.77 -108.39 -131.28 -154.39
+   d>=1: alias line 2^-85.68  exception line p'_1 Pr[E] 2^-63.27  challenge 2^-90.51  TOTAL 2^-63.27 (with Theorem R 2^-63.27)
+   d>=2: mask-dependent part of the alias line 2^-72.80 [terms j=1..5: -116.19 -103.59 -92.16 -81.85 -72.80 ; p'_6 2^-131.28]  Pr[n_max>=6] 2^-65.39  exception line Pr[E] 2^-42.97  challenge 2^-90.51  TOTAL 2^-42.97
+   d>=2 if r = 0 were proved (NOT proved): 2^-63.60 ; if in addition (K_x) needed no union over rows: 2^-63.60
+P=2560 level 0: Pr[t>=15] 2^-205.07  Pr[t>=14] 2^-190.17 ; d>=1: 2^-99.899 (with Theorem R 2^-98.626) ; d>=2: 2^-99.899 (with a Theorem-R-type term 2^-98.626)
+P=3072 level 1 [rederived positional theorem: 37 roots/step, L_0 no, shells [1, 1, 2, 4, 8, 16]]
+   Pr[E_GP'] <= 2^-43.49 (rho=0 part 2^-64.10)  Pr[E_L1] 2^-inf  Pr[n_max>=j] j=1..7: -7.79 -17.81 -28.68 -40.26 -52.51 -65.39 -78.72
+   p'_r r=1..7: -24.53 -50.06 -76.18 -102.71 -129.56 -156.68 -184.02
+   d>=1: alias line 2^-89.92  exception line p'_1 Pr[E] 2^-68.02  challenge 2^-90.51  TOTAL 2^-68.02 (with Theorem R 2^-68.02)
+   d>=2: mask-dependent part of the alias line 2^-77.04 [terms j=1..5: -137.35 -120.52 -104.85 -90.32 -77.04 ; p'_6 2^-156.68]  Pr[n_max>=6] 2^-65.39  exception line Pr[E] 2^-43.49  challenge 2^-90.51  TOTAL 2^-43.49
+   d>=2 if r = 0 were proved (NOT proved): 2^-63.61 ; if in addition (K_x) needed no union over rows: 2^-63.61
+P=3072 level 1 [transferred positional theorem: 41 roots/step, L_0 yes, shells [1, 1, 2, 4, 8]]
+   Pr[E_GP'] <= 2^-42.97 (rho=0 part 2^-64.10)  Pr[E_L1] 2^-114.3  Pr[n_max>=j] j=1..7: -7.79 -17.81 -28.68 -40.26 -52.51 -65.39 -78.72
+   p'_r r=1..7: -24.53 -50.06 -76.18 -102.71 -129.56 -156.68 -184.02
+   d>=1: alias line 2^-89.92  exception line p'_1 Pr[E] 2^-67.50  challenge 2^-90.51  TOTAL 2^-67.50 (with Theorem R 2^-67.50)
+   d>=2: mask-dependent part of the alias line 2^-77.04 [terms j=1..5: -137.35 -120.52 -104.85 -90.32 -77.04 ; p'_6 2^-156.68]  Pr[n_max>=6] 2^-65.39  exception line Pr[E] 2^-42.97  challenge 2^-90.51  TOTAL 2^-42.97
+   d>=2 if r = 0 were proved (NOT proved): 2^-63.61 ; if in addition (K_x) needed no union over rows: 2^-63.61
+P=3072 level 0: Pr[t>=15] 2^-268.58  Pr[t>=14] 2^-249.45 ; d>=1: 2^-99.899 (with Theorem R 2^-98.626) ; d>=2: 2^-99.899 (with a Theorem-R-type term 2^-98.626)
+P=4096 level 1 [rederived positional theorem: 37 roots/step, L_0 no, shells [1, 1, 2, 4, 8, 16]]
+   Pr[E_GP'] <= 2^-43.49 (rho=0 part 2^-64.10)  Pr[E_L1] 2^-inf  Pr[n_max>=j] j=1..7: -7.79 -17.81 -28.68 -40.26 -52.51 -65.39 -78.72
+   p'_r r=1..7: -31.22 -63.44 -96.25 -129.47 -163.02 -196.83 -230.86
+   d>=1: alias line 2^-96.61  exception line p'_1 Pr[E] 2^-74.71  challenge 2^-90.51  TOTAL 2^-74.71 (with Theorem R 2^-74.71)
+   d>=2: mask-dependent part of the alias line 2^-83.73 [terms j=1..5: -170.81 -147.28 -124.93 -103.70 -83.73 ; p'_6 2^-196.83]  Pr[n_max>=6] 2^-65.39  exception line Pr[E] 2^-43.49  challenge 2^-90.51  TOTAL 2^-43.49
+   d>=2 if r = 0 were proved (NOT proved): 2^-63.61 ; if in addition (K_x) needed no union over rows: 2^-63.61
+P=4096 level 1 [transferred positional theorem: 41 roots/step, L_0 yes, shells [1, 1, 2, 4, 8]]
+   Pr[E_GP'] <= 2^-42.97 (rho=0 part 2^-64.10)  Pr[E_L1] 2^-114.3  Pr[n_max>=j] j=1..7: -7.79 -17.81 -28.68 -40.26 -52.51 -65.39 -78.72
+   p'_r r=1..7: -31.22 -63.44 -96.25 -129.47 -163.02 -196.83 -230.86
+   d>=1: alias line 2^-96.61  exception line p'_1 Pr[E] 2^-74.19  challenge 2^-90.51  TOTAL 2^-74.19 (with Theorem R 2^-74.19)
+   d>=2: mask-dependent part of the alias line 2^-83.73 [terms j=1..5: -170.81 -147.28 -124.93 -103.70 -83.73 ; p'_6 2^-196.83]  Pr[n_max>=6] 2^-65.39  exception line Pr[E] 2^-42.97  challenge 2^-90.51  TOTAL 2^-42.97
+   d>=2 if r = 0 were proved (NOT proved): 2^-63.61 ; if in addition (K_x) needed no union over rows: 2^-63.61
+P=4096 level 0: Pr[t>=15] 2^-368.95  Pr[t>=14] 2^-343.13 ; d>=1: 2^-99.899 (with Theorem R 2^-98.626) ; d>=2: 2^-99.899 (with a Theorem-R-type term 2^-98.626)

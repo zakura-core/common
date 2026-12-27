@@ -1,0 +1,12 @@
+### -seed 42 -X 20 7
+ SCHECK SIGMA cols=1682 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+### -seed 42 -X 20 7 -nocol
+ SCHECK SIGMA cols=1618 (n=37 y=14 mask=0x117): nc=1112 coef=13 dimT0=1125 +x1=7 +x0=0 total=1132
+### -seed 42 -X 20 7 -X 9 13 -X 30 3
+ SCHECK SIGMA cols=1808 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+### -seed 42 -X 20 7 -X 9 13 -X 30 3 -nocol
+ SCHECK SIGMA cols=1616 (n=37 y=14 mask=0x117): nc=1110 coef=13 dimT0=1123 +x1=7 +x0=0 total=1130
+### -seed 42 -X 20 7 -xrange 64 101
+ SCHECK SIGMA cols=1655 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133
+### -seed 42 -X 20 7 -xrange 37 64
+ SCHECK SIGMA cols=1645 (n=37 y=14 mask=0x117): nc=1113 coef=13 dimT0=1126 +x1=7 +x0=0 total=1133

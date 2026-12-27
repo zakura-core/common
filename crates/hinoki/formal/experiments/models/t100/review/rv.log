@@ -1,0 +1,19 @@
+self-test ok
+Theta_1 (2x2): shell expansion on all 256 coordinates and invertible: ok; zero entries 0; zero entries of inverse 0; zero 2x2 minors 0; of inverse 0
+Theta_2 (4x4): shell expansion on all 256 coordinates and invertible: ok; zero entries 0; zero entries of inverse 0; zero 2x2 minors 0; of inverse 0
+   zero 3x3 minors: Theta_2 0, inverse 0
+Theta_3 (8x8): shell expansion on all 256 coordinates and invertible: ok; zero entries 0; zero entries of inverse 0; zero 2x2 minors 0; of inverse 0
+   zero 3x3 minors: Theta_3 0, inverse 0
+Theta_4 (16x16): shell expansion on all 256 coordinates and invertible: ok; zero entries 0; zero entries of inverse 0; zero 2x2 minors 0; of inverse 0
+   zero 3x3 minors: Theta_4 0, inverse 0
+Theta_5 (32x32): shell expansion on all 256 coordinates and invertible: ok; zero entries 0; zero entries of inverse 0; zero 2x2 minors 0; of inverse 0
+   zero 3x3 minors: Theta_5 0, inverse 0
+Theta_6 (64x64): shell expansion on all 256 coordinates and invertible: ok; zero entries 0; zero entries of inverse 0; zero 2x2 minors 0; of inverse 0
+   zero 3x3 minors: Theta_6 0, inverse 0
+Theta_7 (128x128): shell expansion on all 256 coordinates and invertible: ok; zero entries 0; zero entries of inverse 0; zero 2x2 minors 0; of inverse 0
+N support: 0 1 2 3 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
+X2: [32,20] code {(mu, mu Theta_4 + n)}: 225792839 square minors of the 20x12 systematic part, 0 zero (MDS iff 0)
+
+real	8m10.004s
+user	24m37.640s
+sys	0m0.723s

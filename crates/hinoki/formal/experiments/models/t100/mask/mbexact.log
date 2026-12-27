@@ -1,0 +1,24 @@
+P=2048 reserve F: |R|=992 residue counts min 7 max 8 -> RES=985 ALLOWED=2032 SP=1056 pad-word vertices 66 mixed words 1888 NKMAX 92
+   exact E[dead words] = 1.733483e-02 = 2^-5.850 ; pairs <= 2^-12.6 ; union-bound leading terms: t=1: 1.7634e-02 (2^-5.83) t=2: 1.5507e-04 (2^-12.65) t=3: 9.0896e-07 (2^-20.07) t=13: 2.3034e-33 (2^-108.42) t=14: 2.8671e-36 (2^-118.07) t=15: 3.3291e-39 (2^-127.82)
+   expected mixed words with k spendable pads, k=0..6: 1.7335e-02 2.9525e-01 2.3572e+00 1.1710e+01 4.0513e+01 1.0350e+02 2.0200e+02
+P=2048 reserve F': |R|=662 residue counts min 4 max 7 -> RES=658 ALLOWED=2032 SP=1386 pad-word vertices 77 mixed words 1888 NKMAX 92
+   exact E[dead words] = 2.682060e-05 = 2^-15.186 ; pairs <= 2^-31.3 ; union-bound leading terms: t=1: 2.7596e-05 (2^-15.15) t=2: 3.8057e-10 (2^-31.29) t=3: 3.4970e-15 (2^-48.02) t=6: 6.0847e-31 (2^-100.37) t=7: 2.3911e-36 (2^-118.33)
+   expected mixed words with k spendable pads, k=0..6: 2.6821e-05 8.9844e-04 1.4108e-02 1.3784e-01 9.3788e-01 4.7126e+00 1.8089e+01
+P=2560 reserve F: |R|=992 residue counts min 7 max 8 -> RES=985 ALLOWED=2540 SP=1568 pad-word vertices 98 mixed words 1888 NKMAX 88
+   exact E[dead words] = 4.879321e-04 = 2^-11.001 ; pairs <= 2^-22.9 ; union-bound leading terms: t=1: 4.9400e-04 (2^-10.98) t=2: 1.2194e-07 (2^-22.97) t=3: 2.0058e-11 (2^-35.54) t=13: 1.6036e-53 (2^-175.38) t=14: 5.6182e-58 (2^-190.18) t=15: 1.8362e-62 (2^-205.08)
+   expected mixed words with k spendable pads, k=0..6: 4.8793e-04 1.2340e-02 1.4629e-01 1.0791e+00 5.5432e+00 2.1028e+01 6.0937e+01
+P=2560 reserve F': |R|=662 residue counts min 4 max 7 -> RES=658 ALLOWED=2540 SP=1898 pad-word vertices 109 mixed words 1888 NKMAX 88
+   exact E[dead words] = 7.549327e-07 = 2^-20.337 ; pairs <= 2^-41.6 ; union-bound leading terms: t=1: 7.7674e-07 (2^-20.30) t=2: 3.0150e-13 (2^-41.59) t=3: 7.7981e-20 (2^-63.48) t=6: 3.0260e-40 (2^-131.28) t=7: 3.3471e-47 (2^-154.39)
+   expected mixed words with k spendable pads, k=0..6: 7.5493e-07 3.4631e-05 7.4466e-04 9.9633e-03 9.2837e-02 6.3881e-01 3.3577e+00
+P=3072 reserve F: |R|=992 residue counts min 7 max 8 -> RES=985 ALLOWED=3048 SP=2080 pad-word vertices 130 mixed words 1856 NKMAX 84
+   exact E[dead words] = 2.594391e-05 = 2^-15.234 ; pairs <= 2^-31.4 ; union-bound leading terms: t=1: 2.6262e-05 (2^-15.22) t=2: 3.4465e-10 (2^-31.43) t=3: 3.0138e-15 (2^-48.24) t=13: 4.3508e-70 (2^-230.41) t=14: 8.1040e-76 (2^-249.45) t=15: 1.4081e-81 (2^-268.58)
+   expected mixed words with k spendable pads, k=0..6: 2.5944e-05 8.7037e-04 1.3687e-02 1.3393e-01 9.1266e-01 4.5927e+00 1.7655e+01
+P=3072 reserve F': |R|=662 residue counts min 4 max 7 -> RES=658 ALLOWED=3048 SP=2410 pad-word vertices 141 mixed words 1856 NKMAX 84
+   exact E[dead words] = 4.014064e-08 = 2^-24.570 ; pairs <= 2^-50.0 ; union-bound leading terms: t=1: 4.1300e-08 (2^-24.53) t=2: 8.5240e-16 (2^-50.06) t=3: 1.1722e-23 (2^-76.18) t=6: 6.8371e-48 (2^-156.68) t=7: 4.0209e-56 (2^-184.02)
+   expected mixed words with k spendable pads, k=0..6: 4.0141e-08 2.3381e-06 6.3838e-05 1.0845e-03 1.2832e-02 1.1211e-01 7.4825e-01
+P=4096 reserve F: |R|=992 residue counts min 7 max 8 -> RES=985 ALLOWED=4064 SP=3104 pad-word vertices 194 mixed words 1792 NKMAX 80
+   exact E[dead words] = 2.510589e-07 = 2^-21.925 ; pairs <= 2^-44.8 ; union-bound leading terms: t=1: 2.5413e-07 (2^-21.91) t=2: 3.2273e-14 (2^-44.82) t=3: 2.7308e-21 (2^-68.31) t=13: 2.8349e-96 (2^-317.40) t=14: 5.1086e-104 (2^-343.13) t=15: 8.5874e-112 (2^-368.95)
+   expected mixed words with k spendable pads, k=0..6: 2.5106e-07 1.2569e-05 2.9497e-04 4.3071e-03 4.3801e-02 3.2893e-01 1.8869e+00
+P=4096 reserve F': |R|=662 residue counts min 4 max 7 -> RES=658 ALLOWED=4064 SP=3434 pad-word vertices 205 mixed words 1792 NKMAX 80
+   exact E[dead words] = 3.884405e-10 = 2^-31.262 ; pairs <= 2^-63.4 ; union-bound leading terms: t=1: 3.9966e-10 (2^-31.22) t=2: 7.9820e-20 (2^-63.44) t=3: 1.0622e-29 (2^-96.25) t=6: 5.6129e-60 (2^-196.83) t=7: 3.1939e-70 (2^-230.86)
+   expected mixed words with k spendable pads, k=0..6: 3.8844e-10 3.2239e-08 1.2543e-06 3.0362e-05 5.1187e-04 6.3725e-03 6.0602e-02

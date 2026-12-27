@@ -1,0 +1,6 @@
+q_1 (own implementation, dead-word term removed, denominators lowered by 8) = 2^-30.40 [(-30.4, 0, 2, 0), (-43.65, 0, 3, 0)]
+q_2 (own implementation, dead-word term removed, denominators lowered by 8) = 2^-45.79 [(-45.8, 0, 3, 0), (-58.91, 0, 4, 0)]
+q_3 (own implementation, dead-word term removed, denominators lowered by 8) = 2^-61.93 [(-61.93, 0, 4, 0), (-74.87, 0, 5, 0)]
+q_4 (own implementation, dead-word term removed, denominators lowered by 8) = 2^-78.56 [(-78.56, 0, 5, 0), (-91.32, 0, 6, 0)]
+q_5 (own implementation, dead-word term removed, denominators lowered by 8) = 2^-95.55 [(-95.55, 0, 6, 0), (-108.13, 0, 7, 0)]
+q_6 (own implementation, dead-word term removed, denominators lowered by 8) = 2^-112.82 [(-112.82, 0, 7, 0), (-125.23, 0, 8, 0)]

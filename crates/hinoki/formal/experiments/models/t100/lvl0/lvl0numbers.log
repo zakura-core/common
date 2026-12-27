@@ -1,0 +1,29 @@
+== audit of the inherited terms ==
+unopened rows: level 0 131035, level 1 65508, total 196543
+Theorem R as stated: 2048(1+n_un)/(2^128-1) = 2^-99.416 ; with 2062: 2^-99.406 ; with degree a'_gen<=1142: 2^-100.258
+E_D: degree in the 11 twisted points 6*244+5*122 = 2074 ; per row 2074/2^128 ; union over 131035 level-0 rows 2^-99.982
+     collisions of the 13 untwisted challenge values with the 2^17 row points or each other: 2^-107.299 ; E_D total 2^-99.973
+     all 24 points as variables: degree 61*119 = 7259 ; union 2^-98.175
+(K_x): (2689786+160)/(2^128-1) = 2^-106.641 per row ; over 2^16 rows 2^-90.641 ; over the level-0 rows 2^-89.641
+(B_x): 255*1003 = 255765 per row ; over 2^16 rows 2^-94.036
+old level-0 total: 2^-98.667
+== new x-free challenge events (level 0) ==
+P=2048 (K' = [0,16)u[20,110), max block index 109): (A) 7140 + (B7) 6540 + (C) 39 + (D2) 15 + (D3) 18 + (N) 14 + (G5, g') 2 = 13768 ; /2^128 = 2^-114.251
+P>=2560 (K' = [0,106), max block index 105): (A) 7140 + (B7) 6300 + (C) 39 + (D2) 15 + (D3) 18 + (N) 14 + (G5, g') 2 = 13528 ; /2^128 = 2^-114.276
+for comparison, (B) with all 41 block slices: 109*1003 = 109327 -> 2^-111.262
+== per-row terms ==
+Q_1 (level 0, k+13=1192): 2^-100.78
+Q_2 (level 0, k+13=1192): 2^-219.56
+Q_3 (level 0, k+13=1192): 2^-338.93
+pencil route (section 6.4): 13*n0/2^128 = 2^-107.300 ; n0/2^128 = 2^-111.000 ; 13*n_un/2^128 = 2^-106.715
+== level-0 bad event (some unopened level-0 row with d_x <= 1) ==
+P=2048: challenge 2^-114.25 | p_14 2^-117.78 | sum_j p_(14-j) Q_j 2^-208.98 | E_D branch 2^-180.83 (p_11 2^-89.32) | TOTAL 2^-114.131
+        same without any bound on E_D (Pr[E_D] := 1): 2^-89.323 ;  matching tails used: p_1 2^-5.83 p_13 2^-108.20
+P=2560: challenge 2^-114.28 | p_14 2^-190.17 | sum_j p_(14-j) Q_j 2^-276.16 | E_D branch 2^-232.44 (p_11 2^-146.11) | TOTAL 2^-114.276
+        same without any bound on E_D (Pr[E_D] := 1): 2^-114.276 ;  matching tails used: p_1 2^-10.98 p_13 2^-175.37
+P=3072: challenge 2^-114.28 | p_14 2^-249.45 | sum_j p_(14-j) Q_j 2^-331.19 | E_D branch 2^-274.77 (p_11 2^-192.68) | TOTAL 2^-114.276
+        same without any bound on E_D (Pr[E_D] := 1): 2^-114.276 ;  matching tails used: p_1 2^-15.22 p_13 2^-230.41
+P=4096: challenge 2^-114.28 | p_14 2^-343.13 | sum_j p_(14-j) Q_j 2^-418.18 | E_D branch 2^-341.69 (p_11 2^-266.28) | TOTAL 2^-114.276
+        same without any bound on E_D (Pr[E_D] := 1): 2^-114.276 ;  matching tails used: p_1 2^-21.91 p_13 2^-317.40
+(D3): det[A D; B D; (1+rho6) A] nonzero at 20 of 20 random points; equals det[rho D; B D; (1+rho6) A] (rows c0_5, c1_5, c1_6) at all 20: nonzero 20
+(D2) identity z(1+z')^2 + z'(1+z)^2 = (z+z')(1+zz'): 50 of 50
