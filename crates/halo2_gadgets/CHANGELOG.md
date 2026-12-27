@@ -10,6 +10,20 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.8] - 2026-12-26
+
+### Added
+
+- Added `CapturedHash::bindings`, the cells that `CapturedHash::bind` binds
+  and the width of each binding
+  ([#1099](https://github.com/zakura-core/common/pull/1099)).
+
+### Changed
+
+- Reduced the time to build a circuit that repeats BLAKE2 compressions, by 38
+  to 61% for the Ironwood payment and key switch keys. Keys and proofs are
+  unchanged ([#1096](https://github.com/zakura-core/common/pull/1096)).
+
 ## [8.0.0-alpha.5] - 2026-12-25
 
 ### Added
