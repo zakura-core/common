@@ -71,6 +71,8 @@ compile_error!(
 compile_error!("select an Orchard backend: backend-halo2 or backend-sensei");
 
 mod action;
+mod closed_pool;
+pub use closed_pool::ClosedPoolStatement;
 mod address;
 mod backend;
 pub mod builder;
