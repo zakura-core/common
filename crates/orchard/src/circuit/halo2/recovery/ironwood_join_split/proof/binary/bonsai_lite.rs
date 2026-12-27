@@ -482,6 +482,92 @@ fn the_gates_route_the_chains_as_the_witness_does_and_restore_them() {
         .unwrap();
 }
 
+/// The switches permute whole rows and the inverse puts them back, whatever the
+/// flags are. Nothing here follows the rule that `compact` uses for its flags, so
+/// neither property depends on that rule.
+#[test]
+fn switches_with_any_flags_permute_the_rows_and_restore_undoes_them() {
+    use proptest::{collection::vec, prelude::any, test_runner::TestRunner};
+
+    /// Bits of the value of a row, which come after its literal number.
+    const VALUE: usize = 8;
+    let network: Vec<(usize, usize)> = runs(CHAINS, hashes())
+        .flat_map(|run| run.switches().map(move |low| (low, run.stride)))
+        .collect();
+    assert_eq!(network.len(), 485);
+
+    let mut g = Builder::new().with_constant_folding();
+    let flags: Bits = network.iter().map(|_| g.input().unwrap()).collect();
+    // A row has literal bits, as a chain number does, and bits of the witness.
+    let mut rows: Vec<Bits> = (0..CHAINS)
+        .map(|i| {
+            let mut row = number::<8>(i as u64).to_vec();
+            row.extend((0..VALUE).map(|_| g.input().unwrap()));
+            row
+        })
+        .collect();
+    let mut switches = Vec::new();
+    for (&(low, stride), flag) in network.iter().zip(&flags) {
+        conditional_swap(&mut g, &mut rows, low, stride, flag);
+        switches.push((low, stride, flag.clone()));
+    }
+    let slots = |g: &mut Builder, rows: &[Bits]| -> Vec<Vec<usize>> {
+        rows.iter()
+            .map(|row| {
+                row.iter()
+                    .map(|bit| {
+                        let bit = g.assign(bit.clone(), None).unwrap();
+                        g.wire_index(&bit).unwrap()
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let routed = slots(&mut g, &rows);
+    restore(&mut g, &mut rows, switches);
+    let restored = slots(&mut g, &rows);
+    let circuit = g.build().unwrap();
+
+    let read = |witness: &[bool], slots: &[usize]| -> usize {
+        slots
+            .iter()
+            .enumerate()
+            .map(|(bit, &slot)| usize::from(witness[slot]) << bit)
+            .sum()
+    };
+    let check = |flags: &[bool], values: &[u8]| {
+        let mut input = flags.to_vec();
+        input.extend(values.iter().copied().flat_map(super::byte_bits));
+        let witness = circuit.evaluate(&input).unwrap();
+        // A row is its number below its value.
+        let row = |i: usize| i | usize::from(values[i]) << 8;
+        let mut order: Vec<usize> = (0..CHAINS).collect();
+        for (&(low, stride), &flag) in network.iter().zip(flags) {
+            if flag {
+                order.swap(low, low + stride);
+            }
+        }
+        for position in 0..CHAINS {
+            assert_eq!(read(&witness, &routed[position]), row(order[position]));
+            assert_eq!(read(&witness, &restored[position]), row(position));
+        }
+    };
+    let values: Vec<u8> = (0..CHAINS).map(|i| (i * 89 + 5) as u8).collect();
+    check(&[false; 485], &values);
+    check(&[true; 485], &values);
+    // Rows that are equal in their values still keep their numbers apart.
+    check(&[true; 485], &[0; CHAINS]);
+    TestRunner::default()
+        .run(
+            &(vec(any::<bool>(), 485), vec(any::<u8>(), CHAINS)),
+            |(flags, values)| {
+                check(&flags, &values);
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
 /// Digits with any other sum can come with chains and paths that are all
 /// consistent. Only this check rejects them, so test it by itself.
 #[test]
