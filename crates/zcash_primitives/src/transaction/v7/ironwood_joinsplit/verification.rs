@@ -26,8 +26,8 @@ impl RecoveryBundles<'_> {
         };
         let digest = ironwood_joinsplit_digest(id);
         let valid = match (w.bundle(), source) {
-            (closed::SAPLING, Verifier::Sapling(k)) => k.verify(w.statement(), digest, w.proof),
-            (closed::ORCHARD, Verifier::Orchard(k)) => k.verify(w.statement(), digest, w.proof),
+            (closed::SAPLING, Verifier::Sapling(k)) => k.verify(w.statement(), digest, w.proof()),
+            (closed::ORCHARD, Verifier::Orchard(k)) => k.verify(w.statement(), digest, w.proof()),
             _ => false,
         };
         valid && self.joinsplit().verify(id, iw)

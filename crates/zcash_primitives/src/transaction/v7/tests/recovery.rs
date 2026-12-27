@@ -620,7 +620,7 @@ fn typed_recovery_moves_the_checked_effects_and_proof_buffers() {
         let proof = payment.proof().as_ptr();
         let withdrawal = view
             .withdrawal()
-            .map(|w| (w.bundle(), w.statement(), w.proof.as_ptr()));
+            .map(|w| (w.bundle(), w.statement(), w.proof().as_ptr()));
 
         let tx = typed(envelope);
         let owned = tx.recovery_bundles().unwrap();
@@ -629,7 +629,7 @@ fn typed_recovery_moves_the_checked_effects_and_proof_buffers() {
         assert_eq!(
             owned
                 .withdrawal()
-                .map(|w| (w.bundle(), w.statement(), w.proof.as_ptr())),
+                .map(|w| (w.bundle(), w.statement(), w.proof().as_ptr())),
             withdrawal
         );
     }

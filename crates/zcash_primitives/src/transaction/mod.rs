@@ -761,20 +761,8 @@ impl<A: Authorization> TransactionData<A> {
                 .and_then(|r| r.withdrawal())
                 .map(|w| w.source()),
             sapling: self.sapling_value_balance(),
-            orchard: self
-                .orchard_bundle
-                .as_ref()
-                .map_or(ZatBalance::zero(), |b| match b {
-                    v7::OrchardBundle::Standard(b) => *b.value_balance(),
-                    v7::OrchardBundle::Withdrawal(w) => w.balance,
-                }),
-            ironwood: self
-                .ironwood_bundle
-                .as_ref()
-                .map_or(ZatBalance::zero(), |b| match b {
-                    v7::IronwoodBundle::Standard(b) => *b.value_balance(),
-                    v7::IronwoodBundle::JoinSplit(j) => j.balance,
-                }),
+            orchard: self.orchard_value_balance(),
+            ironwood: self.ironwood_value_balance(),
             ironwood_bundle: self.ironwood_id().unwrap_or(v7::BundleId::IRONWOOD),
         }
     }
@@ -1051,12 +1039,29 @@ impl<A: Authorization> TransactionData<A> {
 }
 
 impl<A: Authorization> TransactionData<A> {
+    /// The Sapling balance, including a closed-pool withdrawal when present.
     pub fn sapling_value_balance(&self) -> ZatBalance {
-        if let Some(v7::SaplingBundle::Withdrawal(data)) = &self.sapling_bundle {
-            return data.balance;
+        match &self.sapling_bundle {
+            Some(v7::SaplingBundle::Standard(bundle)) => *bundle.value_balance(),
+            Some(v7::SaplingBundle::Withdrawal(data)) => data.balance,
+            None => ZatBalance::zero(),
         }
-        self.sapling_bundle()
-            .map_or(ZatBalance::zero(), |b| *b.value_balance())
+    }
+
+    fn orchard_value_balance(&self) -> ZatBalance {
+        match &self.orchard_bundle {
+            Some(v7::OrchardBundle::Standard(bundle)) => *bundle.value_balance(),
+            Some(v7::OrchardBundle::Withdrawal(data)) => data.balance,
+            None => ZatBalance::zero(),
+        }
+    }
+
+    fn ironwood_value_balance(&self) -> ZatBalance {
+        match &self.ironwood_bundle {
+            Some(v7::IronwoodBundle::Standard(bundle)) => *bundle.value_balance(),
+            Some(v7::IronwoodBundle::JoinSplit(data)) => data.balance,
+            None => ZatBalance::zero(),
+        }
     }
 }
 
@@ -1636,8 +1641,9 @@ pub trait TransactionDigest<A: Authorization> {
     ) -> Self::IronwoodDigest;
 
     /// Digests the selected recovery variants in Sapling, Orchard, Ironwood order.
-    /// Use [v7::JoinSplit::effects] for the transaction ID and [v7::JoinSplit::proof]
-    /// for the authorization commitment. On mapped data, ordinary Sapling and
+    /// Use [v7::Withdrawal::effects] and [v7::JoinSplit::effects] for the transaction
+    /// ID, and [v7::Withdrawal::proof] and [v7::JoinSplit::proof] for the
+    /// authorization commitment. On mapped data, ordinary Sapling and
     /// Orchard bundles supply their own digests for the slots they occupy.
     fn digest_recovery(
         &self,

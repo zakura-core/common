@@ -12,7 +12,7 @@ use zcash_protocol::value::{ZatBalance, Zatoshis};
 pub struct Withdrawal<'a> {
     source: WithdrawalSource,
     fields: &'a [[u8; 32]; 3],
-    pub(in crate::transaction) proof: &'a [u8],
+    proof: &'a [u8],
     balance: ZatBalance,
 }
 
@@ -42,6 +42,10 @@ impl<'a> Withdrawal<'a> {
     /// Exact effect bytes committed to by the transaction identifier.
     pub fn effects(&self) -> &'a [u8] {
         self.fields.as_flattened()
+    }
+    /// Raw authorizing bytes for the withdrawal. Reading them does not verify the proof.
+    pub fn proof(&self) -> &'a [u8] {
+        self.proof
     }
 }
 

@@ -905,7 +905,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         Self::IronwoodDigest,
     ) {
         let hash = v7::bundle_digests::recovery_auth_hash;
-        let (sapling, orchard) = withdrawal_digests(bundles, |w| hash(w.proof));
+        let (sapling, orchard) = withdrawal_digests(bundles, |w| hash(w.proof()));
         (sapling, orchard, Some(hash(bundles.joinsplit().proof())))
     }
 
