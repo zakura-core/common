@@ -1280,6 +1280,9 @@ pub struct BinaryCircuitBuilder {
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
     // How often `word_operands` was read.
     word_operand_uses: usize,
+    // The word operands that the block being built commits, while
+    // `repeated_block` builds one that it may copy later.
+    operand_log: Option<repeated_blocks::OperandLog>,
 }
 
 #[cfg(feature = "std")]
