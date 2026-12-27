@@ -30,18 +30,20 @@ impl core::fmt::Debug for SaplingRecoveryWitness {
 impl SaplingRecoveryWitness {
     /// Prepare two positive, distinct notes under the frozen root. The parent
     /// is the ZIP 32 key immediately above the hardened account index.
+    /// Returns `None` if the parent is already at the maximum ZIP 32 depth.
     pub fn new(
         parent: &ExtendedSpendingKey,
         account: u32,
         root: [u8; 32],
         inputs: [(Note, Scope, ClosedPoolPath); 2],
     ) -> Option<Self> {
-        if account >= 1 << 31 {
+        let bytes = parent.to_bytes();
+        // ZIP 32 encodes the derivation depth in the first byte.
+        if bytes[0] == u8::MAX || account >= 1 << 31 {
             return None;
         }
         let child = parent.derive_child(ChildIndex::hardened(account));
         let dfvk = child.to_diversifiable_full_viewing_key();
-        let bytes = parent.to_bytes();
         let part = |start: usize| -> [u8; 32] {
             bytes[start..start + 32]
                 .try_into()

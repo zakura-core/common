@@ -24,6 +24,7 @@ use {
         ironwood_joinsplit::SpendingKeyJoinSplitWitness,
     },
     rand_core::CryptoRng,
+    zcash_protocol::memo::MemoBytes,
 };
 
 /// Experimental source identifiers.
@@ -167,7 +168,7 @@ impl Transfer {
         };
         valid && self.inner.verify(ironwood)
     }
-    /// Encrypt the outputs once, then bind both proofs to the final effects.
+    /// Encrypt both outputs without memos, then bind both proofs to the final effects.
     #[cfg(feature = "closed-pool-transaction")]
     pub fn prove(
         source: Source<'_>,
@@ -189,7 +190,7 @@ impl Transfer {
         {
             return Err(ProvingError::FeeMismatch);
         }
-        let pairs = encrypted_pairs(&witness, None, [[0; 512]; 2], rng)?;
+        let pairs = encrypted_pairs(&witness, None, [MemoBytes::empty().into_bytes(); 2], rng)?;
         let (_, _, mut outputs, _) =
             Effects::new(header, Zatoshis::ZERO, stmt.anchor.to_bytes(), &pairs)
                 .map_err(ProvingError::Format)?
@@ -246,9 +247,9 @@ mod tests {
     use orchard::{
         Note,
         circuit::{ClosedPoolPath, RecoveryAnchor, ironwood_joinsplit::SpendingKeyJoinSplitInput},
-        keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
+        keys::{Diversifier, FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
         note::{ExtractedNoteCommitment, NoteVersion, RandomSeed, Rho},
-        note_encryption::{OrchardDomain, OrchardNoteEncryption},
+        note_encryption::{IronwoodDomain, JoinSplitOutput, OrchardDomain, OrchardNoteEncryption},
         value::NoteValue,
     };
     use rand::{SeedableRng, rngs::StdRng};
@@ -258,7 +259,7 @@ mod tests {
         zip32::ExtendedSpendingKey,
     };
     use zakura_recovery_primitives::{Leaf, Rows};
-    use zcash_note_encryption::Domain;
+    use zcash_note_encryption::{Domain, EphemeralKeyBytes, try_note_decryption};
 
     fn paths(notes: [(Leaf, [u8; 32], [u8; 52]); 2]) -> ([u8; 32], [ClosedPoolPath; 2]) {
         let pool = notes[0].0.pool();
@@ -283,7 +284,10 @@ mod tests {
     #[test]
     fn closed_pool_transfers_bind_both_proofs_to_the_encrypted_outputs() {
         let mut rng = StdRng::seed_from_u64(213);
-        let parent = ExtendedSpendingKey::master(&[9; 32]);
+        let mut parent = ExtendedSpendingKey::master(&[9; 32]);
+        for _ in 0..u8::MAX - 1 {
+            parent = parent.derive_child(zip32::ChildIndex::hardened(0));
+        }
         let child = parent.derive_child(zip32::ChildIndex::hardened(1));
         let notes = [1, 2].map(|i| {
             sapling::Note::from_parts(
@@ -298,13 +302,13 @@ mod tests {
             let ct = enc.encrypt_note_plaintext()[..52].try_into().unwrap();
             (Leaf::sapling(&note.cmu().to_bytes(), &epk, &ct), epk, ct)
         }));
-        let sapling = SaplingRecoveryWitness::new(
-            &parent,
-            1,
-            root,
-            core::array::from_fn(|i| (notes[i].clone(), zip32::Scope::External, path[i])),
-        )
-        .unwrap();
+        let inputs = core::array::from_fn(|i| (notes[i].clone(), zip32::Scope::External, path[i]));
+        // Only the depth differs, so a wrapping derivation would accept the same notes.
+        let mut bytes = parent.to_bytes();
+        bytes[0] = u8::MAX;
+        let deepest = ExtendedSpendingKey::from_bytes(&bytes).unwrap();
+        assert!(SaplingRecoveryWitness::new(&deepest, 1, root, inputs.clone()).is_none());
+        let sapling = SaplingRecoveryWitness::new(&parent, 1, root, inputs).unwrap();
         let sk = SpendingKey::from_bytes([7; 32]).unwrap();
         let fvk = FullViewingKey::from(&sk);
         let address = fvk.address(Diversifier::from_bytes([0; 11]), Scope::External);
@@ -377,6 +381,18 @@ mod tests {
             assert!(Transaction::parse(envelope.clone()).is_err());
             let decoded = Transfer::parse(envelope.clone()).unwrap();
             assert_eq!(tx.txid(), decoded.txid());
+            let ivk = PreparedIncomingViewingKey::new(&fvk.to_ivk(Scope::External));
+            for pair in decoded.pairs() {
+                let output = JoinSplitOutput::from_parts(
+                    ExtractedNoteCommitment::from_bytes(&pair.cmx).unwrap(),
+                    EphemeralKeyBytes(pair.epk),
+                    pair.enc_ciphertext,
+                    pair.out_ciphertext,
+                );
+                let domain = IronwoodDomain::for_rho(Rho::from_bytes(&pair.nullifier).unwrap());
+                let (_, _, memo) = try_note_decryption(&domain, &ivk, &output).unwrap();
+                assert_eq!(memo, MemoBytes::empty().into_bytes());
+            }
             let verifier = || {
                 if tx.pool() == SAPLING {
                     Verifier::Sapling(&sap)
