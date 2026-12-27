@@ -829,11 +829,15 @@ impl Layout {
                 }
             }
         }
-        for (_, gate) in &gates {
-            if let Some((cell, mask)) = gate.range() {
-                let high = u16::BITS - mask.leading_zeros() - 1;
-                widths[cell as usize] = widths[cell as usize].min(high_bits(u64::from(high)));
-            }
+        // Whether a gate is a range check depends on the gate alone, so ask
+        // every gate on all workers, and then narrow the cells in order.
+        let ranges: Vec<_> = (0..gates.len())
+            .into_par_iter()
+            .map(|gate| gates[gate].1.range())
+            .collect();
+        for (cell, mask) in ranges.into_iter().flatten() {
+            let high = u16::BITS - mask.leading_zeros() - 1;
+            widths[cell as usize] = widths[cell as usize].min(high_bits(u64::from(high)));
         }
         Ok((
             Self {
