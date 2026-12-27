@@ -42,6 +42,22 @@ const fn payment_row_log(notes: usize) -> u32 {
     }
 }
 
+/// How many of the last PRFexpand calls of a payment of `notes` inputs and outputs the
+/// binary circuit builds first, so that they share projections
+/// ([`binary::compile`]).
+///
+/// Blocks share a projection in groups of at least eight. Each note has one `psi` call
+/// and one `rcm` call, and the calls of one kind have the same blocks. So 5 notes take
+/// the calls of the last 4 inputs and of their outputs, which are 8 of each kind. The
+/// calls before them check their additions as words, which a group cannot hold. With
+/// 2 notes there are 4 calls of each kind, too few for a group.
+const fn grouped_hashes(notes: usize) -> usize {
+    match notes {
+        5 => 16,
+        _ => 0,
+    }
+}
+
 /// What authorizes a payment: a Bonsai signature, and the key that made it. Keep both
 /// private, since either links the wallet's payments.
 #[derive(Clone)]
@@ -96,6 +112,11 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
+        Self::compile_grouping(const { grouped_hashes(N) })
+    }
+
+    /// Compiles the statement with the last `grouped` hashes built first.
+    fn compile_grouping(grouped: usize) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
@@ -125,6 +146,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
+                    grouped,
                     PRF_WORD_BUDGET,
                     Some(signature_cells),
                 )?;
@@ -269,6 +291,7 @@ mod tests {
             leaves,
             roots,
             hashes,
+            grouped_hashes(N),
             PRF_WORD_BUDGET,
             Some(signature_cells),
         )
@@ -277,6 +300,111 @@ mod tests {
         expected.sort_unstable();
         bound.sort_unstable();
         assert_eq!(bound, expected);
+    }
+
+    /// The binary circuit of a payment of `N` notes that builds its last `grouped`
+    /// hashes first.
+    fn binary_circuit<const N: usize>(grouped: usize) -> hinoki::BinaryCircuit {
+        let circuit = BonsaiPayment::<N>::unknown();
+        let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
+        let lengths = preimages::payment_lengths(N);
+        let k = const { payment_row_log(N) };
+        let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths)).unwrap();
+        let signature_cells = layout.signature.as_slice().try_into().unwrap();
+        let builder = BinaryCircuitBuilder::new().with_constant_folding();
+        binary::compile(
+            builder,
+            layout.leaves,
+            layout.roots,
+            &layout.hashes,
+            grouped,
+            PRF_WORD_BUDGET,
+            Some(signature_cells),
+        )
+        .unwrap()
+        .0
+    }
+
+    /// A later change to the blocks of a hash, to the word additions or to the order of
+    /// the calls can leave fewer than eight equal blocks. The key would still build,
+    /// without the groups.
+    #[test]
+    fn a_payment_of_five_notes_groups_its_note_hashes() {
+        let plain = binary_circuit::<5>(0).aligned_projection().unwrap();
+        let grouped = binary_circuit::<5>(grouped_hashes(5))
+            .aligned_projection()
+            .unwrap();
+        // `psi` is one compression and `rcm` is two. Eight calls of each make a group
+        // of each compression.
+        assert_eq!(grouped.groups, plain.groups + 3);
+        assert_eq!(grouped.grouped_blocks, plain.grouped_blocks + 3 * 8);
+        // The groups hold the inputs of the calls, which no other group does.
+        assert!(grouped.grouped_slots > plain.grouped_slots);
+        assert_eq!(grouped_hashes(2), 0);
+    }
+
+    /// The circuit builds the hashes of 5 notes in another order than the protocol makes
+    /// them in. Each must still be the hash of its own preimage, bound to its own cells.
+    #[test]
+    fn a_payment_of_five_notes_checks_each_hash_against_its_own_preimage() {
+        const N: usize = 5;
+        let (mut wallet, authorization) = Wallet::with_bonsai_key();
+        let witness: JoinSplitWitness<N> = wallet.witness();
+        let qk = bonsai_qk(&authorization.public_key);
+        let circuit = BonsaiPayment::new(witness.viewing_key(), qk, witness.notes());
+        let preimages = preimages::capture_payment(&witness, &qk).unwrap();
+        let signature = signature::witness(&authorization, &SIGHASH);
+        let columns = witness.instance(SIGHASH).to_halo2_instance();
+        let key = BonsaiJoinSplitKey::<N>::new().unwrap();
+        let accepts = |preimages: &[Vec<u8>]| {
+            key.prove_circuit(&circuit, preimages, &signature, &columns)
+                .is_ok_and(|proof| key.key.verify(&instance_refs(&columns), &proof))
+        };
+        assert!(accepts(&preimages));
+        let calls = preimages.len();
+        assert_eq!(calls, preimages::payment_lengths(N).len());
+        for call in 0..calls {
+            let mut changed = preimages.clone();
+            let middle = changed[call].len() / 2;
+            changed[call][middle] ^= 1;
+            assert!(!accepts(&changed), "call {call}");
+        }
+        // Calls of one kind have the same length and the same gates, so only the cells
+        // that each is bound to tell them apart. The first of a kind in the group is
+        // `first` and `first + 1`. Exchange preimages inside the group, and between the
+        // group and the calls before it.
+        let first = calls - grouped_hashes(N);
+        for (one, other) in [
+            (first, first + 2),
+            (first + 1, calls - 1),
+            (first - 2, first),
+            (first - 1, first + 1),
+        ] {
+            assert_eq!(preimages[one].len(), preimages[other].len());
+            assert_ne!(preimages[one], preimages[other]);
+            let mut exchanged = preimages.clone();
+            exchanged.swap(one, other);
+            assert!(!accepts(&exchanged), "calls {one} and {other}");
+        }
+    }
+
+    /// The order of the hashes is part of the key. A key that builds them in the order
+    /// of the protocol checks the same statement and takes none of the proofs.
+    #[test]
+    fn keys_that_order_the_hashes_differently_refuse_the_proofs_of_each_other() {
+        const N: usize = 5;
+        let (mut wallet, authorization) = Wallet::with_bonsai_key();
+        let witness: JoinSplitWitness<N> = wallet.witness();
+        let instance = witness.instance(SIGHASH);
+        let grouped = BonsaiJoinSplitKey::<N>::new().unwrap();
+        let plain = BonsaiJoinSplitKey::<N>::compile_grouping(0).unwrap();
+        assert_ne!(grouped.key.key_digest(), plain.key.key_digest());
+        let by_grouped = grouped.prove(&authorization, &witness, SIGHASH).unwrap();
+        let by_plain = plain.prove(&authorization, &witness, SIGHASH).unwrap();
+        assert!(grouped.verify(&instance, &by_grouped));
+        assert!(plain.verify(&instance, &by_plain));
+        assert!(!grouped.verify(&instance, &by_plain));
+        assert!(!plain.verify(&instance, &by_grouped));
     }
 
     /// Each key matches its pinned digest and keeps its opening domain. A payment of

@@ -62,11 +62,30 @@ pub fn hash(
     personalization: &[u8; PERSONALIZATION_BYTES],
     message: &[BinaryWire],
 ) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
+    hash_in(
+        circuit,
+        personalization,
+        message,
+        CompressionLayout::Standard,
+    )
+}
+
+/// [`hash`], with its compressions in `layout`.
+fn hash_in(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; PERSONALIZATION_BYTES],
+    message: &[BinaryWire],
+    layout: CompressionLayout<'_>,
+) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
     let initial =
         initial_state(personalization, super::FULL_DIGEST_BYTES).map(constant_word::<WORD_BITS>);
-    let mut h = hash_blocks(circuit, initial, 0, message, CompressionLayout::Standard)?;
-    for word in &mut h {
-        *word = commit_word(circuit, word.clone())?;
+    let mut h = hash_blocks(circuit, initial, 0, message, layout)?;
+    // The last compression of a committed layout committed the digest already, and
+    // in its own block. Committing it again would put a copy in the block after.
+    if !matches!(layout, CompressionLayout::Committed) {
+        for word in &mut h {
+            *word = commit_word(circuit, word.clone())?;
+        }
     }
     Ok(h)
 }
@@ -343,6 +362,10 @@ enum CompressionLayout<'a> {
     Standard,
     Chained,
     Aligned,
+    /// Commit every chaining value, the digest among them, and end a block
+    /// after each compression but not before the first. A later block then
+    /// reads these compressions only through committed slots.
+    Committed,
     #[cfg(feature = "unstable-hinoki-temporary-products")]
     Temporary(temporary::Block),
 }
@@ -560,6 +583,28 @@ impl CapturedHash {
         self.bind_and_return_input(circuit).map(drop)
     }
 
+    /// Bind the hash as in [`Self::bind`], laid out so that equal hashes can share one
+    /// projection under [`BinaryCircuitBuilder::with_aligned_projection`].
+    ///
+    /// The hash checks the same relation over the same inputs and cells. It commits
+    /// the chaining value of every compression, where [`Self::bind`] commits only the
+    /// digest, and ends a block after each compression. The message inputs are in
+    /// the block of the first compression. No later block then reads a derived wire
+    /// of these blocks, which a group needs, and hashes of one length and
+    /// personalization have the same blocks.
+    ///
+    /// Call this at a [`BinaryCircuitBuilder::projection_boundary`], and with no
+    /// word additions left to spend, since a group holds none. The key digest and
+    /// the proofs differ from those of [`Self::bind`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::bind`].
+    pub fn bind_grouped(&self, circuit: &mut BinaryCircuitBuilder) -> Result<(), &'static str> {
+        self.bind_in(circuit, CompressionLayout::Committed)
+            .map(drop)
+    }
+
     /// The cells that [`Self::bind`] binds, each with the number of bits
     /// bound to it: four for a preimage nibble and 64 for a digest word.
     pub fn bindings(&self) -> impl Iterator<Item = (CellAddress, usize)> + '_ {
@@ -581,13 +626,22 @@ impl CapturedHash {
         &self,
         circuit: &mut BinaryCircuitBuilder,
     ) -> Result<Vec<BinaryWire>, &'static str> {
+        self.bind_in(circuit, CompressionLayout::Standard)
+    }
+
+    /// Bind the hash with its compressions in `layout`, and return its input wires.
+    fn bind_in(
+        &self,
+        circuit: &mut BinaryCircuitBuilder,
+        layout: CompressionLayout<'_>,
+    ) -> Result<Vec<BinaryWire>, &'static str> {
         let message = (0..self.preimage.len() * NIBBLE_BITS)
             .map(|_| circuit.input())
             .collect::<Result<Vec<_>, _>>()?;
         for (&cell, bits) in self.preimage.iter().zip(message.chunks_exact(NIBBLE_BITS)) {
             circuit.bind_with_context(cell, bits, &self.personalization)?;
         }
-        let digest = hash(circuit, &self.personalization, &message)?;
+        let digest = hash_in(circuit, &self.personalization, &message, layout)?;
         for (&cell, word) in self.digest.iter().zip(&digest) {
             circuit.bind_with_context(cell, word, &self.personalization)?;
         }
@@ -1009,6 +1063,73 @@ mod capture_tests {
             other[call * DIGEST_WORDS + call] += pallas::Base::ONE;
             assert!(!key.verify(&[&other], &proof), "call {call}");
         }
+    }
+
+    #[test]
+    fn grouped_hashes_share_a_projection_and_bind_the_same_cells() {
+        // Eight calls of one length, one of another, and one bound as usual.
+        let mut messages: Vec<Vec<u8>> = (0..8).map(|call| vec![call, 1, 2, 3, 4]).collect();
+        messages.push(vec![5, 6]);
+        messages.push(MESSAGE.to_vec());
+        let circuit = Captured {
+            regions: vec![(0, messages.clone())],
+            forged: None,
+        };
+        let hashes = captured(&circuit);
+        let (grouped, plain) = hashes.split_at(hashes.len() - 1);
+        let mut builder = BinaryCircuitBuilder::new()
+            .with_constant_folding()
+            .require_aligned_projection();
+        for hash in grouped {
+            hash.bind_grouped(&mut builder).unwrap();
+        }
+        builder = builder.with_word_additions(usize::MAX, usize::MAX);
+        plain[0].bind(&mut builder).unwrap();
+        let binary = builder.build().unwrap();
+        // The eight equal calls are one group. The call of another length has
+        // another length counter, and so another block.
+        let projection = binary.aligned_projection().unwrap();
+        assert_eq!((projection.groups, projection.grouped_blocks), (1, 8));
+        // The inputs are the bits of the preimages, as they are for `bind`.
+        let inputs = circuit.inputs();
+        assert_eq!(binary.input_count(), inputs.len());
+        assert_eq!(binary.input_count(), bind(&hashes).input_count());
+
+        let instance = circuit.instance();
+        let key = HinokiKey::from_circuit_with_separated_binary(
+            ROW_LOG,
+            &circuit,
+            DOMAIN,
+            InstanceShape::new([vec![InstanceValue::Field; instance.len()]]),
+            binary,
+            PROFILE,
+        )
+        .unwrap();
+        let proof = key
+            .prove_circuit_with_binary(&circuit, &[&instance], &inputs)
+            .unwrap();
+        assert!(key.verify(&[&instance], &proof));
+        let mut start = 0;
+        for (call, message) in messages.iter().enumerate() {
+            // The proof is of no other digest for this call.
+            let mut other = instance.clone();
+            other[call * DIGEST_WORDS + call % DIGEST_WORDS] += pallas::Base::ONE;
+            assert!(!key.verify(&[&other], &proof), "call {call}");
+            // Nor does the call hash other bits than its captured preimage.
+            let bits = message.len() * u8::BITS as usize;
+            for bit in [0, bits / 2, bits - 1] {
+                let mut changed = inputs.clone();
+                changed[start + bit] ^= true;
+                assert!(!accepts(&key, &circuit, &changed), "call {call} bit {bit}");
+            }
+            start += bits;
+        }
+        // Two calls of the group have the same gates. Each still hashes its own cells.
+        let bits = messages[0].len() * u8::BITS as usize;
+        let mut exchanged = inputs.clone();
+        let (first, rest) = exchanged.split_at_mut(bits);
+        first.swap_with_slice(&mut rest[..bits]);
+        assert!(!accepts(&key, &circuit, &exchanged));
     }
 
     #[test]

@@ -105,6 +105,7 @@ impl<const N: usize> RecoveryKey<N> {
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
+                    0,
                     PRF_WORD_BUDGET,
                     None,
                 )?;
@@ -315,6 +316,7 @@ mod tests {
             layout.leaves,
             layout.roots,
             &layout.hashes,
+            0,
             PRF_WORD_BUDGET,
             None,
         )
@@ -389,6 +391,7 @@ mod tests {
                 leaves,
                 roots,
                 &layout.hashes,
+                0,
                 PRF_WORD_BUDGET,
                 None,
             );
@@ -492,6 +495,7 @@ mod tests {
                 layout.leaves,
                 layout.roots,
                 hashes,
+                0,
                 PRF_WORD_BUDGET,
                 None,
             )
