@@ -29,3 +29,13 @@ Run `lake build +Hinoki.DecoderTests` from `fv/`.
 decoder. There is no Sail refinement for these local rows. The fixtures
 check the Lean model and do not establish that these instructions are reached
 in a particular ELF. The original 34-byte weight update uses none of them.
+
+## Memory-indirect CALL
+
+[Decision 0001](../../decisions/0001-hinoki-indirect-call.md) describes the
+separate [interpreter extension](../../Machine/Indirect.lean) for unprefixed
+`FF 15 disp32`. An upstream decode miss can now yield one instruction with
+two data events. The first event records the target address and loaded
+pointer. The second comes from upstream `X86.pushWord`. Both refer to the
+same instruction PC. The local observer records the target explicitly.
+There is no Sail equivalence or timing claim for this extension.

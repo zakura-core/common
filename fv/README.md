@@ -19,6 +19,7 @@ through both checks.
 *weight = weight.mul_by_x();
 ```
 
+See the [indirect call decision](decisions/0001-hinoki-indirect-call.md) for the trust boundary and alternatives.
 For the list of theorems and their limits, see [PROGRESS.md](PROGRESS.md).
 For build configurations and the versions of each operation a program can
 select, see [Inventory.md](Inventory.md).
@@ -300,30 +301,44 @@ lake env lean --stdin <<'LEAN'
 import Audit
 #print Hinoki.ZeroKernel.Entry
 #check Hinoki.ZeroKernel.correct
-#print Hinoki.Copy.Post
+#print Hinoki.Call.Post
+#print Hinoki.Libc.Args
+#print Hinoki.Libc.Post
 #print Hinoki.ZeroKernel.Result
 LEAN
 ```
 
 Read `Entry` as the caller's obligations. Find the `zero` field before you
-interpret the conclusion. Then look for the two occurrences of `runM`.
+interpret the conclusion. Then look for the two occurrences of `Indirect.run`. This interpreter extends `runM` to
+record more than one data access per instruction.
 
 ```text
 entry ── 10 steps ──► call site at +0x1e
                            │
-                    external copy contract
+                     one CALL instruction
+                     1. read target from the GOT
+                     2. push return address +0x24
+                           │
+                     libc entry at the loaded target
+                           │
+                     external memcpy contract
                            │
                      resume at +0x24
                            │
                      312,332 steps through setup, loops and return
 ```
 
-The first run prepares the copy. The second works for **any** machine state
-that the copy contract permits on return. The proof gives both runs exact
-memory-access logs. It cannot tell you what the external routine read
-internally or whether it returns. Check the contract whenever you rely on
-a conclusion that crosses that boundary. In particular, the stack space
-available to the external routine is an input to this theorem.
+The global offset table (GOT) is where the loader writes the function
+pointer. The first run proves that the caller reads that pointer, saves
+the address of the following instruction and arrives at the loaded target
+with valid arguments. You can check both addresses in the trace.
+
+The loader must supply the right target. The second run works for **any**
+state satisfying the libc contract on return. The contract gets the
+continuation from the saved stack word. The proof gives both runs exact
+memory-access logs. It cannot tell you what libc read internally, how much
+stack it needs or whether it returns. The [decision record](decisions/0001-hinoki-indirect-call.md)
+explains why the external assumption starts at libc entry.
 
 Finally, read `Result`. The output guarantee is a statement about bytes
 at addresses in the caller's buffer. The frame covers other memory too.

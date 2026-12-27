@@ -8,7 +8,7 @@ See the [guide](README.md) for reproduction and review.
 
 **Current boundary.** [ZeroKernel.correct](Hinoki/ZeroKernel.lean) covers the
 AVX2 x86-64 Linux routine for **zero lane weights and arbitrary slices**, with
-a gap at the external copy. For arbitrary weights the indexed load, branch,
+an external contract from libc entry through its return. For arbitrary weights the indexed load, branch,
 individual arithmetic updates and loop counters have separate proofs.
 The Hinoki proof-system release is independent of `zakurad`. The full
 nonzero path, release packaging and CI remain open. Pasta follows Hinoki.
@@ -104,25 +104,22 @@ premises. Its example scratch size is not a bound on libc.
 
 The proof consists of two exact runs.
 
-* The first 10 instructions save five registers, allocate the local row and
-  set up a 2048-byte copy.
-* For every state satisfying [`Copy.Post`](Hinoki/Copy.lean), the next
+* The first 11 instructions save five registers, allocate the local row,
+  set up a 2048-byte copy and call the target in the GOT. The last
+  instruction has two events. The loader must resolve the slot to the
+  intended implementation. [`Libc.Args`](Hinoki/Libc.lean) describes the
+  argument, buffer, stack and alignment facts established at its entry.
+* For every state satisfying [`Libc.Post`](Hinoki/Libc.lean), the next
   312,332 instructions complete the setup, process 128 slices and return.
   Each slice takes five entry instructions, 128 iterations of 19 instructions
   and three counter instructions. The trace includes the stack stores even
-  when they only write zeros. `Copy.possible` constructs a consistent post-state.
+  when they only write zeros. `Libc.possible` constructs a consistent post-state.
 
-**External call decision.** The instruction at `+0x1e` reads the function
-pointer from the global offset table (GOT) and pushes a return address at
-a different location. [`Micro.step`](vendor/crypto-notes/Isa/Run.lean) has one
-data address per step. The proposed contract spans the call instruction,
-dynamic binding, libc copy and return to `+0x24`. It specifies the copied
-bytes, preserved registers and a frame allowing the destination and a
-caller-specified scratch area below RSP to change. It gives no internal
-trace, termination proof or stack bound for that interval. The release
-must justify that contract and the scratch size, or model the indirect call
-separately and narrow the external assumption to libc. A change to inline
-the copy would require a new artifact check and performance review.
+[Decision 0001](decisions/0001-hinoki-indirect-call.md) records the choice
+to model the indirect call and the two alternatives. The [extension](Machine/Indirect.lean)
+preserves successful runs of the upstream interpreter. The ELF check binds
+the signed displacement and GOT address to [`Call.slot`](Hinoki/Call.lean).
+The runtime binding, libc behavior and scratch budget still require review.
 
 ### Proof map
 
@@ -132,6 +129,7 @@ the precise preconditions and trace.
 | Entry | Proof | Role |
 | --- | --- | --- |
 | `+0x00` | [Prologue](Hinoki/Prologue.lean) | Save registers, reserve stack space and prepare copy arguments. |
+| `+0x1e` | [Call](Hinoki/Call.lean) | Read the target from the GOT, push the return address and transfer control. |
 | `+0x24` | [Setup](Hinoki/Setup.lean) | Establish the basis address and reduction constant. |
 | `+0x40` | [NextRow](Hinoki/NextRow.lean) | Advance the slice pointer offset or enter the epilogue. |
 | `+0x50` | [StartRow](Hinoki/StartRow.lean) | Read an aligned slice, prepare the two vector inputs and jump over padding. |
@@ -144,22 +142,22 @@ the precise preconditions and trace.
 [Kernel.lean](Hinoki/Kernel.lean) checks the layout and both embedded
 arithmetic segments against the 372 bytes. The ELF parser checks the
 `reduce` call site, `memcpy@GLIBC_2.14` import and the lazy `BASIS` object's
-initial bytes, relocation and initializer code. Seven negative cases change
+initial bytes, relocation and initializer code. Eight negative cases change
 the leaf, enclosing code, basis address, initial data, initializer code,
-import relocation and caller target. Each must fail for its expected reason.
+call displacement, import relocation and caller target. Each must fail for its expected reason.
 The file alone cannot show that the lazy initializer has run or that its
 runtime values equal the mathematical dual basis.
 
 The original decoder accepted 81 of the 91 instructions in the AVX2
 benchmark under an exploratory comparison of GNU objdump boundaries,
 `X86.decode` and `Core.sem`. The AVX2 self-check has the same instruction
-layout. The [local extensions](vendor/crypto-notes/EXTENSIONS.md) bring
-coverage to 89 of 91 instructions. The two remaining gaps are the indirect
-call and a skipped padding instruction.
+layout. The [local decoder rows](vendor/crypto-notes/EXTENSIONS.md)
+and the two-access call bring coverage to 90 of 91 instruction boundaries.
+The remaining one is padding skipped by the jump at `+0x62`.
 
 | Offsets | Form | Obligation |
 | --- | --- | --- |
-| 1e | Indirect call through the `memcpy` slot | The relocation is checked. Decide the trusted boundary for the copy described above. |
+| 1e | Indirect call through the `memcpy` slot | Check loader resolution, libc behavior and stack budget for deployment. |
 | 64 | Padding NOP | StartRow proves the jump at 62 skips this padding. Keep it unreachable in the full proof. |
 | bc, c2, d3, d9, f4 | VEX carry-less products | Check lane selection and prove that the five products and surrounding XORs implement field multiplication and reduction. |
 | fa | VPSLLDQ by 8 | Relate the byte shift to the two limbs of the product. |
