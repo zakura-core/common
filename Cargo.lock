@@ -3801,7 +3801,7 @@ dependencies = [
  "zcash_spec",
  "zeroize",
  "zip32",
- "zpq-blake2-160 0.5.0-alpha.1",
+ "zpq-blake2-144",
  "zstd",
 ]
 
@@ -4093,7 +4093,7 @@ dependencies = [
  "zakura-zcash-script",
  "zcash_spec",
  "zip32",
- "zpq-blake2-160 0.4.0",
+ "zpq-blake2-160",
 ]
 
 [[package]]
@@ -4208,6 +4208,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
+name = "zpq-blake2-144"
+version = "0.1.0-alpha.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4ff883ec6e604283c83cdf7f56e3ab3a09c5ed785a7f412b8854e98a10e0b3e"
+dependencies = [
+ "zpq-blake2-core",
+]
+
+[[package]]
 name = "zpq-blake2-160"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4218,10 +4227,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "zpq-blake2-160"
-version = "0.5.0-alpha.1"
+name = "zpq-blake2-core"
+version = "0.1.0-alpha.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7185ce5b297a07c45dc1de0e0db5634a1efcd811a1e7bd7e1ffa9d026e60ef19"
+checksum = "c3c6cb350183ea39460aec02bbe41264caefd990e2c201fcdb2f3d89e2b032bc"
 dependencies = [
  "blake2 0.11.0",
  "zeroize",

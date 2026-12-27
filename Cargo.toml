@@ -216,5 +216,8 @@ opt-level = 3
 [profile.test.package.zpq-blake2-160]
 opt-level = 3
 
+[profile.test.package.zpq-blake2-core]
+opt-level = 3
+
 [profile.test.package.sha2]
 opt-level = 3
