@@ -123,6 +123,7 @@ impl SlotOrder {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn reorder<T: Copy + Default>(&self, input: &[T]) -> Vec<T> {
         let mut dst = vec![T::default(); input.len()];
         for s in &self.segments {
