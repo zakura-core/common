@@ -34,7 +34,7 @@ impl<'a> Withdrawal<'a> {
 #[derive(Clone, Copy)]
 pub struct JoinSplit<'a> {
     effects: &'a [u8],
-    pub(in crate::transaction) proof: &'a [u8],
+    proof: &'a [u8],
     balance: ZatBalance,
 }
 
@@ -42,6 +42,10 @@ impl<'a> JoinSplit<'a> {
     /// Exact effect bytes, including encrypted outputs.
     pub fn effects(&self) -> &'a [u8] {
         self.effects
+    }
+    /// Raw authorizing bytes for the JoinSplit. Reading them does not verify the proof.
+    pub fn proof(&self) -> &'a [u8] {
+        self.proof
     }
     /// The signed Ironwood delta, zero when omitted.
     pub fn value_balance(&self) -> i64 {

@@ -601,11 +601,11 @@ fn typed_recovery_moves_the_checked_effects_and_proof_buffers() {
         let view = envelope.recovery_bundles().unwrap().unwrap();
         let payment = view.joinsplit();
         let effects = payment.effects().as_ptr();
-        let proof = payment.proof.as_ptr();
+        let proof = payment.proof().as_ptr();
         let tx = typed(envelope);
         let owned = tx.recovery_bundles().unwrap();
         assert_eq!(owned.joinsplit().effects().as_ptr(), effects);
-        assert_eq!(owned.joinsplit().proof.as_ptr(), proof);
+        assert_eq!(owned.joinsplit().proof().as_ptr(), proof);
     }
 }
 
@@ -663,20 +663,42 @@ fn ordinary_v7_uses_the_same_reader_with_recovery_enabled() {
 }
 
 #[test]
-fn ordinary_bundles_cannot_be_mapped_into_a_payment() {
+fn mapped_bundles_are_digested_but_cannot_be_frozen_with_a_payment() {
+    use crate::transaction::txid::{BlockTxCommitmentDigester, TxIdDigester};
+
     let ordinary = typed(
         Envelope::read(&hex::decode(super::vectors::TEST_VECTORS[0].tx).unwrap()[..]).unwrap(),
     );
     let payment = typed(Envelope::read(SIGNED[0].bytes).unwrap());
-    let mixed = payment
-        .into_data()
-        .map_bundles::<crate::transaction::Authorized>(
-            |_| None,
-            |_| ordinary.sapling_bundle().cloned(),
-            |o| o,
-            |_| None,
+    let standard = ordinary.digest(TxIdDigester);
+    let recovery = payment.digest(TxIdDigester);
+    assert!(standard.sapling_digest.is_some() && standard.orchard_digest.is_some());
+    for sapling in [true, false] {
+        let mixed = payment
+            .clone()
+            .into_data()
+            .map_bundles::<crate::transaction::Authorized>(
+                |_| None,
+                |_| ordinary.sapling_bundle().filter(|_| sapling).cloned(),
+                |_| ordinary.orchard_bundle().filter(|_| !sapling).cloned(),
+                |_| None,
+            );
+        let parts = mixed.digest(TxIdDigester);
+        assert_eq!(
+            parts.sapling_digest,
+            standard.sapling_digest.filter(|_| sapling)
         );
-    assert!(mixed.freeze().is_err());
+        assert_eq!(
+            parts.orchard_digest,
+            standard.orchard_digest.filter(|_| !sapling)
+        );
+        assert_eq!(parts.ironwood_digest, recovery.ironwood_digest);
+        assert_ne!(
+            mixed.digest(BlockTxCommitmentDigester),
+            payment.auth_commitment()
+        );
+        assert!(mixed.freeze().is_err());
+    }
 }
 
 #[test]

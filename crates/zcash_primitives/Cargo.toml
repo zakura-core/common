@@ -119,6 +119,10 @@ harness = false
 required-features = ["circuits", "wallet"]
 
 [[test]]
+name = "recovery_verification"
+required-features = ["ironwood-joinsplit-verification"]
+
+[[test]]
 name = "pq_conformance"
 required-features = ["non-standard-fees", "transparent-inputs", "test-dependencies", "circuits"]
 

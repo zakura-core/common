@@ -341,7 +341,7 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
             });
         };
         let j = recovery.joinsplit();
-        append(BundleId::IRONWOOD_JOINSPLIT, j.effects(), j.proof);
+        append(BundleId::IRONWOOD_JOINSPLIT, j.effects(), j.proof());
     }
     Envelope::new(
         Header {

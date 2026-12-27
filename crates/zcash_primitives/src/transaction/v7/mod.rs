@@ -6,9 +6,10 @@
 //! levels of the transaction identifier and authorizing data commitment that combine
 //! per-bundle digests.
 //!
-//! [Envelope::recovery_bundles] checks experimental recovery shapes without
-//! copying the payloads. [super::Transaction::from_v7_envelope_with_recovery]
-//! opts into those shapes on NU9. Ordinary reads still reject recovery.
+//! [Envelope::recovery_bundles] checks standalone payments and closed-pool
+//! withdrawals without copying the payloads. Of these, the typed reader
+//! [super::Transaction::from_v7_envelope_with_recovery] accepts only standalone
+//! NU9 Ironwood JoinSplits. Ordinary reads still reject recovery.
 //!
 //! The typed layer represents the bundles ZIP 248 registers in a
 //! [`TransactionData`](super::TransactionData): the coinbase bundle and the value pool

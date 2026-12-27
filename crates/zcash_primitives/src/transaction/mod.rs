@@ -837,7 +837,16 @@ impl<A: Authorization> TransactionData<A> {
             )
         });
         let (sapling, orchard, ironwood) = if let Some(bundles) = self.recovery_bundles() {
-            digester.digest_recovery(bundles)
+            let (sapling, orchard, ironwood) = digester.digest_recovery(bundles);
+            // Mapping can fill an ordinary slot before freeze rejects the mixture.
+            // Digest every occupied slot even on that intermediate transaction.
+            (
+                self.sapling_bundle()
+                    .map_or(sapling, |b| digester.digest_sapling(self.version, Some(b))),
+                self.orchard_bundle()
+                    .map_or(orchard, |b| digester.digest_orchard(self.version, Some(b))),
+                ironwood,
+            )
         } else {
             (
                 digester.digest_sapling(self.version, self.sapling_bundle()),
@@ -1600,7 +1609,9 @@ pub trait TransactionDigest<A: Authorization> {
     ) -> Self::IronwoodDigest;
 
     /// Digests the selected recovery variants in Sapling, Orchard, Ironwood order.
-    /// Only one of the two withdrawal slots can be occupied.
+    /// Use [v7::JoinSplit::effects] for the transaction ID and [v7::JoinSplit::proof]
+    /// for the authorization commitment. On mapped data, ordinary Sapling and
+    /// Orchard bundles supply their own digests for the slots they occupy.
     fn digest_recovery(
         &self,
         bundles: v7::RecoveryBundles<'_>,

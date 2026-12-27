@@ -81,7 +81,7 @@ impl JoinSplit<'_> {
         key: &SpendingKeyJoinSplitKey<N>,
     ) -> bool {
         self.payment_statement().is_some_and(|statement| {
-            key.verify_bytes(&statement, &ironwood_joinsplit_digest(id), self.proof)
+            key.verify_bytes(&statement, &ironwood_joinsplit_digest(id), self.proof())
         })
     }
 
