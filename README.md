@@ -55,15 +55,8 @@ Threshold signing is a separate dependency. Consumers migrating from the
 do not resolve or compile the FROST stack. The Common workspace lockfile still
 includes it for the dedicated FROST crate.
 
-## Experimental arithmetic and proving
+## Experimental proving
 
-- [`zakura-udon`](crates/udon): Pasta field and curve arithmetic and allocation-free FFTs.
-- [`zakura-bento`](crates/bento): compile-time arithmetic and checked POD storage and embedding.
-- [`zakura-bento-core`](crates/bento-core) and [`zakura-bento-macros`](crates/bento-macros): Bento implementation crates.
-- [`zakura-sensei`](crates/sensei): proves post-NU6.3 Ironwood Actions, verifies
-  all three Orchard circuit versions, and provides RedPallas signatures.
-- [`zakura-sensei-shared`](crates/sensei-shared): circuit descriptions and prover record layouts.
-- [`zakura-sensei-artifacts`](crates/sensei-artifacts) and [`zakura-sensei-macros`](crates/sensei-macros): host-side data and code generators.
 - [`zakura-hinoki`](crates/hinoki): experimental Hinoki proof system for Halo 2 circuits; not yet published.
 
 ## Rust toolchain
@@ -94,8 +87,7 @@ for enforcement details and local checks.
 ## Acknowledgements
 
 The AArch64 and x86-64 assembly field arithmetic in
-[`zakura-pasta-curves`](crates/pasta_curves) and [`zakura-udon`](crates/udon)
-is derived from
+[`zakura-pasta-curves`](crates/pasta_curves) is derived from
 [Semolina](https://github.com/supranational/semolina) by
 [Supranational](https://supranational.net/). Thank you to Supranational for
 publishing this work.

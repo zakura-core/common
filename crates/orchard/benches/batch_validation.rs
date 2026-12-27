@@ -1,15 +1,12 @@
-//! Whole-batch Orchard validation latency, throughput, and cold-call cost for
-//! one backend, over a corpus of distinct two-Action payments.
+//! Whole-batch Orchard validation latency, throughput, and cold-call cost,
+//! over a corpus of distinct two-Action payments.
 //!
-//! The target compiles once per backend (`backend-halo2` by default, or
-//! `backend-sensei` with the default features disabled) and measures exactly
-//! what a node's batch verifier runs: `BatchValidator::new`, `add_bundle` for
-//! every bundle, and `validate`, so proofs and RedPallas signatures are both
-//! included. Worker counts come from `RAYON_NUM_THREADS`, which sizes the
-//! global pool used by Halo2 and Orchard's own fan-out, and Sensei's private
-//! pool. Every result line reports the effective global count as
-//! `rayon_workers` and, for the Sensei backend, the private pool's as
-//! `sensei_workers`; they are fixed for the process, so use one process per
+//! The target measures exactly what a node's batch verifier runs:
+//! `BatchValidator::new`, `add_bundle` for every bundle, and `validate`, so
+//! proofs and RedPallas signatures are both included. The worker count comes
+//! from `RAYON_NUM_THREADS`, which sizes the global pool used by Halo2 and
+//! Orchard's own fan-out. Every result line reports the effective count as
+//! `rayon_workers`; it is fixed for the process, so use one process per
 //! worker setting. Pin with `taskset` to choose physical cores.
 //!
 //! `cold` times the first validation after this process has proven its
@@ -57,25 +54,14 @@ const MODES: [&str; 3] = [DEFAULT_MODE, "concurrent", "cold"];
 /// included; it is not a mode.
 const CARGO_BENCH_MARKER: &str = "--bench";
 
+/// The backend named on every result line.
 fn backend() -> &'static str {
-    if cfg!(feature = "backend-sensei") {
-        "sensei"
-    } else {
-        "halo2"
-    }
+    "halo2"
 }
 
-/// The effective worker counts, as result-line fields: Rayon's global pool
-/// and, for the Sensei backend, its separate private pool (one when that
-/// pool could not be built). Querying Sensei's count initializes its pool.
+/// The effective worker count of Rayon's global pool, as a result-line field.
 fn workers() -> String {
     let rayon = rayon::current_num_threads();
-    #[cfg(feature = "backend-sensei")]
-    return format!(
-        "rayon_workers={rayon} sensei_workers={}",
-        sensei::worker_budget()
-    );
-    #[cfg(not(feature = "backend-sensei"))]
     format!("rayon_workers={rayon}")
 }
 

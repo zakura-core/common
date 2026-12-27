@@ -88,7 +88,6 @@ mod recovery {
     use orchard::circuit::{
         OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture, SaplingRecoveryBenchmarkFixture,
     };
-    use orchard::hardware_wallet::KEY_SWITCH_ORCHARD_INPUTS;
 
     /// Default to one Rayon worker, while allowing a caller to select more.
     const DEFAULT_RAYON_THREADS: &str = "1";
@@ -161,7 +160,7 @@ mod recovery {
         set_default_threads();
         let fixture = OrchardRecoveryBenchmarkFixture::build();
         measure(
-            KEY_SWITCH_ORCHARD_INPUTS,
+            2,
             fixture.packed_words(),
             fixture.opening_columns(),
             || fixture.prove().map(|proof| proof.to_bytes()),

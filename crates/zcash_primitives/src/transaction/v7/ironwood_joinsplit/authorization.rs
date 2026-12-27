@@ -126,7 +126,11 @@ mod tests {
     use rand::{SeedableRng, rngs::StdRng};
     use zcash_note_encryption::{EphemeralKeyBytes, try_note_decryption};
 
-    fn round_trip<const N: usize, const OTHER: usize>(with_ovk: bool) {
+    use super::super::RecoveryVerifier;
+    fn round_trip<const N: usize, const OTHER: usize>(
+        with_ovk: bool,
+        keys: fn(&SpendingKeyJoinSplitKey<N>) -> RecoveryVerifier<'_>,
+    ) {
         let mut rng = StdRng::seed_from_u64(123);
         let sk = SpendingKey::from_bytes([7; 32]).unwrap();
         let sender = FullViewingKey::from(&sk);
@@ -198,6 +202,7 @@ mod tests {
         let tx = Transaction::prove(&key, witness, header, fee, ovk, memos, &mut rng).unwrap();
         let mut bytes = Vec::new();
         tx.envelope().write(&mut bytes).unwrap();
+        super::super::verification::check_typed_proof(&bytes, || keys(&key));
         let tx = Transaction::parse(Envelope::read(bytes.as_slice()).unwrap()).unwrap();
         assert!(tx.verify(&key));
         assert!(!tx.verify(&SpendingKeyJoinSplitKey::<OTHER>::new().unwrap()));
@@ -271,7 +276,17 @@ mod tests {
             !changed.verify(key)
         };
         assert!(rejects(|tx| tx.header.expiry_height += 1));
-        assert!(rejects(|tx| tx.header.consensus_branch_id ^= 1));
+        let mut wrong_branch = header;
+        wrong_branch.consensus_branch_id ^= 1;
+        assert!(matches!(
+            Effects::new(
+                wrong_branch,
+                fee,
+                tx.anchor(),
+                &tx.pairs().collect::<Vec<_>>()
+            ),
+            Err(Error::Branch)
+        ));
         assert!(rejects(|tx| tx.fee = Zatoshis::const_from_u64(1600)));
         assert!(rejects(|tx| tx.anchor[0] ^= 1));
         assert!(rejects(|tx| tx.pairs[0].enc_ciphertext[0] ^= 1));
@@ -286,11 +301,11 @@ mod tests {
 
     #[test]
     fn authorize_two_pairs_with_sender_recovery() {
-        round_trip::<2, 5>(true)
+        round_trip::<2, 5>(true, |key| RecoveryVerifier::Two(key))
     }
 
     #[test]
     fn authorize_five_pairs_without_sender_recovery() {
-        round_trip::<5, 2>(false)
+        round_trip::<5, 2>(false, |key| RecoveryVerifier::Five(key))
     }
 }

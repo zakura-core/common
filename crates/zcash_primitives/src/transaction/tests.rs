@@ -1042,13 +1042,13 @@ fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
     );
     prop_assert_eq!(tx.sapling_value_balance(), txo.sapling_value_balance());
     prop_assert_eq!(
-        tx.orchard_bundle.as_ref().map(|v| *v.value_balance()),
-        txo.orchard_bundle.as_ref().map(|v| *v.value_balance())
+        tx.orchard_bundle().map(|v| *v.value_balance()),
+        txo.orchard_bundle().map(|v| *v.value_balance())
     );
     #[cfg(test)]
     prop_assert_eq!(
-        tx.ironwood_bundle.as_ref().map(|v| *v.value_balance()),
-        txo.ironwood_bundle.as_ref().map(|v| *v.value_balance())
+        tx.ironwood_bundle().map(|v| *v.value_balance()),
+        txo.ironwood_bundle().map(|v| *v.value_balance())
     );
     Ok(())
 }
@@ -1128,23 +1128,12 @@ proptest! {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(10))]
-    /// NU9 transactions include v7 Ironwood bundles with opaque payloads.
+    /// Exercise ordinary NU9 transactions.
     #[test]
     fn tx_serialization_roundtrip_nu9(tx in arb_tx(BranchId::Nu9)) {
         check_roundtrip(tx)?;
     }
 
-    /// Every case here has an Ironwood bundle with opaque payloads, so the opaque payload variant
-    /// is covered however rarely the general strategy produces it.
-    #[test]
-    fn tx_serialization_roundtrip_nu9_opaque_payloads(
-        tx in arb_tx(BranchId::Nu9).prop_filter(
-            "an Ironwood bundle with opaque payloads",
-            |tx| tx.ironwood_bundle().is_some_and(|b| b.opaque_payloads().is_some()),
-        )
-    ) {
-        check_roundtrip(tx)?;
-    }
 }
 
 #[cfg(test)]

@@ -350,7 +350,7 @@ opening. A sacrificed triple checks each one, alone or in a batch.
 For the Recovery circuit, Pallas and fp64 sumchecks use additive masks.
 Committed bit pads mask bridge sums, row folds, and quotients. Binary gates,
 GKR, and ring switching carry pad corrections. The BEEP commitment uses the
-compact mask with 2,048 random pad words in a 32,768-word domain and salted
+compact mask with 3,072 random pad words in a 32,768-word domain and salted
 Merkle leaves.
 
 [Compact BEEP mask](../src/pcs/beep/compact_mask.rs)
@@ -377,7 +377,7 @@ cutoffs inside the Johnson radius. The agreement thresholds are the square root
 of the effective code rate, which counts each lane's occupied prefix, plus
 slacks of 1/16,384 and 1/1,024 for the first and second stages, respectively.
 [BitZ's][bitz-proximity] reported 128-bit instantiation uses unique decoding.
-With 30,100 occupied data words, the raw query bounds give 111.44 and 111.81
+With 29,076 occupied data words, the raw query bounds give 111.44 and 111.81
 bits. Summing the two error bounds after crediting 18 bits of work per query
 stage gives about 128.62 bits in the work model. Other rounds use up to 17 bits
 of proof of work. The three prime fingerprints give about 168 bits for a fixed

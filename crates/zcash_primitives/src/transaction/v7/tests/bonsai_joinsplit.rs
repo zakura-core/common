@@ -9,7 +9,7 @@ use zcash_note_encryption::EphemeralKeyBytes;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
 
 use super::super::{
-    BundleData, BundleId, Envelope, Header, ValuePoolDelta,
+    BundleData, BundleId, Envelope, EnvelopeError, Header, ValuePoolDelta,
     bonsai_joinsplit::{
         Authorization, BONSAI_JOINSPLIT, Effects, Error, JoinSplit, KeySwitchAuthorization, Kind,
         ORCHARD_KEY_SWITCH, OrchardSpend, Transaction, minimum_fee,
@@ -140,7 +140,16 @@ fn fees() {
     assert_eq!(fee(&[5, 5], 0), Some(160_000));
     assert_eq!(fee(&[10], 0), Some(120_000));
     assert_eq!(fee(&[10, 10], 1), Some(260_000));
-    assert_eq!(fee(&[3], 0), None);
+    // Sizes that no transaction has together.
+    for (joinsplits, orchard) in [
+        (&[][..], 0),
+        (&[3], 0),
+        (&[2, 10], 0),
+        (&[10, 2], 0),
+        (&[2], 1),
+    ] {
+        assert_eq!(fee(joinsplits, orchard), None);
+    }
 }
 
 #[test]
@@ -164,6 +173,18 @@ fn malformed_effects() {
 
     let error = effects(Kind::Payment, vec![joinsplit(1, 2, 2, 801)]);
     assert!(matches!(error, Err(Error::Balance)));
+
+    let header = Header {
+        consensus_branch_id: 0,
+        ..HEADER
+    };
+    let fee = Zatoshis::const_from_u64(800);
+    let joinsplits = vec![joinsplit(1, 2, 2, 800)];
+    let error = Effects::new(header, fee, Kind::Payment, joinsplits, payloads(2));
+    assert!(matches!(
+        error,
+        Err(Error::Envelope(EnvelopeError::ZeroConsensusBranchId))
+    ));
 }
 
 #[test]
@@ -210,8 +231,8 @@ fn malformed_envelopes() {
     }
     // A payment can't spend Orchard notes.
     let edit: Edit = |(_, _, effects, _)| {
-        let flags = 1 + 2 * (2 + 10 * 32 + 8 + 2 * 724);
-        assert_eq!(core::mem::replace(&mut effects[1].data[flags], 1), 3);
+        let tag = 1 + 2 * (2 + 10 * 32 + 8 + 2 * 724);
+        assert_eq!(core::mem::replace(&mut effects[1].data[tag], 1), 3);
     };
     assert!(matches!(parse(key_switch(), edit), Err(Error::Bundles)));
     // Another bundle can't take the place of ours.
@@ -229,12 +250,13 @@ fn malformed_envelopes() {
 /// Real proofs of both kinds, checked from the encoded transactions alone.
 #[cfg(feature = "ironwood-joinsplit-transaction")]
 mod proofs {
-    use bonsai_reference::lite::{KeyMode, SigningKey};
+    use bonsai_reference::{KeyMode, SigningKey};
     use orchard::{
         Address, Note, Proof,
         circuit::{
-            KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf,
-            OrchardRecoveryKey, OrchardRecoveryTree, OrchardRecoveryWitness, RecoveryTree,
+            KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchOrchardKey,
+            KeySwitchOrchardWitness, KeySwitchValidityKey, LegacyLeaf, OrchardRecoveryTree,
+            RecoveryTree,
             ironwood_joinsplit::{BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitWitness},
         },
         hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
@@ -314,7 +336,7 @@ mod proofs {
         let closed = OrchardRecoveryTree::build(&closed).unwrap();
         let paths = [closed.path(0).unwrap()];
         let orchard =
-            OrchardRecoveryWitness::new(old.clone(), closed.anchor(), &paths, &mut rng).unwrap();
+            KeySwitchOrchardWitness::new(old.clone(), closed.anchor(), &paths, &mut rng).unwrap();
 
         let ovk = new.to_ovk(Scope::Internal);
         let memos = [(Some(&ovk), [0; 512]); 2];
@@ -329,7 +351,7 @@ mod proofs {
         let sighash = effects.sighash();
         let auth_key = KeySwitchAuthKey::new().unwrap();
         let validity_key = KeySwitchValidityKey::new().unwrap();
-        let orchard_key = OrchardRecoveryKey::new().unwrap();
+        let orchard_key = KeySwitchOrchardKey::new().unwrap();
         let approval = auth_key.prove(&sk, &extra, &trapdoor, &sighash).unwrap();
         let validity = validity_key
             .prove(&witness, &extra, &trapdoor, sighash)

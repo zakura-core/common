@@ -81,7 +81,7 @@ impl OrchardRecoveryNotes {
 /// `Extract_P([psi] K^Orchard)` if the note has no value. The statement doesn't look for such
 /// a note in the tree, so its fields are the prover's to choose, and this leaves out those
 /// that could be chosen to give the nullifier of another's note.
-pub(crate) fn revealed_nullifier(note: &Note, fvk: &FullViewingKey) -> Nullifier {
+fn revealed_nullifier(note: &Note, fvk: &FullViewingKey) -> Nullifier {
     if note.value() != NoteValue::ZERO {
         return note.nullifier(fvk);
     }

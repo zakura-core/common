@@ -10,23 +10,21 @@ use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, Instan
 
 use self::statement::KeySwitchValidity;
 use super::{
-    super::{
-        ironwood_join_split::{
-            BALANCE_ROW, Instance, JoinSplitWitness, SIGHASH_BYTES, primary_len,
-            proof::{
-                PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_refs,
-                layout::Layout, paths, preimages, shape_columns,
-            },
-            row_log,
-            tree::ROOT_LIMBS,
+    super::ironwood_join_split::{
+        BALANCE_ROW, Instance, JoinSplitWitness, SIGHASH_BYTES, primary_len,
+        proof::{
+            PRF_WORD_BUDGET, WIDE_FOLD_PROFILE, binary, distinct_nullifiers, instance_refs,
+            layout::Layout, paths, preimages, shape_columns,
         },
-        orchard_recovery::{Instance as OrchardRecoveryInstance, OrchardRecoveryKey},
+        row_log,
+        tree::ROOT_LIMBS,
     },
     authorization::{KeySwitchAuthKey, KeySwitchAuthProof},
     hardware_wallet::{
         KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, KeyCommitment, KeyCommitmentExtra,
         KeyCommitmentTrapdoor, commitment_preimage,
     },
+    orchard_recovery::{Instance as KeySwitchOrchardInstance, KeySwitchOrchardKey},
     statement::commitment_words,
 };
 use crate::Proof;
@@ -109,7 +107,7 @@ impl KeySwitchValidityKey {
                 recipe = Some(made);
                 Ok(binary)
             },
-            PROFILE,
+            WIDE_FOLD_PROFILE,
         )?;
         let recipe = recipe.expect("the key has the binary circuit of this recipe");
         Ok(Self { key, recipe })
@@ -156,11 +154,11 @@ impl KeySwitchValidityKey {
     pub fn verify(
         &self,
         authorization_key: &KeySwitchAuthKey,
-        orchard_key: &OrchardRecoveryKey,
+        orchard_key: &KeySwitchOrchardKey,
         commitment: &KeyCommitment,
         authorization: &KeySwitchAuthProof,
         join_splits: &[(&KeySwitchInstance, &Proof)],
-        recoveries: &[(&OrchardRecoveryInstance, &Proof)],
+        recoveries: &[(&KeySwitchOrchardInstance, &Proof)],
     ) -> bool {
         let Some(&(first, _)) = join_splits.first() else {
             return false;
@@ -254,7 +252,7 @@ mod tests {
         note::{Note, Nullifier, PRF_EXPAND_PERSONALIZATION, Rho},
         note_encryption::testing::fake_compact_action,
         recovery::{
-            OrchardRecoveryTree, OrchardRecoveryWitness,
+            KeySwitchOrchardWitness, OrchardRecoveryTree,
             ironwood_join_split::tests::wallet::{SIGHASH, Wallet},
         },
         value::{NoteValue, ValueSum},
@@ -393,7 +391,7 @@ mod tests {
         };
         let [first, second] =
             (witnesses.each_ref()).map(|witness| prove(witness, &extra, &trapdoor, SIGHASH));
-        let orchard_key = OrchardRecoveryKey::new().unwrap();
+        let orchard_key = KeySwitchOrchardKey::new().unwrap();
         let verify = |authorization: &_, join_splits: &[&(_, _)], recoveries: &[&(_, _)]| {
             let join_splits: Vec<_> = join_splits.iter().map(|(i, p)| (i, p)).collect();
             let recoveries: Vec<_> = recoveries.iter().map(|(i, p)| (i, p)).collect();
@@ -447,9 +445,9 @@ mod tests {
         let mut recover = |extra, trapdoor, sighash| {
             let fvk = wallet.fvk.clone();
             let witness =
-                OrchardRecoveryWitness::new(fvk, tree.anchor(), &paths, &mut wallet.rng).unwrap();
+                KeySwitchOrchardWitness::new(fvk, tree.anchor(), &paths, &mut wallet.rng).unwrap();
             let proof = orchard_key.prove(&witness, extra, trapdoor, sighash);
-            let instance = OrchardRecoveryInstance::from_parts(
+            let instance = KeySwitchOrchardInstance::from_parts(
                 tree.anchor(),
                 witness.nullifiers(),
                 sighash,

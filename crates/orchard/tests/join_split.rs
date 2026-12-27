@@ -1,11 +1,11 @@
 //! Exercise a key switch and both forms of Ironwood JoinSplit authorization through the public API.
 
-use bonsai_reference::lite::{KeyMode, SigningKey};
 use orchard::{
     Note, NoteVersion,
     circuit::{
-        KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf,
-        MissingLeftSibling, OrchardRecoveryKey, RecoveryAnchor, RecoveryPath, RecoveryTree,
+        KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchOrchardKey,
+        KeySwitchValidityKey, LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryPath,
+        RecoveryTree,
         ironwood_joinsplit::{
             BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitInstance, JoinSplitWitness,
             SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
@@ -18,6 +18,7 @@ use orchard::{
     value::NoteValue,
 };
 use rand::{SeedableRng, rngs::StdRng};
+use zpq_blake2_144::{KeyMode, SigningKey};
 
 #[test]
 fn a_switched_note_pays_with_a_signature() {
@@ -63,7 +64,7 @@ fn a_switched_note_pays_with_a_signature() {
     let proof = key.prove(&switch, &extra, &trapdoor, sighash).unwrap();
     assert!(key.verify(
         &authorization_key,
-        &OrchardRecoveryKey::new().unwrap(),
+        &KeySwitchOrchardKey::new().unwrap(),
         &commitment,
         &authorization,
         &[(&switch.instance(sighash), &proof)],

@@ -223,12 +223,18 @@ impl BinaryCircuitBuilder {
             }),
             _ => {
                 self.word_operand_uses += 1;
-                let slot = if let Some(&slot) = self.word_operands.get(form) {
+                let slot = if let Some(slot) = self.committed_operand(form) {
+                    if let Some(log) = &mut self.operand_log {
+                        log.found(slot);
+                    }
                     slot
                 } else {
                     let output = self.assign(wire.clone(), None)?;
                     let slot = self.wire_index(&output)? as u32;
                     self.word_operands.insert(form.clone(), slot);
+                    if let Some(log) = &mut self.operand_log {
+                        log.committed(form.clone(), slot);
+                    }
                     slot
                 };
                 Ok(Bit::Witness {

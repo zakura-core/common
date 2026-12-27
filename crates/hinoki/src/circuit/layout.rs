@@ -155,10 +155,19 @@ impl Expr {
         }
     }
 
-    fn substitute_linear(&mut self, definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>) {
+    /// Replace each cell that has a definition by its definition. `defined`
+    /// says which cells have one: nearly all cells have none, and a table
+    /// answers for those without a search of the definitions.
+    fn substitute_linear(
+        &mut self,
+        definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>,
+        defined: &[bool],
+    ) {
         match self {
             Self::Atom(Atom::Cell(cell)) => {
-                if let Some(terms) = definitions.get(cell) {
+                if defined.get(*cell as usize).copied().unwrap_or(false)
+                    && let Some(terms) = definitions.get(cell)
+                {
                     *self = terms
                         .iter()
                         .fold(Self::constant(Fp::ZERO), |sum, &(term, weight)| {
@@ -167,12 +176,38 @@ impl Expr {
                 }
             }
             Self::Atom(Atom::Const(_)) => {}
-            Self::Neg(value) | Self::Scale(_, value) => value.substitute_linear(definitions),
+            Self::Neg(value) | Self::Scale(_, value) => {
+                value.substitute_linear(definitions, defined);
+            }
             Self::Add(left, right) | Self::Mul(left, right) => {
-                left.substitute_linear(definitions);
-                right.substitute_linear(definitions);
+                left.substitute_linear(definitions, defined);
+                right.substitute_linear(definitions, defined);
             }
         }
+    }
+
+    /// The affine form of an expression that names one cell: its constant
+    /// and the cell with its weight, as [`Self::affine`] would collect them.
+    /// `None` for a product, as there, and also as soon as a second cell
+    /// appears. Most gates are sums of many cells, and a range check asks
+    /// this of every one, so it stops early and allocates nothing.
+    fn one_cell(&self, scale: Fp, constant: &mut Fp, term: &mut Option<(Cell, Fp)>) -> Option<()> {
+        match self {
+            Self::Atom(Atom::Const(c)) => *constant += scale * c,
+            Self::Atom(Atom::Cell(cell)) => match term {
+                Some((other, weight)) if other == cell => *weight += scale,
+                Some(_) => return None,
+                None => *term = Some((*cell, scale)),
+            },
+            Self::Neg(inner) => inner.one_cell(-scale, constant, term)?,
+            Self::Scale(c, inner) => inner.one_cell(scale * c, constant, term)?,
+            Self::Add(a, b) => {
+                a.one_cell(scale, constant, term)?;
+                b.one_cell(scale, constant, term)?;
+            }
+            Self::Mul(..) => return None,
+        }
+        Some(())
     }
 
     fn range_factors(&self, limits: &mut Option<(Cell, u16)>) -> Option<()> {
@@ -184,11 +219,9 @@ impl Expr {
             Self::Neg(inner) | Self::Scale(_, inner) => inner.range_factors(limits)?,
             factor => {
                 let mut constant = Fp::ZERO;
-                let mut terms = Terms::default();
-                factor.affine(Fp::ONE, &mut constant, &mut terms)?;
-                let &[(cell, coef)] = &terms.0[..] else {
-                    return None;
-                };
+                let mut term = None;
+                factor.one_cell(Fp::ONE, &mut constant, &mut term)?;
+                let (cell, coef) = term?;
                 let root = if coef == Fp::ONE {
                     -constant
                 } else if coef == -Fp::ONE {
@@ -256,7 +289,15 @@ impl Lookup {
     }
 }
 
+/// The constant of an affine gate and its cells with their weights, as
+/// [`Expr::affine`] collects them.
+type AffineForm = (Fp, Vec<(Cell, Fp)>);
+
 pub struct Layout {
+    /// The affine form of each gate that has one, if `propagate_widths` has
+    /// read them and no gate has changed since. The next pass reads the
+    /// same forms, and takes them from here.
+    affine: Option<Vec<Option<AffineForm>>>,
     pub gates: Vec<(usize, Expr)>,
     pub lookups: Vec<Lookup>,
     pub widths: Vec<u8>,
@@ -296,39 +337,92 @@ impl Layout {
         // The linear pass also protects its dependencies while collecting
         // definitions. They are ordinary cells once those definitions are gone.
         let reserved = (inlining != Inlining::Off).then(|| protected.clone());
-        // Only looked up by cell, so the counts need no order.
-        let mut uses = CellMap::<usize>::default();
-        for (_, gate) in &self.gates {
-            gate.visit_cells(&mut |cell| *uses.entry(cell).or_default() += 1);
-        }
-
         // Whether a gate is a short homogeneous linear form depends on the
         // gate alone, so read the forms on all workers. The gates are then
         // taken in order, since a definition depends on the ones before it.
-        let linear = |(_, gate): &(usize, Expr)| {
-            let mut constant = Fp::ZERO;
-            let mut terms = Terms::default();
-            gate.affine(Fp::ONE, &mut constant, &mut terms)?;
+        let short = |constant: Fp, terms: Terms| {
             let terms = terms.without_zeros();
             // Limit expansion of the other gates.
             (constant == Fp::ZERO && terms.len() <= 5).then_some(terms)
         };
+        let linear = |(_, gate): &(usize, Expr)| {
+            let mut constant = Fp::ZERO;
+            let mut terms = Terms::default();
+            gate.affine(Fp::ONE, &mut constant, &mut terms)?;
+            short(constant, terms)
+        };
+        // `propagate_widths` has read the affine form of every gate, unless
+        // a caller came here without it.
+        let read = self
+            .affine
+            .take()
+            .filter(|forms| forms.len() == self.gates.len());
+        let forms: Vec<_> = if let Some(read) = read {
+            (read.into_iter())
+                .map(|form| form.and_then(|(constant, terms)| short(constant, Terms(terms))))
+                .collect()
+        } else {
+            #[cfg(feature = "multicore")]
+            {
+                use crate::multicore::prelude::*;
+                self.gates.par_iter().map(linear).collect()
+            }
+            #[cfg(not(feature = "multicore"))]
+            self.gates.iter().map(linear).collect()
+        };
+
+        // How many times the gates read a cell decides which cell of a form
+        // is removed. Only the cells of the short forms are ever asked about,
+        // so count those alone, in pieces of the gates on all workers. Only
+        // looked up by cell, so the counts need no order.
+        let mut uses = CellMap::<usize>::default();
+        // Every cell of every gate is asked whether it is counted, so a
+        // table says so.
+        let mut counted = alloc::vec![false; self.widths.len()];
+        for (cell, _) in forms.iter().flatten().flatten() {
+            uses.insert(*cell, 0);
+            counted[*cell as usize] = true;
+        }
+        const PIECE: usize = 1 << 12;
+        let count = |piece: &[(usize, Expr)]| {
+            let mut counts = CellMap::<usize>::default();
+            for (_, gate) in piece {
+                gate.visit_cells(&mut |cell| {
+                    if counted[cell as usize] {
+                        *counts.entry(cell).or_default() += 1;
+                    }
+                });
+            }
+            counts
+        };
         #[cfg(feature = "multicore")]
-        let forms: Vec<_> = {
+        let counts: Vec<_> = {
             use crate::multicore::prelude::*;
-            self.gates.par_iter().map(linear).collect()
+            self.gates.par_chunks(PIECE).map(count).collect()
         };
         #[cfg(not(feature = "multicore"))]
-        let forms: Vec<_> = self.gates.iter().map(linear).collect();
+        let counts: Vec<_> = self.gates.chunks(PIECE).map(count).collect();
+        for (cell, count) in counts.into_iter().flatten() {
+            *uses
+                .get_mut(&cell)
+                .expect("counted only the cells of the forms") += count;
+        }
         let mut forms = forms.into_iter();
 
-        let mut definitions = BTreeMap::new();
+        // Which cells have a definition so far, and the definitions without
+        // the inverse of the cell's coefficient. Nothing here depends on the
+        // inverses, so they are found together afterwards: one inversion
+        // for all of them in place of one each.
+        let mut defined = alloc::vec![false; self.advice_len];
+        let mut found: Vec<(Cell, Vec<(Cell, Fp)>)> = Vec::new();
+        let mut coefficients = Vec::new();
         self.gates.retain(|_| {
             let Some(mut terms) = forms.next().unwrap() else {
                 return true;
             };
             // Keep every definition directly in terms of retained cells.
-            if (terms.iter()).any(|(cell, _)| definitions.contains_key(cell)) {
+            let is_defined = |cell: Cell| defined.get(cell as usize).copied().unwrap_or(false);
+            if (terms.iter()).any(|&(cell, _)| is_defined(cell)) {
                 return true;
             }
             let Some(cell) = terms
@@ -344,26 +438,36 @@ impl Layout {
                 return true;
             };
             let at = terms.iter().position(|&(other, _)| other == cell).unwrap();
-            let coefficient = -terms.remove(at).1;
-            let inverse = coefficient.invert().unwrap();
+            coefficients.push(-terms.remove(at).1);
             protected.extend(terms.iter().map(|&(cell, _)| cell));
-            let definition = terms
-                .into_iter()
-                .map(|(cell, weight)| (cell, weight * inverse))
-                .collect();
-            definitions.insert(cell, definition);
+            defined[cell as usize] = true;
+            found.push((cell, terms));
             false
         });
+        {
+            use ff::BatchInvert;
+            // A term of a form has a nonzero weight.
+            coefficients.iter_mut().batch_invert();
+        }
+        let definitions: BTreeMap<Cell, Vec<(Cell, Fp)>> = (found.into_iter())
+            .zip(coefficients)
+            .map(|((cell, terms), inverse)| {
+                let definition = (terms.into_iter())
+                    .map(|(cell, weight)| (cell, weight * inverse))
+                    .collect();
+                (cell, definition)
+            })
+            .collect();
         if !definitions.is_empty() {
             #[cfg(feature = "multicore")]
             {
                 use crate::multicore::prelude::*;
                 (self.gates.par_iter_mut())
-                    .for_each(|(_, gate)| gate.substitute_linear(&definitions));
+                    .for_each(|(_, gate)| gate.substitute_linear(&definitions, &defined));
             }
             #[cfg(not(feature = "multicore"))]
             for (_, gate) in &mut self.gates {
-                gate.substitute_linear(&definitions);
+                gate.substitute_linear(&definitions, &defined);
             }
         }
         if let Some(reserved) = reserved {
@@ -673,6 +777,64 @@ impl Layout {
                 _ => unreachable!("interior nodes are handled by the caller"),
             })
         };
+        // The constant that `specialize` would give, or `None` if it would
+        // give anything else, without building the expression. A table is
+        // all constants, on every row.
+        fn constant_with(
+            expr: &Expression<Fp>,
+            leaf: &impl Fn(&Expression<Fp>) -> Option<Fp>,
+        ) -> Option<Fp> {
+            match expr {
+                Expression::Negated(a) => constant_with(a, leaf).map(|value| -value),
+                Expression::Sum(a, b) => {
+                    let a = constant_with(a, leaf);
+                    let b = constant_with(b, leaf);
+                    Some(a? + b?)
+                }
+                Expression::Product(a, b) => {
+                    let a = constant_with(a, leaf);
+                    if a == Some(Fp::ZERO) {
+                        return a;
+                    }
+                    match (a, constant_with(b, leaf)) {
+                        (Some(a), Some(b)) => Some(a * b),
+                        // A product with zero is zero, whatever the other
+                        // factor is.
+                        (Some(c), None) | (None, Some(c)) => (c == Fp::ZERO).then_some(c),
+                        (None, None) => None,
+                    }
+                }
+                Expression::Scaled(a, factor) if *factor == Fp::ZERO => {
+                    let _ = a;
+                    Some(Fp::ZERO)
+                }
+                Expression::Scaled(a, factor) => constant_with(a, leaf).map(|value| value * factor),
+                leaf_expression => leaf(leaf_expression),
+            }
+        }
+        let constant_at = |expr: &Expression<Fp>, row| {
+            let at = |rotation| (row as i64 + i64::from(rotation)).rem_euclid(rows as i64) as usize;
+            let constant = |atom| match atom {
+                Atom::Const(value) => Some(value),
+                Atom::Cell(_) => None,
+            };
+            constant_with(expr, &|leaf| match leaf {
+                Expression::Constant(value) => Some(*value),
+                Expression::Selector(_) => unreachable!("compressed selectors"),
+                Expression::Fixed(query) => {
+                    Some(data.fixed[query.column_index()][at(query.rotation().0)])
+                }
+                Expression::Advice(query) => {
+                    constant(aliases.get(query.column_index() * rows + at(query.rotation().0)))
+                }
+                Expression::Instance(query) => constant(public_cell(
+                    query.column_index(),
+                    at(query.rotation().0),
+                    &widths,
+                )),
+                _ => unreachable!("interior nodes are handled by the caller"),
+            })
+        };
         // Check surviving reads after disabled terms have folded away and before
         // linear elimination can remove a cell and its defining gate.
         let check_advice = |expr: &Expr, blinded| {
@@ -746,29 +908,65 @@ impl Layout {
         for block in blocks {
             gates.extend(block?);
         }
-        let mut groups = BTreeMap::new();
-        for lookup in data.lookups() {
-            let mut table = BTreeSet::new();
+        // A lookup's table and inputs depend on the lookup alone, and a
+        // circuit has a couple of dozen, most of them short. So they are
+        // read on all workers, each with its rows on all workers too, and
+        // grouped in order afterwards. The first error in the order of the
+        // lookups, and of the rows within one, is the one reported.
+        type Table = Vec<Vec<<Fp as PrimeField>::Repr>>;
+        let read = |index: usize| -> Result<(Table, Vec<Vec<Expr>>), &'static str> {
+            let lookup = &data.lookups()[index];
+            // The distinct rows of the table, in order. Outside the table
+            // itself one row repeats, so drop the runs of equal rows before
+            // sorting what is left.
             let table_rows: Vec<_> = (0..active)
                 .into_par_iter()
                 .map(|row| {
                     lookup
                         .table_expressions
                         .iter()
-                        .map(|expr| specialize(expr, row).constant_value().map(|c| c.to_repr()))
+                        .map(|expr| constant_at(expr, row))
                         .collect::<Option<Vec<_>>>()
                 })
                 .collect();
-            for values in table_rows {
-                table.insert(values.ok_or("private table")?);
-            }
-            let tuples: Vec<_> = table.iter().cloned().collect();
-            let inputs = groups
-                .entry((tuples, lookup.key_positions.clone()))
-                .or_insert_with(Vec::new);
-            let input_rows: Vec<_> = (0..active)
+            let mut table_rows = table_rows
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or("private table")?;
+            // Only a row that differs from the one before it is turned into
+            // bytes.
+            table_rows.dedup();
+            let mut table: Table = table_rows
+                .into_iter()
+                .map(|row| row.iter().map(Fp::to_repr).collect())
+                .collect();
+            table.sort_unstable();
+            table.dedup();
+            // An input that begins with a fixed column is zero on the rows
+            // where the column is zero, as a gate is. On a row where every
+            // input is, the row is all zeros, which is in the table or not
+            // whatever the row.
+            let input_guards: Option<Vec<&[Fp]>> = (lookup.input_expressions.iter())
+                .map(|expr| guard(expr).map(|column| &data.fixed[column][..]))
+                .collect();
+            let zeros = vec![Fp::ZERO.to_repr(); lookup.input_expressions.len()];
+            let zeros_in_table = table.binary_search(&zeros).is_ok();
+            // Each row is checked where it is specialized. A row of
+            // constants has to be in the table and is then dropped, and any
+            // other row is kept. The first error in the order of the rows is
+            // the one reported.
+            let input_rows: Vec<Result<Option<Vec<Expr>>, &'static str>> = (0..active)
                 .into_par_iter()
                 .map(|row| {
+                    if let Some(guards) = &input_guards
+                        && guards.iter().all(|column| column[row] == Fp::ZERO)
+                    {
+                        return if zeros_in_table {
+                            Ok(None)
+                        } else {
+                            Err("constant lookup fails")
+                        };
+                    }
                     let values = lookup
                         .input_expressions
                         .iter()
@@ -778,21 +976,35 @@ impl Layout {
                         .iter()
                         .map(|expr| expr.constant_value().map(|value| value.to_repr()))
                         .collect::<Option<Vec<_>>>();
-                    (values, constants)
-                })
-                .collect();
-            for (values, constants) in input_rows {
-                if let Some(constants) = constants {
-                    if !table.contains(&constants) {
-                        return Err("constant lookup fails");
+                    if let Some(constants) = constants {
+                        if table.binary_search(&constants).is_err() {
+                            return Err("constant lookup fails");
+                        }
+                        return Ok(None);
                     }
-                } else {
                     for value in &values {
                         check_advice(value, "lookup queries blinded advice")?;
                     }
-                    inputs.push(values);
-                }
+                    Ok(Some(values))
+                })
+                .collect();
+            let mut inputs = Vec::new();
+            for values in input_rows {
+                inputs.extend(values?);
             }
+            Ok((table, inputs))
+        };
+        let read: Vec<_> = (0..data.lookups().len())
+            .into_par_iter()
+            .map(read)
+            .collect();
+        let mut groups = BTreeMap::new();
+        for (lookup, read) in data.lookups().iter().zip(read) {
+            let (table, inputs) = read?;
+            groups
+                .entry((table, lookup.key_positions.clone()))
+                .or_insert_with(Vec::new)
+                .extend(inputs);
         }
         let lookups: Vec<_> = groups
             .into_iter()
@@ -820,14 +1032,19 @@ impl Layout {
                 }
             }
         }
-        for (_, gate) in &gates {
-            if let Some((cell, mask)) = gate.range() {
-                let high = u16::BITS - mask.leading_zeros() - 1;
-                widths[cell as usize] = widths[cell as usize].min(high_bits(u64::from(high)));
-            }
+        // Whether a gate is a range check depends on the gate alone, so ask
+        // every gate on all workers, and then narrow the cells in order.
+        let ranges: Vec<_> = (0..gates.len())
+            .into_par_iter()
+            .map(|gate| gates[gate].1.range())
+            .collect();
+        for (cell, mask) in ranges.into_iter().flatten() {
+            let high = u16::BITS - mask.leading_zeros() - 1;
+            widths[cell as usize] = widths[cell as usize].min(high_bits(u64::from(high)));
         }
         Ok((
             Self {
+                affine: None,
                 gates,
                 lookups,
                 widths,
@@ -869,39 +1086,48 @@ impl Layout {
     }
 
     pub(crate) fn propagate_widths(&mut self) {
-        propagate_narrow_words(&self.gates, &mut self.widths);
+        self.affine = Some(propagate_narrow_words(&self.gates, &mut self.widths));
     }
 }
 
-fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) {
+/// Returns the affine form of each gate that has one. The rows are read
+/// from those forms, and the caller keeps them for the pass that reads
+/// them next.
+fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) -> Vec<Option<AffineForm>> {
     // BLAKE2b's packing rows express a wider word as a nonnegative
     // bounded sum of earlier nibbles. Infer those widths from the equality.
     // A gate's row depends on the gate alone, so the rows are read on all
     // workers. They stay in the order of the gates.
-    let row = |(_, gate): &(usize, Expr)| {
-        let (c, terms, upper) = if let Some((c, terms)) = gate.boolean_affine() {
-            (c, terms, 1)
-        } else {
-            let mut c = Fp::ZERO;
-            let mut terms = Terms::default();
-            gate.affine(Fp::ONE, &mut c, &mut terms)?;
-            (c, terms.0, 0)
-        };
+    let small = |c: Fp, terms: &[(Cell, Fp)], upper: i8| {
         let c = small_signed(c)?;
         let terms = terms
-            .into_iter()
+            .iter()
             .filter(|(_, coeff)| *coeff != Fp::ZERO)
-            .map(|(cell, coeff)| small_signed(coeff).map(|c| (cell, c)))
+            .map(|&(cell, coeff)| small_signed(coeff).map(|c| (cell, c)))
             .collect::<Option<Vec<_>>>()?;
         (terms.len() <= 16).then_some((c, terms, upper))
     };
+    let row = |(_, gate): &(usize, Expr)| {
+        // A boolean check is a product, which has no affine form.
+        if let Some((c, terms)) = gate.boolean_affine() {
+            return (small(c, &terms, 1), None);
+        }
+        let mut c = Fp::ZERO;
+        let mut terms = Terms::default();
+        if gate.affine(Fp::ONE, &mut c, &mut terms).is_none() {
+            return (None, None);
+        }
+        (small(c, &terms.0, 0), Some((c, terms.0)))
+    };
     #[cfg(feature = "multicore")]
-    let rows: Vec<_> = {
+    let read: Vec<_> = {
         use crate::multicore::prelude::*;
-        gates.par_iter().filter_map(row).collect()
+        gates.par_iter().map(row).collect()
     };
     #[cfg(not(feature = "multicore"))]
-    let rows: Vec<_> = gates.iter().filter_map(row).collect();
+    let read: Vec<_> = gates.iter().map(row).collect();
+    let (rows, forms): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+    let rows: Vec<_> = rows.into_iter().flatten().collect();
     loop {
         let mut changed = false;
         const INFER_WIDTH: u8 = 80;
@@ -940,6 +1166,7 @@ fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) {
             break;
         }
     }
+    forms
 }
 
 pub fn bits(value: Fp) -> u8 {
@@ -1019,6 +1246,7 @@ mod elimination_tests {
 
     fn product_layout(gates: Vec<Expr>) -> Layout {
         Layout {
+            affine: None,
             gates: gates.into_iter().enumerate().collect(),
             lookups: vec![],
             widths: vec![Fp::NUM_BITS as u8; 4],
@@ -1170,6 +1398,7 @@ mod elimination_tests {
         let definition = Expr::add(cell(1), Expr::scale(cell(2), Fp::from(2)));
         let full_width = Fp::NUM_BITS as u8;
         let mut layout = Layout {
+            affine: None,
             // Cell 0 = cell 1 + 2 * cell 2. The public cell 4 is the
             // product of cells 0 and 3. The final equation ties the
             // bounded cell 3 to public cell 5.

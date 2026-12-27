@@ -1,17 +1,19 @@
 //! The digests of the registered bundles of an [`Envelope`], computed from their
 //! payloads alone.
 //!
-//! Each payload is decoded into the effecting or authorizing representation that the
-//! typed layer decodes it into, and digested by the functions that
-//! [`TxIdDigester`] and [`BlockTxCommitmentDigester`] use for a typed transaction, so
-//! the two paths share one implementation of each bundle's digests.
+//! For variant 0, the envelope uses the same field decoders and digest functions
+//! as [`TxIdDigester`] and [`BlockTxCommitmentDigester`] use for typed transactions.
 //!
-//! Each payload must be its bundle's encoding, consumed exactly, and pass the checks of
+//! Variant 0 payloads must be consumed exactly and pass the checks of
 //! the typed field decoders, which [`Envelope::txid`] and [`Envelope::auth_digest`]
 //! list. Unlike the typed layer, this accepts any `sighashInfo`, an effecting bundle
 //! without its authorizing data, any consensus branch ID, and Orchard and Ironwood
 //! flags that the bundle version of the branch would not permit, and it checks no
 //! bundle-local rule that relates bundles to each other.
+//!
+//! For recovery (variant 1), the transaction ID hashes raw effects after checking
+//! their lengths and JoinSplit pair counts. The authorization digest checks only
+//! paired effects and hashes each supplied proof, which must be nonempty.
 //!
 //! [`Envelope`]: super::Envelope
 //! [`Envelope::txid`]: super::Envelope::txid
@@ -27,6 +29,7 @@ use orchard::ValuePool;
 use super::{
     coinbase,
     envelope::{BundleData, MapKind},
+    ironwood_joinsplit,
     registry::BundleId,
     transparent,
 };
@@ -63,9 +66,10 @@ pub(super) fn effects_digest(effect: &BundleData) -> Option<Result<[u8; 32], Inv
             sapling_serialization::V7Effects::read(r).map(|effects| effects.effects_digest())
         }),
         BundleId::ORCHARD => orchard_effects(effect).map(|e| e.effects_digest(ValuePool::Orchard)),
-        BundleId::IRONWOOD | BundleId::IRONWOOD_OPAQUE_PAYLOADS => {
+        BundleId::IRONWOOD => {
             orchard_effects(effect).map(|e| e.effects_digest(ValuePool::Ironwood))
         }
+        id if id.is_recovery() => recovery_digest(effect, MapKind::EffectBundles),
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
@@ -99,12 +103,46 @@ pub(super) fn auth_digest(
                 .map(|auth| auth.auth_digest())
         }),
         BundleId::ORCHARD => orchard_auth_digest(effect, auth, ValuePool::Orchard),
-        BundleId::IRONWOOD | BundleId::IRONWOOD_OPAQUE_PAYLOADS => {
-            orchard_auth_digest(effect, auth, ValuePool::Ironwood)
+        BundleId::IRONWOOD => orchard_auth_digest(effect, auth, ValuePool::Ironwood),
+        id if id.is_recovery() && !ironwood_joinsplit::valid_effect_length(effect) => {
+            Err(InvalidPayload {
+                map: MapKind::EffectBundles,
+                error: io::Error::new(io::ErrorKind::InvalidData, "invalid recovery effect length"),
+            })
         }
+        id if id.is_recovery() => recovery_digest(auth, MapKind::AuthBundles),
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
+}
+
+fn recovery_digest(bundle: &BundleData, map: MapKind) -> Result<Blake2bHash, InvalidPayload> {
+    match map {
+        MapKind::EffectBundles if ironwood_joinsplit::valid_effect_length(bundle) => {
+            Ok(recovery_effects_hash(&bundle.data))
+        }
+        MapKind::AuthBundles if !bundle.data.is_empty() => Ok(recovery_auth_hash(&bundle.data)),
+        _ => Err(InvalidPayload {
+            map,
+            error: io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid recovery payload length",
+            ),
+        }),
+    }
+}
+
+pub(in crate::transaction) fn recovery_effects_hash(data: &[u8]) -> Blake2bHash {
+    recovery_hash(b"ZTxIdIWRecovery_", data)
+}
+pub(in crate::transaction) fn recovery_auth_hash(data: &[u8]) -> Blake2bHash {
+    recovery_hash(b"ZAuthIWRecovery_", data)
+}
+fn recovery_hash(domain: &[u8; 16], data: &[u8]) -> Blake2bHash {
+    blake2b_simd::Params::new()
+        .hash_length(32)
+        .personal(domain)
+        .hash(data)
 }
 
 /// Decodes the effecting data of an Orchard or Ironwood entry, in the encoding of its
@@ -113,7 +151,7 @@ fn orchard_effects(
     effect: &BundleData,
 ) -> Result<orchard_serialization::V7Effects, InvalidPayload> {
     decode(effect, MapKind::EffectBundles, |r| {
-        orchard_serialization::V7Effects::read_for(effect.bundle, r)
+        orchard_serialization::V7Effects::read(r)
     })
 }
 
@@ -150,7 +188,7 @@ mod tests {
     #[test]
     fn decoders_match_the_registry() {
         for bundle_type in 0..=255 {
-            for variant in 0..3 {
+            for variant in 0..=3 {
                 let bundle =
                     BundleId::new(BundleType::new(bundle_type), BundleVariant::new(variant));
                 let empty = BundleData {

@@ -1,6 +1,9 @@
 //! Inputs shared by the two frozen pools.
+#[cfg(feature = "closed-pool-recovery")]
 use super::gadget::static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, StaticLeaf, StaticPath};
+use crate::ClosedPoolStatement;
 
+#[cfg(feature = "closed-pool-recovery")]
 /// Compact output data and its authentication path at the pool's final block.
 #[derive(Clone, Copy, Debug)]
 pub struct ClosedPoolPath {
@@ -14,6 +17,7 @@ pub struct ClosedPoolPath {
     pub siblings: [Option<[u8; 32]>; DEPTH],
 }
 
+#[cfg(feature = "closed-pool-recovery")]
 impl ClosedPoolPath {
     pub(super) fn checked(
         self,
@@ -40,27 +44,23 @@ impl ClosedPoolPath {
     }
 }
 
-/// Effects that the caller binds to a transaction before requesting a proof.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClosedPoolStatement {
-    /// Frozen pool root.
-    pub root: [u8; 32],
-    /// Nullifiers in transaction order.
-    pub nullifiers: [[u8; 32]; 2],
-    /// Amount leaving the pool, in zatoshis.
-    pub balance: i64,
-}
 impl ClosedPoolStatement {
     pub(super) fn valid(&self) -> bool {
         self.balance > 0 && self.nullifiers[0] != self.nullifiers[1]
     }
-    pub(super) fn new(root: [u8; 32], nullifiers: [[u8; 32]; 2], values: [u64; 2]) -> Option<Self> {
-        let [a, b] = values;
+    /// The effects of a statement whose funded inputs have the given values. An input
+    /// that is not listed is a filler without value. `None` if a funded input has no
+    /// value, if the total does not fit a balance, or if the nullifiers are equal.
+    #[cfg(feature = "closed-pool-recovery")]
+    pub(super) fn new(root: [u8; 32], nullifiers: [[u8; 32]; 2], funded: &[u64]) -> Option<Self> {
+        let total = funded
+            .iter()
+            .try_fold(0u64, |total, value| total.checked_add(*value))?;
         let statement = Self {
             root,
             nullifiers,
-            balance: a.checked_add(b)?.try_into().ok()?,
+            balance: total.try_into().ok()?,
         };
-        (a != 0 && b != 0 && statement.valid()).then_some(statement)
+        (funded.iter().all(|value| *value != 0) && statement.valid()).then_some(statement)
     }
 }

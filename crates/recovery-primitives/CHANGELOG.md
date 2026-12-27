@@ -10,6 +10,14 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.8] - 2026-12-26
+
+### Added
+
+- Share recovery tree hashes, resumable frontiers and checked section files
+  across Sapling, Orchard and Ironwood
+  ([#1098](https://github.com/zakura-core/common/pull/1098)).
+
 ## Record of Fork
 
 Common extracted the shared tree and section file code from

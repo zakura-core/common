@@ -56,8 +56,56 @@ pub(crate) fn compile<const N: usize>(
     prf_budget: usize,
     signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
-    // Each path must bind its own leaf and root cells. Two notes can
-    // have equal values, so check physical addresses before allocating wires.
+    distinct_cells(&leaves, &roots)?;
+    let paths = paths::<N>(circuit)?;
+    compile_after(
+        paths,
+        || None,
+        leaves,
+        roots,
+        hashes,
+        prf_budget,
+        signature_cells,
+    )
+}
+
+/// The options of the binary circuit, with no word additions to take.
+fn configured(circuit: BinaryCircuitBuilder) -> BinaryCircuitBuilder {
+    // The paths and hashes repeat their rounds, so the key digest holds
+    // each distinct block once.
+    // The captured hashes and the signature repeat a few compressions
+    // many times. Build each distinct one once.
+    circuit
+        .with_block_digest()
+        .with_compression_blocks()
+        .require_aligned_projection()
+        .with_word_additions(0, 0)
+}
+
+/// The signature check of a payment, the last part of its binary circuit,
+/// built on its own with its bindings not yet given their cells.
+///
+/// It reads no wire of the parts before it, and is most of the circuit. A
+/// caller can build it on another thread and pass it to [`compile_after`],
+/// which appends it if the parts before it leave it no word addition to
+/// take, as it had none here.
+pub(crate) struct Signature(BinaryCircuitBuilder);
+
+/// Build the [`Signature`] in `circuit`.
+pub(crate) fn signature(circuit: BinaryCircuitBuilder) -> Result<Signature, &'static str> {
+    let mut circuit = configured(circuit);
+    // Cell `i` of the check, until [`compile_after`] names it.
+    let cells: [CellAddress; bonsai_payment::CELLS] = array::from_fn(|i| (usize::MAX - 1, i));
+    signature::add(&mut circuit, &cells)?;
+    Ok(Signature(circuit))
+}
+
+// Each path must bind its own leaf and root cells. Two notes can have equal
+// values, so check physical addresses.
+fn distinct_cells<const N: usize>(
+    leaves: &[[CellAddress; LEAF_FIELDS]; N],
+    roots: &[[CellAddress; ROOT_LIMBS]; N],
+) -> Result<(), &'static str> {
     let mut cells = BTreeSet::new();
     if leaves
         .iter()
@@ -67,18 +115,34 @@ pub(crate) fn compile<const N: usize>(
     {
         return Err("repeated recovery leaf or root cell");
     }
+    Ok(())
+}
+
+/// The membership paths of `N` notes, the first part of the binary circuit,
+/// with their bindings not yet given their cells.
+///
+/// The gates of the paths do not depend on the cells, which a caller learns
+/// from a synthesis of the field circuit. It can build the paths while that
+/// synthesis runs and pass them to [`compile_after`].
+pub(crate) struct Paths(Builder);
+
+/// Build the [`Paths`] of `N` notes in `circuit`.
+pub(crate) fn paths<const N: usize>(circuit: BinaryCircuitBuilder) -> Result<Paths, &'static str> {
+    // [`compile_after`] names the cells. Until then each binding has a
+    // cell of its own that no circuit has.
+    let mut next = 0;
+    let mut placeholder = || {
+        next += 1;
+        (usize::MAX, next)
+    };
+    let leaves: [[CellAddress; LEAF_FIELDS]; N] =
+        array::from_fn(|_| array::from_fn(|_| placeholder()));
+    let roots: [[CellAddress; ROOT_LIMBS]; N] =
+        array::from_fn(|_| array::from_fn(|_| placeholder()));
     // Shared parent rounds need binary gates for every addition. Restore the
     // word-addition budget only after all membership paths are complete.
     let mut builder = Builder {
-        // The paths and hashes repeat their rounds, so the key digest holds
-        // each distinct block once.
-        // The captured hashes and the signature repeat a few compressions
-        // many times. Build each distinct one once.
-        circuit: circuit
-            .with_block_digest()
-            .with_compression_blocks()
-            .require_aligned_projection()
-            .with_word_additions(0, 0),
+        circuit: configured(circuit),
     };
     for (leaf, roots) in leaves.into_iter().zip(roots) {
         let digest = builder.padded_root(leaf)?;
@@ -89,6 +153,29 @@ pub(crate) fn compile<const N: usize>(
             builder.circuit.bind(cell, bits)?;
         }
     }
+    Ok(Paths(builder))
+}
+
+/// [`compile`], from the [`Paths`] of the same number of notes, and from
+/// the [`Signature`] if `signature` gives one. It is asked when the circuit
+/// has come to the signature, so that a caller who builds it on another
+/// thread is not waited for before then.
+pub(crate) fn compile_after<const N: usize>(
+    paths: Paths,
+    signature: impl FnOnce() -> Option<Signature>,
+    leaves: [[CellAddress; LEAF_FIELDS]; N],
+    roots: [[CellAddress; ROOT_LIMBS]; N],
+    hashes: &[CapturedHash],
+    prf_budget: usize,
+    signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
+) -> Result<(BinaryCircuit, Recipe), &'static str> {
+    distinct_cells(&leaves, &roots)?;
+    let Paths(mut builder) = paths;
+    // A path binds its leaf cells and then the limbs of its root.
+    let cells: Vec<CellAddress> = (leaves.iter().zip(&roots))
+        .flat_map(|(leaf, roots)| leaf.iter().chain(roots).copied())
+        .collect();
+    builder.circuit.set_bound_cells(&cells)?;
     builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
     let mut hash_bytes = Vec::with_capacity(hashes.len());
     for hash in hashes {
@@ -96,7 +183,24 @@ pub(crate) fn compile<const N: usize>(
         hash_bytes.push(hash.message_bytes());
     }
     if let Some(cells) = signature_cells {
-        signature::add(&mut builder.circuit, cells)?;
+        // The signature was built with no word addition to take. It is the
+        // part that would be built here if this circuit has none left for
+        // it either. Otherwise, or if the builder cannot take it, build it.
+        let spent = builder.circuit.word_additions_left() == [0, 0];
+        let appended = match signature().filter(|_| spent) {
+            Some(Signature(mut part)) => {
+                let named: Vec<CellAddress> = part.bound_cells().map(|(_, i)| cells[i]).collect();
+                part.set_bound_cells(&named)?;
+                // The signature begins by ending the block before it,
+                // which a part built on its own has none of.
+                builder.circuit.projection_boundary();
+                builder.circuit.append(part).is_ok()
+            }
+            None => false,
+        };
+        if !appended {
+            signature::add(&mut builder.circuit, cells)?;
+        }
     }
     let circuit = builder.circuit.build()?;
     let recipe = Recipe {

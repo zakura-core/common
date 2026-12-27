@@ -33,15 +33,85 @@ use zcash_protocol::{
 use super::{
     coinbase::CoinbaseBundle,
     envelope::{BundleData, Envelope, Header},
-    fields::{ShieldedBalances, V7Fields, ValueDeltas, value_pool_deltas},
+    fields::{
+        IronwoodBundle, JoinSplitData, OrchardBundle, SaplingBundle, ShieldedBalances, V7Fields,
+        ValueDeltas, WithdrawalData, value_pool_deltas,
+    },
     registry::{BundleId, BundleType, Registration},
     rules::BundleRuleError,
     transparent,
 };
 use crate::transaction::{
-    Authorized, TransactionData, TxVersion,
+    Authorized, Transaction, TransactionData, TxVersion,
     components::{orchard as orchard_serialization, sapling as sapling_serialization},
 };
+
+impl Transaction {
+    /// Decode a complete V7 envelope, explicitly including experimental NU9
+    /// recovery. The ordinary [Self::read] path continues to reject recovery.
+    ///
+    /// This checks structure, not proofs or network activation. A node must
+    /// separately require Regtest activation at the candidate height and check
+    /// the branch, anchors, spent nullifiers and proofs before admission.
+    pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
+        let (withdrawal, balance) = match envelope.recovery_bundles() {
+            Ok(None) => return from_envelope(envelope, None)?.freeze(),
+            Err(_) => return Err(invalid("invalid NU9 recovery bundles")),
+            Ok(Some(checked)) => checked.into_metadata(),
+        };
+        let mut fields = V7Fields::default();
+        fields.value_deltas.fee = ZatBalance::from_i64(envelope.value_pool_delta(BundleType::FEE))
+            .map_err(|_| invalid("recovery fee out of range"))?;
+        let (header, _, mut effects, mut auth) = envelope.into_parts();
+        // The checked maps end in the JoinSplit. A withdrawal, when present,
+        // occupies the preceding entry in both maps.
+        let mut pop_proof = || {
+            auth.pop()
+                .map(|a| a.data)
+                .ok_or_else(|| invalid("missing proof"))
+        };
+        let ironwood_bundle = Some(IronwoodBundle::JoinSplit(JoinSplitData {
+            effects: effects
+                .pop()
+                .ok_or_else(|| invalid("missing JoinSplit"))?
+                .data,
+            proof: pop_proof()?,
+            balance,
+        }));
+        let (sapling_bundle, orchard_bundle) = match withdrawal {
+            Some(w) => {
+                let data = WithdrawalData {
+                    fields: w.fields,
+                    balance: w.balance,
+                    proof: pop_proof()?,
+                };
+                match w.source {
+                    super::WithdrawalSource::Sapling => {
+                        (Some(SaplingBundle::Withdrawal(data)), None)
+                    }
+                    super::WithdrawalSource::Orchard => {
+                        (None, Some(OrchardBundle::Withdrawal(data)))
+                    }
+                }
+            }
+            None => (None, None),
+        };
+        TransactionData {
+            version: TxVersion::V7,
+            branch: BranchId::Nu9.into(),
+            lock_time: 0,
+            expiry_height: header.expiry_height.into(),
+            transparent_bundle: None,
+            sprout_bundle: None,
+            sapling_bundle,
+            orchard_bundle,
+            ironwood_bundle,
+            v7: Some(fields),
+            pq: None,
+        }
+        .freeze()
+    }
+}
 
 /// Reads a v7 transaction whose `header` and `nVersionGroupId` fields have already been
 /// read.
@@ -83,10 +153,10 @@ fn from_envelope(
             BundleId::COINBASE => &mut value_deltas.coinbase,
             BundleId::SAPLING => &mut shielded.sapling,
             BundleId::ORCHARD => &mut shielded.orchard,
-            BundleId::IRONWOOD | BundleId::IRONWOOD_OPAQUE_PAYLOADS => &mut shielded.ironwood,
+            BundleId::IRONWOOD => &mut shielded.ironwood,
             BundleId::FEE => &mut value_deltas.fee,
             BundleId::NSM => &mut value_deltas.nsm,
-            _ => unreachable!("check_registered accepts only registered pairs"),
+            _ => return Err(invalid("unsupported value pool delta")),
         } = value;
     }
     for effect in &effects {
@@ -219,8 +289,7 @@ fn orchard_protocol_bundle(
                 orchard_pool(bundle_type),
             )
             .ok_or_else(|| invalid("the Orchard-protocol pool is not active in this branch"))?;
-            let effects =
-                effect.decode(|r| orchard_serialization::V7Effects::read_for(effect.bundle, r))?;
+            let effects = effect.decode(|r| orchard_serialization::V7Effects::read(r))?;
             let auth = auth.decode(|r| effects.read_auth(r))?;
             effects.into_bundle(auth, value_balance, bundle_version)
         },
@@ -258,7 +327,7 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
     if let Some(coinbase) = &fields.coinbase_bundle {
         effects.push(payload(BundleId::COINBASE, |w| coinbase.write(w))?);
     }
-    if let Some(bundle) = &tx.sapling_bundle {
+    if let Some(bundle) = tx.sapling_bundle() {
         effects.push(payload(BundleId::SAPLING, |w| {
             sapling_serialization::write_v7_effects(w, bundle)
         })?);
@@ -267,8 +336,8 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         })?);
     }
     for (id, bundle) in [
-        (BundleId::ORCHARD, &tx.orchard_bundle),
-        (shielded.ironwood_bundle, &tx.ironwood_bundle),
+        (BundleId::ORCHARD, tx.orchard_bundle()),
+        (shielded.ironwood_bundle, tx.ironwood_bundle()),
     ] {
         // Decoding derives the bundle version from the pool and branch, and every
         // transaction's bundles have that version, so the bundle round-trips.
@@ -282,6 +351,23 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         }
     }
 
+    if let Some(recovery) = tx.recovery_bundles() {
+        let mut append = |bundle, effect: &[u8], proof: &[u8]| {
+            effects.push(BundleData {
+                bundle,
+                data: effect.to_vec(),
+            });
+            auths.push(BundleData {
+                bundle,
+                data: proof.to_vec(),
+            });
+        };
+        if let Some(w) = recovery.withdrawal() {
+            append(w.bundle(), w.effects(), w.proof);
+        }
+        let j = recovery.joinsplit();
+        append(BundleId::IRONWOOD_JOINSPLIT, j.effects(), j.proof);
+    }
     Envelope::new(
         Header {
             consensus_branch_id: tx.branch.raw(),
@@ -309,6 +395,9 @@ fn check_registered(
     bundle: BundleId,
     permitted: impl FnOnce(&Registration) -> bool,
 ) -> io::Result<()> {
+    if bundle.is_recovery() {
+        return Err(invalid("recovery requires explicit opt-in"));
+    }
     match bundle.registration() {
         Some(registration) if permitted(&registration) => Ok(()),
         Some(_) => Err(invalid(

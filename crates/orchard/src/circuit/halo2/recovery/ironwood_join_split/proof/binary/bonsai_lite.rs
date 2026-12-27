@@ -9,6 +9,9 @@ pub(in super::super) mod witness;
 use super::super::super::SIGHASH_BYTES;
 
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::temporary::{self, Prefix};
+use crate::hardware_wallet::{
+    FORS_HEIGHT, FORS_TREES as TREES, HEIGHTS, SIGNATURE_BYTES as SIG_BYTES,
+};
 use alloc::vec::Vec;
 use core::array::from_fn;
 use hinoki::{BinaryCircuitBuilder as Builder, BinaryWire as Wire};
@@ -202,7 +205,7 @@ fn context_header(context: &[u8]) -> [u8; 2] {
 #[test]
 #[should_panic(expected = "a Bonsai context is at most 255 bytes")]
 fn a_context_too_long_for_its_length_byte_is_refused() {
-    use bonsai_reference::lite::MAX_CONTEXT_BYTES;
+    use zpq_blake2_144::MAX_CONTEXT_BYTES;
 
     assert_eq!(context_header(&[0; MAX_CONTEXT_BYTES]), [0, u8::MAX]);
     context_header(&[0; MAX_CONTEXT_BYTES + 1]);
@@ -385,12 +388,8 @@ impl Hashes {
     }
 }
 
-const HEIGHTS: [usize; 2] = [9, 11];
-const TREES: usize = 18;
-const FORS_HEIGHT: usize = 10;
+const GRIND_BITS: usize = 5;
 const FORS_BYTES: usize = TREES * (FORS_HEIGHT + 1) * BYTES;
-const SIG_BYTES: usize =
-    BYTES + FORS_BYTES + HEIGHTS.len() * (4 + CHAINS * BYTES) + (HEIGHTS[0] + HEIGHTS[1]) * BYTES;
 
 /// Gates that check a Bonsai Lite signature on `tx` under the signing context `context`,
 /// returning a bit set when it fails. The chain values of `sig` come in the order that
@@ -412,8 +411,7 @@ pub(in super::super) fn signature(
     let (seed, root) = pk.split_at(NODE);
     let (r, rest) = sig.split_at(NODE);
     let digest = message_digest(g, context, tx, pk, r);
-    let (trees, fors_height, forced) = (TREES, FORS_HEIGHT, 6);
-    let (fors_bits, total): (usize, usize) = (trees * fors_height, heights.iter().sum());
+    let (fors_bits, total): (usize, usize) = (TREES * FORS_HEIGHT, heights.iter().sum());
     let mut index = extract(&digest, fors_bits, total);
     let hashes = Hashes {
         compact_nodes: core::cell::Cell::new(SHORT_NODES),
@@ -426,10 +424,10 @@ pub(in super::super) fn signature(
         &Position::new(0, &index, heights[0]),
         &digest,
         fors,
-        fors_height,
+        FORS_HEIGHT,
     );
     // The forced bits follow the FORS indices and the position.
-    let mut checks: Bits = (0..forced)
+    let mut checks: Bits = (0..GRIND_BITS)
         .map(|i| digest[(fors_bits + total + i) ^ 7].clone())
         .collect();
     for (layer, &height) in heights.iter().enumerate() {
@@ -600,7 +598,13 @@ fn path_pair_preserves_both_children_in_either_direction() {
 /// Compare the failure wire with the native verifier on the same fixed-width inputs.
 #[test]
 fn signature_binds_the_transaction_key_and_signature() {
-    use bonsai_reference::lite::{self, KeyMode, SigningKey, params};
+    use zpq_blake2_144::{self as lite, KeyMode, SigningKey, params};
+
+    assert_eq!(TREES, params::FORS_TREES);
+    assert_eq!(GRIND_BITS, params::GRIND_BITS);
+    assert_eq!(FORS_HEIGHT, params::FORS_HEIGHT);
+    assert_eq!(HEIGHTS, params::HEIGHTS);
+    assert_eq!(SIG_BYTES, lite::SIGNATURE_BYTES);
 
     // Start with Bonsai's public Hinoki vectors, then vary each input independently.
     const DIGEST: [u8; SIGHASH_BYTES] = [0x5a; SIGHASH_BYTES];
@@ -694,7 +698,7 @@ fn signature_binds_the_transaction_key_and_signature() {
 #[test]
 fn signature_binds_the_payment_context() {
     use crate::hardware_wallet::CONTEXT as PAYMENT;
-    use bonsai_reference::lite::{KeyMode, SigningKey};
+    use zpq_blake2_144::{KeyMode, SigningKey};
 
     let mut g = Builder::new()
         .with_constant_folding()

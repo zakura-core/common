@@ -6,8 +6,8 @@
 //! proofs, or `ironwood-joinsplit-transaction` to build a transaction too. A node must
 //! separately check activation, both anchors, spent nullifiers and fee policy.
 //!
-//! The effects of the Ironwood bundle are its JoinSplits, a flags byte, the key commitment
-//! of a key switch, and then the payload of every output. Those of the Orchard bundle, which
+//! The effects of the Ironwood bundle are its JoinSplits, a tag byte, the key commitment of
+//! a key switch, and then the payload of every output. Those of the Orchard bundle, which
 //! only a key switch has, are the closed pool's notes that it spends. Anchors are authorizing
 //! data, so a wallet can pick them after its hardware wallet has approved the transaction.
 
@@ -53,10 +53,11 @@ const KEY_SWITCH_SIZE: (usize, usize) = (10, 2);
 const ORCHARD_INPUTS: usize = 10;
 /// The length of a memo.
 const MEMO_SIZE: usize = 512;
-/// The flags byte of a payment, which allows spends and outputs as in ZIP 248's bundles.
-const PAYMENT_FLAGS: u8 = 1;
-/// The flags byte of a key switch.
-const KEY_SWITCH_FLAGS: u8 = 3;
+/// The byte that marks a payment. No other values than this and [`KEY_SWITCH_TAG`] are valid,
+/// and their bits do not have the meaning of the flags in ZIP 248's bundles.
+const PAYMENT_TAG: u8 = 1;
+/// The byte that marks a key switch.
+const KEY_SWITCH_TAG: u8 = 3;
 
 /// Why every digest here fits in 32 bytes.
 const DIGEST_SIZE: &str = "the hash length is 32 bytes";
@@ -336,6 +337,9 @@ impl Effects {
             joinsplits,
             payloads,
         };
+        if header.consensus_branch_id == 0 {
+            return Err(Error::Envelope(EnvelopeError::ZeroConsensusBranchId));
+        }
         if header.expiry_height > MAX_V7_EXPIRY_HEIGHT {
             return Err(Error::Expiry);
         }
@@ -420,11 +424,11 @@ impl Effects {
         .collect()
     }
 
-    /// The flags byte, and the key commitment of a key switch.
-    fn flags(&self) -> Vec<u8> {
+    /// The tag byte, and the key commitment of a key switch.
+    fn tag(&self) -> Vec<u8> {
         match &self.kind {
-            Kind::Payment => vec![PAYMENT_FLAGS],
-            Kind::KeySwitch { commitment, .. } => [&[KEY_SWITCH_FLAGS], &commitment[..]].concat(),
+            Kind::Payment => vec![PAYMENT_TAG],
+            Kind::KeySwitch { commitment, .. } => [&[KEY_SWITCH_TAG], &commitment[..]].concat(),
         }
     }
 
@@ -443,7 +447,7 @@ impl Effects {
         let mut data = Vec::new();
         put_len(&mut data, &self.joinsplits);
         self.joinsplits.iter().for_each(|js| js.put(&mut data));
-        data.extend(self.flags());
+        data.extend(self.tag());
         for payload in &self.payloads {
             data.extend(payload.as_bytes());
         }
@@ -479,8 +483,9 @@ impl Effects {
     }
 
     /// The effects digest of the JoinSplits. Like that of ZIP 248's Ironwood bundle, it
-    /// hashes what a light client scans, the memos and the rest apart, and takes only the
-    /// hash of each payload, which is all that a hardware wallet gets.
+    /// hashes what a light client scans, the memos and the rest apart. As in the draft ZIP
+    /// for opaque payloads, it takes only the hash of each payload, which is all that a
+    /// hardware wallet gets.
     fn joinsplits_digest(&self) -> [u8; 32] {
         let (mut compact, mut memos, mut rest) = (Vec::new(), Vec::new(), Vec::new());
         for joinsplit in &self.joinsplits {
@@ -511,7 +516,7 @@ impl Effects {
                 &hash(b"ZTxIdIrnJSplCHsh", &[&compact]),
                 &hash(b"ZTxIdIrnJSplMHsh", &[&memos]),
                 &hash(b"ZTxIdIrnJSplNHsh", &[&rest]),
-                &self.flags(),
+                &self.tag(),
                 payloads.as_bytes(),
             ],
         )
@@ -561,8 +566,8 @@ impl Effects {
             .map(|_| JoinSplit::read(&mut reader))
             .collect::<Result<Vec<_>, _>>()?;
         let kind = match array(&mut reader)? {
-            [PAYMENT_FLAGS] if orchard.is_empty() => Kind::Payment,
-            [KEY_SWITCH_FLAGS] => Kind::KeySwitch {
+            [PAYMENT_TAG] if orchard.is_empty() => Kind::Payment,
+            [KEY_SWITCH_TAG] => Kind::KeySwitch {
                 commitment: array(&mut reader)?,
                 orchard,
             },
@@ -674,6 +679,11 @@ impl Transaction {
     }
 
     /// The envelope to serialize.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a bundle is longer than the 32 MiB that the encoding allows, which is more
+    /// than a block can hold.
     pub fn envelope(&self) -> Envelope {
         let deltas = self.effects.value_pool_deltas();
         Envelope::new(
@@ -704,21 +714,27 @@ impl Transaction {
 
 /// Regtest relay policy, like [`super::ironwood_joinsplit::logical_actions`]: 500 bytes
 /// of the transaction per action, rounded up from measured proofs. `joinsplits` has the
-/// number of inputs of each JoinSplit, 10 in a key switch. Returns `None` for a size that no
-/// transaction has.
+/// number of inputs of each JoinSplit, 10 in a key switch. Returns `None` for sizes that no
+/// transaction has together.
 ///
 /// Six local runs gave proofs of 56 kB for a key switch's authorization, 81 kB for each of
 /// its JoinSplits, 83 kB for each Orchard spend, and 71 and 78 kB for a 2x2 and a 5x5
 /// payment, whose weights are those of the spending key's payments. Recalibrate if the proof
 /// or payload format changes.
 pub fn logical_actions(joinsplits: &[usize], orchard_spends: usize) -> Option<u32> {
-    let key_switch = joinsplits.contains(&KEY_SWITCH_SIZE.0);
+    let key_switch = joinsplits.first()? == &KEY_SWITCH_SIZE.0;
+    if !key_switch && orchard_spends > 0 {
+        return None;
+    }
     let authorization = if key_switch { 120 } else { 0 };
     let orchard = u32::try_from(orchard_spends).ok()?.checked_mul(170)?;
     (joinsplits.iter())
-        .map(|&inputs| match inputs {
-            10 => Some(180),
-            _ => super::ironwood_joinsplit::logical_actions(inputs),
+        .map(|&inputs| {
+            if key_switch {
+                (inputs == KEY_SWITCH_SIZE.0).then_some(180)
+            } else {
+                super::ironwood_joinsplit::logical_actions(inputs)
+            }
         })
         .try_fold(orchard.checked_add(authorization)?, |total, actions| {
             total.checked_add(actions?)
