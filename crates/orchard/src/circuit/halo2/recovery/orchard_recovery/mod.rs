@@ -17,9 +17,9 @@
 //!   give the nullifier of another's note.
 //!
 //! The derivation of the keys is that of the [IronwoodJoinSplit] statement. The statement
-//! makes no note. Its public balance is the value that leaves the Orchard pool, and an
-//! IronwoodJoinSplit in the same transaction, whose inputs have no value, makes the
-//! Ironwood notes that take it.
+//! makes no note. Its public balance is the value that leaves the Orchard pool.
+//! The accompanying [IronwoodJoinSplit] deposits that value less the fee.
+//! Its inputs may have zero value or contribute existing Ironwood funds to the outputs.
 //!
 //! # Division between the relations
 //!
@@ -85,10 +85,13 @@ use super::{
 
 mod binary;
 mod proof;
+#[cfg(feature = "recovery-circuit")]
 mod testing;
-#[cfg(test)]
+#[cfg(all(test, feature = "recovery-circuit"))]
 mod tests;
+pub(super) mod wallet;
 
+#[cfg(feature = "recovery-circuit")]
 pub use testing::OrchardRecoveryBenchmarkFixture;
 
 /// The group whose hash to the base field `DiversifyHash^Orchard` uses.

@@ -20,8 +20,9 @@
 //!   `DUMMY_NF_PERSONALIZATION` in `native`.
 //!
 //! The statement makes no note. Its public balance is the value that leaves the Sapling
-//! pool, and an [IronwoodJoinSplit] in the same transaction, whose inputs have no value,
-//! makes the Ironwood notes that take it.
+//! pool.
+//! The accompanying [IronwoodJoinSplit] deposits that value less the fee.
+//! Its inputs may have zero value or contribute existing Ironwood funds to the outputs.
 //!
 //! # Pre-quantum statements
 //!
@@ -94,10 +95,13 @@ use super::{
 mod binary;
 mod native;
 mod proof;
+#[cfg(feature = "recovery-circuit")]
 mod testing;
-#[cfg(test)]
+#[cfg(all(test, feature = "recovery-circuit"))]
 mod tests;
+pub(super) mod wallet;
 
+#[cfg(feature = "recovery-circuit")]
 pub use testing::SaplingRecoveryBenchmarkFixture;
 
 use native::{
