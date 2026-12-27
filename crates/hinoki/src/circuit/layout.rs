@@ -779,17 +779,32 @@ impl Layout {
                     lookup
                         .table_expressions
                         .iter()
-                        .map(|expr| specialize(expr, row).constant_value().map(|c| c.to_repr()))
+                        .map(|expr| specialize(expr, row).constant_value())
                         .collect::<Option<Vec<_>>>()
                 })
                 .collect();
-            let mut table = table_rows
+            let mut table_rows = table_rows
                 .into_iter()
                 .collect::<Option<Vec<_>>>()
                 .ok_or("private table")?;
-            table.dedup();
+            // Only a row that differs from the one before it is turned into
+            // bytes.
+            table_rows.dedup();
+            let mut table: Vec<Vec<_>> = table_rows
+                .into_iter()
+                .map(|row| row.iter().map(Fp::to_repr).collect())
+                .collect();
             table.sort_unstable();
             table.dedup();
+            // An input that begins with a fixed column is zero on the rows
+            // where the column is zero, as a gate is. On a row where every
+            // input is, the row is all zeros, which is in the table or not
+            // whatever the row.
+            let input_guards: Option<Vec<&[Fp]>> = (lookup.input_expressions.iter())
+                .map(|expr| guard(expr).map(|column| &data.fixed[column][..]))
+                .collect();
+            let zeros = vec![Fp::ZERO.to_repr(); lookup.input_expressions.len()];
+            let zeros_in_table = table.binary_search(&zeros).is_ok();
             let inputs = groups
                 .entry((table.clone(), lookup.key_positions.clone()))
                 .or_insert_with(Vec::new);
@@ -800,6 +815,15 @@ impl Layout {
             let input_rows: Vec<Result<Option<Vec<Expr>>, &'static str>> = (0..active)
                 .into_par_iter()
                 .map(|row| {
+                    if let Some(guards) = &input_guards
+                        && guards.iter().all(|column| column[row] == Fp::ZERO)
+                    {
+                        return if zeros_in_table {
+                            Ok(None)
+                        } else {
+                            Err("constant lookup fails")
+                        };
+                    }
                     let values = lookup
                         .input_expressions
                         .iter()
