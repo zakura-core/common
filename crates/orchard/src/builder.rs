@@ -998,7 +998,8 @@ impl Builder {
     }
 
     /// Assigns one payload to each requested output, in the order used by
-    /// [`BundleMetadata::output_action_index`]. The transaction builder checks activation.
+    /// [`BundleMetadata::output_action_index`]. This produces the historical Ironwood
+    /// variant 2 format. Ordinary transactions reject these bundles, including under NU9.
     pub fn enable_opaque_payloads(&mut self, payloads: OutputPayloads) -> Result<(), BuildError> {
         if self.bundle_version.value_pool() != ValuePool::Ironwood {
             return Err(BuildError::OpaquePayloadsNotSupported);

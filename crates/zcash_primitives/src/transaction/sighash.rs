@@ -58,6 +58,8 @@ pub enum SighashError {
         /// The bundle the digests were computed for.
         actual: v7::ShieldedBundleType,
     },
+    /// An ordinary Orchard or Ironwood action carries a JoinSplit payload.
+    UnexpectedActionPayload,
     /// The transaction has no bundle of the type whose signature is requested.
     MissingBundle(v7::ShieldedBundleType),
     /// The transaction's transparent authorizing context does not describe one spent
@@ -87,6 +89,7 @@ impl fmt::Display for SighashError {
                 f,
                 "the signature digests are for the {actual:?} bundle, not the {expected:?} bundle"
             ),
+            Self::UnexpectedActionPayload => v7::BundleRuleError::UnexpectedActionPayload.fmt(f),
             Self::MissingBundle(bundle) => {
                 write!(f, "the transaction has no {bundle:?} bundle to sign")
             }

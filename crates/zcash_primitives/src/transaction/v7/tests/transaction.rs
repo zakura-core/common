@@ -92,6 +92,19 @@ pub(super) fn with_spent_outputs(
         vout: b.vout.clone(),
         authorization: spent,
     });
+    if matches!(tx.version(), TxVersion::V5 | TxVersion::V6) {
+        return TransactionData::from_parts_on_branch(
+            tx.version(),
+            tx.transaction_branch(),
+            tx.lock_time(),
+            tx.expiry_height(),
+            transparent,
+            tx.sapling_bundle().cloned(),
+            tx.orchard_bundle().cloned(),
+            tx.ironwood_bundle().cloned(),
+        )
+        .expect("the parsed transaction is valid on its original branch");
+    }
     TransactionData::from_parts_v7_with_pq(
         tx.consensus_branch_id(),
         tx.lock_time(),

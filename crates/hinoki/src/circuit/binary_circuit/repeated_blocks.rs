@@ -77,10 +77,100 @@ pub(super) struct Template {
     inputs: HashMap<Wire, usize, FormBuild>,
     /// The word operands that the block committed, as it was built.
     operands: Vec<(AffineBuilder, u32)>,
+    /// Which of them have no wire of the block. Only these can be committed
+    /// already where the block is copied: any other names a wire that the
+    /// copy is the first to have.
+    outside: Vec<u32>,
+    /// The slot of each of the others, by its form.
+    inside: HashMap<AffineBuilder, u32, FormBuild>,
+    /// The distinct wires of the inputs, as the block was built.
+    input_wires: Vec<Wire>,
     /// The word additions of the block, as it was built.
     additions: Vec<Addition>,
     /// The two-operand and three-operand additions that the block spent.
     spent: [usize; 2],
+}
+
+/// A copy of a block that committed word operands with wires of its own.
+/// The table of operands does not hold those. Each is the operand of the
+/// block as it was built, moved to where the copy is.
+#[derive(Debug)]
+pub(super) struct CopiedBlock {
+    slots: core::ops::Range<u32>,
+    derived: core::ops::Range<u32>,
+    template: Arc<Template>,
+    /// The distinct wires of the copy's inputs.
+    inputs: Vec<Wire>,
+}
+
+impl CopiedBlock {
+    /// The slot of the operand `form`, if the copy committed it.
+    fn operand(&self, form: &AffineBuilder) -> Option<u32> {
+        let from = self.template.range[0];
+        let mut wires = Vec::with_capacity(form.wires.len());
+        for &wire in form.wires.iter() {
+            wires.push(match wire {
+                Wire::Witness(slot) if self.slots.contains(&slot) => {
+                    Wire::Witness(slot - self.slots.start + from.bits as u32)
+                }
+                Wire::Derived(index) if self.derived.contains(&index) => {
+                    Wire::Derived(index - self.derived.start + from.derived as u32)
+                }
+                // Any other wire of an operand of the block is an input.
+                wire => {
+                    let index = self.inputs.iter().position(|&input| input == wire)?;
+                    self.template.input_wires[index]
+                }
+            });
+        }
+        let built = AffineBuilder {
+            constant: form.constant,
+            wires: wires.into_iter().collect(),
+        };
+        let slot = self.template.inside.get(&built)?;
+        Some(slot - from.bits as u32 + self.slots.start)
+    }
+}
+
+impl BinaryCircuitBuilder {
+    /// The slot that the operand `form` is committed to, if it is.
+    pub(super) fn committed_operand(&self, form: &AffineBuilder) -> Option<u32> {
+        if let Some(&slot) = self.word_operands.get(form) {
+            return Some(slot);
+        }
+        if self.copies.is_empty() {
+            return None;
+        }
+        // An operand that a copy committed has a wire of the copy, and the
+        // inputs of a block come before it. So the copy holds the last slot
+        // of the form or its last derived wire.
+        let last = |kind: fn(&Wire) -> Option<u32>| form.wires.iter().filter_map(kind).max();
+        let slot = last(|wire| match *wire {
+            Wire::Witness(slot) => Some(slot),
+            Wire::Derived(_) => None,
+        });
+        let derived = last(|wire| match *wire {
+            Wire::Derived(index) => Some(index),
+            Wire::Witness(_) => None,
+        });
+        let by_slot = slot.and_then(|slot| {
+            let at = self.copies.partition_point(|copy| copy.slots.end <= slot);
+            self.copies
+                .get(at)
+                .filter(|copy| copy.slots.contains(&slot))
+        });
+        let by_derived = derived.and_then(|index| {
+            let at = self
+                .copies
+                .partition_point(|copy| copy.derived.end <= index);
+            self.copies
+                .get(at)
+                .filter(|copy| copy.derived.contains(&index))
+        });
+        by_slot
+            .and_then(|copy| copy.operand(form))
+            .or_else(|| by_derived.and_then(|copy| copy.operand(form)))
+    }
 }
 
 /// The distinct wires of a block's inputs, in the order of their first use.
@@ -217,6 +307,11 @@ impl BinaryCircuitBuilder {
         ];
         key.extend(parameters);
         let mut used = Inputs::default();
+        // Most inputs are single wires, each seen once.
+        let bits: usize = inputs.iter().map(|input| input.len()).sum();
+        used.indices.reserve(bits);
+        used.wires.reserve(bits);
+        key.reserve(inputs.len() + 2 * bits);
         for &input in inputs {
             key.push(input.len());
             for BinaryWire { value, .. } in input {
@@ -290,8 +385,23 @@ impl BinaryCircuitBuilder {
             return None;
         }
         let additions = additions.to_vec();
+        let inside = |wire: &Wire| match *wire {
+            Wire::Witness(slot) => slot as usize >= start.bits,
+            Wire::Derived(index) => index as usize >= start.derived,
+        };
+        let outside: Vec<u32> = (log.committed.iter().zip(0..))
+            .filter(|((form, _), _)| !form.wires.iter().any(inside))
+            .map(|(_, index)| index)
+            .collect();
+        let within = (log.committed.iter())
+            .filter(|(form, _)| form.wires.iter().any(inside))
+            .cloned()
+            .collect();
         Some(Template {
             additions,
+            outside,
+            inside: within,
+            input_wires: inputs.wires,
             operands: log.committed,
             spent,
             block,
@@ -325,7 +435,7 @@ impl BinaryCircuitBuilder {
     /// or the circuit has already committed one of its word operands.
     fn copy_block(
         &mut self,
-        template: &Template,
+        template: &Arc<Template>,
         inputs: &[Wire],
         outputs: &mut [BinaryWire],
     ) -> Result<bool, &'static str> {
@@ -353,9 +463,12 @@ impl BinaryCircuitBuilder {
             wire => inputs[template.inputs[&wire]],
         };
         // The block built here would commit the same operands at the same
-        // places, as long as none of them is committed already.
-        let operands: Vec<_> = (template.operands.iter())
-            .map(|(form, slot)| {
+        // places, as long as none of them is committed already. Only those
+        // with no wire of the block can be, and only those go into the
+        // table. The others are found through `copies`.
+        let operands: Vec<_> = (template.outside.iter())
+            .map(|&index| {
+                let (form, slot) = &template.operands[index as usize];
                 let form = AffineBuilder {
                     constant: form.constant,
                     wires: form.wires.iter().map(|&wire| moved(wire)).collect(),
@@ -363,7 +476,7 @@ impl BinaryCircuitBuilder {
                 (form, slot - from.bits as u32 + start.bits as u32)
             })
             .collect();
-        if (operands.iter()).any(|(form, _)| self.word_operands.contains_key(form)) {
+        if (operands.iter()).any(|(form, _)| self.committed_operand(form).is_some()) {
             return Ok(false);
         }
         let blocks = self.blocks.blocks();
@@ -397,8 +510,16 @@ impl BinaryCircuitBuilder {
         for index in &template.nonlinear {
             self.mark_nonlinear(derived + index);
         }
-        self.word_operand_uses += operands.len();
+        self.word_operand_uses += template.operands.len();
         self.word_operands.extend(operands);
+        if !template.inside.is_empty() {
+            self.copies.push(CopiedBlock {
+                slots: start.bits as u32..end.bits as u32,
+                derived: start.derived as u32..end.derived as u32,
+                template: template.clone(),
+                inputs: inputs.to_vec(),
+            });
+        }
         for addition in &template.additions {
             let before_gate = addition.before_gate - from.gates + start.gates;
             let addition = addition.moved(before_gate, |slot| match moved(Wire::Witness(slot)) {

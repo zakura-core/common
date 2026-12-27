@@ -151,11 +151,15 @@ impl Expr {
 // few readers, so a sorted vector serves better than a tree for each.
 type Users = CellMap<Vec<usize>>;
 
-fn register(users: &mut Users, row: usize, gate: &Expr, tracked: impl Fn(Cell) -> bool) {
+/// Enter the gate at `row` as a reader of each of its cells that can be
+/// inlined. Returns whether it has one.
+fn register(users: &mut Users, row: usize, gate: &Expr, tracked: impl Fn(Cell) -> bool) -> bool {
+    let mut any = false;
     gate.visit_cells(&mut |cell| {
         if !tracked(cell) {
             return;
         }
+        any = true;
         let rows = users.entry(cell).or_default();
         // Rows mostly arrive in order.
         if rows.last().is_none_or(|&last| last < row) {
@@ -164,6 +168,7 @@ fn register(users: &mut Users, row: usize, gate: &Expr, tracked: impl Fn(Cell) -
             rows.insert(at, row);
         }
     });
+    any
 }
 
 fn unregister(users: &mut Users, row: usize, gate: &Expr) {
@@ -180,19 +185,55 @@ impl Layout {
     pub(super) fn inline_private_advice(&mut self, reserved: &BTreeSet<Cell>, factored: bool) {
         // Only unrestricted private advice is ever inlined. Most cells are
         // not, so the readers of the others are not kept.
-        let (advice_len, widths) = (self.advice_len, &self.widths);
-        let tracked = |cell: Cell| {
-            (cell as usize) < advice_len
-                && widths[cell as usize] == Fp::NUM_BITS as u8
-                && !reserved.contains(&cell)
-        };
-        let mut users = Users::default();
-        for (row, (_, gate)) in self.gates.iter().enumerate() {
-            register(&mut users, row, gate, tracked);
+        // Every cell of every gate is asked this, so answer from a table.
+        let mut unrestricted: Vec<bool> = (self.widths[..self.advice_len].iter())
+            .map(|&width| width == Fp::NUM_BITS as u8)
+            .collect();
+        for &cell in reserved {
+            if let Some(cell) = unrestricted.get_mut(cell as usize) {
+                *cell = false;
+            }
         }
+        let tracked = |cell: Cell| unrestricted.get(cell as usize).copied().unwrap_or(false);
+        let mut users = Users::default();
+        // Whether a gate reads a cell that can be inlined. Most do not, and
+        // such a gate defines none, so it is passed over below.
+        // Which cells those are depends on the gate alone, so every gate
+        // is read on all workers, and the readers are entered in order.
+        let cells = |(_, gate): &(usize, Expr)| {
+            let mut cells = Vec::new();
+            gate.visit_cells(&mut |cell| {
+                if tracked(cell) {
+                    cells.push(cell);
+                }
+            });
+            cells
+        };
+        #[cfg(feature = "multicore")]
+        let cells: Vec<Vec<Cell>> = {
+            use crate::multicore::prelude::*;
+            self.gates.par_iter().map(cells).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let cells: Vec<Vec<Cell>> = self.gates.iter().map(cells).collect();
+        let mut reads: Vec<bool> = (cells.into_iter().enumerate())
+            .map(|(row, cells)| {
+                for &cell in &cells {
+                    let rows = users.entry(cell).or_default();
+                    // A cell that the gate reads twice is entered once.
+                    if rows.last().is_none_or(|&last| last < row) {
+                        rows.push(row);
+                    }
+                }
+                !cells.is_empty()
+            })
+            .collect();
 
         let mut removed = vec![false; self.gates.len()];
         for (row, remove) in removed.iter_mut().enumerate() {
+            if !reads[row] {
+                continue;
+            }
             let gate = &self.gates[row].1;
             let mut candidates = Vec::new();
             gate.linear_candidates(Fp::ONE, &mut candidates);
@@ -210,19 +251,25 @@ impl Layout {
 
                 // The defining equation is k*x + p = 0 with k nonzero and x
                 // absent from p. Reconstruct x = -p/k in reverse removal order.
-                let rest = self.gates[row]
-                    .1
-                    .substituted(cell, &Expr::constant(Fp::ZERO));
-                let value = Expr::scale(rest, -coefficient.invert().unwrap());
+                //
+                // Most candidates are turned down below, so first work out
+                // what -p/k is as far as its uses can tell, without building
+                // it. Scaling by a nonzero factor leaves the cost of anything
+                // but a constant, and only a constant needs the factor.
+                let gate = &self.gates[row].1;
+                let factor = || -coefficient.invert().unwrap();
+                let outcome = match gate.substituted_outcome(cell, Outcome::Constant(Fp::ZERO)) {
+                    Outcome::Constant(rest) => Outcome::Constant(rest * factor()),
+                    other => other,
+                };
                 // Without factored gates the compiler materializes each inner
                 // product. Keep the shared cell instead of paying for each use.
-                let avoid_nesting = !factored && value.cost().0 > 1;
+                let avoid_nesting = !factored && outcome.cost().0 > 1;
                 // Commit the substitution only if every use fits, including
                 // uses introduced into earlier rows by previous substitutions.
                 // Most do not, so work out what each use would cost before
                 // building any.
                 let others = || users[&cell].iter().copied().filter(|&other| other != row);
-                let outcome = Outcome::of(&value);
                 let fits = others().all(|other| {
                     let gate = &self.gates[other].1;
                     let (degree, terms) = gate.substituted_outcome(cell, outcome).cost();
@@ -233,6 +280,9 @@ impl Layout {
                 if !fits {
                     continue;
                 }
+                let rest = gate.substituted(cell, &Expr::constant(Fp::ZERO));
+                let value = Expr::scale(rest, factor());
+                debug_assert_eq!(Outcome::of(&value), outcome);
                 let changes: Vec<_> = others()
                     .map(|other| (other, self.gates[other].1.substituted(cell, &value)))
                     .collect();
@@ -241,7 +291,7 @@ impl Layout {
                 for (other, next) in changes {
                     let gate = &mut self.gates[other].1;
                     unregister(&mut users, other, gate);
-                    register(&mut users, other, &next, tracked);
+                    reads[other] = register(&mut users, other, &next, tracked);
                     *gate = next;
                 }
                 break;

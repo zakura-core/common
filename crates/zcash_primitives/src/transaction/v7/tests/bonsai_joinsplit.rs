@@ -250,7 +250,7 @@ fn malformed_envelopes() {
 /// Real proofs of both kinds, checked from the encoded transactions alone.
 #[cfg(feature = "ironwood-joinsplit-transaction")]
 mod proofs {
-    use bonsai_reference::lite::{KeyMode, SigningKey};
+    use bonsai_reference::{KeyMode, SigningKey};
     use orchard::{
         Address, Note, Proof,
         circuit::{
