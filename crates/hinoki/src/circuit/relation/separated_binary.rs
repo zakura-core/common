@@ -196,6 +196,20 @@ impl SeparatedBinary {
         self.addresses.address(binary_slot) as usize
     }
 
+    /// [`Self::address`] of each of `slots`, in order, as the little-endian
+    /// bytes of a `u32`.
+    fn address_bytes(&self, slots: core::ops::Range<usize>) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(4 * slots.len());
+        let mut write = |slot| bytes.extend_from_slice(&self.addresses.address(slot).to_le_bytes());
+        #[cfg(feature = "std")]
+        if let Some(order) = &self.order {
+            order.indices(slots).for_each(write);
+            return bytes;
+        }
+        slots.for_each(&mut write);
+        bytes
+    }
+
     /// Contiguous packed address ranges in packing order. When the prefix
     /// is evaluated in factored form, visit just the remaining slots.
     pub(crate) fn address_runs(&self, len: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -233,9 +247,9 @@ impl SeparatedBinary {
         Ok(())
     }
 
-    pub fn absorb(&self, hasher: &mut blake2s_simd::State) {
+    pub(crate) fn absorb(&self, hasher: &mut crate::transcript::BufferedHasher<'_>) {
         hasher.update(b"separated binary witness v3");
-        let number = |h: &mut blake2s_simd::State, n: usize| {
+        let number = |h: &mut crate::transcript::BufferedHasher<'_>, n: usize| {
             h.update(&(n as u64).to_le_bytes());
         };
         number(hasher, self.arithmetic_bits);
@@ -244,8 +258,7 @@ impl SeparatedBinary {
         number(hasher, self.addresses.len);
         // One address for each slot is long enough to hash in chunks.
         {
-            let mut hash = crate::transcript::BufferedHasher::new(hasher);
-            let mut section = crate::transcript::ChunkedSection::new(&mut hash);
+            let mut section = crate::transcript::ChunkedSection::new(hasher);
             // The addresses are worked out on all workers, some at a time.
             const PIECE: usize = 1 << 14;
             let pieces: Vec<usize> = (0..self.addresses.len).step_by(PIECE).collect();
@@ -253,12 +266,7 @@ impl SeparatedBinary {
                 section.update(&crate::circuit::binary_circuit::encode_blocks(
                     pieces,
                     1,
-                    |start| {
-                        let slots = start[0]..self.addresses.len.min(start[0] + PIECE);
-                        slots
-                            .flat_map(|slot| (self.address(slot) as u32).to_le_bytes())
-                            .collect()
-                    },
+                    |start| self.address_bytes(start[0]..self.addresses.len.min(start[0] + PIECE)),
                 ));
             }
             section.finish();
@@ -401,16 +409,43 @@ impl Compiler {
                 counts[BINARY_ONLY],
             );
         }
+        // Each class numbers its bits in order from where the class starts.
+        // The counts of the pieces before a piece say where it goes on.
         let mut next = [0, projection_start, binary_start, arithmetic_bits];
-        let addresses: Vec<_> = region
-            .into_iter()
-            .map(|class| {
+        let fill = |(addresses, classes, mut next): (&mut [u32], &[u8], [usize; REGIONS])| {
+            for (address, &class) in addresses.iter_mut().zip(classes) {
                 let next = &mut next[usize::from(class)];
-                let address = *next;
+                *address = *next as u32;
                 *next += 1;
-                address as u32
+            }
+        };
+        let starts: Vec<[usize; REGIONS]> = pieces
+            .iter()
+            .map(|piece| {
+                let start = next;
+                for (next, count) in next.iter_mut().zip(piece) {
+                    *next += count;
+                }
+                start
             })
             .collect();
+        let mut addresses = vec![0u32; region.len()];
+        #[cfg(feature = "multicore")]
+        {
+            use crate::multicore::prelude::*;
+            addresses
+                .par_chunks_mut(PIECE)
+                .zip(region.par_chunks(PIECE))
+                .zip(starts)
+                .for_each(|((addresses, classes), start)| fill((addresses, classes, start)));
+        }
+        #[cfg(not(feature = "multicore"))]
+        addresses
+            .chunks_mut(PIECE)
+            .zip(region.chunks(PIECE))
+            .zip(starts)
+            .for_each(|((addresses, classes), start)| fill((addresses, classes, start)));
+        drop(region);
         for slot in &mut self.relation.slots {
             if slot.width() == 0 {
                 continue;

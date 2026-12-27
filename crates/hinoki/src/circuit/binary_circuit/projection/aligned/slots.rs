@@ -81,6 +81,21 @@ impl SlotOrder {
         seg.first + (i - seg.source.start) * seg.stride
     }
 
+    /// [`Self::index`] of each of `slots`, in order. The segment of a slot
+    /// is looked up once for the first, and the rest follow from it.
+    pub(crate) fn indices(&self, slots: Range<usize>) -> impl Iterator<Item = usize> + '_ {
+        let mut at = self
+            .segments
+            .partition_point(|s| s.source.end <= slots.start);
+        slots.map(move |i| {
+            while self.segments[at].source.end <= i {
+                at += 1;
+            }
+            let seg = &self.segments[at];
+            seg.first + (i - seg.source.start) * seg.stride
+        })
+    }
+
     pub(crate) fn reorder<T: Copy + Default>(&self, input: &[T]) -> Vec<T> {
         let mut dst = vec![T::default(); input.len()];
         for s in &self.segments {
@@ -526,5 +541,17 @@ mod tests {
         }
         let expected = order.reorder(&values);
         assert_eq!(order.reorder_bits(&bits, len).unpack(len), expected);
+        // A run of slots gets the indices that each slot gets alone, from
+        // any start and across segments.
+        for range in [
+            0..source,
+            0..0,
+            1..2,
+            source / 3..source / 2,
+            source - 1..source,
+        ] {
+            let alone: Vec<_> = range.clone().map(|slot| order.index(slot)).collect();
+            assert_eq!(order.indices(range).collect::<Vec<_>>(), alone);
+        }
     }
 }

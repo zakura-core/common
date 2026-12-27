@@ -281,8 +281,67 @@ fn debug_error(error: impl std::fmt::Debug) -> String {
 }
 
 fn relation_digest(relation: &Relation) -> [u8; 32] {
+    use crate::transcript::BufferedHasher;
     let mut hasher = crate::suite::domain("zcash/halo2-bitz/native-pallas-key/v1");
-    let mut h = crate::transcript::BufferedHasher::new(&mut hasher);
+    let mut h = BufferedHasher::new(&mut hasher);
+    // The binary circuit and where its slots go are the two long sections
+    // after the field equations, and neither reads what the hasher has
+    // absorbed. Each is written to a recording on other workers while the
+    // equations are hashed here, and the hasher is then given the bytes
+    // where the section belongs. Most of a section is hashed in chunks as
+    // it is written, so a recording is far shorter than its section.
+    let record = |write: &(dyn Fn(&mut BufferedHasher<'_>) + Sync)| {
+        let mut recording = BufferedHasher::recording();
+        write(&mut recording);
+        recording.into_bytes()
+    };
+    let sections = || {
+        (relation.binary.bits != 0).then(|| {
+            crate::multicore::join(
+                || record(&|h| relation.binary.absorb_into(h)),
+                || {
+                    let placement = relation.separated_binary.as_ref();
+                    placement.map(|placement| record(&|h| placement.absorb(h)))
+                },
+            )
+        })
+    };
+    let (sections, ()) = crate::multicore::join(sections, || relation_fields(relation, &mut h));
+    if let Some((binary, placement)) = sections {
+        h.update(b"binary circuit placement v1");
+        h.update(&(relation.binary_start as u64).to_le_bytes());
+        h.update(&binary);
+        if let Some(placement) = placement {
+            h.update(&placement);
+        }
+    }
+    let number = |h: &mut BufferedHasher<'_>, x: usize| {
+        h.update(&(x as u64).to_le_bytes());
+    };
+    if !relation.bit_products.is_empty() {
+        h.update(b"batched Pallas bit products v1");
+        number(&mut h, relation.bit_products.len());
+        for product in &relation.bit_products {
+            number(&mut h, product.equation as usize);
+            for slot in [product.output, product.left, product.right] {
+                h.update(&slot.to_le_bytes());
+            }
+        }
+    }
+    if !relation.selections.is_empty() {
+        h.update(b"shared Pallas point selection v2");
+        number(&mut h, relation.selections.len());
+        for selection in &relation.selections {
+            selection.absorb(h.hasher());
+        }
+    }
+    drop(h);
+    *hasher.finalize().as_array()
+}
+
+/// The part of [`relation_digest`] before the binary circuit: the sizes, the
+/// slots, the equations, the products, the public cells and the instance.
+fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHasher<'_>) {
     let number = |h: &mut crate::transcript::BufferedHasher<'_>, x: usize| {
         h.update(&(x as u64).to_le_bytes());
     };
@@ -296,11 +355,11 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         relation.public.len(),
         relation.instance_columns,
     ] {
-        number(&mut h, n);
+        number(h, n);
     }
     for slot in &relation.slots {
-        number(&mut h, slot.bit());
-        number(&mut h, slot.width());
+        number(h, slot.bit());
+        number(h, slot.width());
     }
     // The equations and products are tens of megabytes. They are written
     // on all workers, some at a time, and each of the two is hashed in
@@ -352,35 +411,8 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
     }
     section.finish();
     for &(equation, cell) in &relation.public {
-        number(&mut h, equation);
+        number(h, equation);
         h.update(&cell.to_le_bytes());
     }
     relation.instance_shape.bind(h.hasher());
-    if relation.binary.bits != 0 {
-        h.update(b"binary circuit placement v1");
-        number(&mut h, relation.binary_start);
-        relation.binary.absorb(h.hasher());
-        if let Some(placement) = &relation.separated_binary {
-            placement.absorb(h.hasher());
-        }
-    }
-    if !relation.bit_products.is_empty() {
-        h.update(b"batched Pallas bit products v1");
-        number(&mut h, relation.bit_products.len());
-        for product in &relation.bit_products {
-            number(&mut h, product.equation as usize);
-            for slot in [product.output, product.left, product.right] {
-                h.update(&slot.to_le_bytes());
-            }
-        }
-    }
-    if !relation.selections.is_empty() {
-        h.update(b"shared Pallas point selection v2");
-        number(&mut h, relation.selections.len());
-        for selection in &relation.selections {
-            selection.absorb(h.hasher());
-        }
-    }
-    drop(h);
-    *hasher.finalize().as_array()
 }
