@@ -81,19 +81,24 @@ impl SlotOrder {
         seg.first + (i - seg.source.start) * seg.stride
     }
 
-    /// [`Self::index`] of each of `slots`, in order. The segment of a slot
-    /// is looked up once for the first, and the rest follow from it.
-    pub(crate) fn indices(&self, slots: Range<usize>) -> impl Iterator<Item = usize> + '_ {
-        let mut at = self
-            .segments
-            .partition_point(|s| s.source.end <= slots.start);
-        slots.map(move |i| {
-            while self.segments[at].source.end <= i {
-                at += 1;
+    /// Write the order for a key digest: the slots each segment takes, the
+    /// place of its first and the distance between its places.
+    pub(crate) fn absorb(&self, hash: &mut crate::transcript::BufferedHasher<'_>) {
+        let number = |hash: &mut crate::transcript::BufferedHasher<'_>, n: usize| {
+            hash.update(&(n as u64).to_le_bytes());
+        };
+        number(hash, self.prefix);
+        number(hash, self.segments.len());
+        for segment in &self.segments {
+            for n in [
+                segment.source.start,
+                segment.source.end,
+                segment.first,
+                segment.stride,
+            ] {
+                number(hash, n);
             }
-            let seg = &self.segments[at];
-            seg.first + (i - seg.source.start) * seg.stride
-        })
+        }
     }
 
     pub(crate) fn reorder<T: Copy + Default>(&self, input: &[T]) -> Vec<T> {
@@ -541,17 +546,5 @@ mod tests {
         }
         let expected = order.reorder(&values);
         assert_eq!(order.reorder_bits(&bits, len).unpack(len), expected);
-        // A run of slots gets the indices that each slot gets alone, from
-        // any start and across segments.
-        for range in [
-            0..source,
-            0..0,
-            1..2,
-            source / 3..source / 2,
-            source - 1..source,
-        ] {
-            let alone: Vec<_> = range.clone().map(|slot| order.index(slot)).collect();
-            assert_eq!(order.indices(range).collect::<Vec<_>>(), alone);
-        }
     }
 }

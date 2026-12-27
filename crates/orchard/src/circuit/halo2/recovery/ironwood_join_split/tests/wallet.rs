@@ -2,8 +2,8 @@
 
 use alloc::{string::String, vec::Vec};
 
-use bonsai_reference::lite::{KeyMode, SigningKey};
 use rand::{SeedableRng, rngs::StdRng};
+use zpq_blake2_144::{KeyMode, SigningKey};
 
 use super::super::{
     BonsaiAuthorization, JoinSplitWitness, LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES,

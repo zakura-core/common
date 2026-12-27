@@ -439,6 +439,11 @@ struct SelectionWitness {
 pub(crate) struct Coefficient(u32);
 
 impl Coefficient {
+    /// The index of the coefficient among those of its relation.
+    pub(crate) fn index(self) -> u32 {
+        self.0
+    }
+
     // Reserve indices for common public coefficients without enlarging a term.
     const ZERO: Self = Self(0);
     const ONE: Self = Self(1);
@@ -1006,6 +1011,23 @@ impl Relation {
 
     pub(crate) fn coefficient(&self, index: Coefficient) -> Fp {
         self.coefficients[index.0 as usize]
+    }
+
+    /// The distinct coefficients of the relation, in the order of their
+    /// indices.
+    pub(crate) fn coefficients(&self) -> &[Fp] {
+        &self.coefficients
+    }
+
+    /// The terms of a form, each with the index of its coefficient among
+    /// [`Self::coefficients`].
+    pub(crate) fn indexed_terms(
+        &self,
+        range: &Span,
+    ) -> impl ExactSizeIterator<Item = (Var, u32)> + '_ {
+        self.terms[span(range)]
+            .iter()
+            .map(|&(var, coefficient)| (var, coefficient.0))
     }
 
     /// The products in order, as runs of one degree.
@@ -1638,17 +1660,33 @@ impl Compiler {
                 }
             }
         }
-        let linear = a
-            .linear
-            .iter()
-            .map(|&(var, c)| (var, c * b.constant))
-            .chain(b.linear.iter().map(|&(var, c)| (var, c * a.constant)))
+        // Each linear form times the constant of the other. Most forms have
+        // no constant, and a term with a zero coefficient is one that
+        // `normalize` drops whatever it is merged with, so leave those out.
+        fn scaled(form: &LinearForm, constant: Fp) -> impl Iterator<Item = (Var, Fp)> + '_ {
+            let keep = constant != Fp::ZERO;
+            let one = constant == Fp::ONE;
+            (form.iter().filter(move |_| keep))
+                .map(move |&(var, c)| (var, if one { c } else { c * constant }))
+        }
+        let linear = scaled(&a.linear, b.constant)
+            .chain(scaled(&b.linear, a.constant))
             .collect();
         let mut products = Vec::new();
         if !a.linear.is_empty() && !b.linear.is_empty() {
+            // Two affine forms, the usual case, are done with their linear
+            // forms after this.
+            let last_use = a.products.is_empty() && b.products.is_empty();
+            let take = |form: &mut LinearForm| {
+                if last_use {
+                    core::mem::take(form)
+                } else {
+                    form.clone()
+                }
+            };
             products.push(FactoredProduct {
-                left: a.linear.clone(),
-                right: b.linear.clone(),
+                left: take(&mut a.linear),
+                right: take(&mut b.linear),
                 extra: Vec::new(),
                 coefficient: Fp::ONE,
             });
@@ -1756,6 +1794,13 @@ impl Compiler {
                 assert_eq!(index.0 as usize, coefficients.len());
                 self.coefficient_indices.insert(special.to_repr(), index);
                 coefficients.push(special);
+            }
+        }
+        // Most coefficients are one of these three, and the comparison is
+        // cheaper than the canonical bytes that the table is keyed by.
+        for (index, special) in Coefficient::special() {
+            if value == special {
+                return index;
             }
         }
         *self

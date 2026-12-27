@@ -77,11 +77,25 @@ pub(crate) fn compile<const N: usize>(
     prf_budget: usize,
     signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
-    if grouped > hashes.len() {
-        return Err("more grouped hashes than delegated hashes");
-    }
-    // Each path must bind its own leaf and root cells. Two notes can
-    // have equal values, so check physical addresses before allocating wires.
+    distinct_cells(&leaves, &roots)?;
+    let paths = paths::<N>(circuit)?;
+    compile_after(
+        paths,
+        leaves,
+        roots,
+        hashes,
+        grouped,
+        prf_budget,
+        signature_cells,
+    )
+}
+
+// Each path must bind its own leaf and root cells. Two notes can have equal
+// values, so check physical addresses.
+fn distinct_cells<const N: usize>(
+    leaves: &[[CellAddress; LEAF_FIELDS]; N],
+    roots: &[[CellAddress; ROOT_LIMBS]; N],
+) -> Result<(), &'static str> {
     let mut cells = BTreeSet::new();
     if leaves
         .iter()
@@ -91,6 +105,30 @@ pub(crate) fn compile<const N: usize>(
     {
         return Err("repeated recovery leaf or root cell");
     }
+    Ok(())
+}
+
+/// The membership paths of `N` notes, the first part of the binary circuit,
+/// with their bindings not yet given their cells.
+///
+/// The gates of the paths do not depend on the cells, which a caller learns
+/// from a synthesis of the field circuit. It can build the paths while that
+/// synthesis runs and pass them to [`compile_after`].
+pub(crate) struct Paths(Builder);
+
+/// Build the [`Paths`] of `N` notes in `circuit`.
+pub(crate) fn paths<const N: usize>(circuit: BinaryCircuitBuilder) -> Result<Paths, &'static str> {
+    // [`compile_after`] names the cells. Until then each binding has a
+    // cell of its own that no circuit has.
+    let mut next = 0;
+    let mut placeholder = || {
+        next += 1;
+        (usize::MAX, next)
+    };
+    let leaves: [[CellAddress; LEAF_FIELDS]; N] =
+        array::from_fn(|_| array::from_fn(|_| placeholder()));
+    let roots: [[CellAddress; ROOT_LIMBS]; N] =
+        array::from_fn(|_| array::from_fn(|_| placeholder()));
     // Shared parent rounds need binary gates for every addition. Restore the
     // word-addition budget only after all membership paths are complete.
     let mut builder = Builder {
@@ -113,6 +151,29 @@ pub(crate) fn compile<const N: usize>(
             builder.circuit.bind(cell, bits)?;
         }
     }
+    Ok(Paths(builder))
+}
+
+/// [`compile`], from the [`Paths`] of the same number of notes.
+pub(crate) fn compile_after<const N: usize>(
+    paths: Paths,
+    leaves: [[CellAddress; LEAF_FIELDS]; N],
+    roots: [[CellAddress; ROOT_LIMBS]; N],
+    hashes: &[CapturedHash],
+    grouped: usize,
+    prf_budget: usize,
+    signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
+) -> Result<(BinaryCircuit, Recipe), &'static str> {
+    if grouped > hashes.len() {
+        return Err("more grouped hashes than delegated hashes");
+    }
+    distinct_cells(&leaves, &roots)?;
+    let Paths(mut builder) = paths;
+    // A path binds its leaf cells and then the limbs of its root.
+    let cells: Vec<CellAddress> = (leaves.iter().zip(&roots))
+        .flat_map(|(leaf, roots)| leaf.iter().chain(roots).copied())
+        .collect();
+    builder.circuit.set_bound_cells(&cells)?;
     // The grouped hashes need the same gates for every addition as the paths do.
     // The first of them would otherwise share its block with the last gates of the
     // paths, and differ from the others.
