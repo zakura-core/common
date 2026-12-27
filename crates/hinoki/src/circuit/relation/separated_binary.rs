@@ -196,20 +196,6 @@ impl SeparatedBinary {
         self.addresses.address(binary_slot) as usize
     }
 
-    /// [`Self::address`] of each of `slots`, in order, as the little-endian
-    /// bytes of a `u32`.
-    fn address_bytes(&self, slots: core::ops::Range<usize>) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(4 * slots.len());
-        let mut write = |slot| bytes.extend_from_slice(&self.addresses.address(slot).to_le_bytes());
-        #[cfg(feature = "std")]
-        if let Some(order) = &self.order {
-            order.indices(slots).for_each(write);
-            return bytes;
-        }
-        slots.for_each(&mut write);
-        bytes
-    }
-
     /// Contiguous packed address ranges in packing order. When the prefix
     /// is evaluated in factored form, visit just the remaining slots.
     pub(crate) fn address_runs(&self, len: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -248,7 +234,7 @@ impl SeparatedBinary {
     }
 
     pub(crate) fn absorb(&self, hasher: &mut crate::transcript::BufferedHasher<'_>) {
-        hasher.update(b"separated binary witness v3");
+        hasher.update(b"separated binary witness v4");
         let number = |h: &mut crate::transcript::BufferedHasher<'_>, n: usize| {
             h.update(&(n as u64).to_le_bytes());
         };
@@ -256,19 +242,33 @@ impl SeparatedBinary {
         number(hasher, self.projection_start);
         number(hasher, self.end);
         number(hasher, self.addresses.len);
-        // One address for each slot is long enough to hash in chunks.
-        {
-            let mut section = crate::transcript::ChunkedSection::new(hasher);
-            // The addresses are worked out on all workers, some at a time.
-            const PIECE: usize = 1 << 14;
-            let pieces: Vec<usize> = (0..self.addresses.len).step_by(PIECE).collect();
-            for pieces in pieces.chunks(1 << 8) {
-                section.update(&crate::circuit::binary_circuit::encode_blocks(
-                    pieces,
-                    1,
-                    |start| self.address_bytes(start[0]..self.addresses.len.min(start[0] + PIECE)),
-                ));
+        // The address of a slot follows from two things: where the order
+        // of the slots puts it, and where each block of 64 places starts in
+        // the two regions and which of its places are word additions. Those
+        // are a few megabytes for a circuit whose addresses would be tens.
+        #[cfg(feature = "std")]
+        match &self.order {
+            Some(order) => {
+                hasher.update(&[1]);
+                order.absorb(hasher);
             }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+        #[cfg(not(feature = "std"))]
+        hasher.update(&[0]);
+        {
+            let blocks: Vec<u8> = (self.addresses.blocks.iter())
+                .flat_map(|block| {
+                    let [binary, word] = block.starts;
+                    (block.word_additions.to_le_bytes().into_iter())
+                        .chain(binary.to_le_bytes())
+                        .chain(word.to_le_bytes())
+                })
+                .collect();
+            let mut section = crate::transcript::ChunkedSection::new(hasher);
+            section.update(&[blocks]);
             section.finish();
         }
         number(hasher, self.bindings.len());
