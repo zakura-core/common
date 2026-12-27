@@ -354,6 +354,63 @@ impl Compiler {
         self.end = end;
     }
 
+    /// Append the blocks of `other`, a compiler of blocks that read nothing
+    /// before their own first, as the blocks that follow this one's.
+    ///
+    /// The result is what pushing the same blocks here would have made: a
+    /// block whose shape this compiler has takes that shape and its
+    /// programs, and the pages of a new shape go through this compiler's
+    /// pools.
+    pub(in crate::circuit::binary_circuit) fn append(&mut self, other: Self) {
+        let from = self.end;
+        let first = self.blocks.len();
+        let hidden = self.hidden_end();
+        for block in other.blocks {
+            let found = self.shapes.get_key_value(&block.shape);
+            let (shape, compiled) = if let Some((shape, compiled)) = found {
+                (shape.clone(), compiled.clone())
+            } else {
+                let layered = intern(&mut self.layered_pool, &mut block.layered.to_vec());
+                let mut pages = |program: &super::Program| -> Vec<Arc<[u32]>> {
+                    (program.iter())
+                        .map(|page| intern(&mut self.pool, &mut page.to_vec()))
+                        .collect()
+                };
+                let gates = pages(&block.gates);
+                let definitions = pages(&block.definitions);
+                let compiled = Compiled {
+                    gates: self.programs.intern(gates),
+                    definitions: self.programs.intern(definitions),
+                    layered,
+                    hidden_len: block.hidden_len,
+                };
+                self.shapes.insert(block.shape.clone(), compiled.clone());
+                (block.shape, compiled)
+            };
+            self.blocks.push(Block {
+                slots: from.bits + block.slots.start..from.bits + block.slots.end,
+                derived: from.derived + block.derived.start..from.derived + block.derived.end,
+                gate: from.gates + block.gate,
+                product: from.products + block.product,
+                imports: (block.imports.into_iter())
+                    .map(|(owner, register)| (first + owner, register))
+                    .collect(),
+                shape,
+                gates: compiled.gates,
+                definitions: compiled.definitions,
+                hidden_start: hidden + block.hidden_start,
+                hidden_len: compiled.hidden_len,
+                layered: compiled.layered,
+            });
+        }
+        self.end = Boundary {
+            bits: from.bits + other.end.bits,
+            gates: from.gates + other.end.gates,
+            derived: from.derived + other.end.derived,
+            products: from.products + other.end.products,
+        };
+    }
+
     /// The number of temporary products in the blocks pushed so far.
     fn hidden_end(&self) -> usize {
         let last = self.blocks.last();
