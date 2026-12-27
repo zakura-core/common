@@ -404,6 +404,7 @@ impl Compiler {
         }
         let mut extra = Vec::new();
         let mut factors = vec![0..0; c.derived.len()];
+        let mut temporary_factor_words = 0;
         if !c.hidden.is_empty() {
             let mut hidden = c.hidden.iter().rev().peekable();
             for (i, f) in c.derived.iter().enumerate().rev() {
@@ -414,6 +415,7 @@ impl Compiler {
                     for f in &product.factors {
                         form(&mut extra, f, 0)?;
                     }
+                    temporary_factor_words += extra.len() - start;
                     factors[i] = start..extra.len();
                 }
             }
@@ -423,7 +425,19 @@ impl Compiler {
         // and remember where it lies. Most blocks repeat a shape, and for
         // those the schedule is all that is needed.
         let mut steps = Vec::with_capacity(c.gates.len());
-        let mut schedule = Vec::new();
+        let form_words = |f: &Affine| c.wires(f).len() + usize::from(f.constant());
+        // `raw` already includes the header for each derived wire. A gate
+        // adds a header and output, and a factor adds its own length word.
+        let derived_words = raw.len().checked_add(temporary_factor_words)?;
+        let gate_words = c.gates.iter().try_fold(derived_words, |words, gate| {
+            words.checked_add(2 + form_words(&gate.linear))
+        })?;
+        let schedule_words = c
+            .product_factors
+            .iter()
+            .flatten()
+            .try_fold(gate_words, |words, f| words.checked_add(1 + form_words(f)))?;
+        let mut schedule = Vec::with_capacity(schedule_words);
         let mut next = 0;
         for (g, product, through) in c.scheduled_gates() {
             for i in next..through {
@@ -459,6 +473,7 @@ impl Compiler {
                 &extra[factors[i].clone()],
             )?;
         }
+        debug_assert_eq!(schedule.len(), schedule_words);
 
         let shape = Shape::new([slots.len(), derived.len(), imports.len()], &schedule);
         let (shape, compiled) = if let Some((shape, compiled)) = shapes.get_key_value(&shape) {

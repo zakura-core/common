@@ -94,12 +94,12 @@ stage's query count from a 129-bit target less the grinding bits
 uses the same rule. Both parameter sets fix Johnson slacks and stay inside
 the Johnson radius. Each lane's code dimension is its occupied prefix, which
 gives the effective rates below. The table compares the transaction's other
-proof, which uses the JoinSplit's profile, with the device's authorization
-proof, at each key's size.
+proof, which uses the JoinSplit's profile with a second fold of four variables,
+with the device's authorization proof, at each key's size.
 
 | Statement | Packed words | Effective rates | Query grinding | Queries (bits) per stage | With grinding |
 |-----------|--------------|-----------------|----------------|--------------------------|---------------|
-| Key switch validity | 2^17 | 7360/524288, 920/262144 | 18 | 37 (113.8), 28 (113.5) | 131.8, 131.5 |
+| Key switch validity | 2^17 | 7360/524288, 460/131072 | 18 | 37 (113.8), 28 (113.6) | 131.8, 131.6 |
 | Key switch authorization | 2^13 | 424/8192, 53/8192 | 13 | 54 (116.1), 32 (116.8) | 129.1, 129.8 |
 
 These are the opening's parameter targets, not a proof of the composed system's
