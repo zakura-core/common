@@ -4,6 +4,20 @@ use core::fmt;
 
 use zcash_protocol::consensus::BranchId;
 
+/// Spending determines the permitted source pools. Payloads describe outputs.
+/// The wire format still selects both properties with one Ironwood identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IronwoodSpending {
+    Standard,
+    JoinSplit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IronwoodFormat {
+    spending: IronwoodSpending,
+    opaque_payloads: bool,
+}
+
 /// A ZIP 248 `bundleType`: the protocol or value pool that a bundle operates on.
 ///
 /// Encoded as a `compactSize`, so every value fits in a `u32`.
@@ -203,13 +217,31 @@ impl BundleId {
         }
     }
 
-    // A JoinSplit admits only recovery sources. Every other Ironwood
-    // variant (or its absence) admits only ordinary Sapling and Orchard.
+    // Only registered combinations have a wire encoding. A JoinSplit with
+    // opaque outputs would need its own encoding and authorization rules.
+    fn ironwood_format(self) -> Option<IronwoodFormat> {
+        let (spending, opaque_payloads) = match self {
+            Self::IRONWOOD => (IronwoodSpending::Standard, false),
+            Self::IRONWOOD_OPAQUE_PAYLOADS => (IronwoodSpending::Standard, true),
+            Self::IRONWOOD_JOINSPLIT => (IronwoodSpending::JoinSplit, false),
+            _ => return None,
+        };
+        Some(IronwoodFormat {
+            spending,
+            opaque_payloads,
+        })
+    }
+
+    pub(in crate::transaction) fn has_opaque_payloads(self) -> bool {
+        self.ironwood_format()
+            .is_some_and(|format| format.opaque_payloads)
+    }
+
+    // A JoinSplit admits only recovery sources, regardless of output format.
     pub(in crate::transaction) fn source_ids(self) -> (Self, Self) {
-        if self == Self::IRONWOOD_JOINSPLIT {
-            (Self::SAPLING_RECOVERY, Self::ORCHARD_RECOVERY)
-        } else {
-            (Self::SAPLING, Self::ORCHARD)
+        match self.ironwood_format().map(|format| format.spending) {
+            Some(IronwoodSpending::JoinSplit) => (Self::SAPLING_RECOVERY, Self::ORCHARD_RECOVERY),
+            Some(IronwoodSpending::Standard) | None => (Self::SAPLING, Self::ORCHARD),
         }
     }
 
@@ -278,6 +310,23 @@ mod tests {
             BundleId::new(BundleType::SAPLING, BundleVariant::new(1)).registration(),
             None
         );
+    }
+
+    #[test]
+    fn ironwood_payloads_do_not_select_the_source_pools() {
+        let ordinary = (BundleId::SAPLING, BundleId::ORCHARD);
+        let recovery = (BundleId::SAPLING_RECOVERY, BundleId::ORCHARD_RECOVERY);
+        for (id, opaque, sources) in [
+            (BundleId::IRONWOOD, false, ordinary),
+            (BundleId::IRONWOOD_OPAQUE_PAYLOADS, true, ordinary),
+            (BundleId::IRONWOOD_JOINSPLIT, false, recovery),
+        ] {
+            assert_eq!(id.has_opaque_payloads(), opaque);
+            assert_eq!(id.source_ids(), sources);
+        }
+        let unknown = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(4));
+        assert_eq!(unknown.ironwood_format(), None);
+        assert_eq!(unknown.registration(), None);
     }
 
     /// The Ironwood opaque payload variant is registered in every map, like variant 0.

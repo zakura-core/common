@@ -224,6 +224,25 @@ fn recovery_maps_select_exactly_one_variant_per_pool() {
     }
 }
 
+#[test]
+fn joinsplits_reject_appended_opaque_payloads() {
+    use orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN;
+
+    for fixture in SIGNED {
+        let (header, deltas, mut effects, auth) =
+            Envelope::read(fixture.bytes).unwrap().into_parts();
+        let payment = effects.last_mut().unwrap();
+        assert_eq!(payment.bundle, BundleId::IRONWOOD_JOINSPLIT);
+        payment
+            .data
+            .resize(payment.data.len() + fixture.pairs * OPAQUE_PAYLOAD_LEN, 0);
+        let altered = Envelope::new(header, deltas, effects, auth).unwrap();
+        assert!(altered.recovery_bundles().is_err());
+        assert!(altered.txid(|_| None).is_err());
+        assert!(Transaction::from_v7_envelope_with_recovery(altered).is_err());
+    }
+}
+
 fn typed(envelope: Envelope) -> Transaction {
     Transaction::from_v7_envelope_with_recovery(envelope).unwrap()
 }
