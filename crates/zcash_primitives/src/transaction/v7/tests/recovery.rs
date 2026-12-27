@@ -193,3 +193,37 @@ fn recovery_uses_variant_one_in_every_map() {
         assert!(Transfer::parse(retired).is_err());
     }
 }
+
+#[test]
+fn withdrawals_reject_variant_three_on_either_side() {
+    use super::super::{BundleVariant, ironwood_joinsplit::Error};
+
+    for fixture in SIGNED {
+        let Some(source) = fixture.source else {
+            continue;
+        };
+        let envelope = Envelope::read(fixture.bytes).unwrap();
+        Transfer::parse(envelope.clone()).unwrap();
+
+        // The source precedes Ironwood in every map. Keep the other pool on variant 1.
+        for (index, pool) in [source.bundle_type, BundleType::IRONWOOD]
+            .into_iter()
+            .enumerate()
+        {
+            let (header, mut deltas, mut effects, mut proofs) = envelope.clone().into_parts();
+            for id in [
+                &mut deltas[index].bundle,
+                &mut effects[index].bundle,
+                &mut proofs[index].bundle,
+            ] {
+                assert_eq!(id.bundle_type, pool);
+                id.variant = BundleVariant::new(3);
+            }
+            let mixed = Envelope::new(header, deltas, effects, proofs).unwrap();
+            assert!(
+                matches!(Transfer::parse(mixed), Err(Error::Bundles)),
+                "withdrawal from {source} must reject variant 3 for pool {pool}"
+            );
+        }
+    }
+}
