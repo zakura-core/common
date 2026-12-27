@@ -41,6 +41,7 @@ pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = 499_999_999;
 /// [`TransactionData::check_v7_transaction_rules`]: super::TransactionData::check_v7_transaction_rules
 pub const MAX_V7_INPUT_COUNT: usize = 1 << 16;
 
+pub mod bonsai_joinsplit;
 mod coinbase;
 pub(crate) mod digest;
 mod envelope;

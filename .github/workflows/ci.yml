@@ -1737,6 +1737,11 @@ jobs:
             echo "recovery-verification enabled ML-KEM, a wallet feature or the Orchard prover"
             exit 1
           fi
+      - name: Prove and verify a key switch and a payment
+        run: >-
+          cargo +1.97.0 test --release -p zakura-primitives --locked --lib
+          --features ironwood-joinsplit-transaction
+          bonsai_joinsplit::proofs
       - name: Check node construction without wallet derivation
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib
