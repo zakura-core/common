@@ -9,9 +9,9 @@ description: >-
 # Release the Zakura Common libraries
 
 The published crates version in lockstep from `[workspace.package]` in the
-root `Cargo.toml`. Unpublished members (`publish = false`), including Udon
-and Bento, keep independent versions and are excluded from coordinated
-version bumps, changelog assembly, and publishing. Changelog policy is
+root `Cargo.toml`. Unpublished members (`publish = false`) keep independent
+versions and are excluded from coordinated version bumps, changelog assembly,
+and publishing. Changelog policy is
 canonical in `docs/changelog/guidelines.md`; this skill adds the mechanics
 that are easy to miss.
 

@@ -335,18 +335,7 @@ impl ValueCommitment {
     /// Defined in [Zcash Protocol Spec § 5.4.8.3: Homomorphic Pedersen commitments (Sapling and Orchard)][concretehomomorphiccommit].
     ///
     /// [concretehomomorphiccommit]: https://zips.z.cash/protocol/nu5.pdf#concretehomomorphiccommit
-    #[allow(non_snake_case)]
-    #[cfg(feature = "backend-sensei")]
-    pub fn derive(value: ValueSum, rcv: ValueCommitTrapdoor) -> Self {
-        let magnitude = u64::try_from(value.0.abs()).expect("value must be in valid range");
-        ValueCommitment(sensei::primitives::protocol::value_commitment(
-            magnitude,
-            value.0.is_negative(),
-            rcv.0,
-        ))
-    }
     #[cfg(feature = "backend-halo2")]
-    /// Derives a value commitment from the net value and its trapdoor.
     #[allow(non_snake_case)]
     pub fn derive(value: ValueSum, rcv: ValueCommitTrapdoor) -> Self {
         use crate::constants::fixed_bases::{value_commit_r, value_commit_v};
@@ -361,27 +350,6 @@ impl ValueCommitment {
         };
 
         ValueCommitment(V * value + R * rcv.0)
-    }
-
-    /// Derives the commitment to a public `value` with a zero trapdoor.
-    ///
-    /// This equals `derive(value, ValueCommitTrapdoor::zero())`, the term a bundle's
-    /// value balance contributes to its binding validating key.
-    ///
-    /// # Security
-    ///
-    /// This may run in variable time with respect to `value`. **`value` must be public.**
-    /// Use [`ValueCommitment::derive`] for a note's value.
-    #[cfg(feature = "backend-sensei")]
-    pub fn derive_public(value: ValueSum) -> Self {
-        let magnitude = u64::try_from(value.0.abs()).expect("value must be in valid range");
-        let commitment = sensei::primitives::generators::FixedGenerator::ValueCommitV
-            .multiply(&pallas::Scalar::from(magnitude));
-        ValueCommitment(if value.0.is_negative() {
-            -commitment
-        } else {
-            commitment
-        })
     }
 
     /// Derives the commitment to a public `value` with a zero trapdoor.

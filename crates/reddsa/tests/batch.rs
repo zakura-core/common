@@ -183,7 +183,7 @@ fn empty_batch_is_valid() {
 }
 
 #[test]
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 fn orchard_single_signature_batches_verify() {
     let mut rng = thread_rng();
     let msg = b"BatchVerifyTest";
@@ -287,7 +287,7 @@ fn sapling_retained_binding_keys_verify() {
 }
 
 #[test]
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 fn orchard_retained_binding_keys_verify() {
     retained_keys::<orchard::SpendAuth, orchard::Binding>();
 }
