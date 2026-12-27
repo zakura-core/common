@@ -185,9 +185,10 @@ at `+0x149` use R9 for the low limb and R10 for the high limb, and the
 epilogue begins at `+0x173`. Its basis is at `0x438a0`.
 
 Each check binds the 21 caller bytes and target, the `memcpy@GLIBC_2.14`
-import and the read-only table. Twelve negative cases per release passed.
-Ten change the leaf, kernel entry, product lane, two displacements, dual
-array, trace mask, import relocation, caller setup or direct call target.
+import and the read-only table. Thirteen negative cases per release passed.
+Eleven change the leaf, kernel entry, product lane, two displacements, dual
+array, trace mask, import relocation, earlier caller bytes, argument setup
+or direct call target.
 One changes stripped code and one supplies the wrong backend. The three
 diagnostic links still pass the leaf-only check. A separate test changed
 an AVX2 dual element and another flipped the PCLMUL lane selector at kernel
@@ -219,8 +220,8 @@ The original decoder accepted 81 of the 91 instructions in the AVX2
 benchmark under an exploratory comparison of GNU objdump boundaries,
 `X86.decode` and `Core.sem`. The AVX2 self-check has the same instruction
 layout. The [local decoder rows](vendor/crypto-notes/EXTENSIONS.md)
-and the two-access call bring coverage to 90 of 91 instruction boundaries.
-The remaining one is padding skipped by the jump at `+0x62`.
+and the two-access call now cover all 91 instruction boundaries, including
+the 12-byte padding skipped by the jump at `+0x62`.
 
 | Offsets | Form | Obligation |
 | --- | --- | --- |
@@ -301,13 +302,32 @@ RAYON_NUM_THREADS=1 qemu-x86_64-static \
 This exercises a different CPU configuration under emulation. Native tests
 on an older machine remain a deployment check.
 
+## M3 work in the caller
+
+Both prefix images start at the first instruction of `trace_packing::reduce`.
+Lean checks instruction lengths, the availability of modeled operations
+and adjacency to the proved call. The ELF check compares every prefix byte
+and rejects overlapping relocations. These checks do not prove a run
+from `reduce` entry.
+
+| Image | Prefix bytes | Boundaries | Initialization loop, relative to entry |
+| --- | ---: | ---: | --- |
+| [AVX2](Hinoki/ReducePrefix.lean) | 1,011 | 222 | `[0x300, 0x3f3)` |
+| [PCLMUL-only](Hinoki/Pcl/ReducePrefix.lean) | 852 | 186 | `[0x250, 0x354)` |
+
+The [initial row spec](Spec/TraceInitial.lean) takes the mask dot product
+as a parameter. It proves the selected constant is X¹²¹ with field trace
+one. [TargetBit.initial_value](Hinoki/TargetBit.lean) proves the two-limb
+bit selection and the reduced square formula for every row index and
+every input. Connecting that arithmetic to registers, loads and stores
+is still open. [Decision 0005](decisions/0005-hinoki-dot.md) compares
+boundaries for the dot product in the prefix.
+
 ### Remaining kernel obligations
 
 - Derive the earlier caller premises in `reduce`, including the provenance of
   the weight and slice pointers, the selected branch and initialization
-  of the output. The 128-entry initialization loops occupy
-  `reduce + [0x300, 0x3f3)` on AVX2 and `reduce + [0x250, 0x354)` on
-  PCLMUL-only, immediately before the checked calls.
+  of the output. Prove the selected dot product, including any tail.
 - Justify the external call and trace assumptions for the release. Check the
   actual packaged executable after distribution processing. Before submitting
   the PR, add CI jobs on machines supporting each selected backend.

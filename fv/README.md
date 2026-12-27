@@ -131,6 +131,10 @@ lake build
    function (372 or 388 bytes) and checks the offsets of the copy target slot
    and the basis table. It also compares all 2,064 table bytes and the 21
    bytes in the caller that set up the arguments and make the call.
+   The earlier code in `reduce` is labeled **decoding only**. Lean checks
+   that the model understands each instruction at the listed offset and
+   that the last instruction ends where argument setup begins. This
+   alone cannot tell you which branches run or what the buffers contain.
    The statements printed by `#check` tell you which theorems to read.
 5. The script tests the checker itself. It flips a bit in a temporary copy
    of the code and requires that copy to fail for a covered-byte mismatch.
