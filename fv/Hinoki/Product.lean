@@ -9,7 +9,7 @@ and the XOR of its halves come from the outer loop. -/
 namespace Hinoki.Product
 open Isa Isa.Core Machine Spec.F128
 
-private theorem formula (a b c d : W) :
+theorem formula (a b c d : W) :
     let l := times a c
     let h := times b d
     let k := times (b ^^^ a) (d ^^^ c)

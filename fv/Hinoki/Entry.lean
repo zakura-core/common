@@ -1,4 +1,4 @@
-import Hinoki.Libc
+import Hinoki.CopyReturn
 import Hinoki.Ordinary
 
 /-! Enter the linked kernel with arbitrary weights. The prologue executes
@@ -124,7 +124,7 @@ theorem correct (bmi1 : Bool) (h : Valid base target scratch s) (u : Choices) :
   have args := arguments h p call
   have first := Scan.lift bmi1 h.mapped run (plain h)
   refine ⟨v, c, Scan.append (k := 1) first ?_, p, call, args, Libc.possible args,
-    fun _ ret => Libc.compose p call ret push st h.src h.input⟩
+    fun _ ret => CopyReturn.compose p call ret push st h.src h.input⟩
   have opcode : v.mem v.rip = 0xff := by
     rw [p.pc]
     exact p.mapped 0x1e 0xff rfl

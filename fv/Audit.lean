@@ -6,7 +6,8 @@ import Machine.IndirectTests
 import Hinoki.ZeroKernel
 import Hinoki.Nonzero
 import Hinoki.ScanTests
-import Hinoki.ReduceCall
+import Hinoki.Backends
+import Hinoki.PclTests
 import Spec.ProductByX
 import Hinoki.DecoderTests
 
@@ -68,6 +69,18 @@ example (bmi1 : Bool) (s : State) (base target : W) (scratch : Nat)
           some (t, AccumulateShifted.afterEvents base a w) ∧ ReduceCall.Result base scratch s t :=
   ReduceCall.correct bmi1 h u
 
+/- Start three instructions earlier in the prover branch of reduce. -/
+example (bmi1 : Bool) (s : State) (base target : W) (scratch : Nat)
+    (h : Pcl.ReduceCall.Valid base target scratch s) (u : Choices) :
+    ∃ a c, Scan.run bmi1 14 u s =
+        some (c, Pcl.Caller.events base s ++ Pcl.Entry.beforeEvents base target a) ∧
+      Pcl.Caller.Post base s a ∧ Pcl.LinkedBasis.Valid base target scratch a ∧
+      Libc.Args target scratch c ∧ (∃ w, Libc.Post scratch c w) ∧
+      ∀ w, Libc.Post scratch c w → ∀ u' : Choices,
+        ∃ t, Scan.run bmi1 (5 + (Pcl.AccumulateShifted.body base a).length + 7) u' w =
+          some (t, Pcl.AccumulateShifted.afterEvents base a w) ∧ Pcl.ReduceCall.Result base scratch s t :=
+  Pcl.ReduceCall.correct bmi1 h u
+
 /- Keep both CPU interpretations in the audited interface. The event list
 and postcondition are independent of the CPU mode and undefined choices. -/
 example (bmi1 : Bool) (s : State) (u : Choices) (base : W) (i : Fin 128)
@@ -91,6 +104,15 @@ run_cmd do
       ``Machine.Smoke.accepted, ``Spec.F128.mulByX_reduce, ``Hinoki.possible, ``Hinoki.mulByX_correct,
       ``Hinoki.update_weight, ``Hinoki.DecoderTests.products, ``Hinoki.DecoderTests.shift,
       ``Hinoki.DecoderTests.counts, ``Hinoki.DecoderTests.boundaries, ``Hinoki.DecoderTests.rejects,
+      ``Hinoki.PclTests.moves, ``Hinoki.PclTests.products, ``Hinoki.PclTests.shift,
+      ``Hinoki.PclTests.padding, ``Hinoki.PclTests.boundaries, ``Hinoki.PclTests.rejects,
+      ``Hinoki.Pcl.Kernel.layout, ``Hinoki.Pcl.Kernel.update_bytes, ``Hinoki.Pcl.Kernel.accumulate_bytes,
+      ``Hinoki.Pcl.Setup.correct, ``Hinoki.Pcl.StartRow.correct, ``Hinoki.Pcl.Call.correct,
+      ``Hinoki.Pcl.Entry.correct, ``Hinoki.Pcl.Accumulate.correct, ``Hinoki.Pcl.Nonzero.correct,
+      ``Hinoki.Pcl.Product.correct, ``Hinoki.Pcl.ProductExit.correct, ``Hinoki.Pcl.Slices.correct,
+      ``Hinoki.Pcl.AccumulateShifted.correct, ``Hinoki.Pcl.LinkedBasis.trace,
+      ``Hinoki.Pcl.LinkedBasis.correct, ``Hinoki.Pcl.Caller.correct, ``Hinoki.Pcl.ReduceCall.enter,
+      ``Hinoki.Pcl.ReduceCall.possible, ``Hinoki.Pcl.ReduceCall.correct, ``Hinoki.Backends.agree,
       ``Hinoki.Kernel.layout, ``Hinoki.Kernel.update_bytes, ``Hinoki.Kernel.accumulate_bytes,
       ``Hinoki.Accumulate.possible, ``Hinoki.Accumulate.correct, ``Hinoki.Load.correct,
       ``Hinoki.Branch.correct, ``Hinoki.Advance.correct, ``Hinoki.Iteration.inspect,
@@ -98,7 +120,7 @@ run_cmd do
       ``Machine.Indirect.tests, ``Machine.Indirect.readBeforeWrite,
       ``Machine.Indirect.ordinary, ``Machine.Indirect.append, ``Machine.Indirect.lift,
       ``Hinoki.Prologue.correct, ``Hinoki.Call.decode, ``Hinoki.Call.correct, ``Hinoki.Libc.possible,
-      ``Hinoki.Libc.compose, ``Hinoki.Copy.source,
+      ``Hinoki.CopyReturn.compose, ``Hinoki.Copy.source,
       ``Hinoki.Setup.correct, ``Hinoki.StartRow.correct, ``Hinoki.NextRow.correct,
       ``Hinoki.ZeroSlices.row, ``Hinoki.ZeroSlices.suffix, ``Hinoki.Epilogue.correct,
       ``Hinoki.Epilogue.Post.restore, ``Hinoki.ZeroKernel.possible, ``Hinoki.ZeroKernel.correct,

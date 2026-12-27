@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Install the one external Lean module used by the BonsaiSpec dependency."""
+"""Generate the PCLMUL proof sources and prepare the pinned BonsaiSpec module."""
 
 import argparse
 import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
+
+from specialize_pcl import generate
 
 FV = Path(__file__).resolve().parents[1]
 REV = "8f165aa0dbd513a04cb371cb289a1f0c69ebb321"
@@ -25,6 +27,7 @@ def main():
     options.add_argument("--check", action="store_true", help="verify the cache offline")
     options.add_argument("--bonsai", type=Path, help="read from a pinned Bonsai checkout")
     args = parser.parse_args()
+    generate(check=args.check)
     if args.check or (DEST.exists() and args.bonsai is None):
         verify(DEST)
     else:
