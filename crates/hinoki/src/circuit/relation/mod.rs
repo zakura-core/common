@@ -166,9 +166,9 @@ struct CompiledShape {
     /// form, then the terms of each form of each product and its
     /// coefficient. [`NOT_INTERNED`] until then.
     interned: Vec<core::sync::atomic::AtomicU32>,
-    /// The address of this shape is in the key of this entry, so the shape
-    /// stays while the entry does.
-    _shape: alloc::sync::Arc<layout::Shape>,
+    /// The address of a shape of the layout is in the key of its entry, so
+    /// the shape stays while the entry does.
+    _shape: Option<alloc::sync::Arc<layout::Shape>>,
 }
 
 /// No coefficient has this index: a relation has fewer.
@@ -179,7 +179,11 @@ const NOT_INTERNED: u32 = u32::MAX;
 impl CompiledShape {
     /// The shape of a gate that was compiled with the numbers of its
     /// cells for the cells. Distinct numbers are distinct cells.
-    fn new(mut poly: Poly, cells: Vec<Cell>, shape: alloc::sync::Arc<layout::Shape>) -> Self {
+    fn new(
+        mut poly: Poly,
+        cells: Vec<Cell>,
+        shape: Option<alloc::sync::Arc<layout::Shape>>,
+    ) -> Self {
         poly.linear.sort_by_key(|&(number, _)| number);
         poly.linear.dedup_by(|term, kept| {
             let same = term.0 == kept.0;
@@ -1106,9 +1110,10 @@ impl FieldSide {
                     Sized::Bit(constant, terms)
                 } else {
                     match c.compiled_shape(gate, &shapes) {
-                        // The cells are taken from the gate below.
-                        Some(Some(shape)) => Sized::Shaped(shape, Box::default()),
-                        Some(None) => Sized::Gate(None),
+                        // The cells of a shape of the layout are taken
+                        // from the gate below.
+                        Some((Some(shape), cells)) => Sized::Shaped(shape, cells),
+                        Some((None, _)) => Sized::Gate(None),
                         None => Sized::Gate(if ahead { c.gate(gate) } else { None }),
                     }
                 }
@@ -1127,6 +1132,7 @@ impl FieldSide {
             (Sized::Shaped(shape, _), Gate::Shaped(_, cells)) => {
                 (Sized::Shaped(shape, cells), None)
             }
+            (sized @ Sized::Shaped(..), Gate::Owned(_)) => (sized, None),
             (sized, gate) => {
                 let kept = matches!(sized, Sized::Gate(None)).then_some(gate);
                 (sized, kept)
@@ -1834,8 +1840,10 @@ impl Compiler {
         Some(compiled)
     }
 
-    /// [`Self::gate`] for a gate of a shape, compiling the gates of a
-    /// shape once. `None` for a gate with an expression of its own.
+    /// [`Self::gate`], compiling once the gates that differ only in their
+    /// cells. With the compiled gate come the cells of a gate that has an
+    /// expression of its own, in the order of their first use. `None` for
+    /// a gate that is compiled by itself.
     ///
     /// The gates of a shape are one expression over other cells. What
     /// `gate` makes of it depends, beyond the expression, on which of the
@@ -1843,16 +1851,34 @@ impl Compiler {
     /// kept in the order of its cells. Two gates alike in that give the
     /// same polynomial, each over its own cells. So the first is compiled,
     /// and every other is given the result, to write with its own cells.
+    ///
+    /// A gate that a pass rewrote has an expression of its own. The pass
+    /// rewrites the gates of a shape alike, so most of these are again one
+    /// expression over other cells, and the expression is read to find
+    /// that out, which takes less than compiling it.
+    #[allow(clippy::type_complexity)]
     fn compiled_shape(
         &self,
         gate: &Gate,
         shapes: &CompiledShapes,
-    ) -> Option<Option<alloc::sync::Arc<CompiledShape>>> {
-        let (shape, cells) = gate.shaped()?;
-        // The shape, whether each cell has a slot, and where the cell
-        // comes among the cells in their order.
-        let mut key = Vec::with_capacity(8 + 3 * cells.len());
-        key.extend_from_slice(&(alloc::sync::Arc::as_ptr(shape) as usize).to_le_bytes());
+    ) -> Option<(Option<alloc::sync::Arc<CompiledShape>>, Box<[Cell]>)> {
+        let mut key = Vec::new();
+        let mut own = Vec::new();
+        let (shape, cells) = match gate.shaped() {
+            Some((shape, cells)) => {
+                key.reserve(8 + 3 * cells.len());
+                key.extend_from_slice(&(alloc::sync::Arc::as_ptr(shape) as usize).to_le_bytes());
+                (Some(shape), cells)
+            }
+            None => {
+                // No shape is at address zero.
+                key.extend_from_slice(&0usize.to_le_bytes());
+                Self::expression_key(gate.view().0, &mut key, &mut own)?;
+                (None, &own[..])
+            }
+        };
+        // Whether each cell has a slot, and where the cell comes among the
+        // cells in their order.
         let mut order: Vec<u16> = (0..cells.len() as u16).collect();
         order.sort_unstable_by_key(|&number| cells[number as usize]);
         for (&cell, place) in cells.iter().zip(order) {
@@ -1864,7 +1890,7 @@ impl Compiler {
             .expect("no panic with the lock")
             .get(&key)
             .cloned();
-        Some(known.unwrap_or_else(|| {
+        let compiled = known.unwrap_or_else(|| {
             let compiled = self.gate(gate).map(
                 |CompiledGate {
                      mut poly,
@@ -1887,12 +1913,59 @@ impl Compiler {
                         [left, right].into_iter().chain(extra).for_each(numbered);
                     }
                     let read = read.into_iter().map(number).collect();
-                    alloc::sync::Arc::new(CompiledShape::new(poly, read, shape.clone()))
+                    alloc::sync::Arc::new(CompiledShape::new(poly, read, shape.cloned()))
                 },
             );
             let mut shapes = shapes.write().expect("no panic with the lock");
             shapes.entry(key).or_insert(compiled).clone()
-        }))
+        });
+        Some((compiled, own.into_boxed_slice()))
+    }
+
+    /// Add to `key` everything of `expression` but which cells it reads:
+    /// its nodes in order, each constant, and for a cell its number among
+    /// the distinct cells in the order of their first use, which are added
+    /// to `cells`. `None` for an expression with more cells than are worth
+    /// numbering this way.
+    fn expression_key(expression: &Expr, key: &mut Vec<u8>, cells: &mut Vec<Cell>) -> Option<()> {
+        const MOST_CELLS: usize = 64;
+        match expression {
+            Expr::Atom(Atom::Const(constant)) => {
+                key.push(0);
+                key.extend_from_slice(constant.to_repr().as_ref());
+            }
+            Expr::Atom(Atom::Cell(cell)) => {
+                let known = cells.iter().position(|other| other == cell);
+                let number = match known {
+                    Some(number) => number,
+                    None if cells.len() == MOST_CELLS => return None,
+                    None => {
+                        cells.push(*cell);
+                        cells.len() - 1
+                    }
+                };
+                key.extend_from_slice(&[1, number as u8]);
+            }
+            Expr::Neg(value) => {
+                key.push(2);
+                Self::expression_key(value, key, cells)?;
+            }
+            Expr::Scale(constant, value) => {
+                key.push(3);
+                key.extend_from_slice(constant.to_repr().as_ref());
+                Self::expression_key(value, key, cells)?;
+            }
+            Expr::Add(left, right) | Expr::Mul(left, right) => {
+                key.push(if matches!(expression, Expr::Add(..)) {
+                    4
+                } else {
+                    5
+                });
+                Self::expression_key(left, key, cells)?;
+                Self::expression_key(right, key, cells)?;
+            }
+        }
+        Some(())
     }
 
     /// Read the cells of a gate of a compiled shape and write its
