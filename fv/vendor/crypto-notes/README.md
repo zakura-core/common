@@ -33,6 +33,13 @@ separate Sail correspondence proofs.
   are outside the upstream Sail proof. The [scan interpreter](../../Machine/Scan.lean)
   selects TZCNT with BMI1 and BSF without it for the two Hinoki scans.
   See [decision 0002](../../decisions/0002-hinoki-bit-scan.md).
+* The [PCLMUL-only additions](EXTENSIONS.md#legacy-sse-and-alignment-padding)
+  cover legacy MOVDQA loads, register PCLMULQDQ, register PSLLDQ and one
+  exact 14-byte NOP in `Isa/X86/Decode.lean`. `Isa/X86/Syntax.lean` adds the
+  PSLLDQ mnemonic and `Isa/X86/Vector.lean` applies the existing byte shift
+  through the legacy SSE wrapper. The [fixtures](../../Hinoki/PclTests.lean)
+  check preservation of the upper vector lanes and the alignment requirement.
+  These extensions have no independent Sail correspondence proof.
 
 ## Reproduce or update
 

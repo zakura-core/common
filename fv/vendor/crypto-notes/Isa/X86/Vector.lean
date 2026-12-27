@@ -826,6 +826,7 @@ def semV (m : VMn) (i : Instr) : Option Micro :=
   | .psllw => sse i true (shift · 16 .shl) | .pslld => sse i true (shift · 32 .shl) | .psllq => sse i true (shift · 64 .shl)
   | .psrlw => sse i true (shift · 16 .shr) | .psrld => sse i true (shift · 32 .shr) | .psrlq => sse i true (shift · 64 .shr)
   | .pshufd => sse i false (shuf4 · 32)
+  | .pslldq => sse i true (shiftBytes · true)
   | .punpcklqdq => sse i true (unpack · 64 0) | .punpckhqdq => sse i true (unpack · 64 1)
 
 end Isa.X86

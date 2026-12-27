@@ -1,6 +1,6 @@
 # Local x86-64 decoder and interpreter changes
 
-## Decoder rows
+## VEX.128 and bit scan decoder rows
 
 [Decode.lean](Isa/X86/Decode.lean) appends three register forms to the upstream
 tables. Earlier matches keep priority. The new rows reuse the existing
@@ -26,6 +26,47 @@ one shift and two counts from the AVX2 benchmark's `accumulate_shifted`.
 It compares decoded operands, lengths and complete micro-operations, runs
 boundary inputs and checks rejection of truncated or unsupported forms.
 Run `lake build +Hinoki.DecoderTests` from `fv/`.
+
+## Legacy SSE and alignment padding
+
+The PCLMUL-only build uses legacy instructions. They leave bits above bit
+127 of the destination unchanged. For example, shifting XMM5 by eight
+bytes puts its old low half in its high half, clears its low half and
+leaves the rest of the physical vector register untouched. This matters
+when reusing the existing vector operations for legacy instructions.
+
+[Decode.lean](Isa/X86/Decode.lean) adds three legacy rows after upstream
+matches and one exact byte sequence to `longNops`. The legacy prefix
+parser accepts a mandatory `66` followed by an optional REX for the
+three SSE forms. The executable requires SSE2 and PCLMULQDQ, OS support
+for the vector state, and a processor accepting the long NOP below.
+
+| Form | Encoding | Model interpretation |
+| --- | --- | --- |
+| [MOVDQA](https://www.felixcloutier.com/x86/movdqa:vmovdqa32:vmovdqa64) | `66 0F 6F /r` with memory source | Load 16 bytes at a 16-byte aligned address into the destination. The existing register move remains in the upstream table. |
+| [PCLMULQDQ](https://www.felixcloutier.com/x86/pclmulqdq) | `66 0F 3A 44 /r ib` with register source | Immediate bit 0 selects a limb of the old destination, bit 4 a limb of the other source. Write the two halves of the carry-less product to the destination. |
+| [PSLLDQ](https://www.felixcloutier.com/x86/pslldq) | `66 0F 73 /7 ib` with register destination | Shift the old destination left by the immediate in bytes. Zero-fill, producing zero for counts of at least 16. |
+
+The existing `sseMove` and `sse i true clmul` implement the first two
+forms. [Syntax.lean](Isa/X86/Syntax.lean) adds the `pslldq` mnemonic.
+[Vector.lean](Isa/X86/Vector.lean) applies the existing `shiftBytes`
+through `sse i true`. The wrapper uses the destination as the first source
+and limits writes to the two 64-bit lanes of the XMM register.
+
+[LLVM's x86 padding code](https://github.com/llvm/llvm-project/blob/main/llvm/lib/Target/X86/MCTargetDesc/X86AsmBackend.cpp)
+can emit a long [NOP](https://www.felixcloutier.com/x86/nop) with extra
+prefixes. The model recognizes the exact 14 bytes
+`66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00` at offsets `+0x62` and
+`+0x122` in the 388-byte kernel. It advances the PC without a data access.
+The first occurrence is skipped. The second executes on the nonzero path.
+The decoder makes no general assumption about arbitrary repeated prefixes.
+
+Run `lake build +Hinoki.PclTests` from `fv/` to check [the legacy
+fixtures](../../Hinoki/PclTests.lean). They check the operands and complete
+micro-operations, including every write. The execution cases exercise
+upper-lane preservation, aligned and misaligned loads, product selection
+and shift boundaries. Rejection cases cover incomplete bytes, wrong
+prefixes, unsupported operands and altered padding.
 
 **Trust boundary.** Upstream's Sail correspondence was proved for its own
 decoder. There is no Sail refinement for these local rows. The fixtures
