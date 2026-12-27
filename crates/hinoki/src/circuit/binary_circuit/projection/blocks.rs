@@ -43,6 +43,16 @@ impl Default for Shape {
     }
 }
 
+impl Shape {
+    /// How many bytes the steps of the shape take.
+    pub(super) fn size(&self) -> usize {
+        match &self.code {
+            Code::Narrow(code) => 2 * code.len(),
+            Code::Wide(code) => 4 * code.len(),
+        }
+    }
+}
+
 impl Default for Code {
     fn default() -> Self {
         Self::Narrow(Box::default())

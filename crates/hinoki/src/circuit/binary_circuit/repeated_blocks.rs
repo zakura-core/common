@@ -39,15 +39,22 @@ pub(super) type Templates = HashMap<Vec<usize>, Arc<Template>, FormBuild>;
 /// The key is the builder's own key for the block and then the options of
 /// the builder. It holds the address of the block's function, which is the
 /// same for as long as the process runs.
-static SHARED: Mutex<Option<Templates>> = Mutex::new(None);
+static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
-/// How many templates [`SHARED`] holds. The circuits of this repository
-/// build a few dozen distinct blocks between them. A template can be some
-/// megabytes, so the table does not grow without bound for a caller that
-/// builds ever new blocks: past this many, a block is built in each builder.
-const SHARED_TEMPLATES: usize = 128;
+/// The templates that builders share, and about how many bytes they hold.
+#[derive(Default)]
+struct Shared {
+    templates: Templates,
+    bytes: usize,
+}
 
-fn shared() -> std::sync::MutexGuard<'static, Option<Templates>> {
+/// About how many bytes [`SHARED`] may hold. A template is some megabytes:
+/// the keys of this repository build forty distinct blocks between them,
+/// of ninety megabytes. A caller that builds ever new blocks does not grow
+/// the table without bound: past this, a block is built in each builder.
+const SHARED_BYTES: usize = 192 << 20;
+
+fn shared() -> std::sync::MutexGuard<'static, Option<Shared>> {
     // A panic with the lock held leaves the table as it was: it is changed
     // by single insertions.
     SHARED
@@ -123,6 +130,17 @@ pub(super) struct Template {
     additions: Vec<Addition>,
     /// The two-operand and three-operand additions that the block spent.
     spent: [usize; 2],
+}
+
+impl Template {
+    /// About how many bytes the template holds.
+    fn bytes(&self) -> usize {
+        let forms = self.operands.len() + self.inside.len();
+        self.prototype.bytes()
+            + forms * core::mem::size_of::<(AffineBuilder, u32)>()
+            + self.additions.len() * core::mem::size_of::<Addition>()
+            + (self.inputs.len() + self.input_wires.len()) * 2 * core::mem::size_of::<usize>()
+    }
 }
 
 /// A copy of a block that committed word operands with wires of its own.
@@ -268,13 +286,14 @@ impl BinaryCircuitBuilder {
         // A block that another builder of this process has built is copied
         // as one of this builder's own is.
         let shares = self.share_templates.unwrap_or(!cfg!(test));
-        let shared_key = shares.then(|| self.shared_key(&key));
-        if template.is_none()
-            && let Some(shared_key) = &shared_key
-            && let Some(found) = shared().as_ref().and_then(|table| table.get(shared_key))
-        {
-            self.templates.insert(key.clone(), found.clone());
-            template = Some(found.clone());
+        let shared_key = (shares && template.is_none()).then(|| self.shared_key(&key));
+        if let Some(shared_key) = &shared_key {
+            let found =
+                (shared().as_ref()).and_then(|shared| shared.templates.get(shared_key).cloned());
+            if let Some(found) = found {
+                self.templates.insert(key.clone(), found.clone());
+                template = Some(found);
+            }
         }
         if let Some(template) = template {
             if self.copy_block(&template, &used.wires, outputs)? {
@@ -335,12 +354,16 @@ impl BinaryCircuitBuilder {
             self.local_blocks
                 .insert(Arc::as_ptr(&template) as usize, block);
             if let Some(shared_key) = shared_key {
-                let mut table = shared();
-                let table = table.get_or_insert_with(Templates::default);
-                if table.len() < SHARED_TEMPLATES {
-                    // Another builder may have built the block meanwhile.
-                    // Either template gives the same copies.
-                    table.entry(shared_key).or_insert_with(|| template.clone());
+                let bytes = template.bytes();
+                let mut shared = shared();
+                let shared = shared.get_or_insert_with(Shared::default);
+                // Another builder may have built the block meanwhile.
+                // Either template gives the same copies.
+                if shared.bytes + bytes <= SHARED_BYTES
+                    && !shared.templates.contains_key(&shared_key)
+                {
+                    shared.templates.insert(shared_key, template.clone());
+                    shared.bytes += bytes;
                 }
             }
             self.templates.insert(key, template);

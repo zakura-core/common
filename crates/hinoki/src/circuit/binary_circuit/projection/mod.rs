@@ -93,6 +93,16 @@ pub(super) struct Block {
     layered: Arc<[u32]>,
 }
 
+impl Block {
+    /// About how many bytes the block's shape and programs hold.
+    #[cfg(feature = "std")]
+    pub(super) fn bytes(&self) -> usize {
+        let pages =
+            |program: &Program| -> usize { program.iter().map(|page| 4 * page.len()).sum() };
+        pages(&self.gates) + pages(&self.definitions) + 4 * self.layered.len() + self.shape.size()
+    }
+}
+
 // Repeated hash blocks share whole sequences of checked instruction pages.
 // Addresses and imports are still specific to each occurrence.
 type Program = Arc<[Arc<[u32]>]>;
