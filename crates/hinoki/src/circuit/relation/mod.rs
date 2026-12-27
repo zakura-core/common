@@ -222,6 +222,7 @@ type CompiledShapes = std::sync::RwLock<
 
 /// What the compiler does with a gate, worked out ahead of the compiler's
 /// turn at it.
+#[cfg(feature = "std")]
 enum Sized {
     /// A range of four values: the two bits of the cell are not both set.
     TwoBits(Cell),
