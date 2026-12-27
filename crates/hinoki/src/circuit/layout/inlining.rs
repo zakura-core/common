@@ -2,7 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use super::{Atom, BTreeSet, Cell, CellMap, Expr, Field, Fp, Layout, PrimeField};
+use super::{Atom, BTreeSet, Cell, CellMap, Expr, Field, Fp, Gate, Layout, PrimeField};
 
 const MAX_DEGREE: usize = 6;
 const MAX_TERMS: usize = 64;
@@ -147,15 +147,72 @@ impl Expr {
     }
 }
 
+impl Gate {
+    /// The number that the shape of the gate has for `cell`, to ask the
+    /// shape's expression about, with the expression to ask. A cell that
+    /// the gate does not read gets a number that the expression lacks.
+    fn asked(&self, cell: Cell) -> (&Expr, Cell) {
+        match self.view() {
+            (expr, None) => (expr, cell),
+            (expr, Some(cells)) => {
+                let number = cells.iter().position(|&other| other == cell);
+                (expr, number.map_or(Cell::MAX, |number| number as Cell))
+            }
+        }
+    }
+
+    /// [`Expr::substituted_outcome`] of the gate.
+    fn substituted_outcome(&self, needle: Cell, replacement: Outcome) -> Outcome {
+        let (expr, needle) = self.asked(needle);
+        expr.substituted_outcome(needle, replacement)
+    }
+
+    /// [`Expr::used_in_product`] of the gate.
+    fn used_in_product(&self, cell: Cell) -> bool {
+        let (expr, cell) = self.asked(cell);
+        expr.used_in_product(cell)
+    }
+
+    /// [`Expr::substituted`] of the gate.
+    fn substituted(&self, needle: Cell, replacement: &Expr) -> Expr {
+        match self {
+            Self::Owned(expr) => expr.substituted(needle, replacement),
+            Self::Shaped(..) => self.to_expr().substituted(needle, replacement),
+        }
+    }
+
+    /// The cells that [`Expr::linear_candidates`] finds in the gate with
+    /// their weights, in the order of the expression, each with whether
+    /// the gate reads the cell once.
+    fn linear_candidates(&self) -> Vec<(Cell, Fp, bool)> {
+        let (expr, cells) = self.view();
+        let mut candidates = Vec::new();
+        expr.linear_candidates(Fp::ONE, &mut candidates);
+        (candidates.into_iter())
+            .map(|(cell, weight)| match self {
+                Self::Owned(expr) => {
+                    let mut occurrences = 0;
+                    expr.visit_cells(&mut |other| occurrences += usize::from(cell == other));
+                    (cell, weight, occurrences == 1)
+                }
+                Self::Shaped(shape, _) => {
+                    let cells = cells.expect("a shape has cells");
+                    (cells[cell as usize], weight, shape.uses[cell as usize] == 1)
+                }
+            })
+            .collect()
+    }
+}
+
 // The gates that read each cell that can be inlined, in order. A cell has
 // few readers, so a sorted vector serves better than a tree for each.
 type Users = CellMap<Vec<usize>>;
 
 /// Enter the gate at `row` as a reader of each of its cells that can be
 /// inlined. Returns whether it has one.
-fn register(users: &mut Users, row: usize, gate: &Expr, tracked: impl Fn(Cell) -> bool) -> bool {
+fn register(users: &mut Users, row: usize, gate: &Gate, tracked: impl Fn(Cell) -> bool) -> bool {
     let mut any = false;
-    gate.visit_cells(&mut |cell| {
+    gate.each_cell(&mut |cell| {
         if !tracked(cell) {
             return;
         }
@@ -171,8 +228,8 @@ fn register(users: &mut Users, row: usize, gate: &Expr, tracked: impl Fn(Cell) -
     any
 }
 
-fn unregister(users: &mut Users, row: usize, gate: &Expr) {
-    gate.visit_cells(&mut |cell| {
+fn unregister(users: &mut Users, row: usize, gate: &Gate) {
+    gate.each_cell(&mut |cell| {
         if let Some(rows) = users.get_mut(&cell)
             && let Ok(at) = rows.binary_search(&row)
         {
@@ -200,9 +257,9 @@ impl Layout {
         // such a gate defines none, so it is passed over below.
         // Which cells those are depends on the gate alone, so every gate
         // is read on all workers, and the readers are entered in order.
-        let cells = |(_, gate): &(usize, Expr)| {
+        let cells = |(_, gate): &(usize, Gate)| {
             let mut cells = Vec::new();
-            gate.visit_cells(&mut |cell| {
+            gate.each_cell(&mut |cell| {
                 if tracked(cell) {
                     cells.push(cell);
                 }
@@ -239,7 +296,7 @@ impl Layout {
         //
         // A decision is what the cell's value would be as far as its uses
         // can tell, and whether every use fits.
-        let decide = |gates: &[(usize, Expr)], users: &Users, row: usize, cell, coefficient: Fp| {
+        let decide = |gates: &[(usize, Gate)], users: &Users, row: usize, cell, coefficient: Fp| {
             // The defining equation is k*x + p = 0 with k nonzero and x
             // absent from p. Reconstruct x = -p/k in reverse removal order.
             //
@@ -270,17 +327,10 @@ impl Layout {
         };
         // The candidates of a gate in the order of the expression, each with
         // whether the gate reads the cell once.
-        let candidates_of = |gate: &Expr| {
-            let mut candidates = Vec::new();
-            gate.linear_candidates(Fp::ONE, &mut candidates);
-            candidates.retain(|&(cell, _)| tracked(cell));
-            (candidates.into_iter())
-                .map(|(cell, coefficient)| {
-                    let mut occurrences = 0;
-                    gate.visit_cells(&mut |other| occurrences += usize::from(cell == other));
-                    (cell, coefficient, occurrences == 1)
-                })
-                .collect::<Vec<_>>()
+        let candidates_of = |gate: &Gate| {
+            let mut candidates = gate.linear_candidates();
+            candidates.retain(|&(cell, ..)| tracked(cell));
+            candidates
         };
         type Decision = Option<(Outcome, bool)>;
         // With one worker a decision made ahead saves nothing, and those
@@ -354,14 +404,17 @@ impl Layout {
                 let value = Expr::scale(rest, -coefficient.invert().unwrap());
                 debug_assert_eq!(Outcome::of(&value), outcome);
                 let changes: Vec<_> = others()
-                    .map(|other| (other, self.gates[other].1.substituted(cell, &value)))
+                    .map(|other| {
+                        let next = self.gates[other].1.substituted(cell, &value);
+                        (other, Gate::Owned(next))
+                    })
                     .collect();
                 // Every cell of a gate that goes or is replaced has its
                 // readers changed, and so has every cell of what replaces it.
                 #[cfg(feature = "multicore")]
                 {
-                    let mut touch = |gate: &Expr| {
-                        gate.visit_cells(&mut |cell| {
+                    let mut touch = |gate: &Gate| {
+                        gate.each_cell(&mut |cell| {
                             if let Some(touched) = touched.get_mut(cell as usize) {
                                 *touched = true;
                             }

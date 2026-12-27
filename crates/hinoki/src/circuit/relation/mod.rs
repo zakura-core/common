@@ -26,7 +26,7 @@ use crate::{
     circuit::binary_circuit::{FormBuild, Operands},
 };
 
-use super::layout::{self, Atom, Cell, CellAddress, Expr, Layout};
+use super::layout::{self, Atom, Cell, CellAddress, Expr, Gate, Layout};
 #[cfg(test)]
 pub(crate) use split_lookup::SelectionRow;
 
@@ -1013,7 +1013,7 @@ impl FieldSide {
         // compiler does it when it comes to the gate, as it also does for a
         // gate that could not be compiled ahead.
         let ahead = crate::multicore::current_num_threads() > 1;
-        let sized = |gate: &Expr| {
+        let sized = |gate: &Gate| {
             // A rewritten gate may expose a range that was absent when the
             // slot widths were inferred. Use the packed range checks only when
             // the stored width is already small enough. Keep public checks
@@ -1042,11 +1042,12 @@ impl FieldSide {
                 Sized::Nothing
             }
         };
-        // A gate is a tree of boxes that the workers made. Only a gate that
-        // the compiler still has to compile is kept. The others are freed
-        // by the worker that has just read them: taking the trees apart one
-        // gate at a time in the loop below was two fifths of it.
-        let sized = |(_, gate): (usize, Expr)| {
+        // A gate with an expression of its own is a tree of boxes that the
+        // workers made. Only a gate that the compiler still has to compile
+        // is kept. The others are freed by the worker that has just read
+        // them: taking the trees apart one gate at a time in the loop below
+        // was two fifths of it.
+        let sized = |(_, gate): (usize, Gate)| {
             let sized = sized(&gate);
             let kept = matches!(sized, Sized::Gate(None)).then_some(gate);
             (sized, kept)
@@ -1087,7 +1088,7 @@ impl FieldSide {
                     // depends on the slots made before, is compiled here.
                     let poly = match (poly, gate) {
                         (Some(poly), _) => poly,
-                        (None, Some(gate)) => c.expression(gate)?,
+                        (None, Some(gate)) => c.expression(gate.into_expr())?,
                         // A gate was compiled ahead with the cells that have
                         // slots, and a cell does not lose its slot.
                         (None, None) => return Err("a compiled gate read a cell without a slot"),
@@ -1744,16 +1745,21 @@ impl Compiler {
     ///
     /// This reads the compiler and changes nothing, so the gates can be
     /// compiled all at once.
-    fn gate(&self, gate: &Expr) -> Option<CompiledGate> {
+    fn gate(&self, gate: &Gate) -> Option<CompiledGate> {
         let mut compiled = CompiledGate::default();
-        self.accumulate_cells(gate, Fp::ONE, &mut compiled.poly, &mut compiled.cells)?;
+        let (gate, numbered) = gate.view();
+        let (poly, cells) = (&mut compiled.poly, &mut compiled.cells);
+        self.accumulate_cells(gate, numbered, Fp::ONE, poly, cells)?;
         Some(compiled)
     }
 
     /// [`Self::accumulate`] with cells for slots, as [`Self::gate`] says.
+    /// With `numbered`, a cell of the expression is the number of one of
+    /// those cells, as in the expression of a [`layout::Shape`].
     fn accumulate_cells(
         &self,
         expression: &Expr,
+        numbered: Option<&[Cell]>,
         scale: Fp,
         poly: &mut Poly,
         cells: &mut Vec<Cell>,
@@ -1761,22 +1767,25 @@ impl Compiler {
         match expression {
             Expr::Atom(Atom::Const(constant)) => poly.constant += *constant * scale,
             Expr::Atom(Atom::Cell(cell)) => {
+                let cell = numbered.map_or(*cell, |cells| cells[*cell as usize]);
                 // A cell without a slot is zero, and reading it does nothing.
-                if self.has_slot(*cell) {
-                    cells.push(*cell);
-                    poly.linear.push((*cell, scale));
+                if self.has_slot(cell) {
+                    cells.push(cell);
+                    poly.linear.push((cell, scale));
                 }
             }
-            Expr::Neg(value) => self.accumulate_cells(value, -scale, poly, cells)?,
-            Expr::Scale(c, value) => self.accumulate_cells(value, scale * *c, poly, cells)?,
+            Expr::Neg(value) => self.accumulate_cells(value, numbered, -scale, poly, cells)?,
+            Expr::Scale(c, value) => {
+                self.accumulate_cells(value, numbered, scale * *c, poly, cells)?;
+            }
             Expr::Add(a, b) => {
-                self.accumulate_cells(a, scale, poly, cells)?;
-                self.accumulate_cells(b, scale, poly, cells)?;
+                self.accumulate_cells(a, numbered, scale, poly, cells)?;
+                self.accumulate_cells(b, numbered, scale, poly, cells)?;
             }
             Expr::Mul(a, b) => {
                 let mut factor = |expression| {
                     let mut poly = Poly::default();
-                    self.accumulate_cells(expression, Fp::ONE, &mut poly, cells)?;
+                    self.accumulate_cells(expression, numbered, Fp::ONE, &mut poly, cells)?;
                     poly.normalize();
                     Some(poly)
                 };
