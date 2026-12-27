@@ -411,7 +411,7 @@ fn restore(g: &mut Builder, rows: &mut [Bits], switches: Vec<Switch>) {
 /// and the inverse switches put every chain back where it came from.
 #[test]
 fn the_gates_route_the_chains_as_the_witness_does_and_restore_them() {
-    use proptest::{prelude::*, sample::subsequence, test_runner::TestRunner};
+    use proptest::{sample::subsequence, test_runner::TestRunner};
 
     /// Bits of a stand-in for a chain value, which is its position.
     const VALUE: usize = 8;
