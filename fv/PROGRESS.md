@@ -8,8 +8,10 @@ See the [guide](README.md) for reproduction and review.
 
 **Current boundary.** [ZeroKernel.correct](Hinoki/ZeroKernel.lean) covers the
 AVX2 x86-64 Linux routine for **zero lane weights and arbitrary slices**, with
-an external contract from libc entry through its return. For arbitrary weights the indexed load, branch,
-individual arithmetic updates and loop counters have separate proofs.
+an external contract from libc entry through its return.
+[Nonzero.correct](Hinoki/Nonzero.lean) covers the set-bit loop through the
+row test for **any nonzero weight and any contribution** under BMI1. The
+vector product that supplies the contribution remains open.
 The Hinoki proof-system release is independent of `zakurad`. The full
 nonzero path, release packaging and CI remain open. Pasta follows Hinoki.
 
@@ -134,7 +136,9 @@ the precise preconditions and trace.
 | `+0x40` | [NextRow](Hinoki/NextRow.lean) | Advance the slice pointer offset or enter the epilogue. |
 | `+0x50` | [StartRow](Hinoki/StartRow.lean) | Read an aligned slice, prepare the two vector inputs and jump over padding. |
 | `+0x9e` | [Load](Hinoki/Load.lean), [Branch](Hinoki/Branch.lean), [Iteration](Hinoki/Iteration.lean) | Select the zero or nonzero path from the actual indexed load. |
+| `+0x120` | [SelectBit](Hinoki/SelectBit.lean), [Coordinates](Hinoki/Coordinates.lean), [Nonzero](Hinoki/Nonzero.lean) | Select the lowest set bit, visit every selected entry once, then advance the working row. |
 | `+0x139` | [Accumulate](Hinoki/Accumulate.lean) | XOR two contribution limbs into a slot under a local separation premise. |
+| `+0x142` | [ClearBit](Hinoki/ClearBit.lean) | Clear exactly the selected bit, strictly decrease the mask and loop or exit. |
 | `+0x70` | [Advance](Hinoki/Advance.lean), [Row](Hinoki/Row.lean) | Update the selected weight and test for row completion. |
 | `+0x9e`, `+0x50` | [ZeroRow](Hinoki/ZeroRow.lean), [ZeroSlices](Hinoki/ZeroSlices.lean) | Induct over remaining zero weights and arbitrary slices. |
 | `+0x163` | [Epilogue](Hinoki/Epilogue.lean) | Restore registers and return. |
@@ -169,12 +173,38 @@ upstream Sail proof. Decoder coverage in the PCLMUL-only benchmark rose from
 81 to 83 of 94 instructions. Additional gaps include legacy MOVDQA, product
 and shift encodings and padding.
 
-For the full routine, establish the following facts in the linked code.
+### Nonzero coordinates and the CPU baseline
+
+[`Coordinates.correct`](Hinoki/Coordinates.lean) starts with a nonzero
+128-bit mask in R15:R11 and an arbitrary contribution in R9:R10. Its trace
+records the two read-modify-writes for each bit. The final array equals
+the original array with the contribution XORed into precisely the selected
+entries. Strict decrease of the mask proves termination.
+[`Nonzero.correct`](Hinoki/Nonzero.lean) also proves that the output
+writes preserve the separate weight array and that multiplying the current
+weight by X preserves the output. The caller must supply the actual weight
+in the mask and RSI:RDI, its index and byte offset, and the buffer layout.
+
+The [existing workflow](../.github/workflows/hinoki-field-256.yml) and
+[reference build](Inventory.md) enable PCLMULQDQ, AVX2 and VPCLMULQDQ.
+Neither explicitly requires BMI1. Without BMI1, the two TZCNT encodings
+can execute as BSF. [`SelectBit.selected_eq`](Hinoki/SelectBit.lean) proves
+that arbitrary scan results on a zero limb cannot change the chosen index.
+The machine theorem uses the TZCNT interpretation. Covering the other
+interpretation requires modeling its unspecified results and flags.
+
+A diagnostic rebuild with `,+bmi1` appended to the reference target features
+passed the native self-check. Both kernels were 372 bytes. The only kernel
+differences were offsets `0x20`, `0x21`, `0x29` and `0x2a` in the two
+RIP-relative displacements. The scan loop was identical. The checker
+rejected the alternate build because the basis initializer also changed.
+The reference flags and accepted artifact remain unchanged.
+
+### Remaining kernel obligations
 
 - Connect the nonzero exit of `Iteration.inspect` to a proof of the vector
-  product and the set-bit loop. Prove that each selected index is in range,
-  that clearing the lowest set bit terminates and that writes to the values
-  array preserve the other buffers, saved words and current weight.
+  product and the input requirements of `Nonzero.correct`. Establish
+  the scan semantics for every supported CPU.
 - Compose both paths under a shared row invariant and prove the output for
   arbitrary weights. Establish the initialized basis contents and all
   caller premises at the `reduce` boundary.

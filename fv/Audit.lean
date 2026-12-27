@@ -4,6 +4,7 @@ import BonsaiSpec.Concrete.Blake2
 import Machine.Smoke
 import Machine.IndirectTests
 import Hinoki.ZeroKernel
+import Hinoki.Nonzero
 import Hinoki.DecoderTests
 
 /-! Check the public statement independently of proof elaboration. The ABI here
@@ -46,7 +47,11 @@ run_cmd do
       ``Hinoki.Libc.compose, ``Hinoki.Copy.source,
       ``Hinoki.Setup.correct, ``Hinoki.StartRow.correct, ``Hinoki.NextRow.correct,
       ``Hinoki.ZeroSlices.row, ``Hinoki.ZeroSlices.suffix, ``Hinoki.Epilogue.correct,
-      ``Hinoki.Epilogue.Post.restore, ``Hinoki.ZeroKernel.possible, ``Hinoki.ZeroKernel.correct] do
+      ``Hinoki.Epilogue.Post.restore, ``Hinoki.ZeroKernel.possible, ``Hinoki.ZeroKernel.correct,
+      ``Hinoki.SelectBit.tzcnt, ``Hinoki.SelectBit.ctz_append, ``Hinoki.SelectBit.first, ``Hinoki.SelectBit.selected_eq,
+      ``Hinoki.SelectBit.correct, ``Hinoki.ClearBit.decreases, ``Hinoki.ClearBit.bit,
+      ``Hinoki.ClearBit.length, ``Hinoki.ClearBit.correct, ``Hinoki.Coordinates.one,
+      ``Hinoki.Coordinates.correct, ``Hinoki.Nonzero.correct] do
     let some (.thmInfo _) := (← getEnv).find? name | throwError "expected theorem {name}"
     let deps ← collectAxioms name
     let bad := deps.filter (!allowed.contains ·)

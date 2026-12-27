@@ -10,7 +10,7 @@ def address (sp : W) (i : Fin 128) := sp + BitVec.ofNat 64 (16 * i.val)
 def weight (m : Mem) (sp : W) (i : Fin 128) :=
   m.word (address sp i) 16 1 ++ m.word (address sp i) 16 0
 
-private theorem address_nat {sp : W} (fits : sp.toNat + 2048 ≤ 2^64) (i : Fin 128) :
+theorem address_nat {sp : W} (fits : sp.toNat + 2048 ≤ 2^64) (i : Fin 128) :
     (address sp i).toNat = sp.toNat + 16 * i.val := by
   rw [address, BitVec.toNat_add, BitVec.toNat_ofNat]
   omega
