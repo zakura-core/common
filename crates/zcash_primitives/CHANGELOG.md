@@ -10,6 +10,24 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.8] - 2026-12-26
+
+### Added
+
+- Build and verify experimental v7 transfers from a closed pool to Ironwood without memos.
+  Existing Ironwood notes may also fund the outputs. Indexers can read the source
+  root, nullifiers and withdrawal without enabling verification. Verification no
+  longer requires wallet features or the Orchard prover feature
+  ([#1136](https://github.com/zakura-core/common/pull/1136)).
+
+### Changed
+
+- Renamed `transaction::v7::recovery` to `transaction::v7::ironwood_joinsplit`
+  and its bundle identifier to `IRONWOOD_JOINSPLIT`. Use the features
+  `ironwood-joinsplit-verification` and `ironwood-joinsplit-transaction`.
+  Transaction bytes and digests are unchanged
+  ([#1097](https://github.com/zakura-core/common/pull/1097)).
+
 ## [8.0.0-alpha.7] - 2026-12-26
 
 ### Added
