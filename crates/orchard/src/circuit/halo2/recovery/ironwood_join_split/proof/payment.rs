@@ -397,6 +397,19 @@ mod tests {
         assert_eq!(key.key_digest(), pinned_digest(2));
     }
 
+    /// A builder copies the blocks that an earlier key's builders built in
+    /// this process. A key built after others, and after itself, is the
+    /// pinned key all the same.
+    #[test]
+    fn a_key_built_after_others_matches_the_pinned_digest() {
+        for _ in 0..2 {
+            let five = BonsaiJoinSplitKey::<5>::compile().unwrap().key;
+            assert_eq!(five.key_digest(), pinned_digest(5));
+            let two = BonsaiJoinSplitKey::<2>::compile().unwrap().key;
+            assert_eq!(two.key_digest(), pinned_digest(2));
+        }
+    }
+
     fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {
         static KEY: OnceLock<BonsaiJoinSplitKey<2>> = OnceLock::new();
         KEY.get_or_init(|| BonsaiJoinSplitKey::new().unwrap())
