@@ -10,6 +10,47 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.8] - 2026-12-26
+
+### Added
+
+- Prove and verify recovery of one or two funded Sapling or Orchard notes under a frozen
+  root. A wallet with a single funded note pairs it with a filler without value.
+  Sapling recovery rejects parent keys at the maximum derivation depth
+  ([#1136](https://github.com/zakura-core/common/pull/1136)).
+
+### Changed
+
+- Moved Ironwood JoinSplit payment types into `circuit::ironwood_joinsplit`.
+  Use `SpendingKeyJoinSplitKey` for spending-key proofs and `BonsaiJoinSplitKey`
+  for payments authorized by a Bonsai signature
+  ([#1097](https://github.com/zakura-core/common/pull/1097)).
+- Reduced the time to build a join-split Recovery key by about a sixth when
+  a second worker is free. The build peaks about 100 MB higher in memory.
+  The key is unchanged
+  ([#1099](https://github.com/zakura-core/common/pull/1099)).
+- Reduced the time to build the payment key, both key switch keys and the
+  Orchard recovery key when a second worker is free, by 5% to 27%. The keys
+  are unchanged
+  ([#1100](https://github.com/zakura-core/common/pull/1100)).
+- Changed the key digests of the Ironwood Recovery, Payment and key switch
+  circuits, and the shipped device key, to follow the new Hinoki digest
+  ([#1109](https://github.com/zakura-core/common/pull/1109)).
+- Changed the key digests of the Ironwood Recovery, Payment and key switch
+  validity circuits, which now hold each distinct block once. These keys are
+  built faster
+  ([#1111](https://github.com/zakura-core/common/pull/1111)).
+- Changed the key digests of the Ironwood Recovery, Payment and key switch
+  circuits, and the shipped device key, to follow the new Hinoki digest
+  ([#1112](https://github.com/zakura-core/common/pull/1112)).
+- Changed the key digests of the Ironwood Recovery, Payment and key switch
+  circuits, and the shipped device key, to follow the new Hinoki digest
+  ([#1115](https://github.com/zakura-core/common/pull/1115)).
+- Changed the key digests of the Ironwood Recovery, Payment and key switch
+  validity circuits, whose hash compressions are now blocks of their own.
+  These keys are built faster
+  ([#1119](https://github.com/zakura-core/common/pull/1119)).
+
 ## [8.0.0-alpha.7] - 2026-12-26
 
 ### Added
