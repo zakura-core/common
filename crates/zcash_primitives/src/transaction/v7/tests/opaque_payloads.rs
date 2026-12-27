@@ -11,6 +11,7 @@ use proptest::{
 };
 use zcash_protocol::consensus::BranchId;
 
+use super::super::ironwood_joinsplit;
 use super::opaque_payload_vectors::TEST_VECTORS;
 use super::transaction::{
     VectorParts, arb_vector_parts, shaped_tx, shielding_shape, verifying_vector, with_spent_outputs,
@@ -66,7 +67,16 @@ fn retired_actions_need_external_digests_and_fail_typed_decoding() {
         let error = Transaction::read(&bytes[..], BranchId::Nu9).unwrap_err();
         assert_eq!(error.kind(), corez::io::ErrorKind::InvalidData);
         assert_eq!(error.to_string(), "the v7 bundle is not registered");
-        assert!(Transaction::read(&bytes[..], BranchId::Nu8).is_err());
+
+        // The v7 reader takes the branch from the encoded header.
+        let (mut header, deltas, effects, auth) = envelope.into_parts();
+        header.consensus_branch_id = BranchId::Nu8.into();
+        let nu8 = Envelope::new(header, deltas, effects, auth).unwrap();
+        let mut encoded = Vec::new();
+        nu8.write(&mut encoded).unwrap();
+        let error = Transaction::read(&encoded[..], BranchId::Nu8).unwrap_err();
+        assert_eq!(error.kind(), corez::io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "the v7 bundle is not registered");
     }
 }
 
@@ -76,7 +86,7 @@ fn changing_the_variant_cannot_turn_retired_actions_into_a_valid_bundle() {
         let bytes = hex::decode(vector.tx).unwrap();
         for variant in [
             BundleVariant::V0,
-            super::super::ironwood_joinsplit::IRONWOOD_JOINSPLIT.variant,
+            ironwood_joinsplit::IRONWOOD_JOINSPLIT.variant,
         ] {
             let (header, mut deltas, mut effects, mut auth) =
                 Envelope::read(&bytes[..]).unwrap().into_parts();
@@ -95,6 +105,18 @@ fn changing_the_variant_cannot_turn_retired_actions_into_a_valid_bundle() {
             let mut encoded = Vec::new();
             altered.write(&mut encoded).unwrap();
             assert!(Transaction::read(&encoded[..], BranchId::Nu9).is_err());
+
+            if variant == ironwood_joinsplit::IRONWOOD_JOINSPLIT.variant {
+                // Isolate the relabeled actions so the parser reaches the pair layout check.
+                let (header, _, mut effects, mut auth) = altered.into_parts();
+                effects.retain(|b| b.bundle == ironwood_joinsplit::IRONWOOD_JOINSPLIT);
+                auth.retain(|b| b.bundle == ironwood_joinsplit::IRONWOOD_JOINSPLIT);
+                let standalone = Envelope::new(header, Vec::new(), effects, auth).unwrap();
+                assert!(matches!(
+                    ironwood_joinsplit::Transaction::parse(standalone),
+                    Err(ironwood_joinsplit::Error::Shape)
+                ));
+            }
         }
     }
 }
