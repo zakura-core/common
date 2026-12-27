@@ -4210,7 +4210,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "zpq-blake2-144"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/valargroup/bonsai?rev=1e1dcf7af0c890dfe251e3a9308aa39d69e89a67#1e1dcf7af0c890dfe251e3a9308aa39d69e89a67"
+source = "git+https://github.com/valargroup/bonsai?rev=67e0cb935a7ab844a8de2706bf78c88757201795#67e0cb935a7ab844a8de2706bf78c88757201795"
 dependencies = [
  "zpq-blake2-core",
 ]
@@ -4228,7 +4228,7 @@ dependencies = [
 [[package]]
 name = "zpq-blake2-core"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/valargroup/bonsai?rev=1e1dcf7af0c890dfe251e3a9308aa39d69e89a67#1e1dcf7af0c890dfe251e3a9308aa39d69e89a67"
+source = "git+https://github.com/valargroup/bonsai?rev=67e0cb935a7ab844a8de2706bf78c88757201795#67e0cb935a7ab844a8de2706bf78c88757201795"
 dependencies = [
  "blake2 0.11.0",
  "zeroize",
