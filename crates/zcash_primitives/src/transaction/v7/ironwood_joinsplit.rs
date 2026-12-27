@@ -20,6 +20,9 @@ use super::{
     MAX_V7_EXPIRY_HEIGHT, ValuePoolDelta,
 };
 
+#[cfg(feature = "closed-pool-verification")]
+pub mod closed;
+
 /// Provisional identifier, pending registration.
 pub const IRONWOOD_JOINSPLIT: BundleId = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(3));
 
@@ -232,7 +235,10 @@ impl Transaction {
     }
 
     fn records(&self) -> impl ExactSizeIterator<Item = &[u8]> {
-        self.0.effect_bundles()[0].data[33..]
+        self.0
+            .effect_bundle(BundleType::IRONWOOD)
+            .expect("validated Ironwood effect")
+            .data[33..]
             .as_chunks::<{ Pair::LEN }>()
             .0
             .iter()
@@ -247,14 +253,21 @@ impl Transaction {
 
     /// Recovery root claimed by this transaction.
     pub fn anchor(&self) -> [u8; 32] {
-        self.0.effect_bundles()[0].data[1..33]
+        self.0
+            .effect_bundle(BundleType::IRONWOOD)
+            .expect("validated Ironwood effect")
+            .data[1..33]
             .try_into()
             .expect("checked anchor")
     }
 
     /// Proof bytes to verify against the decoded statement.
     pub fn proof(&self) -> &[u8] {
-        &self.0.auth_bundles()[0].data
+        &self
+            .0
+            .auth_bundle(BundleType::IRONWOOD)
+            .expect("validated Ironwood proof")
+            .data
     }
 
     /// Identifier of the transaction effects.

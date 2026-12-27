@@ -3875,6 +3875,7 @@ dependencies = [
  "zakura-note-encryption",
  "zakura-orchard",
  "zakura-protocol",
+ "zakura-recovery-primitives",
  "zakura-redjubjub",
  "zakura-sapling-crypto",
  "zakura-transparent",
