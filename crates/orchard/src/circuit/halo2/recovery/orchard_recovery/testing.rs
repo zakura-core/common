@@ -3,18 +3,15 @@
 use alloc::string::String;
 use core::fmt;
 
-use crate::backend::ff::PrimeField;
 use crate::backend::group::GroupEncoding;
 use crate::backend::halo2_proofs::circuit::Value;
 use crate::backend::pasta_curves::pallas;
 use crate::{
     Note, NoteVersion,
     builder::testing::arb_spendable_note,
-    constants::fixed_bases::nullifier_k,
     keys::{FullViewingKey, Scope, SpendingKey},
     note::{ExtractedNoteCommitment, Nullifier},
     note_encryption::{OrchardDomain, OrchardNoteEncryption},
-    spec::{extract_p, mod_r_p},
     value::{NoteValue, ValueSum},
 };
 use hinoki::HinokiProof;
@@ -53,8 +50,7 @@ pub(super) fn revealed(note: &Note, fvk: &FullViewingKey) -> Nullifier {
     if note.value() != NoteValue::ZERO {
         return note.nullifier(fvk);
     }
-    let point = nullifier_k::generator() * mod_r_p(note.psi());
-    Nullifier::from_bytes(&extract_p(&point).to_repr()).unwrap()
+    Nullifier::from_bytes(&super::wallet::filler_reveals(note)).unwrap()
 }
 
 /// Spend two Orchard notes with the given values, one under each address scope, from a
@@ -230,9 +226,46 @@ fn wallet_refuses_notes_it_cannot_recover() {
     let (note, scope, mut path) = first;
     path.position = 1 << DEPTH;
     assert!(!prepared(sk, root, [(note, scope, path), second]));
-    // A note without value. The statement has a filler for it, and the wallet does not.
+    // A stored note without value. Only the filler that the wallet makes for a single
+    // funded note has none.
     let (sk, root, inputs) = wallet_inputs([FIXTURE_INPUTS[0], 0]);
     assert!(!prepared(sk, root, inputs));
+}
+
+#[test]
+fn wallet_recovers_a_single_funded_note() {
+    use crate::circuit::{OrchardRecoveryKey, OrchardRecoveryWitness};
+    use rand::{SeedableRng, rngs::StdRng};
+    let (sk, root, [input, _]) = wallet_inputs(FIXTURE_INPUTS);
+    let mut rng = StdRng::seed_from_u64(1);
+    let witness = OrchardRecoveryWitness::single(sk, root, input, &mut rng).unwrap();
+    let effects = witness.effects();
+    let nullifier = input.0.nullifier(&FullViewingKey::from(&sk)).to_bytes();
+    assert_eq!(effects.balance, FIXTURE_INPUTS[0] as i64);
+    assert_eq!(effects.nullifiers[0], nullifier);
+
+    let key = OrchardRecoveryKey::compile().unwrap();
+    let proof = key.prove(&witness, [7; 32]).unwrap();
+    assert!(key.verify(effects, [7; 32], &proof));
+    assert!(!key.verify(effects, [8; 32], &proof));
+    // The filler adds nothing to the withdrawal, and what it reveals is bound too.
+    let mut changed = effects;
+    changed.balance += 1;
+    assert!(!key.verify(changed, [7; 32], &proof));
+
+    // Another witness for the same note has another filler, so the two transfers do not
+    // publish the same value in its place.
+    let again = OrchardRecoveryWitness::single(sk, root, input, &mut rng).unwrap();
+    assert_eq!(again.effects().nullifiers[0], nullifier);
+    assert_ne!(again.effects().nullifiers[1], effects.nullifiers[1]);
+    assert!(!key.verify(again.effects(), [7; 32], &proof));
+
+    // The funded note is checked as each of two is.
+    let mut other = root;
+    other[0] ^= 1;
+    assert!(OrchardRecoveryWitness::single(sk, other, input, &mut rng).is_none());
+    let (sk, root, [_, empty]) = wallet_inputs([FIXTURE_INPUTS[0], 0]);
+    assert!(OrchardRecoveryWitness::single(sk, root, empty, &mut rng).is_none());
 }
 
 #[test]

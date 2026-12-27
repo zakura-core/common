@@ -312,9 +312,51 @@ fn wallet_refuses_notes_it_cannot_recover() {
     let (note, scope, mut path) = first;
     path.position = 1 << DEPTH;
     assert!(!prepared(CHILD, root, [(note, scope, path), second]));
-    // A note without value. The statement has a filler for it, and the wallet does not.
+    // A stored note without value. Only the filler that the wallet makes for a single
+    // funded note has none.
     let (root, inputs) = wallet_inputs([FIXTURE_INPUTS[0], 0]);
     assert!(!prepared(CHILD, root, inputs));
+}
+
+#[test]
+fn wallet_recovers_a_single_funded_note() {
+    use crate::circuit::{SaplingRecoveryKey, SaplingRecoveryWitness};
+    let (root, [input, _]) = wallet_inputs(FIXTURE_INPUTS);
+    let mut rng = StdRng::seed_from_u64(1);
+    let single = |root, input, rng: &mut StdRng| {
+        SaplingRecoveryWitness::single(&parent(), CHILD, root, input, rng)
+    };
+    let witness = single(root, input.clone(), &mut rng).unwrap();
+    let effects = witness.effects();
+    let both = SaplingRecoveryWitness::new(&parent(), CHILD, root, wallet_inputs(FIXTURE_INPUTS).1);
+    let nullifier = both.unwrap().effects().nullifiers[0];
+    assert_eq!(effects.balance, FIXTURE_INPUTS[0] as i64);
+    assert_eq!(effects.nullifiers[0], nullifier);
+
+    let key = SaplingRecoveryKey::compile().unwrap();
+    let proof = key.prove(&witness, [7; 32]).unwrap();
+    assert!(key.verify(effects, [7; 32], &proof));
+    assert!(!key.verify(effects, [8; 32], &proof));
+    // The filler adds nothing to the withdrawal, and what it reveals is bound too.
+    let mut changed = effects;
+    changed.balance += 1;
+    assert!(!key.verify(changed, [7; 32], &proof));
+    changed = effects;
+    changed.nullifiers[1][0] ^= 1;
+    assert!(!key.verify(changed, [7; 32], &proof));
+
+    // Another witness for the same note has another filler, so the two transfers do not
+    // publish the same value in its place.
+    let again = single(root, input.clone(), &mut rng).unwrap();
+    assert_eq!(again.effects().nullifiers[0], nullifier);
+    assert_ne!(again.effects().nullifiers[1], effects.nullifiers[1]);
+
+    // The funded note is checked as each of two is.
+    let mut other = root;
+    other[0] ^= 1;
+    assert!(single(other, input, &mut rng).is_none());
+    let (root, [_, empty]) = wallet_inputs([FIXTURE_INPUTS[0], 0]);
+    assert!(single(root, empty, &mut rng).is_none());
 }
 
 #[test]

@@ -48,14 +48,19 @@ impl ClosedPoolStatement {
     pub(super) fn valid(&self) -> bool {
         self.balance > 0 && self.nullifiers[0] != self.nullifiers[1]
     }
+    /// The effects of a statement whose funded inputs have the given values. An input
+    /// that is not listed is a filler without value. `None` if a funded input has no
+    /// value, if the total does not fit a balance, or if the nullifiers are equal.
     #[cfg(feature = "closed-pool-recovery")]
-    pub(super) fn new(root: [u8; 32], nullifiers: [[u8; 32]; 2], values: [u64; 2]) -> Option<Self> {
-        let [a, b] = values;
+    pub(super) fn new(root: [u8; 32], nullifiers: [[u8; 32]; 2], funded: &[u64]) -> Option<Self> {
+        let total = funded
+            .iter()
+            .try_fold(0u64, |total, value| total.checked_add(*value))?;
         let statement = Self {
             root,
             nullifiers,
-            balance: a.checked_add(b)?.try_into().ok()?,
+            balance: total.try_into().ok()?,
         };
-        (a != 0 && b != 0 && statement.valid()).then_some(statement)
+        (funded.iter().all(|value| *value != 0) && statement.valid()).then_some(statement)
     }
 }
