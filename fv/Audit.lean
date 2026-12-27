@@ -6,6 +6,8 @@ import Machine.IndirectTests
 import Hinoki.ZeroKernel
 import Hinoki.Nonzero
 import Hinoki.ScanTests
+import Hinoki.Slices
+import Spec.ProductByX
 import Hinoki.DecoderTests
 
 /-! Check the public statement independently of proof elaboration. The ABI here
@@ -71,7 +73,14 @@ run_cmd do
       ``Hinoki.SelectBit.tzcnt, ``Hinoki.SelectBit.ctz_append, ``Hinoki.SelectBit.first, ``Hinoki.SelectBit.selected_eq,
       ``Hinoki.SelectBit.correct, ``Hinoki.ClearBit.decreases, ``Hinoki.ClearBit.bit,
       ``Hinoki.ClearBit.length, ``Hinoki.ClearBit.correct, ``Hinoki.Coordinates.one,
-      ``Hinoki.Coordinates.correct, ``Hinoki.Nonzero.correct] do
+      ``Hinoki.Coordinates.correct, ``Hinoki.Nonzero.correct,
+      ``Spec.F128.degree, ``Spec.F128.vectors, ``Spec.F128.mul_two, ``Hinoki.Carryless.polynomial_eq,
+      ``Hinoki.Carryless.low, ``Hinoki.Carryless.high, ``Hinoki.Carryless.crossLow, ``Hinoki.Carryless.crossHigh,
+      ``Hinoki.ProductStart.correct, ``Hinoki.ProductMiddle.correct, ``Hinoki.ProductEnd.correct,
+      ``Hinoki.Product.correct, ``Hinoki.ProductExit.correct, ``Hinoki.FromProduct.correct,
+      ``Hinoki.Contribution.correct, ``Hinoki.InspectScan.inspect, ``Hinoki.InspectScan.zero,
+      ``Hinoki.Lane.correct, ``Hinoki.Visit.correct, ``Hinoki.Slices.correct, ``Hinoki.Entry.correct,
+      ``Hinoki.OuterScan.setup, ``Hinoki.OuterScan.start, ``Hinoki.OuterScan.next, ``Hinoki.OuterScan.exit] do
     let some (.thmInfo _) := (← getEnv).find? name | throwError "expected theorem {name}"
     let deps ← collectAxioms name
     let bad := deps.filter (!allowed.contains ·)
