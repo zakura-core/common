@@ -6,7 +6,7 @@ import Machine.IndirectTests
 import Hinoki.ZeroKernel
 import Hinoki.Nonzero
 import Hinoki.ScanTests
-import Hinoki.Slices
+import Hinoki.AccumulateShifted
 import Spec.ProductByX
 import Hinoki.DecoderTests
 
@@ -32,6 +32,17 @@ example (s : State) (base target : W) (scratch : Nat)
         ∃ t, Indirect.run 312332 u' w =
           some (t, ZeroKernel.afterEvents base s w) ∧ ZeroKernel.Result scratch s t :=
   ZeroKernel.correct h u
+
+/- Arbitrary weights, slices, initial output and table contents. -/
+example (bmi1 : Bool) (s : State) (base target : W) (scratch : Nat)
+    (h : AccumulateShifted.Valid base target scratch s) (u : Choices) :
+    ∃ v c, Scan.run bmi1 11 u s = some (c, Entry.beforeEvents base target s) ∧
+      Prologue.Post s v base ∧ Call.Post base target v c ∧ Libc.Args target scratch c ∧
+      (∃ w, Libc.Post scratch c w) ∧
+      ∀ w, Libc.Post scratch c w → ∀ u' : Choices,
+        ∃ t, Scan.run bmi1 (5 + (AccumulateShifted.body base s).length + 7) u' w =
+          some (t, AccumulateShifted.afterEvents base s w) ∧ AccumulateShifted.Result base scratch s t :=
+  AccumulateShifted.correct bmi1 h u
 
 /- Keep both CPU interpretations in the audited interface. The event list
 and postcondition are independent of the CPU mode and undefined choices. -/
@@ -80,6 +91,7 @@ run_cmd do
       ``Hinoki.Product.correct, ``Hinoki.ProductExit.correct, ``Hinoki.FromProduct.correct,
       ``Hinoki.Contribution.correct, ``Hinoki.InspectScan.inspect, ``Hinoki.InspectScan.zero,
       ``Hinoki.Lane.correct, ``Hinoki.Visit.correct, ``Hinoki.Slices.correct, ``Hinoki.Entry.correct,
+      ``Hinoki.AccumulateShifted.correct, ``Hinoki.AccumulateShifted.possible,
       ``Hinoki.OuterScan.setup, ``Hinoki.OuterScan.start, ``Hinoki.OuterScan.next, ``Hinoki.OuterScan.exit] do
     let some (.thmInfo _) := (← getEnv).find? name | throwError "expected theorem {name}"
     let deps ← collectAxioms name

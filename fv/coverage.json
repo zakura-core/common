@@ -1,5 +1,5 @@
 {
-  "level": "inlined leaf with an additional byte and linkage check on the AVX2 Hinoki executable",
+  "level": "callable kernel on the AVX2 Hinoki executable and inlined leaf on diagnostic builds",
   "theorem": "Hinoki.mulByX_correct",
   "source": "crates/hinoki/src/binary_field.rs (F128::mul_by_x)",
   "caller": "crates/hinoki/src/pcs/ring_switch/trace_packing.rs (accumulate_shifted)",
@@ -31,10 +31,17 @@
       "symbol_va": "0x12eb00",
       "leaf_file_offset": "0x12db73",
       "kernel_guard": {
-        "scope": "The zero-weight theorem covers two machine runs separated by a libc contract. The nonzero segment checks both BMI1 modes with a supplied contribution. The full nonzero path, runtime basis initialization and libc execution remain open.",
+        "scope": "All input weights and slices under AccumulateShifted.Valid, with or without BMI1. The result uses the table in memory on entry. The caller, runtime basis initialization, loader resolution and libc behavior remain external.",
         "layout": "90/91 instruction boundaries have modeled semantics. The jump at +0x62 skips the 12 padding bytes at +0x64.",
         "sha256": "8d935d412267a724fba050543d6445951a5006437cac612112c7a141c0b53dd9",
+        "theorem": "Hinoki.AccumulateShifted.correct",
+        "specification": "Spec.TracePacking.accumulate",
         "segment_proofs": {
+          "Hinoki.Entry.correct": "From entry through the indirect call, derive the memcpy arguments and relate every allowed libc return to the copied row",
+          "Hinoki.Slices.correct": "All 128 slices from +0x50 to +0x163 for arbitrary input arrays",
+          "Hinoki.Visit.correct": "All 128 weights in one slice, with updated weights and values for the next slice",
+          "Hinoki.Lane.correct": "Compose both branches, including the vector product and set-bit loop when needed",
+          "Hinoki.Product.correct": "Compute the product of the indexed dual element and the current slice according to Spec.F128.mul",
           "Hinoki.ZeroKernel.correct": "All 128 weights zero, arbitrary slices. Under the loader premise, 11 steps reach libc. Under Hinoki.Libc.Post, 312332 steps from +0x24 return to the caller.",
           "Hinoki.Call.correct": "At +0x1e, dispatch to the resolved target uses two memory accesses. It reads the 8-byte GOT slot and pushes kernel + 0x24 onto the stack.",
           "Hinoki.Prologue.correct": "Entry through call setup at +0x1e",
@@ -51,6 +58,7 @@
         },
         "basis": {
           "lea_offset": 38,
+          "offset": "0x1fda00",
           "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing5BASIS",
           "size": 2080,
           "sha256": "42b29d012d73abc3008153b3d0334f38ad2cd57f32dcbf354db38cf2f7de9925",

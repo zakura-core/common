@@ -6,14 +6,14 @@ and build configurations. [coverage.json](coverage.json) records the
 artifacts and the ranges tied to the machine proofs.
 See the [guide](README.md) for reproduction and review.
 
-**Current boundary.** [ZeroKernel.correct](Hinoki/ZeroKernel.lean) covers the
-AVX2 x86-64 Linux routine for **zero lane weights and arbitrary slices**, with
-an external contract from libc entry through its return.
-[Nonzero.correct](Hinoki/Nonzero.lean) covers the set-bit loop through the
-row test for **any nonzero weight and any contribution**, with or without
-BMI1. The vector product that supplies the contribution remains open.
-The Hinoki proof-system release is independent of `zakurad`. The full
-nonzero path, release packaging and CI remain open. Pasta follows Hinoki.
+**Current boundary.** [AccumulateShifted.correct](Hinoki/AccumulateShifted.lean)
+covers the linked AVX2 x86-64 Linux routine from entry through return for
+**arbitrary weights, slices, initial output and table contents**, with or
+without BMI1. It assumes the loader resolves the copy target and libc
+satisfies its contract. The result uses the table found in memory at entry.
+Establishing that the caller supplies the intended dual basis remains open.
+The Hinoki proof-system release is independent of `zakurad`. Packaging and
+release CI remain open. Pasta follows Hinoki.
 
 | Milestone | Evidence and remaining work |
 | --- | --- |
@@ -45,7 +45,7 @@ manifest contain this leaf at the same offset relative to the function.
 
 | Artifact | CPU features in addition to the target defaults | Function bytes | Weight update VA | Binding |
 | --- | --- | ---: | --- | --- |
-| `hinoki-self-check` | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x12eb73` | Segments and surrounding function |
+| `hinoki-self-check` | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x12eb73` | Callable kernel under its entry and libc contracts |
 | `hinoki-self-check` | PCLMULQDQ | 388 | `0x24a1d3` | Weight update |
 | `bonsai_blake2b` benchmark | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x193283` | Weight update |
 | `bonsai_blake2b` benchmark | PCLMULQDQ | 388 | `0x1a19a3` | Weight update |
@@ -95,27 +95,32 @@ is about the machine instructions of `accumulate_shifted` in this executable.
 
 ### What the outer theorem establishes
 
-Read [`ZeroKernel.Entry`, `correct` and `Result`](Hinoki/ZeroKernel.lean) together.
-The entry requires a mapped kernel, a valid stack layout, input and output
-buffers apart from the stack, aligned slices and 128 zero weights. The
-output and all memory outside the declared stack footprint are unchanged on
-return. The instruction pointer goes to the caller's saved address, RSP
-advances past that word and the modeled callee-saved registers are restored.
-`ZeroKernel.possible` supplies a concrete entry state to rule out contradictory
-premises. Its example scratch size is not a bound on libc.
+Read [`AccumulateShifted.Valid`, `correct` and `Result`](Hinoki/AccumulateShifted.lean)
+together with [`Entry.Valid`](Hinoki/Entry.lean). They require mapped code,
+a resolved copy target, stack space, aligned slices and basis, and a
+writable output separate from the inputs, code, GOT slot, return word
+and stack workspace. `AccumulateShifted.possible` gives an example with
+first weight, slice and table element all equal to one. Its 4096 bytes of
+scratch illustrate consistency and impose no upper bound on actual libc use.
 
-The proof consists of two exact runs.
-
-* The first 11 instructions save five registers, allocate the local row,
-  set up a 2048-byte copy and call the target in the GOT. The last
-  instruction has two events. The loader must resolve the slot to the
-  intended implementation. [`Libc.Args`](Hinoki/Libc.lean) describes the
-  argument, buffer, stack and alignment facts established at its entry.
-* For every state satisfying [`Libc.Post`](Hinoki/Libc.lean), the next
-  312,332 instructions complete the setup, process 128 slices and return.
-  Each slice takes five entry instructions, 128 iterations of 19 instructions
-  and three counter instructions. The trace includes the stack stores even
-  when they only write zeros. `Libc.possible` constructs a consistent post-state.
+* The first 11 instructions save five registers, allocate a local row,
+  prepare a 2048-byte copy and call the target in the GOT. CALL produces
+  two events. [`Entry.correct`](Hinoki/Entry.lean) establishes
+  [`Libc.Args`](Hinoki/Libc.lean) and exhibits a consistent return state.
+* For every return satisfying [`Libc.Post`](Hinoki/Libc.lean), five setup
+  instructions lead into [`Slices.correct`](Hinoki/Slices.lean). It accounts
+  for 128 slices of 128 lanes, including each conditional contribution.
+  Seven more instructions restore saved registers and return. The exact
+  instruction count after the copy is `5 + (body base s).length + 7`.
+  The body trace depends on the weights.
+* The returned output equals [`Spec.TracePacking.accumulate`](Spec/TracePacking.lean)
+  applied to the four entry arrays. Memory outside the output and stack
+  footprint is preserved. The caller's saved address becomes the instruction
+  pointer, RSP advances past that word and the modeled callee-saved registers
+  are restored.
+* [`ZeroKernel.correct`](Hinoki/ZeroKernel.lean) gives a simpler independent
+  check for zero weights. It needs fewer separation premises, proves that
+  every output byte is unchanged and counts 312,332 steps after the copy.
 
 [Decision 0001](decisions/0001-hinoki-indirect-call.md) records the choice
 to model the indirect call and the two alternatives. The [extension](Machine/Indirect.lean)
@@ -136,10 +141,13 @@ the precise preconditions and trace.
 | `+0x40` | [NextRow](Hinoki/NextRow.lean) | Advance the slice pointer offset or enter the epilogue. |
 | `+0x50` | [StartRow](Hinoki/StartRow.lean) | Read an aligned slice, prepare the two vector inputs and jump over padding. |
 | `+0x9e` | [Load](Hinoki/Load.lean), [Branch](Hinoki/Branch.lean), [Iteration](Hinoki/Iteration.lean) | Select the zero or nonzero path from the actual indexed load. |
+| `+0xb6` | [Product](Hinoki/Product.lean), [Carryless](Hinoki/Carryless.lean) | Relate the compiled vector instructions to [schoolbook multiplication and reduction](Spec/Product.lean). |
+| `+0x107` | [ProductExit](Hinoki/ProductExit.lean), [Contribution](Hinoki/Contribution.lean) | Pass the computed product and loaded weight to the coordinate loop. |
 | `+0x120` | [SelectBit](Hinoki/SelectBit.lean), [Coordinates](Hinoki/Coordinates.lean), [Nonzero](Hinoki/Nonzero.lean) | Select the lowest set bit, visit every selected entry once, then advance the working row. |
 | `+0x139` | [Accumulate](Hinoki/Accumulate.lean) | XOR two contribution limbs into a slot under a local separation premise. |
 | `+0x142` | [ClearBit](Hinoki/ClearBit.lean) | Clear exactly the selected bit, strictly decrease the mask and loop or exit. |
 | `+0x70` | [Advance](Hinoki/Advance.lean), [Row](Hinoki/Row.lean) | Update the selected weight and test for row completion. |
+| `+0x9e`, `+0x50` | [Lane](Hinoki/Lane.lean), [Visit](Hinoki/Visit.lean), [Slices](Hinoki/Slices.lean) | Compose both branches and carry the updated arrays through both loops. |
 | `+0x9e`, `+0x50` | [ZeroRow](Hinoki/ZeroRow.lean), [ZeroSlices](Hinoki/ZeroSlices.lean) | Induct over remaining zero weights and arbitrary slices. |
 | `+0x163` | [Epilogue](Hinoki/Epilogue.lean) | Restore registers and return. |
 
@@ -162,9 +170,9 @@ The remaining one is padding skipped by the jump at `+0x62`.
 | Offsets | Form | Obligation |
 | --- | --- | --- |
 | 1e | Indirect call through the `memcpy` slot | Check loader resolution, libc behavior and stack budget for deployment. |
-| 64 | Padding NOP | StartRow proves the jump at 62 skips this padding. Keep it unreachable in the full proof. |
-| bc, c2, d3, d9, f4 | VEX carry-less products | Check lane selection and prove that the five products and surrounding XORs implement field multiplication and reduction. |
-| fa | VPSLLDQ by 8 | Relate the byte shift to the two limbs of the product. |
+| 64 | Padding NOP | StartRow proves the jump at 62 skips this padding. |
+| bc, c2, d3, d9, f4 | VEX carry-less products | Product.correct checks the three products and two reduction folds against Spec.F128.mul. |
+| fa | VPSLLDQ by 8 | ProductEnd.correct accounts for the byte shift in the final reduction. |
 | 120, 125 | 64-bit TZCNT or BSF | [Decision 0002](decisions/0002-hinoki-bit-scan.md) covers both interpretations. Review the local BSF semantics and the nonzero premise. |
 
 [Decoder tests](Hinoki/DecoderTests.lean) exercise the product, shift and
@@ -203,13 +211,33 @@ RIP-relative displacements. The scan loop was identical. The checker
 rejected the alternate build because the basis initializer also changed.
 The reference flags and accepted artifact remain unchanged.
 
+### Reproduce the native comparisons
+
+Run this from the workspace root on a compatible host.
+
+```sh
+RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' \
+  cargo test --locked --release -p zakura-hinoki --features experimental-field \
+  --target x86_64-unknown-linux-gnu --lib trace_packing::tests
+```
+
+Both tests passed. `shifted_row_matches_direct_polynomial_products`
+compares the rolling weights with direct polynomial products on a test
+input. `trace_dual_extracts_each_coordinate` checks all 128 × 128 basis
+pairings using the Rust trace mask. These checks run in the test binary.
+They leave the link between the constructor and the kernel entry state
+in the release executable open.
+
 ### Remaining kernel obligations
 
-- Connect the nonzero exit of `Iteration.inspect` to a proof of the vector
-  product and the input requirements of `Nonzero.correct`.
-- Compose both paths under a shared row invariant and prove the output for
-  arbitrary weights. Establish the initialized basis contents and all
-  caller premises at the `reduce` boundary.
+- Establish caller premises at `reduce`, particularly the contents of the
+  first 2048 bytes at `BASIS`. The ELF check relates its address to
+  `AccumulateShifted.basis` for every load base. Before initialization,
+  the linked 2080-byte object contains a relocated function pointer.
+  [`TraceBasis::new`](../crates/hinoki/src/pcs/ring_switch/trace_packing.rs)
+  computes traces and inverts a 128-row matrix at runtime. Checking the
+  file and initializer digest leaves the resulting array unproved.
+  [Decision 0003](decisions/0003-hinoki-basis.md) compares the three options.
 - Justify the external call and trace assumptions for the release. Check the
   packaged executable through stripping and distribution. Before submitting
   the PR, add CI jobs on machines supporting each selected backend.

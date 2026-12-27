@@ -72,7 +72,7 @@ lake build
                 |                                           |
         linked Linux executable                  theorem about exact bytes
                 |                                           |
-      readelf + check_elf.py                        Hinoki.image.bytes
+      readelf + check_elf.py                   leaf and kernel byte lists
                 |                                           |
             bytes found   -------- Lean checks = --------   bytes proved
 ```
@@ -94,7 +94,10 @@ lake build
 4. For the weight update, the checker extracts the covered bytes and compares
    their digest with the manifest. It gives Lean the bytes themselves as a
    list of numbers. Lean proves that the list equals the one used by the
-   theorem. The statement printed by `#check` tells you which theorem to read.
+   theorem. For the AVX2 executable, Lean also compares all 372 bytes of
+   the enclosing function and checks the offsets of the copy target slot
+   and the basis table. The statement printed by `#check` tells you which
+   theorem to read.
 5. The script tests the checker itself. It flips a bit in a temporary copy
    of the code and requires that copy to fail for a covered-byte mismatch.
    For the AVX2 self-check it also tries changing the caller, data and
@@ -344,9 +347,69 @@ explains why the external assumption starts at libc entry.
 
 Finally, read `Result`. The output guarantee is a statement about bytes
 at addresses in the caller's buffer. The frame covers other memory too.
-Try changing one weight to `1` in your mental example. Now the loop adds a
-field product to the first output entry. The zero-input premise fails, so
-you need a separate argument for that path.
+
+### Try a weight that changes the output
+
+Let the first weight be `0b101` and all others be zero. During the first
+slice, bits 0 and 2 select two output positions. Each gets the same field
+product added to its old value. During the second slice the weight is
+`0b1010`, so this time positions 1 and 3 receive a new product.
+
+| Slice | Weight on entry | Product | Positions updated | Weight for next slice |
+| --- | --- | --- | --- | --- |
+| 0 | 5 | `dual[0] * slices[0]` | 0 and 2 | 10 |
+| 1 | 10 | `dual[0] * slices[1]` | 1 and 3 | 20 |
+
+This is the whole rule in [`Spec.TracePacking`](Spec/TracePacking.lean).
+`update` acts on one weight, `visit` processes the 128 weights in order
+and `slices` repeats that process for all 128 slices. Each step takes the
+**previous step's** values and weights. Only the values are returned.
+The [multiplication spec](Spec/Product.lean) splits the two polynomials
+into halves, multiplies all four pairs and reduces the result. The
+[machine proof](Hinoki/Product.lean) shows how the compiled code gets
+the same answer using three products for expansion and two for reduction.
+
+Now look at the outer contract for arbitrary weights.
+
+```sh
+lake env lean --stdin <<'LEAN'
+import Audit
+#print Hinoki.Entry.Valid
+#print Hinoki.AccumulateShifted.Valid
+#check Hinoki.AccumulateShifted.possible
+#check Hinoki.AccumulateShifted.correct
+#print Hinoki.AccumulateShifted.Result
+#print Spec.TracePacking.accumulate
+LEAN
+```
+
+Read [`AccumulateShifted.correct`](Hinoki/AccumulateShifted.lean) with
+the same two runs in mind. `Scan.run` adds a choice of CPU mode to the
+interpreter. The second run has five setup steps, the length of the
+[loop trace](Hinoki/Slices.lean) and seven steps to return. A weight
+with two set bits requires two visits to the coordinate loop. That is
+why the step count depends on the input. The trace describes accesses
+even when a product happens to be zero.
+
+To review `Result.output`, read `view mem p` as 128 consecutive little-endian
+field elements starting at address `p`. Look up the four arrays on the
+right-hand side in the **entry** state, before any memory changes.
+
+| Rust input | Location in this executable |
+| --- | --- |
+| `values` | RDI, register 7. The same buffer holds the returned result. |
+| `lane_weights` | RSI, register 6. The copy on the stack changes during the loop. |
+| `dual` | The address of `BASIS`, at function start plus `0x1fda00`. |
+| `slices` | RDX, register 2. |
+
+Why does a four-argument Rust function have only three input pointers in
+registers? This build uses a direct reference to the global table. In
+[the source](../crates/hinoki/src/pcs/ring_switch/trace_packing.rs),
+`BASIS` is a `LazyLock`. The file contains the information needed to start
+initialization. The running program fills the table on first use. The
+theorem tells us what the function computes with **whatever table is in
+memory**. To conclude that the intended dual basis was used, a reviewer
+also needs evidence that initialization completed with the right values.
 
 ### How the CPU interprets a bit scan
 
@@ -406,14 +469,16 @@ Lean checks that the contracts of the lemmas it uses fit together. You can
 therefore concentrate on what that theorem promises and how it applies to
 the program.
 
-1. **Math.** Does [the spec](Spec/F128.lean) encode the right operation,
-   bit order and reduction polynomial? Try the boundary inputs above.
+1. **Math.** Do [the field encoding](Spec/F128.lean), [product](Spec/Product.lean)
+   and [loop spec](Spec/TracePacking.lean) capture the intended operation?
+   Check the bit order, reduction polynomial and which mask selects each output.
 2. **Inputs.** Can real callers satisfy every precondition? An impossible
    premise makes any conclusion vacuously true. Identify which facts still
    depend on a caller, the loader or the operating system.
-3. **Outputs.** Read the definitions behind `Post`, `trace` and `preserved`.
-   Do they guarantee the range, memory accesses and exit state the next
-   operation needs?
+3. **Outputs.** For the kernel, read `Result`, `Entry.beforeEvents` and
+   `afterEvents`. For a leaf, read `Post`, `trace` and `preserved`. Follow
+   their definitions. Do they guarantee the memory accesses, value ranges
+   and exit state the next operation needs?
 4. **Binding.** Did [the parser](scripts/check_elf.py) select the right
    executable, symbol and offsets? Lean checks the extracted bytes. We
    trust Python and GNU readelf to locate them and the loader to map them.

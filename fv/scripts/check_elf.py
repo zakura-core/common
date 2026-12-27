@@ -30,6 +30,7 @@ class KernelBinding(NamedTuple):
     call_offset: int
     disp32: int
     slot_offset: int
+    basis_offset: int
 
 
 def prove_match(leaf, manifest, kernel):
@@ -54,11 +55,13 @@ example (base : Isa.W) :
     base + {kernel.slot_offset} = base + {kernel.call_offset + 6} +
       (BitVec.ofNat 32 {kernel.disp32}).signExtend 64 :=
   ⟨rfl, by rw [BitVec.add_assoc]; rfl⟩
+example (base : Isa.W) :
+    Hinoki.AccumulateShifted.basis base = base + {kernel.basis_offset} := rfl
 #check Hinoki.Call.correct
 #check Hinoki.Libc.Post
 #check Hinoki.ZeroKernel.correct
-#check Hinoki.Nonzero.correct true
-#check Hinoki.Nonzero.correct false
+#check Hinoki.AccumulateShifted.correct true
+#check Hinoki.AccumulateShifted.correct false
 """
     subprocess.run(["lake", "env", "lean", "--stdin"], input=source,
                    cwd=FV, text=True, check=True)
@@ -174,6 +177,8 @@ def relative(code, base, offset, opcode):
 
 
 def guard_kernel(elf, spec, va, offset, code, fixtures):
+    require(spec["theorem"] == "Hinoki.AccumulateShifted.correct" and
+            spec["specification"] == "Spec.TracePacking.accumulate", "unexpected kernel proof")
     require(not elf.overlapping(va, len(code)), "relocation overlaps kernel")
     # BASIS is a LazyLock. The file contains its *initial* state, including
     # one relative relocation to TraceBasis::new, not a table of dual weights.
@@ -181,6 +186,7 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
     ptr, pos, initial = elf.region(basis, "OBJECT")
     lea = basis["lea_offset"]
     require(relative(code, va, lea, b"\x48\x8d\x0d") == ptr, "BASIS address differs")
+    require(ptr - va == int(basis["offset"], 16), "BASIS symbol offset differs")
     require(ptr % 16 == 0 and hashlib.sha256(initial).hexdigest() == basis["sha256"],
             "BASIS initial data differs")
     init = basis["initializer"]
@@ -224,7 +230,7 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
             (elf.data.index(record) + 16, "memcpy GOT binding differs"),
             (base + site + 1, "reduce call target differs"),
         ])
-    return KernelBinding(code, call, int.from_bytes(code[call + 2:call + 6], "little"), got - va)
+    return KernelBinding(code, call, int.from_bytes(code[call + 2:call + 6], "little"), got - va, ptr - va)
 
 
 def check(path, manifest, require_kernel=False, fixtures=None):
@@ -279,8 +285,10 @@ def main():
         if kernel:
             print(f"Matched {len(kernel.code)} bytes to Hinoki.Kernel.image.bytes and checked BASIS, "
                   f"reduce and memcpy linkage. Hinoki.Call.slot is at kernel + {kernel.slot_offset:#x}.")
-            print("The return proof assumes zero weights, loader resolution and Hinoki.Libc.Post.")
-            print("The nonzero loop proof covers TZCNT and BSF with a supplied contribution.")
+            print(f"Hinoki.AccumulateShifted.correct covers arbitrary weights and slices with "
+                  f"TZCNT or BSF, using the table at kernel + {kernel.basis_offset:#x}.")
+            print("Assumes a valid entry, loader resolution and Hinoki.Libc.Post. "
+                  "The initialized table contents remain a caller obligation.")
         else:
             print("Leaf only. The surrounding kernel and linkage were not checked.")
         for at, reason in fixtures or ():
