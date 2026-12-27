@@ -104,6 +104,7 @@ impl AddressBlock {
 }
 
 /// The class of every bit of a witness, as runs of one class.
+#[cfg(feature = "std")]
 struct ClassRuns {
     // Where each run starts, the first at zero, and then the number of bits.
     starts: Vec<usize>,
@@ -113,6 +114,7 @@ struct ClassRuns {
     before: Vec<[usize; REGIONS]>,
 }
 
+#[cfg(feature = "std")]
 impl ClassRuns {
     /// The classes of `bits` bits: arithmetic below `offset` and binary-only
     /// from it, then a word addition wherever `word` says, then a bound
@@ -257,6 +259,7 @@ impl BinaryAddresses {
 
     /// The map of `len` slots, given for each 64 of them, in the order they
     /// are packed in, which are word additions.
+    #[cfg(any(feature = "std", test))]
     fn from_word_additions(
         word_additions: Vec<u64>,
         len: usize,
