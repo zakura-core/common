@@ -461,6 +461,18 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         })
     }
 
+    fn digest_recovery(
+        &self,
+        bundles: v7::RecoveryBundles<'_>,
+    ) -> (
+        Self::SaplingDigest,
+        Self::OrchardDigest,
+        Self::IronwoodDigest,
+    ) {
+        let hash = v7::bundle_digests::recovery_effects_hash;
+        (None, None, Some(hash(bundles.joinsplit().effects())))
+    }
+
     fn digest_v7(
         &self,
         value_pool_deltas: &[v7::ValuePoolDelta],
@@ -864,6 +876,18 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
                 .expect("Ironwood bundle flags must be representable")
                 .0
         })
+    }
+
+    fn digest_recovery(
+        &self,
+        bundles: v7::RecoveryBundles<'_>,
+    ) -> (
+        Self::SaplingDigest,
+        Self::OrchardDigest,
+        Self::IronwoodDigest,
+    ) {
+        let hash = v7::bundle_digests::recovery_auth_hash;
+        (None, None, Some(hash(bundles.joinsplit().proof())))
     }
 
     fn digest_v7(

@@ -2661,7 +2661,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 sprout_bundle: None,
                 sapling_bundle,
                 orchard_bundle,
-                ironwood_bundle,
+                ironwood_bundle: ironwood_bundle
+                    .map(crate::transaction::v7::IronwoodBundle::Standard),
                 v7: None,
                 pq: None,
             },
@@ -2759,8 +2760,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 .map(|hash| *hash.as_ref())
         });
         let sapling_sighashes = unauthed_tx
-            .sapling_bundle
-            .as_ref()
+            .sapling_bundle()
             .map(|_| match prepared.as_ref() {
                 Some(prepared) => prepared
                     .shielded_sighashes(v7::ShieldedBundleType::Sapling)?
@@ -2770,8 +2770,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()
             .map_err(Error::Sighash)?;
         let orchard_sighashes = unauthed_tx
-            .orchard_bundle
-            .as_ref()
+            .orchard_bundle()
             .map(|_| {
                 orchard_digests(prepared.as_ref(), orchard::ValuePool::Orchard, || {
                     *legacy_shielded
@@ -2780,8 +2779,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()
             .map_err(Error::Sighash)?;
         let ironwood_sighashes = unauthed_tx
-            .ironwood_bundle
-            .as_ref()
+            .ironwood_bundle()
             .map(|_| {
                 orchard_digests(prepared.as_ref(), orchard::ValuePool::Ironwood, || {
                     *legacy_shielded
@@ -2809,8 +2807,12 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // once from the branch rather than from a bundle. Only obtain the key when
         // an Orchard or Ironwood bundle is actually present.
         let orchard_circuit_version = {
-            let build_proving_key =
-                unauthed_tx.orchard_bundle.is_some() || unauthed_tx.ironwood_bundle.is_some();
+            let build_proving_key = unauthed_tx.orchard_bundle.as_ref().is_some()
+                || unauthed_tx
+                    .ironwood_bundle
+                    .as_ref()
+                    .and_then(crate::transaction::v7::IronwoodBundle::standard)
+                    .is_some();
             build_proving_key.then(|| {
                 bundle_version_for_branch(unauthed_tx.branch.rules(), orchard::ValuePool::Orchard)
                     .expect("an Orchard or Ironwood bundle implies an NU5+ consensus branch")
@@ -2854,6 +2856,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
         let ironwood_bundle = unauthed_tx
             .ironwood_bundle
+            .and_then(crate::transaction::v7::IronwoodBundle::into_standard)
             .zip(ironwood_sighashes)
             .map(|(b, sighashes)| {
                 b.create_proof(
@@ -2882,7 +2885,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             sprout_bundle: unauthed_tx.sprout_bundle,
             sapling_bundle,
             orchard_bundle,
-            ironwood_bundle,
+            ironwood_bundle: ironwood_bundle.map(crate::transaction::v7::IronwoodBundle::Standard),
             v7: unauthed_tx.v7,
             // The post-quantum inputs and outputs join once the inputs are signed.
             pq: None,
@@ -4429,7 +4432,7 @@ mod tests {
             .mock_build(&transparent_signing_set, &[], &[], thread_rng())
             .unwrap();
         // No binding signature, because only t input and outputs
-        assert!(res.transaction().sapling_bundle.is_none());
+        assert!(res.transaction().sapling_bundle().is_none());
     }
 
     #[test]
@@ -4971,7 +4974,9 @@ mod tests {
                     sprout_bundle: None,
                     sapling_bundle: Some(sapling.clone()),
                     orchard_bundle: Some(orchard_bundle.clone()),
-                    ironwood_bundle: Some(ironwood_bundle.clone()),
+                    ironwood_bundle: Some(crate::transaction::v7::IronwoodBundle::Standard(
+                        ironwood_bundle.clone(),
+                    )),
                     v7: parsed.v7_fields().cloned(),
                     pq: None,
                 };
