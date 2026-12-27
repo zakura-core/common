@@ -367,7 +367,7 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
     use crate::{circuit::binary_circuit::encode_blocks, transcript::ChunkedSection};
     h.update(b"chunked Pallas equations and products v1");
     let number_to = |out: &mut Vec<u8>, x: usize| out.extend_from_slice(&(x as u64).to_le_bytes());
-    let mut section = ChunkedSection::new(&mut h);
+    let mut section = ChunkedSection::new(h);
     for equations in relation.equations.chunks(1 << 14) {
         section.update(&encode_blocks(equations, 64, |equations| {
             let mut out = Vec::new();
@@ -389,7 +389,7 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
     let runs: Vec<_> = (relation.product_runs())
         .flat_map(|run| run.pieces(64))
         .collect();
-    let mut section = ChunkedSection::new(&mut h);
+    let mut section = ChunkedSection::new(h);
     for runs in runs.chunks(1 << 8) {
         section.update(&encode_blocks(runs, 1, |run| {
             let run = run[0];
