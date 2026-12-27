@@ -10,6 +10,107 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+### Added
+
+- Added the opt-in `experimental-field` feature, which requires `std`.
+  Hinoki uses 128-bit batches on x86-64 targets that guarantee PCLMULQDQ.
+  Targets that also guarantee AVX2 and VPCLMULQDQ can use 256-bit batches
+  ([#1062](https://github.com/zakura-core/common/pull/1062)).
+- Added `BinaryCircuitBuilder::repeated_block`, which builds a block of gates
+  once and copies it when the same block is needed for other wires. The
+  circuit is the same as if every block were built
+  ([#1096](https://github.com/zakura-core/common/pull/1096)).
+- Added `KeygenOptions::compile_with`, which compiles the field side of a
+  key while a closure builds the binary circuit. The caller names the
+  bindings of that circuit in advance. The key is the one that
+  `KeygenOptions::compile` makes. Building it takes less time and more
+  memory ([#1099](https://github.com/zakura-core/common/pull/1099)).
+- Added `BinaryCircuit::bindings`, the cells a circuit binds and the width
+  of each binding
+  ([#1099](https://github.com/zakura-core/common/pull/1099)).
+- Added `BinaryCircuitBuilder::with_block_digest`, which makes the key digest
+  hold each distinct block of a binary circuit once. A key that uses it is
+  built faster and has a different digest, which also depends on where the
+  circuit's blocks end
+  ([#1111](https://github.com/zakura-core/common/pull/1111)).
+- Added `BinaryCircuitBuilder::with_compression_blocks`, which makes each
+  compression of a participating hash gadget a block of its own, so that a
+  circuit of many hashes builds each distinct compression once
+  ([#1119](https://github.com/zakura-core/common/pull/1119)).
+- Added `KeygenOptions::compile_synthesized`, which compiles a key from a
+  `CircuitLayout`, so that a caller that has run `CircuitLayout::from_circuit`
+  to find its cells does not synthesize the circuit a second time
+  ([#1122](https://github.com/zakura-core/common/pull/1122)).
+
+### Changed
+
+- Place the BEEP zero padding after the masked witness. When an explicit
+  Johnson slack is set, derive query counts from the tighter degree bound.
+  The new opening format requires regenerated proofs and device keys
+  ([#1082](https://github.com/zakura-core/common/pull/1082)).
+- Cover the number of occupied message words in `HinokiKey::key_digest`,
+  since it now sets the opening's query schedule. Pinned key digests change
+  ([#1082](https://github.com/zakura-core/common/pull/1082)).
+- Reduced the time `parallel-projection` adds to building a key. Keys and
+  proofs are unchanged
+  ([#1089](https://github.com/zakura-core/common/pull/1089)).
+- Reduced the binary field multiplications of a proof by about 9% in the
+  binary gate sumcheck, the commitment encoder and the opening. Proofs are unchanged
+  ([#1091](https://github.com/zakura-core/common/pull/1091)).
+- Reduced the binary field multiplications of the GKR reduction in a proof
+  by about 7%. Proofs are unchanged
+  ([#1092](https://github.com/zakura-core/common/pull/1092)).
+- Reduced the time to build a binary circuit, and with it the time to build
+  a key that has one. Keys and proofs are unchanged
+  ([#1093](https://github.com/zakura-core/common/pull/1093)).
+- Reduced the cost of copying a `BinaryWire`, which makes building a binary
+  circuit faster, most of all on x86-64. Keys and proofs are unchanged
+  ([#1094](https://github.com/zakura-core/common/pull/1094)).
+- Reduced the time to build a binary circuit by a few percent. Keys and
+  proofs are unchanged
+  ([#1101](https://github.com/zakura-core/common/pull/1101)).
+- Reduced the time to build a binary circuit with a large block by one to
+  two percent when more than one worker is free. Keys and proofs are
+  unchanged ([#1102](https://github.com/zakura-core/common/pull/1102)).
+- Reduced the time to compile the field circuit of a key by a few percent.
+  Keys and proofs are unchanged
+  ([#1103](https://github.com/zakura-core/common/pull/1103)).
+- Reduced the time to compute the digest of a key whose binary circuit has
+  projection boundaries by overlapping its encoding and hashing. The digest
+  is unchanged ([#1105](https://github.com/zakura-core/common/pull/1105)).
+- Made the commitment encoder's lowest stage cheaper, which cuts the
+  commitment phase of proving by about 4% on x86-64. Proofs are unchanged
+  ([#1106](https://github.com/zakura-core/common/pull/1106)).
+- Changed how a key digest writes a binary circuit, so that there is less to
+  hash when a key is built. The digest of every key with a binary circuit
+  changes, and proofs made for the old digest no longer verify
+  ([#1109](https://github.com/zakura-core/common/pull/1109)).
+- Changed the key digest to hash the long parts of a binary circuit in
+  chunks on all workers, so a key with a large binary circuit is built
+  faster. The digest of every key with a binary circuit changes, and proofs
+  made for the old digest no longer verify
+  ([#1112](https://github.com/zakura-core/common/pull/1112)).
+- Use one-limb twiddle products in the experimental x86-64 SIMD encoder
+  when the public twiddles fit, reducing additive FFT work while preserving
+  proof bytes ([#1113](https://github.com/zakura-core/common/pull/1113)).
+- Sped up verification: the BEEP opening check takes about a fifth less
+  time on Apple silicon and about 70% less in a default x86-64 build, and
+  allocates about a fifth of the memory
+  ([#1114](https://github.com/zakura-core/common/pull/1114)).
+- Changed the key digest to mark each chunk digest of a binary circuit and
+  to hash several chunks at a time with NEON or AVX2, so a key with a large
+  binary circuit is built faster. The digest of every key with a binary
+  circuit changes, and proofs made for the old digest no longer verify
+  ([#1115](https://github.com/zakura-core/common/pull/1115)).
+
+### Fixed
+
+- Fixed a wrong field product that an optimized x86-64 build with
+  `experimental-field` could compute while expanding an evaluation row
+  ([#1123](https://github.com/zakura-core/common/pull/1123)).
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

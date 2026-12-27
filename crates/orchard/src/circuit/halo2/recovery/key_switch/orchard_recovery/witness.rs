@@ -1,4 +1,4 @@
-//! The Orchard notes of an OrchardRecovery proof with what a wallet needs to prove it.
+//! The Orchard notes that a key switch proof spends, with what a wallet needs to prove it.
 
 use alloc::{string::String, vec::Vec};
 use core::fmt;
@@ -8,7 +8,7 @@ use zcash_note_encryption::{
     Domain, EphemeralKeyBytes, ShieldedOutput, try_compact_note_decryption,
 };
 
-use super::super::{
+use super::super::super::{
     gadget::static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, StaticLeaf, StaticPath, StaticTree},
     ironwood_join_split::{
         SIGHASH_BYTES,
@@ -90,23 +90,23 @@ impl OrchardRecoveryPath {
     }
 }
 
-/// The notes of an OrchardRecovery proof, the viewing key that they are under, and the path
+/// The Orchard notes of a key switch proof, the viewing key that they are under, and the path
 /// of each note to one anchor.
-pub struct OrchardRecoveryWitness {
+pub struct KeySwitchOrchardWitness {
     pub(super) fvk: FullViewingKey,
     notes: OrchardRecoveryNotes,
     anchor: RecoveryAnchor,
     paths: [StaticPath; NOTES],
 }
 
-impl fmt::Debug for OrchardRecoveryWitness {
+impl fmt::Debug for KeySwitchOrchardWitness {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OrchardRecoveryWitness")
+        f.debug_struct("KeySwitchOrchardWitness")
             .finish_non_exhaustive()
     }
 }
 
-impl OrchardRecoveryWitness {
+impl KeySwitchOrchardWitness {
     /// Spends the notes at `paths`, each of which leads to `anchor` and decrypts under
     /// `fvk`. Zero-value notes fill the inputs that are left. More than
     /// [`KEY_SWITCH_ORCHARD_INPUTS`](crate::hardware_wallet::KEY_SWITCH_ORCHARD_INPUTS)

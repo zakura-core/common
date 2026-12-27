@@ -233,8 +233,9 @@ mod proofs {
     use orchard::{
         Address, Note, Proof,
         circuit::{
-            KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf,
-            OrchardRecoveryKey, OrchardRecoveryTree, OrchardRecoveryWitness, RecoveryTree,
+            KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchOrchardKey,
+            KeySwitchOrchardWitness, KeySwitchValidityKey, LegacyLeaf, OrchardRecoveryTree,
+            RecoveryTree,
             ironwood_joinsplit::{BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitWitness},
         },
         hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
@@ -314,7 +315,7 @@ mod proofs {
         let closed = OrchardRecoveryTree::build(&closed).unwrap();
         let paths = [closed.path(0).unwrap()];
         let orchard =
-            OrchardRecoveryWitness::new(old.clone(), closed.anchor(), &paths, &mut rng).unwrap();
+            KeySwitchOrchardWitness::new(old.clone(), closed.anchor(), &paths, &mut rng).unwrap();
 
         let ovk = new.to_ovk(Scope::Internal);
         let memos = [(Some(&ovk), [0; 512]); 2];
@@ -329,7 +330,7 @@ mod proofs {
         let sighash = effects.sighash();
         let auth_key = KeySwitchAuthKey::new().unwrap();
         let validity_key = KeySwitchValidityKey::new().unwrap();
-        let orchard_key = OrchardRecoveryKey::new().unwrap();
+        let orchard_key = KeySwitchOrchardKey::new().unwrap();
         let approval = auth_key.prove(&sk, &extra, &trapdoor, &sighash).unwrap();
         let validity = validity_key
             .prove(&witness, &extra, &trapdoor, sighash)

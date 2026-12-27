@@ -20,8 +20,6 @@ pub use join_split::JoinSplitNotes;
 #[cfg(feature = "recovery-proofs")]
 pub(crate) use join_split::{InputError, JoinSplitInputs};
 pub use orchard_recovery::OrchardRecoveryNotes;
-#[cfg(all(test, feature = "recovery-circuit"))]
-pub(crate) use orchard_recovery::revealed_nullifier;
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
