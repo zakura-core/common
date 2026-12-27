@@ -749,6 +749,10 @@ impl<A: Authorization> TransactionData<A> {
 
     fn shielded_balances(&self) -> v7::ShieldedBalances {
         v7::ShieldedBalances {
+            withdrawal: self
+                .recovery_bundles()
+                .and_then(|r| r.withdrawal())
+                .map(|w| w.source()),
             sapling: self.sapling_value_balance(),
             orchard: self
                 .orchard_bundle
@@ -1544,6 +1548,7 @@ pub struct TxDigests<A> {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct V7TxIdDigests<A> {
+    withdrawal: Option<v7::WithdrawalSource>,
     /// T.2 `value_pool_deltas_digest`.
     pub value_pool_deltas_digest: A,
     /// T.3.1 `coinbase_effects_digest`, present exactly for a coinbase transaction.

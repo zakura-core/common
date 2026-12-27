@@ -158,13 +158,6 @@ impl BundleId {
     pub fn is_active_in(self, _branch: BranchId) -> bool {
         self.registration().is_some() && !self.is_recovery()
     }
-    pub(in crate::transaction) fn source_ids(self) -> (Self, Self) {
-        if self == Self::IRONWOOD_JOINSPLIT {
-            (Self::SAPLING_RECOVERY, Self::ORCHARD_RECOVERY)
-        } else {
-            (Self::SAPLING, Self::ORCHARD)
-        }
-    }
 }
 
 impl fmt::Display for BundleId {

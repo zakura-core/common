@@ -105,6 +105,7 @@ fn recovery_parsers_require_nu9() {
             original.txid(|_| None).unwrap()
         );
         assert!(matches!(other.recovery_bundles(), Err(Error::Branch)));
+        assert!(Transaction::from_v7_envelope_with_recovery(other.clone()).is_err());
         if fixture.source.is_some() {
             assert!(matches!(Transfer::parse(other), Err(Error::Branch)));
         } else {
@@ -336,25 +337,6 @@ fn recovery_maps_select_exactly_one_variant_per_pool() {
     }
 }
 
-#[test]
-fn joinsplits_reject_a_second_payload_vector() {
-    use orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN;
-
-    for fixture in SIGNED {
-        let (header, deltas, mut effects, auth) =
-            Envelope::read(fixture.bytes).unwrap().into_parts();
-        let payment = effects.last_mut().unwrap();
-        assert_eq!(payment.bundle, BundleId::IRONWOOD_JOINSPLIT);
-        payment
-            .data
-            .resize(payment.data.len() + fixture.pairs * OPAQUE_PAYLOAD_LEN, 0);
-        let altered = Envelope::new(header, deltas, effects, auth).unwrap();
-        assert!(altered.recovery_bundles().is_err());
-        assert!(altered.txid(|_| None).is_err());
-        assert!(Transaction::from_v7_envelope_with_recovery(altered).is_err());
-    }
-}
-
 fn typed(envelope: Envelope) -> Transaction {
     Transaction::from_v7_envelope_with_recovery(envelope).unwrap()
 }
@@ -476,6 +458,20 @@ fn omitted_zero_deltas_preserve_the_joinsplit() {
 }
 
 #[test]
+fn typed_effects_commit_to_the_selected_source_and_destination_in_order() {
+    use crate::transaction::txid::{TxIdDigester, v7_bundle_effects_digests};
+    for f in SIGNED {
+        let tx = typed(Envelope::read(f.bytes).unwrap());
+        let parts = tx.digest(TxIdDigester);
+        let digests = v7_bundle_effects_digests(&parts).unwrap();
+        let expected = f.source.into_iter().chain([BundleId::IRONWOOD_JOINSPLIT]);
+        assert!(digests.iter().map(|(id, _)| *id).eq(expected));
+        let source = parts.v7_digests.unwrap().withdrawal;
+        assert_eq!(source.map(|pool| pool.id()), f.source);
+    }
+}
+
+#[test]
 fn changing_only_a_proof_changes_only_the_authorizing_commitment() {
     for f in SIGNED {
         let e = Envelope::read(f.bytes).unwrap();
@@ -515,6 +511,7 @@ fn joinsplit_payloads_are_mandatory_inline_effects() {
             let altered = Envelope::new(header, deltas.clone(), malformed, auth.clone()).unwrap();
             assert!(altered.recovery_bundles().is_err());
             assert!(altered.txid(|_| None).is_err());
+            assert!(Transaction::from_v7_envelope_with_recovery(altered).is_err());
         }
     }
 }

@@ -4,13 +4,14 @@ use super::{
     Pair,
     closed::{ORCHARD, SAPLING},
 };
+use crate::transaction::v7::WithdrawalSource;
 use orchard::ClosedPoolStatement;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
 
 /// A closed pool's two inputs and the proof authorizing their withdrawal.
 #[derive(Clone, Copy)]
 pub struct Withdrawal<'a> {
-    bundle: BundleId,
+    source: WithdrawalSource,
     fields: &'a [[u8; 32]; 3],
     proof: &'a [u8],
     balance: ZatBalance,
@@ -18,7 +19,7 @@ pub struct Withdrawal<'a> {
 
 /// Fixed-size fields retained when moving the wire buffers into typed slots.
 pub(in crate::transaction::v7) struct WithdrawalFields {
-    pub(in crate::transaction::v7) source: BundleId,
+    pub(in crate::transaction::v7) source: WithdrawalSource,
     pub(in crate::transaction::v7) fields: [[u8; 32]; 3],
     pub(in crate::transaction::v7) balance: ZatBalance,
 }
@@ -26,7 +27,10 @@ pub(in crate::transaction::v7) struct WithdrawalFields {
 impl<'a> Withdrawal<'a> {
     /// Sapling or Orchard recovery.
     pub fn bundle(&self) -> BundleId {
-        self.bundle
+        self.source.id()
+    }
+    pub(in crate::transaction) fn source(&self) -> WithdrawalSource {
+        self.source
     }
     /// Root, nullifiers and withdrawal amount.
     pub fn statement(&self) -> ClosedPoolStatement {
@@ -133,7 +137,7 @@ impl<'a> RecoveryBundles<'a> {
     ) -> (Option<WithdrawalFields>, ZatBalance) {
         (
             self.withdrawal.map(|w| WithdrawalFields {
-                source: w.bundle,
+                source: w.source,
                 fields: *w.fields,
                 balance: w.balance,
             }),
@@ -158,14 +162,12 @@ impl<'a> RecoveryBundles<'a> {
 
                 (None, effects, auth)
             }
-            ([source, effects], [proof, auth])
-                if matches!(source.bundle, SAPLING | ORCHARD)
-                    && effects.bundle == IRONWOOD_JOINSPLIT =>
-            {
+            ([source, effects], [proof, auth]) if effects.bundle == IRONWOOD_JOINSPLIT => {
+                let pool = WithdrawalSource::from_id(source.bundle).ok_or(Error::Bundles)?;
                 if proof.data.is_empty() {
                     return Err(Error::MissingProof);
                 }
-                let withdrawal = withdrawal(envelope, source, &proof.data)?;
+                let withdrawal = withdrawal(envelope, pool, source, &proof.data)?;
                 (Some(withdrawal), effects, auth)
             }
             _ => return Err(Error::Bundles),
@@ -211,6 +213,7 @@ pub(in crate::transaction::v7) fn valid_effect_length(effect: &BundleData) -> bo
 
 fn withdrawal<'a>(
     envelope: &Envelope,
+    pool: WithdrawalSource,
     source: &'a BundleData,
     proof: &'a [u8],
 ) -> Result<Withdrawal<'a>, Error> {
@@ -240,7 +243,7 @@ fn withdrawal<'a>(
         return Err(Error::DuplicateInput);
     }
     Ok(Withdrawal {
-        bundle: source.bundle,
+        source: pool,
         fields,
         proof,
         balance: ZatBalance::from_i64(balance).map_err(|_| Error::Balance)?,
@@ -248,9 +251,9 @@ fn withdrawal<'a>(
 }
 
 impl super::super::fields::WithdrawalData {
-    fn view(&self, bundle: BundleId) -> Withdrawal<'_> {
+    fn view(&self, source: WithdrawalSource) -> Withdrawal<'_> {
         Withdrawal {
-            bundle,
+            source,
             fields: &self.fields,
             proof: &self.proof,
             balance: self.balance,
@@ -267,8 +270,8 @@ impl<A: crate::transaction::Authorization> crate::transaction::TransactionData<A
             return None;
         };
         let withdrawal = match (&self.sapling_bundle, &self.orchard_bundle) {
-            (Some(SaplingBundle::Withdrawal(w)), _) => Some(w.view(SAPLING)),
-            (_, Some(OrchardBundle::Withdrawal(w))) => Some(w.view(ORCHARD)),
+            (Some(SaplingBundle::Withdrawal(w)), _) => Some(w.view(WithdrawalSource::Sapling)),
+            (_, Some(OrchardBundle::Withdrawal(w))) => Some(w.view(WithdrawalSource::Orchard)),
             _ => None,
         };
         Some(RecoveryBundles {
