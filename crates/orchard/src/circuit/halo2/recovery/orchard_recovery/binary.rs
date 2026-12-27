@@ -22,7 +22,6 @@ use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
     gadget::{
-        NOTES,
         prf_expand::{PSI_DOMAIN, RCM_DOMAIN},
         static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
         wires::{BYTE_BITS, KEY_WORDS, Word, constants, inputs, words},
@@ -44,19 +43,20 @@ const NOTE_BLOCK: u32 = 1;
 /// The cells that the binary relation shares with the Pallas relation for one input, in the
 /// order that the parent module lists them.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Cells {
+pub(crate) struct Cells {
     pub(super) fields: [CellAddress; FIELDS],
     pub(super) words: [CellAddress; INPUT_WORDS],
     pub(super) root: [CellAddress; ROOT_LIMBS],
 }
 
-/// Hash both inputs, and add every BLAKE2b call that the Pallas relation captured.
+/// Hash every input, and add every BLAKE2b call that the Pallas relation captured.
 ///
-/// Every addition is a word addition. They cost more bits, for which this circuit has room
-/// in its commitment, and make verification faster.
-pub(super) fn compile(
-    inputs: &[Cells; NOTES],
+/// Up to `word_additions` additions of each arity are word additions. They cost more bits,
+/// for which the commitment needs room, and make verification faster.
+pub(crate) fn compile(
+    inputs: &[Cells],
     captured: &[CapturedHash],
+    word_additions: usize,
 ) -> Result<BinaryCircuit, &'static str> {
     let mut circuit = BinaryCircuitBuilder::new()
         .with_block_digest()
@@ -64,7 +64,7 @@ pub(super) fn compile(
         // distinct one once.
         .with_compression_blocks()
         .with_constant_folding()
-        .with_word_additions(usize::MAX, usize::MAX);
+        .with_word_additions(word_additions, word_additions);
     for cells in inputs {
         hash_input(&mut circuit, cells)?;
     }
@@ -75,10 +75,7 @@ pub(super) fn compile(
 }
 
 /// The cells that [`compile`] binds, each with the width of its binding.
-pub(super) fn bindings(
-    inputs: &[Cells; NOTES],
-    captured: &[CapturedHash],
-) -> Vec<(CellAddress, usize)> {
+pub(crate) fn bindings(inputs: &[Cells], captured: &[CapturedHash]) -> Vec<(CellAddress, usize)> {
     let mut bound = Vec::new();
     for cells in inputs {
         bound.extend(cells.fields.iter().map(|&cell| (cell, CANONICAL_BITS)));
@@ -162,7 +159,7 @@ fn hash_input(circuit: &mut BinaryCircuitBuilder, cells: &Cells) -> Result<(), &
 }
 
 /// Encode the witness of one input in the order that [`hash_input`] allocates it.
-pub(super) fn witness_input(
+pub(crate) fn witness_input(
     fvk: &FullViewingKey,
     input: &InputNote,
 ) -> Result<Vec<bool>, &'static str> {

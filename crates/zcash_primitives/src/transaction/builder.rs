@@ -1062,6 +1062,8 @@ struct PqInputInfo {
 }
 
 /// How the builder obtains authorization to spend a PQ coin.
+// There is one per PQ input, so the size of a local signing key doesn't matter.
+#[allow(clippy::large_enum_variant)]
 enum PqSpend {
     Local(Box<bonsai::SigningKey>),
     External([u8; bonsai::PUBLIC_KEY_BYTES]),
