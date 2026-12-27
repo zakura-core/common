@@ -389,6 +389,7 @@ fn joinsplit_payloads_are_mandatory_inline_effects() {
 #[cfg(feature = "closed-pool-verification")]
 #[test]
 fn signed_recovery_proofs_verify_with_variant_one() {
+    use super::super::ironwood_joinsplit::RecoveryVerifier;
     use closed::Verifier;
     use orchard::circuit::{
         OrchardRecoveryKey, SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey,
@@ -396,27 +397,42 @@ fn signed_recovery_proofs_verify_with_variant_one() {
 
     let two = SpendingKeyJoinSplitKey::<2>::new().unwrap();
     let five = SpendingKeyJoinSplitKey::<5>::new().unwrap();
+    let sapling = SaplingRecoveryKey::compile().unwrap();
+    let orchard = OrchardRecoveryKey::compile().unwrap();
+    let sapling_key = || Verifier::Sapling(&sapling);
+    let orchard_key = || Verifier::Orchard(&orchard);
     for f in SIGNED {
         let envelope = Envelope::read(f.bytes).unwrap();
+        let tx = typed(envelope.clone());
         match f.source {
             Some(closed::SAPLING) => {
-                let key = SaplingRecoveryKey::compile().unwrap();
+                assert!(tx.verify_recovery(RecoveryVerifier::Withdrawal(sapling_key(), &two)));
+                assert!(!tx.verify_recovery(RecoveryVerifier::Withdrawal(orchard_key(), &two)));
+                assert!(!tx.verify_recovery(RecoveryVerifier::Two(&two)));
                 assert!(
                     Transfer::parse(envelope)
                         .unwrap()
-                        .verify(Verifier::Sapling(&key), &two)
+                        .verify(sapling_key(), &two)
                 );
             }
             Some(closed::ORCHARD) => {
-                let key = OrchardRecoveryKey::compile().unwrap();
+                assert!(tx.verify_recovery(RecoveryVerifier::Withdrawal(orchard_key(), &two)));
+                assert!(!tx.verify_recovery(RecoveryVerifier::Withdrawal(sapling_key(), &two)));
+                assert!(!tx.verify_recovery(RecoveryVerifier::Two(&two)));
                 assert!(
                     Transfer::parse(envelope)
                         .unwrap()
-                        .verify(Verifier::Orchard(&key), &two)
+                        .verify(orchard_key(), &two)
                 );
             }
-            None if f.pairs == 2 => assert!(Payment::parse(envelope).unwrap().verify(&two)),
-            None if f.pairs == 5 => assert!(Payment::parse(envelope).unwrap().verify(&five)),
+            None if f.pairs == 2 => {
+                assert!(Payment::parse(envelope).unwrap().verify(&two));
+                assert!(tx.verify_recovery(RecoveryVerifier::Two(&two)));
+            }
+            None if f.pairs == 5 => {
+                assert!(Payment::parse(envelope).unwrap().verify(&five));
+                assert!(tx.verify_recovery(RecoveryVerifier::Five(&five)));
+            }
             _ => panic!("unsupported recovery fixture"),
         }
     }
@@ -596,23 +612,33 @@ fn typed(envelope: Envelope) -> Transaction {
 
 #[test]
 fn typed_recovery_moves_the_checked_effects_and_proof_buffers() {
-    for f in SIGNED.iter().filter(|f| f.source.is_none()) {
+    for f in SIGNED {
         let envelope = Envelope::read(f.bytes).unwrap();
         let view = envelope.recovery_bundles().unwrap().unwrap();
         let payment = view.joinsplit();
         let effects = payment.effects().as_ptr();
         let proof = payment.proof().as_ptr();
+        let withdrawal = view
+            .withdrawal()
+            .map(|w| (w.bundle(), w.statement(), w.proof().as_ptr()));
+
         let tx = typed(envelope);
         let owned = tx.recovery_bundles().unwrap();
         assert_eq!(owned.joinsplit().effects().as_ptr(), effects);
         assert_eq!(owned.joinsplit().proof().as_ptr(), proof);
+        assert_eq!(
+            owned
+                .withdrawal()
+                .map(|w| (w.bundle(), w.statement(), w.proof().as_ptr())),
+            withdrawal
+        );
     }
 }
 
 #[test]
 fn typed_signed_transactions_preserve_every_map() {
     use crate::transaction::{sighash::SighashError, sighash_v7::V7SignatureHashes};
-    for f in SIGNED.iter().filter(|f| f.source.is_none()) {
+    for f in SIGNED {
         let e = Envelope::read(f.bytes).unwrap();
         let tx = typed(e.clone());
         let payloads: Vec<_> = tx.ironwood_opaque_payloads().collect();
@@ -630,7 +656,11 @@ fn typed_signed_transactions_preserve_every_map() {
         let mut bytes = Vec::new();
         tx.write(&mut bytes).unwrap();
         assert_eq!(bytes, f.bytes);
-        let converted = Transaction::try_from(Payment::parse(e.clone()).unwrap()).unwrap();
+        let converted = if f.source.is_some() {
+            Transaction::try_from(Transfer::parse(e.clone()).unwrap()).unwrap()
+        } else {
+            Transaction::try_from(Payment::parse(e.clone()).unwrap()).unwrap()
+        };
         assert_eq!(converted.txid(), tx.txid());
         assert_eq!(converted.auth_commitment(), tx.auth_commitment());
         let data = tx
@@ -721,18 +751,20 @@ fn omitted_zero_deltas_preserve_the_joinsplit() {
 #[test]
 fn typed_effects_commit_to_the_selected_source_and_destination_in_order() {
     use crate::transaction::txid::{TxIdDigester, v7_bundle_effects_digests};
-    for f in SIGNED.iter().filter(|f| f.source.is_none()) {
+    for f in SIGNED {
         let tx = typed(Envelope::read(f.bytes).unwrap());
         let parts = tx.digest(TxIdDigester);
         let digests = v7_bundle_effects_digests(&parts).unwrap();
         let expected = f.source.into_iter().chain([BundleId::IRONWOOD_JOINSPLIT]);
         assert!(digests.iter().map(|(id, _)| *id).eq(expected));
+        let source = parts.v7_digests.unwrap().withdrawal;
+        assert_eq!(source.map(|pool| pool.id()), f.source);
     }
 }
 
 #[test]
 fn changing_only_a_proof_changes_only_the_authorizing_commitment() {
-    for f in SIGNED.iter().filter(|f| f.source.is_none()) {
+    for f in SIGNED {
         let e = Envelope::read(f.bytes).unwrap();
         let tx = typed(e.clone());
         let (h, d, e, a) = e.into_parts();
@@ -751,14 +783,6 @@ fn recovery_reader_refuses_retired_action_payloads() {
     for vector in super::opaque_payload_vectors::TEST_VECTORS {
         let bytes = hex::decode(vector.tx).unwrap();
         let envelope = Envelope::read(&bytes[..]).unwrap();
-        assert!(Transaction::from_v7_envelope_with_recovery(envelope).is_err());
-    }
-}
-
-#[test]
-fn typed_payments_reject_closed_pool_withdrawals() {
-    for fixture in SIGNED.iter().filter(|f| f.source.is_some()) {
-        let envelope = Envelope::read(fixture.bytes).unwrap();
         assert!(Transaction::from_v7_envelope_with_recovery(envelope).is_err());
     }
 }
