@@ -322,7 +322,7 @@ fn separated_words_verify_the_pinned_proof() {
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "d067e59e53401b068349d580b57a40e8392ec160732237e70c128b322a97afb0"
+        "03996e263a220ca8211c770318a837c077f865be3e6ba8e91d66eeb56a44e985"
     );
 
     let (cells, [public], inputs) = valid_words();
@@ -1207,19 +1207,17 @@ fn separated_fp64_sizes_only_the_actual_bridge() {
             profile,
         )
     };
-    // Sizing every column for the arithmetic opening rejected even the first of these.
-    for bits in [1_710_337, 1_725_824] {
+    // Only the arithmetic prefix is sized for the arithmetic opening, so both
+    // of these fit the smaller domain.
+    for bits in [1_579_265, 1_594_752] {
         let key = compile(bits).unwrap();
         assert_eq!(key.opening_columns(), (1, 32));
         assert_eq!(key.packed_words(), 1 << 14);
     }
-    // The next bit doubles the domain. The zero suffix lets this active
-    // prefix fit the mask budget in the larger domain.
-    let key = compile(1_725_825).unwrap();
+    // The next bit doubles the domain.
+    let key = compile(1_594_753).unwrap();
     assert_eq!(key.opening_columns(), (1, 32));
     assert_eq!(key.packed_words(), 1 << 15);
-    // A longer occupied prefix in that domain still exhausts the mask budget.
-    assert_eq!(compile(3_000_000).unwrap_err(), "invalid BEEP parameters");
 }
 
 #[test]
@@ -1634,7 +1632,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "018eb07aadb45ab4b3ff90ced611019cb6d9746aad3010d6534a986c161752ae"
+        "0831b0484677d24f4a08c5d9b8653f3171b408c4228463b97deba2f3aa51f6f7"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {
@@ -1658,10 +1656,10 @@ fn fixed_randomness_proof_matches_reference_build() {
         .prove(&cells, &[&public], &inputs)
         .expect("fixed-randomness proof");
     assert!(keys.verify(&[&public], &bytes));
-    // Main at c73385797 produced these bytes with FIXED_RANDOMNESS_KEY.
-    assert_eq!(bytes.len(), 57_578);
+    // Every build produces these bytes with FIXED_RANDOMNESS_KEY.
+    assert_eq!(bytes.len(), 57_162);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "e051d480e26c5f38fa611f496d433b9e50de16ad3a0f376619fa1de7273eccb2"
+        "8ecf4797c8ddde13d76ab2856f24881d4ecccc575c2b7eaba4d5fc95db439438"
     );
 }

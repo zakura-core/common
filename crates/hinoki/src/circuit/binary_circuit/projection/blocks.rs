@@ -243,36 +243,44 @@ impl Shape {
         additions: Vec<Addition>,
         outside: Box<[u32]>,
     ) -> Option<Words> {
-        let temporary = with_steps!(self, |steps| steps.into_iter().any(|step| {
-            matches!(
-                step,
-                Step::Derived {
-                    factors: Some(_),
-                    ..
-                }
-            )
-        }));
-        if temporary {
-            return None;
-        }
         // A program schedules a derived wire before the next gate, so it
         // holds those before the last gate of the shape.
-        let scheduled = with_steps!(self, |steps| {
-            let (mut derived, mut scheduled) = (0, 0);
+        let (scheduled, gates, products, derivation_steps) = with_steps!(self, |steps| {
+            let mut derived = 0;
+            let mut scheduled = 0;
+            let mut gates = 0;
+            let mut products = 0;
+            let mut derivation_steps = 0;
             for step in steps {
                 match step {
-                    Step::Derived { .. } => derived += 1,
-                    Step::Gate { .. } => scheduled = derived,
+                    Step::Derived {
+                        factors: Some(_), ..
+                    } => return None,
+                    Step::Derived { factors: None, .. } => derived += 1,
+                    Step::Gate { factors, .. } => {
+                        gates += 1;
+                        products += usize::from(factors.is_some());
+                        derivation_steps += usize::from(derived != scheduled);
+                        scheduled = derived;
+                    }
                 }
             }
-            scheduled
+            (scheduled, gates, products, derivation_steps)
         });
         let settled = self.slots + self.imports + outside.len();
         let places = (&imports[..], settled);
         let mut builder = BinaryCircuitBuilder::new();
         builder.circuit.bits = settled;
         builder.circuit.additions = additions;
-        let mut tail = Vec::new();
+        builder.circuit.gates.reserve_exact(gates);
+        builder.circuit.products.reserve_exact(products);
+        builder.circuit.product_factors.reserve_exact(products);
+        builder.circuit.derived.reserve_exact(scheduled);
+        builder
+            .circuit
+            .derivation_steps
+            .reserve_exact(derivation_steps);
+        let mut tail = Vec::with_capacity(self.derived - scheduled);
         with_steps!(self, |steps| {
             for step in steps {
                 match step {
