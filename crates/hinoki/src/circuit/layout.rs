@@ -354,6 +354,8 @@ pub struct Shape {
     boolean: Option<(Fp, Vec<(Cell, Fp)>)>,
     /// What [`Expr::affine`] collects from the expression.
     affine: Option<AffineForm>,
+    /// [`small_form`] of the first of those two that the expression has.
+    small: Option<SmallForm>,
     /// What [`Expr::linear_candidates`] finds in the expression.
     linear: Vec<(Cell, Fp)>,
     /// Which cells the expression reads inside a product.
@@ -375,13 +377,18 @@ impl Shape {
         expr.linear_candidates(Fp::ONE, &mut linear);
         let mut in_product = alloc::vec![false; cells.len()];
         expr.mark_products(false, &mut in_product);
+        let boolean = expr.boolean_affine();
+        let affine = affine.map(|()| (constant, terms.0));
+        let small = (boolean.as_ref().or(affine.as_ref()))
+            .and_then(|(constant, terms)| small_form(*constant, terms));
         let shape = Self {
+            small,
             linear,
             in_product,
             uses,
             range: expr.range(),
-            boolean: expr.boolean_affine(),
-            affine: affine.map(|()| (constant, terms.0)),
+            boolean,
+            affine,
             expr,
         };
         (shape, cells)
@@ -1630,15 +1637,25 @@ fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut [u8]) -> Vec<Opt
     // A gate's row depends on the gate alone, so the rows are read on all
     // workers. They stay in the order of the gates.
     let small = |c: Fp, terms: &[(Cell, Fp)], upper: i8| {
-        let c = small_signed(c)?;
-        let terms = terms
-            .iter()
-            .filter(|(_, coeff)| *coeff != Fp::ZERO)
-            .map(|&(cell, coeff)| small_signed(coeff).map(|c| (cell, c)))
-            .collect::<Option<Vec<_>>>()?;
-        (terms.len() <= 16).then_some((c, terms, upper))
+        small_form(c, terms).map(|(c, terms)| (c, terms, upper))
     };
     let row = |(_, gate): &(usize, Gate)| {
+        // Whether the weights of a form are small depends on the shape
+        // alone, so a gate of a shape takes the small form from there.
+        if let Gate::Shaped(shape, cells) = gate {
+            let small = shape.small.as_ref().map(|(c, terms)| {
+                let mut terms: Vec<_> = (terms.iter())
+                    .map(|&(number, weight)| (cells[number as usize], weight))
+                    .collect();
+                terms.sort_unstable_by_key(|&(cell, _)| cell);
+                (*c, terms, i8::from(shape.boolean.is_some()))
+            });
+            let form = match shape.boolean {
+                Some(_) => None,
+                None => gate.affine_form(),
+            };
+            return (small, form);
+        }
         // A boolean check is a product, which has no affine form.
         if let Some((c, terms)) = gate.boolean_affine() {
             return (small(c, &terms, 1), None);
@@ -1696,6 +1713,21 @@ fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut [u8]) -> Vec<Opt
         }
     }
     forms
+}
+
+/// An affine form with small weights: its constant and its cells.
+type SmallForm = (i64, Vec<(Cell, i64)>);
+
+/// The form, if its constant and weights are small and at most sixteen of
+/// the weights are not zero.
+fn small_form(constant: Fp, terms: &[(Cell, Fp)]) -> Option<SmallForm> {
+    let constant = small_signed(constant)?;
+    let terms = terms
+        .iter()
+        .filter(|(_, weight)| *weight != Fp::ZERO)
+        .map(|&(cell, weight)| small_signed(weight).map(|weight| (cell, weight)))
+        .collect::<Option<Vec<_>>>()?;
+    (terms.len() <= 16).then_some((constant, terms))
 }
 
 pub fn bits(value: Fp) -> u8 {
