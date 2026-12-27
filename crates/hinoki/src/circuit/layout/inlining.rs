@@ -73,11 +73,32 @@ impl Expr {
     }
 }
 
+/// A cell that [`Expr::linear_candidates`] finds in an expression.
+pub(super) struct Candidate {
+    cell: Cell,
+    weight: Fp,
+    /// What is left of the expression with zero in place of the cell.
+    rest: Outcome,
+}
+
+/// The candidates of an expression, in its order.
+pub(super) fn candidates(expr: &Expr) -> Vec<Candidate> {
+    let mut found = Vec::new();
+    expr.linear_candidates(Fp::ONE, &mut found);
+    (found.into_iter())
+        .map(|(cell, weight)| Candidate {
+            cell,
+            weight,
+            rest: expr.substituted_outcome(cell, Outcome::Constant(Fp::ZERO)),
+        })
+        .collect()
+}
+
 /// What an expression that `substituted` returns is, as far as its cost and
 /// the constructors of [`Expr`] can tell: a constant, or anything else with
 /// its cost.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Outcome {
+pub(super) enum Outcome {
     Constant(Fp),
     Other(usize, usize),
 }
@@ -181,6 +202,19 @@ impl Gate {
         }
     }
 
+    /// What is left of the gate with zero in place of `cell`, a candidate
+    /// of it: [`Self::substituted_outcome`] with that.
+    fn rest(&self, cell: Cell) -> Outcome {
+        if let Self::Shaped(shape, cells) = self {
+            let known =
+                (shape.candidates.iter()).find(|candidate| cells[candidate.cell as usize] == cell);
+            if let Some(candidate) = known {
+                return candidate.rest;
+            }
+        }
+        self.substituted_outcome(cell, Outcome::Constant(Fp::ZERO))
+    }
+
     /// The cells that [`Expr::linear_candidates`] finds in the gate and
     /// that are `tracked`, with their weights, in the order of the
     /// expression, each with whether the gate reads the cell once.
@@ -198,14 +232,11 @@ impl Gate {
                     })
                     .collect()
             }
-            Self::Shaped(shape, cells) => {
-                shape.expr.linear_candidates(Fp::ONE, &mut candidates);
-                (candidates.into_iter())
-                    .map(|(number, weight)| (number as usize, cells[number as usize], weight))
-                    .filter(|&(_, cell, _)| tracked(cell))
-                    .map(|(number, cell, weight)| (cell, weight, shape.uses[number] == 1))
-                    .collect()
-            }
+            Self::Shaped(shape, cells) => (shape.candidates.iter())
+                .map(|candidate| (candidate.cell as usize, candidate.weight))
+                .filter(|&(number, _)| tracked(cells[number]))
+                .map(|(number, weight)| (cells[number], weight, shape.uses[number] == 1))
+                .collect(),
         }
     }
 }
@@ -311,7 +342,7 @@ impl Layout {
             // nonzero factor leaves the cost of anything but a constant,
             // and only a constant needs the factor.
             let gate = &gates[row].1;
-            let outcome = match gate.substituted_outcome(cell, Outcome::Constant(Fp::ZERO)) {
+            let outcome = match gate.rest(cell) {
                 Outcome::Constant(rest) => Outcome::Constant(rest * -coefficient.invert().unwrap()),
                 other => other,
             };

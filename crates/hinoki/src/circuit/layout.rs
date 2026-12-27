@@ -335,6 +335,9 @@ pub struct Shape {
     boolean: Option<(Fp, Vec<(Cell, Fp)>)>,
     /// What [`Expr::affine`] collects from the expression.
     affine: Option<AffineForm>,
+    /// What inlining asks of a gate before it changes any: the cells that
+    /// the expression could be solved for, in its order.
+    candidates: Vec<inlining::Candidate>,
 }
 
 impl Shape {
@@ -349,6 +352,7 @@ impl Shape {
         let mut terms = Terms::default();
         let affine = expr.affine(Fp::ONE, &mut constant, &mut terms);
         let shape = Self {
+            candidates: inlining::candidates(&expr),
             uses,
             range: expr.range(),
             boolean: expr.boolean_affine(),
