@@ -650,8 +650,7 @@ pub enum NetworkUpgrade {
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     /// [ZIP 280]: https://zips.z.cash/zip-0280
     Nu8,
-    /// The NU9 prototype adds shared PQ authorization and the Ironwood opaque payload
-    /// bundle variant to NU8's rules.
+    /// The NU9 prototype adds shared PQ authorization to NU8’s rules.
     ///
     /// It has no Testnet or Mainnet activation height; only local networks activate it.
     Nu9,

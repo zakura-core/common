@@ -50,13 +50,6 @@ pub struct BundleVariant(u32);
 impl BundleVariant {
     /// Variant 0, registered for each bundle type in v7.
     pub const V0: Self = Self(0);
-    /// Variant 2 of the Ironwood bundle type: the Ironwood bundle with opaque payloads
-    /// ([`BundleId::IRONWOOD_OPAQUE_PAYLOADS`]).
-    ///
-    /// The number is a prototype placeholder pending its assignment in ZIP 248's
-    /// registry; variant 1 is provisionally ZIP 231's.
-    pub const V2: Self = Self(2);
-
     /// Experimental closed-pool recovery and Ironwood JoinSplit.
     pub const V3: Self = Self(3);
 
@@ -91,14 +84,6 @@ impl BundleId {
     pub const ORCHARD: Self = Self::v0(BundleType::ORCHARD);
     /// Ironwood, variant 0.
     pub const IRONWOOD: Self = Self::v0(BundleType::IRONWOOD);
-    /// Ironwood, variant 2. The flags are followed by one 1,600-byte opaque payload
-    /// per Action in Action order, with no length prefix. Consensus commits to the
-    /// bytes without interpreting them. All other fields and the authorizing data
-    /// match [`BundleId::IRONWOOD`]. This variant is active from NU9.
-    ///
-    /// The variant number is a prototype placeholder pending its assignment in ZIP
-    /// 248's registry.
-    pub const IRONWOOD_OPAQUE_PAYLOADS: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V2);
     /// Experimental Sapling withdrawal.
     pub const SAPLING_RECOVERY: Self = Self::new(BundleType::SAPLING, BundleVariant::V3);
     /// Experimental Orchard withdrawal.
@@ -152,7 +137,6 @@ impl BundleId {
             | Self::SAPLING
             | Self::ORCHARD
             | Self::IRONWOOD
-            | Self::IRONWOOD_OPAQUE_PAYLOADS
             | Self::SAPLING_RECOVERY
             | Self::ORCHARD_RECOVERY
             | Self::IRONWOOD_JOINSPLIT => Some(ALL),
@@ -169,56 +153,10 @@ impl BundleId {
     /// branch `branch`, if it is registered.
     ///
     /// Every variant 0 pair is active wherever v7 transactions are valid.
-    /// [`BundleId::IRONWOOD_OPAQUE_PAYLOADS`] is active from NU9.
     /// Recovery has no branch-only activation. A node also needs explicit
     /// Regtest activation and must check the candidate height independently.
-    pub fn is_active_in(self, branch: BranchId) -> bool {
-        match self {
-            Self::TRANSPARENT
-            | Self::COINBASE
-            | Self::SAPLING
-            | Self::ORCHARD
-            | Self::IRONWOOD
-            | Self::FEE
-            | Self::NSM => return true,
-            Self::IRONWOOD_OPAQUE_PAYLOADS => (),
-            _ => return false,
-        }
-        // Each new branch decides whether it keeps the opaque payload variant.
-        match branch {
-            BranchId::Sprout
-            | BranchId::Overwinter
-            | BranchId::Sapling
-            | BranchId::Blossom
-            | BranchId::Heartwood
-            | BranchId::Canopy
-            | BranchId::Nu5
-            | BranchId::Nu6
-            | BranchId::Nu6_1
-            | BranchId::Nu6_2
-            | BranchId::Nu6_3
-            | BranchId::Nu7
-            | BranchId::Nu8 => false,
-            BranchId::Nu9 => true,
-        }
-    }
-
-    /// Only ordinary opaque actions have a payload array after the flags.
-    /// Each JoinSplit pair already contains its own opaque payload.
-    pub(in crate::transaction) fn has_action_payload_tail(self) -> bool {
-        self == Self::IRONWOOD_OPAQUE_PAYLOADS
-    }
-
-    /// Returns the identifier of an Ironwood bundle: [`BundleId::IRONWOOD_OPAQUE_PAYLOADS`] if
-    /// it carries opaque payloads, and [`BundleId::IRONWOOD`] otherwise.
-    pub fn of_ironwood_bundle<A: orchard::bundle::Authorization, V>(
-        bundle: &orchard::Bundle<A, V>,
-    ) -> Self {
-        if bundle.opaque_payloads().is_some() {
-            Self::IRONWOOD_OPAQUE_PAYLOADS
-        } else {
-            Self::IRONWOOD
-        }
+    pub fn is_active_in(self, _branch: BranchId) -> bool {
+        self.registration().is_some() && !self.is_recovery()
     }
 }
 
@@ -277,43 +215,15 @@ mod tests {
     }
 
     #[test]
-    fn only_opaque_actions_have_a_separate_payload_tail() {
-        assert!(!BundleId::IRONWOOD.has_action_payload_tail());
-        assert!(BundleId::IRONWOOD_OPAQUE_PAYLOADS.has_action_payload_tail());
-        assert!(!BundleId::IRONWOOD_JOINSPLIT.has_action_payload_tail());
-        let unknown = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(4));
-        assert!(!unknown.has_action_payload_tail());
-        assert_eq!(unknown.registration(), None);
-    }
-
-    /// The Ironwood opaque payload variant is registered in every map, like variant 0.
-    #[test]
-    fn ironwood_variant_registration() {
-        assert_eq!(
-            BundleId::IRONWOOD_OPAQUE_PAYLOADS,
-            BundleId::new(BundleType::IRONWOOD, BundleVariant::V2)
-        );
-        assert_eq!(
-            BundleId::IRONWOOD_OPAQUE_PAYLOADS.registration(),
-            BundleId::IRONWOOD.registration()
-        );
-        for unregistered in [1, 4] {
-            assert_eq!(
-                BundleId::new(BundleType::IRONWOOD, BundleVariant::new(unregistered))
-                    .registration(),
-                None,
-                "Ironwood variant {unregistered}"
-            );
-        }
-    }
-
-    #[test]
-    fn ironwood_opaque_payloads_are_active_from_nu9() {
+    fn retired_and_unknown_ironwood_variants_are_inactive() {
         use zcash_protocol::consensus::BranchId;
-
-        assert!(!BundleId::IRONWOOD_OPAQUE_PAYLOADS.is_active_in(BranchId::Nu8));
-        assert!(BundleId::IRONWOOD_OPAQUE_PAYLOADS.is_active_in(BranchId::Nu9));
-        assert!(BundleId::IRONWOOD.is_active_in(BranchId::Nu8));
-        assert!(BundleId::IRONWOOD.is_active_in(BranchId::Nu9));
+        for branch in [BranchId::Nu8, BranchId::Nu9] {
+            assert!(BundleId::IRONWOOD.is_active_in(branch));
+            for variant in [1, 2, 4] {
+                let id = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(variant));
+                assert_eq!(id.registration(), None);
+                assert!(!id.is_active_in(branch));
+            }
+        }
     }
 }

@@ -298,7 +298,7 @@ fn recovery_maps_select_exactly_one_variant_per_pool() {
     deltas[0].bundle = BundleId::SAPLING;
     assert!(Envelope::new(h, deltas, e.clone(), a.clone()).is_err());
     let mut proofs = a.clone();
-    proofs[1].bundle = BundleId::IRONWOOD_OPAQUE_PAYLOADS;
+    proofs[1].bundle = BundleId::IRONWOOD;
     assert!(Envelope::new(h, d.clone(), e.clone(), proofs).is_err());
 
     // These maps have valid framing but cannot describe a withdrawal.

@@ -9,10 +9,7 @@ use nonempty::NonEmpty;
 use core::mem::size_of;
 use orchard::{
     Action, Anchor, ValuePool,
-    bundle::{
-        Authorization, Authorized, BundleVersion, Flags, commitments::V7SignatureField,
-        opaque_payloads::OpaquePayloads,
-    },
+    bundle::{Authorization, Authorized, BundleVersion, Flags, commitments::V7SignatureField},
     note::{ExtractedNoteCommitment, Nullifier, TransmittedNoteCiphertext},
     primitives::redpallas::{self, SigType, Signature, SpendAuth, VerificationKey},
     value::ValueCommitment,
@@ -158,9 +155,7 @@ fn read_actions_without_auth<R: Read>(mut reader: R) -> io::Result<Vec<Action<()
 }
 
 /// The effecting data of a v7 Orchard or Ironwood bundle ([ZIP 248]) contains its
-/// Actions without authorization and its encoded flags. For Ironwood variant 2
-/// ([`v7::BundleId::IRONWOOD_OPAQUE_PAYLOADS`]), the flags are followed by one
-/// 1,600-byte opaque payload per Action in Action order, with no length prefix.
+/// Actions without authorization and its encoded flags.
 ///
 /// The encoding of the Actions and flags is the same for both pools, every variant, and
 /// every bundle version. Which flags a bundle may set depends on its [`BundleVersion`],
@@ -170,8 +165,6 @@ fn read_actions_without_auth<R: Read>(mut reader: R) -> io::Result<Vec<Action<()
 pub(crate) struct V7Effects {
     actions: NonEmpty<Action<()>>,
     flag_byte: u8,
-    /// One entry per Action, present exactly for the Ironwood opaque payload variant.
-    opaque_payloads: Option<OpaquePayloads>,
 }
 
 /// The authorizing data of a v7 Orchard or Ironwood bundle, with each `sighashInfo` of
@@ -184,19 +177,6 @@ pub(crate) struct V7Auth {
 }
 
 impl V7Effects {
-    /// Reads the effecting data of the bundle `bundle`, which must be a registered
-    /// Orchard or Ironwood pair, and must have at least one Action.
-    pub(crate) fn read_for<R: Read>(bundle: v7::BundleId, mut reader: R) -> io::Result<Self> {
-        let mut effects = Self::read(&mut reader)?;
-        if bundle.has_action_payload_tail() {
-            // The Action count determines the size of the entire payload vector.
-            let entries = core::num::NonZeroUsize::new(effects.actions.len())
-                .expect("the effecting data has at least one Action");
-            effects.opaque_payloads = Some(OpaquePayloads::read(&mut reader, entries)?);
-        }
-        Ok(effects)
-    }
-
     /// Reads the effecting data of a variant 0 bundle, which must have at least one
     /// Action.
     pub(crate) fn read<R: Read>(mut reader: R) -> io::Result<Self> {
@@ -212,29 +192,13 @@ impl V7Effects {
         Ok(Self {
             actions,
             flag_byte: flag_byte[0],
-            opaque_payloads: None,
         })
     }
 
     /// T.3.3 `orchard_effects_digest` or T.3.4 `ironwood_effects_digest`, for the bundle
-    /// of `pool`, with `ironwood_opaque_payloads_digest` appended for the Ironwood opaque payload
-    /// variant.
+    /// of the selected pool.
     pub(crate) fn effects_digest(&self, pool: ValuePool) -> blake2b_simd::Hash {
-        match &self.opaque_payloads {
-            Some(opaque_payloads) => {
-                debug_assert_eq!(pool, ValuePool::Ironwood);
-                orchard::bundle::commitments::hash_v7_ironwood_effects_with_opaque_payloads(
-                    &self.actions,
-                    self.flag_byte,
-                    opaque_payloads,
-                )
-            }
-            None => orchard::bundle::commitments::hash_v7_bundle_effects(
-                pool,
-                &self.actions,
-                self.flag_byte,
-            ),
-        }
+        orchard::bundle::commitments::hash_v7_bundle_effects(pool, &self.actions, self.flag_byte)
     }
 
     /// Reads the authorizing data that completes these effects, which has one spend
@@ -283,27 +247,14 @@ impl V7Effects {
             orchard::Proof::new(auth.proof),
             binding_signature,
         );
-        // Reading the opaque payloads took one entry per Action, and only an Ironwood
-        // bundle has the opaque payload variant.
-        match self.opaque_payloads {
-            Some(opaque_payloads) => orchard::Bundle::try_from_parts_with_opaque_payloads(
-                actions,
-                flags,
-                value_balance,
-                auth.anchor,
-                authorization,
-                bundle_version,
-                opaque_payloads,
-            ),
-            None => orchard::Bundle::try_from_parts(
-                actions,
-                flags,
-                value_balance,
-                auth.anchor,
-                authorization,
-                bundle_version,
-            ),
-        }
+        orchard::Bundle::try_from_parts(
+            actions,
+            flags,
+            value_balance,
+            auth.anchor,
+            authorization,
+            bundle_version,
+        )
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 }
@@ -328,20 +279,21 @@ impl V7Auth {
     }
 }
 
-/// Writes the effecting data of a v7 Orchard or Ironwood bundle, with the opaque payloads
-/// of its Actions if it has any.
+/// Writes standard v7 Orchard or Ironwood effects.
 pub(crate) fn write_v7_effects<W: Write>(
     mut writer: W,
     bundle: &orchard::Bundle<Authorized, ZatBalance>,
 ) -> io::Result<()> {
+    if bundle.opaque_payloads().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "opaque payloads require an Ironwood JoinSplit",
+        ));
+    }
     Vector::write_nonempty(&mut writer, bundle.actions(), |w, a| {
         write_action_without_auth(w, a)
     })?;
-    writer.write_all(&[bundle.flag_byte()])?;
-    match bundle.opaque_payloads() {
-        Some(opaque_payloads) => opaque_payloads.write(writer),
-        None => Ok(()),
-    }
+    writer.write_all(&[bundle.flag_byte()])
 }
 
 /// Writes the authorizing data of a v7 Orchard or Ironwood bundle.
@@ -569,7 +521,7 @@ fn write_bundle<W: Write>(
     if bundle.is_some_and(|bundle| bundle.opaque_payloads().is_some()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "only the v7 format encodes an Ironwood bundle with opaque payloads",
+            "opaque payloads require an Ironwood JoinSplit",
         ));
     }
     if let Some(bundle) = &bundle {
@@ -672,15 +624,11 @@ pub mod testing {
 
     use orchard::bundle::{
         Authorized, Bundle, BundleVersion, Flags,
-        opaque_payloads::testing::arb_opaque_payloads,
         testing::{self as t_orch},
     };
-    use zcash_protocol::{
-        consensus::BranchId,
-        value::{ZatBalance, testing::arb_zat_balance},
-    };
+    use zcash_protocol::value::{ZatBalance, testing::arb_zat_balance};
 
-    use crate::transaction::{TxVersion, v7::BundleId};
+    use crate::transaction::TxVersion;
 
     prop_compose! {
         pub fn arb_bundle(n_actions: usize)(
@@ -730,49 +678,6 @@ pub mod testing {
                 .boxed()
         } else {
             Just(None).boxed()
-        }
-    }
-
-    /// How often [`arb_ironwood_bundle_for_branch`] gives an Ironwood bundle opaque payloads
-    /// where the branch allows it: mostly, so that the opaque payload variant dominates, while
-    /// variant 0 stays covered.
-    const OPAQUE_PAYLOAD_PROBABILITY: f64 = 0.75;
-
-    /// Generates Ironwood bundles for a transaction of version `v` in the consensus branch
-    /// `branch`: as [`arb_ironwood_bundle_for_version`], and, where the branch activates
-    /// the Ironwood opaque payload variant of v7, with or without opaque payloads.
-    pub fn arb_ironwood_bundle_for_branch(
-        v: TxVersion,
-        branch: BranchId,
-    ) -> impl Strategy<Value = Option<Bundle<Authorized, ZatBalance>>> {
-        if v == TxVersion::V7 && BundleId::IRONWOOD_OPAQUE_PAYLOADS.is_active_in(branch) {
-            arb_ironwood_bundle_for_version(v)
-                .prop_flat_map(|bundle| match bundle {
-                    Some(bundle) => {
-                        let n_actions = bundle.actions().len();
-                        prop::option::weighted(
-                            OPAQUE_PAYLOAD_PROBABILITY,
-                            arb_opaque_payloads(n_actions),
-                        )
-                        .prop_map(move |opaque_payloads| {
-                            Some(match opaque_payloads {
-                                Some(opaque_payloads) => {
-                                    orchard::bundle::testing::with_opaque_payloads_unchecked(
-                                        bundle.clone(),
-                                        opaque_payloads,
-                                    )
-                                    .expect("one entry per action of an Ironwood bundle")
-                                }
-                                None => bundle.clone(),
-                            })
-                        })
-                        .boxed()
-                    }
-                    None => Just(None).boxed(),
-                })
-                .boxed()
-        } else {
-            arb_ironwood_bundle_for_version(v).boxed()
         }
     }
 

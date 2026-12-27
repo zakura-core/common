@@ -396,7 +396,7 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// Panics if `version` is v7, whose transactions have parts this constructor does not
     /// take: use [`TransactionData::from_parts_v7`]. Panics if `orchard_bundle` carries
-    /// opaque payloads, which only a v7 Ironwood bundle can encode.
+    /// opaque payloads.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         version: TxVersion,
@@ -416,7 +416,7 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle
                 .as_ref()
                 .is_none_or(|b| b.opaque_payloads().is_none()),
-            "only a v7 transaction can carry opaque payloads"
+            "opaque payloads require an Ironwood JoinSplit"
         );
         TransactionData {
             version,
@@ -436,7 +436,7 @@ impl<A: Authorization> TransactionData<A> {
     /// Assemble V5 or V6 wallet transaction data using the exact branch selected
     /// before signing. The caller must independently establish branch activation.
     /// Returns `None` if the version is incompatible, V5 carries Ironwood, or either
-    /// Orchard-family bundle carries opaque payloads, which only a v7 transaction can.
+    /// Orchard-family bundle carries opaque payloads.
     /// The other bundle requirements of [`Self::from_parts_v6`] still apply to V6.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_on_branch(
@@ -489,8 +489,7 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// # Errors
     ///
-    /// Returns [`v7::BundleRuleError::BundleVariantBeforeV7`] if a bundle carries opaque payloads
-    /// ([`orchard::Bundle::opaque_payloads`]), which only a v7 transaction can encode.
+    /// Returns an error for opaque action payloads.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v6(
         consensus_branch_id: BranchId,
@@ -570,8 +569,7 @@ impl<A: Authorization> TransactionData<A> {
     /// violate a ZIP 248 bundle-local rule: a transparent or coinbase value pool delta
     /// without its bundle, a coinbase transaction that spends, Sapling spends with
     /// different anchors, an Orchard or Ironwood bundle with the wrong version for this
-    /// consensus branch, or an Ironwood bundle with opaque payloads before NU9.
-    /// From NU9 a coinbase transaction may carry Ironwood payloads but may not spend.
+    /// consensus branch, or an action with opaque payloads.
     /// Full validators check rules relating bundle values to each other or to the
     /// chain, such as the balance of the value pool deltas.
     /// [`TransactionData::check_v7_transaction_rules`] checks those that need only the
@@ -730,10 +728,7 @@ impl<A: Authorization> TransactionData<A> {
             sapling: self.sapling_value_balance(),
             orchard: orchard_balance(&self.orchard_bundle),
             ironwood: orchard_balance(&self.ironwood_bundle),
-            ironwood_bundle: self
-                .ironwood_bundle
-                .as_ref()
-                .map_or(v7::BundleId::IRONWOOD, v7::BundleId::of_ironwood_bundle),
+            ironwood_bundle: v7::BundleId::IRONWOOD,
         }
     }
 
@@ -809,7 +804,7 @@ impl<A: Authorization> TransactionData<A> {
                 self.pq.as_ref(),
                 self.ironwood_bundle
                     .as_ref()
-                    .map(v7::BundleId::of_ironwood_bundle),
+                    .map(|_| v7::BundleId::IRONWOOD),
             )
         });
         digester.combine(
@@ -1642,7 +1637,7 @@ pub mod testing {
             transparent_bundle in transparent::arb_bundle(),
             sapling_bundle in sapling::arb_bundle_for_version(version),
             orchard_bundle in orchard::arb_bundle_for_version(version),
-            ironwood_bundle in orchard::arb_ironwood_bundle_for_branch(version, consensus_branch_id),
+            ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
             v7 in v7::testing::arb_v7_fields_for_version(version),
             version in Just(version),
         ) -> TransactionData<Authorized> {

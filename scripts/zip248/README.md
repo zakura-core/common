@@ -36,24 +36,10 @@ python3 scripts/zip248/format_vectors.py /tmp/v7_vectors.txt \
 cargo fmt --all
 ```
 
-The vectors of the prototype Ironwood opaque payload variant, `(4, 2)`, live in
-`opaque_payload_vectors.rs` next to `vectors.rs`, in the prototype NU9 consensus branch.
-After the flags, each Action contributes 1,600 bytes in Action order. The wire and
-list digest omit length prefixes. The [opaque payload draft](https://github.com/zcash/zips/pull/1605)
-uses `ZTxIdIrnPaylLeaf` for each payload, `ZTxIdIrnPaylList` for the ordered
-list and `ZTxIdIrnV2Effect` for the variant 2 effects digest.
-
-The independent Python oracle checks three vectors covering one and two Actions. The variant
-number and NU9 branch ID are provisional. Regenerate the vectors when assigned.
-
-```sh
-V7_OPAQUE_PAYLOAD_VECTOR_DUMP=/tmp/v7_opaque_payload_vectors.txt cargo test -p zakura-primitives --lib \
-    --features transparent-inputs,test-dependencies -- --ignored dump_opaque_payload_vectors_for_oracle
-python3 scripts/zip248/oracle.py /tmp/v7_opaque_payload_vectors.txt
-python3 scripts/zip248/format_vectors.py --opaque-payloads /tmp/v7_opaque_payload_vectors.txt \
-    crates/zcash_primitives/src/transaction/v7/tests/opaque_payload_vectors.rs
-cargo fmt --all
-```
+The three historical NU9 Ironwood action vectors in `opaque_payload_vectors.rs`
+retain the original bytes and digests for replay by the Python oracle. Typed
+readers reject this retired `(4, 2)` format. A JoinSplit `(4, 3)` includes
+one mandatory payload in each pair, including padding.
 
 ## Signed PQ transparent transactions
 

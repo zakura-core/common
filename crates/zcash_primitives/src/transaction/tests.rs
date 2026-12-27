@@ -1128,23 +1128,12 @@ proptest! {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(10))]
-    /// NU9 transactions include v7 Ironwood bundles with opaque payloads.
+    /// Exercise ordinary NU9 transactions.
     #[test]
     fn tx_serialization_roundtrip_nu9(tx in arb_tx(BranchId::Nu9)) {
         check_roundtrip(tx)?;
     }
 
-    /// Every case here has an Ironwood bundle with opaque payloads, so the opaque payload variant
-    /// is covered however rarely the general strategy produces it.
-    #[test]
-    fn tx_serialization_roundtrip_nu9_opaque_payloads(
-        tx in arb_tx(BranchId::Nu9).prop_filter(
-            "an Ironwood bundle with opaque payloads",
-            |tx| tx.ironwood_bundle().is_some_and(|b| b.opaque_payloads().is_some()),
-        )
-    ) {
-        check_roundtrip(tx)?;
-    }
 }
 
 #[cfg(test)]

@@ -83,7 +83,7 @@ fn from_envelope(
             BundleId::COINBASE => &mut value_deltas.coinbase,
             BundleId::SAPLING => &mut shielded.sapling,
             BundleId::ORCHARD => &mut shielded.orchard,
-            BundleId::IRONWOOD | BundleId::IRONWOOD_OPAQUE_PAYLOADS => &mut shielded.ironwood,
+            BundleId::IRONWOOD => &mut shielded.ironwood,
             BundleId::FEE => &mut value_deltas.fee,
             BundleId::NSM => &mut value_deltas.nsm,
             _ => return Err(invalid("unsupported value pool delta")),
@@ -219,8 +219,7 @@ fn orchard_protocol_bundle(
                 orchard_pool(bundle_type),
             )
             .ok_or_else(|| invalid("the Orchard-protocol pool is not active in this branch"))?;
-            let effects =
-                effect.decode(|r| orchard_serialization::V7Effects::read_for(effect.bundle, r))?;
+            let effects = effect.decode(|r| orchard_serialization::V7Effects::read(r))?;
             let auth = auth.decode(|r| effects.read_auth(r))?;
             effects.into_bundle(auth, value_balance, bundle_version)
         },
