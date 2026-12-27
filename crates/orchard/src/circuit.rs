@@ -44,12 +44,23 @@ pub mod ironwood_joinsplit {
         SpendingKeyJoinSplitWitnessError,
     };
 }
+#[cfg(feature = "closed-pool-recovery")]
+pub use crate::recovery::{ClosedPoolPath, OrchardRecoveryWitness, SaplingRecoveryWitness};
+#[cfg(feature = "closed-pool-verification")]
+pub use crate::recovery::{ClosedPoolStatement, OrchardRecoveryKey, SaplingRecoveryKey};
 /// The experimental key switch ZKPs: authorization, which a hardware wallet makes, and
 /// validity, which the wallet with its viewing keys makes.
 #[cfg(feature = "recovery-proofs")]
 pub use crate::recovery::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
     KeySwitchValidityKey,
+};
+/// The experimental ZKP with which a key switch spends old Orchard notes, and the rehashed
+/// tree of the closed Orchard pool that they are in.
+#[cfg(feature = "recovery-proofs")]
+pub use crate::recovery::{
+    KeySwitchOrchardInstance, KeySwitchOrchardKey, KeySwitchOrchardWitness, OrchardRecoveryPath,
+    OrchardRecoveryTree,
 };
 /// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
 #[cfg(feature = "recovery-proofs")]
@@ -60,13 +71,6 @@ pub use crate::recovery::{
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{
     OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture, SaplingRecoveryBenchmarkFixture,
-};
-/// The experimental OrchardRecovery statement, with which a key switch spends old Orchard
-/// notes, and the rehashed tree of the closed Orchard pool that they are in.
-#[cfg(feature = "recovery-proofs")]
-pub use crate::recovery::{
-    OrchardRecoveryInstance, OrchardRecoveryKey, OrchardRecoveryPath, OrchardRecoveryTree,
-    OrchardRecoveryWitness,
 };
 #[cfg(feature = "prover")]
 pub(crate) use selected::Circuit;

@@ -41,6 +41,7 @@ zcash_protocol.workspace = true
 zcash_script.workspace = true
 
 [dev-dependencies]
+zakura-recovery-primitives.workspace = true
 serde_json = "1"
 assert_matches = "1.5"
 bellman = { workspace = true, features = ["groth16"] }
@@ -64,6 +65,8 @@ pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 [features]
 # Nodes can verify Ironwood JoinSplit proofs without wallet features or output encryption.
 ironwood-joinsplit-verification = ["backend-halo2", "orchard/recovery-proofs"]
+closed-pool-verification = ["ironwood-joinsplit-verification", "orchard/closed-pool-verification"]
+closed-pool-transaction = ["closed-pool-verification", "ironwood-joinsplit-transaction", "orchard/closed-pool-recovery"]
 ironwood-joinsplit-transaction = ["ironwood-joinsplit-verification", "circuits", "wallet", "orchard/mlkem1024"]
 backend-halo2 = ["orchard/backend-halo2"]
 backend-sensei = ["orchard/backend-sensei"]
