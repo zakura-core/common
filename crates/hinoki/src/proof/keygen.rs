@@ -357,9 +357,13 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
     ] {
         number(h, n);
     }
+    // A relation has fewer than 2^32 bits, so its slots, its equations and
+    // the lengths of its forms are each written in four bytes.
+    let short = |x: usize| u32::try_from(x).expect("a relation has fewer than 2^32 bits");
+    h.update(b"Pallas relation in short numbers v1");
     for slot in &relation.slots {
-        number(h, slot.bit());
-        number(h, slot.width());
+        h.update(&short(slot.bit()).to_le_bytes());
+        h.update(&short(slot.width()).to_le_bytes());
     }
     // A relation has few distinct coefficients and a million terms. The
     // coefficients are written once, in the order of their indices, and
@@ -374,7 +378,7 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
     // The equations and products are written on all workers, some at a
     // time. The hash reads them in order.
     use crate::circuit::binary_circuit::encode_blocks;
-    let number_to = |out: &mut Vec<u8>, x: usize| out.extend_from_slice(&(x as u64).to_le_bytes());
+    let number_to = |out: &mut Vec<u8>, x: usize| out.extend_from_slice(&short(x).to_le_bytes());
     let terms_to = |out: &mut Vec<u8>, form: &_| {
         for (slot, coefficient) in relation.indexed_terms(form) {
             out.extend_from_slice(&slot.to_le_bytes());
