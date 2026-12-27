@@ -56,6 +56,108 @@ pub struct CompleteCurveConfig {
     select_fixed_window: Selector,
 }
 
+/// The multiples of a generator that one window of a fixed-base
+/// multiplication selects from, and each coordinate of them as a
+/// multilinear polynomial in the bits of the window.
+#[derive(Clone, Copy)]
+struct FixedWindow {
+    table: [pallas::Affine; FIXED_WINDOW_VALUES],
+    coefficients: [[pallas::Base; 2]; FIXED_WINDOW_VALUES],
+}
+
+/// The windows of a multiplication of `generator` by a scalar of
+/// `num_windows` windows. They depend on nothing else.
+fn compute_fixed_windows(generator: pallas::Affine, num_windows: usize) -> Vec<FixedWindow> {
+    let use_offsets = num_windows <= FULL_WIDTH_WINDOWS;
+    let mut power = pallas::Point::from(generator);
+    let mut correction = pallas::Point::identity();
+    (0..num_windows)
+        .map(|index| {
+            let incomplete = use_offsets && index + 1 < num_windows;
+            let mut multiples = [pallas::Point::identity(); FIXED_WINDOW_VALUES];
+            if incomplete {
+                multiples[0] = power.double();
+                correction += multiples[0];
+            } else {
+                multiples[0] = -correction;
+            }
+            for digit in 1..FIXED_WINDOW_VALUES {
+                multiples[digit] = multiples[digit - 1] + power;
+            }
+            let mut table = [pallas::Affine::identity(); FIXED_WINDOW_VALUES];
+            pallas::Point::batch_normalize(&multiples, &mut table);
+            // Interpolate each coordinate as a multilinear polynomial in the
+            // checked window bits.
+            let mut coefficients = table.map(|point| {
+                let xy: Option<pasta_curves::arithmetic::Coordinates<pallas::Affine>> =
+                    point.coordinates().into();
+                xy.map_or([pallas::Base::ZERO; 2], |xy| [*xy.x(), *xy.y()])
+            });
+            for bit in 0..FIXED_WINDOW_BITS {
+                for mask in 0..FIXED_WINDOW_VALUES {
+                    if mask & (1 << bit) != 0 {
+                        let lower = coefficients[mask ^ (1 << bit)];
+                        for (coefficient, lower) in coefficients[mask].iter_mut().zip(lower) {
+                            *coefficient -= lower;
+                        }
+                    }
+                }
+            }
+            for _ in 0..FIXED_WINDOW_BITS {
+                power = power.double();
+            }
+            FixedWindow {
+                table,
+                coefficients,
+            }
+        })
+        .collect()
+}
+
+/// The windows of [`compute_fixed_windows`], kept for the generators and
+/// scalar lengths seen so far.
+///
+/// A circuit multiplies the same few generators many times, the planner
+/// synthesizes every region twice, and a prover synthesizes the circuit for
+/// every proof. Each window costs a run of point additions and an inversion,
+/// and none of it depends on the witness.
+fn fixed_windows(
+    generator: pallas::Affine,
+    num_windows: usize,
+) -> alloc::sync::Arc<Vec<FixedWindow>> {
+    #[cfg(feature = "std")]
+    {
+        use group::GroupEncoding;
+        use std::{collections::HashMap, sync::Mutex};
+        // A circuit has a handful of fixed generators. The bound only keeps
+        // a caller that passes ever new points from growing the table.
+        const KEPT: usize = 64;
+        type Tables = HashMap<([u8; 32], usize), alloc::sync::Arc<Vec<FixedWindow>>>;
+        static TABLES: Mutex<Option<Tables>> = Mutex::new(None);
+        let key = (generator.to_bytes(), num_windows);
+        let known = |tables: &Option<Tables>| tables.as_ref()?.get(&key).cloned();
+        if let Some(windows) = known(
+            &TABLES
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        ) {
+            return windows;
+        }
+        // Computed without the lock, so that other circuits are not held up.
+        let windows = alloc::sync::Arc::new(compute_fixed_windows(generator, num_windows));
+        let mut tables = TABLES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tables = tables.get_or_insert_with(HashMap::new);
+        if tables.len() < KEPT {
+            tables.insert(key, windows.clone());
+        }
+        windows
+    }
+    #[cfg(not(feature = "std"))]
+    alloc::sync::Arc::new(compute_fixed_windows(generator, num_windows))
+}
+
 impl CompleteCurveConfig {
     /// Configures the chip over one advice column per bit of a Sinsemilla symbol, which
     /// the caller equality-enables. Complete addition uses the first seven.
@@ -523,39 +625,13 @@ impl CompleteCurveConfig {
         let num_windows = windows.len();
         let use_offsets = num_windows <= FULL_WIDTH_WINDOWS;
         let mut acc: Option<EccPoint> = None;
-        let mut power = pallas::Point::from(generator);
-        let mut correction = pallas::Point::identity();
+        let tables = fixed_windows(generator, num_windows);
         for (index, window) in windows.enumerate() {
             let incomplete = use_offsets && index + 1 < num_windows;
-            let mut multiples = [pallas::Point::identity(); FIXED_WINDOW_VALUES];
-            if incomplete {
-                multiples[0] = power.double();
-                correction += multiples[0];
-            } else {
-                multiples[0] = -correction;
-            }
-            for digit in 1..FIXED_WINDOW_VALUES {
-                multiples[digit] = multiples[digit - 1] + power;
-            }
-            let mut table = [pallas::Affine::identity(); FIXED_WINDOW_VALUES];
-            pallas::Point::batch_normalize(&multiples, &mut table);
-            // Interpolate each coordinate as a multilinear polynomial in the
-            // checked window bits.
-            let mut coefficients = table.map(|point| {
-                let xy: Option<pasta_curves::arithmetic::Coordinates<pallas::Affine>> =
-                    point.coordinates().into();
-                xy.map_or([pallas::Base::ZERO; 2], |xy| [*xy.x(), *xy.y()])
-            });
-            for bit in 0..FIXED_WINDOW_BITS {
-                for mask in 0..FIXED_WINDOW_VALUES {
-                    if mask & (1 << bit) != 0 {
-                        let lower = coefficients[mask ^ (1 << bit)];
-                        for (coefficient, lower) in coefficients[mask].iter_mut().zip(lower) {
-                            *coefficient -= lower;
-                        }
-                    }
-                }
-            }
+            let FixedWindow {
+                table,
+                coefficients,
+            } = tables[index];
             let digit =
                 window
                     .iter()
@@ -643,9 +719,6 @@ impl CompleteCurveConfig {
                 )?,
                 None => point,
             });
-            for _ in 0..FIXED_WINDOW_BITS {
-                power = power.double();
-            }
         }
         match acc {
             Some(acc) => Ok(acc),

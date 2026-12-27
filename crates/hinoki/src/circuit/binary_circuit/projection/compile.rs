@@ -5,10 +5,7 @@ use super::{
     Block, Boundary, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan, RIGHT_FEEDBACK, RUN,
     blocks::{Shape, gate_header, gate_header_parts, push_step},
 };
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 // A change to one gate need not duplicate the whole program.
 const PAGE: usize = 64;
@@ -52,13 +49,26 @@ fn compile_pages(
     batch.map(page).collect()
 }
 
+/// One copy of each page, under a hash of its words. A pool that grows
+/// moves the pages by that hash and does not read them again. Two pages
+/// with one hash take the keys that follow it.
+type Pool = HashMap<u64, Arc<[u32]>, FormBuild>;
+
 /// Move `code` into the pool's one copy of its value, leaving it empty.
-fn intern(pool: &mut HashSet<Arc<[u32]>, FormBuild>, code: &mut Vec<u32>) -> Arc<[u32]> {
-    let page = pool.get(code.as_slice()).cloned().unwrap_or_else(|| {
-        let page: Arc<[u32]> = code.as_slice().into();
-        pool.insert(page.clone());
-        page
-    });
+fn intern(pool: &mut Pool, code: &mut Vec<u32>) -> Arc<[u32]> {
+    use core::hash::BuildHasher;
+    let mut key = pool.hasher().hash_one(code.as_slice());
+    let page = loop {
+        match pool.get(&key) {
+            Some(page) if **page == **code => break page.clone(),
+            Some(_) => key = key.wrapping_add(1),
+            None => {
+                let page: Arc<[u32]> = code.as_slice().into();
+                pool.insert(key, page.clone());
+                break page;
+            }
+        }
+    };
     code.clear();
     page
 }
@@ -284,13 +294,30 @@ pub(in crate::circuit::binary_circuit) fn locate(blocks: &[Block], wire: Wire) -
     }
 }
 
+/// [`locate`], trying block `near` first.
+fn locate_near(blocks: &[Block], wire: Wire, near: usize) -> (usize, usize) {
+    if let Some(block) = blocks.get(near) {
+        match wire {
+            Wire::Witness(i) if block.slots.contains(&(i as usize)) => {
+                return (near, 1 + (i as usize - block.slots.start));
+            }
+            Wire::Derived(i) if block.derived.contains(&(i as usize)) => {
+                let local = i as usize - block.derived.start;
+                return (near, 1 + block.slots.len() + local);
+            }
+            _ => {}
+        }
+    }
+    locate(blocks, wire)
+}
+
 /// Turns each finished block of a circuit into a [`Block`], keeping one copy
 /// of the blocks that repeat.
 #[derive(Debug, Default)]
 pub(in crate::circuit::binary_circuit) struct Compiler {
     shapes: HashMap<Arc<Shape>, Compiled, FormBuild>,
-    layered_pool: HashSet<Arc<[u32]>, FormBuild>,
-    pool: HashSet<Arc<[u32]>, FormBuild>,
+    layered_pool: Pool,
+    pool: Pool,
     programs: Programs,
     blocks: Vec<Block>,
     pub(in crate::circuit::binary_circuit) end: Boundary,
@@ -364,6 +391,9 @@ impl Compiler {
         }
         let mut imports = Vec::new();
         let mut indices = HashMap::<_, _, FormBuild>::default();
+        // The wires a block imports mostly come a word at a time from one
+        // earlier block. Try the block of the last import before searching.
+        let mut last = 0;
         let mut form = |code: &mut Vec<u32>, f: &Affine, flag| {
             let wires = c.wires(f);
             let len = u32::try_from(wires.len() + usize::from(f.constant())).ok()?;
@@ -384,7 +414,9 @@ impl Compiler {
                     }
                     _ => *indices.entry(wire).or_insert_with(|| {
                         let index = base + derived.len() + imports.len();
-                        imports.push(locate(blocks, wire));
+                        let place = locate_near(blocks, wire, last);
+                        last = place.0;
+                        imports.push(place);
                         index
                     }),
                 };
