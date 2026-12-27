@@ -10,6 +10,14 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.9] - 2026-12-27
+
+### Added
+
+- Added `compression_bodies`, the functions that build a BLAKE2 compression as
+  a repeated block
+  ([#1221](https://github.com/zakura-core/common/pull/1221)).
+
 ## [8.0.0-alpha.8] - 2026-12-26
 
 ### Added
