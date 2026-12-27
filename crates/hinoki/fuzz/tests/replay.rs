@@ -1,0 +1,38 @@
+//! Non-libFuzzer smoke and regression replay test for the Hinoki verifier fuzz targets.
+
+use zakura_hinoki_fuzz::{fixtures, fuzz_decode_and_verify, fuzz_mutated_valid_proof};
+
+#[test]
+fn replay_edge_cases_and_mutations() {
+    let all = fixtures();
+
+    // Empty, tiny, and max-u32 stream-length inputs across all fixtures.
+    let mut max_len_prefix = vec![0u8; 108];
+    max_len_prefix[104..108].copy_from_slice(&u32::MAX.to_le_bytes());
+
+    for fixture_byte in 0u8..3u8 {
+        fuzz_decode_and_verify(&[fixture_byte]);
+        fuzz_decode_and_verify(&[fixture_byte, 0, 1, 2, 3]);
+        let mut payload = vec![fixture_byte];
+        payload.extend_from_slice(&max_len_prefix);
+        fuzz_decode_and_verify(&payload);
+
+        // Valid proof with valid and mutated instance modes.
+        for inst_mode in 0u8..5u8 {
+            let mut valid = vec![fixture_byte | (inst_mode << 2)];
+            valid.extend_from_slice(&all[fixture_byte as usize].valid_proof);
+            fuzz_decode_and_verify(&valid);
+        }
+
+        // Targeted single-bit flips across the entire valid proof.
+        for pos in (0..64u8).map(|k| k) {
+            fuzz_mutated_valid_proof(&[fixture_byte, 5, pos % 4, pos]);
+        }
+        // Unmodified valid proof must decode and verify cleanly.
+        fuzz_mutated_valid_proof(&[fixture_byte]);
+        // Stream header corruption, truncation, extension.
+        fuzz_mutated_valid_proof(&[fixture_byte, 4, 0, 0, 0, 0]);
+        fuzz_mutated_valid_proof(&[fixture_byte, 2, 1]);
+        fuzz_mutated_valid_proof(&[fixture_byte, 3, 2, 0xaa, 0xbb]);
+    }
+}

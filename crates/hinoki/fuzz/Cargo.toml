@@ -1,0 +1,40 @@
+# Fuzz targets for the Hinoki proof decoder and verifier.
+#
+# Not a member of the Common workspace and never published: cargo-fuzz builds it on a
+# nightly toolchain with sanitizer flags the workspace does not use. See README.md.
+[package]
+name = "zakura-hinoki-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+ff = { version = "0.14", default-features = false, features = ["alloc"] }
+halo2_proofs = { package = "zakura-halo2-proofs", path = "../../halo2_proofs", features = ["unstable-hinoki"] }
+hinoki = { package = "zakura-hinoki", path = ".." }
+libfuzzer-sys = "0.4"
+pasta_curves = { package = "zakura-pasta-curves", path = "../../pasta_curves", features = ["default"] }
+
+[[bin]]
+name = "hinoki_decode_verify"
+path = "fuzz_targets/hinoki_decode_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hinoki_mutated_proof"
+path = "fuzz_targets/hinoki_mutated_proof.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
+
+[workspace]
+members = ["."]
