@@ -196,6 +196,20 @@ impl SeparatedBinary {
         self.addresses.address(binary_slot) as usize
     }
 
+    /// [`Self::address`] of each of `slots`, in order, as the little-endian
+    /// bytes of a `u32`.
+    fn address_bytes(&self, slots: core::ops::Range<usize>) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(4 * slots.len());
+        let mut write = |slot| bytes.extend_from_slice(&self.addresses.address(slot).to_le_bytes());
+        #[cfg(feature = "std")]
+        if let Some(order) = &self.order {
+            order.indices(slots).for_each(write);
+            return bytes;
+        }
+        slots.for_each(&mut write);
+        bytes
+    }
+
     /// Contiguous packed address ranges in packing order. When the prefix
     /// is evaluated in factored form, visit just the remaining slots.
     pub(crate) fn address_runs(&self, len: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -253,12 +267,7 @@ impl SeparatedBinary {
                 section.update(&crate::circuit::binary_circuit::encode_blocks(
                     pieces,
                     1,
-                    |start| {
-                        let slots = start[0]..self.addresses.len.min(start[0] + PIECE);
-                        slots
-                            .flat_map(|slot| (self.address(slot) as u32).to_le_bytes())
-                            .collect()
-                    },
+                    |start| self.address_bytes(start[0]..self.addresses.len.min(start[0] + PIECE)),
                 ));
             }
             section.finish();
