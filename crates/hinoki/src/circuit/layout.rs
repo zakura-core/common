@@ -22,6 +22,7 @@ type CellMap<V> = BTreeMap<Cell, V>;
 use crate::{InstanceShape, multicore::prelude::*};
 
 mod inlining;
+mod rewrites;
 
 pub type Cell = u32;
 /// A fixture cell's advice column and row.
@@ -142,6 +143,24 @@ impl Expr {
             Self::Mul(..) => return None,
         }
         Some(())
+    }
+
+    /// Mark each cell that the expression reads inside a product. `inside`
+    /// says whether the expression is itself inside one.
+    fn mark_products(&self, inside: bool, marks: &mut [bool]) {
+        match self {
+            Self::Atom(Atom::Cell(cell)) => marks[*cell as usize] |= inside,
+            Self::Atom(Atom::Const(_)) => {}
+            Self::Neg(value) | Self::Scale(_, value) => value.mark_products(inside, marks),
+            Self::Add(left, right) => {
+                left.mark_products(inside, marks);
+                right.mark_products(inside, marks);
+            }
+            Self::Mul(left, right) => {
+                left.mark_products(true, marks);
+                right.mark_products(true, marks);
+            }
+        }
     }
 
     fn visit_cells(&self, visit: &mut impl FnMut(Cell)) {
@@ -474,23 +493,11 @@ impl Gate {
         }
     }
 
-    /// [`Expr::substitute_linear`]. A gate that reads none of the defined
-    /// cells stays as it is.
-    fn substitute_linear(
-        &mut self,
-        definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>,
-        defined: &[bool],
-    ) {
-        if let Self::Shaped(shape, cells) = self {
-            let is_defined = |cell: &Cell| defined.get(*cell as usize).copied().unwrap_or(false);
-            if !cells.iter().any(is_defined) {
-                return;
-            }
-            *self = Self::Owned(shape.expr.with_cells(cells));
-        }
-        if let Self::Owned(expr) = self {
-            expr.substitute_linear(definitions, defined);
-        }
+    /// Whether the gate reads a cell that `defined` has.
+    fn reads_any(&self, defined: &[bool]) -> bool {
+        let mut any = false;
+        self.each_cell(&mut |cell| any |= defined.get(cell as usize).copied().unwrap_or(false));
+        any
     }
 }
 
@@ -513,10 +520,12 @@ impl Lookup {
 type AffineForm = (Fp, Vec<(Cell, Fp)>);
 
 pub struct Layout {
-    /// The affine form of each gate that has one, if `propagate_widths` has
-    /// read them and no gate has changed since. The next pass reads the
-    /// same forms, and takes them from here.
-    affine: Option<Vec<Option<AffineForm>>>,
+    /// The affine form of each gate that has one, with the place of the
+    /// gate, if `propagate_widths` has read them and no gate has changed
+    /// since: the forms, in the order of the gates, and how many gates
+    /// there were. The next pass reads the same forms, and takes them from
+    /// here. Few gates have one, so a gate without one takes no room.
+    affine: Option<(usize, Vec<(usize, AffineForm)>)>,
     pub gates: Vec<(usize, Gate)>,
     pub lookups: Vec<Lookup>,
     pub widths: Vec<u8>,
@@ -564,28 +573,31 @@ impl Layout {
             // Limit expansion of the other gates.
             (constant == Fp::ZERO && terms.len() <= 5).then_some(terms)
         };
-        let linear = |(_, gate): &(usize, Gate)| {
+        let linear = |(at, (_, gate)): (usize, &(usize, Gate))| {
             let (constant, terms) = gate.affine_form()?;
-            short(constant, Terms(terms))
+            Some((at, short(constant, Terms(terms))?))
         };
         // `propagate_widths` has read the affine form of every gate, unless
-        // a caller came here without it.
+        // a caller came here without it. The short forms are few, so each
+        // is kept with the place of its gate.
         let read = self
             .affine
             .take()
-            .filter(|forms| forms.len() == self.gates.len());
-        let forms: Vec<_> = if let Some(read) = read {
+            .filter(|&(gates, _)| gates == self.gates.len());
+        let forms: Vec<(usize, Vec<(Cell, Fp)>)> = if let Some((_, read)) = read {
             (read.into_iter())
-                .map(|form| form.and_then(|(constant, terms)| short(constant, Terms(terms))))
+                .filter_map(|(at, (constant, terms))| Some((at, short(constant, Terms(terms))?)))
                 .collect()
         } else {
             #[cfg(feature = "multicore")]
             {
                 use crate::multicore::prelude::*;
-                self.gates.par_iter().map(linear).collect()
+                (self.gates.par_iter().enumerate())
+                    .filter_map(linear)
+                    .collect()
             }
             #[cfg(not(feature = "multicore"))]
-            self.gates.iter().map(linear).collect()
+            self.gates.iter().enumerate().filter_map(linear).collect()
         };
 
         // How many times the gates read a cell decides which cell of a form
@@ -596,7 +608,7 @@ impl Layout {
         // Every cell of every gate is asked whether it is counted, so a
         // table says so.
         let mut counted = alloc::vec![false; self.widths.len()];
-        for (cell, _) in forms.iter().flatten().flatten() {
+        for (cell, _) in forms.iter().flat_map(|(_, terms)| terms) {
             uses.insert(*cell, 0);
             counted[*cell as usize] = true;
         }
@@ -624,7 +636,8 @@ impl Layout {
                 .get_mut(&cell)
                 .expect("counted only the cells of the forms") += count;
         }
-        let mut forms = forms.into_iter();
+        let mut forms = forms.into_iter().peekable();
+        let mut at = 0;
 
         // Which cells have a definition so far, and the definitions without
         // the inverse of the cell's coefficient. Nothing here depends on the
@@ -634,7 +647,9 @@ impl Layout {
         let mut found: Vec<(Cell, Vec<(Cell, Fp)>)> = Vec::new();
         let mut coefficients = Vec::new();
         self.gates.retain(|_| {
-            let Some(mut terms) = forms.next().unwrap() else {
+            let here = at;
+            at += 1;
+            let Some((_, mut terms)) = forms.next_if(|&(gate, _)| gate == here) else {
                 return true;
             };
             // Keep every definition directly in terms of retained cells.
@@ -675,20 +690,42 @@ impl Layout {
                 (cell, definition)
             })
             .collect();
+        let mut rewrites = rewrites::Rewrites::default();
         if !definitions.is_empty() {
+            // Many definitions have the same weights, and a gate with one
+            // in place of a cell depends on the definition by its weights.
+            let mut numbers = rewrites::Memo::<Vec<[u8; 32]>, Cell>::default();
+            let weights: CellMap<Cell> = (definitions.iter())
+                .map(|(cell, terms)| {
+                    let weights = terms.iter().map(|(_, weight)| weight.to_repr());
+                    let next = numbers.len() as Cell;
+                    (*cell, *numbers.entry(weights.collect()).or_insert(next))
+                })
+                .collect();
+            // Few gates read a cell that has a definition. Find them on all
+            // workers. Their rewrites are then found again, in order.
+            let reads = |(_, gate): &(usize, Gate)| gate.reads_any(&defined);
             #[cfg(feature = "multicore")]
-            {
+            let reads: Vec<bool> = {
                 use crate::multicore::prelude::*;
-                (self.gates.par_iter_mut())
-                    .for_each(|(_, gate)| gate.substitute_linear(&definitions, &defined));
-            }
+                self.gates.par_iter().map(reads).collect()
+            };
             #[cfg(not(feature = "multicore"))]
-            for (_, gate) in &mut self.gates {
-                gate.substitute_linear(&definitions, &defined);
+            let reads: Vec<bool> = self.gates.iter().map(reads).collect();
+            for ((_, gate), reads) in self.gates.iter_mut().zip(reads) {
+                if !reads {
+                    continue;
+                }
+                match gate {
+                    Gate::Owned(expr) => expr.substitute_linear(&definitions, &defined),
+                    Gate::Shaped(shape, cells) => {
+                        *gate = rewrites.defined(shape, cells, &definitions, &weights, &defined);
+                    }
+                }
             }
         }
         if let Some(reserved) = reserved {
-            self.inline_private_advice(&reserved, inlining == Inlining::Factored);
+            self.inline_private_advice(&reserved, inlining == Inlining::Factored, rewrites);
         }
     }
 }
@@ -1578,14 +1615,15 @@ impl Layout {
     }
 
     pub(crate) fn propagate_widths(&mut self) {
-        self.affine = Some(propagate_narrow_words(&self.gates, &mut self.widths));
+        let forms = propagate_narrow_words(&self.gates, &mut self.widths);
+        self.affine = Some((self.gates.len(), forms));
     }
 }
 
-/// Returns the affine form of each gate that has one. The rows are read
-/// from those forms, and the caller keeps them for the pass that reads
-/// them next.
-fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut [u8]) -> Vec<Option<AffineForm>> {
+/// Returns the affine form of each gate that has one, with the place of
+/// the gate, in the order of the gates. The rows are read from those forms,
+/// and the caller keeps them for the pass that reads them next.
+fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut [u8]) -> Vec<(usize, AffineForm)> {
     // BLAKE2b's packing rows express a wider word as a nonnegative
     // bounded sum of earlier nibbles. Infer those widths from the equality.
     // A gate's row depends on the gate alone, so the rows are read on all
@@ -1599,25 +1637,32 @@ fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut [u8]) -> Vec<Opt
             .collect::<Option<Vec<_>>>()?;
         (terms.len() <= 16).then_some((c, terms, upper))
     };
-    let row = |(_, gate): &(usize, Gate)| {
+    // Most gates have neither a row nor a form, and those are left out.
+    let row = |(at, (_, gate)): (usize, &(usize, Gate))| {
         // A boolean check is a product, which has no affine form.
         if let Some((c, terms)) = gate.boolean_affine() {
-            return (small(c, &terms, 1), None);
+            return Some((Some(small(c, &terms, 1)?), None));
         }
-        let Some((c, terms)) = gate.affine_form() else {
-            return (None, None);
-        };
-        (small(c, &terms, 0), Some((c, terms)))
+        let (c, terms) = gate.affine_form()?;
+        let row = small(c, &terms, 0);
+        Some((row, Some((at, (c, terms)))))
     };
+    type Row = (i64, Vec<(Cell, i64)>, i8);
+    // What a gate gives: a row, and its form with the place of the gate.
+    type Read = (Option<Row>, Option<(usize, AffineForm)>);
     #[cfg(feature = "multicore")]
-    let read: Vec<_> = {
+    let read: Vec<Read> = {
         use crate::multicore::prelude::*;
-        gates.par_iter().map(row).collect()
+        gates.par_iter().enumerate().filter_map(row).collect()
     };
     #[cfg(not(feature = "multicore"))]
-    let read: Vec<_> = gates.iter().map(row).collect();
-    let (rows, forms): (Vec<_>, Vec<_>) = read.into_iter().unzip();
-    let rows: Vec<_> = rows.into_iter().flatten().collect();
+    let read: Vec<Read> = gates.iter().enumerate().filter_map(row).collect();
+    let mut rows = Vec::new();
+    let mut forms = Vec::new();
+    for (row, form) in read {
+        rows.extend(row);
+        forms.extend(form);
+    }
     loop {
         let mut changed = false;
         const INFER_WIDTH: u8 = 80;
