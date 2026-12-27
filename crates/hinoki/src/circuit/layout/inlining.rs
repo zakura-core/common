@@ -2,8 +2,6 @@
 
 use alloc::{vec, vec::Vec};
 
-use alloc::{collections::BTreeMap, sync::Arc};
-
 use super::{Atom, BTreeSet, Cell, CellMap, Expr, Field, Fp, Gate, Layout, PrimeField};
 
 const MAX_DEGREE: usize = 6;
@@ -73,13 +71,6 @@ impl Expr {
             }
         }
     }
-}
-
-/// What [`Expr::linear_candidates`] finds in an expression, in its order.
-fn candidates(expr: &Expr) -> Vec<(Cell, Fp)> {
-    let mut found = Vec::new();
-    expr.linear_candidates(Fp::ONE, &mut found);
-    found
 }
 
 /// What an expression that `substituted` returns is, as far as its cost and
@@ -193,11 +184,7 @@ impl Gate {
     /// The cells that [`Expr::linear_candidates`] finds in the gate and
     /// that are `tracked`, with their weights, in the order of the
     /// expression, each with whether the gate reads the cell once.
-    fn linear_candidates(
-        &self,
-        known: &ShapeCandidates,
-        tracked: impl Fn(Cell) -> bool,
-    ) -> Vec<(Cell, Fp, bool)> {
+    fn linear_candidates(&self, tracked: impl Fn(Cell) -> bool) -> Vec<(Cell, Fp, bool)> {
         let mut candidates = Vec::new();
         match self {
             Self::Owned(expr) => {
@@ -212,26 +199,16 @@ impl Gate {
                     .collect()
             }
             Self::Shaped(shape, cells) => {
-                let of_shape = |candidates: &[(Cell, Fp)]| {
-                    (candidates.iter())
-                        .map(|&(number, weight)| (number as usize, weight))
-                        .filter(|&(number, _)| tracked(cells[number]))
-                        .map(|(number, weight)| (cells[number], weight, shape.uses[number] == 1))
-                        .collect()
-                };
-                match known.get(&Arc::as_ptr(shape).addr()) {
-                    Some(candidates) => of_shape(candidates),
-                    None => of_shape(&self::candidates(&shape.expr)),
-                }
+                shape.expr.linear_candidates(Fp::ONE, &mut candidates);
+                (candidates.into_iter())
+                    .map(|(number, weight)| (number as usize, cells[number as usize], weight))
+                    .filter(|&(_, cell, _)| tracked(cell))
+                    .map(|(number, cell, weight)| (cell, weight, shape.uses[number] == 1))
+                    .collect()
             }
         }
     }
 }
-
-/// The candidates of the shapes of the gates that read a cell that can be
-/// inlined, by where the shape is. Many gates have one shape, and what a
-/// gate is asked before it changes is the same for all of them.
-type ShapeCandidates = BTreeMap<usize, Vec<(Cell, Fp)>>;
 
 // The gates that read each cell that can be inlined, in order. A cell has
 // few readers, so a sorted vector serves better than a tree for each.
@@ -325,13 +302,6 @@ impl Layout {
         //
         // A decision is what the cell's value would be as far as its uses
         // can tell, and whether every use fits.
-        let mut known = ShapeCandidates::new();
-        for ((_, gate), _) in self.gates.iter().zip(&reads).filter(|&(_, &reads)| reads) {
-            if let Some((shape, _)) = gate.shaped() {
-                (known.entry(Arc::as_ptr(shape).addr())).or_insert_with(|| candidates(&shape.expr));
-            }
-        }
-        let known = &known;
         let decide = |gates: &[(usize, Gate)], users: &Users, row: usize, cell, coefficient: Fp| {
             // The defining equation is k*x + p = 0 with k nonzero and x
             // absent from p. Reconstruct x = -p/k in reverse removal order.
@@ -363,7 +333,7 @@ impl Layout {
         };
         // The candidates of a gate in the order of the expression, each with
         // whether the gate reads the cell once.
-        let candidates_of = |gate: &Gate| gate.linear_candidates(known, tracked);
+        let candidates_of = |gate: &Gate| gate.linear_candidates(tracked);
         type Decision = Option<(Outcome, bool)>;
         // With one worker a decision made ahead saves nothing, and those
         // for candidates that the loop never reaches are made for nothing.
