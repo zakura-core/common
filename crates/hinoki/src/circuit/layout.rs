@@ -1172,9 +1172,13 @@ impl Layout {
             })
             .collect();
         // Which kind of row a row is depends on a fixed leaf only through
-        // its value, and a fixed column has few values, mostly in runs. So
-        // the values of a column that a gate reads are numbered once, zero
-        // as zero, and a row is asked for a number in place of a value.
+        // its value, and most fixed columns have few values, mostly in
+        // runs. So the values of such a column that a gate reads are
+        // numbered once, zero as zero, and a row is asked for a number in
+        // place of a value. A column of a table has a value for each row,
+        // and numbering those would cost more than it saves, so a column
+        // with more than a few values is left without numbers.
+        const NUMBERED: usize = 64;
         let mut numbered = vec![false; data.fixed.len()];
         for leaf in kinds.iter().flat_map(|(leaves, _)| leaves) {
             if let Expression::Fixed(query) = leaf {
@@ -1187,22 +1191,27 @@ impl Layout {
                 if !numbered[column] {
                     return Vec::new();
                 }
-                let mut known = std::collections::HashMap::new();
+                let mut known: Vec<Fp> = Vec::new();
                 let mut last = (Fp::ZERO, 0);
-                (data.fixed[column].iter())
+                let numbers: Option<Vec<u32>> = (data.fixed[column].iter())
                     .map(|&value| {
                         if value != last.0 {
                             let number = if value == Fp::ZERO {
                                 0
+                            } else if let Some(at) = known.iter().position(|&v| v == value) {
+                                at as u32 + 1
+                            } else if known.len() < NUMBERED {
+                                known.push(value);
+                                known.len() as u32
                             } else {
-                                let next = known.len() as u32 + 1;
-                                *known.entry(value.to_repr()).or_insert(next)
+                                return None;
                             };
                             last = (value, number);
                         }
-                        last.1
+                        Some(last.1)
                     })
-                    .collect()
+                    .collect();
+                numbers.unwrap_or_default()
             })
             .collect();
         // Not a cell.
@@ -1250,9 +1259,12 @@ impl Layout {
                         cells.clear();
                         key.clear();
                         for leaf in leaves {
-                            if let Expression::Fixed(query) = leaf {
+                            if let Expression::Fixed(query) = leaf
+                                && let numbers = &numbers[query.column_index()]
+                                && !numbers.is_empty()
+                            {
                                 let at = rotated(row, query.rotation().0);
-                                match numbers[query.column_index()][at] {
+                                match numbers[at] {
                                     0 => key.push(0),
                                     number => {
                                         key.push(3);
