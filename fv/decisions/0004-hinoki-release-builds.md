@@ -1,9 +1,11 @@
 # 0004 · Which x86-64 Hinoki executables will ship?
 
-**Open for review.** Decide which binaries the independent proof-system
-release will distribute. This decision determines the first release checks
-and proof order. It leaves the broader [#1127 plan](../../fv-pr-1127-plan.md)
-and the remaining platforms in the [inventory](../Inventory.md).
+**Accepted · B.** The independent Hinoki proof-system release will offer
+two separate optimized executables. Choose one at installation time based
+on the CPU and OS. This keeps support for machines with PCLMULQDQ but
+without AVX2 or VPCLMULQDQ. It also gives each release file its own checked
+instruction sequence. The [#1127 plan](../../fv-pr-1127-plan.md) and
+[inventory](../Inventory.md) retain the wider platform scope.
 
 ## What changes with the build
 
@@ -21,15 +23,16 @@ in bytes. They indicate distinct proof obligations, not relative speed.
 | Target features | `reduce` | `accumulate_shifted` | Evidence for trace packing |
 | --- | ---: | ---: | --- |
 | `+pclmulqdq,+avx2,+vpclmulqdq` | 5,097 | 372 | The linked proof runs from the last four caller instructions through return under the stated contract. |
-| `+pclmulqdq` | 4,866 | 388 | The weight update matches the same 34 bytes. The product and surrounding kernel need another proof. |
+| `+pclmulqdq` | 4,866 | 388 | The linked proof runs from the last three caller instructions through return under the same external copy contract. |
 | `-pclmulqdq,-avx2,-vpclmulqdq` | 22,585 | Absent | The source computes the coordinate masks directly in the other branch. The rolling-weight kernel theorem does not cover this link. |
 
-The [reference command](../Inventory.md#hinoki-proof-system-release)
-builds the first configuration. Change only the value after
-`-C target-feature=` to reproduce the other two. Preserve each executable
-before building another configuration in the same Cargo target directory.
-The [kernel check](../scripts/check_elf.py) rejects both other configurations
-when invoked with `--require-kernel`.
+Run `./scripts/check.sh` in `fv/`. The [builder](../scripts/build_hinoki.py)
+uses separate Cargo directories and checks each staged file against the
+requested backend before installing both names in `target/fv-release/`.
+Use `--backend avx2` or `--backend pclmul` to enforce the choice on a
+separately supplied file. [Backends.agree](../Hinoki/Backends.lean)
+relates the two caller contracts. The [inventory](../Inventory.md#hinoki-proof-system-release)
+lists file names and flags. Packaging must retain this distinction.
 
 ## Release options
 
@@ -39,10 +42,8 @@ when invoked with `--require-kernel`.
 | B. Both optimized builds | Offer the PCLMUL-only build as a separate executable alongside AVX2. | Extends support to machines with PCLMULQDQ that lack the wider instructions. Requires another kernel proof and a clear installation choice. |
 | C. Include portable x86-64 | Offer a portable build as well. | Includes machines without PCLMULQDQ. Requires the direct polynomial path and its caller to meet the same specification. |
 
-B is the proposed choice if the release targets a range of x86-64 prover
-machines. A fits a deployment with a known CPU fleet. C is appropriate
-if baseline x86-64 support is a release requirement. A single executable
-with runtime dispatch would be a separate production change.
+A single executable with runtime dispatch would be a separate production
+change. Neither file targets a machine without PCLMULQDQ.
 
 Revisit when deployment targets, CPU requirements, dispatch strategy or
 packaging change. AArch64 and the separate `zakurad` release need their

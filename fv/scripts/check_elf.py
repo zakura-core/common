@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bind Lean statements to an unstripped Hinoki ELF.
 
-The AVX2 self-check also pins the enclosing routine and selected link targets.
+Each release self-check also pins the enclosing routine and selected link targets.
 Those checks detect stale inputs to the proof. They do not establish the
 semantics of the whole routine, its caller, the loader or libc.
 """
@@ -25,7 +25,12 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+# Only these hardcoded identifiers can enter generated Lean terms.
+BACKENDS = {"avx2": ("Hinoki", 372), "pclmul": ("Hinoki.Pcl", 388)}
+
+
 class KernelBinding(NamedTuple):
+    backend: str
     code: bytes
     call_offset: int
     disp32: int
@@ -42,7 +47,9 @@ def prove_match(leaf, manifest, kernel):
     source = "import Audit\nset_option maxRecDepth 4096\nset_option maxHeartbeats 2000000\n"
     images = [("Hinoki", leaf)]
     if kernel:
-        images.extend([("Hinoki.Kernel", kernel.code), ("Hinoki.Caller", kernel.caller)])
+        require(manifest["agreement"] == "Hinoki.Backends.agree", "unexpected agreement theorem")
+        ns, _ = BACKENDS[kernel.backend]
+        images.extend([(f"{ns}.Kernel", kernel.code), (f"{ns}.Caller", kernel.caller)])
     for image, code in images:
         literals = ", ".join(map(str, code))
         source += f"example : {image}.image.bytes = [{literals}] := by decide +kernel\n"
@@ -54,24 +61,24 @@ def prove_match(leaf, manifest, kernel):
         rows = [list(kernel.basis[i:i+16]) for i in range(0, len(kernel.basis), 16)]
         source += f"""
 example : Hinoki.Basis.image = {rows} := by decide +kernel
-example (base : Isa.W) : Hinoki.Caller.site base = base + {kernel.caller_offset} := rfl
-example : Machine.Indirect.displacement (Hinoki.Kernel.image.bytes.drop {kernel.call_offset}) =
+example (base : Isa.W) : {ns}.Caller.site base = base + {kernel.caller_offset} := rfl
+example : Machine.Indirect.displacement ({ns}.Kernel.image.bytes.drop {kernel.call_offset}) =
     some ((BitVec.ofNat 32 {kernel.disp32}).signExtend 64) := by decide +kernel
 example (base : Isa.W) :
-    Hinoki.Call.slot base = base + {kernel.slot_offset} ∧
+    {ns}.Call.slot base = base + {kernel.slot_offset} ∧
     base + {kernel.slot_offset} = base + {kernel.call_offset + 6} +
       (BitVec.ofNat 32 {kernel.disp32}).signExtend 64 :=
   ⟨rfl, by rw [BitVec.add_assoc]; rfl⟩
 example (base : Isa.W) :
-    Hinoki.AccumulateShifted.basis base = base - {-kernel.basis_offset} := rfl
-#check Hinoki.Call.correct
+    {ns}.AccumulateShifted.basis base = base - {-kernel.basis_offset} := rfl
+#check {ns}.Call.correct
 #check Hinoki.Libc.Post
-#check Hinoki.ZeroKernel.correct
-#check Hinoki.LinkedBasis.trace
-#check Hinoki.LinkedBasis.coordinates
-#check Hinoki.LinkedBasis.correct true
-#check Hinoki.LinkedBasis.correct false
-#check Hinoki.ReduceCall.correct
+#check {ns}.LinkedBasis.trace
+#check {ns}.LinkedBasis.coordinates
+#check {ns}.LinkedBasis.correct true
+#check {ns}.LinkedBasis.correct false
+#check {ns}.ReduceCall.correct
+#check Hinoki.Backends.agree
 """
     subprocess.run(["lake", "env", "lean", "--stdin"], input=source,
                    cwd=FV, text=True, check=True)
@@ -190,14 +197,18 @@ def relative(code, base, offset, opcode):
 
 
 def guard_kernel(elf, spec, va, offset, code, fixtures):
-    require(spec["theorem"] == "Hinoki.LinkedBasis.correct" and
+    backend = spec["backend"]
+    require(backend in BACKENDS, "unknown release backend")
+    ns, expected_size = BACKENDS[backend]
+    require(len(code) == expected_size, "backend kernel size differs")
+    require(spec["theorem"] == f"{ns}.LinkedBasis.correct" and
             spec["specification"] == "Spec.TracePacking.accumulate", "unexpected kernel proof")
     require(not elf.overlapping(va, len(code)), "relocation overlaps kernel")
     # Resolve the LEA to an immutable object. No relocation may replace
     # even one byte of the mathematical table checked by Lean.
     basis = spec["basis"]
     require(basis["image"] == "Hinoki.Basis.image" and
-            basis["coordinates"] == "Hinoki.LinkedBasis.coordinates", "unexpected basis proof")
+            basis["coordinates"] == f"{ns}.LinkedBasis.coordinates", "unexpected basis proof")
     ptr, pos, table = elf.region(basis, "OBJECT", visibility="HIDDEN")
     lea = basis["lea_offset"]
     require(relative(code, va, lea, b"\x48\x8d\x0d") == ptr, "BASIS address differs")
@@ -228,7 +239,7 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
     require(not elf.overlapping(source + site, 5)
             and relative(instructions, source, site, b"\xe8") == va, "reduce call target differs")
     start, size = caller["setup_offset"], caller["setup_length"]
-    require(caller["theorem"] == "Hinoki.ReduceCall.correct" and size == 21
+    require(caller["theorem"] == f"{ns}.ReduceCall.correct" and size == 21
             and 0 <= start and start + size == site + 5 and source + start > va,
             "invalid caller proof range")
     setup = instructions[start:start + size]
@@ -241,6 +252,8 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
         require(elf.data.count(record) == 1, "expected a unique memcpy relocation fixture")
         fixtures.extend([
             (offset, "kernel bytes differ"),
+            # Change the first carry-less product's lane-select immediate.
+            (offset + (0xc1 if backend == "avx2" else 0xce), "kernel bytes differ"),
             (offset + call + 2, "memcpy GOT address differs"),
             (offset + lea + 3, "BASIS address differs"),
             (pos + 2047, "BASIS dual differs"),
@@ -249,20 +262,24 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
             (base + start + 4, "caller setup differs"),
             (base + site + 1, "reduce call target differs"),
         ])
-    return KernelBinding(code, call, int.from_bytes(code[call + 2:call + 6], "little"), got - va,
+    return KernelBinding(backend, code, call, int.from_bytes(code[call + 2:call + 6], "little"), got - va,
                          ptr - va, table, setup, source + start - va)
 
 
-def check(path, manifest, require_kernel=False, fixtures=None):
+def check(path, manifest, require_kernel=False, fixtures=None, backend=None):
     elf = Image(path)
     name, va, size, index = symbol(elf.symbols, {row["symbol"] for row in manifest["artifacts"]})
     rows = [r for r in manifest["artifacts"] if r["symbol"] == name and r["symbol_size"] == size]
     require(len(rows) == 1, "unknown or ambiguous function size")
     row = rows[0]
     guard = row.get("kernel_guard")
-    if require_kernel:
-        require(guard and row["file"] == "hinoki-self-check" and size == 372,
-                "expected the AVX2 hinoki-self-check kernel")
+    if require_kernel or backend or row["file"] == "hinoki-self-check":
+        require(guard and row["file"] == "hinoki-self-check", "expected a release kernel")
+    if guard:
+        require(row["release_file"] == f"hinoki-self-check-{guard['backend']}",
+                "unexpected release filename in manifest")
+    if backend:
+        require(guard["backend"] == backend, f"expected {backend} backend")
     delta, length = manifest["offset"], manifest["length"]
     require(0 < length and 0 <= delta and delta + length <= size, "leaf outside symbol")
     base = elf.offset(va, size, index)
@@ -306,19 +323,33 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
     parser.add_argument("--self-test", action="store_true", help="require changed fixtures to fail")
-    parser.add_argument("--require-kernel", action="store_true", help="require the AVX2 self-check layout")
+    parser.add_argument("--require-kernel", action="store_true", help="reject leaf-only diagnostic builds")
+    parser.add_argument("--backend", choices=BACKENDS, help="require the specified release backend")
     pair = parser.add_mutually_exclusive_group()
     pair.add_argument("--stripped", type=Path, help="also check this stripped copy of the kernel ELF")
     pair.add_argument("--test-strip", action="store_true", help="strip and check a temporary copy")
     args = parser.parse_args()
     manifest = json.loads((FV / "coverage.json").read_text())
+    for backend in BACKENDS:
+        if any(p and p.name == f"hinoki-self-check-{backend}" for p in (args.elf, args.stripped)):
+            require(args.backend in (None, backend), "backend conflicts with release filename")
+            args.backend = backend
     # Keep the same file contents for all readelf passes and the byte comparison.
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "image"
         data = args.elf.read_bytes()
         path.write_bytes(data)
         fixtures = [] if args.self_test else None
-        leaf, offset, start, digest, label, kernel = check(path, manifest, args.require_kernel, fixtures)
+        leaf, offset, start, digest, label, kernel = check(path, manifest, args.require_kernel, fixtures, args.backend)
+        if kernel and args.self_test:
+            other = "pclmul" if kernel.backend == "avx2" else "avx2"
+            try:
+                check(path, manifest, backend=other)
+            except ValueError as exc:
+                require(str(exc) == f"expected {other} backend", "unexpected backend rejection")
+                print(f"Rejected {kernel.backend} executable in {other} slot")
+            else:
+                raise ValueError("accepted executable in wrong backend slot")
         if args.stripped or args.test_strip:
             require(kernel, "stripping check requires the kernel proof")
             if args.test_strip:
@@ -344,13 +375,15 @@ def main():
         print(f"Matched {len(leaf)} bytes at VA {start:#x}, file {offset:#x} "
               f"to Hinoki.image.bytes for {manifest['theorem']}")
         if kernel:
-            print(f"Matched {len(kernel.code)} bytes to Hinoki.Kernel.image.bytes and checked BASIS, "
-                  f"reduce and memcpy linkage. Hinoki.Call.slot is at kernel + {kernel.slot_offset:#x}.")
+            ns, _ = BACKENDS[kernel.backend]
+            print(f"Verified release backend {kernel.backend}")
+            print(f"Matched {len(kernel.code)} bytes to {ns}.Kernel.image.bytes and checked BASIS, "
+                  f"reduce and memcpy linkage. {ns}.Call.slot is at kernel + {kernel.slot_offset:#x}.")
             print(f"Matched {len(kernel.basis)} immutable bytes to Hinoki.Basis.image "
                   f"at kernel - {-kernel.basis_offset:#x}.")
-            print("Hinoki.LinkedBasis.correct covers arbitrary weights and slices with TZCNT or BSF.")
-            print(f"Matched {len(kernel.caller)} bytes in reduce to Hinoki.Caller.image.bytes "
-                  f"at kernel + {kernel.caller_offset:#x} for Hinoki.ReduceCall.correct.")
+            print(f"{ns}.LinkedBasis.correct covers arbitrary weights and slices with TZCNT or BSF.")
+            print(f"Matched {len(kernel.caller)} bytes in reduce to {ns}.Caller.image.bytes "
+                  f"at kernel + {kernel.caller_offset:#x} for {ns}.ReduceCall.correct.")
             print("Assumes a valid entry, stable mappings, loader resolution and Hinoki.Libc.Post.")
         else:
             print("Leaf only. The surrounding kernel and linkage were not checked.")
@@ -359,7 +392,7 @@ def main():
             changed[at] ^= 1
             path.write_bytes(changed)
             try:
-                check(path, manifest, args.require_kernel)
+                check(path, manifest, args.require_kernel, backend=args.backend)
             except ValueError as exc:
                 if not str(exc).startswith(reason):
                     raise

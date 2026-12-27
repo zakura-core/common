@@ -6,14 +6,15 @@ and build configurations. [coverage.json](coverage.json) records the
 artifacts and the ranges tied to the machine proofs.
 See the [guide](README.md) for reproduction and review.
 
-**Current boundary.** [ReduceCall.correct](Hinoki/ReduceCall.lean) starts at
-the four instructions in `reduce` that prepare and call the linked AVX2
-kernel. It covers **arbitrary weights, slices and initial output**, with
-or without BMI1, and returns to the caller. [LinkedBasis.correct](Hinoki/LinkedBasis.lean)
-uses the certified dual elements from read-only memory. Entry assumptions
-include the caller's stack and buffers, stable mappings, a resolved copy
-target and an external contract for libc. Earlier control flow and buffer
-construction in `reduce` remain open.
+**Current boundary.** [Decision 0004](decisions/0004-hinoki-release-builds.md)
+selects two Linux x86-64 executables. For each, the proof starts at the
+last 21 bytes of argument setup and call in `reduce` and returns to the
+following instruction. [Backends.agree](Hinoki/Backends.lean) proves
+equal outputs on the same **arbitrary initial values, weights and slices**
+with independent BMI1 settings. Both use the certified dual elements from
+read-only memory. Entry assumptions include the caller's stack and buffers,
+stable mappings, a resolved copy target and an external contract for libc.
+Earlier control flow and buffer construction in `reduce` remain open.
 The Hinoki proof-system release is independent of `zakurad`. Packaging and
 release CI remain open. Pasta follows Hinoki.
 
@@ -21,8 +22,8 @@ release CI remain open. Pasta follows Hinoki.
 | --- | --- |
 | M0 · model and pilot | [ZakuraCommon](lakefile.toml) pins [Lean 4.37.1](lean-toolchain). [Machine/Smoke.lean](Machine/Smoke.lean) exercises the symbolic checker on the first two instructions. The instruction report below explains the choice. |
 | M1 · leaf | [`Hinoki.mulByX_correct`](Hinoki/MulByX.lean) proves the nine instructions for all input limbs and unspecified flag values. [`Hinoki.update_weight`](Hinoki/Row.lean) derives slot bounds and preserves the other 127 array entries under its caller assumptions. |
-| M2 · callable kernel and release check | [`hinoki-self-check`](../crates/hinoki/src/bin/hinoki-self-check.rs) supplies a linked `accumulate_shifted`. The AVX2 check covers the kernel, table, selected links and a stripped copy. Segment proofs and outstanding obligations are listed below. |
-| M3 · family entry | The last four caller instructions establish the kernel contract. Prove the earlier buffer setup, selector and other shipped variants. |
+| M2 · callable kernel and release check | [`hinoki-self-check`](../crates/hinoki/src/bin/hinoki-self-check.rs) supplies a linked `accumulate_shifted`. Both checks cover the kernel, table, selected links and a stripped copy. Release CI remains open. Segment proofs and outstanding obligations are listed below. |
+| M3 · family entry | The final four AVX2 or three PCLMUL-only caller instructions establish the kernel contract. Prove the earlier buffer setup and branch selection. |
 | M4–M5 · rollout | Cover the five families and both target architectures, audit the [#1123 regression](https://github.com/zakura-core/common/pull/1123), then close the release matrix. |
 
 ## Toolchain and audit
@@ -47,8 +48,8 @@ manifest contain this leaf at the same offset relative to the function.
 
 | Artifact | CPU features in addition to the target defaults | Function bytes | Weight update VA | Binding |
 | --- | --- | ---: | --- | --- |
-| `hinoki-self-check` | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x11b763` | Caller segment, kernel and table |
-| `hinoki-self-check` | PCLMULQDQ | 388 | `0x108b83` | Weight update |
+| `hinoki-self-check-avx2` | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x11b763` | Caller segment, kernel and table |
+| `hinoki-self-check-pclmul` | PCLMULQDQ | 388 | `0x108b83` | Caller segment, kernel and table |
 | `bonsai_blake2b` benchmark | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x1dbaa3` | Weight update |
 | `bonsai_blake2b` benchmark | PCLMULQDQ | 388 | `0x94b23` | Weight update |
 | Hinoki release-test executable | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x56cf03` | Weight update |
@@ -97,7 +98,7 @@ is about the machine instructions of `accumulate_shifted` in this executable.
 
 ### What the outer theorem establishes
 
-Start with [`ReduceCall.Valid`, `correct` and `Result`](Hinoki/ReduceCall.lean).
+For AVX2 start with [`ReduceCall.Valid`, `correct` and `Result`](Hinoki/ReduceCall.lean).
 At `reduce + 0x3f3` the weight pointer is at `[rsp + 0x38]` and the slice
 pointer is in RDX. [Caller.correct](Hinoki/Caller.lean) constructs the output
 pointer at `rsp + 0x230`, reloads the weight pointer, executes VZEROUPPER and
@@ -107,6 +108,14 @@ return from libc takes the machine back through the kernel to
 only to the output and declared stack workspace.
 `ReduceCall.possible` exhibits a consistent layout with nonzero initial
 weight and slice, both code regions, the GOT slot and the certified table.
+
+For PCLMUL-only, [Caller.correct](Hinoki/Pcl/Caller.lean) starts at
+`reduce + 0x354`, loads the weight pointer from `[rsp + 0xb0]` and sets
+the output to `rsp + 0x1b0`. RDX supplies the slices. The first 14 steps
+reach libc. `Hinoki.Pcl.ReduceCall.correct` gives the continuation at
+`reduce + 0x369`. The [specializer](scripts/specialize_pcl.py) instantiates
+the shared proof sources for this layout during bootstrap. Both builds
+have checked witnesses for the caller premises and share [Libc.Post](Hinoki/Libc.lean).
 
 [LinkedBasis.Result](Hinoki/LinkedBasis.lean) includes the arithmetic
 result with the fixed dual basis, the trace identity and preservation of
@@ -147,7 +156,7 @@ The runtime binding, libc behavior and scratch budget still require review.
 
 ### Proof map
 
-Offsets are hexadecimal relative to `accumulate_shifted`. Each link gives
+Offsets below are hexadecimal relative to the AVX2 `accumulate_shifted`. Each link gives
 the precise preconditions and trace.
 
 | Entry | Proof | Role |
@@ -168,16 +177,23 @@ the precise preconditions and trace.
 | `+0x9e`, `+0x50` | [ZeroRow](Hinoki/ZeroRow.lean), [ZeroSlices](Hinoki/ZeroSlices.lean) | Induct over remaining zero weights and arbitrary slices. |
 | `+0x163` | [Epilogue](Hinoki/Epilogue.lean) | Restore registers and return. |
 
-[Kernel.lean](Hinoki/Kernel.lean) checks the layout and both embedded
-arithmetic segments against the 372 bytes. The ELF parser checks the
-21 caller bytes and target, the `memcpy@GLIBC_2.14` import and the
-read-only table. The nine negative ELF cases alter the leaf, enclosing
-kernel, two displacements, dual array, trace mask, import relocation,
-caller setup and direct call target. A tenth case alters stripped code.
-All failed for the intended reasons. A separate test also changed a dual
-element and updated its manifest hash. Lean rejected the resulting bytes.
+[Kernel.lean](Hinoki/Kernel.lean) checks the 372-byte image. The
+[388-byte image](Hinoki/Pcl/Kernel.lean) has its own [row setup](Hinoki/Pcl/StartRow.lean),
+[product](Hinoki/Pcl/Product.lean) at `+0xb6` and [extraction](Hinoki/Pcl/ProductExit.lean)
+at `+0x10d`. Its coordinate loop begins at `+0x130`, [XORs](Hinoki/Pcl/Accumulate.lean)
+at `+0x149` use R9 for the low limb and R10 for the high limb, and the
+epilogue begins at `+0x173`. Its basis is at `0x438a0`.
 
-### Immutable basis and artifact identity
+Each check binds the 21 caller bytes and target, the `memcpy@GLIBC_2.14`
+import and the read-only table. Twelve negative cases per release passed.
+Ten change the leaf, kernel entry, product lane, two displacements, dual
+array, trace mask, import relocation, caller setup or direct call target.
+One changes stripped code and one supplies the wrong backend. The three
+diagnostic links still pass the leaf-only check. A separate test changed
+an AVX2 dual element and another flipped the PCLMUL lane selector at kernel
+`+0xce`. Lean rejected both even with updated manifest hashes.
+
+### Immutable basis and AVX2 artifact identity
 
 [Decision 0003](decisions/0003-hinoki-basis.md) records the production
 change at `cd4347a5`. The 2,064 bytes at `0x43990` are in a read-only
@@ -216,9 +232,10 @@ The remaining one is padding skipped by the jump at `+0x62`.
 
 [Decoder tests](Hinoki/DecoderTests.lean) exercise the product, shift and
 count encodings individually. Local decoder extensions do not inherit the
-upstream Sail proof. Decoder coverage in the PCLMUL-only benchmark rose from
-81 to 83 of 94 instructions. Additional gaps include legacy MOVDQA, product
-and shift encodings and padding.
+upstream Sail proof. [PclTests](Hinoki/PclTests.lean) covers legacy MOVDQA,
+PCLMULQDQ, PSLLDQ and the 14-byte NOP. The release PCLMUL-only layout
+checks all 94 boundaries, including the skipped padding at `+0x62` and
+the executed NOP at `+0x122` on the nonzero path.
 
 ### Nonzero coordinates and the CPU baseline
 
@@ -258,21 +275,39 @@ Run this from the workspace root on a compatible host.
 RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' \
   cargo test --locked --release -p zakura-hinoki --features experimental-field \
   --target x86_64-unknown-linux-gnu --lib trace_packing::tests
+CARGO_TARGET_DIR=target/fv-pclmul RUSTFLAGS='-C target-feature=+pclmulqdq' \
+  cargo test --locked --release -p zakura-hinoki --features experimental-field \
+  --target x86_64-unknown-linux-gnu --lib trace_packing::tests
 ```
 
 All three tests passed. `linked_basis_matches_constructor` compares every
 generated constant with the old constructor. `shifted_row_matches_direct_polynomial_products`
 compares rolling weights with direct polynomial products on a test input.
 `trace_dual_extracts_each_coordinate` checks all 128 × 128 pairings using
-the Rust mask. The full library run passed 237 tests with one timing harness
-ignored.
+the Rust mask. Both full library runs passed 237 tests each with one timing
+harness ignored. Both checked release files passed the native self-check
+on the same AVX2-capable machine.
+
+The PCLMUL-only executable and the three trace packing tests also passed
+under QEMU 11.1.3 with the wider vector features and BMI1 disabled. After
+`./fv/scripts/check.sh`, reproduce the executable test with
+
+```sh
+RAYON_NUM_THREADS=1 qemu-x86_64-static \
+  -cpu qemu64,+pclmulqdq,-avx,-avx2,-vpclmulqdq,-bmi1 \
+  target/fv-release/hinoki-self-check-pclmul
+```
+
+This exercises a different CPU configuration under emulation. Native tests
+on an older machine remain a deployment check.
 
 ### Remaining kernel obligations
 
 - Derive the earlier caller premises in `reduce`, including the provenance of
   the weight and slice pointers, the selected branch and initialization
-  of the output. [Decision 0004](decisions/0004-hinoki-release-builds.md)
-  compares the three Linux x86-64 builds and the remaining release choice.
+  of the output. The 128-entry initialization loops occupy
+  `reduce + [0x300, 0x3f3)` on AVX2 and `reduce + [0x250, 0x354)` on
+  PCLMUL-only, immediately before the checked calls.
 - Justify the external call and trace assumptions for the release. Check the
   actual packaged executable after distribution processing. Before submitting
   the PR, add CI jobs on machines supporting each selected backend.

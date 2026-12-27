@@ -21,21 +21,20 @@ on the artifact being distributed establishes which bytes users receive.
 ### Hinoki proof-system release
 
 The immediate consumer is [`hinoki-self-check`](../crates/hinoki/src/bin/hinoki-self-check.rs)
-in [`zakura-hinoki`](../crates/hinoki/Cargo.toml). From the workspace root,
-the AVX2 build uses
+in [`zakura-hinoki`](../crates/hinoki/Cargo.toml). From the workspace root, run
+`./fv/scripts/check.sh` to build and check both Linux System V x86-64
+executables. Cargo uses `--release --locked --features experimental-field`
+with the default `std` and `multicore` features. Paths below use Cargo's
+default target directory. The [builder](scripts/build_hinoki.py) follows
+Cargo's target directory when overridden.
 
-```sh
-RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' \
-  cargo build --locked --release -p zakura-hinoki --features experimental-field \
-  --target x86_64-unknown-linux-gnu --bin hinoki-self-check
-```
+| Checked file under `target/fv-release/` | Rust target features added | Cargo target directory |
+| --- | --- | --- |
+| `hinoki-self-check-avx2` | `+pclmulqdq,+avx2,+vpclmulqdq` | `target/` |
+| `hinoki-self-check-pclmul` | `+pclmulqdq` | `target/fv-pclmul/` |
 
-The output is `target/x86_64-unknown-linux-gnu/release/hinoki-self-check`
-under Cargo's default target directory. This is a Linux System V x86-64
-ELF with symbols. The crate enables `std` and `multicore` by default.
-The executable exercises the public prover, proof encoding and verification.
-The linked `accumulate_shifted` reads the [immutable basis](decisions/0003-hinoki-basis.md). A second
-build with just `-C target-feature=+pclmulqdq` selects the 128-bit path.
+Both exercise the public prover, proof encoding and verification.
+The linked `accumulate_shifted` reads the [immutable basis](decisions/0003-hinoki-basis.md).
 [coverage.json](coverage.json) records both binaries, their exact flags and
 their distinct function sizes. Hinoki deployment is independent of the node
 lockfile. The [release options](decisions/0004-hinoki-release-builds.md)
@@ -91,7 +90,7 @@ remains unconfirmed.
 
 | Family and package | Callers in common | X | A | Downstream status |
 | --- | --- | --- | --- | --- |
-| Hinoki binary field, `zakura-hinoki` 0.3.0 | Self-check, Orchard recovery proofs and key-switch prover → Hinoki PCS and sumcheck | Scalar, PCLMULQDQ, optional 128/256-bit kernels | Scalar or PMULL | `hinoki-self-check` on X with `experimental-field`, other release configurations to confirm |
+| Hinoki binary field, `zakura-hinoki` 0.3.0 | Self-check, Orchard recovery proofs and key-switch prover → Hinoki PCS and sumcheck | Scalar, PCLMULQDQ, optional 128/256-bit kernels | Scalar or PMULL | `hinoki-self-check` on X with both optimized builds under [decision 0004](decisions/0004-hinoki-release-builds.md) |
 | Pasta, `zakura-pasta-curves` | Orchard legacy, Halo2, Hinoki → field operators, FFT, evaluator and curve batches | Scalar, BMI2+ADX, AVX2 | Scalar or AArch64 assembly | Candidate `zakurad` via Orchard/Halo2, version differs |
 | Udon, `zakura-udon` | Orchard `backend-sensei` → Sensei → native fields and trait adapters | Scalar, BMI2+ADX, AVX2 | Scalar or AArch64 assembly | Sensei and Udon are locked, but the inspected node requests `backend-halo2`. Confirm an enabled consumer |
 | Hinoki BLAKE2s, `zakura-hinoki` 0.3.0 | Self-check and recovery prover → opening work, sumcheck, commitment, transcript and stream expansion | AVX2 or dependency | NEON or dependency | Inspect `hinoki-self-check` and its CPU dispatch to establish hash backend reachability |

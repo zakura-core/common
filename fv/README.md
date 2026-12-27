@@ -21,8 +21,9 @@ through both checks.
 
 The decision records explain how the model handles
 [the call to memcpy](decisions/0001-hinoki-indirect-call.md),
-[bit scans on different CPUs](decisions/0002-hinoki-bit-scan.md) and
-[the immutable table](decisions/0003-hinoki-basis.md).
+[bit scans on different CPUs](decisions/0002-hinoki-bit-scan.md),
+[the immutable table](decisions/0003-hinoki-basis.md) and
+[the two release builds](decisions/0004-hinoki-release-builds.md).
 For the list of theorems and their limits, see [PROGRESS.md](PROGRESS.md).
 For build configurations and the versions of each operation a program can
 select, see [Inventory.md](Inventory.md).
@@ -37,21 +38,32 @@ From `fv/` on x86-64 Linux, use the workspace Rust toolchain, Bash, Python
 ./scripts/check.sh
 ```
 
-The default target is the [Hinoki self-check executable](../crates/hinoki/src/bin/hinoki-self-check.rs).
-It generates, encodes, decodes and verifies a proof for a small binary AND
-circuit. The script links it in release mode with `experimental-field` and the
-`pclmulqdq`, `avx2` and `vpclmulqdq` CPU features. Checking the file does
-not require executing those instructions. Running that binary separately
-requires a machine and OS that support them.
+The [Hinoki self-check](../crates/hinoki/src/bin/hinoki-self-check.rs)
+generates, encodes, decodes and verifies a proof for a small binary AND
+circuit. The script builds it twice in release mode with `experimental-field`.
+Look in `../target/fv-release/` (or `fv-release/` in your Cargo target
+directory) for the two checked executables.
 
-To inspect an existing build, pass its unstripped executable to the script.
-This skips the Rust build. An unstripped file retains the names and addresses
-used to find the code. The checker picks a manifest entry by symbol and
-function size. Passing an explicit path also allows the builds for which
-only the weight update is checked.
+| File | Required CPU features beyond the x86-64 target defaults |
+| --- | --- |
+| `hinoki-self-check-pclmul` | PCLMULQDQ |
+| `hinoki-self-check-avx2` | PCLMULQDQ, AVX2 and VPCLMULQDQ |
+
+The choice is made when compiling the field code. Pick the executable
+that your CPU and OS support. Checking bytes needs neither feature set.
+Running the executable is a separate smoke test. For example, on a
+machine with PCLMULQDQ, run `../target/fv-release/hinoki-self-check-pclmul`.
+
+To inspect an existing build, supply the executable with its symbols intact.
+This skips the Rust build. Symbols give the names and addresses used to
+find the code. Use `--backend` to require a particular kernel, even on a
+renamed file. The two release filenames also enforce the matching backend.
+A bare path with another name lets the checker select a manifest entry by
+symbol and size, including diagnostic files with only a weight-update proof.
 
 ```sh
-./scripts/check.sh ../target/x86_64-unknown-linux-gnu/release/hinoki-self-check
+./scripts/check.sh --backend pclmul ../target/fv-release/hinoki-self-check-pclmul
+./scripts/check.sh --backend avx2 ../target/fv-release/hinoki-self-check-avx2
 ```
 
 A release may remove symbols to reduce the executable size. The default
@@ -62,7 +74,8 @@ section table and symbol data beyond that region are allowed. To check
 an actual packaged copy, extract it and supply both paths in this order.
 
 ```sh
-./scripts/check.sh --stripped /path/to/distributed/hinoki-self-check /path/to/unstripped/hinoki-self-check
+./scripts/check.sh --backend pclmul --stripped /path/to/distributed/hinoki-self-check-pclmul \
+  ../target/fv-release/hinoki-self-check-pclmul
 ```
 
 Keep the two printed digests with the release record. The comparison
@@ -72,7 +85,8 @@ file was published.
 To work on a proof without building Rust, run the two commands below.
 By default the first command fetches the pinned file once and rechecks its
 digest on subsequent runs. To use a local Bonsai checkout instead, pass
-`--bonsai /path/to/bonsai`. Use `--check` to verify an existing cache offline.
+`--bonsai /path/to/bonsai`. Use `--check` to verify the cache
+and generated proof sources offline.
 
 ```sh
 python3 scripts/bootstrap.py
@@ -84,9 +98,9 @@ lake build
 ```text
  Rust + Cargo.lock + target features          Lean specification + CPU model
                 |                                           |
-         cargo build --release                         lake build
+      cargo build --release × 2                        lake build
                 |                                           |
-        linked Linux executable                  theorem about exact bytes
+      two linked Linux executables               two proofs and agreement
                 |                                           |
       readelf + check_elf.py                   leaf and kernel byte lists
                 |                                           |
@@ -95,11 +109,13 @@ lake build
 
 1. [The generator](scripts/generate_basis.py) recomputes the constants and
    checks that the Rust and Lean files are current.
-   [Bootstrap](scripts/bootstrap.py) prepares the pinned Bonsai BLAKE2 specification. The [processor model](vendor/crypto-notes/README.md)
+   [Bootstrap](scripts/bootstrap.py) prepares the pinned Bonsai BLAKE2
+   specification and generates the shared parts of the second proof. The [processor model](vendor/crypto-notes/README.md)
    lives in this tree. Lake, Lean's build tool, checks the definitions and
    proofs. [Audit.lean](Audit.lean) checks the expected theorem statement
    and the logical assumptions used by the named results.
-2. [check.sh](scripts/check.sh) gets the linked executable path from Cargo.
+2. [check.sh](scripts/check.sh) invokes [the builder](scripts/build_hinoki.py),
+   which gets each linked executable path from Cargo in a separate directory.
    The linker can move code and decide which routines survive. An assembly
    listing from an earlier compilation step would miss those decisions.
 3. [check_elf.py](scripts/check_elf.py) opens the Linux executable format
@@ -111,16 +127,17 @@ lake build
 4. For the weight update, the checker extracts the covered bytes and compares
    their digest with the manifest. It gives Lean the bytes themselves as a
    list of numbers. Lean proves that the list equals the one used by the
-   theorem. For the AVX2 executable, Lean also compares all 372 bytes of
-   the enclosing function and checks the offsets of the copy target slot
+   theorem. For each release file, Lean also compares the whole enclosing
+   function (372 or 388 bytes) and checks the offsets of the copy target slot
    and the basis table. It also compares all 2,064 table bytes and the 21
    bytes in the caller that set up the arguments and make the call.
    The statements printed by `#check` tell you which theorems to read.
 5. The script tests the checker itself. It flips a bit in a temporary copy
    of the code and requires that copy to fail for a covered-byte mismatch.
-   For the AVX2 self-check it also tries changing the caller, data and
-   links independently. Each change must fail for the expected reason.
-   The original stays intact.
+   For each release it tries changing the product, caller, data and
+   links independently and supplying the wrong backend. Each change must
+   fail for the expected reason. The original stays intact. Both staged
+   files must pass before the builder updates either release name.
 
 ### Reading the output
 
@@ -133,7 +150,7 @@ all covered regions and bindings match. For example, a different binary
 can contain the same update even at a different address because that
 sequence has no calls or references relative to its instruction pointer.
 
-For the AVX2 self-check, the script also checks the surrounding function
+For either release file, the script also checks the surrounding function
 and its connections to the caller, the copy routine and the data it uses.
 Keep two questions separate when reviewing the output.
 
@@ -413,7 +430,7 @@ To review `Result.output`, read `view mem p` as 128 consecutive little-endian
 field elements starting at address `p`. Look up the four arrays on the
 right-hand side in the **entry** state, before any memory changes.
 
-| Rust input | Location in this executable |
+| Rust input | Location in the AVX2 build |
 | --- | --- |
 | `values` | RDI, register 7. The same buffer holds the returned result. |
 | `lane_weights` | RSI, register 6. The copy on the stack changes during the loop. |
@@ -492,6 +509,48 @@ the caller's layout give the kernel all of its preconditions.
 `ReduceCall.correct` then takes the proof back to the next instruction
 in the caller. To review the boundary, check which inputs are still
 premises in `ReduceCall.Valid` and what survives in `ReduceCall.Result`.
+
+### How to compare the two executables
+
+Imagine passing the same arrays to both builds. Their memory addresses
+can differ. Even the registers holding the product can differ. Compare
+the **contents** of the arrays before and after the calls.
+
+| Question | AVX2 | PCLMUL-only |
+| --- | --- | --- |
+| Where is the output? | `rsp + 0x230` | `rsp + 0x1b0` |
+| Where is the pointer to weights? | `[rsp + 0x38]` | `[rsp + 0xb0]` |
+| Where is the table relative to the kernel? | `-0xd7d60` | `-0xc5270` |
+| How many instructions reach libc from the setup? | 15 | 14, with no `vzeroupper` |
+| Which registers hold the low and high product halves? | R10, R9 | R9, R10 |
+
+```sh
+lake env lean --stdin <<'LEAN'
+import Audit
+#print Hinoki.Backends.SameInputs
+#check Hinoki.ReduceCall.correct
+#check Hinoki.Pcl.ReduceCall.correct
+#check Hinoki.Backends.agree
+LEAN
+```
+
+[`SameInputs`](Hinoki/Backends.lean) asks for identical initial values,
+weights and slices. The two proofs already fix the same basis. Each
+call must satisfy its own preconditions, including a valid stack and
+separate buffers. For any two returns allowed by the shared
+[copy contract](Hinoki/Libc.lean), `agree` gives both caller results
+and equality of all 128 output elements. It allows different access
+traces and different CPU modes. It says nothing about the code that
+filled the arrays before this point.
+
+Read the [second caller](Hinoki/Pcl/Caller.lean) and
+[legacy product](Hinoki/Pcl/Product.lean) to see where the instructions
+differ. For common loops, [the generator](scripts/specialize_pcl.py)
+copies the source into `Hinoki/Pcl/` and adjusts imports, offsets and
+register references. To edit these files, change the original or the
+generator and rerun bootstrap. Lean checks the generated proofs against
+the [second byte list](Hinoki/Pcl/Kernel.lean). Each build has to prove
+its own result against the same [loop definition](Spec/TracePacking.lean).
 
 ### How the CPU interprets a bit scan
 
