@@ -645,6 +645,84 @@ mod tests {
         }
     }
 
+    /// A part of a circuit that reads nothing before it: inputs, blocks
+    /// that repeat with and without temporary products, a gate outside any
+    /// block, and at the end an open block if `open`.
+    fn part(g: &mut BinaryCircuitBuilder, salt: usize, open: bool) {
+        let [x, y]: [Vec<_>; 2] =
+            core::array::from_fn(|_| (0..WIDTH).map(|_| g.input().unwrap()).collect());
+        let odd: Vec<_> = (0..WIDTH)
+            .map(|i| BinaryWire::constant((salt | 1) >> i & 1 != 0))
+            .collect();
+        g.bind((7, salt), &x).unwrap();
+        g.projection_boundary();
+        let mut all = Vec::new();
+        for temporary in [0, 1] {
+            let mut block = |g: &mut BinaryCircuitBuilder, a: &[_], b: &[_]| {
+                let mut outputs = vec![BinaryWire::default(); WIDTH];
+                g.repeated_block(&[temporary], &[a, b], &mut outputs, add)
+                    .unwrap();
+                all.extend(outputs.clone());
+                outputs
+            };
+            let s = block(g, &x, &y);
+            let t = block(g, &s, &odd);
+            block(g, &t, &x);
+            block(g, &y, &x);
+        }
+        g.and(&x[0], &y[0]).unwrap();
+        g.projection_boundary();
+        if open {
+            for wire in all {
+                g.assign(wire, None).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn an_appended_part_gives_the_circuit_that_building_it_in_place_gives() {
+        for open in [false, true] {
+            let mut whole = BinaryCircuitBuilder::new();
+            part(&mut whole, 4, false);
+            part(&mut whole, 8, open);
+            let whole = whole.build().unwrap();
+
+            let mut first = BinaryCircuitBuilder::new();
+            part(&mut first, 4, false);
+            let mut second = BinaryCircuitBuilder::new();
+            part(&mut second, 8, open);
+            first.append(second).unwrap();
+            let appended = first.build().unwrap();
+
+            assert_eq!(digest(&appended), digest(&whole), "open: {open}");
+            let bound = |c: &BinaryCircuit| c.bindings().collect::<Vec<_>>();
+            assert_eq!(bound(&appended).len(), 2);
+            for seed in [0u32, 0xffff_ffff, 0x5ac3_e1d7, 0x937b_2d48] {
+                let inputs: Vec<_> = (0..4 * WIDTH).map(|i| seed >> i & 1 != 0).collect();
+                assert_eq!(
+                    appended.evaluate_with_operands(&inputs).unwrap(),
+                    whole.evaluate_with_operands(&inputs).unwrap(),
+                    "open: {open}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_is_appended_only_at_a_boundary_and_without_word_additions() {
+        let mut first = BinaryCircuitBuilder::new();
+        part(&mut first, 4, true);
+        let mut second = BinaryCircuitBuilder::new();
+        part(&mut second, 8, false);
+        assert!(first.append(second).is_err());
+
+        let mut first = BinaryCircuitBuilder::new();
+        part(&mut first, 4, false);
+        let mut second = BinaryCircuitBuilder::new().with_constant_folding();
+        part(&mut second, 8, false);
+        assert!(first.append(second).is_err());
+    }
+
     const WORD: usize = 32;
 
     /// The sum of two words, the first of them the XOR of two inputs: a word
