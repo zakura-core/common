@@ -57,7 +57,12 @@ impl RecoveryFrontier {
         self.subtree(level.get())
     }
 
-    fn subtree(&self, depth: u8) -> Option<NodeHash> {
+    /// Root of the subtree of height `depth` containing the last leaf.
+    /// Returns None for an empty tree or a height above the pool's root.
+    pub fn subtree(&self, depth: u8) -> Option<NodeHash> {
+        if depth > self.pool.depth() {
+            return None;
+        }
         let mut node = self.last?;
         let pos = u32::try_from(self.notes - 1).ok()?;
         let mut left = self.left.iter().rev();
@@ -71,10 +76,15 @@ impl RecoveryFrontier {
         Some(node)
     }
 
+    /// Last leaf followed by completed left subtrees, smallest first.
+    pub fn hashes(&self) -> impl Iterator<Item = NodeHash> + '_ {
+        self.last.iter().chain(self.left.iter().rev()).copied()
+    }
+
     /// The node RPC encoding, starting with the little-endian count.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = self.notes.to_le_bytes().to_vec();
-        for hash in self.last.iter().chain(self.left.iter().rev()) {
+        for hash in self.hashes() {
             bytes.extend(hash);
         }
         bytes
@@ -84,11 +94,20 @@ impl RecoveryFrontier {
     pub fn from_bytes(pool: Pool, bytes: &[u8]) -> Option<Self> {
         let (count, hashes) = bytes.split_at_checked(8)?;
         let notes = u64::from_le_bytes(count.try_into().ok()?);
+        let (hashes, remainder) = hashes.as_chunks::<32>();
+        if !remainder.is_empty() {
+            return None;
+        }
+        Self::from_hashes(pool, notes, hashes)
+    }
+
+    /// Restore the shape from a count and the hashes returned by [Self::hashes].
+    /// The caller must authenticate the resulting root.
+    pub fn from_hashes(pool: Pool, notes: u64, hashes: &[NodeHash]) -> Option<Self> {
         let len = notes
             .checked_sub(1)
             .map_or(0, |pos| 1 + pos.count_ones() as usize);
-        let (hashes, remainder) = hashes.as_chunks::<32>();
-        if notes > pool.capacity() || hashes.len() != len || !remainder.is_empty() {
+        if notes > pool.capacity() || hashes.len() != len {
             return None;
         }
         let mut chunks = hashes.iter().copied();

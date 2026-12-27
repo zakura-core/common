@@ -71,6 +71,13 @@ mod tests {
                 let leaf = Leaf::from_bytes(pool, &bytes).unwrap();
                 assert_eq!(tree.append(&leaf), Some(position));
                 tree = RecoveryFrontier::from_bytes(pool, &tree.to_bytes()).unwrap();
+                assert_eq!(tree.subtree(0), Some(leaf.hash(position)));
+                assert_eq!(tree.subtree(pool.depth() + 1), None);
+                let hashes = tree.hashes().collect::<Vec<_>>();
+                assert_eq!(
+                    RecoveryFrontier::from_hashes(pool, tree.notes(), &hashes).as_ref(),
+                    Some(&tree)
+                );
                 if position >= 3 {
                     sections.push(SectionRoot {
                         root: tree.section_root(level).unwrap(),
