@@ -1565,17 +1565,51 @@ impl Compiler {
     }
 
     fn expression(&mut self, expression: Expr) -> Result<Poly, &'static str> {
-        Ok(match expression {
-            Expr::Atom(atom) => Poly::value(self.read(atom)?),
-            Expr::Neg(value) => self.expression(*value)?.scale(-Fp::ONE),
-            Expr::Scale(c, value) => self.expression(*value)?.scale(c),
-            Expr::Add(a, b) => self.expression(*a)?.add(self.expression(*b)?),
+        let mut poly = Poly::default();
+        self.accumulate(expression, Fp::ONE, &mut poly)?;
+        Ok(poly)
+    }
+
+    /// Add `scale` times `expression` to `poly`.
+    ///
+    /// A gate is mostly sums, negations and scalings of cells. Making a
+    /// polynomial for each of those nodes, to scale it and append it to
+    /// another, is an allocation and a pass for each node. This carries the
+    /// scale down and appends each term once. The terms come in the same
+    /// order with the same coefficients, and the cells are read in the same
+    /// order.
+    fn accumulate(
+        &mut self,
+        expression: Expr,
+        scale: Fp,
+        poly: &mut Poly,
+    ) -> Result<(), &'static str> {
+        match expression {
+            Expr::Atom(atom) => match self.read(atom)? {
+                Value::Constant(constant) => poly.constant += constant * scale,
+                Value::Var(var) => poly.linear.push((var, scale)),
+            },
+            Expr::Neg(value) => self.accumulate(*value, -scale, poly)?,
+            Expr::Scale(c, value) => self.accumulate(*value, scale * c, poly)?,
+            Expr::Add(a, b) => {
+                self.accumulate(*a, scale, poly)?;
+                self.accumulate(*b, scale, poly)?;
+            }
             Expr::Mul(a, b) => {
                 let a = self.expression(*a)?;
                 let b = self.expression(*b)?;
-                self.multiply(a, b)?
+                let product = self.multiply(a, b)?;
+                poly.constant += product.constant * scale;
+                let linear = product.linear.into_iter();
+                poly.linear.extend(linear.map(|(var, c)| (var, c * scale)));
+                poly.products
+                    .extend(product.products.into_iter().map(|mut term| {
+                        term.coefficient *= scale;
+                        term
+                    }));
             }
-        })
+        }
+        Ok(())
     }
 
     fn multiply(&mut self, mut a: Poly, mut b: Poly) -> Result<Poly, &'static str> {
