@@ -1008,6 +1008,11 @@ impl FieldSide {
         // gate on all workers. What is left to do in order is what depends on
         // the gates before: reading a gate's cells, which gives each its
         // slot, and writing the equation.
+        //
+        // With one worker there is nobody to compile a gate ahead, and the
+        // compiler does it when it comes to the gate, as it also does for a
+        // gate that could not be compiled ahead.
+        let ahead = crate::multicore::current_num_threads() > 1;
         let sized = |gate: &Expr| {
             // A rewritten gate may expose a range that was absent when the
             // slot widths were inferred. Use the packed range checks only when
@@ -1029,7 +1034,7 @@ impl FieldSide {
                 if let Some((constant, terms)) = gate.boolean_affine() {
                     Sized::Bit(constant, terms)
                 } else {
-                    Sized::Gate(c.gate(gate))
+                    Sized::Gate(if ahead { c.gate(gate) } else { None })
                 }
             } else if let Some((cell, _)) = range {
                 Sized::Packed(cell)
@@ -1046,11 +1051,11 @@ impl FieldSide {
         };
         #[cfg(not(feature = "multicore"))]
         let sized: Vec<_> = (layout.gates.iter()).map(|(_, gate)| sized(gate)).collect();
-        // The loop reads the gates and leaves them whole. A gate is a tree of
-        // boxes that the workers made, and taking the trees apart one gate
-        // at a time here was two fifths of the loop.
-        let gates = core::mem::take(&mut layout.gates);
-        for ((_, gate), sized) in gates.iter().zip(sized) {
+        // A gate that was compiled ahead is left whole. It is a tree of boxes
+        // that the workers made, and taking the trees apart one gate at a
+        // time here was two fifths of the loop.
+        let mut whole = Vec::new();
+        for ((_, gate), sized) in layout.gates.into_iter().zip(sized) {
             match sized {
                 Sized::TwoBits(cell) => {
                     let value = c.read(Atom::Cell(cell))?;
@@ -1077,8 +1082,11 @@ impl FieldSide {
                     // A gate that needs a slot for a part of itself, which
                     // depends on the slots made before, is compiled here.
                     let poly = match poly {
-                        Some(poly) => poly,
-                        None => c.expression(gate.clone())?,
+                        Some(poly) => {
+                            whole.push(gate);
+                            poly
+                        }
+                        None => c.expression(gate)?,
                     };
                     c.emit(poly)?;
                 }
@@ -1086,14 +1094,14 @@ impl FieldSide {
                 Sized::Nothing => {}
             }
         }
-        // Free the gates on all workers.
+        // Free those gates on all workers.
         #[cfg(feature = "multicore")]
         {
             use crate::multicore::prelude::*;
-            gates.into_par_iter().for_each(drop);
+            whole.into_par_iter().for_each(drop);
         }
         #[cfg(not(feature = "multicore"))]
-        drop(gates);
+        drop(whole);
         for (lookup, table) in layout.lookups.into_iter().zip(tables) {
             c.lookup(lookup, table)?;
         }
