@@ -41,7 +41,7 @@ once_cell = { version = "1", features = ["race", "alloc"], default-features = fa
 proptest = { version = ">=1.0.0, <1.7.0", optional = true }
 rand = { version = "0.10", default-features = false }
 # The key switch device prover's key, zstd decoded in pure Rust.
-ruzstd = { version = "0.8", default-features = false, optional = true }
+ruzstd = { version = "0.9.1", default-features = false, optional = true }
 sapling = { workspace = true, features = ["wallet"], optional = true }
 serde = { version = "1.0", features = ["derive"], default-features = false }
 subtle = { version = "2.6", default-features = false }
