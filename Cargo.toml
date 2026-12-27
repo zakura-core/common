@@ -213,9 +213,6 @@ opt-level = 3
 
 # Bonsai key setup and signing run a few hundred thousand BLAKE2 compressions each, and
 # the post-quantum tests make many keys and signatures.
-[profile.test.package.zpq-blake2-160]
-opt-level = 3
-
 [profile.test.package.zpq-blake2-core]
 opt-level = 3
 
