@@ -656,7 +656,7 @@ pub(super) fn ironwood_joinsplit_digest(txid: zcash_protocol::TxId) -> [u8; 32] 
 
 /// What the proofs of the JoinSplits in `bundle` sign, in a transaction without transparent
 /// inputs.
-#[cfg(feature = "ironwood-joinsplit-verification")]
+#[cfg(feature = "recovery-verification")]
 pub(super) fn joinsplit_digest(bundle: BundleId, txid: zcash_protocol::TxId) -> [u8; 32] {
     let spent = SpentOutputs::default();
     let prefix = SighashV0Prefix::new(

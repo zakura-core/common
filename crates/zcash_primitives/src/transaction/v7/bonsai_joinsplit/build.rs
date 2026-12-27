@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use orchard::{
     bundle::opaque_payloads::OpaquePayload,
-    circuit::{OrchardRecoveryWitness, ironwood_joinsplit::JoinSplitWitness},
+    circuit::{KeySwitchOrchardWitness, ironwood_joinsplit::JoinSplitWitness},
     keys::OutgoingViewingKey,
     note_encryption::JoinSplitOutput,
 };
@@ -43,7 +43,7 @@ impl JoinSplit {
 
 impl OrchardSpend {
     /// What the proof of `witness` spends.
-    pub fn new(witness: &OrchardRecoveryWitness) -> Result<Self, Error> {
+    pub fn new(witness: &KeySwitchOrchardWitness) -> Result<Self, Error> {
         Ok(Self {
             nullifiers: witness.nullifiers(),
             value_balance: Zatoshis::from_nonnegative_i64(witness.value_balance())

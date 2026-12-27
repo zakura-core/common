@@ -86,10 +86,7 @@ fn revealed_nullifier(note: &Note, fvk: &FullViewingKey) -> Nullifier {
         return note.nullifier(fvk);
     }
     let psi = mod_r_p(note.psi());
-    #[cfg(feature = "backend-halo2")]
     let point = crate::constants::fixed_bases::nullifier_k::generator() * psi;
-    #[cfg(feature = "backend-sensei")]
-    let point = sensei::primitives::generators::FixedGenerator::NullifierK.multiply(&psi);
     Nullifier::from_inner(extract_p(&point))
 }
 

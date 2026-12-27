@@ -122,7 +122,7 @@ fn independent_vectors() {
         assert_eq!(hash(&encoded).to_hex().as_str(), bytes);
         assert_eq!(hex::encode(tx.effects().txid().as_ref()), txid);
         assert_eq!(hex::encode(tx.auth_digest()), auth_digest);
-        #[cfg(feature = "ironwood-joinsplit-verification")]
+        #[cfg(feature = "recovery-verification")]
         assert_eq!(hex::encode(tx.effects().sighash()), sighash);
         let _ = sighash;
         let read = Envelope::read(&encoded[..]).unwrap();
@@ -248,14 +248,15 @@ fn malformed_envelopes() {
 }
 
 /// Real proofs of both kinds, checked from the encoded transactions alone.
-#[cfg(feature = "ironwood-joinsplit-transaction")]
+#[cfg(feature = "recovery-transaction")]
 mod proofs {
-    use bonsai_reference::lite::{KeyMode, SigningKey};
+    use bonsai_reference::{KeyMode, SigningKey};
     use orchard::{
         Address, Note, Proof,
         circuit::{
-            KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf,
-            OrchardRecoveryKey, OrchardRecoveryTree, OrchardRecoveryWitness, RecoveryTree,
+            KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchOrchardKey,
+            KeySwitchOrchardWitness, KeySwitchValidityKey, LegacyLeaf, OrchardRecoveryTree,
+            RecoveryTree,
             ironwood_joinsplit::{BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitWitness},
         },
         hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
@@ -335,7 +336,7 @@ mod proofs {
         let closed = OrchardRecoveryTree::build(&closed).unwrap();
         let paths = [closed.path(0).unwrap()];
         let orchard =
-            OrchardRecoveryWitness::new(old.clone(), closed.anchor(), &paths, &mut rng).unwrap();
+            KeySwitchOrchardWitness::new(old.clone(), closed.anchor(), &paths, &mut rng).unwrap();
 
         let ovk = new.to_ovk(Scope::Internal);
         let memos = [(Some(&ovk), [0; 512]); 2];
@@ -350,7 +351,7 @@ mod proofs {
         let sighash = effects.sighash();
         let auth_key = KeySwitchAuthKey::new().unwrap();
         let validity_key = KeySwitchValidityKey::new().unwrap();
-        let orchard_key = OrchardRecoveryKey::new().unwrap();
+        let orchard_key = KeySwitchOrchardKey::new().unwrap();
         let approval = auth_key.prove(&sk, &extra, &trapdoor, &sighash).unwrap();
         let validity = validity_key
             .prove(&witness, &extra, &trapdoor, sighash)

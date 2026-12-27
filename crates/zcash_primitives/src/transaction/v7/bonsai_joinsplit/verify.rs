@@ -4,8 +4,8 @@ use alloc::vec::Vec;
 use orchard::{
     Proof,
     circuit::{
-        KeyCommitment, KeySwitchAuthKey, KeySwitchAuthProof, KeySwitchValidityKey,
-        OrchardRecoveryInstance, OrchardRecoveryKey, RecoveryAnchor,
+        KeyCommitment, KeySwitchAuthKey, KeySwitchAuthProof, KeySwitchOrchardInstance,
+        KeySwitchOrchardKey, KeySwitchValidityKey, RecoveryAnchor,
         ironwood_joinsplit::{BonsaiJoinSplitVerifier, JoinSplitInstance},
     },
 };
@@ -75,7 +75,7 @@ impl Transaction {
         &self,
         authorization_key: &KeySwitchAuthKey,
         validity_key: &KeySwitchValidityKey,
-        orchard_key: &OrchardRecoveryKey,
+        orchard_key: &KeySwitchOrchardKey,
     ) -> bool {
         let Kind::KeySwitch { commitment, .. } = &self.effects.kind else {
             return false;
@@ -97,7 +97,7 @@ impl Transaction {
             None => (Vec::new(), Vec::new()),
             Some((anchor, orchard_proofs)) => {
                 let instances = self.effects.orchard().iter().map(|spend| {
-                    OrchardRecoveryInstance::from_parts(
+                    KeySwitchOrchardInstance::from_parts(
                         RecoveryAnchor::from_bytes(*anchor),
                         spend.nullifiers,
                         sighash,

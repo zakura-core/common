@@ -1740,7 +1740,7 @@ jobs:
       - name: Prove and verify a key switch and a payment
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked --lib
-          --features ironwood-joinsplit-transaction
+          --features recovery-transaction
           bonsai_joinsplit::proofs
       - name: Check node construction without wallet derivation
         run: >-

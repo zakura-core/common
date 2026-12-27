@@ -2,8 +2,8 @@
 //! switch, which moves its old notes to addresses that commit to the key, and the payments
 //! that the key then signs. This registers neither bundle and enables them on no network.
 //!
-//! Parsing checks structure only. Enable `ironwood-joinsplit-verification` to verify the
-//! proofs, or `ironwood-joinsplit-transaction` to build a transaction too. A node must
+//! Parsing checks structure only. Enable `recovery-verification` to verify the
+//! proofs, or `recovery-transaction` to build a transaction too. A node must
 //! separately check activation, both anchors, spent nullifiers and fee policy.
 //!
 //! The effects of the Ironwood bundle are its JoinSplits, a tag byte, the key commitment of
@@ -36,9 +36,9 @@ use super::{
     MAX_V7_EXPIRY_HEIGHT, ValuePoolDelta, digest,
 };
 
-#[cfg(feature = "ironwood-joinsplit-transaction")]
+#[cfg(feature = "recovery-transaction")]
 mod build;
-#[cfg(feature = "ironwood-joinsplit-verification")]
+#[cfg(feature = "recovery-verification")]
 mod verify;
 
 /// Provisional identifier of the JoinSplits, pending registration.
