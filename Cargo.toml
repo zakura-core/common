@@ -67,6 +67,7 @@ members = [
     "crates/halo2_poseidon",
     "crates/halo2_proofs",
     "crates/hinoki",
+    "crates/recovery-primitives",
     "crates/jubjub",
     "crates/orchard",
     "crates/orchard-legacy",
