@@ -1744,6 +1744,49 @@ mod tests {
         assert!(Policy::new(15, [6, 8], 18, 3, 28_976, Some([15, 10])).is_none());
     }
 
+    // Keep the offline payment model in scripts/beep_query_budget.py tied
+    // to the current protocol at the query and packed-domain boundaries.
+    #[test]
+    fn payment_query_budget_baselines() {
+        let payment = |packed_log, words| {
+            Policy::new(packed_log, [6, 8], 18, 4, words, Some([14, 10])).unwrap()
+        };
+        let geometries = [
+            (16, 62_208, 16, [37, 28]),
+            (16, 62_209, 16, [38, 28]),
+            (16, 62_464, 16, [38, 28]),
+            (16, 62_465, 17, [32, 25]),
+            (17, 100_096, 17, [35, 27]),
+            (17, 100_097, 17, [36, 27]),
+        ];
+        for (min_log, words, packed_log, queries) in geometries {
+            let policy = payment(min_log, words);
+            let first = policy.initial_params();
+            let second = policy.params(1, first.message_log - first.lanes_log);
+            assert_eq!(first.message_log, packed_log);
+            assert_eq!(
+                [
+                    policy.security(&first, 0).queries,
+                    policy.security(&second, 1).queries
+                ],
+                queries,
+                "occupied words: {words}",
+            );
+        }
+        // Model checks for the two current payment fixtures.
+        for (min_log, words, views, min, max) in [
+            (16, 62_280, 1390, 25_376, 49_920),
+            (17, 100_656, 1495, 27_056, 52_496),
+        ] {
+            let policy = payment(min_log, words);
+            assert_eq!(policy.view_count(), views);
+            assert!(policy.accepts_proof_len(min));
+            assert!(policy.accepts_proof_len(max));
+            assert!(!policy.accepts_proof_len(min - size_of::<Hash>()));
+            assert!(!policy.accepts_proof_len(max + size_of::<Hash>()));
+        }
+    }
+
     #[test]
     fn mask_budget_bounds_the_disclosed_values() {
         // Each final-fold block adds a word to the final message. The first

@@ -373,6 +373,42 @@ mod tests {
         binds_every_public_input(&mut wallet, &witness, &proof, &key.into_verifier());
     }
 
+    #[test]
+    #[ignore = "collects release-mode payment timings"]
+    fn benchmark_bonsai_payment_query_budget_baseline() {
+        // Use enough observations to report the upper tail of nonce work.
+        const SAMPLES: usize = 30;
+
+        fn measure<const N: usize>() {
+            use std::time::Instant;
+
+            let key = BonsaiJoinSplitKey::<N>::new().unwrap();
+            let (mut wallet, authorization) = Wallet::with_bonsai_key();
+            let witness = wallet.witness();
+            let instance = witness.instance(SIGHASH);
+
+            for sample in 0..=SAMPLES {
+                // Sample zero is a warm-up. Print it on the same stream as
+                // HALO2_BITZ_OPENING_TIMINGS so the phases can be matched.
+                let start = Instant::now();
+                let proof = key.prove(&authorization, &witness, SIGHASH).unwrap();
+                let proving = start.elapsed();
+                let start = Instant::now();
+                assert!(key.verify(&instance, &proof));
+                let verifying = start.elapsed();
+                std::eprintln!(
+                    "bonsai_payment notes={N} sample={sample} bytes={} prove_ms={:.3} verify_ms={:.3}",
+                    proof.as_ref().len(),
+                    proving.as_secs_f64() * 1e3,
+                    verifying.as_secs_f64() * 1e3,
+                );
+            }
+        }
+
+        measure::<2>();
+        measure::<5>();
+    }
+
     /// The parts of an honest payment of 2 notes, for tests that change one of them.
     struct Honest {
         witness: JoinSplitWitness<2>,
