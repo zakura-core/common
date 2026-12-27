@@ -600,4 +600,106 @@ mod tests {
         // Both kinds of outcome were tried.
         assert!((1_000..19_000).contains(&constants), "{constants}");
     }
+    fn asked() -> Asked {
+        Asked {
+            rewrites: Rewrites::default(),
+            read: Memo::default(),
+            outcomes: Memo::default(),
+            values: Memo::default(),
+            substituted: Memo::default(),
+        }
+    }
+
+    /// The gate of `expr`, with a shape.
+    fn shaped(asked: &mut Asked, expr: Expr) -> Gate {
+        let mut gate = Gate::Owned(expr);
+        asked.rewrites.shape(&mut gate);
+        gate
+    }
+
+    fn written(expr: &Expr) -> alloc::string::String {
+        alloc::format!("{expr:?}")
+    }
+
+    /// A gate that is rewritten by its shape is the gate that its tree
+    /// would be rewritten to, the first time and when it is found again.
+    #[test]
+    fn a_substitution_by_shape_is_the_substitution_of_the_tree() {
+        let mut seed = 11;
+        let zero = Expr::constant(Fp::ZERO);
+        let mut asked = asked();
+        let mut tried = 0;
+        for _ in 0..20_000 {
+            let reader = expr(&mut seed, 4);
+            // The value of a cell does not read the cell.
+            let value = expr(&mut seed, 3).substituted(0, &zero);
+            let mut reads = false;
+            reader.visit_cells(&mut |cell| reads |= cell == 0);
+            if !reads {
+                continue;
+            }
+            // The same two over other cells are found again.
+            for cells in [[0, 1, 2, 3], [7, 4, 6, 5]] {
+                tried += 1;
+                let (reader, value) = (reader.with_cells(&cells), value.with_cells(&cells));
+                let expected = reader.substituted(cells[0], &value);
+                let reader = shaped(&mut asked, reader);
+                let value = shaped(&mut asked, value);
+                let (reader, value) = (reader.shaped().unwrap(), value.shaped().unwrap());
+                let gate = asked.substituted(reader, cells[0], value);
+                assert_eq!(written(&gate.to_expr()), written(&expected));
+            }
+        }
+        // At least half were found again.
+        let built = asked.substituted.len();
+        assert!(
+            tried > 10_000 && built > 100 && built <= tried / 2,
+            "{built} of {tried}"
+        );
+    }
+
+    #[test]
+    fn a_definition_put_in_by_shape_is_the_one_put_into_the_tree() {
+        use alloc::collections::BTreeMap;
+
+        let mut seed = 13u64;
+        let mut rewrites = Rewrites::default();
+        let mut next = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let weights = [Fp::ONE, -Fp::ONE, Fp::from(2), Fp::from(5)];
+        for round in 0..5_000 {
+            let mut seed = round;
+            let gate = expr(&mut seed, 4);
+            // Cells 0 and 1 have definitions over cells 2 to 5.
+            let mut definitions = BTreeMap::new();
+            let mut numbers = CellMap::<Cell>::default();
+            for cell in 0..2 {
+                let terms: Vec<(Cell, Fp)> = (0..1 + next(3))
+                    .map(|_| (2 + next(4) as Cell, weights[next(4) as usize]))
+                    .collect();
+                // Definitions with the same weights have the same number.
+                let number = (terms.iter()).fold(terms.len() as Cell, |number, (_, weight)| {
+                    let at = weights.iter().position(|other| other == weight).unwrap();
+                    number * 4 + at as Cell
+                });
+                numbers.insert(cell, number);
+                definitions.insert(cell, terms);
+            }
+            let defined = [true, true, false, false, false, false];
+            let mut expected = gate.clone();
+            expected.substitute_linear(&definitions, &defined);
+            let mut shaped = Gate::Owned(gate);
+            rewrites.shape(&mut shaped);
+            let (shape, cells) = shaped.shaped().unwrap();
+            if !cells.iter().any(|&cell| cell < 2) {
+                continue;
+            }
+            let rewritten = rewrites.defined(shape, cells, &definitions, &numbers, &defined);
+            assert_eq!(written(&rewritten.to_expr()), written(&expected));
+        }
+    }
 }
