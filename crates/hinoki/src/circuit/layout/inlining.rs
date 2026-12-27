@@ -1,6 +1,6 @@
 //! Substitute a uniquely determined private cell in all of its remaining gates.
 
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use alloc::sync::Arc;
 
@@ -169,6 +169,11 @@ impl Outcome {
     }
 }
 
+/// A gate of a shape with a value in place of a cell: the shape, the number
+/// of the cell, the shape of the value, and for each cell of the value its
+/// number in the gate if the gate reads it.
+type Substitution = (usize, Cell, usize, Box<[Cell]>);
+
 /// What inlining has asked of the shapes so far, and the rewrites it made.
 /// Every answer depends on a gate only by its shape and by which of its
 /// cells is asked about, so it is found once for a shape.
@@ -180,10 +185,8 @@ struct Asked {
     /// The value of a cell that a gate of a shape defines, by the shape and
     /// the number of the cell.
     values: Memo<(usize, Cell), Rewritten>,
-    /// A gate of a shape with a value in place of a cell: by the shape, the
-    /// number of the cell, the shape of the value, and for each cell of
-    /// the value its number in the gate if the gate reads it.
-    substituted: Memo<(usize, Cell, usize, Box<[Cell]>), Rewritten>,
+    /// What each [`Substitution`] gave.
+    substituted: Memo<Substitution, Rewritten>,
 }
 
 /// The number of `cell` among `cells`.

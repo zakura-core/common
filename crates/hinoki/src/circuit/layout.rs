@@ -1675,14 +1675,15 @@ fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut [u8]) -> Vec<(us
         Some((row, Some((at, (c, terms)))))
     };
     type Row = (i64, Vec<(Cell, i64)>, i8);
+    // What a gate gives: a row, and its form with the place of the gate.
+    type Read = (Option<Row>, Option<(usize, AffineForm)>);
     #[cfg(feature = "multicore")]
-    let read: Vec<(Option<Row>, Option<(usize, AffineForm)>)> = {
+    let read: Vec<Read> = {
         use crate::multicore::prelude::*;
         gates.par_iter().enumerate().filter_map(row).collect()
     };
     #[cfg(not(feature = "multicore"))]
-    let read: Vec<(Option<Row>, Option<(usize, AffineForm)>)> =
-        gates.iter().enumerate().filter_map(row).collect();
+    let read: Vec<Read> = gates.iter().enumerate().filter_map(row).collect();
     let mut rows = Vec::new();
     let mut forms = Vec::new();
     for (row, form) in read {
