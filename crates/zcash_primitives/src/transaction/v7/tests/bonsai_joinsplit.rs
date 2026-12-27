@@ -66,7 +66,7 @@ fn proof(bytes: &[u8]) -> Proof {
     Proof::new(bytes.to_vec())
 }
 
-fn payment() -> Transaction {
+pub(super) fn payment() -> Transaction {
     effects(Kind::Payment, vec![joinsplit(1, 2, 2, 800)])
         .unwrap()
         .authorize(Authorization {

@@ -701,11 +701,14 @@ fn mapped_bundles_are_digested_but_cannot_be_frozen_with_a_payment() {
     let ordinary = typed(
         Envelope::read(&hex::decode(super::vectors::TEST_VECTORS[0].tx).unwrap()[..]).unwrap(),
     );
-    let payment = typed(Envelope::read(SIGNED[0].bytes).unwrap());
+    let payments = [
+        typed(Envelope::read(SIGNED[0].bytes).unwrap()),
+        super::bonsai_joinsplit::payment(),
+    ];
     let standard = ordinary.digest(TxIdDigester);
-    let recovery = payment.digest(TxIdDigester);
     assert!(standard.sapling_digest.is_some() && standard.orchard_digest.is_some());
-    for sapling in [true, false] {
+    for (payment, sapling) in payments.iter().flat_map(|p| [(p, true), (p, false)]) {
+        let recovery = payment.digest(TxIdDigester);
         let mixed = payment
             .clone()
             .into_data()
