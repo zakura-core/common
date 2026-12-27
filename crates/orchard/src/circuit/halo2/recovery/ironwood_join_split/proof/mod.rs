@@ -293,6 +293,7 @@ mod tests {
     use super::super::testing::{
         FIXTURE_INPUTS, NOTES, fixture_with_output_rho, join_split_fixture,
     };
+    use super::super::tests::recovery_key;
     use super::*;
     use crate::backend::ff::{Field, PrimeField};
     use crate::backend::halo2_proofs::{
@@ -358,7 +359,7 @@ mod tests {
         };
         instance.nullifiers[1] = instance.nullifiers[0];
         let circuit = circuit.with_blake2b::<true>();
-        let key = RecoveryKey::from_circuit(&circuit.without_witnesses()).unwrap();
+        let key = recovery_key();
         let instances = instance.to_halo2_instance();
         let columns = instance_refs(&instances);
         let paths = paths(&circuit.inputs).unwrap();
@@ -530,7 +531,7 @@ mod tests {
     fn rejects_a_hash_input_that_differs_from_its_captured_preimage() {
         let (circuit, instance) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>();
-        let key = RecoveryKey::from_circuit(&circuit).unwrap();
+        let key = recovery_key();
         let instances = instance.to_halo2_instance();
         let instances = instance_refs(&instances);
         let paths = paths(&circuit.inputs).unwrap();
