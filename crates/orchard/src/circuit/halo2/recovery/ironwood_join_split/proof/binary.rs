@@ -60,7 +60,7 @@ pub(crate) fn compile<const N: usize>(
     let paths = paths::<N>(circuit)?;
     compile_after(
         paths,
-        None,
+        || None,
         leaves,
         roots,
         hashes,
@@ -157,10 +157,12 @@ pub(crate) fn paths<const N: usize>(circuit: BinaryCircuitBuilder) -> Result<Pat
 }
 
 /// [`compile`], from the [`Paths`] of the same number of notes, and from
-/// the [`Signature`] if the caller has built it.
+/// the [`Signature`] if `signature` gives one. It is asked when the circuit
+/// has come to the signature, so that a caller who builds it on another
+/// thread is not waited for before then.
 pub(crate) fn compile_after<const N: usize>(
     paths: Paths,
-    signature: Option<Signature>,
+    signature: impl FnOnce() -> Option<Signature>,
     leaves: [[CellAddress; LEAF_FIELDS]; N],
     roots: [[CellAddress; ROOT_LIMBS]; N],
     hashes: &[CapturedHash],
@@ -185,7 +187,7 @@ pub(crate) fn compile_after<const N: usize>(
         // part that would be built here if this circuit has none left for
         // it either. Otherwise, or if the builder cannot take it, build it.
         let spent = builder.circuit.word_additions_left() == [0, 0];
-        let appended = match signature.filter(|_| spent) {
+        let appended = match signature().filter(|_| spent) {
             Some(Signature(mut part)) => {
                 let named: Vec<CellAddress> = part.bound_cells().map(|(_, i)| cells[i]).collect();
                 part.set_bound_cells(&named)?;

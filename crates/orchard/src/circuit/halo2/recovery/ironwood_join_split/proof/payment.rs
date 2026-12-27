@@ -161,7 +161,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             || {
                 let (binary, made) = binary::compile_after(
                     paths,
-                    signature(),
+                    signature,
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
