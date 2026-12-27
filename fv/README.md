@@ -1,161 +1,391 @@
-# Machine-code verification for common
+# Reading a machine-code proof in ZakuraCommon
 
-**M1 · Hinoki binary field.** [`Hinoki.mulByX_correct`](Hinoki/MulByX.lean)
-proves the 34-byte inlined weight update in three linked x86-64 Linux
-diagnostic builds. [`Hinoki.update_weight`](Hinoki/Row.lean) lifts the result
-to a conditional update of one entry in a 128-element stack array.
-[coverage.json](coverage.json) identifies the builds and theorem.
-[Inventory.md](Inventory.md) tracks all five families and the pending choice
-of a production binary. No release artifact is certified.
+Suppose you change a Rust field operation to process two elements at a time.
+Your tests agree with the scalar version. How do you know that the compiler
+emitted code that gives the same answer for **every** input, or that the
+last load stays inside the slice?
 
-## Run
+We write one mathematical definition in Lean and prove that each implementation
+meets it. This is called **refinement**. A proof takes a particular sequence
+of machine instructions, describes the states in which it can start, and
+guarantees a result for every such state. A separate check connects those
+instructions to bytes in a linked executable.
 
-Use Bash, Python 3.9+, curl, GNU readelf, elan with Lean 4.34.1 and the
-workspace Rust toolchain on x86-64 Linux. From this directory run
+This guide follows one line from Hinoki's
+[trace packing loop](../crates/hinoki/src/pcs/ring_switch/trace_packing.rs)
+through both checks.
+
+```rust
+*weight = weight.mul_by_x();
+```
+
+For the list of theorems and their limits, see [PROGRESS.md](PROGRESS.md).
+For build configurations and the versions of each operation a program can
+select, see [Inventory.md](Inventory.md).
+
+## Run the check
+
+From `fv/` on x86-64 Linux, use the workspace Rust toolchain, Bash, Python
+3.9+, curl, GNU `readelf` and elan. Elan selects the version in
+[lean-toolchain](lean-toolchain). The first build can take several minutes.
 
 ```sh
 ./scripts/check.sh
 ```
 
-The script verifies the pinned sources, runs `lake build`, builds the
-`bonsai_blake2b` benchmark with the AVX2 configuration in the manifest,
-checks the ELF, and requires a copy with a flipped covered bit to fail.
-It never runs the benchmark. Cargo may fetch locked dependencies. For an
-existing unstripped artifact, pass one or more paths to the script instead.
-To check the proofs alone, run
+The default target is the [Hinoki self-check executable](../crates/hinoki/src/bin/hinoki-self-check.rs).
+It generates, encodes, decodes and verifies a proof for a small binary AND
+circuit. The script links it in release mode with `experimental-field` and the
+`pclmulqdq`, `avx2` and `vpclmulqdq` CPU features. Checking the file does
+not require executing those instructions. Running that binary separately
+requires a machine and OS that support them.
+
+To inspect an existing build, pass its unstripped executable to the script.
+This skips the Rust build. An unstripped file retains the names and addresses
+used to find the code. The checker picks a manifest entry by symbol and
+function size. Passing an explicit path also allows the builds for which
+only the weight update is checked.
+
+```sh
+./scripts/check.sh ../target/x86_64-unknown-linux-gnu/release/hinoki-self-check
+```
+
+To work on a proof without building Rust, run the two commands below.
+By default the first command fetches the pinned file once and rechecks its
+digest on subsequent runs. To use a local Bonsai checkout instead, pass
+`--bonsai /path/to/bonsai`. Use `--check` to verify an existing cache offline.
 
 ```sh
 python3 scripts/bootstrap.py
 lake build
 ```
 
-The cold build can take several minutes, particularly `Isa.Sym.KernelCheck`
-and `Isa.Kernel.Fast`. Upstream linter and deprecation warnings are expected.
-For offline bootstrap use `--crypto-notes /path/to/crypto-notes --bonsai /path/to/bonsai`
-with checkouts of the revisions below. `--check` only verifies a populated cache.
-The lock covers each source file. A mismatched file fails even on a cache hit.
+### What the script does
 
-## Proof and trust boundary
+```text
+ Rust + Cargo.lock + target features          Lean specification + CPU model
+                |                                           |
+         cargo build --release                         lake build
+                |                                           |
+        linked Linux executable                  theorem about exact bytes
+                |                                           |
+      readelf + check_elf.py                        Hinoki.image.bytes
+                |                                           |
+            bytes found   -------- Lean checks = --------   bytes proved
+```
 
-* [Spec/F128.lean](Spec/F128.lean) defines the polynomial basis and proves
-  equivalence to reduction of a 129-bit product by a monic polynomial.
-  The executable examples include bit 63, bit 127 and all ones.
-  Hinoki's `field_products_match_a_bitwise_reference` independently exercises
-  the Rust operation on every basis element with multiplier 2.
-* [Machine/Smoke.lean](Machine/Smoke.lean) runs the upstream symbolic checker
-  on the first two instructions from the linked bytes. [Machine/Segment.lean](Machine/Segment.lean)
-  uses `Isa.Link.stepM_at` to transfer checked micro-operations to `runM`,
-  which fetches from the current memory. [Hinoki/Decode.lean](Hinoki/Decode.lean)
-  checks all nine encodings with kernel reduction. [Hinoki/Stores.lean](Hinoki/Stores.lean)
-  proves that the second store is still fetched from intact code.
-* [Audit.lean](Audit.lean) checks the theorem type and rejects dependencies
-  outside `propext`, `Classical.choice` and `Quot.sound` for the named exports,
-  upstream example and soundness theorems. This includes rejecting `sorryAx`
-  and native-evaluation axioms. The audit runs as part of the default build.
-* [check_elf.py](scripts/check_elf.py) uses Python and GNU readelf to locate
-  the named local function and check its executable section, unique file-backed
-  RX load, position within the function, supported dynamic relocations and
-  leaf digest. It passes the actual byte literals to Lean to prove equality with
-  `Hinoki.image.bytes`. The ELF parsing, symbol identification, runtime mapping
-  and connection to the Rust source are external to Lean. Use the script on
-  trusted build outputs. It recognizes the recorded build shapes only.
-  A whole-file digest mismatch is reported as an unrecorded rebuild and
-  establishes only the matching leaf. The proof quantifies over the load
-  address, and the leaf has no relative references or external targets.
-  Surrounding code, symbol reachability, stripping and packaging remain open.
+1. [Bootstrap](scripts/bootstrap.py) prepares the pinned Bonsai BLAKE2
+   specification. The [processor model](vendor/crypto-notes/README.md)
+   lives in this tree. Lake, Lean's build tool, checks the definitions and
+   proofs. [Audit.lean](Audit.lean) checks the expected theorem statement
+   and the logical assumptions used by the named results.
+2. [check.sh](scripts/check.sh) gets the linked executable path from Cargo.
+   The linker can move code and decide which routines survive. An assembly
+   listing from an earlier compilation step would miss those decisions.
+3. [check_elf.py](scripts/check_elf.py) opens the Linux executable format
+   (ELF). It looks up `accumulate_shifted` using [coverage.json](coverage.json).
+   It checks that the function occupies executable, read-only file-backed
+   memory and that the file offsets agree with the loader's address mapping.
+   A relocation is a patch the loader applies to a program. The checker
+   rejects relocations that could overwrite the covered instructions.
+4. For the weight update, the checker extracts the covered bytes and compares
+   their digest with the manifest. It gives Lean the bytes themselves as a
+   list of numbers. Lean proves that the list equals the one used by the
+   theorem. The statement printed by `#check` tells you which theorem to read.
+5. The script tests the checker itself. It flips a bit in a temporary copy
+   of the code and requires that copy to fail for a covered-byte mismatch.
+   For the AVX2 self-check it also tries changing the caller, data and
+   links independently. Each change must fail for the expected reason.
+   The original stays intact.
 
-### Pinned dependencies
+### Reading the output
 
-[crypto-notes](https://github.com/anthropics/crypto-notes/tree/a9d52cd52f439085d5bcb306a8c318cd258878e9/notes/000015-processor-model)
-at `a9d52cd52f439085d5bcb306a8c318cd258878e9` supplies the import closure
-of `Isa.Example`, `Isa.LinkSound` and `Isa.Sym.Sound` under MIT or CC0-1.0.
-[Bonsai](https://github.com/valargroup/bonsai/blob/8f165aa0dbd513a04cb371cb289a1f0c69ebb321/fv/BonsaiSpec/Concrete/Blake2.lean)
-at `8f165aa0dbd513a04cb371cb289a1f0c69ebb321` supplies just the Apache-2.0
-pure BLAKE2 module and embedded tests. Both are fetched into `.lake/model`
-from [sources.lock](sources.lock), with no patches or upstream binaries.
-Lean 4.36.0 built `LinkSound` but rejected the explicit `Decidable.rec`
-applications in `Isa/Kernel/Copies.lean` required by the example.
-The model's own 4.34.1 checks both projects' selected sources.
-This is a compatibility check for the hash spec. Neither hash backend
-has a machine proof yet.
+For example, suppose the checker finds 34 bytes at virtual address
+`0x12eb73` and file offset `0x12db73`. The first number locates the update
+in the linked image. The second tells you where the bytes came from on disk.
+The whole-file SHA-256 identifies the build. The label `unrecorded ELF`
+means the digest differs from the reference. The check can still pass if
+all covered regions and bindings match. For example, a different binary
+can contain the same update even at a different address because that
+sequence has no calls or references relative to its instruction pointer.
 
-## Instruction report
+For the AVX2 self-check, the script also checks the surrounding function
+and its connections to the caller, the copy routine and the data it uses.
+Keep two questions separate when reviewing the output.
 
-The 256-bit benchmark's `trace_packing::accumulate_shifted` starts at
-`0x193210`. The leaf is `[+0x73,+0x95)` relative to that symbol, starting at
-`0x193283`. All three builds have identical leaf bytes at that relative offset.
-The [source update](../crates/hinoki/src/pcs/ring_switch/trace_packing.rs)
-is `*weight = weight.mul_by_x()`. Offsets below are relative to the leaf.
-There is no leaf prologue, branch, call, literal pool or data load.
+* **Did this code change?** A byte comparison can catch even a one-bit
+  change in an instruction or its target.
+* **What does this code do?** Only a theorem with a stated entry, exit and
+  contract answers this. A match for the enclosing function does not extend
+  a proof of one update to its entire loop.
 
-| Offset | Bytes | Intel operands | Effect |
-| --- | --- | --- | --- |
-| 00 | 49 89 f1 | mov r9,rsi | copy high limb |
-| 03 | 49 0f a4 f9 01 | shld r9,rdi,1 | shift high limb with carry from low |
-| 08 | 49 01 e0 | add r8,rsp | compute destination |
-| 0b | 48 01 ff | add rdi,rdi | shift low limb |
-| 0e | 48 c1 fe 3f | sar rsi,63 | broadcast old top bit |
-| 12 | 81 e6 87 00 00 00 | and esi,0x87 | reduction mask, zero extended |
-| 18 | 48 31 fe | xor rsi,rdi | reduced low limb |
-| 1b | 4d 89 48 08 | mov [r8+8],r9 | store high 8 bytes |
-| 1f | 49 89 30 | mov [r8],rsi | store low 8 bytes |
+A mismatch calls for examining the new instructions and their surroundings.
+Changing a digest alone cannot prove the new bytes correct. Rerun the
+artifact check after rebuilding, even when the Rust diff looks unrelated.
 
-All nine have checked decoding and semantics and fall within the scope of
-upstream's [SailX86.decode_refines and simulates](https://github.com/anthropics/crypto-notes/blob/a9d52cd52f439085d5bcb306a8c318cd258878e9/notes/000015-processor-model/lean/sail/README.md).
-This package checks the small model. It does not rebuild the separate Sail
-proofs or assert hardware equivalence. PF and AF are outside the relation.
-The [model assumptions](https://github.com/anthropics/crypto-notes/blob/a9d52cd52f439085d5bcb306a8c318cd258878e9/notes/000015-processor-model/SOUNDNESS.md)
-include a single uninterrupted core, stable mappings and available CPU/OS
-features. Applying the upstream Sail result additionally needs its user-mode
-system configuration, code/data below 2^47, resident 4 KiB pages, separate
-writable data and executable code pages, DF clear and 14 bytes of readable
-executable lookahead. No timing claim is made.
+## Work through the arithmetic
 
-**Segment contract.** Start with all 34 bytes mapped at RIP and the high and
-low limbs in RSI and RDI. Every input pattern is legal. The caller owns a
-writable 16-byte slot at RSP + R8 (machine addition), disjoint from the code.
-Neither region may wrap. The modeled stores impose no extra alignment.
-No prior slot contents are needed. For every choice of undefined results,
-the exact nine-event trace has just the two data stores shown. Execution
-reaches RIP + 34 at the comparison. R9:RSI and the little-endian slot hold the
-product, R8 holds the slot address and RDI holds the doubled low limb.
-The frame preserves every other modeled location except CF, ZF, SF and OF,
-including RSP and all callee-saved registers, and every byte outside the slot.
-This is an internal Rust segment. Function entry, return and stack restoration
-belong to the enclosing kernel.
+In [`F128`](../crates/hinoki/src/binary_field.rs), a `u128` holds the
+coefficients of a polynomial. Bit 0 represents 1, bit 1 represents X, and
+bit 127 represents X¹²⁷. Each coefficient is zero or one. Adding two ones
+gives zero, so addition is XOR. Multiplying by X moves every coefficient
+up one bit.
 
-## Next boundary
+What happens to bit 127? The field uses the polynomial
+`X^128 + X^7 + X^2 + X + 1`. In this field, `X^128` can be replaced by
+`X^7 + X^2 + X + 1`. Setting bits 7, 2, 1 and 0 gives `0x87`.
+[Spec/F128.lean](Spec/F128.lean) expresses that rule directly.
 
-Two other candidates were checked in the release-test ELF. The two XORs
-at entry to `binary_field::interpolate` implement addition in six bytes,
-but that symbol was inlined in both benchmark builds. The full 134-byte
-interpolation has six undecoded instructions (five VPCLMULQDQ and one
-VPSLLDQ). The chosen leaf survives both benchmark links, exercises reduction
-and stores, and needs no decoder changes.
+```lean
+def mulByX (a : Element) : Element := add (a <<< 1) (if a.msb then residue else 0)
+```
 
-The proposed enclosing kernel is `accumulate_shifted`. The conditional row
-proof needs the 2048-byte stack array, R8 equal to 16 times the lane index
-and RSI:RDI equal to the corresponding weight. The caller proof must establish
-these through both the zero-coordinate branch and the set-bit loop. It also
-needs the initial copy, the dual basis, both nested loops, contribution
-products, XOR updates, the epilogue and the actual call binding.
+Here `Element` is a fixed-width 128-bit value and `msb` is its top bit.
+The theorem `mulByX_reduce` checks that this rule agrees with shifting
+into 129 bits, reducing by the full polynomial and obtaining a result that
+fits in 128 bits.
 
-An exploratory comparison of GNU objdump instruction boundaries with
-`X86.decode` and `Core.sem` accepted 81 of 91 instructions in the AVX2
-benchmark. The unrecognized encodings start at these offsets from the
-function entry.
+Try the two boundary cases below. The machine holds the input in two 64-bit
+pieces called **limbs**. RSI holds the high limb and RDI the low limb.
 
-| Offsets (hex) | Remaining work |
+| Input | Expected result | What can go wrong |
+| --- | --- | --- |
+| Only bit 63 set | Only bit 64 set | Shifting each limb independently loses the bit crossing between them. |
+| Only bit 127 set | `0x87` | Discarding the highest bit without reduction gives zero. |
+
+Try the spec directly in Lean.
+
+```sh
+lake env lean --stdin <<'LEAN'
+import Spec.F128
+#eval Spec.F128.mulByX (1 <<< 63)
+#eval Spec.F128.mulByX (1 <<< 127)
+LEAN
+```
+
+Lean prints `0x00000000000000010000000000000000#128` and
+`0x00000000000000000000000000000087#128`. These are 2⁶⁴ and 135,
+with `#128` indicating the width. This is a quick way to check your
+understanding. The proof must also cover every other input.
+
+[Decode.lean](Hinoki/Decode.lean) checks how the processor model decodes
+the bytes. For example, `49 0f a4 f9 01` shifts the high limb left by one
+and fills its bottom bit from the top of the low limb. Later instructions
+turn the original top bit into a mask and select either `0x87` or zero.
+The [`limbs` theorem](Hinoki/MulByX.lean) connects that calculation to
+`mulByX` for all 2¹²⁸ inputs.
+
+## Read the theorem like a Rust contract
+
+After building, ask Lean to show the statement and the definitions it uses.
+
+```sh
+lake env lean --stdin <<'LEAN'
+import Audit
+#check Hinoki.mulByX_correct
+#print Hinoki.Post
+#print Hinoki.trace
+#print Hinoki.preserved
+#print axioms Hinoki.mulByX_correct
+LEAN
+```
+
+Start at [`mulByX_correct`](Hinoki/MulByX.lean). Everything before the
+conclusion describes inputs and **preconditions**. The input `s` is a
+snapshot of the machine, including registers, memory and the address
+`s.rip` of the instruction to execute. The argument `u` supplies values
+for results the processor leaves unspecified, such as an overflow flag.
+The theorem works for every choice of those values.
+
+| Premise | What must hold at entry |
 | --- | --- |
-| 1e | RIP-relative indirect call through the memcpy GOT slot, including linkage and a 2048-byte copy contract |
-| 64 | padding NOP skipped by the jump at 62, establish unreachability |
-| bc, c2, d3, d9, f4 | VEX carry-less products with immediate 00, 11 or 01 |
-| fa | VPSLLDQ by 8 |
-| 120, 125 | TZCNT on 64-bit registers |
+| `mapped` | Memory at the instruction pointer contains the [proved bytes](Hinoki/Bytes.lean). |
+| `fits` | The code range fits in the 64-bit address space without wrapping around. |
+| `bound` | The 16-byte destination beginning at `slot s` also fits. The machine computes this address by adding R8 to the stack pointer RSP. |
+| `sep` | The destination and code ranges do not overlap. Writing the result must leave the instructions intact. |
 
-The PCLMUL-only build accepted 81 of 94, with additional legacy MOVDQA
-and padding gaps and legacy product/shift encodings. The source publisher
-in this repo supplies no linked executable. The inspected node lockfile
-omits Hinoki, and the ordinary Orchard recovery feature tree leaves
-`experimental-field` off. Choose the production consumer and enabled build
-before extending the ISA or introducing a release gate for this kernel.
+The model represents memory as a function from addresses to bytes. For a
+real run, the caller and OS must also supply executable code and a writable
+destination. The leaf takes its input entirely from registers, so it makes
+no assumption about the old contents of the destination.
+
+The conclusion reads as follows.
+
+```lean
+∃ t, runM X86.fetch .standard 9 u s = some (t, trace s.rip (slot s)) ∧ Post s.rip s t
+```
+
+Read `∃ t` as “there is a final state” and `∧` as “and”. Think of
+`runM` as a CPU interpreter returning a Rust `Option<(State, Vec<Event>)>`.
+It fetches and decodes instructions from the machine's memory. Getting
+`some` means all nine steps succeeded in the model. Each event records
+the instruction address and any data access. `Post` is the **postcondition**,
+the promise about the state on exit.
+
+| Question | Where to look | What the example guarantees |
+| --- | --- | --- |
+| Where does execution continue? | `Post.exitPC` | At the instruction 34 bytes past the start, just before the loop comparison. |
+| Which value was computed? | `Post.result`, `Post.stored` | R9 and RSI together hold the answer. Reading the destination as two little-endian limbs gives the same answer. |
+| What memory did the code access? | `trace` | Seven instructions with no data access, then two eight-byte stores, high limb first. No data loads. |
+| What memory could have changed? | `Post.frame` | Every byte outside the 16-byte slot has its original value. |
+| Which registers can the next step rely on? | `Post.pointer`, `Post.doubled`, `Post.registers` and `preserved` | R8 holds the destination, RDI the doubled low limb. Only RSI, RDI, R8, R9 and four modeled flags may change. |
+
+Why check both the trace and the **frame** (the unchanged part of memory)?
+A stray read leaves no trace in the final state. Even a stray write can
+be hidden by a second write that restores the old value. The event list
+makes both accesses visible. [Stores.lean](Hinoki/Stores.lean) also proves
+that after the first store the CPU can still fetch the second instruction
+of the pair from unchanged code.
+
+## How the proofs compose
+
+A **leaf** covers a fixed sequence of instructions. A **kernel** here means
+a hot computational routine, including its loops, tails and return. Lean
+also has a *kernel*, the small trusted checker that validates a proof.
+A **family** groups implementations of related operations, including scalar
+fallbacks, vector versions and the code that chooses between them.
+
+```text
+Release matrix · each shipped artifact, target and CPU feature set
+└── Hinoki binary field · one specification per operation
+    ├── callers and feature selection
+    ├── accumulate_shifted · AVX2 build
+    │   ├── copy weights onto the stack
+    │   ├── for each slice and weight
+    │   │   ├── form the field product dual * slice
+    │   │   ├── XOR the contribution into selected entries
+    │   │   └── update the weight with mul_by_x  ← our example
+    │   └── restore the stack and return
+    ├── accumulate_shifted · PCLMUL-only build
+    └── slice kernels such as mul_scalar_into
+```
+
+This is a map of proof boundaries. Each step must provide the facts the
+next step needs. For a callable function the application binary interface
+(ABI) specifies how a caller passes arguments and which registers it expects
+back. A full function proof must account for the stack, preserved registers
+and the return address. The inlined update ends inside its caller, so its
+contract ends at the comparison.
+
+For example, [`update_weight`](Hinoki/Row.lean) places the update inside an
+array of 128 weights. Given a 2048-byte stack array separate from the code
+and an offset of `16 * i` for an in-range index `i`, it derives the slot
+bounds and separation required by `mulByX_correct`. It shows that the selected
+entry gets its product and the other 127 entries keep their values.
+Look closely at one additional premise.
+
+```lean
+(loaded : s.reg 6 ++ s.reg 7 = weight s.mem (s.reg 4) i)
+```
+
+Here `++` joins the two limbs. Register numbers 6 and 7 are RSI and RDI,
+and 4 is the stack pointer RSP. The registers must hold **the current
+value of the selected entry**. A proof of the surrounding loop has to
+show that [the loads](Hinoki/Load.lean) supply this value and that
+intervening instructions, including [updates to other memory](Hinoki/Accumulate.lean),
+preserve it.
+
+### Follow a path all the way to return
+
+Imagine every weight starts at zero. The loop still reads every slice.
+It skips each contribution because a zero weight has no set bits.
+Multiplication by X keeps each weight at zero, so the same reasoning
+works for the next slice. The expected result is easy to state even for
+arbitrary slice data. Every byte of the output array should stay the same.
+
+Try reading [`ZeroKernel.correct`](Hinoki/ZeroKernel.lean) from outside in.
+
+```sh
+lake env lean --stdin <<'LEAN'
+import Audit
+#print Hinoki.ZeroKernel.Entry
+#check Hinoki.ZeroKernel.correct
+#print Hinoki.Copy.Post
+#print Hinoki.ZeroKernel.Result
+LEAN
+```
+
+Read `Entry` as the caller's obligations. Find the `zero` field before you
+interpret the conclusion. Then look for the two occurrences of `runM`.
+
+```text
+entry ── 10 steps ──► call site at +0x1e
+                           │
+                    external copy contract
+                           │
+                     resume at +0x24
+                           │
+                     312,332 steps through setup, loops and return
+```
+
+The first run prepares the copy. The second works for **any** machine state
+that the copy contract permits on return. The proof gives both runs exact
+memory-access logs. It cannot tell you what the external routine read
+internally or whether it returns. Check the contract whenever you rely on
+a conclusion that crosses that boundary. In particular, the stack space
+available to the external routine is an input to this theorem.
+
+Finally, read `Result`. The output guarantee is a statement about bytes
+at addresses in the caller's buffer. The frame covers other memory too.
+Try changing one weight to `1` in your mental example. Now the loop adds a
+field product to the first output entry. The zero-input premise fails, so
+you need a separate argument for that path.
+
+### How correct arithmetic can still produce a wrong row
+
+A **slice kernel** operates on slices, for example
+[`mul_scalar_into(src, dst, scalar)`](../crates/hinoki/src/binary_field.rs).
+It needs contracts for lengths, overlapping memory, full vector chunks and
+any elements left over. Its [`scaled_at_into` caller](../crates/hinoki/src/pcs/commitment.rs)
+illustrates a different loop with the same need for fresh inputs.
+
+```text
+Stage 0    read out[0]       ──► write out[1]
+                                         │
+Stage 1    read out[0..2]    ◄───────────┘
+           multiply each     ──► write out[2..4]
+```
+
+Within each call, the input and output slices are disjoint. Across calls,
+stage 1 needs the value stage 0 just wrote. In [#1123](https://github.com/zakura-core/common/pull/1123),
+after inlining, LLVM applied the per-call fact across loop iterations.
+It moved a load above the store that should have supplied its value. A
+stale zero then propagated to the output. The fix used `#[inline(never)]`
+to keep the assumption local to a call. A proof of multiplication alone
+would have accepted the stale zero as a perfectly valid input.
+
+The same principle applies to numeric ranges. Pasta's
+[`partial_reduce`](../crates/pasta_curves/src/deferred.rs) promises a
+result below `2^449 < R * p`, where `p` is the field modulus and `R = 2^256`.
+That bound lets the next Montgomery reduction consume the result. Checking
+that two values agree modulo `p` would leave this obligation unanswered.
+
+## What a human reviews
+
+Start with the outermost theorem that covers the operation you care about.
+Lean checks that the contracts of the lemmas it uses fit together. You can
+therefore concentrate on what that theorem promises and how it applies to
+the program.
+
+1. **Math.** Does [the spec](Spec/F128.lean) encode the right operation,
+   bit order and reduction polynomial? Try the boundary inputs above.
+2. **Inputs.** Can real callers satisfy every precondition? An impossible
+   premise makes any conclusion vacuously true. Identify which facts still
+   depend on a caller, the loader or the operating system.
+3. **Outputs.** Read the definitions behind `Post`, `trace` and `preserved`.
+   Do they guarantee the range, memory accesses and exit state the next
+   operation needs?
+4. **Binding.** Did [the parser](scripts/check_elf.py) select the right
+   executable, symbol and offsets? Lean checks the extracted bytes. We
+   trust Python and GNU readelf to locate them and the loader to map them.
+5. **Trust.** [The audit](Audit.lean) allows only `propext`,
+   `Classical.choice` and `Quot.sound` in the listed proofs. It catches
+   unfinished proofs using `sorry` and extra axioms introduced by native
+   evaluation. Review the [processor model](vendor/crypto-notes/README.md)
+   and its [hardware assumptions](https://github.com/anthropics/crypto-notes/blob/a9d52cd52f439085d5bcb306a8c318cd258878e9/notes/000015-processor-model/SOUNDNESS.md)
+   as well. The model assumes stable mappings and uninterrupted execution.
+
+A theorem about a linked region leaves several separate questions open.
+It does not establish that all Rust source is free from undefined behavior,
+that a verifier makes the right accept/reject decision, that execution is
+constant-time, or that another build uses the same instructions.

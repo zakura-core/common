@@ -1,0 +1,185 @@
+# Verification progress for #1127
+
+The [plan](../fv-pr-1127-plan.md) defines the milestones.
+[Inventory.md](Inventory.md) maps the five families to callers, selectors
+and build configurations. [coverage.json](coverage.json) records the
+artifacts and the ranges tied to the machine proofs.
+See the [guide](README.md) for reproduction and review.
+
+**Current boundary.** [ZeroKernel.correct](Hinoki/ZeroKernel.lean) covers the
+AVX2 x86-64 Linux routine for **zero lane weights and arbitrary slices**, with
+a gap at the external copy. For arbitrary weights the indexed load, branch,
+individual arithmetic updates and loop counters have separate proofs.
+The Hinoki proof-system release is independent of `zakurad`. The full
+nonzero path, release packaging and CI remain open. Pasta follows Hinoki.
+
+| Milestone | Evidence and remaining work |
+| --- | --- |
+| M0 · model and pilot | [ZakuraCommon](lakefile.toml) pins [Lean 4.37.1](lean-toolchain). [Machine/Smoke.lean](Machine/Smoke.lean) exercises the symbolic checker on the first two instructions. The instruction report below explains the choice. |
+| M1 · leaf | [`Hinoki.mulByX_correct`](Hinoki/MulByX.lean) proves the nine instructions for all input limbs and unspecified flag values. [`Hinoki.update_weight`](Hinoki/Row.lean) derives slot bounds and preserves the other 127 array entries under its caller assumptions. |
+| M2 · callable kernel and release check | [`hinoki-self-check`](../crates/hinoki/src/bin/hinoki-self-check.rs) supplies a linked `accumulate_shifted`. The AVX2 check covers the kernel bytes and selected links. Segment proofs and outstanding obligations are listed below. |
+| M3 · family entry | Connect enabled variants, including scalar paths, to a shared spec. Establish dispatch, buffer and caller obligations. |
+| M4–M5 · rollout | Cover the five families and both target architectures, audit the [#1123 regression](https://github.com/zakura-core/common/pull/1123), then close the release matrix. |
+
+## Toolchain and audit
+
+The [vendored model and local change log](vendor/crypto-notes/README.md)
+identify Anthropic's upstream revision, license, selected modules and
+compatibility edits. [Bootstrap](scripts/bootstrap.py) checks the SHA-256 of
+the [Bonsai BLAKE2 specification](https://github.com/valargroup/bonsai/blob/8f165aa0dbd513a04cb371cb289a1f0c69ebb321/fv/BonsaiSpec/Concrete/Blake2.lean)
+for the separate [BonsaiSpec dependency](deps/BonsaiSpec/lakefile.toml).
+The build includes that module's tests. Both BLAKE2 backend proofs remain
+open. [Audit.lean](Audit.lean) checks the named proof dependencies for
+unexpected axioms.
+
+## Hinoki instruction report
+
+In the reference AVX2 self-check ELF, `trace_packing::accumulate_shifted` starts
+at virtual address `0x12eb00`. The [source update](../crates/hinoki/src/pcs/ring_switch/trace_packing.rs)
+`*weight = weight.mul_by_x()` occupies the half-open range
+`[+0x73, +0x95)` relative to this symbol. Its 34 bytes start at virtual
+address `0x12eb73` and file offset `0x12db73`. All five links in the
+manifest contain this leaf at the same offset relative to the function.
+
+| Artifact | CPU features in addition to the target defaults | Function bytes | Weight update VA | Binding |
+| --- | --- | ---: | --- | --- |
+| `hinoki-self-check` | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x12eb73` | Segments and surrounding function |
+| `hinoki-self-check` | PCLMULQDQ | 388 | `0x24a1d3` | Weight update |
+| `bonsai_blake2b` benchmark | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x193283` | Weight update |
+| `bonsai_blake2b` benchmark | PCLMULQDQ | 388 | `0x1a19a3` | Weight update |
+| Hinoki release-test executable | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x52a9c3` | Weight update |
+
+[Decode.lean](Hinoki/Decode.lean) checks the following instructions at
+hexadecimal offsets relative to the leaf. There is no leaf prologue,
+branch, call, literal pool or data load.
+
+| Offset | Bytes | Intel operands | Effect |
+| --- | --- | --- | --- |
+| 00 | 49 89 f1 | mov r9,rsi | copy high limb |
+| 03 | 49 0f a4 f9 01 | shld r9,rdi,1 | shift high limb with carry from low |
+| 08 | 49 01 e0 | add r8,rsp | compute destination |
+| 0b | 48 01 ff | add rdi,rdi | shift low limb |
+| 0e | 48 c1 fe 3f | sar rsi,63 | broadcast old top bit |
+| 12 | 81 e6 87 00 00 00 | and esi,0x87 | reduction mask, zero extended |
+| 18 | 48 31 fe | xor rsi,rdi | reduced low limb |
+| 1b | 4d 89 48 08 | mov [r8+8],r9 | store high 8 bytes |
+| 1f | 49 89 30 | mov [r8],rsi | store low 8 bytes |
+
+These nine encodings have checked decoding and semantics in the local
+model. The original upstream decoder also covered them. See upstream's [SailX86.decode_refines and simulates](https://github.com/anthropics/crypto-notes/blob/a9d52cd52f439085d5bcb306a8c318cd258878e9/notes/000015-processor-model/lean/sail/README.md).
+This package checks the small model. It does not rebuild the separate Sail
+proofs or assert hardware equivalence. PF and AF are outside the relation.
+The [model assumptions](https://github.com/anthropics/crypto-notes/blob/a9d52cd52f439085d5bcb306a8c318cd258878e9/notes/000015-processor-model/SOUNDNESS.md)
+include a single uninterrupted core, stable mappings and available CPU/OS
+features. Applying the upstream Sail result additionally needs its user-mode
+system configuration, code/data below 2^47, resident 4 KiB pages, separate
+writable data and executable code pages, DF clear and 14 bytes of readable
+executable lookahead. No timing claim is made.
+
+### Pilot selection
+
+The first two XORs in `binary_field::interpolate` in the release-test ELF
+implement field addition in six bytes, but neither benchmark retained the
+function as a symbol. The complete 134-byte interpolation originally had
+six undecoded instructions. The multiply-by-X leaf survives all five links
+and exercises both polynomial reduction and memory stores.
+
+## M2 work in the enclosing kernel
+
+The reference executable is built from the public Hinoki API. Its native
+self-check generates a proof, encodes and decodes it, accepts the expected
+public bit and rejects a changed bit. This is a smoke test. The Lean proof
+is about the machine instructions of `accumulate_shifted` in this executable.
+
+### What the outer theorem establishes
+
+Read [`ZeroKernel.Entry`, `correct` and `Result`](Hinoki/ZeroKernel.lean) together.
+The entry requires a mapped kernel, a valid stack layout, input and output
+buffers apart from the stack, aligned slices and 128 zero weights. The
+output and all memory outside the declared stack footprint are unchanged on
+return. The instruction pointer goes to the caller's saved address, RSP
+advances past that word and the modeled callee-saved registers are restored.
+`ZeroKernel.possible` supplies a concrete entry state to rule out contradictory
+premises. Its example scratch size is not a bound on libc.
+
+The proof consists of two exact runs.
+
+* The first 10 instructions save five registers, allocate the local row and
+  set up a 2048-byte copy.
+* For every state satisfying [`Copy.Post`](Hinoki/Copy.lean), the next
+  312,332 instructions complete the setup, process 128 slices and return.
+  Each slice takes five entry instructions, 128 iterations of 19 instructions
+  and three counter instructions. The trace includes the stack stores even
+  when they only write zeros. `Copy.possible` constructs a consistent post-state.
+
+**External call decision.** The instruction at `+0x1e` reads the function
+pointer from the global offset table (GOT) and pushes a return address at
+a different location. [`Micro.step`](vendor/crypto-notes/Isa/Run.lean) has one
+data address per step. The proposed contract spans the call instruction,
+dynamic binding, libc copy and return to `+0x24`. It specifies the copied
+bytes, preserved registers and a frame allowing the destination and a
+caller-specified scratch area below RSP to change. It gives no internal
+trace, termination proof or stack bound for that interval. The release
+must justify that contract and the scratch size, or model the indirect call
+separately and narrow the external assumption to libc. A change to inline
+the copy would require a new artifact check and performance review.
+
+### Proof map
+
+Offsets are hexadecimal relative to `accumulate_shifted`. Each link gives
+the precise preconditions and trace.
+
+| Entry | Proof | Role |
+| --- | --- | --- |
+| `+0x00` | [Prologue](Hinoki/Prologue.lean) | Save registers, reserve stack space and prepare copy arguments. |
+| `+0x24` | [Setup](Hinoki/Setup.lean) | Establish the basis address and reduction constant. |
+| `+0x40` | [NextRow](Hinoki/NextRow.lean) | Advance the slice pointer offset or enter the epilogue. |
+| `+0x50` | [StartRow](Hinoki/StartRow.lean) | Read an aligned slice, prepare the two vector inputs and jump over padding. |
+| `+0x9e` | [Load](Hinoki/Load.lean), [Branch](Hinoki/Branch.lean), [Iteration](Hinoki/Iteration.lean) | Select the zero or nonzero path from the actual indexed load. |
+| `+0x139` | [Accumulate](Hinoki/Accumulate.lean) | XOR two contribution limbs into a slot under a local separation premise. |
+| `+0x70` | [Advance](Hinoki/Advance.lean), [Row](Hinoki/Row.lean) | Update the selected weight and test for row completion. |
+| `+0x9e`, `+0x50` | [ZeroRow](Hinoki/ZeroRow.lean), [ZeroSlices](Hinoki/ZeroSlices.lean) | Induct over remaining zero weights and arbitrary slices. |
+| `+0x163` | [Epilogue](Hinoki/Epilogue.lean) | Restore registers and return. |
+
+[Kernel.lean](Hinoki/Kernel.lean) checks the layout and both embedded
+arithmetic segments against the 372 bytes. The ELF parser checks the
+`reduce` call site, `memcpy@GLIBC_2.14` import and the lazy `BASIS` object's
+initial bytes, relocation and initializer code. Seven negative cases change
+the leaf, enclosing code, basis address, initial data, initializer code,
+import relocation and caller target. Each must fail for its expected reason.
+The file alone cannot show that the lazy initializer has run or that its
+runtime values equal the mathematical dual basis.
+
+The original decoder accepted 81 of the 91 instructions in the AVX2
+benchmark under an exploratory comparison of GNU objdump boundaries,
+`X86.decode` and `Core.sem`. The AVX2 self-check has the same instruction
+layout. The [local extensions](vendor/crypto-notes/EXTENSIONS.md) bring
+coverage to 89 of 91 instructions. The two remaining gaps are the indirect
+call and a skipped padding instruction.
+
+| Offsets | Form | Obligation |
+| --- | --- | --- |
+| 1e | Indirect call through the `memcpy` slot | The relocation is checked. Decide the trusted boundary for the copy described above. |
+| 64 | Padding NOP | StartRow proves the jump at 62 skips this padding. Keep it unreachable in the full proof. |
+| bc, c2, d3, d9, f4 | VEX carry-less products | Check lane selection and prove that the five products and surrounding XORs implement field multiplication and reduction. |
+| fa | VPSLLDQ by 8 | Relate the byte shift to the two limbs of the product. |
+| 120, 125 | 64-bit TZCNT | Justify the feature assumption or show that the bit scan result is only used for a nonzero operand on machines without BMI1. |
+
+[Decoder tests](Hinoki/DecoderTests.lean) exercise the product, shift and
+count encodings individually. Local decoder extensions do not inherit the
+upstream Sail proof. Decoder coverage in the PCLMUL-only benchmark rose from
+81 to 83 of 94 instructions. Additional gaps include legacy MOVDQA, product
+and shift encodings and padding.
+
+For the full routine, establish the following facts in the linked code.
+
+- Connect the nonzero exit of `Iteration.inspect` to a proof of the vector
+  product and the set-bit loop. Prove that each selected index is in range,
+  that clearing the lowest set bit terminates and that writes to the values
+  array preserve the other buffers, saved words and current weight.
+- Compose both paths under a shared row invariant and prove the output for
+  arbitrary weights. Establish the initialized basis contents and all
+  caller premises at the `reduce` boundary.
+- Justify the external call and trace assumptions for the release. Check the
+  packaged executable through stripping and distribution. Before submitting
+  the PR, add CI jobs on machines supporting each selected backend.

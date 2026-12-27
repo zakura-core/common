@@ -1,9 +1,11 @@
 # Release inventory for #1127
 
-This is a source and build inventory at common `9e958c4c4ab6844920b2d6cb115faddc3c4b4aa5`.
-Every row below needs confirmation in a linked production artifact. A feature
-edge can put a crate in the build while leaving the operation dead, inlined,
-cloned or specialized in the final executable.
+The source survey starts from common `9e958c4c4ab6844920b2d6cb115faddc3c4b4aa5`.
+It includes the Hinoki executable added for the proof-system release.
+A feature edge can put a crate in a build while leaving an operation dead,
+inlined, cloned or specialized in the final executable. See
+[PROGRESS.md](PROGRESS.md) for which regions have a machine proof and
+[coverage.json](coverage.json) for the recorded links.
 
 ## Where to check the bytes
 
@@ -12,12 +14,36 @@ cloned or specialized in the final executable.
 [Rust 1.97.1](../rust-toolchain.toml). It verifies new packages with
 `cargo publish --registry crates-io --locked --dry-run --keep-going` and then
 uploads each verified version with `--locked --no-verify`. The delivered objects
-are source packages. At this revision `cargo metadata --locked --no-deps
---format-version 1` reports **no bin targets** in this workspace. A release-mode
-test or example here can furnish a linked fixture. Only a consumer build can
-establish which instructions users receive.
+are source packages. The binaries below have separate build and distribution
+paths. A benchmark or test can supply useful comparison bytes. Only a check
+on the artifact being distributed establishes which bytes users receive.
 
-The downstream candidate is
+### Hinoki proof-system release
+
+The immediate consumer is [`hinoki-self-check`](../crates/hinoki/src/bin/hinoki-self-check.rs)
+in [`zakura-hinoki`](../crates/hinoki/Cargo.toml). From the workspace root,
+the AVX2 build uses
+
+```sh
+RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' \
+  cargo build --locked --release -p zakura-hinoki --features experimental-field \
+  --target x86_64-unknown-linux-gnu --bin hinoki-self-check
+```
+
+The output is `target/x86_64-unknown-linux-gnu/release/hinoki-self-check`
+under Cargo's default target directory. This is a Linux System V x86-64
+ELF with symbols. The crate enables `std` and `multicore` by default.
+The executable exercises the public prover, proof encoding and verification.
+The linked `accumulate_shifted` contains the weight-update leaf. A second
+build with just `-C target-feature=+pclmulqdq` selects the 128-bit path.
+[coverage.json](coverage.json) records both binaries, their exact flags and
+their distinct function sizes. Hinoki deployment is independent of the node
+lockfile. Recheck the artifact through release packaging and confirm which
+other configurations ship.
+
+### Node release
+
+The downstream candidate for the other families is
 [zakura at 796c8415](https://github.com/zakura-core/zakura/tree/796c84157bfa2283aedd1de3425e66dfe17f26ab).
 Its [release workflow](https://github.com/zakura-core/zakura/blob/796c84157bfa2283aedd1de3425e66dfe17f26ab/.github/workflows/release-binaries.yml)
 selects the following builds. Both archives contain `./bin/zakurad`.
@@ -51,9 +77,9 @@ boundary before assigning argument and return registers.
 
 ## Consumer and target matrix
 
-X and A below use the platform columns above. The release profile and archive
-apply only to the downstream candidate. The other builds are library
-configurations awaiting an identified executable. The downstream
+X and A below denote the Linux platform columns above. The node profile
+and archive names apply only to `zakurad`. For Hinoki, X includes the
+separate proof-system target. The node
 [lockfile](https://github.com/zakura-core/zakura/blob/796c84157bfa2283aedd1de3425e66dfe17f26ab/Cargo.lock)
 pins **registry** Pasta and Equihash `6.0.0-rc.1` versus this workspace's
 `8.0.0-alpha.7`. Udon `0.4.0-rc.1` appears in both, with source identity still
@@ -64,10 +90,10 @@ remains unconfirmed.
 
 | Family and package | Callers in common | X | A | Downstream status |
 | --- | --- | --- | --- | --- |
-| Hinoki binary field, `zakura-hinoki` 0.3.0 | Orchard recovery proofs and key-switch prover → Hinoki PCS and sumcheck | Scalar, PCLMULQDQ, optional 128/256-bit kernels | Scalar or PMULL | Consumer binary open |
+| Hinoki binary field, `zakura-hinoki` 0.3.0 | Self-check, Orchard recovery proofs and key-switch prover → Hinoki PCS and sumcheck | Scalar, PCLMULQDQ, optional 128/256-bit kernels | Scalar or PMULL | `hinoki-self-check` on X with `experimental-field`, other release configurations to confirm |
 | Pasta, `zakura-pasta-curves` | Orchard legacy, Halo2, Hinoki → field operators, FFT, evaluator and curve batches | Scalar, BMI2+ADX, AVX2 | Scalar or AArch64 assembly | Candidate `zakurad` via Orchard/Halo2, version differs |
 | Udon, `zakura-udon` | Orchard `backend-sensei` → Sensei → native fields and trait adapters | Scalar, BMI2+ADX, AVX2 | Scalar or AArch64 assembly | Sensei and Udon are locked, but the inspected node requests `backend-halo2`. Confirm an enabled consumer |
-| Hinoki BLAKE2s, `zakura-hinoki` 0.3.0 | Recovery prover → opening work, sumcheck, commitment, transcript and stream expansion | AVX2 or dependency | NEON or dependency | Consumer binary open |
+| Hinoki BLAKE2s, `zakura-hinoki` 0.3.0 | Self-check and recovery prover → opening work, sumcheck, commitment, transcript and stream expansion | AVX2 or dependency | NEON or dependency | Inspect `hinoki-self-check` and its CPU dispatch to establish hash backend reachability |
 | Equihash BLAKE2b, `zakura-equihash` | `solver` → Tromp initial table generation | AVX2, AVX-512F or dependency | Dependency | Candidate `zakurad` via `zakura-chain` with `internal-miner`, absent from default release features. Verification is a separate path |
 
 Recheck the local feature edges with the following command for each target
