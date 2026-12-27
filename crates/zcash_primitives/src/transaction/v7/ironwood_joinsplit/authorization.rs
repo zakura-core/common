@@ -70,25 +70,7 @@ impl Transaction {
         if Zatoshis::from_nonnegative_i64(statement.value_balance) != Ok(fee) {
             return Err(ProvingError::FeeMismatch);
         }
-        let mut pairs = Vec::with_capacity(N);
-        for (i, (note, memo)) in witness.outputs().iter().zip(memos).enumerate() {
-            let (output, payload) = JoinSplitOutput::encrypt(ovk, *note, memo, &mut *rng)
-                .map_err(|_| ProvingError::Encryption)?;
-            if output.cmx() != &statement.commitments[i] {
-                return Err(ProvingError::Encryption);
-            }
-            pairs.push(Pair {
-                nullifier: statement.nullifiers[i].to_bytes(),
-                cmx: output.cmx().to_bytes(),
-                epk: output.ephemeral_key().0,
-                enc_ciphertext: *output.enc_ciphertext(),
-                out_ciphertext: *output.out_ciphertext(),
-                payload: payload
-                    .as_bytes()
-                    .try_into()
-                    .map_err(|_| ProvingError::Encryption)?,
-            });
-        }
+        let pairs = encrypted_pairs(&witness, ovk, memos, rng)?;
         let effects = Effects::new(header, fee, statement.anchor.to_bytes(), &pairs)
             .map_err(ProvingError::Format)?;
         let proof = key
@@ -100,6 +82,35 @@ impl Transaction {
     }
 }
 
+pub(super) fn encrypted_pairs<const N: usize>(
+    witness: &SpendingKeyJoinSplitWitness<N>,
+    ovk: Option<&OutgoingViewingKey>,
+    memos: [[u8; 512]; N],
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<Pair>, ProvingError> {
+    let statement = witness.statement();
+    let mut pairs = Vec::with_capacity(N);
+    for (i, (note, memo)) in witness.outputs().iter().zip(memos).enumerate() {
+        let (output, payload) = JoinSplitOutput::encrypt(ovk, *note, memo, &mut *rng)
+            .map_err(|_| ProvingError::Encryption)?;
+        if output.cmx() != &statement.commitments[i] {
+            return Err(ProvingError::Encryption);
+        }
+        pairs.push(Pair {
+            nullifier: statement.nullifiers[i].to_bytes(),
+            cmx: output.cmx().to_bytes(),
+            epk: output.ephemeral_key().0,
+            enc_ciphertext: *output.enc_ciphertext(),
+            out_ciphertext: *output.out_ciphertext(),
+            payload: payload
+                .as_bytes()
+                .try_into()
+                .map_err(|_| ProvingError::Encryption)?,
+        });
+    }
+
+    Ok(pairs)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

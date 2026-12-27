@@ -1790,15 +1790,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
         with:
           components: clippy
-      - name: Check Ironwood JoinSplit verification without wallet or ML-KEM dependencies
+      - name: Check standalone and closed-pool verification dependencies
         run: |
-          cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features ironwood-joinsplit-verification
-          cargo +1.97.0 tree -p zakura-primitives --locked --no-default-features --features ironwood-joinsplit-verification \
-            --edges normal --prefix none --format '{p} {f}' > "$RUNNER_TEMP/recovery-deps"
-          if grep -E '^libcrux-ml-kem |^zakura-[^ ]+ .*[, ]wallet(,|$)' "$RUNNER_TEMP/recovery-deps"; then
-            echo "Ironwood JoinSplit verification enabled ML-KEM or wallet features"
-            exit 1
-          fi
+          for feature in ironwood-joinsplit-verification closed-pool-verification; do
+            cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features "$feature"
+            cargo +1.97.0 tree -p zakura-primitives --locked --no-default-features --features "$feature" \
+              --edges normal --prefix none --format '{p} {f}' > "$RUNNER_TEMP/recovery-deps"
+            if grep -E '^libcrux-ml-kem |^zakura-[^ ]+ .*[, ]wallet(,|$)|^zakura-orchard .*[, ]prover(,|$)' "$RUNNER_TEMP/recovery-deps"; then
+              echo "$feature enabled ML-KEM, a wallet feature or the Orchard prover"
+              exit 1
+            fi
+          done
       - name: Check node construction without wallet derivation
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib

@@ -151,3 +151,48 @@ fn every_output_field_affects_the_id() {
         assert_eq!(tx.auth_digest(), other.auth_digest());
     }
 }
+
+#[test]
+fn index_closed_pool_effects_without_verifying_proofs() {
+    use super::super::{
+        BundleData, BundleId, ValuePoolDelta,
+        ironwood_joinsplit::closed::{ORCHARD, SAPLING, Transfer},
+    };
+    use core::num::NonZeroI64;
+
+    for pool in [SAPLING, ORCHARD] {
+        let (header, _, mut effects, mut auth) =
+            Envelope::read(&include_bytes!("ironwood-joinsplit-2x2.bin")[..])
+                .unwrap()
+                .into_parts();
+        let delta = |bundle, amount| ValuePoolDelta {
+            bundle,
+            value: NonZeroI64::new(amount).unwrap(),
+        };
+        let deltas = vec![
+            delta(pool, 200_000),
+            delta(IRONWOOD_JOINSPLIT, -72_000),
+            delta(BundleId::FEE, -128_000),
+        ];
+        effects.insert(
+            0,
+            BundleData {
+                bundle: pool,
+                data: [[1; 32], [2; 32], [3; 32]].concat(),
+            },
+        );
+        auth.insert(
+            0,
+            BundleData {
+                bundle: pool,
+                data: vec![1],
+            },
+        );
+        let transfer =
+            Transfer::parse(Envelope::new(header, deltas, effects, auth).unwrap()).unwrap();
+        assert_eq!(transfer.pool(), pool);
+        assert_eq!(transfer.source().root, [1; 32]);
+        assert_eq!(transfer.source().nullifiers, [[2; 32], [3; 32]]);
+        assert_eq!(transfer.source().balance, 200_000);
+    }
+}
