@@ -217,6 +217,11 @@ impl BinaryCircuitBuilder {
         ];
         key.extend(parameters);
         let mut used = Inputs::default();
+        // Most inputs are single wires, each seen once.
+        let bits: usize = inputs.iter().map(|input| input.len()).sum();
+        used.indices.reserve(bits);
+        used.wires.reserve(bits);
+        key.reserve(inputs.len() + 2 * bits);
         for &input in inputs {
             key.push(input.len());
             for BinaryWire { value, .. } in input {
