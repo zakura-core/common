@@ -663,7 +663,7 @@ impl<A: Authorization> TransactionData<A> {
         )
     }
 
-    /// Inline payloads in output order, including padding. Standard actions have none.
+    /// Trailing payloads in output order, including padding. Standard actions have none.
     pub fn ironwood_opaque_payloads(&self) -> impl Iterator<Item = &[u8]> {
         let bonsai = self.bonsai_joinsplits().into_iter();
         self.recovery_bundles()

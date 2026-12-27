@@ -74,22 +74,18 @@ impl<'a> JoinSplit<'a> {
     pub fn anchor(&self) -> [u8; 32] {
         self.effects[1..33].try_into().expect("checked root")
     }
-    fn records(&self) -> &'a [[u8; Pair::LEN]] {
-        self.effects[33..].as_chunks::<{ Pair::LEN }>().0
+    fn layout(&self) -> super::Layout<'a> {
+        super::Layout::parse(self.effects).expect("checked JoinSplit")
     }
 
-    /// One inline opaque payload per pair, including padding, in tree order.
+    /// One trailing opaque payload per pair, including padding, in tree order.
     pub fn opaque_payloads(&self) -> impl ExactSizeIterator<Item = &'a [u8]> + use<'a> {
-        self.records()
-            .iter()
-            .map(|pair| &pair[Pair::LEN - super::OPAQUE_PAYLOAD_LEN..])
+        self.layout().payloads.iter().map(|p| p.as_slice())
     }
 
     /// Inputs and encrypted outputs in tree order.
     pub fn pairs(&self) -> impl ExactSizeIterator<Item = Pair> + 'a {
-        self.records()
-            .iter()
-            .map(|b| Pair::decode(b).expect("checked pair"))
+        self.layout().pairs()
     }
 }
 
@@ -180,10 +176,12 @@ impl<'a> RecoveryBundles<'a> {
         if envelope.header().expiry_height > MAX_V7_EXPIRY_HEIGHT {
             return Err(Error::Expiry);
         }
-        if !valid_effect_length(effects) || (withdrawal.is_some() && effects.data[0] != 2) {
+        let records = super::Layout::parse(&effects.data)
+            .ok_or(Error::Shape)?
+            .records;
+        if withdrawal.is_some() && records.len() != 2 {
             return Err(Error::Shape);
         }
-        let (records, _) = effects.data[33..].as_chunks::<{ Pair::LEN }>();
         for (i, pair) in records.iter().enumerate() {
             if records[..i].iter().any(|p| p[..32] == pair[..32]) {
                 return Err(Error::DuplicateInput);
@@ -204,9 +202,7 @@ impl<'a> RecoveryBundles<'a> {
 pub(in crate::transaction::v7) fn valid_effect_length(effect: &BundleData) -> bool {
     match effect.bundle {
         SAPLING | ORCHARD => effect.data.len() == 96,
-        IRONWOOD_JOINSPLIT => {
-            matches!(effect.data.first(), Some(&n @ (2 | 5)) if effect.data.len() == 33 + usize::from(n) * Pair::LEN)
-        }
+        IRONWOOD_JOINSPLIT => super::Layout::parse(&effect.data).is_some(),
         _ => false,
     }
 }

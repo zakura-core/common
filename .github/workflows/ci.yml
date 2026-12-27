@@ -1704,6 +1704,7 @@ jobs:
           -p zakura-primitives
           -p zakura-protocol
           -p zakura-proofs
+          -p zakura-recovery-primitives
           -p zakura-transparent
           -p zakura-zcash-script
           -p zakura-zip321

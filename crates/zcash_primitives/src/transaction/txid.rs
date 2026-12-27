@@ -471,7 +471,14 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
     ) {
         let hash = v7::bundle_digests::recovery_effects_hash;
         let (sapling, orchard) = withdrawal_digests(bundles, |w| hash(w.effects()));
-        (sapling, orchard, Some(hash(bundles.joinsplit().effects())))
+        (
+            sapling,
+            orchard,
+            Some(
+                v7::bundle_digests::joinsplit_hash(bundles.joinsplit().effects())
+                    .expect("checked JoinSplit"),
+            ),
+        )
     }
 
     fn digest_bonsai(
