@@ -181,26 +181,32 @@ impl Gate {
         }
     }
 
-    /// The cells that [`Expr::linear_candidates`] finds in the gate with
-    /// their weights, in the order of the expression, each with whether
-    /// the gate reads the cell once.
-    fn linear_candidates(&self) -> Vec<(Cell, Fp, bool)> {
-        let (expr, cells) = self.view();
+    /// The cells that [`Expr::linear_candidates`] finds in the gate and
+    /// that are `tracked`, with their weights, in the order of the
+    /// expression, each with whether the gate reads the cell once.
+    fn linear_candidates(&self, tracked: impl Fn(Cell) -> bool) -> Vec<(Cell, Fp, bool)> {
         let mut candidates = Vec::new();
-        expr.linear_candidates(Fp::ONE, &mut candidates);
-        (candidates.into_iter())
-            .map(|(cell, weight)| match self {
-                Self::Owned(expr) => {
-                    let mut occurrences = 0;
-                    expr.visit_cells(&mut |other| occurrences += usize::from(cell == other));
-                    (cell, weight, occurrences == 1)
-                }
-                Self::Shaped(shape, _) => {
-                    let cells = cells.expect("a shape has cells");
-                    (cells[cell as usize], weight, shape.uses[cell as usize] == 1)
-                }
-            })
-            .collect()
+        match self {
+            Self::Owned(expr) => {
+                expr.linear_candidates(Fp::ONE, &mut candidates);
+                candidates.retain(|&(cell, _)| tracked(cell));
+                (candidates.into_iter())
+                    .map(|(cell, weight)| {
+                        let mut occurrences = 0;
+                        expr.visit_cells(&mut |other| occurrences += usize::from(cell == other));
+                        (cell, weight, occurrences == 1)
+                    })
+                    .collect()
+            }
+            Self::Shaped(shape, cells) => {
+                shape.expr.linear_candidates(Fp::ONE, &mut candidates);
+                (candidates.into_iter())
+                    .map(|(number, weight)| (number as usize, cells[number as usize], weight))
+                    .filter(|&(_, cell, _)| tracked(cell))
+                    .map(|(number, cell, weight)| (cell, weight, shape.uses[number] == 1))
+                    .collect()
+            }
+        }
     }
 }
 
@@ -327,11 +333,7 @@ impl Layout {
         };
         // The candidates of a gate in the order of the expression, each with
         // whether the gate reads the cell once.
-        let candidates_of = |gate: &Gate| {
-            let mut candidates = gate.linear_candidates();
-            candidates.retain(|&(cell, ..)| tracked(cell));
-            candidates
-        };
+        let candidates_of = |gate: &Gate| gate.linear_candidates(tracked);
         type Decision = Option<(Outcome, bool)>;
         // With one worker a decision made ahead saves nothing, and those
         // for candidates that the loop never reaches are made for nothing.
