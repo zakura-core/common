@@ -155,9 +155,8 @@ where
         self.check_transparent_delta(transparent_previous_outputs, pq_previous_outputs)?;
         let inputs = parts.inputs();
         // Defer hashing until the selected authorization has passed its input checks.
-        let commitments = || {
-            SighashCommitments::new(self.branch, &self.digest(TxIdDigester), pq_previous_outputs)
-        };
+        let commitments =
+            || SighashCommitments::new(self, &self.digest(TxIdDigester), pq_previous_outputs);
         if parts.sighash_variant() == PqSighashVariant::Shared {
             check_shared_spend(
                 self.branch.rules(),
