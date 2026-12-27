@@ -1133,6 +1133,81 @@ mod capture_tests {
     }
 
     #[test]
+    fn grouped_hashes_reject_a_digest_that_is_not_the_hash_of_the_captured_preimage() {
+        // Messages of two blocks take more rows than the other tests have.
+        const ROW_LOG: u32 = 13;
+        const CALLS: u8 = 8;
+        // Eight messages of two blocks, so that each call has a chaining value
+        // between its compressions, which the grouped layout commits.
+        let message = |call: u8| -> Vec<u8> {
+            (0..BLOCK_BYTES as u8 + 2)
+                .map(|byte| byte.wrapping_mul(call + 3))
+                .collect()
+        };
+        let honest = Captured {
+            regions: vec![(0, (0..CALLS).map(message).collect())],
+            forged: None,
+        };
+        let (lanes, _) = Captured::configure(&mut ConstraintSystem::default());
+        let capture = lanes[0].binary_capture().unwrap();
+        let hashes = CapturedHashes::from_circuit(ROW_LOG, &honest, capture).unwrap();
+        let mut builder = BinaryCircuitBuilder::new()
+            .with_constant_folding()
+            .require_aligned_projection();
+        for hash in &hashes {
+            hash.bind_grouped(&mut builder).unwrap();
+        }
+        let binary = builder.build().unwrap();
+        // The first compressions are one group and the last compressions another.
+        let projection = binary.aligned_projection().unwrap();
+        assert_eq!((projection.groups, projection.grouped_blocks), (2, 16));
+        let key = HinokiKey::from_circuit_with_separated_binary(
+            ROW_LOG,
+            &honest,
+            DOMAIN,
+            InstanceShape::new([vec![InstanceValue::Field; honest.instance().len()]]),
+            binary,
+            PROFILE,
+        )
+        .unwrap();
+        assert!(accepts(&key, &honest, &honest.inputs()));
+
+        // This relation alone accepts any digest, so only the binding can reject one.
+        let forge = |call: u8, digest| {
+            let forged = Captured {
+                forged: Some((usize::from(call), digest)),
+                ..honest.clone()
+            };
+            MockProver::run(ROW_LOG, &forged, vec![forged.instance()])
+                .unwrap()
+                .assert_satisfied();
+            forged
+        };
+        for call in 0..CALLS {
+            // A digest that differs from the hash in one word.
+            let mut digest = digest_words(&message(call));
+            digest[usize::from(call) % DIGEST_WORDS] ^= 1;
+            let forged = forge(call, digest);
+            assert!(!accepts(&key, &forged, &honest.inputs()), "call {call}");
+        }
+        // The hash of a preimage that differs from the captured one in a byte of
+        // the first block or of the last.
+        for call in [0, 3, CALLS - 1] {
+            for byte in [usize::from(call), BLOCK_BYTES + 1] {
+                let mut other = message(call);
+                other[byte] ^= 0x10;
+                let forged = forge(call, digest_words(&other));
+                let mut given: Vec<_> = honest.messages().cloned().collect();
+                given[usize::from(call)] = other;
+                // The prover may give the binary circuit either preimage.
+                for inputs in [honest.inputs(), binary_inputs(&given)] {
+                    assert!(!accepts(&key, &forged, &inputs), "call {call} byte {byte}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn binding_can_return_the_message_inputs_in_bit_order() {
         let circuit = Captured {
             regions: vec![(0, vec![b"abc".to_vec(), b"de".to_vec()])],
