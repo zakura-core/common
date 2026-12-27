@@ -381,36 +381,40 @@ impl Layout {
         let mut users = Users::default();
         // Whether a gate reads a cell that can be inlined. Most do not, and
         // such a gate defines none, so it is passed over below.
-        // Which cells those are depends on the gate alone, so every gate
-        // is read on all workers, and the readers are entered in order.
-        let cells = |(_, gate): &(usize, Gate)| {
-            let mut cells = Vec::new();
-            gate.each_cell(&mut |cell| {
-                if tracked(cell) {
-                    cells.push(cell);
-                }
-            });
-            cells
+        // Which cells those are depends on the gate alone, so the gates are
+        // read in pieces on all workers, and the readers are entered in
+        // order. A piece lists its reads together: few gates have any.
+        const PIECE: usize = 1 << 12;
+        let read = |(piece, gates): (usize, &[(usize, Gate)])| {
+            let mut found = Vec::new();
+            for (at, (_, gate)) in gates.iter().enumerate() {
+                gate.each_cell(&mut |cell| {
+                    if tracked(cell) {
+                        found.push((piece * PIECE + at, cell));
+                    }
+                });
+            }
+            found
         };
         #[cfg(feature = "multicore")]
-        let cells: Vec<Vec<Cell>> = {
+        let found: Vec<Vec<(usize, Cell)>> = {
             use crate::multicore::prelude::*;
-            self.gates.par_iter().map(cells).collect()
+            (self.gates.par_chunks(PIECE).enumerate())
+                .map(read)
+                .collect()
         };
         #[cfg(not(feature = "multicore"))]
-        let cells: Vec<Vec<Cell>> = self.gates.iter().map(cells).collect();
-        let mut reads: Vec<bool> = (cells.into_iter().enumerate())
-            .map(|(row, cells)| {
-                for &cell in &cells {
-                    let rows = users.entry(cell).or_default();
-                    // A cell that the gate reads twice is entered once.
-                    if rows.last().is_none_or(|&last| last < row) {
-                        rows.push(row);
-                    }
-                }
-                !cells.is_empty()
-            })
-            .collect();
+        let found: Vec<Vec<(usize, Cell)>> =
+            (self.gates.chunks(PIECE).enumerate()).map(read).collect();
+        let mut reads = vec![false; self.gates.len()];
+        for (row, cell) in found.into_iter().flatten() {
+            reads[row] = true;
+            let rows = users.entry(cell).or_default();
+            // A cell that the gate reads twice is entered once.
+            if rows.last().is_none_or(|&last| last < row) {
+                rows.push(row);
+            }
+        }
 
         // Whether a cell of a gate can be inlined is decided from that gate
         // and from the gates that read the cell: what the cell's value
