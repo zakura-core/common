@@ -1798,6 +1798,11 @@ jobs:
             echo "Ironwood JoinSplit verification enabled ML-KEM or wallet features"
             exit 1
           fi
+      - name: Prove and verify a key switch and a payment
+        run: >-
+          cargo +1.97.0 test --release -p zakura-primitives --locked --lib
+          --features ironwood-joinsplit-transaction
+          bonsai_joinsplit::proofs
       - name: Check node construction without wallet derivation
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib
