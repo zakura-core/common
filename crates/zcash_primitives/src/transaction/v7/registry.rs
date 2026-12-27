@@ -203,6 +203,16 @@ impl BundleId {
         }
     }
 
+    // A JoinSplit admits only recovery sources. Every other Ironwood
+    // variant (or its absence) admits only ordinary Sapling and Orchard.
+    pub(in crate::transaction) fn source_ids(self) -> (Self, Self) {
+        if self == Self::IRONWOOD_JOINSPLIT {
+            (Self::SAPLING_RECOVERY, Self::ORCHARD_RECOVERY)
+        } else {
+            (Self::SAPLING, Self::ORCHARD)
+        }
+    }
+
     /// Returns the identifier of an Ironwood bundle: [`BundleId::IRONWOOD_OPAQUE_PAYLOADS`] if
     /// it carries opaque payloads, and [`BundleId::IRONWOOD`] otherwise.
     pub fn of_ironwood_bundle<A: orchard::bundle::Authorization, V>(

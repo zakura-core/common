@@ -60,7 +60,7 @@ impl<'a> JoinSplit<'a> {
         self.effects[1..33].try_into().expect("checked root")
     }
     /// Inputs and encrypted outputs in tree order.
-    pub fn pairs(&self) -> impl ExactSizeIterator<Item = Pair> + 'a {
+    pub fn pairs(self) -> impl ExactSizeIterator<Item = Pair> + 'a {
         self.effects[33..]
             .chunks_exact(Pair::LEN)
             .map(|b| Pair::decode(b).expect("checked pair"))
@@ -201,6 +201,10 @@ fn withdrawal_statement(
     {
         return Err(Error::Balance);
     }
+    decode_source(source, balance)
+}
+
+fn decode_source(source: &BundleData, balance: i64) -> Result<ClosedPoolStatement, Error> {
     let (fields, remainder) = source.data.as_chunks::<32>();
     let [_, a, b] = fields else {
         return Err(Error::Shape);
@@ -218,4 +222,30 @@ fn withdrawal_statement(
     };
 
     Ok(source)
+}
+
+impl<A: crate::transaction::Authorization> crate::transaction::TransactionData<A> {
+    /// The selected recovery variants. Ordinary shielded accessors only
+    /// return standard bundles. Proof verification is a separate step.
+    pub fn recovery_bundles(&self) -> Option<RecoveryBundles<'_>> {
+        let output = self.ironwood_bundle.recovery()?;
+        let withdrawal = self
+            .sapling_bundle
+            .recovery()
+            .or_else(|| self.orchard_bundle.recovery())
+            .map(|data| Withdrawal {
+                effects: &data.effect,
+                proof: &data.proof,
+                statement: decode_source(&data.effect, i64::from(data.balance))
+                    .expect("checked withdrawal"),
+            });
+        Some(RecoveryBundles {
+            withdrawal,
+            joinsplit: JoinSplit {
+                effects: &output.effect.data,
+                proof: &output.proof,
+                balance: i64::from(output.balance),
+            },
+        })
+    }
 }

@@ -85,11 +85,12 @@ pub(crate) fn value_pool_deltas(
     value_deltas: &ValueDeltas,
     shielded: &ShieldedBalances,
 ) -> Vec<ValuePoolDelta> {
+    let (sapling, orchard) = shielded.ironwood_bundle.source_ids();
     [
         (BundleId::TRANSPARENT, value_deltas.transparent),
         (BundleId::COINBASE, value_deltas.coinbase),
-        (BundleId::SAPLING, shielded.sapling),
-        (BundleId::ORCHARD, shielded.orchard),
+        (sapling, shielded.sapling),
+        (orchard, shielded.orchard),
         (shielded.ironwood_bundle, shielded.ironwood),
         (BundleId::FEE, value_deltas.fee),
         (BundleId::NSM, value_deltas.nsm),
@@ -99,4 +100,65 @@ pub(crate) fn value_pool_deltas(
         NonZeroI64::new(i64::from(value)).map(|value| ValuePoolDelta { bundle, value })
     })
     .collect()
+}
+
+/// Each pool has exactly one slot. Only ordinary bundles change authorization
+/// state. A recovery proof is already attached to its immutable effects.
+#[derive(Clone, Debug)]
+pub(in crate::transaction) enum PoolBundle<B> {
+    Standard(Option<B>),
+    Recovery(RecoveryData),
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::transaction) struct RecoveryData {
+    pub(super) effect: super::BundleData,
+    pub(super) proof: Vec<u8>,
+    pub(in crate::transaction) balance: ZatBalance,
+}
+
+impl<B> From<Option<B>> for PoolBundle<B> {
+    fn from(bundle: Option<B>) -> Self {
+        Self::Standard(bundle)
+    }
+}
+
+impl<B> PoolBundle<B> {
+    pub(in crate::transaction) fn standard(&self) -> Option<&B> {
+        match self {
+            Self::Standard(b) => b.as_ref(),
+            Self::Recovery(_) => None,
+        }
+    }
+    pub(in crate::transaction) fn recovery(&self) -> Option<&RecoveryData> {
+        match self {
+            Self::Recovery(data) => Some(data),
+            Self::Standard(_) => None,
+        }
+    }
+    #[cfg(any(feature = "circuits", test))]
+    pub(in crate::transaction) fn into_standard(self) -> Option<B> {
+        match self {
+            Self::Standard(b) => b,
+            Self::Recovery(_) => None,
+        }
+    }
+    pub(in crate::transaction) fn map_standard<C>(
+        self,
+        f: impl FnOnce(Option<B>) -> Option<C>,
+    ) -> PoolBundle<C> {
+        match self {
+            Self::Standard(b) => PoolBundle::Standard(f(b)),
+            Self::Recovery(data) => PoolBundle::Recovery(data),
+        }
+    }
+    pub(in crate::transaction) fn try_map_standard<C, E>(
+        self,
+        f: impl FnOnce(Option<B>) -> Result<Option<C>, E>,
+    ) -> Result<PoolBundle<C>, E> {
+        match self {
+            Self::Standard(b) => f(b).map(PoolBundle::Standard),
+            Self::Recovery(data) => Ok(PoolBundle::Recovery(data)),
+        }
+    }
 }

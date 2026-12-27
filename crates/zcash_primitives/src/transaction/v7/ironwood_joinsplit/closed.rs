@@ -4,7 +4,7 @@
 #[cfg(any(test, feature = "closed-pool-transaction"))]
 use super::IRONWOOD_JOINSPLIT;
 use super::{BundleId, Envelope, Error, Pair, Transaction};
-#[cfg(feature = "closed-pool-verification")]
+#[cfg(feature = "closed-pool-transaction")]
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use orchard::ClosedPoolStatement;
 #[cfg(feature = "closed-pool-verification")]
@@ -59,6 +59,13 @@ pub enum Source<'a> {
     Orchard(&'a OrchardRecoveryKey, &'a OrchardRecoveryWitness),
 }
 
+impl TryFrom<Transfer> for crate::transaction::Transaction {
+    type Error = corez::io::Error;
+    fn try_from(value: Transfer) -> Result<Self, Self::Error> {
+        Self::from_v7_envelope_with_recovery(value.inner.0)
+    }
+}
+
 impl Transfer {
     /// Decode precisely one source, one two-pair Ironwood bundle and a fee.
     pub fn parse(envelope: Envelope) -> Result<Self, Error> {
@@ -105,14 +112,12 @@ impl Transfer {
     /// Verify both statements against the same digest.
     #[cfg(feature = "closed-pool-verification")]
     pub fn verify(&self, key: Verifier<'_>, ironwood: &SpendingKeyJoinSplitKey<2>) -> bool {
-        let hash = ironwood_joinsplit_digest(self.txid());
-        let proof = &self.envelope().auth_bundles()[0].data;
-        let valid = match (self.pool(), key) {
-            (SAPLING, Verifier::Sapling(k)) => k.verify(self.source, hash, proof),
-            (ORCHARD, Verifier::Orchard(k)) => k.verify(self.source, hash, proof),
-            _ => false,
-        };
-        valid && self.inner.verify(ironwood)
+        super::RecoveryBundles::parse(self.envelope()).is_ok_and(|bundles| {
+            bundles.verify(
+                self.txid(),
+                super::RecoveryVerifier::Withdrawal(key, ironwood),
+            )
+        })
     }
     /// Encrypt both outputs without memos, then bind both proofs to the final effects.
     /// Existing Ironwood inputs may fund part of the outputs. The net deposit
@@ -448,6 +453,14 @@ mod tests {
                 }
             };
             assert!(decoded.verify(verifier(), &iw));
+            use super::super::RecoveryVerifier;
+            super::super::verification::check_typed_proof(&bytes, || {
+                RecoveryVerifier::Withdrawal(verifier(), &iw)
+            });
+            let typed =
+                crate::transaction::Transaction::from_v7_envelope_with_recovery(envelope.clone())
+                    .unwrap();
+            assert!(!typed.verify_recovery(RecoveryVerifier::Two(&iw)));
             // Spend only the notes recovered from the serialized transaction.
             let leaves = recovered.iter().map(LegacyLeaf::from).collect::<Vec<_>>();
             let tree = RecoveryTree::build(leaves.iter().copied()).unwrap();

@@ -33,15 +33,75 @@ use zcash_protocol::{
 use super::{
     coinbase::CoinbaseBundle,
     envelope::{BundleData, Envelope, Header},
-    fields::{ShieldedBalances, V7Fields, ValueDeltas, value_pool_deltas},
+    fields::{
+        PoolBundle, RecoveryData, ShieldedBalances, V7Fields, ValueDeltas, value_pool_deltas,
+    },
     registry::{BundleId, BundleType, Registration},
     rules::BundleRuleError,
     transparent,
 };
 use crate::transaction::{
-    Authorized, TransactionData, TxVersion,
+    Authorized, Transaction, TransactionData, TxVersion,
     components::{orchard as orchard_serialization, sapling as sapling_serialization},
 };
+
+impl Transaction {
+    /// Decode a complete V7 envelope, explicitly including experimental NU9
+    /// recovery. The ordinary [Self::read] path continues to reject recovery.
+    ///
+    /// This checks structure, not proofs or network activation. A node must
+    /// separately require Regtest activation at the candidate height and check
+    /// the branch, anchors, spent nullifiers and proofs before admission.
+    pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
+        match envelope.recovery_bundles() {
+            Ok(None) => return from_envelope(envelope, None)?.freeze(),
+            Err(_) => return Err(invalid("invalid NU9 recovery bundles")),
+            Ok(Some(_)) => (),
+        }
+        let (header, deltas, effects, auth) = envelope.into_parts();
+        let mut fields = V7Fields::default();
+        let mut sapling_bundle = PoolBundle::Standard(None);
+        let mut orchard_bundle = PoolBundle::Standard(None);
+        let mut ironwood_bundle = PoolBundle::Standard(None);
+        let balance = |id| {
+            let value = deltas
+                .iter()
+                .find(|d| d.bundle == id)
+                .map_or(0, |d| d.value.get());
+            ZatBalance::from_i64(value).map_err(|_| invalid("recovery delta out of range"))
+        };
+        fields.value_deltas.fee = balance(BundleId::FEE)?;
+        // The checked view guarantees one proof for each effect, in map order.
+        for (effect, proof) in effects.into_iter().zip(auth) {
+            let id = effect.bundle;
+            let data = RecoveryData {
+                effect,
+                proof: proof.data,
+                balance: balance(id)?,
+            };
+            match id {
+                BundleId::SAPLING_RECOVERY => sapling_bundle = PoolBundle::Recovery(data),
+                BundleId::ORCHARD_RECOVERY => orchard_bundle = PoolBundle::Recovery(data),
+                BundleId::IRONWOOD_JOINSPLIT => ironwood_bundle = PoolBundle::Recovery(data),
+                _ => return Err(invalid("unexpected recovery bundle")),
+            }
+        }
+        TransactionData {
+            version: TxVersion::V7,
+            branch: BranchId::Nu9.into(),
+            lock_time: 0,
+            expiry_height: header.expiry_height.into(),
+            transparent_bundle: None,
+            sprout_bundle: None,
+            sapling_bundle,
+            orchard_bundle,
+            ironwood_bundle,
+            v7: Some(fields),
+            pq: None,
+        }
+        .freeze()
+    }
+}
 
 /// Reads a v7 transaction whose `header` and `nVersionGroupId` fields have already been
 /// read.
@@ -258,7 +318,7 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
     if let Some(coinbase) = &fields.coinbase_bundle {
         effects.push(payload(BundleId::COINBASE, |w| coinbase.write(w))?);
     }
-    if let Some(bundle) = &tx.sapling_bundle {
+    if let Some(bundle) = tx.sapling_bundle() {
         effects.push(payload(BundleId::SAPLING, |w| {
             sapling_serialization::write_v7_effects(w, bundle)
         })?);
@@ -267,8 +327,8 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         })?);
     }
     for (id, bundle) in [
-        (BundleId::ORCHARD, &tx.orchard_bundle),
-        (shielded.ironwood_bundle, &tx.ironwood_bundle),
+        (BundleId::ORCHARD, tx.orchard_bundle()),
+        (shielded.ironwood_bundle, tx.ironwood_bundle()),
     ] {
         // Decoding derives the bundle version from the pool and branch, and every
         // transaction's bundles have that version, so the bundle round-trips.
@@ -282,6 +342,20 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         }
     }
 
+    for data in [
+        tx.sapling_bundle.recovery(),
+        tx.orchard_bundle.recovery(),
+        tx.ironwood_bundle.recovery(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        effects.push(data.effect.clone());
+        auths.push(BundleData {
+            bundle: data.effect.bundle,
+            data: data.proof.clone(),
+        });
+    }
     Envelope::new(
         Header {
             consensus_branch_id: tx.branch.raw(),

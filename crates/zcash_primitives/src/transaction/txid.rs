@@ -461,6 +461,25 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         })
     }
 
+    fn digest_recovery(
+        &self,
+        bundles: v7::RecoveryBundles<'_>,
+    ) -> (
+        Self::SaplingDigest,
+        Self::OrchardDigest,
+        Self::IronwoodDigest,
+    ) {
+        let hash = v7::bundle_digests::recovery_effects_hash;
+        let (sapling, orchard) = match bundles.withdrawal() {
+            Some(w) if w.bundle() == v7::BundleId::SAPLING_RECOVERY => {
+                (Some(hash(w.effects())), None)
+            }
+            Some(w) => (None, Some(hash(w.effects()))),
+            None => (None, None),
+        };
+        (sapling, orchard, Some(hash(bundles.joinsplit().effects())))
+    }
+
     fn digest_v7(
         &self,
         value_pool_deltas: &[v7::ValuePoolDelta],
@@ -649,6 +668,8 @@ pub(crate) fn v7_bundle_effects_digests(
     digests: &TxDigests<Blake2bHash>,
 ) -> Option<Vec<(v7::BundleId, [u8; 32])>> {
     let v7_digests = digests.v7_digests.as_ref()?;
+    let ironwood = v7_digests.ironwood_bundle.unwrap_or(v7::BundleId::IRONWOOD);
+    let (sapling, orchard) = ironwood.source_ids();
     Some(present_bundles([
         (
             v7::BundleId::TRANSPARENT,
@@ -659,12 +680,9 @@ pub(crate) fn v7_bundle_effects_digests(
             ),
         ),
         (v7::BundleId::COINBASE, v7_digests.coinbase_digest),
-        (v7::BundleId::SAPLING, digests.sapling_digest),
-        (v7::BundleId::ORCHARD, digests.orchard_digest),
-        (
-            v7_digests.ironwood_bundle.unwrap_or(v7::BundleId::IRONWOOD),
-            digests.ironwood_digest,
-        ),
+        (sapling, digests.sapling_digest),
+        (orchard, digests.orchard_digest),
+        (ironwood, digests.ironwood_digest),
     ]))
 }
 
@@ -678,10 +696,11 @@ pub(crate) fn v7_bundle_auth_digests(
     ironwood: Option<Blake2bHash>,
     ironwood_bundle: v7::BundleId,
 ) -> Vec<(v7::BundleId, [u8; 32])> {
+    let (sapling_id, orchard_id) = ironwood_bundle.source_ids();
     present_bundles([
         (v7::BundleId::TRANSPARENT, transparent),
-        (v7::BundleId::SAPLING, sapling),
-        (v7::BundleId::ORCHARD, orchard),
+        (sapling_id, sapling),
+        (orchard_id, orchard),
         (ironwood_bundle, ironwood),
     ])
 }
@@ -864,6 +883,25 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
                 .expect("Ironwood bundle flags must be representable")
                 .0
         })
+    }
+
+    fn digest_recovery(
+        &self,
+        bundles: v7::RecoveryBundles<'_>,
+    ) -> (
+        Self::SaplingDigest,
+        Self::OrchardDigest,
+        Self::IronwoodDigest,
+    ) {
+        let hash = v7::bundle_digests::recovery_auth_hash;
+        let (sapling, orchard) = match bundles.withdrawal() {
+            Some(w) if w.bundle() == v7::BundleId::SAPLING_RECOVERY => {
+                (Some(hash(w.proof())), None)
+            }
+            Some(w) => (None, Some(hash(w.proof()))),
+            None => (None, None),
+        };
+        (sapling, orchard, Some(hash(bundles.joinsplit().proof())))
     }
 
     fn digest_v7(
