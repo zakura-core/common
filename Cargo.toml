@@ -82,6 +82,7 @@ members = [
     "crates/sensei-macros",
     "crates/sensei-shared",
     "crates/sinsemilla",
+    "crates/transaction-wire",
     "crates/udon",
     "crates/zcash_address",
     "crates/zcash_keys",

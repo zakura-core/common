@@ -4072,6 +4072,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-transaction-wire"
+version = "0.1.0"
+dependencies = [
+ "blake2b_simd",
+ "hex",
+ "proptest",
+ "sha2 0.10.9",
+ "zakura-orchard",
+ "zakura-primitives",
+ "zakura-protocol",
+ "zakura-transparent",
+]
+
+[[package]]
 name = "zakura-transparent"
 version = "8.0.0-alpha.8"
 dependencies = [
