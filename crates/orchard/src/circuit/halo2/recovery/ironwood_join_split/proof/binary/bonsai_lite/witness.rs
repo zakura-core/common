@@ -5,7 +5,7 @@
 
 use super::{
     BYTES, CHAINS, DIGEST_DOMAIN, FORS_BYTES, FORS_HEIGHT, HEIGHTS, KEY, MESSAGE_DOMAIN, SIG_BYTES,
-    SIGHASH_BYTES, SWITCH_BITS, TREES, WOTS_DOMAIN, context_header, switch_sources,
+    SIGHASH_BYTES, TREES, WOTS_DOMAIN, context_header, hashes, runs,
 };
 use alloc::vec::Vec;
 use core::array::from_fn;
@@ -26,28 +26,43 @@ fn bits(bytes: &[u8], start: usize, width: usize) -> usize {
     })
 }
 
-/// Reproduce the forward switches of compact(), including the order of the
-/// bypassed chains. A stable partition would give the wrong inverse permutation.
-fn chain_order(digits: &[u8]) -> [usize; CHAINS] {
-    let mut ones = 0;
-    let shifts: [usize; CHAINS] = from_fn(|i| {
-        if bits(digits, i, 1) == 0 {
-            ones
-        } else {
-            ones += 1;
-            0
-        }
-    });
-    let mut order = from_fn(|i| i);
-    for bit in 0..SWITCH_BITS {
-        let distance = 1 << bit;
-        for src in switch_sources(distance) {
-            if shifts[order[src]] & distance != 0 {
-                order.swap(src - distance, src);
-            }
+/// Apply the forward switches of compact() to `rows`, whose entry `i` is marked
+/// when `active[i]` is set. `count` entries are marked. The order of the entries
+/// without a mark matters too: a stable partition would give the wrong inverse
+/// permutation.
+///
+/// Which switches there are depends on the lengths alone. `exchange` gets every
+/// pair, with whether to swap it.
+fn route<T>(
+    active: &mut [bool],
+    rows: &mut [T],
+    count: usize,
+    exchange: impl Fn(&mut T, &mut T, bool),
+) {
+    for run in runs(rows.len(), count) {
+        let mut parity = run.odd & active[run.base];
+        for low in run.switches() {
+            let high = low + run.stride;
+            let (a, b) = (active[low], active[high]);
+            let swap = parity ^ a ^ !run.odd;
+            parity ^= a ^ b;
+            let moved = swap & (a ^ b);
+            active[low] = a ^ moved;
+            active[high] = b ^ moved;
+            let (lower, upper) = rows.split_at_mut(high);
+            exchange(&mut lower[low], &mut upper[0], swap);
         }
     }
-    order
+}
+
+/// Swap two chain values or leave them, with the same reads and writes either way.
+fn exchange(a: &mut Node, b: &mut Node, swap: bool) {
+    let mask = u8::from(swap).wrapping_neg();
+    for (a, b) in a.iter_mut().zip(b) {
+        let difference = (*a ^ *b) & mask;
+        *a ^= difference;
+        *b ^= difference;
+    }
 }
 
 struct Tree<'a> {
@@ -168,15 +183,14 @@ pub(in super::super::super) fn pack(
             .update(counter)
             .finalize();
         let chains = values.as_chunks::<BYTES>().0;
+        let mut active: [bool; CHAINS] = from_fn(|i| bits(digits.as_bytes(), i, 1) == 0);
         let slots = &mut packed[offset + WOTS_COUNTER_BYTES..offset + WOTS_BYTES];
-        for (slot, chain) in slots
-            .as_chunks_mut::<BYTES>()
-            .0
-            .iter_mut()
-            .zip(chain_order(digits.as_bytes()))
-        {
-            *slot = chains[chain];
-        }
+        route(
+            &mut active,
+            slots.as_chunks_mut::<BYTES>().0,
+            hashes(),
+            exchange,
+        );
         offset += WOTS_BYTES;
         let path = &sig[offset..offset + height * BYTES];
         offset += path.len();
@@ -198,25 +212,110 @@ pub(in super::super::super) fn pack(
     packed
 }
 
+/// Where [`route`] puts each entry: the original position of the entry at each
+/// position afterwards.
+#[cfg(test)]
+pub(super) fn order(active: &[bool]) -> Vec<usize> {
+    let count = active.iter().filter(|&&mark| mark).count();
+    let mut order: Vec<_> = (0..active.len()).collect();
+    route(&mut active.to_vec(), &mut order, count, |a, b, swap| {
+        if swap {
+            core::mem::swap(a, b);
+        }
+    });
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::hashes;
     use super::*;
     use proptest::prelude::*;
 
+    /// The marked positions come first and in order, and every position comes once.
+    fn check(active: &[bool]) {
+        let order = order(active);
+        let marked: Vec<_> = (0..active.len()).filter(|&i| active[i]).collect();
+        assert_eq!(order[..marked.len()], marked, "{active:?}");
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert!(sorted.into_iter().eq(0..active.len()), "{active:?}");
+    }
+
+    /// Every width up to 13 has subsequences of odd and of even length at some
+    /// stride, and every count of marks leaves out other subsequences.
+    #[test]
+    fn every_marking_of_a_small_width_is_routed_to_the_front_in_order() {
+        for width in 0..=13 {
+            for marks in 0..1u32 << width {
+                let active: Vec<_> = (0..width).map(|i| marks >> i & 1 == 1).collect();
+                check(&active);
+            }
+        }
+    }
+
+    #[test]
+    fn the_markings_at_the_edges_of_the_chains_are_routed() {
+        let window = |start: usize, step: usize| -> Vec<bool> {
+            let mut active = vec![false; CHAINS];
+            for mark in 0..hashes() {
+                active[(start + mark * step) % CHAINS] = true;
+            }
+            active
+        };
+        // Every run of neighbours, which includes the first and the last chains,
+        // and every other spacing that keeps the marks apart.
+        for start in 0..CHAINS {
+            check(&window(start, 1));
+            check(&window(start, 2));
+        }
+        // Other counts of marks need other subsequences than the circuit has, so
+        // route them with their own count.
+        for count in [0, 1, hashes() - 1, hashes() + 1, CHAINS - 1, CHAINS] {
+            let front: Vec<_> = (0..CHAINS).map(|i| i < count).collect();
+            let back: Vec<_> = (0..CHAINS).map(|i| i >= CHAINS - count).collect();
+            check(&front);
+            check(&back);
+        }
+    }
+
+    /// The count of marks decides which subsequences have switches. With more
+    /// marks than that count, the network leaves one behind.
+    #[test]
+    fn the_network_of_a_smaller_count_does_not_route_more_marks() {
+        let mut active = vec![false; CHAINS];
+        active[hashes()..=2 * hashes()].fill(true);
+        let mut order: Vec<_> = (0..CHAINS).collect();
+        route(&mut active.clone(), &mut order, hashes(), |a, b, swap| {
+            if swap {
+                core::mem::swap(a, b);
+            }
+        });
+        let front = &order[..=hashes()];
+        assert!(!front.iter().copied().eq(hashes()..=2 * hashes()));
+    }
+
     proptest! {
         #[test]
         fn each_chain_appears_once_and_zero_digits_lead_in_order(
             active in proptest::sample::subsequence((0..CHAINS).collect::<Vec<_>>(), hashes())
         ) {
-            let mut digits = [u8::MAX; BYTES];
-            for &i in &active {
-                digits[i / 8] &= !(1 << (7 - i % 8));
-            }
-            let mut order = chain_order(&digits);
-            prop_assert!(order[..hashes()].iter().copied().eq(active));
-            order.sort_unstable();
-            prop_assert_eq!(order, from_fn(|i| i));
+            let marks: Vec<_> = (0..CHAINS).map(|i| active.contains(&i)).collect();
+            check(&marks);
+        }
+
+        /// The chain values take the masked exchange. It moves them as the
+        /// plain swaps move their positions.
+        #[test]
+        fn chain_values_move_as_their_positions_do(
+            active in proptest::sample::subsequence((0..CHAINS).collect::<Vec<_>>(), hashes())
+        ) {
+            let marks: Vec<_> = (0..CHAINS).map(|i| active.contains(&i)).collect();
+            let value = |i: usize| -> Node { from_fn(|byte| (i * 31 + byte * 7) as u8) };
+            let mut values: Vec<Node> = (0..CHAINS).map(value).collect();
+            route(&mut marks.clone(), &mut values, hashes(), exchange);
+            let expected: Vec<Node> = order(&marks).into_iter().map(value).collect();
+            prop_assert_eq!(values, expected);
         }
     }
 }

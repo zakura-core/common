@@ -13,7 +13,8 @@ use crate::hardware_wallet::{
     KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, QK_RIVK_DOMAIN,
 };
 use crate::keys::{
-    CommitIvkRandomness, NullifierDerivingKey, SpendAuthorizingKey, SpendValidatingKey, SpendingKey,
+    CommitIvkRandomness, FullViewingKey, NullifierDerivingKey, SpendAuthorizingKey,
+    SpendValidatingKey, SpendingKey,
 };
 
 use super::super::{
@@ -107,8 +108,7 @@ pub(crate) fn capture_validity(
     commitment: Vec<u8>,
 ) -> Result<Vec<Vec<u8>>, &'static str> {
     let (inputs, outputs) = witness.notes();
-    let [ak, nk, rivk] = key_bytes(witness.viewing_key());
-    let mut preimages = vec![prf(&rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk])];
+    let mut preimages = vec![internal_rivk(witness.viewing_key())];
     push_note_calls(&mut preimages, &inputs, &outputs)?;
     preimages.push(commitment);
     Ok(preimages)
@@ -121,10 +121,10 @@ pub(super) fn capture_payment<const N: usize>(
     qk: &[u8; KEY_BYTES],
 ) -> Result<Vec<Vec<u8>>, &'static str> {
     let (inputs, outputs) = witness.notes();
-    let [ak, nk, rivk] = key_bytes(witness.viewing_key());
+    let [ak, nk, _] = key_bytes(witness.viewing_key());
     let mut preimages = vec![
         prf(qk, QK_RIVK_DOMAIN, &[&ak, &nk]),
-        prf(&rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk]),
+        internal_rivk(witness.viewing_key()),
     ];
     push_note_calls(&mut preimages, &inputs, &outputs)?;
     Ok(preimages)
@@ -166,6 +166,12 @@ pub(crate) fn keys(sk: &SpendingKey) -> [Vec<u8>; SHARED_KEY_CALLS] {
         prf(sk.to_bytes(), LEGACY_RIVK_DOMAIN, &[]),
         prf(&external_rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk]),
     ]
+}
+
+/// The preimage of the internal `rivk` of `fvk`.
+pub(crate) fn internal_rivk(fvk: &FullViewingKey) -> Vec<u8> {
+    let [ak, nk, rivk] = key_bytes(fvk);
+    prf(&rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk])
 }
 
 /// The preimages of the `psi` and `rcm` of an output note.

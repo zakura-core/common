@@ -169,13 +169,35 @@ impl<F: Field> Assembly<F> {
         let rows = 1usize << self.k;
         // Free what only merging copies needed before allocating the selector columns.
         let permutation = self.permutation.into_mapping();
-        let mut fixed = evaluate_columns(self.fixed);
-        for column in &mut fixed {
-            // The rows after the last assigned one are zero. Evaluation
-            // reuses the larger allocation of the unevaluated column.
+        // The rows after the last assigned one are zero. Evaluation reuses
+        // the larger allocation of the unevaluated column.
+        let extend = |mut column: Vec<F>| {
             column.resize(rows, F::ZERO);
             column.shrink_to_fit();
-        }
+            column
+        };
+        // A fraction needs its denominator inverted, which is done for all
+        // the columns at once. Fixed columns seldom hold one, and without
+        // one each column is its own work: nothing else runs beside the
+        // synthesis, so the workers are free to take a column each.
+        let fractions = (self.fixed.iter().flatten()).any(|value| value.denominator().is_some());
+        let mut fixed: Vec<Vec<F>> = if fractions {
+            evaluate_columns(self.fixed)
+                .into_iter()
+                .map(extend)
+                .collect()
+        } else {
+            use crate::multicore::{IntoParallelIterator, ParallelIterator};
+            (self.fixed.into_par_iter())
+                .map(|column| {
+                    let whole = |value| match value {
+                        Assigned::Trivial(value) => value,
+                        _ => F::ZERO,
+                    };
+                    extend(column.into_iter().map(whole).collect())
+                })
+                .collect()
+        };
         let (cs, selector_polys, _) = cs.compress_selectors(self.selectors);
         fixed.extend(selector_polys);
         let binary_bound_cells = {

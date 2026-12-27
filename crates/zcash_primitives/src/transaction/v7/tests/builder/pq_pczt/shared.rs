@@ -7,7 +7,6 @@ use super::*;
 #[cfg(feature = "std")]
 mod generated;
 
-use ::orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN;
 use ::transparent::{
     address::TransparentAddress,
     pq::{single_key, threshold::Threshold},
@@ -488,20 +487,9 @@ fn verifying_as(
 /// transaction, and not the shared digest of the PQ inputs.
 #[test]
 fn a_shared_spend_signs_its_shielded_bundles_under_variant_0() {
-    check_shared_shielded_spend(None);
-}
-
-#[test]
-fn shared_spend_with_opaque_ironwood_payloads() {
-    check_shared_shielded_spend(Some(OPAQUE_PAYLOAD_LEN));
-}
-
-fn check_shared_shielded_spend(payload_len: Option<usize>) {
     use ::orchard::{
         Note, ValuePool,
-        builder::opaque_payloads::{FillerPayload, OutputPayloads},
         bundle::BatchValidator,
-        bundle::opaque_payloads::OpaquePayload,
         keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
         note::{NoteVersion, RandomSeed, Rho},
         tree::{MerkleHashOrchard, MerklePath},
@@ -548,15 +536,6 @@ fn check_shared_shielded_spend(payload_len: Option<usize>) {
     );
     let coins = add_inputs(&mut builder, &same_key(2), Keys::Local);
     builder.share_pq_authorization().unwrap();
-    if let Some(len) = payload_len {
-        let output_payloads = OutputPayloads::new(
-            alloc::vec![OpaquePayload::from_bytes(alloc::vec![0x42; len]).unwrap()],
-            FillerPayload::Random,
-        );
-        builder
-            .enable_ironwood_opaque_payloads::<Infallible>(output_payloads)
-            .unwrap();
-    }
     builder
         .add_orchard_spend::<Infallible>(orchard_fvk, note, path)
         .unwrap();
@@ -596,25 +575,19 @@ fn check_shared_shielded_spend(payload_len: Option<usize>) {
     );
     assert_eq!(tx.transparent_bundle().unwrap().vout.len(), 1);
     let ironwood = tx.ironwood_bundle().unwrap();
-    assert_eq!(
-        ironwood
-            .opaque_payloads()
-            .map(|data| data.payload(0).unwrap().len()),
-        payload_len
-    );
-    // The two shared inputs cost eleven actions. The Orchard and Ironwood
-    // bundles also pay for their padded Actions, plus four chunks for 1,600 bytes.
-    let ironwood_weight = match payload_len {
-        None => 1,
-        Some(OPAQUE_PAYLOAD_LEN) => 5,
-        _ => unreachable!(),
-    };
-    let actions = 11
-        + tx.orchard_bundle().unwrap().actions().len()
-        + ironwood.actions().len() * ironwood_weight;
+    let actions = 11 + tx.orchard_bundle().unwrap().actions().len() + ironwood.actions().len();
     assert_eq!(fee, (zip317::MARGINAL_FEE * actions).unwrap());
     assert_shared_layout(&tx, 2);
     assert_verifies(&tx, &[], &coins);
+
+    for variant in [PqSighashVariant::Shared, PqSighashVariant::Individual] {
+        let mapped =
+            super::super::super::opaque_payloads::map_ironwood_payloads(verifying_as(&tx, variant));
+        assert_eq!(
+            V7SignatureHashes::new(&mapped, &coins).err(),
+            Some(crate::transaction::sighash::SighashError::UnexpectedActionPayload)
+        );
+    }
 
     let shared = verifying_as(&tx, PqSighashVariant::Shared);
     let individual = verifying_as(&tx, PqSighashVariant::Individual);

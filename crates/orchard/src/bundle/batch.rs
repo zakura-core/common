@@ -56,16 +56,11 @@ impl QueuedBundle {
     }
 
     /// The number of points this bundle contributes to the shared normalization:
-    /// its binding validating key, each Action's `cv_net`, and, for Halo 2
-    /// instances, each Action's `rk` (Sensei already holds `rk` in affine form).
+    /// its binding validating key and each Action's `cv_net` and `rk`.
     fn normalized_points(&self) -> usize {
         #[cfg(feature = "backend-halo2")]
         {
             1 + 2 * self.instances.len()
-        }
-        #[cfg(feature = "backend-sensei")]
-        {
-            1 + self.instances.len()
         }
     }
 }
@@ -250,7 +245,7 @@ impl<'a> BatchValidator<'a> {
         let count = bundles.len();
 
         // Every bundle's binding validating key, then one shared normalization of
-        // those keys, each Action's `cv_net`, and (for Halo 2) each Action's `rk`.
+        // those keys and each Action's `cv_net` and `rk`.
         // Each bundle owns a contiguous run: its key, then its `cv_net`s, then
         // its `rk`s.
         let bvks = map_bundles(
@@ -306,11 +301,6 @@ impl<'a> BatchValidator<'a> {
                         &instances, cv_nets, rks,
                     ))
                 };
-                #[cfg(feature = "backend-sensei")]
-                let proof = {
-                    let cv_nets = &affine[start + 1..start + 1 + instances.len()];
-                    (proof, Instance::natives_with_affine(&instances, cv_nets))
-                };
                 (signatures, proof)
             },
         );
@@ -333,27 +323,6 @@ impl<'a> BatchValidator<'a> {
                 batch.add_proof(instances, proof);
             }
             batch.finalize(&self.vk.params, &self.vk.vk)
-        }
-        #[cfg(feature = "backend-sensei")]
-        {
-            let requests = proofs
-                .iter()
-                .map(|(proof, statements)| {
-                    sensei::VerificationRequest::new(
-                        self.vk.circuit_version().native(),
-                        statements,
-                        proof
-                            .verification_bytes(statements.len())
-                            .map_err(|_| sensei::Error::InvalidProof)?,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>();
-            match requests {
-                Ok(requests) => {
-                    sensei::verify_proofs(&requests, &mut || Ok(rng.next_u64())).is_ok()
-                }
-                Err(_) => false,
-            }
         }
     }
 }

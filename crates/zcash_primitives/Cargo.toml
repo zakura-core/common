@@ -61,13 +61,10 @@ zip32 = { version = "0.2", default-features = false }
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
-# Nodes can verify Ironwood JoinSplit proofs without wallet features or output encryption.
-ironwood-joinsplit-verification = ["backend-halo2", "orchard/recovery-proofs"]
-closed-pool-verification = ["ironwood-joinsplit-verification", "orchard/closed-pool-verification"]
-closed-pool-transaction = ["closed-pool-verification", "ironwood-joinsplit-transaction", "orchard/closed-pool-recovery"]
-ironwood-joinsplit-transaction = ["ironwood-joinsplit-verification", "circuits", "wallet", "orchard/mlkem1024"]
+# One feature enables both recovery verifiers. Only construction needs wallet keys and encryption.
+recovery-verification = ["backend-halo2", "orchard/closed-pool-verification"]
+recovery-transaction = ["recovery-verification", "circuits", "wallet", "orchard/mlkem1024", "orchard/closed-pool-recovery"]
 backend-halo2 = ["orchard/backend-halo2"]
-backend-sensei = ["orchard/backend-sensei"]
 # Wallet key derivation and spending transaction construction.
 wallet = ["sapling/wallet", "orchard/wallet", "transparent/wallet"]
 circuits = ["orchard/circuit", "sapling/circuit"]
@@ -118,6 +115,10 @@ check-cfg = [
 name = "note_decryption"
 harness = false
 required-features = ["circuits", "wallet"]
+
+[[test]]
+name = "recovery_verification"
+required-features = ["recovery-verification"]
 
 [[test]]
 name = "pq_conformance"

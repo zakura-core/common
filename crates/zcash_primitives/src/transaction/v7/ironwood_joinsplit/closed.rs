@@ -1,18 +1,20 @@
-//! Experimental closed-pool withdrawal with two Ironwood outputs.
-//! Both proofs authorize the same transaction. Only the combined verifier
-//! is exposed so a caller cannot accept just the output proof.
-use super::{
-    BundleId, BundleType, BundleVariant, Envelope, Error, IRONWOOD_JOINSPLIT, Pair, Transaction,
-};
-#[cfg(feature = "closed-pool-verification")]
+//! Sapling or Orchard withdrawal into two Ironwood outputs.
+//! After parsing, use `Transfer::verify` with `recovery-verification` to
+//! verify both proofs against the same transaction.
+#[cfg(any(test, feature = "recovery-transaction"))]
+use super::IRONWOOD_JOINSPLIT;
+use super::{BundleId, Envelope, Error, Pair, Transaction};
+#[cfg(feature = "recovery-transaction")]
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use orchard::ClosedPoolStatement;
-#[cfg(feature = "closed-pool-verification")]
+#[cfg(feature = "recovery-verification")]
 use orchard::circuit::{
     OrchardRecoveryKey, SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey,
 };
-use zcash_protocol::{TxId, value::Zatoshis};
-#[cfg(feature = "closed-pool-transaction")]
+use zcash_protocol::TxId;
+#[cfg(any(test, feature = "recovery-transaction"))]
+use zcash_protocol::value::Zatoshis;
+#[cfg(feature = "recovery-transaction")]
 use {
     super::{
         BundleData, Effects, Header, ProvingError, ValuePoolDelta, authorization::encrypted_pairs,
@@ -27,10 +29,10 @@ use {
     zcash_protocol::memo::MemoBytes,
 };
 
-/// Experimental source identifiers.
-pub const SAPLING: BundleId = BundleId::new(BundleType::SAPLING, BundleVariant::new(3));
-/// Experimental Orchard withdrawal.
-pub const ORCHARD: BundleId = BundleId::new(BundleType::ORCHARD, BundleVariant::new(3));
+/// Sapling withdrawal.
+pub const SAPLING: BundleId = BundleId::SAPLING_RECOVERY;
+/// Orchard withdrawal.
+pub const ORCHARD: BundleId = BundleId::ORCHARD_RECOVERY;
 
 /// A checked transaction shape. The caller must still verify both proofs
 /// and check both anchors and all nullifiers against the parent chain.
@@ -40,7 +42,7 @@ pub struct Transfer {
 }
 
 /// Choose the verifying key for the pool named in the envelope.
-#[cfg(feature = "closed-pool-verification")]
+#[cfg(feature = "recovery-verification")]
 pub enum Verifier<'a> {
     /// A ZIP 32 Sapling account.
     Sapling(&'a SaplingRecoveryKey),
@@ -49,7 +51,7 @@ pub enum Verifier<'a> {
 }
 
 /// Private wallet input and the corresponding compiled key.
-#[cfg(feature = "closed-pool-transaction")]
+#[cfg(feature = "recovery-transaction")]
 pub enum Source<'a> {
     /// A ZIP 32 Sapling account.
     Sapling(&'a SaplingRecoveryKey, &'a SaplingRecoveryWitness),
@@ -57,68 +59,23 @@ pub enum Source<'a> {
     Orchard(&'a OrchardRecoveryKey, &'a OrchardRecoveryWitness),
 }
 
+impl TryFrom<Transfer> for crate::transaction::Transaction {
+    type Error = corez::io::Error;
+    fn try_from(value: Transfer) -> Result<Self, Self::Error> {
+        Self::from_v7_envelope_with_recovery(value.inner.0)
+    }
+}
+
 impl Transfer {
-    /// Decode precisely one source, one two-pair Ironwood bundle and a fee.
+    /// Decode precisely one source, one two-pair Ironwood bundle and a fee on NU9.
     pub fn parse(envelope: Envelope) -> Result<Self, Error> {
-        let [source, output] = envelope.effect_bundles() else {
-            return Err(Error::Bundles);
-        };
-        let [proof, auth] = envelope.auth_bundles() else {
-            return Err(Error::Bundles);
-        };
-        if !matches!(source.bundle, SAPLING | ORCHARD)
-            || source.bundle != proof.bundle
-            || output.bundle != IRONWOOD_JOINSPLIT
-            || auth.bundle != output.bundle
-        {
+        if envelope.effect_bundles().len() != 2 {
             return Err(Error::Bundles);
         }
-        if proof.data.is_empty() {
-            return Err(Error::MissingProof);
-        }
-        let [withdraw, deposit, fee] = envelope.value_pool_deltas() else {
-            return Err(Error::Balance);
-        };
-        let balance = withdraw.value.get();
-        if withdraw.bundle != source.bundle
-            || deposit.bundle != IRONWOOD_JOINSPLIT
-            || fee.bundle != BundleId::FEE
-            || Zatoshis::from_nonnegative_i64(balance).is_err()
-            || deposit.value.get() >= 0
-            || fee.value.get() >= 0
-            || balance
-                .checked_add(deposit.value.get())
-                .and_then(|x| x.checked_add(fee.value.get()))
-                != Some(0)
-        {
-            return Err(Error::Balance);
-        }
-        let (fields, remainder) = source.data.as_chunks::<32>();
-        let [_, a, b] = fields else {
-            return Err(Error::Shape);
-        };
-        if !remainder.is_empty() {
-            return Err(Error::Shape);
-        }
-        if a == b {
-            return Err(Error::DuplicateInput);
-        }
-        let source = ClosedPoolStatement {
-            root: fields[0],
-            nullifiers: [*a, *b],
-            balance,
-        };
-        // Reuse all pair, header and proof length checks of the standalone parser.
-        let single = Envelope::new(
-            *envelope.header(),
-            alloc::vec![],
-            alloc::vec![output.clone()],
-            alloc::vec![auth.clone()],
-        )
-        .map_err(Error::Envelope)?;
-        if Transaction::parse(single)?.pairs().len() != 2 {
-            return Err(Error::Shape);
-        }
+        let source = super::RecoveryBundles::parse(&envelope)?
+            .withdrawal()
+            .ok_or(Error::Bundles)?
+            .statement();
         Ok(Self {
             inner: Transaction(envelope),
             source,
@@ -153,21 +110,15 @@ impl Transfer {
         self.inner.auth_digest()
     }
     /// Verify both statements against the same digest.
-    #[cfg(feature = "closed-pool-verification")]
+    #[cfg(feature = "recovery-verification")]
     pub fn verify(&self, key: Verifier<'_>, ironwood: &SpendingKeyJoinSplitKey<2>) -> bool {
-        let hash = ironwood_joinsplit_digest(self.txid());
-        let proof = &self.envelope().auth_bundles()[0].data;
-        let valid = match (self.pool(), key) {
-            (SAPLING, Verifier::Sapling(k)) => k.verify(self.source, hash, proof),
-            (ORCHARD, Verifier::Orchard(k)) => k.verify(self.source, hash, proof),
-            _ => false,
-        };
-        valid && self.inner.verify(ironwood)
+        super::RecoveryBundles::parse(self.envelope())
+            .is_ok_and(|bundles| bundles.verify_withdrawal(self.txid(), key, ironwood))
     }
     /// Encrypt both outputs without memos, then bind both proofs to the final effects.
     /// Existing Ironwood inputs may fund part of the outputs. The net deposit
     /// plus the fee must equal the amount withdrawn from the closed pool.
-    #[cfg(feature = "closed-pool-transaction")]
+    #[cfg(feature = "recovery-transaction")]
     pub fn prove(
         source: Source<'_>,
         key: &SpendingKeyJoinSplitKey<2>,
@@ -238,7 +189,7 @@ impl Transfer {
     }
 }
 
-#[cfg(all(test, feature = "closed-pool-transaction"))]
+#[cfg(all(test, feature = "recovery-transaction"))]
 mod tests {
     use super::parsing::{Change, changed, shift};
     use super::*;
@@ -285,7 +236,7 @@ mod tests {
 
     /// Changes to a proved transfer that still parse, by the part they change. Both proofs
     /// are made over the transaction digest, so each has to make verification fail.
-    const TAMPERING: [(&str, Change); 18] = [
+    const TAMPERING: [(&str, Change); 17] = [
         ("closed pool root", |_, _, effects, _| {
             effects[0].data[0] ^= 1
         }),
@@ -309,9 +260,6 @@ mod tests {
             shift(&mut deltas[2], 1);
         }),
         ("expiry height", |header, _, _, _| header.expiry_height += 1),
-        ("consensus branch", |header, _, _, _| {
-            header.consensus_branch_id ^= 1
-        }),
         ("Ironwood anchor", |_, _, effects, _| {
             effects[1].data[1] ^= 1
         }),
@@ -498,6 +446,14 @@ mod tests {
                 }
             };
             assert!(decoded.verify(verifier(), &iw));
+            use super::super::RecoveryVerifier;
+            super::super::verification::check_typed_proof(&bytes, || {
+                RecoveryVerifier::Withdrawal(verifier(), &iw)
+            });
+            let typed =
+                crate::transaction::Transaction::from_v7_envelope_with_recovery(envelope.clone())
+                    .unwrap();
+            assert!(!typed.verify_recovery(RecoveryVerifier::Two(&iw)));
             // Spend only the notes recovered from the serialized transaction.
             let leaves = recovered.iter().map(LegacyLeaf::from).collect::<Vec<_>>();
             let tree = RecoveryTree::build(leaves.iter().copied()).unwrap();
@@ -532,6 +488,9 @@ mod tests {
             let parsed = Transaction::parse(Envelope::read(wire.as_slice()).unwrap()).unwrap();
             assert!(parsed.verify(&iw));
 
+            let wrong_branch =
+                changed(&envelope, |header, _, _, _| header.consensus_branch_id ^= 1);
+            assert!(matches!(Transfer::parse(wrong_branch), Err(Error::Branch)));
             for (part, change) in TAMPERING {
                 let tampered = Transfer::parse(changed(&envelope, change))
                     .unwrap_or_else(|error| panic!("{part} no longer parses: {error:?}"));
@@ -601,7 +560,7 @@ mod parsing {
     }
 
     /// Add `amount` to a delta, which must not cancel it.
-    #[cfg(feature = "closed-pool-transaction")]
+    #[cfg(feature = "recovery-transaction")]
     pub(super) fn shift(delta: &mut ValuePoolDelta, amount: i64) {
         set(delta, delta.value.get() + amount);
     }
@@ -610,7 +569,7 @@ mod parsing {
     /// closed pool, seven enter Ironwood and three pay the fee.
     fn transfer(pairs: u8) -> Envelope {
         let header = Header {
-            consensus_branch_id: 1,
+            consensus_branch_id: u32::from(zcash_protocol::consensus::BranchId::Nu9),
             expiry_height: 10,
         };
         let pairs: Vec<_> = (0..pairs)

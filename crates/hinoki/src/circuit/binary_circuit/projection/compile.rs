@@ -43,8 +43,30 @@ fn compile_pages(
 ) -> Vec<Vec<u32>> {
     #[cfg(feature = "multicore")]
     if batch.len() >= 16 {
-        use crate::multicore::prelude::*;
-        return batch.into_par_iter().map(page).collect();
+        if maybe_rayon::current_thread_index().is_some() {
+            use crate::multicore::prelude::*;
+            return batch.into_par_iter().map(page).collect();
+        }
+        // A thread outside the pool does not use it. It would wait for a
+        // worker, and a caller that builds a part of a circuit on a thread
+        // of its own may have the workers waiting for that part. A large
+        // block is worth a few threads for as long as its pages take.
+        const THREADS: usize = 4;
+        let each = batch.len().div_ceil(THREADS).max(16);
+        let pieces: Vec<_> = (batch.start..batch.end)
+            .step_by(each)
+            .map(|start| start..batch.end.min(start + each))
+            .collect();
+        if pieces.len() > 1 {
+            return std::thread::scope(|scope| {
+                let threads: Vec<_> = (pieces.into_iter())
+                    .map(|piece| scope.spawn(move || piece.map(page).collect::<Vec<_>>()))
+                    .collect();
+                (threads.into_iter())
+                    .flat_map(|thread| thread.join().expect("a page compiles without a panic"))
+                    .collect()
+            });
+        }
     }
     batch.map(page).collect()
 }
@@ -71,6 +93,24 @@ fn intern(pool: &mut Pool, code: &mut Vec<u32>) -> Arc<[u32]> {
     };
     code.clear();
     page
+}
+
+/// The pool's one copy of the value of `page`, which is `page` itself if
+/// the pool had none. So a page that comes from another compiler is kept
+/// once, not copied.
+fn share(pool: &mut Pool, page: &Arc<[u32]>) -> Arc<[u32]> {
+    use core::hash::BuildHasher;
+    let mut key = pool.hasher().hash_one(&**page);
+    loop {
+        match pool.get(&key) {
+            Some(known) if **known == **page => return known.clone(),
+            Some(_) => key = key.wrapping_add(1),
+            None => {
+                pool.insert(key, page.clone());
+                return page.clone();
+            }
+        }
+    }
 }
 
 // For y = a + (a+b)(a+c), the five input references reduce to three.
@@ -352,6 +392,115 @@ impl Compiler {
             ..self.blocks[block].clone()
         });
         self.end = end;
+    }
+
+    /// Append a copy of `block`, a block of another compiler, that ends at
+    /// `end` and reads `imports`, and return its index.
+    ///
+    /// The result is what pushing the block's tables here would have made:
+    /// if this compiler has the shape, the copy takes that shape and its
+    /// programs, and the pages of a new shape go through this compiler's
+    /// pools.
+    pub(in crate::circuit::binary_circuit) fn adopt(
+        &mut self,
+        block: &Block,
+        end: Boundary,
+        imports: Vec<(usize, usize)>,
+    ) -> usize {
+        let found = self.shapes.get_key_value(&block.shape);
+        let (shape, compiled) = if let Some((shape, compiled)) = found {
+            (shape.clone(), compiled.clone())
+        } else {
+            let layered = share(&mut self.layered_pool, &block.layered);
+            let mut pages = |program: &super::Program| -> Vec<Arc<[u32]>> {
+                (program.iter())
+                    .map(|page| share(&mut self.pool, page))
+                    .collect()
+            };
+            let gates = pages(&block.gates);
+            let definitions = pages(&block.definitions);
+            let compiled = Compiled {
+                gates: self.programs.intern(gates),
+                definitions: self.programs.intern(definitions),
+                layered,
+                hidden_len: block.hidden_len,
+            };
+            self.shapes.insert(block.shape.clone(), compiled.clone());
+            (block.shape.clone(), compiled)
+        };
+        let from = self.end;
+        self.blocks.push(Block {
+            slots: from.bits..end.bits,
+            derived: from.derived..end.derived,
+            gate: from.gates,
+            product: from.products,
+            hidden_start: self.hidden_end(),
+            imports,
+            shape,
+            gates: compiled.gates,
+            definitions: compiled.definitions,
+            hidden_len: compiled.hidden_len,
+            layered: compiled.layered,
+        });
+        self.end = end;
+        self.blocks.len() - 1
+    }
+
+    /// Append the blocks of `other`, a compiler of blocks that read nothing
+    /// before their own first, as the blocks that follow this one's.
+    ///
+    /// The result is what pushing the same blocks here would have made: a
+    /// block whose shape this compiler has takes that shape and its
+    /// programs, and the pages of a new shape go through this compiler's
+    /// pools.
+    pub(in crate::circuit::binary_circuit) fn append(&mut self, other: Self) {
+        let from = self.end;
+        let first = self.blocks.len();
+        let hidden = self.hidden_end();
+        for block in other.blocks {
+            let found = self.shapes.get_key_value(&block.shape);
+            let (shape, compiled) = if let Some((shape, compiled)) = found {
+                (shape.clone(), compiled.clone())
+            } else {
+                let layered = share(&mut self.layered_pool, &block.layered);
+                let mut pages = |program: &super::Program| -> Vec<Arc<[u32]>> {
+                    (program.iter())
+                        .map(|page| share(&mut self.pool, page))
+                        .collect()
+                };
+                let gates = pages(&block.gates);
+                let definitions = pages(&block.definitions);
+                let compiled = Compiled {
+                    gates: self.programs.intern(gates),
+                    definitions: self.programs.intern(definitions),
+                    layered,
+                    hidden_len: block.hidden_len,
+                };
+                self.shapes.insert(block.shape.clone(), compiled.clone());
+                (block.shape, compiled)
+            };
+            self.blocks.push(Block {
+                slots: from.bits + block.slots.start..from.bits + block.slots.end,
+                derived: from.derived + block.derived.start..from.derived + block.derived.end,
+                gate: from.gates + block.gate,
+                product: from.products + block.product,
+                imports: (block.imports.into_iter())
+                    .map(|(owner, register)| (first + owner, register))
+                    .collect(),
+                shape,
+                gates: compiled.gates,
+                definitions: compiled.definitions,
+                hidden_start: hidden + block.hidden_start,
+                hidden_len: compiled.hidden_len,
+                layered: compiled.layered,
+            });
+        }
+        self.end = Boundary {
+            bits: from.bits + other.end.bits,
+            gates: from.gates + other.end.gates,
+            derived: from.derived + other.end.derived,
+            products: from.products + other.end.products,
+        };
     }
 
     /// The number of temporary products in the blocks pushed so far.

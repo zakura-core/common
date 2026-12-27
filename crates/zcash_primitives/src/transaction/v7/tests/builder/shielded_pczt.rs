@@ -528,6 +528,19 @@ fn sign_shielded(parts: &mut PcztParts<LocalNetwork>, rng: &mut StdRng) {
     }
 }
 
+#[test]
+fn mapped_action_payloads_are_rejected_before_calling_the_pq_signer() {
+    use crate::transaction::pq::pczt::SignerError;
+
+    let mut parts = pczt(&SHIELDING);
+    let mapped = super::super::opaque_payloads::map_ironwood_payloads(effects(&parts));
+    let section = parts.pq_transparent.as_mut().unwrap();
+    assert_matches!(
+        section.sign::<_, Infallible>(&mapped, |_| panic!("unexpected signing request")),
+        Err(SignerError::Sighash(SighashError::UnexpectedActionPayload))
+    );
+}
+
 /// Plays the Signer and Spend Finalizer roles for the PQ inputs.
 fn sign_pq(parts: &mut PcztParts<LocalNetwork>) {
     let tx = effects(parts);

@@ -95,7 +95,7 @@ fn the_binary_circuit_binds_the_cells_named_in_advance() {
     let (circuit, _) = fixture(FIXTURE_INPUTS);
     let (cells, hashes, _) = OrchardRecoveryKey::bound_cells(&circuit.without_witnesses()).unwrap();
     let mut expected = super::binary::bindings(&cells, &hashes);
-    let compiled = super::binary::compile(&cells, &hashes).unwrap();
+    let compiled = super::binary::compile(&cells, &hashes, usize::MAX).unwrap();
     let mut bound: alloc::vec::Vec<_> = compiled.bindings().collect();
     expected.sort_unstable();
     bound.sort_unstable();

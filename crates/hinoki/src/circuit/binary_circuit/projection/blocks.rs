@@ -358,15 +358,30 @@ impl Shape {
     ) -> Affine {
         let (constant, registers) = constant_and_registers(form);
         let derived = 1 + self.slots..1 + self.slots + self.derived;
-        let wires = registers
-            .map(|register| {
-                if derived.contains(&register) {
-                    Wire::Derived((register - derived.start) as u32)
-                } else {
-                    Wire::Witness(self.bit(places, register) as u32)
-                }
-            })
-            .collect();
+        let mut wires = registers.map(|register| {
+            if derived.contains(&register) {
+                Wire::Derived((register - derived.start) as u32)
+            } else {
+                Wire::Witness(self.bit(places, register) as u32)
+            }
+        });
+        // Nearly every form is short. Gather its wires here and store them
+        // as they are, without making a form of them first.
+        const SHORT: usize = 32;
+        let mut short = [Wire::Witness(0); SHORT];
+        let mut count = 0;
+        for wire in wires.by_ref().take(SHORT) {
+            short[count] = wire;
+            count += 1;
+        }
+        let rest: Vec<Wire> = wires.collect();
+        if rest.is_empty()
+            && let Some(form) = (builder.store_packed_wires(constant, &short[..count]))
+                .expect("a builder stored this form before")
+        {
+            return form;
+        }
+        let wires = short[..count].iter().copied().chain(rest).collect();
         builder
             .store_affine(AffineBuilder { constant, wires })
             .expect("a builder stored this form before")

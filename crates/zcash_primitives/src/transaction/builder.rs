@@ -1,6 +1,6 @@
 //! Structs for building transactions.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
 use ::sapling::{Note, PaymentAddress, builder::SaplingMetadata};
@@ -254,41 +254,6 @@ pub enum Error<FE> {
     /// version. A v7 PCZT cannot represent a coinbase transaction or a removal from
     /// circulation (ZIP 233).
     PcztUnsupported(TxVersion),
-    /// The transaction cannot have an Ironwood bundle of the opaque payload variant
-    /// ([`Builder::enable_ironwood_opaque_payloads`]).
-    IronwoodOpaquePayloads(IronwoodOpaquePayloadError),
-}
-
-/// Why a transaction cannot have an Ironwood bundle of the opaque payload variant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum IronwoodOpaquePayloadError {
-    /// Only a v7 transaction can encode the opaque payload variant, and the proposed version is
-    /// another one.
-    RequiresV7(TxVersion),
-    /// The consensus branch does not activate the opaque payload variant.
-    Inactive(BranchId),
-    /// Partially created transactions (PCZTs) cannot carry opaque payloads.
-    Pczt,
-}
-
-impl fmt::Display for IronwoodOpaquePayloadError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Self::RequiresV7(version) => write!(
-                f,
-                "The Ironwood opaque payload variant needs a v7 transaction, not {version:?}"
-            ),
-            Self::Inactive(branch) => write!(
-                f,
-                "The Ironwood opaque payload variant is not active in consensus branch {branch:?}"
-            ),
-            Self::Pczt => write!(
-                f,
-                "Partially created transactions cannot carry Ironwood opaque payloads"
-            ),
-        }
-    }
 }
 
 impl<FE: fmt::Display> fmt::Display for Error<FE> {
@@ -393,7 +358,6 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 f,
                 "Partially created transactions do not support this transaction at version {version:?}"
             ),
-            Error::IronwoodOpaquePayloads(err) => err.fmt(f),
             Error::TargetIncompatible(branch_id, version, pool_type) => match pool_type {
                 None => write!(
                     f,
@@ -1098,8 +1062,10 @@ struct PqInputInfo {
 }
 
 /// How the builder obtains authorization to spend a PQ coin.
+// There is one per PQ input, so the size of a local signing key doesn't matter.
+#[allow(clippy::large_enum_variant)]
 enum PqSpend {
-    Local(bonsai::SigningKey),
+    Local(Box<bonsai::SigningKey>),
     External([u8; bonsai::PUBLIC_KEY_BYTES]),
     Threshold(Threshold),
 }
@@ -1365,10 +1331,7 @@ impl<P, U> Builder<P, U> {
     fn transaction_version<FE>(&self) -> Result<TxVersion, Error<FE>> {
         if let Some(version) = self.proposed_version {
             Ok(version)
-        } else if self.has_pq_parts()
-            || !self.zip233_amount.is_zero()
-            || self.has_ironwood_opaque_payloads()
-        {
+        } else if self.has_pq_parts() || !self.zip233_amount.is_zero() {
             Ok(TxVersion::V7)
         } else if matches!(self.branch.rules(), BranchId::Nu8 | BranchId::Nu9)
             && !self.build_config.is_coinbase()
@@ -1386,35 +1349,6 @@ impl<P, U> Builder<P, U> {
     /// transaction can carry one.
     fn has_pq_parts(&self) -> bool {
         !self.pq_builder.is_empty()
-    }
-
-    /// Whether the Ironwood bundle is of the opaque payload variant
-    /// ([`Self::enable_ironwood_opaque_payloads`]). Only a v7 transaction can carry one.
-    fn has_ironwood_opaque_payloads(&self) -> bool {
-        self.ironwood_builder
-            .as_ref()
-            .is_some_and(|builder| builder.has_opaque_payloads())
-    }
-
-    /// Checks the rules for an Ironwood bundle of the opaque payload variant in a transaction of
-    /// `version`: v7 in a consensus branch that
-    /// activates the variant.
-    fn check_ironwood_opaque_payloads(
-        &self,
-        version: Option<TxVersion>,
-    ) -> Result<(), IronwoodOpaquePayloadError> {
-        // The variant is allowed by the consensus rules in force, never by the wire branch
-        // ID: a wallet-selected branch ID that is unknown here signs under NU8 rules.
-        let rules = self.branch.rules();
-        if !v7::BundleId::IRONWOOD_OPAQUE_PAYLOADS.is_active_in(rules) {
-            return Err(IronwoodOpaquePayloadError::Inactive(rules));
-        }
-        match version {
-            Some(version) if version != TxVersion::V7 => {
-                Err(IronwoodOpaquePayloadError::RequiresV7(version))
-            }
-            _ => Ok(()),
-        }
     }
 
     /// Checks that the given version supports all features required by the inputs and
@@ -1442,10 +1376,6 @@ impl<P, U> Builder<P, U> {
         }
         if version != TxVersion::V7 && !self.zip233_amount.is_zero() {
             return Err(Error::Zip233RequiresV7(version));
-        }
-        if self.has_ironwood_opaque_payloads() {
-            self.check_ironwood_opaque_payloads(Some(version))
-                .map_err(Error::IronwoodOpaquePayloads)?;
         }
         if version == TxVersion::V7
             && !self.build_config.is_coinbase()
@@ -1803,40 +1733,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .map_err(Error::IronwoodRecipient)
     }
 
-    /// Enables Ironwood variant 2 in a v7 transaction ([ZIP 248] bundle type 4).
-    /// [`orchard::builder::opaque_payloads::OutputPayloads`] assigns caller-supplied
-    /// payloads to requested outputs and fills the remaining actions.
-    ///
-    /// Under ZIP 317 each action pays one extra logical action
-    /// per started 500 bytes of its opaque payload
-    /// ([`crate::transaction::fees::zip317::ironwood_logical_actions`]).
-    ///
-    /// The transaction is then built as v7. Requested outputs are numbered as
-    /// [`orchard::builder::BundleMetadata::output_action_index`] numbers them, which maps
-    /// each to its action in the built bundle.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::IronwoodOpaquePayloads`] for a consensus branch
-    /// that does not activate the variant, or a proposed version other than v7 (here or
-    /// at build time), and [`Error::IronwoodBuilderNotAvailable`] if the transaction can
-    /// have no Ironwood bundle. `Builder::build_for_pczt` refuses a transaction with
-    /// opaque payloads.
-    ///
-    /// [ZIP 248]: https://zips.z.cash/zip-0248
-    pub fn enable_ironwood_opaque_payloads<FE>(
-        &mut self,
-        payloads: orchard::builder::opaque_payloads::OutputPayloads,
-    ) -> Result<(), Error<FE>> {
-        self.check_ironwood_opaque_payloads(self.proposed_version)
-            .map_err(Error::IronwoodOpaquePayloads)?;
-        self.ironwood_builder
-            .as_mut()
-            .ok_or(Error::IronwoodBuilderNotAvailable)?
-            .enable_opaque_payloads(payloads)
-            .map_err(Error::IronwoodBuild)
-    }
-
     /// Adds a Sapling note to be spent in this transaction.
     ///
     /// Returns an error if the given Merkle path does not have the same anchor as the
@@ -1998,7 +1894,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ) -> Result<(), Error<FE>> {
         self.check_pq_prevout(&utxo)?;
         self.pq_builder
-            .add_input(PqSpend::Local(signing_key), utxo, coin)
+            .add_input(PqSpend::Local(Box::new(signing_key)), utxo, coin)
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, by public key
@@ -2377,14 +2273,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                             .map_err(FeeError::Bundle)
                     })?,
                 orchard_action_count(self.orchard_builder.as_ref()).map_err(FeeError::Bundle)?,
-                IronwoodFeeInputs {
-                    action_count: orchard_action_count(self.ironwood_builder.as_ref())
+                IronwoodFeeInputs::without_payloads(
+                    orchard_action_count(self.ironwood_builder.as_ref())
                         .map_err(FeeError::Bundle)?,
-                    has_opaque_payloads: self
-                        .ironwood_builder
-                        .as_ref()
-                        .is_some_and(orchard::builder::Builder::has_opaque_payloads),
-                },
+                ),
             )
             .map_err(FeeError::FeeRule)
     }
@@ -2769,9 +2661,10 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 //
                 // <https://zips.z.cash/protocol/protocol.pdf#txnconsensus>
                 sprout_bundle: None,
-                sapling_bundle,
-                orchard_bundle,
-                ironwood_bundle,
+                sapling_bundle: sapling_bundle.map(crate::transaction::v7::SaplingBundle::Standard),
+                orchard_bundle: orchard_bundle.map(crate::transaction::v7::OrchardBundle::Standard),
+                ironwood_bundle: ironwood_bundle
+                    .map(crate::transaction::v7::IronwoodBundle::Standard),
                 v7: None,
                 pq: None,
             },
@@ -2869,8 +2762,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 .map(|hash| *hash.as_ref())
         });
         let sapling_sighashes = unauthed_tx
-            .sapling_bundle
-            .as_ref()
+            .sapling_bundle()
             .map(|_| match prepared.as_ref() {
                 Some(prepared) => prepared
                     .shielded_sighashes(v7::ShieldedBundleType::Sapling)?
@@ -2880,8 +2772,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()
             .map_err(Error::Sighash)?;
         let orchard_sighashes = unauthed_tx
-            .orchard_bundle
-            .as_ref()
+            .orchard_bundle()
             .map(|_| {
                 orchard_digests(prepared.as_ref(), orchard::ValuePool::Orchard, || {
                     *legacy_shielded
@@ -2890,8 +2781,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()
             .map_err(Error::Sighash)?;
         let ironwood_sighashes = unauthed_tx
-            .ironwood_bundle
-            .as_ref()
+            .ironwood_bundle()
             .map(|_| {
                 orchard_digests(prepared.as_ref(), orchard::ValuePool::Ironwood, || {
                     *legacy_shielded
@@ -2909,6 +2799,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         let sapling_asks = Vec::new();
         let sapling_bundle = unauthed_tx
             .sapling_bundle
+            .and_then(crate::transaction::v7::SaplingBundle::into_standard)
             .zip(sapling_sighashes)
             .map(|(b, sighashes)| b.apply_signatures(&mut rng, sighashes, &sapling_asks))
             .transpose()
@@ -2919,8 +2810,16 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // once from the branch rather than from a bundle. Only obtain the key when
         // an Orchard or Ironwood bundle is actually present.
         let orchard_circuit_version = {
-            let build_proving_key =
-                unauthed_tx.orchard_bundle.is_some() || unauthed_tx.ironwood_bundle.is_some();
+            let build_proving_key = unauthed_tx
+                .orchard_bundle
+                .as_ref()
+                .and_then(crate::transaction::v7::OrchardBundle::standard)
+                .is_some()
+                || unauthed_tx
+                    .ironwood_bundle
+                    .as_ref()
+                    .and_then(crate::transaction::v7::IronwoodBundle::standard)
+                    .is_some();
             build_proving_key.then(|| {
                 bundle_version_for_branch(unauthed_tx.branch.rules(), orchard::ValuePool::Orchard)
                     .expect("an Orchard or Ironwood bundle implies an NU5+ consensus branch")
@@ -2950,6 +2849,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
         let orchard_bundle = unauthed_tx
             .orchard_bundle
+            .and_then(crate::transaction::v7::OrchardBundle::into_standard)
             .zip(orchard_sighashes)
             .map(|(b, sighashes)| {
                 b.create_proof(
@@ -2964,6 +2864,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
         let ironwood_bundle = unauthed_tx
             .ironwood_bundle
+            .and_then(crate::transaction::v7::IronwoodBundle::into_standard)
             .zip(ironwood_sighashes)
             .map(|(b, sighashes)| {
                 b.create_proof(
@@ -2990,9 +2891,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             expiry_height: unauthed_tx.expiry_height,
             transparent_bundle,
             sprout_bundle: unauthed_tx.sprout_bundle,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
+            sapling_bundle: sapling_bundle.map(crate::transaction::v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(crate::transaction::v7::OrchardBundle::Standard),
+            ironwood_bundle: ironwood_bundle.map(crate::transaction::v7::IronwoodBundle::Standard),
             v7: unauthed_tx.v7,
             // The post-quantum inputs and outputs join once the inputs are signed.
             pq: None,
@@ -3074,12 +2975,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         // A v7 coinbase transaction has a coinbase bundle, which PCZTs do not represent.
         if version == TxVersion::V7 && !matches!(self.build_config, BuildConfig::Standard { .. }) {
             return Err(Error::PcztUnsupported(version));
-        }
-        // PCZTs have no field for Ironwood opaque payloads.
-        if self.has_ironwood_opaque_payloads() {
-            return Err(Error::IronwoodOpaquePayloads(
-                IronwoodOpaquePayloadError::Pczt,
-            ));
         }
         self.check_requested_sharing()?;
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
@@ -4545,7 +4440,7 @@ mod tests {
             .mock_build(&transparent_signing_set, &[], &[], thread_rng())
             .unwrap();
         // No binding signature, because only t input and outputs
-        assert!(res.transaction().sapling_bundle.is_none());
+        assert!(res.transaction().sapling_bundle().is_none());
     }
 
     #[test]
@@ -5085,9 +4980,15 @@ mod tests {
                     expiry_height: parsed.expiry_height(),
                     transparent_bundle: None,
                     sprout_bundle: None,
-                    sapling_bundle: Some(sapling.clone()),
-                    orchard_bundle: Some(orchard_bundle.clone()),
-                    ironwood_bundle: Some(ironwood_bundle.clone()),
+                    sapling_bundle: Some(crate::transaction::v7::SaplingBundle::Standard(
+                        sapling.clone(),
+                    )),
+                    orchard_bundle: Some(crate::transaction::v7::OrchardBundle::Standard(
+                        orchard_bundle.clone(),
+                    )),
+                    ironwood_bundle: Some(crate::transaction::v7::IronwoodBundle::Standard(
+                        ironwood_bundle.clone(),
+                    )),
                     v7: parsed.v7_fields().cloned(),
                     pq: None,
                 };
