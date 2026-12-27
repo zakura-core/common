@@ -1380,20 +1380,31 @@ impl Layout {
             // The distinct rows of the table, in order. Outside the table
             // itself one row repeats, so drop the runs of equal rows before
             // sorting what is left.
-            let table_rows: Vec<_> = (0..active)
+            // A row is kept only where it differs from the one before it,
+            // so that a run takes one allocation.
+            const PIECE: usize = 1 << 10;
+            let pieces: Vec<Option<Vec<Vec<Fp>>>> = (0..active.div_ceil(PIECE))
                 .into_par_iter()
-                .map(|row| {
-                    lookup
-                        .table_expressions
-                        .iter()
-                        .map(|expr| constant_at(expr, row))
-                        .collect::<Option<Vec<_>>>()
+                .map(|piece| {
+                    let mut kept: Vec<Vec<Fp>> = Vec::new();
+                    let mut values = Vec::with_capacity(lookup.table_expressions.len());
+                    for row in piece * PIECE..active.min((piece + 1) * PIECE) {
+                        values.clear();
+                        for expr in &lookup.table_expressions {
+                            values.push(constant_at(expr, row)?);
+                        }
+                        if kept.last() != Some(&values) {
+                            kept.push(values.clone());
+                        }
+                    }
+                    Some(kept)
                 })
                 .collect();
-            let table_rows = table_rows.into_iter().collect::<Option<Vec<_>>>();
-            let Some(mut table_rows) = table_rows else {
+            let table_rows = pieces.into_iter().collect::<Option<Vec<_>>>();
+            let Some(table_rows) = table_rows else {
                 return Some(Err("private table"));
             };
+            let mut table_rows: Vec<Vec<Fp>> = table_rows.into_iter().flatten().collect();
             // Only a row that differs from the one before it is turned into
             // bytes.
             table_rows.dedup();
