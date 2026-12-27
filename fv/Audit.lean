@@ -3,6 +3,7 @@ import Isa.Example
 import BonsaiSpec.Concrete.Blake2
 import Machine.Smoke
 import Hinoki.Row
+import Hinoki.DecoderTests
 
 /-! Check the public statement independently of proof elaboration. The ABI here
 is a segment boundary, so there is no return-address or stack-pop premise. -/
@@ -20,7 +21,8 @@ run_cmd do
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   for name in [``Isa.Example.accepted, ``Isa.Sym.check_sound, ``Isa.Link.valid, ``Isa.Link.stepM_at,
       ``Machine.Smoke.accepted, ``Spec.F128.mulByX_reduce, ``Hinoki.possible, ``Hinoki.mulByX_correct,
-      ``Hinoki.update_weight] do
+      ``Hinoki.update_weight, ``Hinoki.DecoderTests.products, ``Hinoki.DecoderTests.shift,
+      ``Hinoki.DecoderTests.counts, ``Hinoki.DecoderTests.boundaries, ``Hinoki.DecoderTests.rejects] do
     let some (.thmInfo _) := (← getEnv).find? name | throwError "expected theorem {name}"
     let deps ← collectAxioms name
     let bad := deps.filter (!allowed.contains ·)

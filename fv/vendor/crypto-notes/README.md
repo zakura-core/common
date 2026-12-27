@@ -25,6 +25,14 @@ separate Sail correspondence proofs.
   left visible to keep the diff small.
 * Removed a trailing space in `Isa/Link.lean` to pass `git diff --check`.
 
+### Hinoki x86-64 decoding
+
+* [Local decoder additions](EXTENSIONS.md) in `Isa/X86/Decode.lean`
+  recognize selected VEX.128 register forms and 64-bit TZCNT. These
+  changes reuse upstream operations. They require separate review and
+  are outside the upstream Sail proof. Treat BMI1 as a precondition for
+  the TZCNT interpretation.
+
 ## Reproduce or update
 
 [UPSTREAM.sha256](UPSTREAM.sha256) lists the original, unpatched files,

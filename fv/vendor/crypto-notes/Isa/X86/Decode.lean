@@ -17,8 +17,22 @@ An encoding that no row has is not read.
 namespace Isa.X86
 open Core Dec
 
-def legacyRows : List HRow := legacyMoves ++ legacyAlu ++ legacyBits ++ legacyCompiled ++ legacyRare ++ legacyMixed
-def vexRows : List VRow := vexBits ++ vexMoves ++ vexArith ++ vexVMoves ++ vexPerm ++ vexLanes ++ vexProducts ++ vexBlocks ++ vexShuffles ++ vexMasks ++ vexMixed ++ vexDoubles
+/- Local register forms for Hinoki. Append after upstream rows to keep their
+priority. See ../../EXTENSIONS.md for platform assumptions and test coverage. -/
+def tzcnt64 : HRow where
+  is bs h := h.f3 && h.w && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0xbc#8 &&
+    (h.rm bs (h.k + 1)).isReg
+  len _ h := h.k + 2
+  ins bs h := sI .tzcnt [.r (reg4 h.r (regF bs (h.k + 1))) 64, (h.rm bs (h.k + 1)).op 64]
+
+def hinokiVex : List VRow := [
+  { map := 3, pp := 1, op := 0x44, l := some false, reg := some true, imm := 1,
+    ins bs h := vI .vpclmulqdq (vexOps bs h ++ [.imm ((bs.getD (h.k + 1) 0#8).setWidth 64)]) },
+  { map := 1, pp := 1, op := 0x73, l := some false, reg := some true, digit := some 7, imm := 1,
+    ins bs h := vI .vpslldq (vexShOps bs h) }]
+
+def legacyRows : List HRow := legacyMoves ++ legacyAlu ++ legacyBits ++ legacyCompiled ++ legacyRare ++ legacyMixed ++ [tzcnt64]
+def vexRows : List VRow := vexBits ++ vexMoves ++ vexArith ++ vexVMoves ++ vexPerm ++ vexLanes ++ vexProducts ++ vexBlocks ++ vexShuffles ++ vexMasks ++ vexMixed ++ vexDoubles ++ hinokiVex
 def evexRows : List ERow := evexArith ++ evexBits ++ evexVMoves ++ evexPerm ++ evexLanes ++ evexProducts ++ evexBlocks ++ evexShuffles ++ evexMasks ++ evexMixed
 
 /-- Long no-ops with a segment prefix, as assemblers pad -/
