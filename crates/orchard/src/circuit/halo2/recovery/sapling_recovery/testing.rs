@@ -237,10 +237,16 @@ impl SaplingRecoveryBenchmarkFixture {
     }
 }
 
-#[test]
-fn wallet_proof_binds_funded_notes_and_transaction() {
-    use crate::circuit::{ClosedPoolPath, SaplingRecoveryKey, SaplingRecoveryWitness};
-    let sent = sent(&child_keys(), FIXTURE_INPUTS);
+/// What a wallet passes to recover the notes of [`sent`] with the given values: the root
+/// of their tree, and each note under its scope with its leaf and its path.
+#[cfg(test)]
+fn wallet_inputs(
+    values: [u64; NOTES],
+) -> (
+    [u8; 32],
+    [(SaplingNote, zip32::Scope, crate::circuit::ClosedPoolPath); NOTES],
+) {
+    let sent = sent(&child_keys(), values);
     let tree = StaticTree::build(Pool::Sapling, sent.each_ref().map(|s| s.leaf).to_vec()).unwrap();
     let notes = sent.map(|s| s.note);
     let scopes = [zip32::Scope::Internal, zip32::Scope::External];
@@ -254,7 +260,7 @@ fn wallet_proof_binds_funded_notes_and_transaction() {
                 Rseed::BeforeZip212(notes[i].rcm()),
             ),
             scopes[i],
-            ClosedPoolPath {
+            crate::circuit::ClosedPoolPath {
                 position: path.position,
                 siblings: path.siblings,
                 epk: path.leaf.epk,
@@ -262,7 +268,60 @@ fn wallet_proof_binds_funded_notes_and_transaction() {
             },
         )
     });
-    let witness = SaplingRecoveryWitness::new(&parent(), CHILD, tree.root(), inputs).unwrap();
+    (tree.root(), inputs)
+}
+
+#[test]
+fn wallet_refuses_notes_it_cannot_recover() {
+    use super::super::gadget::static_tree::DEPTH;
+    use crate::circuit::SaplingRecoveryWitness;
+    let (root, inputs) = wallet_inputs(FIXTURE_INPUTS);
+    let prepared = |account, root, inputs| {
+        SaplingRecoveryWitness::new(&parent(), account, root, inputs).is_some()
+    };
+    assert!(prepared(CHILD, root, inputs.clone()));
+
+    // Another account of the parent, and an index whose hardened bit is already set.
+    assert!(!prepared(CHILD + 1, root, inputs.clone()));
+    assert!(!prepared(HARDENED | CHILD, root, inputs.clone()));
+    // A root that the paths do not lead to.
+    let mut other = root;
+    other[0] ^= 1;
+    assert!(!prepared(CHILD, other, inputs.clone()));
+
+    let [first, second] = inputs;
+    // The same note twice.
+    assert!(!prepared(CHILD, root, [first.clone(), first.clone()]));
+    // A note under the other scope of its account.
+    let (note, _, path) = first.clone();
+    let external = (note, zip32::Scope::External, path);
+    assert!(!prepared(CHILD, root, [external, second.clone()]));
+    // A stored note that is worth more than the one on the chain.
+    let (note, scope, path) = first.clone();
+    let richer = SaplingNote::from_parts(
+        note.recipient(),
+        SaplingValue::from_raw(note.value().inner() + 1),
+        Rseed::BeforeZip212(note.rcm()),
+    );
+    assert!(!prepared(
+        CHILD,
+        root,
+        [(richer, scope, path), second.clone()]
+    ));
+    // A position past the last leaf that the tree can hold.
+    let (note, scope, mut path) = first;
+    path.position = 1 << DEPTH;
+    assert!(!prepared(CHILD, root, [(note, scope, path), second]));
+    // A note without value. The statement has a filler for it, and the wallet does not.
+    let (root, inputs) = wallet_inputs([FIXTURE_INPUTS[0], 0]);
+    assert!(!prepared(CHILD, root, inputs));
+}
+
+#[test]
+fn wallet_proof_binds_funded_notes_and_transaction() {
+    use crate::circuit::{SaplingRecoveryKey, SaplingRecoveryWitness};
+    let (root, inputs) = wallet_inputs(FIXTURE_INPUTS);
+    let witness = SaplingRecoveryWitness::new(&parent(), CHILD, root, inputs).unwrap();
     let effects = witness.effects();
     assert_eq!(effects.balance, 14);
     let key = SaplingRecoveryKey::compile().unwrap();

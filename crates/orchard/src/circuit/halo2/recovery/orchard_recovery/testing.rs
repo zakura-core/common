@@ -174,17 +174,26 @@ fn funded_notes(inputs: [u64; NOTES]) -> (SpendingKey, [Note; NOTES], [Scope; NO
 
     (sk, notes, scopes, other)
 }
-#[test]
-fn wallet_proof_binds_funded_notes_and_transaction() {
-    use crate::circuit::{ClosedPoolPath, OrchardRecoveryKey, OrchardRecoveryWitness};
-    let (sk, notes, scopes, _) = funded_notes(FIXTURE_INPUTS);
+
+/// What a wallet passes to recover the notes of [`funded_notes`] with the given values:
+/// their spending key, the root of their tree, and each note under its scope with its leaf
+/// and its path.
+#[cfg(test)]
+fn wallet_inputs(
+    values: [u64; NOTES],
+) -> (
+    SpendingKey,
+    [u8; 32],
+    [(Note, Scope, crate::circuit::ClosedPoolPath); NOTES],
+) {
+    let (sk, notes, scopes, _) = funded_notes(values);
     let tree = StaticTree::build(Pool::Orchard, notes.map(send).to_vec()).unwrap();
     let inputs = core::array::from_fn(|i| {
         let path = tree.path(i as u32).unwrap();
         (
             notes[i],
             scopes[i],
-            ClosedPoolPath {
+            crate::circuit::ClosedPoolPath {
                 position: path.position,
                 siblings: path.siblings,
                 epk: path.leaf.epk,
@@ -192,7 +201,45 @@ fn wallet_proof_binds_funded_notes_and_transaction() {
             },
         )
     });
-    let witness = OrchardRecoveryWitness::new(sk, tree.root(), inputs).unwrap();
+    (sk, tree.root(), inputs)
+}
+
+#[test]
+fn wallet_refuses_notes_it_cannot_recover() {
+    use super::super::gadget::static_tree::DEPTH;
+    use crate::circuit::OrchardRecoveryWitness;
+    let (sk, root, inputs) = wallet_inputs(FIXTURE_INPUTS);
+    let prepared = |sk, root, inputs| OrchardRecoveryWitness::new(sk, root, inputs).is_some();
+    assert!(prepared(sk, root, inputs));
+
+    // A spending key that the notes were not sent to.
+    let stranger = SpendingKey::from_bytes([7; 32]).unwrap();
+    assert!(!prepared(stranger, root, inputs));
+    // A root that the paths do not lead to.
+    let mut other = root;
+    other[0] ^= 1;
+    assert!(!prepared(sk, other, inputs));
+
+    let [first, second] = inputs;
+    // The same note twice.
+    assert!(!prepared(sk, root, [first, first]));
+    // A note under the other scope of its account.
+    let (note, _, path) = first;
+    assert!(!prepared(sk, root, [(note, Scope::Internal, path), second]));
+    // A position past the last leaf that the tree can hold.
+    let (note, scope, mut path) = first;
+    path.position = 1 << DEPTH;
+    assert!(!prepared(sk, root, [(note, scope, path), second]));
+    // A note without value. The statement has a filler for it, and the wallet does not.
+    let (sk, root, inputs) = wallet_inputs([FIXTURE_INPUTS[0], 0]);
+    assert!(!prepared(sk, root, inputs));
+}
+
+#[test]
+fn wallet_proof_binds_funded_notes_and_transaction() {
+    use crate::circuit::{OrchardRecoveryKey, OrchardRecoveryWitness};
+    let (sk, root, inputs) = wallet_inputs(FIXTURE_INPUTS);
+    let witness = OrchardRecoveryWitness::new(sk, root, inputs).unwrap();
     let effects = witness.effects();
     assert_eq!(effects.balance, 14);
     let key = OrchardRecoveryKey::compile().unwrap();

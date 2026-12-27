@@ -240,6 +240,7 @@ impl Transfer {
 
 #[cfg(all(test, feature = "closed-pool-transaction"))]
 mod tests {
+    use super::parsing::{Change, changed, shift};
     use super::*;
     use alloc::vec::Vec;
     use orchard::{
@@ -281,6 +282,67 @@ mod tests {
             }),
         )
     }
+
+    /// Changes to a proved transfer that still parse, by the part they change. Both proofs
+    /// are made over the transaction digest, so each has to make verification fail.
+    const TAMPERING: [(&str, Change); 18] = [
+        ("closed pool root", |_, _, effects, _| {
+            effects[0].data[0] ^= 1
+        }),
+        ("closed pool nullifier", |_, _, effects, _| {
+            effects[0].data[32] ^= 1
+        }),
+        ("order of the closed pool nullifiers", |_, _, effects, _| {
+            let (first, second) = effects[0].data[32..].split_at_mut(32);
+            first.swap_with_slice(second);
+        }),
+        ("withdrawal, paid to the fee", |_, deltas, _, _| {
+            shift(&mut deltas[0], 1);
+            shift(&mut deltas[2], -1);
+        }),
+        ("withdrawal, paid to Ironwood", |_, deltas, _, _| {
+            shift(&mut deltas[0], 1);
+            shift(&mut deltas[1], -1);
+        }),
+        ("deposit, taken from the fee", |_, deltas, _, _| {
+            shift(&mut deltas[1], -1);
+            shift(&mut deltas[2], 1);
+        }),
+        ("expiry height", |header, _, _, _| header.expiry_height += 1),
+        ("consensus branch", |header, _, _, _| {
+            header.consensus_branch_id ^= 1
+        }),
+        ("Ironwood anchor", |_, _, effects, _| {
+            effects[1].data[1] ^= 1
+        }),
+        ("Ironwood nullifier", |_, _, effects, _| {
+            effects[1].data[33] ^= 1
+        }),
+        ("output commitment", |_, _, effects, _| {
+            effects[1].data[33 + 32] ^= 1
+        }),
+        ("ephemeral key", |_, _, effects, _| {
+            effects[1].data[33 + 64] ^= 1
+        }),
+        ("outgoing ciphertext", |_, _, effects, _| {
+            effects[1].data[33 + 96 + 580] ^= 1
+        }),
+        ("opaque payload", |_, _, effects, _| {
+            effects[1].data[33 + 96 + 580 + 80] ^= 1
+        }),
+        ("order of the pairs", |_, _, effects, _| {
+            let (first, second) = effects[1].data[33..].split_at_mut(Pair::LEN);
+            first.swap_with_slice(second);
+        }),
+        ("closed pool proof", |_, _, _, proofs| {
+            proofs[0].data[100] ^= 1
+        }),
+        ("Ironwood proof", |_, _, _, proofs| proofs[1].data[100] ^= 1),
+        ("proofs, exchanged", |_, _, _, proofs| {
+            let (first, second) = proofs.split_at_mut(1);
+            core::mem::swap(&mut first[0].data, &mut second[0].data);
+        }),
+    ];
 
     #[test]
     fn closed_pool_transfers_bind_both_proofs_to_the_encrypted_outputs() {
@@ -361,6 +423,11 @@ mod tests {
         let receiver = FullViewingKey::from(&recipient);
         let destination = receiver.address(Diversifier::from_bytes([0; 11]), Scope::External);
         let ivk = PreparedIncomingViewingKey::new(&receiver.to_ivk(Scope::External));
+        let rejected = |transfer: &Transfer| {
+            !transfer.verify(Verifier::Sapling(&sap), &iw)
+                && !transfer.verify(Verifier::Orchard(&orc), &iw)
+        };
+        let mut envelopes = Vec::new();
         for source in [
             Source::Sapling(&sap, &sapling),
             Source::Orchard(&orc, &orchard),
@@ -465,10 +532,249 @@ mod tests {
             let parsed = Transaction::parse(Envelope::read(wire.as_slice()).unwrap()).unwrap();
             assert!(parsed.verify(&iw));
 
+            for (part, change) in TAMPERING {
+                let tampered = Transfer::parse(changed(&envelope, change))
+                    .unwrap_or_else(|error| panic!("{part} no longer parses: {error:?}"));
+                assert!(!tampered.verify(verifier(), &iw), "{part}");
+            }
+            // The other pool's key, and the other pool's name with either key.
+            let (other, renamed) = if tx.pool() == SAPLING {
+                (Verifier::Orchard(&orc), ORCHARD)
+            } else {
+                (Verifier::Sapling(&sap), SAPLING)
+            };
+            assert!(!decoded.verify(other, &iw));
+            let renamed = changed(&envelope, |_, deltas, effects, proofs| {
+                deltas[0].bundle = renamed;
+                effects[0].bundle = renamed;
+                proofs[0].bundle = renamed;
+            });
+            assert!(rejected(&Transfer::parse(renamed).unwrap()));
+            envelopes.push(envelope.clone());
             let (h, d, mut e, a) = envelope.into_parts();
             e[1].data[150] ^= 1;
             let changed = Transfer::parse(Envelope::new(h, d, e, a).unwrap()).unwrap();
             assert!(!changed.verify(verifier(), &iw));
         }
+        // One transfer's withdrawal does not pay for the other's outputs, though the two
+        // move the same amounts.
+        for (source, outputs) in [(0, 1), (1, 0)] {
+            let spliced = changed(&envelopes[source], |_, _, effects, proofs| {
+                effects[1] = envelopes[outputs].effect_bundles()[1].clone();
+                proofs[1] = envelopes[outputs].auth_bundles()[1].clone();
+            });
+            assert!(rejected(&Transfer::parse(spliced).unwrap()));
+        }
+    }
+}
+
+/// The shapes that the parser refuses. These need no proof, so they run in every build.
+#[cfg(test)]
+mod parsing {
+    use super::super::{BundleData, Effects, Header, MAX_V7_EXPIRY_HEIGHT, ValuePoolDelta};
+    use super::*;
+    use alloc::{vec, vec::Vec};
+    use core::num::NonZeroI64;
+    use orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN;
+
+    /// A change to the header, the value pool deltas, the effects and the proofs.
+    pub(super) type Change =
+        fn(&mut Header, &mut Vec<ValuePoolDelta>, &mut Vec<BundleData>, &mut Vec<BundleData>);
+
+    /// The envelope after `change`, which has to keep the generic v7 rules.
+    pub(super) fn changed(
+        envelope: &Envelope,
+        change: impl FnOnce(
+            &mut Header,
+            &mut Vec<ValuePoolDelta>,
+            &mut Vec<BundleData>,
+            &mut Vec<BundleData>,
+        ),
+    ) -> Envelope {
+        let (mut header, mut deltas, mut effects, mut proofs) = envelope.clone().into_parts();
+        change(&mut header, &mut deltas, &mut effects, &mut proofs);
+        Envelope::new(header, deltas, effects, proofs).expect("the generic v7 rules still hold")
+    }
+
+    fn set(delta: &mut ValuePoolDelta, value: i64) {
+        delta.value = NonZeroI64::new(value).expect("a nonzero delta");
+    }
+
+    /// Add `amount` to a delta, which must not cancel it.
+    #[cfg(feature = "closed-pool-transaction")]
+    pub(super) fn shift(delta: &mut ValuePoolDelta, amount: i64) {
+        set(delta, delta.value.get() + amount);
+    }
+
+    /// A Sapling transfer of the right shape, whose proofs are placeholders: ten leave the
+    /// closed pool, seven enter Ironwood and three pay the fee.
+    fn transfer(pairs: u8) -> Envelope {
+        let header = Header {
+            consensus_branch_id: 1,
+            expiry_height: 10,
+        };
+        let pairs: Vec<_> = (0..pairs)
+            .map(|index| Pair {
+                nullifier: [index; 32],
+                cmx: [0; 32],
+                epk: [0; 32],
+                enc_ciphertext: [0; 580],
+                out_ciphertext: [0; 80],
+                payload: [0; OPAQUE_PAYLOAD_LEN],
+            })
+            .collect();
+        let (_, _, mut effects, _) = Effects::new(header, Zatoshis::ZERO, [0; 32], &pairs)
+            .unwrap()
+            .0
+            .into_parts();
+        effects.insert(
+            0,
+            BundleData {
+                bundle: SAPLING,
+                data: [[1; 32], [2; 32], [3; 32]].concat(),
+            },
+        );
+        let delta = |bundle, value| ValuePoolDelta {
+            bundle,
+            value: NonZeroI64::new(value).unwrap(),
+        };
+        let proof = |bundle| BundleData {
+            bundle,
+            data: vec![1],
+        };
+        Envelope::new(
+            header,
+            vec![
+                delta(SAPLING, 10),
+                delta(IRONWOOD_JOINSPLIT, -7),
+                delta(BundleId::FEE, -3),
+            ],
+            effects,
+            vec![proof(SAPLING), proof(IRONWOOD_JOINSPLIT)],
+        )
+        .unwrap()
+    }
+
+    fn relabel(
+        bundle: BundleId,
+        index: usize,
+    ) -> impl Fn(&mut Header, &mut Vec<ValuePoolDelta>, &mut Vec<BundleData>, &mut Vec<BundleData>)
+    {
+        move |_, deltas, effects, proofs| {
+            deltas[index].bundle = bundle;
+            effects[index].bundle = bundle;
+            proofs[index].bundle = bundle;
+        }
+    }
+
+    #[test]
+    fn parsing_accepts_one_closed_pool_and_two_ironwood_pairs() {
+        let sapling = transfer(2);
+        assert!(Transfer::parse(sapling.clone()).is_ok_and(|parsed| parsed.pool() == SAPLING));
+        let orchard = changed(&sapling, relabel(ORCHARD, 0));
+        assert!(Transfer::parse(orchard).is_ok_and(|parsed| parsed.pool() == ORCHARD));
+    }
+
+    #[test]
+    fn parsing_rejects_every_other_shape() {
+        let transfer = transfer(2);
+        let rejection = |change: Change| Transfer::parse(changed(&transfer, change)).err();
+
+        let bundles: [Change; 3] = [
+            // No closed pool.
+            |_, deltas, effects, proofs| {
+                deltas.remove(0);
+                effects.remove(0);
+                proofs.remove(0);
+            },
+            // No proof for the closed pool.
+            |_, _, _, proofs| {
+                proofs.remove(0);
+            },
+            // No proof for Ironwood.
+            |_, _, _, proofs| {
+                proofs.pop();
+            },
+        ];
+        for (case, change) in bundles.into_iter().enumerate() {
+            let error = rejection(change);
+            assert!(matches!(error, Some(Error::Bundles)), "{case}: {error:?}");
+        }
+        // The ordinary Sapling and Ironwood bundles are not the ones of a closed transfer.
+        for (bundle, index) in [(BundleId::SAPLING, 0), (BundleId::IRONWOOD, 1)] {
+            let error = Transfer::parse(changed(&transfer, relabel(bundle, index))).err();
+            assert!(matches!(error, Some(Error::Bundles)), "{bundle}: {error:?}");
+        }
+
+        let proofs: [Change; 2] = [
+            |_, _, _, proofs| proofs[0].data.clear(),
+            |_, _, _, proofs| proofs[1].data.clear(),
+        ];
+        for (case, change) in proofs.into_iter().enumerate() {
+            let error = rejection(change);
+            assert!(
+                matches!(error, Some(Error::MissingProof)),
+                "{case}: {error:?}"
+            );
+        }
+
+        let balance: [Change; 6] = [
+            // No fee.
+            |_, deltas, _, _| {
+                deltas.pop();
+            },
+            // Value enters the closed pool.
+            |_, deltas, _, _| set(&mut deltas[0], -10),
+            // Value leaves Ironwood.
+            |_, deltas, _, _| set(&mut deltas[1], 7),
+            // The fee is paid to the sender.
+            |_, deltas, _, _| set(&mut deltas[2], 3),
+            // One zatoshi is unaccounted for.
+            |_, deltas, _, _| set(&mut deltas[2], -2),
+            // More leaves the closed pool than can exist, though the deltas still cancel.
+            |_, deltas, _, _| {
+                set(&mut deltas[0], i64::MAX);
+                set(&mut deltas[1], 3 - i64::MAX);
+            },
+        ];
+        for (case, change) in balance.into_iter().enumerate() {
+            let error = rejection(change);
+            assert!(matches!(error, Some(Error::Balance)), "{case}: {error:?}");
+        }
+
+        let shape: [Change; 3] = [
+            // One nullifier.
+            |_, _, effects, _| effects[0].data.truncate(64),
+            // A byte after the second nullifier.
+            |_, _, effects, _| effects[0].data.push(0),
+            // A truncated pair.
+            |_, _, effects, _| {
+                effects[1].data.pop();
+            },
+        ];
+        for (case, change) in shape.into_iter().enumerate() {
+            let error = rejection(change);
+            assert!(matches!(error, Some(Error::Shape)), "{case}: {error:?}");
+        }
+        // The standalone JoinSplit allows five pairs. A closed transfer makes two.
+        let error = Transfer::parse(self::transfer(5)).err();
+        assert!(matches!(error, Some(Error::Shape)), "{error:?}");
+
+        let duplicates: [Change; 2] = [
+            // The same closed pool nullifier twice.
+            |_, _, effects, _| effects[0].data.copy_within(32..64, 64),
+            // The same Ironwood nullifier twice.
+            |_, _, effects, _| effects[1].data.copy_within(33..65, 33 + Pair::LEN),
+        ];
+        for (case, change) in duplicates.into_iter().enumerate() {
+            let error = rejection(change);
+            assert!(
+                matches!(error, Some(Error::DuplicateInput)),
+                "{case}: {error:?}"
+            );
+        }
+
+        let error = rejection(|header, _, _, _| header.expiry_height = MAX_V7_EXPIRY_HEIGHT + 1);
+        assert!(matches!(error, Some(Error::Expiry)), "{error:?}");
     }
 }
