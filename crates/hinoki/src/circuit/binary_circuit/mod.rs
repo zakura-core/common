@@ -1023,8 +1023,13 @@ impl BinaryCircuit {
             })
     }
 
+    #[cfg(test)]
     pub(crate) fn absorb(&self, hash: &mut blake2s_simd::State) {
-        let hash = &mut crate::transcript::BufferedHasher::new(hash);
+        self.absorb_into(&mut crate::transcript::BufferedHasher::new(hash));
+    }
+
+    /// [`Self::absorb`], to a writer that may be a recording.
+    pub(crate) fn absorb_into(&self, hash: &mut crate::transcript::BufferedHasher<'_>) {
         #[cfg(feature = "std")]
         if let Some(plan) = self.projection.as_ref() {
             plan.absorb_alignment(hash);

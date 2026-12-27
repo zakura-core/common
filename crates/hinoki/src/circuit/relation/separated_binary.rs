@@ -247,9 +247,9 @@ impl SeparatedBinary {
         Ok(())
     }
 
-    pub fn absorb(&self, hasher: &mut blake2s_simd::State) {
+    pub(crate) fn absorb(&self, hasher: &mut crate::transcript::BufferedHasher<'_>) {
         hasher.update(b"separated binary witness v3");
-        let number = |h: &mut blake2s_simd::State, n: usize| {
+        let number = |h: &mut crate::transcript::BufferedHasher<'_>, n: usize| {
             h.update(&(n as u64).to_le_bytes());
         };
         number(hasher, self.arithmetic_bits);
@@ -258,8 +258,7 @@ impl SeparatedBinary {
         number(hasher, self.addresses.len);
         // One address for each slot is long enough to hash in chunks.
         {
-            let mut hash = crate::transcript::BufferedHasher::new(hasher);
-            let mut section = crate::transcript::ChunkedSection::new(&mut hash);
+            let mut section = crate::transcript::ChunkedSection::new(hasher);
             // The addresses are worked out on all workers, some at a time.
             const PIECE: usize = 1 << 14;
             let pieces: Vec<usize> = (0..self.addresses.len).step_by(PIECE).collect();
