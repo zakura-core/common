@@ -2,7 +2,7 @@
 use super::super::{
     BundleId, BundleType, DigestError, Envelope, MapKind,
     ironwood_joinsplit::{
-        Transaction as Payment,
+        Error, Transaction as Payment,
         closed::{self, Transfer},
     },
 };
@@ -55,6 +55,7 @@ fn missing_recovery_proofs_leave_their_effects_out_of_the_authorizing_commitment
             proofs.remove(index);
             let incomplete =
                 Envelope::new(header, deltas.clone(), effects.clone(), proofs.clone()).unwrap();
+            assert!(matches!(incomplete.recovery_bundles(), Err(Error::Bundles)));
             assert_eq!(
                 hex::encode(incomplete.txid(|_| None).unwrap().as_ref()),
                 fixture.id
@@ -89,6 +90,10 @@ fn empty_recovery_proofs_only_invalidate_the_authorizing_commitment() {
                 hex::encode(envelope.txid(|_| None).unwrap().as_ref()),
                 fixture.id
             );
+            assert!(matches!(
+                envelope.recovery_bundles(),
+                Err(Error::MissingProof)
+            ));
             invalid_payload(
                 envelope.auth_digest(|_| panic!("registered proof")),
                 proof.bundle,
@@ -109,9 +114,39 @@ fn recovery_delta_without_an_effect_is_not_an_ordinary_transaction() {
         let mut delta = deltas[0];
         delta.bundle = bundle;
         let envelope = Envelope::new(header, alloc::vec![delta], Vec::new(), Vec::new()).unwrap();
+        assert!(matches!(envelope.recovery_bundles(), Err(Error::Bundles)));
         let mut bytes = Vec::new();
         envelope.write(&mut bytes).unwrap();
         assert_requires_opt_in(&bytes, BranchId::Nu9);
+    }
+}
+
+#[test]
+fn recovery_parsers_require_nu9() {
+    for fixture in SIGNED {
+        let original = Envelope::read(fixture.bytes).unwrap();
+        let (mut header, deltas, effects, auth) = original.clone().into_parts();
+        for branch in [
+            u32::from(BranchId::Nu8),
+            0x11223344,
+            u32::from(BranchId::Nu9) ^ 1,
+            u32::MAX,
+        ] {
+            header.consensus_branch_id = branch;
+            let other =
+                Envelope::new(header, deltas.clone(), effects.clone(), auth.clone()).unwrap();
+            // Raw envelope digests remain available on any branch.
+            assert_ne!(
+                other.txid(|_| None).unwrap(),
+                original.txid(|_| None).unwrap()
+            );
+            assert!(matches!(other.recovery_bundles(), Err(Error::Branch)));
+            if fixture.source.is_some() {
+                assert!(matches!(Transfer::parse(other), Err(Error::Branch)));
+            } else {
+                assert!(matches!(Payment::parse(other), Err(Error::Branch)));
+            }
+        }
     }
 }
 
@@ -192,6 +227,27 @@ fn signed_wire_vectors() {
             let p = Payment::parse(e.clone()).unwrap();
             (p.txid(), p.auth_digest(), p.pairs().collect::<Vec<_>>())
         };
+        let bundles = e.recovery_bundles().unwrap().unwrap();
+        let output = bundles.joinsplit();
+        assert_eq!(bundles.withdrawal().map(|w| w.bundle()), f.source);
+        assert_eq!(output.pairs().len(), f.pairs);
+        assert!(output.pairs().eq(pairs.iter().cloned()));
+        assert_eq!(output.opaque_payloads().len(), f.pairs);
+        for (payload, pair) in output.opaque_payloads().zip(&pairs) {
+            assert_eq!(payload, pair.payload);
+        }
+        assert_eq!(output.value_balance(), f.fee - withdrawn);
+        assert_eq!(output.effects(), e.effect_bundles().last().unwrap().data);
+        assert_eq!(output.anchor(), output.effects()[1..33]);
+        if let Some(withdrawal) = bundles.withdrawal() {
+            let effect = &e.effect_bundles()[0].data;
+            let statement = withdrawal.statement();
+            assert_eq!(withdrawal.effects(), effect);
+            assert_eq!(statement.root, effect[..32]);
+            assert_eq!(statement.nullifiers[0], effect[32..64]);
+            assert_eq!(statement.nullifiers[1], effect[64..96]);
+            assert_eq!(statement.balance, withdrawn);
+        }
         assert_eq!(e.txid(|_| None).unwrap(), id);
         assert_eq!(e.auth_digest(|_| None).unwrap().as_bytes(), auth);
         assert_eq!(hex::encode(id.as_ref()), f.id);
@@ -226,6 +282,10 @@ fn signed_wire_vectors() {
 fn base_ironwood_stays_available_on_nu9() {
     let mut bytes = hex::decode(super::vectors::TEST_VECTORS[0].tx).unwrap();
     bytes[8..12].copy_from_slice(&u32::from(BranchId::Nu9).to_le_bytes());
+    assert!(matches!(
+        Envelope::read(&bytes[..]).unwrap().recovery_bundles(),
+        Ok(None)
+    ));
     let tx = Transaction::read(&bytes[..], BranchId::Nu9).unwrap();
     tx.check_v7_transaction_rules().unwrap();
     assert!(tx.ironwood_bundle().unwrap().opaque_payloads().is_none());
@@ -240,6 +300,86 @@ fn base_ironwood_stays_available_on_nu9() {
     let mut encoded = Vec::new();
     tx.write(&mut encoded).unwrap();
     assert_eq!(encoded, bytes);
+}
+
+#[test]
+fn recovery_maps_select_exactly_one_variant_per_pool() {
+    use super::super::{BundleData, EnvelopeError};
+    let (h, d, e, a) = Envelope::read(SIGNED[2].bytes).unwrap().into_parts();
+    let mut effects = e.clone();
+    effects.insert(
+        0,
+        BundleData {
+            bundle: BundleId::SAPLING,
+            data: Vec::new(),
+        },
+    );
+    assert!(matches!(
+        Envelope::new(h, d.clone(), effects, a.clone()),
+        Err(EnvelopeError::UnorderedMap { .. })
+    ));
+    let mut deltas = d.clone();
+    deltas[0].bundle = BundleId::SAPLING;
+    assert!(Envelope::new(h, deltas, e.clone(), a.clone()).is_err());
+    let mut proofs = a.clone();
+    proofs[1].bundle = BundleId::IRONWOOD;
+    assert!(Envelope::new(h, d.clone(), e.clone(), proofs).is_err());
+
+    // These maps have valid framing but cannot describe a withdrawal.
+    let orchard = Envelope::read(SIGNED[3].bytes).unwrap();
+    let mut both = e.clone();
+    both.insert(1, orchard.effect_bundles()[0].clone());
+    let mut both_proofs = a.clone();
+    both_proofs.insert(1, orchard.auth_bundles()[0].clone());
+    let mut extra = e.clone();
+    extra.insert(
+        0,
+        BundleData {
+            bundle: BundleId::TRANSPARENT,
+            data: Vec::new(),
+        },
+    );
+    let mut unbalanced = d.clone();
+    unbalanced[2].value = core::num::NonZeroI64::new(-1).unwrap();
+    for malformed in [
+        Envelope::new(h, d.clone(), both, both_proofs),
+        Envelope::new(h, d.clone(), extra, a.clone()),
+        Envelope::new(h, d.clone(), e[..1].to_vec(), a[..1].to_vec()),
+        Envelope::new(h, d.clone(), e.clone(), a[..1].to_vec()),
+        Envelope::new(h, d.clone(), e.clone(), a[1..].to_vec()),
+        Envelope::new(h, d, e.clone(), Vec::new()),
+        Envelope::new(h, unbalanced, e, a),
+    ] {
+        assert!(malformed.unwrap().recovery_bundles().is_err());
+    }
+}
+
+#[test]
+fn joinsplit_payloads_are_mandatory_inline_effects() {
+    use orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN;
+
+    for fixture in SIGNED {
+        let original = Envelope::read(fixture.bytes).unwrap();
+        let id = original.txid(|_| None).unwrap();
+        let (header, deltas, mut effects, auth) = original.into_parts();
+        let data = &mut effects.last_mut().unwrap().data;
+        let len = data.len();
+        *data.last_mut().unwrap() ^= 1;
+        let changed = Envelope::new(header, deltas.clone(), effects.clone(), auth.clone()).unwrap();
+        assert_ne!(changed.txid(|_| None).unwrap(), id);
+
+        // Neither omitting one payload nor appending a second array is valid.
+        for size in [
+            len - OPAQUE_PAYLOAD_LEN,
+            len + fixture.pairs * OPAQUE_PAYLOAD_LEN,
+        ] {
+            let mut malformed = effects.clone();
+            malformed.last_mut().unwrap().data.resize(size, 0);
+            let altered = Envelope::new(header, deltas.clone(), malformed, auth.clone()).unwrap();
+            assert!(altered.recovery_bundles().is_err());
+            assert!(altered.txid(|_| None).is_err());
+        }
+    }
 }
 
 #[cfg(feature = "closed-pool-verification")]
@@ -353,10 +493,15 @@ fn ordinary_readers_reject_zero_fee_joinsplits() {
             header.consensus_branch_id = branch.into();
             let envelope =
                 Envelope::new(header, Vec::new(), effects.clone(), auth.clone()).unwrap();
-            let payment = Payment::parse(envelope).unwrap();
             let mut bytes = Vec::new();
-            payment.envelope().write(&mut bytes).unwrap();
+            envelope.write(&mut bytes).unwrap();
             assert_requires_opt_in(&bytes, branch);
+
+            if branch == BranchId::Nu8 {
+                assert!(matches!(Payment::parse(envelope), Err(Error::Branch)));
+            } else {
+                Payment::parse(envelope).unwrap();
+            }
         }
     }
 }
@@ -381,6 +526,62 @@ fn recovery_registration_does_not_enable_ordinary_decoding() {
             let mut bytes = f.bytes.to_vec();
             bytes[8..12].copy_from_slice(&u32::from(branch).to_le_bytes());
             assert_requires_opt_in(&bytes, branch);
+        }
+    }
+}
+
+#[test]
+fn withdrawal_amounts_and_inputs_are_checked_for_both_pools() {
+    use core::num::NonZeroI64;
+    use zcash_protocol::value::MAX_BALANCE;
+
+    let max = MAX_BALANCE;
+    for fixture in SIGNED.iter().filter(|f| f.source.is_some()) {
+        let (header, deltas, effects, proofs) = Envelope::read(fixture.bytes).unwrap().into_parts();
+        let with_amounts = |amounts: [i64; 3]| {
+            let mut entries = deltas.clone();
+            for (entry, amount) in entries.iter_mut().zip(amounts) {
+                entry.value = NonZeroI64::new(amount).unwrap();
+            }
+            Envelope::new(header, entries, effects.clone(), proofs.clone()).unwrap()
+        };
+        let limit = with_amounts([max, 1 - max, -1]);
+        let bundles = limit.recovery_bundles().unwrap().unwrap();
+        assert_eq!(bundles.withdrawal().unwrap().statement().balance, max);
+        assert_eq!(Transfer::parse(limit).unwrap().source().balance, max);
+        for amounts in [
+            [max + 1, -max, -1],
+            [1, i64::MIN, -2],
+            [1, 1, -2],
+            [1, -2, 1],
+            [1, -1, -2],
+        ] {
+            let bad = with_amounts(amounts);
+            assert!(matches!(bad.recovery_bundles(), Err(Error::Balance)));
+            assert!(matches!(Transfer::parse(bad), Err(Error::Balance)));
+        }
+        let mut duplicate = effects.clone();
+        duplicate[0].data.copy_within(32..64, 64);
+        let bad = Envelope::new(header, deltas, duplicate, proofs).unwrap();
+        assert!(matches!(bad.recovery_bundles(), Err(Error::DuplicateInput)));
+        assert!(matches!(Transfer::parse(bad), Err(Error::DuplicateInput)));
+    }
+}
+
+#[test]
+fn standalone_joinsplits_cannot_deposit_or_use_another_pool_to_pay_fees() {
+    for fixture in SIGNED.iter().filter(|f| f.source.is_none()) {
+        let (header, deltas, effects, proofs) = Envelope::read(fixture.bytes).unwrap().into_parts();
+        let mut foreign = deltas.clone();
+        foreign[0].bundle = BundleId::TRANSPARENT;
+        let mut deposit = deltas;
+        for delta in &mut deposit {
+            delta.value = -delta.value;
+        }
+        for entries in [foreign, deposit] {
+            let bad = Envelope::new(header, entries, effects.clone(), proofs.clone()).unwrap();
+            assert!(matches!(bad.recovery_bundles(), Err(Error::Balance)));
+            assert!(matches!(Payment::parse(bad), Err(Error::Balance)));
         }
     }
 }
