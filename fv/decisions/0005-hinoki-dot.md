@@ -82,12 +82,12 @@ with 2,261,208 slots, 48 grouped blocks and 32,768 packed words. This
 exercises real proof generation and verification for the BLAKE2b portion
 of the circuit with synthetic inputs. It excludes a full Bonsai signature.
 
-| Build | Operation | A mean | B mean | Time saved by A |
-| --- | --- | ---: | ---: | ---: |
-| AVX2 | Prove and encode | 245.27 ms | 245.79 ms | 0.21% |
-| AVX2 | Decode and verify | 20.85 ms | 20.86 ms | 0.08% |
-| PCLMUL-only | Prove and encode | 269.25 ms | 269.44 ms | 0.07% |
-| PCLMUL-only | Decode and verify | 23.96 ms | 23.74 ms | −0.94% |
+| Build | Operation | A mean | B mean | Time saved by A | Approx. 95% interval |
+| --- | --- | ---: | ---: | ---: | ---: |
+| AVX2 | Prove and encode | 245.27 ms | 245.79 ms | 0.21% | −1.45% to 1.64% |
+| AVX2 | Decode and verify | 20.85 ms | 20.86 ms | 0.08% | −1.87% to 2.06% |
+| PCLMUL-only | Prove and encode | 269.25 ms | 269.44 ms | 0.07% | −1.49% to 1.82% |
+| PCLMUL-only | Decode and verify | 23.96 ms | 23.74 ms | −0.94% | −3.40% to 1.11% |
 
 Each process kept its key in memory. After two warm-ups per process we
 alternated A-first and B-first for 32 pairs per build, with one Rayon
@@ -95,7 +95,9 @@ worker pinned to logical CPU 4. Timers excluded setup and waiting between
 requests. Proof randomness stayed enabled and every proof verified.
 Approximate 95% intervals for the difference in means, relative to B,
 included zero in all four comparisons (4,000 paired bootstrap resamples).
-These runs cannot rule out small changes or predict parallel throughput.
+For example, the AVX2 proving data are consistent with A taking 1.45%
+longer or saving 1.64%. These runs cannot rule out small changes or
+predict parallel throughput.
 
 Build the benchmark with `unstable-hinoki,hinoki/experimental-field,hinoki/multicore`.
 Without `multicore`, A and B produced identical `.text` sections for each
@@ -124,3 +126,41 @@ On four elements the saving was less than one nanosecond per invocation.
 At 128 elements and above the median differences were below 1% in either
 direction. Compiler context and cache locality matter, so these percentages
 apply only to the isolated loop.
+
+## Recomputing the tables
+
+Run this from `fv/` with Python 3. The proof table compares means and
+resamples complete A/B pairs. The isolated table compares medians of
+the per-call timings. Rounding happens after computing each percentage.
+
+```python
+import csv
+import random
+from collections import defaultdict
+from statistics import mean, median
+
+groups = defaultdict(list)
+with open("decisions/0005-timings.csv", newline="") as source:
+    for row in csv.DictReader(source):
+        pairs = groups[row["build"], row["workload"], row["unit"]]
+        assert int(row["pair"]) == len(pairs) + 1
+        pairs.append((float(row["A_default"]), float(row["B_noinline"])))
+
+def saving(pairs, statistic):
+    a, b = map(statistic, zip(*pairs))
+    return 100 * (1 - a / b)
+
+rng = random.Random(123)
+for (build, workload, unit), pairs in groups.items():
+    assert len(pairs) == 32
+    proof = unit == "ms"
+    statistic = mean if proof else median
+    a, b = map(statistic, zip(*pairs))
+    digits = 2 if proof else 3
+    print(build, workload, unit, f"{a:.{digits}f}", f"{b:.{digits}f}",
+          f"{saving(pairs, statistic):.2f}%")
+    if proof:
+        samples = sorted(saving(rng.choices(pairs, k=len(pairs)), mean)
+                         for _ in range(4000))
+        print(f"  95% interval {samples[100]:.2f}% to {samples[3899]:.2f}%")
+```
