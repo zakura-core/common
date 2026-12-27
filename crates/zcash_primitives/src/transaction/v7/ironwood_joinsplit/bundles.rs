@@ -103,7 +103,8 @@ pub struct RecoveryBundles<'a> {
 
 impl Envelope {
     /// Borrows the NU9 recovery bundles after checking their structure and balances.
-    /// Returns `None` for envelopes without recovery entries. Callers must still
+    /// Returns `None` for envelopes without recovery entries, and an error for those of
+    /// [bonsai_joinsplit](crate::transaction::v7::bonsai_joinsplit). Callers must still
     /// check network activation, anchors and nullifiers. Verify standalone payments
     /// with `Transaction::verify` and withdrawals with `closed::Transfer::verify`.
     /// Checking only the Ironwood proof cannot authorize a withdrawal.

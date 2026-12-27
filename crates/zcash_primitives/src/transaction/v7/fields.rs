@@ -5,7 +5,12 @@ use core::num::NonZeroI64;
 
 use zcash_protocol::value::ZatBalance;
 
-use super::{coinbase::CoinbaseBundle, envelope::ValuePoolDelta, registry::BundleId};
+use super::{
+    bonsai_joinsplit::{BonsaiJoinSplits, OrchardKeySwitch},
+    coinbase::CoinbaseBundle,
+    envelope::ValuePoolDelta,
+    registry::BundleId,
+};
 
 /// The `mValuePoolDeltas` entries of a v7 transaction other than the Sapling, Orchard
 /// and Ironwood balancing values.
@@ -89,10 +94,19 @@ impl WithdrawalSource {
         deltas.iter().find_map(|delta| Self::from_id(delta.bundle))
     }
 
-    pub(in crate::transaction) fn bundle_ids(source: Option<Self>) -> (BundleId, BundleId) {
+    /// The identifiers of the Sapling and Orchard bundles beside this Ironwood bundle.
+    pub(in crate::transaction) fn bundle_ids(
+        source: Option<Self>,
+        ironwood: BundleId,
+    ) -> (BundleId, BundleId) {
         match source {
             Some(Self::Sapling) => (BundleId::SAPLING_RECOVERY, BundleId::ORCHARD),
             Some(Self::Orchard) => (BundleId::SAPLING, BundleId::ORCHARD_RECOVERY),
+            // A key switch's Orchard spends can be worth nothing, so they may have no delta
+            // to name them. No other Orchard bundle can be beside its JoinSplits.
+            None if ironwood == BundleId::BONSAI_JOINSPLIT => {
+                (BundleId::SAPLING, BundleId::ORCHARD_KEY_SWITCH)
+            }
             None => (BundleId::SAPLING, BundleId::ORCHARD),
         }
     }
@@ -127,7 +141,8 @@ pub(crate) fn value_pool_deltas(
     value_deltas: &ValueDeltas,
     shielded: &ShieldedBalances,
 ) -> Vec<ValuePoolDelta> {
-    let (sapling, orchard) = WithdrawalSource::bundle_ids(shielded.withdrawal);
+    let (sapling, orchard) =
+        WithdrawalSource::bundle_ids(shielded.withdrawal, shielded.ironwood_bundle);
     [
         (BundleId::TRANSPARENT, value_deltas.transparent),
         (BundleId::COINBASE, value_deltas.coinbase),
@@ -164,18 +179,18 @@ pub(in crate::transaction) struct JoinSplitData {
 // Only a standard bundle changes authorization state. Mapping must still
 // call the closure for a vacant slot, but never replace a signed recovery.
 macro_rules! pool_bundle {
-    ($name:ident, $variant:ident, $data:ty) => {
+    ($name:ident, $($variant:ident($data:ty)),+) => {
         #[derive(Clone, Debug)]
         pub(in crate::transaction) enum $name<B> {
             Standard(B),
-            $variant($data),
+            $($variant($data),)+
         }
 
         impl<B> $name<B> {
             pub(in crate::transaction) fn standard(&self) -> Option<&B> {
                 match self {
                     Self::Standard(bundle) => Some(bundle),
-                    Self::$variant(_) => None,
+                    $(Self::$variant(_) => None,)+
                 }
             }
 
@@ -183,7 +198,7 @@ macro_rules! pool_bundle {
             pub(in crate::transaction) fn into_standard(self) -> Option<B> {
                 match self {
                     Self::Standard(bundle) => Some(bundle),
-                    Self::$variant(_) => None,
+                    $(Self::$variant(_) => None,)+
                 }
             }
 
@@ -202,7 +217,7 @@ macro_rules! pool_bundle {
                 f: impl FnOnce(Option<B>) -> Result<Option<C>, E>,
             ) -> Result<Option<$name<C>>, E> {
                 match slot {
-                    Some(Self::$variant(data)) => Ok(Some($name::$variant(data))),
+                    $(Some(Self::$variant(data)) => Ok(Some($name::$variant(data))),)+
                     Some(Self::Standard(b)) => f(Some(b)).map(|b| b.map($name::Standard)),
                     None => f(None).map(|b| b.map($name::Standard)),
                 }
@@ -211,6 +226,14 @@ macro_rules! pool_bundle {
     };
 }
 
-pool_bundle!(SaplingBundle, Withdrawal, WithdrawalData);
-pool_bundle!(OrchardBundle, Withdrawal, WithdrawalData);
-pool_bundle!(IronwoodBundle, JoinSplit, JoinSplitData);
+pool_bundle!(SaplingBundle, Withdrawal(WithdrawalData));
+pool_bundle!(
+    OrchardBundle,
+    Withdrawal(WithdrawalData),
+    KeySwitch(OrchardKeySwitch)
+);
+pool_bundle!(
+    IronwoodBundle,
+    JoinSplit(JoinSplitData),
+    Bonsai(BonsaiJoinSplits)
+);

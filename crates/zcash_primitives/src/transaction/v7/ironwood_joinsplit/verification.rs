@@ -5,8 +5,10 @@ use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use alloc::vec::Vec;
 use orchard::{
     circuit::{
-        RecoveryAnchor,
-        ironwood_joinsplit::{SpendingKeyJoinSplitKey, SpendingKeyJoinSplitStatement},
+        KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, RecoveryAnchor,
+        ironwood_joinsplit::{
+            BonsaiJoinSplitVerifier, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitStatement,
+        },
     },
     note::{ExtractedNoteCommitment, Nullifier},
 };
@@ -41,13 +43,35 @@ pub enum RecoveryVerifier<'a> {
     Five(&'a SpendingKeyJoinSplitKey<5>),
     /// A withdrawal from one closed pool into Ironwood.
     Withdrawal(Verifier<'a>, &'a SpendingKeyJoinSplitKey<2>),
+    /// A payment that a Bonsai key signed. It needs the key of each size that its JoinSplits
+    /// have, and fails without it.
+    BonsaiPayment {
+        /// For JoinSplits with two inputs.
+        two: Option<&'a BonsaiJoinSplitVerifier<2>>,
+        /// For JoinSplits with five inputs.
+        five: Option<&'a BonsaiJoinSplitVerifier<5>>,
+    },
+    /// A key switch, whose proofs hold only together.
+    KeySwitch {
+        /// For the proof that whoever holds the spending key approved the transaction.
+        authorization: &'a KeySwitchAuthKey,
+        /// For the proof of each JoinSplit.
+        validity: &'a KeySwitchValidityKey,
+        /// For the proof of each Orchard spend.
+        orchard: &'a KeySwitchOrchardKey,
+    },
 }
 
 impl crate::transaction::Transaction {
     /// Verify the complete recovery proof set against this transaction's
     /// effects. Returns false for an ordinary transaction or mismatched keys.
-    /// The caller must separately check Regtest activation and chain state.
+    /// The caller must separately check Regtest activation and chain state: that each anchor
+    /// is a root of its pool's recovery tree, the final one for a closed pool, and that no
+    /// nullifier is spent.
     pub fn verify_recovery(&self, keys: RecoveryVerifier<'_>) -> bool {
+        if let Some(joinsplits) = self.bonsai_joinsplits() {
+            return joinsplits.verify(self.orchard_key_switch(), self.txid(), keys);
+        }
         self.recovery_bundles()
             .is_some_and(|bundles| bundles.verify(self.txid(), keys))
     }

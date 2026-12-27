@@ -1,22 +1,28 @@
-//! Verify the proofs from only the decoded transaction and the verifying keys.
+//! Verify the proofs from only the transaction and the verifying keys.
 use alloc::vec::Vec;
 
-use orchard::{
-    Proof,
-    circuit::{
-        KeyCommitment, KeySwitchAuthKey, KeySwitchAuthProof, KeySwitchOrchardInstance,
-        KeySwitchOrchardKey, KeySwitchValidityKey, RecoveryAnchor,
-        ironwood_joinsplit::{BonsaiJoinSplitVerifier, JoinSplitInstance},
-    },
+use orchard::circuit::{
+    KeyCommitment, KeySwitchAuthKey, KeySwitchOrchardInstance, KeySwitchOrchardKey,
+    KeySwitchValidityKey, RecoveryAnchor,
+    ironwood_joinsplit::{BonsaiJoinSplitVerifier, JoinSplitInstance},
+};
+use zcash_protocol::TxId;
+
+use super::{BonsaiJoinSplits, Effects, JoinSplit, OrchardKeySwitch};
+use crate::transaction::{
+    sighash_v7::joinsplit_digest,
+    v7::{BundleId, ironwood_joinsplit::RecoveryVerifier},
 };
 
-use super::{BONSAI_JOINSPLIT, Effects, JoinSplit, Kind, Transaction};
-use crate::transaction::sighash_v7::joinsplit_digest;
+/// The digest that every proof and signature of the transaction covers.
+fn sighash(txid: TxId) -> [u8; 32] {
+    joinsplit_digest(BundleId::BONSAI_JOINSPLIT, txid)
+}
 
 impl Effects {
     /// The digest that every proof and signature of the transaction covers.
     pub fn sighash(&self) -> [u8; 32] {
-        joinsplit_digest(BONSAI_JOINSPLIT, self.txid())
+        sighash(self.txid())
     }
 }
 
@@ -38,82 +44,98 @@ impl JoinSplit {
     }
 }
 
-impl Transaction {
-    /// Whether this is a payment whose proofs all hold. It asks only for the verifying keys
-    /// of the sizes that it has.
-    ///
-    /// The caller must check that the anchor is a root of the Ironwood recovery tree, and
-    /// that no nullifier is spent. A proof with only unused inputs does not show that its
-    /// anchor belongs to the chain.
-    pub fn verify_payment<'a>(
+impl BonsaiJoinSplits {
+    /// Whether every proof of the transaction holds, with keys for what it does. `orchard` is
+    /// its Orchard bundle, which these proofs authorize.
+    pub(in crate::transaction::v7) fn verify(
         &self,
-        two: impl Fn() -> &'a BonsaiJoinSplitVerifier<2>,
-        five: impl Fn() -> &'a BonsaiJoinSplitVerifier<5>,
+        orchard: Option<&OrchardKeySwitch>,
+        txid: TxId,
+        keys: RecoveryVerifier<'_>,
     ) -> bool {
-        let sighash = self.effects.sighash();
-        let anchor = self.authorization.anchor;
-        matches!(self.effects.kind, Kind::Payment)
-            && (self.effects.joinsplits.iter())
-                .zip(&self.authorization.proofs)
-                .all(|(joinsplit, proof)| {
-                    let proof = Proof::new(proof.clone());
-                    if let Some(instance) = joinsplit.instance(anchor, sighash) {
-                        two().verify(&instance, &proof)
-                    } else if let Some(instance) = joinsplit.instance(anchor, sighash) {
-                        five().verify(&instance, &proof)
-                    } else {
-                        false
-                    }
-                })
+        let sighash = sighash(txid);
+        match (&self.commitment, &self.authorization, keys) {
+            (None, None, RecoveryVerifier::BonsaiPayment { two, five }) => {
+                orchard.is_none() && self.verify_payment(sighash, two, five)
+            }
+            (
+                Some(commitment),
+                Some(authorization),
+                RecoveryVerifier::KeySwitch {
+                    authorization: authorization_key,
+                    validity,
+                    orchard: orchard_key,
+                },
+            ) => self.verify_key_switch(
+                orchard,
+                &KeyCommitment::from_bytes(*commitment),
+                authorization,
+                sighash,
+                (authorization_key, validity, orchard_key),
+            ),
+            _ => false,
+        }
     }
 
-    /// Whether this is a key switch whose proofs all hold, for one commitment to its keys.
-    ///
-    /// The caller must check what [`Self::verify_payment`] asks for, that the Orchard anchor
-    /// is the final root of that pool's recovery tree, and that no Orchard nullifier is spent.
-    pub fn verify_key_switch(
+    /// Whether the proofs of a payment hold.
+    fn verify_payment(
         &self,
-        authorization_key: &KeySwitchAuthKey,
-        validity_key: &KeySwitchValidityKey,
-        orchard_key: &KeySwitchOrchardKey,
+        sighash: [u8; 32],
+        two: Option<&BonsaiJoinSplitVerifier<2>>,
+        five: Option<&BonsaiJoinSplitVerifier<5>>,
     ) -> bool {
-        let Kind::KeySwitch { commitment, .. } = &self.effects.kind else {
-            return false;
-        };
-        let Some(key_switch) = &self.authorization.key_switch else {
-            return false;
-        };
-        let sighash = self.effects.sighash();
-        let joinsplits: Option<Vec<_>> = (self.effects.joinsplits.iter())
-            .map(|joinsplit| joinsplit.instance(self.authorization.anchor, sighash))
+        (self.joinsplits.iter())
+            .zip(&self.proofs)
+            .all(|(joinsplit, proof)| {
+                if let Some(instance) = joinsplit.instance(self.anchor, sighash) {
+                    two.is_some_and(|key| key.verify(&instance, proof))
+                } else if let Some(instance) = joinsplit.instance(self.anchor, sighash) {
+                    five.is_some_and(|key| key.verify(&instance, proof))
+                } else {
+                    false
+                }
+            })
+    }
+
+    /// Whether the proofs of a key switch hold, for one commitment to its keys.
+    fn verify_key_switch(
+        &self,
+        orchard: Option<&OrchardKeySwitch>,
+        commitment: &KeyCommitment,
+        authorization: &[u8],
+        sighash: [u8; 32],
+        (authorization_key, validity_key, orchard_key): (
+            &KeySwitchAuthKey,
+            &KeySwitchValidityKey,
+            &KeySwitchOrchardKey,
+        ),
+    ) -> bool {
+        let joinsplits: Option<Vec<_>> = (self.joinsplits.iter())
+            .map(|joinsplit| joinsplit.instance(self.anchor, sighash))
             .collect();
         let Some(joinsplits) = joinsplits else {
             return false;
         };
-        let proofs =
-            |proofs: &[Vec<u8>]| -> Vec<_> { proofs.iter().cloned().map(Proof::new).collect() };
-        let joinsplit_proofs = proofs(&self.authorization.proofs);
-        let (orchard, orchard_proofs) = match &key_switch.orchard {
-            None => (Vec::new(), Vec::new()),
-            Some((anchor, orchard_proofs)) => {
-                let instances = self.effects.orchard().iter().map(|spend| {
+        let spends: Vec<_> = (orchard.into_iter())
+            .flat_map(|bundle| {
+                (bundle.spends.iter()).map(|spend| {
                     KeySwitchOrchardInstance::from_parts(
-                        RecoveryAnchor::from_bytes(*anchor),
+                        RecoveryAnchor::from_bytes(bundle.anchor),
                         spend.nullifiers,
                         sighash,
                         zcash_protocol::value::ZatBalance::from(spend.value_balance).into(),
                     )
-                });
-                (instances.collect(), proofs(orchard_proofs))
-            }
-        };
+                })
+            })
+            .collect();
+        let spend_proofs = orchard.map_or(&[][..], |bundle| &bundle.proofs);
         validity_key.verify(
             authorization_key,
             orchard_key,
-            &KeyCommitment::from_bytes(*commitment),
-            &KeySwitchAuthProof::from_bytes(key_switch.proof.clone()),
-            &joinsplits.iter().zip(&joinsplit_proofs).collect::<Vec<_>>(),
-            &orchard.iter().zip(&orchard_proofs).collect::<Vec<_>>(),
+            commitment,
+            authorization,
+            &joinsplits.iter().zip(&self.proofs).collect::<Vec<_>>(),
+            &spends.iter().zip(spend_proofs).collect::<Vec<_>>(),
         )
     }
 }

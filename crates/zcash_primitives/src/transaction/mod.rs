@@ -640,14 +640,16 @@ impl<A: Authorization> TransactionData<A> {
             .and_then(v7::SaplingBundle::standard)
     }
 
-    /// Ordinary Orchard only. Use [Self::recovery_bundles] for withdrawals.
+    /// Ordinary Orchard only. Use [Self::recovery_bundles] for withdrawals and
+    /// [Self::orchard_key_switch] for key switches.
     pub fn orchard_bundle(&self) -> Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>> {
         self.orchard_bundle
             .as_ref()
             .and_then(v7::OrchardBundle::standard)
     }
 
-    /// Standard Ironwood. Use [Self::recovery_bundles] for JoinSplits.
+    /// Standard Ironwood. Use [Self::recovery_bundles] or [Self::bonsai_joinsplits] for
+    /// JoinSplits.
     pub fn ironwood_bundle(&self) -> Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>> {
         self.ironwood_bundle
             .as_ref()
@@ -655,14 +657,19 @@ impl<A: Authorization> TransactionData<A> {
     }
 
     pub(crate) fn has_joinsplit(&self) -> bool {
-        matches!(self.ironwood_bundle, Some(v7::IronwoodBundle::JoinSplit(_)))
+        matches!(
+            self.ironwood_bundle,
+            Some(v7::IronwoodBundle::JoinSplit(_) | v7::IronwoodBundle::Bonsai(_))
+        )
     }
 
-    /// Inline payloads in JoinSplit pair order, including padding. Standard actions have none.
+    /// Inline payloads in output order, including padding. Standard actions have none.
     pub fn ironwood_opaque_payloads(&self) -> impl Iterator<Item = &[u8]> {
+        let bonsai = self.bonsai_joinsplits().into_iter();
         self.recovery_bundles()
             .into_iter()
             .flat_map(|r| r.joinsplit().opaque_payloads())
+            .chain(bonsai.flat_map(|b| b.payloads()).map(|p| p.as_bytes()))
     }
 
     fn has_action_payloads(&self) -> bool {
@@ -750,6 +757,7 @@ impl<A: Authorization> TransactionData<A> {
     fn ironwood_id(&self) -> Option<v7::BundleId> {
         self.ironwood_bundle.as_ref().map(|bundle| match bundle {
             v7::IronwoodBundle::JoinSplit(_) => v7::BundleId::IRONWOOD_JOINSPLIT,
+            v7::IronwoodBundle::Bonsai(_) => v7::BundleId::BONSAI_JOINSPLIT,
             v7::IronwoodBundle::Standard(_) => v7::BundleId::IRONWOOD,
         })
     }
@@ -845,6 +853,14 @@ impl<A: Authorization> TransactionData<A> {
             (
                 self.sapling_bundle()
                     .map_or(sapling, |b| digester.digest_sapling(self.version, Some(b))),
+                self.orchard_bundle()
+                    .map_or(orchard, |b| digester.digest_orchard(self.version, Some(b))),
+                ironwood,
+            )
+        } else if let Some(joinsplits) = self.bonsai_joinsplits() {
+            let (orchard, ironwood) = digester.digest_bonsai(self.orchard_key_switch(), joinsplits);
+            (
+                digester.digest_sapling(self.version, self.sapling_bundle()),
                 self.orchard_bundle()
                     .map_or(orchard, |b| digester.digest_orchard(self.version, Some(b))),
                 ironwood,
@@ -1052,6 +1068,7 @@ impl<A: Authorization> TransactionData<A> {
         match &self.orchard_bundle {
             Some(v7::OrchardBundle::Standard(bundle)) => *bundle.value_balance(),
             Some(v7::OrchardBundle::Withdrawal(data)) => data.balance,
+            Some(v7::OrchardBundle::KeySwitch(bundle)) => bundle.balance,
             None => ZatBalance::zero(),
         }
     }
@@ -1060,6 +1077,7 @@ impl<A: Authorization> TransactionData<A> {
         match &self.ironwood_bundle {
             Some(v7::IronwoodBundle::Standard(bundle)) => *bundle.value_balance(),
             Some(v7::IronwoodBundle::JoinSplit(data)) => data.balance,
+            Some(v7::IronwoodBundle::Bonsai(bundle)) => bundle.balance,
             None => ZatBalance::zero(),
         }
     }
@@ -1653,6 +1671,16 @@ pub trait TransactionDigest<A: Authorization> {
         Self::OrchardDigest,
         Self::IronwoodDigest,
     );
+
+    /// Digests the bundles of a key switch or a Bonsai payment in Orchard, Ironwood order.
+    /// Use their `effects_digest` for the transaction ID, and their `auth_digest` for the
+    /// authorization commitment. As for [`Self::digest_recovery`], an ordinary Orchard
+    /// bundle in mapped data supplies its own digest.
+    fn digest_bonsai(
+        &self,
+        orchard: Option<&v7::bonsai_joinsplit::OrchardKeySwitch>,
+        joinsplits: &v7::bonsai_joinsplit::BonsaiJoinSplits,
+    ) -> (Self::OrchardDigest, Self::IronwoodDigest);
 
     /// Computes the digest of the parts only version 7 transactions have: the value pool
     /// delta map in encoding order, the coinbase bundle, the lock time the transparent

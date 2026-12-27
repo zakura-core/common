@@ -11,6 +11,9 @@
 //! flags that the bundle version of the branch would not permit, and it checks no
 //! bundle-local rule that relates bundles to each other.
 //!
+//! Key switches and Bonsai payments (variant 4) use the decoders and digest functions of
+//! the typed bundles too, so they need every proof that their effects call for.
+//!
 //! For recovery (variant 1), the transaction ID hashes raw effects after checking
 //! their lengths and JoinSplit pair counts. The authorization digest checks only
 //! paired effects and hashes each supplied proof, which must be nonempty.
@@ -27,6 +30,7 @@ use blake2b_simd::Hash as Blake2bHash;
 use orchard::ValuePool;
 
 use super::{
+    bonsai_joinsplit::{BonsaiJoinSplits, OrchardKeySwitch},
     coinbase,
     envelope::{BundleData, MapKind},
     ironwood_joinsplit,
@@ -69,6 +73,12 @@ pub(super) fn effects_digest(effect: &BundleData) -> Option<Result<[u8; 32], Inv
         BundleId::IRONWOOD => {
             orchard_effects(effect).map(|e| e.effects_digest(ValuePool::Ironwood))
         }
+        BundleId::ORCHARD_KEY_SWITCH => decode(effect, MapKind::EffectBundles, |r| {
+            OrchardKeySwitch::read_effects(r).map(|effects| effects.effects_digest())
+        }),
+        BundleId::BONSAI_JOINSPLIT => decode(effect, MapKind::EffectBundles, |r| {
+            BonsaiJoinSplits::read_effects(r).map(|effects| effects.effects_digest())
+        }),
         id if id.is_recovery() => recovery_digest(effect, MapKind::EffectBundles),
         _ => return None,
     };
@@ -104,6 +114,24 @@ pub(super) fn auth_digest(
         }),
         BundleId::ORCHARD => orchard_auth_digest(effect, auth, ValuePool::Orchard),
         BundleId::IRONWOOD => orchard_auth_digest(effect, auth, ValuePool::Ironwood),
+        BundleId::ORCHARD_KEY_SWITCH => decode(
+            effect,
+            MapKind::EffectBundles,
+            OrchardKeySwitch::read_effects,
+        )
+        .and_then(|mut bundle| {
+            decode(auth, MapKind::AuthBundles, |r| bundle.read_auth(r))
+                .map(|()| bundle.auth_digest())
+        }),
+        BundleId::BONSAI_JOINSPLIT => decode(
+            effect,
+            MapKind::EffectBundles,
+            BonsaiJoinSplits::read_effects,
+        )
+        .and_then(|mut bundle| {
+            decode(auth, MapKind::AuthBundles, |r| bundle.read_auth(r))
+                .map(|()| bundle.auth_digest())
+        }),
         id if id.is_recovery() && !ironwood_joinsplit::valid_effect_length(effect) => {
             Err(InvalidPayload {
                 map: MapKind::EffectBundles,
@@ -188,7 +216,7 @@ mod tests {
     #[test]
     fn decoders_match_the_registry() {
         for bundle_type in 0..=255 {
-            for variant in 0..=3 {
+            for variant in 0..=4 {
                 let bundle =
                     BundleId::new(BundleType::new(bundle_type), BundleVariant::new(variant));
                 let empty = BundleData {

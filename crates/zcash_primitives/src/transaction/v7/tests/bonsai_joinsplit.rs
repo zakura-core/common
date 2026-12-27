@@ -1,25 +1,32 @@
 use alloc::{vec, vec::Vec};
 
 use orchard::{
+    Proof,
     bundle::opaque_payloads::OpaquePayload,
     note::{ExtractedNoteCommitment, Nullifier},
     note_encryption::JoinSplitOutput,
 };
 use zcash_note_encryption::EphemeralKeyBytes;
-use zcash_protocol::value::{ZatBalance, Zatoshis};
+use zcash_protocol::{
+    consensus::BranchId,
+    value::{ZatBalance, Zatoshis},
+};
 
 use super::super::{
-    BundleData, BundleId, Envelope, EnvelopeError, Header, ValuePoolDelta,
+    BundleData, BundleId, Envelope, Header, ValuePoolDelta,
     bonsai_joinsplit::{
-        Authorization, BONSAI_JOINSPLIT, Effects, Error, JoinSplit, KeySwitchAuthorization, Kind,
-        ORCHARD_KEY_SWITCH, OrchardSpend, Transaction, minimum_fee,
+        Authorization, Effects, Error, JoinSplit, KeySwitchAuthorization, Kind, OrchardSpend,
+        minimum_fee, read,
     },
 };
+use crate::transaction::Transaction;
 
-const HEADER: Header = Header {
-    consensus_branch_id: 0x11223344,
-    expiry_height: 123,
-};
+fn header() -> Header {
+    Header {
+        consensus_branch_id: BranchId::Nu9.into(),
+        expiry_height: 123,
+    }
+}
 
 fn nullifier(byte: u8) -> Nullifier {
     Nullifier::from_bytes(&[byte; 32]).unwrap()
@@ -52,7 +59,11 @@ fn payloads(count: u8) -> Vec<OpaquePayload> {
 fn effects(kind: Kind, joinsplits: Vec<JoinSplit>) -> Result<Effects, Error> {
     let outputs = joinsplits.iter().map(|js| js.outputs.len() as u8).sum();
     let fee = Zatoshis::const_from_u64(800);
-    Effects::new(HEADER, fee, kind, joinsplits, payloads(outputs))
+    Effects::new(header(), fee, kind, joinsplits, payloads(outputs))
+}
+
+fn proof(bytes: &[u8]) -> Proof {
+    Proof::new(bytes.to_vec())
 }
 
 fn payment() -> Transaction {
@@ -60,45 +71,101 @@ fn payment() -> Transaction {
         .unwrap()
         .authorize(Authorization {
             anchor: [7; 32],
-            proofs: vec![vec![1, 2, 3]],
+            proofs: vec![proof(&[1, 2, 3])],
             key_switch: None,
         })
         .unwrap()
 }
 
-fn orchard_spend() -> OrchardSpend {
+fn orchard_spend(value: u64) -> OrchardSpend {
     OrchardSpend {
         nullifiers: core::array::from_fn(|i| nullifier(5 + i as u8)),
-        value_balance: Zatoshis::const_from_u64(5000),
+        value_balance: Zatoshis::const_from_u64(value),
     }
 }
 
-/// Two JoinSplits that take value from one Orchard spend.
-fn key_switch() -> Transaction {
+/// Two JoinSplits beside one Orchard spend of `value`.
+fn key_switch(value: u32) -> (Effects, Authorization) {
     let kind = Kind::KeySwitch {
         commitment: [9; 64],
-        orchard: vec![orchard_spend()],
+        orchard: vec![orchard_spend(value.into())],
     };
-    let joinsplits = vec![joinsplit(1, 10, 2, -4000), joinsplit(11, 10, 2, -200)];
-    effects(kind, joinsplits)
-        .unwrap()
-        .authorize(Authorization {
-            anchor: [7; 32],
-            proofs: vec![vec![1, 2, 3], vec![4]],
-            key_switch: Some(KeySwitchAuthorization {
-                proof: vec![5, 6],
-                orchard: Some(([8; 32], vec![vec![7, 8]])),
-            }),
-        })
-        .unwrap()
+    let joinsplits = vec![
+        joinsplit(1, 10, 2, -4000),
+        joinsplit(11, 10, 2, 4800 - i64::from(value)),
+    ];
+    let authorization = Authorization {
+        anchor: [7; 32],
+        proofs: vec![proof(&[1, 2, 3]), proof(&[4])],
+        key_switch: Some(KeySwitchAuthorization {
+            proof: vec![5, 6],
+            orchard: Some(([8; 32], vec![proof(&[7, 8])])),
+        }),
+    };
+    (effects(kind, joinsplits).unwrap(), authorization)
+}
+
+/// Two JoinSplits that take value from one Orchard spend.
+fn signed_key_switch() -> Transaction {
+    let (effects, authorization) = key_switch(5000);
+    effects.authorize(authorization).unwrap()
+}
+
+fn encode(tx: &Transaction) -> Vec<u8> {
+    let mut bytes = vec![];
+    tx.write(&mut bytes).unwrap();
+    bytes
+}
+
+/// `tx` as a node reads it, which must be the same transaction. Only the reader that opts in
+/// to recovery reads it, and only on NU9.
+fn sent(tx: &Transaction) -> Transaction {
+    let mut bytes = encode(tx);
+    let envelope = Envelope::read(&bytes[..]).unwrap();
+    assert_eq!(envelope.txid(|_| None).unwrap(), tx.txid());
+    let auth_digest = envelope.auth_digest(|_| None).unwrap();
+    assert_eq!(auth_digest, tx.auth_commitment());
+    let read = Transaction::from_v7_envelope_with_recovery(envelope).unwrap();
+    assert_eq!(read.txid(), tx.txid());
+    assert_eq!(read.auth_commitment(), auth_digest);
+    assert_eq!(encode(&read), bytes);
+    read.check_v7_transaction_rules().unwrap();
+
+    for branch in [BranchId::Nu9, BranchId::Nu8] {
+        bytes[8..12].copy_from_slice(&u32::from(branch).to_le_bytes());
+        let error = Transaction::read(&bytes[..], branch).unwrap_err();
+        assert_eq!(
+            alloc::format!("{error}"),
+            "recovery requires explicit opt-in"
+        );
+    }
+    let other = Envelope::read(&bytes[..]).unwrap();
+    assert!(Transaction::from_v7_envelope_with_recovery(other).is_err());
+    read
+}
+
+type Parts = (
+    Header,
+    Vec<ValuePoolDelta>,
+    Vec<BundleData>,
+    Vec<BundleData>,
+);
+type Edit = fn(&mut Parts);
+
+/// The envelope of `tx` after a change that the envelope's own rules still allow.
+fn edited(tx: &Transaction, edit: Edit) -> Envelope {
+    let mut parts = Envelope::read(&encode(tx)[..]).unwrap().into_parts();
+    edit(&mut parts);
+    let (header, deltas, effects, auth) = parts;
+    Envelope::new(header, deltas, effects, auth).unwrap()
 }
 
 fn hash(bytes: &[u8]) -> blake2b_simd::Hash {
     blake2b_simd::Params::new().hash_length(32).hash(bytes)
 }
 
-// Encoded and hashed separately with Python's struct and hashlib.blake2b. The proof bytes
-// exercise framing only.
+// Encoded and hashed separately with Python's struct and hashlib.blake2b, for a branch that
+// only the envelope takes. The proof bytes exercise framing only.
 #[test]
 fn independent_vectors() {
     for (tx, bytes, txid, auth_digest, sighash) in [
@@ -110,26 +177,52 @@ fn independent_vectors() {
             "4e545acd23d91ac30e1bf5a7720e680396f9df93965efbc24945565764f60cac",
         ),
         (
-            key_switch(),
+            signed_key_switch(),
             "04afcb1d2c803ec10f4a181eef6ad1f0dedbee2f31d4e238ad3ef12b597dbcb9",
             "6e48031e2d49aaf4a0a5c5fdac041165c3ef9ca5941167665c9172e515b32980",
             "a0bab64b414e09320252e295a11680f62daab7187878cd9205a9d3d1222e948f",
             "9558191a6ce566620f32e15d965c73280ea3be7bc71fadced0ca1a47db3e3629",
         ),
     ] {
-        let mut encoded = vec![];
-        tx.envelope().write(&mut encoded).unwrap();
+        let mut encoded = encode(&tx);
+        encoded[8..12].copy_from_slice(&0x11223344u32.to_le_bytes());
         assert_eq!(hash(&encoded).to_hex().as_str(), bytes);
-        assert_eq!(hex::encode(tx.effects().txid().as_ref()), txid);
-        assert_eq!(hex::encode(tx.auth_digest()), auth_digest);
+        let envelope = Envelope::read(&encoded[..]).unwrap();
+        let id = envelope.txid(|_| None).unwrap();
+        assert_eq!(hex::encode(id.as_ref()), txid);
+        let auth = envelope.auth_digest(|_| None).unwrap();
+        assert_eq!(hex::encode(auth.as_bytes()), auth_digest);
         #[cfg(feature = "recovery-verification")]
-        assert_eq!(hex::encode(tx.effects().sighash()), sighash);
+        assert_eq!(
+            hex::encode(crate::transaction::sighash_v7::joinsplit_digest(
+                BundleId::BONSAI_JOINSPLIT,
+                id
+            )),
+            sighash
+        );
         let _ = sighash;
-        let read = Envelope::read(&encoded[..]).unwrap();
-        assert_eq!(Transaction::parse(&read).unwrap(), tx);
     }
-    for bundle in [BONSAI_JOINSPLIT, ORCHARD_KEY_SWITCH] {
-        assert!(bundle.registration().is_none());
+}
+
+#[test]
+fn typed_round_trips() {
+    let payment = sent(&payment());
+    let joinsplits = payment.bonsai_joinsplits().unwrap();
+    assert!(joinsplits.commitment().is_none() && payment.orchard_key_switch().is_none());
+    assert_eq!(joinsplits.joinsplits(), [joinsplit(1, 2, 2, 800)]);
+    let inline = payment.ironwood_opaque_payloads();
+    assert!(inline.eq(payloads(2).iter().map(|payload| payload.as_bytes())));
+
+    // Orchard spends that are worth nothing have no value pool delta, but keep their bundle.
+    for (value, deltas) in [(5000, 3), (0, 2)] {
+        let (effects, authorization) = key_switch(value);
+        let id = effects.txid();
+        let tx = sent(&effects.authorize(authorization).unwrap());
+        assert_eq!(tx.txid(), id);
+        assert_eq!(tx.value_pool_deltas().unwrap().len(), deltas);
+        assert_eq!(tx.bonsai_joinsplits().unwrap().commitment(), Some(&[9; 64]));
+        let spends = tx.orchard_key_switch().unwrap().spends();
+        assert_eq!(spends, [orchard_spend(value.into())]);
     }
 }
 
@@ -167,59 +260,48 @@ fn malformed_effects() {
     let repeated = vec![joinsplit(1, 2, 2, 400), joinsplit(2, 2, 2, 400)];
     let error = effects(Kind::Payment, repeated);
     assert!(matches!(error, Err(Error::DuplicateNullifier)));
-    let spends = vec![orchard_spend(), orchard_spend()];
+    let spends = vec![orchard_spend(5000), orchard_spend(5000)];
     let error = effects(key_switch(spends), vec![joinsplit(1, 10, 2, -9200)]);
     assert!(matches!(error, Err(Error::DuplicateNullifier)));
 
     let error = effects(Kind::Payment, vec![joinsplit(1, 2, 2, 801)]);
     assert!(matches!(error, Err(Error::Balance)));
 
-    let header = Header {
-        consensus_branch_id: 0,
-        ..HEADER
+    let other = Header {
+        consensus_branch_id: BranchId::Nu8.into(),
+        ..header()
     };
     let fee = Zatoshis::const_from_u64(800);
     let joinsplits = vec![joinsplit(1, 2, 2, 800)];
-    let error = Effects::new(header, fee, Kind::Payment, joinsplits, payloads(2));
-    assert!(matches!(
-        error,
-        Err(Error::Envelope(EnvelopeError::ZeroConsensusBranchId))
-    ));
+    let error = Effects::new(other, fee, Kind::Payment, joinsplits, payloads(2));
+    assert!(matches!(error, Err(Error::Branch)));
 }
 
 #[test]
 fn malformed_proofs() {
-    let tx = key_switch();
     let rejects = |edit: fn(&mut Authorization)| {
-        let mut changed = tx.authorization().clone();
+        let (effects, mut changed) = key_switch(5000);
         edit(&mut changed);
-        matches!(tx.effects().clone().authorize(changed), Err(Error::Proofs))
+        matches!(effects.authorize(changed), Err(Error::Proofs))
     };
     assert!(rejects(|auth| auth.proofs.truncate(1)));
-    assert!(rejects(|auth| auth.proofs[1].clear()));
+    assert!(rejects(|auth| auth.proofs[1] = proof(&[])));
     assert!(rejects(|auth| auth.key_switch = None));
     assert!(rejects(
         |auth| auth.key_switch.as_mut().unwrap().orchard = None
     ));
 }
 
-/// Changes to an envelope that its own rules still allow.
 #[test]
 fn malformed_envelopes() {
-    type Parts = (
-        Header,
-        Vec<ValuePoolDelta>,
-        Vec<BundleData>,
-        Vec<BundleData>,
-    );
-    type Edit = fn(&mut Parts);
     let parse = |tx: Transaction, edit: Edit| {
-        let mut parts = tx.envelope().into_parts();
-        edit(&mut parts);
-        let (header, deltas, effects, auth) = parts;
-        Transaction::parse(&Envelope::new(header, deltas, effects, auth).unwrap())
+        let envelope = edited(&tx, edit);
+        let parsed = read(&envelope);
+        let typed = Transaction::from_v7_envelope_with_recovery(envelope);
+        assert_eq!(typed.is_ok(), parsed.is_ok());
+        parsed
     };
-    assert!(parse(key_switch(), |_| ()).is_ok());
+    assert!(parse(signed_key_switch(), |_| ()).is_ok());
     // Trailing bytes, in each payload.
     for edit in [
         (|(_, _, effects, _)| effects[0].data.push(0)) as Edit,
@@ -227,24 +309,49 @@ fn malformed_envelopes() {
         |(_, _, _, auth)| auth[0].data.push(0),
         |(_, _, _, auth)| auth[1].data.push(0),
     ] {
-        assert!(matches!(parse(key_switch(), edit), Err(Error::Encoding(_))));
+        let error = parse(signed_key_switch(), edit);
+        assert!(matches!(error, Err(Error::Encoding(_))));
     }
     // A payment can't spend Orchard notes.
     let edit: Edit = |(_, _, effects, _)| {
         let tag = 1 + 2 * (2 + 10 * 32 + 8 + 2 * 724);
         assert_eq!(core::mem::replace(&mut effects[1].data[tag], 1), 3);
     };
-    assert!(matches!(parse(key_switch(), edit), Err(Error::Bundles)));
-    // Another bundle can't take the place of ours.
+    assert!(parse(signed_key_switch(), edit).is_err());
+    // Another bundle can't take the place of ours, and the Orchard one can't be alone.
     let edit: Edit = |(_, deltas, effects, auth)| {
         deltas[0].bundle = BundleId::IRONWOOD;
         effects[0].bundle = BundleId::IRONWOOD;
         auth[0].bundle = BundleId::IRONWOOD;
     };
     assert!(matches!(parse(payment(), edit), Err(Error::Bundles)));
+    let edit: Edit = |(_, _, effects, auth)| {
+        effects.pop();
+        auth.pop();
+    };
+    let error = parse(signed_key_switch(), edit);
+    assert!(matches!(error, Err(Error::Bundles)));
     // The deltas must be those of the bundles.
     let edit: Edit = |(_, deltas, ..)| deltas.clear();
     assert!(matches!(parse(payment(), edit), Err(Error::Balance)));
+}
+
+/// The envelope's digests come from bytes that nothing has checked yet.
+#[test]
+fn malformed_effects_have_no_digest() {
+    for edit in [
+        // No JoinSplits and no payloads.
+        (|(_, _, effects, _)| effects[0].data = vec![0, 1]) as Edit,
+        // One payload too few.
+        |(_, _, effects, _)| {
+            let length = effects[0].data.len() - 1600;
+            effects[0].data.truncate(length);
+        },
+    ] {
+        let envelope = edited(&payment(), edit);
+        assert!(envelope.txid(|_| None).is_err());
+        assert!(envelope.auth_digest(|_| None).is_err());
+    }
 }
 
 /// Real proofs of both kinds, checked from the encoded transactions alone.
@@ -252,12 +359,14 @@ fn malformed_envelopes() {
 mod proofs {
     use bonsai_reference::{KeyMode, SigningKey};
     use orchard::{
-        Address, Note, Proof,
+        Address, Note,
         circuit::{
             KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchOrchardKey,
             KeySwitchOrchardWitness, KeySwitchValidityKey, LegacyLeaf, OrchardRecoveryTree,
             RecoveryTree,
-            ironwood_joinsplit::{BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitWitness},
+            ironwood_joinsplit::{
+                BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitWitness, SpendingKeyJoinSplitKey,
+            },
         },
         hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
         keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
@@ -268,7 +377,7 @@ mod proofs {
     use rand::{SeedableRng, rngs::StdRng};
     use zcash_note_encryption::Domain;
 
-    use super::*;
+    use super::{super::super::ironwood_joinsplit::RecoveryVerifier, *};
 
     fn address(fvk: &FullViewingKey) -> Address {
         fvk.address(Diversifier::from_bytes([1; 11]), Scope::External)
@@ -296,13 +405,6 @@ mod proofs {
             OrchardDomain::epk_bytes(encryption.epk()),
             *encryption.encrypt_note_plaintext().first_chunk().unwrap(),
         )
-    }
-
-    /// `tx` as a node reads it.
-    fn sent(tx: Transaction) -> Transaction {
-        let mut bytes = vec![];
-        tx.envelope().write(&mut bytes).unwrap();
-        Transaction::parse(&Envelope::read(&bytes[..]).unwrap()).unwrap()
     }
 
     #[test]
@@ -347,7 +449,7 @@ mod proofs {
             commitment: KeyCommitment::derive(&old, &extra, &trapdoor).to_bytes(),
             orchard: vec![OrchardSpend::new(&orchard).unwrap()],
         };
-        let effects = Effects::new(HEADER, fee, kind, vec![joinsplit], payloads).unwrap();
+        let effects = Effects::new(header(), fee, kind, vec![joinsplit], payloads).unwrap();
         let sighash = effects.sighash();
         let auth_key = KeySwitchAuthKey::new().unwrap();
         let validity_key = KeySwitchValidityKey::new().unwrap();
@@ -359,55 +461,41 @@ mod proofs {
         let recovery = orchard_key
             .prove(&orchard, &extra, &trapdoor, sighash)
             .unwrap();
-        let bytes = |proof: &Proof| proof.as_ref().to_vec();
         let authorization = Authorization {
             anchor: anchor.to_bytes(),
-            proofs: vec![bytes(&validity)],
+            proofs: vec![validity],
             key_switch: Some(KeySwitchAuthorization {
                 proof: approval.as_bytes().to_vec(),
-                orchard: Some((closed.anchor().to_bytes(), vec![bytes(&recovery)])),
+                orchard: Some((closed.anchor().to_bytes(), vec![recovery])),
             }),
         };
-        let tx = sent(effects.authorize(authorization.clone()).unwrap());
-        let verify =
-            |tx: &Transaction| tx.verify_key_switch(&auth_key, &validity_key, &orchard_key);
+        let tx = sent(&effects.authorize(authorization).unwrap());
+        let verify = |tx: &Transaction| {
+            tx.verify_recovery(RecoveryVerifier::KeySwitch {
+                authorization: &auth_key,
+                validity: &validity_key,
+                orchard: &orchard_key,
+            })
+        };
         assert!(verify(&tx));
 
         // Every proof is for these effects and these anchors.
-        let mut later = *tx.effects().header();
-        later.expiry_height += 1;
-        let effects = tx.effects().clone();
-        let changed = Effects::new(
-            later,
-            fee,
-            effects.kind().clone(),
-            effects.joinsplits().to_vec(),
-            effects.payloads().to_vec(),
-        );
-        assert!(!verify(
-            &changed.unwrap().authorize(authorization.clone()).unwrap()
-        ));
         for edit in [
-            (|auth| auth.anchor[0] ^= 1) as fn(&mut Authorization),
-            |auth| {
-                auth.key_switch
-                    .as_mut()
-                    .unwrap()
-                    .orchard
-                    .as_mut()
-                    .unwrap()
-                    .0[0] ^= 1
-            },
-            |auth| auth.key_switch.as_mut().unwrap().proof[100] ^= 1,
-            |auth| auth.proofs[0][100] ^= 1,
+            (|(header, ..)| header.expiry_height += 1) as Edit,
+            // Each bundle's anchor, its first proof, and the approval at the end.
+            |(.., auth)| auth[0].data[0] ^= 1,
+            |(.., auth)| auth[1].data[0] ^= 1,
+            |(.., auth)| auth[0].data[200] ^= 1,
+            |(.., auth)| auth[1].data[200] ^= 1,
+            |(.., auth)| *auth[1].data.last_mut().unwrap() ^= 1,
         ] {
-            let mut changed = authorization.clone();
-            edit(&mut changed);
-            assert!(!verify(&effects.clone().authorize(changed).unwrap()));
+            let changed = edited(&tx, edit);
+            let changed = Transaction::from_v7_envelope_with_recovery(changed).unwrap();
+            assert!(!verify(&changed));
         }
 
         // A node adds the outputs of the key switch to its tree, and the payment spends them.
-        let joinsplit = &tx.effects().joinsplits()[0];
+        let joinsplit = &tx.bonsai_joinsplits().unwrap().joinsplits()[0];
         let leaves = [0, 1].map(|i| {
             let rho = Rho::from_bytes(&joinsplit.nullifiers[i].to_bytes()).unwrap();
             LegacyLeaf::from_parts(*joinsplit.outputs[i].cmx(), rho)
@@ -419,7 +507,8 @@ mod proofs {
         let anchor = tree.anchor();
         let witness = JoinSplitWitness::<2>::new(new, anchor, inputs, outputs, &mut rng).unwrap();
         let (joinsplit, payloads) = JoinSplit::encrypt(&witness, memos, &mut rng).unwrap();
-        let effects = Effects::new(HEADER, fee, Kind::Payment, vec![joinsplit], payloads).unwrap();
+        let effects =
+            Effects::new(header(), fee, Kind::Payment, vec![joinsplit], payloads).unwrap();
         let sighash = effects.sighash();
         let signature = BonsaiAuthorization {
             public_key: signer.public_key(),
@@ -429,15 +518,30 @@ mod proofs {
         let proof = key.prove(&signature, &witness, sighash).unwrap();
         let payment = effects.authorize(Authorization {
             anchor: anchor.to_bytes(),
-            proofs: vec![bytes(&proof)],
+            proofs: vec![proof],
             key_switch: None,
         });
-        let payment = sent(payment.unwrap());
+        let payment = sent(&payment.unwrap());
         let verifier = key.into_verifier();
-        let five = || unreachable!("the payment has no 5x5 JoinSplit");
-        assert!(payment.verify_payment(|| &verifier, five));
-        // Neither kind passes for the other.
+        let verify_payment = |tx: &Transaction, two| {
+            tx.verify_recovery(RecoveryVerifier::BonsaiPayment { two, five: None })
+        };
+        assert!(verify_payment(&payment, Some(&verifier)));
+        assert!(!verify_payment(&payment, None));
+        let changed = edited(&payment, |(.., auth)| auth[0].data[200] ^= 1);
+        let changed = Transaction::from_v7_envelope_with_recovery(changed).unwrap();
+        assert!(!verify_payment(&changed, Some(&verifier)));
+
+        // No kind passes for another, including a payment that a spending key authorizes.
         assert!(!verify(&payment));
-        assert!(!tx.verify_payment(|| &verifier, five));
+        assert!(!verify_payment(&tx, Some(&verifier)));
+        let bytes = include_bytes!("signed/ironwood-joinsplit-2x2.bin");
+        let other = Envelope::read(&bytes[..]).unwrap();
+        let other = Transaction::from_v7_envelope_with_recovery(other).unwrap();
+        let key = SpendingKeyJoinSplitKey::<2>::new().unwrap();
+        assert!(other.verify_recovery(RecoveryVerifier::Two(&key)));
+        assert!(!payment.verify_recovery(RecoveryVerifier::Two(&key)));
+        assert!(!verify_payment(&other, Some(&verifier)));
+        assert!(!verify(&other));
     }
 }
