@@ -149,6 +149,58 @@ struct CompiledGate {
     cells: Vec<Cell>,
 }
 
+/// What [`Compiler::gate`] makes of the gates of a [`layout::Shape`]: the
+/// polynomial and the reads of a [`CompiledGate`], with the number that the
+/// shape has for a cell where the gate has the cell.
+#[cfg(feature = "std")]
+struct CompiledShape {
+    poly: Poly,
+    cells: Vec<Cell>,
+    /// The address of this shape is in the key of this entry, so the shape
+    /// stays while the entry does.
+    _shape: alloc::sync::Arc<layout::Shape>,
+}
+
+#[cfg(feature = "std")]
+impl CompiledShape {
+    /// The compiled gate of the shape with these cells.
+    fn with_cells(&self, cells: &[Cell]) -> CompiledGate {
+        let form = |form: &LinearForm| -> LinearForm {
+            form.iter()
+                .map(|&(number, weight)| (cells[number as usize], weight))
+                .collect()
+        };
+        CompiledGate {
+            poly: Poly {
+                constant: self.poly.constant,
+                linear: form(&self.poly.linear),
+                products: (self.poly.products.iter())
+                    .map(|product| FactoredProduct {
+                        left: form(&product.left),
+                        right: form(&product.right),
+                        extra: product.extra.iter().map(form).collect(),
+                        coefficient: product.coefficient,
+                    })
+                    .collect(),
+            },
+            cells: (self.cells.iter())
+                .map(|&number| cells[number as usize])
+                .collect(),
+        }
+    }
+}
+
+/// The shapes compiled so far, by everything that [`Compiler::gate`] reads
+/// of a gate of a shape. See [`Compiler::shaped_gate`].
+#[cfg(feature = "std")]
+type CompiledShapes = std::sync::RwLock<
+    HashMap<
+        Vec<u8>,
+        Option<alloc::sync::Arc<CompiledShape>>,
+        crate::circuit::binary_circuit::FormBuild,
+    >,
+>;
+
 /// What the compiler does with a gate, worked out ahead of the compiler's
 /// turn at it.
 enum Sized {
@@ -1011,8 +1063,10 @@ impl FieldSide {
         //
         // With one worker there is nobody to compile a gate ahead, and the
         // compiler does it when it comes to the gate, as it also does for a
-        // gate that could not be compiled ahead.
+        // gate that could not be compiled ahead. A gate of a shape is still
+        // compiled ahead, since that is done once for the shape.
         let ahead = crate::multicore::current_num_threads() > 1;
+        let shapes = CompiledShapes::default();
         let sized = |gate: &Gate| {
             // A rewritten gate may expose a range that was absent when the
             // slot widths were inferred. Use the packed range checks only when
@@ -1034,7 +1088,11 @@ impl FieldSide {
                 if let Some((constant, terms)) = gate.boolean_affine() {
                     Sized::Bit(constant, terms)
                 } else {
-                    Sized::Gate(if ahead { c.gate(gate) } else { None })
+                    Sized::Gate(if ahead || gate.shaped().is_some() {
+                        c.shaped_gate(gate, &shapes)
+                    } else {
+                        None
+                    })
                 }
             } else if let Some((cell, _)) = range {
                 Sized::Packed(cell)
@@ -1751,6 +1809,69 @@ impl Compiler {
         let (poly, cells) = (&mut compiled.poly, &mut compiled.cells);
         self.accumulate_cells(gate, numbered, Fp::ONE, poly, cells)?;
         Some(compiled)
+    }
+
+    /// [`Self::gate`], compiling the gates of a shape once.
+    ///
+    /// The gates of a shape are one expression over other cells. What
+    /// `gate` makes of it depends, beyond the expression, on which of the
+    /// cells have a slot and on the order of the cells, since a form is
+    /// kept in the order of its cells. Two gates alike in that give the
+    /// same polynomial, each over its own cells. So the first is compiled,
+    /// and every other is given the result with its cells in place.
+    #[cfg(feature = "std")]
+    fn shaped_gate(&self, gate: &Gate, shapes: &CompiledShapes) -> Option<CompiledGate> {
+        let Some((shape, cells)) = gate.shaped() else {
+            return self.gate(gate);
+        };
+        // The shape, whether each cell has a slot, and where the cell
+        // comes among the cells in their order.
+        let mut key = Vec::with_capacity(8 + 3 * cells.len());
+        key.extend_from_slice(&(alloc::sync::Arc::as_ptr(shape) as usize).to_le_bytes());
+        let mut order: Vec<u16> = (0..cells.len() as u16).collect();
+        order.sort_unstable_by_key(|&number| cells[number as usize]);
+        for (&cell, place) in cells.iter().zip(order) {
+            key.push(u8::from(self.has_slot(cell)));
+            key.extend_from_slice(&place.to_le_bytes());
+        }
+        let known = shapes
+            .read()
+            .expect("no panic with the lock")
+            .get(&key)
+            .cloned();
+        let compiled = known.unwrap_or_else(|| {
+            let compiled = self.gate(gate).map(
+                |CompiledGate {
+                     mut poly,
+                     cells: read,
+                 }| {
+                    let number = |cell: Cell| {
+                        let number = cells.iter().position(|&other| other == cell);
+                        number.expect("a cell of the gate") as Cell
+                    };
+                    let numbered = |form: &mut LinearForm| {
+                        for (cell, _) in form.iter_mut() {
+                            *cell = number(*cell);
+                        }
+                    };
+                    numbered(&mut poly.linear);
+                    for product in &mut poly.products {
+                        let FactoredProduct {
+                            left, right, extra, ..
+                        } = product;
+                        [left, right].into_iter().chain(extra).for_each(numbered);
+                    }
+                    alloc::sync::Arc::new(CompiledShape {
+                        poly,
+                        cells: read.into_iter().map(number).collect(),
+                        _shape: shape.clone(),
+                    })
+                },
+            );
+            let mut shapes = shapes.write().expect("no panic with the lock");
+            shapes.entry(key).or_insert(compiled).clone()
+        });
+        compiled.map(|compiled| compiled.with_cells(cells))
     }
 
     /// [`Self::accumulate`] with cells for slots, as [`Self::gate`] says.

@@ -407,6 +407,14 @@ impl Gate {
         }
     }
 
+    /// The shape of the gate and its cells, if it has one.
+    pub(crate) fn shaped(&self) -> Option<(&Arc<Shape>, &[Cell])> {
+        match self {
+            Self::Owned(_) => None,
+            Self::Shaped(shape, cells) => Some((shape, cells)),
+        }
+    }
+
     /// Every cell that the gate reads, at least once each. A cell that the
     /// gate reads again may come again.
     fn each_cell(&self, visit: &mut impl FnMut(Cell)) {
