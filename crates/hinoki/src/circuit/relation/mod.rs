@@ -1774,6 +1774,13 @@ impl Compiler {
                 coefficients.push(special);
             }
         }
+        // Most coefficients are one of these three, and the comparison is
+        // cheaper than the canonical bytes that the table is keyed by.
+        for (index, special) in Coefficient::special() {
+            if value == special {
+                return index;
+            }
+        }
         *self
             .coefficient_indices
             .entry(value.to_repr())
