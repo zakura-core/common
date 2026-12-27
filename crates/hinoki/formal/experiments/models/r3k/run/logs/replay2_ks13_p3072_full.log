@@ -1,0 +1,36 @@
+policy: mode=x5-run packed_log=13 words=8192 data_words=3692 pads=3072 final_lanes=128 final_words=64 start=4500 first_block=4480 zero_words=1408 mixed_blocks=29 frame=[cd, 0d, 04, 54, 03, 47]
+level0: lanes=16 rows=8192 queries=58 list=769 | level1: lanes=8 rows=8192 queries=33 list=355 | header_pins=2 fold_samples=[5, 5, 5, 5, 5, 5, 5] level1_pins=2 | view_count=1311 (pad budget 3072)
+trial 0 seed 9302 variant honest: proof=43552B siblings=[370, 240] functionals=1344 pad-rank=1294 kernel-dim=1778 leak-dim=0 | challenges=152 sampled strings=2+244 | commit=0.006s bind=0.000s prove=0.008s verify=0.0036s | t=12.7s
+   L0: unopened=8134 rank-hist=[(16, 8134)] S=0 B=0 undet=0 | nodes=370 (leaf-level 58) hid=370 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [237, 252, 346, 391, 486, 528, 616, 630, 664, 687, 712, 1032, 1102, 1562, 1610, 1735, 1860, 1946, 2082, 2274, 2414, 2420, 2505, 2555, 2629, 3006, 3024, 3225, 3494, 3754, 3833, 4171, 4323, 4334, 4527, 4554, 4590, 4907, 4937, 5235, 5566, 5667, 5764, 5916, 6225, 6285, 6374, 6380, 6519, 6549, 6771, 6941, 7280, 7289, 7423, 7426, 7589, 7839]
+   L1: unopened=8159 rank-hist=[(7, 8159)] S=0 B=0 undet=0 | nodes=240 (leaf-level 33) hid=240 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [119, 136, 465, 598, 930, 983, 1492, 1582, 1961, 2464, 2620, 3550, 4441, 4462, 4479, 4503, 5043, 5094, 5204, 5452, 5780, 6059, 6123, 6371, 6418, 6754, 6932, 6976, 7054, 7067, 7245, 7888, 8186]
+STAT N=2^13 data=3692 pads=3072 seed=9302 trial=0 variant=honest proof=43552 view_rows=1344 a=1294 leak=0 commit=0.006 bind=0.000 prove=0.008 verify=0.0036 | L0 unopened=8134 min=16 hist=16:8134 S=0 B=0 undet=0 below14=0 | L1 unopened=8159 min=7 hist=7:8159 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/replay/x5_p13_d3692_pads3072_s9302_t0_honest.bin (156291696 bytes; probes L0=75 L1=79) t=12.9s
+   replay: 256 columns, view mismatches 0, probe-row mismatches 0, t=18.3s
+   replay: 512 columns, view mismatches 0, probe-row mismatches 0, t=23.8s
+   replay: 768 columns, view mismatches 0, probe-row mismatches 0, t=29.6s
+   replay: 1024 columns, view mismatches 0, probe-row mismatches 0, t=35.2s
+   replay: 1280 columns, view mismatches 0, probe-row mismatches 0, t=41.0s
+   replay: 1536 columns, view mismatches 0, probe-row mismatches 0, t=46.8s
+   replay: 1792 columns, view mismatches 0, probe-row mismatches 0, t=53.0s
+   replay: 2048 columns, view mismatches 0, probe-row mismatches 0, t=59.2s
+   replay: 2304 columns, view mismatches 0, probe-row mismatches 0, t=65.3s
+   replay: 2560 columns, view mismatches 0, probe-row mismatches 0, t=71.5s
+   replay: 2816 columns, view mismatches 0, probe-row mismatches 0, t=77.4s
+   replay: 3072 columns, view mismatches 0, probe-row mismatches 0, t=83.0s
+   REPLAY trial 0: real prover re-run on iota(D) and on G e_j + iota(D) for 3072 pads with the recorded sampled strings: view entries compared 1344 x 3072, mismatches 0; committed probe rows compared 75 x 16 x 3072, mismatches 0; 8 random pad vectors, linearity mismatches 0; all 8192 committed level-0 rows of Oracle::rows against the harness encoder, mismatching symbols 0; t=83.8s
+mixer: 3712 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/replay/x5_p13_d3692_pads3072_s9302_t0_honest.bin
+ geometry: N=2^13 lanes 16/8 data_words=3692 pads=3072 start=4500 first_block=4480 final_lanes=128 rows 8192/8192 queries 58/33 header pins 2 level-1 pins 2 fold samples 5 5 5 5 5 5 5 challenges 152
+ model rows: view 1344 (harness 1344), O 13
+ VIEW MATRIX model vs harness: 1344 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 75 level-0 rows x 16 lanes, 79 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1330, coef rows 14; rank(nc G)=1281  coef mod nc=13  a=rank(VG)=1294   harness pad-rank=1294  EQUAL
+ PROBE d_x level 0 (75 rows): model histogram d=16:75
+ PROBE d_x level 1 (79 rows): model histogram d=7:79
+ PROBE d_x model vs harness: 154 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1294/1294, d mismatches 0, min d level0 16 level1 7
+ SLICES (A): rank of the 80 slice vectors on the words a<80 = 80 ; not E_D(x) (rank 81 with ev_x on a<81) for 75 of 75 probe rows

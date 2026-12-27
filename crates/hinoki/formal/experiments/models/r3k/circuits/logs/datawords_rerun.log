@@ -1,0 +1,24 @@
+### key_switch::authorization::tests::key_matches_the_pinned_digest
+      1 HYB-SCOPE policy: ladder=beep-mask-pallas-compact:4-7~12-11 recursive_k=3 query_grinding=13 row_log=Some(14) log_packed_len=13 committed_words(data_words)=3692 relation_bits=357139 binary_bits=163357 => packed_words=8192 final_log=6
+      1 HYB-SCOPE policy: ladder=beep-mask-pallas-compact:4-7~12-11 recursive_k=3 query_grinding=14 row_log=Some(14) log_packed_len=13 committed_words(data_words)=3692 relation_bits=357139 binary_bits=163357 => packed_words=8192 final_log=6
+      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 1.16s
+### recovery_circuit_and_verifying_key_are_pinned
+      1 HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 3.63s
+### key_switch::validity::tests::key_matches_the_pinned_digest
+      1 HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=17 committed_words(data_words)=114581 relation_bits=14465950 binary_bits=6483023 => packed_words=131072 final_log=10
+      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 8.56s
+### keys_match_the_pinned_digests
+      1 HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=16 committed_words(data_words)=62280 relation_bits=7795167 binary_bits=5642199 => packed_words=65536 final_log=9
+      1 HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=17 committed_words(data_words)=100656 relation_bits=12689130 binary_bits=7783650 => packed_words=131072 final_log=10
+      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 36.87s
+### the_balance_is_the_total_of_the_inputs
+      1 HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=16 committed_words(data_words)=34525 relation_bits=4243856 binary_bits=2144430 => packed_words=65536 final_log=9
+      1 HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=16 committed_words(data_words)=51931 relation_bits=6488484 binary_bits=1802824 => packed_words=65536 final_log=9
+      1 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 332 filtered out; finished in 33.50s
+### recovers_sapling_notes_under_a_spending_key
+      1 HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=16 committed_words(data_words)=51931 relation_bits=6488484 binary_bits=1802824 => packed_words=65536 final_log=9
+      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 23.52s
+### five_note_joinsplit_checks_every_input
+      1 HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=17 committed_words(data_words)=69332 relation_bits=8686201 binary_bits=3720249 => packed_words=131072 final_log=10
+      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 56.02s

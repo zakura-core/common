@@ -61,6 +61,7 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
 | `HinokiZK/TwoTier.lean` | two-tier composition (bad event + bound outside it), averaging over the public datum | `notes/target100.md` section 3 (Theorem 2T, Corollary G), abstract |
 | `HinokiZK/Hybrid.lean` | leaf oracle of the hybrid: unsalted level-0 leaves, salted level-1 leaves | `notes/target100.md` section 10 item 1(e) |
 | `HinokiZK/HybridNumbers.lean` | arithmetic of the hybrid and of Theorem L0+ (c) | `notes/target100.md` sections 3, 4 |
+| `HinokiZK/HybridReal.lean` | leaf hop of the hybrid with one coefficient for both leaf families; arithmetic of the pinned geometries at 3,072 pads | `notes/real3072.md` section 4, `notes/r3k-tier2.md` section 9 |
 | `experiments/rank/` | Rust rank harness (not Lean; see its own README) | C1 (computed evidence) |
 | `notes/` | the written analysis: synthesis, attempts, reviews, round-2 notes | |
 
@@ -219,6 +220,22 @@ hashed in disjoint domains: a modelling assumption). Hypothesis `hg0`, on the un
 | `HybridNumbers.ED_term`, `Q_one`, `Q_le` | `(131035 * 2074 + 13 * 2^17 + 78)/2^128 < 2^-99.97`; `Q_1 < 2^-100.78`; `Q_j <= 2^-219` for `j >= 2` |
 | `HybridNumbers.tier1_total`, `tier1_total_2560`, `exponent_brackets`, `p14_certified_exceeds_5824` | the formula of Theorem L0+ (c) is `< 0.9138 * 2^-114 <= 2^-114.13`, GIVEN the matching tails `p_t` and `Pr[E_D]` as hypotheses; the hypothesis on `p 14` is `<= 0.5832 * 2^-117`, which the certified tail `2^-117.7784` satisfies (a first version had `0.5824`, which it does not) |
 | `HybridNumbers.hybrid_total_at_2_100` | tier 1 + leaf term at `Q_L = 2^100`: below `2^-114` |
+
+`HybridReal.lean` (added for the pinned circuits at `PAD_WORDS = 3072`, `notes/real3072.md`; the crate's
+constant is 2,048):
+
+| Theorem | Statement |
+|---|---|
+| `HybridReal.hit_count_pt`, `leafHiding_pt_abs` | L5 with a per-point hypothesis: if for every view and every oracle point the expected number of hidden leaves with that preimage is at most `B/M`, the advantage is `<= (q + \|JS\|) B/M + delta` |
+| `HybridReal.hybrid_point`, `hybrid_mixed` | preimages `Rows0 ⊕ (Salt × Rows1)`: advantage `<= (q + \|JS\|) max(E0/M0, n1/\|Salt\|) + delta_0 + n1^2/\|Salt\|`; no hypothesis on the salted rows |
+| `HybridReal.hybrid_mixed_position_bound`, `hybrid_mixed_position_free` | `E0` = the per-leaf bound and no `delta_0` (position-bound unsalted leaf); `E0` = the sum of the per-leaf bounds (position-free) |
+| `HybridReal.hybrid_mixed_linear_position_bound`, `hybrid_mixed_linear_position_free` | linear model of `Main.lean`, excess `>= d` for EVERY hidden unsalted row: `max(\|F\|^-d, n1/\|Salt\|)` resp. `max(n0 \|F\|^-d, n1/\|Salt\|) + delta_0` |
+| `HybridReal.Numbers.*` | `hidden_leaves`, `salt_bytes` (`38*32 = 1216`, `58*32 = 1856`), `view_rows` (1438, 1954, 1344 `<= 3072`), and 72 theorems `stated_*` / `meas_*`: the tier-2 totals of the three geometries are below the NEXT INTEGER power of two (e.g. `< 2^-171`); the two-decimal values of the notes come from a script, not from Lean |
+
+`HybridReal.lean` says nothing about Hinoki's matrices, about the first tier (that the hidden level-0
+rows have excess `>= 2` outside an event of probability `2^-112.65`; paper, `notes/real3072.md`
+sections 2, 3), about the PRG and Fiat-Shamir hops, A4 or `delta_0`. Its numerals are inputs copied
+from the output of `Policy::new`.
 
 What these theorems do NOT cover:
 

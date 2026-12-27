@@ -17,60 +17,101 @@ It is a proof document. Every claim carries one of these status marks:
 | **HEURISTIC** | An estimate without proof. |
 | **OPEN** | Neither proved nor refuted. |
 
-Neither the unsalted variant nor the hybrid of §4.7 is implemented. No Rust
-source file was changed for this analysis; the hybrid's code change exists as
-a diff that is not applied ([hybrid §9](../formal/notes/hybrid.md)).
+Neither the unsalted variant nor the hybrid of §4.7 is implemented, and
+the pad region is 2,048 words in the code. No Rust source file was changed
+for this analysis; the hybrid's code change exists as a diff that is not
+applied ([hybrid §9](../formal/notes/hybrid.md)), and every run with 3,072
+pads used a scratch build that differs in the constant `PAD_WORDS`.
 
 ## 1. Summary and status
 
-**The hybrid: salts removed from the level-0 tree only.** This is the
-variant under decision: the first tree hashes its leaves without salt, the
-second tree keeps its 28 salts. A proof is 32 bytes per level-0 query
-shorter: 1,184 bytes for the stand-in profile, 1,216 bytes for the pinned
-circuits, which have 38 level-0 queries. The criterion it was measured
+**The hybrid: salts removed from the level-0 tree only, with the pad
+region raised to 3,072 words.** This is the variant under decision: the
+first tree hashes its leaves without salt, the second tree keeps its
+salts, and `PAD_WORDS` goes from 2,048 to 3,072. A proof is 32 bytes per
+level-0 query shorter: 1,216 bytes for the seven pinned circuits with 38
+level-0 queries, 1,856 bytes for key-switch authorization with 58. The
+larger pad region costs no proof bytes. The criterion it was measured
 against: a bad event of probability at most $2^{-100}$ for the honest
 prover, and outside it zero knowledge with hash terms at the level of
-32-byte salts. Status (§4.7, [hybrid](../formal/notes/hybrid.md)); first
-what is not proved:
+32-byte salts. Status (§4.7, [real3072](../formal/notes/real3072.md));
+first what is not proved:
 
-- **For the pinned production circuits the criterion is not met: the first
-  tier has no proof.** Every number below is for the stand-in of §2.1,
-  which is a unit-test geometry ($2^{15}$ message words, 37 level-0
-  queries). The pinned Recovery circuit has 30,916 data words and
-  therefore $2^{16}$ message words, a level-0 tree of $2^{18}$ rows and 38
-  level-0 queries. There the union bound behind the level-0 theorem
-  exceeds 1 at the crate's 2,048 pads; for circuits with 51,931 data
-  words or more the route is impossible by counting; for the small
-  key-switch authorization circuit a lemma of the proof is false. No leak
-  was observed: every unopened level-0 row kept all 16 free field elements
-  on 24 transcripts of the real prover at the pinned data size
-  (**COMPUTED**), which cannot speak about an event of probability
-  $2^{-100}$. With 3,072 pads a bound of $2^{-113.19}$ is claimed for the
-  pinned Recovery circuit by transfer of the proof; that transfer has one
-  author and was not independently verified.
+- **Every first-tier number is a bound in a product experiment**, in
+  which the pad selection, the mixer scales, the query positions and the
+  field challenges are independent. That the honest prover of one proof
+  is within $`\varepsilon_{\mathrm{coll}}`$ of that experiment is
+  Proposition IND, a statement in an ideal-hash model. It is inherited
+  from the round on the stand-in and restated for the real transcript
+  schedule by one author; the reviewer of this round read the restatement
+  and did not re-derive it against the transcript code.
+- **No rank statement is machine-checked.** The first-tier theorems are
+  paper proofs. The Lean file of this round checks the leaf hop of the
+  second tier and arithmetic.
 - **A4 is open**, for the hybrid as for the salted protocol. The absolute
   form of the second tier is conditional on it.
-- No rank statement is machine-checked, and the hybrid is not implemented.
-- For the stand-in the criterion is met on paper in the relative sense
-  only: the first tier holds, and outside the bad event the hybrid is as
-  hiding as the salted protocol. That it is zero knowledge in absolute
-  terms is conditional on A4, as it is with salts (Theorem HYB,
-  **PAPER**, adversarially reviewed, modulo Proposition IND and Theorem
-  L0+ with what it inherits; the two leaf hops **LEAN** for one public
-  datum). First tier: some unopened level-0 row has $`d_x \le 1`$ with
-  probability at most $2^{-114.13} + 2^{-217}$. Second tier, relative to
-  the salted protocol and without A4: outside that event a hybrid proof
-  and a converted salted proof are indistinguishable up to $2^{-170.8}$,
-  $2^{-134.8}$, $2^{-106.8}$ for $2^{64}$, $2^{100}$, $2^{128}$ hash
-  queries, so the hybrid is zero knowledge whenever the salted protocol
-  is. Second tier, absolute: $`\varepsilon_{\mathrm{int}}`$ plus
-  $2^{-171.9}$, $2^{-135.9}$, $2^{-107.9}$, conditional on A4. The leaf
-  terms are those of 32-byte salts or smaller.
+- **Neither change is in the code.** `PAD_WORDS` is 2,048 and the level-0
+  leaf is salted. At 2,048 pads no pinned circuit has a first-tier bound
+  that meets the criterion: the seven circuits of the Recovery ladder have
+  none, and key-switch authorization has $2^{-28.96}$.
+- **The key-switch authorization circuit is the one the hardware wallet
+  proves.** The device and low-memory prover paths are outside every
+  statement of this document; the bound for that circuit is for the stock
+  prover path.
+- For $2^{17}$ message words the proof has one re-derivation (the
+  reviewer's) besides its first author. Its row tables were compared with
+  the crate's matrix only in the final audit, on two transcripts, with
+  the model written for $2^{16}$ after two basis sizes in it were made
+  to depend on the message size (§4.7). The data sizes of OrchardRecovery and
+  SaplingRecovery are measured by a test run and not pinned by a fixture.
+- Not covered: a prover that chooses its seeds, several proofs or several
+  openings under one oracle, soundness of the changed protocol, BLAKE2s
+  as it is.
+
+What is established, for each of the eight pinned circuits, at 3,072 pads,
+for one honest proof on the stock prover path, in the ideal-hash model
+(**PAPER**, modulo Proposition IND; re-derived by an adversarial
+reviewer):
+
+- **First tier.** Some unopened level-0 row has $`d_x \le 1`$ with
+  probability at most $2^{-112.65}$ in the worst case
+  (IronwoodJoinSplit with five inputs) and $2^{-113.19}$ for the pinned
+  Recovery circuit; the eight bounds lie between $2^{-112.65}$ and
+  $2^{-114.95}$ (table in §4.7), plus
+  $`\varepsilon_{\mathrm{coll}} \le 2^{-215}`$. The bounds hold for
+  every position set. Key-switch authorization, for which the earlier
+  proof fails, has a theorem of its own (Theorem KS, $2^{-114.95}$).
+- **Second tier, relative to the salted protocol, without A4.** Outside
+  that event a hybrid proof and a converted salted proof are
+  indistinguishable up to $2^{-171.2}$, $2^{-135.2}$, $2^{-107.2}$ for
+  $2^{64}$, $2^{100}$, $2^{128}$ hash queries in the worst geometry
+  ($2^{-170.1}$, $2^{-134.1}$, $2^{-106.1}$ with a conservative bound on
+  the transcript length). So the hybrid is zero knowledge whenever the
+  salted protocol is. One author, lightly reviewed; the leaf hop is
+  **LEAN** for one public datum.
+- **Second tier, absolute**, conditional on A4:
+  $`\varepsilon_{\mathrm{int}}`$ plus hash terms of the same size.
+- The leaf terms alone are below those of the salted protocol in every
+  geometry.
+
+So the criterion is met on paper for all eight pinned circuits at 3,072
+pads, in the relative sense and with the qualifiers above. No reserve rule
+or mixer rule has to change. By the two computations of the notes the
+smallest pad count that serves all eight circuits is 2,944 (a variant of
+the proof evaluated in the consolidation gives 2,816; one script, not
+reviewed).
+
 - The level-1 floor of $2^{-65.70}$ described below does not enter: a
   salted leaf needs no property of its row (**LEAN**
   `Hybrid.hybrid_guess`). The pair clause is not needed for the level-0
   tree (**PAPER**, §4.7). The unsalted leaf needs a personalisation of its
   own; binding the row position into it is optional.
+- The pad count is bound into neither the frame nor the key digest
+  (**READ**, executed): key digests are identical at 2,048 and 3,072
+  pads. If the constant changes, a version byte or the pad count should
+  enter the frame.
+- The results for the stand-in profile ($2^{15}$ message words, 2,048
+  pads, $2^{-114.13}$) are unchanged and are about a unit-test geometry.
 
 The rest of this summary is about the fully unsalted protocol.
 
@@ -131,14 +172,16 @@ and for the Recovery stand-in in an ideal-hash model (§4.6, §5.6,
 - Raising the pad region from 2,048 to about 3,000 words does not move
   either number. It moves only terms that do not bind. With the stand-in's
   30,100 data words, 3,072 pads do not fit in $2^{15}$ message words and the
-  code would move to $2^{16}$, for which nothing is proved.
+  code would move to $2^{16}$, for which only the level-0 tree is treated
+  (§4.7).
 - For the first tree alone the first-tier bound holds on paper: some
   unopened level-0 row has $`d_x \le 1`$ with probability at most
   $2^{-114.13}$ (one adversarial review; inherits earlier results that
   were read, not re-proved; re-derived against the code by a second
   reader in the following round). The variant that keeps salts on the
   second tree only is now specified and its theorem written (§4.7); it
-  holds for the stand-in and not for the pinned circuits.
+  holds for the stand-in at 2,048 pads and, on paper, for the pinned
+  circuits at 3,072 pads, not for the pinned circuits at 2,048 pads.
 - The second tier is a conditional theorem (Theorem 2T, §4.6): it needs A4,
   and it reaches the level of salts only for a leaf hash that includes the
   row position, which the crate does not implement.
@@ -277,7 +320,9 @@ Not proved:
   printed digits. For 3,072 and 4,096 they hold only for a layout with
   $2^{15}$ message words and a data size just below $2^{15}$ minus the pad
   count; the stand-in's 30,100 data words do not fit, the code would switch
-  to $2^{16}$ message words, and nothing is proved there.
+  to $2^{16}$ message words, and nothing is proved there for the level-1
+  tree (the level-0 tree of the pinned circuits at 3,072 pads is treated
+  in §4.7).
 - A5 as a whole. There is no bound for the pair clause, and nothing for
   any profile other than the Recovery stand-in or for small data. For the
   class-B clause alone the bound for both trees is now $2^{-66.18}$
@@ -295,13 +340,17 @@ Not proved:
   ideal-hash model (BLAKE2s and its expander as random functions;
   Proposition IND, §4.6). It is a model statement, not a statement about
   BLAKE2s, and it uses one fact about the layers before the opening that
-  was not re-read in this round (§2.1).
+  was not re-read in that round (§2.1); one author has since followed it
+  through the bodies of those layers (§4.7).
 - That the models agree with the prover, beyond the opening layer of the
   stand-in. The row formulas were read from the source for several
   separately written models that agree with each other. In the last round
   the map from the pads to the view and to the level-0 rows was compared
-  with the executing prover for the stand-in (§4.7, **COMPUTED**); the
-  layers before the opening and the larger profiles were not.
+  with the executing prover for the stand-in (§4.7, **COMPUTED**), and
+  since then for the pinned sizes at 3,072 pads, in full at $2^{13}$ and
+  $2^{16}$ message words and for part of the pad columns at $2^{17}$
+  (§4.7); the layers before the opening were not, and the claims are
+  synthetic.
 - Nothing in these arguments is machine-checked beyond the abstract tools
   of §5.6 and the leaf-hiding hop of §4. The results of the last round were
   written in five separate notes and examined by one adversarial reviewer,
@@ -391,12 +440,21 @@ for the protocol as it is.
 | Item | Status | Where |
 | --- | --- | --- |
 | Unsalted Hinoki is zero knowledge | **OPEN** | |
-| Hybrid (level-0 salts removed, level-1 salts kept) meets the two-tier criterion for the pinned circuits ($2^{16}$ and $2^{17}$ message words, 38 level-0 queries; key-switch authorization $2^{13}$) at 2,048 pads | **not proved**: no bound for the first tier; the union bound of Theorem L0+ exceeds 1 or its route is impossible; $`d_x = 16`$ (15 for key-switch authorization) on 3 to 24 transcripts for seven of the eight circuits, with synthetic claims at the pinned sizes; the payment circuit's second key was not run (**COMPUTED**) | §4.7, §9 |
-| The same with `PAD_WORDS` = 3,072, Recovery-ladder circuits: first tier $2^{-112.65}$ to $2^{-114.22}$ | **PAPER**, one author; constants recomputed by the reviewer, the transfer not independently verified; not the crate's constant | §4.7 |
-| Hybrid, stand-in, first tier: $`\Pr[\text{some unopened level-0 row has } d_x \le 1] \le 2^{-114.13} + 2^{-217}`$ | **PAPER**; Theorem L0+ and Proposition IND; adversarially reviewed | §4.7 |
+| Hybrid (level-0 salts removed, level-1 salts kept) meets the two-tier criterion for the eight pinned circuits with `PAD_WORDS` = 3,072 | **PAPER**, in the relative sense: first tier below, second tier relative to the salted protocol; modulo Proposition IND; absolute form conditional on A4 (**OPEN**); not the crate's constant; hybrid not implemented; stock prover path only | §4.7, [real3072](../formal/notes/real3072.md) |
+| The same at the crate's 2,048 pads | **not proved**: no first-tier bound for any pinned circuit (five fail by counting, two by a divergent union bound, key-switch authorization has $2^{-28.96}$) | §4.7, §9 |
+| First tier at 3,072 pads, seven circuits of the Recovery ladder ($2^{16}$ and $2^{17}$ message words): $`\Pr[\text{some unopened level-0 row has } d_x \le 1]`$ between $2^{-112.65}$ and $2^{-114.22}$, $2^{-113.19}$ for the pinned Recovery circuit; every position set | **PAPER**, modulo Proposition IND; $2^{16}$: independent re-derivation and adversarial review of every step; $2^{17}$: the reviewer's re-derivation; matching tails recomputed by the reviewer (floating point; they enter at $2^{-163}$ or below) | §4.7 |
+| First tier at 3,072 pads, key-switch authorization ($2^{13}$ message words): $\le 2^{-114.95}$ (Theorem KS) | **PAPER**, modulo Proposition IND; author and adversarial reviewer; matching tail in exact rationals, reproduced digit for digit; stock prover path only, and this is the hardware-wallet circuit | §4.7 |
+| Second tier at 3,072 pads, relative to the salted protocol, pinned circuits: $2^{-171.2}$, $2^{-135.2}$, $2^{-107.2}$ at $2^{64}$, $2^{100}$, $2^{128}$ queries in the worst geometry | **PAPER**, one author, light review; no A4; the joint leaf hop **LEAN** `HybridReal.hybrid_mixed` for one public datum; transcript length measured, with a stated fallback that costs about one bit | §4.7 |
+| Proposition IND for the real transcript schedule (138, 142, 152 field challenges) | **PAPER**, one author; read, not re-derived, by the reviewer; hypothesis of every number at 3,072 pads | §4.7, §9 |
+| No message before the opening depends on the pads | **READ**: data flow followed through the bodies of the layers before the opening (one author); was read from argument lists only | §4.7 |
+| Smallest pad count for all eight circuits | 2,944 by two independent computations of the notes (counting hypothesis of the proof); 2,816 by a variant evaluated once in the consolidation; neither reviewed | §4.7 |
+| Cost of 3,072 pads | no proof bytes; prover time unchanged within noise at $2^{16}$ and $2^{17}$ message words; 5 proof fixtures of this crate and at least 2 of `orchard` to regenerate; key digests unchanged (**COMPUTED** on scratch builds) | §8.3 |
+| Model against the executing prover at 3,072 pads | **COMPUTED**: $`d_x = 16`$ on every unopened level-0 row of 30 honest transcripts at each of four pinned sizes; at least 15 on forced position sets; full replay of the prover for two transcripts each at $2^{13}$ and $2^{16}$ message words, partial at $2^{17}$; exact ranks recomputed by the reviewer on 12 dumps. No probability content | §4.7 |
+| Hybrid, stand-in (2,048 pads), first tier: $`\Pr[\text{some unopened level-0 row has } d_x \le 1] \le 2^{-114.13} + 2^{-217}`$ | **PAPER**; Theorem L0+ and Proposition IND; adversarially reviewed | §4.7 |
 | Hybrid, stand-in, second tier relative to the salted protocol (Theorem HYB, relative form): $`\Delta_{\mathrm{rel}}`$, no A4 | **PAPER**, adversarially reviewed; leaf hops **LEAN** for one public datum | §4.7 |
 | Hybrid, stand-in, second tier absolute: $`\varepsilon_{\mathrm{int}} + {}`$hash terms | **PAPER**, conditional on A4 (**OPEN**) | §4.7 |
 | Joint leaf hop with unsalted and salted hidden leaves, no hypothesis on the salted rows; two-tier composition; arithmetic of the stand-in | **LEAN** `Hybrid.lean`, `TwoTier.lean`, `HybridNumbers.lean`; not tied to the Hinoki matrices; matching tails are hypotheses | §4.7 |
+| The same hop with one coefficient for both leaf families, $`(q + n_S) \max(E_0/M_0,\, n_1/\lvert\mathrm{Salt}\rvert)`$; arithmetic of the pinned geometries at 3,072 pads | **LEAN** `HybridReal.lean`; not tied to the Hinoki matrices; the numeric theorems prove the next integer exponent, not the decimals of the tables | §4.7 |
 | Level-0 pair clause: not needed (collision term $`\delta_0 \le 2^{-853.6}`$, Lemma KP, Theorem PF); pair rank $\ge 2$ modulo the view outside $2^{-114.13}$ (Theorem PR) | **PAPER**; KP and PF re-derived by the reviewer; PR counts recomputed only; stand-in | §4.7 |
 | Map from the pads to the view and the level-0 rows: model against the executing prover | **COMPUTED**: replay of the real prover, $1{,}164 \times 2{,}048$ entries, 0 mismatches, two stand-in transcripts (the second in the final audit); 3 real proofs reproduced by a separate model; layers before the opening and larger profiles not compared | §4.7 |
 | Data sizes of the pinned circuits: Recovery 30,916 words, $2^{16}$ message words | **READ** (fixture assertion) and executed on a scratch copy | §2.1 |
@@ -420,7 +478,7 @@ for the protocol as it is.
 | Fold-through theorem FT: rank on a small coordinate set equals rank on the message coordinates | **PAPER**, re-derived by a reviewer | §5.6 |
 | Lane lemma, coefficient-row count, matching lemma, Theorem RC0 | **PAPER**, written after the reviews; re-derived once in the final audit, no second adversarial review | §5.6 |
 | Level-0 tree, Recovery stand-in, in $`D_{\mathrm{int}}`$: $`\Pr[\text{some unopened level-0 row is class B}] \le 2^{-12.65}`$ | **PAPER** (same caveat) | §5.6 |
-| Independence of the pad selection, the scales, the 135 field challenges and the two (uniform) position sets, used by every probability of §5.6 | **PAPER** for the honest prover of one proof in an ideal-hash model, up to $2^{-217}$ (Proposition IND), one adversarial review; outside that model an assumption; uses one fact about the pre-opening layers that was not re-read | §4.6, §9 |
+| Independence of the pad selection, the scales, the 135 field challenges and the two (uniform) position sets, used by every probability of §5.6 | **PAPER** for the honest prover of one proof in an ideal-hash model, up to $2^{-217}$ (Proposition IND), one adversarial review; outside that model an assumption; the fact about the pre-opening layers that it uses was read in the last round (§4.7) | §4.6, §9 |
 | Two-tier target: bad event "some unopened row is not class S and has $`d_x \le 1`$" of probability $\le 2^{-100}$ | **not met; false as stated**: the event has probability $\ge 2^{-65.70}$ at each pad size examined, in the layouts of §5.6 (Proposition FL, **PAPER**, reviewed; uses inherited results) | §4.6, §5.6 |
 | Upper bound for that bad event, both trees | **PAPER**: $\le 2^{-51.04}$ (Theorem GP7, one adversarial review); $\le 2^{-59.88}$ (Theorem GP6$'$, reviewer's repair, second reader, no adversarial review); the same at 2,048, 2,560, 3,072 and 4,096 pad words | §5.6 |
 | Two-tier theorem 2T: outside the bad event the leaf-hiding term is $2^{-256}$ per query with a position-bound leaf hash | **PAPER**, conditional on A1–A4; the hop on one public datum is **LEAN** (existing theorems at $d = 2$); with the implemented position-free hash there is no bound for the pair part of the bad event | §4.6 |
@@ -428,7 +486,7 @@ for the protocol as it is.
 | Level-0 tree: $`\Pr[\text{some unopened level-0 row has } d_x \le 1] \le 2^{-114.13}`$ (Theorem L0+), every position set, actual scales; stand-in only | **PAPER**, one adversarial review; inherits Theorem FT, Lemma M and the row tables of Theorem K0, all re-derived against the code by a second reader ([hyb-inherit](../formal/notes/hyb-inherit.md)); matching tail certified with outward rounding ($`p_{14} \le 2^{-117.7784}`$); the same proof gives $2^{-108.17}$ for $`d_x \ge 3`$ and $2^{-98.71}$ for $`d_x \ge 4`$ | §5.6 |
 | Level-1 position event: $2^{-51.04}$ (Theorem GP7), $2^{-59.92}$ (Theorem GP6$'$), was $2^{-42.97}$ | **PAPER** with exhaustive exact computations (**MODEL**); review status as two rows above | §5.6 |
 | Larger pad region (2,560, 3,072, 4,096 words): transfer of the rank statements, new matching tails | **PAPER** (monotonicity lemma, reviewed), tails recomputed by three scripts; for 3,072 and 4,096 only a $2^{15}$-word layout whose data just fills the message; the stand-in's data does not fit | §5.6 |
-| The stand-in or the real Recovery data with 3,072 pads ($2^{16}$ message words) | level-0 tree: $2^{-113.17}$ and $2^{-113.19}$ by transfer (**PAPER**, one author, not independently verified, §4.7); level-1 tree and the two-tier event for both trees: not examined | §4.7, §5.6, §9 |
+| The real Recovery data with 3,072 pads ($2^{16}$ message words) | level-0 tree: $2^{-113.19}$ (**PAPER**, independently re-derived and reviewed, §4.7); level-1 tree and the two-tier event for both trees: not examined | §4.7, §5.6, §9 |
 | Agreement of the row models with the executing prover | tested in the last round for the opening layer of the stand-in (**COMPUTED**, row above in the hybrid group); before that, three separately written row builders agree, one of them sharing no code with the others (**MODEL**) | §4.7, §5.6, §9 |
 | (K0) for all challenges | false: fails on 17 explicit hypersurfaces, probability $> 2^{-123.92}$ (**PAPER**) | §5.6 |
 | Theorem K0: for every position set of the Recovery stand-in, (K0) holds outside a challenge event (zero set of polynomials of bounded degree) of probability $< 2^{-111.1}$ | **PAPER**, two independent proofs, one adversarial review; probability under the independence assumption; 341 of 341 unspecialised instances (**MODEL**) | §5.6 |
@@ -444,8 +502,8 @@ for the protocol as it is.
 | Pair clause of the row condition | level-0 tree: not needed, and holds (**PAPER**, §4.7); level-1 tree and hence the fully unsalted protocol: **OPEN**; not needed with a position-bound leaf hash | §2.7, §4.7, §8.2 |
 | A cryptographic bound on $\beta$ (A5) | **OPEN**; for the stronger two-tier bad event a bound below $2^{-65.70}$ is impossible for the present protocol | §5, §9 |
 | Clear-view zero knowledge (A4) | **OPEN**, also with salts | §9 |
-| Lowmem and device prover paths | not examined (the hybrid's commit path was run in low-memory mode on a scratch copy, nothing else) | §9 |
-| The real Recovery `data_words`; other profiles | sizes established (§2.1); level-0 ranks **COMPUTED** on the real prover for seven of the eight pinned circuits; no proved bound at 2,048 pads | §4.7, §9 |
+| Lowmem and device prover paths | not examined (the hybrid's commit path was run in low-memory mode on a scratch copy, nothing else); the key-switch authorization circuit is proved on the device path | §9 |
+| The real Recovery `data_words`; other profiles | sizes established (§2.1; two of the eight without a digest fixture); level-0 ranks **COMPUTED** on the real prover; no proved bound at 2,048 pads; first-tier bounds on paper at 3,072 pads | §4.7, §9 |
 
 No statistical zero-knowledge claim is possible, with or without salts: the
 pads are an expansion of one 256-bit seed, and a proof carries about 750
@@ -1152,7 +1210,9 @@ $`D_{\mathrm{int}}`$, H-ind and H-pos in the notes) by a derivation in (M).
 It says nothing for chosen seeds, for several openings of one commitment,
 or for several proofs. The fact that the packed opening weights are
 independent of the mixer rests on the statement of §2.1 that only binding
-and the opening read the masked message, which was not re-read.
+and the opening read the masked message, which was not re-read in that
+round and has since been followed through the bodies of the earlier
+layers by one author (§4.7).
 
 **Lemma K (pre-query leaf term). PAPER, reviewed.** For every level-0 row,
 every pad selection and all data, the probability over the scales that the
@@ -1261,28 +1321,42 @@ is the corrected version where the notes differ, and
 [hyb-inherit](../formal/notes/hyb-inherit.md),
 [hyb-lean](../formal/notes/hyb-lean.md),
 [hyb-scope](../formal/notes/hyb-scope.md), with the adversarial review
-[hyb-review](../formal/notes/hyb-review.md).
+[hyb-review](../formal/notes/hyb-review.md). For the pinned circuits at
+3,072 pads: the consolidated note
+[real3072](../formal/notes/real3072.md), and
+[r3k-rederive](../formal/notes/r3k-rederive.md),
+[r3k-circuits](../formal/notes/r3k-circuits.md),
+[r3k-cert](../formal/notes/r3k-cert.md),
+[r3k-run](../formal/notes/r3k-run.md),
+[r3k-tier2](../formal/notes/r3k-tier2.md), with the adversarial review
+[r3k-review](../formal/notes/r3k-review.md).
 
 **What this subsection does not establish.**
 
-- **Anything for a pinned production circuit.** Theorem HYB is about the
-  stand-in of §2.1, which is a unit-test geometry with $2^{15}$ message
-  words and 37 level-0 queries. The pinned Recovery circuit has 30,916
-  data words, $2^{16}$ message words, a level-0 tree of $2^{18}$ rows and
-  38 level-0 queries (§2.1). For it, and for every other pinned circuit,
-  the first tier has no proof at the crate's 2,048 pads: the union bound
-  behind Theorem L0+ exceeds 1 there (§5.6 uses 61 slice vectors and 992
-  reserved pads; $2^{16}$ message words have 63 and 1,024, and the bound
-  reads $`\log_2 p_{14} = +240.5`$ with the block count of the notes'
-  script and $+127.6$ with the tighter count of
-  [hyb-inherit §6.1](../formal/notes/hyb-inherit.md), above 1 either
-  way). For circuits with 51,931 data words
-  or more the route is impossible by counting, and for the key-switch
-  authorization circuit ($2^{13}$ message words) a lemma of the proof is
-  false. This is a failure of the proof technique and not an observed
-  leak: every unopened level-0 row had $`d_x = 16`$ on 24 transcripts of
-  the real prover with the pinned Recovery data size (**COMPUTED**), which
-  says nothing about an event of probability $2^{-100}$.
+- **Anything for a pinned production circuit at the crate's 2,048 pads.**
+  Theorem HYB is about the stand-in of §2.1, which is a unit-test
+  geometry with $2^{15}$ message words and 37 level-0 queries. The pinned
+  Recovery circuit has 30,916 data words, $2^{16}$ message words, a
+  level-0 tree of $2^{18}$ rows and 38 level-0 queries (§2.1). For it,
+  and for every other pinned circuit, the first tier has no proof at
+  2,048 pads: for five circuits the matching of the proof needs more pads
+  than exist outside the reserve, for every pad selection; for the two
+  smallest Recovery-ladder circuits the union bound behind Theorem L0+
+  exceeds 1; for the key-switch authorization circuit ($2^{13}$ message
+  words) a lemma of the proof is false and the replacement theorem gives
+  only $2^{-28.96}$. This is a failure of the proof technique and not an
+  observed leak: every unopened level-0 row had $`d_x \ge 15`$ on every
+  transcript of the real prover at the pinned data sizes (**COMPUTED**),
+  which says nothing about an event of probability $2^{-100}$. The
+  results for the pinned circuits, below under "The pinned circuits at
+  3,072 pads", need `PAD_WORDS` = 3,072, which is not the crate's
+  constant.
+- **Proposition IND as a reviewed statement for the real schedule.** Every
+  first-tier number is a bound in the product experiment; the transfer to
+  the honest prover is inherited and was restated for the real transcript
+  schedule by one author.
+- **Anything for the device and low-memory prover paths.** The key-switch
+  authorization circuit is the one the hardware wallet proves.
 - A4. The absolute form is conditional on it. The relative form does not
   use it and asserts nothing absolute.
 - A machine check of any rank statement. Theorem L0+ is **PAPER** with two
@@ -1304,14 +1378,17 @@ changes. One more flag bit in the frame keeps keys and transcripts of the
 two protocols apart. The separate personalisation is required by the
 theorem (the two leaf oracles are independent in the model); position
 binding is optional. A proof is 32 bytes per level-0 query shorter: 1,184
-bytes for the stand-in, 1,216 bytes for the pinned circuits with 38
-level-0 queries.
+bytes for the stand-in, 1,216 bytes for the seven pinned circuits with 38
+level-0 queries, 1,856 bytes for key-switch authorization with 58
+(**LEAN** `HybridReal.Numbers.salt_bytes`, arithmetic).
 
 **Model and hypotheses.** The ideal-hash model of §4.6 with the leaf
 oracle split in two: $`H_A`$ for the salted level-1 leaves, $`H_B`$ for
 the level-0 leaves. A2 with the level-1 salt seed among the secret seeds.
-The code facts of §2.1 (**READ**), among them one that rests on argument
-lists only: no message before the opening depends on the pads. Proposition
+The code facts of §2.1 (**READ**), among them that no message before the
+opening depends on the pads (read from argument lists in the round on the
+stand-in; followed through the bodies of those layers in the last round,
+[r3k-tier2 §2](../formal/notes/r3k-tier2.md), one author). Proposition
 IND and Lemma K of §4.6, and Theorem L0+ of §5.6 with what it inherits. A4
 for the absolute form only. One honest proof, stock prover path.
 
@@ -1468,20 +1545,207 @@ all 1,164 disclosed field elements of 3 real proofs. A third model equals
 the harness matrices on 94 transcripts of 14 profile and pad-count
 combinations. **COMPUTED** for these transcripts. Outside every
 comparison: the layers before the opening, `prepare_message`, production
-claims (the harness proves synthetic packed claims), and a replay at
-$2^{16}$ or $2^{17}$ message words.
+claims (the harness proves synthetic packed claims), and, in that round,
+a replay at $2^{16}$ or $2^{17}$ message words (done since at 3,072
+pads, below).
 
-**Other profiles.** [hyb-scope §5](../formal/notes/hyb-scope.md) has the
-table. With `PAD_WORDS` raised to 3,072 the proof of Theorem L0+ is
-claimed to transfer to every Recovery-ladder circuit ($2^{-113.19}$ for
-the pinned Recovery circuit, $2^{-112.65}$ in the worst case). **PAPER**,
-one author; the reviewer recomputed its constants and did not verify the
-transfer itself. With 2,048 pads the missing piece for the pinned Recovery
-circuit is a matching tail that is uniform over the admissible block sets,
-or a block set that is admissible for every position set (§9). The second
-tier carries over in form to these profiles (38 opened level-0 leaves, a
-tree one or two levels deeper, the hidden-leaf counts of the profile);
-that is a reading of the proofs, not a re-derivation.
+**The pinned circuits at 3,072 pads.** Source:
+[real3072](../formal/notes/real3072.md). Everything in this part assumes
+`PAD_WORDS` = 3,072, one honest proof, the stock prover path and the
+ideal-hash model, and is **PAPER** unless marked.
+
+*Geometry.* Two opening profiles are used in production (**READ** in
+`crates/orchard/src/circuit/halo2/recovery/`): the Recovery ladder
+`6-8~14-10` with 18 bits of query grinding, and `4-7~12-11` with 13 bits
+for key-switch authorization. No pinned circuit changes its message size
+between 2,048 and 3,072 pads, so query counts, fold samples, view rows and
+frames are unchanged (the crate's `Policy::new` executed on three scratch
+builds, and a separate port).
+
+| Circuit | Data words | Message words | Level-0 rows, queries | View rows | Mixed blocks |
+| --- | --- | --- | --- | --- | --- |
+| IronwoodJoinSplit, 2 inputs, recovery key (pinned Recovery) | 30,916 | $2^{16}$ | $2^{18}$, 38 | 1,438 | 242 |
+| OrchardRecovery | 34,525 | $2^{16}$ | $2^{18}$, 38 | 1,438 | 270 |
+| SaplingRecovery | 51,931 | $2^{16}$ | $2^{18}$, 38 | 1,438 | 406 |
+| payment, first key | 62,280 | $2^{16}$ | $2^{18}$, 38 | 1,438 | 487 |
+| IronwoodJoinSplit, 5 inputs, recovery key | 69,332 | $2^{17}$ | $2^{19}$, 38 | 1,954 | 542 |
+| payment, second key | 100,656 | $2^{17}$ | $2^{19}$, 38 | 1,954 | 787 |
+| key-switch validity | 114,581 | $2^{17}$ | $2^{19}$, 38 | 1,954 | 896 |
+| key-switch authorization | 3,692 | $2^{13}$ | $2^{13}$, 58 | 1,344 | 29 |
+
+The data sizes were printed by the repository's key generation on a
+scratch copy; six circuits have a pinned key-digest fixture, OrchardRecovery
+and SaplingRecovery have none. The bounds depend on the data size only
+through the first mixed block.
+
+*Hypotheses of the first tier.* (H1) The product experiment: the pad
+selection has the law of the mixer with ideal index draws up to a factor
+$1 + 2^{-34}$ and is independent of the rest; the scales are independent
+and uniform on $`F \setminus \{0\}`$; given both position sets the field
+challenges are independent and uniform. This is the conclusion of
+Proposition IND. (H2) The row model of the opening, re-derived from the
+code's index arithmetic by two people and compared with the executing
+prover (below). (H3) The layout of the table.
+
+**Theorem G (seven circuits of the Recovery ladder). PAPER, modulo
+(H1).** With $`\rho = 1/(2^{128} - 1)`$, $`k_b`$ the index of the first
+mixed block, in the product experiment, for every position set of both
+trees,
+
+```math
+\Pr[\text{some unopened level-0 row has } d_x \le 1] \;\le\; c_P\,\rho + (1 + 2^{-34}) \sum_{j=0}^{11} p_{11-j}\,Q_j ,
+\qquad c_P = 13 + \deg(\mathrm{A}) + 60\,(k_b + \kappa - 1) + 39 + 15 + 18 + 2 ,
+```
+
+with $`\deg(\mathrm{A}) = 7{,}502`$, $\kappa = 84$,
+$`Q_j = 262{,}106 \binom{1466}{j} \rho^j`$ for $2^{16}$ message words and
+$`\deg(\mathrm{A}) = 7{,}686`$, $\kappa = 86$,
+$`Q_j = 524{,}250 \binom{1982}{j} \rho^j`$ for $2^{17}$; $`p_t`$ bounds the
+probability that the matching between mixed words and the 2,048 pads
+outside the reserve of 1,024 has deficiency at least $t$ for some set of
+at most $\kappa$ mixed blocks, a function of the pad selection alone. The
+event "$`d_x \le 2`$" has the same bound with 10 in place of 11.
+
+The proof is that of Theorem L0+ (§5.6) carried out for these
+geometries: outside a challenge event every unopened row has
+$`d_x \ge 12 - t - \delta`$, with $t$ the matching deficiency and $\delta$
+a rank loss in the scales and in 13 batching scalars. The challenge event
+is the zero set of polynomials that are nonzero for every position set:
+the two that matter are the determinant (A) of the slice vectors and the
+determinant (B7) of seven block slices, whose degree grows with the zero
+region of the layout. Nothing is verified on sampled positions only.
+
+**Theorem KS (key-switch authorization). PAPER, modulo (H1).** For that
+circuit Theorem G is not available (it needs 130 block slices on at most
+64 blocks). A different chain, which gives up seven of the thirteen
+sources and uses one matching graph (111 pad words and all 232 mixed
+words against 1,776 pads outside a reserve of 1,296), gives for every
+position set
+
+```math
+\Pr[\text{some unopened level-0 row has } d_x \le 1] \;\le\; 8{,}487\,\rho + (1 + 2^{-35}) \sum_{j=0}^{9} p_{9-j}\,Q_j \;<\; 2^{-114.94},
+```
+
+with $`Q_j = \min(1,\, 8{,}192 \binom{1422}{j} \rho^j)`$ and the tail
+$`p_9 = 2^{-127.18}`$ evaluated in exact rationals. For "$`d_x \le 2`$"
+the same formula gives $2^{-111.72}$.
+
+| Circuit | $`c_P`$ | Matching part | First tier |
+| --- | --- | --- | --- |
+| IronwoodJoinSplit, 2 inputs, recovery key | 28,769 | $2^{-184.1}$ | $2^{-113.188}$ |
+| OrchardRecovery | 27,089 | $2^{-182.4}$ | $2^{-113.275}$ |
+| SaplingRecovery | 18,929 | $2^{-175.9}$ | $2^{-113.792}$ |
+| payment, first key | 14,069 | $2^{-173.0}$ | $2^{-114.220}$ |
+| IronwoodJoinSplit, 5 inputs, recovery key | 41,793 | $2^{-171.3}$ | $2^{-112.649}$ |
+| payment, second key | 27,093 | $2^{-165.3}$ | $2^{-113.274}$ |
+| key-switch validity | 20,553 | $2^{-163.3}$ | $2^{-113.673}$ |
+| key-switch authorization | 8,487 | $2^{-127.2}$ | $2^{-114.949}$ |
+
+For the real honest prover add $`\varepsilon_{\mathrm{coll}}`$:
+at most $2^{-232.9}$ if a proof has at most $2^{11}$ transcript
+finalisations (between 1,204 and 1,567 were measured), $2^{-215.0}$ if at most
+$2^{20}$. Every bound is its challenge term; the matching, which is what
+fails at 2,048 pads, is far below it. For any data size of the Recovery
+ladder with $2^{16}$ message words and at least 84 mixed blocks the bound
+is at most $2^{-112.78}$; with $2^{17}$ and at least 86, $2^{-111.92}$,
+the latter given a matching tail that one note certifies and the reviewer
+did not recompute at the extreme block count; the final audit recomputed
+it at 1,000 mixed blocks ($`p_{11} = 2^{-161.54}`$, $`p_{10} = 2^{-145.68}`$,
+floating point, separate code), which is the largest count possible and
+bounds the smaller ones term by term.
+
+Review status. The reviewer re-derived every step for $2^{16}$ message
+words, which an independent re-derivation
+([r3k-rederive](../formal/notes/r3k-rederive.md)) had already done without
+starting from the first author's transfer; re-derived the transfer to
+$2^{17}$, which no note had; re-derived Theorem KS; recomputed every
+matching tail with separate code (floating point for the seven large
+circuits, exact rationals for key-switch authorization) and every total
+in exact rationals; and could break no step. The consolidation re-ran the
+totals. Not machine-checked.
+
+*Second tier.* The hops of Theorem HYB carry over with the constants of
+each geometry: tree depth 18, 19, 13 in place of 17; 262,106, 524,250,
+8,134 hidden level-0 leaves; 131,044, 262,116, 8,159 hidden level-1
+leaves; 38 or 58 opened level-0 rows; $`\delta_0 \le 2^{-851.6}`$,
+$2^{-849.6}$, $2^{-861.6}$ (Lemmas K and KP use pad words 0 and 1 and the
+mixer rule only). Additions found while reading the layers before the
+opening, none of which costs a term: a keyed stream at a public key, a
+second work-hash domain, a second honest abort of probability at most
+$2^{-37}$ per proof, a variable number of finalisations. **PAPER**, one
+author ([r3k-tier2](../formal/notes/r3k-tier2.md)), read by the reviewer
+without a re-derivation. Values of $`\log_2`$ at
+$Q = 2^{64} / 2^{100} / 2^{128}$, all query budgets equal to $Q$,
+position-free leaf (the position-bound leaf is up to 1.6 bits better):
+
+| Message words | Absolute form, hash part (add $`\varepsilon_{\mathrm{int}}`$, A4) | $`\Delta_{\mathrm{rel}}`$, measured transcript size | $`\Delta_{\mathrm{rel}}`$, fallback $`n_{\mathrm{fin}} \le 2^{20}`$ |
+| --- | --- | --- | --- |
+| $2^{16}$ | $-173.4 / -137.4 / -109.4$ | $-172.2 / -136.2 / -108.2$ | $-170.5 / -134.5 / -106.5$ |
+| $2^{17}$ | $-172.4 / -136.4 / -108.4$ | $-171.2 / -135.2 / -107.2$ | $-170.1 / -134.1 / -106.1$ |
+| $2^{13}$ | $-177.8 / -141.8 / -113.8$ | $-176.8 / -140.8 / -112.8$ | $-171.0 / -135.0 / -107.0$ |
+
+Per leaf-hash query the hybrid costs $2^{-238.0}$, $2^{-237.0}$,
+$2^{-243.0}$ (position-free), against $2^{-237.4}$, $2^{-236.4}$,
+$2^{-242.0}$ for the protocol with both trees salted; the constants per
+proof are $2^{-223.0}$, $2^{-221.0}$, $2^{-231.0}$ against $2^{-219.8}$,
+$2^{-217.8}$, $2^{-229.0}$. Outside the bad event the hybrid's leaf terms
+are below the salted protocol's own. The totals are dominated by terms of
+the transcript construction that are the same with salts. These are bounds
+against a converted salted proof, or conditional on A4; they are not an
+unconditional zero-knowledge statement.
+
+*Machine-checked for this part.* `HybridReal.lean`: the leaf hop with a
+per-point hypothesis and the single coefficient
+$`(q + n_S)\max(E_0/M_0,\, n_1/|\mathrm{Salt}|)`$ for both leaf families
+(`hybrid_mixed`, with position-bound, position-free and linear-model
+forms), and the arithmetic of the three geometries, where each numeric
+theorem proves the next integer exponent (for example below $2^{-171}$)
+and not the decimals of the table. **LEAN**; no `sorry`; standard axioms.
+It contains no statement about Hinoki's matrices or about the first tier.
+
+*Agreement with the prover at 3,072 pads.* **COMPUTED**
+([r3k-run](../formal/notes/r3k-run.md), [r3k-review §6](../formal/notes/r3k-review.md)).
+On 30 honest transcripts at each of four pinned sizes (3,692, 30,916,
+62,280 and 114,581 data words, synthetic packed claims) every unopened
+level-0 row has $`d_x = 16`$. Under forced position sets (a programmed
+oracle; hand-picked families, not a search) the minimum is 15, on rows
+whose folded value is in the view, as the chain predicts. The reviewer
+recomputed rank and $`d_x`$ exactly with separate field code on 12 dumps
+and 782 probe rows, with no disagreement. The full map from the pads to
+the view was extracted from the executing prover by replay for two
+transcripts each at $2^{13}$ and $2^{16}$ message words (0 mismatches in
+$1{,}344 \times 3{,}072$ and $1{,}438 \times 3{,}072$ entries) and for 64
+to 256 of the 3,072 columns at 62,280 and 114,581 data words. The row
+tables of the proofs were checked against the crate's matrix for $2^{16}$
+(4 transcripts) and $2^{13}$ (6 transcripts). For $2^{17}$ this was done
+only in the final audit: on one transcript each at 69,332 and 114,581 data
+words the 1,954 view rows built from the closed forms equal the rows of
+the harness matrix (0 mismatching entries in 3,072 columns), the 13 chosen
+functionals add rank 13, the fold-through equality holds (ranks 1,462 and
+1,816), the matching has deficiency 0 and two probe rows have
+$`d_x = 16`$. The model is the one written for $2^{16}$ with two basis
+sizes made to depend on the message size; it is not a separately written
+model, and the harness matrix was compared with the executing prover on
+128 of the 3,072 columns for one of the two transcripts and not for the
+other. None of this bounds a probability.
+
+*Smallest pad count.* Not reviewed. In the form of the proof that the
+first author used, one note finds the smallest multiples of 128 to be
+2,304, 2,304, 2,432, 2,432, 2,560, 2,816 and 2,944 for the seven
+Recovery-ladder circuits in the order of the table, and 2,816 for
+key-switch authorization by Theorem KS; a second note, with separate code
+and a sharper count, agrees on the last four of the seven and on the
+binding circuit, key-switch validity, where at 2,816 pads the matching
+has 1,777 left vertices against 1,776 pads. The form
+stated above reserves 16 fewer pads at $2^{17}$ message words and, by one
+evaluation in the consolidation, reaches 2,816 for all seven. At 3,328
+pads or more the payment circuit's first key would move to $2^{17}$
+message words; it has 184 words of headroom at 3,072.
+
+*Level 1.* Forced position sets produce view-computable level-1 rows at
+every geometry, and at $2^{13}$ message words with 2,048 pads every
+unopened level-1 row is view-computable (**COMPUTED**). The hybrid keeps
+the level-1 salts and uses no property of those rows.
 
 ## 5. The row condition
 
@@ -1807,7 +2071,8 @@ argument is now written for the honest prover of one proof in an
 ideal-hash model (Proposition IND, §4.6; **PAPER**, one adversarial
 review). Within that model the independence is derived; as a statement
 about BLAKE2s it remains an assumption, and the derivation uses one fact
-about the layers before the opening that was not re-read. (iii) That the
+about the layers before the opening that was not re-read in that round
+(read since by one author, §4.7). (iii) That the
 row formulas used are those of the running prover: they were read from the
 source and are **MODEL**-checked only. (iv) A machine check of any step
 beyond the abstract tools listed at the end.
@@ -3234,7 +3499,11 @@ the arithmetic is **LEAN** in
 | The same event, level-0 tree alone (Theorem L0+) | $\le 2^{-114.13}$; $2^{-114.27}$ from 2,560 pads on | **PAPER**, one adversarial review, §5.6; re-derived by a second reader, §4.7 |
 | **Hybrid, stand-in, first tier**: some unopened level-0 row has $`d_x \le 1`$ | $\le 2^{-114.13} + 2^{-217}$ | **PAPER**, §4.7 |
 | **Hybrid, pinned circuits, first tier**, 2,048 pads | no bound | **not proved**, §4.7 |
-| The same with 3,072 pads, Recovery-ladder circuits | $2^{-113.19}$ (pinned Recovery), $2^{-112.65}$ (worst) | **PAPER**, one author, transfer not independently verified, §4.7 |
+| **Hybrid, pinned circuits, first tier, 3,072 pads**: some unopened level-0 row has $`d_x \le 1`$ | $2^{-113.188}$ (pinned Recovery, 30,916 words); $2^{-113.275}$ (OrchardRecovery); $2^{-113.792}$ (SaplingRecovery); $2^{-114.220}$ (payment, first key); $2^{-112.649}$ (IronwoodJoinSplit with 5 inputs, the worst); $2^{-113.274}$ (payment, second key); $2^{-113.673}$ (key-switch validity); $2^{-114.949}$ (key-switch authorization, Theorem KS); each plus $`\varepsilon_{\mathrm{coll}} \le 2^{-215}`$ | **PAPER**, modulo Proposition IND; re-derived by an adversarial reviewer; `PAD_WORDS` = 3,072 is not the crate's constant; stock prover path, §4.7 |
+| The same for $`d_x \le 2`$ | unchanged for the seven Recovery-ladder circuits; $2^{-111.72}$ for key-switch authorization | **PAPER**; the last value computed in the consolidation only, §4.7 |
+| Hybrid, pinned circuits, 3,072 pads, second tier relative to the salted protocol, at $Q = 2^{64}$, $2^{100}$, $2^{128}$, position-free leaf | $2^{16}$ message words: $2^{-172.2}$, $2^{-136.2}$, $2^{-108.2}$; $2^{17}$: $2^{-171.2}$, $2^{-135.2}$, $2^{-107.2}$; $2^{13}$: $2^{-176.8}$, $2^{-140.8}$, $2^{-112.8}$; with the fallback $`n_{\mathrm{fin}} \le 2^{20}`$: $2^{-170.5}$, $2^{-170.1}$, $2^{-171.0}$ at $2^{64}$ | **PAPER**, one author, light review; no A4; leaf hop **LEAN** `HybridReal.hybrid_mixed`; integer brackets of the totals **LEAN** `HybridReal.Numbers`, §4.7 |
+| The same, absolute, hash part | $2^{-173.4}$, $2^{-172.4}$, $2^{-177.8}$ at $2^{64}$, plus $`\varepsilon_{\mathrm{int}}`$ | **PAPER**, conditional on A4, §4.7 |
+| Hybrid, pinned circuits, leaf terms outside the bad event, per leaf-hash query and constant | $2^{-238.0}$ and $2^{-223.0}$ ($2^{16}$); $2^{-237.0}$ and $2^{-221.0}$ ($2^{17}$); $2^{-243.0}$ and $2^{-231.0}$ ($2^{13}$); both trees salted: $2^{-237.4}$ and $2^{-219.8}$; $2^{-236.4}$ and $2^{-217.8}$; $2^{-242.0}$ and $2^{-229.0}$ | hop **LEAN** for one public datum; arithmetic by exact script, §4.7 |
 | Hybrid, stand-in, leaf terms outside the bad event | position-bound: $`(Q_A + 28)\,2^{-240.0} + 2^{-225.0} + (Q_B + 37)\,2^{-256}`$; position-free with its own domain: $`(Q_A + 28)\,2^{-240.0} + 2^{-225.0} + (Q_B + 37)\,2^{-239.0} + 2^{-853.6}`$; both trees salted: $`(Q + 65)\,2^{-238.42} + 2^{-221.83}`$ | hops **LEAN** for one public datum; theorem **PAPER**; arithmetic **LEAN** `HybridNumbers.lean` in part, exact script for the rest, §4.7 |
 | Hybrid, stand-in, second tier relative to the salted protocol, at $Q = 2^{64}$, $2^{100}$, $2^{128}$ | $2^{-170.8}$, $2^{-134.8}$, $2^{-106.8}$ | **PAPER**, no A4, §4.7 |
 | Hybrid, stand-in, second tier absolute, hash part, at the same $Q$ | $2^{-171.9}$, $2^{-135.9}$, $2^{-107.9}$, plus $`\varepsilon_{\mathrm{int}}`$ | **PAPER**, conditional on A4, §4.7 |
@@ -3273,17 +3542,19 @@ by $2^{-51.04}$ (or $2^{-59.88}$) and below by $2^{-65.70}$. The lower
 bound is not an artefact: it is the probability that 6 opened level-0
 positions fall in one of the two octets that alias a level-1 row. A first
 tier of $2^{-100}$ is therefore not reachable for this event and this
-protocol, at any of the pad sizes and layouts examined (nothing was
-derived for $2^{16}$ message words). The level-0 tree alone is at
-$2^{-114.13}$, of the size of the other Schwartz–Zippel terms of this
-table.
+protocol, at any of the pad sizes and layouts examined (for $2^{16}$
+message words only the level-0 tree was treated). The level-0 tree alone
+is at $2^{-114.13}$ for the stand-in and between $2^{-112.65}$ and
+$2^{-114.95}$ for the pinned circuits at 3,072 pads, of the size of the
+other Schwartz–Zippel terms of this table.
 
-All of these hold in the ideal-hash model (§4.6), for the stand-in profile
-or, for the larger pad regions, the layouts named in §5.6, on paper. Their
-row formulas were compared with a running prover only for the opening
-layer of the stand-in (§4.7). They are recorded here because they are the
-only proved numbers. None of them is a statement about a pinned production
-circuit: those have $2^{16}$ or $2^{17}$ message words (§2.1).
+All of these hold in the ideal-hash model (§4.6), on paper. Except for the
+rows marked "pinned circuits", they are for the stand-in profile or, for
+the larger pad regions, the layouts named in §5.6, and are not statements
+about a pinned production circuit: those have $2^{13}$, $2^{16}$ or
+$2^{17}$ message words (§2.1). The rows for the pinned circuits assume
+`PAD_WORDS` = 3,072, which is not the crate's constant. The row formulas
+were compared with a running prover for the opening layer only (§4.7).
 
 Reading of the table. If A4 and A5 held and the ranks $d = 16$ and $d = 7$
 held on all good transcripts, the bound of Theorem 1 would be
@@ -3348,9 +3619,21 @@ Each is a hypothesis of the theorem or a fact used in its proof.
    personalisation for the unsalted leaf that differs from the salted
    leaf's is required.
 8. `PAD_WORDS` is a protocol constant that is not bound into the frame,
-   the key digest or the mixer's domain. If it is changed, prover and
-   verifier must change together, and the policy for a given data size may
-   change with it (§5.6).
+   the key digest or the mixer's domain: key digests are bit-identical at
+   2,048 and 3,072 pads, and a 2,048-pad proof fails under a 3,072-pad
+   verifier only through the opening equations (**READ**, executed on a
+   scratch build). If it is changed, prover and verifier must change
+   together, the pad count or a version byte should enter the frame, and
+   the policy for a given data size may change with it (§5.6): a circuit
+   whose data size lies within 3,072 words below a power of two doubles
+   its message, and a ladder that was refused because its view did not
+   fit in 2,048 pads can be accepted.
+9. For the hybrid at 3,072 pads the first-tier bounds are per circuit
+   layout (§4.7). A circuit whose data size or message size changes needs
+   its bound recomputed; inside $2^{16}$ and $2^{17}$ message words with
+   at least 84 or 86 mixed blocks the bound stays below $2^{-111.9}$;
+   circuits with $2^{18}$ message words are not covered, and neither is
+   key-switch authorization above 4,480 pads.
 
 ### 8.2 Recommendations
 
@@ -3398,15 +3681,25 @@ None of these has been applied or tested.
    authorization circuit every unopened level-1 row is class S at 2,048
    pads, **COMPUTED**). Level 0 holds two thirds of the leaves. The saving
    is 32 bytes per level-0 query: 1,184 of 2,080 bytes for the stand-in,
-   1,216 of 2,112 for the pinned circuits. The theorem is written and
-   reviewed, and it is a result for the stand-in only. Before the hybrid
-   can be adopted for the pinned circuits with the two-tier criterion:
-   - a first-tier bound for their geometry. At 2,048 pads this needs a new
-     argument (§9); with `PAD_WORDS` = 3,072 it needs an independent
-     review of the transfer of Theorem L0+, and it changes a protocol
-     constant, the keys and the fixtures; neither covers the key-switch
-     authorization circuit, and at 2,048 pads neither covers the circuits
-     with 51,931 data words or more;
+   1,216 of 2,112 for the seven pinned circuits of the Recovery ladder,
+   1,856 of 2,912 for key-switch authorization. The theorem is written
+   and reviewed for the stand-in at 2,048 pads and, on paper, for the
+   eight pinned circuits at 3,072 pads (§4.7). At 2,048 pads no pinned
+   circuit has a first-tier bound. Before the hybrid can be adopted for
+   the pinned circuits with the two-tier criterion:
+   - `PAD_WORDS` = 3,072 (2,944 is the smallest value supported by two
+     computations; neither that nor a candidate of 2,816 was reviewed).
+     It costs no proof bytes and no measurable prover time at $2^{16}$
+     and $2^{17}$ message words; it changes a protocol constant, 5 proof
+     fixtures of this crate and at least 2 of `orchard`, four unit-test
+     constants and one boundary test; key digests do not change by
+     themselves, which is the reason to put the pad count or a version
+     byte into the frame at the same time (§8.1 item 8);
+   - an independent re-derivation of Proposition IND for the real
+     transcript schedule, on which every first-tier number rests;
+   - for key-switch authorization, an examination of the device and
+     low-memory prover paths, on which that circuit is proved; until
+     then its bound is for the stock path;
    - A4, if an absolute statement is wanted; the relative statement "the
      hybrid is zero knowledge whenever the salted protocol is" needs only
      the first-tier bound;
@@ -3417,8 +3710,11 @@ None of these has been applied or tested.
      and proof fixtures, and a code review. The diff of
      [hybrid §9](../formal/notes/hybrid.md) compiles and passes the copied
      unit tests on a scratch copy and is not applied;
-   - a reading of the layers before the opening that confirms they never
-     read the pads; so far this rests on argument lists.
+   - tests that pin the layout of every pinned circuit (message size,
+     first mixed block, number of mixed blocks) and digest fixtures for
+     OrchardRecovery and SaplingRecovery, so that a circuit change that
+     moves a bound is noticed; the payment circuit's first key is 184
+     words below the next message size.
 6. **To make the claim provable: a hiding lane (proposal P1). PAPER**
    ([beta-research note §7](../formal/notes/beta-research.md)). Add to each
    tree one lane that encodes a fresh uniform polynomial of degree below
@@ -3436,15 +3732,18 @@ None of these has been applied or tested.
    argued only informally (the lane is unconstrained, like a salt). The
    Zook-style alternative of dedicated low pad coefficients does not fit
    level 1 within 2,048 pad words (sketch only).
-7. **Do not expect a larger pad region to give the two-tier target.**
-   **PAPER**, §5.6. Raising `PAD_WORDS` from 2,048 to 2,560, 3,072 or 4,096
+7. **Do not expect a larger pad region to give the two-tier target for
+   both trees.** **PAPER**, §5.6. (For the level-0 tree alone, which is
+   what the hybrid needs, 3,072 pads are what makes the pinned circuits
+   provable, §4.7.) Raising `PAD_WORDS` from 2,048 to 2,560, 3,072 or 4,096
    leaves the proved bound for the bad event at $2^{-51.04}$ (or
    $2^{-59.88}$) and its true probability at $2^{-65.70}$ or more. It
    lowers only the dead-word terms, which bind for the class-B clause
    ($2^{-66.18}$ becomes $2^{-75.57}$ at 3,072 pads, with Theorem GP7) and
-   not for $`d_x \ge 2`$. It has costs that were not analysed: with the
-   stand-in's 30,100 data words, 3,072 pads force $2^{16}$ message words,
-   a different policy for which no statement of this document holds;
+   not for $`d_x \ge 2`$. With the stand-in's 30,100 data words, 3,072
+   pads force $2^{16}$ message words, a different policy for which the
+   level-1 statements of this document do not hold; the costs for the
+   pinned circuits are in §8.3;
    2,560 is the largest pad count that keeps the stand-in's geometry, and
    only if the real `data_words` is at most 30,208.
 8. **If the two-tier target is wanted for both trees, the alias rows have
@@ -3472,8 +3771,23 @@ None of these has been applied or tested.
   Leaf hashing gets shorter inputs; an estimate of about 31% fewer tree-hash
   compressions was derived by counting and not measured. The hybrid of §4.7
   saves 1,184 of these bytes for the stand-in and 1,216 of 2,112 for the
-  pinned circuits (**LEAN** `HybridNumbers.salt_bytes`, `salt_bytes_real`),
-  with an unchanged number of compressions in its position-bound form.
+  pinned circuits of the Recovery ladder and 1,856 of 2,912 for key-switch
+  authorization (**LEAN** `HybridNumbers.salt_bytes`, `salt_bytes_real`,
+  `HybridReal.Numbers.salt_bytes`), with an unchanged number of
+  compressions in its position-bound form.
+- **Cost of 3,072 pads** (needed by the hybrid for the pinned circuits;
+  **COMPUTED** on scratch builds, [r3k-run](../formal/notes/r3k-run.md)).
+  Proof bytes: none; pads are committed and never sent, and no pinned
+  circuit changes its message size (opening sizes at 2,048 and 3,072 pads
+  agree within the spread of the Merkle multiproofs, 24 openings per
+  cell). Prover: 1,024 more random field elements; no difference resolved
+  at $2^{16}$ and $2^{17}$ message words on a shared machine; at $2^{13}$
+  a few milliseconds on 7 to 15, inside the noise. Tests of this crate
+  with the constant alone: 198 pass, 11 fail (4 unit-test constants, 1
+  boundary test, 6 tests on 5 stored proofs); with those edited and the
+  fixtures regenerated, 212 pass. `orchard`, recovery subset: 2 stored
+  proofs fail, every pinned key-digest test passes, 7 long tests were not
+  finished; other crates were not run.
 - **Cost.** One more unproved hypothesis, A5, on top of A4. With salts, the
   Merkle layer is hiding for any row contents; without them, hiding depends
   on a rank property of the compact mask that no check enforces, that fails
@@ -3505,7 +3819,14 @@ None of these has been applied or tested.
   size of the salted protocol's own, without A4. For the pinned circuits
   the first tier is not proved at 2,048 pads, so there the hybrid replaces
   an unconditional step by an unproved one, exactly as full removal does,
-  only for one tree and with much stronger measured margins.
+  only for one tree and with much stronger measured margins. With 3,072
+  pads the same two-tier statement holds on paper for all eight pinned
+  circuits (first tier $2^{-112.65}$ or better, second tier relative to
+  the salted protocol $2^{-171}$ at $2^{64}$ queries), at no cost in
+  proof bytes. What then stands between the paper statement and a
+  deployed one is listed in recommendation 5: Proposition IND for the
+  real schedule, the device prover path for the hardware-wallet circuit,
+  the implementation, and A4 for an absolute claim.
 
 ## 9. Open problems
 
@@ -3537,43 +3858,62 @@ None of these has been applied or tested.
       never mixed into the data is a lead with a recomputed tail and no
       review, and it changes the mixer rule.
    6. **$2^{16}$ message words**, which is what 3,072 pads mean for the
-      stand-in's data size, and the real Recovery `data_words`.
+      stand-in's data size, and the real Recovery `data_words`: treated
+      for the level-0 tree (§4.7), not for the level-1 tree.
    7. **Reviews.** Theorem GP6$'$ has no adversarial review; Corollary G
       and the consolidation's own corrections have none at all; Theorem
       L0+ was not re-derived for the larger pad regions; the inherited
       results (item 1.5) were read, not re-proved; the fact that the
-      layers before the opening do not read the mask was not re-read;
-      the matching tails are floating-point sums.
+      layers before the opening do not read the mask was re-read in the
+      last round by one author (§4.7); the matching tails are
+      floating-point sums.
 0a. **The hybrid of §4.7.** In order of leverage
-   ([hybrid §10](../formal/notes/hybrid.md)):
-   1. **The first tier for the pinned circuits at 2,048 pads.** For
-      $2^{16}$ message words the reserve of Theorem L0+ is 1,024 pads and
-      the union of its matching bound over all block sets $`K_{\mathrm{mix}}`$
-      diverges. Either a tail bound
-      $`\Pr[\text{deficiency} \ge 14] \lesssim 2^{-101}`$ that is uniform
-      over the admissible block sets, or a block set that is admissible
-      for every position set outside a challenge event of that size,
-      closes it for the circuits with 30,916 and 34,525 data words (for
-      one fixed block set the existing bound gives $2^{-113.16}$). The
-      second is a statement about fixed field constants for all position
-      sets; there is no proof and no exhaustive range. Circuits with
-      51,931 data words or more need a different argument (more nonzero
-      blocks than spendable pads), and so does the key-switch
-      authorization circuit (too few blocks; a lemma of the proof is
-      false there).
-   2. **Or 3,072 pads**, with an independent verification of the transfer
-      of Theorem L0+ (which lemmas depend on the message size; the degree
-      of one challenge condition with a zero region of 32,512 words).
-   3. **A4**, for the absolute form.
-   4. **Implementation and code review** of the unsalted level-0 leaf.
-   5. **The layers before the opening**: that they never read the pads
-      was read from argument lists only.
-   6. **Machine checking** of Theorem L0+, Proposition IND, Lemma KP,
-      Theorem PF, the Fiat–Shamir hop and the conversion; the matching
-      tail is a numerical certificate, not an exact sum.
-   7. **Comparison with the prover** beyond the opening layer of the
-      stand-in; several proofs; chosen seeds; device and low-memory paths;
-      soundness of the changed protocol.
+   ([real3072 §10](../formal/notes/real3072.md)):
+   1. **Proposition IND for the real transcript schedule.** Every
+      first-tier and second-tier number at 3,072 pads is a bound in, or
+      modulo, the product experiment. The restatement for the real
+      schedule has one author and was read by the reviewer; its
+      within-transcript lemma is inherited from the stand-in round. Open:
+      an independent re-derivation against the transcript code, and a
+      derived bound on the expected number of finalisations (it is
+      measured).
+   2. **The device and low-memory prover paths.** Not read. The
+      key-switch authorization circuit is proved on the device path:
+      which seeds the device supplies, and that the low-memory commit
+      computes the same rows.
+   3. **Implementation and code review**: `PAD_WORDS` = 3,072, the
+      unsalted level-0 leaf, the pad count or a version byte in the
+      frame, regenerated fixtures.
+   4. **A4**, for the absolute form.
+   5. **Machine checking** of the first tier: Theorems G and KS and what
+      they use (the rank-loss lemmas, the coefficient-row structure, the
+      fold-through theorem, the lane lemma, the matching union bound),
+      Proposition IND, Lemma KP, Theorem PF, the Fiat–Shamir hop and the
+      conversion. The matching tails of the seven large circuits are
+      floating-point sums; they have about 50 bits of slack.
+   6. **$2^{17}$ message words**: a second full write-up, a separately
+      written model of the row tables (the check of the final audit
+      reuses the model for $2^{16}$ on two transcripts), and a full
+      replay of the prover, as exist for $2^{16}$ and $2^{13}$.
+   7. **Pinning the layout**: digest fixtures for OrchardRecovery and
+      SaplingRecovery; a test of message size and first mixed block per
+      pinned circuit.
+   8. **The first tier at 2,048 pads.** No bound for any pinned circuit.
+      Five circuits fail by counting, for every pad selection, so no
+      sharper tail helps them. For the circuits with 30,916 and 34,525
+      data words a sharper count of the union
+      ([r3k-cert](../formal/notes/r3k-cert.md), Theorem U) converges,
+      conditional on an inherited cap and not reviewed. Not pursued,
+      since the pad count is to change.
+   9. **A smaller pad count than 3,072**: 2,944 by two computations,
+      2,816 by one; neither reviewed.
+   10. **Circuits outside the table**: $2^{18}$ message words (3,072 pads
+      do not cover them in general, by counting); key-switch
+      authorization above 4,480 pads; the direct evaluation form of the
+      committed rows as a proved statement.
+   11. **Comparison with the prover** beyond the opening layer and
+      synthetic claims; several proofs; chosen seeds; soundness of the
+      changed protocol.
 1. **$\beta$ (A5).** No cryptographic bound. In order of leverage
    ([row-condition §10](../formal/notes/row-condition.md)):
    1. **What Theorem K0 leaves open** (§5.6,
@@ -3585,7 +3925,8 @@ None of these has been applied or tested.
       the honest prover of one proof in an ideal-hash model (Proposition
       IND, §4.6); open there: several openings of one commitment, which
       share the two header binding points, several proofs, a prover that
-      chooses its seeds, and the pre-opening code fact. Done since for the opening layer of the stand-in: a comparison of the row model with the executing prover (§4.7);
+      chooses its seeds. The pre-opening code fact was read since by
+      one author (§4.7). Done since for the opening layer of the stand-in: a comparison of the row model with the executing prover (§4.7);
       the same theorem for other profiles (the counts 61, 106 and
       $252 - 28 - 37 \ge 79$ are specific to the stand-in, and the second
       proof does not apply at 3,072 data words); whether the 17 known
@@ -3648,8 +3989,8 @@ None of these has been applied or tested.
       ideal-hash model for the honest prover of one proof (Proposition
       IND); the independence of the packed weights from the scales rests
       on the fact that the layers before the opening do not read the
-      masked message, which was not re-read. Outside that model it is an
-      assumption.
+      masked message, which one author has since read in the bodies of
+      those layers (§4.7). Outside that model it is an assumption.
 2. **$`\varepsilon_{\mathrm{int}}`$ (A4).** Clear-view zero knowledge with
    the compact mask, open with salts as well. The harness finds no clear-view
    leak at fixed challenges in any sampled transcript, which is evidence for
@@ -3658,9 +3999,12 @@ None of these has been applied or tested.
    of several geometries and 5 pair-rank runs) and measured on sampled pairs. Not needed with a position-bound leaf hash.
 4. **The real Recovery `data_words` and the key-switch geometry.** The
    sizes are now established (§2.1): none of the pinned circuits has the
-   stand-in's geometry, and no proved bound of this document applies to
-   them. See item 0a.
-5. **Lowmem and device prover paths.** Not read, not exercised.
+   stand-in's geometry. At the crate's 2,048 pads no proved bound of this
+   document applies to them; at 3,072 pads the hybrid's bounds of §4.7
+   do. See item 0a.
+5. **Lowmem and device prover paths.** Not read, not exercised. The
+   key-switch authorization circuit is proved on the device path (item
+   0a.2).
 6. **Several proofs.** A sketch exists
    ([synthesis note §5.4](../formal/notes/synthesis.md)): apply L5 to the
    union of all proofs' leaves; the hit term gains a factor $T$ for $T$
@@ -3741,6 +4085,53 @@ None of these has been applied or tested.
    `lake build` (6703 jobs, 97 axiom lines, all standard). It did not
    re-derive Theorem L0+, Proposition IND or the transfers to other
    profiles, and it ran nothing at $2^{16}$ or $2^{17}$ message words.
+   The scripts, models and logs behind the 3,072-pad results of §4.7 are
+   in [`../formal/experiments/models/r3k/`](../formal/experiments/models/r3k)
+   (sources and logs, no binaries, no build directories, no copies of the
+   crate beyond diffs; its README lists what was left out and how to
+   regenerate it). To reproduce a run at 3,072 pads: apply
+   `r3k/run/pad3072.diff` to a copy of the workspace, apply
+   `r3k/run/harness_changes.diff` and add `r3k/run/harness/experiment5.rs`
+   to a copy of the rank harness, and build the harness with
+   `HINOKI_SRC` pointing at the patched `crates/hinoki/src`. The
+   adversarial reviewer of that round recomputed every matching tail at
+   3,072 pads with separate code (`r3k/review/match.py`, `ksmatch.py`)
+   and the totals in exact rationals (`totals.py`), ran the real prover
+   on 13 further forced position sets, recomputed rank and $`d_x`$ on 12
+   dumps with separate field code (`rk.c`), and ran `lake build` (6,705
+   jobs, 103 axiom lines, all standard). The consolidation re-ran
+   `totals.py` (identical), evaluated the event $`d_x \le 2`$
+   (`r3k/consolidate/totals_dx2.py`), evaluated the stated form of
+   Theorem G at pad counts from 2,048 to 2,944
+   (`r3k/consolidate/scan_simple.sh`, one script, not reviewed),
+   recomputed the tail of Theorem KS at 2,816 and 2,688 pads in exact
+   rationals, and ran `lake build`. It did not re-run the rank batteries,
+   the replays, the timings, the test suites at 3,072 pads, the
+   certificate of [r3k-cert](../formal/notes/r3k-cert.md) or the
+   transcript counts of [r3k-tier2](../formal/notes/r3k-tier2.md).
+   A final audit, by a reader who wrote none of the above, read the two
+   opening profiles in the callers' code; re-ran the `orchard` tests on a
+   copy of the workspace with 3,072 pads to obtain the eight data sizes
+   and message sizes; re-derived the composition of Theorem G for the
+   pinned Recovery circuit and of Theorem KS line by line and found no
+   flaw; recomputed with code of its own every matching tail (floating
+   point for the seven large circuits, exact rationals for key-switch
+   authorization), every total in exact rationals (identical to three
+   decimals; the event $`d_x \le 2`$ for key-switch authorization is
+   $2^{-111.73}$, inside the $2^{-111.72}$ stated) and the second-tier
+   totals from their stated formula; ran the real prover at 3,072 pads on
+   three new transcripts (30,916 data words with a full replay of all
+   3,072 pad columns, 0 mismatches in $1{,}438 \times 3{,}072$ entries;
+   69,332; 114,581 with 128 columns), with $`d_x = 16`$ on every unopened
+   level-0 row and exact ranks recomputed by the reviewer's `rk.c`
+   (1,158, 1,462 and 1,816, each in agreement); ran the model check at
+   $2^{17}$ described in §4.7; and ran `lake build` (6,705 jobs, 103
+   axiom lines, all standard; no `sorry`, `admit`, `native_decide` or
+   `axiom` in the sources). It did not re-derive Proposition IND, the
+   second-tier hops or the level-5 algebra of Proposition C beyond
+   reading them, did not re-run the certificate, the timings or the test
+   suites of `hinoki` at 3,072 pads, and its logs are in a scratch
+   directory, not in the repository.
 
 ## References
 
@@ -3768,7 +4159,8 @@ None of these has been applied or tested.
   condition (`row-condition.md`, `hall-*.md`), and the notes on (K0)
   (`k0.md`, `k0-*.md`), the notes on the level-1 tree (`level1.md`,
   `l1-*.md`), the notes on the two-tier target (`target100.md`,
-  `t100-*.md`), and the notes on the hybrid (`hybrid.md`, `hyb-*.md`):
+  `t100-*.md`), the notes on the hybrid (`hybrid.md`, `hyb-*.md`), and the
+  notes on the pinned circuits at 3,072 pads (`real3072.md`, `r3k-*.md`):
   [`../formal/notes/`](../formal/notes).
 
 [bcs]: https://eprint.iacr.org/2016/116

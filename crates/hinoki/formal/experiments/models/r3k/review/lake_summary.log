@@ -1,0 +1,5 @@
+# summary of review/lake.log (full log left out: 740 KB)
+axiom lines: 103
+    103 [propext, Classical.choice, Quot.sound]
+Build completed successfully (6705 jobs).
+EXIT 0

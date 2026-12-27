@@ -1,0 +1,5 @@
+magic HNKX4 packed_log 16 lanes 4/3 data 62280 pads 3072 start 3256 first_block 3200 final_lanes 128 rows 262144/131072 pins 2/2 folds 7: 6 6 6 5 5 5 5
+mixer entries 62336 (expected 62336) violations 0
+challenges 138 positions 38/28 view rows 1438 harness pad_rank 1403
+exact rank(VG) = 1403  (harness 1403) AGREE
+level-0 unopened probes: min d_x 15, disagreements with harness 0; histogram: d=15:5 d=16:43

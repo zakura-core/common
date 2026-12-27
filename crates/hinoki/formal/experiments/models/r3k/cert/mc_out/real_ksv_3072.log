@@ -1,0 +1,7 @@
+P=3072 R=1040 NMB=896 KM=110 trials=1500 source=real Layout::visit
+ fraction of mixed coordinates on a reserved pad: 0.338514 (exact marginal 1032/3048 = 0.338583 for R % 128 == 0)
+ deficiency, K_mix = first KM blocks : 0:1500
+ deficiency, heuristic worst K_mix   : 0:1500
+ dead words in that K_mix            : 0:1500   trials with deficiency != dead words: 0
+ dead words among all mixed words    : 0:1500
+ min spendable pads of a word, per block: 1:9 2:141 3:1274 4:8484 5:39035 6:132159 7:307928 8:438976 9:316303 10:91420 11:8113 12:158

@@ -1,0 +1,11 @@
+policy: mode=x4-dump packed_log=16 words=65536 data_words=30916 pads=3072 final_lanes=128 final_words=512 start=34620 first_block=34560 zero_words=31488 mixed_blocks=242 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 3072)
+trial 0 seed 7103: proof=49488B siblings=[451, 320] functionals=1438 pad-rank=1158 kernel-dim=1914 leak-dim=0 | challenges=138 sampled strings=2+204 | t=402.7s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=451 (leaf-level 38) hid=451 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [15720, 19207, 19908, 24493, 35439, 43955, 46203, 70468, 78220, 80153, 93057, 103809, 105302, 107356, 107630, 114190, 122777, 135823, 140230, 153276, 162792, 172356, 172826, 196994, 198267, 200359, 208955, 210013, 210330, 216133, 219423, 228960, 231555, 238101, 239745, 251669, 252355, 259103]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=320 (leaf-level 28) hid=320 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [4310, 6357, 7546, 8408, 10266, 11834, 18814, 20775, 24464, 26047, 33701, 37850, 44647, 47090, 51474, 52365, 57678, 66492, 66764, 77737, 77943, 100951, 102495, 102772, 107905, 118516, 118818, 122040]
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/rederive/dump_replay/x4_p16_d30916_pads3072_s7103_t0.bin (133513624 bytes; probes L0=52 L1=52) t=404.8s
+   REPLAY trial 0: real prover re-run on iota(D) and on G e_j + iota(D) for 6 pads with the recorded sampled strings: view entries compared 1438 x 6, mismatches 0; committed probe rows compared 52 x 16 x 6, mismatches 0; 1 random pad vectors, linearity mismatches 0; all 262144 committed level-0 rows of Oracle::rows against the harness encoder, mismatching symbols 0; t=1165.5s

@@ -1,0 +1,43 @@
+### recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies
+test recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies ... R3K VERIFY ok=true packed_words=65536: n_fin=1328 n_grind=415 n_seed=0 max_transcript_bytes=1694831
+R3K VERIFY ok=true packed_words=65536: n_fin=1328 n_grind=415 n_seed=0 max_transcript_bytes=1694831
+R3K VERIFY ok=false packed_words=65536: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=839
+R3K VERIFY ok=false packed_words=65536: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=839
+R3K VERIFY ok=false packed_words=65536: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=839
+R3K VERIFY ok=false packed_words=65536: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=839
+R3K VERIFY ok=false packed_words=65536: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=839
+R3K VERIFY ok=false packed_words=65536: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=839
+R3K VERIFY ok=false packed_words=65536: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=839
+R3K VERIFY ok=false packed_words=65536: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=839
+R3K VERIFY ok=false packed_words=65536: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=839
+R3K VERIFY ok=false packed_words=65536: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=839
+R3K VERIFY ok=false packed_words=65536: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=839
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 16.38s
+### recovery::key_switch::authorization::tests
+test recovery::key_switch::authorization::tests::commitment_matches_independent_vectors ... ok
+test recovery::key_switch::authorization::tests::each_extra_gets_its_own_trapdoor ... ok
+test recovery::key_switch::authorization::tests::key_matches_the_pinned_digest ... ok
+test recovery::key_switch::authorization::tests::proof_binds_the_commitment_and_the_message ... R3K PROVE packed_words=8192: n_fin=1234 n_grind=352 n_seed=7 max_transcript_bytes=255494
+R3K VERIFY ok=false packed_words=8192: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=813
+R3K VERIFY ok=false packed_words=8192: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=813
+R3K VERIFY ok=false packed_words=8192: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=813
+R3K VERIFY ok=false packed_words=8192: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=813
+R3K VERIFY ok=false packed_words=8192: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=813
+R3K VERIFY ok=false packed_words=8192: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=813
+test recovery::key_switch::authorization::tests::proves_each_vector ... R3K PROVE packed_words=8192: n_fin=1206 n_grind=352 n_seed=7 max_transcript_bytes=255822
+R3K VERIFY ok=true packed_words=8192: n_fin=1204 n_grind=352 n_seed=0 max_transcript_bytes=255822
+R3K PROVE packed_words=8192: n_fin=1238 n_grind=352 n_seed=7 max_transcript_bytes=256068
+R3K VERIFY ok=true packed_words=8192: n_fin=1236 n_grind=352 n_seed=0 max_transcript_bytes=256068
+R3K PROVE packed_words=8192: n_fin=1242 n_grind=352 n_seed=7 max_transcript_bytes=255330
+R3K VERIFY ok=true packed_words=8192: n_fin=1240 n_grind=352 n_seed=0 max_transcript_bytes=255330
+test recovery::key_switch::authorization::tests::rejects_a_commitment_to_bytes_the_circuit_did_not_hash ... R3K PROVE packed_words=8192: n_fin=1218 n_grind=352 n_seed=7 max_transcript_bytes=255494
+R3K VERIFY ok=true packed_words=8192: n_fin=1216 n_grind=352 n_seed=0 max_transcript_bytes=255494
+test recovery::key_switch::authorization::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage ... R3K PROVE packed_words=8192: n_fin=1251 n_grind=352 n_seed=97 max_transcript_bytes=256175
+R3K VERIFY ok=true packed_words=8192: n_fin=1249 n_grind=352 n_seed=0 max_transcript_bytes=256175
+test recovery::key_switch::authorization::tests::rejects_a_key_that_omits_a_delegated_hash ... ok
+test recovery::key_switch::authorization::tests::rejects_a_witness_that_does_not_open_the_commitment ... ok
+test recovery::key_switch::authorization::tests::rejects_public_words_out_of_range_or_missing ... ok
+test recovery::key_switch::authorization::tests::trapdoor_derivation_matches_independent_vectors ... ok
+test recovery::key_switch::authorization::tests::verifies_a_device_proof ... R3K VERIFY ok=true packed_words=8192: n_fin=1265 n_grind=352 n_seed=0 max_transcript_bytes=255289
+R3K VERIFY ok=false packed_words=8192: n_fin=1 n_grind=1 n_seed=0 max_transcript_bytes=813
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 322 filtered out; finished in 22.08s

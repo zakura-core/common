@@ -1,0 +1,17 @@
+# parameters: pads 3072, reserve words 64 (pads 1024), pad words outside reserve 128, spendable 2048, allowed/lane 3048, reserved allowed/lane 1016, mixed blocks 406, |K_mix| <= 84
+P=3072 B=406 Kmax=84 t= 1: log2 p_t <= -13.5805   terms=8385278 max term -13.6941 at (i,j,h)=(0, 1, 0)  dead-word family (exact) 2^-13.6941
+P=3072 B=406 Kmax=84 t= 2: log2 p_t <= -28.3112   terms=8368921 max term -28.3886 at (i,j,h)=(0, 2, 0)  dead-word family (exact) 2^-28.3886
+P=3072 B=406 Kmax=84 t= 3: log2 p_t <= -43.6094   terms=8352565 max term -43.6685 at (i,j,h)=(0, 3, 0)  dead-word family (exact) 2^-43.6685
+P=3072 B=406 Kmax=84 t= 4: log2 p_t <= -59.3158   terms=8336209 max term -59.3639 at (i,j,h)=(0, 4, 0)  dead-word family (exact) 2^-59.3639
+P=3072 B=406 Kmax=84 t= 5: log2 p_t <= -75.3409   terms=8319853 max term -75.3817 at (i,j,h)=(0, 5, 0)  dead-word family (exact) 2^-75.3817
+P=3072 B=406 Kmax=84 t= 6: log2 p_t <= -91.6275   terms=8303497 max term -91.6629 at (i,j,h)=(0, 6, 0)  dead-word family (exact) 2^-91.6629
+P=3072 B=406 Kmax=84 t= 7: log2 p_t <= -108.1355   terms=8287141 max term -108.1670 at (i,j,h)=(0, 7, 0)  dead-word family (exact) 2^-108.1670
+P=3072 B=406 Kmax=84 t= 8: log2 p_t <= -124.8357   terms=8270785 max term -124.8642 at (i,j,h)=(0, 8, 0)  dead-word family (exact) 2^-124.8642
+P=3072 B=406 Kmax=84 t= 9: log2 p_t <= -141.7057   terms=8254429 max term -141.7317 at (i,j,h)=(0, 9, 0)  dead-word family (exact) 2^-141.7317
+P=3072 B=406 Kmax=84 t=10: log2 p_t <= -158.7277   terms=8238073 max term -158.7517 at (i,j,h)=(0, 10, 0)  dead-word family (exact) 2^-158.7517
+P=3072 B=406 Kmax=84 t=11: log2 p_t <= -175.8873   terms=8221716 max term -175.9097 at (i,j,h)=(0, 11, 0)  dead-word family (exact) 2^-175.9097
+P=3072 B=406 Kmax=84 t=12: log2 p_t <= -193.1726   terms=8205358 max term -193.1936 at (i,j,h)=(0, 12, 0)  dead-word family (exact) 2^-193.1936
+P=3072 B=406 Kmax=84 t=13: log2 p_t <= -210.5737   terms=8188999 max term -210.5934 at (i,j,h)=(0, 13, 0)  dead-word family (exact) 2^-210.5934
+P=3072 B=406 Kmax=84 t=14: log2 p_t <= -228.0819   terms=8172641 max term -228.1006 at (i,j,h)=(0, 14, 0)  dead-word family (exact) 2^-228.1006
+P=3072 B=406 Kmax=84 t=15: log2 p_t <= -245.6900   terms=8156284 max term -245.7078 at (i,j,h)=(0, 15, 0)  dead-word family (exact) 2^-245.7078
+P=3072 B=406 Kmax=84 t=16: log2 p_t <= -263.3915   terms=8139928 max term -263.4086 at (i,j,h)=(0, 16, 0)  dead-word family (exact) 2^-263.4086

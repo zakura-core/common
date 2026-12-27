@@ -1,0 +1,102 @@
+IronwoodJoinSplit<2> (pinned Recovery)   P=2048 N=2^16 left 1062 > 1024 spendable: deficiency >= 38 for every pi
+IronwoodJoinSplit<2> (pinned Recovery)   P=2176 N=2^16 left 1070/1152 K_mix<=108 unif  p_10   -86.56 p_11   -96.48 p_13  -116.69 p_14  -126.95
+IronwoodJoinSplit<2> (pinned Recovery)   P=2176 N=2^16 left 1070/1152 K_mix<=108 fixed p_10   -98.27 p_11  -109.38 p_13  -131.97 p_14  -143.43
+IronwoodJoinSplit<2> (pinned Recovery)   P=2304 N=2^16 left 1078/1280 K_mix<=108 unif  p_10   -99.78 p_11  -111.04 p_13  -133.92 p_14  -145.53
+IronwoodJoinSplit<2> (pinned Recovery)   P=2304 N=2^16 left 1078/1280 K_mix<=108 fixed p_10  -111.48 p_11  -123.92 p_13  -149.16 p_14  -161.95
+IronwoodJoinSplit<2> (pinned Recovery)   P=2432 N=2^16 left 1086/1408 K_mix<=108 unif  p_10  -112.28 p_11  -124.79 p_13  -150.17 p_14  -163.04
+IronwoodJoinSplit<2> (pinned Recovery)   P=2432 N=2^16 left 1086/1408 K_mix<=108 fixed p_10  -123.97 p_11  -137.66 p_13  -165.41 p_14  -179.43
+IronwoodJoinSplit<2> (pinned Recovery)   P=2560 N=2^16 left 1094/1536 K_mix<=108 unif  p_10  -124.13 p_11  -137.82 p_13  -165.58 p_14  -179.64
+IronwoodJoinSplit<2> (pinned Recovery)   P=2560 N=2^16 left 1094/1536 K_mix<=108 fixed p_10  -135.81 p_11  -150.68 p_13  -180.80 p_14  -196.02
+IronwoodJoinSplit<2> (pinned Recovery)   P=2688 N=2^16 left 1102/1664 K_mix<=108 unif  p_10  -135.40 p_11  -150.21 p_13  -180.24 p_14  -195.41
+IronwoodJoinSplit<2> (pinned Recovery)   P=2688 N=2^16 left 1102/1664 K_mix<=108 fixed p_10  -147.07 p_11  -163.07 p_13  -195.45 p_14  -211.79
+IronwoodJoinSplit<2> (pinned Recovery)   P=2816 N=2^16 left 1110/1792 K_mix<=108 unif  p_10  -146.13 p_11  -162.02 p_13  -194.20 p_14  -210.45
+IronwoodJoinSplit<2> (pinned Recovery)   P=2816 N=2^16 left 1110/1792 K_mix<=108 fixed p_10  -157.81 p_11  -174.88 p_13  -209.40 p_14  -226.82
+IronwoodJoinSplit<2> (pinned Recovery)   P=2944 N=2^16 left 1118/1920 K_mix<=108 unif  p_10  -156.38 p_11  -173.32 p_13  -207.54 p_14  -224.81
+IronwoodJoinSplit<2> (pinned Recovery)   P=2944 N=2^16 left 1118/1920 K_mix<=108 fixed p_10  -168.07 p_11  -186.17 p_13  -222.74 p_14  -241.20
+IronwoodJoinSplit<2> (pinned Recovery)   P=3072 N=2^16 left 1126/2048 K_mix<=108 unif  p_10  -166.21 p_11  -184.12 p_13  -220.31 p_14  -238.56
+IronwoodJoinSplit<2> (pinned Recovery)   P=3072 N=2^16 left 1126/2048 K_mix<=108 fixed p_10  -177.90 p_11  -196.98 p_13  -235.51 p_14  -254.95
+OrchardRecovery                          P=2048 N=2^16 left 1090 > 1024 spendable: deficiency >= 66 for every pi
+OrchardRecovery                          P=2176 N=2^16 left 1098/1152 K_mix<=108 unif  p_10   -84.96 p_11   -94.73 p_13  -114.61 p_14  -124.71
+OrchardRecovery                          P=2176 N=2^16 left 1098/1152 K_mix<=108 fixed p_10   -98.27 p_11  -109.38 p_13  -131.97 p_14  -143.43
+OrchardRecovery                          P=2304 N=2^16 left 1106/1280 K_mix<=108 unif  p_10   -98.20 p_11  -109.30 p_13  -131.86 p_14  -143.31
+OrchardRecovery                          P=2304 N=2^16 left 1106/1280 K_mix<=108 fixed p_10  -111.48 p_11  -123.92 p_13  -149.16 p_14  -161.95
+OrchardRecovery                          P=2432 N=2^16 left 1114/1408 K_mix<=108 unif  p_10  -110.70 p_11  -123.04 p_13  -148.12 p_14  -160.82
+OrchardRecovery                          P=2432 N=2^16 left 1114/1408 K_mix<=108 fixed p_10  -123.97 p_11  -137.66 p_13  -165.41 p_14  -179.43
+OrchardRecovery                          P=2560 N=2^16 left 1122/1536 K_mix<=108 unif  p_10  -122.54 p_11  -136.08 p_13  -163.53 p_14  -177.42
+OrchardRecovery                          P=2560 N=2^16 left 1122/1536 K_mix<=108 fixed p_10  -135.81 p_11  -150.68 p_13  -180.80 p_14  -196.02
+OrchardRecovery                          P=2688 N=2^16 left 1130/1664 K_mix<=108 unif  p_10  -133.80 p_11  -148.48 p_13  -178.18 p_14  -193.19
+OrchardRecovery                          P=2688 N=2^16 left 1130/1664 K_mix<=108 fixed p_10  -147.07 p_11  -163.07 p_13  -195.45 p_14  -211.79
+OrchardRecovery                          P=2816 N=2^16 left 1138/1792 K_mix<=108 unif  p_10  -144.54 p_11  -160.29 p_13  -192.13 p_14  -208.23
+OrchardRecovery                          P=2816 N=2^16 left 1138/1792 K_mix<=108 fixed p_10  -157.81 p_11  -174.88 p_13  -209.40 p_14  -226.82
+OrchardRecovery                          P=2944 N=2^16 left 1146/1920 K_mix<=108 unif  p_10  -154.81 p_11  -171.57 p_13  -205.48 p_14  -222.59
+OrchardRecovery                          P=2944 N=2^16 left 1146/1920 K_mix<=108 fixed p_10  -168.07 p_11  -186.17 p_13  -222.74 p_14  -241.20
+OrchardRecovery                          P=3072 N=2^16 left 1154/2048 K_mix<=108 unif  p_10  -164.64 p_11  -182.39 p_13  -218.24 p_14  -236.34
+OrchardRecovery                          P=3072 N=2^16 left 1154/2048 K_mix<=108 fixed p_10  -177.90 p_11  -196.98 p_13  -235.51 p_14  -254.95
+SaplingRecovery                          P=2048 N=2^16 left 1226 > 1024 spendable: deficiency >= 202 for every pi
+SaplingRecovery                          P=2176 N=2^16 left 1234 > 1152 spendable: deficiency >= 82 for every pi
+SaplingRecovery                          P=2304 N=2^16 left 1242/1280 K_mix<=108 unif  p_10   -92.30 p_11  -102.80 p_13  -124.15 p_14  -135.00
+SaplingRecovery                          P=2304 N=2^16 left 1242/1280 K_mix<=108 fixed p_10  -111.48 p_11  -123.92 p_13  -149.16 p_14  -161.95
+SaplingRecovery                          P=2432 N=2^16 left 1250/1408 K_mix<=108 unif  p_10  -104.79 p_11  -116.55 p_13  -140.44 p_14  -152.54
+SaplingRecovery                          P=2432 N=2^16 left 1250/1408 K_mix<=108 fixed p_10  -123.97 p_11  -137.66 p_13  -165.41 p_14  -179.43
+SaplingRecovery                          P=2560 N=2^16 left 1258/1536 K_mix<=108 unif  p_10  -116.64 p_11  -129.59 p_13  -155.85 p_14  -169.14
+SaplingRecovery                          P=2560 N=2^16 left 1258/1536 K_mix<=108 fixed p_10  -135.81 p_11  -150.68 p_13  -180.80 p_14  -196.02
+SaplingRecovery                          P=2688 N=2^16 left 1266/1664 K_mix<=108 unif  p_10  -127.91 p_11  -141.99 p_13  -170.50 p_14  -184.92
+SaplingRecovery                          P=2688 N=2^16 left 1266/1664 K_mix<=108 fixed p_10  -147.07 p_11  -163.07 p_13  -195.45 p_14  -211.79
+SaplingRecovery                          P=2816 N=2^16 left 1274/1792 K_mix<=108 unif  p_10  -138.65 p_11  -153.80 p_13  -184.46 p_14  -199.96
+SaplingRecovery                          P=2816 N=2^16 left 1274/1792 K_mix<=108 fixed p_10  -157.81 p_11  -174.88 p_13  -209.40 p_14  -226.82
+SaplingRecovery                          P=2944 N=2^16 left 1282/1920 K_mix<=108 unif  p_10  -148.92 p_11  -165.09 p_13  -197.81 p_14  -214.34
+SaplingRecovery                          P=2944 N=2^16 left 1282/1920 K_mix<=108 fixed p_10  -168.07 p_11  -186.17 p_13  -222.74 p_14  -241.20
+SaplingRecovery                          P=3072 N=2^16 left 1290/2048 K_mix<=108 unif  p_10  -158.74 p_11  -175.90 p_13  -210.57 p_14  -228.09
+SaplingRecovery                          P=3072 N=2^16 left 1290/2048 K_mix<=108 fixed p_10  -177.90 p_11  -196.98 p_13  -235.51 p_14  -254.95
+payment key A                            P=2048 N=2^16 left 1307 > 1024 spendable: deficiency >= 283 for every pi
+payment key A                            P=2176 N=2^16 left 1315 > 1152 spendable: deficiency >= 163 for every pi
+payment key A                            P=2304 N=2^16 left 1323 > 1280 spendable: deficiency >= 43 for every pi
+payment key A                            P=2432 N=2^16 left 1331/1408 K_mix<=108 unif  p_10  -102.16 p_11  -113.65 p_13  -137.01 p_14  -148.85
+payment key A                            P=2432 N=2^16 left 1331/1408 K_mix<=108 fixed p_10  -123.97 p_11  -137.66 p_13  -165.41 p_14  -179.43
+payment key A                            P=2560 N=2^16 left 1339/1536 K_mix<=108 unif  p_10  -114.02 p_11  -126.70 p_13  -152.43 p_14  -165.45
+payment key A                            P=2560 N=2^16 left 1339/1536 K_mix<=108 fixed p_10  -135.81 p_11  -150.68 p_13  -180.80 p_14  -196.02
+payment key A                            P=2688 N=2^16 left 1347/1664 K_mix<=108 unif  p_10  -125.29 p_11  -139.10 p_13  -167.08 p_14  -181.25
+payment key A                            P=2688 N=2^16 left 1347/1664 K_mix<=108 fixed p_10  -147.07 p_11  -163.07 p_13  -195.45 p_14  -211.79
+payment key A                            P=2816 N=2^16 left 1355/1792 K_mix<=108 unif  p_10  -136.02 p_11  -150.91 p_13  -181.05 p_14  -196.29
+payment key A                            P=2816 N=2^16 left 1355/1792 K_mix<=108 fixed p_10  -157.81 p_11  -174.88 p_13  -209.40 p_14  -226.82
+payment key A                            P=2944 N=2^16 left 1363/1920 K_mix<=108 unif  p_10  -146.29 p_11  -162.20 p_13  -194.38 p_14  -210.65
+payment key A                            P=2944 N=2^16 left 1363/1920 K_mix<=108 fixed p_10  -168.07 p_11  -186.17 p_13  -222.74 p_14  -241.20
+payment key A                            P=3072 N=2^16 left 1371/2048 K_mix<=108 unif  p_10  -156.10 p_11  -173.01 p_13  -207.17 p_14  -224.40
+payment key A                            P=3072 N=2^16 left 1371/2048 K_mix<=108 fixed p_10  -177.90 p_11  -196.98 p_13  -235.51 p_14  -254.95
+IronwoodJoinSplit<5>                     P=2048 N=2^17 left 1375 > 1008 spendable: deficiency >= 367 for every pi
+IronwoodJoinSplit<5>                     P=2176 N=2^17 left 1383 > 1136 spendable: deficiency >= 247 for every pi
+IronwoodJoinSplit<5>                     P=2304 N=2^17 left 1391 > 1264 spendable: deficiency >= 127 for every pi
+IronwoodJoinSplit<5>                     P=2432 N=2^17 left 1399 > 1392 spendable: deficiency >= 7 for every pi
+IronwoodJoinSplit<5>                     P=2560 N=2^17 left 1407/1520 K_mix<=110 unif  p_10  -108.86 p_11  -121.02 p_13  -145.73 p_14  -158.24
+IronwoodJoinSplit<5>                     P=2560 N=2^17 left 1407/1520 K_mix<=110 fixed p_10  -131.95 p_11  -146.43 p_13  -175.75 p_14  -190.60
+IronwoodJoinSplit<5>                     P=2688 N=2^17 left 1415/1648 K_mix<=110 unif  p_10  -120.13 p_11  -133.42 p_13  -160.39 p_14  -174.02
+IronwoodJoinSplit<5>                     P=2688 N=2^17 left 1415/1648 K_mix<=110 fixed p_10  -143.20 p_11  -158.81 p_13  -190.40 p_14  -206.37
+IronwoodJoinSplit<5>                     P=2816 N=2^17 left 1423/1776 K_mix<=110 unif  p_10  -130.87 p_11  -145.24 p_13  -174.35 p_14  -189.06
+IronwoodJoinSplit<5>                     P=2816 N=2^17 left 1423/1776 K_mix<=110 fixed p_10  -153.95 p_11  -170.62 p_13  -204.37 p_14  -221.40
+IronwoodJoinSplit<5>                     P=2944 N=2^17 left 1431/1904 K_mix<=110 unif  p_10  -141.13 p_11  -156.52 p_13  -187.69 p_14  -203.43
+IronwoodJoinSplit<5>                     P=2944 N=2^17 left 1431/1904 K_mix<=110 fixed p_10  -164.20 p_11  -181.92 p_13  -217.70 p_14  -235.78
+IronwoodJoinSplit<5>                     P=3072 N=2^17 left 1439/2032 K_mix<=110 unif  p_10  -150.96 p_11  -167.34 p_13  -200.46 p_14  -217.20
+IronwoodJoinSplit<5>                     P=3072 N=2^17 left 1439/2032 K_mix<=110 fixed p_10  -174.03 p_11  -192.71 p_13  -230.48 p_14  -249.53
+payment key B                            P=2048 N=2^17 left 1620 > 1008 spendable: deficiency >= 612 for every pi
+payment key B                            P=2176 N=2^17 left 1628 > 1136 spendable: deficiency >= 492 for every pi
+payment key B                            P=2304 N=2^17 left 1636 > 1264 spendable: deficiency >= 372 for every pi
+payment key B                            P=2432 N=2^17 left 1644 > 1392 spendable: deficiency >= 252 for every pi
+payment key B                            P=2560 N=2^17 left 1652 > 1520 spendable: deficiency >= 132 for every pi
+payment key B                            P=2688 N=2^17 left 1660 > 1648 spendable: deficiency >= 12 for every pi
+payment key B                            P=2816 N=2^17 left 1668/1776 K_mix<=110 unif  p_10  -125.49 p_11  -139.32 p_13  -167.34 p_14  -181.51
+payment key B                            P=2816 N=2^17 left 1668/1776 K_mix<=110 fixed p_10  -153.95 p_11  -170.62 p_13  -204.37 p_14  -221.40
+payment key B                            P=2944 N=2^17 left 1676/1904 K_mix<=110 unif  p_10  -135.74 p_11  -150.60 p_13  -180.68 p_14  -195.89
+payment key B                            P=2944 N=2^17 left 1676/1904 K_mix<=110 fixed p_10  -164.20 p_11  -181.92 p_13  -217.70 p_14  -235.78
+payment key B                            P=3072 N=2^17 left 1684/2032 K_mix<=110 unif  p_10  -145.57 p_11  -161.42 p_13  -193.46 p_14  -209.65
+payment key B                            P=3072 N=2^17 left 1684/2032 K_mix<=110 fixed p_10  -174.03 p_11  -192.71 p_13  -230.48 p_14  -249.53
+key-switch validity                      P=2048 N=2^17 left 1729 > 1008 spendable: deficiency >= 721 for every pi
+key-switch validity                      P=2176 N=2^17 left 1737 > 1136 spendable: deficiency >= 601 for every pi
+key-switch validity                      P=2304 N=2^17 left 1745 > 1264 spendable: deficiency >= 481 for every pi
+key-switch validity                      P=2432 N=2^17 left 1753 > 1392 spendable: deficiency >= 361 for every pi
+key-switch validity                      P=2560 N=2^17 left 1761 > 1520 spendable: deficiency >= 241 for every pi
+key-switch validity                      P=2688 N=2^17 left 1769 > 1648 spendable: deficiency >= 121 for every pi
+key-switch validity                      P=2816 N=2^17 left 1777 > 1776 spendable: deficiency >= 1 for every pi
+key-switch validity                      P=2944 N=2^17 left 1785/1904 K_mix<=110 unif  p_10  -133.87 p_11  -148.54 p_13  -178.25 p_14  -193.27
+key-switch validity                      P=2944 N=2^17 left 1785/1904 K_mix<=110 fixed p_10  -164.20 p_11  -181.92 p_13  -217.70 p_14  -235.78
+key-switch validity                      P=3072 N=2^17 left 1793/2032 K_mix<=110 unif  p_10  -143.70 p_11  -159.35 p_13  -191.02 p_14  -207.02
+key-switch validity                      P=3072 N=2^17 left 1793/2032 K_mix<=110 fixed p_10  -174.03 p_11  -192.71 p_13  -230.48 p_14  -249.53

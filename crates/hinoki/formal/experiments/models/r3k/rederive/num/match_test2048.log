@@ -1,0 +1,15 @@
+# parameters: pads 2048, reserve words 62 (pads 992), pad words outside reserve 66, spendable 1056, allowed/lane 2032, reserved allowed/lane 985, mixed blocks 236, |K_mix| <= 92
+P=2048 B=236 Kmax=92 t= 1: log2 p_t <= 1.9874   terms=4137966 max term -0.0256 at (i,j,h)=(0, 5, 0)  dead-word family (exact) 2^-5.8326
+P=2048 B=236 Kmax=92 t= 2: log2 p_t <= -6.2167   terms=4128602 max term -8.1826 at (i,j,h)=(0, 5, 0)  dead-word family (exact) 2^-12.6660
+P=2048 B=236 Kmax=92 t= 3: log2 p_t <= -14.5936   terms=4119238 max term -16.5338 at (i,j,h)=(0, 6, 0)  dead-word family (exact) 2^-20.0852
+P=2048 B=236 Kmax=92 t= 4: log2 p_t <= -23.1361   terms=4109874 max term -25.1082 at (i,j,h)=(0, 7, 0)  dead-word family (exact) 2^-27.9201
+P=2048 B=236 Kmax=92 t= 5: log2 p_t <= -31.8362   terms=4100511 max term -33.7285 at (i,j,h)=(0, 7, 0)  dead-word family (exact) 2^-36.0777
+P=2048 B=236 Kmax=92 t= 6: log2 p_t <= -40.6850   terms=4091148 max term -42.5197 at (i,j,h)=(0, 8, 0)  dead-word family (exact) 2^-44.0000
+P=2048 B=236 Kmax=92 t= 7: log2 p_t <= -49.6737   terms=4081785 max term -51.4816 at (i,j,h)=(0, 9, 0)  dead-word family (exact) 2^-53.0000
+P=2048 B=236 Kmax=92 t= 8: log2 p_t <= -58.7938   terms=4072422 max term -60.5962 at (i,j,h)=(0, 10, 0)  dead-word family (exact) 2^-62.0000
+P=2048 B=236 Kmax=92 t= 9: log2 p_t <= -68.0373   terms=4063059 max term -69.8491 at (i,j,h)=(0, 11, 0)  dead-word family (exact) 2^-71.0000
+P=2048 B=236 Kmax=92 t=10: log2 p_t <= -77.3968   terms=4053696 max term -79.1495 at (i,j,h)=(0, 11, 0)  dead-word family (exact) 2^-80.0000
+P=2048 B=236 Kmax=92 t=11: log2 p_t <= -86.8655   terms=4044333 max term -88.5521 at (i,j,h)=(0, 12, 0)  dead-word family (exact) 2^-90.0000
+P=2048 B=236 Kmax=92 t=12: log2 p_t <= -96.4370   terms=4034970 max term -98.0710 at (i,j,h)=(0, 13, 0)  dead-word family (exact) 2^-99.0000
+P=2048 B=236 Kmax=92 t=13: log2 p_t <= -106.1056   terms=4025608 max term -107.6975 at (i,j,h)=(0, 14, 0)  dead-word family (exact) 2^-108.0000
+P=2048 B=236 Kmax=92 t=14: log2 p_t <= -115.8662   terms=4016246 max term -117.4243 at (i,j,h)=(0, 15, 0)  dead-word family (exact) 2^-118.0000

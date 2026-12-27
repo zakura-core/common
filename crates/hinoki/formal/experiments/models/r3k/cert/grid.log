@@ -1,0 +1,235 @@
+== IronwoodJoinSplit<2> (pinned Recovery)  P=2048  N=2^16  first_block=34560  NMB=242  R=1024 SP=1024 NP=64
+   K_mix<=108 (safe   ) left 1062/1024  NO saturating matching: deficiency >= 38 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+   K_mix<= 92 (padrank) left  950/1024  loose  log2 p_t<=  t=1   vacuous  2   vacuous  10   vacuous  11   vacuous  13   vacuous  14   vacuous   top14 (i,j,h,T)=(15,736,0,737)
+   K_mix<= 92 (padrank) left  950/1024  unif   log2 p_t<=  t=1     -5.07  2    -11.14  10    -72.47  11    -80.97  13    -98.30  14   -107.09   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 92 (padrank) left  950/1024  fixed  log2 p_t<=  t=1     -6.46  2    -13.95  10    -86.58  11    -96.52  13   -116.75  14   -127.02   top14 (i,j,h,T)=(0,14,0,0)
+== IronwoodJoinSplit<2> (pinned Recovery)  P=2560  N=2^16  first_block=34560  NMB=242  R=1024 SP=1536 NP=96
+   K_mix<=108 (safe   ) left 1094/1536  loose  log2 p_t<=  t=1    -10.22  2    -21.45  10   -124.14  11   -137.82  13   -165.60  14   -179.64   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1094/1536  unif   log2 p_t<=  t=1    -10.22  2    -21.45  10   -124.14  11   -137.82  13   -165.58  14   -179.64   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1094/1536  fixed  log2 p_t<=  t=1    -11.39  2    -23.78  10   -135.81  11   -150.68  13   -180.81  14   -196.03   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left  954/1536  loose  log2 p_t<=  t=1    -10.22  2    -21.45  10   -124.14  11   -137.82  13   -165.60  14   -179.64   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left  954/1536  unif   log2 p_t<=  t=1    -10.22  2    -21.45  10   -124.14  11   -137.82  13   -165.58  14   -179.64   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left  954/1536  fixed  log2 p_t<=  t=1    -11.69  2    -24.37  10   -138.79  11   -153.97  13   -184.67  14   -200.20   top14 (i,j,h,T)=(0,14,0,0)
+== IronwoodJoinSplit<2> (pinned Recovery)  P=3072  N=2^16  first_block=34560  NMB=242  R=1024 SP=2048 NP=128
+   K_mix<=108 (safe   ) left 1126/2048  loose  log2 p_t<=  t=1    -14.44  2    -29.87  10   -166.22  11   -184.12  13   -220.31  14   -238.58   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1126/2048  unif   log2 p_t<=  t=1    -14.44  2    -29.87  10   -166.22  11   -184.12  13   -220.31  14   -238.56   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1126/2048  fixed  log2 p_t<=  t=1    -15.59  2    -32.20  10   -177.91  11   -196.98  13   -235.52  14   -254.95   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left  958/2048  loose  log2 p_t<=  t=1    -14.44  2    -29.87  10   -166.22  11   -184.12  13   -220.31  14   -238.58   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left  958/2048  unif   log2 p_t<=  t=1    -14.44  2    -29.87  10   -166.22  11   -184.12  13   -220.31  14   -238.56   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left  958/2048  fixed  log2 p_t<=  t=1    -15.95  2    -32.92  10   -181.55  11   -201.00  13   -240.27  14   -260.08   top14 (i,j,h,T)=(0,14,0,0)
+== IronwoodJoinSplit<2> (pinned Recovery)  P=3584  N=2^16  first_block=34560  NMB=242  R=1024 SP=2560 NP=160
+   K_mix<=108 (safe   ) left 1158/2560  loose  log2 p_t<=  t=1    -17.98  2    -36.98  10   -201.81  11   -223.27  13   -266.58  14   -288.39   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1158/2560  unif   log2 p_t<=  t=1    -17.98  2    -36.98  10   -201.81  11   -223.27  13   -266.56  14   -288.39   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1158/2560  fixed  log2 p_t<=  t=1    -19.16  2    -39.31  10   -213.48  11   -236.12  13   -281.78  14   -304.77   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left  962/2560  loose  log2 p_t<=  t=1    -17.98  2    -36.98  10   -201.81  11   -223.27  13   -266.58  14   -288.39   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left  962/2560  unif   log2 p_t<=  t=1    -17.98  2    -36.98  10   -201.81  11   -223.27  13   -266.56  14   -288.39   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left  962/2560  fixed  log2 p_t<=  t=1    -19.59  2    -40.19  10   -217.84  11   -240.92  13   -287.45  14   -310.87   top14 (i,j,h,T)=(0,14,0,0)
+== IronwoodJoinSplit<2> (pinned Recovery)  P=4096  N=2^16  first_block=34560  NMB=242  R=1024 SP=3072 NP=192
+   K_mix<=108 (safe   ) left 1190/3072  loose  log2 p_t<=  t=1    -21.08  2    -43.16  10   -232.62  11   -257.17  13   -306.64  14   -331.55   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1190/3072  unif   log2 p_t<=  t=1    -21.08  2    -43.16  10   -232.62  11   -257.17  13   -306.64  14   -331.53   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1190/3072  fixed  log2 p_t<=  t=1    -22.23  2    -45.48  10   -244.31  11   -270.03  13   -321.84  14   -347.92   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left  994/3072  loose  log2 p_t<=  t=1    -21.08  2    -43.16  10   -232.62  11   -257.17  13   -306.64  14   -331.55   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left  994/3072  unif   log2 p_t<=  t=1    -21.08  2    -43.16  10   -232.62  11   -257.17  13   -306.64  14   -331.53   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left  994/3072  fixed  log2 p_t<=  t=1    -22.67  2    -46.34  10   -248.67  11   -274.83  13   -327.52  14   -354.03   top14 (i,j,h,T)=(0,14,0,0)
+== OrchardRecovery  P=2048  N=2^16  first_block=30976  NMB=270  R=1024 SP=1024 NP=64
+   K_mix<=108 (safe   ) left 1090/1024  NO saturating matching: deficiency >= 66 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+   K_mix<= 92 (padrank) left  978/1024  loose  log2 p_t<=  t=1   vacuous  2   vacuous  10   vacuous  11   vacuous  13   vacuous  14   vacuous   top14 (i,j,h,T)=(57,736,178,957)
+   K_mix<= 92 (padrank) left  978/1024  unif   log2 p_t<=  t=1     -4.89  2    -10.82  10    -70.87  11    -79.21  13    -96.20  14   -104.83   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 92 (padrank) left  978/1024  fixed  log2 p_t<=  t=1     -6.46  2    -13.95  10    -86.58  11    -96.52  13   -116.75  14   -127.02   top14 (i,j,h,T)=(0,14,0,0)
+== OrchardRecovery  P=2560  N=2^16  first_block=30976  NMB=270  R=1024 SP=1536 NP=96
+   K_mix<=108 (safe   ) left 1122/1536  loose  log2 p_t<=  t=1    -10.06  2    -21.14  10   -122.54  11   -136.09  13   -163.53  14   -177.42   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1122/1536  unif   log2 p_t<=  t=1    -10.06  2    -21.14  10   -122.54  11   -136.09  13   -163.53  14   -177.42   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1122/1536  fixed  log2 p_t<=  t=1    -11.39  2    -23.78  10   -135.81  11   -150.68  13   -180.81  14   -196.03   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left  982/1536  loose  log2 p_t<=  t=1    -10.06  2    -21.14  10   -122.54  11   -136.09  13   -163.53  14   -177.42   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left  982/1536  unif   log2 p_t<=  t=1    -10.06  2    -21.14  10   -122.54  11   -136.09  13   -163.53  14   -177.42   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left  982/1536  fixed  log2 p_t<=  t=1    -11.69  2    -24.37  10   -138.79  11   -153.97  13   -184.67  14   -200.20   top14 (i,j,h,T)=(0,14,0,0)
+== OrchardRecovery  P=3072  N=2^16  first_block=30976  NMB=270  R=1024 SP=2048 NP=128
+   K_mix<=108 (safe   ) left 1154/2048  loose  log2 p_t<=  t=1    -14.28  2    -29.56  10   -164.64  11   -182.39  13   -218.25  14   -236.36   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1154/2048  unif   log2 p_t<=  t=1    -14.27  2    -29.56  10   -164.64  11   -182.39  13   -218.25  14   -236.34   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1154/2048  fixed  log2 p_t<=  t=1    -15.59  2    -32.20  10   -177.91  11   -196.98  13   -235.52  14   -254.95   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left  986/2048  loose  log2 p_t<=  t=1    -14.28  2    -29.56  10   -164.64  11   -182.39  13   -218.25  14   -236.36   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left  986/2048  unif   log2 p_t<=  t=1    -14.27  2    -29.56  10   -164.64  11   -182.39  13   -218.25  14   -236.34   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left  986/2048  fixed  log2 p_t<=  t=1    -15.95  2    -32.92  10   -181.55  11   -201.00  13   -240.27  14   -260.08   top14 (i,j,h,T)=(0,14,0,0)
+== OrchardRecovery  P=3584  N=2^16  first_block=30976  NMB=270  R=1024 SP=2560 NP=160
+   K_mix<=108 (safe   ) left 1186/2560  loose  log2 p_t<=  t=1    -17.83  2    -36.67  10   -200.22  11   -221.53  13   -264.52  14   -286.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1186/2560  unif   log2 p_t<=  t=1    -17.83  2    -36.67  10   -200.22  11   -221.53  13   -264.52  14   -286.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1186/2560  fixed  log2 p_t<=  t=1    -19.16  2    -39.31  10   -213.48  11   -236.12  13   -281.78  14   -304.77   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left  990/2560  loose  log2 p_t<=  t=1    -17.83  2    -36.67  10   -200.22  11   -221.53  13   -264.52  14   -286.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left  990/2560  unif   log2 p_t<=  t=1    -17.83  2    -36.67  10   -200.22  11   -221.53  13   -264.52  14   -286.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left  990/2560  fixed  log2 p_t<=  t=1    -19.59  2    -40.19  10   -217.84  11   -240.92  13   -287.45  14   -310.87   top14 (i,j,h,T)=(0,14,0,0)
+== OrchardRecovery  P=4096  N=2^16  first_block=30976  NMB=270  R=1024 SP=3072 NP=192
+   K_mix<=108 (safe   ) left 1218/3072  loose  log2 p_t<=  t=1    -20.92  2    -42.84  10   -231.05  11   -255.44  13   -304.58  14   -329.33   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1218/3072  unif   log2 p_t<=  t=1    -20.91  2    -42.84  10   -231.05  11   -255.44  13   -304.58  14   -329.31   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1218/3072  fixed  log2 p_t<=  t=1    -22.23  2    -45.48  10   -244.31  11   -270.03  13   -321.84  14   -347.92   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left 1022/3072  loose  log2 p_t<=  t=1    -20.92  2    -42.84  10   -231.05  11   -255.44  13   -304.58  14   -329.33   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left 1022/3072  unif   log2 p_t<=  t=1    -20.91  2    -42.84  10   -231.05  11   -255.44  13   -304.58  14   -329.31   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left 1022/3072  fixed  log2 p_t<=  t=1    -22.67  2    -46.34  10   -248.67  11   -274.83  13   -327.52  14   -354.03   top14 (i,j,h,T)=(0,14,0,0)
+== SaplingRecovery  P=2048  N=2^16  first_block=13568  NMB=406  R=1024 SP=1024 NP=64
+   K_mix<=108 (safe   ) left 1226/1024  NO saturating matching: deficiency >= 202 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+   K_mix<= 92 (padrank) left 1114/1024  NO saturating matching: deficiency >= 90 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+== SaplingRecovery  P=2560  N=2^16  first_block=13568  NMB=406  R=1024 SP=1536 NP=96
+   K_mix<=108 (safe   ) left 1258/1536  loose  log2 p_t<=  t=1     -9.48  2    -19.97  10   -116.65  11   -129.60  13   -155.86  14   -169.15   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1258/1536  unif   log2 p_t<=  t=1     -9.47  2    -19.97  10   -116.65  11   -129.60  13   -155.86  14   -169.15   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1258/1536  fixed  log2 p_t<=  t=1    -11.39  2    -23.78  10   -135.81  11   -150.68  13   -180.81  14   -196.03   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left 1118/1536  loose  log2 p_t<=  t=1     -9.48  2    -19.97  10   -116.65  11   -129.60  13   -155.86  14   -169.15   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left 1118/1536  unif   log2 p_t<=  t=1     -9.47  2    -19.97  10   -116.65  11   -129.60  13   -155.86  14   -169.15   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left 1118/1536  fixed  log2 p_t<=  t=1    -11.69  2    -24.37  10   -138.79  11   -153.97  13   -184.67  14   -200.20   top14 (i,j,h,T)=(0,14,0,0)
+== SaplingRecovery  P=3072  N=2^16  first_block=13568  NMB=406  R=1024 SP=2048 NP=128
+   K_mix<=108 (safe   ) left 1290/2048  loose  log2 p_t<=  t=1    -13.69  2    -28.37  10   -158.75  11   -175.91  13   -210.58  14   -228.09   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1290/2048  unif   log2 p_t<=  t=1    -13.69  2    -28.37  10   -158.75  11   -175.91  13   -210.58  14   -228.09   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1290/2048  fixed  log2 p_t<=  t=1    -15.59  2    -32.20  10   -177.91  11   -196.98  13   -235.52  14   -254.95   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left 1122/2048  loose  log2 p_t<=  t=1    -13.69  2    -28.37  10   -158.75  11   -175.91  13   -210.58  14   -228.09   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left 1122/2048  unif   log2 p_t<=  t=1    -13.69  2    -28.37  10   -158.75  11   -175.91  13   -210.58  14   -228.09   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left 1122/2048  fixed  log2 p_t<=  t=1    -15.95  2    -32.92  10   -181.55  11   -201.00  13   -240.27  14   -260.08   top14 (i,j,h,T)=(0,14,0,0)
+== SaplingRecovery  P=3584  N=2^16  first_block=13568  NMB=406  R=1024 SP=2560 NP=160
+   K_mix<=108 (safe   ) left 1322/2560  loose  log2 p_t<=  t=1    -17.25  2    -35.50  10   -194.33  11   -215.05  13   -256.84  14   -277.91   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1322/2560  unif   log2 p_t<=  t=1    -17.25  2    -35.50  10   -194.33  11   -215.05  13   -256.84  14   -277.91   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1322/2560  fixed  log2 p_t<=  t=1    -19.16  2    -39.31  10   -213.48  11   -236.12  13   -281.78  14   -304.77   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left 1126/2560  loose  log2 p_t<=  t=1    -17.25  2    -35.50  10   -194.33  11   -215.05  13   -256.84  14   -277.91   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left 1126/2560  unif   log2 p_t<=  t=1    -17.25  2    -35.50  10   -194.33  11   -215.05  13   -256.84  14   -277.91   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left 1126/2560  fixed  log2 p_t<=  t=1    -19.59  2    -40.19  10   -217.84  11   -240.92  13   -287.45  14   -310.87   top14 (i,j,h,T)=(0,14,0,0)
+== SaplingRecovery  P=4096  N=2^16  first_block=13568  NMB=406  R=1024 SP=3072 NP=192
+   K_mix<=108 (safe   ) left 1354/3072  loose  log2 p_t<=  t=1    -20.33  2    -41.66  10   -225.16  11   -248.95  13   -296.91  14   -321.06   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1354/3072  unif   log2 p_t<=  t=1    -20.33  2    -41.66  10   -225.16  11   -248.95  13   -296.91  14   -321.06   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1354/3072  fixed  log2 p_t<=  t=1    -22.23  2    -45.48  10   -244.31  11   -270.03  13   -321.84  14   -347.92   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left 1158/3072  loose  log2 p_t<=  t=1    -20.33  2    -41.66  10   -225.16  11   -248.95  13   -296.91  14   -321.06   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left 1158/3072  unif   log2 p_t<=  t=1    -20.33  2    -41.66  10   -225.16  11   -248.95  13   -296.91  14   -321.06   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 80 (padrank) left 1158/3072  fixed  log2 p_t<=  t=1    -22.67  2    -46.34  10   -248.67  11   -274.83  13   -327.52  14   -354.03   top14 (i,j,h,T)=(0,14,0,0)
+== payment key A  P=2048  N=2^16  first_block=3200  NMB=487  R=1024 SP=1024 NP=64
+   K_mix<=108 (safe   ) left 1307/1024  NO saturating matching: deficiency >= 283 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+   K_mix<= 92 (padrank) left 1195/1024  NO saturating matching: deficiency >= 171 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+== payment key A  P=2560  N=2^16  first_block=3200  NMB=487  R=1024 SP=1536 NP=96
+   K_mix<=108 (safe   ) left 1339/1536  loose  log2 p_t<=  t=1     -9.22  2    -19.44  10   -114.02  11   -126.71  13   -152.43  14   -165.46   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1339/1536  unif   log2 p_t<=  t=1     -9.22  2    -19.44  10   -114.02  11   -126.71  13   -152.43  14   -165.46   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1339/1536  fixed  log2 p_t<=  t=1    -11.39  2    -23.78  10   -135.81  11   -150.68  13   -180.81  14   -196.03   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left 1199/1536  loose  log2 p_t<=  t=1     -9.22  2    -19.44  10   -114.02  11   -126.71  13   -152.43  14   -165.46   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left 1199/1536  unif   log2 p_t<=  t=1     -9.22  2    -19.44  10   -114.02  11   -126.71  13   -152.43  14   -165.46   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 88 (padrank) left 1199/1536  fixed  log2 p_t<=  t=1    -11.69  2    -24.37  10   -138.79  11   -153.97  13   -184.67  14   -200.20   top14 (i,j,h,T)=(0,14,0,0)
+== payment key A  P=3072  N=2^16  first_block=3200  NMB=487  R=1024 SP=2048 NP=128
+   K_mix<=108 (safe   ) left 1371/2048  loose  log2 p_t<=  t=1    -13.42  2    -27.86  10   -156.11  11   -173.01  13   -207.17  14   -224.40   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1371/2048  unif   log2 p_t<=  t=1    -13.42  2    -27.86  10   -156.11  11   -173.01  13   -207.17  14   -224.40   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=108 (safe   ) left 1371/2048  fixed  log2 p_t<=  t=1    -15.59  2    -32.20  10   -177.91  11   -196.98  13   -235.52  14   -254.95   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left 1203/2048  loose  log2 p_t<=  t=1    -13.42  2    -27.86  10   -156.11  11   -173.01  13   -207.17  14   -224.40   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left 1203/2048  unif   log2 p_t<=  t=1    -13.42  2    -27.86  10   -156.11  11   -173.01  13   -207.17  14   -224.40   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 84 (padrank) left 1203/2048  fixed  log2 p_t<=  t=1    -15.95  2    -32.92  10   -181.55  11   -201.00  13   -240.27  14   -260.08   top14 (i,j,h,T)=(0,14,0,0)
+== payment key A  P=3584  N=2^17  first_block=68736  NMB=487  R=1040 SP=2544 NP=159
+   K_mix<=110 (safe   ) left 1416/2544  loose  log2 p_t<=  t=1    -16.62  2    -34.25  10   -188.09  11   -208.19  13   -248.73  14   -269.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1416/2544  unif   log2 p_t<=  t=1    -16.62  2    -34.25  10   -188.09  11   -208.19  13   -248.73  14   -269.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1416/2544  fixed  log2 p_t<=  t=1    -18.77  2    -38.55  10   -209.61  11   -231.86  13   -276.73  14   -299.34   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1220/2544  loose  log2 p_t<=  t=1    -16.62  2    -34.25  10   -188.09  11   -208.19  13   -248.73  14   -269.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1220/2544  unif   log2 p_t<=  t=1    -16.62  2    -34.25  10   -188.09  11   -208.19  13   -248.73  14   -269.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1220/2544  fixed  log2 p_t<=  t=1    -19.19  2    -39.39  10   -213.87  11   -236.56  13   -282.30  14   -305.33   top14 (i,j,h,T)=(0,14,0,0)
+== payment key A  P=4096  N=2^17  first_block=68736  NMB=487  R=1040 SP=3056 NP=191
+   K_mix<=110 (safe   ) left 1448/3056  loose  log2 p_t<=  t=1    -19.70  2    -40.42  10   -218.92  11   -242.09  13   -288.81  14   -312.33   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1448/3056  unif   log2 p_t<=  t=1    -19.70  2    -40.42  10   -218.92  11   -242.09  13   -288.81  14   -312.33   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1448/3056  fixed  log2 p_t<=  t=1    -21.84  2    -44.70  10   -240.44  11   -265.77  13   -316.81  14   -342.50   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1252/3056  loose  log2 p_t<=  t=1    -19.70  2    -40.42  10   -218.92  11   -242.09  13   -288.81  14   -312.33   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1252/3056  unif   log2 p_t<=  t=1    -19.70  2    -40.42  10   -218.92  11   -242.09  13   -288.81  14   -312.33   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1252/3056  fixed  log2 p_t<=  t=1    -22.28  2    -45.56  10   -244.70  11   -270.47  13   -322.36  14   -348.48   top14 (i,j,h,T)=(0,14,0,0)
+== IronwoodJoinSplit<5>  P=2048  N=2^17  first_block=61696  NMB=542  R=1040 SP=1008 NP=63
+   K_mix<=110 (safe   ) left 1375/1008  NO saturating matching: deficiency >= 367 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+   K_mix<= 94 (padrank) left 1263/1008  NO saturating matching: deficiency >= 255 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+== IronwoodJoinSplit<5>  P=2560  N=2^17  first_block=61696  NMB=542  R=1040 SP=1520 NP=95
+   K_mix<=110 (safe   ) left 1407/1520  loose  log2 p_t<=  t=1     -8.70  2    -18.40  10   -108.86  11   -121.03  13   -145.74  14   -158.24   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1407/1520  unif   log2 p_t<=  t=1     -8.70  2    -18.40  10   -108.86  11   -121.03  13   -145.74  14   -158.24   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1407/1520  fixed  log2 p_t<=  t=1    -11.00  2    -23.02  10   -131.95  11   -146.43  13   -175.76  14   -190.60   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 90 (padrank) left 1267/1520  loose  log2 p_t<=  t=1     -8.70  2    -18.40  10   -108.86  11   -121.03  13   -145.74  14   -158.24   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 90 (padrank) left 1267/1520  unif   log2 p_t<=  t=1     -8.70  2    -18.40  10   -108.86  11   -121.03  13   -145.74  14   -158.24   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 90 (padrank) left 1267/1520  fixed  log2 p_t<=  t=1    -11.30  2    -23.59  10   -134.86  11   -149.64  13   -179.56  14   -194.70   top14 (i,j,h,T)=(0,14,0,0)
+== IronwoodJoinSplit<5>  P=3072  N=2^17  first_block=61696  NMB=542  R=1040 SP=2032 NP=127
+   K_mix<=110 (safe   ) left 1439/2032  loose  log2 p_t<=  t=1    -12.91  2    -26.83  10   -150.97  11   -167.34  13   -200.47  14   -217.20   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1439/2032  unif   log2 p_t<=  t=1    -12.91  2    -26.83  10   -150.97  11   -167.34  13   -200.47  14   -217.20   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1439/2032  fixed  log2 p_t<=  t=1    -15.20  2    -31.42  10   -174.03  11   -192.72  13   -230.48  14   -249.53   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 86 (padrank) left 1271/2032  loose  log2 p_t<=  t=1    -12.91  2    -26.83  10   -150.97  11   -167.34  13   -200.47  14   -217.20   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 86 (padrank) left 1271/2032  unif   log2 p_t<=  t=1    -12.91  2    -26.83  10   -150.97  11   -167.34  13   -200.47  14   -217.20   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 86 (padrank) left 1271/2032  fixed  log2 p_t<=  t=1    -15.56  2    -32.14  10   -177.61  11   -196.66  13   -235.14  14   -254.55   top14 (i,j,h,T)=(0,14,0,0)
+== IronwoodJoinSplit<5>  P=3584  N=2^17  first_block=61696  NMB=542  R=1040 SP=2544 NP=159
+   K_mix<=110 (safe   ) left 1471/2544  loose  log2 p_t<=  t=1    -16.47  2    -33.94  10   -186.55  11   -206.48  13   -246.73  14   -267.02   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1471/2544  unif   log2 p_t<=  t=1    -16.47  2    -33.94  10   -186.55  11   -206.48  13   -246.73  14   -267.02   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1471/2544  fixed  log2 p_t<=  t=1    -18.77  2    -38.55  10   -209.61  11   -231.86  13   -276.73  14   -299.34   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1275/2544  loose  log2 p_t<=  t=1    -16.47  2    -33.94  10   -186.55  11   -206.48  13   -246.73  14   -267.02   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1275/2544  unif   log2 p_t<=  t=1    -16.47  2    -33.94  10   -186.55  11   -206.48  13   -246.73  14   -267.02   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1275/2544  fixed  log2 p_t<=  t=1    -19.19  2    -39.39  10   -213.87  11   -236.56  13   -282.30  14   -305.33   top14 (i,j,h,T)=(0,14,0,0)
+== IronwoodJoinSplit<5>  P=4096  N=2^17  first_block=61696  NMB=542  R=1040 SP=3056 NP=191
+   K_mix<=110 (safe   ) left 1503/3056  loose  log2 p_t<=  t=1    -19.55  2    -40.11  10   -217.37  11   -240.39  13   -286.80  14   -310.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1503/3056  unif   log2 p_t<=  t=1    -19.55  2    -40.11  10   -217.37  11   -240.39  13   -286.80  14   -310.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1503/3056  fixed  log2 p_t<=  t=1    -21.84  2    -44.70  10   -240.44  11   -265.77  13   -316.81  14   -342.50   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1307/3056  loose  log2 p_t<=  t=1    -19.55  2    -40.11  10   -217.37  11   -240.39  13   -286.80  14   -310.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1307/3056  unif   log2 p_t<=  t=1    -19.55  2    -40.11  10   -217.37  11   -240.39  13   -286.80  14   -310.17   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1307/3056  fixed  log2 p_t<=  t=1    -22.28  2    -45.56  10   -244.70  11   -270.47  13   -322.36  14   -348.48   top14 (i,j,h,T)=(0,14,0,0)
+== payment key B  P=2048  N=2^17  first_block=30336  NMB=787  R=1040 SP=1008 NP=63
+   K_mix<=110 (safe   ) left 1620/1008  NO saturating matching: deficiency >= 612 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+   K_mix<= 94 (padrank) left 1508/1008  NO saturating matching: deficiency >= 500 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+== payment key B  P=2560  N=2^17  first_block=30336  NMB=787  R=1040 SP=1520 NP=95
+   K_mix<=110 (safe   ) left 1652/1520  NO saturating matching: deficiency >= 132 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+   K_mix<= 90 (padrank) left 1512/1520  loose  log2 p_t<=  t=1   vacuous  2   vacuous  10   vacuous  11   vacuous  13   vacuous  14   vacuous   top14 (i,j,h,T)=(93,720,697,1496)
+   K_mix<= 90 (padrank) left 1512/1520  unif   log2 p_t<=  t=1   vacuous  2   vacuous  10    -19.39  11    -77.61  13   -138.71  14   -150.68   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 90 (padrank) left 1512/1520  fixed  log2 p_t<=  t=1   vacuous  2   vacuous  10   -134.86  11   -149.64  13   -179.56  14   -194.70   top14 (i,j,h,T)=(0,14,0,0)
+== payment key B  P=3072  N=2^17  first_block=30336  NMB=787  R=1040 SP=2032 NP=127
+   K_mix<=110 (safe   ) left 1684/2032  loose  log2 p_t<=  t=1    -12.37  2    -25.75  10   -145.58  11   -161.42  13   -193.47  14   -209.65   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1684/2032  unif   log2 p_t<=  t=1    -12.37  2    -25.75  10   -145.58  11   -161.42  13   -193.47  14   -209.65   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1684/2032  fixed  log2 p_t<=  t=1    -15.20  2    -31.42  10   -174.03  11   -192.72  13   -230.48  14   -249.53   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 86 (padrank) left 1516/2032  loose  log2 p_t<=  t=1    -12.37  2    -25.75  10   -145.58  11   -161.42  13   -193.47  14   -209.65   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 86 (padrank) left 1516/2032  unif   log2 p_t<=  t=1    -12.37  2    -25.75  10   -145.58  11   -161.42  13   -193.47  14   -209.65   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 86 (padrank) left 1516/2032  fixed  log2 p_t<=  t=1    -15.56  2    -32.14  10   -177.61  11   -196.66  13   -235.14  14   -254.55   top14 (i,j,h,T)=(0,14,0,0)
+== payment key B  P=3584  N=2^17  first_block=30336  NMB=787  R=1040 SP=2544 NP=159
+   K_mix<=110 (safe   ) left 1716/2544  loose  log2 p_t<=  t=1    -15.92  2    -32.86  10   -181.16  11   -200.56  13   -239.72  14   -259.47   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1716/2544  unif   log2 p_t<=  t=1    -15.92  2    -32.86  10   -181.16  11   -200.56  13   -239.72  14   -259.47   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1716/2544  fixed  log2 p_t<=  t=1    -18.77  2    -38.55  10   -209.61  11   -231.86  13   -276.73  14   -299.34   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1520/2544  loose  log2 p_t<=  t=1    -15.92  2    -32.86  10   -181.16  11   -200.56  13   -239.72  14   -259.47   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1520/2544  unif   log2 p_t<=  t=1    -15.92  2    -32.86  10   -181.16  11   -200.56  13   -239.72  14   -259.47   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1520/2544  fixed  log2 p_t<=  t=1    -19.19  2    -39.39  10   -213.87  11   -236.56  13   -282.30  14   -305.33   top14 (i,j,h,T)=(0,14,0,0)
+== payment key B  P=4096  N=2^17  first_block=30336  NMB=787  R=1040 SP=3056 NP=191
+   K_mix<=110 (safe   ) left 1748/3056  loose  log2 p_t<=  t=1    -19.02  2    -39.03  10   -211.98  11   -234.47  13   -279.80  14   -302.62   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1748/3056  unif   log2 p_t<=  t=1    -19.02  2    -39.03  10   -211.98  11   -234.47  13   -279.80  14   -302.62   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1748/3056  fixed  log2 p_t<=  t=1    -21.84  2    -44.70  10   -240.44  11   -265.77  13   -316.81  14   -342.50   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1552/3056  loose  log2 p_t<=  t=1    -19.02  2    -39.03  10   -211.98  11   -234.47  13   -279.80  14   -302.62   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1552/3056  unif   log2 p_t<=  t=1    -19.02  2    -39.03  10   -211.98  11   -234.47  13   -279.80  14   -302.62   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1552/3056  fixed  log2 p_t<=  t=1    -22.28  2    -45.56  10   -244.70  11   -270.47  13   -322.36  14   -348.48   top14 (i,j,h,T)=(0,14,0,0)
+== key-switch validity  P=2048  N=2^17  first_block=16384  NMB=896  R=1040 SP=1008 NP=63
+   K_mix<=110 (safe   ) left 1729/1008  NO saturating matching: deficiency >= 721 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+   K_mix<= 94 (padrank) left 1617/1008  NO saturating matching: deficiency >= 609 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+== key-switch validity  P=2560  N=2^17  first_block=16384  NMB=896  R=1040 SP=1520 NP=95
+   K_mix<=110 (safe   ) left 1761/1520  NO saturating matching: deficiency >= 241 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+   K_mix<= 90 (padrank) left 1621/1520  NO saturating matching: deficiency >= 101 for EVERY pi (counting), Pr[def >= t] = 1 for t <= 16
+== key-switch validity  P=3072  N=2^17  first_block=16384  NMB=896  R=1040 SP=2032 NP=127
+   K_mix<=110 (safe   ) left 1793/2032  loose  log2 p_t<=  t=1    -12.19  2    -25.37  10   -143.70  11   -159.36  13   -191.03  14   -207.03   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1793/2032  unif   log2 p_t<=  t=1    -12.19  2    -25.37  10   -143.70  11   -159.36  13   -191.03  14   -207.03   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1793/2032  fixed  log2 p_t<=  t=1    -15.20  2    -31.42  10   -174.03  11   -192.72  13   -230.48  14   -249.53   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 86 (padrank) left 1625/2032  loose  log2 p_t<=  t=1    -12.19  2    -25.37  10   -143.70  11   -159.36  13   -191.03  14   -207.03   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 86 (padrank) left 1625/2032  unif   log2 p_t<=  t=1    -12.19  2    -25.37  10   -143.70  11   -159.36  13   -191.03  14   -207.03   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 86 (padrank) left 1625/2032  fixed  log2 p_t<=  t=1    -15.56  2    -32.14  10   -177.61  11   -196.66  13   -235.14  14   -254.55   top14 (i,j,h,T)=(0,14,0,0)
+== key-switch validity  P=3584  N=2^17  first_block=16384  NMB=896  R=1040 SP=2544 NP=159
+   K_mix<=110 (safe   ) left 1825/2544  loose  log2 p_t<=  t=1    -15.73  2    -32.48  10   -179.28  11   -198.50  13   -237.30  14   -256.84   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1825/2544  unif   log2 p_t<=  t=1    -15.73  2    -32.48  10   -179.28  11   -198.50  13   -237.28  14   -256.84   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1825/2544  fixed  log2 p_t<=  t=1    -18.77  2    -38.55  10   -209.61  11   -231.86  13   -276.73  14   -299.34   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1629/2544  loose  log2 p_t<=  t=1    -15.73  2    -32.48  10   -179.28  11   -198.50  13   -237.30  14   -256.84   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1629/2544  unif   log2 p_t<=  t=1    -15.73  2    -32.48  10   -179.28  11   -198.50  13   -237.28  14   -256.84   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1629/2544  fixed  log2 p_t<=  t=1    -19.19  2    -39.39  10   -213.87  11   -236.56  13   -282.30  14   -305.33   top14 (i,j,h,T)=(0,14,0,0)
+== key-switch validity  P=4096  N=2^17  first_block=16384  NMB=896  R=1040 SP=3056 NP=191
+   K_mix<=110 (safe   ) left 1857/3056  loose  log2 p_t<=  t=1    -18.83  2    -38.66  10   -210.11  11   -232.41  13   -277.36  14   -300.00   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1857/3056  unif   log2 p_t<=  t=1    -18.83  2    -38.66  10   -210.11  11   -232.41  13   -277.36  14   -300.00   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<=110 (safe   ) left 1857/3056  fixed  log2 p_t<=  t=1    -21.84  2    -44.70  10   -240.44  11   -265.77  13   -316.81  14   -342.50   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1661/3056  loose  log2 p_t<=  t=1    -18.83  2    -38.66  10   -210.11  11   -232.41  13   -277.36  14   -300.00   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1661/3056  unif   log2 p_t<=  t=1    -18.83  2    -38.66  10   -210.11  11   -232.41  13   -277.36  14   -300.00   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 82 (padrank) left 1661/3056  fixed  log2 p_t<=  t=1    -22.28  2    -45.56  10   -244.70  11   -270.47  13   -322.36  14   -348.48   top14 (i,j,h,T)=(0,14,0,0)
+== key-switch authorization  P=2048  N=2^13  first_block=4480  NMB=29  R=1296 SP=752 NP=47
+   K_mix<= 29 (all    ) left  279/ 752  loose  log2 p_t<=  t=1     -2.66  2     -6.36  10    -48.73  11    -54.85  13    -67.40  14    -73.79   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 29 (all    ) left  279/ 752  unif   log2 p_t<=  t=1     -2.66  2     -6.36  10    -48.73  11    -54.85  13    -67.40  14    -73.79   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 29 (all    ) left  279/ 752  fixed  log2 p_t<=  t=1     -2.66  2     -6.36  10    -48.73  11    -54.85  13    -67.40  14    -73.79   top14 (i,j,h,T)=(0,14,0,0)
+== key-switch authorization  P=2560  N=2^13  first_block=4480  NMB=29  R=1296 SP=1264 NP=79
+   K_mix<= 29 (all    ) left  311/1264  loose  log2 p_t<=  t=1     -7.84  2    -16.70  10   -100.58  11   -111.95  13   -135.08  14   -146.82   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 29 (all    ) left  311/1264  unif   log2 p_t<=  t=1     -7.84  2    -16.70  10   -100.58  11   -111.95  13   -135.08  14   -146.82   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 29 (all    ) left  311/1264  fixed  log2 p_t<=  t=1     -7.84  2    -16.70  10   -100.58  11   -111.95  13   -135.08  14   -146.82   top14 (i,j,h,T)=(0,14,0,0)
+== key-switch authorization  P=3072  N=2^13  first_block=4480  NMB=29  R=1296 SP=1776 NP=111
+   K_mix<= 29 (all    ) left  343/1776  loose  log2 p_t<=  t=1    -12.05  2    -25.12  10   -142.69  11   -158.26  13   -189.83  14   -205.78   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 29 (all    ) left  343/1776  unif   log2 p_t<=  t=1    -12.05  2    -25.12  10   -142.69  11   -158.26  13   -189.83  14   -205.78   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 29 (all    ) left  343/1776  fixed  log2 p_t<=  t=1    -12.05  2    -25.12  10   -142.69  11   -158.26  13   -189.83  14   -205.78   top14 (i,j,h,T)=(0,14,0,0)
+== key-switch authorization  P=3584  N=2^13  first_block=4480  NMB=29  R=1296 SP=2288 NP=143
+   K_mix<= 29 (all    ) left  375/2288  loose  log2 p_t<=  t=1    -15.61  2    -32.23  10   -178.27  11   -197.41  13   -236.08  14   -255.59   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 29 (all    ) left  375/2288  unif   log2 p_t<=  t=1    -15.61  2    -32.23  10   -178.27  11   -197.41  13   -236.08  14   -255.59   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 29 (all    ) left  375/2288  fixed  log2 p_t<=  t=1    -15.61  2    -32.23  10   -178.27  11   -197.41  13   -236.08  14   -255.59   top14 (i,j,h,T)=(0,14,0,0)
+== key-switch authorization  P=4096  N=2^13  first_block=4480  NMB=29  R=1296 SP=2800 NP=175
+   K_mix<= 29 (all    ) left  407/2800  loose  log2 p_t<=  t=1    -18.69  2    -38.41  10   -209.09  11   -231.31  13   -276.16  14   -298.75   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 29 (all    ) left  407/2800  unif   log2 p_t<=  t=1    -18.69  2    -38.41  10   -209.09  11   -231.31  13   -276.16  14   -298.75   top14 (i,j,h,T)=(0,14,0,0)
+   K_mix<= 29 (all    ) left  407/2800  fixed  log2 p_t<=  t=1    -18.69  2    -38.41  10   -209.09  11   -231.31  13   -276.16  14   -298.75   top14 (i,j,h,T)=(0,14,0,0)

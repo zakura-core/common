@@ -1,0 +1,46 @@
+== /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/tgt-default/release/hinoki-rank-experiment
+policy: mode=x4-policy packed_log=15 words=32768 data_words=30100 pads=2048 final_lanes=128 final_words=256 start=2668 first_block=2560 zero_words=512 mixed_blocks=236 frame=[cf, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=131072 queries=37 list=4780 | level1: lanes=8 rows=65536 queries=28 list=430 | header_pins=2 fold_samples=[6, 6, 5, 5, 5, 5, 5] level1_pins=2 | view_count=1136 (pad budget 2048)
+policy: mode=x4-policy packed_log=16 words=65536 data_words=30916 pads=2048 final_lanes=128 final_words=512 start=34620 first_block=34560 zero_words=32512 mixed_blocks=242 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 2048)
+policy: mode=x4-policy packed_log=16 words=65536 data_words=34525 pads=2048 final_lanes=128 final_words=512 start=31011 first_block=30976 zero_words=28928 mixed_blocks=270 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 2048)
+policy: mode=x4-policy packed_log=16 words=65536 data_words=51931 pads=2048 final_lanes=128 final_words=512 start=13605 first_block=13568 zero_words=11520 mixed_blocks=406 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 2048)
+policy: mode=x4-policy packed_log=16 words=65536 data_words=62280 pads=2048 final_lanes=128 final_words=512 start=3256 first_block=3200 zero_words=1152 mixed_blocks=487 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 2048)
+policy: mode=x4-policy packed_log=17 words=131072 data_words=69332 pads=2048 final_lanes=128 final_words=1024 start=61740 first_block=61696 zero_words=59648 mixed_blocks=542 frame=[d1, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=524288 queries=38 list=6373 | level1: lanes=8 rows=262144 queries=28 list=469 | header_pins=2 fold_samples=[6, 6, 6, 6, 6, 5, 5] level1_pins=2 | view_count=1926 (pad budget 2048)
+policy: mode=x4-policy packed_log=17 words=131072 data_words=100656 pads=2048 final_lanes=128 final_words=1024 start=30416 first_block=30336 zero_words=28288 mixed_blocks=787 frame=[d1, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=524288 queries=38 list=6373 | level1: lanes=8 rows=262144 queries=28 list=469 | header_pins=2 fold_samples=[6, 6, 6, 6, 6, 5, 5] level1_pins=2 | view_count=1926 (pad budget 2048)
+policy: mode=x4-policy packed_log=17 words=131072 data_words=114581 pads=2048 final_lanes=128 final_words=1024 start=16491 first_block=16384 zero_words=14336 mixed_blocks=896 frame=[d1, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=524288 queries=38 list=6373 | level1: lanes=8 rows=262144 queries=28 list=469 | header_pins=2 fold_samples=[6, 6, 6, 6, 6, 5, 5] level1_pins=2 | view_count=1926 (pad budget 2048)
+policy: mode=x4-policy packed_log=15 words=32768 data_words=22834 pads=2048 final_lanes=128 final_words=256 start=9934 first_block=9856 zero_words=7808 mixed_blocks=179 frame=[cf, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=131072 queries=37 list=4780 | level1: lanes=8 rows=65536 queries=28 list=430 | header_pins=2 fold_samples=[6, 6, 5, 5, 5, 5, 5] level1_pins=2 | view_count=1136 (pad budget 2048)
+policy: mode=x4-policy packed_log=13 words=8192 data_words=3692 pads=2048 final_lanes=128 final_words=64 start=4500 first_block=4480 zero_words=2432 mixed_blocks=29 frame=[cd, 0d, 04, 54, 03, 47]
+level0: lanes=16 rows=8192 queries=58 list=769 | level1: lanes=8 rows=8192 queries=33 list=355 | header_pins=2 fold_samples=[5, 5, 5, 5, 5, 5, 5] level1_pins=2 | view_count=1311 (pad budget 2048)
+policy: mode=x4-policy packed_log=13 words=8192 data_words=3692 pads=2048 final_lanes=128 final_words=64 start=4500 first_block=4480 zero_words=2432 mixed_blocks=29 frame=[cd, 0e, 04, 54, 03, 47]
+level0: lanes=16 rows=8192 queries=58 list=769 | level1: lanes=8 rows=8192 queries=33 list=355 | header_pins=2 fold_samples=[5, 5, 5, 5, 5, 5, 5] level1_pins=2 | view_count=1311 (pad budget 2048)
+== /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/tgt-p3072/release/hinoki-rank-experiment
+policy: mode=x4-policy packed_log=16 words=65536 data_words=30100 pads=3072 final_lanes=128 final_words=512 start=35436 first_block=35328 zero_words=32256 mixed_blocks=236 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 3072)
+policy: mode=x4-policy packed_log=16 words=65536 data_words=30916 pads=3072 final_lanes=128 final_words=512 start=34620 first_block=34560 zero_words=31488 mixed_blocks=242 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 3072)
+policy: mode=x4-policy packed_log=16 words=65536 data_words=34525 pads=3072 final_lanes=128 final_words=512 start=31011 first_block=30976 zero_words=27904 mixed_blocks=270 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 3072)
+policy: mode=x4-policy packed_log=16 words=65536 data_words=51931 pads=3072 final_lanes=128 final_words=512 start=13605 first_block=13568 zero_words=10496 mixed_blocks=406 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 3072)
+policy: mode=x4-policy packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 final_words=512 start=3256 first_block=3200 zero_words=128 mixed_blocks=487 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 3072)
+policy: mode=x4-policy packed_log=17 words=131072 data_words=69332 pads=3072 final_lanes=128 final_words=1024 start=61740 first_block=61696 zero_words=58624 mixed_blocks=542 frame=[d1, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=524288 queries=38 list=6373 | level1: lanes=8 rows=262144 queries=28 list=469 | header_pins=2 fold_samples=[6, 6, 6, 6, 6, 5, 5] level1_pins=2 | view_count=1926 (pad budget 3072)
+policy: mode=x4-policy packed_log=17 words=131072 data_words=100656 pads=3072 final_lanes=128 final_words=1024 start=30416 first_block=30336 zero_words=27264 mixed_blocks=787 frame=[d1, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=524288 queries=38 list=6373 | level1: lanes=8 rows=262144 queries=28 list=469 | header_pins=2 fold_samples=[6, 6, 6, 6, 6, 5, 5] level1_pins=2 | view_count=1926 (pad budget 3072)
+policy: mode=x4-policy packed_log=17 words=131072 data_words=114581 pads=3072 final_lanes=128 final_words=1024 start=16491 first_block=16384 zero_words=13312 mixed_blocks=896 frame=[d1, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=524288 queries=38 list=6373 | level1: lanes=8 rows=262144 queries=28 list=469 | header_pins=2 fold_samples=[6, 6, 6, 6, 6, 5, 5] level1_pins=2 | view_count=1926 (pad budget 3072)
+policy: mode=x4-policy packed_log=15 words=32768 data_words=22834 pads=3072 final_lanes=128 final_words=256 start=9934 first_block=9856 zero_words=6784 mixed_blocks=179 frame=[cf, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=131072 queries=37 list=4780 | level1: lanes=8 rows=65536 queries=28 list=430 | header_pins=2 fold_samples=[6, 6, 5, 5, 5, 5, 5] level1_pins=2 | view_count=1136 (pad budget 3072)
+policy: mode=x4-policy packed_log=13 words=8192 data_words=3692 pads=3072 final_lanes=128 final_words=64 start=4500 first_block=4480 zero_words=1408 mixed_blocks=29 frame=[cd, 0d, 04, 54, 03, 47]
+level0: lanes=16 rows=8192 queries=58 list=769 | level1: lanes=8 rows=8192 queries=33 list=355 | header_pins=2 fold_samples=[5, 5, 5, 5, 5, 5, 5] level1_pins=2 | view_count=1311 (pad budget 3072)
+policy: mode=x4-policy packed_log=13 words=8192 data_words=3692 pads=3072 final_lanes=128 final_words=64 start=4500 first_block=4480 zero_words=1408 mixed_blocks=29 frame=[cd, 0e, 04, 54, 03, 47]
+level0: lanes=16 rows=8192 queries=58 list=769 | level1: lanes=8 rows=8192 queries=33 list=355 | header_pins=2 fold_samples=[5, 5, 5, 5, 5, 5, 5] level1_pins=2 | view_count=1311 (pad budget 3072)

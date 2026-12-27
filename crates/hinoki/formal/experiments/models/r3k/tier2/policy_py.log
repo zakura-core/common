@@ -1,0 +1,207 @@
+IronwoodJoinSplit<2> (pinned Recovery)
+    N 65536
+    data_words 30916
+    pads 3072
+    n0 262144
+    q0 38
+    n1 131072
+    q1 28
+    list0 5736
+    list1 456
+    fold_samples [6, 6, 6, 5, 5, 5, 5]
+    pins1 2
+    view_count 1410
+    V_rows 1438
+    final_words 512
+    final_lanes 128
+    first_block 34560
+    mixed_blocks 242
+    field_challenges 138
+    beep_squeezes 202
+    beep_grinds 18
+    beep_fin 223
+    grinds [('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('query', 18), ('batch', 9), ('fold', 17), ('batch', 9), ('fold', 17), ('batch', 9), ('fold', 17), ('batch', 9), ('query', 18)]
+OrchardRecovery
+    N 65536
+    data_words 34525
+    pads 3072
+    n0 262144
+    q0 38
+    n1 131072
+    q1 28
+    list0 5736
+    list1 456
+    fold_samples [6, 6, 6, 5, 5, 5, 5]
+    pins1 2
+    view_count 1410
+    V_rows 1438
+    final_words 512
+    final_lanes 128
+    first_block 30976
+    mixed_blocks 270
+    field_challenges 138
+    beep_squeezes 202
+    beep_grinds 18
+    beep_fin 223
+    grinds [('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('query', 18), ('batch', 9), ('fold', 17), ('batch', 9), ('fold', 17), ('batch', 9), ('fold', 17), ('batch', 9), ('query', 18)]
+SaplingRecovery
+    N 65536
+    data_words 51931
+    pads 3072
+    n0 262144
+    q0 38
+    n1 131072
+    q1 28
+    list0 5736
+    list1 456
+    fold_samples [6, 6, 6, 5, 5, 5, 5]
+    pins1 2
+    view_count 1410
+    V_rows 1438
+    final_words 512
+    final_lanes 128
+    first_block 13568
+    mixed_blocks 406
+    field_challenges 138
+    beep_squeezes 202
+    beep_grinds 18
+    beep_fin 223
+    grinds [('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('query', 18), ('batch', 9), ('fold', 17), ('batch', 9), ('fold', 17), ('batch', 9), ('fold', 17), ('batch', 9), ('query', 18)]
+payment, first key
+    N 65536
+    data_words 62280
+    pads 3072
+    n0 262144
+    q0 38
+    n1 131072
+    q1 28
+    list0 5736
+    list1 456
+    fold_samples [6, 6, 6, 5, 5, 5, 5]
+    pins1 2
+    view_count 1410
+    V_rows 1438
+    final_words 512
+    final_lanes 128
+    first_block 3200
+    mixed_blocks 487
+    field_challenges 138
+    beep_squeezes 202
+    beep_grinds 18
+    beep_fin 223
+    grinds [('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('fold', 18), ('batch', 13), ('query', 18), ('batch', 9), ('fold', 17), ('batch', 9), ('fold', 17), ('batch', 9), ('fold', 17), ('batch', 9), ('query', 18)]
+IronwoodJoinSplit<5>
+    N 131072
+    data_words 69332
+    pads 3072
+    n0 524288
+    q0 38
+    n1 262144
+    q1 28
+    list0 6373
+    list1 469
+    fold_samples [6, 6, 6, 6, 6, 5, 5]
+    pins1 2
+    view_count 1926
+    V_rows 1954
+    final_words 1024
+    final_lanes 128
+    first_block 61696
+    mixed_blocks 542
+    field_challenges 142
+    beep_squeezes 206
+    beep_grinds 18
+    beep_fin 227
+    grinds [('batch', 13), ('fold', 19), ('batch', 13), ('fold', 19), ('batch', 13), ('fold', 19), ('batch', 13), ('fold', 19), ('batch', 13), ('query', 18), ('batch', 9), ('fold', 18), ('batch', 9), ('fold', 18), ('batch', 9), ('fold', 18), ('batch', 9), ('query', 18)]
+payment, second key
+    N 131072
+    data_words 100656
+    pads 3072
+    n0 524288
+    q0 38
+    n1 262144
+    q1 28
+    list0 6373
+    list1 469
+    fold_samples [6, 6, 6, 6, 6, 5, 5]
+    pins1 2
+    view_count 1926
+    V_rows 1954
+    final_words 1024
+    final_lanes 128
+    first_block 30336
+    mixed_blocks 787
+    field_challenges 142
+    beep_squeezes 206
+    beep_grinds 18
+    beep_fin 227
+    grinds [('batch', 13), ('fold', 19), ('batch', 13), ('fold', 19), ('batch', 13), ('fold', 19), ('batch', 13), ('fold', 19), ('batch', 13), ('query', 18), ('batch', 9), ('fold', 18), ('batch', 9), ('fold', 18), ('batch', 9), ('fold', 18), ('batch', 9), ('query', 18)]
+key-switch validity
+    N 131072
+    data_words 114581
+    pads 3072
+    n0 524288
+    q0 38
+    n1 262144
+    q1 28
+    list0 6373
+    list1 469
+    fold_samples [6, 6, 6, 6, 6, 5, 5]
+    pins1 2
+    view_count 1926
+    V_rows 1954
+    final_words 1024
+    final_lanes 128
+    first_block 16384
+    mixed_blocks 896
+    field_challenges 142
+    beep_squeezes 206
+    beep_grinds 18
+    beep_fin 227
+    grinds [('batch', 13), ('fold', 19), ('batch', 13), ('fold', 19), ('batch', 13), ('fold', 19), ('batch', 13), ('fold', 19), ('batch', 13), ('query', 18), ('batch', 9), ('fold', 18), ('batch', 9), ('fold', 18), ('batch', 9), ('fold', 18), ('batch', 9), ('query', 18)]
+key-switch authorization
+    N 8192
+    data_words 3692
+    pads 3072
+    n0 8192
+    q0 58
+    n1 8192
+    q1 33
+    list0 769
+    list1 355
+    fold_samples [5, 5, 5, 5, 5, 5, 5]
+    pins1 2
+    view_count 1311
+    V_rows 1344
+    final_words 64
+    final_lanes 128
+    first_block 4480
+    mixed_blocks 29
+    field_challenges 152
+    beep_squeezes 241
+    beep_grinds 18
+    beep_fin 262
+    grinds [('batch', 10), ('fold', 13), ('batch', 10), ('fold', 13), ('batch', 10), ('fold', 13), ('batch', 10), ('fold', 13), ('batch', 10), ('query', 13), ('batch', 9), ('fold', 13), ('batch', 9), ('fold', 13), ('batch', 9), ('fold', 13), ('batch', 9), ('query', 13)]
+unit-test stand-in @2048
+    N 32768
+    data_words 30100
+    pads 2048
+    n0 131072
+    q0 37
+    n1 65536
+    q1 28
+    list0 4780
+    list1 430
+    fold_samples [6, 6, 5, 5, 5, 5, 5]
+    pins1 2
+    view_count 1136
+    V_rows 1164
+    final_words 256
+    final_lanes 128
+    first_block 2560
+    mixed_blocks 236
+    field_challenges 135
+    beep_squeezes 198
+    beep_grinds 18
+    beep_fin 219
+    grinds [('batch', 13), ('fold', 17), ('batch', 13), ('fold', 17), ('batch', 13), ('fold', 17), ('batch', 13), ('fold', 17), ('batch', 13), ('query', 18), ('batch', 9), ('fold', 16), ('batch', 9), ('fold', 16), ('batch', 9), ('fold', 16), ('batch', 9), ('query', 18)]

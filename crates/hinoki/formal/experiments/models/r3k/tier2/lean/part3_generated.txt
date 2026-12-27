@@ -1,0 +1,431 @@
+theorem stated_n16_q64_pb_inh :
+    hashHybPB (2 ^ 64) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPB (2 ^ 64) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 64) 18 262144 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n16_q64_pb_path :
+    hashHybPB (2 ^ 64) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPB (2 ^ 64) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 64) 18 262144 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n16_q64_pf_inh :
+    hashHybPF (2 ^ 64) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPF (2 ^ 64) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 64) 18 262144 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n16_q64_pf_path :
+    hashHybPF (2 ^ 64) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPF (2 ^ 64) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 64) 18 262144 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n16_q100_pb_inh :
+    hashHybPB (2 ^ 100) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPB (2 ^ 100) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 100) 18 262144 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n16_q100_pb_path :
+    hashHybPB (2 ^ 100) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPB (2 ^ 100) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 100) 18 262144 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n16_q100_pf_inh :
+    hashHybPF (2 ^ 100) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPF (2 ^ 100) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 100) 18 262144 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n16_q100_pf_path :
+    hashHybPF (2 ^ 100) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPF (2 ^ 100) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 100) 18 262144 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n16_q128_pb_inh :
+    hashHybPB (2 ^ 128) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPB (2 ^ 128) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 128) 18 262144 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n16_q128_pb_path :
+    hashHybPB (2 ^ 128) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPB (2 ^ 128) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 128) 18 262144 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n16_q128_pf_inh :
+    hashHybPF (2 ^ 128) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPF (2 ^ 128) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 128) 18 262144 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n16_q128_pf_path :
+    hashHybPF (2 ^ 128) 18 262106 131044 38 28 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPF (2 ^ 128) 18 262106 131044 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 128) 18 262144 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q64_pb_inh :
+    hashHybPB (2 ^ 64) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPB (2 ^ 64) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 64) 19 524288 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q64_pb_path :
+    hashHybPB (2 ^ 64) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPB (2 ^ 64) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 64) 19 524288 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q64_pf_inh :
+    hashHybPF (2 ^ 64) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPF (2 ^ 64) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 64) 19 524288 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q64_pf_path :
+    hashHybPF (2 ^ 64) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPF (2 ^ 64) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 64) 19 524288 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q100_pb_inh :
+    hashHybPB (2 ^ 100) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPB (2 ^ 100) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 100) 19 524288 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q100_pb_path :
+    hashHybPB (2 ^ 100) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPB (2 ^ 100) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 100) 19 524288 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q100_pf_inh :
+    hashHybPF (2 ^ 100) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPF (2 ^ 100) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 100) 19 524288 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q100_pf_path :
+    hashHybPF (2 ^ 100) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPF (2 ^ 100) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 100) 19 524288 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q128_pb_inh :
+    hashHybPB (2 ^ 128) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPB (2 ^ 128) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 128) 19 524288 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q128_pb_path :
+    hashHybPB (2 ^ 128) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPB (2 ^ 128) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 128) 19 524288 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q128_pf_inh :
+    hashHybPF (2 ^ 128) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPF (2 ^ 128) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraInh (2 ^ 128) 19 524288 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n17_q128_pf_path :
+    hashHybPF (2 ^ 128) 19 524250 262116 38 28 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPF (2 ^ 128) 19 524250 262116 38 28 1048576 4096 6
+      + relExtraPath (2 ^ 128) 19 524288 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q64_pb_inh :
+    hashHybPB (2 ^ 64) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPB (2 ^ 64) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraInh (2 ^ 64) 13 8192 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q64_pb_path :
+    hashHybPB (2 ^ 64) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPB (2 ^ 64) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraPath (2 ^ 64) 13 8192 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q64_pf_inh :
+    hashHybPF (2 ^ 64) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPF (2 ^ 64) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraInh (2 ^ 64) 13 8192 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q64_pf_path :
+    hashHybPF (2 ^ 64) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 171 ∧
+    hashHybPF (2 ^ 64) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraPath (2 ^ 64) 13 8192 1048576 4096 6 < 1 / 2 ^ 170 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q100_pb_inh :
+    hashHybPB (2 ^ 100) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPB (2 ^ 100) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraInh (2 ^ 100) 13 8192 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q100_pb_path :
+    hashHybPB (2 ^ 100) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPB (2 ^ 100) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraPath (2 ^ 100) 13 8192 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q100_pf_inh :
+    hashHybPF (2 ^ 100) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPF (2 ^ 100) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraInh (2 ^ 100) 13 8192 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q100_pf_path :
+    hashHybPF (2 ^ 100) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 135 ∧
+    hashHybPF (2 ^ 100) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraPath (2 ^ 100) 13 8192 1048576 4096 6 < 1 / 2 ^ 134 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q128_pb_inh :
+    hashHybPB (2 ^ 128) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPB (2 ^ 128) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraInh (2 ^ 128) 13 8192 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q128_pb_path :
+    hashHybPB (2 ^ 128) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPB (2 ^ 128) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraPath (2 ^ 128) 13 8192 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q128_pf_inh :
+    hashHybPF (2 ^ 128) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPF (2 ^ 128) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraInh (2 ^ 128) 13 8192 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem stated_n13_q128_pf_path :
+    hashHybPF (2 ^ 128) 13 8134 8159 58 33 1048576 4096 6 < 1 / 2 ^ 107 ∧
+    hashHybPF (2 ^ 128) 13 8134 8159 58 33 1048576 4096 6
+      + relExtraPath (2 ^ 128) 13 8192 1048576 4096 6 < 1 / 2 ^ 106 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q64_pb_inh :
+    hashHybPB (2 ^ 64) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 174 ∧
+    hashHybPB (2 ^ 64) 18 262106 131044 38 28 2048 512 6
+      + relExtraInh (2 ^ 64) 18 262144 2048 512 6 < 1 / 2 ^ 172 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q64_pb_path :
+    hashHybPB (2 ^ 64) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 174 ∧
+    hashHybPB (2 ^ 64) 18 262106 131044 38 28 2048 512 6
+      + relExtraPath (2 ^ 64) 18 262144 2048 512 6 < 1 / 2 ^ 174 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q64_pf_inh :
+    hashHybPF (2 ^ 64) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 173 ∧
+    hashHybPF (2 ^ 64) 18 262106 131044 38 28 2048 512 6
+      + relExtraInh (2 ^ 64) 18 262144 2048 512 6 < 1 / 2 ^ 172 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q64_pf_path :
+    hashHybPF (2 ^ 64) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 173 ∧
+    hashHybPF (2 ^ 64) 18 262106 131044 38 28 2048 512 6
+      + relExtraPath (2 ^ 64) 18 262144 2048 512 6 < 1 / 2 ^ 173 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q100_pb_inh :
+    hashHybPB (2 ^ 100) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 138 ∧
+    hashHybPB (2 ^ 100) 18 262106 131044 38 28 2048 512 6
+      + relExtraInh (2 ^ 100) 18 262144 2048 512 6 < 1 / 2 ^ 136 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q100_pb_path :
+    hashHybPB (2 ^ 100) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 138 ∧
+    hashHybPB (2 ^ 100) 18 262106 131044 38 28 2048 512 6
+      + relExtraPath (2 ^ 100) 18 262144 2048 512 6 < 1 / 2 ^ 138 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q100_pf_inh :
+    hashHybPF (2 ^ 100) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 137 ∧
+    hashHybPF (2 ^ 100) 18 262106 131044 38 28 2048 512 6
+      + relExtraInh (2 ^ 100) 18 262144 2048 512 6 < 1 / 2 ^ 136 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q100_pf_path :
+    hashHybPF (2 ^ 100) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 137 ∧
+    hashHybPF (2 ^ 100) 18 262106 131044 38 28 2048 512 6
+      + relExtraPath (2 ^ 100) 18 262144 2048 512 6 < 1 / 2 ^ 137 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q128_pb_inh :
+    hashHybPB (2 ^ 128) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 110 ∧
+    hashHybPB (2 ^ 128) 18 262106 131044 38 28 2048 512 6
+      + relExtraInh (2 ^ 128) 18 262144 2048 512 6 < 1 / 2 ^ 108 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q128_pb_path :
+    hashHybPB (2 ^ 128) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 110 ∧
+    hashHybPB (2 ^ 128) 18 262106 131044 38 28 2048 512 6
+      + relExtraPath (2 ^ 128) 18 262144 2048 512 6 < 1 / 2 ^ 110 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q128_pf_inh :
+    hashHybPF (2 ^ 128) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 109 ∧
+    hashHybPF (2 ^ 128) 18 262106 131044 38 28 2048 512 6
+      + relExtraInh (2 ^ 128) 18 262144 2048 512 6 < 1 / 2 ^ 108 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n16_q128_pf_path :
+    hashHybPF (2 ^ 128) 18 262106 131044 38 28 2048 512 6 < 1 / 2 ^ 109 ∧
+    hashHybPF (2 ^ 128) 18 262106 131044 38 28 2048 512 6
+      + relExtraPath (2 ^ 128) 18 262144 2048 512 6 < 1 / 2 ^ 109 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q64_pb_inh :
+    hashHybPB (2 ^ 64) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 173 ∧
+    hashHybPB (2 ^ 64) 19 524250 262116 38 28 2048 512 6
+      + relExtraInh (2 ^ 64) 19 524288 2048 512 6 < 1 / 2 ^ 171 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q64_pb_path :
+    hashHybPB (2 ^ 64) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 173 ∧
+    hashHybPB (2 ^ 64) 19 524250 262116 38 28 2048 512 6
+      + relExtraPath (2 ^ 64) 19 524288 2048 512 6 < 1 / 2 ^ 173 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q64_pf_inh :
+    hashHybPF (2 ^ 64) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 172 ∧
+    hashHybPF (2 ^ 64) 19 524250 262116 38 28 2048 512 6
+      + relExtraInh (2 ^ 64) 19 524288 2048 512 6 < 1 / 2 ^ 171 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q64_pf_path :
+    hashHybPF (2 ^ 64) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 172 ∧
+    hashHybPF (2 ^ 64) 19 524250 262116 38 28 2048 512 6
+      + relExtraPath (2 ^ 64) 19 524288 2048 512 6 < 1 / 2 ^ 172 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q100_pb_inh :
+    hashHybPB (2 ^ 100) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 137 ∧
+    hashHybPB (2 ^ 100) 19 524250 262116 38 28 2048 512 6
+      + relExtraInh (2 ^ 100) 19 524288 2048 512 6 < 1 / 2 ^ 135 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q100_pb_path :
+    hashHybPB (2 ^ 100) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 137 ∧
+    hashHybPB (2 ^ 100) 19 524250 262116 38 28 2048 512 6
+      + relExtraPath (2 ^ 100) 19 524288 2048 512 6 < 1 / 2 ^ 137 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q100_pf_inh :
+    hashHybPF (2 ^ 100) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 136 ∧
+    hashHybPF (2 ^ 100) 19 524250 262116 38 28 2048 512 6
+      + relExtraInh (2 ^ 100) 19 524288 2048 512 6 < 1 / 2 ^ 135 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q100_pf_path :
+    hashHybPF (2 ^ 100) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 136 ∧
+    hashHybPF (2 ^ 100) 19 524250 262116 38 28 2048 512 6
+      + relExtraPath (2 ^ 100) 19 524288 2048 512 6 < 1 / 2 ^ 136 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q128_pb_inh :
+    hashHybPB (2 ^ 128) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 109 ∧
+    hashHybPB (2 ^ 128) 19 524250 262116 38 28 2048 512 6
+      + relExtraInh (2 ^ 128) 19 524288 2048 512 6 < 1 / 2 ^ 107 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q128_pb_path :
+    hashHybPB (2 ^ 128) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 109 ∧
+    hashHybPB (2 ^ 128) 19 524250 262116 38 28 2048 512 6
+      + relExtraPath (2 ^ 128) 19 524288 2048 512 6 < 1 / 2 ^ 109 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q128_pf_inh :
+    hashHybPF (2 ^ 128) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 108 ∧
+    hashHybPF (2 ^ 128) 19 524250 262116 38 28 2048 512 6
+      + relExtraInh (2 ^ 128) 19 524288 2048 512 6 < 1 / 2 ^ 107 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n17_q128_pf_path :
+    hashHybPF (2 ^ 128) 19 524250 262116 38 28 2048 512 6 < 1 / 2 ^ 108 ∧
+    hashHybPF (2 ^ 128) 19 524250 262116 38 28 2048 512 6
+      + relExtraPath (2 ^ 128) 19 524288 2048 512 6 < 1 / 2 ^ 108 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q64_pb_inh :
+    hashHybPB (2 ^ 64) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 178 ∧
+    hashHybPB (2 ^ 64) 13 8134 8159 58 33 2048 512 6
+      + relExtraInh (2 ^ 64) 13 8192 2048 512 6 < 1 / 2 ^ 177 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q64_pb_path :
+    hashHybPB (2 ^ 64) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 178 ∧
+    hashHybPB (2 ^ 64) 13 8134 8159 58 33 2048 512 6
+      + relExtraPath (2 ^ 64) 13 8192 2048 512 6 < 1 / 2 ^ 178 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q64_pf_inh :
+    hashHybPF (2 ^ 64) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 177 ∧
+    hashHybPF (2 ^ 64) 13 8134 8159 58 33 2048 512 6
+      + relExtraInh (2 ^ 64) 13 8192 2048 512 6 < 1 / 2 ^ 176 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q64_pf_path :
+    hashHybPF (2 ^ 64) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 177 ∧
+    hashHybPF (2 ^ 64) 13 8134 8159 58 33 2048 512 6
+      + relExtraPath (2 ^ 64) 13 8192 2048 512 6 < 1 / 2 ^ 177 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q100_pb_inh :
+    hashHybPB (2 ^ 100) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 142 ∧
+    hashHybPB (2 ^ 100) 13 8134 8159 58 33 2048 512 6
+      + relExtraInh (2 ^ 100) 13 8192 2048 512 6 < 1 / 2 ^ 141 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q100_pb_path :
+    hashHybPB (2 ^ 100) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 142 ∧
+    hashHybPB (2 ^ 100) 13 8134 8159 58 33 2048 512 6
+      + relExtraPath (2 ^ 100) 13 8192 2048 512 6 < 1 / 2 ^ 142 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q100_pf_inh :
+    hashHybPF (2 ^ 100) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 141 ∧
+    hashHybPF (2 ^ 100) 13 8134 8159 58 33 2048 512 6
+      + relExtraInh (2 ^ 100) 13 8192 2048 512 6 < 1 / 2 ^ 140 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q100_pf_path :
+    hashHybPF (2 ^ 100) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 141 ∧
+    hashHybPF (2 ^ 100) 13 8134 8159 58 33 2048 512 6
+      + relExtraPath (2 ^ 100) 13 8192 2048 512 6 < 1 / 2 ^ 141 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q128_pb_inh :
+    hashHybPB (2 ^ 128) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 114 ∧
+    hashHybPB (2 ^ 128) 13 8134 8159 58 33 2048 512 6
+      + relExtraInh (2 ^ 128) 13 8192 2048 512 6 < 1 / 2 ^ 113 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q128_pb_path :
+    hashHybPB (2 ^ 128) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 114 ∧
+    hashHybPB (2 ^ 128) 13 8134 8159 58 33 2048 512 6
+      + relExtraPath (2 ^ 128) 13 8192 2048 512 6 < 1 / 2 ^ 114 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q128_pf_inh :
+    hashHybPF (2 ^ 128) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 113 ∧
+    hashHybPF (2 ^ 128) 13 8134 8159 58 33 2048 512 6
+      + relExtraInh (2 ^ 128) 13 8192 2048 512 6 < 1 / 2 ^ 112 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]
+
+theorem meas_n13_q128_pf_path :
+    hashHybPF (2 ^ 128) 13 8134 8159 58 33 2048 512 6 < 1 / 2 ^ 113 ∧
+    hashHybPF (2 ^ 128) 13 8134 8159 58 33 2048 512 6
+      + relExtraPath (2 ^ 128) 13 8192 2048 512 6 < 1 / 2 ^ 113 := by
+  constructor <;> norm_num [hashCommon, hashHybPB, hashHybPF, relExtraPath, relExtraInh]

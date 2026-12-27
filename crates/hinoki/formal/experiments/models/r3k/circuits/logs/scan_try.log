@@ -1,0 +1,6 @@
+== IronwoodJoinSplit<2> (pinned Recovery key): data_words 30916, minimum packed_log 15
+  P= 3072 N=2^16 : first_block 34560 zero 31488 mixed 242 | nu 63 reserve 1024 spendable 2048 left 1126 | del 108 |K_U| 266 kmax 353 | deg(A) 7502 deg(B7) 21180 c_P 28770 -> 2^-113.188 | log2 p_10 -166.22 p_11 -184.12 p_14 -238.57 ; Pr[E_D] 2^-98.84 ; Q_1 2^-99.48 | rest 2^-215.97 | TOTAL 2^-113.188 <= 2^-100
+== key-switch validity: data_words 114581, minimum packed_log 17
+  P= 3072 N=2^17 : first_block 16384 zero 13312 mixed 896 | nu 64 reserve 1040 spendable 2032 left 1793 | del 110 |K_U| 920 kmax 213 | deg(A) 7686 deg(B7) 12780 c_P 20554 -> 2^-113.673 | log2 p_10 -143.71 p_11 -159.30 p_14 -206.99 ; Pr[E_D] 2^-97.82 ; Q_1 2^-98.05 | rest 2^-206.98 | TOTAL 2^-113.673 <= 2^-100
+== unit-test stand-in: data_words 30100, minimum packed_log 15
+  P= 3072 N=2^16 : first_block 35328 zero 32256 mixed 236 | nu 63 reserve 1024 spendable 2048 left 1120 | del 108 |K_U| 260 kmax 359 | deg(A) 7502 deg(B7) 21540 c_P 29130 -> 2^-113.170 | log2 p_10 -166.58 p_11 -184.52 p_14 -239.08 ; Pr[E_D] 2^-98.84 ; Q_1 2^-99.48 | rest 2^-215.97 | TOTAL 2^-113.170 <= 2^-100

@@ -1,0 +1,14 @@
+--- /tmp/claude-0/s/819529963963/scratchpad/r3k/run/keygen.rs.orig	2026-12-27 07:53:37.078532916 +0000
++++ crates/hinoki/src/proof/keygen.rs	2026-12-27 07:53:37.105037668 +0000
+@@ -107,6 +107,11 @@
+             return Err("temporary products nest too deeply for compact opening work".into());
+         }
+         let beep = Self::opening_policy(profile, shape, binary_masks.committed_words())?;
++        eprintln!(
++            "R3K policy: ladder={} recursive_k={} query_grinding={} row_log={:?} final_log={} log_packed_len={} data_words={} => packed_words={} beep_final_log={} frame={:02x?}",
++            profile.ladder, profile.recursive_k, profile.query_grinding, profile.row_log, profile.final_log,
++            shape.log_packed_len(), binary_masks.committed_words(), beep.packed_words(), beep.final_log(), beep.frame()
++        );
+         if profile.final_log != 0 && beep.final_log() != profile.final_log {
+             return Err("invalid BEEP final message length".into());
+         }

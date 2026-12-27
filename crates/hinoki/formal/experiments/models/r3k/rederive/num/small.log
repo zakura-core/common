@@ -1,0 +1,4 @@
+Lemma P: 4562 inequalities, violations 0, equalities (d>0) 25
+Lemma T (adaptive w_i): 1360 inequalities, violations 0
+matching: deficiency >= t implies a set S with |N(S)| = |S| - t and every vertex of N(S) with >= 2 neighbours in S: 7177 cases, failures 0
+GF(2^128): (I1) coefficient identity, det K_f = (z+z')(1+zz'), det[zD;BD;(1+rho6)A] = det[AD;BD;(1+rho6)A] at 50 random points: all hold; (D3) determinant nonzero at 50 of 50 points

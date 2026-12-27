@@ -1,0 +1,11 @@
+policy: mode=x5-run packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 final_words=512 start=3256 first_block=3200 zero_words=128 mixed_blocks=487 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 3072)
+trial 0 seed 9401 variant honest: proof=49296B siblings=[446, 319] functionals=1438 pad-rank=1403 kernel-dim=1669 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.291s bind=0.003s prove=0.203s verify=0.0118s | t=30.6s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=446 (leaf-level 38) hid=446 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [48517, 56928, 62222, 64194, 66916, 79475, 79952, 81148, 92305, 95677, 95745, 97549, 97659, 111392, 124380, 124841, 127034, 140440, 143029, 154353, 158841, 171002, 172186, 173941, 176712, 181786, 186162, 186717, 187712, 193088, 202160, 218213, 222326, 229450, 238290, 253807, 255352, 261419]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=319 (leaf-level 28) hid=319 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [5531, 6728, 13094, 17882, 18979, 24960, 30074, 37484, 38980, 44389, 55983, 60590, 60618, 67131, 76425, 79487, 92307, 93583, 98877, 105576, 105976, 106208, 113003, 119808, 123225, 126316, 128144, 130148]
+STAT N=2^16 data=62280 pads=3072 seed=9401 trial=0 variant=honest proof=49296 view_rows=1438 a=1403 leak=0 commit=0.291 bind=0.003 prove=0.203 verify=0.0118 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   REPLAY trial 0: real prover re-run on iota(D) and on G e_j + iota(D) for 128 pads with the recorded sampled strings: view entries compared 1438 x 128, mismatches 0; committed probe rows compared 80 x 16 x 128, mismatches 0; 2 random pad vectors, linearity mismatches 0; all 262144 committed level-0 rows of Oracle::rows against the harness encoder, mismatching symbols 0; t=105.9s

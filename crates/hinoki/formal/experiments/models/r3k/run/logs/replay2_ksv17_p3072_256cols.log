@@ -1,0 +1,25 @@
+policy: mode=x5-run packed_log=17 words=131072 data_words=114581 pads=3072 final_lanes=128 final_words=1024 start=16491 first_block=16384 zero_words=13312 mixed_blocks=896 frame=[d1, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=524288 queries=38 list=6373 | level1: lanes=8 rows=262144 queries=28 list=469 | header_pins=2 fold_samples=[6, 6, 6, 6, 6, 5, 5] level1_pins=2 | view_count=1926 (pad budget 3072)
+trial 0 seed 9203 variant honest: proof=59696B siblings=[489, 343] functionals=1954 pad-rank=1816 kernel-dim=1256 leak-dim=0 | challenges=142 sampled strings=2+208 | commit=0.296s bind=0.005s prove=0.232s verify=0.0214s | t=38.5s
+   L0: unopened=524250 rank-hist=[(16, 524250)] S=0 B=0 undet=0 | nodes=489 (leaf-level 38) hid=489 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [5639, 22311, 40470, 43229, 68833, 82895, 102028, 102372, 109287, 110423, 112287, 118034, 140028, 147825, 158695, 162534, 239064, 247996, 269591, 296221, 302816, 305642, 322605, 337536, 359317, 369330, 374865, 388024, 396634, 421869, 422483, 423222, 431505, 439618, 482397, 490380, 515383, 515650]
+   L1: unopened=262116 rank-hist=[(7, 262116)] S=0 B=0 undet=0 | nodes=343 (leaf-level 28) hid=343 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2545, 19748, 24783, 33545, 44916, 47601, 51585, 52446, 64282, 69683, 88237, 105026, 129136, 130427, 156676, 160883, 162033, 169427, 173184, 183867, 206891, 213818, 214102, 214396, 214716, 220068, 228041, 256143]
+STAT N=2^17 data=114581 pads=3072 seed=9203 trial=0 variant=honest proof=59696 view_rows=1954 a=1816 leak=0 commit=0.296 bind=0.005 prove=0.232 verify=0.0214 | L0 unopened=524250 min=16 hist=16:524250 S=0 B=0 undet=0 below14=0 | L1 unopened=262116 min=7 hist=7:262116 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/replay/x5_p17_d114581_pads3072_s9203_t0_honest.bin (195925032 bytes; probes L0=80 L1=80) t=39.9s
+   replay: 256 columns, view mismatches 0, probe-row mismatches 0, t=212.1s
+   REPLAY trial 0: real prover re-run on iota(D) and on G e_j + iota(D) for 256 pads with the recorded sampled strings: view entries compared 1954 x 256, mismatches 0; committed probe rows compared 80 x 16 x 256, mismatches 0; 2 random pad vectors, linearity mismatches 0; all 524288 committed level-0 rows of Oracle::rows against the harness encoder, mismatching symbols 0; t=278.7s
+mixer: 114688 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/replay/x5_p17_d114581_pads3072_s9203_t0_honest.bin
+ geometry: N=2^17 lanes 16/8 data_words=114581 pads=3072 start=16491 first_block=16384 final_lanes=128 rows 524288/262144 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 6 6 5 5 challenges 142
+ model rows: view 1954 (harness 1954), O 13
+ VIEW MATRIX model vs harness: 1954 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1940, coef rows 14; rank(nc G)=1803  coef mod nc=13  a=rank(VG)=1816   harness pad-rank=1816  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1816/1816, d mismatches 0, min d level0 16 level1 7
+ SLICES (A): rank of the 64 slice vectors on the words a<64 = 64 ; not E_D(x) (rank 65 with ev_x on a<65) for 80 of 80 probe rows

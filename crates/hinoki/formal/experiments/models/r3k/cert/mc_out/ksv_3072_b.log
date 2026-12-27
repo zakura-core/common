@@ -1,0 +1,8 @@
+P=3072 R=1040 NMB=896 KM=110 trials=150000 source=port+xoshiro
+ fraction of mixed coordinates on a reserved pad: 0.338546 (exact marginal 1032/3048 = 0.338583 for R % 128 == 0)
+ deficiency, K_mix = first KM blocks : 0:149998 1:2
+ dead words in the first KM blocks   : 0:149998 1:2   trials with deficiency != dead words: 0
+ deficiency, heuristic worst K_mix   : 0:149963 1:37
+ dead words in that K_mix            : 0:149963 1:37   trials with deficiency != dead words: 0
+ dead words among all mixed words    : 0:149963 1:37
+ min spendable pads of a word, per block: 0:37 1:970 2:14488 3:133359 4:846227 5:3908967 6:13176466 7:30779421 8:43919345 9:31658893 10:9137884 11:808064 12:15836 13:43

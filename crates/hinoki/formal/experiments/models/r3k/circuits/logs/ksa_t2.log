@@ -1,0 +1,38 @@
+file dump/ks3072/x4_p13_d3692_pads3072_s7301_t2.bin
+ geometry: N=2^13 data_words=3692 pads=3072 start=4500 first_block=4480 rows 8192/8192 queries 58/33 fold samples 5 5 5 5 5 5 5 | options: cluster=0 coll=0 dead=0
+ mixer: 3712 entries, layout rule violations 0
+ VIEW MATRIX model vs harness (executing prover's functional path): 1344 x 3072 entries, mismatches 0 ; harness pad-rank 1294
+ rows: nc type 0: 970, nc type 1: 360, coef 14, O 13, B (words of U): 424 ; |U|=6784 ; slice vectors 80, A0=[0,81) words, reserve [0,1296) pads
+ (A): rank of the 80 slice vectors on the words a<80 = 80 (holds)
+ E_D(x=0): no (rank of slices on A0 80, ev_x independent 1)
+ E_D(x=1): no (rank of slices on A0 80, ev_x independent 1)
+ E_D(x=68): no (rank of slices on A0 80, ev_x independent 1)
+ E_D(x=1517): no (rank of slices on A0 80, ev_x independent 1)
+ E_D(x=1721): no (rank of slices on A0 80, ev_x independent 1)
+ E_D(x=3920): no (rank of slices on A0 80, ev_x independent 1)
+ U: rank(B)=424 rank_U(nc0+B)=1331 ; outside span_U(nc0+B): type-1 nc rows 0 (expect 0), coef rows of folds 4..6 0 (expect 0), O_s of level 3: 0, of level 4,5: 0 (expect 0, 0)
+ U: the 8 coef rows of folds 0..3 modulo nc0+B: rank 8 (<= 8) ; O_s of level 0,1,2 modulo nc0+B: 6 (claim 6) ; rank_U(T')=1337
+ U x=0: lanes(x) modulo T' = 15
+ U x=1: lanes(x) modulo T' = 15
+ U x=68: lanes(x) modulo T' = 15
+ U x=1517: lanes(x) modulo T' = 15
+ U x=1721: lanes(x) modulo T' = 15
+ U x=3920: lanes(x) modulo T' = 15
+ matching: left 343 (pad words 111, mixed words 232), spendable pads 1776, maximum matching 343, deficiency t = 0 (mixed words with all pads in the reserve: 0)
+ Sigma*: 1639 coordinates ; Sigma: 1639 coordinates, cluster collisions 0 (a partial transversal iff 0)
+ Theorem F': rank(T' on Sigma*) = 1337, rank_U(T') = 1337 EQUAL ; rank(T' on Sigma) = 1337
+ x=0: lanes modulo T' on Sigma* = 15 (16 - dim Lam_x; on U 15) ; rank(T'' on Sigma) = 1352 >= rank_U(T'') - t = 1352 : ok
+ x=1: lanes modulo T' on Sigma* = 15 (16 - dim Lam_x; on U 15) ; rank(T'' on Sigma) = 1352 >= rank_U(T'') - t = 1352 : ok
+ x=68: lanes modulo T' on Sigma* = 15 (16 - dim Lam_x; on U 15) ; rank(T'' on Sigma) = 1352 >= rank_U(T'') - t = 1352 : ok
+ x=1517: lanes modulo T' on Sigma* = 15 (16 - dim Lam_x; on U 15) ; rank(T'' on Sigma) = 1352 >= rank_U(T'') - t = 1352 : ok
+ x=1721: lanes modulo T' on Sigma* = 15 (16 - dim Lam_x; on U 15) ; rank(T'' on Sigma) = 1352 >= rank_U(T'') - t = 1352 : ok
+ x=3920: lanes modulo T' on Sigma* = 15 (16 - dim Lam_x; on U 15) ; rank(T'' on Sigma) = 1352 >= rank_U(T'') - t = 1352 : ok
+ PADS: rank((nc0+B)G)=1331 <= rank_U(nc0+B)=1331 ; rank((V+B)G)=1338 = that + 7 (claim: <= 8) ; type-1 nc rows add 0 (expect 0)
+ PADS: rank(nc G)=1281 a=rank(VG)=1294 (coef mod nc 13) ; rank((nc0+B+O_{<=2})G)=1337 (O adds 6)
+ CHAIN x=0: d_x=16 >= d_x^B=rank((V+B+L)G)-rank((V+B)G)=15 ; rank(T''G)=1352 (rank on Sigma 1352, on Sigma* 1352) ; rank((V+B+L)G)=1353 ; dim Lam_x=1 t=0 delta_s=0 delta_d=0 ; bound 14-dimLam-t-delta_s-delta_d=13 : ok
+ CHAIN x=1: d_x=16 >= d_x^B=rank((V+B+L)G)-rank((V+B)G)=15 ; rank(T''G)=1352 (rank on Sigma 1352, on Sigma* 1352) ; rank((V+B+L)G)=1353 ; dim Lam_x=1 t=0 delta_s=0 delta_d=0 ; bound 14-dimLam-t-delta_s-delta_d=13 : ok
+ CHAIN x=68: d_x=16 >= d_x^B=rank((V+B+L)G)-rank((V+B)G)=15 ; rank(T''G)=1352 (rank on Sigma 1352, on Sigma* 1352) ; rank((V+B+L)G)=1353 ; dim Lam_x=1 t=0 delta_s=0 delta_d=0 ; bound 14-dimLam-t-delta_s-delta_d=13 : ok
+ CHAIN x=1517: d_x=16 >= d_x^B=rank((V+B+L)G)-rank((V+B)G)=15 ; rank(T''G)=1352 (rank on Sigma 1352, on Sigma* 1352) ; rank((V+B+L)G)=1353 ; dim Lam_x=1 t=0 delta_s=0 delta_d=0 ; bound 14-dimLam-t-delta_s-delta_d=13 : ok
+ CHAIN x=1721: d_x=16 >= d_x^B=rank((V+B+L)G)-rank((V+B)G)=15 ; rank(T''G)=1352 (rank on Sigma 1352, on Sigma* 1352) ; rank((V+B+L)G)=1353 ; dim Lam_x=1 t=0 delta_s=0 delta_d=0 ; bound 14-dimLam-t-delta_s-delta_d=13 : ok
+ CHAIN x=3920: d_x=16 >= d_x^B=rank((V+B+L)G)-rank((V+B)G)=15 ; rank(T''G)=1352 (rank on Sigma 1352, on Sigma* 1352) ; rank((V+B+L)G)=1353 ; dim Lam_x=1 t=0 delta_s=0 delta_d=0 ; bound 14-dimLam-t-delta_s-delta_d=13 : ok
+RESULT CONSISTENT: (A) and the claims on U hold; chain holds; min over probes of d_x listed above

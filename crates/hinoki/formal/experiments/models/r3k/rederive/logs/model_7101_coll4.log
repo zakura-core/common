@@ -1,0 +1,28 @@
+geometry: N=2^16 words, pads 3072 (blocks [0,24)), zero region [3072,34560), mixed blocks [270,512) = 242, data 30916, start 34620; |U|=34048
+level 0: rows 2^18, queries 38; level 1: rows 2^17, queries 28; DEEP points per fold: 6 6 6 5 5 5 5; challenges 138; mixer triples 30976
+mixer: 30976 triples, all in [first_block,N), pad%128 != lane, injective per final lane, nonzero scales: ok
+MODIFIED challenges: -coll 4 (harness comparison skipped)
+view rows: 1424 non-coefficient + 14 coefficient = 1438 (harness matrix has 1438)
+TENSOR: 13 chosen O_s, definition <odd m_f, even u_s> against (lane vector) x (slice) of the tables, on all 34048 coordinates of U: 0 mismatches
+rank_U(nc) = 1145 (of 1424 rows; 279 identities)   t=225s
+FINITE DIFFERENCES (d_s -> d_s+1 for each of the 13 chosen scalars, actual gamma_0 and q): 99 checks [rows of lower folds unchanged; (c0_f,c1_f) change by c(z_s,B_s) O_s mod span_U(nc); c1_6 by G_5(1+rho6)A_s/D_s O_s for level 5], failures 0   t=226s
+rank_U(nc + O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+coefficient rows outside span_U(nc+O): 14 of 14 (not used by the proof)
+probe x=131072: rank_U(nc+O+lanes x) - rank_U(nc+O) = 14
+probe x=255: rank_U(nc+O+lanes x) - rank_U(nc+O) = 16
+(A): rank of the 63 slice vectors on the words a < 63: 63
+     E_D(x=131072) [ev_x in span of the slices on a < 64]: YES
+     E_D(x=255) [ev_x in span of the slices on a < 64]: no
+D1: 108 block slices (42 challenge + 66 positional); rank on K_U (266 blocks) = 108; pad blocks in the column basis: 24 of 24; |K_mix| = 84 (mixed blocks 270..353)
+(B7): on K' = [0,24) u [270,354) (108 blocks, largest index 353): rank(S') = 101 (of 101), the 7 block slices add 7
+MATCHING: reserve = pads [0,1024) (words [0,64)); left vertices 958 (128 pad words, 672 words of K_mix, 158 other mixed blocks); right 2048 spendable pads; deficiency t = 0; dead mixed words in the whole message: 0
+Sigma*: 1982 coordinates; Sigma = Sigma* minus 0 unmatched; clusters of Sigma pairwise distinct: ok
+THEOREM F: rank((nc+O) restricted to Sigma*) = 1158, rank_U(nc+O) = 1158: EQUAL   t=263s
+   probe x=131072: lanes add 14 on Sigma* (dim Lam_x = 2); on U they add 14
+   probe x=255: lanes add 16 on Sigma* (dim Lam_x = 0); on U they add 16
+PAD RANKS: rank(nc G) = 1145; a = rank(V G) = 1158 (coefficient rows add 13; bound rank_U(nc)+13 = 1158; harness pad-rank 1158 for the unmodified datum)
+   rank((nc+O) G) = 1158 (O adds 13)
+   probe x=131072: a' = 1172, d_x = 14; rank((nc+O+lanes x) G) = 1172; delta_d = 0; chain: rank_U(nc)+13+16-dimLam-t = 1172 <= rank(T''G)+delta_s, delta_s >= 0 needed; d_x >= 16 - dimLam - t - delta_s - delta_d holds with delta_s=0: ok
+   probe x=255: a' = 1174, d_x = 16; rank((nc+O+lanes x) G) = 1174; delta_d = 0; chain: rank_U(nc)+13+16-dimLam-t = 1174 <= rank(T''G)+delta_s, delta_s >= 0 needed; d_x >= 16 - dimLam - t - delta_s - delta_d holds with delta_s=0: ok
+CONDITIONS at the actual challenges: (N) ok, (C) x13 ok, (D2) x5 ok, G_5 nonzero, g' nonzero, (D3) det = 6d78bf316587a7293d846ef0d7d1c659 (nonzero)
+done t=299s

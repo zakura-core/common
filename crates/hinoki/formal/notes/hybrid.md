@@ -5,6 +5,13 @@ adversarial review `hyb-review.md`. Where this note and one of those differ, thi
 version (section 8 lists every repair and every cut). Decision being examined (the user's): remove the
 Merkle leaf salts of the level-0 tree only; keep the 28 salts of the level-1 tree.
 
+**Later round (3,072 pads).** For the pinned circuits this note is superseded by `real3072.md`: with
+`PAD_WORDS` = 3,072 the first tier is proved on paper for all eight pinned circuits (sections 0, 6 and 10
+below describe the state before that round). In particular "key-switch authorization: none" at 3,072
+pads (section 6) is superseded by Theorem KS of `r3k-circuits.md`, the requirement (M2) of section 10 is
+stronger than needed, and the pre-BEEP code fact of (A3-read) has since been read in the bodies
+(`r3k-tier2.md` section 2). The protocol P_h, the hops and the stand-in results stand.
+
 Changed by this consolidation: `HinokiZK/HybridNumbers.lean` (repair R1), comment text in
 `HinokiZK/Hybrid.lean`, `formal/README.md`, `docs/zk-unsalted.md`. No Rust source was changed. The code
 change of section 9 is a diff that is NOT applied. Nothing was committed.
@@ -852,9 +859,11 @@ diff -ru a/crates/hinoki/src/pcs/mod.rs b/crates/hinoki/src/pcs/mod.rs
 2. **Or 3,072 pads.** Then Theorem L0+ transfers to every Recovery-ladder profile (2^-112.65 worst
    case, 2^-113.19 for the pinned Recovery circuit) by `hyb-scope.md` section 4: one author, constants
    recomputed by the reviewer, the argument itself (which lemmas depend on N; the degree of (B7) with a
-   zero region of 32,512 words; the K_mix count) NOT independently verified. `PAD_WORDS` is a protocol
+   zero region of 31,488 words [corrected: 32,512 is the 2,048-pad figure]; the K_mix count) NOT
+   independently verified [done since: `real3072.md`]. `PAD_WORDS` is a protocol
    constant: prover, verifier, keys and fixtures change with it, and 1,024 more pad words are committed.
-   The key-switch authorization circuit still has no bound.
+   The key-switch authorization circuit still has no bound [superseded: Theorem KS of `real3072.md`
+   gives 2^-114.95 at 3,072 pads; at 2,048 pads the same argument gives 2^-28.96 only].
 3. **A4.** OPEN. Needed for the absolute form, with or without salts.
 4. **Implementation.** The diff is unapplied and unreviewed (section 9).
 5. **The pre-BEEP code fact** (no pre-BEEP message depends on the pads) rests on argument lists; the

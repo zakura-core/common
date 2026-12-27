@@ -1,0 +1,184 @@
+$ tgt-h2048 mode=x5-run packed_log=15 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=30916 seed=7101 first=10 trials=20 dump_trials=0
+policy: mode=x5-run packed_log=16 words=65536 data_words=30916 pads=2048 final_lanes=128 final_words=512 start=34620 first_block=34560 zero_words=32512 mixed_blocks=242 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 2048)
+trial 10 seed 7101 variant honest: proof=49104B siblings=[444, 315] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.089s bind=0.002s prove=0.059s verify=0.0087s | t=5.7s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=444 (leaf-level 38) hid=444 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [1857, 6315, 7899, 10431, 10776, 11065, 14875, 15162, 17547, 19644, 27301, 44006, 46825, 60620, 61721, 73089, 95507, 106553, 107744, 123228, 131745, 135337, 149553, 154247, 155028, 157670, 170678, 176842, 185402, 199791, 201156, 222620, 223566, 224146, 231819, 237622, 237742, 256011]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=315 (leaf-level 28) hid=315 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [1798, 1999, 9084, 13843, 16705, 18921, 32404, 37442, 44271, 46390, 46993, 62014, 64850, 74006, 74627, 77260, 79504, 90277, 94135, 95208, 103434, 104415, 106761, 110290, 115951, 116379, 121899, 126943]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=10 variant=honest proof=49104 view_rows=1438 a=1150 leak=0 commit=0.089 bind=0.002 prove=0.059 verify=0.0087 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t10_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=5.7s
+trial 11 seed 7101 variant honest: proof=49904B siblings=[460, 324] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.098s bind=0.002s prove=0.066s verify=0.0090s | t=6.3s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=460 (leaf-level 38) hid=460 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [3295, 8028, 13014, 17803, 22411, 24432, 32760, 39264, 46357, 46691, 48306, 55953, 60419, 71119, 74983, 79295, 102673, 110224, 134746, 142467, 145039, 167064, 170510, 187356, 187581, 192290, 203110, 203942, 207734, 207936, 209399, 214475, 223811, 227592, 230224, 235850, 250283, 260801]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=324 (leaf-level 28) hid=324 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2057, 8097, 10340, 11737, 18158, 20478, 23534, 26509, 46228, 49965, 50750, 53020, 57385, 68176, 76928, 78091, 80183, 80978, 82285, 83903, 87884, 93884, 102412, 105478, 107550, 108208, 116515, 128535]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=11 variant=honest proof=49904 view_rows=1438 a=1150 leak=0 commit=0.098 bind=0.002 prove=0.066 verify=0.0090 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t11_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.3s
+trial 12 seed 7101 variant honest: proof=49264B siblings=[443, 321] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.100s bind=0.002s prove=0.076s verify=0.0088s | t=6.7s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=443 (leaf-level 38) hid=443 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [5257, 12379, 19937, 31304, 31377, 33872, 39415, 40603, 41424, 47485, 80075, 88003, 103068, 109531, 119483, 124337, 124765, 135622, 136069, 148067, 148983, 158722, 162438, 162502, 175436, 184084, 193117, 196175, 196893, 205722, 210660, 223507, 225550, 235744, 236046, 237996, 241819, 242242]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=321 (leaf-level 28) hid=321 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [1324, 4339, 7422, 12356, 26694, 27950, 28185, 30316, 31619, 34668, 41864, 42868, 44242, 47185, 50432, 52007, 59174, 66934, 71313, 74451, 78494, 82294, 85178, 112812, 114972, 116196, 120285, 121863]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=12 variant=honest proof=49264 view_rows=1438 a=1150 leak=0 commit=0.100 bind=0.002 prove=0.076 verify=0.0088 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t12_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.7s
+trial 13 seed 7101 variant honest: proof=49616B siblings=[453, 322] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.085s bind=0.002s prove=0.052s verify=0.0087s | t=6.4s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=453 (leaf-level 38) hid=453 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [1664, 5141, 5269, 6458, 7887, 10284, 11187, 14468, 17290, 18251, 23236, 34406, 34929, 57242, 63771, 70132, 75279, 88284, 106434, 112420, 120700, 142498, 149890, 151798, 156442, 164704, 173184, 194905, 204811, 211476, 214774, 223182, 225030, 250743, 250991, 253927, 258929, 261697]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=322 (leaf-level 28) hid=322 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [4228, 8480, 9910, 12946, 18093, 20391, 23535, 35386, 48312, 58055, 66093, 67106, 72124, 72589, 74434, 76009, 80916, 95888, 98322, 102500, 104800, 106686, 108153, 110141, 120321, 122451, 128931, 130904]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=13 variant=honest proof=49616 view_rows=1438 a=1150 leak=0 commit=0.085 bind=0.002 prove=0.052 verify=0.0087 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t13_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.4s
+trial 14 seed 7101 variant honest: proof=49936B siblings=[467, 318] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.084s bind=0.002s prove=0.070s verify=0.0092s | t=6.5s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=467 (leaf-level 38) hid=467 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [14792, 22708, 25095, 30491, 34086, 40065, 42833, 43466, 63355, 72020, 76640, 79353, 87317, 87693, 94780, 100390, 107101, 112328, 119874, 124483, 130572, 132086, 141395, 146120, 147851, 154122, 175020, 175694, 200388, 202376, 207652, 209449, 216751, 225023, 226929, 238945, 243409, 247073]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=318 (leaf-level 28) hid=318 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [5405, 6706, 25880, 27416, 38041, 38435, 48202, 48332, 51419, 53576, 57532, 67556, 74740, 75480, 75745, 76441, 78360, 85011, 92751, 97110, 105865, 111267, 117109, 120437, 123664, 125619, 126104, 128065]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=14 variant=honest proof=49936 view_rows=1438 a=1150 leak=0 commit=0.084 bind=0.002 prove=0.070 verify=0.0092 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t14_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.6s
+trial 15 seed 7101 variant honest: proof=49872B siblings=[466, 317] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.087s bind=0.002s prove=0.055s verify=0.0095s | t=6.8s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=466 (leaf-level 38) hid=466 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [18670, 22686, 28255, 31097, 33129, 45400, 53409, 61395, 61689, 68201, 69713, 80840, 92999, 95031, 96492, 97731, 99133, 113066, 129347, 134357, 140986, 148505, 150220, 164125, 170791, 176173, 183480, 192807, 193661, 199695, 206304, 212834, 217859, 224598, 231212, 233842, 234727, 252639]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=317 (leaf-level 28) hid=317 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [1287, 10572, 18977, 30069, 35262, 35536, 36076, 44014, 52889, 58487, 63631, 74952, 75197, 77767, 79601, 80081, 87977, 88777, 92342, 100603, 106118, 107763, 107940, 109836, 116786, 120751, 130080, 130293]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=15 variant=honest proof=49872 view_rows=1438 a=1150 leak=0 commit=0.087 bind=0.002 prove=0.055 verify=0.0095 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t15_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.8s
+trial 16 seed 7101 variant honest: proof=49744B siblings=[455, 324] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.077s bind=0.002s prove=0.067s verify=0.0087s | t=6.2s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=455 (leaf-level 38) hid=455 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [13455, 22232, 27648, 30570, 36046, 37229, 47386, 49532, 51236, 57339, 61881, 72049, 88282, 92425, 94919, 103178, 118817, 135509, 137840, 138733, 149751, 155346, 181541, 181654, 191136, 201671, 213786, 222394, 225368, 231002, 232678, 237792, 245348, 250021, 250095, 252004, 257334, 261170]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=324 (leaf-level 28) hid=324 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [6369, 7383, 9410, 16704, 20140, 22544, 26626, 30140, 33616, 38418, 39443, 40322, 53842, 59065, 61427, 62030, 64003, 65345, 67843, 68240, 84658, 87036, 98508, 107632, 111473, 118590, 126656, 128881]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=16 variant=honest proof=49744 view_rows=1438 a=1150 leak=0 commit=0.077 bind=0.002 prove=0.067 verify=0.0087 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t16_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.2s
+trial 17 seed 7101 variant honest: proof=49360B siblings=[448, 319] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.101s bind=0.002s prove=0.065s verify=0.0091s | t=6.5s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=448 (leaf-level 38) hid=448 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [6334, 7976, 12260, 41886, 42077, 42167, 44684, 46808, 55417, 61322, 65857, 66430, 67930, 72674, 74393, 79580, 98249, 98471, 130788, 135121, 135770, 149321, 151914, 160890, 169190, 171350, 178933, 192455, 201780, 220140, 220294, 223338, 233771, 245921, 246845, 247062, 252535, 256568]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=319 (leaf-level 28) hid=319 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [3983, 20695, 21485, 24212, 40416, 44621, 49411, 55557, 59131, 61416, 65135, 66826, 67482, 67873, 73072, 84788, 86002, 89199, 89640, 93014, 95882, 99055, 101892, 103675, 106691, 116880, 117732, 128547]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=17 variant=honest proof=49360 view_rows=1438 a=1150 leak=0 commit=0.101 bind=0.002 prove=0.065 verify=0.0091 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t17_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.5s
+trial 18 seed 7101 variant honest: proof=49968B siblings=[461, 325] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.100s bind=0.002s prove=0.057s verify=0.0088s | t=6.4s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=461 (leaf-level 38) hid=461 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [16367, 18142, 28664, 28917, 44809, 48633, 52825, 64827, 70586, 72989, 81017, 88826, 94024, 95427, 105589, 108732, 114868, 120745, 138271, 138790, 140110, 157022, 169444, 170449, 174267, 183678, 192461, 216722, 221195, 222737, 225065, 241709, 242848, 246427, 246800, 247971, 254533, 258978]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=325 (leaf-level 28) hid=325 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2523, 2614, 2715, 5849, 8971, 11676, 14005, 16005, 17668, 18555, 22810, 37055, 43844, 53116, 64887, 69612, 69682, 73706, 81271, 84327, 95200, 99152, 100489, 107609, 110964, 116576, 118207, 126497]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=18 variant=honest proof=49968 view_rows=1438 a=1150 leak=0 commit=0.100 bind=0.002 prove=0.057 verify=0.0088 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t18_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.4s
+trial 19 seed 7101 variant honest: proof=48976B siblings=[437, 318] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.097s bind=0.002s prove=0.061s verify=0.0096s | t=5.7s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=437 (leaf-level 38) hid=437 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [236, 3524, 4342, 20029, 21366, 21947, 30304, 33614, 34871, 50491, 52381, 63084, 63260, 69682, 74051, 76930, 78762, 79942, 89205, 95494, 104153, 104630, 104992, 111897, 146991, 152596, 165967, 166757, 169741, 169801, 169964, 189930, 196000, 196918, 225210, 257865, 259520, 261383]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=318 (leaf-level 28) hid=318 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [3463, 4662, 6993, 7511, 8735, 14230, 29752, 32538, 32631, 33983, 43026, 43835, 51901, 60671, 71009, 72483, 75902, 84275, 86690, 94480, 100503, 103948, 109074, 112911, 113119, 114697, 118280, 122627]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=19 variant=honest proof=48976 view_rows=1438 a=1150 leak=0 commit=0.097 bind=0.002 prove=0.061 verify=0.0096 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t19_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=5.7s
+trial 20 seed 7101 variant honest: proof=49744B siblings=[461, 318] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.080s bind=0.002s prove=0.056s verify=0.0091s | t=5.3s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=461 (leaf-level 38) hid=461 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2806, 10780, 18153, 19479, 31559, 40463, 44791, 51739, 59939, 65593, 73918, 79370, 94189, 95589, 102700, 110779, 121016, 141468, 141961, 149038, 157514, 157540, 163707, 164153, 170111, 180103, 181499, 190062, 190933, 196887, 198199, 203468, 206571, 207852, 213889, 226725, 232503, 237606]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=318 (leaf-level 28) hid=318 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [445, 534, 3625, 5259, 12235, 12740, 17017, 17920, 18551, 39382, 41618, 59877, 62107, 64151, 64678, 68062, 69900, 77606, 77984, 80000, 89564, 91429, 94646, 110390, 110952, 114345, 114386, 126956]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=20 variant=honest proof=49744 view_rows=1438 a=1150 leak=0 commit=0.080 bind=0.002 prove=0.056 verify=0.0091 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t20_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=5.3s
+trial 21 seed 7101 variant honest: proof=49680B siblings=[457, 320] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.088s bind=0.002s prove=0.062s verify=0.0090s | t=6.5s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=457 (leaf-level 38) hid=457 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [21222, 25651, 35077, 48876, 51083, 56548, 65398, 66695, 84126, 87089, 87960, 95337, 120986, 134506, 150031, 150227, 158213, 167005, 174553, 175368, 186087, 191447, 193354, 195617, 200184, 201201, 209624, 218572, 220433, 229222, 229844, 235679, 236945, 238150, 241988, 243073, 246824, 256173]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=320 (leaf-level 28) hid=320 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [11733, 13800, 16153, 16977, 17931, 25819, 30084, 30699, 41182, 45113, 48733, 61288, 64933, 67907, 75499, 87874, 89333, 90152, 96326, 96748, 100869, 105892, 111460, 112667, 114247, 126614, 127102, 129038]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=21 variant=honest proof=49680 view_rows=1438 a=1150 leak=0 commit=0.088 bind=0.002 prove=0.062 verify=0.0090 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t21_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.5s
+trial 22 seed 7101 variant honest: proof=49712B siblings=[463, 315] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.081s bind=0.002s prove=0.063s verify=0.0092s | t=6.4s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=463 (leaf-level 38) hid=463 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2076, 4200, 9110, 20170, 25600, 32011, 35019, 53236, 68745, 74591, 80183, 82508, 89740, 93781, 94162, 100700, 104955, 106998, 108802, 114535, 120106, 126371, 130970, 132050, 134327, 140981, 145949, 146252, 158711, 165319, 177299, 178906, 188213, 226702, 233896, 238389, 245946, 261596]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=315 (leaf-level 28) hid=315 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [202, 3809, 5756, 8963, 12111, 17551, 31170, 41388, 44900, 49119, 57574, 58893, 59790, 61945, 62148, 67403, 71681, 72084, 81927, 82017, 83343, 93075, 100271, 106942, 115040, 118373, 126617, 127504]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=22 variant=honest proof=49712 view_rows=1438 a=1150 leak=0 commit=0.081 bind=0.002 prove=0.063 verify=0.0092 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t22_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.4s
+trial 23 seed 7101 variant honest: proof=49136B siblings=[452, 308] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.098s bind=0.002s prove=0.055s verify=0.0089s | t=6.1s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=452 (leaf-level 38) hid=452 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [8926, 11139, 12931, 17212, 21932, 24034, 39269, 39438, 41413, 53880, 71511, 75544, 87126, 88074, 92101, 106144, 130403, 130686, 136226, 136656, 152242, 153294, 154286, 158858, 172570, 174754, 181320, 193643, 201209, 225021, 226600, 227358, 230897, 231654, 233581, 235689, 239915, 248725]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=308 (leaf-level 28) hid=308 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [8046, 10497, 11953, 24563, 32499, 32640, 47889, 49379, 49678, 51894, 56620, 60724, 60815, 60948, 69497, 71362, 73003, 80819, 84034, 92991, 94321, 94384, 104838, 107895, 109241, 114845, 120910, 120967]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=23 variant=honest proof=49136 view_rows=1438 a=1150 leak=0 commit=0.098 bind=0.002 prove=0.055 verify=0.0089 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t23_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.1s
+trial 24 seed 7101 variant honest: proof=49456B siblings=[452, 318] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.083s bind=0.002s prove=0.056s verify=0.0090s | t=7.0s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=452 (leaf-level 38) hid=452 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [6034, 9999, 10618, 16288, 20928, 26513, 28318, 38255, 38780, 41215, 43402, 46864, 47923, 48290, 88526, 107723, 113851, 113936, 134130, 140277, 140407, 146509, 148986, 153136, 157708, 165056, 171461, 173739, 191855, 193268, 201700, 205027, 210888, 217343, 220745, 225885, 235733, 247418]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=318 (leaf-level 28) hid=318 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [7212, 8906, 10444, 22170, 26040, 57121, 57509, 59606, 64070, 66813, 74935, 77218, 81420, 82779, 92902, 93227, 93611, 94115, 99971, 100754, 102365, 109026, 114311, 120342, 121494, 122093, 124842, 126413]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=24 variant=honest proof=49456 view_rows=1438 a=1150 leak=0 commit=0.083 bind=0.002 prove=0.056 verify=0.0090 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t24_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=7.0s
+trial 25 seed 7101 variant honest: proof=49584B siblings=[452, 322] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.089s bind=0.002s prove=0.071s verify=0.0088s | t=6.9s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=452 (leaf-level 38) hid=452 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [494, 11634, 33491, 37701, 41039, 66611, 67668, 70407, 77279, 91771, 105699, 106429, 110877, 116682, 117762, 118349, 138866, 142353, 160662, 161422, 164371, 170776, 179750, 186689, 188941, 197085, 198807, 203593, 216866, 218947, 226375, 226659, 230024, 231175, 233028, 253192, 259179, 261605]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=322 (leaf-level 28) hid=322 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [7832, 10199, 15415, 18104, 28385, 36669, 38358, 43164, 45375, 55217, 61763, 72993, 74336, 75324, 79942, 83842, 92192, 92196, 96005, 96411, 104625, 105130, 105517, 112750, 117114, 119047, 126645, 128771]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=25 variant=honest proof=49584 view_rows=1438 a=1150 leak=0 commit=0.089 bind=0.002 prove=0.071 verify=0.0088 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t25_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.9s
+trial 26 seed 7101 variant honest: proof=49168B siblings=[443, 318] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.098s bind=0.002s prove=0.068s verify=0.0092s | t=7.3s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=443 (leaf-level 38) hid=443 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [7434, 8025, 13653, 14664, 26905, 32744, 40455, 44733, 51878, 54505, 54658, 63590, 64588, 71350, 72687, 73485, 104476, 112822, 119256, 120405, 126548, 134909, 149163, 152213, 160611, 162009, 184702, 191520, 192363, 198772, 200550, 202294, 202561, 209405, 211642, 241901, 249591, 260513]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=318 (leaf-level 28) hid=318 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [1994, 4288, 10512, 10558, 12348, 17397, 19436, 19989, 34527, 44287, 49590, 50385, 51116, 53543, 56442, 67983, 71053, 75338, 77521, 85205, 93706, 108270, 110427, 113185, 117236, 119483, 121224, 126525]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=26 variant=honest proof=49168 view_rows=1438 a=1150 leak=0 commit=0.098 bind=0.002 prove=0.068 verify=0.0092 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t26_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=7.3s
+trial 27 seed 7101 variant honest: proof=49008B siblings=[445, 311] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.092s bind=0.002s prove=0.062s verify=0.0088s | t=6.9s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=445 (leaf-level 38) hid=445 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2384, 2403, 17835, 30638, 30679, 35282, 42086, 44069, 44611, 47522, 48992, 65174, 74214, 77365, 78880, 89816, 99304, 102754, 114275, 125053, 136423, 144147, 148480, 152097, 165143, 178481, 184562, 199546, 206069, 208463, 213401, 215378, 217938, 238113, 244262, 255555, 257537, 257910]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=311 (leaf-level 28) hid=311 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [14755, 16766, 17766, 20504, 22729, 23467, 25086, 25965, 30696, 51605, 56525, 60314, 68608, 72187, 78605, 84432, 84783, 90248, 94221, 94398, 98627, 104451, 105224, 106240, 120349, 120862, 122278, 126751]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=27 variant=honest proof=49008 view_rows=1438 a=1150 leak=0 commit=0.092 bind=0.002 prove=0.062 verify=0.0088 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t27_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.9s
+trial 28 seed 7101 variant honest: proof=49392B siblings=[448, 320] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.094s bind=0.002s prove=0.059s verify=0.0088s | t=6.0s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=448 (leaf-level 38) hid=448 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2368, 6983, 7753, 16021, 23331, 23428, 37767, 39473, 51710, 60236, 64619, 66793, 72968, 99840, 102220, 103661, 106782, 112106, 115201, 126614, 134625, 136623, 137052, 156066, 180612, 181054, 194289, 196456, 196784, 201139, 213748, 215030, 221783, 227205, 228533, 235554, 251403, 252760]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=320 (leaf-level 28) hid=320 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [1564, 4259, 8564, 9737, 14294, 14388, 16380, 18576, 25708, 37657, 39830, 54405, 55230, 57936, 63119, 68620, 71474, 72568, 78363, 82443, 91270, 92024, 99310, 113762, 121409, 122490, 122874, 129506]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=28 variant=honest proof=49392 view_rows=1438 a=1150 leak=0 commit=0.094 bind=0.002 prove=0.059 verify=0.0088 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t28_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=6.0s
+trial 29 seed 7101 variant honest: proof=49392B siblings=[451, 317] functionals=1438 pad-rank=1150 kernel-dim=898 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.068s bind=0.002s prove=0.051s verify=0.0087s | t=5.4s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=451 (leaf-level 38) hid=451 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [3359, 5904, 8339, 12676, 18577, 28241, 30130, 32118, 38663, 51681, 60570, 60972, 65860, 77753, 79242, 103153, 105979, 114506, 125717, 125778, 133870, 142294, 143667, 147648, 152670, 153899, 164409, 164506, 165719, 165956, 169523, 183471, 212578, 213047, 218908, 225877, 243979, 249341]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=317 (leaf-level 28) hid=317 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [23049, 23752, 32724, 35733, 39337, 42536, 45206, 50145, 50233, 51924, 52648, 54054, 54088, 58641, 64811, 68930, 69870, 85787, 86133, 92780, 109989, 116717, 116907, 120159, 122295, 126095, 128040, 128611]
+STAT N=2^16 data=30916 pads=2048 seed=7101 trial=29 variant=honest proof=49392 view_rows=1438 a=1150 leak=0 commit=0.068 bind=0.002 prove=0.051 verify=0.0087 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/js2_p2048_b/x5_p16_d30916_pads2048_s7101_t29_honest.hdr (1488824 bytes; probes L0=0 L1=0) t=5.5s
+EXIT 0

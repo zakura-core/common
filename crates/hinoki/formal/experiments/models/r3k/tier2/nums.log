@@ -1,0 +1,370 @@
+E_s[|F|^-rho_xy] (Lemma KP) <= 2^-886.634
+====================================================================================================
+IronwoodJoinSplit<2> (pinned Recovery) N=2^16 pads 3072 n0 262144 q0 38 n1 131072 q1 28 measured
+  hidden leaves J0=262106 J1=131044 ; depth0=18
+  salted level-1 hop: per query 2^-239.0003, constant C(J1,2)/2^256 = 2^-223.001, opened part q1*J1/2^256 = 2^-234.19
+  level-0 hop position-bound: per query 2^-256 ; position-free: per query 2^-238.0002, delta_0 <= C(n0,2)*EKP = 2^-851.63
+  salted today (both trees, one oracle): per query 2^-237.4153, constant 2^-219.831
+  saving: 38*32 = 1216 bytes; kept level-1 salts 28*32 = 896 bytes
+  [stated bounds n_fin=2^20, n_g=2^12, n_seed=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-215.00
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.83  Delta_rel 2^-170.60  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.83  Delta_rel 2^-134.60  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.83  Delta_rel 2^-106.60  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.54  Delta_rel 2^-170.47  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.54  Delta_rel 2^-134.47  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.54  Delta_rel 2^-106.47  leaf_h 2^-109.42  leaf_s 2^-109.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.83  Delta_rel 2^-170.91  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.83  Delta_rel 2^-134.91  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.83  Delta_rel 2^-106.91  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.54  Delta_rel 2^-170.75  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.54  Delta_rel 2^-134.75  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.54  Delta_rel 2^-106.75  leaf_h 2^-109.42  leaf_s 2^-109.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-107.99  eps_salt1 2^-111.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-107.99  eps_conv 2^-123.68
+  [measured n_fin=1984 (+64 slack), n_g=512, n_seed_h=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-232.99
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-174.97  Delta_rel 2^-172.67  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-138.97  Delta_rel 2^-136.67  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-110.97  Delta_rel 2^-108.67  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-173.41  Delta_rel 2^-172.18  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-137.41  Delta_rel 2^-136.18  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-109.41  Delta_rel 2^-108.18  leaf_h 2^-109.42  leaf_s 2^-109.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-174.97  Delta_rel 2^-174.94  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-138.97  Delta_rel 2^-138.94  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-110.97  Delta_rel 2^-110.94  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-173.41  Delta_rel 2^-173.40  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-137.41  Delta_rel 2^-137.40  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-109.41  Delta_rel 2^-109.40  leaf_h 2^-109.42  leaf_s 2^-109.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-116.67  eps_salt1 2^-111.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-116.67  eps_conv 2^-123.68
+====================================================================================================
+OrchardRecovery N=2^16 pads 3072 n0 262144 q0 38 n1 131072 q1 28 measured
+  hidden leaves J0=262106 J1=131044 ; depth0=18
+  salted level-1 hop: per query 2^-239.0003, constant C(J1,2)/2^256 = 2^-223.001, opened part q1*J1/2^256 = 2^-234.19
+  level-0 hop position-bound: per query 2^-256 ; position-free: per query 2^-238.0002, delta_0 <= C(n0,2)*EKP = 2^-851.63
+  salted today (both trees, one oracle): per query 2^-237.4153, constant 2^-219.831
+  saving: 38*32 = 1216 bytes; kept level-1 salts 28*32 = 896 bytes
+  [stated bounds n_fin=2^20, n_g=2^12, n_seed=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-215.00
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.83  Delta_rel 2^-170.60  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.83  Delta_rel 2^-134.60  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.83  Delta_rel 2^-106.60  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.54  Delta_rel 2^-170.47  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.54  Delta_rel 2^-134.47  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.54  Delta_rel 2^-106.47  leaf_h 2^-109.42  leaf_s 2^-109.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.83  Delta_rel 2^-170.91  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.83  Delta_rel 2^-134.91  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.83  Delta_rel 2^-106.91  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.54  Delta_rel 2^-170.75  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.54  Delta_rel 2^-134.75  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.54  Delta_rel 2^-106.75  leaf_h 2^-109.42  leaf_s 2^-109.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-107.99  eps_salt1 2^-111.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-107.99  eps_conv 2^-123.68
+  [measured n_fin=1984 (+64 slack), n_g=512, n_seed_h=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-232.99
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-174.97  Delta_rel 2^-172.67  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-138.97  Delta_rel 2^-136.67  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-110.97  Delta_rel 2^-108.67  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-173.41  Delta_rel 2^-172.18  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-137.41  Delta_rel 2^-136.18  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-109.41  Delta_rel 2^-108.18  leaf_h 2^-109.42  leaf_s 2^-109.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-174.97  Delta_rel 2^-174.94  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-138.97  Delta_rel 2^-138.94  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-110.97  Delta_rel 2^-110.94  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-173.41  Delta_rel 2^-173.40  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-137.41  Delta_rel 2^-137.40  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-109.41  Delta_rel 2^-109.40  leaf_h 2^-109.42  leaf_s 2^-109.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-116.67  eps_salt1 2^-111.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-116.67  eps_conv 2^-123.68
+====================================================================================================
+SaplingRecovery N=2^16 pads 3072 n0 262144 q0 38 n1 131072 q1 28 measured
+  hidden leaves J0=262106 J1=131044 ; depth0=18
+  salted level-1 hop: per query 2^-239.0003, constant C(J1,2)/2^256 = 2^-223.001, opened part q1*J1/2^256 = 2^-234.19
+  level-0 hop position-bound: per query 2^-256 ; position-free: per query 2^-238.0002, delta_0 <= C(n0,2)*EKP = 2^-851.63
+  salted today (both trees, one oracle): per query 2^-237.4153, constant 2^-219.831
+  saving: 38*32 = 1216 bytes; kept level-1 salts 28*32 = 896 bytes
+  [stated bounds n_fin=2^20, n_g=2^12, n_seed=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-215.00
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.83  Delta_rel 2^-170.60  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.83  Delta_rel 2^-134.60  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.83  Delta_rel 2^-106.60  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.54  Delta_rel 2^-170.47  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.54  Delta_rel 2^-134.47  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.54  Delta_rel 2^-106.47  leaf_h 2^-109.42  leaf_s 2^-109.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.83  Delta_rel 2^-170.91  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.83  Delta_rel 2^-134.91  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.83  Delta_rel 2^-106.91  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.54  Delta_rel 2^-170.75  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.54  Delta_rel 2^-134.75  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.54  Delta_rel 2^-106.75  leaf_h 2^-109.42  leaf_s 2^-109.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-107.99  eps_salt1 2^-111.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-107.99  eps_conv 2^-123.68
+  [measured n_fin=1984 (+64 slack), n_g=512, n_seed_h=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-232.99
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-174.97  Delta_rel 2^-172.67  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-138.97  Delta_rel 2^-136.67  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-110.97  Delta_rel 2^-108.67  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-173.41  Delta_rel 2^-172.18  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-137.41  Delta_rel 2^-136.18  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-109.41  Delta_rel 2^-108.18  leaf_h 2^-109.42  leaf_s 2^-109.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-174.97  Delta_rel 2^-174.94  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-138.97  Delta_rel 2^-138.94  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-110.97  Delta_rel 2^-110.94  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-173.41  Delta_rel 2^-173.40  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-137.41  Delta_rel 2^-137.40  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-109.41  Delta_rel 2^-109.40  leaf_h 2^-109.42  leaf_s 2^-109.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-116.67  eps_salt1 2^-111.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-116.67  eps_conv 2^-123.68
+====================================================================================================
+payment, first key N=2^16 pads 3072 n0 262144 q0 38 n1 131072 q1 28 measured
+  hidden leaves J0=262106 J1=131044 ; depth0=18
+  salted level-1 hop: per query 2^-239.0003, constant C(J1,2)/2^256 = 2^-223.001, opened part q1*J1/2^256 = 2^-234.19
+  level-0 hop position-bound: per query 2^-256 ; position-free: per query 2^-238.0002, delta_0 <= C(n0,2)*EKP = 2^-851.63
+  salted today (both trees, one oracle): per query 2^-237.4153, constant 2^-219.831
+  saving: 38*32 = 1216 bytes; kept level-1 salts 28*32 = 896 bytes
+  [stated bounds n_fin=2^20, n_g=2^12, n_seed=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-215.00
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.83  Delta_rel 2^-170.60  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.83  Delta_rel 2^-134.60  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.83  Delta_rel 2^-106.60  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.54  Delta_rel 2^-170.47  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.54  Delta_rel 2^-134.47  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.54  Delta_rel 2^-106.47  leaf_h 2^-109.42  leaf_s 2^-109.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.83  Delta_rel 2^-170.91  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.83  Delta_rel 2^-134.91  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.83  Delta_rel 2^-106.91  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.54  Delta_rel 2^-170.75  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-135.54  Delta_rel 2^-134.75  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-107.54  Delta_rel 2^-106.75  leaf_h 2^-109.42  leaf_s 2^-109.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-107.99  eps_salt1 2^-111.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-107.99  eps_conv 2^-123.68
+  [measured n_fin=1984 (+64 slack), n_g=512, n_seed_h=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-232.99
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-174.97  Delta_rel 2^-172.67  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-138.97  Delta_rel 2^-136.67  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-110.97  Delta_rel 2^-108.67  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-173.41  Delta_rel 2^-172.18  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-137.41  Delta_rel 2^-136.18  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-109.41  Delta_rel 2^-108.18  leaf_h 2^-109.42  leaf_s 2^-109.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-174.97  Delta_rel 2^-174.94  leaf_h 2^-175.00  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-138.97  Delta_rel 2^-138.94  leaf_h 2^-139.00  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-110.97  Delta_rel 2^-110.94  leaf_h 2^-111.00  leaf_s 2^-109.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-173.41  Delta_rel 2^-173.40  leaf_h 2^-173.42  leaf_s 2^-173.42
+       Q=2^100: hashDelta_h 2^-137.41  Delta_rel 2^-137.40  leaf_h 2^-137.42  leaf_s 2^-137.42
+       Q=2^128: hashDelta_h 2^-109.41  Delta_rel 2^-109.40  leaf_h 2^-109.42  leaf_s 2^-109.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-116.67  eps_salt1 2^-111.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-116.67  eps_conv 2^-123.68
+====================================================================================================
+IronwoodJoinSplit<5> N=2^17 pads 3072 n0 524288 q0 38 n1 262144 q1 28 measured
+  hidden leaves J0=524250 J1=262116 ; depth0=19
+  salted level-1 hop: per query 2^-238.0002, constant C(J1,2)/2^256 = 2^-221.000, opened part q1*J1/2^256 = 2^-233.19
+  level-0 hop position-bound: per query 2^-256 ; position-free: per query 2^-237.0001, delta_0 <= C(n0,2)*EKP = 2^-849.63
+  salted today (both trees, one oracle): per query 2^-236.4152, constant 2^-217.830
+  saving: 38*32 = 1216 bytes; kept level-1 salts 28*32 = 896 bytes
+  [stated bounds n_fin=2^20, n_g=2^12, n_seed=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-215.00
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.67  Delta_rel 2^-170.30  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.67  Delta_rel 2^-134.30  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.67  Delta_rel 2^-106.30  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.19  Delta_rel 2^-170.09  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.19  Delta_rel 2^-134.09  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.19  Delta_rel 2^-106.09  leaf_h 2^-108.42  leaf_s 2^-108.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.67  Delta_rel 2^-170.83  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.67  Delta_rel 2^-134.83  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.67  Delta_rel 2^-106.83  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.19  Delta_rel 2^-170.54  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.19  Delta_rel 2^-134.54  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.19  Delta_rel 2^-106.54  leaf_h 2^-108.42  leaf_s 2^-108.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-107.99  eps_salt1 2^-110.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-107.99  eps_conv 2^-123.61
+  [measured n_fin=1984 (+64 slack), n_g=512, n_seed_h=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-232.99
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-173.99  Delta_rel 2^-171.67  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-137.99  Delta_rel 2^-135.67  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-109.99  Delta_rel 2^-107.67  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-172.41  Delta_rel 2^-171.19  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-136.41  Delta_rel 2^-135.19  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-108.41  Delta_rel 2^-107.19  leaf_h 2^-108.42  leaf_s 2^-108.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-173.99  Delta_rel 2^-173.97  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-137.99  Delta_rel 2^-137.97  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-109.99  Delta_rel 2^-109.97  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-172.41  Delta_rel 2^-172.41  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-136.41  Delta_rel 2^-136.41  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-108.41  Delta_rel 2^-108.41  leaf_h 2^-108.42  leaf_s 2^-108.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-116.67  eps_salt1 2^-110.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-116.67  eps_conv 2^-123.61
+====================================================================================================
+payment, second key N=2^17 pads 3072 n0 524288 q0 38 n1 262144 q1 28 measured
+  hidden leaves J0=524250 J1=262116 ; depth0=19
+  salted level-1 hop: per query 2^-238.0002, constant C(J1,2)/2^256 = 2^-221.000, opened part q1*J1/2^256 = 2^-233.19
+  level-0 hop position-bound: per query 2^-256 ; position-free: per query 2^-237.0001, delta_0 <= C(n0,2)*EKP = 2^-849.63
+  salted today (both trees, one oracle): per query 2^-236.4152, constant 2^-217.830
+  saving: 38*32 = 1216 bytes; kept level-1 salts 28*32 = 896 bytes
+  [stated bounds n_fin=2^20, n_g=2^12, n_seed=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-215.00
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.67  Delta_rel 2^-170.30  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.67  Delta_rel 2^-134.30  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.67  Delta_rel 2^-106.30  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.19  Delta_rel 2^-170.09  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.19  Delta_rel 2^-134.09  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.19  Delta_rel 2^-106.09  leaf_h 2^-108.42  leaf_s 2^-108.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.67  Delta_rel 2^-170.83  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.67  Delta_rel 2^-134.83  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.67  Delta_rel 2^-106.83  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.19  Delta_rel 2^-170.54  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.19  Delta_rel 2^-134.54  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.19  Delta_rel 2^-106.54  leaf_h 2^-108.42  leaf_s 2^-108.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-107.99  eps_salt1 2^-110.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-107.99  eps_conv 2^-123.61
+  [measured n_fin=1984 (+64 slack), n_g=512, n_seed_h=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-232.99
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-173.99  Delta_rel 2^-171.67  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-137.99  Delta_rel 2^-135.67  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-109.99  Delta_rel 2^-107.67  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-172.41  Delta_rel 2^-171.19  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-136.41  Delta_rel 2^-135.19  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-108.41  Delta_rel 2^-107.19  leaf_h 2^-108.42  leaf_s 2^-108.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-173.99  Delta_rel 2^-173.97  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-137.99  Delta_rel 2^-137.97  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-109.99  Delta_rel 2^-109.97  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-172.41  Delta_rel 2^-172.41  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-136.41  Delta_rel 2^-136.41  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-108.41  Delta_rel 2^-108.41  leaf_h 2^-108.42  leaf_s 2^-108.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-116.67  eps_salt1 2^-110.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-116.67  eps_conv 2^-123.61
+====================================================================================================
+key-switch validity N=2^17 pads 3072 n0 524288 q0 38 n1 262144 q1 28 measured
+  hidden leaves J0=524250 J1=262116 ; depth0=19
+  salted level-1 hop: per query 2^-238.0002, constant C(J1,2)/2^256 = 2^-221.000, opened part q1*J1/2^256 = 2^-233.19
+  level-0 hop position-bound: per query 2^-256 ; position-free: per query 2^-237.0001, delta_0 <= C(n0,2)*EKP = 2^-849.63
+  salted today (both trees, one oracle): per query 2^-236.4152, constant 2^-217.830
+  saving: 38*32 = 1216 bytes; kept level-1 salts 28*32 = 896 bytes
+  [stated bounds n_fin=2^20, n_g=2^12, n_seed=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-215.00
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.67  Delta_rel 2^-170.30  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.67  Delta_rel 2^-134.30  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.67  Delta_rel 2^-106.30  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.19  Delta_rel 2^-170.09  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.19  Delta_rel 2^-134.09  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.19  Delta_rel 2^-106.09  leaf_h 2^-108.42  leaf_s 2^-108.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.67  Delta_rel 2^-170.83  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.67  Delta_rel 2^-134.83  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.67  Delta_rel 2^-106.83  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.19  Delta_rel 2^-170.54  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-135.19  Delta_rel 2^-134.54  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-107.19  Delta_rel 2^-106.54  leaf_h 2^-108.42  leaf_s 2^-108.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-107.99  eps_salt1 2^-110.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-107.99  eps_conv 2^-123.61
+  [measured n_fin=1984 (+64 slack), n_g=512, n_seed_h=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-232.99
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-173.99  Delta_rel 2^-171.67  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-137.99  Delta_rel 2^-135.67  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-109.99  Delta_rel 2^-107.67  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-172.41  Delta_rel 2^-171.19  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-136.41  Delta_rel 2^-135.19  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-108.41  Delta_rel 2^-107.19  leaf_h 2^-108.42  leaf_s 2^-108.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-173.99  Delta_rel 2^-173.97  leaf_h 2^-174.00  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-137.99  Delta_rel 2^-137.97  leaf_h 2^-138.00  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-109.99  Delta_rel 2^-109.97  leaf_h 2^-110.00  leaf_s 2^-108.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-172.41  Delta_rel 2^-172.41  leaf_h 2^-172.42  leaf_s 2^-172.42
+       Q=2^100: hashDelta_h 2^-136.41  Delta_rel 2^-136.41  leaf_h 2^-136.42  leaf_s 2^-136.42
+       Q=2^128: hashDelta_h 2^-108.41  Delta_rel 2^-108.41  leaf_h 2^-108.42  leaf_s 2^-108.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-116.67  eps_salt1 2^-110.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-116.67  eps_conv 2^-123.61
+====================================================================================================
+key-switch authorization N=2^13 pads 3072 n0 8192 q0 58 n1 8192 q1 33 measured
+  hidden leaves J0=8134 J1=8159 ; depth0=13
+  salted level-1 hop: per query 2^-243.0058, constant C(J1,2)/2^256 = 2^-231.012, opened part q1*J1/2^256 = 2^-237.96
+  level-0 hop position-bound: per query 2^-256 ; position-free: per query 2^-243.0103, delta_0 <= C(n0,2)*EKP = 2^-861.63
+  salted today (both trees, one oracle): per query 2^-242.0080, constant 2^-229.016
+  saving: 58*32 = 1856 bytes; kept level-1 salts 33*32 = 1056 bytes
+  [stated bounds n_fin=2^20, n_g=2^12, n_seed=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-215.00
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.98  Delta_rel 2^-170.98  leaf_h 2^-179.01  leaf_s 2^-178.01
+       Q=2^100: hashDelta_h 2^-135.98  Delta_rel 2^-134.98  leaf_h 2^-143.01  leaf_s 2^-142.01
+       Q=2^128: hashDelta_h 2^-107.98  Delta_rel 2^-106.98  leaf_h 2^-115.01  leaf_s 2^-114.01
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.97  Delta_rel 2^-170.97  leaf_h 2^-178.01  leaf_s 2^-178.01
+       Q=2^100: hashDelta_h 2^-135.97  Delta_rel 2^-134.97  leaf_h 2^-142.01  leaf_s 2^-142.01
+       Q=2^128: hashDelta_h 2^-107.97  Delta_rel 2^-106.97  leaf_h 2^-114.01  leaf_s 2^-114.01
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.98  Delta_rel 2^-170.99  leaf_h 2^-179.01  leaf_s 2^-178.01
+       Q=2^100: hashDelta_h 2^-135.98  Delta_rel 2^-134.99  leaf_h 2^-143.01  leaf_s 2^-142.01
+       Q=2^128: hashDelta_h 2^-107.98  Delta_rel 2^-106.99  leaf_h 2^-115.01  leaf_s 2^-114.01
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.97  Delta_rel 2^-170.98  leaf_h 2^-178.01  leaf_s 2^-178.01
+       Q=2^100: hashDelta_h 2^-135.97  Delta_rel 2^-134.98  leaf_h 2^-142.01  leaf_s 2^-142.01
+       Q=2^128: hashDelta_h 2^-107.97  Delta_rel 2^-106.98  leaf_h 2^-114.01  leaf_s 2^-114.01
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-107.99  eps_salt1 2^-115.01  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-107.99  eps_conv 2^-124.09
+  [measured n_fin=1984 (+64 slack), n_g=512, n_seed_h=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-232.99
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-178.61  Delta_rel 2^-177.14  leaf_h 2^-179.01  leaf_s 2^-178.01
+       Q=2^100: hashDelta_h 2^-142.61  Delta_rel 2^-141.14  leaf_h 2^-143.01  leaf_s 2^-142.01
+       Q=2^128: hashDelta_h 2^-114.61  Delta_rel 2^-113.14  leaf_h 2^-115.01  leaf_s 2^-114.01
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-177.80  Delta_rel 2^-176.79  leaf_h 2^-178.01  leaf_s 2^-178.01
+       Q=2^100: hashDelta_h 2^-141.80  Delta_rel 2^-140.79  leaf_h 2^-142.01  leaf_s 2^-142.01
+       Q=2^128: hashDelta_h 2^-113.80  Delta_rel 2^-112.79  leaf_h 2^-114.01  leaf_s 2^-114.01
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-178.61  Delta_rel 2^-178.30  leaf_h 2^-179.01  leaf_s 2^-178.01
+       Q=2^100: hashDelta_h 2^-142.61  Delta_rel 2^-142.30  leaf_h 2^-143.01  leaf_s 2^-142.01
+       Q=2^128: hashDelta_h 2^-114.61  Delta_rel 2^-114.30  leaf_h 2^-115.01  leaf_s 2^-114.01
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-177.80  Delta_rel 2^-177.61  leaf_h 2^-178.01  leaf_s 2^-178.01
+       Q=2^100: hashDelta_h 2^-141.80  Delta_rel 2^-141.61  leaf_h 2^-142.01  leaf_s 2^-142.01
+       Q=2^128: hashDelta_h 2^-113.80  Delta_rel 2^-113.61  leaf_h 2^-114.01  leaf_s 2^-114.01
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-116.67  eps_salt1 2^-115.01  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-116.67  eps_conv 2^-124.09
+====================================================================================================
+unit-test stand-in @2048 N=2^15 pads 2048 n0 131072 q0 37 n1 65536 q1 28 no measurement
+  hidden leaves J0=131035 J1=65508 ; depth0=17
+  salted level-1 hop: per query 2^-240.0006, constant C(J1,2)/2^256 = 2^-225.001, opened part q1*J1/2^256 = 2^-235.19
+  level-0 hop position-bound: per query 2^-256 ; position-free: per query 2^-239.0004, delta_0 <= C(n0,2)*EKP = 2^-853.63
+  salted today (both trees, one oracle): per query 2^-238.4155, constant 2^-221.831
+  saving: 37*32 = 1184 bytes; kept level-1 salts 28*32 = 896 bytes
+  [stated bounds n_fin=2^20, n_g=2^12, n_seed=6]  eps_coll <= (C(2 n_fin+16,2))/2^256 = 2^-215.00
+    conv=inherited leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.91  Delta_rel 2^-170.79  leaf_h 2^-176.00  leaf_s 2^-174.42
+       Q=2^100: hashDelta_h 2^-135.91  Delta_rel 2^-134.79  leaf_h 2^-140.00  leaf_s 2^-138.42
+       Q=2^128: hashDelta_h 2^-107.91  Delta_rel 2^-106.79  leaf_h 2^-112.00  leaf_s 2^-110.42
+    conv=inherited leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.75  Delta_rel 2^-170.71  leaf_h 2^-174.42  leaf_s 2^-174.42
+       Q=2^100: hashDelta_h 2^-135.75  Delta_rel 2^-134.71  leaf_h 2^-138.42  leaf_s 2^-138.42
+       Q=2^128: hashDelta_h 2^-107.75  Delta_rel 2^-106.71  leaf_h 2^-110.42  leaf_s 2^-110.42
+    conv=path leaf0=pos-bound
+       Q=2^64: hashDelta_h 2^-171.91  Delta_rel 2^-170.95  leaf_h 2^-176.00  leaf_s 2^-174.42
+       Q=2^100: hashDelta_h 2^-135.91  Delta_rel 2^-134.95  leaf_h 2^-140.00  leaf_s 2^-138.42
+       Q=2^128: hashDelta_h 2^-107.91  Delta_rel 2^-106.95  leaf_h 2^-112.00  leaf_s 2^-110.42
+    conv=path leaf0=pos-free
+       Q=2^64: hashDelta_h 2^-171.75  Delta_rel 2^-170.87  leaf_h 2^-174.42  leaf_s 2^-174.42
+       Q=2^100: hashDelta_h 2^-135.75  Delta_rel 2^-134.87  leaf_h 2^-138.42  leaf_s 2^-138.42
+       Q=2^128: hashDelta_h 2^-107.75  Delta_rel 2^-106.87  leaf_h 2^-110.42  leaf_s 2^-110.42
+    terms at Q=2^128 (pos-bound, path conv): eps_prg 2^-125.42  eps_fs_h 2^-107.99  eps_salt1 2^-112.00  eps_leaf0 2^-128.00  eps_prg_s 2^-125.19  eps_fs_s 2^-107.99  eps_conv 2^-123.75

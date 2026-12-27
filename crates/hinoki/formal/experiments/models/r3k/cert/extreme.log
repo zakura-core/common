@@ -1,0 +1,36 @@
+== extreme16_unif
+{'P': 3072, 'R': 1024, 'RES': 1016, 'NMB': 488, 'KM': 108, 'mode': 1, 'SP': 2048, 'NP': 128, 'HLO': -2200}
+t= 1  log2 p_t <=   -13.4218   terms 16012416 (B used 528, in underflow bucket 16006967)  largest term 2^-13.43 at (i,j,h,|T|)=(0,1,0,0) A
+t= 2  log2 p_t <=   -27.8436   terms 15987359 (B used 510, in underflow bucket 15982025)  largest term 2^-27.86 at (i,j,h,|T|)=(0,2,0,0) A
+t= 3  log2 p_t <=   -42.8592   terms 15962301 (B used 486, in underflow bucket 15957083)  largest term 2^-42.87 at (i,j,h,|T|)=(0,3,0,0) A
+t= 4  log2 p_t <=   -58.2966   terms 15937242 (B used 458, in underflow bucket 15932140)  largest term 2^-58.30 at (i,j,h,|T|)=(0,4,0,0) A
+t= 5  log2 p_t <=   -74.0466   terms 15912182 (B used 430, in underflow bucket 15907189)  largest term 2^-74.05 at (i,j,h,|T|)=(0,5,0,0) A
+t= 6  log2 p_t <=   -90.0622   terms 15887121 (B used 403, in underflow bucket 15882234)  largest term 2^-90.07 at (i,j,h,|T|)=(0,6,0,0) A
+t= 7  log2 p_t <=  -106.2965   terms 15862059 (B used 373, in underflow bucket 15857290)  largest term 2^-106.31 at (i,j,h,|T|)=(0,7,0,0) A
+t= 8  log2 p_t <=  -122.7339   terms 15836996 (B used 346, in underflow bucket 15832337)  largest term 2^-122.74 at (i,j,h,|T|)=(0,8,0,0) A
+t= 9  log2 p_t <=  -139.3275   terms 15811933 (B used 316, in underflow bucket 15807383)  largest term 2^-139.34 at (i,j,h,|T|)=(0,9,0,0) A
+t=10  log2 p_t <=  -156.0930   terms 15786871 (B used 296, in underflow bucket 15782432)  largest term 2^-156.09 at (i,j,h,|T|)=(0,10,0,0) A
+t=11  log2 p_t <=  -172.9835   terms 15761810 (B used 276, in underflow bucket 15757476)  largest term 2^-172.98 at (i,j,h,|T|)=(0,11,0,0) A
+t=12  log2 p_t <=  -189.9989   terms 15736750 (B used 259, in underflow bucket 15732528)  largest term 2^-190.00 at (i,j,h,|T|)=(0,12,0,0) A
+t=13  log2 p_t <=  -207.1237   terms 15711691 (B used 236, in underflow bucket 15707579)  largest term 2^-207.14 at (i,j,h,|T|)=(0,13,0,0) A
+t=14  log2 p_t <=  -224.3733   terms 15686633 (B used 207, in underflow bucket 15682626)  largest term 2^-224.38 at (i,j,h,|T|)=(0,14,0,0) A
+t=15  log2 p_t <=  -241.7011   terms 15661576 (B used 196, in underflow bucket 15657671)  largest term 2^-241.72 at (i,j,h,|T|)=(0,15,0,0) A
+t=16  log2 p_t <=  -259.1380   terms 15636520 (B used 179, in underflow bucket 15632717)  largest term 2^-259.15 at (i,j,h,|T|)=(0,16,0,0) A
+== extreme17_unif
+{'P': 3072, 'R': 1040, 'RES': 1032, 'NMB': 1000, 'KM': 110, 'mode': 1, 'SP': 2032, 'NP': 127, 'HLO': -2200}
+t= 1  log2 p_t <=   -12.0310   terms 50608122 (B used 544, in underflow bucket 50601461)  largest term 2^-12.03 at (i,j,h,|T|)=(0,1,0,0) A
+t= 2  log2 p_t <=   -25.0622   terms 50552588 (B used 523, in underflow bucket 50546067)  largest term 2^-25.07 at (i,j,h,|T|)=(0,2,0,0) A
+t= 3  log2 p_t <=   -38.6715   terms 50497054 (B used 499, in underflow bucket 50490665)  largest term 2^-38.68 at (i,j,h,|T|)=(0,3,0,0) A
+t= 4  log2 p_t <=   -52.7026   terms 50441520 (B used 472, in underflow bucket 50435265)  largest term 2^-52.72 at (i,j,h,|T|)=(0,4,0,0) A
+t= 5  log2 p_t <=   -67.0619   terms 50385985 (B used 441, in underflow bucket 50379861)  largest term 2^-67.07 at (i,j,h,|T|)=(0,5,0,0) A
+t= 6  log2 p_t <=   -81.6867   terms 50330449 (B used 412, in underflow bucket 50324451)  largest term 2^-81.69 at (i,j,h,|T|)=(0,6,0,0) A
+t= 7  log2 p_t <=   -96.5303   terms 50274912 (B used 383, in underflow bucket 50269040)  largest term 2^-96.53 at (i,j,h,|T|)=(0,7,0,0) A
+t= 8  log2 p_t <=  -111.5613   terms 50219374 (B used 355, in underflow bucket 50213628)  largest term 2^-111.57 at (i,j,h,|T|)=(0,8,0,0) A
+t= 9  log2 p_t <=  -126.7642   terms 50163835 (B used 328, in underflow bucket 50158215)  largest term 2^-126.77 at (i,j,h,|T|)=(0,9,0,0) A
+t=10  log2 p_t <=  -142.1232   terms 50108296 (B used 305, in underflow bucket 50102807)  largest term 2^-142.13 at (i,j,h,|T|)=(0,10,0,0) A
+t=11  log2 p_t <=  -157.6072   terms 50052757 (B used 282, in underflow bucket 50047387)  largest term 2^-157.62 at (i,j,h,|T|)=(0,11,0,0) A
+t=12  log2 p_t <=  -173.2317   terms 49997220 (B used 266, in underflow bucket 49991984)  largest term 2^-173.24 at (i,j,h,|T|)=(0,12,0,0) A
+t=13  log2 p_t <=  -188.9654   terms 49941684 (B used 243, in underflow bucket 49936573)  largest term 2^-188.98 at (i,j,h,|T|)=(0,13,0,0) A
+t=14  log2 p_t <=  -204.8083   terms 49886149 (B used 214, in underflow bucket 49881157)  largest term 2^-204.82 at (i,j,h,|T|)=(0,14,0,0) A
+t=15  log2 p_t <=  -220.7448   terms 49830615 (B used 202, in underflow bucket 49825740)  largest term 2^-220.76 at (i,j,h,|T|)=(0,15,0,0) A
+t=16  log2 p_t <=  -236.7903   terms 49775082 (B used 186, in underflow bucket 49770330)  largest term 2^-236.80 at (i,j,h,|T|)=(0,16,0,0) A

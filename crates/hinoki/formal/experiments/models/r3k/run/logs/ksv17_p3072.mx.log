@@ -1,0 +1,74 @@
+### x5_p17_d114581_pads3072_s7201_t0_honest
+mixer: 114688 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/ksv17_p3072/x5_p17_d114581_pads3072_s7201_t0_honest.bin
+ geometry: N=2^17 lanes 16/8 data_words=114581 pads=3072 start=16491 first_block=16384 final_lanes=128 rows 524288/262144 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 6 6 5 5 challenges 142
+ model rows: view 1954 (harness 1954), O 13
+ VIEW MATRIX model vs harness: 1954 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1940, coef rows 14; rank(nc G)=1803  coef mod nc=13  a=rank(VG)=1816   harness pad-rank=1816  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1816/1816, d mismatches 0, min d level0 16 level1 7
+ SLICES (A): rank of the 64 slice vectors on the words a<64 = 64 ; not E_D(x) (rank 65 with ev_x on a<65) for 80 of 80 probe rows
+ [L] L0+ PAD: rank(nc G)=1803  O mod nc=13 (of 13)  a - rank(nc G)=13
+ [L] L0+ PAD x=0: rank((nc+O)G)=1803+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1832 ; a'=a+d=1832 ; a' - that=0
+ [L] L0+ PAD x=1: rank((nc+O)G)=1803+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1832 ; a'=a+d=1832 ; a' - that=0
+ [L] L0+ U: slice vectors 64 (challenge 26, positional 38), A0=[0,65), column set 8335 of |U|=117760
+ [L] L0+ U: rank_U(nc)>=1803  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1816 <= rank_U(nc)+13: ok
+ [L] L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ [L] L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ [L] L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ [g0z] L0+ PAD: rank(nc G)=1803  O mod nc=13 (of 13)  a - rank(nc G)=13
+ [g0z] L0+ U: rank_U(nc)>=1803  O mod nc=13 (of 13)  coef mod nc+O=11 ; a=1816 <= rank_U(nc)+13: ok
+ [g0z] L0+ U: coef mod nc = 13 of 14 (gamma_0 = 0: this is (K0) when it is 13)
+MATCH N=2^17 data=114581 pads=3072 nu=64 reserve=1040 spendable=2032 del=110 mixed_blocks=896 K_mix=86 left=1625 deficiency=0 dead_words_all=0 dead_words_Kmix=0 min_free_pads_of_a_word=2 random_Kmix_deficiency_max=0 (of 20)
+### x5_p17_d114581_pads3072_s7201_t0_low
+mixer: 114688 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/ksv17_p3072/x5_p17_d114581_pads3072_s7201_t0_low.bin
+ geometry: N=2^17 lanes 16/8 data_words=114581 pads=3072 start=16491 first_block=16384 final_lanes=128 rows 524288/262144 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 6 6 5 5 challenges 142
+ model rows: view 1954 (harness 1954), O 13
+ VIEW MATRIX model vs harness: 1954 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 72 level-0 rows x 16 lanes, 72 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1940, coef rows 14; rank(nc G)=1737  coef mod nc=13  a=rank(VG)=1750   harness pad-rank=1750  EQUAL
+ PROBE d_x level 0 (72 rows): model histogram d=15:66 d=16:6
+ PROBE d_x level 1 (72 rows): model histogram d=0:64 d=7:8
+ PROBE d_x model vs harness: 144 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1750/1750, d mismatches 0, min d level0 15 level1 0
+ SLICES (A): rank of the 64 slice vectors on the words a<64 = 64 ; not E_D(x) (rank 65 with ev_x on a<65) for 72 of 72 probe rows
+ [L] L0+ PAD: rank(nc G)=1737  O mod nc=13 (of 13)  a - rank(nc G)=13
+ [L] L0+ PAD x=524287: rank((nc+O)G)=1737+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1766 ; a'=a+d=1766 ; a' - that=0
+ [L] L0+ PAD x=262144: rank((nc+O)G)=1737+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1766 ; a'=a+d=1766 ; a' - that=0
+ [L] L0+ U: slice vectors 64 (challenge 26, positional 38), A0=[0,65), column set 8335 of |U|=117760
+ [L] L0+ U: rank_U(nc)>=1737  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1750 <= rank_U(nc)+13: ok
+ [L] L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ [L] L0+ U x=524287: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ [L] L0+ U x=262144: lanes x mod nc+O = 16 (16 - dim Lam_x)
+### x5_p17_d114581_pads3072_s7201_t1_honest
+mixer: 114688 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/ksv17_p3072/x5_p17_d114581_pads3072_s7201_t1_honest.hdr
+ geometry: N=2^17 lanes 16/8 data_words=114581 pads=3072 start=16491 first_block=16384 final_lanes=128 rows 524288/262144 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 6 6 5 5 challenges 142
+ model rows: view 1954 (harness 0), O 13
+ RANKS on the pads: nc rows 1940, coef rows 14; rank(nc G)=1803  coef mod nc=13  a=rank(VG)=1816   harness pad-rank=-1  DIFFERENT
+HDR-ONLY (no harness matrices in this file; model ranks only)
+ SLICES (A): rank of the 64 slice vectors on the words a<64 = 64 ; not E_D(x) (rank 65 with ev_x on a<65) for 0 of 0 probe rows
+MATCH N=2^17 data=114581 pads=3072 nu=64 reserve=1040 spendable=2032 del=110 mixed_blocks=896 K_mix=86 left=1625 deficiency=0 dead_words_all=0 dead_words_Kmix=0 min_free_pads_of_a_word=3 random_Kmix_deficiency_max=0 (of 20)
+### x5_p17_d114581_pads3072_s7201_t2_honest
+mixer: 114688 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/ksv17_p3072/x5_p17_d114581_pads3072_s7201_t2_honest.hdr
+ geometry: N=2^17 lanes 16/8 data_words=114581 pads=3072 start=16491 first_block=16384 final_lanes=128 rows 524288/262144 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 6 6 5 5 challenges 142
+ model rows: view 1954 (harness 0), O 13
+ RANKS on the pads: nc rows 1940, coef rows 14; rank(nc G)=1803  coef mod nc=13  a=rank(VG)=1816   harness pad-rank=-1  DIFFERENT
+HDR-ONLY (no harness matrices in this file; model ranks only)
+ SLICES (A): rank of the 64 slice vectors on the words a<64 = 64 ; not E_D(x) (rank 65 with ev_x on a<65) for 0 of 0 probe rows
+MATCH N=2^17 data=114581 pads=3072 nu=64 reserve=1040 spendable=2032 del=110 mixed_blocks=896 K_mix=86 left=1625 deficiency=0 dead_words_all=0 dead_words_Kmix=0 min_free_pads_of_a_word=3 random_Kmix_deficiency_max=0 (of 20)
+### x5_p17_d114581_pads3072_s7201_t3_honest
+mixer: 114688 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/r3k/run/dump/ksv17_p3072/x5_p17_d114581_pads3072_s7201_t3_honest.hdr
+ geometry: N=2^17 lanes 16/8 data_words=114581 pads=3072 start=16491 first_block=16384 final_lanes=128 rows 524288/262144 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 6 6 5 5 challenges 142
+ model rows: view 1954 (harness 0), O 13
+ RANKS on the pads: nc rows 1940, coef rows 14; rank(nc G)=1803  coef mod nc=13  a=rank(VG)=1816   harness pad-rank=-1  DIFFERENT
+HDR-ONLY (no harness matrices in this file; model ranks only)
+ SLICES (A): rank of the 64 slice vectors on the words a<64 = 64 ; not E_D(x) (rank 65 with ev_x on a<65) for 0 of 0 probe rows
+MATCH N=2^17 data=114581 pads=3072 nu=64 reserve=1040 spendable=2032 del=110 mixed_blocks=896 K_mix=86 left=1625 deficiency=0 dead_words_all=0 dead_words_Kmix=0 min_free_pads_of_a_word=3 random_Kmix_deficiency_max=0 (of 20)
+DONE

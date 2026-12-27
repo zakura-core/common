@@ -1,0 +1,25 @@
+magic HNKX4 packed_log 16 lanes 4/3 data 30916 pads 3072 start 34620 first_block 34560 final_lanes 128 rows 262144/131072 pins 2/2 folds 7: 6 6 6 5 5 5 5
+mixer entries 30976 (expected 30976) violations 0
+challenges 138 positions 38/28 view rows 1438 harness pad_rank 1158
+exact rank(VG) = 1158  (harness 1158) AGREE
+level-0 unopened probes: min d_x 16, disagreements with harness 0; histogram: d=16:56
+magic HNKX4 packed_log 16 lanes 4/3 data 30916 pads 3072 start 34620 first_block 34560 final_lanes 128 rows 262144/131072 pins 2/2 folds 7: 6 6 6 5 5 5 5
+mixer entries 30976 (expected 30976) violations 0
+challenges 138 positions 38/28 view rows 1438 harness pad_rank 1158
+exact rank(VG) = 1158  (harness 1158) AGREE
+level-0 unopened probes: min d_x 16, disagreements with harness 0; histogram: d=16:56
+magic HNKX4 packed_log 16 lanes 4/3 data 30916 pads 3072 start 34620 first_block 34560 final_lanes 128 rows 262144/131072 pins 2/2 folds 7: 6 6 6 5 5 5 5
+mixer entries 30976 (expected 30976) violations 0
+challenges 138 positions 38/28 view rows 1438 harness pad_rank 1158
+exact rank(VG) = 1158  (harness 1158) AGREE
+level-0 unopened probes: min d_x 16, disagreements with harness 0; histogram: d=16:56
+magic HNKX4 packed_log 16 lanes 4/3 data 30916 pads 3072 start 34620 first_block 34560 final_lanes 128 rows 262144/131072 pins 2/2 folds 7: 6 6 6 5 5 5 5
+mixer entries 30976 (expected 30976) violations 0
+challenges 138 positions 38/28 view rows 1438 harness pad_rank 1158
+exact rank(VG) = 1158  (harness 1158) AGREE
+level-0 unopened probes: min d_x 16, disagreements with harness 0; histogram: d=16:52
+magic HNKX4 packed_log 13 lanes 4/3 data 3692 pads 2048 start 4500 first_block 4480 final_lanes 128 rows 8192/8192 pins 2/2 folds 7: 5 5 5 5 5 5 5
+mixer entries 3712 (expected 3712) violations 0
+challenges 152 positions 58/33 view rows 1344 harness pad_rank 1274
+exact rank(VG) = 1274  (harness 1274) AGREE
+level-0 unopened probes: min d_x 15, disagreements with harness 0; histogram: d=15:85

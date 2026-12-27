@@ -1,0 +1,50 @@
+policy: mode=x4-dump packed_log=13 words=8192 data_words=3692 pads=3072 final_lanes=128 final_words=64 start=4500 first_block=4480 zero_words=1408 mixed_blocks=29 frame=[cd, 0d, 04, 54, 03, 47]
+level0: lanes=16 rows=8192 queries=58 list=769 | level1: lanes=8 rows=8192 queries=33 list=355 | header_pins=2 fold_samples=[5, 5, 5, 5, 5, 5, 5] level1_pins=2 | view_count=1311 (pad budget 3072)
+trial 0 seed 7301: proof=42976B siblings=[354, 238] functionals=1344 pad-rank=1294 kernel-dim=1778 leak-dim=0 | challenges=152 sampled strings=0+0 | t=55.9s
+   L0: unopened=8134 rank-hist=[(16, 8134)] S=0 B=0 undet=0 | nodes=354 (leaf-level 58) hid=354 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [315, 329, 365, 1038, 1148, 1176, 1194, 1614, 1679, 1691, 1873, 1920, 2056, 2156, 2169, 2193, 2600, 2653, 2663, 2782, 2805, 3103, 3255, 3463, 3578, 3630, 3792, 3796, 3910, 4088, 4156, 4440, 4464, 4805, 4971, 5196, 5356, 5510, 5513, 5552, 5565, 5662, 5688, 5909, 6167, 6243, 6313, 6358, 6568, 6582, 6653, 6896, 6975, 7265, 7282, 7567, 7573, 7983]
+   L1: unopened=8159 rank-hist=[(7, 8159)] S=0 B=0 undet=0 | nodes=238 (leaf-level 33) hid=238 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [47, 49, 322, 698, 996, 1176, 1369, 1400, 1452, 1476, 1592, 1809, 2035, 2607, 2856, 2965, 3051, 3434, 3472, 4054, 4557, 4859, 4963, 5021, 5068, 5504, 5613, 6605, 7049, 7482, 7538, 7616, 7861]
+   wrote dump/ks3072/x4_p13_d3692_pads3072_s7301_t0.bin (157864584 bytes; probes L0=78 L1=77) t=56.5s
+trial 1 seed 7301: proof=43648B siblings=[371, 242] functionals=1344 pad-rank=1294 kernel-dim=1778 leak-dim=0 | challenges=152 sampled strings=0+0 | t=65.5s
+   L0: unopened=8134 rank-hist=[(16, 8134)] S=0 B=0 undet=0 | nodes=371 (leaf-level 58) hid=371 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [160, 214, 318, 588, 1029, 1137, 1198, 1368, 1452, 1630, 1638, 1769, 1801, 1964, 1973, 2067, 2262, 2657, 2904, 2908, 2910, 3117, 3150, 3419, 3481, 3484, 3606, 3789, 3872, 3970, 4139, 4203, 4251, 4324, 4439, 4570, 4574, 4689, 4852, 5028, 5298, 5406, 5567, 5626, 5737, 5786, 5823, 5830, 6083, 6210, 6350, 6634, 7131, 7200, 7740, 7894, 7962, 7975]
+   L1: unopened=8159 rank-hist=[(7, 8159)] S=0 B=0 undet=0 | nodes=242 (leaf-level 33) hid=242 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [84, 879, 953, 1233, 1378, 1495, 1571, 1625, 2901, 2972, 3048, 3177, 3278, 3762, 3897, 4102, 4266, 4306, 4502, 4671, 4835, 5011, 5044, 5539, 5806, 6139, 6431, 6864, 7234, 7285, 7482, 7962, 8031]
+   wrote dump/ks3072/x4_p13_d3692_pads3072_s7301_t1.bin (157864608 bytes; probes L0=77 L1=79) t=66.0s
+trial 2 seed 7301: proof=43264B siblings=[361, 240] functionals=1344 pad-rank=1294 kernel-dim=1778 leak-dim=0 | challenges=152 sampled strings=0+0 | t=58.6s
+   L0: unopened=8134 rank-hist=[(16, 8134)] S=0 B=0 undet=0 | nodes=361 (leaf-level 56) hid=361 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [22, 52, 99, 226, 605, 701, 704, 761, 921, 924, 1042, 1163, 1204, 1711, 1766, 1767, 2383, 2491, 2634, 2733, 2832, 3098, 3347, 3457, 3547, 3926, 3964, 4042, 4098, 4251, 4554, 4806, 4883, 5039, 5054, 5126, 5359, 5417, 5537, 5715, 5738, 5892, 5932, 6038, 6081, 6447, 6505, 6659, 6669, 6731, 6800, 7182, 7339, 7642, 7990, 7996, 8062, 8127]
+   L1: unopened=8159 rank-hist=[(7, 8159)] S=0 B=0 undet=0 | nodes=240 (leaf-level 33) hid=240 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [88, 480, 792, 955, 1131, 1577, 1753, 1927, 2402, 2587, 3317, 3985, 4168, 4175, 4294, 4568, 4576, 4991, 5460, 5605, 5736, 5757, 5940, 6475, 6624, 6668, 6708, 6944, 7158, 7199, 7349, 7909, 8189]
+   wrote dump/ks3072/x4_p13_d3692_pads3072_s7301_t2.bin (158651040 bytes; probes L0=79 L1=77) t=59.0s
+trial 3 seed 7301: proof=43360B siblings=[381, 223] functionals=1344 pad-rank=1294 kernel-dim=1778 leak-dim=0 | challenges=152 sampled strings=0+0 | t=56.9s
+   L0: unopened=8134 rank-hist=[(16, 8134)] S=0 B=0 undet=0 | nodes=381 (leaf-level 56) hid=381 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [342, 639, 813, 865, 932, 1045, 1155, 1189, 1230, 1310, 1317, 1434, 1442, 1710, 1854, 1921, 2007, 2147, 2253, 2304, 2344, 2370, 2572, 2654, 2655, 2784, 2867, 3060, 3141, 3643, 3734, 3980, 4050, 4096, 4182, 4268, 4289, 4377, 4532, 4796, 4954, 5039, 5616, 5722, 5912, 6131, 6240, 6262, 6354, 6400, 6593, 6813, 7288, 7478, 7614, 7923, 8088, 8181]
+   L1: unopened=8159 rank-hist=[(7, 8159)] S=0 B=0 undet=0 | nodes=223 (leaf-level 33) hid=223 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [477, 841, 863, 872, 1541, 1556, 2386, 2429, 2708, 3220, 3330, 3399, 3543, 3677, 3845, 3864, 4184, 4224, 4258, 4388, 4460, 4585, 5070, 5665, 5788, 5810, 5925, 6233, 6557, 7045, 7063, 7278, 7306]
+   wrote dump/ks3072/x4_p13_d3692_pads3072_s7301_t3.bin (157471368 bytes; probes L0=77 L1=78) t=57.3s
+trial 4 seed 7301: proof=43456B siblings=[371, 236] functionals=1344 pad-rank=1294 kernel-dim=1778 leak-dim=0 | challenges=152 sampled strings=0+0 | t=60.0s
+   L0: unopened=8134 rank-hist=[(16, 8134)] S=0 B=0 undet=0 | nodes=371 (leaf-level 58) hid=371 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [122, 513, 641, 651, 841, 1021, 1085, 1112, 1425, 1704, 2294, 2304, 2466, 2848, 2885, 2955, 2970, 2977, 3211, 3298, 3319, 3354, 3750, 3960, 4278, 4341, 4358, 4588, 4650, 4762, 4901, 5047, 5054, 5117, 5294, 5490, 5626, 5730, 5824, 5903, 5992, 6039, 6571, 6596, 6599, 6812, 6847, 7067, 7113, 7258, 7570, 7606, 7732, 7792, 7853, 7912, 8068, 8189]
+   L1: unopened=8159 rank-hist=[(7, 8159)] S=0 B=0 undet=0 | nodes=236 (leaf-level 33) hid=236 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [271, 692, 892, 916, 1055, 1214, 1297, 1493, 1540, 1652, 1778, 1942, 1947, 2247, 2584, 2836, 2871, 3115, 3642, 4383, 4482, 4492, 4860, 5778, 6047, 6193, 6642, 6747, 6880, 6978, 7664, 7672, 8082]
+   wrote dump/ks3072/x4_p13_d3692_pads3072_s7301_t4.bin (159437520 bytes; probes L0=79 L1=79) t=60.4s
+trial 5 seed 7301: proof=43776B siblings=[376, 241] functionals=1344 pad-rank=1294 kernel-dim=1778 leak-dim=0 | challenges=152 sampled strings=0+0 | t=54.0s
+   L0: unopened=8134 rank-hist=[(16, 8134)] S=0 B=0 undet=0 | nodes=376 (leaf-level 58) hid=376 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [193, 280, 284, 473, 484, 750, 755, 1042, 1328, 1342, 1529, 1561, 1913, 1997, 2221, 2489, 2617, 2643, 2665, 2711, 2973, 3029, 3186, 3266, 3502, 3714, 3726, 4029, 4135, 4303, 4344, 4601, 4797, 5174, 5280, 5413, 5610, 5669, 5870, 6173, 6214, 6273, 6458, 6598, 6716, 6731, 6852, 7288, 7423, 7505, 7551, 7732, 7764, 7900, 8032, 8090, 8133, 8182]
+   L1: unopened=8159 rank-hist=[(7, 8159)] S=0 B=0 undet=0 | nodes=241 (leaf-level 33) hid=241 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [122, 584, 689, 753, 815, 928, 987, 1024, 1210, 1348, 1421, 1616, 2133, 2166, 2294, 3115, 3233, 3455, 4613, 5085, 5088, 5354, 5854, 6094, 6212, 6638, 7148, 7248, 7416, 7603, 7623, 7706, 8113]
+   wrote dump/ks3072/x4_p13_d3692_pads3072_s7301_t5.bin (159437520 bytes; probes L0=79 L1=79) t=54.3s

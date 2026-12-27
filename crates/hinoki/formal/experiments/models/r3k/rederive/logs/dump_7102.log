@@ -1,0 +1,18 @@
+policy: mode=x4-dump packed_log=16 words=65536 data_words=30916 pads=3072 final_lanes=128 final_words=512 start=34620 first_block=34560 zero_words=31488 mixed_blocks=242 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 3072)
+trial 0 seed 7102: proof=49808B siblings=[458, 323] functionals=1438 pad-rank=1158 kernel-dim=1914 leak-dim=0 | challenges=138 sampled strings=2+204 | t=196.7s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=458 (leaf-level 38) hid=458 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [1243, 7955, 9265, 15761, 31540, 61404, 64684, 70384, 73277, 76457, 82016, 85122, 92636, 93962, 107178, 109944, 115679, 142145, 148628, 148758, 155633, 164124, 169439, 170366, 175072, 186760, 187556, 189176, 191937, 208362, 209857, 215122, 219707, 223063, 229876, 248826, 253396, 258962]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=323 (leaf-level 28) hid=323 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [3986, 5624, 6591, 11681, 11972, 12407, 15165, 23381, 26269, 31372, 45137, 47437, 49135, 53250, 57026, 61381, 68750, 69545, 77065, 80353, 86655, 88311, 106406, 117511, 119359, 124202, 126645, 127977]
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/rederive/dump/x4_p16_d30916_pads3072_s7102_t0.bin (138232408 bytes; probes L0=56 L1=56) t=198.2s
+trial 1 seed 7102: proof=49776B siblings=[465, 315] functionals=1438 pad-rank=1158 kernel-dim=1914 leak-dim=0 | challenges=138 sampled strings=2+204 | t=286.9s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=465 (leaf-level 38) hid=465 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2117, 3459, 4429, 13151, 25796, 28226, 33930, 39973, 58766, 67790, 73206, 92802, 99060, 106785, 114617, 117085, 123411, 138631, 151746, 160052, 161693, 171459, 186182, 186514, 188898, 200100, 205551, 212511, 215647, 217588, 219472, 225251, 232663, 235091, 242325, 250177, 258055, 258757]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=315 (leaf-level 28) hid=315 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [11792, 15785, 20810, 21652, 22727, 26350, 26669, 28302, 33969, 48025, 48568, 49300, 50151, 54981, 67172, 71663, 75615, 79399, 80199, 86202, 88015, 89418, 94802, 98705, 103274, 106452, 111332, 111529]
+   wrote /tmp/claude-0/s/819529963963/scratchpad/r3k/rederive/dump/x4_p16_d30916_pads3072_s7102_t1.bin (138232408 bytes; probes L0=56 L1=56) t=288.5s

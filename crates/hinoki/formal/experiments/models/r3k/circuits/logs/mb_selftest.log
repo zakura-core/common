@@ -1,0 +1,8 @@
+stand-in 2,048 pads t= 1: log2 p_t <= -5.8255 (certificate -5.8255) diff +0.0000
+stand-in 2,048 pads t= 2: log2 p_t <= -12.6548 (certificate -12.6548) diff +0.0000
+stand-in 2,048 pads t= 8: log2 p_t <= -61.9220 (certificate -61.9220) diff -0.0000
+stand-in 2,048 pads t=11: log2 p_t <= -89.3228 (certificate -89.3227) diff -0.0001
+stand-in 2,048 pads t=14: log2 p_t <= -117.7789 (certificate -117.7784) diff -0.0005
+stand-in 2,560 pads t= 1: log2 p_t <= -10.9832 (certificate -10.9832) diff +0.0000
+stand-in 2,560 pads t= 8: log2 p_t <= -103.1863 (certificate -103.1863) diff -0.0000
+stand-in 2,560 pads t=14: log2 p_t <= -190.0875 (certificate -190.1728) diff +0.0853

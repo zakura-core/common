@@ -1,0 +1,50 @@
+### recovery::ironwood_join_split::proof::payment::tests
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_five_notes_binds_every_public_input ... R3K PROVE packed_words=131072: n_fin=1526 n_grind=481 n_seed=7 max_transcript_bytes=3347092
+R3K VERIFY ok=true packed_words=131072: n_fin=1524 n_grind=481 n_seed=0 max_transcript_bytes=3347092
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_two_notes_binds_every_public_input ... R3K PROVE packed_words=65536: n_fin=1412 n_grind=460 n_seed=7 max_transcript_bytes=1694298
+R3K VERIFY ok=true packed_words=65536: n_fin=1410 n_grind=460 n_seed=0 max_transcript_bytes=1694298
+test recovery::ironwood_join_split::proof::payment::tests::keys_match_the_pinned_digests ... ok
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_noncanonical_ak ... ok
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_qk_that_does_not_give_the_keys_of_the_inputs ... ok
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier ... R3K PROVE packed_words=65536: n_fin=1502 n_grind=460 n_seed=7 max_transcript_bytes=1694544
+R3K VERIFY ok=true packed_words=65536: n_fin=1500 n_grind=460 n_seed=0 max_transcript_bytes=1694544
+test recovery::ironwood_join_split::proof::payment::tests::takes_only_a_signature_by_the_key_of_the_addresses ... R3K PROVE packed_words=65536: n_fin=1472 n_grind=460 n_seed=7 max_transcript_bytes=1694626
+R3K VERIFY ok=true packed_words=65536: n_fin=1470 n_grind=460 n_seed=0 max_transcript_bytes=1694626
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 327 filtered out; finished in 392.99s
+### recovery::key_switch::validity::tests
+test recovery::key_switch::validity::tests::a_proof_binds_every_public_input ... R3K PROVE packed_words=131072: n_fin=1399 n_grind=457 n_seed=7 max_transcript_bytes=3347502
+R3K VERIFY ok=true packed_words=131072: n_fin=1397 n_grind=457 n_seed=0 max_transcript_bytes=3347502
+test recovery::key_switch::validity::tests::key_matches_the_pinned_digest ... ok
+test recovery::key_switch::validity::tests::one_authorization_covers_every_join_split_of_its_transaction ... R3K PROVE packed_words=131072: n_fin=1445 n_grind=457 n_seed=7 max_transcript_bytes=3347051
+R3K PROVE packed_words=131072: n_fin=1415 n_grind=457 n_seed=7 max_transcript_bytes=3347625
+R3K PROVE packed_words=8192: n_fin=1217 n_grind=352 n_seed=7 max_transcript_bytes=255699
+R3K VERIFY ok=true packed_words=8192: n_fin=1215 n_grind=352 n_seed=0 max_transcript_bytes=255699
+R3K VERIFY ok=true packed_words=131072: n_fin=1443 n_grind=457 n_seed=0 max_transcript_bytes=3347051
+R3K VERIFY ok=true packed_words=131072: n_fin=1413 n_grind=457 n_seed=0 max_transcript_bytes=3347625
+R3K PROVE packed_words=8192: n_fin=1366 n_grind=352 n_seed=7 max_transcript_bytes=255699
+R3K PROVE packed_words=8192: n_fin=1212 n_grind=352 n_seed=7 max_transcript_bytes=256011
+R3K PROVE packed_words=8192: n_fin=1247 n_grind=352 n_seed=7 max_transcript_bytes=255781
+R3K PROVE packed_words=131072: n_fin=1458 n_grind=457 n_seed=7 max_transcript_bytes=3347707
+R3K PROVE packed_words=131072: n_fin=1491 n_grind=457 n_seed=7 max_transcript_bytes=3347912
+test recovery::key_switch::validity::tests::rejects_a_noncanonical_ak ... ok
+test recovery::key_switch::validity::tests::rejects_a_noncanonical_nk ... ok
+test recovery::key_switch::validity::tests::rejects_a_noncanonical_rivk ... ok
+test recovery::key_switch::validity::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier ... R3K PROVE packed_words=131072: n_fin=1567 n_grind=457 n_seed=7 max_transcript_bytes=3347338
+R3K VERIFY ok=true packed_words=131072: n_fin=1565 n_grind=457 n_seed=0 max_transcript_bytes=3347338
+test recovery::key_switch::validity::tests::rejects_each_changed_public_value ... ok
+test recovery::key_switch::validity::tests::rejects_keys_that_do_not_open_the_commitment ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 325 filtered out; finished in 338.19s
+### recovery::orchard_recovery::tests::the_balance_is_the_total_of_the_inputs
+test recovery::orchard_recovery::tests::the_balance_is_the_total_of_the_inputs ... R3K PROVE packed_words=65536: n_fin=1427 n_grind=428 n_seed=7 max_transcript_bytes=1693888
+R3K VERIFY ok=true packed_words=65536: n_fin=1425 n_grind=428 n_seed=0 max_transcript_bytes=1693888
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 23.99s
+### recovery::sapling_recovery::tests::recovers_sapling_notes_under_a_spending_key
+test recovery::sapling_recovery::tests::recovers_sapling_notes_under_a_spending_key ... R3K PROVE packed_words=65536: n_fin=1445 n_grind=431 n_seed=7 max_transcript_bytes=1694708
+R3K VERIFY ok=true packed_words=65536: n_fin=1443 n_grind=431 n_seed=0 max_transcript_bytes=1694708
+R3K PROVE packed_words=65536: n_fin=1368 n_grind=431 n_seed=7 max_transcript_bytes=1694011
+R3K VERIFY ok=true packed_words=65536: n_fin=1366 n_grind=431 n_seed=0 max_transcript_bytes=1694011
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 40.38s
+### recovery::ironwood_join_split::tests::five_note_joinsplit_checks_every_input
+test recovery::ironwood_join_split::tests::five_note_joinsplit_checks_every_input ... R3K PROVE packed_words=131072: n_fin=1519 n_grind=456 n_seed=7 max_transcript_bytes=3347379
+R3K VERIFY ok=true packed_words=131072: n_fin=1517 n_grind=456 n_seed=0 max_transcript_bytes=3347379
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 112.64s
