@@ -1,6 +1,6 @@
 //! Structs for building transactions.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
 use ::sapling::{Note, PaymentAddress, builder::SaplingMetadata};
@@ -1063,7 +1063,7 @@ struct PqInputInfo {
 
 /// How the builder obtains authorization to spend a PQ coin.
 enum PqSpend {
-    Local(bonsai::SigningKey),
+    Local(Box<bonsai::SigningKey>),
     External([u8; bonsai::PUBLIC_KEY_BYTES]),
     Threshold(Threshold),
 }
@@ -1892,7 +1892,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ) -> Result<(), Error<FE>> {
         self.check_pq_prevout(&utxo)?;
         self.pq_builder
-            .add_input(PqSpend::Local(signing_key), utxo, coin)
+            .add_input(PqSpend::Local(Box::new(signing_key)), utxo, coin)
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, by public key

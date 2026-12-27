@@ -409,13 +409,20 @@ impl Layout {
         }
         let mut forms = forms.into_iter();
 
-        let mut definitions = BTreeMap::new();
+        // Which cells have a definition so far, and the definitions without
+        // the inverse of the cell's coefficient. Nothing here depends on the
+        // inverses, so they are found together afterwards: one inversion
+        // for all of them in place of one each.
+        let mut defined = alloc::vec![false; self.advice_len];
+        let mut found: Vec<(Cell, Vec<(Cell, Fp)>)> = Vec::new();
+        let mut coefficients = Vec::new();
         self.gates.retain(|_| {
             let Some(mut terms) = forms.next().unwrap() else {
                 return true;
             };
             // Keep every definition directly in terms of retained cells.
-            if (terms.iter()).any(|(cell, _)| definitions.contains_key(cell)) {
+            let is_defined = |cell: Cell| defined.get(cell as usize).copied().unwrap_or(false);
+            if (terms.iter()).any(|&(cell, _)| is_defined(cell)) {
                 return true;
             }
             let Some(cell) = terms
@@ -431,21 +438,27 @@ impl Layout {
                 return true;
             };
             let at = terms.iter().position(|&(other, _)| other == cell).unwrap();
-            let coefficient = -terms.remove(at).1;
-            let inverse = coefficient.invert().unwrap();
+            coefficients.push(-terms.remove(at).1);
             protected.extend(terms.iter().map(|&(cell, _)| cell));
-            let definition = terms
-                .into_iter()
-                .map(|(cell, weight)| (cell, weight * inverse))
-                .collect();
-            definitions.insert(cell, definition);
+            defined[cell as usize] = true;
+            found.push((cell, terms));
             false
         });
+        {
+            use ff::BatchInvert;
+            // A term of a form has a nonzero weight.
+            coefficients.iter_mut().batch_invert();
+        }
+        let definitions: BTreeMap<Cell, Vec<(Cell, Fp)>> = (found.into_iter())
+            .zip(coefficients)
+            .map(|((cell, terms), inverse)| {
+                let definition = (terms.into_iter())
+                    .map(|(cell, weight)| (cell, weight * inverse))
+                    .collect();
+                (cell, definition)
+            })
+            .collect();
         if !definitions.is_empty() {
-            let mut defined = alloc::vec![false; self.advice_len];
-            for &cell in definitions.keys() {
-                defined[cell as usize] = true;
-            }
             #[cfg(feature = "multicore")]
             {
                 use crate::multicore::prelude::*;
