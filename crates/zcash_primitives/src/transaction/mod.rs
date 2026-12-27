@@ -796,7 +796,8 @@ impl<A: Authorization> TransactionData<A> {
             .map_err(E::from)
     }
 
-    /// Computes this transaction's digest using the provided digest strategy.
+    /// Computes a digest of the current fields without validating mapped bundles.
+    /// Use the signing API to prepare signatures and freeze the transaction before sending it.
     ///
     /// Version 6 transactions include the Ironwood bundle digest as a separate
     /// Orchard-shaped digest with Ironwood personalization. Earlier transaction

@@ -21,15 +21,52 @@ use crate::transaction::{
 };
 
 #[test]
-fn retired_action_payloads_are_rejected() {
-    for vector in TEST_VECTORS {
+fn retired_actions_need_external_digests_and_fail_typed_decoding() {
+    use super::super::{BundleId, DigestError};
+    use alloc::string::ToString;
+
+    // Per-bundle digests from the ZIP 248 Python oracle, in historical vector order.
+    let digests = [
+        (
+            "a83cd073c6d7385dd7cd80c78b10b206404dd59beff0e6b30315e358253db8db",
+            "2571938316bf0d1ad6d482677c089e766e330d6d2e95b863b93e1e441c23f2d9",
+        ),
+        (
+            "590bf440ae51ea75b4fed524220c528dcfcbe2c30ea0b3e39e19dcef09514df8",
+            "4e5c3ee2cdf3cbcb22d7878eef44c22c5a532a709dbc17b30ab3133d9fcb1137",
+        ),
+        (
+            "ea61437294bd746e0649b1f83478a38fbfb798842f6b1add22c5b69446166fe4",
+            "19c3471e723d65a991332a85af97f09d421bcaf8c38d68dedc12a582388ea6cb",
+        ),
+    ];
+    let retired = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(2));
+    assert_eq!(TEST_VECTORS.len(), digests.len());
+    for (vector, (effect, auth)) in TEST_VECTORS.iter().zip(digests) {
         let bytes = hex::decode(vector.tx).unwrap();
         let envelope = Envelope::read(&bytes[..]).unwrap();
-        assert!(envelope.txid(|_| None).is_err());
-        assert!(envelope.auth_digest(|_| None).is_err());
-        for branch in [BranchId::Nu8, BranchId::Nu9] {
-            assert!(Transaction::read(&bytes[..], branch).is_err());
-        }
+        assert!(
+            matches!(envelope.txid(|_| None), Err(DigestError::MissingDigest(id)) if id == retired)
+        );
+        assert!(
+            matches!(envelope.auth_digest(|_| None), Err(DigestError::MissingDigest(id)) if id == retired)
+        );
+        let supplied = |digest: &str| {
+            let bytes: [u8; 32] = hex::decode(digest).unwrap().try_into().unwrap();
+            move |id| (id == retired).then_some(bytes)
+        };
+        assert_eq!(
+            hex::encode(envelope.txid(supplied(effect)).unwrap().as_ref()),
+            vector.txid
+        );
+        assert_eq!(
+            hex::encode(envelope.auth_digest(supplied(auth)).unwrap().as_bytes()),
+            vector.auth_digest
+        );
+        let error = Transaction::read(&bytes[..], BranchId::Nu9).unwrap_err();
+        assert_eq!(error.kind(), corez::io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "the v7 bundle is not registered");
+        assert!(Transaction::read(&bytes[..], BranchId::Nu8).is_err());
     }
 }
 

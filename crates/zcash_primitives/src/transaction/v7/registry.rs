@@ -2,8 +2,6 @@
 
 use core::fmt;
 
-use zcash_protocol::consensus::BranchId;
-
 /// A ZIP 248 `bundleType`: the protocol or value pool that a bundle operates on.
 ///
 /// Encoded as a `compactSize`, so every value fits in a `u32`.
@@ -125,11 +123,6 @@ impl BundleId {
             _ => None,
         }
     }
-
-    /// Returns whether the branch alone permits this bundle in a v7 transaction.
-    pub fn is_active_in(self, _branch: BranchId) -> bool {
-        self.registration().is_some()
-    }
 }
 
 impl fmt::Display for BundleId {
@@ -187,15 +180,8 @@ mod tests {
     }
 
     #[test]
-    fn retired_and_unknown_ironwood_variants_are_inactive() {
-        use zcash_protocol::consensus::BranchId;
-        for branch in [BranchId::Nu8, BranchId::Nu9] {
-            assert!(BundleId::IRONWOOD.is_active_in(branch));
-            for variant in [1, 2, 4] {
-                let id = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(variant));
-                assert_eq!(id.registration(), None);
-                assert!(!id.is_active_in(branch));
-            }
-        }
+    fn retired_ironwood_actions_are_unregistered() {
+        let retired = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(2));
+        assert_eq!(retired.registration(), None);
     }
 }
