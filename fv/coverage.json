@@ -1,7 +1,8 @@
 {
-  "level": "callable kernels on separate AVX2 and PCLMUL-only Hinoki executables and inlined leaf on diagnostic builds",
+  "level": "Prover row construction with an evaluated mask on separate AVX2 and PCLMUL-only Hinoki executables and an inlined leaf on diagnostic builds",
   "theorem": "Hinoki.mulByX_correct",
   "agreement": "Hinoki.Backends.agree",
+  "family": "Hinoki.Family.correct",
   "source": "crates/hinoki/src/binary_field.rs (F128::mul_by_x)",
   "caller": "crates/hinoki/src/pcs/ring_switch/trace_packing.rs (accumulate_shifted)",
   "scope": "The caller must reach this offset with the input limbs in RSI:RDI and a writable 16-byte slot at RSP+R8. The leaf theorem does not establish arrival at this offset, feature selection, or end-to-end behavior. The additional kernel guard applies to both release self-check layouts.",
@@ -9,8 +10,8 @@
   "length": 34,
   "code_sha256": "f98f85b898defd8d724579df60b8f6d031f04d6edf1fe981e54e33ab7640745a",
   "build": {
-    "commit": "d984de6b7686a6ec35dcfc4191d6fae38d6ad21b",
-    "cargo_lock_sha256": "963bbb415ad5fc26a648d5a179dc92669656be96bb9421372b19b9a47684fca5",
+    "commit": "ae0ab346be8a00bf8649d5fb209c0474bed6bb89",
+    "cargo_lock_sha256": "a7d6478af78b9786c47a313cf1aaee66290d2f982090207a164355980578f9c7",
     "target": "x86_64-unknown-linux-gnu",
     "format": "ELF64 little-endian Linux SysV PIE, unstripped",
     "rustc": "1.97.1 (8bab26f4f68e0e26f0bb7960be334d5b520ea452), LLVM 22.1.6",
@@ -22,26 +23,26 @@
   "artifacts": [
     {
       "file": "hinoki-self-check",
-      "commit": "d984de6b7686a6ec35dcfc4191d6fae38d6ad21b",
+      "commit": "ae0ab346be8a00bf8649d5fb209c0474bed6bb89",
       "command": "RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' cargo build --locked --release -p zakura-hinoki --features experimental-field --target x86_64-unknown-linux-gnu --bin hinoki-self-check",
       "target_dir": "target/x86_64-unknown-linux-gnu/release",
       "hinoki_features": ["default", "experimental-field", "multicore", "std"],
-      "sha256": "5dec61d764df3d4f24afe390af28dff3e737fc257335e1525f8c822051e8006f",
+      "sha256": "40679bc88f1356a54b5d3ccc1f32742404db85f6954f330f880d74810c789e82",
       "strip_comparison": {
         "tool": "GNU strip 2.47.20260726 --strip-all",
-        "sha256": "ce82a5e4ebe873d4dd9613b6dc76987ae6ab2751120b27e2b4df70329a4738ca",
+        "sha256": "4855c7c827c72f6172e7817e708ad96561a72b466314ec34843271ead0e4e57e",
         "scope": "Local stripped copy. Verify the actual distribution with --stripped."
       },
-      "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
+      "symbol": "_RNvNtNtNtCseEDAI6BdvWF_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
       "symbol_size": 372,
-      "symbol_va": "0x11ad50",
-      "leaf_file_offset": "0x119dc3",
+      "symbol_va": "0x2b3980",
+      "leaf_file_offset": "0x2b29f3",
       "release_file": "hinoki-self-check-avx2",
       "kernel_guard": {
         "backend": "avx2",
         "scope": "All weights and slices under LinkedBasis.Valid, with or without BMI1. Uses the certified read-only dual table. Caller obligations, stable mappings, loader resolution and libc behavior remain external.",
         "layout": "All 91 boundaries checked. The jump at +0x62 skips the 12 padding bytes at +0x64.",
-        "sha256": "acbccc1aa09a72b4d64700bc6336a3949496dd20af5297160564ab2fe7f1e682",
+        "sha256": "0ae1296d0f902d6866f18c568de1566f6a0ca8c81ca15933b926e32e868677b5",
         "theorem": "Hinoki.LinkedBasis.correct",
         "specification": "Spec.TracePacking.accumulate",
         "segment_proofs": {
@@ -66,8 +67,8 @@
         },
         "basis": {
           "lea_offset": 38,
-          "offset": "-0xd7440",
-          "symbol": "_RNvNtNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing5basis5BASIS",
+          "offset": "-0x26eca0",
+          "symbol": "_RNvNtNtNtNtCseEDAI6BdvWF_6hinoki3pcs11ring_switch13trace_packing5basis5BASIS",
           "size": 2064,
           "dual_sha256": "13ad3d4ed60a46710605fde840bafaeeeb6677d63e64d3e473a921f21ccc520c",
           "mask_sha256": "b2a7f0cf000cca5f0fdf0d97b7b7c1f4e7033e3c991222a3785bfe5d3269bb41",
@@ -76,69 +77,78 @@
         },
         "memcpy": {
           "call_offset": 30,
-          "slot_offset": "0x20dda8",
+          "slot_offset": "0x889c0",
           "import": "memcpy@GLIBC_2.14"
         },
         "caller": {
-          "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing6reduce",
-          "size": 3949,
-          "call_offset": 467,
-          "setup_offset": 451,
+          "symbol": "_RNvNtNtNtCseEDAI6BdvWF_6hinoki3pcs11ring_switch13trace_packing6reduce",
+          "size": 3900,
+          "call_offset": 433,
+          "setup_offset": 418,
           "prefix": {
-            "sha256": "6139c35c2cd01eafde14b3a54258c6a25cd035d7db71a2c8a3c254c607800078",
+            "sha256": "01f0d0717a77d13d21490ecdd4b31114a73e0cdaa855b3107ebed843653f9df1",
             "theorem": "Hinoki.ReducePrefix.layout",
-            "scope": "Check 99 instruction boundaries from reduce entry to setup. Only the separate dot call segment has an execution proof here."
+            "scope": "Check 95 instruction boundaries from reduce entry to the call setup. The mask dispatch and row construction have separate execution proofs."
           },
-          "setup_length": 21,
-          "setup_sha256": "ff8b527d9b21ba57e87aae88bdc910315105ddcefe963be04ee44e3f464eb2e8",
+          "setup_length": 20,
+          "setup_sha256": "47b0431b3d9e889369866813cac5630bfaeae295473cac32b7b1d265aecfc382",
           "theorem": "Hinoki.ReduceCall.correct",
-          "scope": "The four instructions ending in the direct call through the return to reduce. The earlier branch and buffer construction remain external.",
+          "scope": "The four instructions that set up and call accumulate_shifted through the return to reduce.",
           "dot": {
-            "symbol": "_RNvNtCsacZ0knw9WKM_6hinoki12binary_field3dot",
+            "symbol": "_RNvNtCseEDAI6BdvWF_6hinoki12binary_field3dot",
             "size": 207,
-            "sha256": "4ce302f76588799bf316355be55da807323622648a9f3792d18eac04eddeec95",
+            "sha256": "46addd0c00cc5834f79f4a25747764da6b977e83663daf5862b32492e12de3b3",
             "call_offsets": [
-              135,
-              1215,
-              2278
+              113,
+              1146,
+              2231
             ],
             "theorem": "Hinoki.Dot.layout",
             "mask_theorem": "Hinoki.MaskDispatch.avx2",
-            "scope": "From reduce + 0x81 to AVX2 helper entry after 21 instructions, with the 48-byte accumulator zeroed. The two later calls in reduce have target checks only. Loop execution and the returned value remain open.",
+            "scope": "From reduce + 0x6e to AVX2 helper entry after 20 instructions, with the 48-byte accumulator zeroed. The two later calls in reduce have target checks only. Loop execution and the returned value remain open.",
             "helpers": [
               {
-                "symbol": "_RNvNtCsacZ0knw9WKM_6hinoki16binary_field_x8613add_pairs_256",
+                "symbol": "_RNvNtCseEDAI6BdvWF_6hinoki16binary_field_x8613add_pairs_256",
                 "size": 483,
                 "sha256": "3bda848f3155a3d65a5b7e4ec1a99721bc8c94a06bddfd21d38d0a6e5f6fdd5d",
                 "call_offset": 68,
                 "theorem": "Hinoki.AddPairs256.layout"
               },
               {
-                "symbol": "_RNvNtCsacZ0knw9WKM_6hinoki16binary_field_x8613add_pairs_128",
+                "symbol": "_RNvNtCseEDAI6BdvWF_6hinoki16binary_field_x8613add_pairs_128",
                 "size": 368,
                 "sha256": "a653f2c34c5d772988eb19de4e86c441c81d5c274c9dbb6729d5f588100a2284",
                 "call_offset": 78,
                 "theorem": "Hinoki.AddPairs128.layout"
               }
             ]
+          },
+          "build_row": {
+            "source": "crates/hinoki/src/pcs/ring_switch/trace_packing.rs (build_prover_row inlined into reduce)",
+            "theorem": "Hinoki.BuildRow.correct",
+            "start_offset": 118,
+            "end_offset": 438,
+            "basis_lea_offset": 156,
+            "mask_input": "RDX:RAX",
+            "scope": "From the mask call return to the accumulate_shifted return, with offsets relative to reduce and the end excluded. The evaluated mask is an input. The dot product value and earlier branches remain outside this proof."
           }
         }
       }
     },
     {
       "file": "hinoki-self-check",
-      "commit": "d984de6b7686a6ec35dcfc4191d6fae38d6ad21b",
+      "commit": "ae0ab346be8a00bf8649d5fb209c0474bed6bb89",
       "command": "CARGO_TARGET_DIR=target/fv-pclmul RUSTFLAGS='-C target-feature=+pclmulqdq' cargo build --locked --release -p zakura-hinoki --features experimental-field --target x86_64-unknown-linux-gnu --bin hinoki-self-check",
       "target_dir": "target/fv-pclmul/x86_64-unknown-linux-gnu/release",
       "hinoki_features": ["default", "experimental-field", "multicore", "std"],
-      "sha256": "15abec4e535d4a8b7f2abb90a3db04c472d5bb82abe639fd7fb3baf759f9a430",
-      "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
+      "sha256": "8e453a6ae7ec4bcee15ce8554f942cd7406d3dafa38eae2bdb1c7b81814ce035",
+      "symbol": "_RNvNtNtNtCseEDAI6BdvWF_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
       "symbol_size": 388,
-      "symbol_va": "0x108b10",
-      "leaf_file_offset": "0x107b83",
+      "symbol_va": "0x14bc90",
+      "leaf_file_offset": "0x14ad03",
       "strip_comparison": {
         "tool": "GNU strip 2.47.20260726 --strip-all",
-        "sha256": "f77701ffea27b4c5feb467906f3d258b8f425622906accb2d15ccc12760afa60",
+        "sha256": "00edc80ce0fb587556e279c7fad2c41375b6754e362befd53e8ec5f4f553cfca",
         "scope": "Local stripped copy. Verify the actual distribution with --stripped."
       },
       "release_file": "hinoki-self-check-pclmul",
@@ -146,7 +156,7 @@
         "backend": "pclmul",
         "scope": "All weights and slices under LinkedBasis.Valid, with or without BMI1. Uses the certified read-only dual table. Caller obligations, stable mappings, loader resolution and libc behavior remain external.",
         "layout": "All 94 boundaries checked, including skipped padding at +0x39 and +0x62. The 14-byte NOP at +0x122 executes on the product path.",
-        "sha256": "7ae93ce09f2c66cb09970f33e780724f11cd2c3928c72f3cf14259079617164a",
+        "sha256": "1ba1375e348f9e28db3db0ab7d4459df4aeb50334b6777c2b85c804771819418",
         "theorem": "Hinoki.Pcl.LinkedBasis.correct",
         "specification": "Spec.TracePacking.accumulate",
         "segment_proofs": {
@@ -160,8 +170,8 @@
         },
         "basis": {
           "lea_offset": 38,
-          "offset": "-0xc5270",
-          "symbol": "_RNvNtNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing5basis5BASIS",
+          "offset": "-0x106dd0",
+          "symbol": "_RNvNtNtNtNtCseEDAI6BdvWF_6hinoki3pcs11ring_switch13trace_packing5basis5BASIS",
           "size": 2064,
           "dual_sha256": "13ad3d4ed60a46710605fde840bafaeeeb6677d63e64d3e473a921f21ccc520c",
           "mask_sha256": "b2a7f0cf000cca5f0fdf0d97b7b7c1f4e7033e3c991222a3785bfe5d3269bb41",
@@ -170,36 +180,45 @@
         },
         "memcpy": {
           "call_offset": 30,
-          "slot_offset": "0x21c668",
+          "slot_offset": "0x1edbf0",
           "import": "memcpy@GLIBC_2.14"
         },
         "caller": {
-          "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing6reduce",
-          "size": 3761,
-          "call_offset": 485,
-          "setup_offset": 469,
+          "symbol": "_RNvNtNtNtCseEDAI6BdvWF_6hinoki3pcs11ring_switch13trace_packing6reduce",
+          "size": 3717,
+          "call_offset": 452,
+          "setup_offset": 437,
           "prefix": {
-            "sha256": "ade0868c1566eb2395c3739a6c9b45898a040b56623002fd84abf715ec6b551e",
+            "sha256": "457ec71772bfcb31757b08e7169dae94c172994ad110f79fe4d88878cdc5ca3a",
             "theorem": "Hinoki.Pcl.ReducePrefix.layout",
-            "scope": "Check 104 instruction boundaries from reduce entry to setup. Only the separate dot call segment has an execution proof here."
+            "scope": "Check 100 instruction boundaries from reduce entry to the call setup. The mask dispatch and row construction have separate execution proofs."
           },
-          "setup_length": 21,
-          "setup_sha256": "07ebf59fe4346d79badf2327b548ebff7f016fccd373f9aa574ab8eb1caf5229",
+          "setup_length": 20,
+          "setup_sha256": "3c4ea4e4f1526e816e67e8f7f291eae5c2437328b4cb4085c09c2acdc139bff4",
           "theorem": "Hinoki.Pcl.ReduceCall.correct",
-          "scope": "The four instructions ending in the direct call through the return to reduce. The earlier branch and buffer construction remain external.",
+          "scope": "The four instructions that set up and call accumulate_shifted through the return to reduce.",
           "dot": {
-            "symbol": "_RNvNtCsacZ0knw9WKM_6hinoki12binary_field3dot",
+            "symbol": "_RNvNtCseEDAI6BdvWF_6hinoki12binary_field3dot",
             "size": 495,
-            "sha256": "f0fd038d3123826a38de45a1b358205c52d7d29e1ff7adad01fd63a7937365f5",
+            "sha256": "e7bcb6f636b8a83b0b2b41ff097ce968fa3a969f4f58b0452e2e933decf8c2a3",
             "call_offsets": [
-              135,
-              1221,
-              2433
+              113,
+              1160,
+              2413
             ],
             "theorem": "Hinoki.Pcl.Dot.layout",
             "mask_theorem": "Hinoki.MaskDispatch.pclmul",
-            "scope": "From reduce + 0x81 to dot + 0x1d or + 0x3c after 10 instructions, depending on length. The two later calls in reduce have target checks only. Loop execution and the returned value remain open.",
+            "scope": "From reduce + 0x6e to dot + 0x1d or + 0x3c after 9 instructions, depending on length. The two later calls in reduce have target checks only. Loop execution and the returned value remain open.",
             "helpers": []
+          },
+          "build_row": {
+            "source": "crates/hinoki/src/pcs/ring_switch/trace_packing.rs (build_prover_row inlined into reduce)",
+            "theorem": "Hinoki.Pcl.BuildRow.correct",
+            "start_offset": 118,
+            "end_offset": 457,
+            "basis_lea_offset": 156,
+            "mask_input": "RDX:RAX",
+            "scope": "From the mask call return to the accumulate_shifted return, with offsets relative to reduce and the end excluded. The evaluated mask is an input. The dot product value and earlier branches remain outside this proof."
           }
         }
       }

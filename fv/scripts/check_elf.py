@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Bind Lean statements to an unstripped Hinoki ELF.
 
-Each release self-check also pins the enclosing routine and selected link targets.
-Those checks detect stale inputs to the proof. They do not establish the
-semantics of the whole routine, its caller, the loader or libc.
+Both release builds bind the inlined prover row from the mask return
+through the call to accumulate_shifted. The evaluated mask is an input.
+The dot product, outer protocol, loader and libc remain separate obligations.
 """
 
 import argparse
@@ -40,6 +40,7 @@ class KernelBinding(NamedTuple):
     caller: bytes
     caller_offset: int
     prefix: bytes
+    row_start: int
     dot: bytes
     dot_offset: int
     helpers: list[tuple[str, bytes, int]]
@@ -52,6 +53,7 @@ def prove_match(leaf, manifest, kernel):
     images = [("Hinoki", leaf)]
     if kernel:
         require(manifest["agreement"] == "Hinoki.Backends.agree", "unexpected agreement theorem")
+        require(manifest["family"] == "Hinoki.Family.correct", "unexpected row family theorem")
         ns, _ = BACKENDS[kernel.backend]
         images.extend([(f"{ns}.Kernel", kernel.code), (f"{ns}.Caller", kernel.caller),
                        (f"{ns}.ReducePrefix", kernel.prefix), (f"{ns}.Dot", kernel.dot)])
@@ -59,7 +61,7 @@ def prove_match(leaf, manifest, kernel):
             source += "#check Hinoki.DotHelperCall.correct\n"
         for name, data, distance in kernel.helpers:
             images.append((name, data))
-            source += f"example (dot : Isa.W) : {name}.entry dot = dot - {distance} := rfl\n"
+            source += f"example (dot : Isa.W) : {name}.entry dot = dot + {distance} := rfl\n"
             source += f"#check {name}.layout\n"
     for image, code in images:
         literals = ", ".join(map(str, code))
@@ -81,6 +83,14 @@ example (reduce : Isa.W) :
 #check {ns}.Dot.layout
 #check {ns}.ReducePrefix.layout
 #check {ns}.ReducePrefix.adjacent
+example (base : Isa.W) :
+    {ns}.BuildRow.entry base = {ns}.ReducePrefix.entry base + {kernel.row_start} := rfl
+example (base : Isa.W) :
+    {ns}.BuildRow.continuation base =
+      {ns}.ReducePrefix.entry base + {len(kernel.prefix) + len(kernel.caller)} := rfl
+example (s : Isa.Core.State) : {ns}.InitSetup.mask s = s.reg 2 ++ s.reg 0 := rfl
+#check {ns}.BuildRow.correct
+#check Hinoki.Family.correct
 example (base : Isa.W) : {ns}.Caller.site base = base + {kernel.caller_offset} := rfl
 example : Machine.Indirect.displacement ({ns}.Kernel.image.bytes.drop {kernel.call_offset}) =
     some ((BitVec.ofNat 32 {kernel.disp32}).signExtend 64) := by decide +kernel
@@ -221,7 +231,7 @@ def guard_dot(elf, spec, ns, source, base, instructions, fixtures):
     require(spec["theorem"] == f"{ns}.Dot.layout", "unexpected dot layout theorem")
     target, pos, body = elf.region(spec, visibility="HIDDEN")
     sites = spec["call_offsets"]
-    require(len(sites) == 3 and sites[0] == 0x87 and sites == sorted(set(sites)),
+    require(len(sites) == 3 and sites[0] == 0x71 and sites == sorted(set(sites)),
             "unexpected dot call sites")
     for site in sites:
         require(not elf.overlapping(source + site, 5) and
@@ -239,9 +249,9 @@ def guard_dot(elf, spec, ns, source, base, instructions, fixtures):
         site = helper["call_offset"]
         require(relative(body, target, site, b"\xe8") == address, "dot helper target differs")
         name = expected[site]
-        require(helper["theorem"] == f"{name}.layout" and address < target,
+        require(helper["theorem"] == f"{name}.layout" and address > target,
                 "unexpected helper proof or placement")
-        bindings.append((name, data, target - address))
+        bindings.append((name, data, address - target))
         require(not elf.overlapping(address, len(data)), "relocation overlaps dot helper")
         require(hashlib.sha256(data).hexdigest() == helper["sha256"], "dot helper bytes differ")
         if fixtures is not None:
@@ -266,7 +276,8 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
     basis = spec["basis"]
     require(basis["image"] == "Hinoki.Basis.image" and
             basis["coordinates"] == f"{ns}.LinkedBasis.coordinates", "unexpected basis proof")
-    ptr, pos, table = elf.region(basis, "OBJECT", visibility="HIDDEN")
+    visibility = "DEFAULT" if backend == "avx2" else "HIDDEN"
+    ptr, pos, table = elf.region(basis, "OBJECT", visibility=visibility)
     lea = basis["lea_offset"]
     require(relative(code, va, lea, b"\x48\x8d\x0d") == ptr, "BASIS address differs")
     require(ptr - va == int(basis["offset"], 16) < 0, "BASIS symbol offset differs")
@@ -291,17 +302,29 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
             "memcpy is not an undefined function import")
 
     caller = spec["caller"]
-    source, base, instructions = elf.region(caller, visibility="HIDDEN")
+    source, base, instructions = elf.region(caller)
     site = caller["call_offset"]
     require(not elf.overlapping(source + site, 5)
             and relative(instructions, source, site, b"\xe8") == va, "reduce call target differs")
     start, size = caller["setup_offset"], caller["setup_length"]
-    require(caller["theorem"] == f"{ns}.ReduceCall.correct" and size == 21
-            and 0 <= start and start + size == site + 5 and source + start > va,
+    require(caller["theorem"] == f"{ns}.ReduceCall.correct" and size == 20
+            and start == (418 if backend == "avx2" else 437)
+            and start + size == site + 5 and source + start > va,
             "invalid caller proof range")
     require(caller["dot"]["mask_theorem"] == f"Hinoki.MaskDispatch.{backend}",
             "unexpected mask call theorem")
     dot, dot_offset, helpers = guard_dot(elf, caller["dot"], ns, source, base, instructions, fixtures)
+    # The row starts where the mask call returns. The RIP-relative LEA
+    # before the 128 iterations must select the kernel's immutable table.
+    row = caller["build_row"]
+    row_start = caller["dot"]["call_offsets"][0] + 5
+    require(row["theorem"] == f"{ns}.BuildRow.correct" and row["mask_input"] == "RDX:RAX",
+            "unexpected row proof or mask input")
+    require(row["start_offset"] == row_start and row["end_offset"] == site + 5,
+            "invalid row proof range")
+    row_lea = row["basis_lea_offset"]
+    require(row_lea == 0x9c and relative(instructions, source, row_lea, b"\x48\x8d\x15") == ptr,
+            "row BASIS address differs")
     prefix = instructions[:start]
     require(source > va and caller["prefix"]["theorem"] == f"{ns}.ReducePrefix.layout",
             "unexpected reduce prefix")
@@ -324,12 +347,16 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
             (pos + 2047, "BASIS dual differs"),
             (pos + 2048, "BASIS mask differs"),
             (elf.data.index(record) + 16, "memcpy GOT binding differs"),
+            (base + row_lea + 3, "row BASIS address differs"),
+            # Change the lane immediate in the row loop's first seed square.
+            (base + (0xbb if backend == "avx2" else 0xbf), "reduce prefix differs"),
             (base + start - 1, "reduce prefix differs"),
             (base + start + 4, "caller setup differs"),
             (base + site + 1, "reduce call target differs"),
         ])
     return KernelBinding(backend, code, call, int.from_bytes(code[call + 2:call + 6], "little"), got - va,
-                         ptr - va, table, setup, source + start - va, prefix, dot, dot_offset, helpers)
+                         ptr - va, table, setup, source + start - va, prefix, row_start,
+                         dot, dot_offset, helpers)
 
 
 def check(path, manifest, require_kernel=False, fixtures=None, backend=None):
@@ -457,6 +484,9 @@ def main():
             print("Dot product loops and the returned field value still need machine proofs.")
             print(f"Matched {len(kernel.caller)} bytes in reduce to {ns}.Caller.image.bytes "
                   f"at kernel + {kernel.caller_offset:#x} for {ns}.ReduceCall.correct.")
+            row_end = len(kernel.prefix) + len(kernel.caller)
+            print(f"Bound {ns}.BuildRow.correct in Hinoki.Family.correct to reduce "
+                  f"[+{kernel.row_start:#x}, +{row_end:#x}) with the evaluated mask in RDX:RAX.")
             print("Assumes a valid entry, stable mappings, loader resolution and Hinoki.Libc.Post.")
         else:
             print("Leaf only. The surrounding kernel and linkage were not checked.")

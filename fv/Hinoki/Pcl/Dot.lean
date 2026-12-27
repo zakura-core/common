@@ -103,13 +103,13 @@ def code : List Byte := [
   0x66, 0x48, 0x0f, 0x7e, 0xc2,              -- +1bf  movq   rdx,xmm0
   0x48, 0x83, 0xc4, 0x18,                    -- +1c4  add    rsp,0x18
   0xc3,                                      -- +1c8  ret
-  0x48, 0x8d, 0x0d, 0xb3, 0x0a, 0xf4, 0xff,  -- +1c9  lea    rcx,[rip+0xfffffffffff40ab3]
-  0x4c, 0x8d, 0x0d, 0x51, 0xa2, 0x21, 0x00,  -- +1d0  lea    r9,[rip+0x21a251]
+  0x48, 0x8d, 0x0d, 0x63, 0x75, 0xf0, 0xff,  -- +1c9  lea    rcx,[rip+0xfffffffffff07563]
+  0x4c, 0x8d, 0x0d, 0x69, 0x60, 0x1f, 0x00,  -- +1d0  lea    r9,[rip+0x1f6069]
   0x48, 0x8d, 0x74, 0x24, 0x08,              -- +1d7  lea    rsi,[rsp+0x8]
   0x48, 0x8d, 0x54, 0x24, 0x10,              -- +1dc  lea    rdx,[rsp+0x10]
   0x41, 0xb8, 0x3d, 0x00, 0x00, 0x00,        -- +1e1  mov    r8d,0x3d
   0x31, 0xff,                                -- +1e7  xor    edi,edi
-  0xff, 0x15, 0x69, 0x46, 0x22, 0x00]        -- +1e9  call assert_failed (indirect)
+  0xff, 0x15, 0x61, 0xe0, 0x1f, 0x00]        -- +1e9  call assert_failed (indirect)
 
 def image : Image := ⟨false, code, [
   0, 4, 9, 14, 17, 23, 27, 29, 33, 35,
@@ -125,12 +125,12 @@ def image : Image := ⟨false, code, [
   476, 481, 487, 489], []⟩
 
 /-- Entry relative to the beginning of reduce. -/
-def entry (reduce : W) := reduce + 0xffffffffffff7d00
+def entry (reduce : W) := reduce + 0xfffffffffffef890
 
 def checkLayout : Bool :=
   (image.labels.zip (image.labels.tail ++ [code.length])).all fun (a,b) =>
     if a == 0x1e9 then b == code.length &&
-      Machine.Indirect.displacement (code.drop a) == some 0x224669
+      Machine.Indirect.displacement (code.drop a) == some 0x1fe061
     else match Machine.decode image a with
       | some (_, n) => a + n == b
       | none => false

@@ -23,3 +23,9 @@
 /SelectBit.lean
 /Slices.lean
 /Visit.lean
+/InitNext.lean
+/InitSetup.lean
+/RowEntry.lean
+/InitLoop.lean
+/RowExample.lean
+/BuildRow.lean

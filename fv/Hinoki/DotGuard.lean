@@ -1,6 +1,6 @@
 import Hinoki.DotCall
 
-/-! At the first dot call, both lengths come from RSI. Follow the
+/-! At the first dot call, both lengths come from RCX. Follow the
 two spill stores, CMP and JNE in the linked code. No assumption about
 the panic handler is needed when the lengths agree. -/
 namespace Hinoki.DotGuard
@@ -168,21 +168,21 @@ theorem pclmul : Entry false Pcl.Dot.image 24 := by
 structure Valid (caller callee : Image) (entry : W → W) (bytes : Nat) (b : W) (s : State) : Prop where
   callerCode : caller.In b s.mem
   calleeCode : callee.In (entry b) s.mem
-  pc : s.rip = b+0x81
+  pc : s.rip = b+0x6e
   fits : (entry b).toNat + callee.bytes.length ≤ 2^64
   stack : bytes+8 ≤ (s.reg 4).toNat
   apart : Apart (entry b) callee.bytes.length (s.reg 4 - 8 - BitVec.ofNat 64 bytes) (bytes+8)
 
-/-- From the moves in reduce through the unequal-length branch in dot.
+/-- From the length move in reduce through the unequal-length branch in dot.
 The store of the return address and both spills lie in the reserved stack
 interval. The code of dot is required only in the original memory. -/
 def FromMask (wide : Bool) (caller callee : Image) (entry : W → W) (bytes : Nat) : Prop :=
   ∀ (bmi1 : Bool) (b : W) (s : State) (u : Choices), Valid caller callee entry bytes b s →
     let sp := s.reg 4 - 8 - BitVec.ofNat 64 bytes
-    ∃ c t, Scan.run bmi1 (3 + if wide then 7 else 5) u s =
+    ∃ c t, Scan.run bmi1 (2 + if wide then 7 else 5) u s =
       some (t, DotCall.events b (s.reg 4) ++ startEvents wide (entry b) sp) ∧
       DotCall.Post b (entry b) s c ∧ Post wide (entry b) sp c t ∧
-      t.mem.word (s.reg 4-8) 8 0 = b+0x8c
+      t.mem.word (s.reg 4-8) 8 0 = b+0x76
 
 private theorem mappedAfterCall {caller callee : Image} {entry : W → W} {bytes : Nat}
     {b : W} {s c : State} (sz : 24 ≤ bytes) (h : Valid caller callee entry bytes b s)
@@ -235,7 +235,7 @@ private theorem compose {wide : Bool} {caller callee : Image} {entry : W → W} 
   change sp.toNat + bytes + 8 ≤ 2^64 at bound
   have room : Room callee (entry b) (c.reg 4 - BitVec.ofNat 64 bytes) := by
     rw [cp.sp]; exact safe
-  obtain ⟨t, last, tp⟩ := start bmi1 (entry b) c (fun j => u (j+3)) mem cp.pc room cp.equal
+  obtain ⟨t, last, tp⟩ := start bmi1 (entry b) c (fun j => u (j+2)) mem cp.pc room cp.equal
   rw [cp.sp] at last tp
   refine ⟨c, t, Scan.append first last, cp, tp, ?_⟩
   rw [tp.memory]
@@ -256,10 +256,10 @@ theorem mask_pclmul : FromMask false Pcl.ReducePrefix.image Pcl.Dot.image Pcl.Do
   compose (by decide) DotCall.pclmul pclmul
 
 /-- The code and stack assumptions can hold simultaneously with any
-length in RSI. The segment does not yet dereference either slice. -/
+length in RCX. The segment does not yet dereference either slice. -/
 def Possible (caller callee : Image) (entry : W → W) (bytes : Nat) : Prop :=
   ∀ n : W, ∃ s, Valid caller callee entry bytes 0x100000 s ∧
-    s.reg 4 = 0x80000 ∧ s.reg 6 = n ∧ s.reg 7 = 0x20000 ∧ s.reg 5 = 0x40000
+    s.reg 4 = 0x80000 ∧ s.reg 1 = n ∧ s.reg 7 = 0x20000 ∧ s.reg 2 = 0x40000
 
 private theorem possible {caller callee : Image} {entry : W → W} {bytes : Nat}
     (first : 0x100000 + caller.bytes.length ≤ 2^64)
@@ -269,12 +269,12 @@ private theorem possible {caller callee : Image} {entry : W → W} {bytes : Nat}
     (away : Apart (entry 0x100000) callee.bytes.length
       (0x80000 - 8 - BitVec.ofNat 64 bytes) (bytes+8)) : Possible caller callee entry bytes := by
   intro n
-  let reg : Loc → W := fun r => if r = 4 then 0x80000 else if r = 6 then n
+  let reg : Loc → W := fun r => if r = 4 then 0x80000 else if r = 1 then n
     else if r = 7 then 0x20000 else 0x40000
   let m : Mem := fun p => if 0x100000 ≤ p.toNat ∧ p.toNat < 0x100000 + caller.bytes.length then
     caller.bytes[(p-0x100000).toNat]?.getD 0 else
     callee.bytes[(p-entry 0x100000).toNat]?.getD 0
-  refine ⟨⟨reg, m, 0x100000+0x81⟩, ⟨?_, ?_, rfl, second, room, away⟩, rfl, rfl, rfl, rfl⟩
+  refine ⟨⟨reg, m, 0x100000+0x6e⟩, ⟨?_, ?_, rfl, second, room, away⟩, rfl, rfl, rfl, rfl⟩
   · intro k b h
     have hk := (List.getElem?_eq_some_iff.mp h).1
     change m _ = _

@@ -95,7 +95,7 @@ def image : Image := ⟨false, code, [
   335, 339, 343, 347, 352, 357, 362, 367], []⟩
 
 /-- Helper entry relative to the callable dot product. -/
-def entry (dot : W) := dot - 0x110ea0
+def entry (dot : W) := dot + 0x37e10
 
 def checkLayout : Bool :=
   (image.labels.zip (image.labels.tail ++ [code.length])).all fun (a,b) =>

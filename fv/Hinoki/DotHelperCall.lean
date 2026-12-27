@@ -32,14 +32,14 @@ private def Site (a : Nat) (target : W → W) : Prop :=
     ∀ b, b + BitVec.ofNat 64 (a+8) + d = target b
 
 private theorem short : Site 0x4b AddPairs128.entry := by
-  refine ⟨0xffffffffffeef10d, by decide +kernel, by decide +kernel, ?_⟩
+  refine ⟨0x37dbd, by decide +kernel, by decide +kernel, ?_⟩
   intro b
-  rw [BitVec.add_assoc, AddPairs128.entry, BitVec.sub_eq_add_neg]; rfl
+  rw [BitVec.add_assoc, AddPairs128.entry]; rfl
 
 private theorem wide : Site 0x41 AddPairs256.entry := by
-  refine ⟨0xffffffffffeef287, by decide +kernel, by decide +kernel, ?_⟩
+  refine ⟨0x37f37, by decide +kernel, by decide +kernel, ?_⟩
   intro b
-  rw [BitVec.add_assoc, AddPairs256.entry, BitVec.sub_eq_add_neg]; rfl
+  rw [BitVec.add_assoc, AddPairs256.entry]; rfl
 
 def events (b sp : W) (a : Nat) :=
   [quiet (b + BitVec.ofNat 64 a), Prologue.store (b + BitVec.ofNat 64 (a+3)) (sp-8)]

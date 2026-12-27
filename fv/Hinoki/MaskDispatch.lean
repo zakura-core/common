@@ -1,6 +1,6 @@
 import Hinoki.DotSetup
 
-/-! Continuous runs from reduce + 0x81 to the selected helper or
+/-! Continuous runs from reduce + 0x6e to the selected helper or
 to the first instruction of the selected PCLMUL-only path. -/
 namespace Hinoki.MaskDispatch
 open Isa Isa.Core Machine
@@ -11,18 +11,18 @@ def wideEvents (b : W) (s : State) :=
   let d := Dot.entry b
   let p := frame s
   DotCall.events b (s.reg 4) ++ DotGuard.startEvents true d p ++ DotSetup.events d p ++
-    (DotDispatch.events d 0x3b ++ DotHelperCall.events d p (DotHelperCall.site (s.reg 6)))
+    (DotDispatch.events d 0x3b ++ DotHelperCall.events d p (DotHelperCall.site (s.reg 1)))
 
 structure Helper (b : W) (s t : State) : Prop where
-  pc : t.rip = DotHelperCall.helper (s.reg 6) (Dot.entry b)
+  pc : t.rip = DotHelperCall.helper (s.reg 1) (Dot.entry b)
   sp : t.reg 4 = frame s - 8
   output : t.reg 7 = frame s + 16
   left : t.reg 6 = s.reg 7
-  right : t.reg 1 = s.reg 5
-  length : t.reg 2 = s.reg 6
+  right : t.reg 1 = s.reg 2
+  length : t.reg 2 = s.reg 1
   equal : t.reg 8 = t.reg 2
   ret : t.mem.word (frame s - 8) 8 0 =
-    Dot.entry b + BitVec.ofNat 64 (DotHelperCall.site (s.reg 6)+8)
+    Dot.entry b + BitVec.ofNat 64 (DotHelperCall.site (s.reg 1)+8)
   zero : ∀ i : Nat, i < 48 → t.mem (t.reg 7 + BitVec.ofNat 64 i) = 0
   kept : ∀ r : Loc, r ∈ calleeSaved → t.reg r = s.reg r
   memory : ∀ p, ¬ Within p (frame s - 8) 88 → t.mem p = s.mem p
@@ -30,7 +30,7 @@ structure Helper (b : W) (s t : State) : Prop where
 theorem avx2 (bmi1 : Bool) (b : W) (s : State) (u : Choices)
     (h : DotGuard.Valid ReducePrefix.image Dot.image Dot.entry 72 b s)
     (room : 88 ≤ (s.reg 4).toNat) :
-    ∃ t, Scan.run bmi1 21 u s = some (t,wideEvents b s) ∧ Helper b s t := by
+    ∃ t, Scan.run bmi1 20 u s = some (t,wideEvents b s) ∧ Helper b s t := by
   obtain ⟨c,v,first,cp,vp,_⟩ := DotGuard.mask_avx2 bmi1 b s u h
   have hm := DotGuard.preserves (by decide) h cp vp
   have pos : (frame s).toNat + 80 = (s.reg 4).toNat := by
@@ -43,11 +43,11 @@ theorem avx2 (bmi1 : Bool) (b : W) (s : State) (u : Choices)
     unfold Apart at sep
     exact ⟨h.fits, by omega, by unfold Apart; omega⟩
   have sp : v.reg 4 = frame s := vp.stack
-  obtain ⟨w,setup,wp⟩ := DotSetup.correct bmi1 (Dot.entry b) v (fun j => u (j+10))
+  obtain ⟨w,setup,wp⟩ := DotSetup.correct bmi1 (Dot.entry b) v (fun j => u (j+9))
     hm vp.pc (by rw [sp]; exact safe)
   have stack := wp.sp.trans sp
-  have length : w.reg 2 = s.reg 6 := wp.count.trans ((vp.arg rfl).trans cp.count)
-  obtain ⟨t,call,tp⟩ := DotHelperCall.correct bmi1 (Dot.entry b) w (fun j => u (j+17))
+  have length : w.reg 2 = s.reg 1 := wp.count.trans ((vp.arg rfl).trans cp.count)
+  obtain ⟨t,call,tp⟩ := DotHelperCall.correct bmi1 (Dot.entry b) w (fun j => u (j+16))
     wp.code wp.pc (by rw [stack]; omega)
   rw [sp] at setup
   rw [stack, length] at call
@@ -78,12 +78,12 @@ theorem avx2 (bmi1 : Bool) (b : W) (s : State) (u : Choices)
     all_goals rw [BitVec.toNat_add, BitVec.toNat_add, BitVec.toNat_ofNat,
       show (16 : W).toNat = 16 by rfl]; omega
   · intro r hr
-    have ok : r < 32 ∧ r ≠ 1 ∧ r ≠ 2 ∧ r ≠ 4 ∧ r ∉ [4,Loc.cf,Loc.of,Loc.zf,Loc.sf] ∧
+    have ok : r < 32 ∧ r ≠ 6 ∧ r ≠ 4 ∧ r ∉ [4,Loc.cf,Loc.of,Loc.zf,Loc.sf] ∧
         r ∉ [0,2,4,Loc.cf,Loc.of,Loc.zf,Loc.sf] := by
       simp only [calleeSaved, List.mem_cons, List.not_mem_nil, or_false] at hr
       rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-    obtain ⟨small,h1,h2,h4,out,kept⟩ := ok
-    rw [tp.kept r small out, wp.kept r hr, vp.kept r kept, cp.kept r h1 h2 h4]
+    obtain ⟨small,h6,h4,out,kept⟩ := ok
+    rw [tp.kept r small out, wp.kept r hr, vp.kept r kept, cp.kept r h6 h4]
   · intro p out
     unfold Within at out
     have back : (s.reg 4-8).toNat+8 = (s.reg 4).toNat := by
@@ -103,17 +103,17 @@ def narrowEvents (b sp : W) :=
 
 theorem pclmul (bmi1 : Bool) (b : W) (s : State) (u : Choices)
     (h : DotGuard.Valid Pcl.ReducePrefix.image Pcl.Dot.image Pcl.Dot.entry 24 b s) :
-    ∃ t, Scan.run bmi1 10 u s = some (t,narrowEvents b (s.reg 4)) ∧
-      t.rip = Pcl.Dot.entry b + BitVec.ofNat 64 (if (s.reg 6).toNat < 2 then 0x1d else 0x3c) ∧
-      t.reg 4 = s.reg 4-8-24 ∧ t.reg 7 = s.reg 7 ∧ t.reg 2 = s.reg 5 ∧ t.reg 6 = s.reg 6 ∧
-      t.mem.word (s.reg 4-8) 8 0 = b+0x8c ∧
+    ∃ t, Scan.run bmi1 9 u s = some (t,narrowEvents b (s.reg 4)) ∧
+      t.rip = Pcl.Dot.entry b + BitVec.ofNat 64 (if (s.reg 1).toNat < 2 then 0x1d else 0x3c) ∧
+      t.reg 4 = s.reg 4-8-24 ∧ t.reg 7 = s.reg 7 ∧ t.reg 2 = s.reg 2 ∧ t.reg 6 = s.reg 1 ∧
+      t.mem.word (s.reg 4-8) 8 0 = b+0x76 ∧
       Pcl.Dot.image.In (Pcl.Dot.entry b) t.mem ∧
       (∀ p, ¬ Within p (s.reg 4 - 32) 32 → t.mem p = s.mem p) ∧
       ∀ r : Loc, r ∈ calleeSaved → t.reg r = s.reg r := by
   obtain ⟨c,v,first,cp,vp,ret⟩ := DotGuard.mask_pclmul bmi1 b s u h
   have hm := DotGuard.preserves (by decide) h cp vp
   obtain ⟨t,branch,pc,mem,keep⟩ := DotDispatch.pclmul bmi1 (Pcl.Dot.entry b) v
-    (fun j => u (j+8)) hm vp.pc
+    (fun j => u (j+7)) hm vp.pc
   have count := vp.count.trans cp.count
   refine ⟨t, Scan.append first branch, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [pc, count]
@@ -138,6 +138,6 @@ theorem pclmul (bmi1 : Bool) (b : W) (s : State) (u : Choices)
   · intro r hr
     simp only [calleeSaved, List.mem_cons, List.not_mem_nil, or_false] at hr
     rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-      rw [keep _ (by decide), vp.kept _ (by decide), cp.kept _ (by decide) (by decide) (by decide)]
+      rw [keep _ (by decide), vp.kept _ (by decide), cp.kept _ (by decide) (by decide)]
 
 end Hinoki.MaskDispatch

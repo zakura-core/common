@@ -13,7 +13,7 @@ private def lanes : List (Loc × E) :=
 private theorem reset : decode Kernel.image 0x24 = some (regs
     ((0, clear.ext 0 32) :: X86.logicFlags 32 clear), 2) := by decide +kernel
 private theorem lea : decode Kernel.image 0x26 =
-    some (regs [(1, .add .next (.c 0xfffffffffff3ad63))], 7) := by decide +kernel
+    some (regs [(1, .add .next (.c 0xffffffffffef9203))], 7) := by decide +kernel
 private theorem mov : decode Kernel.image 0x2d =
     some (regs [(2, (E.c 0x87).ext 0 32)], 5) := by decide +kernel
 private theorem movq : decode Kernel.image 0x32 = some (regs lanes, 5) := by decide +kernel
@@ -37,7 +37,7 @@ structure Post (base : W) (s t : State) : Prop where
   pc : t.rip = base + 0x50
   mem : t.mem = s.mem
   index : t.reg 0 = 0
-  basis : t.reg 1 = base - 0xc5270
+  basis : t.reg 1 = base - 0x106dd0
   rdx : t.reg 2 = 0x87
   low : t.reg (.v 0 0) = 0x87
   high : t.reg (.v 0 1) = 0
@@ -57,7 +57,7 @@ theorem correct (s : State) (u : Choices) (base : W)
   refine regStep (base := base) rfl mov hm rfl ?_
   refine regStep (base := base) rfl movq hm rfl ?_
   refine jumpStep (base := base) hm rfl ?_
-  have ptr : base + 0x2d + 0xfffffffffff3ad63 = base - 0xc5270 := by
+  have ptr : base + 0x2d + 0xffffffffffef9203 = base - 0x106dd0 := by
     rw [BitVec.add_assoc, BitVec.sub_eq_add_neg]; rfl
   refine ⟨rfl, rfl, ?_, ptr, rfl, rfl, rfl, ?_⟩
   · change W.ext ((W.ext (s.reg 0) 0 32) ^^^ (W.ext (s.reg 0) 0 32)) 0 32 = 0

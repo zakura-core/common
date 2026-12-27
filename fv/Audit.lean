@@ -7,6 +7,7 @@ import Hinoki.ZeroKernel
 import Hinoki.Nonzero
 import Hinoki.ScanTests
 import Hinoki.Backends
+import Hinoki.Family
 import Hinoki.PclTests
 import Hinoki.ReduceTests
 import Hinoki.TargetBit
@@ -132,6 +133,9 @@ run_cmd do
       ``Hinoki.Pcl.AccumulateShifted.correct, ``Hinoki.Pcl.LinkedBasis.trace,
       ``Hinoki.Pcl.LinkedBasis.correct, ``Hinoki.Pcl.Caller.correct, ``Hinoki.Pcl.ReduceCall.enter,
       ``Hinoki.Pcl.ReduceCall.possible, ``Hinoki.Pcl.ReduceCall.correct, ``Hinoki.Backends.agree,
+      ``Hinoki.BuildRow.ready, ``Hinoki.BuildRow.correct, ``Hinoki.BuildRow.possible,
+      ``Hinoki.Pcl.BuildRow.ready, ``Hinoki.Pcl.BuildRow.correct, ``Hinoki.Pcl.BuildRow.possible,
+      ``Hinoki.Family.correct, ``Hinoki.Family.agree, ``Hinoki.Family.possible,
       ``Hinoki.Kernel.layout, ``Hinoki.Kernel.update_bytes, ``Hinoki.Kernel.accumulate_bytes,
       ``Hinoki.Accumulate.possible, ``Hinoki.Accumulate.correct, ``Hinoki.Load.correct,
       ``Hinoki.Branch.correct, ``Hinoki.Advance.correct, ``Hinoki.Iteration.inspect,

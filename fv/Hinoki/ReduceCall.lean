@@ -15,9 +15,9 @@ structure Valid (base target : W) (scratch : Nat) (s : State) : Prop where
   caller : Caller.image.In (site base) s.mem
   kernel : Kernel.image.In base s.mem
   table : Basis.snapshot (basis base) s.mem = Basis.image
-  lower : 0xd7440 ≤ base.toNat
+  lower : 0x26eca0 ≤ base.toNat
   aligned : base.toNat % 16 = 0
-  upper : base.toNat + 0x20dda8 + 8 ≤ 2^64
+  upper : base.toNat + 0x889c0 + 8 ≤ 2^64
   resolved : s.mem.word (Call.slot base) 8 0 = target
   nonnull : target ≠ 0
   stack : scratch + 2096 ≤ (s.reg 4).toNat
@@ -27,12 +27,12 @@ structure Valid (base target : W) (scratch : Nat) (s : State) : Prop where
   input : (weights s).toNat + 2048 ≤ 2^64
   slices : (Caller.inputSlices s).toNat + 2048 ≤ 2^64
   sliceAlign : (Caller.inputSlices s).toNat % 16 = 0
-  codeStack : Apart base 0x359 (bottom s scratch) (scratch+2096)
+  codeStack : Apart base 0x337 (bottom s scratch) (scratch+2096)
   tableStack : Apart (basis base) 2064 (bottom s scratch) (scratch+2096)
   gotStack : Apart (Call.slot base) 8 (bottom s scratch) (scratch+2096)
   weightsStack : Apart (weights s) 2048 (bottom s scratch) (scratch+2096)
   slicesStack : Apart (Caller.inputSlices s) 2048 (bottom s scratch) (scratch+2096)
-  codeOut : Apart base 0x359 (values s) 2048
+  codeOut : Apart base 0x337 (values s) 2048
   tableOut : Apart (basis base) 2064 (values s) 2048
   gotOut : Apart (Call.slot base) 8 (values s) 2048
   weightsOut : Apart (weights s) 2048 (values s) 2048
@@ -75,10 +75,10 @@ theorem enter (h : Valid base target scratch s) (p : Caller.Post base s a) :
     rw [p.sp, BitVec.toNat_sub, show (8 : W).toNat = 8 by rfl]; omega
   have out : (values s).toNat = (s.reg 4).toNat + 0x120 := by
     rw [values, BitVec.toNat_add, show (0x120 : W).toNat = 0x120 by rfl]; omega
-  have ptr : (basis base).toNat = base.toNat - 0xd7440 := by
-    rw [basis, BitVec.toNat_sub, show (0xd7440 : W).toNat = 0xd7440 by rfl]; omega
+  have ptr : (basis base).toNat = base.toNat - 0x26eca0 := by
+    rw [basis, BitVec.toNat_sub, show (0x26eca0 : W).toNat = 0x26eca0 by rfl]; omega
   have got : (Call.slot base).toNat + 8 ≤ 2^64 := by
-    rw [Call.slot, BitVec.toNat_add, show (0x20dda8 : W).toNat = 0x20dda8 by rfl]; omega
+    rw [Call.slot, BitVec.toNat_add, show (0x889c0 : W).toNat = 0x889c0 by rfl]; omega
   have sep {q : W} {n k : Nat} (ap : Apart q n (bottom s scratch) (scratch+2096)) (le : k ≤ n) :
       Apart q k (Copy.floor a scratch) (scratch+2088) := by
     rw [workspace h p]; unfold Apart at *; omega
@@ -116,7 +116,7 @@ theorem enter (h : Valid base target scratch s) (p : Caller.Post base s a) :
     exact untouched h p (by omega) h.tableStack _ (by omega)
 
 structure Result (base : W) (scratch : Nat) (s t : State) : Prop where
-  pc : t.rip = base + 0x358
+  pc : t.rip = base + 0x336
   sp : t.reg 4 = s.reg 4
   saved : ∀ l, l ∈ calleeSaved → t.reg l = s.reg l
   output : view t.mem (values s) =
@@ -158,7 +158,7 @@ private theorem finish (h : Valid base target scratch s) (p : Caller.Post base s
       exact ns ⟨hx.1, Nat.lt_of_lt_of_le hx.2 (Nat.add_le_add_left (Nat.add_le_add_left (by decide : 2088 ≤ 2096) scratch) _)⟩
     · rw [Within, BitVec.toNat_sub, show (8 : W).toNat = 8 by rfl]; omega
 
-/-- Start at the LEA in reduce. Execute through the direct call and the
+/-- Start at the lane-weight load in reduce. Execute through the direct call and the
 kernel's indirect call. Every permitted libc return leads back to reduce. -/
 theorem correct (bmi1 : Bool) (h : Valid base target scratch s) (u : Choices) :
     ∃ a c, Scan.run bmi1 15 u s =
@@ -179,29 +179,29 @@ theorem correct (bmi1 : Bool) (h : Valid base target scratch s) (u : Choices) :
   exact ⟨t, steps, finish h p result⟩
 
 /-- The full table and nonzero first weight and slice coexist in a valid layout. -/
-theorem possible : ∃ s, Valid 0x100000 0x50000 4096 s ∧
+theorem possible : ∃ s, Valid 0x400000 0x50000 4096 s ∧
     weight s.mem (weights s) 0 = 1 ∧ weight s.mem (Caller.inputSlices s) 0 = 1 := by
   let reg : Loc → W := fun r =>
     if r = 4 then 0x80010 else 0x40000
-  let m : Mem := fun a => if 0x100343 ≤ a.toNat ∧ a.toNat < 0x100358 then
-    Caller.image.bytes[(a - site 0x100000).toNat]?.getD 0 else
-    if 0x100000 ≤ a.toNat ∧ a.toNat < 0x100343 then
-    Kernel.image.bytes[(a-0x100000).toNat]?.getD 0 else if a.toNat = 0x30ddaa then 5 else
-    if a.toNat = 0x80062 then 2 else
+  let m : Mem := fun a => if 0x400322 ≤ a.toNat ∧ a.toNat < 0x400336 then
+    Caller.image.bytes[(a - site 0x400000).toNat]?.getD 0 else
+    if 0x400000 ≤ a.toNat ∧ a.toNat < 0x400322 then
+    Kernel.image.bytes[(a-0x400000).toNat]?.getD 0 else if a.toNat = 0x4889c2 then 5 else
+    if a.toNat = 0x40032 then 2 else
     if a.toNat = 0x20000 ∨ a.toNat = 0x40000 then 1 else
-    if a.toNat < 0x28bc0 ∨ 0x293d0 ≤ a.toNat then 0 else
-    let off := a.toNat - 0x28bc0
+    if a.toNat < 0x191360 ∨ 0x191b70 ≤ a.toNat then 0 else
+    let off := a.toNat - 0x191360
     byteOf (Basis.limbs (Basis.element (off / 16))) (off % 16)
-  refine ⟨⟨reg, m, site 0x100000⟩, ?_, ?_, ?_⟩
+  refine ⟨⟨reg, m, site 0x400000⟩, ?_, ?_, ?_⟩
   constructor
   · rfl
   · intro k b hb
-    have lt : k < 21 := by
+    have lt : k < 20 := by
       have lt : k < Caller.code.length := (List.getElem?_eq_some_iff.mp hb).1
       exact lt
-    have below : 0x100343 ≤ (site 0x100000 + BitVec.ofNat 64 k).toNat ∧
-        (site 0x100000 + BitVec.ofNat 64 k).toNat < 0x100358 := by
-      rw [BitVec.toNat_add, BitVec.toNat_ofNat, show (site 0x100000).toNat = 0x100343 by rfl]
+    have below : 0x400322 ≤ (site 0x400000 + BitVec.ofNat 64 k).toNat ∧
+        (site 0x400000 + BitVec.ofNat 64 k).toNat < 0x400336 := by
+      rw [BitVec.toNat_add, BitVec.toNat_ofNat, show (site 0x400000).toNat = 0x400322 by rfl]
       omega
     change m _ = _
     unfold m
@@ -210,9 +210,9 @@ theorem possible : ∃ s, Valid 0x100000 0x50000 4096 s ∧
   · intro k b hb
     have lt : k < Kernel.code.length := (List.getElem?_eq_some_iff.mp hb).1
     rw [Kernel.layout.1] at lt
-    have below : 0x100000 ≤ ((0x100000 : W) + BitVec.ofNat 64 k).toNat ∧
-        ((0x100000 : W) + BitVec.ofNat 64 k).toNat < 0x100343 := by
-      rw [BitVec.toNat_add, BitVec.toNat_ofNat, show (0x100000 : W).toNat = 1048576 by rfl]; omega
+    have below : 0x400000 ≤ ((0x400000 : W) + BitVec.ofNat 64 k).toNat ∧
+        ((0x400000 : W) + BitVec.ofNat 64 k).toNat < 0x400322 := by
+      rw [BitVec.toNat_add, BitVec.toNat_ofNat, show (0x400000 : W).toNat = 4194304 by rfl]; omega
     change m _ = _
     unfold m
     rw [ite_eq_right (by omega), ite_eq_left below, BitVec.add_comm,
@@ -223,18 +223,18 @@ theorem possible : ∃ s, Valid 0x100000 0x50000 4096 s ∧
     apply List.map_congr_left
     intro j hj
     rw [List.mem_range] at hj
-    have addr : (basis 0x100000 + BitVec.ofNat 64 (16*i) + BitVec.ofNat 64 j).toNat =
-        0x28bc0 + 16*i + j := by
+    have addr : (basis 0x400000 + BitVec.ofNat 64 (16*i) + BitVec.ofNat 64 j).toNat =
+        0x191360 + 16*i + j := by
       rw [Abi.add_ofNat, BitVec.toNat_add, BitVec.toNat_ofNat,
-        show (basis 0x100000).toNat = 0x28bc0 by rfl]
+        show (basis 0x400000).toNat = 0x191360 by rfl]
       omega
-    change m (basis 0x100000 + BitVec.ofNat 64 (16*i) + BitVec.ofNat 64 j) = _
+    change m (basis 0x400000 + BitVec.ofNat 64 (16*i) + BitVec.ofNat 64 j) = _
     unfold m
     rw [addr, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega),
       ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
     dsimp only
-    rw [show (0x28bc0 + 16*i + j - 0x28bc0) / 16 = i by omega,
-      show (0x28bc0 + 16*i + j - 0x28bc0) % 16 = j by omega]
+    rw [show (0x191360 + 16*i + j - 0x191360) / 16 = i by omega,
+      show (0x191360 + 16*i + j - 0x191360) % 16 = j by omega]
   all_goals try unfold Apart
   all_goals decide +revert
 
