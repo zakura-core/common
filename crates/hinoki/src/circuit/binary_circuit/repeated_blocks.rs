@@ -6,10 +6,13 @@
 
 use super::{
     AffineBuilder, BinaryCircuitBuilder, BinaryWire, FormBuild, Wire,
-    projection::{Boundary, locate},
+    projection::{Block, Boundary, locate},
     word_additions::{Addition, Bit},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 /// The gates of a block, given its parameters and inputs. A function pointer
 /// cannot capture anything else that the gates would depend on.
@@ -22,6 +25,35 @@ pub type BlockBody = fn(
 
 /// The blocks built so far, by everything that their gates depend on.
 pub(super) type Templates = HashMap<Vec<usize>, Arc<Template>, FormBuild>;
+
+/// The blocks that the builders of this process have built, for a builder
+/// that has not built one itself to copy.
+///
+/// A template says where everything of its block is from where the block
+/// starts, and carries the block's shape and programs. So it is as good in
+/// another builder as in the one that made it: the copy there is made under
+/// the conditions of any copy, and is the block that building it there
+/// would give. A process that builds several keys builds the compressions
+/// that they share once.
+///
+/// The key is the builder's own key for the block and then the options of
+/// the builder. It holds the address of the block's function, which is the
+/// same for as long as the process runs.
+static SHARED: Mutex<Option<Templates>> = Mutex::new(None);
+
+/// How many templates [`SHARED`] holds. The circuits of this repository
+/// build a few dozen distinct blocks between them. A template can be some
+/// megabytes, so the table does not grow without bound for a caller that
+/// builds ever new blocks: past this many, a block is built in each builder.
+const SHARED_TEMPLATES: usize = 128;
+
+fn shared() -> std::sync::MutexGuard<'static, Option<Templates>> {
+    // A panic with the lock held leaves the table as it was: it is changed
+    // by single insertions.
+    SHARED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// A wire of a block, relative to where the block starts.
 #[derive(Clone, Copy, Debug)]
@@ -62,7 +94,9 @@ impl OperandLog {
 /// A block that was built, and how to copy it.
 #[derive(Debug)]
 pub(super) struct Template {
-    block: usize,
+    /// The block as its builder's compiler made it. Only its shape and
+    /// programs are read: where it is and what it reads are the copy's own.
+    prototype: Block,
     /// Where the block starts and ends.
     range: [Boundary; 2],
     /// The input wire that each import of the block reads.
@@ -230,7 +264,19 @@ impl BinaryCircuitBuilder {
         // A block asks for word additions, and gets one where a budget has
         // some left. With none left it builds gates in their place.
         key.push(usize::from(budgets[0] != 0) | usize::from(budgets[1] != 0) << 1);
-        if let Some(template) = self.templates.get(&key).cloned() {
+        let mut template = self.templates.get(&key).cloned();
+        // A block that another builder of this process has built is copied
+        // as one of this builder's own is.
+        let shares = self.share_templates.unwrap_or(!cfg!(test));
+        let shared_key = shares.then(|| self.shared_key(&key));
+        if template.is_none()
+            && let Some(shared_key) = &shared_key
+            && let Some(found) = shared().as_ref().and_then(|table| table.get(shared_key))
+        {
+            self.templates.insert(key.clone(), found.clone());
+            template = Some(found.clone());
+        }
+        if let Some(template) = template {
             if self.copy_block(&template, &used.wires, outputs)? {
                 return Ok(());
             }
@@ -285,9 +331,35 @@ impl BinaryCircuitBuilder {
                 spent,
             )
         {
-            self.templates.insert(key, Arc::new(template));
+            let template = Arc::new(template);
+            self.local_blocks
+                .insert(Arc::as_ptr(&template) as usize, block);
+            if let Some(shared_key) = shared_key {
+                let mut table = shared();
+                let table = table.get_or_insert_with(Templates::default);
+                if table.len() < SHARED_TEMPLATES {
+                    // Another builder may have built the block meanwhile.
+                    // Either template gives the same copies.
+                    table.entry(shared_key).or_insert_with(|| template.clone());
+                }
+            }
+            self.templates.insert(key, template);
         }
         Ok(())
+    }
+
+    /// The key of a block among the blocks of every builder: the key among
+    /// this builder's, and the options that say which gates a function
+    /// builds or how the builder treats the block.
+    fn shared_key(&self, key: &[usize]) -> Vec<usize> {
+        let mut shared = Vec::with_capacity(key.len() + 1);
+        shared.extend_from_slice(key);
+        shared.push(
+            self.alignment as usize
+                | usize::from(self.block_digest) << 2
+                | usize::from(self.compression_blocks) << 3,
+        );
+        shared
     }
 
     /// Everything that the gates of a block depend on, and the wires that
@@ -404,7 +476,7 @@ impl BinaryCircuitBuilder {
             input_wires: inputs.wires,
             operands: log.committed,
             spent,
-            block,
+            prototype: blocks[block].clone(),
             range: [start, end],
             imports: blocks[block]
                 .imports
@@ -485,7 +557,16 @@ impl BinaryCircuitBuilder {
             .iter()
             .map(|&input| locate(blocks, inputs[input]))
             .collect();
-        self.blocks.copy(template.block, end, imports);
+        // The block is in this builder's compiler if this builder built it
+        // or has copied it before. The first copy of another builder's
+        // takes the shape and programs that the template carries.
+        let known = Arc::as_ptr(template) as usize;
+        if let Some(&block) = self.local_blocks.get(&known) {
+            self.blocks.copy(block, end, imports);
+        } else {
+            let block = self.blocks.adopt(&template.prototype, end, imports);
+            self.local_blocks.insert(known, block);
+        }
         self.circuit.bits = end.bits;
         self.bounded = true;
         self.nested |= template.nested;
