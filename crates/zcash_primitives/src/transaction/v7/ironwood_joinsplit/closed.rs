@@ -4,7 +4,7 @@
 #[cfg(any(test, feature = "closed-pool-transaction"))]
 use super::IRONWOOD_JOINSPLIT;
 use super::{BundleId, Envelope, Error, Pair, Transaction};
-#[cfg(feature = "closed-pool-verification")]
+#[cfg(feature = "closed-pool-transaction")]
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use orchard::ClosedPoolStatement;
 #[cfg(feature = "closed-pool-verification")]
@@ -105,14 +105,8 @@ impl Transfer {
     /// Verify both statements against the same digest.
     #[cfg(feature = "closed-pool-verification")]
     pub fn verify(&self, key: Verifier<'_>, ironwood: &SpendingKeyJoinSplitKey<2>) -> bool {
-        let hash = ironwood_joinsplit_digest(self.txid());
-        let proof = &self.envelope().auth_bundles()[0].data;
-        let valid = match (self.pool(), key) {
-            (SAPLING, Verifier::Sapling(k)) => k.verify(self.source, hash, proof),
-            (ORCHARD, Verifier::Orchard(k)) => k.verify(self.source, hash, proof),
-            _ => false,
-        };
-        valid && self.inner.verify(ironwood)
+        super::RecoveryBundles::parse(self.envelope())
+            .is_ok_and(|bundles| bundles.verify_withdrawal(self.txid(), key, ironwood))
     }
     /// Encrypt both outputs without memos, then bind both proofs to the final effects.
     /// Existing Ironwood inputs may fund part of the outputs. The net deposit

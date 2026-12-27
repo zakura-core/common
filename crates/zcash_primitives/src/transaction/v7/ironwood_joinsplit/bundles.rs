@@ -10,6 +10,8 @@ use zcash_protocol::value::Zatoshis;
 #[derive(Clone, Copy)]
 pub struct Withdrawal<'a> {
     effects: &'a BundleData,
+    #[cfg(feature = "closed-pool-verification")]
+    pub(super) proof: &'a [u8],
     statement: ClosedPoolStatement,
 }
 
@@ -32,6 +34,8 @@ impl<'a> Withdrawal<'a> {
 #[derive(Clone, Copy)]
 pub struct JoinSplit<'a> {
     effects: &'a [u8],
+    #[cfg(feature = "ironwood-joinsplit-verification")]
+    pub(super) proof: &'a [u8],
     balance: i64,
 }
 
@@ -132,6 +136,8 @@ impl<'a> RecoveryBundles<'a> {
                 (
                     Some(Withdrawal {
                         effects: source,
+                        #[cfg(feature = "closed-pool-verification")]
+                        proof: &proof.data,
                         statement,
                     }),
                     effects,
@@ -160,6 +166,8 @@ impl<'a> RecoveryBundles<'a> {
             withdrawal,
             joinsplit: JoinSplit {
                 effects: &effects.data,
+                #[cfg(feature = "ironwood-joinsplit-verification")]
+                proof: &auth.data,
                 balance: envelope.value_pool_delta(BundleType::IRONWOOD),
             },
         })
