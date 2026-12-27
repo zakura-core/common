@@ -223,6 +223,81 @@ impl Poly {
         self
     }
 
+    /// Whether a product of these two is split: the factors that hold
+    /// products are first replaced by a slot each.
+    ///
+    /// An indexed lookup enables factored gates throughout the circuit.
+    /// Bound both the expansion of products of sums and the degree of
+    /// single-term products. Each distinct degree d needs d terminal
+    /// values in the factored sumcheck, all of which need masking.
+    /// Splitting at degree eight bounds that cost to 2 + ... + 8 = 35.
+    fn splits(a: &Self, b: &Self, factored: bool) -> bool {
+        const MAX_EXPANDED_TERMS: usize = 64;
+        const MAX_DEGREE: usize = 8;
+        !factored
+            || a.term_count().saturating_mul(b.term_count()) > MAX_EXPANDED_TERMS
+            || a.degree().saturating_add(b.degree()) > MAX_DEGREE
+    }
+
+    /// The product of two normalized polynomials, neither a constant.
+    fn product(mut a: Self, mut b: Self) -> Self {
+        // Each linear form times the constant of the other. Most forms have
+        // no constant, and a term with a zero coefficient is one that
+        // `normalize` drops whatever it is merged with, so leave those out.
+        fn scaled(form: &LinearForm, constant: Fp) -> impl Iterator<Item = (Var, Fp)> + '_ {
+            let keep = constant != Fp::ZERO;
+            let one = constant == Fp::ONE;
+            (form.iter().filter(move |_| keep))
+                .map(move |&(var, c)| (var, if one { c } else { c * constant }))
+        }
+        let linear = scaled(&a.linear, b.constant)
+            .chain(scaled(&b.linear, a.constant))
+            .collect();
+        let mut products = Vec::new();
+        if !a.linear.is_empty() && !b.linear.is_empty() {
+            // Two affine forms, the usual case, are done with their linear
+            // forms after this.
+            let last_use = a.products.is_empty() && b.products.is_empty();
+            let take = |form: &mut LinearForm| {
+                if last_use {
+                    core::mem::take(form)
+                } else {
+                    form.clone()
+                }
+            };
+            products.push(FactoredProduct {
+                left: take(&mut a.linear),
+                right: take(&mut b.linear),
+                extra: Vec::new(),
+                coefficient: Fp::ONE,
+            });
+        }
+        // Distribute over sums while retaining each affine factor. These
+        // products are evaluated in prover scratch space during sumcheck.
+        for term in &a.products {
+            if b.constant != Fp::ZERO {
+                products.push(term.scaled(b.constant));
+            }
+            if !b.linear.is_empty() {
+                products.push(term.times_linear(&b.linear));
+            }
+            products.extend(b.products.iter().map(|other| term.times_product(other)));
+        }
+        for term in &b.products {
+            if a.constant != Fp::ZERO {
+                products.push(term.scaled(a.constant));
+            }
+            if !a.linear.is_empty() {
+                products.push(term.times_linear(&a.linear));
+            }
+        }
+        Poly {
+            constant: a.constant * b.constant,
+            linear,
+            products,
+        }
+    }
+
     /// Put the linear terms in the order of their variables, with one term
     /// for each variable and none that is zero, and drop the zero products.
     fn normalize(&mut self) {
@@ -1643,78 +1718,14 @@ impl Compiler {
         if b.products.is_empty() && b.linear.is_empty() {
             return Ok(a.scale(b.constant));
         }
-        // An indexed lookup enables factored gates throughout the circuit.
-        // Bound both the expansion of products of sums and the degree of
-        // single-term products. Each distinct degree d needs d terminal
-        // values in the factored sumcheck, all of which need masking.
-        // Splitting at degree eight bounds that cost to 2 + ... + 8 = 35.
-        const MAX_EXPANDED_TERMS: usize = 64;
-        const MAX_DEGREE: usize = 8;
-        if !self.relation.factored
-            || a.term_count().saturating_mul(b.term_count()) > MAX_EXPANDED_TERMS
-            || a.degree().saturating_add(b.degree()) > MAX_DEGREE
-        {
+        if Poly::splits(&a, &b, self.relation.factored) {
             for poly in [&mut a, &mut b] {
                 if !poly.products.is_empty() {
                     *poly = self.materialize(core::mem::take(poly))?;
                 }
             }
         }
-        // Each linear form times the constant of the other. Most forms have
-        // no constant, and a term with a zero coefficient is one that
-        // `normalize` drops whatever it is merged with, so leave those out.
-        fn scaled(form: &LinearForm, constant: Fp) -> impl Iterator<Item = (Var, Fp)> + '_ {
-            let keep = constant != Fp::ZERO;
-            let one = constant == Fp::ONE;
-            (form.iter().filter(move |_| keep))
-                .map(move |&(var, c)| (var, if one { c } else { c * constant }))
-        }
-        let linear = scaled(&a.linear, b.constant)
-            .chain(scaled(&b.linear, a.constant))
-            .collect();
-        let mut products = Vec::new();
-        if !a.linear.is_empty() && !b.linear.is_empty() {
-            // Two affine forms, the usual case, are done with their linear
-            // forms after this.
-            let last_use = a.products.is_empty() && b.products.is_empty();
-            let take = |form: &mut LinearForm| {
-                if last_use {
-                    core::mem::take(form)
-                } else {
-                    form.clone()
-                }
-            };
-            products.push(FactoredProduct {
-                left: take(&mut a.linear),
-                right: take(&mut b.linear),
-                extra: Vec::new(),
-                coefficient: Fp::ONE,
-            });
-        }
-        // Distribute over sums while retaining each affine factor. These
-        // products are evaluated in prover scratch space during sumcheck.
-        for term in &a.products {
-            if b.constant != Fp::ZERO {
-                products.push(term.scaled(b.constant));
-            }
-            if !b.linear.is_empty() {
-                products.push(term.times_linear(&b.linear));
-            }
-            products.extend(b.products.iter().map(|other| term.times_product(other)));
-        }
-        for term in &b.products {
-            if a.constant != Fp::ZERO {
-                products.push(term.scaled(a.constant));
-            }
-            if !a.linear.is_empty() {
-                products.push(term.times_linear(&a.linear));
-            }
-        }
-        Ok(Poly {
-            constant: a.constant * b.constant,
-            linear,
-            products,
-        })
+        Ok(Poly::product(a, b))
     }
 
     fn assign(&mut self, poly: Poly, bits: usize) -> Result<Var, &'static str> {
