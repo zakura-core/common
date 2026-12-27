@@ -198,8 +198,35 @@ impl Layout {
         let mut users = Users::default();
         // Whether a gate reads a cell that can be inlined. Most do not, and
         // such a gate defines none, so it is passed over below.
-        let mut reads: Vec<bool> = (self.gates.iter().enumerate())
-            .map(|(row, (_, gate))| register(&mut users, row, gate, tracked))
+        // Which cells those are depends on the gate alone, so every gate
+        // is read on all workers, and the readers are entered in order.
+        let cells = |(_, gate): &(usize, Expr)| {
+            let mut cells = Vec::new();
+            gate.visit_cells(&mut |cell| {
+                if tracked(cell) {
+                    cells.push(cell);
+                }
+            });
+            cells
+        };
+        #[cfg(feature = "multicore")]
+        let cells: Vec<Vec<Cell>> = {
+            use crate::multicore::prelude::*;
+            self.gates.par_iter().map(cells).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let cells: Vec<Vec<Cell>> = self.gates.iter().map(cells).collect();
+        let mut reads: Vec<bool> = (cells.into_iter().enumerate())
+            .map(|(row, cells)| {
+                for &cell in &cells {
+                    let rows = users.entry(cell).or_default();
+                    // A cell that the gate reads twice is entered once.
+                    if rows.last().is_none_or(|&last| last < row) {
+                        rows.push(row);
+                    }
+                }
+                !cells.is_empty()
+            })
             .collect();
 
         let mut removed = vec![false; self.gates.len()];
