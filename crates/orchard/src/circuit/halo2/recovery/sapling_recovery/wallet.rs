@@ -1,0 +1,128 @@
+//! Wallet and verifier entry points for Sapling recovery.
+use super::super::{ClosedPoolPath, ClosedPoolStatement};
+use super::{InputNote, Instance, RecoveryAnchor, SaplingRecovery, Value, ValueSum, proof};
+use super::{
+    SpendAuthority,
+    native::{AFTER_ZIP_212, BEFORE_ZIP_212},
+};
+use crate::backend::{ff::PrimeField, group::Curve};
+use alloc::{string::String, vec::Vec};
+use jubjub::{ExtendedPoint, Fr};
+use sapling::{Note, Rseed, zip32::ExtendedSpendingKey};
+use zip32::{ChildIndex, Scope};
+
+/// Two funded Sapling notes and their private spending authority.
+pub struct SaplingRecoveryWitness {
+    circuit: SaplingRecovery,
+    effects: ClosedPoolStatement,
+}
+impl core::fmt::Debug for SaplingRecoveryWitness {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SaplingRecoveryWitness")
+            .finish_non_exhaustive()
+    }
+}
+impl SaplingRecoveryWitness {
+    /// Prepare two positive, distinct notes under the frozen root. The parent
+    /// is the ZIP 32 key immediately above the hardened account index.
+    pub fn new(
+        parent: &ExtendedSpendingKey,
+        account: u32,
+        root: [u8; 32],
+        inputs: [(Note, Scope, ClosedPoolPath); 2],
+    ) -> Option<Self> {
+        if account >= 1 << 31 {
+            return None;
+        }
+        let child = parent.derive_child(ChildIndex::hardened(account));
+        let dfvk = child.to_diversifiable_full_viewing_key();
+        let bytes = parent.to_bytes();
+        let part = |start: usize| -> [u8; 32] {
+            bytes[start..start + 32]
+                .try_into()
+                .expect("fixed ZIP 32 field")
+        };
+        let authority = SpendAuthority::Zip32 {
+            chain_code: part(9),
+            ask: Fr::from_repr(part(41)).into_option()?,
+            nsk: Fr::from_repr(part(73)).into_option()?,
+            ovk: part(105),
+            dk: part(137),
+            index: account | (1 << 31),
+        };
+        let [a, b] = inputs.map(|(note, scope, path)| {
+            let nk = dfvk.to_nk(scope);
+            let (lead_byte, rseed) = match note.rseed() {
+                Rseed::BeforeZip212(rcm) => (BEFORE_ZIP_212, rcm.to_repr()),
+                Rseed::AfterZip212(s) => (AFTER_ZIP_212, *s),
+            };
+            let position = path.position;
+            let path = path.checked(root, note.cmu().to_bytes(), None)?;
+            let eighth = Fr::from(8).invert().unwrap();
+            let input = InputNote {
+                pre_nk: (ExtendedPoint::from(nk.0) * eighth).to_affine(),
+                lead_byte,
+                diversifier: note.recipient().diversifier().0,
+                value: note.value().inner(),
+                rseed,
+                path,
+            };
+            Some((input, note.nf(&nk, u64::from(position)).0))
+        });
+        let [(a, na), (b, nb)] = [a?, b?];
+        let effects = ClosedPoolStatement::new(root, [na, nb], [a.value, b.value])?;
+        let circuit = SaplingRecovery::new(authority, [a, b])?;
+        Some(Self { circuit, effects })
+    }
+    /// Return the public effects to include in the transaction digest.
+    pub fn effects(&self) -> ClosedPoolStatement {
+        self.effects
+    }
+}
+fn instance(e: ClosedPoolStatement, sighash: [u8; 32]) -> Option<Instance> {
+    if !e.valid() {
+        return None;
+    }
+
+    Some(Instance {
+        anchor: RecoveryAnchor { root: e.root },
+        nullifiers: e.nullifiers,
+        pre_quantum: false,
+        sighash,
+        sapling_balance: ValueSum::from_raw(e.balance),
+    })
+}
+/// Reusable Sapling proving and verifying key.
+pub struct SaplingRecoveryKey(proof::SaplingRecoveryKey);
+impl core::fmt::Debug for SaplingRecoveryKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SaplingRecoveryKey").finish_non_exhaustive()
+    }
+}
+impl SaplingRecoveryKey {
+    /// Compile the relation without a wallet or note data.
+    pub fn compile() -> Result<Self, String> {
+        let blank = SaplingRecovery {
+            pre_quantum: Value::unknown(),
+            authority: Value::unknown(),
+            inputs: core::array::from_fn(|_| Value::unknown()),
+        };
+        proof::SaplingRecoveryKey::from_circuit(&blank).map(Self)
+    }
+    /// Prove the funded notes against the final transaction digest.
+    pub fn prove(
+        &self,
+        witness: &SaplingRecoveryWitness,
+        sighash: [u8; 32],
+    ) -> Result<Vec<u8>, String> {
+        let public = instance(witness.effects, sighash).ok_or("invalid recovery effects")?;
+        self.0
+            .prove(&witness.circuit, &public)
+            .map(|proof| proof.to_bytes())
+    }
+    /// Verify using only public transaction data.
+    pub fn verify(&self, effects: ClosedPoolStatement, sighash: [u8; 32], bytes: &[u8]) -> bool {
+        instance(effects, sighash)
+            .is_some_and(|public| self.0.decode_and_verify(&public.to_halo2_instance(), bytes))
+    }
+}

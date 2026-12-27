@@ -69,34 +69,8 @@ pub(super) fn fixture_with_leaves(
     inputs: [u64; NOTES],
     change: impl FnOnce(&mut [StaticLeaf; NOTES + 1]),
 ) -> (OrchardRecovery, Instance) {
-    let mut runner = TestRunner::new_with_rng(
-        Config::default(),
-        TestRng::deterministic_rng(RngAlgorithm::ChaCha),
-    );
-    let mut note = |amount, version| -> (SpendingKey, Note) {
-        let (sk, note, _, _) = arb_spendable_note(NoteValue::from_raw(amount), version)
-            .new_tree(&mut runner)
-            .unwrap()
-            .current();
-        (sk, note)
-    };
-    let (sk, first) = note(inputs[0], NoteVersion::V2);
-    let (_, second) = note(inputs[1], NoteVersion::V2);
-    let (_, other) = note(1, NoteVersion::V2);
+    let (sk, notes, scopes, other) = funded_notes(inputs);
     let fvk = FullViewingKey::from(&sk);
-    let scopes = [Scope::External, Scope::Internal];
-    let notes: [Note; NOTES] = core::array::from_fn(|index| {
-        let note = [first, second][index];
-        Note::from_parts(
-            fvk.address(note.recipient().diversifier(), scopes[index]),
-            note.value(),
-            note.rho(),
-            *note.rseed(),
-            NoteVersion::V2,
-        )
-        .unwrap()
-    });
-
     // The last leaf has no sibling, and the path of the one before it has a sibling on
     // either side.
     let sent = notes.map(send);
@@ -167,4 +141,68 @@ impl OrchardRecoveryBenchmarkFixture {
         self.key
             .decode_and_verify(&self.instance.to_halo2_instance(), bytes)
     }
+}
+
+fn funded_notes(inputs: [u64; NOTES]) -> (SpendingKey, [Note; NOTES], [Scope; NOTES], Note) {
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+    );
+    let mut note = |amount, version| -> (SpendingKey, Note) {
+        let (sk, note, _, _) = arb_spendable_note(NoteValue::from_raw(amount), version)
+            .new_tree(&mut runner)
+            .unwrap()
+            .current();
+        (sk, note)
+    };
+    let (sk, first) = note(inputs[0], NoteVersion::V2);
+    let (_, second) = note(inputs[1], NoteVersion::V2);
+    let (_, other) = note(1, NoteVersion::V2);
+    let fvk = FullViewingKey::from(&sk);
+    let scopes = [Scope::External, Scope::Internal];
+    let notes: [Note; NOTES] = core::array::from_fn(|index| {
+        let note = [first, second][index];
+        Note::from_parts(
+            fvk.address(note.recipient().diversifier(), scopes[index]),
+            note.value(),
+            note.rho(),
+            *note.rseed(),
+            NoteVersion::V2,
+        )
+        .unwrap()
+    });
+
+    (sk, notes, scopes, other)
+}
+#[test]
+fn wallet_proof_binds_funded_notes_and_transaction() {
+    use crate::circuit::{ClosedPoolPath, OrchardRecoveryKey, OrchardRecoveryWitness};
+    let (sk, notes, scopes, _) = funded_notes(FIXTURE_INPUTS);
+    let tree = StaticTree::build(Pool::Orchard, notes.map(send).to_vec()).unwrap();
+    let inputs = core::array::from_fn(|i| {
+        let path = tree.path(i as u32).unwrap();
+        (
+            notes[i],
+            scopes[i],
+            ClosedPoolPath {
+                position: path.position,
+                siblings: path.siblings,
+                epk: path.leaf.epk,
+                ciphertext: path.leaf.ciphertext,
+            },
+        )
+    });
+    let witness = OrchardRecoveryWitness::new(sk, tree.root(), inputs).unwrap();
+    let effects = witness.effects();
+    assert_eq!(effects.balance, 14);
+    let key = OrchardRecoveryKey::compile().unwrap();
+    let proof = key.prove(&witness, [7; 32]).unwrap();
+    assert!(key.verify(effects, [7; 32], &proof));
+    assert!(!key.verify(effects, [8; 32], &proof));
+    let mut changed = effects;
+    changed.root[0] ^= 1;
+    assert!(!key.verify(changed, [7; 32], &proof));
+    changed = effects;
+    changed.nullifiers[1] = effects.nullifiers[0];
+    assert!(!key.verify(changed, [7; 32], &proof));
 }

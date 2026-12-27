@@ -236,3 +236,38 @@ impl SaplingRecoveryBenchmarkFixture {
             .decode_and_verify(&self.instance.to_halo2_instance(), bytes)
     }
 }
+
+#[test]
+fn wallet_proof_binds_funded_notes_and_transaction() {
+    use crate::circuit::{ClosedPoolPath, SaplingRecoveryKey, SaplingRecoveryWitness};
+    let sent = sent(&child_keys(), FIXTURE_INPUTS);
+    let tree = StaticTree::build(Pool::Sapling, sent.each_ref().map(|s| s.leaf).to_vec()).unwrap();
+    let notes = sent.map(|s| s.note);
+    let scopes = [zip32::Scope::Internal, zip32::Scope::External];
+    let inputs = core::array::from_fn(|i| {
+        let path = tree.path(i as u32).unwrap();
+        (
+            notes[i].clone(),
+            scopes[i],
+            ClosedPoolPath {
+                position: path.position,
+                siblings: path.siblings,
+                epk: path.leaf.epk,
+                ciphertext: path.leaf.ciphertext,
+            },
+        )
+    });
+    let witness = SaplingRecoveryWitness::new(&parent(), CHILD, tree.root(), inputs).unwrap();
+    let effects = witness.effects();
+    assert_eq!(effects.balance, 14);
+    let key = SaplingRecoveryKey::compile().unwrap();
+    let proof = key.prove(&witness, [7; 32]).unwrap();
+    assert!(key.verify(effects, [7; 32], &proof));
+    assert!(!key.verify(effects, [8; 32], &proof));
+    let mut changed = effects;
+    changed.root[0] ^= 1;
+    assert!(!key.verify(changed, [7; 32], &proof));
+    changed = effects;
+    changed.nullifiers[1] = effects.nullifiers[0];
+    assert!(!key.verify(changed, [7; 32], &proof));
+}

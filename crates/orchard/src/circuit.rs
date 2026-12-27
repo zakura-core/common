@@ -44,6 +44,11 @@ pub mod ironwood_joinsplit {
         SpendingKeyJoinSplitWitnessError,
     };
 }
+#[cfg(feature = "closed-pool-recovery")]
+pub use crate::recovery::{
+    ClosedPoolPath, ClosedPoolStatement, OrchardRecoveryKey, OrchardRecoveryWitness,
+    SaplingRecoveryKey, SaplingRecoveryWitness,
+};
 /// The experimental key switch ZKPs: authorization, which a hardware wallet makes, and
 /// validity, which the wallet with its viewing keys makes.
 #[cfg(feature = "recovery-proofs")]

@@ -5,9 +5,9 @@ mod gadget;
 #[cfg(feature = "recovery-proofs")]
 mod ironwood_join_split;
 pub(super) mod key_switch;
-#[cfg(feature = "recovery-circuit")]
+#[cfg(feature = "closed-pool-recovery")]
 mod orchard_recovery;
-#[cfg(feature = "recovery-circuit")]
+#[cfg(feature = "closed-pool-recovery")]
 mod sapling_recovery;
 
 #[cfg(feature = "recovery-circuit")]
@@ -30,3 +30,12 @@ pub use key_switch::validity::KeySwitchValidityKey;
 pub use orchard_recovery::OrchardRecoveryBenchmarkFixture;
 #[cfg(feature = "recovery-circuit")]
 pub use sapling_recovery::SaplingRecoveryBenchmarkFixture;
+
+#[cfg(feature = "closed-pool-recovery")]
+mod closed;
+#[cfg(feature = "closed-pool-recovery")]
+pub use closed::{ClosedPoolPath, ClosedPoolStatement};
+#[cfg(feature = "closed-pool-recovery")]
+pub use orchard_recovery::wallet::{OrchardRecoveryKey, OrchardRecoveryWitness};
+#[cfg(feature = "closed-pool-recovery")]
+pub use sapling_recovery::wallet::{SaplingRecoveryKey, SaplingRecoveryWitness};

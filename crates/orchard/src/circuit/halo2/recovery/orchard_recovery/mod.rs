@@ -85,10 +85,13 @@ use super::{
 
 mod binary;
 mod proof;
+#[cfg(feature = "recovery-circuit")]
 mod testing;
-#[cfg(test)]
+#[cfg(all(test, feature = "recovery-circuit"))]
 mod tests;
+pub(super) mod wallet;
 
+#[cfg(feature = "recovery-circuit")]
 pub use testing::OrchardRecoveryBenchmarkFixture;
 
 /// The group whose hash to the base field `DiversifyHash^Orchard` uses.
