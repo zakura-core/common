@@ -193,7 +193,9 @@ impl<'a> State<'a> {
         // holds only when e = tau * e_alt.
         let tau = exchange.scalar()?;
         if tau == F::ZERO {
-            return None;
+            return exchange
+                .transcript
+                .abort(crate::PublicAbort::ZeroSacrificeChallenge);
         }
         let d = exchange.field(|| {
             let pads = self.pads.unwrap();

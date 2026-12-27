@@ -353,13 +353,13 @@ impl Opening<'_> {
         witness: &Packed,
         padded: &Packed,
         committed: &CommittedWitness,
-    ) -> Result<PairedProof, &'static str> {
+    ) -> Result<PairedProof, crate::ProveError> {
         #[cfg(feature = "std")]
         let trace = std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some();
         let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::new());
         #[cfg(feature = "std")]
         reduction.transcript.track_nonce_search(trace);
-        let arithmetic = bitz::reduce(
+        let Some(arithmetic) = bitz::reduce(
             &mut reduction,
             layout,
             claim,
@@ -368,8 +368,9 @@ impl Opening<'_> {
                 padded,
                 masks: &committed.binary_masks,
             }),
-        )
-        .ok_or("masked fp64 bridge failed")?;
+        ) else {
+            return Err(reduction.transcript.failure("masked fp64 bridge failed"));
+        };
         #[cfg(feature = "std")]
         reduction.transcript.report_nonce_search("bitz");
         let reduction = reduction.into_bytes();
@@ -377,23 +378,29 @@ impl Opening<'_> {
         #[cfg(feature = "std")]
         opening.transcript.track_nonce_search(trace);
         opening.transcript.absorb_slice(&reduction);
-        let binary = self
-            .masked_binary_claim(&mut opening, Some(&committed.binary_masks))
-            .ok_or("masked binary gate sumcheck failed")?;
+        let Some(binary) = self.masked_binary_claim(&mut opening, Some(&committed.binary_masks))
+        else {
+            return Err(opening
+                .transcript
+                .failure("masked binary gate sumcheck failed"));
+        };
         #[cfg(feature = "std")]
         opening.transcript.report_nonce_search("binary_claim");
         let claim = batch(&mut opening, arithmetic, binary);
         // The trace test is the first check that reads the binary claim. An
         // honest prover fails it when the claim is false, which a binary gate
         // or cell binding that does not hold causes.
-        let (weights, target) = ring_switch::reduce_masked(
+        let Some((weights, target)) = ring_switch::reduce_masked(
             &mut opening,
             self.shape,
             claim,
             self.binary_masks,
             Some((padded, &committed.binary_masks)),
-        )
-        .ok_or("ring switch failed, as when a binary gate or cell binding does not hold")?;
+        ) else {
+            return Err(opening.transcript.failure(
+                "ring switch failed, as when a binary gate or cell binding does not hold",
+            ));
+        };
         #[cfg(feature = "std")]
         opening.transcript.report_nonce_search("ring_switch");
         let claim = PackedClaim {
@@ -403,8 +410,7 @@ impl Opening<'_> {
             weights,
             target,
         };
-        let proof = beep::prove(self.policy, claim, &committed.message, &committed.oracle)
-            .ok_or("BEEP opening failed")?;
+        let proof = beep::prove(self.policy, claim, &committed.message, &committed.oracle)?;
         let mut opening = opening.into_bytes();
         opening.extend_from_slice(&proof);
         Ok(PairedProof { reduction, opening })
@@ -566,7 +572,10 @@ impl Exchange<'_> {
                 if self.compact_work {
                     // The local challenge work is small enough for a u16 nonce.
                     // The transcript still absorbs the nonce as a u64.
-                    bytes.extend_from_slice(&u16::try_from(nonce).ok()?.to_le_bytes());
+                    let Ok(compact) = u16::try_from(nonce) else {
+                        return self.transcript.abort(crate::PublicAbort::NonceOverflow);
+                    };
+                    bytes.extend_from_slice(&compact.to_le_bytes());
                 } else {
                     bytes.extend_from_slice(&nonce.to_le_bytes());
                 }
@@ -705,5 +714,35 @@ mod opening_tests {
         };
         assert_eq!(exchange.challenge(0), Some(Vec::new()));
         assert!(exchange.into_bytes().is_empty());
+    }
+
+    #[test]
+    fn a_compact_nonce_past_sixteen_bits_is_a_public_abort() {
+        // Search for a transcript state whose least valid nonce at 17 work bits exceeds u16::MAX.
+        let mut found = None;
+        for tag in 0u64..1024 {
+            let mut t = Blake2sTranscript::with_domain("compact nonce overflow test");
+            t.absorb_slice(&tag.to_le_bytes());
+            let mut probe = Blake2sTranscript::with_domain("compact nonce overflow test");
+            probe.absorb_slice(&tag.to_le_bytes());
+            let nonce = probe.grind(17);
+            if u16::try_from(nonce).is_err() {
+                found = Some(t);
+                break;
+            }
+        }
+        let transcript = found.expect("found a 17-bit work challenge with nonce > u16::MAX");
+        let mut exchange = Exchange {
+            transcript,
+            wire: Wire::new(),
+            compact_work: true,
+        };
+        let coordinates = (1usize << 16) / 3 + 1;
+        assert_eq!(work_bits(coordinates), 17);
+        assert!(exchange.challenge(coordinates).is_none());
+        assert_eq!(
+            exchange.transcript.failure("fallback"),
+            crate::ProveError::Retryable(crate::PublicAbort::NonceOverflow)
+        );
     }
 }

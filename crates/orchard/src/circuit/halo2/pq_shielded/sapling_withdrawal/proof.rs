@@ -196,6 +196,7 @@ impl SaplingRecoveryKey {
         let bits = self.witness_bits(circuit, instance.pre_quantum_spend_limit)?;
         self.key
             .prove_circuit_with_binary(circuit, &instances, &bits)
+            .map_err(String::from)
     }
 
     /// Encode the witness of the binary relation, under the public `limit`.

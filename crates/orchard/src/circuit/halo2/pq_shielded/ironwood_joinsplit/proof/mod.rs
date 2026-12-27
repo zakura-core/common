@@ -229,6 +229,7 @@ impl<const N: usize> RecoveryKey<N> {
         let inputs = witness_inputs(&self.recipe, circuit, paths)?;
         self.key
             .prove_circuit_with_binary(circuit, instances, &inputs)
+            .map_err(String::from)
     }
 
     /// Verify all public inputs, including the anchor encoded in the primary column.

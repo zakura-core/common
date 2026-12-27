@@ -13,7 +13,9 @@
 pub(crate) mod compact;
 pub(crate) use compact::CompactBinary;
 
-use alloc::{string::String, vec, vec::Vec};
+#[cfg(feature = "device-prover")]
+use alloc::string::String;
+use alloc::{vec, vec::Vec};
 #[cfg(feature = "device-prover")]
 use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
@@ -458,7 +460,7 @@ impl DeviceKey {
         circuit: &C,
         instance: &[&[Fp]],
         inputs: &[bool],
-    ) -> Result<HinokiProof, String> {
+    ) -> Result<HinokiProof, crate::ProveError> {
         let _mode = LowMemory::enter();
         self.key
             .prove_circuit_with_binary(circuit, instance, inputs)
@@ -563,7 +565,7 @@ impl DeviceKey {
         instance: &[&[Fp]],
         inputs: &[bool],
         device: Device,
-    ) -> Result<HinokiProof, String> {
+    ) -> Result<HinokiProof, crate::ProveError> {
         let DeviceAdvice { selection, values } = advice;
         let _mode = LowMemory::enter_device(device, self.seed_key(&values, instance, inputs))
             .ok_or("a device proof is already running")?;

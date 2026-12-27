@@ -452,7 +452,7 @@ fn debug_checks_copy_constrained_advice() {
             .unwrap_err();
         assert_eq!(
             err,
-            format!("inconsistent copy-constrained advice at column 0, row {row}"),
+            format!("inconsistent copy-constrained advice at column 0, row {row}").into(),
         );
     }
 }

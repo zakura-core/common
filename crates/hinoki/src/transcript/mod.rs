@@ -1,12 +1,17 @@
 //! Domain-separated BLAKE2s transcripts for the circuit and its opening.
 
-use super::binary_field::F128;
-use alloc::{vec, vec::Vec};
+use super::{
+    binary_field::F128,
+    error::{ProveError, PublicAbort},
+};
+use alloc::{string::String, vec, vec::Vec};
 
-pub(super) struct Blake2sTranscript(
-    blake2s_simd::State,
-    #[cfg(feature = "std")] Option<std::time::Duration>,
-);
+pub(super) struct Blake2sTranscript {
+    state: blake2s_simd::State,
+    abort: Option<PublicAbort>,
+    #[cfg(feature = "std")]
+    nonce_search: Option<std::time::Duration>,
+}
 
 // Keep the staging buffer at 12.5 KiB for long field messages.
 const FIELDS_PER_BATCH: usize = 512;
@@ -44,15 +49,34 @@ impl Blake2sTranscript {
     }
 
     pub(super) fn with_domain(domain: &str) -> Self {
-        Self(
-            crate::suite::domain(domain),
+        Self {
+            state: crate::suite::domain(domain),
+            abort: None,
             #[cfg(feature = "std")]
-            None,
-        )
+            nonce_search: None,
+        }
+    }
+
+    /// Record a prover-side public abort reason and return `None`.
+    /// Never absorbed into the hash state and never read by the verifier.
+    pub(crate) fn abort<T>(&mut self, reason: PublicAbort) -> Option<T> {
+        self.abort = Some(reason);
+        None
+    }
+
+    /// Convert a `None` reduction result into a [`ProveError`], preserving any
+    /// recorded [`PublicAbort`].
+    pub(crate) fn failure(&self, message: &str) -> ProveError {
+        match self.abort {
+            Some(reason) => ProveError::Retryable(reason),
+            None => ProveError::Failed(String::from(message)),
+        }
     }
 
     pub(super) fn absorb_slice(&mut self, message: &[u8]) {
-        self.0.update(&absorb_header(message.len())).update(message);
+        self.state
+            .update(&absorb_header(message.len()))
+            .update(message);
     }
 
     /// Equivalent to a separate `absorb_slice` for each field, in order.
@@ -75,16 +99,16 @@ impl Blake2sTranscript {
             for (frame, field) in used.iter_mut().zip(chunk) {
                 frame[HEADER_LEN..].copy_from_slice(&field.to_bytes());
             }
-            self.0.update(used.as_flattened());
+            self.state.update(used.as_flattened());
         }
     }
 
     pub(super) fn fill_sampling_bytes(&mut self, bytes: &mut [u8]) {
-        self.0
+        self.state
             .update(&[1])
             .update(&(bytes.len() as u64).to_le_bytes());
-        super::suite::expand(&self.0).fill(bytes);
-        self.0.update(bytes);
+        super::suite::expand(&self.state).fill(bytes);
+        self.state.update(bytes);
     }
 
     pub(super) fn field(&mut self) -> F128 {
@@ -130,13 +154,13 @@ impl Blake2sTranscript {
 
     #[cfg(feature = "std")]
     pub(super) fn track_nonce_search(&mut self, enabled: bool) {
-        self.1 = enabled.then_some(std::time::Duration::ZERO);
+        self.nonce_search = enabled.then_some(std::time::Duration::ZERO);
     }
 
     /// Report and reset the search time before reusing this transcript.
     #[cfg(feature = "std")]
     pub(super) fn report_nonce_search(&mut self, phase: &str) {
-        if let Some(elapsed) = &mut self.1 {
+        if let Some(elapsed) = &mut self.nonce_search {
             let ns = core::mem::take(elapsed).as_nanos();
             eprintln!("full_bitz nonce_search phase={phase} ns={ns}");
         }
@@ -144,7 +168,7 @@ impl Blake2sTranscript {
 
     pub(super) fn time_nonce_search<T>(&mut self, search: impl FnOnce() -> T) -> T {
         #[cfg(feature = "std")]
-        if let Some(elapsed) = &mut self.1 {
+        if let Some(elapsed) = &mut self.nonce_search {
             let start = std::time::Instant::now();
             let result = search();
             *elapsed += start.elapsed();
@@ -154,7 +178,7 @@ impl Blake2sTranscript {
     }
 
     pub(super) fn grind(&mut self, bits: u32) -> u64 {
-        let digest = self.0.finalize();
+        let digest = self.state.finalize();
         let nonce = self.time_nonce_search(|| {
             Self::first_nonce(digest.as_array(), bits).expect("exhausted proof of work nonce space")
         });
@@ -168,7 +192,7 @@ impl Blake2sTranscript {
     }
 
     pub(super) fn check_work(&mut self, nonce: u64, bits: u32) -> Option<()> {
-        let seed = Self::work_seed(self.0.finalize().as_array(), bits);
+        let seed = Self::work_seed(self.state.finalize().as_array(), bits);
         Self::valid_work(&seed, nonce, bits).then(|| {
             self.absorb_slice(&nonce.to_le_bytes());
         })
@@ -570,7 +594,7 @@ mod tests {
             expected.update(&(message.len() as u64).to_le_bytes());
             expected.update(message);
         }
-        assert_eq!(transcript.0.finalize(), expected.finalize());
+        assert_eq!(transcript.state.finalize(), expected.finalize());
     }
 
     #[test]
@@ -678,10 +702,29 @@ mod tests {
                 individual.absorb_slice(&field.to_bytes());
             }
             batched.absorb_fields(&fields);
-            assert_eq!(individual.0.finalize(), batched.0.finalize());
+            assert_eq!(individual.state.finalize(), batched.state.finalize());
             individual.absorb_slice(b"after");
             batched.absorb_slice(b"after");
             assert_eq!(individual.fields(4), batched.fields(4));
         }
+    }
+
+    #[test]
+    fn a_public_abort_is_retryable_and_leaves_the_transcript_unchanged() {
+        let mut clean = Blake2sTranscript::with_domain("abort test");
+        let mut aborted = Blake2sTranscript::with_domain("abort test");
+        clean.absorb_slice(b"header");
+        aborted.absorb_slice(b"header");
+        let none: Option<()> = aborted.abort(PublicAbort::ZeroCoin);
+        assert!(none.is_none());
+        assert_eq!(
+            aborted.failure("fallback"),
+            ProveError::Retryable(PublicAbort::ZeroCoin)
+        );
+        assert_eq!(
+            clean.failure("fallback"),
+            ProveError::Failed("fallback".into())
+        );
+        assert_eq!(clean.state.finalize(), aborted.state.finalize());
     }
 }

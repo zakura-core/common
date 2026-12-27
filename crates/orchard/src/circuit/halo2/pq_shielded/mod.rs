@@ -11,10 +11,17 @@ pub(super) mod key_switch;
 #[cfg(feature = "pq-shielded-proofs")]
 #[cfg_attr(not(feature = "closed-pool-verification"), allow(dead_code))]
 mod orchard_recovery;
+#[cfg(feature = "recovery-circuit")]
+mod retry;
 #[cfg(feature = "closed-pool-verification")]
 mod sapling_withdrawal;
 #[cfg(all(test, feature = "pq-shielded-proofs", feature = "test-rigidity"))]
 mod testing;
+
+#[cfg(feature = "recovery-circuit")]
+pub use hinoki::PublicAbort;
+#[cfg(feature = "recovery-circuit")]
+pub use retry::{ProveRetryError, prove_with_retries};
 
 #[cfg(feature = "recovery-circuit")]
 pub use ironwood_joinsplit::RecoveryBenchmarkFixture;

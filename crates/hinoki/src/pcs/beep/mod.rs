@@ -699,6 +699,26 @@ struct Transcript<'a> {
     wire: Wire<'a>,
     #[cfg(feature = "std")]
     grinding: Option<[Duration; 3]>,
+    #[cfg(test)]
+    coin_index: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Forces a single opening coin at `index` to zero and toggles rejection.
+    static FORCE_ZERO_COIN: core::cell::Cell<Option<(usize, bool)>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// Replace coin `index` of each BEEP opening on this thread with zero.
+/// When `enforce` is `false`, the zero-coin rejection check is skipped so
+/// tests can construct a transcript that is otherwise consistent with zero.
+#[cfg(test)]
+pub(crate) fn with_zero_coin<T>(index: usize, enforce: bool, run: impl FnOnce() -> T) -> T {
+    FORCE_ZERO_COIN.with(|cell| cell.set(Some((index, enforce))));
+    let result = run();
+    FORCE_ZERO_COIN.with(|cell| cell.set(None));
+    result
 }
 
 enum Work {
@@ -714,6 +734,8 @@ impl<'a> Transcript<'a> {
             wire,
             #[cfg(feature = "std")]
             grinding: None,
+            #[cfg(test)]
+            coin_index: 0,
         }
     }
 
@@ -828,6 +850,34 @@ impl<'a> Transcript<'a> {
 
     fn points(&mut self, count: usize) -> Vec<F> {
         self.challenger.fields(count)
+    }
+
+    /// Sample fold challenges or batching scalars, rejecting zero without
+    /// resampling. A verifier cannot distinguish a resampled coin from one
+    /// chosen by a cheating prover.
+    fn coins(&mut self, count: usize) -> Option<Vec<F>> {
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut values = self.challenger.fields(count);
+        #[cfg(test)]
+        let mut enforce = true;
+        #[cfg(test)]
+        if let Some((target, flag)) = FORCE_ZERO_COIN.with(|cell| cell.get()) {
+            enforce = flag;
+            for value in &mut values {
+                if self.coin_index == target {
+                    *value = F::ZERO;
+                }
+                self.coin_index += 1;
+            }
+        }
+        #[cfg(test)]
+        if !enforce {
+            return Some(values);
+        }
+        if values.contains(&F::ZERO) {
+            return self.challenger.abort(crate::PublicAbort::ZeroCoin);
+        }
+        Some(values)
     }
 
     fn positions(&mut self, count: usize, positions: usize) -> Vec<usize> {
@@ -1077,7 +1127,7 @@ fn prove_or_verify(
     let (encoded_pins, _) = binding.values.as_chunks();
     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
     transcript.work(initial.batch_work, Work::Batch)?;
-    let gamma = transcript.points(pins.len() + 1);
+    let gamma = transcript.coins(pins.len() + 1)?;
     let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
     if let Some(weights) = &mut dense {
         batch_interleaved(
@@ -1185,15 +1235,7 @@ fn prove_or_verify(
                 coefficients.map(ProductSum::sum).to_vec()
             })?;
             transcript.work(security.fold_work, Work::Fold)?;
-            let x = transcript.challenger.field();
-            // At zero the first fold would keep the first word of each pair
-            // and drop the second. Rejecting that challenge spares the
-            // masking argument the case. It is safe: the verifier only
-            // becomes stricter, and an honest prover draws zero with
-            // probability 2^-128.
-            if initial_fold && x == F::ZERO {
-                return None;
-            }
+            let x = transcript.coins(1)?[0];
             fold_point.push(x);
             // The constant term and quadratic coefficient determine the
             // linear term through h(0) + h(1) = claim.
@@ -1209,7 +1251,7 @@ fn prove_or_verify(
             }
 
             transcript.work(security.batch_work, Work::Batch)?;
-            let gamma = transcript.points(points.len() + 1);
+            let gamma = transcript.coins(points.len() + 1)?;
             claim *= gamma[0];
             for (pair, &coeff) in deep_evaluations.as_chunks::<2>().0.iter().zip(&gamma[1..]) {
                 claim += coeff * interpolate(pair[0], pair[1], x);
@@ -1345,7 +1387,7 @@ fn prove_or_verify(
         let (new_params, new_security, new_root, new_oracle, mut pin_points, pins, pin_claims) =
             next?;
         transcript.work(new_security.batch_work, Work::Batch)?;
-        let gamma = transcript.points(1 + pin_claims.len() + indices.len());
+        let gamma = transcript.coins(1 + pin_claims.len() + indices.len())?;
         let (pin_coefficients, query_coefficients) = gamma[1..].split_at(pin_claims.len());
         claim = gamma[0] * claim
             + dot(pin_coefficients, &pin_claims)
@@ -1414,7 +1456,7 @@ pub(super) fn prove(
     claim: PackedClaim<'_>,
     message: &[F],
     oracle: &Oracle,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, crate::ProveError> {
     #[cfg(feature = "std")]
     let start = std::env::var_os("HALO2_BITZ_OPENING_TIMINGS")
         .is_some()
@@ -1432,7 +1474,9 @@ pub(super) fn prove(
             .challenger
             .track_nonce_search(std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some());
     }
-    prove_or_verify(policy, claim, &mut transcript, Some(witness))?;
+    if prove_or_verify(policy, claim, &mut transcript, Some(witness)).is_none() {
+        return Err(transcript.challenger.failure("BEEP opening failed"));
+    }
     #[cfg(feature = "std")]
     transcript.challenger.report_nonce_search("beep");
     #[cfg(feature = "std")]
@@ -1448,7 +1492,7 @@ pub(super) fn prove(
     let Wire::Prove(proof) = transcript.wire else {
         unreachable!()
     };
-    Some(proof)
+    Ok(proof)
 }
 
 pub(super) fn verify(policy: &Policy, claim: PackedClaim<'_>, proof: &[u8]) -> bool {
@@ -2092,5 +2136,102 @@ mod tests {
                 .final_rows(2, &weights, || unreachable!(), expected)
                 .is_none()
         );
+    }
+
+    /// First coin index in each sampling block of `policy`, plus total coins.
+    fn coin_blocks(policy: &Policy) -> (Vec<usize>, usize) {
+        let mut cursor = 0usize;
+        let mut starts = Vec::new();
+        // Initial batching scalars: claim + binding pins.
+        starts.push(cursor);
+        cursor += 1 + BINDING_SAMPLES;
+        let mut log = policy.packed_log;
+        for (level, geometry) in policy.levels.iter().enumerate() {
+            let params = policy.params(level, log);
+            let security = policy.security(&params, level);
+            for _ in 0..geometry.lanes_log {
+                log -= 1;
+                // Fold challenge.
+                starts.push(cursor);
+                cursor += 1;
+                // Per-fold batching scalars: claim + DEEP samples.
+                starts.push(cursor);
+                cursor += 1 + security.fold_samples(log);
+            }
+            if level + 1 < policy.levels.len() {
+                let next_params = policy.params(level + 1, log);
+                let next_security = policy.security(&next_params, level + 1);
+                // Level-switch batching scalars: claim + next pins + queries.
+                starts.push(cursor);
+                cursor += 1 + next_security.binding_samples(log) + security.queries;
+            }
+        }
+        (starts, cursor)
+    }
+
+    #[test]
+    fn zero_coin_in_every_block_aborts_prover_and_is_rejected_by_verifier() {
+        let mut stream = Stream(0xc01a);
+        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let (mut starts, total) = coin_blocks(&policy);
+        // Also cover the very last coin in the opening.
+        starts.push(total - 1);
+
+        let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
+        let weights: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
+        let (message, mixer_seed) = policy.prepare_message(&words).unwrap();
+        let oracle = commit(policy.initial_params(), &message).unwrap();
+        let root = oracle.root();
+        let binding = policy.bind(root, &message, mixer_seed);
+        let extended = policy
+            .mask_layout()
+            .extend_weights(&weights, &mixer_seed)
+            .unwrap();
+        let target = dot(&extended, &message);
+        let claim = || PackedClaim {
+            root,
+            binding: &binding,
+            context: [5; 32],
+            weights: weights.clone(),
+            target,
+        };
+
+        // Baseline: without forced zeros, proving succeeds and verifies.
+        let clean = prove(&policy, claim(), &message, &oracle).unwrap();
+        assert!(verify(&policy, claim(), &clean));
+
+        // A false claim is a permanent failure, not a retryable abort.
+        let mut bad_claim = claim();
+        bad_claim.target += F::ONE;
+        assert!(matches!(
+            prove(&policy, bad_claim, &message, &oracle),
+            Err(crate::ProveError::Failed(_))
+        ));
+
+        for coin_idx in starts {
+            // Prover with rule enforced reports Retryable(ZeroCoin).
+            let err = with_zero_coin(coin_idx, true, || {
+                prove(&policy, claim(), &message, &oracle)
+            });
+            assert_eq!(
+                err,
+                Err(crate::ProveError::Retryable(crate::PublicAbort::ZeroCoin)),
+                "coin index {coin_idx}"
+            );
+
+            // With the rule bypassed, a self-consistent transcript exists and
+            // passes the unchecked verifier, proving the rule alone rejects it.
+            let proof = with_zero_coin(coin_idx, false, || {
+                prove(&policy, claim(), &message, &oracle).unwrap()
+            });
+            assert!(
+                with_zero_coin(coin_idx, false, || verify(&policy, claim(), &proof)),
+                "unchecked verify failed at coin {coin_idx}"
+            );
+            assert!(
+                !with_zero_coin(coin_idx, true, || verify(&policy, claim(), &proof)),
+                "checked verify accepted zero coin {coin_idx}"
+            );
+        }
     }
 }

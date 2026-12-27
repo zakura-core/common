@@ -41,6 +41,7 @@ mod binary_field;
 ))]
 mod binary_field_x86;
 mod circuit;
+mod error;
 mod fp64_field;
 mod instance;
 mod lowmem;
@@ -68,6 +69,7 @@ pub use circuit::layout::CellAddress;
 pub mod testing;
 #[cfg(feature = "std")]
 pub use circuit::synthesis::{CircuitLayout, advice_column_index};
+pub use error::{ProveError, PublicAbort};
 pub use instance::{InstanceShape, InstanceValue};
 pub use lowmem::DeviceKey;
 #[cfg(feature = "device-prover")]

@@ -277,6 +277,7 @@ impl KeySwitchValidityKey {
             .witness_inputs(&paths(&circuit.inputs)?, preimages, &[])?;
         self.key
             .prove_circuit_with_binary(circuit, &instances, &inputs)
+            .map_err(String::from)
     }
 
     fn accepts(&self, instances: &[&[Fp]]) -> bool {

@@ -7,6 +7,7 @@ use alloc::{
 use pasta_curves::pallas::Base as Fp;
 
 use crate::{
+    ProveError,
     circuit::relation::{Packed, Witness},
     pcs::{CommittedWitness, bitz::COLUMNS},
 };
@@ -40,7 +41,7 @@ impl HinokiKey {
         circuit: &C,
         instance: &[&[Fp]],
         inputs: &[bool],
-    ) -> Result<HinokiProof, String> {
+    ) -> Result<HinokiProof, ProveError> {
         // A stock proof can run while its thread is making a device proof, for
         // example from that proof's circuit.
         let stock = self.relation.binary.compact.is_none();
@@ -124,7 +125,7 @@ impl HinokiKey {
         instance: &[&[Fp]],
         inputs: &[bool],
         advice: impl Fn(usize) -> Fp,
-    ) -> Result<HinokiProof, String> {
+    ) -> Result<HinokiProof, ProveError> {
         #[cfg(debug_assertions)]
         self.relation.check_copy_advice(instance, &advice)?;
         let witness = self
@@ -137,7 +138,7 @@ impl HinokiKey {
         &self,
         instance: &[&[Fp]],
         (mut witness, values, operands): Witness,
-    ) -> Result<HinokiProof, String> {
+    ) -> Result<HinokiProof, ProveError> {
         stage("fp64 witness");
         witness.words.resize((1 << self.shape.log_bits()) / 64, 0);
         let padding = self
@@ -157,15 +158,16 @@ impl HinokiKey {
         #[cfg(feature = "std")]
         transcript.report_nonce_search("initial");
         let mut batch = self.batch(instance, &mut transcript);
-        let (pallas, bridge) = masked_pallas::prove(
+        let Some((pallas, bridge)) = masked_pallas::prove(
             self.pallas,
             &self.relation,
             &values,
             &mut batch,
             &padding.arithmetic,
             &mut transcript,
-        )
-        .ok_or("masked Pallas gate and lookup checks failed")?;
+        ) else {
+            return Err(transcript.failure("masked Pallas gate and lookup checks failed"));
+        };
         drop(values);
         #[cfg(feature = "std")]
         transcript.report_nonce_search("pallas");
@@ -177,16 +179,15 @@ impl HinokiKey {
                 words[self.opening.active_columns() * self.shape.rows() / 64..].fill(0);
                 Packed { words }
             });
-        let (bits, terminal) = self
-            .bits
-            .prove(
-                &batch.words,
-                arithmetic_witness.as_ref().unwrap_or(&witness),
-                &padding.witness.words[column_start..column_start + COLUMNS],
-                &padding.rounds,
-                &mut transcript,
-            )
-            .ok_or("masked fp64 bit sumcheck failed")?;
+        let Some((bits, terminal)) = self.bits.prove(
+            &batch.words,
+            arithmetic_witness.as_ref().unwrap_or(&witness),
+            &padding.witness.words[column_start..column_start + COLUMNS],
+            &padding.rounds,
+            &mut transcript,
+        ) else {
+            return Err(transcript.failure("masked fp64 bit sumcheck failed"));
+        };
         drop(batch);
         drop(arithmetic_witness);
         #[cfg(feature = "std")]

@@ -391,6 +391,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             .witness_inputs(&paths(&circuit.inputs)?, preimages, signature)?;
         self.key
             .prove_circuit_with_binary(circuit, &instances, &inputs)
+            .map_err(String::from)
     }
 
     /// Keeps only what verifying needs, which takes less memory and verifies faster than

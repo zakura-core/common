@@ -61,7 +61,8 @@ pub use crate::pq_shielded::{
 /// Checked fixtures for benchmarking the experimental recovery provers.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::pq_shielded::{
-    OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture, SaplingRecoveryBenchmarkFixture,
+    OrchardRecoveryBenchmarkFixture, ProveRetryError, PublicAbort, RecoveryBenchmarkFixture,
+    SaplingRecoveryBenchmarkFixture, prove_with_retries,
 };
 #[cfg(feature = "prover")]
 pub(crate) use selected::Circuit;

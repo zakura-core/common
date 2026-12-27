@@ -277,7 +277,9 @@ impl<'a> Exchange<'a> {
         // after both triples have been committed.
         let tau = self.challenge();
         if tau == Fp::ZERO {
-            return None;
+            return self
+                .transcript
+                .abort(crate::PublicAbort::ZeroSacrificeChallenge);
         }
         let d = self.read(|pads| pads[a] - tau * pads[a_alt])?;
         let e = self.read(|pads| pads[b] - pads[b_alt])?;
