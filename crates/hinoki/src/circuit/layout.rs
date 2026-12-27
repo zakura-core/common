@@ -22,6 +22,7 @@ type CellMap<V> = BTreeMap<Cell, V>;
 use crate::{InstanceShape, multicore::prelude::*};
 
 mod inlining;
+mod rewrites;
 
 pub type Cell = u32;
 /// A fixture cell's advice column and row.
@@ -142,6 +143,24 @@ impl Expr {
             Self::Mul(..) => return None,
         }
         Some(())
+    }
+
+    /// Mark each cell that the expression reads inside a product. `inside`
+    /// says whether the expression is itself inside one.
+    fn mark_products(&self, inside: bool, marks: &mut [bool]) {
+        match self {
+            Self::Atom(Atom::Cell(cell)) => marks[*cell as usize] |= inside,
+            Self::Atom(Atom::Const(_)) => {}
+            Self::Neg(value) | Self::Scale(_, value) => value.mark_products(inside, marks),
+            Self::Add(left, right) => {
+                left.mark_products(inside, marks);
+                right.mark_products(inside, marks);
+            }
+            Self::Mul(left, right) => {
+                left.mark_products(true, marks);
+                right.mark_products(true, marks);
+            }
+        }
     }
 
     fn visit_cells(&self, visit: &mut impl FnMut(Cell)) {
@@ -335,6 +354,10 @@ pub struct Shape {
     boolean: Option<(Fp, Vec<(Cell, Fp)>)>,
     /// What [`Expr::affine`] collects from the expression.
     affine: Option<AffineForm>,
+    /// What [`Expr::linear_candidates`] finds in the expression.
+    linear: Vec<(Cell, Fp)>,
+    /// Which cells the expression reads inside a product.
+    in_product: Vec<bool>,
 }
 
 impl Shape {
@@ -348,7 +371,13 @@ impl Shape {
         let mut constant = Fp::ZERO;
         let mut terms = Terms::default();
         let affine = expr.affine(Fp::ONE, &mut constant, &mut terms);
+        let mut linear = Vec::new();
+        expr.linear_candidates(Fp::ONE, &mut linear);
+        let mut in_product = alloc::vec![false; cells.len()];
+        expr.mark_products(false, &mut in_product);
         let shape = Self {
+            linear,
+            in_product,
             uses,
             range: expr.range(),
             boolean: expr.boolean_affine(),
@@ -474,23 +503,11 @@ impl Gate {
         }
     }
 
-    /// [`Expr::substitute_linear`]. A gate that reads none of the defined
-    /// cells stays as it is.
-    fn substitute_linear(
-        &mut self,
-        definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>,
-        defined: &[bool],
-    ) {
-        if let Self::Shaped(shape, cells) = self {
-            let is_defined = |cell: &Cell| defined.get(*cell as usize).copied().unwrap_or(false);
-            if !cells.iter().any(is_defined) {
-                return;
-            }
-            *self = Self::Owned(shape.expr.with_cells(cells));
-        }
-        if let Self::Owned(expr) = self {
-            expr.substitute_linear(definitions, defined);
-        }
+    /// Whether the gate reads a cell that `defined` has.
+    fn reads_any(&self, defined: &[bool]) -> bool {
+        let mut any = false;
+        self.each_cell(&mut |cell| any |= defined.get(cell as usize).copied().unwrap_or(false));
+        any
     }
 }
 
@@ -675,20 +692,42 @@ impl Layout {
                 (cell, definition)
             })
             .collect();
+        let mut rewrites = rewrites::Rewrites::default();
         if !definitions.is_empty() {
+            // Many definitions have the same weights, and a gate with one
+            // in place of a cell depends on the definition by its weights.
+            let mut numbers = rewrites::Memo::<Vec<[u8; 32]>, Cell>::default();
+            let weights: CellMap<Cell> = (definitions.iter())
+                .map(|(cell, terms)| {
+                    let weights = terms.iter().map(|(_, weight)| weight.to_repr());
+                    let next = numbers.len() as Cell;
+                    (*cell, *numbers.entry(weights.collect()).or_insert(next))
+                })
+                .collect();
+            // Few gates read a cell that has a definition. Find them on all
+            // workers. Their rewrites are then found again, in order.
+            let reads = |(_, gate): &(usize, Gate)| gate.reads_any(&defined);
             #[cfg(feature = "multicore")]
-            {
+            let reads: Vec<bool> = {
                 use crate::multicore::prelude::*;
-                (self.gates.par_iter_mut())
-                    .for_each(|(_, gate)| gate.substitute_linear(&definitions, &defined));
-            }
+                self.gates.par_iter().map(reads).collect()
+            };
             #[cfg(not(feature = "multicore"))]
-            for (_, gate) in &mut self.gates {
-                gate.substitute_linear(&definitions, &defined);
+            let reads: Vec<bool> = self.gates.iter().map(reads).collect();
+            for ((_, gate), reads) in self.gates.iter_mut().zip(reads) {
+                if !reads {
+                    continue;
+                }
+                match gate {
+                    Gate::Owned(expr) => expr.substitute_linear(&definitions, &defined),
+                    Gate::Shaped(shape, cells) => {
+                        *gate = rewrites.defined(shape, cells, &definitions, &weights, &defined);
+                    }
+                }
             }
         }
         if let Some(reserved) = reserved {
-            self.inline_private_advice(&reserved, inlining == Inlining::Factored);
+            self.inline_private_advice(&reserved, inlining == Inlining::Factored, rewrites);
         }
     }
 }
