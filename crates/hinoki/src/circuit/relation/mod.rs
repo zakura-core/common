@@ -439,6 +439,11 @@ struct SelectionWitness {
 pub(crate) struct Coefficient(u32);
 
 impl Coefficient {
+    /// The index of the coefficient among those of its relation.
+    pub(crate) fn index(self) -> u32 {
+        self.0
+    }
+
     // Reserve indices for common public coefficients without enlarging a term.
     const ZERO: Self = Self(0);
     const ONE: Self = Self(1);
@@ -1006,6 +1011,23 @@ impl Relation {
 
     pub(crate) fn coefficient(&self, index: Coefficient) -> Fp {
         self.coefficients[index.0 as usize]
+    }
+
+    /// The distinct coefficients of the relation, in the order of their
+    /// indices.
+    pub(crate) fn coefficients(&self) -> &[Fp] {
+        &self.coefficients
+    }
+
+    /// The terms of a form, each with the index of its coefficient among
+    /// [`Self::coefficients`].
+    pub(crate) fn indexed_terms(
+        &self,
+        range: &Span,
+    ) -> impl ExactSizeIterator<Item = (Var, u32)> + '_ {
+        self.terms[span(range)]
+            .iter()
+            .map(|&(var, coefficient)| (var, coefficient.0))
     }
 
     /// The products in order, as runs of one degree.
