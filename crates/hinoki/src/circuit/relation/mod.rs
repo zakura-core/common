@@ -223,13 +223,22 @@ impl Poly {
         self
     }
 
+    /// Put the linear terms in the order of their variables, with one term
+    /// for each variable and none that is zero, and drop the zero products.
     fn normalize(&mut self) {
-        let mut linear = BTreeMap::new();
-        for (var, c) in self.linear.drain(..) {
-            *linear.entry(var).or_insert(Fp::ZERO) += c;
+        // Most forms are short and already in order, so sort and merge in
+        // place: a map with a node for each term spends its time allocating.
+        if !self.linear.is_sorted_by(|a, b| a.0 < b.0) {
+            self.linear.sort_by_key(|&(var, _)| var);
+            self.linear.dedup_by(|term, kept| {
+                let same = term.0 == kept.0;
+                if same {
+                    kept.1 += term.1;
+                }
+                same
+            });
         }
-        self.linear
-            .extend(linear.into_iter().filter(|(_, c)| *c != Fp::ZERO));
+        self.linear.retain(|&(_, c)| c != Fp::ZERO);
         self.products.retain(|term| term.coefficient != Fp::ZERO);
     }
 

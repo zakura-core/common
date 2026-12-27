@@ -2642,9 +2642,9 @@ dependencies = [
 
 [[package]]
 name = "ruzstd"
-version = "0.8.3"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "same-file"
@@ -3875,6 +3875,7 @@ dependencies = [
  "zakura-note-encryption",
  "zakura-orchard",
  "zakura-protocol",
+ "zakura-recovery-primitives",
  "zakura-redjubjub",
  "zakura-sapling-crypto",
  "zakura-transparent",
@@ -3913,6 +3914,14 @@ dependencies = [
  "incrementalmerkletree-testing",
  "nonempty",
  "proptest",
+]
+
+[[package]]
+name = "zakura-recovery-primitives"
+version = "8.0.0-alpha.7"
+dependencies = [
+ "blake2s_simd",
+ "thiserror",
 ]
 
 [[package]]
