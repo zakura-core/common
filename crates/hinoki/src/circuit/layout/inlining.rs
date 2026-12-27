@@ -229,63 +229,151 @@ impl Layout {
             })
             .collect();
 
-        let mut removed = vec![false; self.gates.len()];
-        for (row, remove) in removed.iter_mut().enumerate() {
-            if !reads[row] {
-                continue;
-            }
-            let gate = &self.gates[row].1;
-            let mut candidates = Vec::new();
-            gate.linear_candidates(Fp::ONE, &mut candidates);
-            candidates.retain(|&(cell, _)| tracked(cell) && users[&cell].len() <= MAX_USERS);
-            // Preserve expression order on ties so the selected layout is deterministic.
-            candidates.sort_by_key(|(cell, _)| users[cell].len());
-            for (cell, coefficient) in candidates {
-                let mut occurrences = 0;
-                self.gates[row]
-                    .1
-                    .visit_cells(&mut |other| occurrences += usize::from(cell == other));
-                if occurrences != 1 {
-                    continue;
-                }
-
-                // The defining equation is k*x + p = 0 with k nonzero and x
-                // absent from p. Reconstruct x = -p/k in reverse removal order.
-                //
-                // Most candidates are turned down below, so first work out
-                // what -p/k is as far as its uses can tell, without building
-                // it. Scaling by a nonzero factor leaves the cost of anything
-                // but a constant, and only a constant needs the factor.
-                let gate = &self.gates[row].1;
-                let factor = || -coefficient.invert().unwrap();
-                let outcome = match gate.substituted_outcome(cell, Outcome::Constant(Fp::ZERO)) {
-                    Outcome::Constant(rest) => Outcome::Constant(rest * factor()),
-                    other => other,
-                };
-                // Without factored gates the compiler materializes each inner
-                // product. Keep the shared cell instead of paying for each use.
-                let avoid_nesting = !factored && outcome.cost().0 > 1;
-                // Commit the substitution only if every use fits, including
-                // uses introduced into earlier rows by previous substitutions.
-                // Most do not, so work out what each use would cost before
-                // building any.
-                let others = || users[&cell].iter().copied().filter(|&other| other != row);
-                let fits = others().all(|other| {
-                    let gate = &self.gates[other].1;
+        // Whether a cell of a gate can be inlined is decided from that gate
+        // and from the gates that read the cell. Nearly all of them are as
+        // they were when the loop below comes to them, since it changes
+        // only the readers of the cells it removes. So decide for every
+        // candidate ahead, on all workers, from the gates as they are now.
+        // The loop takes a decision from here if nothing it was made from
+        // has changed, and makes it again otherwise.
+        //
+        // A decision is what the cell's value would be as far as its uses
+        // can tell, and whether every use fits.
+        let decide = |gates: &[(usize, Expr)], users: &Users, row: usize, cell, coefficient: Fp| {
+            // The defining equation is k*x + p = 0 with k nonzero and x
+            // absent from p. Reconstruct x = -p/k in reverse removal order.
+            //
+            // Most candidates are turned down, so work out what -p/k is as
+            // far as its uses can tell, without building it. Scaling by a
+            // nonzero factor leaves the cost of anything but a constant,
+            // and only a constant needs the factor.
+            let gate = &gates[row].1;
+            let outcome = match gate.substituted_outcome(cell, Outcome::Constant(Fp::ZERO)) {
+                Outcome::Constant(rest) => Outcome::Constant(rest * -coefficient.invert().unwrap()),
+                other => other,
+            };
+            // Without factored gates the compiler materializes each inner
+            // product. Keep the shared cell instead of paying for each use.
+            let avoid_nesting = !factored && outcome.cost().0 > 1;
+            // Commit the substitution only if every use fits, including
+            // uses introduced into earlier rows by previous substitutions.
+            let fits = (users[&cell].iter())
+                .filter(|&&other| other != row)
+                .all(|&other| {
+                    let gate = &gates[other].1;
                     let (degree, terms) = gate.substituted_outcome(cell, outcome).cost();
                     !(avoid_nesting && gate.used_in_product(cell))
                         && degree <= MAX_DEGREE
                         && terms <= MAX_TERMS
                 });
+            (outcome, fits)
+        };
+        // The candidates of a gate in the order of the expression, each with
+        // whether the gate reads the cell once.
+        let candidates_of = |gate: &Expr| {
+            let mut candidates = Vec::new();
+            gate.linear_candidates(Fp::ONE, &mut candidates);
+            candidates.retain(|&(cell, _)| tracked(cell));
+            (candidates.into_iter())
+                .map(|(cell, coefficient)| {
+                    let mut occurrences = 0;
+                    gate.visit_cells(&mut |other| occurrences += usize::from(cell == other));
+                    (cell, coefficient, occurrences == 1)
+                })
+                .collect::<Vec<_>>()
+        };
+        type Decision = Option<(Outcome, bool)>;
+        // With one worker a decision made ahead saves nothing, and those
+        // for candidates that the loop never reaches are made for nothing.
+        #[cfg(feature = "multicore")]
+        let one_worker = crate::multicore::current_num_threads() == 1;
+        #[cfg(feature = "multicore")]
+        let mut ahead: Vec<Vec<(Cell, Fp, bool, Decision)>> = {
+            use crate::multicore::prelude::*;
+            let (gates, users) = (&self.gates, &users);
+            (0..gates.len())
+                .into_par_iter()
+                .map(|row| {
+                    if !reads[row] || one_worker {
+                        return Vec::new();
+                    }
+                    (candidates_of(&gates[row].1).into_iter())
+                        .map(|(cell, coefficient, once)| {
+                            let decided = (once && users[&cell].len() <= MAX_USERS)
+                                .then(|| decide(gates, users, row, cell, coefficient));
+                            (cell, coefficient, once, decided)
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        // The gates that the loop has replaced, and the cells whose readers
+        // it has changed or replaced.
+        #[cfg(feature = "multicore")]
+        let mut changed = vec![false; self.gates.len()];
+        #[cfg(feature = "multicore")]
+        let mut touched = vec![false; unrestricted.len()];
+
+        let mut removed = vec![false; self.gates.len()];
+        for (row, remove) in removed.iter_mut().enumerate() {
+            if !reads[row] {
+                continue;
+            }
+            #[cfg(feature = "multicore")]
+            let mut candidates = if changed[row] || one_worker {
+                (candidates_of(&self.gates[row].1).into_iter())
+                    .map(|(cell, coefficient, once)| (cell, coefficient, once, None))
+                    .collect()
+            } else {
+                core::mem::take(&mut ahead[row])
+            };
+            #[cfg(not(feature = "multicore"))]
+            let mut candidates: Vec<(Cell, Fp, bool, Decision)> =
+                (candidates_of(&self.gates[row].1).into_iter())
+                    .map(|(cell, coefficient, once)| (cell, coefficient, once, None))
+                    .collect();
+            candidates.retain(|&(cell, ..)| users[&cell].len() <= MAX_USERS);
+            // Preserve expression order on ties so the selected layout is deterministic.
+            candidates.sort_by_key(|(cell, ..)| users[cell].len());
+            for (cell, coefficient, once, decided) in candidates {
+                if !once {
+                    continue;
+                }
+                // A decision made ahead stands if no reader of the cell has
+                // changed since, this gate among them.
+                #[cfg(feature = "multicore")]
+                let decided = decided.filter(|_| !touched[cell as usize]);
+                let (outcome, fits) =
+                    decided.unwrap_or_else(|| decide(&self.gates, &users, row, cell, coefficient));
                 if !fits {
                     continue;
                 }
+                let others = || users[&cell].iter().copied().filter(|&other| other != row);
+                let gate = &self.gates[row].1;
                 let rest = gate.substituted(cell, &Expr::constant(Fp::ZERO));
-                let value = Expr::scale(rest, factor());
+                let value = Expr::scale(rest, -coefficient.invert().unwrap());
                 debug_assert_eq!(Outcome::of(&value), outcome);
                 let changes: Vec<_> = others()
                     .map(|other| (other, self.gates[other].1.substituted(cell, &value)))
                     .collect();
+                // Every cell of a gate that goes or is replaced has its
+                // readers changed, and so has every cell of what replaces it.
+                #[cfg(feature = "multicore")]
+                {
+                    let mut touch = |gate: &Expr| {
+                        gate.visit_cells(&mut |cell| {
+                            if let Some(touched) = touched.get_mut(cell as usize) {
+                                *touched = true;
+                            }
+                        });
+                    };
+                    touch(&self.gates[row].1);
+                    for (other, next) in &changes {
+                        touch(&self.gates[*other].1);
+                        touch(next);
+                        changed[*other] = true;
+                    }
+                }
                 unregister(&mut users, row, &self.gates[row].1);
                 *remove = true;
                 for (other, next) in changes {
