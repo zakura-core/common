@@ -1213,6 +1213,20 @@ impl Layout {
             // the expression.
             gate => check_advice(&gate.to_expr(), blinded),
         };
+        // Keep a gate of a kind, with the leaves of the gate on its row.
+        let keep = |kind: &Kind, id: usize, cells: &[Cell], kept: &mut Vec<(usize, Gate)>| {
+            match kind {
+                Kind::Zero => {}
+                Kind::Fails => return Err("constant gate fails"),
+                Kind::Shape(shape, leaves) => {
+                    let cells = leaves.iter().map(|&leaf| cells[leaf as usize]);
+                    let gate = Gate::Shaped(shape.clone(), cells.collect());
+                    check_gate(&gate, "gate queries blinded advice")?;
+                    kept.push((id, gate));
+                }
+            }
+            Ok(())
+        };
         const BLOCK: usize = 256;
         let blocks: Vec<Result<Vec<(usize, Gate)>, &'static str>> = (0..rows.div_ceil(BLOCK))
             .into_par_iter()
@@ -1222,6 +1236,11 @@ impl Layout {
                 // says which kind of row it is.
                 let mut cells: Vec<Cell> = Vec::new();
                 let mut key: Vec<u8> = Vec::new();
+                // A gate is mostly of one kind on the rows that follow each
+                // other. So the kind of the last row of each gate is kept
+                // here with what said so, and the kinds of the gate are
+                // asked only when a row says otherwise.
+                let mut last: Vec<Option<(Vec<u8>, Kind)>> = kinds.iter().map(|_| None).collect();
                 for row in block * BLOCK..rows.min((block + 1) * BLOCK) {
                     for (id, gate) in data.gate_polynomials().enumerate() {
                         if guards[id].is_some_and(|column| column[row] == Fp::ZERO) {
@@ -1263,6 +1282,12 @@ impl Layout {
                                 }
                             }
                         }
+                        let last = &mut last[id];
+                        if let Some((_, kind)) = (last.as_ref()).filter(|(known, _)| *known == key)
+                        {
+                            keep(kind, id, &cells, &mut kept)?;
+                            continue;
+                        }
                         let kind = known
                             .read()
                             .expect("no panic with the lock")
@@ -1288,21 +1313,22 @@ impl Layout {
                             let mut known = known.write().expect("no panic with the lock");
                             known.entry(key.clone()).or_insert(kind).clone()
                         });
-                        match kind {
-                            Kind::Zero => {}
-                            Kind::Fails => return Err("constant gate fails"),
-                            Kind::Shape(shape, leaves) => {
-                                let cells = leaves.iter().map(|&leaf| cells[leaf as usize]);
-                                let gate = Gate::Shaped(shape, cells.collect());
-                                check_gate(&gate, "gate queries blinded advice")?;
-                                kept.push((id, gate));
+                        keep(&kind, id, &cells, &mut kept)?;
+                        match last {
+                            Some((known, of)) => {
+                                known.clone_from(&key);
+                                *of = kind;
                             }
+                            None => *last = Some((key.clone(), kind)),
                         }
                     }
                 }
                 Ok(kept)
             })
             .collect();
+        // One allocation for all of them, in place of one that grows.
+        let kept = |block: &Result<Vec<_>, _>| block.as_ref().map_or(0, Vec::len);
+        gates.reserve_exact(blocks.iter().map(kept).sum());
         for block in blocks {
             gates.extend(block?);
         }
