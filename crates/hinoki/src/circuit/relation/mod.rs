@@ -1042,20 +1042,24 @@ impl FieldSide {
                 Sized::Nothing
             }
         };
+        // A gate is a tree of boxes that the workers made. Only a gate that
+        // the compiler still has to compile is kept. The others are freed
+        // by the worker that has just read them: taking the trees apart one
+        // gate at a time in the loop below was two fifths of it.
+        let sized = |(_, gate): (usize, Expr)| {
+            let sized = sized(&gate);
+            let kept = matches!(sized, Sized::Gate(None)).then_some(gate);
+            (sized, kept)
+        };
+        let gates = core::mem::take(&mut layout.gates);
         #[cfg(feature = "multicore")]
         let sized: Vec<_> = {
             use crate::multicore::prelude::*;
-            (layout.gates.par_iter())
-                .map(|(_, gate)| sized(gate))
-                .collect()
+            gates.into_par_iter().map(sized).collect()
         };
         #[cfg(not(feature = "multicore"))]
-        let sized: Vec<_> = (layout.gates.iter()).map(|(_, gate)| sized(gate)).collect();
-        // A gate that was compiled ahead is left whole. It is a tree of boxes
-        // that the workers made, and taking the trees apart one gate at a
-        // time here was two fifths of the loop.
-        let mut whole = Vec::new();
-        for ((_, gate), sized) in layout.gates.into_iter().zip(sized) {
+        let sized: Vec<_> = gates.into_iter().map(sized).collect();
+        for (sized, gate) in sized {
             match sized {
                 Sized::TwoBits(cell) => {
                     let value = c.read(Atom::Cell(cell))?;
@@ -1081,12 +1085,12 @@ impl FieldSide {
                     };
                     // A gate that needs a slot for a part of itself, which
                     // depends on the slots made before, is compiled here.
-                    let poly = match poly {
-                        Some(poly) => {
-                            whole.push(gate);
-                            poly
-                        }
-                        None => c.expression(gate)?,
+                    let poly = match (poly, gate) {
+                        (Some(poly), _) => poly,
+                        (None, Some(gate)) => c.expression(gate)?,
+                        // A gate was compiled ahead with the cells that have
+                        // slots, and a cell does not lose its slot.
+                        (None, None) => return Err("a compiled gate read a cell without a slot"),
                     };
                     c.emit(poly)?;
                 }
@@ -1094,14 +1098,6 @@ impl FieldSide {
                 Sized::Nothing => {}
             }
         }
-        // Free those gates on all workers.
-        #[cfg(feature = "multicore")]
-        {
-            use crate::multicore::prelude::*;
-            whole.into_par_iter().for_each(drop);
-        }
-        #[cfg(not(feature = "multicore"))]
-        drop(whole);
         for (lookup, table) in layout.lookups.into_iter().zip(tables) {
             c.lookup(lookup, table)?;
         }
