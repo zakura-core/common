@@ -26,6 +26,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frontier_rejects_trailing_bytes_after_complete_hashes() {
+        let mut tree = RecoveryFrontier::new(Pool::Ironwood);
+        tree.append(&Leaf::ironwood(&[1; 32], &[2; 32])).unwrap();
+        let mut bytes = tree.to_bytes();
+        bytes.push(0);
+        assert!(RecoveryFrontier::from_bytes(Pool::Ironwood, &bytes).is_none());
+    }
+
+    #[test]
     fn resumed_tree_and_partial_section_match_independent_roots() {
         // Five-note cases from wallet-libraries' independent Python vectors.
         let level = SectionLevel::new(2).unwrap();

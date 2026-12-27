@@ -87,12 +87,11 @@ impl RecoveryFrontier {
         let len = notes
             .checked_sub(1)
             .map_or(0, |pos| 1 + pos.count_ones() as usize);
-        if notes > pool.capacity() || hashes.len() != len * 32 {
+        let (hashes, remainder) = hashes.as_chunks::<32>();
+        if notes > pool.capacity() || hashes.len() != len || !remainder.is_empty() {
             return None;
         }
-        let mut chunks = hashes
-            .chunks_exact(32)
-            .map(|chunk| <NodeHash>::try_from(chunk).expect("fixed hash size"));
+        let mut chunks = hashes.iter().copied();
         let last = chunks.next();
         Some(Self {
             pool,
