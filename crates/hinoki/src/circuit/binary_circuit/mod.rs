@@ -1299,6 +1299,14 @@ pub struct BinaryCircuitBuilder {
     blocks: projection::Compiler,
     // The blocks that `repeated_block` can copy.
     templates: repeated_blocks::Templates,
+    // The block of each template in `templates` that this builder's
+    // compiler holds, by the template's address: the one this builder
+    // built, or its first copy of another builder's.
+    local_blocks: HashMap<usize, usize, FormBuild>,
+    // Whether blocks are shared with the other builders of the process, if
+    // a test of this crate has said. Those tests count the blocks a builder
+    // builds, so there a builder shares them only if its test asks.
+    share_templates: Option<bool>,
     // Whether there was a boundary.
     bounded: bool,
     // Whether no gate follows the last temporary product.
