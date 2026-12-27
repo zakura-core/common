@@ -60,6 +60,9 @@ pub(super) fn compile(
 ) -> Result<BinaryCircuit, &'static str> {
     let mut circuit = BinaryCircuitBuilder::new()
         .with_block_digest()
+        // The hashes repeat a few compressions many times. Build each
+        // distinct one once.
+        .with_compression_blocks()
         .with_constant_folding()
         .with_word_additions(usize::MAX, usize::MAX);
     for cells in inputs {
