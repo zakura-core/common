@@ -1,4 +1,4 @@
-//! Experimental closed-pool withdrawal with two Ironwood outputs.
+//! Closed-pool withdrawal with two Ironwood outputs.
 //! Both proofs authorize the same transaction. Only the combined verifier
 //! is exposed so a caller cannot accept just the output proof.
 use super::{
@@ -27,10 +27,10 @@ use {
     zcash_protocol::memo::MemoBytes,
 };
 
-/// Experimental source identifiers.
-pub const SAPLING: BundleId = BundleId::new(BundleType::SAPLING, BundleVariant::new(3));
-/// Experimental Orchard withdrawal.
-pub const ORCHARD: BundleId = BundleId::new(BundleType::ORCHARD, BundleVariant::new(3));
+/// Sapling withdrawal.
+pub const SAPLING: BundleId = BundleId::new(BundleType::SAPLING, BundleVariant::new(1));
+/// Orchard withdrawal.
+pub const ORCHARD: BundleId = BundleId::new(BundleType::ORCHARD, BundleVariant::new(1));
 
 /// A checked transaction shape. The caller must still verify both proofs
 /// and check both anchors and all nullifiers against the parent chain.

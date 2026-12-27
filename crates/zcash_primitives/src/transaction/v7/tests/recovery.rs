@@ -1,7 +1,4 @@
-//! Wire fixtures from zakura-chain's V7 tests at 15b49ab6. The expected hashes
-//! were recorded with Common's standalone readers before registering variant 3.
-//! The existing vectors, opaque_payloads and pq_vectors modules cover ordinary
-//! NU8, coinbase, opaque Ironwood, and individual and shared PQ authorization.
+//! NU9 recovery transactions with independently computed V7 commitments.
 use super::super::{
     BundleId, BundleType, Envelope,
     ironwood_joinsplit::{
@@ -30,40 +27,40 @@ const SIGNED: &[Fixture] = &[
         source: None,
         pairs: 2,
         fee: 64_000,
-        id: "2043b8cb45cb90b4615b3684b90e75f25b72266df93c93a41057cb2d34846a96",
-        auth: "02aed5d9027bcb57268965a405da772a53afc03eb6800c460b0490fbcb51b459",
+        id: "d829845546c9056b85ca0cf98bee771ed38190609ead6700061e6d87076cbbcc",
+        auth: "43dc167cbaa3a7d6cc8609be59d5906476e4cf0e3b73b61c55bf15cb99a1499a",
         #[cfg(feature = "ironwood-joinsplit-verification")]
-        signature: "47d1add1346e19c23c6b536dc645d1c593d8877369eea409d124d7db3edf02c5",
+        signature: "cac9ea2b5ba89410a2b8d4c39025498bc78c2ff1864c1c6347ce19592f8c4a99",
     },
     Fixture {
         bytes: include_bytes!("signed/ironwood-joinsplit-5x5.bin"),
         source: None,
         pairs: 5,
         fee: 80_000,
-        id: "e2532123afbe8cca336f14b483b9fd5d193c1d25cc460db8d04529d0d03e0a91",
-        auth: "e9d16877c11a665500f83cfb0fc52857f7c0d41568055bab3939dd31b1f1b2a3",
+        id: "649d9f06b544ce72c4628b7ca570f3b11d8be740ccd2fe4f1a92914dd611cf3e",
+        auth: "03d042fc2db2c698906f1a496083975f957171c83c973483f96da5a5062a8a9f",
         #[cfg(feature = "ironwood-joinsplit-verification")]
-        signature: "55fe6367009829ddb78ad72b1ca165957d077ff5fd707d5465fba2209caa5893",
+        signature: "27ad49b0547627afaf2fe4345069be5e9678de817fb415da8e0417d9c577fb2a",
     },
     Fixture {
         bytes: include_bytes!("signed/sapling-recovery.bin"),
         source: Some(closed::SAPLING),
         pairs: 2,
         fee: 128_000,
-        id: "1666c3fcc18d6e91d13c531d4eff0ecc789c28a159696dea5cddecec5ed1ce75",
-        auth: "a0293b1709e4bf52e17d7c22dc2d9df96351f6608e37f55d5c052b4902aec87e",
+        id: "68985f0103b30c52b1b669df430a34f05eb35d58639e6447da4943370524831d",
+        auth: "c74490c011d23134e152bbd3896a9898183aed6e6c6974fc4b1842a27fe9c9d1",
         #[cfg(feature = "ironwood-joinsplit-verification")]
-        signature: "0629b7cea0f67c6bf721ccdf191cfe3038ffbe681c28bcc1ee57136ba3850604",
+        signature: "0f451834a45e5db364ddf95cb13492db9f5e1a5a97e44aa4cc7ad0986a577eae",
     },
     Fixture {
         bytes: include_bytes!("signed/orchard-recovery.bin"),
         source: Some(closed::ORCHARD),
         pairs: 2,
         fee: 128_000,
-        id: "954f7ae871bf16a6b901c9e86e81e3a1f7a2659d16d1d74aeed849b3c1ca7aa2",
-        auth: "295cebe07e43afd92a795d817b0f0d560335a2bb457e020c9f4778998ff6b985",
+        id: "e30ee61fc2afe1704bd61b29ebaf20d36d81123158ccdc92ef3a1a2ca3573e0e",
+        auth: "fc04929f773123b6c6784333b5c5d9be59c5d88c76fc7d27bd2b37e9edd322a8",
         #[cfg(feature = "ironwood-joinsplit-verification")]
-        signature: "62d03e4a8436fa676cfd5956b085c3c740c2bf2d0e4fa61a7030ed2d0aa6602b",
+        signature: "30038eb5b8d3091d9ee9c62ce21673e835064e36883fe72758c4cc93200b4e83",
     },
 ];
 
@@ -136,4 +133,97 @@ fn base_ironwood_stays_available_on_nu9() {
     let mut encoded = Vec::new();
     tx.write(&mut encoded).unwrap();
     assert_eq!(encoded, bytes);
+}
+
+#[cfg(feature = "closed-pool-verification")]
+#[test]
+fn signed_recovery_proofs_verify_with_variant_one() {
+    use closed::Verifier;
+    use orchard::circuit::{
+        OrchardRecoveryKey, SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey,
+    };
+
+    let two = SpendingKeyJoinSplitKey::<2>::new().unwrap();
+    let five = SpendingKeyJoinSplitKey::<5>::new().unwrap();
+    for f in SIGNED {
+        let envelope = Envelope::read(f.bytes).unwrap();
+        match f.source {
+            Some(closed::SAPLING) => {
+                let key = SaplingRecoveryKey::compile().unwrap();
+                assert!(
+                    Transfer::parse(envelope)
+                        .unwrap()
+                        .verify(Verifier::Sapling(&key), &two)
+                );
+            }
+            Some(closed::ORCHARD) => {
+                let key = OrchardRecoveryKey::compile().unwrap();
+                assert!(
+                    Transfer::parse(envelope)
+                        .unwrap()
+                        .verify(Verifier::Orchard(&key), &two)
+                );
+            }
+            None if f.pairs == 2 => assert!(Payment::parse(envelope).unwrap().verify(&two)),
+            None if f.pairs == 5 => assert!(Payment::parse(envelope).unwrap().verify(&five)),
+            _ => panic!("unsupported recovery fixture"),
+        }
+    }
+}
+
+#[test]
+fn recovery_uses_variant_one_in_every_map() {
+    use super::super::BundleVariant;
+
+    for fixture in SIGNED {
+        let (header, mut deltas, mut effects, mut proofs) =
+            Envelope::read(fixture.bytes).unwrap().into_parts();
+        for id in deltas
+            .iter_mut()
+            .map(|d| &mut d.bundle)
+            .chain(effects.iter_mut().chain(&mut proofs).map(|b| &mut b.bundle))
+        {
+            if *id != BundleId::FEE {
+                assert_eq!(id.variant.id(), 1);
+                id.variant = BundleVariant::new(3);
+            }
+        }
+        let retired = Envelope::new(header, deltas, effects, proofs).unwrap();
+        assert!(Payment::parse(retired.clone()).is_err());
+        assert!(Transfer::parse(retired).is_err());
+    }
+}
+
+#[test]
+fn withdrawals_reject_variant_three_on_either_side() {
+    use super::super::{BundleVariant, ironwood_joinsplit::Error};
+
+    for fixture in SIGNED {
+        let Some(source) = fixture.source else {
+            continue;
+        };
+        let envelope = Envelope::read(fixture.bytes).unwrap();
+        Transfer::parse(envelope.clone()).unwrap();
+
+        // The source precedes Ironwood in every map. Keep the other pool on variant 1.
+        for (index, pool) in [source.bundle_type, BundleType::IRONWOOD]
+            .into_iter()
+            .enumerate()
+        {
+            let (header, mut deltas, mut effects, mut proofs) = envelope.clone().into_parts();
+            for id in [
+                &mut deltas[index].bundle,
+                &mut effects[index].bundle,
+                &mut proofs[index].bundle,
+            ] {
+                assert_eq!(id.bundle_type, pool);
+                id.variant = BundleVariant::new(3);
+            }
+            let mixed = Envelope::new(header, deltas, effects, proofs).unwrap();
+            assert!(
+                matches!(Transfer::parse(mixed), Err(Error::Bundles)),
+                "withdrawal from {source} must reject variant 3 for pool {pool}"
+            );
+        }
+    }
 }
