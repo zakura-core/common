@@ -1591,7 +1591,7 @@ mod tests {
     fn policies() -> [Policy; 3] {
         [
             Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap(),
-            Policy::new(15, [6, 8], 18, 3, 30_100, Some([14, 10])).unwrap(),
+            Policy::new(15, [6, 8], 18, 3, 29_076, Some([14, 10])).unwrap(),
             Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap(),
         ]
     }
