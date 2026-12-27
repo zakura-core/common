@@ -248,6 +248,7 @@ impl KeySwitchWitness {
                 device,
             )
             .map(|proof| proof.to_bytes())
+            .map_err(String::from)
     }
 }
 
