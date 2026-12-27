@@ -474,7 +474,7 @@ fn signed_recovery_proofs_verify_with_variant_one() {
 
 /// What the signed proofs have to keep refusing. A node tells one withdrawal from another by
 /// the bytes these proofs are checked against, so the proof has to fix every one of them.
-#[cfg(feature = "closed-pool-verification")]
+#[cfg(feature = "recovery-verification")]
 mod proof_binding {
     use super::{
         Envelope, Payment, SIGNED, Transfer,
