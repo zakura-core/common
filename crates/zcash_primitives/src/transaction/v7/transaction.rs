@@ -308,6 +308,9 @@ fn check_registered(
     bundle: BundleId,
     permitted: impl FnOnce(&Registration) -> bool,
 ) -> io::Result<()> {
+    if bundle.is_recovery() {
+        return Err(invalid("recovery requires explicit opt-in"));
+    }
     match bundle.registration() {
         Some(registration) if permitted(&registration) => Ok(()),
         Some(_) => Err(invalid(
