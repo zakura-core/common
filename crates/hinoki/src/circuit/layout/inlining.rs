@@ -185,12 +185,16 @@ impl Layout {
     pub(super) fn inline_private_advice(&mut self, reserved: &BTreeSet<Cell>, factored: bool) {
         // Only unrestricted private advice is ever inlined. Most cells are
         // not, so the readers of the others are not kept.
-        let (advice_len, widths) = (self.advice_len, &self.widths);
-        let tracked = |cell: Cell| {
-            (cell as usize) < advice_len
-                && widths[cell as usize] == Fp::NUM_BITS as u8
-                && !reserved.contains(&cell)
-        };
+        // Every cell of every gate is asked this, so answer from a table.
+        let mut unrestricted: Vec<bool> = (self.widths[..self.advice_len].iter())
+            .map(|&width| width == Fp::NUM_BITS as u8)
+            .collect();
+        for &cell in reserved {
+            if let Some(cell) = unrestricted.get_mut(cell as usize) {
+                *cell = false;
+            }
+        }
+        let tracked = |cell: Cell| unrestricted.get(cell as usize).copied().unwrap_or(false);
         let mut users = Users::default();
         // Whether a gate reads a cell that can be inlined. Most do not, and
         // such a gate defines none, so it is passed over below.
@@ -220,19 +224,25 @@ impl Layout {
 
                 // The defining equation is k*x + p = 0 with k nonzero and x
                 // absent from p. Reconstruct x = -p/k in reverse removal order.
-                let rest = self.gates[row]
-                    .1
-                    .substituted(cell, &Expr::constant(Fp::ZERO));
-                let value = Expr::scale(rest, -coefficient.invert().unwrap());
+                //
+                // Most candidates are turned down below, so first work out
+                // what -p/k is as far as its uses can tell, without building
+                // it. Scaling by a nonzero factor leaves the cost of anything
+                // but a constant, and only a constant needs the factor.
+                let gate = &self.gates[row].1;
+                let factor = || -coefficient.invert().unwrap();
+                let outcome = match gate.substituted_outcome(cell, Outcome::Constant(Fp::ZERO)) {
+                    Outcome::Constant(rest) => Outcome::Constant(rest * factor()),
+                    other => other,
+                };
                 // Without factored gates the compiler materializes each inner
                 // product. Keep the shared cell instead of paying for each use.
-                let avoid_nesting = !factored && value.cost().0 > 1;
+                let avoid_nesting = !factored && outcome.cost().0 > 1;
                 // Commit the substitution only if every use fits, including
                 // uses introduced into earlier rows by previous substitutions.
                 // Most do not, so work out what each use would cost before
                 // building any.
                 let others = || users[&cell].iter().copied().filter(|&other| other != row);
-                let outcome = Outcome::of(&value);
                 let fits = others().all(|other| {
                     let gate = &self.gates[other].1;
                     let (degree, terms) = gate.substituted_outcome(cell, outcome).cost();
@@ -243,6 +253,9 @@ impl Layout {
                 if !fits {
                     continue;
                 }
+                let rest = gate.substituted(cell, &Expr::constant(Fp::ZERO));
+                let value = Expr::scale(rest, factor());
+                debug_assert_eq!(Outcome::of(&value), outcome);
                 let changes: Vec<_> = others()
                     .map(|other| (other, self.gates[other].1.substituted(cell, &value)))
                     .collect();
