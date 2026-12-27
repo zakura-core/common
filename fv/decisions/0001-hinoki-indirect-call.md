@@ -8,8 +8,8 @@ at the target that the loader put in the global offset table (GOT).
 ## Why this matters
 
 The AVX2 link of `accumulate_shifted` copies 128 weights to a 2 KiB stack
-array. At offset `+0x1e`, the six bytes `ff 15 4c b3 1f 00` encode
-`call qword ptr [rip+0x1fb34c]`. That one instruction accesses two different
+array. At offset `+0x1e`, the six bytes `ff 15 e4 e5 20 00` encode
+`call qword ptr [rip+0x20e5e4]`. That one instruction accesses two different
 addresses. The [upstream step](../vendor/crypto-notes/Isa/Run.lean) records
 one data address. Losing either access would leave the caller's control
 flow or its stack changes unexplained.
@@ -34,7 +34,7 @@ proof recover the continuation from the actual saved stack word.
    This addition has no independent Sail correspondence proof.
 2. [The call proof](../Hinoki/Call.lean) fetches from current memory.
    RIP for address calculation is the next instruction, at `base + 0x24`.
-   First read eight bytes at `base + 0x1fb370`. Then write `base + 0x24`
+   First read eight bytes at `base + 0x20e608`. Then write `base + 0x24`
    to the eight bytes at `RSP - 8`. Both events carry the call's PC.
    The callee starts at the loaded target with RSP decremented by eight.
    The [overlap test](../Machine/IndirectTests.lean) puts the pointer where

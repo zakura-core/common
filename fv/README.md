@@ -20,8 +20,9 @@ through both checks.
 ```
 
 The decision records explain how the model handles
-[the call to memcpy](decisions/0001-hinoki-indirect-call.md) and
-[bit scans on different CPUs](decisions/0002-hinoki-bit-scan.md).
+[the call to memcpy](decisions/0001-hinoki-indirect-call.md),
+[bit scans on different CPUs](decisions/0002-hinoki-bit-scan.md) and
+[the immutable table](decisions/0003-hinoki-basis.md).
 For the list of theorems and their limits, see [PROGRESS.md](PROGRESS.md).
 For build configurations and the versions of each operation a program can
 select, see [Inventory.md](Inventory.md).
@@ -29,7 +30,7 @@ select, see [Inventory.md](Inventory.md).
 ## Run the check
 
 From `fv/` on x86-64 Linux, use the workspace Rust toolchain, Bash, Python
-3.9+, curl, GNU `readelf` and elan. Elan selects the version in
+3.9+, curl, GNU `readelf`, GNU `strip` and elan. Elan selects the version in
 [lean-toolchain](lean-toolchain). The first build can take several minutes.
 
 ```sh
@@ -52,6 +53,21 @@ only the weight update is checked.
 ```sh
 ./scripts/check.sh ../target/x86_64-unknown-linux-gnu/release/hinoki-self-check
 ```
+
+A release may remove symbols to reduce the executable size. The default
+check strips a temporary copy and compares the program headers and program
+data with the unstripped file. Within this region, only the location,
+count and name-table index of the ELF sections may change. A different
+section table and symbol data beyond that region are allowed. To check
+an actual packaged copy, extract it and supply both paths in this order.
+
+```sh
+./scripts/check.sh --stripped /path/to/distributed/hinoki-self-check /path/to/unstripped/hinoki-self-check
+```
+
+Keep the two printed digests with the release record. The comparison
+establishes a link between the supplied files. It cannot identify which
+file was published.
 
 To work on a proof without building Rust, run the two commands below.
 By default the first command fetches the pinned file once and rechecks its
@@ -77,8 +93,9 @@ lake build
             bytes found   -------- Lean checks = --------   bytes proved
 ```
 
-1. [Bootstrap](scripts/bootstrap.py) prepares the pinned Bonsai BLAKE2
-   specification. The [processor model](vendor/crypto-notes/README.md)
+1. [The generator](scripts/generate_basis.py) recomputes the constants and
+   checks that the Rust and Lean files are current.
+   [Bootstrap](scripts/bootstrap.py) prepares the pinned Bonsai BLAKE2 specification. The [processor model](vendor/crypto-notes/README.md)
    lives in this tree. Lake, Lean's build tool, checks the definitions and
    proofs. [Audit.lean](Audit.lean) checks the expected theorem statement
    and the logical assumptions used by the named results.
@@ -96,8 +113,9 @@ lake build
    list of numbers. Lean proves that the list equals the one used by the
    theorem. For the AVX2 executable, Lean also compares all 372 bytes of
    the enclosing function and checks the offsets of the copy target slot
-   and the basis table. The statement printed by `#check` tells you which
-   theorem to read.
+   and the basis table. It also compares all 2,064 table bytes and the 21
+   bytes in the caller that set up the arguments and make the call.
+   The statements printed by `#check` tell you which theorems to read.
 5. The script tests the checker itself. It flips a bit in a temporary copy
    of the code and requires that copy to fail for a covered-byte mismatch.
    For the AVX2 self-check it also tries changing the caller, data and
@@ -107,7 +125,7 @@ lake build
 ### Reading the output
 
 For example, suppose the checker finds 34 bytes at virtual address
-`0x12eb73` and file offset `0x12db73`. The first number locates the update
+`0x11b763` and file offset `0x11a763`. The first number locates the update
 in the linked image. The second tells you where the bytes came from on disk.
 The whole-file SHA-256 identifies the build. The label `unrecorded ELF`
 means the digest differs from the reference. The check can still pass if
@@ -399,17 +417,81 @@ right-hand side in the **entry** state, before any memory changes.
 | --- | --- |
 | `values` | RDI, register 7. The same buffer holds the returned result. |
 | `lane_weights` | RSI, register 6. The copy on the stack changes during the loop. |
-| `dual` | The address of `BASIS`, at function start plus `0x1fda00`. |
+| `dual` | The address of `BASIS`, at function start minus `0xd7d60`. |
 | `slices` | RDX, register 2. |
 
 Why does a four-argument Rust function have only three input pointers in
-registers? This build uses a direct reference to the global table. In
-[the source](../crates/hinoki/src/pcs/ring_switch/trace_packing.rs),
-`BASIS` is a `LazyLock`. The file contains the information needed to start
-initialization. The running program fills the table on first use. The
-theorem tells us what the function computes with **whatever table is in
-memory**. To conclude that the intended dual basis was used, a reviewer
-also needs evidence that initialization completed with the right values.
+registers? This build addresses the constant `BASIS` directly. The general
+theorem works for any table. [`LinkedBasis.correct`](Hinoki/LinkedBasis.lean)
+specializes it to the exact table in this executable.
+
+### How to review a generated constant
+
+Think of a dual element as a way to ask for one particular bit of a
+polynomial. If you multiply a polynomial by `dual[3]` and apply the
+**field trace**, the answer should be its coefficient of X³. On the
+single-term inputs X², X³ and X⁴, the expected answers are 0, 1 and 0.
+
+The field trace is an arithmetic function. It sums the element and its
+next 127 successive squares. This differs from an execution trace, the
+list of events we used to check memory accesses.
+
+```text
+ mathematical trace  ──►  mask selects bits 121 and 127
+                                     │
+   all pairs (i, j)  ──►  Tr(X^i × dual[j]) = 1 exactly when i = j
+                                     │
+                      128 elements + one mask
+                                     │
+                  129 × 16 little-endian bytes
+                                     │
+              read-only bytes in the executable
+```
+
+Read [`absolute_eq`](Spec/BasisTrace.lean) to see why the parity of two
+bits computes the field trace for **every** element. Then read
+[`duality`](Spec/Duality.lean) for the 16,384 coordinate checks.
+[`Basis.read`](Hinoki/Basis.lean) connects each group of 16 file bytes
+to the two words the machine model reads. The ELF checker requires a
+read-only mapping and rejects any relocation that touches this table.
+
+```sh
+lake env lean --stdin <<'LEAN'
+import Audit
+#check Spec.Basis.absolute_eq
+#check Hinoki.LinkedBasis.trace
+#print Hinoki.LinkedBasis.Valid
+#print Hinoki.LinkedBasis.Result
+#check Hinoki.LinkedBasis.correct
+LEAN
+```
+
+A generator bug could put the same wrong number in both source files.
+Lean checks the mathematical identities independently, so matching files
+alone cannot make the proof pass. When changing the field parameters,
+run `python3 scripts/generate_basis.py` from `fv/` to regenerate both files.
+Review the new field definition, proofs and linked layout together.
+
+### Where the arguments come from
+
+A Rust call hides the work of passing arguments. Try reading the last
+four instructions in [the caller](Hinoki/Caller.lean) backwards from the
+call. The numbers in brackets are byte offsets into the caller's stack.
+
+```text
+lea rdi, [rsp + 0x230]     address of the local output array
+mov rsi, [rsp + 0x38]      pointer to the weights, loaded from memory
+vzeroupper                 clear upper vector lanes
+call accumulate_shifted    push the next instruction's address and jump
+```
+
+The difference between `lea` and `mov` matters here. Only the second
+instruction reads memory. RDX must already hold the slice pointer.
+[`ReduceCall.enter`](Hinoki/ReduceCall.lean) checks that these facts and
+the caller's layout give the kernel all of its preconditions.
+`ReduceCall.correct` then takes the proof back to the next instruction
+in the caller. To review the boundary, check which inputs are still
+premises in `ReduceCall.Valid` and what survives in `ReduceCall.Result`.
 
 ### How the CPU interprets a bit scan
 

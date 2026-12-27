@@ -20,7 +20,7 @@ bytes. A processor without BMI1 can execute them as `BSF` (bit scan forward).
 
 A keeps the deployment contract stable. The [diagnostic BMI1 build](../PROGRESS.md#nonzero-coordinates-and-the-cpu-baseline)
 left the scan loop unchanged but changed other bytes checked by the release
-script, including the basis initializer.
+script, including the basis initializer used before [decision 0003](0003-hinoki-basis.md).
 
 ## Why either result works
 

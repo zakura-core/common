@@ -34,12 +34,13 @@ The output is `target/x86_64-unknown-linux-gnu/release/hinoki-self-check`
 under Cargo's default target directory. This is a Linux System V x86-64
 ELF with symbols. The crate enables `std` and `multicore` by default.
 The executable exercises the public prover, proof encoding and verification.
-The linked `accumulate_shifted` contains the weight-update leaf. A second
+The linked `accumulate_shifted` reads the [immutable basis](decisions/0003-hinoki-basis.md). A second
 build with just `-C target-feature=+pclmulqdq` selects the 128-bit path.
 [coverage.json](coverage.json) records both binaries, their exact flags and
 their distinct function sizes. Hinoki deployment is independent of the node
-lockfile. Recheck the artifact through release packaging and confirm which
-other configurations ship.
+lockfile. The [release options](decisions/0004-hinoki-release-builds.md)
+also cover a portable diagnostic link with no `accumulate_shifted` symbol.
+Check the actual packaged executable against its unstripped counterpart.
 
 ### Node release
 
