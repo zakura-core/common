@@ -1,0 +1,11 @@
+--- /tmp/claude-0/s/819529963963/scratchpad/r3k/run/compact_mask.rs.orig	2026-12-27 07:51:01.547934550 +0000
++++ crates/hinoki/src/pcs/beep/compact_mask.rs	2026-12-27 07:51:01.549665209 +0000
+@@ -15,7 +15,7 @@
+ #[cfg(feature = "std")]
+ use std::io::{BufReader, Read};
+ 
+-pub(super) const PAD_WORDS: usize = 2048;
++pub(super) const PAD_WORDS: usize = 3072;
+ 
+ /// Reads the XOF without a buffer in builds without `std`, for the same bytes.
+ #[cfg(not(feature = "std"))]

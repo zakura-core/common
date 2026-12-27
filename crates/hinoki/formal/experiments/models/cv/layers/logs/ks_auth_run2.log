@@ -1,0 +1,121 @@
+
+running 1 test
+test recovery::key_switch::authorization::tests::cv_layers_force ... R3K policy: ladder=beep-mask-pallas-compact:4-7~12-11 recursive_k=3 query_grinding=13 row_log=Some(14) final_log=0 log_packed_len=13 data_words=3692 => packed_words=8192 beep_final_log=6 frame=[cd, 0d, 04, 54, 03, 47]
+KS-AUTH vector 0: [honest] messages=850 message_bytes=13594 distinct_mask_slots=850 duplicate_slot_uses=0 bypass=0 injected=0
+KS-AUTH vector 0: [honest]   layer=bitz-quotient          family=Bits messages=6 bytes=18
+KS-AUTH vector 0: [honest]   layer=bitz-row-fold          family=Bits messages=32 bytes=320
+KS-AUTH vector 0: [honest]   layer=fp64-column            family=Col messages=25 bytes=200
+KS-AUTH vector 0: [honest]   layer=fp64-round             family=Round messages=40 bytes=640
+KS-AUTH vector 0: [honest]   layer=masked-field           family=Bin messages=517 bytes=8272
+KS-AUTH vector 0: [honest]   layer=pallas-message         family=Pallas messages=25 bytes=800
+KS-AUTH vector 0: [honest]   layer=pallas-operand         family=Pallas messages=2 bytes=64
+KS-AUTH vector 0: [honest]   layer=pallas-sacrifice       family=Pallas messages=2 bytes=64
+KS-AUTH vector 0: [honest]   layer=ring-switch-round      family=Bin messages=40 bytes=640
+KS-AUTH vector 0: [honest]   layer=sacrifice              family=Bin messages=32 bytes=512
+KS-AUTH vector 0: [honest]   layer=trace-combination      family=Bin messages=1 bytes=16
+KS-AUTH vector 0: [honest]   layer=trace-value            family=Bin messages=128 bytes=2048
+KS-AUTH vector 0: [honest]   distinct slots per family: {Pallas: 29, Col: 25, Round: 40, Bits: 38, Bin: 718}
+KS-AUTH vector 0: [honest]   nonce bytes: {"fp64": 160, "pallas": 104, "pcs-exchange": 2400}
+KS-AUTH vector 0: [honest]   seeds drawn from the system generator (or its stand-in): 7
+KS-AUTH vector 0: [honest]   stream lengths: [("pallas-stream", 1032), ("fp64-stream", 1000), ("bitz-reduction-stream", 10554), ("opening-prefix-stream", 3672), ("beep-proof", 43200)]
+KS-AUTH vector 0: [honest]   info: bitz layout: rows_log=14 columns_log=6 active_columns=16 first_bit=357248 folds=32 fold_bits=78 column_start=361344 column_bits=55 round_start=363008 rounds=20 pallas_start=368128 pallas_words=31 quotient_start=376064 end_word=2941
+KS-AUTH vector 0: [honest]   info: binary masks: witness_words=2941 gkr_words=540 circuit_words=41 ring_rounds=20 trace_words=130 committed_words=3692
+KS-AUTH vector 0: [honest]   info: pallas layout: messages=25 products=1 gate_rounds=11 batch_products=false pad_words=31
+KS-AUTH vector 0: [honest]   info: fp64 layout: column_bits=55 rounds=20 limbs=20533
+KS-AUTH vector 0: [honest] verify=Some(true)
+KS-AUTH vector 0: [honest2] same structure=true messages identical to first honest run=0/850
+KS-AUTH vector 0: [force 0] completed=true run=None messages=850 slots=850 dup=0 bypass=67 injected=0 slots_changed=850
+KS-AUTH vector 0: [force 1] completed=true run=None messages=850 slots=850 dup=0 bypass=67 injected=850 slots_changed=625
+KS-AUTH vector 0: [force 2] completed=true run=None messages=850 slots=850 dup=0 bypass=63 injected=850 slots_changed=604
+KS-AUTH vector 0: [force 3] completed=true run=None messages=850 slots=850 dup=0 bypass=65 injected=850 slots_changed=594
+KS-AUTH vector 0: [force 4] completed=true run=None messages=850 slots=850 dup=0 bypass=68 injected=850 slots_changed=557
+KS-AUTH vector 0: [force 5] completed=true run=None messages=850 slots=850 dup=0 bypass=69 injected=850 slots_changed=511
+KS-AUTH vector 0: [force 6] completed=true run=None messages=850 slots=850 dup=0 bypass=54 injected=850 slots_changed=92
+KS-AUTH vector 0: [force 7] completed=true run=None messages=850 slots=850 dup=0 bypass=0 injected=850 slots_changed=129
+KS-AUTH vector 0: [force 8] completed=true run=None messages=850 slots=850 dup=0 bypass=0 injected=850 slots_changed=1
+KS-AUTH vector 0: [force 9] completed=true run=None messages=850 slots=850 dup=0 bypass=0 injected=850 slots_changed=0
+KS-AUTH vector 0: [force] converged=true
+KS-AUTH vector 0: [replay] messages=850 message_bytes=13594 distinct_mask_slots=850 duplicate_slot_uses=0 bypass=0 injected=850
+KS-AUTH vector 0: [replay]   layer=bitz-quotient          family=Bits messages=6 bytes=18
+KS-AUTH vector 0: [replay]   layer=bitz-row-fold          family=Bits messages=32 bytes=320
+KS-AUTH vector 0: [replay]   layer=fp64-column            family=Col messages=25 bytes=200
+KS-AUTH vector 0: [replay]   layer=fp64-round             family=Round messages=40 bytes=640
+KS-AUTH vector 0: [replay]   layer=masked-field           family=Bin messages=517 bytes=8272
+KS-AUTH vector 0: [replay]   layer=pallas-message         family=Pallas messages=25 bytes=800
+KS-AUTH vector 0: [replay]   layer=pallas-operand         family=Pallas messages=2 bytes=64
+KS-AUTH vector 0: [replay]   layer=pallas-sacrifice       family=Pallas messages=2 bytes=64
+KS-AUTH vector 0: [replay]   layer=ring-switch-round      family=Bin messages=40 bytes=640
+KS-AUTH vector 0: [replay]   layer=sacrifice              family=Bin messages=32 bytes=512
+KS-AUTH vector 0: [replay]   layer=trace-combination      family=Bin messages=1 bytes=16
+KS-AUTH vector 0: [replay]   layer=trace-value            family=Bin messages=128 bytes=2048
+KS-AUTH vector 0: [replay]   distinct slots per family: {Pallas: 29, Col: 25, Round: 40, Bits: 38, Bin: 718}
+KS-AUTH vector 0: [replay]   nonce bytes: {"fp64": 160, "pallas": 104, "pcs-exchange": 2400}
+KS-AUTH vector 0: [replay]   seeds drawn from the system generator (or its stand-in): 7
+KS-AUTH vector 0: [replay]   stream lengths: [("pallas-stream", 1032), ("fp64-stream", 1000), ("bitz-reduction-stream", 10554), ("opening-prefix-stream", 3672), ("beep-proof", 43456)]
+KS-AUTH vector 0: [replay]   info: bitz layout: rows_log=14 columns_log=6 active_columns=16 first_bit=357248 folds=32 fold_bits=78 column_start=361344 column_bits=55 round_start=363008 rounds=20 pallas_start=368128 pallas_words=31 quotient_start=376064 end_word=2941
+KS-AUTH vector 0: [replay]   info: binary masks: witness_words=2941 gkr_words=540 circuit_words=41 ring_rounds=20 trace_words=130 committed_words=3692
+KS-AUTH vector 0: [replay]   info: pallas layout: messages=25 products=1 gate_rounds=11 batch_products=false pad_words=31
+KS-AUTH vector 0: [replay]   info: fp64 layout: column_bits=55 rounds=20 limbs=20533
+KS-AUTH vector 0: [replay] plain prover with solved masks: verify=Some(true) all 850 messages equal the random targets=true; targets differing from honest run=850/850
+KS-AUTH vector 0: [replay] target message digest=1c12426ca6df21236fbbb7cb3b21f020
+KS-AUTH vector 1: [honest] messages=850 message_bytes=13594 distinct_mask_slots=850 duplicate_slot_uses=0 bypass=0 injected=0
+KS-AUTH vector 1: [honest]   layer=bitz-quotient          family=Bits messages=6 bytes=18
+KS-AUTH vector 1: [honest]   layer=bitz-row-fold          family=Bits messages=32 bytes=320
+KS-AUTH vector 1: [honest]   layer=fp64-column            family=Col messages=25 bytes=200
+KS-AUTH vector 1: [honest]   layer=fp64-round             family=Round messages=40 bytes=640
+KS-AUTH vector 1: [honest]   layer=masked-field           family=Bin messages=517 bytes=8272
+KS-AUTH vector 1: [honest]   layer=pallas-message         family=Pallas messages=25 bytes=800
+KS-AUTH vector 1: [honest]   layer=pallas-operand         family=Pallas messages=2 bytes=64
+KS-AUTH vector 1: [honest]   layer=pallas-sacrifice       family=Pallas messages=2 bytes=64
+KS-AUTH vector 1: [honest]   layer=ring-switch-round      family=Bin messages=40 bytes=640
+KS-AUTH vector 1: [honest]   layer=sacrifice              family=Bin messages=32 bytes=512
+KS-AUTH vector 1: [honest]   layer=trace-combination      family=Bin messages=1 bytes=16
+KS-AUTH vector 1: [honest]   layer=trace-value            family=Bin messages=128 bytes=2048
+KS-AUTH vector 1: [honest]   distinct slots per family: {Pallas: 29, Col: 25, Round: 40, Bits: 38, Bin: 718}
+KS-AUTH vector 1: [honest]   nonce bytes: {"fp64": 160, "pallas": 104, "pcs-exchange": 2400}
+KS-AUTH vector 1: [honest]   seeds drawn from the system generator (or its stand-in): 7
+KS-AUTH vector 1: [honest]   stream lengths: [("pallas-stream", 1032), ("fp64-stream", 1000), ("bitz-reduction-stream", 10554), ("opening-prefix-stream", 3672), ("beep-proof", 43552)]
+KS-AUTH vector 1: [honest]   info: bitz layout: rows_log=14 columns_log=6 active_columns=16 first_bit=357248 folds=32 fold_bits=78 column_start=361344 column_bits=55 round_start=363008 rounds=20 pallas_start=368128 pallas_words=31 quotient_start=376064 end_word=2941
+KS-AUTH vector 1: [honest]   info: binary masks: witness_words=2941 gkr_words=540 circuit_words=41 ring_rounds=20 trace_words=130 committed_words=3692
+KS-AUTH vector 1: [honest]   info: pallas layout: messages=25 products=1 gate_rounds=11 batch_products=false pad_words=31
+KS-AUTH vector 1: [honest]   info: fp64 layout: column_bits=55 rounds=20 limbs=20533
+KS-AUTH vector 1: [honest] verify=Some(true)
+KS-AUTH vector 1: [honest2] same structure=true messages identical to first honest run=0/850
+KS-AUTH vector 1: [force 0] completed=true run=None messages=850 slots=850 dup=0 bypass=70 injected=0 slots_changed=850
+KS-AUTH vector 1: [force 1] completed=true run=None messages=850 slots=850 dup=0 bypass=66 injected=850 slots_changed=626
+KS-AUTH vector 1: [force 2] completed=true run=None messages=850 slots=850 dup=0 bypass=69 injected=850 slots_changed=598
+KS-AUTH vector 1: [force 3] completed=true run=None messages=850 slots=850 dup=0 bypass=65 injected=850 slots_changed=595
+KS-AUTH vector 1: [force 4] completed=true run=None messages=850 slots=850 dup=0 bypass=65 injected=850 slots_changed=561
+KS-AUTH vector 1: [force 5] completed=true run=None messages=850 slots=850 dup=0 bypass=63 injected=850 slots_changed=532
+KS-AUTH vector 1: [force 6] completed=true run=None messages=850 slots=850 dup=0 bypass=57 injected=850 slots_changed=89
+KS-AUTH vector 1: [force 7] completed=true run=None messages=850 slots=850 dup=0 bypass=0 injected=850 slots_changed=129
+KS-AUTH vector 1: [force 8] completed=true run=None messages=850 slots=850 dup=0 bypass=0 injected=850 slots_changed=1
+KS-AUTH vector 1: [force 9] completed=true run=None messages=850 slots=850 dup=0 bypass=0 injected=850 slots_changed=0
+KS-AUTH vector 1: [force] converged=true
+KS-AUTH vector 1: [replay] messages=850 message_bytes=13594 distinct_mask_slots=850 duplicate_slot_uses=0 bypass=0 injected=850
+KS-AUTH vector 1: [replay]   layer=bitz-quotient          family=Bits messages=6 bytes=18
+KS-AUTH vector 1: [replay]   layer=bitz-row-fold          family=Bits messages=32 bytes=320
+KS-AUTH vector 1: [replay]   layer=fp64-column            family=Col messages=25 bytes=200
+KS-AUTH vector 1: [replay]   layer=fp64-round             family=Round messages=40 bytes=640
+KS-AUTH vector 1: [replay]   layer=masked-field           family=Bin messages=517 bytes=8272
+KS-AUTH vector 1: [replay]   layer=pallas-message         family=Pallas messages=25 bytes=800
+KS-AUTH vector 1: [replay]   layer=pallas-operand         family=Pallas messages=2 bytes=64
+KS-AUTH vector 1: [replay]   layer=pallas-sacrifice       family=Pallas messages=2 bytes=64
+KS-AUTH vector 1: [replay]   layer=ring-switch-round      family=Bin messages=40 bytes=640
+KS-AUTH vector 1: [replay]   layer=sacrifice              family=Bin messages=32 bytes=512
+KS-AUTH vector 1: [replay]   layer=trace-combination      family=Bin messages=1 bytes=16
+KS-AUTH vector 1: [replay]   layer=trace-value            family=Bin messages=128 bytes=2048
+KS-AUTH vector 1: [replay]   distinct slots per family: {Pallas: 29, Col: 25, Round: 40, Bits: 38, Bin: 718}
+KS-AUTH vector 1: [replay]   nonce bytes: {"fp64": 160, "pallas": 104, "pcs-exchange": 2400}
+KS-AUTH vector 1: [replay]   seeds drawn from the system generator (or its stand-in): 7
+KS-AUTH vector 1: [replay]   stream lengths: [("pallas-stream", 1032), ("fp64-stream", 1000), ("bitz-reduction-stream", 10554), ("opening-prefix-stream", 3672), ("beep-proof", 43360)]
+KS-AUTH vector 1: [replay]   info: bitz layout: rows_log=14 columns_log=6 active_columns=16 first_bit=357248 folds=32 fold_bits=78 column_start=361344 column_bits=55 round_start=363008 rounds=20 pallas_start=368128 pallas_words=31 quotient_start=376064 end_word=2941
+KS-AUTH vector 1: [replay]   info: binary masks: witness_words=2941 gkr_words=540 circuit_words=41 ring_rounds=20 trace_words=130 committed_words=3692
+KS-AUTH vector 1: [replay]   info: pallas layout: messages=25 products=1 gate_rounds=11 batch_products=false pad_words=31
+KS-AUTH vector 1: [replay]   info: fp64 layout: column_bits=55 rounds=20 limbs=20533
+KS-AUTH vector 1: [replay] plain prover with solved masks: verify=Some(true) all 850 messages equal the random targets=true; targets differing from honest run=850/850
+KS-AUTH vector 1: [replay] target message digest=1c12426ca6df21236fbbb7cb3b21f020
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 335 filtered out; finished in 23.95s
+

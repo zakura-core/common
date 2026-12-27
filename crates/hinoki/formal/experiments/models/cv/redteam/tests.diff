@@ -1,0 +1,309 @@
+--- a/pcs/beep/compact_mask.rs	2026-12-27 08:33:07.321027330 +0000
++++ b/pcs/beep/compact_mask.rs	2026-12-27 16:15:23.986439918 +0000
+@@ -234,4 +234,114 @@
+         );
+         assert_eq!(dot(&physical, &message), dot(&weights, &values));
+     }
++
++    /// cv-redteam: structure of the real pad selection at 3,072 pads for the pinned layouts.
++    #[test]
++    fn cv_mixer_structure() {
++        fn kuhn(u: usize, adj: &[Vec<usize>], seen: &mut [bool], mate: &mut [usize]) -> bool {
++            for &v in &adj[u] {
++                if seen[v] {
++                    continue;
++                }
++                seen[v] = true;
++                if mate[v] == usize::MAX || kuhn(mate[v], adj, seen, mate) {
++                    mate[v] = u;
++                    return true;
++                }
++            }
++            false
++        }
++        let seeds: usize = std::env::var("CV_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(50);
++        for (words, active) in [
++            (65536usize, 30916usize),
++            (65536, 34525),
++            (65536, 51931),
++            (65536, 62280),
++            (131072, 69332),
++            (131072, 100656),
++            (131072, 114581),
++            (8192, 3692),
++        ] {
++            let layout = Layout { active, words, final_lanes: 128 };
++            let start = words - active;
++            let first_block = start - start % 128;
++            let blocks = (words - first_block) / 128;
++            let pad_blocks = PAD_WORDS / 128;
++            let (mut max_cluster, mut min_distinct, mut max_in_block_mult) = (0usize, usize::MAX, 0usize);
++            let (mut pairs16, mut pairs8, mut pairs128, mut unmatched, mut unused) = (0usize, 0usize, 0usize, 0usize, 0usize);
++            let mut same_lane16 = 0usize;
++            let mut rule_violations = 0usize;
++            for seed_index in 0..seeds {
++                let mut seed = [0u8; 32];
++                seed[..8].copy_from_slice(&(0x5eed_0000u64 + seed_index as u64).to_le_bytes());
++                seed[31] = (words.trailing_zeros()) as u8;
++                let mut pad_of = vec![usize::MAX; words];
++                layout
++                    .visit(&seed, |pos, pad, scale| {
++                        assert!(scale != F::ZERO);
++                        pad_of[pos] = pad;
++                    })
++                    .unwrap();
++                let mut uses = vec![0usize; PAD_WORDS];
++                let mut lane_seen = vec![vec![false; PAD_WORDS]; 128];
++                for pos in first_block..words {
++                    let pad = pad_of[pos];
++                    assert!(pad < PAD_WORDS);
++                    uses[pad] += 1;
++                    if pad % 128 == pos % 128 || core::mem::replace(&mut lane_seen[pos % 128][pad], true) {
++                        rule_violations += 1;
++                    }
++                    if pad % 16 == pos % 16 {
++                        same_lane16 += 1;
++                    }
++                }
++                max_cluster = max_cluster.max(*uses.iter().max().unwrap());
++                unused += uses.iter().filter(|&&u| u == 0).count();
++                // collisions inside one final block, one level-0 fold group (16 words), one level-1 leaf group (64 words = 8 lanes x 8? counted as 128/2)
++                let mut adj: Vec<Vec<usize>> = Vec::with_capacity(blocks + pad_blocks);
++                for b in 0..blocks {
++                    let base = first_block + 128 * b;
++                    let mut pads: Vec<usize> = (0..128).map(|j| pad_of[base + j]).collect();
++                    for g in 0..8 {
++                        let mut group: Vec<usize> = pads[16 * g..16 * g + 16].to_vec();
++                        group.sort();
++                        pairs16 += group.windows(2).filter(|w| w[0] == w[1]).count();
++                    }
++                    for l in 0..16 {
++                        // words of one level-1 lane group inside the block: positions 16*i + l, i < 8
++                        let mut group: Vec<usize> = (0..8).map(|i| pads[16 * i + l]).collect();
++                        group.sort();
++                        pairs8 += group.windows(2).filter(|w| w[0] == w[1]).count();
++                    }
++                    pads.sort();
++                    pairs128 += pads.windows(2).filter(|w| w[0] == w[1]).count();
++                    let mut run = 1;
++                    for w in pads.windows(2) {
++                        run = if w[0] == w[1] { run + 1 } else { 1 };
++                        max_in_block_mult = max_in_block_mult.max(run);
++                    }
++                    pads.dedup();
++                    min_distinct = min_distinct.min(pads.len());
++                    adj.push(pads);
++                }
++                for b in 0..pad_blocks {
++                    adj.push((128 * b..128 * b + 128).collect());
++                }
++                let mut mate = vec![usize::MAX; PAD_WORDS];
++                for u in 0..adj.len() {
++                    let mut seen = vec![false; PAD_WORDS];
++                    if !kuhn(u, &adj, &mut seen, &mut mate) {
++                        unmatched += 1;
++                    }
++                }
++            }
++            eprintln!(
++                "CVMIX words={words} active={active} first_block={first_block} mixed_blocks={blocks} seeds={seeds}: rule violations {rule_violations}; max uses of one pad {max_cluster}; unused pads (total) {unused}; min distinct pads in a block {min_distinct}; max multiplicity of a pad in a block {max_in_block_mult}; same-pad pairs per seed: in a block {:.1}, in a 16-word fold group {:.1}, in an 8-word level-1 column {:.2}; mixed words whose pad sits in their own level-0 lane (mod 16) per seed {:.0}; left nodes without a match (blocks + pad blocks -> distinct pads) {unmatched}",
++                pairs128 as f64 / seeds as f64,
++                pairs16 as f64 / seeds as f64,
++                pairs8 as f64 / seeds as f64,
++                same_lane16 as f64 / seeds as f64
++            );
++        }
++    }
+ }
+--- a/proof/tests/cv.rs	1970-01-01 00:00:00.000000000 +0000
++++ b/proof/tests/cv.rs	2026-12-27 16:09:38.028963709 +0000
+@@ -0,0 +1,181 @@
++//! cv-redteam: two-witness statistics on the real prover (scratch copy only).
++use super::*;
++
++#[derive(Clone, Copy)]
++struct Sqrt(bool);
++
++impl Circuit<Fp> for Sqrt {
++    type Config = StaticConfig;
++    type FloorPlanner = SimpleFloorPlanner;
++    fn without_witnesses(&self) -> Self {
++        *self
++    }
++    fn configure(cs: &mut ConstraintSystem<Fp>) -> Self::Config {
++        StaticCircuit::configure(cs)
++    }
++    fn synthesize(&self, config: StaticConfig, mut layouter: impl Layouter<Fp>) -> Result<(), Error> {
++        let neg = self.0;
++        let cell = layouter.assign_region(
++            || "static rows",
++            |mut region| {
++                config.selector.enable(&mut region, 0)?;
++                let fixed = region.assign_fixed(
++                    || "rational fixed",
++                    config.fixed,
++                    0,
++                    || CircuitValue::known(Assigned::Rational(Fp::from(6), Fp::from(2))),
++                )?;
++                let advice = region.assign_advice_from_constant(|| "constant advice", config.advice, 0, Fp::from(3))?;
++                region.assign_advice(
++                    || "square root",
++                    config.advice,
++                    1,
++                    || CircuitValue::known(if neg { -Fp::from(2) } else { Fp::from(2) }),
++                )?;
++                region.constrain_equal(fixed.cell(), advice.cell())?;
++                Ok(advice)
++            },
++        )?;
++        layouter.constrain_instance(cell.cell(), config.public, 2)
++    }
++}
++
++fn env(name: &str, default: usize) -> usize {
++    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
++}
++
++#[test]
++fn cv_two_witness_statistics() {
++    let n = env("CV_N", 200);
++    let grinding = env("CV_GRIND", 18) as u32;
++    let column = [Fp::ZERO, Fp::ZERO, Fp::from(3)];
++    let instance: &[&[Fp]] = &[&column];
++    let profile = OpeningProfile {
++        ladder: "beep-mask-pallas-compact:6-8~14-10",
++        row_log: Some(16),
++        recursive_k: 3,
++        query_grinding: grinding as _,
++        final_log: 0,
++    };
++    let mut builder = crate::BinaryCircuitBuilder::new();
++    let x = builder.input().unwrap();
++    let y = builder.input().unwrap();
++    let z = builder.input().unwrap();
++    let a = builder.and(&x, &y).unwrap();
++    let b = builder.xor(&a, &z).unwrap();
++    let _c = builder.and(&b, &x).unwrap();
++    let key = HinokiKey::from_circuit_with_separated_binary(
++        4,
++        &Sqrt(false),
++        b"cv redteam",
++        InstanceShape::unbounded([3]),
++        builder.build().unwrap(),
++        profile,
++    )
++    .unwrap();
++    eprintln!("CVKEY packed_words={} opening_columns={:?}", key.packed_words(), key.opening_columns());
++    // witness A: sqrt=+2, bits 000 ; witness B: sqrt=-2, bits 111
++    let witnesses = [(false, [false, false, false]), (true, [true, true, true])];
++    let mut all: Vec<Vec<Vec<u8>>> = Vec::new();
++    for (neg, bits) in witnesses {
++        let mut proofs = Vec::new();
++        for i in 0..n {
++            let proof = key.prove_circuit_with_binary(&Sqrt(neg), instance, &bits).unwrap();
++            if i < 2 {
++                assert!(key.verify(instance, &proof));
++            }
++            proofs.push(proof.to_bytes());
++        }
++        all.push(proofs);
++    }
++    // lengths
++    for (w, proofs) in all.iter().enumerate() {
++        let mut lens: Vec<usize> = proofs.iter().map(Vec::len).collect();
++        lens.sort();
++        let mean = lens.iter().sum::<usize>() as f64 / n as f64;
++        eprintln!("CVLEN witness {w}: min {} median {} max {} mean {:.1}", lens[0], lens[n / 2], lens[n - 1], mean);
++    }
++    let common = all.iter().flatten().map(Vec::len).min().unwrap();
++    // per-bit counts on the common prefix
++    let count = |proofs: &Vec<Vec<u8>>| -> Vec<u32> {
++        let mut c = vec![0u32; common * 8];
++        for p in proofs {
++            for (i, byte) in p[..common].iter().enumerate() {
++                for k in 0..8 {
++                    c[8 * i + k] += u32::from(byte >> k & 1);
++                }
++            }
++        }
++        c
++    };
++    let c0 = count(&all[0]);
++    let c1 = count(&all[1]);
++    let nf = n as f64;
++    let mut constant_same = 0usize;
++    let mut constant_diff = Vec::new();
++    let mut biased = Vec::new();
++    let mut zmax = 0f64;
++    let mut hist = [0usize; 8];
++    for i in 0..common * 8 {
++        let (a, b) = (c0[i] as f64, c1[i] as f64);
++        let const0 = c0[i] == 0 || c0[i] as usize == n;
++        let const1 = c1[i] == 0 || c1[i] as usize == n;
++        if const0 && const1 {
++            if c0[i] == c1[i] {
++                constant_same += 1;
++            } else {
++                constant_diff.push(i);
++            }
++            continue;
++        }
++        let p = (a + b) / (2.0 * nf);
++        let z = (a - b) / (2.0 * nf * p * (1.0 - p)).sqrt();
++        zmax = zmax.max(z.abs());
++        hist[(z.abs() as usize).min(7)] += 1;
++        if z.abs() > 4.5 {
++            biased.push((i, c0[i], c1[i], z));
++        }
++        // also each against 1/2 unless clearly structural
++        let _ = p;
++    }
++    eprintln!("CVBITS common prefix {} bytes = {} bits; constant in both and equal: {}; constant and DIFFERENT: {:?}", common, common * 8, constant_same, constant_diff);
++    eprintln!("CVBITS two-sample z histogram |z| in [k,k+1): {:?} max |z| {:.2}", hist, zmax);
++    eprintln!("CVBITS bits with |z| > 4.5: {:?}", biased);
++    // non-uniform but non-constant bits (pooled frequency far from 1/2): list by byte offset
++    let mut skew = Vec::new();
++    for i in 0..common * 8 {
++        let t = (c0[i] + c1[i]) as f64;
++        let z = (t - nf) / (nf / 2.0).sqrt();
++        if z.abs() > 6.0 && t != 0.0 && t != 2.0 * nf {
++            skew.push((i / 8, i % 8, c0[i], c1[i]));
++        }
++    }
++    eprintln!("CVSKEW non-constant bits with pooled frequency far from 1/2 (byte, bit, count0, count1): {} entries: {:?}", skew.len(), &skew[..skew.len().min(80)]);
++    // constant bits by byte offset (equal in both): print byte ranges
++    let mut ranges: Vec<(usize, usize)> = Vec::new();
++    for i in 0..common * 8 {
++        let k = (c0[i] == 0 || c0[i] as usize == n) && c1[i] == c0[i];
++        if k {
++            let byte = i / 8;
++            match ranges.last_mut() {
++                Some(r) if r.1 + 1 >= byte => r.1 = byte,
++                _ => ranges.push((byte, byte)),
++            }
++        }
++    }
++    eprintln!("CVCONST byte ranges holding bits constant in both groups: {:?}", &ranges[..ranges.len().min(120)]);
++    // stream boundaries
++    let p = &all[0][0];
++    let mut off = 32 + 32 + 32 + 8;
++    let pallas = u32::from_le_bytes(p[off..off + 4].try_into().unwrap()) as usize;
++    eprintln!("CVLAYOUT header 0..{off}; pallas stream len {pallas} at {}..{}", off + 4, off + 4 + pallas);
++    off += 4 + pallas;
++    let bits_len = crate::proof::reductions::fp64_bit_sumcheck::Proof::encoded_len(key.shape.log_bits());
++    eprintln!("CVLAYOUT bits proof {}..{}", off, off + bits_len);
++    off += bits_len;
++    let red = u32::from_le_bytes(p[off..off + 4].try_into().unwrap()) as usize;
++    eprintln!("CVLAYOUT reduction stream len {red} at {}..{}", off + 4, off + 4 + red);
++    off += 4 + red;
++    let open = u32::from_le_bytes(p[off..off + 4].try_into().unwrap()) as usize;
++    eprintln!("CVLAYOUT opening stream len {open} at {}..{} (total {})", off + 4, off + 4 + open, p.len());
++}
+--- a/proof/tests/mod.rs	2026-12-27 07:47:55.000000000 +0000
++++ b/proof/tests/mod.rs	2026-12-27 16:09:38.034652423 +0000
+@@ -1,4 +1,5 @@
+ mod aligned;
++mod cv;
+ mod binary_circuit;
+ mod indexed_lookup;
+ mod known_answers;

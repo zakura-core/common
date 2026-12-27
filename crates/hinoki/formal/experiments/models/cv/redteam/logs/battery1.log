@@ -1,0 +1,200 @@
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9101 q=zero pos0=rand pos1=rand
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9101: pi=real (fallbacks 0; pads in use 3072, largest cluster 35) pos0=rand pos1=rand fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1403 kernel-dim=1669 leak-dim=0 | rows - generic identities = 1403 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(16, 262106)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1419 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L0: [17098,20095,24070,39413,44680,45400,53865,56709,57994,82380,87225,89412,94191,95304,102660,103574,109103,111094,116385,118404,127759,144987,146538,154188,...]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1410 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [5140,9264,12590,16830,19353,34913,35255,36374,39064,42604,42908,43999,50897,51334,56291,60560,66292,70558,87776,95715,110847,111721,112161,117358,...]
+TOTAL r3-inst: instances=1 pad-rank->count={1403: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9102 q=zero pos0=128-256*38 pos1=0-32*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9102: pi=real (fallbacks 0; pads in use 3072, largest cluster 34) pos0=128-256*38 pos1=0-32*28 fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1386 kernel-dim=1686 leak-dim=0 | rows - generic identities = 1403 => extra deficit 17 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(15, 218), (16, 261888)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1401 (b_up generic = 1404) | rows below full d (first 40): [(0, 15, "H"), (1, 15, "H"), (2, 15, "H"), (3, 15, "H"), (4, 15, "H"), (5, 15, "H"), (6, 15, "H"), (7, 15, "H"), (8, 15, "H"), (9, 15, "H"), (10, 15, "H"), (11, 15, "H")
+       positions L0: [130,132,136,139,141-142,144-145,150,154,161,164-165,167,171,173-175,177-179,183-186,201,207,212,216,220,224,226-227,232-233,240,...]
+   L1: unopened=131044 d-hist=[(0, 4), (7, 131040)] S=4 B=0 undet=0 | min a' = pad-rank + min d = 1386 (b_up generic = 1404) | rows below full d (first 40): [(17, 0, "S"), (20, 0, "S"), (22, 0, "S"), (31, 0, "S")]
+       positions L1: [0-16,18-19,21,23-30]
+TOTAL r3-inst: instances=1 pad-rank->count={1386: 1} d=0 rows=4 S=4 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9103 q=zero pos0=0-256*38 pos1=0-32*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9103: pi=real (fallbacks 0; pads in use 3072, largest cluster 35) pos0=0-256*38 pos1=0-32*28 fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1384 kernel-dim=1688 leak-dim=0 | rows - generic identities = 1403 => extra deficit 19 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(15, 191), (16, 261915)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1399 (b_up generic = 1404) | rows below full d (first 40): [(0, 15, "H"), (1, 15, "H"), (2, 15, "H"), (3, 15, "H"), (4, 15, "H"), (5, 15, "H"), (6, 15, "H"), (7, 15, "H"), (8, 15, "H"), (9, 15, "H"), (10, 15, "H"), (11, 15, "H")
+       positions L0: [17,21,31,42,50,52,57,61,68,72,75,77,80,85,93,99,103-104,112,127,129-130,134,137,150,154,...]
+   L1: unopened=131044 d-hist=[(0, 3), (2, 1), (7, 131040)] S=3 B=0 undet=0 | min a' = pad-rank + min d = 1384 (b_up generic = 1404) | rows below full d (first 40): [(5, 2, "H"), (8, 0, "S"), (11, 0, "S"), (18, 0, "S")]
+       positions L1: [0-4,6-7,9-10,12-17,19-31]
+TOTAL r3-inst: instances=1 pad-rank->count={1384: 1} d=0 rows=3 S=3 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9104 q=zero pos0=0-128*38 pos1=0-16*16
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9104: pi=real (fallbacks 0; pads in use 3072, largest cluster 38) pos0=0-128*38 pos1=0-16*16 fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1365 kernel-dim=1707 leak-dim=0 | rows - generic identities = 1403 => extra deficit 38 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(15, 90), (16, 262016)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1380 (b_up generic = 1404) | rows below full d (first 40): [(0, 15, "H"), (1, 15, "H"), (4, 15, "H"), (7, 15, "H"), (8, 15, "H"), (9, 15, "H"), (11, 15, "H"), (13, 15, "H"), (14, 15, "H"), (16, 15, "H"), (17, 15, "H"), (18, 15, "
+       positions L0: [2-3,5-6,10,12,15,21,26,31-34,36,39,47,55-56,60-62,80,84,89,95,98,103,105,111-112,114,117,119,...]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1372 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [0-15,3786,8958,10066,16029,22773,31464,57467,90555,97642,102842,112571,119746]
+TOTAL r3-inst: instances=1 pad-rank->count={1365: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9105 q=zero pos0=0-64*38 pos1=0-32*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9105: pi=real (fallbacks 0; pads in use 3072, largest cluster 35) pos0=0-64*38 pos1=0-32*28 fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1377 kernel-dim=1695 leak-dim=0 | rows - generic identities = 1403 => extra deficit 26 | pinned pads: given data 32 [0-15,32-47], in the clear 32
+   L0: unopened=262106 d-hist=[(15, 23), (16, 262083)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1392 (b_up generic = 1404) | rows below full d (first 40): [(10, 15, "H"), (15, 15, "H"), (18, 15, "H"), (19, 15, "H"), (22, 15, "H"), (23, 15, "H"), (24, 15, "H"), (26, 15, "H"), (30, 15, "H"), (31, 15, "H"), (34, 15, "H"), (36,
+       positions L0: [0,2-3,6-9,11-14,16-17,20-21,25,27-29,32-33,35,37-41,45-48,51-53,56-57,61,63]
+   L1: unopened=131044 d-hist=[(0, 1), (2, 1), (7, 131042)] S=1 B=0 undet=0 | min a' = pad-rank + min d = 1377 (b_up generic = 1404) | rows below full d (first 40): [(0, 2, "H"), (6, 0, "S")]
+       positions L1: [1-5,7-8,10-29,31]
+TOTAL r3-inst: instances=1 pad-rank->count={1377: 1} d=0 rows=1 S=1 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9106 q=zero pos0=256-512*38 pos1=32-64*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9106: pi=real (fallbacks 0; pads in use 3072, largest cluster 37) pos0=256-512*38 pos1=32-64*28 fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1393 kernel-dim=1679 leak-dim=0 | rows - generic identities = 1403 => extra deficit 10 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(15, 218), (16, 261888)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1408 (b_up generic = 1404) | rows below full d (first 40): [(257, 15, "H"), (258, 15, "H"), (259, 15, "H"), (260, 15, "H"), (261, 15, "H"), (262, 15, "H"), (263, 15, "H"), (264, 15, "H"), (265, 15, "H"), (266, 15, "H"), (267, 15
+       positions L0: [256,269,286-287,303,308,311-312,317,322,324,335,337,346,352,361,364,375,386-387,390,393,404,409,425-426,432,441,...]
+   L1: unopened=131044 d-hist=[(0, 4), (7, 131040)] S=4 B=0 undet=0 | min a' = pad-rank + min d = 1393 (b_up generic = 1404) | rows below full d (first 40): [(38, 0, "S"), (44, 0, "S"), (45, 0, "S"), (49, 0, "S")]
+       positions L1: [32-37,39-43,46-48,50-63]
+TOTAL r3-inst: instances=1 pad-rank->count={1393: 1} d=0 rows=4 S=4 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9107 q=zero pos0=0-8*8 pos1=0.1
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9107: pi=real (fallbacks 0; pads in use 3072, largest cluster 35) pos0=0-8*8 pos1=0.1 fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1395 kernel-dim=1677 leak-dim=0 | rows - generic identities = 1403 => extra deficit 8 | pinned pads: given data 128 [0-127], in the clear 128
+   L0: unopened=262106 d-hist=[(15, 8), (16, 262098)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1410 (b_up generic = 1404) | rows below full d (first 40): [(8, 15, "H"), (9, 15, "H"), (10, 15, "H"), (11, 15, "H"), (12, 15, "H"), (13, 15, "H"), (14, 15, "H"), (15, 15, "H")]
+       positions L0: [0-7,2164,9585,21783,50311,56806,74783,77137,81344,85430,87419,104976,109226,113865,114262,124951,131351,148680,157820,174724,176815,184072,186584,202057,...]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1402 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [0-1,2428,3443,24046,31819,36249,37005,38803,48979,52887,57584,66433,70498,77908,81922,87050,103545,108006,109955,110325,111614,113420,118057,119281,...]
+TOTAL r3-inst: instances=1 pad-rank->count={1395: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9108 q=zero pos0=16-32*16 pos1=2.3
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9108: pi=real (fallbacks 0; pads in use 3072, largest cluster 37) pos0=16-32*16 pos1=2.3 fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1387 kernel-dim=1685 leak-dim=0 | rows - generic identities = 1403 => extra deficit 16 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(16, 262106)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1403 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L0: [16-31,15170,19525,23296,33365,35056,41093,58546,76143,86372,87405,93000,105014,111703,111858,113387,162231,175309,175921,193239,193641,218755,238026]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1394 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [2-3,2724,2943,9734,9838,14529,14576,26250,26417,33219,35219,46623,55118,55232,67847,74766,78433,97272,104017,105505,111720,114320,115985,118987,...]
+TOTAL r3-inst: instances=1 pad-rank->count={1387: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9109 q=zero pos0=0-512*38 pos1=0-64*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9109: pi=real (fallbacks 0; pads in use 3072, largest cluster 36) pos0=0-512*38 pos1=0-64*28 fold0=rand fold1=rand deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1403 kernel-dim=1669 leak-dim=0 | rows - generic identities = 1403 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(15, 8), (16, 262098)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1418 (b_up generic = 1404) | rows below full d (first 40): [(8, 15, "H"), (9, 15, "H"), (10, 15, "H"), (11, 15, "H"), (12, 15, "H"), (13, 15, "H"), (14, 15, "H"), (15, 15, "H")]
+       positions L0: [17,23,31,33-34,86,95,108,136,138,167,169,173,178,186,191,206,214,216,236,263,275,301,309,320,...]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1410 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [1,4,6,8-10,12-14,16-19,22,24,26,28-30,38,40,42,44,46-47,55,62-63]
+TOTAL r3-inst: instances=1 pad-rank->count={1403: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9110 q=zero fold0=1111 fold1=111
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9110: pi=real (fallbacks 0; pads in use 3072, largest cluster 36) pos0=rand pos1=rand fold0=1111 fold1=111 deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1403 kernel-dim=1669 leak-dim=0 | rows - generic identities = 1403 => extra deficit 0 | pinned pads: given data 511 [7-8,14,27,30,43,45,57,67,69-70,72,82,88,95,101,104,106,108,114,120,127,129,132,151,163,...], in the clear 24
+   L0: unopened=262106 d-hist=[(13, 1), (15, 1), (16, 262104)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1416 (b_up generic = 1404) | rows below full d (first 40): [(0, 13, "H"), (1, 15, "H")]
+       positions L0: [9738,16625,17090,19563,26541,39154,50319,52419,55254,63414,65791,90129,93635,97367,105648,126532,134443,138328,154827,156336,163346,164871,169964,178733,...]
+   L1: unopened=131044 d-hist=[(6, 1), (7, 131043)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1409 (b_up generic = 1404) | rows below full d (first 40): [(0, 6, "H")]
+       positions L1: [28046,31131,35042,36119,41556,42078,52688,53804,59936,62650,62669,68515,73531,75081,76879,78078,79647,82705,84392,88918,97304,112331,112621,115818,...]
+TOTAL r3-inst: instances=1 pad-rank->count={1403: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9111 q=zero fold0=1111 fold1=111 pos0=128-256*38 pos1=0-32*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9111: pi=real (fallbacks 0; pads in use 3072, largest cluster 36) pos0=128-256*38 pos1=0-32*28 fold0=1111 fold1=111 deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1351 kernel-dim=1721 leak-dim=4 | rows - generic identities = 1403 => extra deficit 52 | pinned pads: given data 693 [3-4,9-10,15,21,23,29,31,33-34,36,40,47,55,63,70,73,75,79,85,88,95,98-99,106,110-112,122,...], in the clear 693
+   L0: unopened=262106 d-hist=[(11, 1), (15, 217), (16, 261888)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1362 (b_up generic = 1404) | rows below full d (first 40): [(0, 11, "H"), (1, 15, "H"), (2, 15, "H"), (3, 15, "H"), (4, 15, "H"), (5, 15, "H"), (6, 15, "H"), (7, 15, "H"), (8, 15, "H"), (9, 15, "H"), (10, 15, "H"), (11,
+       positions L0: [128,134-135,144,150-151,161-162,164,167-168,170,176,179-180,184,190-193,205-206,213,215-216,218,221,226,228,239,241,243,247-248,250,...]
+   L1: unopened=131044 d-hist=[(0, 4), (7, 131040)] S=0 B=0 undet=4 | min a' = pad-rank + min d = 1351 (b_up generic = 1404) | rows below full d (first 40): [(4, 0, "U"), (15, 0, "U"), (18, 0, "U"), (26, 0, "U")]
+       positions L1: [0-3,5-14,16-17,19-25,27-31]
+TOTAL r3-inst: instances=1 pad-rank->count={1351: 1} d=0 rows=4 S=0 B-or-undetermined=4
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9112 q=zero fold0=0000 fold1=000
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9112: pi=real (fallbacks 0; pads in use 3072, largest cluster 35) pos0=rand pos1=rand fold0=0000 fold1=000 deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1403 kernel-dim=1669 leak-dim=0 | rows - generic identities = 1403 => extra deficit 0 | pinned pads: given data 511 [0,5,8-9,12,18,22,27,44,60,67,72,75,82,86,91,93,101,114,123,128,130-131,137,145-146,154,...], in the clear 25
+   L0: unopened=262106 d-hist=[(11, 1), (16, 262105)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1414 (b_up generic = 1404) | rows below full d (first 40): [(0, 11, "H")]
+       positions L0: [3867,12862,18782,24523,29880,49401,51355,55424,60057,62090,71196,75339,78855,82758,89669,94845,106972,109531,144374,148785,150766,152637,154693,156242,...]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1410 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [13765,13887,21231,22691,27780,36048,37822,42432,42587,55604,55820,57873,75566,76512,77414,79377,82096,84873,85200,92247,94204,96328,97070,98092,...]
+TOTAL r3-inst: instances=1 pad-rank->count={1403: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9113 q=zero fold0=0000 fold1=000 pos0=128-256*38 pos1=0-32*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9113: pi=real (fallbacks 0; pads in use 3072, largest cluster 34) pos0=128-256*38 pos1=0-32*28 fold0=0000 fold1=000 deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1343 kernel-dim=1729 leak-dim=4 | rows - generic identities = 1403 => extra deficit 60 | pinned pads: given data 670 [0,3,7,15-17,20,29-30,32,39,48,54,64-66,71,74,80,87-88,96,104,106,110,112,127-128,134,138,141,...], in the clear 670
+   L0: unopened=262106 d-hist=[(12, 1), (15, 201), (16, 261904)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1355 (b_up generic = 1404) | rows below full d (first 40): [(0, 12, "H"), (1, 15, "H"), (2, 15, "H"), (3, 15, "H"), (4, 15, "H"), (5, 15, "H"), (6, 15, "H"), (7, 15, "H"), (8, 15, "H"), (9, 15, "H"), (10, 15, "H"), (11,
+       positions L0: [130,132,136-137,141,153-155,159,161,163-165,170,175,177-178,182-183,189,200-201,203,208,217,221,225,229-231,238,240-243,248,251-252]
+   L1: unopened=131044 d-hist=[(0, 3), (1, 1), (7, 131040)] S=0 B=0 undet=3 | min a' = pad-rank + min d = 1343 (b_up generic = 1404) | rows below full d (first 40): [(2, 1, "H"), (9, 0, "U"), (20, 0, "U"), (31, 0, "U")]
+       positions L1: [0-1,3-8,10-19,21-30]
+TOTAL r3-inst: instances=1 pad-rank->count={1343: 1} d=0 rows=3 S=0 B-or-undetermined=3
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9114 q=zero fold0=bbbb fold1=bbb
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9114: pi=real (fallbacks 0; pads in use 3072, largest cluster 35) pos0=rand pos1=rand fold0=bbbb fold1=bbb deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1403 kernel-dim=1669 leak-dim=0 | rows - generic identities = 1403 => extra deficit 0 | pinned pads: given data 511 [13,24,27,32,35,37,72-73,85,98,102,116,118,130,138,146,149,152,157,159-163,165,172,180,190,207-208,...], in the clear 25
+   L0: unopened=262106 d-hist=[(15, 1), (16, 262105)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1418 (b_up generic = 1404) | rows below full d (first 40): [(0, 15, "H")]
+       positions L0: [13884,29630,43590,45138,47567,54939,63121,70670,71282,73284,84579,98764,110938,125879,130491,131253,136446,143879,151263,163239,169214,173572,174358,179876,...]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1410 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [7095,8003,11767,15409,21600,23730,35297,39201,40330,41446,47509,53228,63271,63278,67907,69608,70609,76807,81230,91276,92052,103382,104164,107362,...]
+TOTAL r3-inst: instances=1 pad-rank->count={1403: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9115 q=zero fold0=bbbb fold1=bbb pos0=128-256*38 pos1=0-32*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9115: pi=real (fallbacks 0; pads in use 3072, largest cluster 36) pos0=128-256*38 pos1=0-32*28 fold0=bbbb fold1=bbb deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1354 kernel-dim=1718 leak-dim=4 | rows - generic identities = 1403 => extra deficit 49 | pinned pads: given data 696 [6,10,20,26,28,42-43,47,49,57-58,61,63-64,70-72,74,81,90-91,106,113,122,132,138,141,143,154,158,...], in the clear 696
+   L0: unopened=262106 d-hist=[(14, 1), (15, 217), (16, 261888)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1368 (b_up generic = 1404) | rows below full d (first 40): [(0, 14, "H"), (1, 15, "H"), (2, 15, "H"), (3, 15, "H"), (4, 15, "H"), (5, 15, "H"), (6, 15, "H"), (7, 15, "H"), (8, 15, "H"), (9, 15, "H"), (10, 15, "H"), (11,
+       positions L0: [128,132,135,141-142,146,152-153,155,160,179,184-185,194,196-199,205-206,210,212-216,218,222,228,230-232,235-237,247,249,253]
+   L1: unopened=131044 d-hist=[(0, 4), (7, 131040)] S=0 B=0 undet=4 | min a' = pad-rank + min d = 1354 (b_up generic = 1404) | rows below full d (first 40): [(13, 0, "U"), (18, 0, "U"), (25, 0, "U"), (29, 0, "U")]
+       positions L1: [0-12,14-17,19-24,26-28,30-31]
+TOTAL r3-inst: instances=1 pad-rank->count={1354: 1} d=0 rows=4 S=0 B-or-undetermined=4
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9116 q=zero fold0=1111 fold1=rrr
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9116: pi=real (fallbacks 0; pads in use 3072, largest cluster 35) pos0=rand pos1=rand fold0=1111 fold1=rrr deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1403 kernel-dim=1669 leak-dim=0 | rows - generic identities = 1403 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(16, 262106)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1419 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L0: [11789,17112,20218,33106,35143,35329,37702,43547,44082,45813,49844,50984,53709,55848,57065,76335,78493,79877,84103,87960,91258,93844,102650,102789,...]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1410 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [1137,2489,7063,12021,13517,16037,19555,22017,27422,32569,36055,36643,43445,45081,45175,48429,49077,53950,69154,74053,75080,80317,86617,86780,...]
+TOTAL r3-inst: instances=1 pad-rank->count={1403: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9117 q=zero fold0=1111 fold1=rrr pos0=128-256*38 pos1=0-32*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9117: pi=real (fallbacks 0; pads in use 3072, largest cluster 36) pos0=128-256*38 pos1=0-32*28 fold0=1111 fold1=rrr deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1382 kernel-dim=1690 leak-dim=4 | rows - generic identities = 1403 => extra deficit 21 | pinned pads: given data 244 [15,31,36,47,63,79,88,95,111,127,143,158-159,164,168,175,185,190-191,207,223,239,255,271,282,287,...], in the clear 244
+   L0: unopened=262106 d-hist=[(15, 218), (16, 261888)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1397 (b_up generic = 1404) | rows below full d (first 40): [(0, 15, "H"), (1, 15, "H"), (2, 15, "H"), (3, 15, "H"), (4, 15, "H"), (5, 15, "H"), (6, 15, "H"), (7, 15, "H"), (8, 15, "H"), (9, 15, "H"), (10, 15, "H"), (11, 15, "H")
+       positions L0: [130,133,136,138,140-141,149,155,159,165,168,171-172,177-178,180,192,194,198,203-204,206,208,210-211,218,227-230,234,238,...]
+   L1: unopened=131044 d-hist=[(0, 4), (7, 131040)] S=0 B=0 undet=4 | min a' = pad-rank + min d = 1382 (b_up generic = 1404) | rows below full d (first 40): [(14, 0, "U"), (17, 0, "U"), (23, 0, "U"), (27, 0, "U")]
+       positions L1: [0-13,15-16,18-22,24-26,28-31]
+TOTAL r3-inst: instances=1 pad-rank->count={1382: 1} d=0 rows=4 S=0 B-or-undetermined=4
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9118 q=zero fold0=rrrr fold1=111
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9118: pi=real (fallbacks 0; pads in use 3072, largest cluster 37) pos0=rand pos1=rand fold0=rrrr fold1=111 deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1403 kernel-dim=1669 leak-dim=0 | rows - generic identities = 1403 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(16, 262106)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1419 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L0: [10152,11099,11778,14253,16522,28707,29558,30015,30482,31532,40951,54060,55863,62285,65676,68743,71198,71546,109804,115885,117720,121579,127416,130987,...]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1410 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [6613,10390,22196,23810,32987,37746,45813,63882,69276,78409,83776,90850,96134,99039,99091,99663,99704,101362,106143,106482,110310,113577,118605,120326,...]
+TOTAL r3-inst: instances=1 pad-rank->count={1403: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9119 q=zero fold0=rrrr fold1=111 pos0=128-256*38 pos1=0-32*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9119: pi=real (fallbacks 0; pads in use 3072, largest cluster 39) pos0=128-256*38 pos1=0-32*28 fold0=rrrr fold1=111 deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1365 kernel-dim=1707 leak-dim=0 | rows - generic identities = 1403 => extra deficit 38 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(15, 122), (16, 261984)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1380 (b_up generic = 1404) | rows below full d (first 40): [(0, 15, "H"), (1, 15, "H"), (2, 15, "H"), (3, 15, "H"), (4, 15, "H"), (5, 15, "H"), (6, 15, "H"), (7, 15, "H"), (8, 15, "H"), (9, 15, "H"), (10, 15, "H"), (11, 15, "H")
+       positions L0: [128-131,135,150-152,156-157,159,163,170-171,173,177,181,189-191,195,197-198,201,203-204,206,208-209,212,224-226,228,237,241,252-253]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1372 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [0-6,8-11,14,16-31]
+TOTAL r3-inst: instances=1 pad-rank->count={1365: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9120 q=zero fold0=1rrr fold1=rrr
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9120: pi=real (fallbacks 0; pads in use 3072, largest cluster 38) pos0=rand pos1=rand fold0=1rrr fold1=rrr deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1403 kernel-dim=1669 leak-dim=0 | rows - generic identities = 1403 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(16, 262106)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1419 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L0: [1094,3854,11702,23314,25797,26049,27988,34541,76504,81244,95832,105094,116325,121788,122701,123265,129467,138326,147010,160988,161348,162589,187139,190778,...]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1410 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [2135,19711,28235,28959,29366,31672,32540,32627,39924,40560,43093,54154,57601,66963,72161,73931,78359,87869,87970,91353,92970,93144,104303,107836,...]
+TOTAL r3-inst: instances=1 pad-rank->count={1403: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9121 q=zero fold0=1rrr fold1=rrr pos0=128-256*38 pos1=0-32*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9121: pi=real (fallbacks 0; pads in use 3072, largest cluster 38) pos0=128-256*38 pos1=0-32*28 fold0=1rrr fold1=rrr deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1379 kernel-dim=1693 leak-dim=0 | rows - generic identities = 1403 => extra deficit 24 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(15, 210), (16, 261896)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1394 (b_up generic = 1404) | rows below full d (first 40): [(0, 15, "H"), (1, 15, "H"), (2, 15, "H"), (3, 15, "H"), (4, 15, "H"), (5, 15, "H"), (6, 15, "H"), (7, 15, "H"), (16, 15, "H"), (17, 15, "H"), (18, 15, "H"), (19, 15, "H
+       positions L0: [131-132,144-145,149-150,153,161-166,169-170,175,177,180-181,185,188,190,192,194,198,201,205,207,211,214-215,217,220,229,238,...]
+   L1: unopened=131044 d-hist=[(0, 3), (7, 131041)] S=3 B=0 undet=0 | min a' = pad-rank + min d = 1379 (b_up generic = 1404) | rows below full d (first 40): [(11, 0, "S"), (22, 0, "S"), (27, 0, "S")]
+       positions L1: [0,2-10,12-21,23-26,28-31]
+TOTAL r3-inst: instances=1 pad-rank->count={1379: 1} d=0 rows=3 S=3 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9122 q=zero fold0=rrr1 fold1=rrr
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9122: pi=real (fallbacks 0; pads in use 3072, largest cluster 37) pos0=rand pos1=rand fold0=rrr1 fold1=rrr deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1403 kernel-dim=1669 leak-dim=0 | rows - generic identities = 1403 => extra deficit 0 | pinned pads: given data 0 [], in the clear 0
+   L0: unopened=262106 d-hist=[(16, 262106)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1419 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L0: [5508,16922,26916,38104,52072,55755,58291,73366,86222,89310,96111,101421,109883,115619,126957,128183,138108,140425,145600,146665,147976,150321,162246,172830,...]
+   L1: unopened=131044 d-hist=[(7, 131044)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1410 (b_up generic = 1404) | rows below full d (first 40): []
+       positions L1: [880,1322,8656,8802,9808,25347,26988,28329,28470,30316,36518,38495,42183,42304,51354,57515,59119,60782,63117,74303,81335,81899,92847,105654,...]
+TOTAL r3-inst: instances=1 pad-rank->count={1403: 1} d=0 rows=0 S=0 B-or-undetermined=0
+## packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9123 q=zero fold0=rrr1 fold1=rrr pos0=128-256*38 pos1=0-32*28
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35

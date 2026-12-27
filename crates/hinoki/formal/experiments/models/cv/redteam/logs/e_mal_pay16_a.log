@@ -1,0 +1,14 @@
+# args: mode=r3-inst packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=9001 fold0=1111 fold1=111 pos0=128-256*38 pos1=0-32*28 q=zero
+policy: packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+inst trial 0 seed 9001: pi=real (fallbacks 0; pads in use 3072, largest cluster 37) pos0=128-256*38 pos1=0-32*28 fold0=1111 fold1=111 deep=rand gamma=rand scales=rand q=zero
+   rows=1438 pad-rank=1347 kernel-dim=1725 leak-dim=4 | rows - generic identities = 1403 => extra deficit 56 | pinned pads: given data 675 [15,18,20,23-24,26,31-32,36,38,40,47,56,63,69-71,76,79,81,84,95,102,108,111,119,124,126-127,...], in the clear 675
+   L0: unopened=262106 d-hist=[(15, 154), (16, 261952)] S=0 B=0 undet=0 | min a' = pad-rank + min d = 1362 (b_up generic = 1404) | rows below full d (first 40): [(0, 15, "H"), (1, 15, "H"), (2, 15, "H"), (3, 15, "H"), (4, 15, "H"), (5, 15, "H"), (6, 15, "H"), (7, 15, "H"), (8, 15, "H"), (9, 15, "H"), (10, 15, "H"), (11, 15, "H"), (12, 15, "H"), (13, 15, "H"), (14, 15, "H"), (15, 15, "H"), (16, 15, "H"), (17, 15, "H"), (18, 15, "H"), (19, 15, "H"), (20, 15, "H"), (21, 15, "H"), (22, 15, "H"), (23, 15, "H"), (24, 15, "H"), (25, 15, "H"), (26, 15, "H"), (27, 15, "H"), (28, 15, "H"), (29, 15, "H"), (30, 15, "H"), (31, 15, "H"), (32, 15, "H"), (33, 15, "H"), (34, 15, "H"), (35, 15, "H"), (36, 15, "H"), (37, 15, "H"), (38, 15, "H"), (39, 15, "H")]
+       positions L0: [135,140,143-144,146-147,155-156,158,162,165,175,182,188,192,196-197,200,208-209,212,216,219-220,222,224,227,234-235,238-239,241-242,...]
+   L1: unopened=131044 d-hist=[(0, 2), (2, 2), (7, 131040)] S=0 B=0 undet=2 | min a' = pad-rank + min d = 1347 (b_up generic = 1404) | rows below full d (first 40): [(6, 0, "U"), (10, 2, "H"), (11, 2, "H"), (16, 0, "U")]
+       positions L1: [0-5,7-9,12-15,17-31]
+   t=5.1s
+TOTAL r3-inst: instances=1 pad-rank->count={1347: 1} d=0 rows=2 S=0 B-or-undetermined=2
+
+real	0m5.112s
+user	0m16.274s
+sys	0m0.770s

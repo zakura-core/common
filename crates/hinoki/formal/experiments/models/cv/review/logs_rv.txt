@@ -1,0 +1,12 @@
+packed_log=16 A=30916 pads=3072 start=34620 first_block=34560 mixer=30976 chal=138 q0=38 q1=28 rows=1438 harness_rank=1158 fold_samples=6,6,6,5,5,5,5,
+mixer rule violations=0 max pad uses=22 unused pads=0
+row layout: end of folds at 702, final words 512, level-1 rows 224, total 1438 (n=1438)
+OWN: rank(VG)=1158 kernel=280 ; nc rows=1424 rank(ncG)=1145 ; coefficient rows add 13
+packed_log=16 A=30916 pads=3072 start=34620 first_block=34560 mixer=30976 chal=138 q0=38 q1=28 rows=1438 harness_rank=1158 fold_samples=6,6,6,5,5,5,5,
+mixer rule violations=0 max pad uses=23 unused pads=0
+row layout: end of folds at 702, final words 512, level-1 rows 224, total 1438 (n=1438)
+OWN: rank(VG)=1158 kernel=280 ; nc rows=1424 rank(ncG)=1145 ; coefficient rows add 13
+packed_log=16 A=30916 pads=3072 start=34620 first_block=34560 mixer=30976 chal=138 q0=38 q1=28 rows=1438 harness_rank=1158 fold_samples=6,6,6,5,5,5,5,
+mixer rule violations=0 max pad uses=22 unused pads=0
+row layout: end of folds at 702, final words 512, level-1 rows 224, total 1438 (n=1438)
+OWN: rank(VG)=1158 kernel=280 ; nc rows=1424 rank(ncG)=1145 ; coefficient rows add 13

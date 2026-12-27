@@ -1,0 +1,7 @@
+# geometry N=2^16 pads 3072 data 62280 start 3256 first_block 3200 (block 25) mixed blocks 487 |U|=65408 ; generic rank_U(V)=1404, target rank(VG)=1403 ; threads 1
+seed 4001 pos=0 dead=0: rank(ncG)=1390 rank(VG)=1403 ; rank_U(nc)=1390 rank_U(V)=1404 (squeeze) ; rankP=66 cert d_pos>=10 ; CV holds
+seed 4002 pos=0 dead=0: rank(ncG)=1390 rank(VG)=1403 ; rank_U(nc)=1390 rank_U(V)=1404 (squeeze) ; rankP=66 cert d_pos>=10 ; CV holds
+seed 4003 pos=0 dead=0: rank(ncG)=1390 rank(VG)=1403 ; rank_U(nc)=1390 rank_U(V)=1404 (squeeze) ; rankP=66 cert d_pos>=10 ; CV holds
+seed 4004 pos=0 dead=0: rank(ncG)=1390 rank(VG)=1403 ; rank_U(nc)=1390 rank_U(V)=1404 (squeeze) ; rankP=66 cert d_pos>=10 ; CV holds
+seed 4005 pos=0 dead=0: rank(ncG)=1390 rank(VG)=1403 ; rank_U(nc)=1390 rank_U(V)=1404 (squeeze) ; rankP=66 cert d_pos>=10 ; CV holds
+# summary mode=run data=62280 pos=0 count=5: CV holds 5, violated 0

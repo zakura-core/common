@@ -1,0 +1,8 @@
+B=270 nsel=180 t=1: log2 p_t <= -16.0092 ; largest term (i,j,h)=(0,1,0) log2 -16.0324
+B=270 nsel=180 t=2: log2 p_t <= -33.0501 ; largest term (i,j,h)=(0,2,0) log2 -33.0659
+B=270 nsel=180 t=3: log2 p_t <= -50.6732 ; largest term (i,j,h)=(0,3,0) log2 -50.6853
+B=270 nsel=180 t=4: log2 p_t <= -68.7109 ; largest term (i,j,h)=(0,4,0) log2 -68.7207
+B=270 nsel=180 t=5: log2 p_t <= -87.0708 ; largest term (i,j,h)=(0,5,0) log2 -87.0791
+B=270 nsel=180 t=6: log2 p_t <= -105.6943 ; largest term (i,j,h)=(0,6,0) log2 -105.7015
+B=270 nsel=180 t=7: log2 p_t <= -124.5409 ; largest term (i,j,h)=(0,7,0) log2 -124.5473
+B=270 nsel=180 t=8: log2 p_t <= -143.5810 ; largest term (i,j,h)=(0,8,0) log2 -143.5868

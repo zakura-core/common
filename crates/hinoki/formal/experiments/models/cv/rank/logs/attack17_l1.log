@@ -1,0 +1,6 @@
+# geometry N=2^16 pads 3072 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 |U|=34048 ; generic rank_U(V)=1159, target rank(VG)=1158 ; threads 2
+seed 9401 pos=17 dead=0: rank(ncG)=1145 rank(VG)=1158 ; rank_U(nc)=1145 rank_U(V)=1159 (squeeze) ; rankP=66 cert d_pos>=7 ; CV holds
+  [5.1] rank_U(nc)=1145 rank_U(T=nc+O)=1158 (+13) rank_U(T+coef)=1172
+  [M] reserve 973 pads; left 2065 (129 pad words + 1936 mixed words); matching deficiency t=7 (blocks with an uncovered word 7, dead block 0); |Sigma|=3031 transversal yes ; rank(T|Sigma)=1158 vs rank_U(T)=1158 : equal ; rank(TG)=1158 ; rank(VG)=1158
+  [cond] (A) rank of 63 word slices on [0,63): 63 ; (A7) 58 slices on [0,58): 58 ; (B*) on S' (108 blocks, max 356): rank P|S'=65, the 42 challenge slices add 42 ; (B7): S' rank 101, the 7 add 7
+# summary mode=run data=30916 pos=17 count=1: CV holds 1, violated 0

@@ -1,0 +1,13 @@
+# geometry N=2^16 pads 3072 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 |U|=34048 ; generic rank_U(V)=1159, target rank(VG)=1158 ; threads 1
+seed 7200 pos=2 dead=0: rank(ncG)=1079 rank(VG)=1092 ; rank_U(nc)=1079 rank_U(V)=1093 (exact: sketch + verified kernel) ; rankP=24 cert d_pos>=11 ; CV holds
+# summary mode=run data=30916 pos=2 count=1: CV holds 1, violated 0
+# geometry N=2^16 pads 3072 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 |U|=34048 ; generic rank_U(V)=1159, target rank(VG)=1158 ; threads 1
+seed 7300 pos=3 dead=0: rank(ncG)=1079 rank(VG)=1092 ; rank_U(nc)=1079 rank_U(V)=1093 (exact: sketch + verified kernel) ; rankP=24 cert d_pos>=11 ; CV holds
+# summary mode=run data=30916 pos=3 count=1: CV holds 1, violated 0
+# geometry N=2^16 pads 3072 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 |U|=34048 ; generic rank_U(V)=1159, target rank(VG)=1158 ; threads 1
+seed 7100 pos=1 dead=0: rank(ncG)=1141 rank(VG)=1154 ; rank_U(nc)=1141 rank_U(V)=1155 (exact: sketch + verified kernel) ; rankP=34 cert d_pos>=10 ; CV holds
+# summary mode=run data=30916 pos=1 count=1: CV holds 1, violated 0
+# geometry N=2^16 pads 3072 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 |U|=34048 ; generic rank_U(V)=1159, target rank(VG)=1158 ; threads 1
+seed 7400 pos=4 dead=0: rank(ncG)=1141 rank(VG)=1154 ; rank_U(nc)=1141 rank_U(V)=1155 (exact: sketch + verified kernel) ; rankP=33 cert d_pos>=11 ; CV holds
+# summary mode=run data=30916 pos=4 count=1: CV holds 1, violated 0
+done

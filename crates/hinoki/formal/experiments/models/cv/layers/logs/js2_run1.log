@@ -1,0 +1,130 @@
+
+running 1 test
+test recovery::ironwood_join_split::proof::tests::cv_layers_force ... R3K policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) final_log=0 log_packed_len=15 data_words=30916 => packed_words=65536 beep_final_log=9 frame=[d0, 12, 04, 76, 03, 38]
+JS2 witness A: [honest] messages=1110 message_bytes=19102 distinct_mask_slots=1110 duplicate_slot_uses=0 bypass=0 injected=0
+JS2 witness A: [honest]   layer=bitz-quotient          family=Bits messages=6 bytes=18
+JS2 witness A: [honest]   layer=bitz-row-fold          family=Bits messages=74 bytes=740
+JS2 witness A: [honest]   layer=fp64-column            family=Col messages=25 bytes=200
+JS2 witness A: [honest]   layer=fp64-round             family=Round messages=44 bytes=704
+JS2 witness A: [honest]   layer=masked-field           family=Bin messages=623 bytes=9968
+JS2 witness A: [honest]   layer=pallas-message         family=Pallas messages=101 bytes=3232
+JS2 witness A: [honest]   layer=pallas-operand         family=Pallas messages=26 bytes=832
+JS2 witness A: [honest]   layer=pallas-sacrifice       family=Pallas messages=2 bytes=64
+JS2 witness A: [honest]   layer=ring-switch-round      family=Bin messages=44 bytes=704
+JS2 witness A: [honest]   layer=sacrifice              family=Bin messages=36 bytes=576
+JS2 witness A: [honest]   layer=trace-combination      family=Bin messages=1 bytes=16
+JS2 witness A: [honest]   layer=trace-value            family=Bin messages=128 bytes=2048
+JS2 witness A: [honest]   distinct slots per family: {Pallas: 129, Col: 25, Round: 44, Bits: 80, Bin: 832}
+JS2 witness A: [honest]   nonce bytes: {"fp64": 176, "pallas": 136, "pcs-exchange": 714}
+JS2 witness A: [honest]   seeds drawn from the system generator (or its stand-in): 7
+JS2 witness A: [honest]   stream lengths: [("pallas-stream", 4264), ("fp64-stream", 1080), ("bitz-reduction-stream", 11166), ("opening-prefix-stream", 3618), ("beep-proof", 49104)]
+JS2 witness A: [honest]   info: bitz layout: rows_log=16 columns_log=6 active_columns=37 first_bit=3792256 folds=74 fold_bits=80 column_start=3801728 column_bits=58 round_start=3803392 rounds=22 pallas_start=3809024 pallas_words=143 quotient_start=3845632 end_word=30047
+JS2 witness A: [honest]   info: binary masks: witness_words=30047 gkr_words=646 circuit_words=49 ring_rounds=22 trace_words=130 committed_words=30916
+JS2 witness A: [honest]   info: pallas layout: messages=93 products=12 gate_rounds=15 batch_products=true pad_words=143
+JS2 witness A: [honest]   info: fp64 layout: column_bits=58 rounds=22 limbs=190467
+JS2 witness A: [honest] verify=Some(true)
+JS2 witness A: [honest2] same structure=true messages identical to first honest run=0/1110
+JS2 witness A: [force 0] completed=true run=None messages=1110 slots=1110 dup=0 bypass=70 injected=0 slots_changed=1110
+JS2 witness A: [force 1] completed=true run=None messages=1110 slots=1110 dup=0 bypass=63 injected=1110 slots_changed=766
+JS2 witness A: [force 2] completed=true run=None messages=1110 slots=1110 dup=0 bypass=76 injected=1110 slots_changed=713
+JS2 witness A: [force 3] completed=true run=None messages=1110 slots=1110 dup=0 bypass=74 injected=1110 slots_changed=708
+JS2 witness A: [force 4] completed=true run=None messages=1110 slots=1110 dup=0 bypass=69 injected=1110 slots_changed=710
+JS2 witness A: [force 5] completed=true run=None messages=1110 slots=1110 dup=0 bypass=64 injected=1110 slots_changed=712
+JS2 witness A: [force 6] completed=true run=None messages=1110 slots=1110 dup=0 bypass=71 injected=1110 slots_changed=694
+JS2 witness A: [force 7] completed=true run=None messages=1110 slots=1110 dup=0 bypass=66 injected=1110 slots_changed=689
+JS2 witness A: [force 8] completed=true run=None messages=1110 slots=1110 dup=0 bypass=73 injected=1110 slots_changed=656
+JS2 witness A: [force 9] completed=true run=None messages=1110 slots=1110 dup=0 bypass=66 injected=1110 slots_changed=644
+JS2 witness A: [force 10] completed=true run=None messages=1110 slots=1110 dup=0 bypass=64 injected=1110 slots_changed=85
+JS2 witness A: [force 11] completed=true run=None messages=1110 slots=1110 dup=0 bypass=0 injected=1110 slots_changed=129
+JS2 witness A: [force 12] completed=true run=None messages=1110 slots=1110 dup=0 bypass=0 injected=1110 slots_changed=1
+JS2 witness A: [force 13] completed=true run=None messages=1110 slots=1110 dup=0 bypass=0 injected=1110 slots_changed=0
+JS2 witness A: [force] converged=true
+JS2 witness A: [replay] messages=1110 message_bytes=19102 distinct_mask_slots=1110 duplicate_slot_uses=0 bypass=0 injected=1110
+JS2 witness A: [replay]   layer=bitz-quotient          family=Bits messages=6 bytes=18
+JS2 witness A: [replay]   layer=bitz-row-fold          family=Bits messages=74 bytes=740
+JS2 witness A: [replay]   layer=fp64-column            family=Col messages=25 bytes=200
+JS2 witness A: [replay]   layer=fp64-round             family=Round messages=44 bytes=704
+JS2 witness A: [replay]   layer=masked-field           family=Bin messages=623 bytes=9968
+JS2 witness A: [replay]   layer=pallas-message         family=Pallas messages=101 bytes=3232
+JS2 witness A: [replay]   layer=pallas-operand         family=Pallas messages=26 bytes=832
+JS2 witness A: [replay]   layer=pallas-sacrifice       family=Pallas messages=2 bytes=64
+JS2 witness A: [replay]   layer=ring-switch-round      family=Bin messages=44 bytes=704
+JS2 witness A: [replay]   layer=sacrifice              family=Bin messages=36 bytes=576
+JS2 witness A: [replay]   layer=trace-combination      family=Bin messages=1 bytes=16
+JS2 witness A: [replay]   layer=trace-value            family=Bin messages=128 bytes=2048
+JS2 witness A: [replay]   distinct slots per family: {Pallas: 129, Col: 25, Round: 44, Bits: 80, Bin: 832}
+JS2 witness A: [replay]   nonce bytes: {"fp64": 176, "pallas": 136, "pcs-exchange": 714}
+JS2 witness A: [replay]   seeds drawn from the system generator (or its stand-in): 7
+JS2 witness A: [replay]   stream lengths: [("pallas-stream", 4264), ("fp64-stream", 1080), ("bitz-reduction-stream", 11166), ("opening-prefix-stream", 3618), ("beep-proof", 49456)]
+JS2 witness A: [replay]   info: bitz layout: rows_log=16 columns_log=6 active_columns=37 first_bit=3792256 folds=74 fold_bits=80 column_start=3801728 column_bits=58 round_start=3803392 rounds=22 pallas_start=3809024 pallas_words=143 quotient_start=3845632 end_word=30047
+JS2 witness A: [replay]   info: binary masks: witness_words=30047 gkr_words=646 circuit_words=49 ring_rounds=22 trace_words=130 committed_words=30916
+JS2 witness A: [replay]   info: pallas layout: messages=93 products=12 gate_rounds=15 batch_products=true pad_words=143
+JS2 witness A: [replay]   info: fp64 layout: column_bits=58 rounds=22 limbs=190467
+JS2 witness A: [replay] plain prover with solved masks: verify=Some(true) all 1110 messages equal the random targets=true; targets differing from honest run=1110/1110
+JS2 witness A: [replay] target message digest=76deba10c3ee1fa844586137bd495db4
+JS2 witness B: [honest] messages=1110 message_bytes=19102 distinct_mask_slots=1110 duplicate_slot_uses=0 bypass=0 injected=0
+JS2 witness B: [honest]   layer=bitz-quotient          family=Bits messages=6 bytes=18
+JS2 witness B: [honest]   layer=bitz-row-fold          family=Bits messages=74 bytes=740
+JS2 witness B: [honest]   layer=fp64-column            family=Col messages=25 bytes=200
+JS2 witness B: [honest]   layer=fp64-round             family=Round messages=44 bytes=704
+JS2 witness B: [honest]   layer=masked-field           family=Bin messages=623 bytes=9968
+JS2 witness B: [honest]   layer=pallas-message         family=Pallas messages=101 bytes=3232
+JS2 witness B: [honest]   layer=pallas-operand         family=Pallas messages=26 bytes=832
+JS2 witness B: [honest]   layer=pallas-sacrifice       family=Pallas messages=2 bytes=64
+JS2 witness B: [honest]   layer=ring-switch-round      family=Bin messages=44 bytes=704
+JS2 witness B: [honest]   layer=sacrifice              family=Bin messages=36 bytes=576
+JS2 witness B: [honest]   layer=trace-combination      family=Bin messages=1 bytes=16
+JS2 witness B: [honest]   layer=trace-value            family=Bin messages=128 bytes=2048
+JS2 witness B: [honest]   distinct slots per family: {Pallas: 129, Col: 25, Round: 44, Bits: 80, Bin: 832}
+JS2 witness B: [honest]   nonce bytes: {"fp64": 176, "pallas": 136, "pcs-exchange": 714}
+JS2 witness B: [honest]   seeds drawn from the system generator (or its stand-in): 7
+JS2 witness B: [honest]   stream lengths: [("pallas-stream", 4264), ("fp64-stream", 1080), ("bitz-reduction-stream", 11166), ("opening-prefix-stream", 3618), ("beep-proof", 49392)]
+JS2 witness B: [honest]   info: bitz layout: rows_log=16 columns_log=6 active_columns=37 first_bit=3792256 folds=74 fold_bits=80 column_start=3801728 column_bits=58 round_start=3803392 rounds=22 pallas_start=3809024 pallas_words=143 quotient_start=3845632 end_word=30047
+JS2 witness B: [honest]   info: binary masks: witness_words=30047 gkr_words=646 circuit_words=49 ring_rounds=22 trace_words=130 committed_words=30916
+JS2 witness B: [honest]   info: pallas layout: messages=93 products=12 gate_rounds=15 batch_products=true pad_words=143
+JS2 witness B: [honest]   info: fp64 layout: column_bits=58 rounds=22 limbs=190467
+JS2 witness B: [honest] verify=Some(true)
+JS2 witness B: [honest2] same structure=true messages identical to first honest run=0/1110
+JS2 witness B: [force 0] completed=true run=None messages=1110 slots=1110 dup=0 bypass=74 injected=0 slots_changed=1110
+JS2 witness B: [force 1] completed=true run=None messages=1110 slots=1110 dup=0 bypass=66 injected=1110 slots_changed=763
+JS2 witness B: [force 2] completed=true run=None messages=1110 slots=1110 dup=0 bypass=62 injected=1110 slots_changed=727
+JS2 witness B: [force 3] completed=true run=None messages=1110 slots=1110 dup=0 bypass=59 injected=1110 slots_changed=723
+JS2 witness B: [force 4] completed=true run=None messages=1110 slots=1110 dup=0 bypass=70 injected=1110 slots_changed=709
+JS2 witness B: [force 5] completed=true run=None messages=1110 slots=1110 dup=0 bypass=70 injected=1110 slots_changed=706
+JS2 witness B: [force 6] completed=true run=None messages=1110 slots=1110 dup=0 bypass=57 injected=1110 slots_changed=708
+JS2 witness B: [force 7] completed=true run=None messages=1110 slots=1110 dup=0 bypass=73 injected=1110 slots_changed=682
+JS2 witness B: [force 8] completed=true run=None messages=1110 slots=1110 dup=0 bypass=69 injected=1110 slots_changed=660
+JS2 witness B: [force 9] completed=true run=None messages=1110 slots=1110 dup=0 bypass=69 injected=1110 slots_changed=624
+JS2 witness B: [force 10] completed=true run=None messages=1110 slots=1110 dup=0 bypass=61 injected=1110 slots_changed=87
+JS2 witness B: [force 11] completed=true run=None messages=1110 slots=1110 dup=0 bypass=0 injected=1110 slots_changed=129
+JS2 witness B: [force 12] completed=true run=None messages=1110 slots=1110 dup=0 bypass=0 injected=1110 slots_changed=1
+JS2 witness B: [force 13] completed=true run=None messages=1110 slots=1110 dup=0 bypass=0 injected=1110 slots_changed=0
+JS2 witness B: [force] converged=true
+JS2 witness B: [replay] messages=1110 message_bytes=19102 distinct_mask_slots=1110 duplicate_slot_uses=0 bypass=0 injected=1110
+JS2 witness B: [replay]   layer=bitz-quotient          family=Bits messages=6 bytes=18
+JS2 witness B: [replay]   layer=bitz-row-fold          family=Bits messages=74 bytes=740
+JS2 witness B: [replay]   layer=fp64-column            family=Col messages=25 bytes=200
+JS2 witness B: [replay]   layer=fp64-round             family=Round messages=44 bytes=704
+JS2 witness B: [replay]   layer=masked-field           family=Bin messages=623 bytes=9968
+JS2 witness B: [replay]   layer=pallas-message         family=Pallas messages=101 bytes=3232
+JS2 witness B: [replay]   layer=pallas-operand         family=Pallas messages=26 bytes=832
+JS2 witness B: [replay]   layer=pallas-sacrifice       family=Pallas messages=2 bytes=64
+JS2 witness B: [replay]   layer=ring-switch-round      family=Bin messages=44 bytes=704
+JS2 witness B: [replay]   layer=sacrifice              family=Bin messages=36 bytes=576
+JS2 witness B: [replay]   layer=trace-combination      family=Bin messages=1 bytes=16
+JS2 witness B: [replay]   layer=trace-value            family=Bin messages=128 bytes=2048
+JS2 witness B: [replay]   distinct slots per family: {Pallas: 129, Col: 25, Round: 44, Bits: 80, Bin: 832}
+JS2 witness B: [replay]   nonce bytes: {"fp64": 176, "pallas": 136, "pcs-exchange": 714}
+JS2 witness B: [replay]   seeds drawn from the system generator (or its stand-in): 7
+JS2 witness B: [replay]   stream lengths: [("pallas-stream", 4264), ("fp64-stream", 1080), ("bitz-reduction-stream", 11166), ("opening-prefix-stream", 3618), ("beep-proof", 49648)]
+JS2 witness B: [replay]   info: bitz layout: rows_log=16 columns_log=6 active_columns=37 first_bit=3792256 folds=74 fold_bits=80 column_start=3801728 column_bits=58 round_start=3803392 rounds=22 pallas_start=3809024 pallas_words=143 quotient_start=3845632 end_word=30047
+JS2 witness B: [replay]   info: binary masks: witness_words=30047 gkr_words=646 circuit_words=49 ring_rounds=22 trace_words=130 committed_words=30916
+JS2 witness B: [replay]   info: pallas layout: messages=93 products=12 gate_rounds=15 batch_products=true pad_words=143
+JS2 witness B: [replay]   info: fp64 layout: column_bits=58 rounds=22 limbs=190467
+JS2 witness B: [replay] plain prover with solved masks: verify=Some(true) all 1110 messages equal the random targets=true; targets differing from honest run=1110/1110
+JS2 witness B: [replay] target message digest=76deba10c3ee1fa844586137bd495db4
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 335 filtered out; finished in 290.36s
+
+EXIT 0

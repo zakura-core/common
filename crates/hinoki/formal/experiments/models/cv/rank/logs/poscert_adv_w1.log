@@ -1,0 +1,8 @@
+poscert data=30916 pos=1 seeds 501000..+300 groups=11: rank P on K_U min 33 max 34; certified d_pos >= d histogram: [0]=0 [1]=0 [2]=0 [3]=0 [4]=0 [5]=0 [6]=0 [7]=0 [8]=0 [9]=0 [10]=187 [11]=113
+poscert data=30916 pos=2 seeds 502000..+300 groups=11: rank P on K_U min 24 max 24; certified d_pos >= d histogram: [0]=0 [1]=0 [2]=0 [3]=0 [4]=0 [5]=0 [6]=0 [7]=0 [8]=0 [9]=0 [10]=0 [11]=300
+poscert data=30916 pos=3 seeds 503000..+300 groups=11: rank P on K_U min 24 max 24; certified d_pos >= d histogram: [0]=0 [1]=0 [2]=0 [3]=0 [4]=0 [5]=0 [6]=0 [7]=0 [8]=0 [9]=0 [10]=0 [11]=300
+poscert data=30916 pos=4 seeds 504000..+300 groups=11: rank P on K_U min 33 max 33; certified d_pos >= d histogram: [0]=0 [1]=0 [2]=0 [3]=0 [4]=0 [5]=0 [6]=0 [7]=0 [8]=0 [9]=0 [10]=0 [11]=300
+poscert data=30916 pos=5 seeds 505000..+300 groups=11: rank P on K_U min 65 max 66; certified d_pos >= d histogram: [0]=0 [1]=0 [2]=0 [3]=0 [4]=0 [5]=0 [6]=0 [7]=0 [8]=0 [9]=0 [10]=300 [11]=0
+poscert data=30916 pos=6 seeds 506000..+300 groups=11: rank P on K_U min 36 max 36; certified d_pos >= d histogram: [0]=0 [1]=0 [2]=0 [3]=0 [4]=0 [5]=0 [6]=0 [7]=0 [8]=0 [9]=0 [10]=300 [11]=0
+poscert data=30916 pos=7 seeds 507000..+300 groups=11: rank P on K_U min 33 max 33; certified d_pos >= d histogram: [0]=0 [1]=0 [2]=0 [3]=0 [4]=0 [5]=0 [6]=0 [7]=0 [8]=0 [9]=0 [10]=300 [11]=0
+done

@@ -1,0 +1,212 @@
+== main_js2.log: 11 transcripts, N=2^16 data=30916 q=random view_count=1410
+   honest           x1  n=1438 a=1158 k=280 rank(KV on F^N)=247 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   low              x1  n=1438 a=1092 k=346 rank(KV on F^N)=275 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=66 struct_violations=0
+   alias1           x1  n=1438 a=1092 k=346 rank(KV on F^N)=275 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=66 struct_violations=0
+   coset            x1  n=1438 a=1157 k=281 rank(KV on F^N)=247 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=1 struct_violations=0
+   fibre            x1  n=1438 a=1158 k=280 rank(KV on F^N)=247 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:x1            x1  n=1438 a=1158 k=280 rank(KV on F^N)=247 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:x0            x1  n=1438 a=1158 k=280 rank(KV on F^N)=246 s=0 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:zeq           x1  n=1438 a=1100 k=338 rank(KV on F^N)=247 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=58 struct_violations=0
+   ch:gall0         x1  n=1438 a=1145 k=293 rank(KV on F^N)=246 s=0 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=13 struct_violations=0
+   honest           x2  n=1438 a=1158 k=280 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   TWOW honest   [dense,<q,d>=0] moved 1168/1438 model-mismatch 0 rank[VG|delta]=1158 (rank VG 1158) in-span=true | pads changed 1158; identical values=true chal=true pos=true; byte diffs F:0/22528 H:24479/24576 S:894/2112 W:42/144
+   TWOW honest   [two words,<q,d>=0] moved 170/1438 model-mismatch 0 rank[VG|delta]=1158 (rank VG 1158) in-span=true | pads changed 1158; identical values=true chal=true pos=true; byte diffs F:0/22528 H:24484/24576 S:892/2112 W:43/144
+   TWOW honest   [one word,<q,d>!=0 (control)] moved 119/1438 model-mismatch 0 rank[VG|delta]=1159 (rank VG 1158) in-span=false | no adjustment
+   TWOW low      [dense,<q,d>=0] moved 336/1438 model-mismatch 0 rank[VG|delta]=1092 (rank VG 1092) in-span=true | pads changed 513; identical values=true chal=true pos=true; byte diffs F:0/22528 H:892/928 S:892/2112 W:43/144
+   TWOW low      [two words,<q,d>=0] moved 78/1438 model-mismatch 0 rank[VG|delta]=1092 (rank VG 1092) in-span=true | pads changed 513; identical values=true chal=true pos=true; byte diffs F:0/22528 H:894/928 S:894/2112 W:41/144
+   TWOW low      [one word,<q,d>!=0 (control)] moved 53/1438 model-mismatch 0 rank[VG|delta]=1093 (rank VG 1092) in-span=false | no adjustment
+   EXIT 0
+== main_k69.log: 3 transcripts, N=2^17 data=69332 q=random view_count=1926
+   honest           x1  n=1954 a=1462 k=492 rank(KV on F^N)=459 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   low              x1  n=1954 a=1396 k=558 rank(KV on F^N)=487 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=66 struct_violations=0
+   ch:x0            x1  n=1954 a=1462 k=492 rank(KV on F^N)=458 s=0 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   TWOW honest   [dense,<q,d>=0] moved 1472/1954 model-mismatch 0 rank[VG|delta]=1462 (rank VG 1462) in-span=true | pads changed 1462; identical values=true chal=true pos=true; byte diffs F:0/30784 H:26743/26848 S:895/2112 W:43/144
+   TWOW honest   [two words,<q,d>=0] moved 208/1954 model-mismatch 0 rank[VG|delta]=1462 (rank VG 1462) in-span=true | pads changed 1462; identical values=true chal=true pos=true; byte diffs F:0/30784 H:26734/26848 S:892/2112 W:43/144
+   TWOW honest   [one word,<q,d>!=0 (control)] moved 122/1954 model-mismatch 0 rank[VG|delta]=1463 (rank VG 1462) in-span=false | no adjustment
+   EXIT 0
+== main_ks13.log: 26 transcripts, N=2^13 data=3692 q=random view_count=1311
+   honest           x2  n=1344 a=1294 k=50 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   low              x1  n=1344 a=1180 k=164 rank(KV on F^N)=68 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=114 struct_violations=0
+   low0             x1  n=1344 a=1287 k=57 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=7 struct_violations=0
+   alias0           x1  n=1344 a=1294 k=50 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   alias1           x1  n=1344 a=1180 k=164 rank(KV on F^N)=68 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=114 struct_violations=0
+   octet            x1  n=1344 a=1287 k=57 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=7 struct_violations=0
+   block            x1  n=1344 a=1287 k=57 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=7 struct_violations=0
+   coset            x1  n=1344 a=1293 k=51 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=1 struct_violations=0
+   fibre            x1  n=1344 a=1294 k=50 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   lo15of16         x1  n=1344 a=1290 k=54 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=4 struct_violations=0
+   rnd7of8+l1       x1  n=1344 a=1238 k=106 rank(KV on F^N)=68 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=56 struct_violations=0
+   ch:x1            x1  n=1344 a=1294 k=50 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:x0            x1  n=1344 a=1294 k=50 rank(KV on F^N)=11 s=0 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:xb            x1  n=1344 a=1294 k=50 rank(KV on F^N)=11 s=0 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:zdom          x1  n=1344 a=1292 k=52 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=2 struct_violations=0
+   ch:zeq           x1  n=1344 a=1242 k=102 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=52 struct_violations=0
+   ch:g0            x1  n=1344 a=1294 k=50 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:gall0         x1  n=1344 a=1281 k=63 rank(KV on F^N)=11 s=0 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=13 struct_violations=0
+   ch:g1            x1  n=1344 a=1294 k=50 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:qdom          x1  n=1344 a=1294 k=50 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:pdom          x1  n=1344 a=1294 k=50 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:x1+zdom+g0    x1  n=1344 a=1292 k=52 rank(KV on F^N)=12 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=2 struct_violations=0
+   ch:x0+zeq+gall0  x1  n=1344 a=1229 k=115 rank(KV on F^N)=11 s=0 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=65 struct_violations=0
+   honest           x2  n=1344 a=1294 k=50 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   TWOW honest   [dense,<q,d>=0] moved 1261/1344 model-mismatch 0 rank[VG|delta]=1294 (rank VG 1294) in-span=true | pads changed 1294; identical values=true chal=true pos=true; byte diffs F:0/20944 H:18869/18944 S:1051/2912 W:34/144
+   TWOW honest   [two words,<q,d>=0] moved 260/1344 model-mismatch 0 rank[VG|delta]=1294 (rank VG 1294) in-span=true | pads changed 1294; identical values=true chal=true pos=true; byte diffs F:0/20944 H:18857/18944 S:1053/2912 W:35/144
+   TWOW honest   [one word,<q,d>!=0 (control)] moved 140/1344 model-mismatch 0 rank[VG|delta]=1295 (rank VG 1294) in-span=false | no adjustment
+   TWOW low      [dense,<q,d>=0] moved 125/1344 model-mismatch 0 rank[VG|delta]=1180 (rank VG 1180) in-span=true | pads changed 220; identical values=true chal=true pos=true; byte diffs F:0/20944 H:637/704 S:1049/2912 W:33/144
+   TWOW low      [two words,<q,d>=0] moved 65/1344 model-mismatch 0 rank[VG|delta]=1180 (rank VG 1180) in-span=true | pads changed 220; identical values=true chal=true pos=true; byte diffs F:0/20944 H:638/704 S:1048/2912 W:35/144
+   TWOW low      [one word,<q,d>!=0 (control)] moved 53/1344 model-mismatch 0 rank[VG|delta]=1181 (rank VG 1180) in-span=false | no adjustment
+   TWOW ch:x1    [dense,<q,d>=0] moved 1261/1344 model-mismatch 0 rank[VG|delta]=1294 (rank VG 1294) in-span=true | pads changed 1270; identical values=true chal=true pos=true; byte diffs F:0/20944 H:18872/18944 S:1053/2912 W:35/144
+   TWOW ch:x1    [two words,<q,d>=0] moved 119/1344 model-mismatch 0 rank[VG|delta]=1294 (rank VG 1294) in-span=true | pads changed 914; identical values=true chal=true pos=true; byte diffs F:0/20944 H:18877/18944 S:1054/2912 W:35/144
+   TWOW ch:x1    [one word,<q,d>!=0 (control)] moved 64/1344 model-mismatch 0 rank[VG|delta]=1295 (rank VG 1294) in-span=false | no adjustment
+   EXIT 0 (queueA.sh was stopped after this run; see queueA3.sh)
+== main_ksv17.log: 10 transcripts, N=2^17 data=114581 q=random view_count=1926
+   honest           x1  n=1954 a=1816 k=138 rank(KV on F^N)=105 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   low              x1  n=1954 a=1750 k=204 rank(KV on F^N)=133 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=66 struct_violations=0
+   alias1           x1  n=1954 a=1750 k=204 rank(KV on F^N)=133 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=66 struct_violations=0
+   coset            x1  n=1954 a=1815 k=139 rank(KV on F^N)=105 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=1 struct_violations=0
+   fibre            x1  n=1954 a=1816 k=138 rank(KV on F^N)=105 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:x1            x1  n=1954 a=1816 k=138 rank(KV on F^N)=105 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:x0            x1  n=1954 a=1816 k=138 rank(KV on F^N)=104 s=0 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:zeq           x1  n=1954 a=1754 k=200 rank(KV on F^N)=105 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=62 struct_violations=0
+   ch:gall0         x1  n=1954 a=1803 k=151 rank(KV on F^N)=104 s=0 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=13 struct_violations=0
+   honest           x1  n=1954 a=1816 k=138 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   TWOW honest   [dense,<q,d>=0] moved 1826/1954 model-mismatch 0 rank[VG|delta]=1816 (rank VG 1816) in-span=true | pads changed 1816; identical values=true chal=true pos=true; byte diffs F:0/30784 H:26621/26720 S:894/2112 W:41/144
+   TWOW honest   [two words,<q,d>=0] moved 219/1954 model-mismatch 0 rank[VG|delta]=1816 (rank VG 1816) in-span=true | pads changed 1816; identical values=true chal=true pos=true; byte diffs F:0/30784 H:26631/26720 S:894/2112 W:43/144
+   TWOW honest   [one word,<q,d>!=0 (control)] moved 120/1954 model-mismatch 0 rank[VG|delta]=1817 (rank VG 1816) in-span=false | no adjustment
+   TWOW low      [dense,<q,d>=0] moved 994/1954 model-mismatch 0 rank[VG|delta]=1750 (rank VG 1750) in-span=true | pads changed 1206; identical values=true chal=true pos=true; byte diffs F:0/30784 H:953/992 S:891/2112 W:41/144
+   TWOW low      [two words,<q,d>=0] moved 74/1954 model-mismatch 0 rank[VG|delta]=1750 (rank VG 1750) in-span=true | pads changed 1206; identical values=true chal=true pos=true; byte diffs F:0/30784 H:956/992 S:892/2112 W:44/144
+   TWOW low      [one word,<q,d>!=0 (control)] moved 54/1954 model-mismatch 0 rank[VG|delta]=1751 (rank VG 1750) in-span=false | no adjustment
+   EXIT (stopped by hand after trial 1 honest; trial 2 not run)
+== main_pay16.log: 5 transcripts, N=2^16 data=62280 q=random view_count=1410
+   honest           x1  n=1438 a=1403 k=35 rank(KV on F^N)=2 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   low              x1  n=1438 a=1365 k=73 rank(KV on F^N)=2 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=38 struct_violations=0
+   ch:x0            x1  n=1438 a=1403 k=35 rank(KV on F^N)=1 s=0 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   ch:zeq           x1  n=1438 a=1345 k=93 rank(KV on F^N)=2 s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=58 struct_violations=0
+   honest           x1  n=1438 a=1403 k=35 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   TWOW honest   [dense,<q,d>=0] moved 1413/1438 model-mismatch 0 rank[VG|delta]=1403 (rank VG 1403) in-span=true | pads changed 1403; identical values=true chal=true pos=true; byte diffs F:0/22528 H:24426/24512 S:894/2112 W:43/144
+   TWOW honest   [two words,<q,d>=0] moved 177/1438 model-mismatch 0 rank[VG|delta]=1403 (rank VG 1403) in-span=true | pads changed 1403; identical values=true chal=true pos=true; byte diffs F:0/22528 H:24417/24512 S:893/2112 W:43/144
+   TWOW honest   [one word,<q,d>!=0 (control)] moved 120/1438 model-mismatch 0 rank[VG|delta]=1404 (rank VG 1403) in-span=false | no adjustment
+   EXIT 0
+== margin_js2.log: 1 transcripts, N=2^16 data=30916 q=random view_count=1410
+   honest           x1  n=1438 a=1158 k=280 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   MARGIN trial=0 family=l0rand a0=1158 first_leak_at_extra_rows=Some(120) (of 420 tried) pad_rank_before_that_row=3062 pad_rank_at_end=3072  t=178.9s
+   MARGIN trial=0 family=l0low a0=1158 first_leak_at_extra_rows=Some(121) (of 420 tried) pad_rank_before_that_row=3063 pad_rank_at_end=3072  t=172.7s
+   MARGIN trial=0 family=l1rand a0=1158 first_leak_at_extra_rows=None (of 420 tried) pad_rank_before_that_row=1158 pad_rank_at_end=2748  t=219.7s
+   MARGIN trial=0 family=mix a0=1158 first_leak_at_extra_rows=Some(167) (of 420 tried) pad_rank_before_that_row=3067 pad_rank_at_end=3072  t=122.7s
+   EXIT 0 (queueB2.sh replaced by queueB3.sh)
+== margin_ks13.log: 2 transcripts, N=2^13 data=3692 q=random view_count=1311
+   honest           x2  n=1344 a=1294 k=50 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   MARGIN trial=0 family=l0low a0=1294 first_leak_at_extra_rows=Some(116) (of 420 tried) pad_rank_before_that_row=3063 pad_rank_at_end=3072  t=163.3s
+   MARGIN trial=0 family=l0block a0=1294 first_leak_at_extra_rows=Some(116) (of 420 tried) pad_rank_before_that_row=3063 pad_rank_at_end=3072  t=178.8s
+   MARGIN trial=0 family=l0coset a0=1294 first_leak_at_extra_rows=Some(116) (of 420 tried) pad_rank_before_that_row=3063 pad_rank_at_end=3072  t=175.8s
+   MARGIN trial=0 family=l0high a0=1294 first_leak_at_extra_rows=Some(116) (of 420 tried) pad_rank_before_that_row=3063 pad_rank_at_end=3072  t=209.6s
+   MARGIN trial=0 family=l1rand a0=1294 first_leak_at_extra_rows=None (of 420 tried) pad_rank_before_that_row=1294 pad_rank_at_end=1338  t=243.1s
+   MARGIN trial=0 family=l1low a0=1294 first_leak_at_extra_rows=None (of 420 tried) pad_rank_before_that_row=1294 pad_rank_at_end=1338  t=239.0s
+   MARGIN trial=0 family=mix a0=1294 first_leak_at_extra_rows=Some(231) (of 420 tried) pad_rank_before_that_row=3063 pad_rank_at_end=3072  t=204.2s
+   EXIT 0
+   MARGIN trial=0 family=l0rand a0=1294 first_leak_at_extra_rows=Some(116) (of 420 tried) pad_rank_before_that_row=3063 pad_rank_at_end=3072  t=45.3s
+   MARGIN-EXACT trial=0 family=l0rand extra_rows=115 (L0 115 / L1 0): n=3184 a=3063 k=121 s=1 sq=1 LEAK=0 prop=true t=106.7s
+   MARGIN-EXACT trial=0 family=l0rand extra_rows=116 (L0 116 / L1 0): n=3200 a=3072 k=128 s=7 sq=7 LEAK=6 prop=false t=162.7s
+   EXIT 0
+== margin_ksv17.log: 1 transcripts, N=2^17 data=114581 q=random view_count=1926
+   honest           x1  n=1954 a=1816 k=138 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   MARGIN trial=0 family=l0rand a0=1816 first_leak_at_extra_rows=Some(79) (of 420 tried) pad_rank_before_that_row=3064 pad_rank_at_end=3072  t=30.5s
+   EXIT 0
+== margin_pay16.log: 1 transcripts, N=2^16 data=62280 q=random view_count=1410
+   honest           x1  n=1438 a=1403 k=35 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   MARGIN trial=0 family=l0rand a0=1403 first_leak_at_extra_rows=Some(105) (of 420 tried) pad_rank_before_that_row=3067 pad_rank_at_end=3072  t=188.0s
+   MARGIN trial=0 family=l1rand a0=1403 first_leak_at_extra_rows=Some(239) (of 420 tried) pad_rank_before_that_row=3069 pad_rank_at_end=3072  t=156.7s
+   EXIT 0
+== qeq_js2.log: 2 transcripts, N=2^16 data=30916 q=eq view_count=1410
+   honest           x1  n=1438 a=1158 k=280 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   low              x1  n=1438 a=1092 k=346 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=66 struct_violations=0
+   EXIT 0
+== qeq_ks13.log: 2 transcripts, N=2^13 data=3692 q=eq view_count=1311
+   honest           x1  n=1344 a=1294 k=50 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   low              x1  n=1344 a=1180 k=164 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=114 struct_violations=0
+   EXIT 0
+== qeq_ksv17.log: 1 transcripts, N=2^17 data=114581 q=eq view_count=1926
+   honest           x1  n=1954 a=1816 k=138 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   EXIT 0
+== qeq_pay16.log: 1 transcripts, N=2^16 data=62280 q=eq view_count=1410
+   honest           x1  n=1438 a=1403 k=35 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   EXIT 0
+== qunit_js2.log: 1 transcripts, N=2^16 data=30916 q=unit view_count=1410
+   honest           x1  n=1438 a=1158 k=280 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   EXIT 0
+== qunit_ks13.log: 1 transcripts, N=2^13 data=3692 q=unit view_count=1311
+   honest           x1  n=1344 a=1294 k=50 rank(KV on F^N)=- s=1 sq=1 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   EXIT 0
+== qzero_js2.log: 1 transcripts, N=2^16 data=30916 q=zero view_count=1410
+   honest           x1  n=1438 a=1158 k=280 rank(KV on F^N)=- s=0 sq=0 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   EXIT 0
+== qzero_ks13.log: 1 transcripts, N=2^13 data=3692 q=zero view_count=1311
+   honest           x1  n=1344 a=1294 k=50 rank(KV on F^N)=- s=0 sq=0 LEAK=0 prop=true vals=Some(true) k-structural-1=0 struct_violations=0
+   EXIT 0
+TOTALS {'transcripts': 70, 'leak>0': 0, 'honest': 25, 'honest with k = structural + 1': 25, 'struct violations': 0, 'prop false': 0, 'vals false': 0}
+== fast_js2.log: 22 transcripts, N=2^16 data=30916 view_count=1410 n=1438
+   honest       x12 structural_rank=279 violations=0 rank(VG)>=1158 n-k*=1158 kernel beyond structural<=1 data-direction pivots=0
+   low          x1  structural_rank=279 violations=0 rank(VG)>=1092 n-k*=1158 kernel beyond structural<=67 data-direction pivots=0
+   low0         x1  structural_rank=279 violations=0 rank(VG)>=1154 n-k*=1158 kernel beyond structural<=5 data-direction pivots=0
+   alias0       x1  structural_rank=279 violations=0 rank(VG)>=1158 n-k*=1158 kernel beyond structural<=1 data-direction pivots=0
+   alias1       x1  structural_rank=279 violations=0 rank(VG)>=1092 n-k*=1158 kernel beyond structural<=67 data-direction pivots=0
+   octet        x1  structural_rank=279 violations=0 rank(VG)>=1154 n-k*=1158 kernel beyond structural<=5 data-direction pivots=0
+   block        x1  structural_rank=279 violations=0 rank(VG)>=1154 n-k*=1158 kernel beyond structural<=5 data-direction pivots=0
+   coset        x1  structural_rank=279 violations=0 rank(VG)>=1157 n-k*=1158 kernel beyond structural<=2 data-direction pivots=0
+   fibre        x1  structural_rank=279 violations=0 rank(VG)>=1158 n-k*=1158 kernel beyond structural<=1 data-direction pivots=0
+   lo15of16     x1  structural_rank=279 violations=0 rank(VG)>=1155 n-k*=1158 kernel beyond structural<=4 data-direction pivots=0
+   rnd7of8+l1   x1  structural_rank=279 violations=0 rank(VG)>=1130 n-k*=1158 kernel beyond structural<=29 data-direction pivots=0
+   EXIT 0
+== fast_k69.log: 20 transcripts, N=2^17 data=69332 view_count=1926 n=1954
+   honest       x10 structural_rank=491 violations=0 rank(VG)>=1462 n-k*=1462 kernel beyond structural<=1 data-direction pivots=0
+   low          x1  structural_rank=491 violations=0 rank(VG)>=1396 n-k*=1462 kernel beyond structural<=67 data-direction pivots=0
+   low0         x1  structural_rank=491 violations=0 rank(VG)>=1458 n-k*=1462 kernel beyond structural<=5 data-direction pivots=0
+   alias0       x1  structural_rank=491 violations=0 rank(VG)>=1462 n-k*=1462 kernel beyond structural<=1 data-direction pivots=0
+   alias1       x1  structural_rank=491 violations=0 rank(VG)>=1396 n-k*=1462 kernel beyond structural<=67 data-direction pivots=0
+   octet        x1  structural_rank=491 violations=0 rank(VG)>=1458 n-k*=1462 kernel beyond structural<=5 data-direction pivots=0
+   block        x1  structural_rank=491 violations=0 rank(VG)>=1458 n-k*=1462 kernel beyond structural<=5 data-direction pivots=0
+   coset        x1  structural_rank=491 violations=0 rank(VG)>=1461 n-k*=1462 kernel beyond structural<=2 data-direction pivots=0
+   fibre        x1  structural_rank=491 violations=0 rank(VG)>=1462 n-k*=1462 kernel beyond structural<=1 data-direction pivots=0
+   lo15of16     x1  structural_rank=491 violations=0 rank(VG)>=1459 n-k*=1462 kernel beyond structural<=4 data-direction pivots=0
+   rnd7of8+l1   x1  structural_rank=491 violations=0 rank(VG)>=1434 n-k*=1462 kernel beyond structural<=29 data-direction pivots=0
+   EXIT 0
+== fast_ks13.log: 22 transcripts, N=2^13 data=3692 view_count=1311 n=1344
+   honest       x12 structural_rank=49 violations=0 rank(VG)>=1294 n-k*=1294 kernel beyond structural<=1 data-direction pivots=0
+   low          x1  structural_rank=49 violations=0 rank(VG)>=1180 n-k*=1294 kernel beyond structural<=115 data-direction pivots=0
+   low0         x1  structural_rank=49 violations=0 rank(VG)>=1287 n-k*=1294 kernel beyond structural<=8 data-direction pivots=0
+   alias0       x1  structural_rank=49 violations=0 rank(VG)>=1294 n-k*=1294 kernel beyond structural<=1 data-direction pivots=0
+   alias1       x1  structural_rank=49 violations=0 rank(VG)>=1180 n-k*=1294 kernel beyond structural<=115 data-direction pivots=0
+   octet        x1  structural_rank=49 violations=0 rank(VG)>=1287 n-k*=1294 kernel beyond structural<=8 data-direction pivots=0
+   block        x1  structural_rank=49 violations=0 rank(VG)>=1287 n-k*=1294 kernel beyond structural<=8 data-direction pivots=0
+   coset        x1  structural_rank=49 violations=0 rank(VG)>=1293 n-k*=1294 kernel beyond structural<=2 data-direction pivots=0
+   fibre        x1  structural_rank=49 violations=0 rank(VG)>=1294 n-k*=1294 kernel beyond structural<=1 data-direction pivots=0
+   lo15of16     x1  structural_rank=49 violations=0 rank(VG)>=1290 n-k*=1294 kernel beyond structural<=5 data-direction pivots=0
+   rnd7of8+l1   x1  structural_rank=49 violations=0 rank(VG)>=1238 n-k*=1294 kernel beyond structural<=57 data-direction pivots=0
+   EXIT 0
+== fast_ksv17.log: 22 transcripts, N=2^17 data=114581 view_count=1926 n=1954
+   honest       x12 structural_rank=137 violations=0 rank(VG)>=1816 n-k*=1816 kernel beyond structural<=1 data-direction pivots=0
+   low          x1  structural_rank=137 violations=0 rank(VG)>=1750 n-k*=1816 kernel beyond structural<=67 data-direction pivots=0
+   low0         x1  structural_rank=137 violations=0 rank(VG)>=1812 n-k*=1816 kernel beyond structural<=5 data-direction pivots=0
+   alias0       x1  structural_rank=137 violations=0 rank(VG)>=1816 n-k*=1816 kernel beyond structural<=1 data-direction pivots=0
+   alias1       x1  structural_rank=137 violations=0 rank(VG)>=1750 n-k*=1816 kernel beyond structural<=67 data-direction pivots=0
+   octet        x1  structural_rank=137 violations=0 rank(VG)>=1812 n-k*=1816 kernel beyond structural<=5 data-direction pivots=0
+   block        x1  structural_rank=137 violations=0 rank(VG)>=1812 n-k*=1816 kernel beyond structural<=5 data-direction pivots=0
+   coset        x1  structural_rank=137 violations=0 rank(VG)>=1815 n-k*=1816 kernel beyond structural<=2 data-direction pivots=0
+   fibre        x1  structural_rank=137 violations=0 rank(VG)>=1816 n-k*=1816 kernel beyond structural<=1 data-direction pivots=0
+   lo15of16     x1  structural_rank=137 violations=0 rank(VG)>=1813 n-k*=1816 kernel beyond structural<=4 data-direction pivots=0
+   rnd7of8+l1   x1  structural_rank=137 violations=0 rank(VG)>=1788 n-k*=1816 kernel beyond structural<=29 data-direction pivots=0
+   EXIT 0 (queueC.sh replaced by queueC2.sh)
+== fast_pay16.log: 22 transcripts, N=2^16 data=62280 view_count=1410 n=1438
+   honest       x12 structural_rank=34 violations=0 rank(VG)>=1403 n-k*=1403 kernel beyond structural<=1 data-direction pivots=0
+   low          x1  structural_rank=34 violations=0 rank(VG)>=1365 n-k*=1403 kernel beyond structural<=39 data-direction pivots=0
+   low0         x1  structural_rank=34 violations=0 rank(VG)>=1399 n-k*=1403 kernel beyond structural<=5 data-direction pivots=0
+   alias0       x1  structural_rank=34 violations=0 rank(VG)>=1403 n-k*=1403 kernel beyond structural<=1 data-direction pivots=0
+   alias1       x1  structural_rank=34 violations=0 rank(VG)>=1365 n-k*=1403 kernel beyond structural<=39 data-direction pivots=0
+   octet        x1  structural_rank=34 violations=0 rank(VG)>=1399 n-k*=1403 kernel beyond structural<=5 data-direction pivots=0
+   block        x1  structural_rank=34 violations=0 rank(VG)>=1399 n-k*=1403 kernel beyond structural<=5 data-direction pivots=0
+   coset        x1  structural_rank=34 violations=0 rank(VG)>=1402 n-k*=1403 kernel beyond structural<=2 data-direction pivots=0
+   fibre        x1  structural_rank=34 violations=0 rank(VG)>=1403 n-k*=1403 kernel beyond structural<=1 data-direction pivots=0
+   lo15of16     x1  structural_rank=34 violations=0 rank(VG)>=1400 n-k*=1403 kernel beyond structural<=4 data-direction pivots=0
+   rnd7of8+l1   x1  structural_rank=34 violations=0 rank(VG)>=1403 n-k*=1403 kernel beyond structural<=1 data-direction pivots=0
+   EXIT 0
+FAST TOTALS {'transcripts': 108, 'honest': 58, 'honest with a = n - k*': 58, 'data-direction pivots (leak certificates)': 0, 'struct violations': 0}

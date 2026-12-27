@@ -1,0 +1,135 @@
+### q=unit
+policy: packed_log=16 words=65536 data_words=30916 pads=3072 final_lanes=128 final_words=512 frame=[d0, 12, 04, 76, 03, 38]
+layout: start=34620 first_block=34560 zero_words=31488 filler_words=60 occupied_blocks=242
+claim weights q: unit
+level0: lanes=16 rows=262144 queries=38 | level1: lanes=8 rows=131072 queries=28 | view_count=1410
+
+=== trial 0 (seed 74626) ===
+check: build(pads, data) equals Layout::mask
+proof: 49552 bytes, verified; 1438 disclosed field elements (1438 = view_count + 28 reconstructed lanes) all reproduced by the linear functionals; siblings [449, 324]; t=0.8s
+matrix: 1438 x 3073 assembled; t=61.7s
+
+-- extras level0=0 level1=0 rows: functionals=1438 pad-rank=1158 kernel-dim=1914 data-column-pivot(clear-view leak)=false t=105.2s
+   view_count=1410 => dependent functionals among the view: 252 (pad-rank 1158 = view_count - 252)
+   check: full encoding matches Code::evaluate_rows at probe rows
+   level 0: unopened leaves=262106 min d=16 histogram d->count [(16, 262106)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   level 1: unopened leaves=131044 min d=7 histogram d->count [(7, 131044)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   t=124.9s
+
+=== trial 1 (seed 74626) ===
+proof: 49488 bytes, verified; 1438 disclosed field elements (1438 = view_count + 28 reconstructed lanes) all reproduced by the linear functionals; siblings [453, 318]; t=0.8s
+matrix: 1438 x 3073 assembled; t=76.2s
+
+-- extras level0=0 level1=0 rows: functionals=1438 pad-rank=1158 kernel-dim=1914 data-column-pivot(clear-view leak)=false t=127.5s
+   view_count=1410 => dependent functionals among the view: 252 (pad-rank 1158 = view_count - 252)
+   level 0: unopened leaves=262106 min d=16 histogram d->count [(16, 262106)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   level 1: unopened leaves=131044 min d=7 histogram d->count [(7, 131044)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   t=154.1s
+
+=== trial 2 (seed 74626) ===
+proof: 49424 bytes, verified; 1438 disclosed field elements (1438 = view_count + 28 reconstructed lanes) all reproduced by the linear functionals; siblings [453, 316]; t=0.9s
+matrix: 1438 x 3073 assembled; t=72.1s
+
+-- extras level0=0 level1=0 rows: functionals=1438 pad-rank=1158 kernel-dim=1914 data-column-pivot(clear-view leak)=false t=116.9s
+   view_count=1410 => dependent functionals among the view: 252 (pad-rank 1158 = view_count - 252)
+   level 0: unopened leaves=262106 min d=16 histogram d->count [(16, 262106)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   level 1: unopened leaves=131044 min d=7 histogram d->count [(7, 131044)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   t=139.5s
+
+SUMMARY (real view, no extras) over 3 trial(s): min d level0=16 level1=7; d=0 unopened leaves=0; BAD leaves=0
+### q=eq
+policy: packed_log=16 words=65536 data_words=30916 pads=3072 final_lanes=128 final_words=512 frame=[d0, 12, 04, 76, 03, 38]
+layout: start=34620 first_block=34560 zero_words=31488 filler_words=60 occupied_blocks=242
+claim weights q: eq
+level0: lanes=16 rows=262144 queries=38 | level1: lanes=8 rows=131072 queries=28 | view_count=1410
+
+=== trial 0 (seed 72044) ===
+check: build(pads, data) equals Layout::mask
+proof: 49744 bytes, verified; 1438 disclosed field elements (1438 = view_count + 28 reconstructed lanes) all reproduced by the linear functionals; siblings [457, 322]; t=0.9s
+matrix: 1438 x 3073 assembled; t=67.3s
+
+-- extras level0=0 level1=0 rows: functionals=1438 pad-rank=1158 kernel-dim=1914 data-column-pivot(clear-view leak)=false t=102.6s
+   view_count=1410 => dependent functionals among the view: 252 (pad-rank 1158 = view_count - 252)
+   check: full encoding matches Code::evaluate_rows at probe rows
+   level 0: unopened leaves=262106 min d=16 histogram d->count [(16, 262106)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   level 1: unopened leaves=131044 min d=7 histogram d->count [(7, 131044)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   t=118.0s
+
+=== trial 1 (seed 72044) ===
+proof: 49488 bytes, verified; 1438 disclosed field elements (1438 = view_count + 28 reconstructed lanes) all reproduced by the linear functionals; siblings [454, 317]; t=0.6s
+matrix: 1438 x 3073 assembled; t=53.4s
+
+-- extras level0=0 level1=0 rows: functionals=1438 pad-rank=1158 kernel-dim=1914 data-column-pivot(clear-view leak)=false t=85.4s
+   view_count=1410 => dependent functionals among the view: 252 (pad-rank 1158 = view_count - 252)
+   level 0: unopened leaves=262106 min d=16 histogram d->count [(16, 262106)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   level 1: unopened leaves=131044 min d=7 histogram d->count [(7, 131044)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   t=98.3s
+
+=== trial 2 (seed 72044) ===
+proof: 49712 bytes, verified; 1438 disclosed field elements (1438 = view_count + 28 reconstructed lanes) all reproduced by the linear functionals; siblings [451, 327]; t=0.7s
+matrix: 1438 x 3073 assembled; t=27.4s
+
+-- extras level0=0 level1=0 rows: functionals=1438 pad-rank=1158 kernel-dim=1914 data-column-pivot(clear-view leak)=false t=54.5s
+   view_count=1410 => dependent functionals among the view: 252 (pad-rank 1158 = view_count - 252)
+   level 0: unopened leaves=262106 min d=16 histogram d->count [(16, 262106)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   level 1: unopened leaves=131044 min d=7 histogram d->count [(7, 131044)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   t=61.9s
+
+SUMMARY (real view, no extras) over 3 trial(s): min d level0=16 level1=7; d=0 unopened leaves=0; BAD leaves=0
+### q=random
+policy: packed_log=16 words=65536 data_words=30916 pads=3072 final_lanes=128 final_words=512 frame=[d0, 12, 04, 76, 03, 38]
+layout: start=34620 first_block=34560 zero_words=31488 filler_words=60 occupied_blocks=242
+claim weights q: random
+level0: lanes=16 rows=262144 queries=38 | level1: lanes=8 rows=131072 queries=28 | view_count=1410
+
+=== trial 0 (seed 73015) ===
+check: build(pads, data) equals Layout::mask
+proof: 49424 bytes, verified; 1438 disclosed field elements (1438 = view_count + 28 reconstructed lanes) all reproduced by the linear functionals; siblings [455, 314]; t=0.4s
+matrix: 1438 x 3073 assembled; t=26.3s
+
+-- extras level0=0 level1=0 rows: functionals=1438 pad-rank=1158 kernel-dim=1914 data-column-pivot(clear-view leak)=false t=48.6s
+   view_count=1410 => dependent functionals among the view: 252 (pad-rank 1158 = view_count - 252)
+   check: full encoding matches Code::evaluate_rows at probe rows
+   level 0: unopened leaves=262106 min d=16 histogram d->count [(16, 262106)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   level 1: unopened leaves=131044 min d=7 histogram d->count [(7, 131044)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   t=59.9s
+
+=== trial 1 (seed 73015) ===
+proof: 49520 bytes, verified; 1438 disclosed field elements (1438 = view_count + 28 reconstructed lanes) all reproduced by the linear functionals; siblings [454, 318]; t=0.6s
+matrix: 1438 x 3073 assembled; t=37.2s
+
+-- extras level0=0 level1=0 rows: functionals=1438 pad-rank=1158 kernel-dim=1914 data-column-pivot(clear-view leak)=false t=69.2s
+   view_count=1410 => dependent functionals among the view: 252 (pad-rank 1158 = view_count - 252)
+   level 0: unopened leaves=262106 min d=16 histogram d->count [(16, 262106)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   level 1: unopened leaves=131044 min d=7 histogram d->count [(7, 131044)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   t=82.4s
+
+=== trial 2 (seed 73015) ===
+proof: 49200 bytes, verified; 1438 disclosed field elements (1438 = view_count + 28 reconstructed lanes) all reproduced by the linear functionals; siblings [444, 318]; t=0.6s
+matrix: 1438 x 3073 assembled; t=45.3s
+
+-- extras level0=0 level1=0 rows: functionals=1438 pad-rank=1158 kernel-dim=1914 data-column-pivot(clear-view leak)=false t=84.0s
+   view_count=1410 => dependent functionals among the view: 252 (pad-rank 1158 = view_count - 252)
+   level 0: unopened leaves=262106 min d=16 histogram d->count [(16, 262106)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   level 1: unopened leaves=131044 min d=7 histogram d->count [(7, 131044)]
+            d=0 leaves: view-computable=0 BAD(witness-dependent)=0 []; opened rows all determined=true; unopened rows equal to another row on a kernel sample=0
+   t=101.6s
+
+SUMMARY (real view, no extras) over 3 trial(s): min d level0=16 level1=7; d=0 unopened leaves=0; BAD leaves=0

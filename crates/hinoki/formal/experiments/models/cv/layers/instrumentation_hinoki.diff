@@ -1,0 +1,999 @@
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/cv.rs ws/crates/hinoki/src/cv.rs
+--- ../../r3k/run/ws/crates/hinoki/src/cv.rs	1970-01-01 00:00:00.000000000 +0000
++++ ws/crates/hinoki/src/cv.rs	2026-12-27 17:23:53.509168311 +0000
+@@ -0,0 +1,513 @@
++//! Scratch instrumentation for the clear-view study of the pre-opening layers.
++//! NOT part of the crate; lives only in the scratch copy.
++#![allow(missing_docs, missing_debug_implementations, dead_code)]
++
++use std::collections::BTreeMap;
++use std::sync::Mutex;
++
++use ff::{Field, FromUniformBytes, PrimeField};
++use pasta_curves::pallas::Base as Fp;
++
++use crate::{binary_field::F128, fp64_field::Fq2};
++
++#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
++pub enum Fam {
++    /// Pallas pad word (index into `Padding.arithmetic`).
++    Pallas,
++    /// Bridge column pad (index 0..25), low `column_bits` bits.
++    Col,
++    /// fp64 round pad (index 2*round + j).
++    Round,
++    /// XOR pad bits at a witness bit address (row folds, quotients).
++    Bits,
++    /// Binary mask word (index into `CommittedWitness.binary_masks`).
++    Bin,
++}
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Mode {
++    Off,
++    Record,
++    Force,
++}
++
++pub struct State {
++    pub mode: Mode,
++    pub pin: bool,
++    pub seed: u64,
++    ctr: u64,
++    /// (family, slot, wire bytes of the message as sent, layer tag)
++    pub log: Vec<(Fam, usize, Vec<u8>, &'static str)>,
++    /// mask value each emitted message needs (Force) / has (Record)
++    pub req: BTreeMap<(Fam, usize), Vec<u8>>,
++    pub over: BTreeMap<(Fam, usize), Vec<u8>>,
++    pub dup: usize,
++    pub nonce_bytes: BTreeMap<&'static str, usize>,
++    pub bypass: usize,
++    pub bin_base: usize,
++    pub lens: Vec<(&'static str, usize)>,
++    pub info: Vec<String>,
++    pub completed: bool,
++    pub injected: usize,
++    pub seed_ctr: u64,
++    pub seeds_drawn: u64,
++}
++
++static ST: Mutex<State> = Mutex::new(State {
++    mode: Mode::Off,
++    pin: false,
++    seed: 0,
++    ctr: 0,
++    log: Vec::new(),
++    req: BTreeMap::new(),
++    over: BTreeMap::new(),
++    dup: 0,
++    nonce_bytes: BTreeMap::new(),
++    bypass: 0,
++    bin_base: 0,
++    lens: Vec::new(),
++    info: Vec::new(),
++    completed: false,
++    injected: 0,
++    seed_ctr: 0,
++    seeds_drawn: 0,
++});
++
++fn st() -> std::sync::MutexGuard<'static, State> {
++    ST.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++pub fn mode() -> Mode {
++    st().mode
++}
++pub fn forcing() -> bool {
++    st().mode == Mode::Force
++}
++pub fn active() -> bool {
++    st().mode != Mode::Off
++}
++pub fn pinned() -> bool {
++    st().pin
++}
++pub fn bypass() {
++    st().bypass += 1;
++}
++pub fn nonce(tag: &'static str, bytes: usize) {
++    let mut s = st();
++    if s.mode != Mode::Off {
++        *s.nonce_bytes.entry(tag).or_insert(0) += bytes;
++    }
++}
++pub fn len(tag: &'static str, bytes: usize) {
++    let mut s = st();
++    if s.mode != Mode::Off {
++        s.lens.push((tag, bytes));
++    }
++}
++pub fn info(line: String) {
++    let mut s = st();
++    if s.mode != Mode::Off {
++        s.info.push(line);
++    }
++}
++pub fn set_bin_base(ptr: *const F128) {
++    st().bin_base = ptr as usize;
++}
++pub fn complete() {
++    st().completed = true;
++}
++pub fn overrides(fam: Fam) -> Vec<(usize, Vec<u8>)> {
++    let s = st();
++    s.over
++        .iter()
++        .filter(|((f, _), _)| *f == fam)
++        .map(|((_, i), v)| (*i, v.clone()))
++        .collect()
++}
++/// While the header is pinned, every seed the prover draws is a fixed function of a
++/// counter, so that mask coordinates no message uses are the same in every pass.
++pub fn det_seed() -> Option<[u8; 32]> {
++    let mut s = st();
++    s.seeds_drawn += 1;
++    if !s.pin {
++        return None;
++    }
++    let mut h = blake2s_simd::Params::new().hash_length(32).to_state();
++    h.update(b"cv-layers-seed");
++    h.update(&s.seed.to_le_bytes());
++    h.update(&s.seed_ctr.to_le_bytes());
++    s.seed_ctr += 1;
++    Some(*h.finalize().as_array())
++}
++pub fn count_injected(n: usize) {
++    st().injected += n;
++}
++
++fn rand_bytes(s: &mut State, out: &mut [u8]) {
++    for chunk in out.chunks_mut(32) {
++        let mut h = blake2s_simd::Params::new().hash_length(32).to_state();
++        h.update(b"cv-layers-target");
++        h.update(&s.seed.to_le_bytes());
++        h.update(&s.ctr.to_le_bytes());
++        s.ctr += 1;
++        chunk.copy_from_slice(&h.finalize().as_bytes()[..chunk.len()]);
++    }
++}
++
++fn note(s: &mut State, fam: Fam, slot: usize, wire: Vec<u8>, mask: Vec<u8>, tag: &'static str) {
++    s.log.push((fam, slot, wire, tag));
++    if s.req.insert((fam, slot), mask).is_some() {
++        s.dup += 1;
++    }
++}
++
++/// message = base + coef * pad, base independent of `pad`.
++pub fn emit_fp(slot: usize, coef: Fp, pad: Fp, computed: Fp, tag: &'static str) -> Fp {
++    let mut s = st();
++    match s.mode {
++        Mode::Off => computed,
++        Mode::Record => {
++            note(&mut s, Fam::Pallas, slot, computed.to_repr().to_vec(), pad.to_repr().to_vec(), tag);
++            computed
++        }
++        Mode::Force => {
++            let mut b = [0u8; 64];
++            rand_bytes(&mut s, &mut b);
++            let target = Fp::from_uniform_bytes(&b);
++            let need = pad + (target - computed) * coef.invert().unwrap();
++            note(&mut s, Fam::Pallas, slot, target.to_repr().to_vec(), need.to_repr().to_vec(), tag);
++            target
++        }
++    }
++}
++
++pub fn emit_fq2(slot: usize, pad: Fq2, computed: Fq2) -> Fq2 {
++    let mut s = st();
++    match s.mode {
++        Mode::Off => computed,
++        Mode::Record => {
++            note(&mut s, Fam::Round, slot, computed.to_bytes().to_vec(), pad.to_bytes().to_vec(), "fp64-round");
++            computed
++        }
++        Mode::Force => {
++            let target = loop {
++                let mut b = [0u8; 16];
++                rand_bytes(&mut s, &mut b);
++                if let Some(v) = Fq2::from_bytes(&b) {
++                    break v;
++                }
++            };
++            let need = pad + (target - computed);
++            note(&mut s, Fam::Round, slot, target.to_bytes().to_vec(), need.to_bytes().to_vec(), "fp64-round");
++            target
++        }
++    }
++}
++
++fn bits_value(v: u128, nbits: usize) -> Vec<u8> {
++    let mut out = v.to_le_bytes().to_vec();
++    out.push(nbits as u8);
++    out
++}
++
++/// message = clear ^ pad on `nbits` bits; `pad` already truncated to nbits.
++pub fn emit_bits(
++    fam: Fam,
++    slot: usize,
++    nbits: usize,
++    wire: usize,
++    pad: u128,
++    computed: u128,
++    tag: &'static str,
++) -> u128 {
++    let mut s = st();
++    let mask = if nbits == 128 { u128::MAX } else { (1u128 << nbits) - 1 };
++    match s.mode {
++        Mode::Off => computed,
++        Mode::Record => {
++            note(&mut s, fam, slot, computed.to_le_bytes()[..wire].to_vec(), bits_value(pad & mask, nbits), tag);
++            computed
++        }
++        Mode::Force => {
++            let mut b = [0u8; 16];
++            rand_bytes(&mut s, &mut b);
++            let target = u128::from_le_bytes(b) & mask;
++            // computed may exceed nbits when the pads are stale; keep the low bits.
++            let need = (pad ^ target ^ computed) & mask;
++            note(&mut s, fam, slot, target.to_le_bytes()[..wire].to_vec(), bits_value(need, nbits), tag);
++            target
++        }
++    }
++}
++
++fn bin_slot(s: &State, pad: &F128) -> usize {
++    let addr = pad as *const F128 as usize;
++    assert!(s.bin_base != 0 && addr >= s.bin_base, "binary mask base");
++    (addr - s.bin_base) / size_of::<F128>()
++}
++
++/// message = base + coef * pad.
++pub fn emit_f(pad: &F128, coef: F128, computed: F128, tag: &'static str) -> F128 {
++    let mut s = st();
++    match s.mode {
++        Mode::Off => computed,
++        Mode::Record => {
++            let slot = bin_slot(&s, pad);
++            note(&mut s, Fam::Bin, slot, computed.to_bytes().to_vec(), pad.to_bytes().to_vec(), tag);
++            computed
++        }
++        Mode::Force => {
++            let slot = bin_slot(&s, pad);
++            let mut b = [0u8; 16];
++            rand_bytes(&mut s, &mut b);
++            let target = F128::from_bytes(b);
++            let need = *pad + (target + computed) * coef.inverse();
++            note(&mut s, Fam::Bin, slot, target.to_bytes().to_vec(), need.to_bytes().to_vec(), tag);
++            target
++        }
++    }
++}
++
++fn trace(x: F128) -> F128 {
++    let mut p = x;
++    let mut sum = x;
++    for _ in 1..128 {
++        p = p * p;
++        sum = sum + p;
++    }
++    sum
++}
++
++/// Solve t^2 + t = delta for a trace-zero delta.
++fn artin_schreier(delta: F128) -> F128 {
++    // Rows: (image of basis vector, basis vector).
++    let mut rows: Vec<(u128, u128)> = (0..128)
++        .map(|i| {
++            let e = F128::from_bits(1u128 << i);
++            ((e * e + e).bits(), 1u128 << i)
++        })
++        .collect();
++    let mut target = delta.bits();
++    let mut combo = 0u128;
++    for bit in 0..128 {
++        let Some(p) = rows.iter().position(|r| r.0 >> bit & 1 != 0 && r.0 & ((1u128 << bit) - 1) == 0)
++        else {
++            continue;
++        };
++        let pivot = rows.swap_remove(p);
++        for r in rows.iter_mut() {
++            if r.0 >> bit & 1 != 0 {
++                r.0 ^= pivot.0;
++                r.1 ^= pivot.1;
++            }
++        }
++        if target >> bit & 1 != 0 {
++            target ^= pivot.0;
++            combo ^= pivot.1;
++        }
++    }
++    assert_eq!(target, 0, "delta outside the image of x^2 + x");
++    let t = F128::from_bits(combo);
++    assert!(t * t + t == delta);
++    t
++}
++
++/// message = seed^2 + seed + z, z independent of this seed.
++pub fn emit_trace(seed: &F128, computed: F128) -> F128 {
++    let mut s = st();
++    match s.mode {
++        Mode::Off => computed,
++        Mode::Record => {
++            let slot = bin_slot(&s, seed);
++            note(&mut s, Fam::Bin, slot, computed.to_bytes().to_vec(), seed.to_bytes().to_vec(), "trace-value");
++            computed
++        }
++        Mode::Force => {
++            let slot = bin_slot(&s, seed);
++            let target = loop {
++                let mut b = [0u8; 16];
++                rand_bytes(&mut s, &mut b);
++                let v = F128::from_bytes(b);
++                if trace(v) == F128::ZERO {
++                    break v;
++                }
++            };
++            let delta = target + computed;
++            let need = if trace(delta) == F128::ZERO {
++                *seed + artin_schreier(delta)
++            } else {
++                // Stale pads make the clear part have trace one; wait for the next pass.
++                s.bypass += 1;
++                *seed
++            };
++            note(&mut s, Fam::Bin, slot, target.to_bytes().to_vec(), need.to_bytes().to_vec(), "trace-value");
++            target
++        }
++    }
++}
++
++#[derive(Debug, Default)]
++pub struct Report {
++    pub lines: Vec<String>,
++    pub ok: bool,
++}
++
++fn summarize(s: &State, lines: &mut Vec<String>, label: &str) {
++    let mut per: BTreeMap<(&'static str, Fam), (usize, usize)> = BTreeMap::new();
++    for (fam, _, wire, tag) in &s.log {
++        let e = per.entry((tag, *fam)).or_insert((0, 0));
++        e.0 += 1;
++        e.1 += wire.len();
++    }
++    let total_msgs = s.log.len();
++    let total_bytes: usize = s.log.iter().map(|l| l.2.len()).sum();
++    lines.push(format!(
++        "[{label}] messages={total_msgs} message_bytes={total_bytes} distinct_mask_slots={} duplicate_slot_uses={} bypass={} injected={}",
++        s.req.len(), s.dup, s.bypass, s.injected
++    ));
++    for ((tag, fam), (n, b)) in &per {
++        lines.push(format!("[{label}]   layer={tag:<22} family={fam:?} messages={n} bytes={b}"));
++    }
++    let mut perfam: BTreeMap<Fam, usize> = BTreeMap::new();
++    for (fam, _) in s.req.keys() {
++        *perfam.entry(*fam).or_insert(0) += 1;
++    }
++    lines.push(format!("[{label}]   distinct slots per family: {perfam:?}"));
++    lines.push(format!("[{label}]   nonce bytes: {:?}", s.nonce_bytes));
++    lines.push(format!("[{label}]   seeds drawn from the system generator (or its stand-in): {}", s.seeds_drawn));
++    lines.push(format!("[{label}]   stream lengths: {:?}", s.lens));
++    for l in &s.info {
++        lines.push(format!("[{label}]   info: {l}"));
++    }
++}
++
++fn reset_run(s: &mut State) {
++    s.ctr = 0;
++    s.log.clear();
++    s.req.clear();
++    s.dup = 0;
++    s.nonce_bytes.clear();
++    s.bypass = 0;
++    s.lens.clear();
++    s.info.clear();
++    s.completed = false;
++    s.injected = 0;
++    s.seed_ctr = 0;
++    s.seeds_drawn = 0;
++}
++
++/// `run` proves (and, when a proof results, verifies): Some(true) = proof
++/// verified, Some(false) = proof produced but rejected, None = no proof.
++pub fn experiment(seed: u64, mut run: impl FnMut() -> Option<bool>) -> Report {
++    let mut rep = Report::default();
++    // 0. honest baseline
++    {
++        let mut s = st();
++        reset_run(&mut s);
++        s.over.clear();
++        s.mode = Mode::Record;
++        s.pin = false;
++        s.seed = seed;
++    }
++    let r0 = run();
++    let base_log = {
++        let s = st();
++        summarize(&s, &mut rep.lines, "honest");
++        s.log.clone()
++    };
++    rep.lines.push(format!("[honest] verify={r0:?}"));
++    // 0b. honest again (fresh randomness): which messages repeat?
++    {
++        let mut s = st();
++        reset_run(&mut s);
++    }
++    let _ = run();
++    {
++        let s = st();
++        let same = s.log.iter().zip(&base_log).filter(|(a, b)| a.2 == b.2).count();
++        rep.lines.push(format!(
++            "[honest2] same structure={} messages identical to first honest run={}/{}",
++            s.log.len() == base_log.len()
++                && s.log.iter().zip(&base_log).all(|(a, b)| a.0 == b.0 && a.1 == b.1 && a.3 == b.3),
++            same,
++            base_log.len()
++        ));
++    }
++    // 1. force iterations
++    {
++        let mut s = st();
++        s.mode = Mode::Force;
++        s.pin = true;
++        s.over.clear();
++    }
++    let mut converged = false;
++    let mut target_log = Vec::new();
++    for iter in 0..48 {
++        {
++            let mut s = st();
++            reset_run(&mut s);
++        }
++        let r = run();
++        let mut s = st();
++        let changed = s
++            .req
++            .iter()
++            .filter(|(k, v)| s.over.get(*k) != Some(*v))
++            .count();
++        let mut by: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
++        for (k, v) in s.req.iter() {
++            if s.over.get(k) != Some(v) {
++                let e = by.entry(format!("{:?}", k.0)).or_insert((usize::MAX, 0));
++                e.0 = e.0.min(k.1 as usize);
++                e.1 += 1;
++            }
++        }
++        rep.lines.push(format!(
++            "[force {iter}] completed={} run={r:?} messages={} slots={} dup={} bypass={} injected={} slots_changed={changed} changed by family (lowest slot, count)={by:?}",
++            s.completed, s.log.len(), s.req.len(), s.dup, s.bypass, s.injected
++        ));
++        target_log = s.log.clone();
++        let done = s.completed && changed == 0 && s.bypass == 0;
++        let req = s.req.clone();
++        s.over = req;
++        if done {
++            converged = true;
++            break;
++        }
++    }
++    rep.lines.push(format!("[force] converged={converged}"));
++    // 2. plain prover with the solved masks, pinned header, and the verifier
++    {
++        let mut s = st();
++        reset_run(&mut s);
++        s.mode = Mode::Record;
++    }
++    let r2 = run();
++    let (equal, n) = {
++        let s = st();
++        summarize(&s, &mut rep.lines, "replay");
++        let equal = s.log.len() == target_log.len()
++            && s.log.iter().zip(&target_log).all(|(a, b)| a.0 == b.0 && a.1 == b.1 && a.2 == b.2);
++        (equal, s.log.len())
++    };
++    let differ_from_honest = target_log.iter().zip(&base_log).filter(|(a, b)| a.2 != b.2).count();
++    rep.lines.push(format!(
++        "[replay] plain prover with solved masks: verify={r2:?} all {n} messages equal the random targets={equal}; targets differing from honest run={differ_from_honest}/{}",
++        base_log.len()
++    ));
++    rep.ok = r0 == Some(true) && converged && equal && r2 == Some(true);
++    // digest of the target messages, to compare across witnesses
++    let mut h = blake2s_simd::Params::new().hash_length(16).to_state();
++    for l in &target_log {
++        h.update(&l.2);
++    }
++    rep.lines.push(format!("[replay] target message digest={}", h.finalize().to_hex()));
++    {
++        let mut s = st();
++        reset_run(&mut s);
++        s.over.clear();
++        s.mode = Mode::Off;
++        s.pin = false;
++    }
++    rep
++}
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/lib.rs ws/crates/hinoki/src/lib.rs
+--- ../../r3k/run/ws/crates/hinoki/src/lib.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/lib.rs	2026-12-27 16:11:50.172520271 +0000
+@@ -29,6 +29,7 @@
+ compile_error!("Without `std` this crate proves on a device: enable `device-prover`.");
+ 
+ mod binary_field;
++pub mod cv;
+ mod circuit;
+ mod fp64_field;
+ mod instance;
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/pcs/beep/mod.rs ws/crates/hinoki/src/pcs/beep/mod.rs
+--- ../../r3k/run/ws/crates/hinoki/src/pcs/beep/mod.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/pcs/beep/mod.rs	2026-12-27 16:36:15.969285153 +0000
+@@ -459,6 +459,9 @@
+             .finalize();
+         return Some(*seed.as_bytes());
+     }
++    if let Some(seed) = crate::cv::det_seed() {
++        return Some(seed);
++    }
+     let mut seed = Seed::default();
+     // A device's generator is the proof's only randomness: without it there
+     // is no proof.
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/pcs/bitz/mod.rs ws/crates/hinoki/src/pcs/bitz/mod.rs
+--- ../../r3k/run/ws/crates/hinoki/src/pcs/bitz/mod.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/pcs/bitz/mod.rs	2026-12-27 16:11:50.261063586 +0000
+@@ -169,6 +169,38 @@
+             slot[0] = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+             slot[1] = u64::from_le_bytes(bytes[8..].try_into().unwrap());
+         }
++        // cv: inject solved masks (scratch instrumentation)
++        {
++            let mut set_bits = |witness: &mut Packed, start: usize, nbits: usize, value: u128| {
++                for j in 0..nbits {
++                    let bit = start + j;
++                    let w = &mut witness.words[bit / 64];
++                    *w = (*w & !(1u64 << (bit % 64))) | ((((value >> j) & 1) as u64) << (bit % 64));
++                }
++            };
++            let mut n = 0;
++            for (start, v) in crate::cv::overrides(crate::cv::Fam::Bits) {
++                let value = u128::from_le_bytes(v[..16].try_into().unwrap());
++                set_bits(&mut witness, start, v[16] as usize, value);
++                n += 1;
++            }
++            for (i, v) in crate::cv::overrides(crate::cv::Fam::Col) {
++                let value = u128::from_le_bytes(v[..16].try_into().unwrap());
++                set_bits(&mut witness, self.column_start() + 64 * i, v[16] as usize, value);
++                n += 1;
++            }
++            for (i, v) in crate::cv::overrides(crate::cv::Fam::Round) {
++                let value = u128::from_le_bytes(v[..16].try_into().unwrap());
++                set_bits(&mut witness, self.round_start() + 128 * i, 128, value);
++                n += 1;
++            }
++            crate::cv::count_injected(n);
++            crate::cv::info(format!(
++                "bitz layout: rows_log={} columns_log={} active_columns={} first_bit={} folds={} fold_bits={} column_start={} column_bits={} round_start={} rounds={} pallas_start={} pallas_words={} quotient_start={} end_word={}",
++                self.shape.log_rows(), self.shape.columns_log, self.active_columns, self.first_bit, self.folds(), self.fold_bits(),
++                self.column_start(), self.column_bits, self.round_start(), self.shape.log_bits(), self.pallas_start(), self.pallas.words(), self.quotient_start(), self.end_word()
++            ));
++        }
+         let mut rounds = vec![[Fq2::ZERO; 2]; self.shape.log_bits()];
+         let start = self.round_start() / 64;
+         for (i, pad) in rounds.as_flattened_mut().iter_mut().enumerate() {
+@@ -197,6 +229,15 @@
+                 Fp::from_uniform_bytes(&entropy)
+             })
+             .collect();
++        {
++            let over = crate::cv::overrides(crate::cv::Fam::Pallas);
++            crate::cv::count_injected(over.len());
++            for (i, v) in over {
++                let mut repr = <Fp as PrimeField>::Repr::default();
++                repr.as_mut().copy_from_slice(&v);
++                arithmetic[i] = Fp::from_repr(repr).unwrap();
++            }
++        }
+         self.pallas.prepare(&mut arithmetic);
+         let start = self.pallas_start() / 64;
+         let (slots, _) = witness.words[start..].as_chunks_mut::<4>();
+@@ -269,7 +310,16 @@
+ ) -> Option<u64> {
+     let masked = exchange.integer(QUOTIENT_BYTES, || {
+         let (witness, clear) = value.expect("prover quotient");
+-        u128::from(clear) ^ word(witness, start, QUOTIENT_BITS)
++        let pad = word(witness, start, QUOTIENT_BITS);
++        crate::cv::emit_bits(
++            crate::cv::Fam::Bits,
++            start,
++            QUOTIENT_BITS,
++            QUOTIENT_BYTES,
++            pad,
++            u128::from(clear) ^ pad,
++            "bitz-quotient",
++        )
+     })?;
+     (masked < u128::from(QUOTIENT_LIMIT)).then_some(masked as u64)
+ }
+@@ -293,7 +343,10 @@
+             .map(|&(_, coefficient)| u128::from(coefficient))
+             .sum();
+         if sum % u128::from(modulus) != u128::from(target) {
+-            return None;
++            if !crate::cv::forcing() {
++                return None;
++            }
++            crate::cv::bypass();
+         }
+         Some((w, u64::try_from(sum / u128::from(modulus)).ok()?))
+     } else {
+@@ -372,7 +425,15 @@
+                 sum.add(coefficient);
+             }
+         }
+-        Some((w, sum.quotient(target, terms.len() as u64)?))
++        let q = match sum.quotient(target, terms.len() as u64) {
++            Some(q) => q,
++            None if crate::cv::forcing() => {
++                crate::cv::bypass();
++                0
++            }
++            None => return None,
++        };
++        Some((w, q))
+     } else {
+         None
+     };
+@@ -521,8 +582,16 @@
+         let start = layout.first_bit + WORD_BITS * i;
+         let bits = layout.fold_bits();
+         let masked = exchange.integer(bits.div_ceil(8), || {
+-            folds.as_ref().unwrap()[i % active_columns][i / active_columns]
+-                ^ word(padded.unwrap(), start, bits)
++            let pad = word(padded.unwrap(), start, bits);
++            crate::cv::emit_bits(
++                crate::cv::Fam::Bits,
++                start,
++                bits,
++                bits.div_ceil(8),
++                pad,
++                folds.as_ref().unwrap()[i % active_columns][i / active_columns] ^ pad,
++                "bitz-row-fold",
++            )
+         })?;
+         if masked > low_bits(bits) {
+             return None;
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/pcs/gkr/transcript_masks.rs ws/crates/hinoki/src/pcs/gkr/transcript_masks.rs
+--- ../../r3k/run/ws/crates/hinoki/src/pcs/gkr/transcript_masks.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/pcs/gkr/transcript_masks.rs	2026-12-27 16:11:50.265028897 +0000
+@@ -146,7 +146,10 @@
+         mask: usize,
+         clear: impl FnOnce() -> F,
+     ) -> Option<Affine> {
+-        let announced = exchange.field(|| clear() + self.pads.unwrap()[mask])?;
++        let announced = exchange.field(|| {
++            let pad = &self.pads.unwrap()[mask];
++            crate::cv::emit_f(pad, F::ONE, clear() + *pad, "masked-field")
++        })?;
+         Some(Affine::check(announced, [(mask, F::ONE)]))
+     }
+ 
+@@ -197,11 +200,11 @@
+         }
+         let d = exchange.field(|| {
+             let pads = self.pads.unwrap();
+-            pads[a] + tau * pads[a_alt]
++            crate::cv::emit_f(&pads[a_alt], tau, pads[a] + tau * pads[a_alt], "sacrifice")
+         })?;
+         let e = exchange.field(|| {
+             let pads = self.pads.unwrap();
+-            pads[b] + pads[b_alt]
++            crate::cv::emit_f(&pads[b_alt], F::ONE, pads[b] + pads[b_alt], "sacrifice")
+         })?;
+         self.checks.extend([
+             Affine::check(d, [(a, F::ONE), (a_alt, tau)]),
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/pcs/mod.rs ws/crates/hinoki/src/pcs/mod.rs
+--- ../../r3k/run/ws/crates/hinoki/src/pcs/mod.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/pcs/mod.rs	2026-12-27 16:11:50.297049065 +0000
+@@ -229,6 +229,17 @@
+ 
+     fn sample(self) -> Option<Vec<F>> {
+         let mut masks = beep::random_fields(self.committed_words() - self.witness_words - 1)?;
++        {
++            let over = crate::cv::overrides(crate::cv::Fam::Bin);
++            crate::cv::count_injected(over.len());
++            for (i, v) in over {
++                masks[i] = F::from_bytes(v[..16].try_into().unwrap());
++            }
++            crate::cv::info(format!(
++                "binary masks: witness_words={} gkr_words={} circuit_words={} ring_rounds={} trace_words={} committed_words={}",
++                self.witness_words, self.gkr_words(), self.circuit.map_or(0, CircuitMasks::words), self.rounds, ring_switch::MASK_WORDS, self.committed_words()
++            ));
++        }
+         self.gkr.prepare(&mut masks);
+         if let Some(layout) = self.circuit {
+             layout.prepare(&mut masks[self.gkr_words()..]);
+@@ -330,8 +341,14 @@
+     fn exchange<'a>(&self, domain: &str, wire: Wire<'a>) -> Exchange<'a> {
+         let mut transcript = Blake2sTranscript::with_domain(domain);
+         transcript.absorb_slice(&self.context);
+-        transcript.absorb_slice(&self.root.0);
+-        self.binding.absorb(&mut transcript);
++        if crate::cv::pinned() {
++            transcript.absorb_slice(&[0x42; 32]);
++            transcript.absorb_slice(&[0x43; 32]);
++            transcript.absorb_slice(&[0x44; 32]);
++        } else {
++            transcript.absorb_slice(&self.root.0);
++            self.binding.absorb(&mut transcript);
++        }
+         transcript.absorb_slice(&self.shape.frame());
+         transcript.absorb_slice(&self.policy.frame());
+         if self.compact_work {
+@@ -354,6 +371,7 @@
+         padded: &Packed,
+         committed: &CommittedWitness,
+     ) -> Result<PairedProof, &'static str> {
++        crate::cv::set_bin_base(committed.binary_masks.as_ptr());
+         let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::new());
+         let arithmetic = bitz::reduce(
+             &mut reduction,
+@@ -367,6 +385,7 @@
+         )
+         .ok_or("masked fp64 bridge failed")?;
+         let reduction = reduction.into_bytes();
++        crate::cv::len("bitz-reduction-stream", reduction.len());
+         let mut opening = self.exchange("Halo2 BitZ ring switch v1", Wire::new());
+         opening.transcript.absorb_slice(&reduction);
+         let binary = self
+@@ -384,6 +403,10 @@
+             Some((padded, &committed.binary_masks)),
+         )
+         .ok_or("ring switch failed, as when a binary gate or cell binding does not hold")?;
++        crate::cv::complete();
++        if crate::cv::forcing() {
++            return Err("cv: forced pre-opening pass done");
++        }
+         let claim = PackedClaim {
+             root: self.root.0,
+             binding: self.binding,
+@@ -394,6 +417,8 @@
+         let proof = beep::prove(self.policy, claim, &committed.message, &committed.oracle)
+             .ok_or("BEEP opening failed")?;
+         let mut opening = opening.into_bytes();
++        crate::cv::len("opening-prefix-stream", opening.len());
++        crate::cv::len("beep-proof", proof.len());
+         opening.extend_from_slice(&proof);
+         Ok(PairedProof { reduction, opening })
+     }
+@@ -551,6 +576,7 @@
+         match &mut self.wire {
+             Wire::Prove(bytes) => {
+                 let nonce = self.transcript.grind(bits);
++                crate::cv::nonce("pcs-exchange", if self.compact_work { 2 } else { 8 });
+                 if self.compact_work {
+                     // The local challenge work is small enough for a u16 nonce.
+                     // The transcript still absorbs the nonce as a u64.
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/pcs/ring_switch/mod.rs ws/crates/hinoki/src/pcs/ring_switch/mod.rs
+--- ../../r3k/run/ws/crates/hinoki/src/pcs/ring_switch/mod.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/pcs/ring_switch/mod.rs	2026-12-27 16:11:50.269084115 +0000
+@@ -605,9 +605,15 @@
+     round: usize,
+     target: &mut F,
+ ) -> Option<F> {
+-    let mask = |i| masks.map_or(F::ZERO, |pads| pads[2 * round + i]);
+-    let c0 = exchange.field(|| coefficients.unwrap()[0] + mask(0))?;
+-    let c2 = exchange.field(|| coefficients.unwrap()[1] + mask(1))?;
++    let emit = |i: usize, clear: F| match masks {
++        Some(pads) => {
++            let pad = &pads[2 * round + i];
++            crate::cv::emit_f(pad, F::ONE, clear + *pad, "ring-switch-round")
++        }
++        None => clear,
++    };
++    let c0 = exchange.field(|| emit(0, coefficients.unwrap()[0]))?;
++    let c2 = exchange.field(|| emit(1, coefficients.unwrap()[1]))?;
+     let x = exchange.scalar()?;
+     *target = c0 + x * (*target + (x + F::ONE) * c2);
+     Some(x)
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/pcs/ring_switch/trace_packing.rs ws/crates/hinoki/src/pcs/ring_switch/trace_packing.rs
+--- ../../r3k/run/ws/crates/hinoki/src/pcs/ring_switch/trace_packing.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/pcs/ring_switch/trace_packing.rs	2026-12-27 16:11:50.278754158 +0000
+@@ -112,11 +112,14 @@
+                 }
+             }
+         }
+-        (values, seeds, blind[0])
++        (values, seeds, &blind[0])
+     });
+     let mut values = [F::ZERO; LANES];
+     for (i, value) in values.iter_mut().enumerate() {
+-        *value = exchange.field(|| prover.as_ref().unwrap().0[i])?;
++        *value = exchange.field(|| {
++            let (values, seeds, _) = prover.as_ref().unwrap();
++            crate::cv::emit_trace(&seeds[i], values[i])
++        })?;
+         if !basis.trace_zero(*value) {
+             return None;
+         }
+@@ -126,7 +129,7 @@
+     let gamma: Vec<_> = delta.iter().map(|&d| d * d).collect();
+     let a = exchange.field(|| {
+         let (_, seeds, blind) = prover.as_ref().unwrap();
+-        *blind + dot(seeds, &delta)
++        crate::cv::emit_f(*blind, F::ONE, **blind + dot(seeds, &delta), "trace-combination")
+     })?;
+     let eta = exchange.scalar()?;
+ 
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/proof/mod.rs ws/crates/hinoki/src/proof/mod.rs
+--- ../../r3k/run/ws/crates/hinoki/src/proof/mod.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/proof/mod.rs	2026-12-27 16:11:50.301049840 +0000
+@@ -212,10 +212,18 @@
+                 transcript.absorb_slice(value.to_repr().as_ref());
+             }
+         }
+-        transcript.absorb_slice(&root.0);
+-        transcript.absorb_slice(&self.beep.frame());
+-        transcript.absorb_slice(b"masked binary reduction v1");
+-        binding.absorb(&mut transcript);
++        if crate::cv::pinned() {
++            transcript.absorb_slice(&[0x42; 32]);
++            transcript.absorb_slice(&self.beep.frame());
++            transcript.absorb_slice(b"masked binary reduction v1");
++            transcript.absorb_slice(&[0x43; 32]);
++            transcript.absorb_slice(&[0x44; 32]);
++        } else {
++            transcript.absorb_slice(&root.0);
++            transcript.absorb_slice(&self.beep.frame());
++            transcript.absorb_slice(b"masked binary reduction v1");
++            binding.absorb(&mut transcript);
++        }
+         transcript
+     }
+ 
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/proof/reductions/bit_sumcheck.rs ws/crates/hinoki/src/proof/reductions/bit_sumcheck.rs
+--- ../../r3k/run/ws/crates/hinoki/src/proof/reductions/bit_sumcheck.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/proof/reductions/bit_sumcheck.rs	2026-12-27 16:11:50.217077993 +0000
+@@ -275,8 +275,13 @@
+     ) -> Result<Sumcheck<S>, &'static str> {
+         assert!(masks.is_empty() || masks.len() == self.log);
+         let message = |round: usize, [constant, quadratic]: [S; 2]| {
+-            let [a, b] = masks.get(round).copied().unwrap_or([S::SC_ZERO; 2]);
+-            [constant + a, quadratic + b]
++            let Some(&[a, b]) = masks.get(round) else {
++                return [constant, quadratic];
++            };
++            [
++                S::cv_emit(2 * round, a, constant + a),
++                S::cv_emit(2 * round + 1, b, quadratic + b),
++            ]
+         };
+         let low_rounds = if crate::lowmem::active() {
+             MAX_PACKED_ROUNDS.min(self.log)
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs ws/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs
+--- ../../r3k/run/ws/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs	2026-12-27 16:11:50.225439070 +0000
+@@ -43,6 +43,9 @@
+     fn challenge(transcript: &mut Blake2sTranscript) -> Self {
+         Self::sample(transcript)
+     }
++    fn cv_emit(slot: usize, mask: Self, computed: Self) -> Self {
++        crate::cv::emit_fq2(slot, mask, computed)
++    }
+ }
+ 
+ #[cfg_attr(
+@@ -179,7 +182,18 @@
+         let digit_table: Vec<_> = pallas_weights.iter().copied().map(digits).collect();
+         let clear = self.column_sums(&digit_table, witness);
+         let mask = (1 << self.column_bits) - 1;
+-        let columns = core::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
++        let columns = core::array::from_fn(|i| {
++            crate::cv::emit_bits(
++                crate::cv::Fam::Col,
++                i,
++                self.column_bits,
++                8,
++                u128::from(column_pads[i] & mask),
++                u128::from(clear[i] ^ (column_pads[i] & mask)),
++                "fp64-column",
++            ) as u64
++        });
++        crate::cv::info(format!("fp64 layout: column_bits={} rounds={} limbs={}", self.column_bits, masks.len(), self.chunks.intervals().len()));
+         let mixes = self.mixes(&columns, transcript)?;
+         let coordinates = mixes.map(Fq2::coordinates);
+         let mut weights = Vec::with_capacity(self.chunks.intervals().len());
+@@ -192,7 +206,9 @@
+             .chunks
+             .prove(&weights, witness, target, transcript, masks)
+             .ok()?;
++        crate::cv::nonce("fp64", 8 * rounds.len());
+         let proof = Proof { columns, rounds };
++        crate::cv::len("fp64-stream", Proof::encoded_len(proof.rounds.len()));
+         let value = proof.rounds.iter().zip(&point).fold(
+             combine_columns(&proof.columns, &mixes),
+             |value, (round, &at)| eval_round(value, round.coefficients, at),
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/proof/reductions/masked_pallas.rs ws/crates/hinoki/src/proof/reductions/masked_pallas.rs
+--- ../../r3k/run/ws/crates/hinoki/src/proof/reductions/masked_pallas.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/proof/reductions/masked_pallas.rs	2026-12-27 16:11:50.205059169 +0000
+@@ -187,10 +187,17 @@
+         }
+     }
+ 
+-    fn read(&mut self, value: impl FnOnce(&[Fp]) -> Fp) -> Option<Fp> {
++    fn read(
++        &mut self,
++        slot: usize,
++        coef: Fp,
++        tag: &'static str,
++        value: impl FnOnce(&[Fp]) -> Fp,
++    ) -> Option<Fp> {
+         let field = match &mut self.wire {
+             Wire::Prove(bytes) => {
+-                let value = value(self.pads.expect("prover pads"));
++                let pads = self.pads.expect("prover pads");
++                let value = crate::cv::emit_fp(slot, coef, pads[slot], value(pads), tag);
+                 bytes.extend_from_slice(&value.to_repr());
+                 value
+             }
+@@ -211,7 +218,7 @@
+ 
+     fn mask_at(&mut self, index: usize, clear: Option<Fp>) -> Option<Affine> {
+         Some(Affine::masked(
+-            self.read(|pads| clear.unwrap() + pads[index])?,
++            self.read(index, Fp::ONE, "pallas-message", |pads| clear.unwrap() + pads[index])?,
+             index,
+         ))
+     }
+@@ -224,6 +231,7 @@
+         match &mut self.wire {
+             Wire::Prove(bytes) => {
+                 let nonce = grind(self.transcript);
++                crate::cv::nonce("pallas", 8);
+                 bytes.extend_from_slice(&nonce.to_le_bytes());
+             }
+             Wire::Verify(bytes) => {
+@@ -256,8 +264,8 @@
+             value.announced + value.terms.iter().map(|&(i, w)| w * pads[i]).sum::<Fp>()
+         };
+ 
+-        let x = self.read(|pads| evaluate(left, pads) + pads[a])?;
+-        let y = self.read(|pads| evaluate(right, pads) + pads[b])?;
++        let x = self.read(a, Fp::ONE, "pallas-operand", |pads| evaluate(left, pads) + pads[a])?;
++        let y = self.read(b, Fp::ONE, "pallas-operand", |pads| evaluate(right, pads) + pads[b])?;
+         let mut masked_x = Affine::masked(x, a);
+         masked_x.add_scaled(left, -Fp::ONE);
+         self.constrain(masked_x);
+@@ -279,8 +287,8 @@
+         if tau == Fp::ZERO {
+             return None;
+         }
+-        let d = self.read(|pads| pads[a] - tau * pads[a_alt])?;
+-        let e = self.read(|pads| pads[b] - pads[b_alt])?;
++        let d = self.read(a_alt, -tau, "pallas-sacrifice", |pads| pads[a] - tau * pads[a_alt])?;
++        let e = self.read(b_alt, -Fp::ONE, "pallas-sacrifice", |pads| pads[b] - pads[b_alt])?;
+         self.checks.extend([
+             Affine {
+                 announced: d,
+@@ -431,6 +439,8 @@
+     let Wire::Prove(bytes) = exchange.wire else {
+         unreachable!()
+     };
++    crate::cv::len("pallas-stream", bytes.len());
++    crate::cv::info(format!("pallas layout: messages={} products={} gate_rounds={} batch_products={} pad_words={}", layout.messages, layout.products, layout.gate_rounds, layout.batch_products(), layout.words()));
+     Some((bytes, claim))
+ }
+ 
+diff -ruN ../../r3k/run/ws/crates/hinoki/src/proof/reductions/sumcheck.rs ws/crates/hinoki/src/proof/reductions/sumcheck.rs
+--- ../../r3k/run/ws/crates/hinoki/src/proof/reductions/sumcheck.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/hinoki/src/proof/reductions/sumcheck.rs	2026-12-27 16:11:50.213076645 +0000
+@@ -117,6 +117,9 @@
+     fn encode(self) -> Self::Bytes;
+     fn decode(bytes: &mut &[u8]) -> Option<Self>;
+     fn challenge(transcript: &mut Blake2sTranscript) -> Self;
++    fn cv_emit(_slot: usize, _mask: Self, computed: Self) -> Self {
++        computed
++    }
+ }
+ 
+ impl SumcheckField for Fp {

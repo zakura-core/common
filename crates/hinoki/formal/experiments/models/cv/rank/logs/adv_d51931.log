@@ -1,0 +1,6 @@
+# geometry N=2^16 pads 3072 data 51931 start 13605 first_block 13568 (block 106) mixed blocks 406 |U|=55040 ; generic rank_U(V)=1323, target rank(VG)=1322 ; threads 1
+seed 4101 pos=2 dead=0: rank(ncG)=1243 rank(VG)=1256 ; rank_U(nc)=1243 rank_U(V)=1257 (exact: sketch + verified kernel) ; rankP=24 cert d_pos>=11 ; CV holds
+# summary mode=run data=51931 pos=2 count=1: CV holds 1, violated 0
+# geometry N=2^16 pads 3072 data 51931 start 13605 first_block 13568 (block 106) mixed blocks 406 |U|=55040 ; generic rank_U(V)=1323, target rank(VG)=1322 ; threads 1
+seed 4201 pos=15 dead=0: rank(ncG)=1309 rank(VG)=1322 ; rank_U(nc)=1309 rank_U(V)=1323 (squeeze) ; rankP=66 cert d_pos>=10 ; CV holds
+# summary mode=run data=51931 pos=15 count=1: CV holds 1, violated 0

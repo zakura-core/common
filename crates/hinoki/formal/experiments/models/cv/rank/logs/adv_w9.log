@@ -1,0 +1,11 @@
+# geometry N=2^16 pads 3072 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 |U|=34048 ; generic rank_U(V)=1159, target rank(VG)=1158 ; threads 1
+seed 9001 pos=15 dead=0: rank(ncG)=1145 rank(VG)=1158 ; rank_U(nc)=1145 rank_U(V)=1159 (squeeze) ; rankP=66 cert d_pos>=7 ; CV holds
+seed 9002 pos=15 dead=0: rank(ncG)=1145 rank(VG)=1158 ; rank_U(nc)=1145 rank_U(V)=1159 (squeeze) ; rankP=66 cert d_pos>=7 ; CV holds
+# summary mode=run data=30916 pos=15 count=2: CV holds 2, violated 0
+# geometry N=2^16 pads 3072 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 |U|=34048 ; generic rank_U(V)=1159, target rank(VG)=1158 ; threads 1
+seed 9101 pos=16 dead=0: rank(ncG)=1145 rank(VG)=1158 ; rank_U(nc)=1145 rank_U(V)=1159 (squeeze) ; rankP=66 cert d_pos>=8 ; CV holds
+seed 9102 pos=16 dead=0: rank(ncG)=1145 rank(VG)=1158 ; rank_U(nc)=1145 rank_U(V)=1159 (squeeze) ; rankP=66 cert d_pos>=8 ; CV holds
+# summary mode=run data=30916 pos=16 count=2: CV holds 2, violated 0
+# geometry N=2^16 pads 3072 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 |U|=34048 ; generic rank_U(V)=1159, target rank(VG)=1158 ; threads 1
+seed 9301 pos=0 dead=0: rank(ncG)=1145 rank(VG)=1158 ; rank_U(nc)=1145 rank_U(V)=1159 (squeeze) ; rankP=66 cert d_pos>=10 ; CV holds
+# summary mode=run data=30916 pos=0 count=1: CV holds 1, violated 0

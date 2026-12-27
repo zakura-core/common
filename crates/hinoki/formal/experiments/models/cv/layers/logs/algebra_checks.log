@@ -1,0 +1,7 @@
+sympy missing; identities not checked symbolically
+XOR linearisation exhaustive on 8-bit pairs: OK
+GF(2^8): image of x^2+x == trace-zero hyperplane, every fibre of size 2: OK (exhaustive)
+GF(2^16): image of x^2+x == trace-zero hyperplane, every fibre of size 2: OK (exhaustive)
+Pallas p bits: 255  SD(from_uniform_bytes, uniform) = 2^-260.993
+Pallas masked product and sacrifice identities: OK on 2000 random points of F_p (degree <= 3)
+GKR sacrifice identity exhaustive over GF(16)^5 (1048576 points) and product identity over GF(16)^4: OK

@@ -1,0 +1,35 @@
+dead-word term t=1: 2^-15.6054
+dead-word term t=7: 2^-121.5528
+SZ' N=2^13: 2^-110.27
+SZ' N=2^16: 2^-107.20
+SZ' N=2^17: 2^-106.19
+SZ (cv-geoms D) N=2^13: 2^-110.27
+SZ (cv-geoms D) N=2^16: 2^-107.20
+SZ (cv-geoms D) N=2^17: 2^-106.19
+CV-rank d=1: constant 184629, challenge part 2^-110.506, total 2^-15.574
+CV-rank d=7: constant 187287, challenge part 2^-110.485, total 2^-110.484
+non-general N=2^13: one event 2^-12.13, union bound of the two 2^-11.13
+non-general N=2^16: one event 2^-21.95, union bound of the two 2^-20.95
+non-general N=2^17: one event 2^-23.95, union bound of the two 2^-22.95
+all 7 folds Boolean: 2^-890.0
+with level-0 position 0 at N=2^16: 2^-902.8
+coins: 2 + 3 + (2*38+14) + 2 + 41 = 138 ; sum f_k = 38
+rows 2^16: 1438
+rows 2^17: 1954
+rows 2^13: 1344
+ks13: Z=11 k*=50 n-k*=1294 free=1778
+js2: Z=246 k*=280 n-k*=1158 free=1914
+jsB: Z=218 k*=252 n-k*=1186 free=1886
+jsC: Z=82 k*=116 n-k*=1322 free=1750
+pay16: Z=1 k*=35 n-k*=1403 free=1669
+k69: Z=458 k*=492 n-k*=1462 free=1610
+k100: Z=213 k*=247 n-k*=1707 free=1365
+ksv17: Z=104 k*=138 n-k*=1816 free=1256
+P[leak] = 1-exp(-16*242/3048) = 0.719
+eps_pre n_P=29: 2^-256.13
+eps_pre n_P=129: 2^-253.98
+eps_pre n_P=139: 2^-253.87
+0/33 excludes p > 0.087 (95%)
+0/40 excludes p > 0.072 (95%)
+0/56 excludes p > 0.052 (95%)
+0/209 excludes p > 0.014 (95%)

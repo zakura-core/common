@@ -11,3 +11,4 @@ import HinokiZK.TwoTier
 import HinokiZK.Hybrid
 import HinokiZK.HybridNumbers
 import HinokiZK.HybridReal
+import HinokiZK.ClearView

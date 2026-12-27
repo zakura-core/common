@@ -1,0 +1,9 @@
+$ mode=x6-run packed_log=16 rates=6,8 slacks=14,10 query_work=18 second_fold_log=3 data_words=62280 seed=8201 trials=1 margin=l0rand,l1rand margin_trials=1 margin_cap=420 margin_exact=0
+policy: mode=x6-run packed_log=16 words=65536 data_words=62280 pads=3072 final_lanes=128 final_words=512 start=3256 first_block=3200 zero_words=128 mixed_blocks=487 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 | level1: lanes=8 rows=131072 queries=28 | view_count=1410 (Policy::new guard: view_count <= PAD_WORDS = 3072; data blocks per lane 487 <= hidden pads per lane 3048)
+STRUCT trial=0 variant=honest: structural identities lane=28 deep=5 zero_block=1 (total 34): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 34; k=35 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^16 data=62280 pads=3072 q=random seed=8201 trial=0 variant=honest proof=48496 view_count=1410 n=1438 a=1403 k=35 rankKV_full=-1 s=1 sq=1 LEAK=0 prop=true vals=Some(true) claim_rows=34 t=52.1s
+MARGIN trial=0 family=l0rand a0=1403 first_leak_at_extra_rows=Some(105) (of 420 tried) pad_rank_before_that_row=3067 pad_rank_at_end=3072 rank_trace(e, pad rank)=[(16, 1659), (32, 1915), (48, 2171), (64, 2427), (80, 2683), (96, 2939), (105, 3072)] t=188.0s
+MARGIN trial=0 family=l1rand a0=1403 first_leak_at_extra_rows=Some(239) (of 420 tried) pad_rank_before_that_row=3069 pad_rank_at_end=3072 rank_trace(e, pad rank)=[(16, 1515), (32, 1627), (48, 1739), (64, 1851), (80, 1963), (96, 2075), (112, 2187), (128, 2299), (144, 2411), (160, 2523), (176, 2635), (192, 2747), (208, 2859), (224, 2971), (239, 3072)] t=156.7s
+trial 0 done t=397.1s
+EXIT 0

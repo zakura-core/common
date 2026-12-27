@@ -1,0 +1,284 @@
+--- a/build.rs	2026-12-27 05:02:11.165690289 +0000
++++ b/build.rs	2026-12-27 16:05:45.345500528 +0000
+@@ -17,7 +17,13 @@
+ fn main() {
+     let here = env::var("CARGO_MANIFEST_DIR").unwrap();
+     let here = Path::new(&here);
+-    let src = here.join("../../../src").canonicalize().unwrap();
++    // r3k: the crate sources to copy. HINOKI_SRC=<dir> selects a copy of the crate
++    // (e.g. one with PAD_WORDS changed); default as before.
++    println!("cargo:rerun-if-env-changed=HINOKI_SRC");
++    let src = match env::var("HINOKI_SRC") {
++        Ok(dir) => Path::new(&dir).canonicalize().unwrap(),
++        Err(_) => here.join("../../../src").canonicalize().unwrap(),
++    };
+     let out = env::var("OUT_DIR").unwrap();
+     let dst = Path::new(&out).join("h");
+     let child = |name: &str, file: &str| {
+--- a/model/mx.c	2026-12-27 05:28:30.181025374 +0000
++++ b/model/mx.c	2026-12-27 16:05:45.445314891 +0000
+@@ -45,6 +45,7 @@
+ 
+ static size_t N, PADS; static int nlog, ll0, ll1, FL; static long A; static size_t start_, fb;
+ static int *padof; static F *sc;
++static int *colsR=NULL; static size_t ncolR=0;
+ static F *PM; static F *R=NULL; static int nr=0, maxr; static int *tag, *tlane; static int keepR=0;
+ // tag: 0 nc (level-0 view rows), 1 nc (level-1 opened-row lanes), 4 coef, 5 O_s, 2 probe level 0, 3 probe level 1
+ static F xs[16]; static int nf=0;
+@@ -53,11 +54,12 @@
+   F eq[512]; eq[0]=mk(1,0); int n=1;
+   for(int g=0;g<f;g++){ for(int i=0;i<n;i++){ F hi=mul(eq[i],xs[g]); eq[i]=add(eq[i],hi); eq[n+i]=hi; } n*=2; }
+   if(nr>=maxr){fprintf(stderr,"rows\n");exit(1);}
+-  F *row = keepR ? R+(size_t)nr*N : rowbuf;
++  F *row = rowbuf;
+   #pragma omp parallel for schedule(static)
+   for(size_t j=0;j<N;j++) row[j]=mul(eq[j&(size_t)(n-1)], w[j>>f]);
+   F *pm=PM+(size_t)nr*PADS; memcpy(pm,row,PADS*sizeof(F));
+   for(size_t pos=fb;pos<N;pos++) if(!isz(row[pos])) pm[padof[pos]]=add(pm[padof[pos]],mul(sc[pos],row[pos]));
++  if(keepR){ F *rr=R+(size_t)nr*ncolR; for(size_t c=0;c<ncolR;c++) rr[c]=row[colsR[c]]; }
+   tag[nr]=tg; tlane[nr]=ln; nr++; }
+ static void bindlow(F *w, size_t len, F x){ for(size_t i=0;i<len/2;i++) w[i]=add(w[2*i],mul(x,add(w[2*i+1],w[2*i]))); }
+ 
+@@ -80,8 +82,8 @@
+ static F gf(void){ F f; if(fread(&f,16,1,fp)!=1){fprintf(stderr,"short file\n");exit(1);} return f; }
+ 
+ int main(int argc, char **argv){
+-  int doL=0, g0z=0; const char *file=NULL;
+-  for(int i=1;i<argc;i++){ if(!strcmp(argv[i],"-L")) doL=1; else if(!strcmp(argv[i],"-g0z")) g0z=1; else if(!strcmp(argv[i],"-seed")) st=strtoull(argv[++i],0,10); else file=argv[i]; }
++  int doL=0, g0z=0, nxmax=6; const char *file=NULL;
++  for(int i=1;i<argc;i++){ if(!strcmp(argv[i],"-L")) doL=1; else if(!strcmp(argv[i],"-g0z")) g0z=1; else if(!strcmp(argv[i],"-nx")) nxmax=atoi(argv[++i]); else if(!strcmp(argv[i],"-seed")) st=strtoull(argv[++i],0,10); else file=argv[i]; }
+   if(!file){ fprintf(stderr,"usage: mx file.bin [-L]\n"); return 1; }
+   keepR=doL;
+   fp=fopen(file,"rb"); if(!fp){perror(file);return 1;}
+@@ -103,20 +105,26 @@
+   #define TAKE() (cp<nch? ch[cp++] : (fprintf(stderr,"challenge log too short\n"),exit(1),mk(0,0)))
+   int q0n=(int)gu(); int *P0=malloc(q0n*sizeof(int)); for(int i=0;i<q0n;i++) P0[i]=(int)gu();
+   int q1n=(int)gu(); int *P1=malloc(q1n*sizeof(int)); for(int i=0;i<q1n;i++) P1[i]=(int)gu();
+-  size_t nview=gu(); int a_rust=(int)gu();
+-  F *RM=malloc(nview*PADS*sizeof(F)); if(fread(RM,16,nview*PADS,fp)!=nview*PADS){fprintf(stderr,"short matrix\n");return 1;}
++  // r3k: a ".hdr" file ends after the positions (public datum only): model ranks without comparison
++  int hdr = strlen(file)>4 && !strcmp(file+strlen(file)-4,".hdr");
++  size_t nview= hdr? 0 : gu(); int a_rust= hdr? -1 : (int)gu();
++  F *RM=NULL; if(!hdr){ RM=malloc(nview*PADS*sizeof(F)); if(fread(RM,16,nview*PADS,fp)!=nview*PADS){fprintf(stderr,"short matrix\n");return 1;} }
+   int lanes0=1<<ll0, lanes1=1<<ll1; int L0=nlog-ll0, L1=nlog-ll0-ll1; size_t n0=(size_t)1<<L0, n1=(size_t)1<<L1;
+   int npr[2]; int *prx[2], *prd[2], *prc[2]; F *prm[2];
+-  for(int lv=0;lv<2;lv++){ int ln= lv?lanes1:lanes0; npr[lv]=(int)gu(); prx[lv]=malloc(npr[lv]*sizeof(int)); prd[lv]=malloc(npr[lv]*sizeof(int)); prc[lv]=malloc(npr[lv]*sizeof(int));
++  for(int lv=0;lv<2;lv++){ int ln= lv?lanes1:lanes0; npr[lv]= hdr? 0 : (int)gu(); prx[lv]=malloc(npr[lv]*sizeof(int)); prd[lv]=malloc(npr[lv]*sizeof(int)); prc[lv]=malloc(npr[lv]*sizeof(int));
+     prm[lv]=malloc((size_t)npr[lv]*ln*PADS*sizeof(F));
+     for(int i=0;i<npr[lv];i++){ prx[lv][i]=(int)gu(); prd[lv][i]=(int)gu(); prc[lv][i]=(int)gu(); if(fread(prm[lv]+(size_t)i*ln*PADS,16,(size_t)ln*PADS,fp)!=(size_t)ln*PADS){fprintf(stderr,"short probes\n");return 1;} } }
+   fclose(fp);
+   printf("file %s\n geometry: N=2^%d lanes %d/%d data_words=%ld pads=%zu start=%zu first_block=%zu final_lanes=%d rows %zu/%zu queries %d/%d header pins %d level-1 pins %d fold samples",file,nlog,lanes0,lanes1,A,PADS,start_,fb,FL,npos0,npos1,q0n,q1n,hp,lp1);
+   for(int i=0;i<nfolds;i++) printf(" %d",fs[i]); printf(" challenges %zu\n",nch);
+ 
+-  maxr=(int)nview+16*npr[0]+8*npr[1]+64; tag=malloc(maxr*sizeof(int)); tlane=malloc(maxr*sizeof(int));
++  maxr=(int)(hdr?4096:nview)+16*npr[0]+8*npr[1]+64; tag=malloc(maxr*sizeof(int)); tlane=malloc(maxr*sizeof(int));
+   PM=malloc((size_t)maxr*PADS*sizeof(F)); rowbuf=malloc(N*sizeof(F));
+-  if(keepR){ R=malloc((size_t)maxr*N*sizeof(F)); if(!R){fprintf(stderr,"memory\n");return 1;} }
++  if(keepR){ // r3k: keep the rows on the L0+ column set only (was: all N columns), so that N = 2^17 fits in memory
++    int nslice0 = hp; for(int i=0;i<ll0;i++) nslice0+=fs[i]; nslice0+=q0n; int A00=nslice0+1; size_t n00=(size_t)1<<(nlog-ll0); int la0=1<<ll0;
++    colsR=malloc(N*sizeof(int));
++    for(size_t aa=0;aa<n00;aa++){ size_t c0=(size_t)la0*aa; if(c0>=PADS && c0<fb) continue; if((int)aa<A00) for(int l=0;l<la0;l++) colsR[ncolR++]=(int)(c0+l); else colsR[ncolR++]=(int)(c0+(r64()&(uint64_t)(la0-1))); }
++    R=malloc((size_t)maxr*ncolR*sizeof(F)); if(!R){fprintf(stderr,"memory\n");return 1;} }
+   F *tmp=malloc(N*sizeof(F)), *t2=malloc(N*sizeof(F)); F *W=calloc(N,sizeof(F)); F *dw[16]; for(int i=0;i<16;i++) dw[i]=malloc(N*sizeof(F));
+   F *bq=malloc(N*sizeof(F));
+   // extended weights: ext_s(q)[pos]=q on data words, ext_s(q)[pad] = sum scale*q over the data words mixed with that pad
+@@ -168,9 +176,10 @@
+   int *vrow=malloc(nall*sizeof(int)); int nv=0, nO=0, *Orow=malloc(64*sizeof(int));
+   for(int i=0;i<nall;i++){ if(tag[i]==5) Orow[nO++]=i; else vrow[nv++]=i; }
+   printf(" model rows: view %d (harness %zu), O %d\n",nv,nview,nO);
++  if(hdr) nview=nv;
+   if((size_t)nv!=nview){ printf("RESULT: row count differs\n"); return 1; }
+   size_t bad=0; int badrows=0;
+-  for(int i=0;i<nv;i++){ F *m=PM+(size_t)vrow[i]*PADS, *h=RM+(size_t)i*PADS; size_t b=0; for(size_t j=0;j<PADS;j++) if(!feq(m[j],h[j])) b++; bad+=b; if(b){ if(badrows<5) printf("  row %d (tag %d) differs in %zu entries\n",i,tag[vrow[i]],b); badrows++; } }
++  if(!hdr) for(int i=0;i<nv;i++){ F *m=PM+(size_t)vrow[i]*PADS, *h=RM+(size_t)i*PADS; size_t b=0; for(size_t j=0;j<PADS;j++) if(!feq(m[j],h[j])) b++; bad+=b; if(b){ if(badrows<5) printf("  row %d (tag %d) differs in %zu entries\n",i,tag[vrow[i]],b); badrows++; } }
+   if(g0z){ printf(" gamma_0 := 0 (the T_0 view of k0.md): the 14 coefficient rows differ from the harness by construction; mismatching rows %d\n",badrows); bad=0; }
+   printf(" VIEW MATRIX model vs harness: %d x %zu entries compared, mismatches %zu (rows %d)\n",nv,PADS,bad,badrows);
+   // probe rows
+@@ -201,10 +210,21 @@
+     for(int i=0;i<npr[lv];i++){ hist[lv][dm[i]]++; if(dm[i]<dmin[lv]) dmin[lv]=dm[i]; if(dm[i]!=prd[lv][i]){ dmis++; if(dmis<=10) printf("  level %d row %d: model d=%d harness d=%d class=%d\n",lv,prx[lv][i],dm[i],prd[lv][i],prc[lv][i]); } }
+     printf(" PROBE d_x level %d (%d rows): model histogram",lv,npr[lv]); for(int d=0;d<20;d++) if(hist[lv][d]) printf(" d=%d:%d",d,hist[lv][d]); printf("\n"); free(dm); }
+   printf(" PROBE d_x model vs harness: %d rows compared, mismatches %d\n",npr[0]+npr[1],dmis);
++  if(hdr) printf("HDR-ONLY (no harness matrices in this file; model ranks only)\n"); else
+   printf("RESULT %s: view-matrix mismatches %zu, probe-matrix mismatches %zu, a %d/%d, d mismatches %d, min d level0 %d level1 %d\n",(bad==0&&pbad==0&&a==a_rust&&dmis==0)?"AGREE":"DISAGREE",bad,pbad,a,a_rust,dmis,dmin[0],dmin[1]);
+ 
++  int nslice = hp; for(int i=0;i<ll0;i++) nslice+=fs[i]; nslice+=q0n; int A0=nslice+1;
++    { // condition (A) and E_D(x): the slice vectors on a prefix of words
++      if(nsp!=nslice-q0n){ fprintf(stderr,"slice count\n"); return 1; }
++      F *SV=malloc((size_t)(nslice+1)*A0*sizeof(F)), *SW=malloc((size_t)(nslice+1)*A0*sizeof(F));
++      for(int i=0;i<nsp;i++){ int sh=0; while((1<<sh)<stw[i]) sh++; bat(L0+sh,spt[i],bq); for(int aa=0;aa<A0;aa++) SV[(size_t)i*A0+aa]=bq[(size_t)aa<<sh]; }
++      for(int qi=0;qi<q0n;qi++){ bat(L0,mk((uint64_t)P0[qi],0),bq); for(int aa=0;aa<A0;aa++) SV[(size_t)(nsp+qi)*A0+aa]=bq[aa]; }
++      F *S2=malloc((size_t)nslice*(A0-1)*sizeof(F)); for(int i=0;i<nslice;i++) for(int aa=0;aa<A0-1;aa++) S2[(size_t)i*(A0-1)+aa]=SV[(size_t)i*A0+aa];
++      int rA=rank(S2,nslice,(size_t)(A0-1),NULL); int okD=0;
++      for(int xi=0;xi<npr[0];xi++){ memcpy(SW,SV,(size_t)nslice*A0*sizeof(F)); bat(L0,mk((uint64_t)prx[0][xi],0),bq); for(int aa=0;aa<A0;aa++) SW[(size_t)nslice*A0+aa]=bq[aa]; okD+= rank(SW,nslice+1,(size_t)A0,NULL)==nslice+1; }
++      printf(" SLICES (A): rank of the %d slice vectors on the words a<%d = %d ; not E_D(x) (rank %d with ev_x on a<%d) for %d of %d probe rows\n",nslice,A0-1,rA,nslice+1,A0,okD,npr[0]); }
+   if(doL){ // level-0 objects of Theorem L0+ (t100-lvl0.md): O-route on the pads, ranks on U
+-    int nx=npr[0]<6?npr[0]:6; int xsel[6]; for(int k=0;k<nx;k++) xsel[k]= k<2? k : (int)((long)(k-1)*(npr[0]-1)/(nx-2));   // rows 0, 1 and four spread over the probe list
++    int nx=npr[0]<nxmax?npr[0]:nxmax; int xsel[6]; for(int k=0;k<nx;k++) xsel[k]= k<2? k : (int)((long)(k-1)*(npr[0]-1)/(nx-2));   // rows 0, 1 and four spread over the probe list
+     F *T=malloc((size_t)(nall+64)*PADS*sizeof(F));
+     #define LOAD(M_,W_,m_,cond_) do{ for(int i_=0;i_<nall;i_++) if(cond_){ memcpy((M_)+(size_t)(m_)*(W_),PMS+(size_t)i_*(W_),(W_)*sizeof(F)); (m_)++; } }while(0)
+     F *PMS=PM;
+@@ -215,20 +235,9 @@
+       rank(T,m,PADS,inc); int r1=0,r2=0,r3=0; for(int i=0;i<m;i++){ if(i<c1) r1+=inc[i]; else if(i<c2) r2+=inc[i]; else r3+=inc[i]; }
+       printf(" L0+ PAD x=%d: rank((nc+O)G)=%d+%d ; lanes mod that=%d ; rank((nc+O+lanes x)G)=%d ; a'=a+d=%d ; a' - that=%d\n",prx[0][xi],r1,r2,r3,r1+r2+r3,a+prd[0][xi],a+prd[0][xi]-(r1+r2+r3)); }
+     // U coordinates: pads and the mixed region. Column set: all lanes of the words below A0, one random lane of every other word of U.
+-    int nslice = hp; for(int i=0;i<ll0;i++) nslice+=fs[i]; nslice+=q0n; int A0=nslice+1;
+-    size_t ncol=0; int *cols=malloc(N*sizeof(int));
+-    for(size_t aa=0;aa<n0;aa++){ size_t c0=(size_t)lanes0*aa; if(c0>=PADS && c0<fb) continue; if((int)aa<A0) for(int l=0;l<lanes0;l++) cols[ncol++]=(int)(c0+l); else cols[ncol++]=(int)(c0+(r64()&(uint64_t)(lanes0-1))); }
++    size_t ncol=ncolR; int *cols=colsR; (void)cols;
+     printf(" L0+ U: slice vectors %d (challenge %d, positional %d), A0=[0,%d), column set %zu of |U|=%zu\n",nslice,nslice-q0n,q0n,A0,ncol,PADS+(N-fb));
+-    { // condition (A) and E_D(x): the slice vectors on a prefix of words
+-      if(nsp!=nslice-q0n){ fprintf(stderr,"slice count\n"); return 1; }
+-      F *SV=malloc((size_t)(nslice+1)*A0*sizeof(F)), *SW=malloc((size_t)(nslice+1)*A0*sizeof(F));
+-      for(int i=0;i<nsp;i++){ int sh=0; while((1<<sh)<stw[i]) sh++; bat(L0+sh,spt[i],bq); for(int aa=0;aa<A0;aa++) SV[(size_t)i*A0+aa]=bq[(size_t)aa<<sh]; }
+-      for(int qi=0;qi<q0n;qi++){ bat(L0,mk((uint64_t)P0[qi],0),bq); for(int aa=0;aa<A0;aa++) SV[(size_t)(nsp+qi)*A0+aa]=bq[aa]; }
+-      F *S2=malloc((size_t)nslice*(A0-1)*sizeof(F)); for(int i=0;i<nslice;i++) for(int aa=0;aa<A0-1;aa++) S2[(size_t)i*(A0-1)+aa]=SV[(size_t)i*A0+aa];
+-      int rA=rank(S2,nslice,(size_t)(A0-1),NULL); int okD=0;
+-      for(int xi=0;xi<npr[0];xi++){ memcpy(SW,SV,(size_t)nslice*A0*sizeof(F)); bat(L0,mk((uint64_t)prx[0][xi],0),bq); for(int aa=0;aa<A0;aa++) SW[(size_t)nslice*A0+aa]=bq[aa]; okD+= rank(SW,nslice+1,(size_t)A0,NULL)==nslice+1; }
+-      printf(" L0+ (A): rank of the %d slice vectors on the words a<%d = %d ; not E_D(x) (rank %d with ev_x on a<%d) for %d of %d probe rows\n",nslice,A0-1,rA,nslice+1,A0,okD,npr[0]); }
+-    int nuse=pstart[0]+npr[0]*lanes0; F *M=malloc((size_t)nuse*ncol*sizeof(F)); for(int i=0;i<nuse;i++) for(size_t c=0;c<ncol;c++) M[(size_t)i*ncol+c]=R[(size_t)i*N+cols[c]];
++    int nuse=pstart[0]+npr[0]*lanes0; F *M=malloc((size_t)nuse*ncol*sizeof(F)); for(int i=0;i<nuse;i++) for(size_t c=0;c<ncol;c++) M[(size_t)i*ncol+c]=R[(size_t)i*ncol+c];
+     F *T3=malloc((size_t)(nall+64)*ncol*sizeof(F)); PMS=M;
+     { int m=0; LOAD(T3,ncol,m,(tag[i_]==0||tag[i_]==1)); int c1=m; LOAD(T3,ncol,m,tag[i_]==5); int c2=m; LOAD(T3,ncol,m,tag[i_]==4); rank(T3,m,ncol,inc); int r1=0,r2=0,r3=0; for(int i=0;i<m;i++){ if(i<c1) r1+=inc[i]; else if(i<c2) r2+=inc[i]; else r3+=inc[i]; }
+       printf(" L0+ U: rank_U(nc)>=%d  O mod nc=%d (of %d)  coef mod nc+O=%d ; a=%d <= rank_U(nc)+13: %s\n",r1,r2,nO,r3,a,(a<=r1+13)?"ok":"VIOLATED on this column set"); }
+--- a/src/experiment.rs	2026-12-26 14:17:16.247551252 +0000
++++ b/src/experiment.rs	2026-12-27 16:11:11.833599892 +0000
+@@ -32,6 +32,20 @@
+     static CHALLENGE_LOG: std::cell::RefCell<Option<Vec<F>>> = const { std::cell::RefCell::new(None) };
+ }
+ 
++thread_local! {
++    /// cv-geoms: when `Some`, `trace` records (kind, bytes of the proof still unread) after
++    /// every read from the wire. Kinds: F field elements, W nonce, H digests, S salts.
++    static SEG_LOG: std::cell::RefCell<Option<Vec<(u8, usize)>>> = const { std::cell::RefCell::new(None) };
++}
++
++fn seg(transcript: &Transcript<'_>, kind: u8) {
++    SEG_LOG.with(|log| {
++        if let (Some(log), Wire::Verify(rest)) = (log.borrow_mut().as_mut(), &transcript.wire) {
++            log.push((kind, rest.len()));
++        }
++    });
++}
++
+ fn log_challenges(values: &[F]) {
+     CHALLENGE_LOG.with(|log| {
+         if let Some(log) = log.borrow_mut().as_mut() {
+@@ -96,6 +110,7 @@
+         sibling_hashes: Vec::new(),
+     };
+     transcript.work(initial.batch_work, Work::Batch)?;
++    seg(&transcript, b'W');
+     let gamma = transcript.points(pins.len() + 1);
+     log_challenges(&pins);
+     log_challenges(&gamma);
+@@ -131,9 +146,11 @@
+                 .collect();
+             let deep_evaluations = transcript.fields(2 * points.len(), || unreachable!())?;
+             let polynomial = transcript.fields(2, || unreachable!())?;
++            seg(&transcript, b'F');
+             values.extend_from_slice(&deep_evaluations);
+             values.extend_from_slice(&polynomial);
+             transcript.work(security.fold_work, Work::Fold)?;
++            seg(&transcript, b'W');
+             let x = transcript.challenger.field();
+             if initial_fold && x == F::ZERO {
+                 return None;
+@@ -148,6 +165,7 @@
+             claim = polynomial[0] + x * (claim + (x + F::ONE) * polynomial[1]);
+             bind_low(&mut weights, x);
+             transcript.work(security.batch_work, Work::Batch)?;
++            seg(&transcript, b'W');
+             let gamma = transcript.points(points.len() + 1);
+             log_challenges(&gamma);
+             claim *= gamma[0];
+@@ -161,6 +179,7 @@
+         let mut level_pins = Vec::new();
+         let (next, final_message) = if is_final {
+             let message = transcript.fields(1 << log, || unreachable!())?;
++            seg(&transcript, b'F');
+             if dot(&weights, &message) != claim {
+                 return None;
+             }
+@@ -170,10 +189,12 @@
+             let new_params = policy.params(level + 1, log);
+             let new_security = policy.security(&new_params, level + 1);
+             let new_root = transcript.framed_bytes(1, || unreachable!())?[0];
++            seg(&transcript, b'H');
+             let pin_points = transcript.points(new_security.binding_samples(log));
+             log_challenges(&pin_points);
+             let pins: Vec<_> = pin_points.into_iter().map(|z| basis.at(log, z)).collect();
+             let pin_claims = transcript.fields(pins.len(), || unreachable!())?;
++            seg(&transcript, b'F');
+             values.extend_from_slice(&pin_claims);
+             level_pins = pins.clone();
+             (
+@@ -183,6 +204,7 @@
+         };
+ 
+         transcript.work(policy.query_work, Work::Query)?;
++        seg(&transcript, b'W');
+         let indices = transcript.positions(security.queries, security.positions);
+         let width = params.lanes();
+         let fold_basis = equality_table(&fold_point);
+@@ -196,10 +218,13 @@
+         } else {
+             transcript.fields(security.queries * width, || unreachable!())?
+         };
++        seg(&transcript, b'F');
+         values.extend_from_slice(&opened);
+         let hash_count = commitment::sibling_count(&indices, security.positions);
+         let siblings = transcript.framed_bytes(hash_count, || unreachable!())?;
++        seg(&transcript, b'H');
+         let salts = transcript.framed_bytes(indices.len(), || unreachable!())?;
++        seg(&transcript, b'S');
+         let leaf_hashes: Vec<_> = opened
+             .chunks_exact(width)
+             .zip(&salts)
+@@ -228,6 +253,7 @@
+             .collect();
+         let (new_params, new_security, new_root, pins, pin_claims) = next?;
+         transcript.work(new_security.batch_work, Work::Batch)?;
++        seg(&transcript, b'W');
+         let gamma = transcript.points(1 + pin_claims.len() + indices.len());
+         log_challenges(&gamma);
+         let (pin_coefficients, query_coefficients) = gamma[1..].split_at(pin_claims.len());
+--- a/src/experiment2.rs	2026-12-27 05:03:26.873015796 +0000
++++ b/src/experiment2.rs	2026-12-27 16:11:11.833965946 +0000
+@@ -27,6 +27,9 @@
+ #[path = "experiment4.rs"]
+ mod v4;
+ 
++#[path = "experiment5.rs"]
++mod v5;
++
+ type Mixer = Vec<(usize, usize, F)>;
+ 
+ struct Geo {
+@@ -727,6 +730,12 @@
+     if std::env::args().any(|a| a.starts_with("mode=x4")) {
+         return v4::main();
+     }
++    if std::env::args().any(|a| a.starts_with("mode=x6")) {
++        return v5::v6::main();
++    }
++    if std::env::args().any(|a| a.starts_with("mode=x5")) {
++        return v5::main();
++    }
+     let cfg = parse2();
+     let pads = compact_mask::PAD_WORDS;
+     let mut total = Totals::default();
+--- a/src/transcript_replay.rs	2026-12-27 05:02:11.140446900 +0000
++++ b/src/transcript_replay.rs	2026-12-27 16:13:36.861019958 +0000
+@@ -58,3 +58,12 @@
+         }
+     }
+ }
++
++/// cv-geoms: stop without the "queue consumed" assertion (a forced run may be refused early).
++pub(crate) fn stop_lenient() -> (Vec<Vec<u8>>, usize) {
++    match std::mem::replace(&mut *STATE.lock().unwrap(), Mode::Off) {
++        Mode::Off => (Vec::new(), 0),
++        Mode::Record(queue) => (queue, 0),
++        Mode::Replay(_, next) => (Vec::new(), next),
++    }
++}

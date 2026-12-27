@@ -1,0 +1,4 @@
+Traceback (most recent call last):
+  File "/tmp/claude-0/s/819529963963/scratchpad/cv/rank/match.py", line 7, in <module>
+    from mpmath import mp, mpf, binomial, log, power
+ModuleNotFoundError: No module named 'mpmath'

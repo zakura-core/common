@@ -1,0 +1,107 @@
+diff -ruN ../../r3k/run/ws/crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/mod.rs ws/crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/mod.rs
+--- ../../r3k/run/ws/crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/mod.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/mod.rs	2026-12-27 16:25:22.155484157 +0000
+@@ -313,6 +313,43 @@
+         assert_eq!(verifier.key_digest().as_slice(), pinned_digest(NOTES));
+     }
+ 
++    /// cv-layers scratch experiment (JoinSplit<2>, Recovery profile).
++    #[test]
++    fn cv_layers_force() {
++        let amount = FIXTURE_INPUTS[0];
++        let (a_circuit, a_instance) = join_split_fixture();
++        let (b_circuit, b_instance) =
++            fixture_with_output_rho([amount, 0], [amount; NOTES], ValueSum::zero(), [0; NOTES]);
++        let a_circuit = a_circuit.with_blake2b::<true>();
++        let mut b_circuit = b_circuit;
++        b_circuit.inputs[1] = InputNote {
++            note: b_circuit.inputs[0].note,
++            g_d: b_circuit.inputs[0].g_d,
++            path: b_circuit.inputs[0].path.clone(),
++            scope: b_circuit.inputs[0].scope,
++        };
++        let mut b_instance = b_instance;
++        b_instance.nullifiers[1] = b_instance.nullifiers[0];
++        let b_circuit = b_circuit.with_blake2b::<true>();
++        let key = RecoveryKey::from_circuit(&a_circuit.without_witnesses()).unwrap();
++        for (name, circuit, instance) in [("A", &a_circuit, &a_instance), ("B", &b_circuit, &b_instance)] {
++            let instances = instance.to_halo2_instance();
++            let columns = instance_refs(&instances);
++            let paths = paths(&circuit.inputs).unwrap();
++            let inputs = witness_inputs(&key.recipe, circuit, &paths).unwrap();
++            let rep = hinoki::cv::experiment(0xC0FFEE, || {
++                match key.key.prove_circuit_with_binary(circuit, &columns, &inputs) {
++                    Ok(proof) => Some(key.key.verify(&columns, &proof)),
++                    Err(_) => None,
++                }
++            });
++            for l in &rep.lines {
++                std::println!("JS2 witness {name}: {l}");
++            }
++            assert!(rep.ok);
++        }
++    }
++
+     #[test]
+     fn rejects_a_valid_raw_proof_with_a_repeated_nullifier() {
+         // Authenticate just one note. Spend it twice and derive both output
+diff -ruN ../../r3k/run/ws/crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs ws/crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs
+--- ../../r3k/run/ws/crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs	2026-12-27 16:25:22.150363527 +0000
+@@ -393,3 +393,22 @@
+     assert_eq!(start, file.len(), "bytes follow the last frame");
+     frames
+ }
++
++/// cv-layers scratch experiment: force the pre-opening messages of two different
++/// statements/witnesses to the same random target and replay with the plain prover.
++#[test]
++fn cv_layers_force() {
++    for (i, vector) in test_vectors().iter().enumerate().take(2) {
++        let case = Case::from(vector);
++        let rep = hinoki::cv::experiment(0xC0FFEE, || {
++            match key().prove(&case.sk, &case.extra, &case.trapdoor, &case.message) {
++                Ok(proof) => Some(key().verify(&case.commitment, &case.message, &proof)),
++                Err(_) => None,
++            }
++        });
++        for l in &rep.lines {
++            std::println!("KS-AUTH vector {i}: {l}");
++        }
++        assert!(rep.ok);
++    }
++}
+diff -ruN ../../r3k/run/ws/crates/orchard/src/circuit/halo2/recovery/key_switch/validity.rs ws/crates/orchard/src/circuit/halo2/recovery/key_switch/validity.rs
+--- ../../r3k/run/ws/crates/orchard/src/circuit/halo2/recovery/key_switch/validity.rs	2026-12-27 07:47:55.000000000 +0000
++++ ws/crates/orchard/src/circuit/halo2/recovery/key_switch/validity.rs	2026-12-27 16:50:12.421050770 +0000
+@@ -320,6 +320,30 @@
+         assert!(!key.verify_validity(&instance, &commitment, &Proof::new(bytes)));
+     }
+ 
++    /// cv-layers scratch experiment (key-switch validity, N = 2^17).
++    #[test]
++    fn cv_layers_force() {
++        let mut wallet = Wallet::new();
++        let inputs = core::array::from_fn(|index| wallet.input(index.max(1)));
++        let witness = wallet.spend(inputs, 1).unwrap();
++        let key = KeySwitchValidityKey::new().unwrap();
++        let honest = Honest::spending(&wallet, &witness);
++        let columns = columns(&honest.instance, &honest.commitment);
++        let instances = instance_refs(&columns);
++        let paths = paths(&honest.circuit.inputs).unwrap();
++        let inputs = key.recipe.witness_inputs(&paths, &honest.preimages, &[]).unwrap();
++        let rep = hinoki::cv::experiment(0xC0FFEE, || {
++            match key.key.prove_circuit_with_binary(&honest.circuit, &instances, &inputs) {
++                Ok(proof) => Some(key.key.verify(&instances, &proof)),
++                Err(_) => None,
++            }
++        });
++        for l in &rep.lines {
++            std::println!("KS-VALIDITY: {l}");
++        }
++        assert!(rep.ok);
++    }
++
+     #[test]
+     fn rejects_a_valid_raw_proof_with_a_repeated_nullifier() {
+         // The bare relation lets one note fill two inputs. Only the checks around it

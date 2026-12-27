@@ -1,0 +1,13 @@
+t=1 log2 p_t=-15.5742 largest term -15.6054 at (i,j,tau)=(0, 1, 0) ; exact lead C(1936,t)(966/3048)^(16t): -15.6054
+t=2 log2 p_t=-32.1904 largest term -32.2116 at (i,j,tau)=(0, 2, 0) ; exact lead C(1936,t)(966/3048)^(16t): -32.2116
+t=3 log2 p_t=-49.3873 largest term -49.4035 at (i,j,tau)=(0, 3, 0) ; exact lead C(1936,t)(966/3048)^(16t): -49.4035
+t=4 log2 p_t=-66.9980 largest term -67.0111 at (i,j,tau)=(0, 4, 0) ; exact lead C(1936,t)(966/3048)^(16t): -67.0111
+t=5 log2 p_t=-84.9303 largest term -84.9415 at (i,j,tau)=(0, 5, 0) ; exact lead C(1936,t)(966/3048)^(16t): -84.9415
+t=6 log2 p_t=-103.1259 largest term -103.1356 at (i,j,tau)=(0, 6, 0) ; exact lead C(1936,t)(966/3048)^(16t): -103.1356
+t=7 log2 p_t=-121.5442 largest term -121.5528 at (i,j,tau)=(0, 7, 0) ; exact lead C(1936,t)(966/3048)^(16t): -121.5528
+t=8 log2 p_t=-140.1557 largest term -140.1635 at (i,j,tau)=(0, 8, 0) ; exact lead C(1936,t)(966/3048)^(16t): -140.1635
+ks13 D<= 216676 log2(D/(2^128-1))=-110.27
+N16 D<= 1828066 log2(D/(2^128-1))=-107.20
+N17 D<= 3678448 log2(D/(2^128-1))=-106.19
+all seven folds Boolean (x_0=1 forced): log2 = -890 ; with level-0 position 0 among 38 of 2^18: -902.8
+Pr[some level-0 position < 256] N=2^16: 0.03644673190188463  ks13 (58 of 2^17): 0.10719940461068

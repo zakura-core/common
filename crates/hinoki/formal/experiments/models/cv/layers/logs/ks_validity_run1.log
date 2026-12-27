@@ -1,0 +1,69 @@
+
+running 1 test
+test recovery::key_switch::validity::tests::cv_layers_force ... R3K policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) final_log=0 log_packed_len=17 data_words=114581 => packed_words=131072 beep_final_log=10 frame=[d1, 12, 04, 76, 03, 38]
+KS-VALIDITY: [honest] messages=1376 message_bytes=22462 distinct_mask_slots=1376 duplicate_slot_uses=0 bypass=0 injected=0
+KS-VALIDITY: [honest]   layer=bitz-quotient          family=Bits messages=6 bytes=18
+KS-VALIDITY: [honest]   layer=bitz-row-fold          family=Bits messages=250 bytes=2500
+KS-VALIDITY: [honest]   layer=fp64-column            family=Col messages=25 bytes=200
+KS-VALIDITY: [honest]   layer=fp64-round             family=Round messages=48 bytes=768
+KS-VALIDITY: [honest]   layer=masked-field           family=Bin messages=695 bytes=11120
+KS-VALIDITY: [honest]   layer=pallas-message         family=Pallas messages=111 bytes=3552
+KS-VALIDITY: [honest]   layer=pallas-operand         family=Pallas messages=26 bytes=832
+KS-VALIDITY: [honest]   layer=pallas-sacrifice       family=Pallas messages=2 bytes=64
+KS-VALIDITY: [honest]   layer=ring-switch-round      family=Bin messages=48 bytes=768
+KS-VALIDITY: [honest]   layer=sacrifice              family=Bin messages=36 bytes=576
+KS-VALIDITY: [honest]   layer=trace-combination      family=Bin messages=1 bytes=16
+KS-VALIDITY: [honest]   layer=trace-value            family=Bin messages=128 bytes=2048
+KS-VALIDITY: [honest]   distinct slots per family: {Pallas: 139, Col: 25, Round: 48, Bits: 256, Bin: 908}
+KS-VALIDITY: [honest]   nonce bytes: {"fp64": 192, "pallas": 152, "pcs-exchange": 790}
+KS-VALIDITY: [honest]   seeds drawn from the system generator (or its stand-in): 7
+KS-VALIDITY: [honest]   stream lengths: [("pallas-stream", 4600), ("fp64-stream", 1160), ("bitz-reduction-stream", 14082), ("opening-prefix-stream", 3754), ("beep-proof", 59504)]
+KS-VALIDITY: [honest]   info: bitz layout: rows_log=16 columns_log=8 active_columns=125 first_bit=14466048 folds=250 fold_bits=80 column_start=14498048 column_bits=60 round_start=14499712 rounds=24 pallas_start=14505856 pallas_words=153 quotient_start=14545024 end_word=113636
+KS-VALIDITY: [honest]   info: binary masks: witness_words=113636 gkr_words=714 circuit_words=53 ring_rounds=24 trace_words=130 committed_words=114581
+KS-VALIDITY: [honest]   info: pallas layout: messages=103 products=12 gate_rounds=17 batch_products=true pad_words=153
+KS-VALIDITY: [honest]   info: fp64 layout: column_bits=60 rounds=24 limbs=603032
+KS-VALIDITY: [honest] verify=Some(true)
+KS-VALIDITY: [honest2] same structure=true messages identical to first honest run=0/1376
+KS-VALIDITY: [force 0] completed=true run=None messages=1376 slots=1376 dup=0 bypass=67 injected=0 slots_changed=1376
+KS-VALIDITY: [force 1] completed=true run=None messages=1376 slots=1376 dup=0 bypass=66 injected=1376 slots_changed=833
+KS-VALIDITY: [force 2] completed=true run=None messages=1376 slots=1376 dup=0 bypass=68 injected=1376 slots_changed=790
+KS-VALIDITY: [force 3] completed=true run=None messages=1376 slots=1376 dup=0 bypass=59 injected=1376 slots_changed=792
+KS-VALIDITY: [force 4] completed=true run=None messages=1376 slots=1376 dup=0 bypass=68 injected=1376 slots_changed=780
+KS-VALIDITY: [force 5] completed=true run=None messages=1376 slots=1376 dup=0 bypass=72 injected=1376 slots_changed=770
+KS-VALIDITY: [force 6] completed=true run=None messages=1376 slots=1376 dup=0 bypass=71 injected=1376 slots_changed=756
+KS-VALIDITY: [force 7] completed=true run=None messages=1376 slots=1376 dup=0 bypass=62 injected=1376 slots_changed=758
+KS-VALIDITY: [force 8] completed=true run=None messages=1376 slots=1376 dup=0 bypass=56 injected=1376 slots_changed=724
+KS-VALIDITY: [force 9] completed=true run=None messages=1376 slots=1376 dup=0 bypass=61 injected=1376 slots_changed=673
+KS-VALIDITY: [force 10] completed=true run=None messages=1376 slots=1376 dup=0 bypass=62 injected=1376 slots_changed=86
+KS-VALIDITY: [force 11] completed=true run=None messages=1376 slots=1376 dup=0 bypass=0 injected=1376 slots_changed=129
+KS-VALIDITY: [force 12] completed=true run=None messages=1376 slots=1376 dup=0 bypass=0 injected=1376 slots_changed=1
+KS-VALIDITY: [force 13] completed=true run=None messages=1376 slots=1376 dup=0 bypass=0 injected=1376 slots_changed=0
+KS-VALIDITY: [force] converged=true
+KS-VALIDITY: [replay] messages=1376 message_bytes=22462 distinct_mask_slots=1376 duplicate_slot_uses=0 bypass=0 injected=1376
+KS-VALIDITY: [replay]   layer=bitz-quotient          family=Bits messages=6 bytes=18
+KS-VALIDITY: [replay]   layer=bitz-row-fold          family=Bits messages=250 bytes=2500
+KS-VALIDITY: [replay]   layer=fp64-column            family=Col messages=25 bytes=200
+KS-VALIDITY: [replay]   layer=fp64-round             family=Round messages=48 bytes=768
+KS-VALIDITY: [replay]   layer=masked-field           family=Bin messages=695 bytes=11120
+KS-VALIDITY: [replay]   layer=pallas-message         family=Pallas messages=111 bytes=3552
+KS-VALIDITY: [replay]   layer=pallas-operand         family=Pallas messages=26 bytes=832
+KS-VALIDITY: [replay]   layer=pallas-sacrifice       family=Pallas messages=2 bytes=64
+KS-VALIDITY: [replay]   layer=ring-switch-round      family=Bin messages=48 bytes=768
+KS-VALIDITY: [replay]   layer=sacrifice              family=Bin messages=36 bytes=576
+KS-VALIDITY: [replay]   layer=trace-combination      family=Bin messages=1 bytes=16
+KS-VALIDITY: [replay]   layer=trace-value            family=Bin messages=128 bytes=2048
+KS-VALIDITY: [replay]   distinct slots per family: {Pallas: 139, Col: 25, Round: 48, Bits: 256, Bin: 908}
+KS-VALIDITY: [replay]   nonce bytes: {"fp64": 192, "pallas": 152, "pcs-exchange": 790}
+KS-VALIDITY: [replay]   seeds drawn from the system generator (or its stand-in): 7
+KS-VALIDITY: [replay]   stream lengths: [("pallas-stream", 4600), ("fp64-stream", 1160), ("bitz-reduction-stream", 14082), ("opening-prefix-stream", 3754), ("beep-proof", 59632)]
+KS-VALIDITY: [replay]   info: bitz layout: rows_log=16 columns_log=8 active_columns=125 first_bit=14466048 folds=250 fold_bits=80 column_start=14498048 column_bits=60 round_start=14499712 rounds=24 pallas_start=14505856 pallas_words=153 quotient_start=14545024 end_word=113636
+KS-VALIDITY: [replay]   info: binary masks: witness_words=113636 gkr_words=714 circuit_words=53 ring_rounds=24 trace_words=130 committed_words=114581
+KS-VALIDITY: [replay]   info: pallas layout: messages=103 products=12 gate_rounds=17 batch_products=true pad_words=153
+KS-VALIDITY: [replay]   info: fp64 layout: column_bits=60 rounds=24 limbs=603032
+KS-VALIDITY: [replay] plain prover with solved masks: verify=Some(true) all 1376 messages equal the random targets=true; targets differing from honest run=1376/1376
+KS-VALIDITY: [replay] target message digest=d0ba8c3ae96414e3d9a4e4b4597bbad2
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 336 filtered out; finished in 371.49s
+
+EXIT 0

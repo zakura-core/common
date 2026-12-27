@@ -23,7 +23,58 @@ for this analysis; the hybrid's code change exists as a diff that is not
 applied ([hybrid §9](../formal/notes/hybrid.md)), and every run with 3,072
 pads used a scratch build that differs in the constant `PAD_WORDS`.
 
+Section 10 is about a different question, on which every absolute
+statement of this document depends: whether the salted protocol, as it
+runs today, is zero knowledge in its clear part (hypothesis A4).
+
 ## 1. Summary and status
+
+**Clear-view zero knowledge (A4) of the salted protocol, examined at
+3,072 pads (§10, [clearview](../formal/notes/clearview.md)).** A4 says
+that everything in a proof other than Merkle digests and salts can be
+simulated without the witness. The salted protocol needs it, and so does
+every absolute statement below. First what is not proved and what was
+found:
+
+- **A4 is not proved with a cryptographically small error for any of the
+  eight pinned circuits.** It is reduced on paper, with the linear core
+  machine-checked, to
+  $`\varepsilon_{\mathrm{int}} \le \varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$
+  for one honest proof and an honest verifier.
+  $`\varepsilon_{\mathrm{pre}} \le n_P \cdot 2^{-260.99}`$ covers the
+  layers before the opening (**PAPER**, one complete reading of the
+  code). $`\varepsilon_{\mathrm{CV}}`$ is the probability that the 3,072
+  compact pads fail to hide the opening's linear view. It is proved on
+  paper, modulo lemmas inherited from earlier rounds, to be
+  at most $2^{-15.57}$ for the pinned Recovery circuit
+  ($2^{-110.48}$ under an open hypothesis on the query positions) and is
+  not bounded for the other seven circuits.
+- **The obstruction is one statement**, (O′) of §10.4: for all but a
+  negligible set of mixer seeds and position sets, the opening view has
+  on the pads the rank it has on the message space, less the claim.
+  Given it, $`\varepsilon_{\mathrm{CV}}`$ is at most its failure
+  probability plus $2^{-106.18}$.
+- **No leak was found for an honest verifier**: 0 exceptions on several
+  hundred transcripts with exact linear algebra, among them 209 fresh
+  transcripts of the real prover, and 26 more in the final audit over
+  seven of the eight circuits, that each certify their pad selection
+  and positions for every claim vector. This is evidence; it excludes
+  nothing below a few percent per geometry.
+- **The interactive protocol leaks to a malicious verifier** that sends
+  1 for all seven fold challenges and queries level-0 row 0 (reproduced).
+  This is outside the model and has probability $2^{-890}$ for an honest
+  Fiat–Shamir proof, so it is not an attack on the deployed proof.
+- A failure of the rank condition would not abort: the proof would
+  verify and reveal a linear functional of the committed data.
+- The condition is a public predicate that the prover could check
+  before releasing a proof, which would make
+  $`\varepsilon_{\mathrm{CV}} = 0`$ without further theory (§10.8). Not
+  in the code.
+- At the crate's 2,048 pads the reduction is the same and no rank
+  statement was examined.
+
+So the statements below that are "conditional on A4" stay conditional,
+and the statements "relative to the salted protocol" are unaffected.
 
 **The hybrid: salts removed from the level-0 tree only, with the pad
 region raised to 3,072 words.** This is the variant under decision: the
@@ -48,8 +99,10 @@ first what is not proved:
 - **No rank statement is machine-checked.** The first-tier theorems are
   paper proofs. The Lean file of this round checks the leaf hop of the
   second tier and arithmetic.
-- **A4 is open**, for the hybrid as for the salted protocol. The absolute
-  form of the second tier is conditional on it.
+- **A4 is open**, for the hybrid as for the salted protocol (§10: reduced
+  to a rank condition on the opening, proved with error $2^{-15.57}$ for
+  the pinned Recovery circuit only). The absolute form of the second tier
+  is conditional on it.
 - **Neither change is in the code.** `PAD_WORDS` is 2,048 and the level-0
   leaf is salted. At 2,048 pads no pinned circuit has a first-tier bound
   that meets the criterion: the seven circuits of the Recovery ladder have
@@ -90,7 +143,9 @@ reviewer):
   salted protocol is. One author, lightly reviewed; the leaf hop is
   **LEAN** for one public datum.
 - **Second tier, absolute**, conditional on A4:
-  $`\varepsilon_{\mathrm{int}}`$ plus hash terms of the same size.
+  $`\varepsilon_{\mathrm{int}}`$ plus hash terms of the same size. By §10,
+  $`\varepsilon_{\mathrm{int}} \le \varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$,
+  and no cryptographic bound on $`\varepsilon_{\mathrm{CV}}`$ is proved.
 - The leaf terms alone are below those of the salted protocol in every
   geometry.
 
@@ -122,6 +177,9 @@ with one step machine-checked, with two hypotheses that remain open:
 - **A4, clear-view zero knowledge.** The part of the proof that is not a hash
   must be simulatable. The salted protocol needs the same hypothesis, and
   [`protocol.md` §10](protocol.md#10-zero-knowledge) records it as open.
+  §10 of this document reduces it to a rank condition on the opening and
+  finds no leak for an honest verifier; it remains unproved at a
+  cryptographic level.
 - **A5, the row condition.** With probability at most $\beta$ over the mixer
   seed, the challenges and the query positions, some unopened Merkle row is
   fixed by the clear view together with the witness data without being fixed
@@ -328,7 +386,7 @@ Not proved:
   class-B clause alone the bound for both trees is now $2^{-66.18}$
   (reviewed) or $2^{-75.02}$ (second reader), which is not at a
   cryptographic level.
-- A4, and with it both tiers of the two-tier theorem.
+- A4 (§10), and with it both tiers of the two-tier theorem.
 - A leaf hash that includes the row position. Without it the second tier
   of Theorem 2T is stated with pair rank at least 2 for all pairs of
   hidden rows of a tree, for which there is no bound for the level-1 tree.
@@ -501,7 +559,9 @@ for the protocol as it is.
 | Position-driven identities (octet, alias, shell); some unopened row is class S with probability $\ge 2^{-78.72}$ | **PAPER**; the classification "no other identities" is conditional, and its list is incomplete for all position sets (shell merge, §5.6) | §6.3 |
 | Pair clause of the row condition | level-0 tree: not needed, and holds (**PAPER**, §4.7); level-1 tree and hence the fully unsalted protocol: **OPEN**; not needed with a position-bound leaf hash | §2.7, §4.7, §8.2 |
 | A cryptographic bound on $\beta$ (A5) | **OPEN**; for the stronger two-tier bad event a bound below $2^{-65.70}$ is impossible for the present protocol | §5, §9 |
-| Clear-view zero knowledge (A4) | **OPEN**, also with salts | §9 |
+| Clear-view zero knowledge (A4) | **OPEN**, also with salts. Reduced to $`\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$ (**PAPER**; linear core **LEAN** `ClearView`); at 3,072 pads $`\varepsilon_{\mathrm{CV}} \le 2^{-15.57}`$ for the pinned Recovery circuit (**PAPER**, modulo inherited lemmas), no bound for the other seven circuits; no leak found for an honest verifier (**COMPUTED**) | §10 |
+| Layers before the opening are simulatable, $`\varepsilon_{\mathrm{pre}} \le n_P \cdot 2^{-260.99}`$ | **PAPER**, one complete reading; **COMPUTED** on 3 of 8 circuits | §10.3 |
+| Interactive protocol against a malicious verifier | **broken** (all fold challenges 1 and level-0 row 0); outside the model; $2^{-890}$ under Fiat–Shamir | §10.1 |
 | Lowmem and device prover paths | not examined (the hybrid's commit path was run in low-memory mode on a scratch copy, nothing else); the key-switch authorization circuit is proved on the device path | §9 |
 | The real Recovery `data_words`; other profiles | sizes established (§2.1; two of the eight without a digest fixture); level-0 ranks **COMPUTED** on the real prover; no proved bound at 2,048 pads; first-tier bounds on paper at 3,072 pads | §4.7, §9 |
 
@@ -720,7 +780,8 @@ the leaf digest $`H_L(\text{row})`$.
   uses the first valid nonce; the only prover abort is a zero first fold
   challenge. In addition $\operatorname{rank}(V G) < 2048$ for every public
   datum, which holds for Recovery because $V$ has 1,164 rows.
-- **(A4) Clear-view zero knowledge. OPEN, also needed with salts.** There is
+- **(A4) Clear-view zero knowledge. OPEN, also needed with salts; examined
+  in §10, where it is reduced to a rank condition on the opening.** There is
   an efficient $`S_{\mathrm{int}}(x)`$ with oracle access to $`H_M`$ whose output
   is $`\varepsilon_{\mathrm{int}}`$-indistinguishable from the $z$-marginal of
   $`D_{\mathrm{int}}(x, w)`$, for every $(x, w)$, against distinguishers that
@@ -1117,7 +1178,9 @@ $\delta$ over unordered pairs, the averaging step (c) that produces
 $+\beta$, the hop $`G_3 \to G_4`$, and the extension to randomised
 distinguishers.
 
-Not proved at all: A4 and A5. Neither appears in Lean as a proved fact.
+Not proved: A4 and A5. Neither appears in Lean as a proved fact. For A4,
+`ClearView.lean` checks the linear core of the reduction of §10, not the
+rank condition it reduces to.
 `Main.RowCondition` is a hypothesis about one public datum, and $\beta$ does
 not occur in any Lean statement.
 
@@ -1148,7 +1211,7 @@ proofs, [t100-review](../formal/notes/t100-review.md) for the review, and
 the consolidated note [target100](../formal/notes/target100.md), which is
 the corrected version where they differ.
 
-**What this subsection does not establish.** A4, which stays **OPEN**. A
+**What this subsection does not establish.** A4, which stays **OPEN** (§10). A
 bound of $2^{-100}$ for the bad event: §5.6 shows that the event has
 probability at least $2^{-65.70}$. Anything for the position-free leaf hash
 that the crate implements, beyond a statement with an unbounded pair
@@ -1357,8 +1420,9 @@ is the corrected version where the notes differ, and
   schedule by one author.
 - **Anything for the device and low-memory prover paths.** The key-switch
   authorization circuit is the one the hardware wallet proves.
-- A4. The absolute form is conditional on it. The relative form does not
-  use it and asserts nothing absolute.
+- A4 (§10: not proved at a cryptographic level). The absolute form is
+  conditional on it. The relative form does not use it and asserts
+  nothing absolute.
 - A machine check of any rank statement. Theorem L0+ is **PAPER** with two
   readers; its matching tail is a numerical certificate with outward
   rounding.
@@ -1468,7 +1532,7 @@ statements.
 | Private challenge derivation, then programming (path from $`R_0`$ to one level-0 leaf, Lemma K for that leaf) | $`\varepsilon_{\mathrm{fs}}^{h}`$ | **PAPER** |
 | Hidden level-1 leaf digests to uniform: the hidden "row" is (salt, row) and the salt is independent of the view. **No property of the level-1 rows is used**, so the alias rows of §5.6 and every level-1 rank statement are irrelevant | $`\varepsilon_{\mathrm{salt1}}`$ | instance of **LEAN** `LeafHiding.leafHiding_abs`; joint form **LEAN** `Hybrid.hybrid_guess`, `Hybrid.hybrid_leaf_hiding_pr`; instantiation **PAPER** |
 | Hidden level-0 leaf digests to uniform, on each $\omega \notin E_0$ | $`\varepsilon_{\mathrm{leaf0}}`$ | **LEAN** for one public datum: `Main.unsalted_leaf_hiding_position_bound` at $d = 2$ (position-bound), `Main.unsalted_leaf_hiding_weighted` with $`\delta_0`$ explicit (position-free); averaging **PAPER** (abstract form **LEAN** `TwoTier.averaging_const`) |
-| Clear view from the simulator of A4 | $`\varepsilon_{\mathrm{int}}`$ | **OPEN** (A4); absolute form only |
+| Clear view from the simulator of A4 | $`\varepsilon_{\mathrm{int}}`$ | **OPEN** (A4; §10: at most $`\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$, with no cryptographic bound on $`\varepsilon_{\mathrm{CV}}`$); absolute form only |
 | Relative form, salted side: the same two first hops for $`P_s`$, then a first-hit argument on the discarded salted level-0 root | $`\varepsilon_{\mathrm{prg}}^{s} + \varepsilon_{\mathrm{fs}}^{s} + \varepsilon_{\mathrm{conv}}`$ | **PAPER** |
 
 *Where the level-1 salts meet the rest.* In one place. A hidden salted
@@ -3700,7 +3764,8 @@ None of these has been applied or tested.
    - for key-switch authorization, an examination of the device and
      low-memory prover paths, on which that circuit is proved; until
      then its bound is for the stock path;
-   - A4, if an absolute statement is wanted; the relative statement "the
+   - A4, if an absolute statement is wanted (§10; a prover-side check
+     of the rank condition would supply its open part, §10.8); the relative statement "the
      hybrid is zero knowledge whenever the salted protocol is" needs only
      the first-tier bound;
    - the implementation: a personalisation of its own for the unsalted
@@ -3761,6 +3826,12 @@ None of these has been applied or tested.
    rows is removed (§9). The alternative is to keep the protocol and state
    the guarantee in graded form (Corollary G, §4.6), which is an average
    over proofs and not a statement outside a bad event.
+9. **For the salted protocol itself (A4, §10.8).** Independently of any
+   decision on salts: consider a prover-side check of the rank condition
+   (CV), which removes the unproved term $`\varepsilon_{\mathrm{CV}}`$;
+   reject Boolean fold challenges at all seven folds; never run the
+   protocol interactively; and do not describe the salted protocol as
+   proved zero knowledge.
 
 ### 8.3 Cost and benefit of removing the salts
 
@@ -3826,7 +3897,7 @@ None of these has been applied or tested.
   proof bytes. What then stands between the paper statement and a
   deployed one is listed in recommendation 5: Proposition IND for the
   real schedule, the device prover path for the hardware-wallet circuit,
-  the implementation, and A4 for an absolute claim.
+  the implementation, and A4 for an absolute claim (§10).
 
 ## 9. Open problems
 
@@ -3845,7 +3916,7 @@ None of these has been applied or tested.
       $2^{-100}$"), which is what the two-tier target actually needs and
       for which nothing is proved. A growth of $2\dim + 1$ instead of
       $\dim + 2$ in the level-6 step would give about $2^{-63.5}$.
-   3. **A4**, and a position-bound leaf hash (or a bound on pair rank
+   3. **A4** (§10), and a position-bound leaf hash (or a bound on pair rank
       $\ge 2$, for which nothing exists).
    4. **The union of $`(\mathrm{K}_x)`$ over the level-1 rows**,
       $2^{-90.5}$. Binding once items 1 and 2 are solved. A reduction
@@ -3884,7 +3955,7 @@ None of these has been applied or tested.
    3. **Implementation and code review**: `PAD_WORDS` = 3,072, the
       unsalted level-0 leaf, the pad count or a version byte in the
       frame, regenerated fixtures.
-   4. **A4**, for the absolute form.
+   4. **A4**, for the absolute form (§10.7).
    5. **Machine checking** of the first tier: Theorems G and KS and what
       they use (the rank-loss lemmas, the coefficient-row structure, the
       fold-through theorem, the lane lemma, the matching union bound),
@@ -3992,9 +4063,14 @@ None of these has been applied or tested.
       masked message, which one author has since read in the bodies of
       those layers (§4.7). Outside that model it is an assumption.
 2. **$`\varepsilon_{\mathrm{int}}`$ (A4).** Clear-view zero knowledge with
-   the compact mask, open with salts as well. The harness finds no clear-view
-   leak at fixed challenges in any sampled transcript, which is evidence for
-   a necessary condition only.
+   the compact mask, open with salts as well. §10 reduces it to
+   $`\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$ and proves
+   $`\varepsilon_{\mathrm{CV}} \le 2^{-15.57}`$ for the pinned Recovery
+   circuit at 3,072 pads; what is open is statement (O′) of §10.4 for
+   every circuit (list in §10.7). The harness finds no clear-view leak in
+   any sampled honest transcript; with the certificates of §10.4 this is
+   evidence for the condition itself, per sampled pad selection and
+   position sets, and for nothing beyond the sample.
 3. **Minimum pair rank.** Certified $\ge 1$ on 21 transcripts (16 round-1 openings
    of several geometries and 5 pair-rank runs) and measured on sampled pairs. Not needed with a position-bound leaf hash.
 4. **The real Recovery `data_words` and the key-switch geometry.** The
@@ -4133,6 +4209,375 @@ None of these has been applied or tested.
    suites of `hinoki` at 3,072 pads, and its logs are in a scratch
    directory, not in the repository.
 
+## 10. Clear-view zero knowledge of the salted protocol (A4)
+
+This section is about the protocol as the crate runs it, with both trees
+salted. It asks whether hypothesis A4 of §2.8 holds at the real geometries
+with `PAD_WORDS` = 3,072. The consolidated note is
+[clearview](../formal/notes/clearview.md); the attack notes are
+`cv-reduce.md`, `cv-layers.md`, `cv-rank.md`, `cv-geoms.md`,
+`cv-redteam.md`, and the adversarial review is `cv-review.md`, in the same
+directory. Where they differ, `clearview.md` is the corrected version.
+
+Model: one proof, honest prover, honest verifier, stock prover path,
+statistical distance against a distinguisher that knows the witness, in
+the ideal-transcript game $`G_{\mathrm{int}}`$ (every squeezed value and
+every work-hash value fresh; seven independent uniform seeds with
+idealised streams). The passage to the non-interactive proof in the
+programmable random-oracle model uses the hops of §4 and Proposition IND;
+it is inherited and was not re-derived in this round.
+
+### 10.1 What was found, and what is not proved
+
+- **A4 is not proved with a cryptographically small error for any pinned
+  circuit.** It is reduced to a rank condition on the opening, (CV)
+  below. The failure probability of (CV) is proved to be at most
+  $2^{-15.57}$ for the pinned Recovery circuit (IronwoodJoinSplit with
+  two inputs, 30,916 data words) and is not bounded at all for the other
+  seven circuits. **PAPER**
+- **No leak was found for an honest verifier.** Five independent lines
+  and the review computed the condition exactly on several hundred
+  transcripts of the real prover and of models of it, with honest and
+  with adversarial position sets and pad selections. Every pad-free
+  combination of view rows was an identity valid for every message, or
+  the public claim. **COMPUTED**, **MODEL**; evidence only.
+- **The interactive protocol is not zero knowledge against a malicious
+  verifier.** A verifier that sends 1 for all seven fold challenges and
+  queries level-0 row 0 reads committed data words in the clear: each
+  final word is then a single message word, a data word plus a public
+  multiple of one pad, and row 0 is the first 16 pads. The code rejects
+  only a first fold challenge equal to 0. Reproduced by the reviewer on
+  7 instances with 30,916 data words: 5 leak, in agreement with the
+  predicted probability 0.72; and by the final audit on 4 more: 4 leak,
+  and a control with generic fold challenges does not. This is outside the model of this document
+  and is not an attack on the deployed non-interactive proof: an honest
+  Fiat–Shamir transcript has seven Boolean fold challenges with
+  probability $2^{-890}$. It shows that no proof of A4 can hold for all
+  challenge values. **COMPUTED** (lab), **READ**
+- **A failure of (CV) would be a leak, not a failed proof.** The proof
+  would still verify, and it would reveal at least one $F$-linear
+  functional of the committed data beyond the claim. The inner masks of
+  the earlier layers give no protection there: given the witness and the
+  transcript they are determined up to a set of size $2^{128}$. So the
+  failure probability is charged in full. **PAPER**
+- For a fixed public datum, (CV) is false for a suitably chosen claim
+  vector $q$ (paper argument of the review; its last elimination step was
+  not computed). For the honest prover $q$ is fixed before the opening's
+  challenges and is independent of them and of the mixer scales in
+  $`G_{\mathrm{int}}`$, so no attack follows. Every statement below is
+  "for every $q$, outside a small set of public data", in that order.
+- Honest position sets are not in general position with probability
+  about $2^{-11.1}$, $2^{-20.9}$, $2^{-22.9}$ for $2^{13}$, $2^{16}$,
+  $2^{17}$ message words: a level-0 position below 8 together with
+  level-1 position 0 (or 8 to 15 with 1) gives one more relation among
+  view elements. In every forced instance the relation is free of the
+  data, so this is not a leak. It limits one proof route (§10.4).
+  **PAPER**, **COMPUTED** (lab)
+- Outside the model and not analysed: a repeated or stuck random number
+  generator (two proofs with the same pads leak), the device and
+  low-memory prover paths, side channels.
+
+### 10.2 Statement, simulator and reduction
+
+**Clear view.** Everything in a proof other than Merkle digests and
+salts: the statement, every prover message of every layer, the opened
+rows of both trees, the DEEP and binding evaluations, the fold
+coefficients, the final words, every challenge as raw bytes, every nonce,
+the mixer seed. The list in transcript order with the emitting call sites
+is in [cv-reduce §2](../formal/notes/cv-reduce.md). **READ**
+
+**A4 with error $\varepsilon$.** There is an efficient simulator
+$`S_{\mathrm{int}}`$ taking the statement, with access to the mixer stream
+only, whose output is within statistical distance $\varepsilon$ of the
+clear view of an honest proof in $`G_{\mathrm{int}}`$, for every statement
+and witness.
+
+**The opening's linear view.** Write the committed message as
+$m = \iota(D) + G r$, with $D$ the committed data (witness words and
+inner masks, `data_words` field elements), $r$ the 3,072 pads and $G$
+the public pad map of the mixer. For fixed challenges and positions every
+field element of the opening is an $F$-linear function of $m$: $n$ =
+1,344, 1,438, 1,954 values for $2^{13}$, $2^{16}$, $2^{17}$ message
+words, with matrix $V$. The opening proves one public claim
+$\langle q, D \rangle = t$; only the 14 fold-coefficient rows of $V$
+depend on $q$. **READ**, **COMPUTED** (the harness reproduces every
+disclosed value as a functional of $m$)
+
+**Condition (CV)** for a public datum and a claim vector $q$:
+
+```math
+V\,\iota(\ker q) \;\subseteq\; V\,G\,(F^{3072}) .
+```
+
+Equivalently: every combination of view rows that is free of the pads
+sees the data only through a multiple of $q$; equivalently: for two data
+vectors with the same claim value the opening views have the same law.
+The equivalence of the first and third form and the implication from the
+first to the second are **LEAN** (`ClearView.cv_iff_card_fibre_eq`,
+`ClearView.CV.row_form`; standard axioms only); the converse of the row
+form is **PAPER**.
+
+**Theorem RED. PAPER.** Assume uniform independent seeds (A2), that the
+honest prover aborts only on coin events (**READ** for the named checks),
+and that no message before the opening depends on the pads, the mixer
+seed or the salts (**READ** by three readers). Then for every statement
+and witness, in $`G_{\mathrm{int}}`$,
+
+```math
+\varepsilon_{\mathrm{int}} \;\le\; \varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}},
+\qquad
+\varepsilon_{\mathrm{CV}} \;=\; \sup_{q}\ \Pr[\,(\mathrm{CV})\ \text{fails}\,],
+```
+
+the probability being over the mixer seed, the field challenges of the
+opening (138 for $2^{16}$ message words) and both position sets, and
+$`\varepsilon_{\mathrm{pre}}`$ the simulation error of the layers before
+the opening. The simulator draws the earlier messages uniformly (§10.3),
+computes $(q, t)$ as the verifier does, and runs the honest opening on a
+stand-in data vector with claim value $t$ and fresh pads. Two independent
+derivations agree; the review re-derived it against the code.
+
+The supremum over $q$ is needed because $q$ is a function of earlier
+prover messages, not a coin.
+
+### 10.3 The layers before the opening
+
+**Theorem L. PAPER**, one author's complete reading of the code; the
+reviewer did not re-read those files; two other lines read parts. Every
+field element or integer sent before the opening (masked Pallas gate and
+lookup sumcheck, masked fp64 bit sumcheck, BitZ folds and fingerprints,
+masked GKR, masked binary gate sumcheck, masked ring-switch sumcheck,
+trace packing) is a clear value plus a committed one-time pad coordinate
+that is used as a pad for that message only; products go through a
+committed triple and a sacrificed triple. No evaluation of a witness
+polynomial and no tensor slice is sent in the clear: every check is
+deferred into the one linear claim that the opening proves. Hence, for
+uniform masks and for every value of the challenges, the messages before
+the opening are jointly uniform on a fixed product set and independent
+of the witness, and
+
+```math
+\varepsilon_{\mathrm{pre}} \;\le\; n_P \cdot 2^{-260.99},
+```
+
+with $`n_P`$ the number of Pallas messages (29, 129, 139 for key-switch
+authorization, IronwoodJoinSplit with two inputs and key-switch validity:
+below $2^{-253}$; the other five circuits were not measured). On the
+executing prover, for these three circuits: every byte of the streams
+before the opening is one of the 850, 1,110, 1,376 masked messages or a
+nonce, no pad coordinate is used twice, and for two different statements
+and witnesses mask values were solved under which the unmodified prover
+logic emits the same random target bytes, with proofs that verify under
+pinned transcripts. **COMPUTED** on an instrumented scratch copy
+
+A consequence: the committed data $D$ is determined by the witness and
+the transcript up to a small set. Hiding of $D$ in the opening rests on
+the 3,072 compact pads alone.
+
+### 10.4 The opening: what is proved about (CV)
+
+**Structure. PAPER.** For every public datum the following relations hold
+for every message: one per opened level-1 row (the lane the verifier
+reconstructs), one per DEEP point of the last fold, one per all-zero
+block of final words, and the claim chain, which is the single allowed
+combination with data part a multiple of $q$. So the rank of $V G$ is at
+most the rank of the non-coefficient rows on the message space plus 13,
+and (CV) holds whenever that bound is attained. The view uses 1,158 to
+1,816 of the 3,072 pad dimensions (table in §10.5).
+
+**Theorem CV-rank. PAPER**, modulo Proposition IND and the lemmas
+inherited from [r3k-rederive](../formal/notes/r3k-rederive.md); not
+machine-checked. Pinned Recovery circuit, 3,072 pads. For every pair of
+position sets and every $q$, in the product experiment,
+
+```math
+\Pr[\,(\mathrm{CV})\ \text{fails}\,] \;\le\; 2^{-15.57},
+```
+
+and $2^{-110.48}$ for position sets whose positional distance is at
+least 7. The positional distance is the least number of mixed blocks
+that can carry a nonzero combination of the block slices of the opened
+positions of both trees. That it is at least 7 for every position set is
+**OPEN**: it is proved within each tree, the value 7 is attained, and no
+set below 7 was found by two independent programs on more than 10,000 sets.
+The number $2^{-15.57}$ is the probability that some mixed word has all
+16 of its pads in a fixed reserve of 973 pads that the proof sets aside.
+It is a limit of the proof, not a measured rate: in forced instances of
+that event the rank was still correct.
+
+**Theorem SZ′. PAPER**, by the reviewer, replacing a per-$q$ statement
+that the measurements did not support. Fix a pad selection and position
+sets. If one exact computation with $q = 0$ finds the rank of $V G$ equal
+to $n$ minus the number of relations above, then for every $q$ the
+probability over the mixer scales and the field challenges that (CV)
+fails is at most $2^{-110.27}$, $2^{-107.19}$, $2^{-106.18}$ for $2^{13}$,
+$2^{16}$, $2^{17}$ message words (Schwartz–Zippel, degree at most
+216,676, 1,828,066, 3,678,448). The claim vector enters the view only
+through one batching scalar, so a certificate at $q = 0$ serves every
+$q$.
+
+**The obstruction.** Statement (O′): outside probability
+$`\varepsilon_{O'}`$ over the mixer seed and the position sets, the
+generic rank of $V G$ at $q = 0$ equals the generic rank of the
+non-coefficient rows on the message space plus 13. Given (O′),
+
+```math
+\varepsilon_{\mathrm{CV}} \;\le\; \varepsilon_{O'} + \frac{D + 1}{2^{128} - 1}
+```
+
+for every $q$ (the general form is a paper argument of the
+consolidation, re-derived once in the final audit). $`\varepsilon_{O'}`$ is
+unknown: at most $2^{-15.57}$ for the pinned Recovery circuit, nothing
+elsewhere. The hypothesis of Theorem SZ′ held on 209 of 209 fresh honest
+transcripts of the real prover (56, 40, 40, 40, 33 at 3,692, 30,916,
+62,280, 69,332, 114,581 data words), which excludes nothing below 5 to
+9 percent per geometry. The final audit added 26 of 26 (4, 4, 4, 4, 3,
+4, 3 at 3,692, 30,916, 34,525, 51,931, 69,332, 100,656, 114,581 data
+words); for OrchardRecovery, SaplingRecovery and the second payment key
+these 4 transcripts each are the only certificates. In the form "rank equal to $n$ minus the listed
+relations" the statement fails with the probabilities given in §10.1
+for position sets not in general position, so a proof must use the
+form stated here.
+
+### 10.5 Status
+
+| Claim | Status | Where |
+| --- | --- | --- |
+| Reduction $`\varepsilon_{\mathrm{int}} \le \varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$ (Theorem RED) | **PAPER**, two derivations, reviewed; linear core **LEAN** `ClearView` | §10.2 |
+| (CV) is equivalent to perfect independence of the opening view from the data given the claim | **LEAN** `ClearView.cv_iff_card_fibre_eq` | §10.2 |
+| Layers before the opening: $`\varepsilon_{\mathrm{pre}} \le n_P \cdot 2^{-260.99}`$ (Theorem L) | **PAPER**, one complete reading; **COMPUTED** on 3 of 8 circuits | §10.3 |
+| Pinned Recovery circuit: $`\varepsilon_{\mathrm{CV}} \le 2^{-15.57}`$ for every position set and every $q$ | **PAPER**, modulo Proposition IND and inherited lemmas | §10.4 |
+| The same with $2^{-110.48}$ | **PAPER**, conditional on positional distance $\ge 7$ (**OPEN**) | §10.4 |
+| The other seven circuits: any bound on $`\varepsilon_{\mathrm{CV}}`$ | **OPEN** | §10.4 |
+| Per pad selection and position sets with a $q = 0$ certificate: $2^{-110.27}$, $2^{-107.19}$, $2^{-106.18}$ for every $q$ (Theorem SZ′) | **PAPER**, reviewer's repair; certificates **COMPUTED** on 209 transcripts | §10.4 |
+| (O′) for all but a negligible set of mixer seeds and position sets | **OPEN**; the exact obstruction | §10.4 |
+| No data-seeing kernel direction other than the claim on honest transcripts at 3,072 pads | **COMPUTED**: 209 and 26 ($q = 0$, exact kernel), 83 and 12 (synthetic $q$); **MODEL**: about 80 | [clearview §7](../formal/notes/clearview.md) |
+| Two-witness experiment on the real prover: 22 claim-equal pairs made byte-identical in every field element by a pad adjustment; 11 controls with no adjustment | **COMPUTED** | [cv-geoms §6](../formal/notes/cv-geoms.md) |
+| Final words alone disclose nothing, given a matching and outside $2^{-118.1}$ over the scales (Proposition D) | **PAPER**; matching **COMPUTED** for 320 mixers, no bound over the seed; subsumed by (CV) | [cv-redteam §4](../formal/notes/cv-redteam.md) |
+| Interactive protocol against a malicious verifier | **broken** (seven fold challenges equal to 1 and level-0 row 0); outside the model; $2^{-890}$ under Fiat–Shamir | §10.1 |
+| A4 at 2,048 pads | reduction and Theorem L unchanged; no rank statement examined | §10.6 |
+
+Pad dimensions used by the view at 3,072 pads (**COMPUTED** on every
+honest transcript unless marked):
+
+| Circuit | Data words | Message words | View rows | Pad rank | Free of 3,072 |
+| --- | --- | --- | --- | --- | --- |
+| Key-switch authorization | 3,692 | $2^{13}$ | 1,344 | 1,294 | 1,778 |
+| IronwoodJoinSplit, two inputs (pinned Recovery) | 30,916 | $2^{16}$ | 1,438 | 1,158 | 1,914 |
+| OrchardRecovery | 34,525 | $2^{16}$ | 1,438 | 1,186 (**MODEL**; **COMPUTED** on 4 transcripts) | 1,886 |
+| SaplingRecovery | 51,931 | $2^{16}$ | 1,438 | 1,322 (**MODEL**; **COMPUTED** on 4 transcripts) | 1,750 |
+| Payment, first key | 62,280 | $2^{16}$ | 1,438 | 1,403 | 1,669 |
+| IronwoodJoinSplit, five inputs | 69,332 | $2^{17}$ | 1,954 | 1,462 | 1,610 |
+| Payment, second key | 100,656 | $2^{17}$ | 1,954 | 1,707 (arithmetic; **COMPUTED** on 4 transcripts) | 1,365 |
+| Key-switch validity | 114,581 | $2^{17}$ | 1,954 | 1,816 | 1,256 |
+
+With synthetic extra opened rows the condition first fails exactly when
+the pad rank reaches 3,072 and not one row earlier, in every family
+tried (116, 120, 105, 79 extra level-0 rows for the first, second, fifth
+and last circuit). `Policy::new` checks only that the number of wire
+elements is at most `PAD_WORDS`, a counting condition that is necessary
+and not sufficient. **COMPUTED**, **READ**
+
+### 10.6 Verdict
+
+- **Pinned Recovery circuit:** A4 is proved on paper with error
+  $2^{-15.57}$ plus $`\varepsilon_{\mathrm{pre}}`$, which is not a
+  cryptographic error. With the open positional hypothesis the error
+  would be $2^{-110.48}$.
+- **The other seven circuits:** A4 is not proved. What is missing is a
+  bound on $`\varepsilon_{O'}`$. For OrchardRecovery, SaplingRecovery and the
+  second payment key the measurements are 4 transcripts each.
+- **Nothing found is a break of the deployed non-interactive protocol.**
+  What was found is that its zero knowledge rests on a rank property of
+  the compact mask that the code does not check and that is proved only
+  at the level above. The measured margin is large and the measured
+  behaviour is uniformly benign.
+- **At the crate's 2,048 pads:** the reduction and Theorem L hold
+  unchanged. No rank statement was examined; the logs of the earlier
+  rounds show no clear-view leak on their transcripts. Counting leaves
+  890 pad dimensions for the pinned Recovery circuit and about 240 for
+  key-switch validity (arithmetic from the layout, not measured), against
+  1,914 and 1,256 at 3,072 pads.
+
+Consequence for the rest of this document: every statement marked
+"conditional on A4" stays conditional. Where
+$`\varepsilon_{\mathrm{int}}`$ occurs it may be read as
+$`\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$, for which the
+only proved value is $2^{-15.57}$, for one circuit, at 3,072 pads. The
+relative statements of §4.7 do not use A4 and are unaffected.
+
+### 10.7 Open problems, in order of leverage
+
+1. **(O′)**: the generic rank of the opening view on the pads, for all
+   but a negligible set of mixer seeds and position sets, for each of the
+   eight circuits. For the pinned Recovery circuit it would follow at
+   $2^{-110.48}$ from positional distance $\ge 7$, a statement about
+   fixed field constants that needs independence across the two basis
+   towers of the two trees; author and reviewer tried and failed. For
+   $2^{13}$ and $2^{17}$ message words and for the other three sizes of
+   $2^{16}$ no proof design exists.
+2. **A second complete reading of the layers before the opening**, and a
+   machine check of the chain-of-pads argument.
+3. **Inherited statements**: Proposition IND for the real transcript
+   schedule, the lemmas of `r3k-rederive.md` used by Theorem CV-rank, and
+   the hash hops from $`G_{\mathrm{int}}`$ to the proof string.
+4. **Measurements**: more than four $q = 0$ certificates for
+   OrchardRecovery, SaplingRecovery and the second payment key; an independent model of
+   the view rows including the data side; a certificate procedure for
+   position sets not in general position.
+5. **2,048 pads**: nothing of §10.4 was done.
+
+### 10.8 Recommendations
+
+None of these has been applied or tested.
+
+1. **A prover-side check of (CV).** The condition is a public predicate,
+   decidable by one elimination of about $1{,}438 \times 3{,}076$ field
+   elements ($1{,}954$ rows at $2^{17}$ message words). A prover that
+   evaluates it before releasing a proof and restarts on failure makes
+   the opening perfectly simulatable for an honest verifier:
+   $`\varepsilon_{\mathrm{CV}} = 0`$, with no further theory, no change
+   to the verifier and no change to the proof format. The harness needs
+   about 20 seconds to 2 minutes per exact kernel, unoptimised; whether
+   the hardware wallet can afford it for key-switch authorization was
+   not examined.
+2. **Reject Boolean fold challenges at all seven folds**, not only 0 at
+   the first. This costs $14 \cdot 2^{-128}$ completeness and removes
+   the malicious-verifier family of §10.1. It does not prove (CV).
+3. **Never run the protocol interactively**, or with challenges that any
+   party other than the prover's own hash can influence.
+4. **Do not describe the salted protocol as proved zero knowledge.**
+   State A4 as an assumption with the evidence of this section.
+5. If `PAD_WORDS` is raised, bind the pad count or a version byte into
+   the frame (§8.1 item 8), and extend the $q = 0$ certificates for the
+   three circuits that have only four.
+
+### 10.9 Reproducibility
+
+Sources and logs of this round are in
+[`../formal/experiments/models/cv/`](../formal/experiments/models/cv)
+(no binaries, no build directories, no copies of the crate beyond diffs;
+its README lists what was left out). The Lean file is
+[`../formal/HinokiZK/ClearView.lean`](../formal/HinokiZK/ClearView.lean).
+The consolidation re-ran `consolidate/check.py` (dominant matching terms,
+the three Schwartz–Zippel bounds, the constants of Theorem CV-rank, the
+position probabilities, all in exact rationals; the row counts and pad
+ranks of all eight circuits), counted the reviewer's 209 certificate
+lines in its logs, and ran `lake build` (6,707 jobs, standard axioms
+only for the three theorems of `ClearView.lean`). It did not re-run any
+rank battery, the forcing runs of §10.3, the lab runs or the positional
+certificates. A final audit by a reader who wrote none of it
+([clearview §14](../formal/notes/clearview.md)) re-derived the view, the
+claim chain, the simulator and the reduction against the source,
+recounted masks against messages for two gadgets of the earlier layers,
+recomputed the matching tails and the bound of Theorem CV-rank with its
+own code, ran 26 fresh $q = 0$ kernel tests on the real prover and 4
+fresh lab instances of the malicious-verifier leak (`final/`), and ran
+`lake build`. It did not re-read the six large files of the earlier
+layers or re-derive the inherited lemmas. Every run at 3,072 pads used a
+scratch build that differs
+from the repository in the constant `PAD_WORDS`.
+
 ## References
 
 - Eli Ben-Sasson, Alessandro Chiesa, and Nicholas Spooner. *Interactive
@@ -4159,8 +4604,10 @@ None of these has been applied or tested.
   condition (`row-condition.md`, `hall-*.md`), and the notes on (K0)
   (`k0.md`, `k0-*.md`), the notes on the level-1 tree (`level1.md`,
   `l1-*.md`), the notes on the two-tier target (`target100.md`,
-  `t100-*.md`), the notes on the hybrid (`hybrid.md`, `hyb-*.md`), and the
-  notes on the pinned circuits at 3,072 pads (`real3072.md`, `r3k-*.md`):
+  `t100-*.md`), the notes on the hybrid (`hybrid.md`, `hyb-*.md`), the
+  notes on the pinned circuits at 3,072 pads (`real3072.md`, `r3k-*.md`),
+  and the notes on clear-view zero knowledge of the salted protocol
+  (`clearview.md`, `cv-*.md`):
   [`../formal/notes/`](../formal/notes).
 
 [bcs]: https://eprint.iacr.org/2016/116

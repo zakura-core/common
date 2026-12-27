@@ -1,0 +1,3 @@
+N=2^13 key-switch authorization 4-7~12-11: rows n = 1344, degree bound D = 216750 = 2^17.726, D/(2^128-1) = 2^-110.274
+N=2^16 Recovery 6-8~14-10: rows n = 1438, degree bound D = 1828146 = 2^20.802, D/(2^128-1) = 2^-107.198
+N=2^17 Recovery 6-8~14-10: rows n = 1954, degree bound D = 3678532 = 2^21.811, D/(2^128-1) = 2^-106.189

@@ -1,0 +1,67 @@
+   Compiling zakura-hinoki v0.3.0 (/tmp/claude-0/s/819529963963/scratchpad/cv/layers/ws/crates/hinoki)
+warning: variable does not need to be mutable
+   --> crates/hinoki/src/pcs/bitz/mod.rs:174:17
+    |
+174 |             let mut set_bits = |witness: &mut Packed, start: usize, nbits: usize, value: u128| {
+    |                 ----^^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: type `F128` is more private than the item `set_bin_base`
+   --> crates/hinoki/src/cv.rs:113:1
+    |
+113 | pub fn set_bin_base(ptr: *const F128) {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `set_bin_base` is reachable at visibility `pub`
+    |
+note: but type `F128` is only usable at visibility `pub(crate)`
+   --> crates/hinoki/src/binary_field.rs:8:1
+    |
+  8 | pub(super) struct F128(u128);
+    | ^^^^^^^^^^^^^^^^^^^^^^
+    = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `Fq2` is more private than the item `emit_fq2`
+   --> crates/hinoki/src/cv.rs:184:1
+    |
+184 | pub fn emit_fq2(slot: usize, pad: Fq2, computed: Fq2) -> Fq2 {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `emit_fq2` is reachable at visibility `pub`
+    |
+note: but type `Fq2` is only usable at visibility `pub(crate)`
+   --> crates/hinoki/src/fp64_field.rs:85:1
+    |
+ 85 | pub(crate) struct Fq2([Fq; 2]);
+    | ^^^^^^^^^^^^^^^^^^^^^
+
+warning: type `F128` is more private than the item `emit_f`
+   --> crates/hinoki/src/cv.rs:250:1
+    |
+250 | pub fn emit_f(pad: &F128, coef: F128, computed: F128, tag: &'static str) -> F128 {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `emit_f` is reachable at visibility `pub`
+    |
+note: but type `F128` is only usable at visibility `pub(crate)`
+   --> crates/hinoki/src/binary_field.rs:8:1
+    |
+  8 | pub(super) struct F128(u128);
+    | ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type `F128` is more private than the item `emit_trace`
+   --> crates/hinoki/src/cv.rs:316:1
+    |
+316 | pub fn emit_trace(seed: &F128, computed: F128) -> F128 {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `emit_trace` is reachable at visibility `pub`
+    |
+note: but type `F128` is only usable at visibility `pub(crate)`
+   --> crates/hinoki/src/binary_field.rs:8:1
+    |
+  8 | pub(super) struct F128(u128);
+    | ^^^^^^^^^^^^^^^^^^^^^^
+
+   Compiling zakura-halo2-gadgets v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/cv/layers/ws/crates/halo2_gadgets)
+   Compiling zakura-orchard-legacy v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/cv/layers/ws/crates/orchard-legacy)
+warning: `zakura-hinoki` (lib) generated 5 warnings (run `cargo fix --lib -p zakura-hinoki` to apply 1 suggestion)
+   Compiling zakura-orchard v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/cv/layers/ws/crates/orchard)
+    Finished `release` profile [optimized] target(s) in 13m 01s
+  Executable unittests src/lib.rs (/tmp/claude-0/s/819529963963/scratchpad/cv/layers/tgt/release/deps/orchard-7e1e4131d2987541)
+EXIT 0

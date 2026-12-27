@@ -1,0 +1,8 @@
+policy: mode=x6-run packed_log=16 words=65536 data_words=30916 pads=3072 final_lanes=128 final_words=512 start=34620 first_block=34560 zero_words=31488 mixed_blocks=242 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 | level1: lanes=8 rows=131072 queries=28 | view_count=1410 (Policy::new guard: view_count <= PAD_WORDS = 3072; data blocks per lane 242 <= hidden pads per lane 3048)
+STAT N=2^16 data=30916 pads=3072 q=random seed=7101 trial=0 variant=honest proof=49008 view_count=1410 n=1438 a=1158 k=280 rankKV_full=247 s=1 sq=1 LEAK=0 prop=true vals=Some(true) claim_rows=34 t=32.9s
+trial 0 done t=32.9s
+
+real	0m32.902s
+user	0m26.749s
+sys	0m0.536s

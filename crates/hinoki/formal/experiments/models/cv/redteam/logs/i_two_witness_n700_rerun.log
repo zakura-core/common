@@ -1,0 +1,71 @@
+warning: unused import: `IntoParallelIterator`
+  --> crates/halo2_proofs/src/multicore.rs:16:12
+   |
+16 |     iter::{IntoParallelIterator, ParallelIterator},
+   |            ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: trait `TryFoldAndReduce` is never used
+  --> crates/halo2_proofs/src/multicore.rs:59:11
+   |
+59 | pub trait TryFoldAndReduce<T, E> {
+   |           ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `keys` is never read
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:130:5
+    |
+129 | pub(crate) struct KnownTerms<C: CurveAffine> {
+    |                   ---------- field in this struct
+130 |     keys: Vec<(CanonicalFieldKey<C::Base>, usize)>,
+    |     ^^^^
+    |
+    = note: `KnownTerms` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: associated items `new` and `find` are never used
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:135:19
+    |
+134 | impl<C: CurveAffine> KnownTerms<C> {
+    | ---------------------------------- associated items in this implementation
+135 |     pub(crate) fn new(points: impl IntoIterator<Item = C>) -> Self {
+    |                   ^^^
+...
+154 |     fn find(&self, x: &CanonicalFieldKey<C::Base>) -> Option<usize> {
+    |        ^^^^
+
+warning: methods `add_msm_batch` and `extract_known` are never used
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:250:19
+    |
+199 | impl<'a, C: CurveAffine> MSM<'a, C> {
+    | ----------------------------------- methods in this implementation
+...
+250 |     pub(crate) fn add_msm_batch(&mut self, other: Self) {
+    |                   ^^^^^^^^^^^^^
+...
+299 |     pub(crate) fn extract_known(&mut self, known: &std::sync::Arc<KnownTerms<C>>) {
+    |                   ^^^^^^^^^^^^^
+
+warning: `zakura-halo2-proofs` (lib) generated 5 warnings (run `cargo fix --lib -p zakura-halo2-proofs` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 0.16s
+     Running unittests src/lib.rs (/tmp/claude-0/s/819529963963/scratchpad/r3k/run/tgt-wsfix/release/deps/hinoki-8807be21068e943c)
+
+running 1 test
+CVKEY packed_words=8192 opening_columns=(1, 16)
+test proof::tests::cv::cv_two_witness_statistics has been running for over 60 seconds
+CVLEN witness 0: min 49514 median 50634 max 51370 mean 50622.3
+CVLEN witness 1: min 49578 median 50634 max 51434 mean 50627.4
+CVBITS common prefix 49514 bytes = 396112 bits; constant in both and equal: 19922; constant and DIFFERENT: []
+CVBITS two-sample z histogram |z| in [k,k+1): [254879, 104455, 15946, 878, 32, 0, 0, 0] max |z| 4.60
+CVBITS bits with |z| > 4.5: [(183047, 385, 299, 4.598094652747321), (197550, 298, 383, -4.545115693207904)]
+CVSKEW non-constant bits with pooled frequency far from 1/2 (byte, bit, count0, count1): 9514 entries: [(97, 1, 268, 257), (97, 2, 181, 200), (97, 3, 92, 79), (97, 4, 10, 15), (97, 5, 0, 1), (333, 1, 262, 271), (333, 2, 193, 185), (333, 3, 90, 68), (333, 4, 12, 16), (341, 1, 278, 288), (341, 2, 175, 186), (341, 3, 84, 90), (341, 4, 20, 12), (581, 1, 279, 261), (581, 2, 188, 191), (581, 3, 84, 101), (581, 4, 11, 13), (581, 5, 1, 1), (621, 1, 256, 256), (621, 2, 193, 192), (621, 3, 98, 76), (621, 4, 14, 16), (661, 1, 268, 284), (661, 2, 186, 190), (661, 3, 83, 82), (661, 4, 12, 11), (701, 1, 268, 249), (701, 2, 193, 191), (701, 3, 91, 80), (701, 4, 12, 13), (701, 5, 0, 1), (741, 1, 294, 279), (741, 2, 187, 173), (741, 3, 78, 82), (741, 4, 6, 8), (781, 1, 259, 267), (781, 2, 196, 198), (781, 3, 76, 78), (781, 4, 15, 7), (781, 5, 1, 1), (821, 1, 280, 261), (821, 2, 175, 203), (821, 3, 78, 71), (821, 4, 10, 10), (821, 5, 1, 0), (861, 1, 272, 277), (861, 2, 198, 198), (861, 3, 85, 81), (861, 4, 11, 15), (901, 1, 262, 286), (901, 2, 178, 185), (901, 3, 73, 82), (901, 4, 13, 17), (941, 1, 245, 272), (941, 2, 199, 185), (941, 3, 82, 82), (941, 4, 19, 13), (941, 5, 2, 0), (981, 1, 265, 259), (981, 2, 183, 166), (981, 3, 89, 77), (981, 4, 14, 6), (981, 5, 0, 2), (1021, 1, 229, 254), (1021, 2, 183, 186), (1021, 3, 73, 97), (1021, 4, 16, 18), (1021, 5, 0, 2), (1061, 1, 275, 281), (1061, 2, 193, 197), (1061, 3, 88, 68), (1061, 4, 13, 16), (1101, 1, 265, 249), (1101, 2, 185, 206), (1101, 3, 92, 84), (1101, 4, 6, 9), (1141, 1, 252, 277), (1141, 2, 189, 171), (1141, 3, 73, 90), (1141, 4, 11, 8)]
+CVCONST byte ranges holding bits constant in both groups: [(97, 107), (139, 139), (171, 171), (203, 203), (235, 235), (267, 267), (299, 299), (331, 331), (333, 339), (341, 347), (353, 355), (361, 363), (369, 371), (377, 379), (385, 387), (393, 395), (401, 403), (409, 411), (417, 419), (425, 427), (433, 435), (441, 443), (449, 451), (457, 459), (465, 467), (473, 475), (481, 483), (489, 491), (497, 499), (505, 507), (513, 515), (521, 523), (529, 531), (537, 539), (545, 547), (581, 587), (621, 627), (661, 667), (701, 707), (741, 747), (781, 787), (821, 827), (861, 867), (901, 907), (941, 947), (981, 987), (1021, 1027), (1061, 1067), (1101, 1107), (1141, 1147), (1181, 1187), (1221, 1227), (1261, 1267), (1301, 1307), (1341, 1351), (1391, 1397), (1430, 1437), (1470, 1477), (1510, 1517), (1550, 1557), (1590, 1597), (1630, 1637), (1670, 1677), (1710, 1717), (1750, 1757), (1790, 1797), (1830, 1837), (1870, 1877), (1910, 1917), (1950, 1957), (1990, 1997), (2030, 2037), (2070, 2077), (2110, 2117), (2150, 2157), (2190, 2197), (2230, 2237), (2270, 2277), (2310, 2317), (2350, 2357), (2390, 2397), (2430, 2437), (2470, 2477), (2510, 2517), (2550, 2557), (2590, 2597), (2630, 2637), (2670, 2677), (2710, 2717), (2750, 2757), (2790, 2797), (2830, 2837), (2870, 2877), (2910, 2917), (2950, 2957), (2990, 2997), (3030, 3037), (3070, 3077), (3110, 3117), (3150, 3157), (3190, 3197), (3230, 3237), (3270, 3277), (3310, 3317), (3350, 3357), (3390, 3397), (3430, 3437), (3470, 3477), (3510, 3517), (3550, 3557), (3590, 3597), (3630, 3637), (3670, 3677), (3710, 3717), (3750, 3757), (3790, 3797), (3830, 3837), (3870, 3877), (3910, 3917), (3950, 3957)]
+CVLAYOUT header 0..104; pallas stream len 240 at 108..348
+CVLAYOUT bits proof 348..1348
+CVLAYOUT reduction stream len 10934 at 1352..12286
+CVLAYOUT opening stream len 37768 at 12290..50058 (total 50058)
+test proof::tests::cv::cv_two_witness_statistics ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 214 filtered out; finished in 1753.14s
+

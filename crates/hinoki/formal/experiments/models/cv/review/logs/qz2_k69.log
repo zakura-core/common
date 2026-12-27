@@ -1,0 +1,75 @@
+policy: mode=x6-run packed_log=17 words=131072 data_words=69332 pads=3072 final_lanes=128 final_words=1024 start=61740 first_block=61696 zero_words=58624 mixed_blocks=542 frame=[d1, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=524288 queries=38 | level1: lanes=8 rows=262144 queries=28 | view_count=1926 (Policy::new guard: view_count <= PAD_WORDS = 3072; data blocks per lane 542 <= hidden pads per lane 3048)
+STRUCT trial=0 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=0 variant=honest proof=59984 view_count=1926 n=1954 a=1462 k=492 rankKV_full=458 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=46.2s
+trial 0 done t=46.3s
+STRUCT trial=1 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=1 variant=honest proof=59728 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=30.6s
+trial 1 done t=30.7s
+STRUCT trial=2 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=2 variant=honest proof=59056 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=36.4s
+trial 2 done t=36.4s
+STRUCT trial=3 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=3 variant=honest proof=60304 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=32.1s
+trial 3 done t=32.1s
+STRUCT trial=4 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=4 variant=honest proof=59824 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=31.8s
+trial 4 done t=31.8s
+STRUCT trial=5 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=5 variant=honest proof=59728 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=31.9s
+trial 5 done t=31.9s
+STRUCT trial=6 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=6 variant=honest proof=60048 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=28.7s
+trial 6 done t=28.7s
+STRUCT trial=7 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=7 variant=honest proof=59312 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=46.6s
+trial 7 done t=46.6s
+STRUCT trial=8 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=8 variant=honest proof=59696 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=43.6s
+trial 8 done t=43.7s
+STRUCT trial=9 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=9 variant=honest proof=60080 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=32.8s
+trial 9 done t=32.8s
+STRUCT trial=10 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=10 variant=honest proof=60176 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=32.5s
+trial 10 done t=32.6s
+STRUCT trial=11 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=11 variant=honest proof=59632 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=33.0s
+trial 11 done t=33.1s
+STRUCT trial=12 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=12 variant=honest proof=59920 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=31.7s
+trial 12 done t=31.7s
+STRUCT trial=13 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=13 variant=honest proof=59440 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=33.5s
+trial 13 done t=33.5s
+STRUCT trial=14 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=14 variant=honest proof=59696 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=33.4s
+trial 14 done t=33.5s
+STRUCT trial=15 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=15 variant=honest proof=59984 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=31.9s
+trial 15 done t=31.9s
+STRUCT trial=16 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=16 variant=honest proof=60048 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=32.5s
+trial 16 done t=32.5s
+STRUCT trial=17 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=17 variant=honest proof=60080 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=30.4s
+trial 17 done t=30.4s
+STRUCT trial=18 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=18 variant=honest proof=59344 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=31.3s
+trial 18 done t=31.3s
+STRUCT trial=19 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=19 variant=honest proof=60016 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=32.9s
+trial 19 done t=32.9s
+STRUCT trial=20 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=20 variant=honest proof=59856 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=30.4s
+trial 20 done t=30.5s
+STRUCT trial=21 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=21 variant=honest proof=59856 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=31.1s
+trial 21 done t=31.1s
+STRUCT trial=22 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=22 variant=honest proof=59984 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=29.2s
+trial 22 done t=29.2s
+STRUCT trial=23 variant=honest: structural identities lane=28 deep=5 zero_block=458 (total 491): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 491; k=492 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=69332 pads=3072 q=zero seed=78401 trial=23 variant=honest proof=59376 view_count=1926 n=1954 a=1462 k=492 rankKV_full=-1 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=25.5s
+trial 23 done t=25.5s
+EXIT 0

@@ -1,0 +1,12 @@
+1 log2 p_t -15.5742 dominant (0, 1, 0) -15.6054 exact dominant -15.6054 const 184642 -110.506 log2 bound -15.574
+2 log2 p_t -32.1904 dominant (0, 2, 0) -32.2116 exact dominant -32.2116 const 185085 -110.502 log2 bound -32.190
+3 log2 p_t -49.3873 dominant (0, 3, 0) -49.4035 exact dominant -49.4035 const 185528 -110.499 log2 bound -49.387
+4 log2 p_t -66.9980 dominant (0, 4, 0) -67.0111 exact dominant -67.0111 const 185971 -110.495 log2 bound -66.998
+5 log2 p_t -84.9303 dominant (0, 5, 0) -84.9415 exact dominant -84.9415 const 186414 -110.492 log2 bound -84.930
+6 log2 p_t -103.1259 dominant (0, 6, 0) -103.1356 exact dominant -103.1356 const 186857 -110.488 log2 bound -103.117
+7 log2 p_t -121.5442 dominant (0, 7, 0) -121.5528 exact dominant -121.5528 const 187300 -110.485 log2 bound -110.484
+8 log2 p_t -140.1557 dominant (0, 8, 0) -140.1635 exact dominant -140.1635 const 187743 -110.482 log2 bound -110.482
+216676 -110.27
+1828066 -107.20
+3678448 -106.19
+7 bool folds log2 -890.0

@@ -1,0 +1,6 @@
+GF(2) dims R=3 D=4 M=6 Y=4: 3000 instances, CV holds 686, fails 2314; all four forms agree on every instance; on every failing instance some D has SD(real, sim) = 1
+GF(2) dims R=2 D=4 M=5 Y=3: 3000 instances, CV holds 731, fails 2269; all four forms agree on every instance; on every failing instance some D has SD(real, sim) = 1
+GF(2) dims R=4 D=3 M=6 Y=5: 2000 instances, CV holds 713, fails 1287; all four forms agree on every instance; on every failing instance some D has SD(real, sim) = 1
+GF(4) dims R=2 D=3 M=4 Y=3: 1500 instances, CV holds 372, fails 1128; all four forms agree on every instance; on every failing instance some D has SD(real, sim) = 1
+GF(4) dims R=3 D=2 M=4 Y=3: 1500 instances, CV holds 1102, fails 398; all four forms agree on every instance; on every failing instance some D has SD(real, sim) = 1
+OK
