@@ -340,6 +340,20 @@ mod tests {
         check::<5>("ironwood_payment_5", 1 << 17);
     }
 
+    /// The signature check is built on a thread of its own, and the worker
+    /// that builds the rest waits for it. With one worker that is every
+    /// worker, so the thread must not need one. It gives the pinned key.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn a_key_is_built_in_a_pool_of_one_worker() {
+        let pool = maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("a pool of one worker");
+        let key = pool.install(|| BonsaiJoinSplitKey::<2>::compile().unwrap().key);
+        assert_eq!(key.key_digest(), pinned_digest(2));
+    }
+
     fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {
         static KEY: OnceLock<BonsaiJoinSplitKey<2>> = OnceLock::new();
         KEY.get_or_init(|| BonsaiJoinSplitKey::new().unwrap())
