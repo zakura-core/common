@@ -240,6 +240,7 @@ impl BinaryCircuitBuilder {
     /// Describe the `block` that was just built from `start`. `None` if it is
     /// not a single block with a gate, or if it reads a wire that is not one
     /// of its inputs.
+    #[allow(clippy::too_many_arguments)]
     fn template(
         &self,
         block: usize,
