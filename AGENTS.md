@@ -1,11 +1,5 @@
-# Agent Instructions
+# Frozen consensus vectors (Zakura and Common)
 
-## Frozen transaction vectors
-
-This rule applies to both Zakura and Common.
-
-Before changing, removing or regenerating a frozen transaction, spent coin, proof, signature, digest, balance or expected verdict, show the user a prominent **WARNING: Frozen consensus vector change** in chat and repeat it in the PR description.
-
-Name each affected case and network upgrade, show the old and proposed results (use lengths and hashes for binary data), and explain the compatibility impact for existing transactions and wallets. Identify the independent implementation, released version or specification used to verify the new result. State explicitly when that evidence is missing.
-
-Never refresh expected values just to make a failing test pass. Investigate the first difference, preserve the old case for historical replay, and check the corresponding vectors in both Zakura and Common. When adding cases, report whether any existing expectation changed.
+- Before editing, deleting or regenerating any frozen input or expected result, post **WARNING: Frozen consensus vector change** in chat and repeat it in the PR description.
+- For each case and upgrade, compare old and proposed values (binary lengths and hashes), explain transaction and wallet compatibility, and cite independent verification or state it’s missing.
+- Never update expectations just to pass tests. Investigate the first mismatch, preserve originals for replay and cross-check both repos. For new cases, report whether existing expectations changed.
