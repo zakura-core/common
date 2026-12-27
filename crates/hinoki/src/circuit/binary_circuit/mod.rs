@@ -1256,6 +1256,31 @@ impl core::hash::Hasher for FormHasher {
 
 pub(crate) type FormBuild = core::hash::BuildHasherDefault<FormHasher>;
 
+/// A short form that the builder stored, with the offsets themselves, so
+/// that finding it again reads nothing else.
+#[cfg(feature = "std")]
+#[derive(Clone, Copy, Debug)]
+struct RecentForm {
+    fingerprint: u64,
+    span: Option<Span>,
+    count: u8,
+    offsets: [PackedWireOffset; RecentForm::WIRES],
+}
+
+#[cfg(feature = "std")]
+impl RecentForm {
+    // Most forms have this many wires or fewer.
+    const WIRES: usize = 4;
+    // A power of two. The table is 32 KiB.
+    const ENTRIES: usize = 1 << 10;
+    const NONE: Self = Self {
+        fingerprint: 0,
+        span: None,
+        count: 0,
+        offsets: [PackedWireOffset(0); Self::WIRES],
+    };
+}
+
 /// Constructs a binary circuit while checking every wire's origin and range.
 #[cfg(feature = "std")]
 #[derive(Debug, Default)]
@@ -1263,6 +1288,11 @@ pub struct BinaryCircuitBuilder {
     circuit: BinaryCircuit,
     owner: Owner,
     shared_forms: HashMap<u64, Span, FormBuild>,
+    // The forms stored last, by the low bits of their fingerprints. Nearly
+    // every form is one of these, and this table is small enough to stay in
+    // the nearest cache while `shared_forms` and the wires it points to are
+    // megabytes. Empty until the first form.
+    recent_forms: Vec<RecentForm>,
     // The blocks before the last boundary. The circuit's tables hold only
     // what came after it, and index their own entries. Wires keep the
     // positions they have in the whole circuit.
@@ -1423,6 +1453,25 @@ impl BinaryCircuitBuilder {
         let packed = &packed[..count];
         // A fingerprint finds a candidate, and the offsets decide.
         let fingerprint = hasher.finish();
+        // A form stored a moment ago is the usual case.
+        let recent = (count <= RecentForm::WIRES)
+            .then_some(fingerprint as usize & (RecentForm::ENTRIES - 1));
+        if let Some(at) = recent {
+            if self.recent_forms.is_empty() {
+                self.recent_forms = vec![RecentForm::NONE; RecentForm::ENTRIES];
+            }
+            let form = &self.recent_forms[at];
+            if let Some(span) = form.span
+                && form.fingerprint == fingerprint
+                && usize::from(form.count) == count
+                && form.offsets[..count] == *packed
+            {
+                return Ok(Some(Affine {
+                    span: span.with_constant(expression.constant),
+                    bases,
+                }));
+            }
+        }
         let existing = self.shared_forms.get(&fingerprint).copied().filter(|span| {
             self.circuit.wire_offsets[span.range(&self.circuit.wide_spans)] == *packed
         });
@@ -1436,6 +1485,16 @@ impl BinaryCircuitBuilder {
                 span
             }
         };
+        if let Some(at) = recent {
+            let mut offsets = [PackedWireOffset(0); RecentForm::WIRES];
+            offsets[..count].copy_from_slice(packed);
+            self.recent_forms[at] = RecentForm {
+                fingerprint,
+                span: Some(span),
+                count: count as u8,
+                offsets,
+            };
+        }
         Ok(Some(Affine {
             span: span.with_constant(expression.constant),
             bases,

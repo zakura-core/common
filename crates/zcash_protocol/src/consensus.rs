@@ -650,10 +650,8 @@ pub enum NetworkUpgrade {
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     /// [ZIP 280]: https://zips.z.cash/zip-0280
     Nu8,
-    /// The NU9 prototype adds shared PQ authorization and the Ironwood opaque payload
-    /// bundle variant to NU8's rules.
-    ///
-    /// It has no Testnet or Mainnet activation height; only local networks activate it.
+    /// NU9 adds shared authorization for PQ transparent inputs.
+    /// Only local networks can schedule it.
     Nu9,
 }
 
@@ -810,9 +808,7 @@ const NU7_BRANCH_ID: u32 = 0x7719_0ad9;
 /// The consensus branch ID of NU8.
 const NU8_BRANCH_ID: u32 = 0x42e1_3092;
 
-/// The consensus branch ID of NU9.
-///
-/// This is a prototype placeholder, pending the assignment of NU9's branch ID.
+/// Local NU9 branch ID pending assignment.
 const NU9_BRANCH_ID: u32 = 0x3d9f_4c21;
 
 impl TryFrom<u32> for BranchId {
@@ -1190,10 +1186,8 @@ mod tests {
         }
     }
 
-    /// NU9 is a prototype: its branch ID is a placeholder, the public networks never
-    /// activate it, and it keeps NU8's Orchard protocol revision.
     #[test]
-    fn nu9_is_a_local_only_prototype() {
+    fn nu9_is_local_only_and_keeps_the_nu8_orchard_revision() {
         assert_eq!(BranchId::try_from(0x3d9f_4c21), Ok(BranchId::Nu9));
         assert_eq!(u32::from(BranchId::Nu9), 0x3d9f_4c21);
         assert_eq!(BranchId::Nu9.network_upgrade(), Some(NetworkUpgrade::Nu9));

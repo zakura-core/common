@@ -63,7 +63,7 @@ pub(super) fn effects_digest(effect: &BundleData) -> Option<Result<[u8; 32], Inv
             sapling_serialization::V7Effects::read(r).map(|effects| effects.effects_digest())
         }),
         BundleId::ORCHARD => orchard_effects(effect).map(|e| e.effects_digest(ValuePool::Orchard)),
-        BundleId::IRONWOOD | BundleId::IRONWOOD_OPAQUE_PAYLOADS => {
+        BundleId::IRONWOOD => {
             orchard_effects(effect).map(|e| e.effects_digest(ValuePool::Ironwood))
         }
         _ => return None,
@@ -99,9 +99,7 @@ pub(super) fn auth_digest(
                 .map(|auth| auth.auth_digest())
         }),
         BundleId::ORCHARD => orchard_auth_digest(effect, auth, ValuePool::Orchard),
-        BundleId::IRONWOOD | BundleId::IRONWOOD_OPAQUE_PAYLOADS => {
-            orchard_auth_digest(effect, auth, ValuePool::Ironwood)
-        }
+        BundleId::IRONWOOD => orchard_auth_digest(effect, auth, ValuePool::Ironwood),
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
@@ -113,7 +111,7 @@ fn orchard_effects(
     effect: &BundleData,
 ) -> Result<orchard_serialization::V7Effects, InvalidPayload> {
     decode(effect, MapKind::EffectBundles, |r| {
-        orchard_serialization::V7Effects::read_for(effect.bundle, r)
+        orchard_serialization::V7Effects::read(r)
     })
 }
 
@@ -150,7 +148,7 @@ mod tests {
     #[test]
     fn decoders_match_the_registry() {
         for bundle_type in 0..=255 {
-            for variant in 0..3 {
+            for variant in 0..=3 {
                 let bundle =
                     BundleId::new(BundleType::new(bundle_type), BundleVariant::new(variant));
                 let empty = BundleData {
