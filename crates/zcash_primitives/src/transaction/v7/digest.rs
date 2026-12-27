@@ -143,8 +143,10 @@ impl Envelope {
     /// effecting encoding. A wallet that does not understand such a bundle obtains its
     /// digest from elsewhere, as described in ZIP 248's "Implications for Wallets".
     ///
-    /// Each registered payload is decoded with the field decoders of the typed layer, so
-    /// beyond being consumed exactly it must pass the checks those decoders make:
+    /// For variant 1 recovery effects, this checks only the payload length and, for
+    /// JoinSplits, the pair count. It hashes the bytes without decoding individual fields.
+    ///
+    /// Variant 0 payloads must be consumed exactly and pass the typed field checks:
     ///
     /// - a transparent, Sapling, Orchard or Ironwood bundle is not empty;
     /// - the legacy and the PQ input lists each have at most
@@ -153,7 +155,6 @@ impl Envelope {
     ///   output names a defined format and scheme;
     /// - coinbase fields must have their exact encoding; their accounting, height and
     ///   miner signal validity are checked only when constructing a typed transaction;
-    /// - recovery effects have the exact withdrawal or JoinSplit length;
     /// - the Sapling `cmu` and `rk`, and the Orchard and Ironwood `nullifier`, `cmx`,
     ///   `cv` and `rk`, are canonical encodings of field elements or valid points.
     ///
@@ -189,13 +190,15 @@ impl Envelope {
     /// As [`Envelope::txid`] does for effecting data, this computes the
     /// `bundle_auth_digest` of each entry of `mAuthBundles` whose pair the registry gives
     /// an authorizing encoding, and `opaque_auth_digest` supplies the digest of every
-    /// other entry. It decodes such an entry together with its effecting entry, which
-    /// gives the number of signatures and proofs, so both payloads must decode, the
-    /// effecting one with the checks [`Envelope::txid`] lists. The authorizing payload
-    /// must also have a canonical Sapling or Orchard anchor, and a `sighashInfo` of at
-    /// least one byte for each signature. Each `sighashInfo` is hashed as its field
-    /// encoding, whatever sighash variant it selects. Recovery proofs must be nonempty.
-    /// Ordinary Orchard and Ironwood proofs are hashed at any length.
+    /// other entry. For each registered authorization, the corresponding effect must
+    /// pass the checks listed in [`Envelope::txid`].
+    ///
+    /// For variant 0, the effect determines the number of signatures and proofs.
+    /// Sapling and Orchard anchors must be canonical. Each signature needs at least
+    /// one byte of `sighashInfo`, hashed as encoded regardless of the sighash variant.
+    /// Orchard and Ironwood proofs are hashed at any length.
+    ///
+    /// For variant 1, each supplied recovery proof must be nonempty and is hashed as is.
     ///
     /// Effects without an authorization entry are skipped. To check that all required
     /// proofs are present, use [`Transaction::parse`](super::ironwood_joinsplit::Transaction::parse)

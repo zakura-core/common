@@ -111,7 +111,7 @@ fn recovery_delta_without_an_effect_is_not_an_ordinary_transaction() {
         let envelope = Envelope::new(header, alloc::vec![delta], Vec::new(), Vec::new()).unwrap();
         let mut bytes = Vec::new();
         envelope.write(&mut bytes).unwrap();
-        assert!(Transaction::read(&bytes[..], BranchId::Nu9).is_err());
+        assert_requires_opt_in(&bytes, BranchId::Nu9);
     }
 }
 
@@ -335,6 +335,32 @@ fn withdrawals_reject_variant_three_on_either_side() {
     }
 }
 
+fn assert_requires_opt_in(bytes: &[u8], branch: BranchId) {
+    let error = Transaction::read(bytes, branch).unwrap_err();
+    assert_eq!(
+        alloc::format!("{error}"),
+        "recovery requires explicit opt-in"
+    );
+}
+
+#[test]
+fn ordinary_readers_reject_zero_fee_joinsplits() {
+    // With no deltas, the effect is the first recovery entry the reader sees.
+    // The fixture proof is only for framing after the fee changes.
+    for fixture in SIGNED.iter().filter(|f| f.source.is_none()) {
+        let (mut header, _, effects, auth) = Envelope::read(fixture.bytes).unwrap().into_parts();
+        for branch in [BranchId::Nu8, BranchId::Nu9] {
+            header.consensus_branch_id = branch.into();
+            let envelope =
+                Envelope::new(header, Vec::new(), effects.clone(), auth.clone()).unwrap();
+            let payment = Payment::parse(envelope).unwrap();
+            let mut bytes = Vec::new();
+            payment.envelope().write(&mut bytes).unwrap();
+            assert_requires_opt_in(&bytes, branch);
+        }
+    }
+}
+
 #[test]
 fn recovery_registration_does_not_enable_ordinary_decoding() {
     use super::super::BundleVariant;
@@ -354,11 +380,7 @@ fn recovery_registration_does_not_enable_ordinary_decoding() {
         for branch in [BranchId::Nu8, BranchId::Nu9] {
             let mut bytes = f.bytes.to_vec();
             bytes[8..12].copy_from_slice(&u32::from(branch).to_le_bytes());
-            let error = Transaction::read(&bytes[..], branch).unwrap_err();
-            assert_eq!(
-                alloc::format!("{error}"),
-                "recovery requires explicit opt-in"
-            );
+            assert_requires_opt_in(&bytes, branch);
         }
     }
 }
