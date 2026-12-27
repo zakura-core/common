@@ -5,7 +5,9 @@
 //! stored explicitly. The inputs to the final opening include the sumcheck
 //! mask and the trace masks under the original witness commitment.
 
-use crate::LazyLock;
+mod basis;
+
+use self::basis::BASIS;
 use alloc::{vec, vec::Vec};
 
 use super::super::{BitLinearMap, Exchange, F, PACKING_LOG, dot};
@@ -14,14 +16,15 @@ use crate::multicore::prelude::*;
 const LANES: usize = 1 << PACKING_LOG;
 pub(in crate::pcs) const MASK_WORDS: usize = LANES + 2;
 
-static BASIS: LazyLock<TraceBasis> = LazyLock::new(TraceBasis::new);
-
+// The binary checker reads the dual array first and the trace mask last.
+#[repr(C)]
 struct TraceBasis {
-    trace: u128,
     dual: [F; LANES],
+    trace: u128,
 }
 
 impl TraceBasis {
+    #[cfg(test)]
     fn new() -> Self {
         let mut trace = 0;
         for i in 0..LANES {
@@ -83,7 +86,7 @@ pub(super) fn reduce(
     claim: Claim<'_>,
     prover: Option<(&[F; LANES], &[F])>,
 ) -> Option<(Vec<F>, F)> {
-    let basis = &*BASIS;
+    let basis = &BASIS;
     let rho = F::from_bits(1 << basis.trace.trailing_zeros());
     let prover = prover.map(|(slices, masks)| {
         let (sumcheck, trace) = masks.split_at(claim.sumcheck_weights.len());
@@ -231,6 +234,13 @@ fn accumulate_shifted(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_basis_matches_constructor() {
+        let computed = TraceBasis::new();
+        assert_eq!(BASIS.trace, computed.trace);
+        assert_eq!(BASIS.dual, computed.dual);
+    }
 
     #[test]
     fn shifted_row_matches_direct_polynomial_products() {
