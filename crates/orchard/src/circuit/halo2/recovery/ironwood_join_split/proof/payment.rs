@@ -475,11 +475,8 @@ mod tests {
         let ahead = PrebuiltBlocks::recording();
         let key = BonsaiJoinSplitKey::<2>::compile_ahead(&ahead, &list).unwrap();
         assert_eq!(key.key.key_digest(), pinned_digest(2));
-        std::eprintln!(
-            "two notes: unused={} built={}",
-            ahead.unused(),
-            ahead.built().len()
-        );
+        assert_eq!(ahead.unused(), 0);
+        assert!(ahead.built().is_empty());
     }
 
     fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {
