@@ -61,11 +61,11 @@ pub const BONSAI_PUBLIC_SEED_BYTES: usize = NODE / u8::BITS as usize;
 /// Bits of a W375 node: an 18-byte public seed, root, chain value or path sibling.
 const NODE: usize = 8 * 18;
 /// FORS openings, each a secret and a path of this height.
-const FORS_TREES: usize = 18;
+pub(crate) const FORS_TREES: usize = 17;
 /// See [`FORS_TREES`].
-const FORS_HEIGHT: usize = 10;
+pub(crate) const FORS_HEIGHT: usize = 10;
 /// Hypertree layer heights, bottom first.
-const HEIGHTS: [usize; 2] = [9, 11];
+pub(crate) const HEIGHTS: [usize; 2] = [9, 12];
 /// The height of the whole hypertree.
 const TOTAL_HEIGHT: usize = HEIGHTS[0] + HEIGHTS[1];
 /// One base-2 chain per bit of a node.

@@ -10,6 +10,12 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+### Changed
+
+- Ironwood hardware wallet payments now use Bonsai Lite with 17 FORS trees and
+  8,954-byte signatures. Regenerate Lite keys and signatures made with the
+  previous 18-tree layout.
+
 ## [8.0.0-alpha.8] - 2026-12-26
 
 ### Added
