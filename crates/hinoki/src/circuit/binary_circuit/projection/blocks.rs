@@ -293,13 +293,26 @@ impl Shape {
             let mut steps = steps;
             let mut scheduled = 0;
             let mut after_last_gate = steps.clone();
+            // The gates of a word come one after another, and each reads
+            // what the one before read, a bit further on. So a form is
+            // tried against the form in the same place of the gate before:
+            // the gate's own, either factor, or a derived wire by its order
+            // before the gate.
+            const DERIVED: usize = 8;
+            let mut derived_before = [const { None }; DERIVED];
+            let [mut linear_before, mut left_before, mut right_before] = [const { None }; 3];
+            let mut nth = 0;
             while let Some(step) = steps.next() {
                 match step {
                     Step::Derived {
                         factors: Some(_), ..
                     } => return None,
                     Step::Derived { form, .. } => {
-                        let form = self.store(&mut builder, places, form);
+                        let form = match derived_before.get_mut(nth) {
+                            Some(before) => self.store_after(&mut builder, places, before, form),
+                            None => self.store(&mut builder, places, form),
+                        };
+                        nth += 1;
                         builder.circuit.derived.push(form);
                     }
                     Step::Gate {
@@ -307,9 +320,15 @@ impl Shape {
                         form,
                         factors,
                     } => {
-                        let linear = self.store(&mut builder, places, form);
-                        let factors = factors
-                            .map(|forms| forms.map(|form| self.store(&mut builder, places, form)));
+                        nth = 0;
+                        let linear =
+                            self.store_after(&mut builder, places, &mut linear_before, form);
+                        let factors = factors.map(|[left, right]| {
+                            [
+                                self.store_after(&mut builder, places, &mut left_before, left),
+                                self.store_after(&mut builder, places, &mut right_before, right),
+                            ]
+                        });
                         let output = output - 1;
                         builder.push_gate(Gate { output, linear }, factors);
                         scheduled = builder.circuit.derived.len();
@@ -348,6 +367,83 @@ impl Shape {
         } else {
             self.slots + imports[register - first] as usize
         }
+    }
+
+    /// [`Self::store`] for a form that may be `before`, moved: the same
+    /// wires, with every witness bit as far from where `before` has it, and
+    /// every derived wire likewise. Then it is the stored form of `before`
+    /// at other bases, and nothing is looked up. `before` becomes the form.
+    fn store_after<'a, T: Copy + Into<u32>>(
+        &self,
+        builder: &mut BinaryCircuitBuilder,
+        places: (&[u32], usize),
+        before: &mut Option<(&'a [T], Affine)>,
+        form: &'a [T],
+    ) -> Affine {
+        let moved = (before.as_ref())
+            .and_then(|(earlier, stored)| self.moved(places, earlier, stored, form));
+        let stored = match moved {
+            Some(moved) => {
+                debug_assert!({
+                    let stored = self.store(builder, places, form);
+                    let wires = |form| builder.circuit.wires(form).collect::<Vec<_>>();
+                    stored.constant() == moved.constant() && wires(&stored) == wires(&moved)
+                });
+                moved
+            }
+            None => self.store(builder, places, form),
+        };
+        *before = Some((form, stored.clone()));
+        stored
+    }
+
+    /// The stored form of `form`, if it is `before` moved, whose stored
+    /// form is `stored`. See [`Self::store_after`].
+    fn moved<T: Copy + Into<u32>>(
+        &self,
+        places: (&[u32], usize),
+        before: &[T],
+        stored: &Affine,
+        form: &[T],
+    ) -> Option<Affine> {
+        // A longer form may be stored in another order than it is given.
+        const SHORT: usize = 32;
+        if form.len() != before.len() || form.len() > SHORT {
+            return None;
+        }
+        let derived = 1 + self.slots..1 + self.slots + self.derived;
+        // How far the witness bits moved, and the derived wires.
+        let mut by = [None; 2];
+        for (&now, &then) in form.iter().zip(before) {
+            let [now, then] = [now, then].map(|register| register.into() as usize);
+            if now == 0 || then == 0 {
+                // The constant.
+                if now != then {
+                    return None;
+                }
+                continue;
+            }
+            let (kind, moved) = match (derived.contains(&now), derived.contains(&then)) {
+                (true, true) => (1, now as i64 - then as i64),
+                (false, false) => {
+                    let [now, then] = [now, then].map(|register| self.bit(places, register));
+                    (0, now as i64 - then as i64)
+                }
+                _ => return None,
+            };
+            if *by[kind].get_or_insert(moved) != moved {
+                return None;
+            }
+        }
+        // The base of a kind that the form does not read stays as it is.
+        let base = |kind: usize| {
+            let moved: i64 = by[kind].unwrap_or(0);
+            u32::try_from(i64::from(stored.bases[kind]) + moved).ok()
+        };
+        Some(Affine {
+            span: stored.span,
+            bases: [base(0)?, base(1)?],
+        })
     }
 
     /// Store a form in the tables of the shape's own circuit.
