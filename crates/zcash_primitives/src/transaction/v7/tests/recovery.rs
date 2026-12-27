@@ -440,6 +440,192 @@ fn signed_recovery_proofs_verify_with_variant_one() {
     }
 }
 
+/// What the signed proofs have to keep refusing. A node tells one withdrawal from another by
+/// the bytes these proofs are checked against, so the proof has to fix every one of them.
+#[cfg(feature = "closed-pool-verification")]
+mod proof_binding {
+    use super::{
+        Envelope, Payment, SIGNED, Transfer,
+        closed::{self, Verifier},
+    };
+    use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
+    use orchard::{
+        ClosedPoolStatement,
+        circuit::{
+            OrchardRecoveryKey, SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey,
+        },
+        note::ExtractedNoteCommitment,
+    };
+
+    /// The Pallas base field modulus, little-endian like the nullifiers and roots.
+    const MODULUS: [u8; 32] = [
+        0x01, 0x00, 0x00, 0x00, 0xed, 0x30, 0x2d, 0x99, 0x1b, 0xf9, 0x4c, 0x09, 0xfc, 0x98, 0x46,
+        0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x40,
+    ];
+
+    /// `value` plus the modulus and `value` minus the modulus, as 256-bit integers. A result
+    /// that does not fit in 32 bytes is left out.
+    fn shifted_by_modulus(value: [u8; 32]) -> impl Iterator<Item = [u8; 32]> {
+        let shift = |sign: i16| {
+            let mut shifted = [0; 32];
+            let mut carry = 0;
+            for (digit, (value, modulus)) in shifted.iter_mut().zip(value.into_iter().zip(MODULUS))
+            {
+                let sum = i16::from(value) + sign * i16::from(modulus) + carry;
+                // `rem_euclid` leaves a value from 0 to 255, so the cast keeps it.
+                *digit = sum.rem_euclid(256) as u8;
+                carry = sum.div_euclid(256);
+            }
+            (carry == 0).then_some(shifted)
+        };
+        [shift(1), shift(-1)].into_iter().flatten()
+    }
+
+    /// Each signed transaction is accepted in exactly one way: as a payment under the key for
+    /// its number of pairs, or as a withdrawal under the key of its closed pool.
+    #[test]
+    fn signed_transactions_verify_only_as_what_they_are() {
+        const WAYS: [&str; 4] = [
+            "a two-pair payment",
+            "a five-pair payment",
+            "a Sapling withdrawal",
+            "an Orchard withdrawal",
+        ];
+        let two = SpendingKeyJoinSplitKey::<2>::new().unwrap();
+        let five = SpendingKeyJoinSplitKey::<5>::new().unwrap();
+        let sapling = SaplingRecoveryKey::compile().unwrap();
+        let orchard = OrchardRecoveryKey::compile().unwrap();
+        for fixture in SIGNED {
+            let own = match (fixture.source, fixture.pairs) {
+                (None, 2) => 0,
+                (None, 5) => 1,
+                (Some(closed::SAPLING), _) => 2,
+                (Some(closed::ORCHARD), _) => 3,
+                _ => panic!("unsupported recovery fixture"),
+            };
+            let read = || Envelope::read(fixture.bytes).unwrap();
+            let accepted = [
+                Payment::parse(read()).is_ok_and(|payment| payment.verify(&two)),
+                Payment::parse(read()).is_ok_and(|payment| payment.verify(&five)),
+                Transfer::parse(read())
+                    .is_ok_and(|transfer| transfer.verify(Verifier::Sapling(&sapling), &two)),
+                Transfer::parse(read())
+                    .is_ok_and(|transfer| transfer.verify(Verifier::Orchard(&orchard), &two)),
+            ];
+            for (way, accepted) in accepted.into_iter().enumerate() {
+                assert_eq!(
+                    accepted,
+                    way == own,
+                    "{} checked as {}",
+                    WAYS[own],
+                    WAYS[way]
+                );
+            }
+        }
+    }
+
+    /// A closed pool proof is checked against a root, two nullifiers, an amount and the
+    /// transaction digest. A change to any part of any of them has to make the signed proof
+    /// fail. So does a second byte string for the same field element, the value shifted by
+    /// the field modulus: a nullifier with two spellings could be spent once under each.
+    #[test]
+    fn closed_pool_proofs_bind_every_part_of_their_statement() {
+        // The constant is the modulus: the smallest value that is not a field element.
+        let mut largest = MODULUS;
+        largest[0] -= 1;
+        assert!(bool::from(
+            ExtractedNoteCommitment::from_bytes(&MODULUS).is_none()
+        ));
+        assert!(bool::from(
+            ExtractedNoteCommitment::from_bytes(&largest).is_some()
+        ));
+
+        const VALUES: [&str; 4] = [
+            "root",
+            "first nullifier",
+            "second nullifier",
+            "transaction digest",
+        ];
+        let sapling = SaplingRecoveryKey::compile().unwrap();
+        let orchard = OrchardRecoveryKey::compile().unwrap();
+        for fixture in SIGNED.iter().filter(|fixture| fixture.source.is_some()) {
+            let transfer = Transfer::parse(Envelope::read(fixture.bytes).unwrap()).unwrap();
+            let from_sapling = transfer.pool() == closed::SAPLING;
+            let pool = if from_sapling { "Sapling" } else { "Orchard" };
+            let proof = transfer.envelope().auth_bundles()[0].data.as_slice();
+            let verifies = |(statement, digest): (ClosedPoolStatement, [u8; 32])| {
+                if from_sapling {
+                    sapling.verify(statement, digest, proof)
+                } else {
+                    orchard.verify(statement, digest, proof)
+                }
+            };
+            let signed = transfer.source();
+            let digest = ironwood_joinsplit_digest(transfer.txid());
+            assert!(verifies((signed, digest)), "{pool}: the signed statement");
+
+            // The signed statement and digest with one of the four values replaced.
+            let with = |index: usize, value: [u8; 32]| {
+                let mut changed = (signed, digest);
+                match index {
+                    0 => changed.0.root = value,
+                    1 | 2 => changed.0.nullifiers[index - 1] = value,
+                    _ => changed.1 = value,
+                }
+                changed
+            };
+            let values = [
+                signed.root,
+                signed.nullifiers[0],
+                signed.nullifiers[1],
+                digest,
+            ];
+            for (index, (name, value)) in VALUES.into_iter().zip(values).enumerate() {
+                // The first and last byte of each part a verifier splits a value into: limbs
+                // of 12, 12 and 8 bytes for a root or a Sapling nullifier, and two words of 16
+                // bytes for the digest.
+                for byte in [0, 11, 12, 15, 16, 23, 24, 31] {
+                    for bit in [0, 7] {
+                        let mut changed = value;
+                        changed[byte] ^= 1 << bit;
+                        assert!(
+                            !verifies(with(index, changed)),
+                            "{pool}: bit {bit} of byte {byte} of the {name}"
+                        );
+                    }
+                }
+                for shifted in shifted_by_modulus(value) {
+                    assert!(
+                        !verifies(with(index, shifted)),
+                        "{pool}: the {name} shifted by the field modulus"
+                    );
+                }
+            }
+
+            let mut swapped = signed;
+            swapped.nullifiers.swap(0, 1);
+            assert!(
+                !verifies((swapped, digest)),
+                "{pool}: order of the nullifiers"
+            );
+            for balance in [
+                signed.balance + 1,
+                signed.balance - 1,
+                -signed.balance,
+                0,
+                i64::MAX,
+                i64::MIN,
+            ] {
+                assert!(
+                    !verifies((ClosedPoolStatement { balance, ..signed }, digest)),
+                    "{pool}: an amount of {balance}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn recovery_uses_variant_one_in_every_map() {
     use super::super::BundleVariant;
