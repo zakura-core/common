@@ -179,6 +179,8 @@ type Substitution = (usize, Cell, usize, Box<[Cell]>);
 /// cells is asked about, so it is found once for a shape.
 struct Asked {
     rewrites: Rewrites,
+    /// What the passes below read from a shape, by the shape.
+    read: Memo<usize, Read>,
     /// [`Expr::substituted_outcome`], by the shape, the number of the cell
     /// and the outcome that takes its place.
     outcomes: Memo<(usize, Cell, OutcomeKey), Outcome>,
@@ -189,6 +191,14 @@ struct Asked {
     substituted: Memo<Substitution, Rewritten>,
 }
 
+/// What inlining reads from the expression of a shape.
+struct Read {
+    /// What [`Expr::linear_candidates`] finds in it.
+    linear: Vec<(Cell, Fp)>,
+    /// Which cells it reads inside a product.
+    in_product: Vec<bool>,
+}
+
 /// The number of `cell` among `cells`.
 fn number_of(cells: &[Cell], cell: Cell) -> Option<Cell> {
     let number = cells.iter().position(|&other| other == cell);
@@ -196,6 +206,58 @@ fn number_of(cells: &[Cell], cell: Cell) -> Option<Cell> {
 }
 
 impl Asked {
+    /// What inlining reads from `shape`. Only the shapes of the gates that
+    /// read a cell that can be inlined are asked, and those are few.
+    fn read(&mut self, shape: &Arc<Shape>) -> &Read {
+        let Self { rewrites, read, .. } = self;
+        read.entry(address(shape)).or_insert_with(|| {
+            rewrites.hold(shape);
+            let mut linear = Vec::new();
+            shape.expr.linear_candidates(Fp::ONE, &mut linear);
+            let mut in_product = vec![false; shape.uses.len()];
+            shape.expr.mark_products(false, &mut in_product);
+            Read { linear, in_product }
+        })
+    }
+
+    /// [`Expr::used_in_product`] of the gate.
+    fn used_in_product(&mut self, gate: &Gate, cell: Cell) -> bool {
+        match gate {
+            Gate::Owned(expr) => expr.used_in_product(cell),
+            Gate::Shaped(shape, cells) => number_of(cells, cell)
+                .is_some_and(|number| self.read(shape).in_product[number as usize]),
+        }
+    }
+
+    /// The cells that [`Expr::linear_candidates`] finds in the gate and
+    /// that are `tracked`, with their weights, in the order of the
+    /// expression, each with whether the gate reads the cell once.
+    fn linear_candidates(
+        &mut self,
+        gate: &Gate,
+        tracked: impl Fn(Cell) -> bool,
+    ) -> Vec<(Cell, Fp, bool)> {
+        let mut candidates = Vec::new();
+        match gate {
+            Gate::Owned(expr) => {
+                expr.linear_candidates(Fp::ONE, &mut candidates);
+                candidates.retain(|&(cell, _)| tracked(cell));
+                (candidates.into_iter())
+                    .map(|(cell, weight)| {
+                        let mut occurrences = 0;
+                        expr.visit_cells(&mut |other| occurrences += usize::from(cell == other));
+                        (cell, weight, occurrences == 1)
+                    })
+                    .collect()
+            }
+            Gate::Shaped(shape, cells) => (self.read(shape).linear.iter())
+                .map(|&(number, weight)| (number as usize, cells[number as usize], weight))
+                .filter(|&(_, cell, _)| tracked(cell))
+                .map(|(number, cell, weight)| (cell, weight, shape.uses[number] == 1))
+                .collect(),
+        }
+    }
+
     /// [`Expr::substituted_outcome`] of the gate.
     fn substituted_outcome(&mut self, gate: &Gate, needle: Cell, replacement: Outcome) -> Outcome {
         match gate {
@@ -285,43 +347,6 @@ impl Asked {
     }
 }
 
-impl Gate {
-    /// [`Expr::used_in_product`] of the gate.
-    fn used_in_product(&self, cell: Cell) -> bool {
-        match self {
-            Self::Owned(expr) => expr.used_in_product(cell),
-            Self::Shaped(shape, cells) => {
-                number_of(cells, cell).is_some_and(|number| shape.in_product[number as usize])
-            }
-        }
-    }
-
-    /// The cells that [`Expr::linear_candidates`] finds in the gate and
-    /// that are `tracked`, with their weights, in the order of the
-    /// expression, each with whether the gate reads the cell once.
-    fn linear_candidates(&self, tracked: impl Fn(Cell) -> bool) -> Vec<(Cell, Fp, bool)> {
-        let mut candidates = Vec::new();
-        match self {
-            Self::Owned(expr) => {
-                expr.linear_candidates(Fp::ONE, &mut candidates);
-                candidates.retain(|&(cell, _)| tracked(cell));
-                (candidates.into_iter())
-                    .map(|(cell, weight)| {
-                        let mut occurrences = 0;
-                        expr.visit_cells(&mut |other| occurrences += usize::from(cell == other));
-                        (cell, weight, occurrences == 1)
-                    })
-                    .collect()
-            }
-            Self::Shaped(shape, cells) => (shape.linear.iter())
-                .map(|&(number, weight)| (number as usize, cells[number as usize], weight))
-                .filter(|&(_, cell, _)| tracked(cell))
-                .map(|(number, cell, weight)| (cell, weight, shape.uses[number] == 1))
-                .collect(),
-        }
-    }
-}
-
 // The gates that read each cell that can be inlined, in order. A cell has
 // few readers, so a sorted vector serves better than a tree for each.
 type Users = CellMap<Vec<usize>>;
@@ -365,6 +390,7 @@ impl Layout {
     ) {
         let mut asked = Asked {
             rewrites,
+            read: Memo::default(),
             outcomes: Memo::default(),
             values: Memo::default(),
             substituted: Memo::default(),
@@ -451,7 +477,7 @@ impl Layout {
                 .all(|&other| {
                     let gate = &gates[other].1;
                     let (degree, terms) = asked.substituted_outcome(gate, cell, outcome).cost();
-                    !(avoid_nesting && gate.used_in_product(cell))
+                    !(avoid_nesting && asked.used_in_product(gate, cell))
                         && degree <= MAX_DEGREE
                         && terms <= MAX_TERMS
                 });
@@ -465,7 +491,7 @@ impl Layout {
             }
             // The candidates of a gate in the order of the expression, each
             // with whether the gate reads the cell once.
-            let mut candidates = self.gates[row].1.linear_candidates(tracked);
+            let mut candidates = asked.linear_candidates(&self.gates[row].1, tracked);
             candidates.retain(|&(cell, ..)| users[&cell].len() <= MAX_USERS);
             // Preserve expression order on ties so the selected layout is deterministic.
             candidates.sort_by_key(|(cell, ..)| users[cell].len());
