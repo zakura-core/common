@@ -105,8 +105,11 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             let signature = Early::new(|| {
                 binary::signature(BinaryCircuitBuilder::new().with_constant_folding())
             });
-            maybe_rayon::scope(|scope| {
-                scope.spawn(|_| signature.run());
+            // A thread of its own starts at once. The pool takes up a
+            // task when one of its workers next looks for work, which for
+            // this one was a tenth of a second into the build.
+            std::thread::scope(|scope| {
+                scope.spawn(|| signature.run());
                 Self::compile_with(|| signature.take().ok())
             })
         }
