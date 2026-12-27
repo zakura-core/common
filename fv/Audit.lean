@@ -2,6 +2,7 @@ import Lean
 import Isa.Example
 import BonsaiSpec.Concrete.Blake2
 import Machine.Smoke
+import Machine.IndirectTests
 import Hinoki.ZeroKernel
 import Hinoki.DecoderTests
 
@@ -17,12 +18,14 @@ example (s : State) (u : Choices) (mapped : image.In s.rip s.mem)
   mulByX_correct s u mapped fits bound sep
 
 /- Keep the call boundary and both exact step counts visible to a reviewer. -/
-example (s : State) (base : W) (scratch : Nat) (h : ZeroKernel.Entry base scratch s)
+example (s : State) (base target : W) (scratch : Nat)
+    (h : ZeroKernel.Entry base target scratch s)
     (u : Choices) :
-    ∃ v, runM X86.fetch .standard 10 u s = some (v, Prologue.events base (s.reg 4)) ∧
-      Prologue.Post s v base ∧ (∃ w, Copy.Post base scratch v w) ∧
-      ∀ w, Copy.Post base scratch v w → ∀ u' : Choices,
-        ∃ t, runM X86.fetch .standard 312332 u' w =
+    ∃ v c, Indirect.run 11 u s = some (c, ZeroKernel.beforeEvents base target s) ∧
+      Prologue.Post s v base ∧ Call.Post base target v c ∧ Libc.Args target scratch c ∧
+      (∃ w, Libc.Post scratch c w) ∧
+      ∀ w, Libc.Post scratch c w → ∀ u' : Choices,
+        ∃ t, Indirect.run 312332 u' w =
           some (t, ZeroKernel.afterEvents base s w) ∧ ZeroKernel.Result scratch s t :=
   ZeroKernel.correct h u
 
@@ -37,7 +40,10 @@ run_cmd do
       ``Hinoki.Accumulate.possible, ``Hinoki.Accumulate.correct, ``Hinoki.Load.correct,
       ``Hinoki.Branch.correct, ``Hinoki.Advance.correct, ``Hinoki.Iteration.inspect,
       ``Hinoki.Iteration.zero, ``Hinoki.ZeroRow.suffix,
-      ``Hinoki.Prologue.correct, ``Hinoki.Copy.possible, ``Hinoki.Copy.source,
+      ``Machine.Indirect.tests, ``Machine.Indirect.readBeforeWrite,
+      ``Machine.Indirect.ordinary, ``Machine.Indirect.append, ``Machine.Indirect.lift,
+      ``Hinoki.Prologue.correct, ``Hinoki.Call.decode, ``Hinoki.Call.correct, ``Hinoki.Libc.possible,
+      ``Hinoki.Libc.compose, ``Hinoki.Copy.source,
       ``Hinoki.Setup.correct, ``Hinoki.StartRow.correct, ``Hinoki.NextRow.correct,
       ``Hinoki.ZeroSlices.row, ``Hinoki.ZeroSlices.suffix, ``Hinoki.Epilogue.correct,
       ``Hinoki.Epilogue.Post.restore, ``Hinoki.ZeroKernel.possible, ``Hinoki.ZeroKernel.correct] do

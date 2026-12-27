@@ -1,4 +1,5 @@
 import Machine.Segment
+import Machine.Indirect
 import Hinoki.Bytes
 import Hinoki.Accumulate
 
@@ -113,12 +114,11 @@ def image : Image := ⟨false, code, [
   342, 345, 348, 350, 355, 362, 363, 365, 367, 369,
   371], []⟩
 
-/-- Check each instruction length against the next boundary. The memory-indirect
-call requires a separate two-access contract. The alignment bytes are skipped
-by JMP. Neither range is counted as having upstream execution semantics. -/
+/-- Check lengths against the next boundary. CALL uses the two-access
+interpreter. The alignment padding is skipped by JMP. -/
 def checkLayout (offsets : List Nat) : Bool :=
   (offsets.zip (offsets.tail ++ [code.length])).all fun (a,b) =>
-    if a == 0x1e then b == 0x24 && (code.drop a).take 2 == [0xff, 0x15]
+    if a == 0x1e then b == 0x24 && Machine.Indirect.displacement (code.drop a) == some 0x1fb34c
     else if a == 0x64 then b == 0x70 && (code.drop 0x62).take 2 == [0xeb, 0x3a]
     else match Machine.decode image a with
       | some (_, n) => a + n == b

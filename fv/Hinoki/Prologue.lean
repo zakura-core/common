@@ -39,7 +39,7 @@ private theorem push {a n : Nat} {r : Loc} {base : W} {s : State}
   simp only [X86.pushWord, Micro.step, Nat.mod_one]
   rfl
 
-private theorem write_out (m : Mem) (p v a : W)
+theorem write_out (m : Mem) (p v a : W)
     (bound : p.toNat + 8 ≤ 2^64) (out : ¬ Within a p 8) :
     m.write p 8 [v] a = m a := by
   unfold Within at out
@@ -59,7 +59,7 @@ private theorem mapped {s : State} {base sp : W} {nx p : W} {r : Loc}
   rw [BitVec.toNat_add, BitVec.toNat_ofNat]
   omega
 
-private theorem read_same (m : Mem) (p v : W) : (m.write p 8 [v]).word p 8 0 = v := by
+theorem read_same (m : Mem) (p v : W) : (m.write p 8 [v]).word p 8 0 = v := by
   apply Abi.eq_of_bytes
   intro j hj
   rw [← Abi.word_byte _ _ _ _ _ hj (by omega)]

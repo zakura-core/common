@@ -1,15 +1,15 @@
-import Hinoki.Copy
+import Hinoki.Libc
 import Hinoki.Setup
 import Hinoki.ZeroSlices
 import Hinoki.Epilogue
 
-/-! Two machine runs separated by an explicit contract for the indirect
-memcpy call. This special case covers all slice contents when every
+/-! Two machine runs separated by a contract for libc. The first run
+includes the indirect call. This special case covers all slice contents when every
 incoming lane weight is zero. The output bytes must then be unchanged. -/
 namespace Hinoki.ZeroKernel
 open Isa Isa.Core Machine
 
-structure Entry (base : W) (scratch : Nat) (s : State) : Prop where
+structure Entry (base target : W) (scratch : Nat) (s : State) : Prop where
   mapped : Kernel.image.In base s.mem
   pc : s.rip = base
   fits : base.toNat + 372 ≤ 2^64
@@ -18,6 +18,10 @@ structure Entry (base : W) (scratch : Nat) (s : State) : Prop where
   ret : (s.reg 4).toNat + 8 ≤ 2^64
   abi : (s.reg 4).toNat % 16 = 8
   code : Apart base 372 (Copy.floor s scratch) (scratch+2088)
+  gotFits : base.toNat + 0x1fb370 + 8 ≤ 2^64
+  gotSep : Apart (Call.slot base) 8 (Copy.floor s scratch) (scratch+2088)
+  resolved : s.mem.word (Call.slot base) 8 0 = target
+  nonnull : target ≠ 0
   input : (s.reg 6).toNat + 2048 ≤ 2^64
   src : Apart (s.reg 6) 2048 (Copy.floor s scratch) (scratch+2088)
   slices : (s.reg 2).toNat + 2048 ≤ 2^64
@@ -38,9 +42,9 @@ def afterEvents (base : W) (s w : State) :=
   (Setup.events base ++ ZeroSlices.events base (s.reg 4 - 2088) (s.reg 2) 128) ++
     Epilogue.events base (s.reg 4 - 2088) w.mem
 
-variable {s v w : State} {base : W} {scratch : Nat}
+variable {s v w : State} {base target : W} {scratch : Nat}
 
-private theorem substack (h : Entry base scratch s) {p : W} {n : Nat}
+private theorem substack (h : Entry base target scratch s) {p : W} {n : Nat}
     (sep : Apart p n (Copy.floor s scratch) (scratch+2088)) :
     Apart p n (s.reg 4 - 2088) 2088 := by
   rw [Apart, Copy.floor_nat h.stack] at sep
@@ -48,7 +52,7 @@ private theorem substack (h : Entry base scratch s) {p : W} {n : Nat}
   have := h.stack
   omega
 
-private theorem after (h : Entry base scratch s) (p : Prologue.Post s v base)
+private theorem after (h : Entry base target scratch s) (p : Prologue.Post s v base)
     (c : Copy.Post base scratch v w) (u : Choices) :
     ∃ t, runM X86.fetch .standard 312332 u w = some (t, afterEvents base s w) ∧ Result scratch s t := by
   have st := h.stack
@@ -101,28 +105,76 @@ private theorem after (h : Entry base scratch s) (p : Prologue.Post s v base)
   unfold Within at *
   omega
 
-/-- The call is an explicit gap. For every return satisfying the external
-contract the machine finishes both loops and returns to the caller. -/
-theorem correct (h : Entry base scratch s) (u : Choices) :
-    ∃ v, runM X86.fetch .standard 10 u s = some (v, Prologue.events base (s.reg 4)) ∧
-      Prologue.Post s v base ∧ (∃ w, Copy.Post base scratch v w) ∧
-      ∀ w, Copy.Post base scratch v w → ∀ u' : Choices,
-        ∃ t, runM X86.fetch .standard 312332 u' w =
+def beforeEvents (base target : W) (s : State) :=
+  Prologue.events base (s.reg 4) ++ Call.events base (s.reg 4 - 2088) target
+
+private theorem arguments (h : Entry base target scratch s) (p : Prologue.Post s v base)
+    {c : State} (call : Call.Post base target v c) : Libc.Args target scratch c := by
+  have st := h.stack
+  have push := h.push
+  have abi := h.abi
+  have sep := substack h h.src
+  have ptr : c.reg 7 = s.reg 4 - 2088 := by rw [call.regs 7 (by decide), p.dst, p.sp]
+  have sp : (c.reg 4).toNat = (s.reg 4).toNat - 2096 := by
+    rw [call.sp, p.sp, BitVec.toNat_sub, BitVec.toNat_sub, show (8 : W).toNat = 8 by rfl,
+      show (2088 : W).toNat = 2088 by rfl]; omega
+  refine ⟨call.pc, (call.regs 2 (by decide)).trans p.count, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [sp]; omega
+  · rw [sp]; omega
+  · rw [ptr, BitVec.toNat_sub, show (2088 : W).toNat = 2088 by rfl]; omega
+  · rw [call.regs 6 (by decide), p.src]; exact h.input
+  · rw [ptr, call.regs 6 (by decide), p.src]
+    unfold Apart at *
+    omega
+  · rw [call.regs 7 (by decide), p.dst, call.sp, BitVec.sub_add_cancel]
+
+private theorem resolved (h : Entry base target scratch s) (p : Prologue.Post s v base) :
+    v.mem.word (Call.slot base) 8 0 = target := by
+  refine Eq.trans ?_ h.resolved
+  have st := h.stack
+  have got := h.gotFits
+  have sep := substack h h.gotSep
+  rw [Apart, BitVec.toNat_sub, show (2088 : W).toNat = 2088 by rfl] at sep
+  have fits : (Call.slot base).toNat + 8 ≤ 2^64 := by
+    rw [Call.slot, BitVec.toNat_add, show (0x1fb370 : W).toNat = 0x1fb370 by rfl]; omega
+  apply Abi.word_congr
+  intro j hj _
+  apply p.frame
+  rw [Within, BitVec.toNat_add, BitVec.toNat_ofNat, BitVec.toNat_sub,
+    show (40 : W).toNat = 40 by rfl]
+  omega
+
+/-- The caller executes the indirect call. Only the interval from the
+resolved target through libc's return is covered by an external contract. -/
+theorem correct (h : Entry base target scratch s) (u : Choices) :
+    ∃ v c, Indirect.run 11 u s = some (c, beforeEvents base target s) ∧
+      Prologue.Post s v base ∧ Call.Post base target v c ∧ Libc.Args target scratch c ∧
+      (∃ w, Libc.Post scratch c w) ∧
+      ∀ w, Libc.Post scratch c w → ∀ u' : Choices,
+        ∃ t, Indirect.run 312332 u' w =
           some (t, afterEvents base s w) ∧ Result scratch s t := by
   have st := h.stack
+  have push := h.push
   obtain ⟨v, run, p⟩ := Prologue.correct s u base h.mapped h.pc h.fits (by omega) (substack h h.code)
-  refine ⟨v, run, p, Copy.possible base scratch v ?_, fun _ c => after h p c⟩
-  rw [p.dst, p.sp, BitVec.toNat_sub, show (2088 : W).toNat = 2088 by rfl]
-  omega
+  obtain ⟨c, step, call⟩ := Call.correct v (u 10) base target p.mapped p.pc (resolved h p)
+    (by rw [p.sp, BitVec.toNat_sub, show (2088 : W).toNat = 2088 by rfl]; omega)
+  have args := arguments h p call
+  refine ⟨v, c, Indirect.append (k := 1) run ?_, p, call, args, Libc.possible args, ?_⟩
+  · rw [p.sp] at step
+    rw [Indirect.run]
+    simp only [Nat.zero_add, step, bind, Option.bind, Indirect.run, pure, List.append_nil]
+  · intro w ret u'
+    obtain ⟨t, tailRun, result⟩ := after h p (Libc.compose p call ret push st h.src h.input) u'
+    exact ⟨t, Indirect.lift tailRun, result⟩
 
 /-- A concrete consistent memory layout in the model. In particular the zero
 source contents do not force any part of the executable to be zero. -/
-theorem possible : ∃ s, Entry 0x10000 4096 s := by
+theorem possible : ∃ s, Entry 0x10000 0x50000 4096 s := by
   let reg : Loc → W := fun r =>
     if r = 4 then 0x80008 else if r = 6 then 0x20000 else if r = 7 then 0x30000 else 0x40000
   let m : Mem := fun a => if a.toNat < 0x20000 then
-    Kernel.image.bytes[(a-0x10000).toNat]?.getD 0 else 0
-  refine ⟨⟨reg, m, 0x10000⟩, ?_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    Kernel.image.bytes[(a-0x10000).toNat]?.getD 0 else if a.toNat = 0x20b372 then 5 else 0
+  refine ⟨⟨reg, m, 0x10000⟩, ?_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro k b hb
     have lt : k < Kernel.code.length := (List.getElem?_eq_some_iff.mp hb).1
     rw [Kernel.layout.1] at lt

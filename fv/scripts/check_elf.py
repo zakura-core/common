@@ -15,6 +15,7 @@ import re
 import struct
 import subprocess
 import tempfile
+from typing import NamedTuple
 
 FV = Path(__file__).resolve().parents[1]
 
@@ -24,20 +25,39 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+class KernelBinding(NamedTuple):
+    code: bytes
+    call_offset: int
+    disp32: int
+    slot_offset: int
+
+
 def prove_match(leaf, manifest, kernel):
-    # Only byte literals from the executable cross into generated Lean code.
+    # Only integer literals from the executable cross into generated Lean code.
     require(manifest["theorem"] == "Hinoki.mulByX_correct", "unexpected proof name")
-    source = "import Audit\n"
+    source = "import Audit\nset_option maxRecDepth 4096\nset_option maxHeartbeats 2000000\n"
+    images = [("Hinoki", leaf)]
     if kernel:
-        source += "import Hinoki.Kernel\n"
-    source += "set_option maxRecDepth 4096\nset_option maxHeartbeats 2000000\n"
-    for image, code in (("Hinoki", leaf), ("Hinoki.Kernel", kernel)):
-        if code:
-            literals = ", ".join(map(str, code))
-            source += f"example : {image}.image.bytes = [{literals}] := by decide +kernel\n"
+        images.append(("Hinoki.Kernel", kernel.code))
+    for image, code in images:
+        literals = ", ".join(map(str, code))
+        source += f"example : {image}.image.bytes = [{literals}] := by decide +kernel\n"
     source += "#check Hinoki.mulByX_correct\n"
     if kernel:
-        source += "#check Hinoki.ZeroKernel.correct\n"
+        # The slot must match both the relocation and RIP after FF 15 plus
+        # the sign-extended disp32. Quantify over the base to allow PIE slides.
+        source += f"""
+example : Machine.Indirect.displacement (Hinoki.Kernel.image.bytes.drop {kernel.call_offset}) =
+    some ((BitVec.ofNat 32 {kernel.disp32}).signExtend 64) := by decide +kernel
+example (base : Isa.W) :
+    Hinoki.Call.slot base = base + {kernel.slot_offset} ∧
+    base + {kernel.slot_offset} = base + {kernel.call_offset + 6} +
+      (BitVec.ofNat 32 {kernel.disp32}).signExtend 64 :=
+  ⟨rfl, by rw [BitVec.add_assoc]; rfl⟩
+#check Hinoki.Call.correct
+#check Hinoki.Libc.Post
+#check Hinoki.ZeroKernel.correct
+"""
     subprocess.run(["lake", "env", "lean", "--stdin"], input=source,
                    cwd=FV, text=True, check=True)
 
@@ -173,6 +193,7 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
     memcpy = spec["memcpy"]
     call = memcpy["call_offset"]
     got = relative(code, va, call, b"\xff\x15")
+    require(got - va == int(memcpy["slot_offset"], 16), "memcpy GOT address differs")
     elf.offset(got, 8, elf.section(".got"), writable=True)
     bindings = elf.overlapping(got, 8)
     require(len(bindings) == 1 and bindings[0][0] == got and bindings[0][2] == "R_X86_64_GLOB_DAT"
@@ -194,12 +215,14 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
         require(elf.data.count(record) == 1, "expected a unique memcpy relocation fixture")
         fixtures.extend([
             (offset, "kernel bytes differ"),
+            (offset + call + 2, "memcpy GOT address differs"),
             (offset + lea + 3, "BASIS address differs"),
             (pos + 16, "BASIS initial data differs"),
             (init_off, "BASIS initializer code differs"),
             (elf.data.index(record) + 16, "memcpy GOT binding differs"),
             (base + site + 1, "reduce call target differs"),
         ])
+    return KernelBinding(code, call, int.from_bytes(code[call + 2:call + 6], "little"), got - va)
 
 
 def check(path, manifest, require_kernel=False, fixtures=None):
@@ -224,8 +247,7 @@ def check(path, manifest, require_kernel=False, fixtures=None):
         fixtures.append((offset, "covered bytes differ"))
     kernel = None
     if guard:
-        kernel = elf.data[base:base + size]
-        guard_kernel(elf, guard, va, base, kernel, fixtures)
+        kernel = guard_kernel(elf, guard, va, base, elf.data[base:base + size], fixtures)
     digest = hashlib.sha256(elf.data).hexdigest()
     exact = digest == row["sha256"]
     if exact:
@@ -253,8 +275,9 @@ def main():
         print(f"Matched {len(leaf)} bytes at VA {start:#x}, file {offset:#x} "
               f"to Hinoki.image.bytes for {manifest['theorem']}")
         if kernel:
-            print(f"Matched {len(kernel)} bytes to Hinoki.Kernel.image.bytes and checked BASIS, "
-                  "memcpy and reduce linkage. The return proof requires zero weights and a memcpy contract.")
+            print(f"Matched {len(kernel.code)} bytes to Hinoki.Kernel.image.bytes and checked BASIS, "
+                  f"reduce and memcpy linkage. Hinoki.Call.slot is at kernel + {kernel.slot_offset:#x}.")
+            print("The return proof assumes zero weights, loader resolution and Hinoki.Libc.Post.")
         else:
             print("Leaf only. The surrounding kernel and linkage were not checked.")
         for at, reason in fixtures or ():

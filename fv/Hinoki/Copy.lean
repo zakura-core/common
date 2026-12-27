@@ -1,9 +1,8 @@
 import Hinoki.Prologue
 import Hinoki.Row
 
-/-! A proposed external contract for the memory-indirect call at +0x1e.
-It covers the call instruction, dynamic binding, copy and return together.
-No semantics or trace for that interval are inferred from the ELF check. -/
+/-! Derived effect of the proved caller instruction and the external libc
+contract. This interface is internal to the surrounding loop proofs. -/
 namespace Hinoki.Copy
 open Isa Isa.Core Machine
 
@@ -18,25 +17,9 @@ structure Post (base : W) (scratch : Nat) (v w : State) : Prop where
   frame : ∀ a, ¬ Within a (v.reg 7) 2048 → ¬ Within a (v.reg 4 - BitVec.ofNat 64 scratch) scratch →
     w.mem a = v.mem a
 
-private theorem offset (p : W) (j : Nat) (h : j < 2048) (fits : p.toNat + 2048 ≤ 2^64) :
+theorem offset (p : W) (j : Nat) (h : j < 2048) (fits : p.toNat + 2048 ≤ 2^64) :
     (p + BitVec.ofNat 64 j).toNat = p.toNat + j := by
   rw [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-
-/-- Exhibit a post-state for any non-wrapping destination, independently
-of the source contents. This checks consistency, not the libc implementation. -/
-theorem possible (base : W) (scratch : Nat) (v : State)
-    (fits : (v.reg 7).toNat + 2048 ≤ 2^64) : ∃ w, Post base scratch v w := by
-  let m : Mem := fun a => if a.toNat - (v.reg 7).toNat < 2048 ∧ (v.reg 7).toNat ≤ a.toNat then
-    v.mem (v.reg 6 + BitVec.ofNat 64 (a.toNat - (v.reg 7).toNat)) else v.mem a
-  refine ⟨⟨v.reg, m, base+0x24⟩, rfl, rfl, fun _ _ => rfl, ?_, ?_⟩
-  · intro j hj
-    change m _ = _
-    simp only [m, offset _ j hj fits, Nat.add_sub_cancel_left, hj, Nat.le_add_right, and_self, ite_true]
-  · intro a h _
-    change m a = _
-    unfold m
-    unfold Within at h
-    rw [ite_eq_right (by omega)]
 
 variable {base : W} {s v w : State} {scratch : Nat}
 

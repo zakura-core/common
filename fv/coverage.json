@@ -31,10 +31,12 @@
       "symbol_va": "0x12eb00",
       "leaf_file_offset": "0x12db73",
       "kernel_guard": {
-        "scope": "The zero-weight theorem covers two machine runs separated by a memcpy contract. Nonzero inputs, runtime basis initialization and libc execution remain open.",
+        "scope": "The zero-weight theorem covers two machine runs separated by a libc contract. Nonzero weights, runtime basis initialization and libc execution remain open.",
+        "layout": "90/91 instruction boundaries have modeled semantics. The jump at +0x62 skips the 12 padding bytes at +0x64.",
         "sha256": "8d935d412267a724fba050543d6445951a5006437cac612112c7a141c0b53dd9",
         "segment_proofs": {
-          "Hinoki.ZeroKernel.correct": "All 128 weights zero, arbitrary slices. Entry through +0x1e, then +0x24 through return under Hinoki.Copy.Post",
+          "Hinoki.ZeroKernel.correct": "All 128 weights zero, arbitrary slices. Under the loader premise, 11 steps reach libc. Under Hinoki.Libc.Post, 312332 steps from +0x24 return to the caller.",
+          "Hinoki.Call.correct": "At +0x1e, dispatch to the resolved target uses two memory accesses. It reads the 8-byte GOT slot and pushes kernel + 0x24 onto the stack.",
           "Hinoki.Prologue.correct": "Entry through call setup at +0x1e",
           "Hinoki.Setup.correct": "From +0x24 to the slice loop with the linked BASIS address",
           "Hinoki.StartRow.correct": "Aligned slice load and jump at +0x50 to +0x9e",
@@ -58,6 +60,7 @@
         },
         "memcpy": {
           "call_offset": 30,
+          "slot_offset": "0x1fb370",
           "import": "memcpy@GLIBC_2.14"
         },
         "caller": {
