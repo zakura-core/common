@@ -878,8 +878,8 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
     assert_eq!(
         key.key_digest(),
         [
-            75, 46, 117, 165, 18, 23, 19, 217, 227, 14, 169, 99, 13, 21, 160, 185, 112, 190, 42,
-            67, 210, 148, 219, 132, 34, 251, 36, 216, 43, 18, 169, 221
+            43, 105, 58, 176, 231, 78, 18, 200, 90, 90, 145, 110, 251, 158, 149, 180, 22, 170, 8,
+            205, 158, 100, 17, 110, 253, 133, 68, 108, 31, 246, 143, 57
         ]
     );
     // The private value a = p + 1 disappears. The verifier still checks (p + 1) * p = 6.

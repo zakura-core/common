@@ -155,10 +155,19 @@ impl Expr {
         }
     }
 
-    fn substitute_linear(&mut self, definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>) {
+    /// Replace each cell that has a definition by its definition. `defined`
+    /// says which cells have one: nearly all cells have none, and a table
+    /// answers for those without a search of the definitions.
+    fn substitute_linear(
+        &mut self,
+        definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>,
+        defined: &[bool],
+    ) {
         match self {
             Self::Atom(Atom::Cell(cell)) => {
-                if let Some(terms) = definitions.get(cell) {
+                if defined.get(*cell as usize).copied().unwrap_or(false)
+                    && let Some(terms) = definitions.get(cell)
+                {
                     *self = terms
                         .iter()
                         .fold(Self::constant(Fp::ZERO), |sum, &(term, weight)| {
@@ -167,10 +176,12 @@ impl Expr {
                 }
             }
             Self::Atom(Atom::Const(_)) => {}
-            Self::Neg(value) | Self::Scale(_, value) => value.substitute_linear(definitions),
+            Self::Neg(value) | Self::Scale(_, value) => {
+                value.substitute_linear(definitions, defined);
+            }
             Self::Add(left, right) | Self::Mul(left, right) => {
-                left.substitute_linear(definitions);
-                right.substitute_linear(definitions);
+                left.substitute_linear(definitions, defined);
+                right.substitute_linear(definitions, defined);
             }
         }
     }
@@ -278,7 +289,15 @@ impl Lookup {
     }
 }
 
+/// The constant of an affine gate and its cells with their weights, as
+/// [`Expr::affine`] collects them.
+type AffineForm = (Fp, Vec<(Cell, Fp)>);
+
 pub struct Layout {
+    /// The affine form of each gate that has one, if `propagate_widths` has
+    /// read them and no gate has changed since. The next pass reads the
+    /// same forms, and takes them from here.
+    affine: Option<Vec<Option<AffineForm>>>,
     pub gates: Vec<(usize, Expr)>,
     pub lookups: Vec<Lookup>,
     pub widths: Vec<u8>,
@@ -321,36 +340,55 @@ impl Layout {
         // Whether a gate is a short homogeneous linear form depends on the
         // gate alone, so read the forms on all workers. The gates are then
         // taken in order, since a definition depends on the ones before it.
-        let linear = |(_, gate): &(usize, Expr)| {
-            let mut constant = Fp::ZERO;
-            let mut terms = Terms::default();
-            gate.affine(Fp::ONE, &mut constant, &mut terms)?;
+        let short = |constant: Fp, terms: Terms| {
             let terms = terms.without_zeros();
             // Limit expansion of the other gates.
             (constant == Fp::ZERO && terms.len() <= 5).then_some(terms)
         };
-        #[cfg(feature = "multicore")]
-        let forms: Vec<_> = {
-            use crate::multicore::prelude::*;
-            self.gates.par_iter().map(linear).collect()
+        let linear = |(_, gate): &(usize, Expr)| {
+            let mut constant = Fp::ZERO;
+            let mut terms = Terms::default();
+            gate.affine(Fp::ONE, &mut constant, &mut terms)?;
+            short(constant, terms)
         };
-        #[cfg(not(feature = "multicore"))]
-        let forms: Vec<_> = self.gates.iter().map(linear).collect();
+        // `propagate_widths` has read the affine form of every gate, unless
+        // a caller came here without it.
+        let read = self
+            .affine
+            .take()
+            .filter(|forms| forms.len() == self.gates.len());
+        let forms: Vec<_> = if let Some(read) = read {
+            (read.into_iter())
+                .map(|form| form.and_then(|(constant, terms)| short(constant, Terms(terms))))
+                .collect()
+        } else {
+            #[cfg(feature = "multicore")]
+            {
+                use crate::multicore::prelude::*;
+                self.gates.par_iter().map(linear).collect()
+            }
+            #[cfg(not(feature = "multicore"))]
+            self.gates.iter().map(linear).collect()
+        };
 
         // How many times the gates read a cell decides which cell of a form
         // is removed. Only the cells of the short forms are ever asked about,
         // so count those alone, in pieces of the gates on all workers. Only
         // looked up by cell, so the counts need no order.
         let mut uses = CellMap::<usize>::default();
+        // Every cell of every gate is asked whether it is counted, so a
+        // table says so.
+        let mut counted = alloc::vec![false; self.widths.len()];
         for (cell, _) in forms.iter().flatten().flatten() {
             uses.insert(*cell, 0);
+            counted[*cell as usize] = true;
         }
         const PIECE: usize = 1 << 12;
         let count = |piece: &[(usize, Expr)]| {
             let mut counts = CellMap::<usize>::default();
             for (_, gate) in piece {
                 gate.visit_cells(&mut |cell| {
-                    if uses.contains_key(&cell) {
+                    if counted[cell as usize] {
                         *counts.entry(cell).or_default() += 1;
                     }
                 });
@@ -404,15 +442,19 @@ impl Layout {
             false
         });
         if !definitions.is_empty() {
+            let mut defined = alloc::vec![false; self.advice_len];
+            for &cell in definitions.keys() {
+                defined[cell as usize] = true;
+            }
             #[cfg(feature = "multicore")]
             {
                 use crate::multicore::prelude::*;
                 (self.gates.par_iter_mut())
-                    .for_each(|(_, gate)| gate.substitute_linear(&definitions));
+                    .for_each(|(_, gate)| gate.substitute_linear(&definitions, &defined));
             }
             #[cfg(not(feature = "multicore"))]
             for (_, gate) in &mut self.gates {
-                gate.substitute_linear(&definitions);
+                gate.substitute_linear(&definitions, &defined);
             }
         }
         if let Some(reserved) = reserved {
@@ -722,6 +764,64 @@ impl Layout {
                 _ => unreachable!("interior nodes are handled by the caller"),
             })
         };
+        // The constant that `specialize` would give, or `None` if it would
+        // give anything else, without building the expression. A table is
+        // all constants, on every row.
+        fn constant_with(
+            expr: &Expression<Fp>,
+            leaf: &impl Fn(&Expression<Fp>) -> Option<Fp>,
+        ) -> Option<Fp> {
+            match expr {
+                Expression::Negated(a) => constant_with(a, leaf).map(|value| -value),
+                Expression::Sum(a, b) => {
+                    let a = constant_with(a, leaf);
+                    let b = constant_with(b, leaf);
+                    Some(a? + b?)
+                }
+                Expression::Product(a, b) => {
+                    let a = constant_with(a, leaf);
+                    if a == Some(Fp::ZERO) {
+                        return a;
+                    }
+                    match (a, constant_with(b, leaf)) {
+                        (Some(a), Some(b)) => Some(a * b),
+                        // A product with zero is zero, whatever the other
+                        // factor is.
+                        (Some(c), None) | (None, Some(c)) => (c == Fp::ZERO).then_some(c),
+                        (None, None) => None,
+                    }
+                }
+                Expression::Scaled(a, factor) if *factor == Fp::ZERO => {
+                    let _ = a;
+                    Some(Fp::ZERO)
+                }
+                Expression::Scaled(a, factor) => constant_with(a, leaf).map(|value| value * factor),
+                leaf_expression => leaf(leaf_expression),
+            }
+        }
+        let constant_at = |expr: &Expression<Fp>, row| {
+            let at = |rotation| (row as i64 + i64::from(rotation)).rem_euclid(rows as i64) as usize;
+            let constant = |atom| match atom {
+                Atom::Const(value) => Some(value),
+                Atom::Cell(_) => None,
+            };
+            constant_with(expr, &|leaf| match leaf {
+                Expression::Constant(value) => Some(*value),
+                Expression::Selector(_) => unreachable!("compressed selectors"),
+                Expression::Fixed(query) => {
+                    Some(data.fixed[query.column_index()][at(query.rotation().0)])
+                }
+                Expression::Advice(query) => {
+                    constant(aliases.get(query.column_index() * rows + at(query.rotation().0)))
+                }
+                Expression::Instance(query) => constant(public_cell(
+                    query.column_index(),
+                    at(query.rotation().0),
+                    &widths,
+                )),
+                _ => unreachable!("interior nodes are handled by the caller"),
+            })
+        };
         // Check surviving reads after disabled terms have folded away and before
         // linear elimination can remove a cell and its defining gate.
         let check_advice = |expr: &Expr, blinded| {
@@ -806,7 +906,7 @@ impl Layout {
                     lookup
                         .table_expressions
                         .iter()
-                        .map(|expr| specialize(expr, row).constant_value())
+                        .map(|expr| constant_at(expr, row))
                         .collect::<Option<Vec<_>>>()
                 })
                 .collect();
@@ -914,6 +1014,7 @@ impl Layout {
         }
         Ok((
             Self {
+                affine: None,
                 gates,
                 lookups,
                 widths,
@@ -955,39 +1056,48 @@ impl Layout {
     }
 
     pub(crate) fn propagate_widths(&mut self) {
-        propagate_narrow_words(&self.gates, &mut self.widths);
+        self.affine = Some(propagate_narrow_words(&self.gates, &mut self.widths));
     }
 }
 
-fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) {
+/// Returns the affine form of each gate that has one. The rows are read
+/// from those forms, and the caller keeps them for the pass that reads
+/// them next.
+fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) -> Vec<Option<AffineForm>> {
     // BLAKE2b's packing rows express a wider word as a nonnegative
     // bounded sum of earlier nibbles. Infer those widths from the equality.
     // A gate's row depends on the gate alone, so the rows are read on all
     // workers. They stay in the order of the gates.
-    let row = |(_, gate): &(usize, Expr)| {
-        let (c, terms, upper) = if let Some((c, terms)) = gate.boolean_affine() {
-            (c, terms, 1)
-        } else {
-            let mut c = Fp::ZERO;
-            let mut terms = Terms::default();
-            gate.affine(Fp::ONE, &mut c, &mut terms)?;
-            (c, terms.0, 0)
-        };
+    let small = |c: Fp, terms: &[(Cell, Fp)], upper: i8| {
         let c = small_signed(c)?;
         let terms = terms
-            .into_iter()
+            .iter()
             .filter(|(_, coeff)| *coeff != Fp::ZERO)
-            .map(|(cell, coeff)| small_signed(coeff).map(|c| (cell, c)))
+            .map(|&(cell, coeff)| small_signed(coeff).map(|c| (cell, c)))
             .collect::<Option<Vec<_>>>()?;
         (terms.len() <= 16).then_some((c, terms, upper))
     };
+    let row = |(_, gate): &(usize, Expr)| {
+        // A boolean check is a product, which has no affine form.
+        if let Some((c, terms)) = gate.boolean_affine() {
+            return (small(c, &terms, 1), None);
+        }
+        let mut c = Fp::ZERO;
+        let mut terms = Terms::default();
+        if gate.affine(Fp::ONE, &mut c, &mut terms).is_none() {
+            return (None, None);
+        }
+        (small(c, &terms.0, 0), Some((c, terms.0)))
+    };
     #[cfg(feature = "multicore")]
-    let rows: Vec<_> = {
+    let read: Vec<_> = {
         use crate::multicore::prelude::*;
-        gates.par_iter().filter_map(row).collect()
+        gates.par_iter().map(row).collect()
     };
     #[cfg(not(feature = "multicore"))]
-    let rows: Vec<_> = gates.iter().filter_map(row).collect();
+    let read: Vec<_> = gates.iter().map(row).collect();
+    let (rows, forms): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+    let rows: Vec<_> = rows.into_iter().flatten().collect();
     loop {
         let mut changed = false;
         const INFER_WIDTH: u8 = 80;
@@ -1026,6 +1136,7 @@ fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) {
             break;
         }
     }
+    forms
 }
 
 pub fn bits(value: Fp) -> u8 {
@@ -1105,6 +1216,7 @@ mod elimination_tests {
 
     fn product_layout(gates: Vec<Expr>) -> Layout {
         Layout {
+            affine: None,
             gates: gates.into_iter().enumerate().collect(),
             lookups: vec![],
             widths: vec![Fp::NUM_BITS as u8; 4],
@@ -1256,6 +1368,7 @@ mod elimination_tests {
         let definition = Expr::add(cell(1), Expr::scale(cell(2), Fp::from(2)));
         let full_width = Fp::NUM_BITS as u8;
         let mut layout = Layout {
+            affine: None,
             // Cell 0 = cell 1 + 2 * cell 2. The public cell 4 is the
             // product of cells 0 and 3. The final equation ties the
             // bounded cell 3 to public cell 5.

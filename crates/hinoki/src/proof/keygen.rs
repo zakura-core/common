@@ -281,8 +281,67 @@ fn debug_error(error: impl std::fmt::Debug) -> String {
 }
 
 fn relation_digest(relation: &Relation) -> [u8; 32] {
+    use crate::transcript::BufferedHasher;
     let mut hasher = crate::suite::domain("zcash/halo2-bitz/native-pallas-key/v1");
-    let mut h = crate::transcript::BufferedHasher::new(&mut hasher);
+    let mut h = BufferedHasher::new(&mut hasher);
+    // The binary circuit and where its slots go are the two long sections
+    // after the field equations, and neither reads what the hasher has
+    // absorbed. Each is written to a recording on other workers while the
+    // equations are hashed here, and the hasher is then given the bytes
+    // where the section belongs. Most of a section is hashed in chunks as
+    // it is written, so a recording is far shorter than its section.
+    let record = |write: &(dyn Fn(&mut BufferedHasher<'_>) + Sync)| {
+        let mut recording = BufferedHasher::recording();
+        write(&mut recording);
+        recording.into_bytes()
+    };
+    let sections = || {
+        (relation.binary.bits != 0).then(|| {
+            crate::multicore::join(
+                || record(&|h| relation.binary.absorb_into(h)),
+                || {
+                    let placement = relation.separated_binary.as_ref();
+                    placement.map(|placement| record(&|h| placement.absorb(h)))
+                },
+            )
+        })
+    };
+    let (sections, ()) = crate::multicore::join(sections, || relation_fields(relation, &mut h));
+    if let Some((binary, placement)) = sections {
+        h.update(b"binary circuit placement v1");
+        h.update(&(relation.binary_start as u64).to_le_bytes());
+        h.update(&binary);
+        if let Some(placement) = placement {
+            h.update(&placement);
+        }
+    }
+    let number = |h: &mut BufferedHasher<'_>, x: usize| {
+        h.update(&(x as u64).to_le_bytes());
+    };
+    if !relation.bit_products.is_empty() {
+        h.update(b"batched Pallas bit products v1");
+        number(&mut h, relation.bit_products.len());
+        for product in &relation.bit_products {
+            number(&mut h, product.equation as usize);
+            for slot in [product.output, product.left, product.right] {
+                h.update(&slot.to_le_bytes());
+            }
+        }
+    }
+    if !relation.selections.is_empty() {
+        h.update(b"shared Pallas point selection v2");
+        number(&mut h, relation.selections.len());
+        for selection in &relation.selections {
+            selection.absorb(h.hasher());
+        }
+    }
+    drop(h);
+    *hasher.finalize().as_array()
+}
+
+/// The part of [`relation_digest`] before the binary circuit: the sizes, the
+/// slots, the equations, the products, the public cells and the instance.
+fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHasher<'_>) {
     let number = |h: &mut crate::transcript::BufferedHasher<'_>, x: usize| {
         h.update(&(x as u64).to_le_bytes());
     };
@@ -296,26 +355,43 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         relation.public.len(),
         relation.instance_columns,
     ] {
-        number(&mut h, n);
+        number(h, n);
     }
+    // A relation has fewer than 2^32 bits, so its slots, its equations and
+    // the lengths of its forms are each written in four bytes.
+    let short = |x: usize| u32::try_from(x).expect("a relation has fewer than 2^32 bits");
+    h.update(b"Pallas relation in short numbers v1");
     for slot in &relation.slots {
-        number(&mut h, slot.bit());
-        number(&mut h, slot.width());
+        h.update(&short(slot.bit()).to_le_bytes());
+        h.update(&short(slot.width()).to_le_bytes());
+    }
+    // A relation has few distinct coefficients and a million terms. The
+    // coefficients are written once, in the order of their indices, and
+    // each term names its coefficient by index: eight bytes a term in place
+    // of thirty-six. An index is below the number of coefficients, which
+    // comes first, so the bytes say which coefficient every term has.
+    h.update(b"Pallas coefficients by index v1");
+    number(h, relation.coefficients().len());
+    for coefficient in relation.coefficients() {
+        h.update(coefficient.to_repr().as_ref());
     }
     // The equations and products are written on all workers, some at a
     // time. The hash reads them in order.
     use crate::circuit::binary_circuit::encode_blocks;
-    let number_to = |out: &mut Vec<u8>, x: usize| out.extend_from_slice(&(x as u64).to_le_bytes());
+    let number_to = |out: &mut Vec<u8>, x: usize| out.extend_from_slice(&short(x).to_le_bytes());
+    let terms_to = |out: &mut Vec<u8>, form: &_| {
+        for (slot, coefficient) in relation.indexed_terms(form) {
+            out.extend_from_slice(&slot.to_le_bytes());
+            out.extend_from_slice(&coefficient.to_le_bytes());
+        }
+    };
     for equations in relation.equations.chunks(1 << 14) {
         for bytes in encode_blocks(equations, 64, |equations| {
             let mut out = Vec::new();
             for equation in equations {
-                out.extend_from_slice(relation.coefficient(equation.constant).to_repr().as_ref());
+                out.extend_from_slice(&equation.constant.index().to_le_bytes());
                 number_to(&mut out, equation.linear.len());
-                for (slot, coefficient) in relation.terms(&equation.linear) {
-                    out.extend_from_slice(&slot.to_le_bytes());
-                    out.extend_from_slice(coefficient.to_repr().as_ref());
-                }
+                terms_to(&mut out, &equation.linear);
             }
             out
         }) {
@@ -337,12 +413,9 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
                 number_to(&mut out, run.degree);
                 for form in factors {
                     number_to(&mut out, form.len());
-                    for (slot, coefficient) in relation.terms(&form) {
-                        out.extend_from_slice(&slot.to_le_bytes());
-                        out.extend_from_slice(coefficient.to_repr().as_ref());
-                    }
+                    terms_to(&mut out, &form);
                 }
-                out.extend_from_slice(relation.coefficient(term.coefficient).to_repr().as_ref());
+                out.extend_from_slice(&term.coefficient.index().to_le_bytes());
             }
             out
         }) {
@@ -350,35 +423,8 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         }
     }
     for &(equation, cell) in &relation.public {
-        number(&mut h, equation);
+        number(h, equation);
         h.update(&cell.to_le_bytes());
     }
     relation.instance_shape.bind(h.hasher());
-    if relation.binary.bits != 0 {
-        h.update(b"binary circuit placement v1");
-        number(&mut h, relation.binary_start);
-        relation.binary.absorb(h.hasher());
-        if let Some(placement) = &relation.separated_binary {
-            placement.absorb(h.hasher());
-        }
-    }
-    if !relation.bit_products.is_empty() {
-        h.update(b"batched Pallas bit products v1");
-        number(&mut h, relation.bit_products.len());
-        for product in &relation.bit_products {
-            number(&mut h, product.equation as usize);
-            for slot in [product.output, product.left, product.right] {
-                h.update(&slot.to_le_bytes());
-            }
-        }
-    }
-    if !relation.selections.is_empty() {
-        h.update(b"shared Pallas point selection v2");
-        number(&mut h, relation.selections.len());
-        for selection in &relation.selections {
-            selection.absorb(h.hasher());
-        }
-    }
-    drop(h);
-    *hasher.finalize().as_array()
 }

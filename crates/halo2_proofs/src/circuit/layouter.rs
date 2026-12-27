@@ -1,6 +1,7 @@
 //! Implementations of common circuit layouters.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::cmp;
 use core::fmt;
 
@@ -168,9 +169,75 @@ pub trait RegionLayouter<F: Field>: fmt::Debug {
 #[derive(Clone, Debug)]
 pub struct RegionShape {
     pub(super) region_index: RegionIndex,
-    pub(super) columns: HashSet<RegionColumn>,
+    // The columns of the region, each once, in the order of their first
+    // use. A planner that only goes through them reads this.
+    pub(super) distinct: Vec<RegionColumn>,
+    // The same columns as the set that `columns` returns. With `std` it is
+    // made when first asked for: a circuit of many small regions would
+    // otherwise hash every column of every region.
+    #[cfg(feature = "std")]
+    columns: std::sync::OnceLock<HashSet<RegionColumn>>,
+    #[cfg(not(feature = "std"))]
+    columns: HashSet<RegionColumn>,
     pub(super) last_column: Option<RegionColumn>,
+    // A bit for each column in `distinct`. A region assigns the same few
+    // columns on every row, and a bit answers for them without a search.
+    seen: SeenColumns,
     pub(super) row_count: usize,
+}
+
+/// The kind of a column as an index, and its index within the kind.
+fn column_slot(column: RegionColumn) -> (usize, usize) {
+    match column {
+        RegionColumn::Column(column) => match column.column_type() {
+            Any::Advice => (0, column.index()),
+            Any::Fixed => (1, column.index()),
+            Any::Instance => (2, column.index()),
+        },
+        RegionColumn::Selector(selector) => (3, selector.0),
+    }
+}
+
+/// A row for each column, zero for a column that was never given one. This
+/// is a map from columns to rows without a hash of the column.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ColumnRows([Vec<usize>; 4]);
+
+impl ColumnRows {
+    /// The row of `column`.
+    pub(super) fn get(&self, column: RegionColumn) -> usize {
+        let (kind, index) = column_slot(column);
+        self.0[kind].get(index).copied().unwrap_or(0)
+    }
+
+    /// The row of `column`, to change.
+    pub(super) fn row_mut(&mut self, column: RegionColumn) -> &mut usize {
+        let (kind, index) = column_slot(column);
+        let rows = &mut self.0[kind];
+        if rows.len() <= index {
+            rows.resize(index + 1, 0);
+        }
+        &mut rows[index]
+    }
+}
+
+/// A set of columns as a bit for each index, for each kind of column.
+#[derive(Clone, Debug, Default)]
+struct SeenColumns([Vec<u64>; 4]);
+
+impl SeenColumns {
+    /// Add `column`. Returns whether it was not in the set.
+    fn insert(&mut self, column: RegionColumn) -> bool {
+        let (kind, index) = column_slot(column);
+        let words = &mut self.0[kind];
+        let (word, bit) = (index / 64, 1u64 << (index % 64));
+        if words.len() <= word {
+            words.resize(word + 1, 0);
+        }
+        let new = words[word] & bit == 0;
+        words[word] |= bit;
+        new
+    }
 }
 
 /// The virtual column involved in a region. This includes concrete columns,
@@ -217,15 +284,37 @@ impl RegionShape {
     pub fn new(region_index: RegionIndex) -> Self {
         RegionShape {
             region_index,
-            columns: HashSet::default(),
+            distinct: Vec::new(),
+            columns: Default::default(),
             last_column: None,
+            seen: SeenColumns::default(),
             row_count: 0,
         }
     }
 
+    /// A shape with the given columns and rows.
+    #[cfg(test)]
+    pub(super) fn with_columns(
+        region_index: RegionIndex,
+        columns: impl IntoIterator<Item = RegionColumn>,
+        row_count: usize,
+    ) -> Self {
+        let mut shape = Self::new(region_index);
+        for column in columns {
+            shape.use_column(column);
+        }
+        shape.last_column = None;
+        shape.row_count = row_count;
+        shape
+    }
+
     fn use_column(&mut self, column: RegionColumn) {
         if self.last_column != Some(column) {
-            self.columns.insert(column);
+            if self.seen.insert(column) {
+                self.distinct.push(column);
+                #[cfg(not(feature = "std"))]
+                self.columns.insert(column);
+            }
             self.last_column = Some(column);
         }
     }
@@ -242,6 +331,11 @@ impl RegionShape {
     /// share, such as `iter`, `contains` and `len`, and not rely on the
     /// columns' order.
     pub fn columns(&self) -> &HashSet<RegionColumn> {
+        #[cfg(feature = "std")]
+        return self
+            .columns
+            .get_or_init(|| self.distinct.iter().copied().collect());
+        #[cfg(not(feature = "std"))]
         &self.columns
     }
 

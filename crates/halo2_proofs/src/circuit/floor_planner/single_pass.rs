@@ -3,19 +3,12 @@ use core::cmp;
 use core::fmt;
 use core::marker::PhantomData;
 
-#[cfg(feature = "std")]
-use std::collections::HashMap;
-
-// Without `std` the planner keys its maps in order instead.
-#[cfg(not(feature = "std"))]
-use alloc::collections::BTreeMap as HashMap;
-
 use ff::Field;
 
 use crate::{
     circuit::{
         Cell, Layouter, Region, RegionIndex, RegionStart, Table, TableLayouter, Value,
-        layouter::{RegionColumn, RegionLayouter, RegionShape},
+        layouter::{ColumnRows, RegionLayouter, RegionShape},
         table_layouter::{SimpleTableLayouter, compute_table_lengths},
     },
     plonk::{
@@ -51,7 +44,7 @@ pub struct SingleChipLayouter<'a, F: Field, CS: Assignment<F> + 'a> {
     /// Stores the starting row for each region.
     regions: Vec<RegionStart>,
     /// Stores the first empty row for each column.
-    columns: HashMap<RegionColumn, usize>,
+    columns: ColumnRows,
     /// Stores the table fixed columns.
     table_columns: Vec<TableColumn>,
     _marker: PhantomData<F>,
@@ -73,7 +66,7 @@ impl<'a, F: Field, CS: Assignment<F>> SingleChipLayouter<'a, F, CS> {
             cs,
             constants,
             regions: vec![],
-            columns: HashMap::default(),
+            columns: ColumnRows::default(),
             table_columns: vec![],
             _marker: PhantomData,
         };
@@ -102,14 +95,14 @@ impl<'a, F: Field, CS: Assignment<F> + 'a> Layouter<F> for SingleChipLayouter<'a
         // Lay out this region. We implement the simplest approach here: position the
         // region starting at the earliest row for which none of the columns are in use.
         let mut region_start = 0;
-        for column in &shape.columns {
-            region_start = cmp::max(region_start, self.columns.get(column).cloned().unwrap_or(0));
+        for &column in &shape.distinct {
+            region_start = cmp::max(region_start, self.columns.get(column));
         }
         self.regions.push(region_start.into());
 
         // Update column usage information.
-        for column in shape.columns {
-            self.columns.insert(column, region_start + shape.row_count);
+        for column in shape.distinct {
+            *self.columns.row_mut(column) = region_start + shape.row_count;
         }
 
         // Assign region cells.
@@ -132,8 +125,7 @@ impl<'a, F: Field, CS: Assignment<F> + 'a> Layouter<F> for SingleChipLayouter<'a
             let constants_column = self.constants[0];
             let next_constant_row = self
                 .columns
-                .entry(Column::<Any>::from(constants_column).into())
-                .or_default();
+                .row_mut(Column::<Any>::from(constants_column).into());
             for (constant, advice) in constants_to_assign {
                 self.cs.assign_fixed(
                     || format!("Constant({:?})", constant.evaluate()),
