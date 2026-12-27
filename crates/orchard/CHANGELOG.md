@@ -10,6 +10,50 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.9] - 2026-12-27
+
+### Added
+
+- Added an experimental ZKP behind the `recovery-proofs` feature, with which a
+  key switch spends up to 10 notes of the closed Orchard pool from viewing keys
+  that open its `KeyCommitment`. See `circuit::KeySwitchOrchardKey`, and
+  `hardware_wallet::OrchardRecoveryNotes` for the device's side
+  ([#1110](https://github.com/zakura-core/common/pull/1110)).
+
+### Changed
+
+- `circuit::KeySwitchValidityKey::verify` now also takes the
+  `KeySwitchOrchardKey` and the key switch's proofs for Orchard notes, which may
+  be none ([#1110](https://github.com/zakura-core/common/pull/1110)).
+- `circuit::KeySwitchValidityKey::verify` now takes the authorization proof as
+  bytes, so a caller that holds only the encoded transaction needs no copy
+  ([#1140](https://github.com/zakura-core/common/pull/1140)).
+- Fold the second BEEP commitment of the payment and key switch validity
+  proofs by 16 instead of 8. The proofs shrink by about 0.6 kB and 3.7 kB for
+  payments of 2 and 5 notes, and by 4.5 kB for the key switch. Their key
+  digests change, and proofs made before this no longer verify
+  ([#1148](https://github.com/zakura-core/common/pull/1148)).
+- Changed the Hinoki keys of the Orchard recovery and Sapling recovery circuits: a proof made with an earlier key does not verify with the new one. The keys build 3% to 10% faster
+  ([#1165](https://github.com/zakura-core/common/pull/1165)).
+- Ironwood hardware wallet payments use Bonsai Lite with 17 FORS trees and
+  8,954-byte signatures. Regenerate Lite keys and signatures made with the
+  previous 18-tree layout ([#1186](https://github.com/zakura-core/common/pull/1186)).
+- Changed the keys of Bonsai payments of 2 and of 5 notes, which now commit about
+  98,000 fewer witness bits. A proof made with an earlier key does not verify with
+  the new one, and the reverse
+  ([#1201](https://github.com/zakura-core/common/pull/1201)).
+- Building a payment key is faster: the distinct blocks of its binary circuit
+  are built in parallel
+  ([#1221](https://github.com/zakura-core/common/pull/1221)).
+
+### Removed
+
+- Removed the experimental `backend-sensei` feature and the Sensei backend it
+  selected. The backend was experimental and unsupported, so removing it is
+  not treated as a breaking change. Builds that use the default features or
+  select `backend-halo2` explicitly are unaffected
+  ([#1180](https://github.com/zakura-core/common/pull/1180)).
+
 ## [8.0.0-alpha.8] - 2026-12-26
 
 ### Added
