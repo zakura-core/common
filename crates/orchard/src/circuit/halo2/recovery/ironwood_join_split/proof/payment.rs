@@ -38,12 +38,18 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
 /// built once and copied: the list that [`binary::announce`] takes. A test
 /// keeps it the list of the blocks that the circuit builds.
 ///
-/// A key's build is as long as the longest chain of work in it, and that
-/// was the signature check: a thread that built eight kinds of block, one
-/// after another, and copied them. With the list each kind is built on a
-/// thread of its own from the start, and the check copies them all.
+/// A key's build is as long as the longest chain of work in it, which on
+/// some machines is the signature check: one thread that builds each kind
+/// of block and then copies it. With the list the kinds are built beside
+/// it from the start, and the check copies them all.
 #[cfg(feature = "multicore")]
 const BLOCKS: &[u8] = include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_payment");
+
+/// How many threads build [`BLOCKS`]. Two build them as soon as the
+/// circuit can copy them, on the machines this was measured on, and more
+/// take the pool's cores for no shorter a build.
+#[cfg(feature = "multicore")]
+const BLOCK_THREADS: usize = 3;
 
 /// A builder of a part of the binary circuit that copies `blocks`.
 #[cfg(feature = "multicore")]
@@ -121,18 +127,28 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // append when it gets there.
         #[cfg(feature = "multicore")]
         {
-            // Each kind of block that the paths and the signature check
-            // copy is built on a thread of its own, from now. They wait
-            // for the ones they come to first.
+            // The kinds of block that the paths and the signature check
+            // copy are built on threads of their own, from now, in the
+            // order the circuit comes to them. It waits for one that it
+            // comes to first.
             let blocks = PrebuiltBlocks::new();
-            let ahead = binary::announce(&blocks, BLOCKS);
+            let ahead = std::sync::Mutex::new(binary::announce(&blocks, BLOCKS).into_iter());
+            let build_ahead = || {
+                loop {
+                    let next = ahead.lock().expect("no panic with the lock").next();
+                    match next {
+                        Some(block) => block.build(),
+                        None => break,
+                    }
+                }
+            };
             let signature = Early::new(|| binary::signature(part_builder(&blocks)));
             // A thread of its own starts at once. The pool takes up a
             // task when one of its workers next looks for work, which for
             // this one was a tenth of a second into the build.
             std::thread::scope(|scope| {
-                for block in ahead {
-                    scope.spawn(move || block.build());
+                for _ in 0..BLOCK_THREADS {
+                    scope.spawn(build_ahead);
                 }
                 scope.spawn(|| signature.run());
                 Self::compile_with(part_builder(&blocks), || signature.take().ok())
