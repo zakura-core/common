@@ -417,79 +417,89 @@ impl Plan {
     /// if it can take the shape. Blocks that share a shape share it, unless
     /// they hold word additions.
     fn words(&self, additions: &[Addition]) -> &[Option<Arc<Words>>] {
-        self.words.get_or_init(|| {
-            // The bits of a word are adjacent where they come from. The
-            // order of the first block with a shape serves the others: any
-            // order is correct.
-            let places = |block: &Block| {
-                let mut order: Vec<u32> = (0..block.imports.len() as u32).collect();
-                order.sort_unstable_by_key(|&import| block.imports[import as usize]);
-                let mut places = vec![0; order.len()];
-                for (place, &import) in order.iter().enumerate() {
-                    places[import as usize] = place as u32;
+        if let Some(words) = self.words.get() {
+            return words;
+        }
+        // The programs are made on the pool, and a thread that waits for the
+        // pool can be given another job that asks for them. Make them before
+        // taking the cell, so that such a job makes its own and none waits
+        // for a thread that is waiting for it.
+        let words = self.make_words(additions);
+        self.words.get_or_init(|| words)
+    }
+
+    /// What [`Self::words`] keeps.
+    fn make_words(&self, additions: &[Addition]) -> Vec<Option<Arc<Words>>> {
+        // The bits of a word are adjacent where they come from. The
+        // order of the first block with a shape serves the others: any
+        // order is correct.
+        let places = |block: &Block| {
+            let mut order: Vec<u32> = (0..block.imports.len() as u32).collect();
+            order.sort_unstable_by_key(|&import| block.imports[import as usize]);
+            let mut places = vec![0; order.len()];
+            for (place, &import) in order.iter().enumerate() {
+                places[import as usize] = place as u32;
+            }
+            places.into_boxed_slice()
+        };
+        // Go through the blocks in order to say which need a program of
+        // their own, and with which additions. The programs are then made
+        // on all workers: each depends on its own block alone.
+        let mut shapes = HashMap::new();
+        let mut jobs = Vec::new();
+        let mut additions = additions.iter().peekable();
+        let job: Vec<usize> = (self.blocks.iter().enumerate())
+            .map(|(i, block)| {
+                let inside = self.additions_inside(i, &mut additions);
+                if inside.is_empty() {
+                    return *shapes.entry(Arc::as_ptr(&block.shape)).or_insert_with(|| {
+                        jobs.push((i, Vec::new(), Box::default(), true));
+                        jobs.len() - 1
+                    });
                 }
-                places.into_boxed_slice()
-            };
-            // Go through the blocks in order to say which need a program of
-            // their own, and with which additions. The programs are then made
-            // on all workers: each depends on its own block alone.
-            let mut shapes = HashMap::new();
-            let mut jobs = Vec::new();
-            let mut additions = additions.iter().peekable();
-            let job: Vec<usize> = (self.blocks.iter().enumerate())
-                .map(|(i, block)| {
-                    let inside = self.additions_inside(i, &mut additions);
-                    if inside.is_empty() {
-                        return *shapes.entry(Arc::as_ptr(&block.shape)).or_insert_with(|| {
-                            jobs.push((i, Vec::new(), Box::default(), true));
-                            jobs.len() - 1
-                        });
-                    }
-                    // An addition writes the block's own slots, and reads
-                    // those or slots from outside, which are bits of their
-                    // own after the imports.
-                    let slots = block.slots.len();
-                    let first = (slots + block.imports.len()) as u32;
-                    let mut outside = Vec::new();
-                    let mut indices = HashMap::new();
-                    let mut written = true;
-                    let moved = inside
-                        .iter()
-                        .map(|addition| {
-                            let end = addition.carry() + addition.carry_width;
-                            written &= block.slots.start <= addition.output as usize
-                                && end <= block.slots.end;
-                            addition.moved(addition.before_gate - block.gate, |slot| {
-                                match (slot as usize).checked_sub(block.slots.start) {
-                                    Some(local) if local < slots => local as u32,
-                                    _ => *indices.entry(slot).or_insert_with(|| {
-                                        outside.push(slot);
-                                        first + outside.len() as u32 - 1
-                                    }),
-                                }
-                            })
+                // An addition writes the block's own slots, and reads
+                // those or slots from outside, which are bits of their
+                // own after the imports.
+                let slots = block.slots.len();
+                let first = (slots + block.imports.len()) as u32;
+                let mut outside = Vec::new();
+                let mut indices = HashMap::new();
+                let mut written = true;
+                let moved = inside
+                    .iter()
+                    .map(|addition| {
+                        let end = addition.carry() + addition.carry_width;
+                        written &=
+                            block.slots.start <= addition.output as usize && end <= block.slots.end;
+                        addition.moved(addition.before_gate - block.gate, |slot| {
+                            match (slot as usize).checked_sub(block.slots.start) {
+                                Some(local) if local < slots => local as u32,
+                                _ => *indices.entry(slot).or_insert_with(|| {
+                                    outside.push(slot);
+                                    first + outside.len() as u32 - 1
+                                }),
+                            }
                         })
-                        .collect();
-                    jobs.push((i, moved, outside.into_boxed_slice(), written));
-                    jobs.len() - 1
-                })
-                .collect();
-            drop(shapes);
-            let program =
-                |(i, moved, outside, written): (usize, Vec<Addition>, Box<[u32]>, bool)| {
-                    let block = &self.blocks[i];
-                    let words = block.shape.words(places(block), moved, outside);
-                    words.filter(|_| written).map(Arc::new)
-                };
-            #[cfg(feature = "multicore")]
-            let programs: Vec<Option<Arc<Words>>> = {
-                use crate::multicore::prelude::*;
-                jobs.into_par_iter().map(program).collect()
-            };
-            #[cfg(not(feature = "multicore"))]
-            let programs: Vec<Option<Arc<Words>>> = jobs.into_iter().map(program).collect();
-            job.into_iter().map(|job| programs[job].clone()).collect()
-        })
+                    })
+                    .collect();
+                jobs.push((i, moved, outside.into_boxed_slice(), written));
+                jobs.len() - 1
+            })
+            .collect();
+        drop(shapes);
+        let program = |(i, moved, outside, written): (usize, Vec<Addition>, Box<[u32]>, bool)| {
+            let block = &self.blocks[i];
+            let words = block.shape.words(places(block), moved, outside);
+            words.filter(|_| written).map(Arc::new)
+        };
+        #[cfg(feature = "multicore")]
+        let programs: Vec<Option<Arc<Words>>> = {
+            use crate::multicore::prelude::*;
+            jobs.into_par_iter().map(program).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let programs: Vec<Option<Arc<Words>>> = jobs.into_iter().map(program).collect();
+        job.into_iter().map(|job| programs[job].clone()).collect()
     }
 
     /// The circuit wire that a local register other than the constant names.
