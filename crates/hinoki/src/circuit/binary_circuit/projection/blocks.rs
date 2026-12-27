@@ -162,6 +162,61 @@ pub(super) fn gate_header_parts(header: u32) -> (u32, bool) {
     (header >> FLAGS, header & PRODUCT != 0)
 }
 
+/// A word of a shape's code.
+///
+/// # Safety
+///
+/// The type has no padding, and each of its bytes is initialized.
+#[allow(unsafe_code)]
+unsafe trait Word: Copy + Sync {
+    /// Append the word, least significant byte first. Used where memory
+    /// does not hold a word that way.
+    #[cfg_attr(target_endian = "little", allow(dead_code))]
+    fn write(self, out: &mut Vec<u8>);
+}
+
+// SAFETY: an integer has no padding and no uninitialized byte.
+#[allow(unsafe_code)]
+unsafe impl Word for u16 {
+    fn write(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+}
+
+// SAFETY: as for `u16`.
+#[allow(unsafe_code)]
+unsafe impl Word for u32 {
+    fn write(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+}
+
+/// The bytes of `words`, each least significant byte first. Where memory
+/// holds a word that way they are the words as they are stored, and nothing
+/// is copied.
+fn stored_bytes<T: Word>(words: &[T]) -> alloc::borrow::Cow<'_, [u8]> {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: a `Word` has no padding and its every byte is
+        // initialized, so the bytes of the words can be read as bytes. A
+        // byte has alignment one, and the slice of bytes borrows `words`
+        // for as long as it lives.
+        #[allow(unsafe_code)]
+        let stored = unsafe {
+            core::slice::from_raw_parts(words.as_ptr().cast::<u8>(), core::mem::size_of_val(words))
+        };
+        alloc::borrow::Cow::Borrowed(stored)
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        let mut bytes = Vec::with_capacity(core::mem::size_of_val(words));
+        for &word in words {
+            word.write(&mut bytes);
+        }
+        alloc::borrow::Cow::Owned(bytes)
+    }
+}
+
 impl Shape {
     /// The shape as the key digest reads it, in pieces: its register counts,
     /// the bytes of one of its words (two or four), the number of words,
@@ -174,27 +229,17 @@ impl Shape {
     /// register for a gate, and the registers of each form. Register zero
     /// is the constant one, then come the slots, the derived wires and the
     /// imports.
-    fn bytes(&self) -> Vec<Vec<u8>> {
-        // The words of a large shape are copied out on all workers.
-        const PIECE: usize = 1 << 16;
-        fn pieces<T: Copy + Sync, const N: usize>(
-            words: &[T],
-            bytes: impl Fn(T) -> [u8; N] + Sync + Send,
-        ) -> Vec<Vec<u8>> {
-            encode_blocks(words, PIECE, |words| {
-                words.iter().flat_map(|&word| bytes(word)).collect()
-            })
-        }
-        let (width, len, mut words) = match &self.code {
-            Code::Narrow(code) => (2, code.len(), pieces(code, u16::to_le_bytes)),
-            Code::Wide(code) => (4, code.len(), pieces(code, u32::to_le_bytes)),
+    fn bytes(&self) -> [alloc::borrow::Cow<'_, [u8]>; 2] {
+        use alloc::borrow::Cow;
+        let (width, len, words) = match &self.code {
+            Code::Narrow(code) => (2, code.len(), stored_bytes(code)),
+            Code::Wide(code) => (4, code.len(), stored_bytes(code)),
         };
         let mut head = Vec::new();
         for number in [self.slots, self.derived, self.imports, width, len] {
             encode_number(&mut head, number as u64);
         }
-        words.insert(0, head);
-        words
+        [Cow::Owned(head), words]
     }
 
     /// A shape from its register counts and the steps `push_step` wrote.
@@ -613,10 +658,11 @@ impl Plan {
         hash.update(&(distinct.len() as u64).to_le_bytes());
         // A shape is hashed as it is stored, so nothing has to be written
         // out but the bytes of its words.
+        // All the shapes are given at once, so that every worker has
+        // chunks to hash whatever the sizes of the shapes are.
+        let pieces: Vec<_> = distinct.iter().flat_map(|shape| shape.bytes()).collect();
         let mut section = ChunkedSection::new(hash);
-        for shape in distinct {
-            section.update(&shape.bytes());
-        }
+        section.update(&pieces);
         section.finish();
         hash.update(&(self.blocks.len() as u64).to_le_bytes());
         // Where each block is, written on all workers, some blocks at a
@@ -996,4 +1042,26 @@ fn add_between_steps(
 fn xor<T: Copy + Into<u32>>(form: &[T], work: &[bool]) -> bool {
     form.iter()
         .fold(false, |sum, &register| sum ^ work[register.into() as usize])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The digest reads the words of a shape least significant byte first,
+    /// whether or not they are read where they are stored.
+    #[test]
+    fn stored_words_are_read_least_significant_byte_first() {
+        let narrow = [0x0102_u16, 0xfffe, 0, 0x8000];
+        assert_eq!(
+            &*stored_bytes(&narrow),
+            &[0x02, 0x01, 0xfe, 0xff, 0, 0, 0, 0x80][..]
+        );
+        let wide = [0x0102_0304_u32, 0xffff_fffe];
+        assert_eq!(
+            &*stored_bytes(&wide),
+            &[0x04, 0x03, 0x02, 0x01, 0xfe, 0xff, 0xff, 0xff][..]
+        );
+        assert!(stored_bytes(&[0_u16; 0]).is_empty());
+    }
 }

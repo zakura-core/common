@@ -281,36 +281,49 @@ fn debug_error(error: impl std::fmt::Debug) -> String {
 }
 
 fn relation_digest(relation: &Relation) -> [u8; 32] {
-    use crate::transcript::BufferedHasher;
+    use crate::transcript::{BufferedHasher, ChunkedSection};
     let mut hasher = crate::suite::domain("zcash/halo2-bitz/native-pallas-key/v1");
     let mut h = BufferedHasher::new(&mut hasher);
-    // The binary circuit and where its slots go are the two long sections
-    // after the field equations, and neither reads what the hasher has
-    // absorbed. Each is written to a recording on other workers while the
-    // equations are hashed here, and the hasher is then given the bytes
-    // where the section belongs. Most of a section is hashed in chunks as
-    // it is written, so a recording is far shorter than its section.
-    let record = |write: &(dyn Fn(&mut BufferedHasher<'_>) + Sync)| {
-        let mut recording = BufferedHasher::recording();
-        write(&mut recording);
-        recording.into_bytes()
+    // The field equations, the binary circuit and where its slots go are
+    // the three long sections, and none reads what the hasher has absorbed.
+    // Each is written out and hashed in chunks, all three at a time, and
+    // the hasher is then given what stands for each section where the
+    // section belongs: the digests of its chunks and its length. So no
+    // long run of bytes goes through the one hasher, which takes them on
+    // one worker. A section says where it ends, so what follows one is
+    // read in one way. Most of the binary circuit is hashed in chunks as it
+    // is written, and what is written out is far shorter than the circuit.
+    let section = |write: &(dyn Fn(&mut BufferedHasher<'_>) + Sync)| {
+        let mut written = BufferedHasher::recording();
+        write(&mut written);
+        let written = written.into_bytes();
+        let mut digests = BufferedHasher::recording();
+        let mut chunks = ChunkedSection::new(&mut digests);
+        chunks.update(&[written]);
+        chunks.finish();
+        digests.into_bytes()
     };
-    let sections = || {
+    let binary = || {
         (relation.binary.bits != 0).then(|| {
             crate::multicore::join(
-                || record(&|h| relation.binary.absorb_into(h)),
+                || section(&|h| relation.binary.absorb_into(h)),
                 || {
                     let placement = relation.separated_binary.as_ref();
-                    placement.map(|placement| record(&|h| placement.absorb(h)))
+                    placement.map(|placement| section(&|h| placement.absorb(h)))
                 },
             )
         })
     };
-    let (sections, ()) = crate::multicore::join(sections, || relation_fields(relation, &mut h));
-    if let Some((binary, placement)) = sections {
-        h.update(b"binary circuit placement v1");
+    let fields = || section(&|h| relation_fields(relation, h));
+    let (binary, fields) = crate::multicore::join(binary, fields);
+    h.update(b"Pallas relation in chunks v1");
+    h.update(&fields);
+    relation.instance_shape.bind(h.hasher());
+    if let Some((binary, placement)) = binary {
+        h.update(b"binary circuit placement v2");
         h.update(&(relation.binary_start as u64).to_le_bytes());
         h.update(&binary);
+        h.update(&[u8::from(placement.is_some())]);
         if let Some(placement) = placement {
             h.update(&placement);
         }
@@ -339,8 +352,8 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
     *hasher.finalize().as_array()
 }
 
-/// The part of [`relation_digest`] before the binary circuit: the sizes, the
-/// slots, the equations, the products, the public cells and the instance.
+/// The first section of [`relation_digest`]: the sizes, the slots, the
+/// equations, the products and the public cells.
 fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHasher<'_>) {
     let number = |h: &mut crate::transcript::BufferedHasher<'_>, x: usize| {
         h.update(&(x as u64).to_le_bytes());
@@ -361,10 +374,12 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
     // the lengths of its forms are each written in four bytes.
     let short = |x: usize| u32::try_from(x).expect("a relation has fewer than 2^32 bits");
     h.update(b"Pallas relation in short numbers v1");
+    let mut slots = Vec::with_capacity(8 * relation.slots.len());
     for slot in &relation.slots {
-        h.update(&short(slot.bit()).to_le_bytes());
-        h.update(&short(slot.width()).to_le_bytes());
+        slots.extend_from_slice(&short(slot.bit()).to_le_bytes());
+        slots.extend_from_slice(&short(slot.width()).to_le_bytes());
     }
+    h.update(&slots);
     // A relation has few distinct coefficients and a million terms. The
     // coefficients are written once, in the order of their indices, and
     // each term names its coefficient by index: eight bytes a term in place
@@ -426,5 +441,4 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
         number(h, equation);
         h.update(&cell.to_le_bytes());
     }
-    relation.instance_shape.bind(h.hasher());
 }
