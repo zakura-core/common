@@ -318,12 +318,6 @@ impl Layout {
         // The linear pass also protects its dependencies while collecting
         // definitions. They are ordinary cells once those definitions are gone.
         let reserved = (inlining != Inlining::Off).then(|| protected.clone());
-        // Only looked up by cell, so the counts need no order.
-        let mut uses = CellMap::<usize>::default();
-        for (_, gate) in &self.gates {
-            gate.visit_cells(&mut |cell| *uses.entry(cell).or_default() += 1);
-        }
-
         // Whether a gate is a short homogeneous linear form depends on the
         // gate alone, so read the forms on all workers. The gates are then
         // taken in order, since a definition depends on the ones before it.
@@ -342,6 +336,39 @@ impl Layout {
         };
         #[cfg(not(feature = "multicore"))]
         let forms: Vec<_> = self.gates.iter().map(linear).collect();
+
+        // How many times the gates read a cell decides which cell of a form
+        // is removed. Only the cells of the short forms are ever asked about,
+        // so count those alone, in pieces of the gates on all workers. Only
+        // looked up by cell, so the counts need no order.
+        let mut uses = CellMap::<usize>::default();
+        for (cell, _) in forms.iter().flatten().flatten() {
+            uses.insert(*cell, 0);
+        }
+        const PIECE: usize = 1 << 12;
+        let count = |piece: &[(usize, Expr)]| {
+            let mut counts = CellMap::<usize>::default();
+            for (_, gate) in piece {
+                gate.visit_cells(&mut |cell| {
+                    if uses.contains_key(&cell) {
+                        *counts.entry(cell).or_default() += 1;
+                    }
+                });
+            }
+            counts
+        };
+        #[cfg(feature = "multicore")]
+        let counts: Vec<_> = {
+            use crate::multicore::prelude::*;
+            self.gates.par_chunks(PIECE).map(count).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let counts: Vec<_> = self.gates.chunks(PIECE).map(count).collect();
+        for (cell, count) in counts.into_iter().flatten() {
+            *uses
+                .get_mut(&cell)
+                .expect("counted only the cells of the forms") += count;
+        }
         let mut forms = forms.into_iter();
 
         let mut definitions = BTreeMap::new();
