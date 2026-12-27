@@ -17,6 +17,21 @@ use std::io::{BufReader, Read};
 
 pub(super) const PAD_WORDS: usize = 3072;
 
+/// Explicit version marker for the compact BEEP mask layout.
+///
+/// PR #1082 claimed bit 5 of `Policy::frame()[0]` (`COMPACT_MASK_FLAGS =
+/// 0b1110_0000`), leaving only bits `0..=4` for `packed_log` (`10..=18`).
+/// Because no free flag bit remains in byte 0, the mask layout version and
+/// `PAD_WORDS` are bound explicitly in `Policy::update_key_digest` and
+/// `Policy::bind_policy`. `PlacementSV1 = 2` is reserved for the structured
+/// seedless placement analyzed in `pqzcash`'s `fv-hinoki-zk`.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MaskLayoutVersion {
+    /// Lane-aware seeded compact mixer (`Halo2 BEEP compact mixer v1`).
+    SeededCompactV1 = 1,
+}
+
 // The pads fill whole final-fold blocks at the widest second fold. A pad's
 // lane is then its index modulo the lane count, and each level's code
 // dimension divides the occupied prefix.

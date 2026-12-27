@@ -382,7 +382,7 @@ impl LiveMap {
 /// the stored relation digest keeps this version, and stored keys must be
 /// regenerated. After that, each such change takes a new version.
 #[cfg(any(feature = "device-key", feature = "device-prover"))]
-const DEVICE_KEY_VERSION: u8 = 1;
+const DEVICE_KEY_VERSION: u8 = 2;
 
 /// Length of the digest that ends a key's bytes.
 #[cfg(any(feature = "device-key", feature = "device-prover"))]

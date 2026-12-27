@@ -255,6 +255,10 @@ impl Policy {
 
     pub(crate) fn update_key_digest(&self, digest: &mut blake2s_simd::State) {
         digest.update(&self.frame());
+        // Bind the mask layout version and pad count explicitly (byte 0 of
+        // `frame()` has no free flag bits left after PR #1082).
+        digest.update(&[compact_mask::MaskLayoutVersion::SeededCompactV1 as u8]);
+        digest.update(&(compact_mask::PAD_WORDS as u64).to_le_bytes());
         // The occupied words fix each level's code dimension, and with it
         // the list bounds, work bits and query counts.
         digest.update(&(self.data_words as u64).to_le_bytes());
@@ -268,6 +272,8 @@ impl Policy {
     fn bind_policy(&self, challenger: &mut Blake2sTranscript, root: Hash, seed: &Seed) {
         challenger.absorb_slice(&root);
         challenger.absorb_slice(&self.frame());
+        challenger.absorb_slice(&[compact_mask::MaskLayoutVersion::SeededCompactV1 as u8]);
+        challenger.absorb_slice(&(compact_mask::PAD_WORDS as u64).to_le_bytes());
         challenger.absorb_slice(&(self.data_words as u64).to_le_bytes());
         challenger.absorb_slice(seed);
     }
@@ -1784,6 +1790,67 @@ mod tests {
         let (other_frame, other) = digest(3_713);
         assert_eq!(frame, other_frame);
         assert_ne!(pinned, other);
+    }
+
+    #[test]
+    fn key_digest_and_binding_separate_mask_layout_versions_and_pad_counts() {
+        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let digest_for = |version: u8, pad_words: usize| {
+            let mut state = blake2s_simd::State::new();
+            state.update(&policy.frame());
+            state.update(&[version]);
+            state.update(&(pad_words as u64).to_le_bytes());
+            state.update(&(policy.data_words as u64).to_le_bytes());
+            state.update(&(TARGET as u64).to_le_bytes());
+            state.update(&(FIELD_BITS as u64).to_le_bytes());
+            state.update(&JOHNSON_SLACK_LOG.to_le_bytes());
+            state.update(&(BINDING_SAMPLES as u64).to_le_bytes());
+            state.update(&policy.slack_logs.unwrap_or([JOHNSON_SLACK_LOG as u8; 2]));
+            *state.finalize().as_array()
+        };
+        let mut actual_digest = blake2s_simd::State::new();
+        policy.update_key_digest(&mut actual_digest);
+        let actual = *actual_digest.finalize().as_array();
+        assert_eq!(
+            actual,
+            digest_for(
+                compact_mask::MaskLayoutVersion::SeededCompactV1 as u8,
+                compact_mask::PAD_WORDS
+            )
+        );
+        // Different mask layout version (e.g. reserved PlacementSV1 = 2).
+        assert_ne!(actual, digest_for(2, compact_mask::PAD_WORDS));
+        // Different pad count (e.g. legacy 2048 vs current 3072).
+        assert_ne!(
+            actual,
+            digest_for(compact_mask::MaskLayoutVersion::SeededCompactV1 as u8, 2048)
+        );
+
+        let root = [0x11; size_of::<Hash>()];
+        let seed = [0x22; size_of::<Seed>()];
+        let binding_for = |version: u8, pad_words: usize| {
+            let mut t = Blake2sTranscript::with_domain("Halo2 BEEP witness binding v1");
+            t.absorb_slice(&root);
+            t.absorb_slice(&policy.frame());
+            t.absorb_slice(&[version]);
+            t.absorb_slice(&(pad_words as u64).to_le_bytes());
+            t.absorb_slice(&(policy.data_words as u64).to_le_bytes());
+            t.absorb_slice(&seed);
+            t.fields(BINDING_SAMPLES)
+        };
+        let actual_points = policy.binding_points(root, &seed);
+        assert_eq!(
+            actual_points,
+            binding_for(
+                compact_mask::MaskLayoutVersion::SeededCompactV1 as u8,
+                compact_mask::PAD_WORDS
+            )
+        );
+        assert_ne!(actual_points, binding_for(2, compact_mask::PAD_WORDS));
+        assert_ne!(
+            actual_points,
+            binding_for(compact_mask::MaskLayoutVersion::SeededCompactV1 as u8, 2048)
+        );
     }
 
     #[test]

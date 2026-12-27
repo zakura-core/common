@@ -322,7 +322,7 @@ fn separated_words_verify_the_pinned_proof() {
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "b884c61899e9fc4b09746691d2ec4d9a58f2c955e18091800696f04d33b7127f"
+        "39b6e2bbbf21511c804c4d9f08e593f298c9c2ae55e7dbbad036dce479b6e798"
     );
 
     let (cells, [public], inputs) = valid_words();
@@ -1632,7 +1632,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "2b6a159e2bea4c768f4df4b3ac6e9f6fe45cb1d9d867b3bbba6a1527bc0c7ce1"
+        "20c7423a0f82b059b023735716ae31a7ef874cf439e3b133342b0a6964b482ed"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {
@@ -1657,9 +1657,9 @@ fn fixed_randomness_proof_matches_reference_build() {
         .expect("fixed-randomness proof");
     assert!(keys.verify(&[&public], &bytes));
     // Every build produces these bytes with FIXED_RANDOMNESS_KEY.
-    assert_eq!(bytes.len(), 57_354);
+    assert_eq!(bytes.len(), 57_258);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "74cef06757721d49ff6fbf316c51f9e6e2852d9dc0e5ba740f5d78d472a94421"
+        "838af822620421a8d5017528f58c5249d126605ee9e55f67bf399a5a557c78e6"
     );
 }
