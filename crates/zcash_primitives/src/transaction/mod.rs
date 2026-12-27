@@ -644,6 +644,13 @@ impl<A: Authorization> TransactionData<A> {
         self.ironwood_bundle.as_ref()
     }
 
+    fn has_action_payloads(&self) -> bool {
+        [self.orchard_bundle(), self.ironwood_bundle()]
+            .into_iter()
+            .flatten()
+            .any(|b| b.opaque_payloads().is_some())
+    }
+
     /// Checks these consensus rules, each of which a v7 transaction decides by itself:
     /// the sign of the fee, that the value pool deltas sum to zero, that the transaction
     /// has an input and an output, that an Orchard or Ironwood bundle has spends or

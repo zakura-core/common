@@ -195,8 +195,10 @@ impl Envelope {
     /// must also have a canonical Sapling or Orchard anchor, and a `sighashInfo` of at
     /// least one byte for each signature. Each `sighashInfo` is hashed as its field
     /// encoding, whatever sighash variant it selects. Recovery proofs must be nonempty.
-    /// Ordinary Orchard and Ironwood proofs are hashed at any length. Full validators
-    /// check the signatures and proofs.
+    /// Ordinary Orchard and Ironwood proofs are hashed at any length.
+    ///
+    /// Effects without an authorization entry are skipped. Use [`Envelope::recovery_bundles`]
+    /// to check that all required recovery proofs are present, then verify them.
     pub fn auth_digest(
         &self,
         opaque_auth_digest: impl Fn(BundleId) -> Option<[u8; 32]>,

@@ -1,7 +1,5 @@
 //! Wire fixtures from zakura-chain's V7 tests at 15b49ab6. The expected hashes
 //! were recorded with Common's standalone readers before registering variant 3.
-//! The existing vectors, opaque_payloads and pq_vectors modules cover ordinary
-//! NU8, coinbase, opaque Ironwood, and individual and shared PQ authorization.
 use super::super::{
     BundleId, BundleType, DigestError, Envelope, MapKind,
     ironwood_joinsplit::{
@@ -45,6 +43,37 @@ fn envelope_digests_reject_malformed_recovery_effects() {
                     MapKind::EffectBundles,
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn missing_recovery_proofs_leave_their_effects_out_of_the_authorizing_commitment() {
+    for fixture in SIGNED {
+        let (header, deltas, effects, auth) = Envelope::read(fixture.bytes).unwrap().into_parts();
+        for (index, effect) in effects.iter().enumerate() {
+            let mut proofs = auth.clone();
+            proofs.remove(index);
+            let incomplete =
+                Envelope::new(header, deltas.clone(), effects.clone(), proofs.clone()).unwrap();
+            assert!(matches!(incomplete.recovery_bundles(), Err(Error::Bundles)));
+            assert_eq!(
+                hex::encode(incomplete.txid(|_| None).unwrap().as_ref()),
+                fixture.id
+            );
+
+            let mut malformed = effects.clone();
+            malformed[index].data.pop();
+            let altered = Envelope::new(header, deltas.clone(), malformed, proofs).unwrap();
+            invalid_payload(
+                altered.txid(|_| None),
+                effect.bundle,
+                MapKind::EffectBundles,
+            );
+            assert_eq!(
+                altered.auth_digest(|_| None).unwrap(),
+                incomplete.auth_digest(|_| None).unwrap()
+            );
         }
     }
 }

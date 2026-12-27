@@ -1,4 +1,3 @@
-//! Borrow the exact wire payloads after checking the recovery maps together.
 use super::{
     BundleData, BundleId, BundleType, Envelope, Error, IRONWOOD_JOINSPLIT, MAX_V7_EXPIRY_HEIGHT,
     Pair,
@@ -60,7 +59,6 @@ impl<'a> JoinSplit<'a> {
         self.effects[1..33].try_into().expect("checked root")
     }
     fn records(&self) -> &'a [[u8; Pair::LEN]] {
-        // The checked effect length accounts for the header and every complete pair.
         self.effects[33..].as_chunks::<{ Pair::LEN }>().0
     }
 
@@ -79,8 +77,7 @@ impl<'a> JoinSplit<'a> {
     }
 }
 
-/// The only supported combinations are a standalone JoinSplit and a single
-/// withdrawal with a two-pair JoinSplit. Neither implies network activation.
+/// A standalone JoinSplit or a withdrawal paired with a two-pair JoinSplit.
 #[derive(Clone, Copy)]
 pub struct RecoveryBundles<'a> {
     withdrawal: Option<Withdrawal<'a>>,
@@ -88,9 +85,9 @@ pub struct RecoveryBundles<'a> {
 }
 
 impl Envelope {
-    /// Check recovery on NU9 without copying proofs or encrypted outputs.
-    /// Returns `None` if no recovery entry occurs. This performs no ordinary
-    /// bundle validation, proof verification, or chain-dependent checks.
+    /// Borrows the NU9 recovery bundles after checking their structure and balances.
+    /// Returns `None` for envelopes without recovery entries. Callers must still
+    /// verify the proofs and check network activation, anchors and nullifiers.
     pub fn recovery_bundles(&self) -> Result<Option<RecoveryBundles<'_>>, Error> {
         if !self.effect_bundles().iter().any(|b| b.bundle.is_recovery())
             && !self
@@ -151,8 +148,7 @@ impl<'a> RecoveryBundles<'a> {
             }
             _ => return Err(Error::Bundles),
         };
-        // Envelope guarantees sorted maps, unique types, and agreement on
-        // variants. An authorization can only name an existing effect.
+        // Envelope ordering and variant checks pair each proof with its effect.
         if auth.data.is_empty() {
             return Err(Error::MissingProof);
         }

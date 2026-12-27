@@ -1,5 +1,4 @@
-//! Experimental wire format for one spending-key Ironwood JoinSplit. Registration does not
-//! activate recovery on any network. Parsing checks structure only.
+//! NU9 Ironwood JoinSplits. Parsing checks structure only.
 //! Enable `ironwood-joinsplit-verification` to verify proofs without wallet dependencies
 //! (disable default features), or `ironwood-joinsplit-transaction` to construct them too.
 //! Nodes must separately enforce anchor eligibility, spent nullifiers and fee policy.
@@ -19,7 +18,7 @@ use super::{
     ValuePoolDelta,
 };
 
-/// Closed Sapling and Orchard withdrawals. Parsing does not require proof features.
+/// Sapling and Orchard withdrawals into Ironwood.
 pub mod closed;
 
 /// Identifier of a spending-key JoinSplit.
@@ -70,7 +69,7 @@ impl Pair {
     }
 }
 
-/// Structural failure in the candidate encoding.
+/// Invalid recovery transaction structure.
 #[derive(Debug)]
 pub enum Error {
     /// The generic v7 rules failed.
@@ -83,7 +82,7 @@ pub enum Error {
     Shape,
     /// Input nullifiers must be unique, including fillers.
     DuplicateInput,
-    /// The Ironwood withdrawal must exactly fund the fee.
+    /// The pool balances and fee do not describe a valid payment or withdrawal.
     Balance,
     /// Expiry exceeds the non-coinbase limit.
     Expiry,

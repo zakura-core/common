@@ -580,6 +580,15 @@ fn a_shared_spend_signs_its_shielded_bundles_under_variant_0() {
     assert_shared_layout(&tx, 2);
     assert_verifies(&tx, &[], &coins);
 
+    for variant in [PqSighashVariant::Shared, PqSighashVariant::Individual] {
+        let mapped =
+            super::super::super::opaque_payloads::map_ironwood_payloads(verifying_as(&tx, variant));
+        assert_eq!(
+            V7SignatureHashes::new(&mapped, &coins).err(),
+            Some(crate::transaction::sighash::SighashError::UnexpectedActionPayload)
+        );
+    }
+
     let shared = verifying_as(&tx, PqSighashVariant::Shared);
     let individual = verifying_as(&tx, PqSighashVariant::Individual);
     let shared = V7SignatureHashes::new(&shared, &coins).unwrap();

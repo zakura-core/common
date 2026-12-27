@@ -82,12 +82,16 @@ std::thread_local! {
 }
 
 impl SighashCommitments {
-    pub(super) fn new(
-        branch: super::TransactionBranch,
+    pub(super) fn new<A: Authorization>(
+        tx: &TransactionData<A>,
         txid_parts: &TxDigests<Blake2bHash>,
         pq_coins: &[PqTxOut],
     ) -> Result<Self, SighashError> {
-        let txid = to_hash_v7(branch, txid_parts).ok_or(SighashError::MissingV7Digests)?;
+        // Bundle mapping can replace an action bundle after construction.
+        if tx.has_action_payloads() {
+            return Err(SighashError::UnexpectedActionPayload);
+        }
+        let txid = to_hash_v7(tx.branch, txid_parts).ok_or(SighashError::MissingV7Digests)?;
         Ok(Self {
             txid,
             pq_spent_outputs: SpentOutputs::pq_spent_outputs_digest(pq_coins),
@@ -226,7 +230,8 @@ where
     /// commits to them, the digests of legacy transparent and shielded signatures
     /// included.
     ///
-    /// Returns [`SighashError::SignerVersionMismatch`] if the transaction is not v7, and
+    /// Returns [`SighashError::UnexpectedActionPayload`] if an action carries a payload,
+    /// [`SighashError::SignerVersionMismatch`] if the transaction is not v7, and
     /// [`SighashError::SpentOutputMismatch`] if the transparent authorizing context does
     /// not describe one spent output per legacy input or `pq_spent_outputs` does not have
     /// one coin per PQ input.
@@ -259,7 +264,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         txid_parts: &TxDigests<Blake2bHash>,
         spent: SpentOutputs,
     ) -> Result<Self, SighashError> {
-        let commitments = SighashCommitments::new(tx.branch, txid_parts, &spent.pq)?;
+        let commitments = SighashCommitments::new(tx, txid_parts, &spent.pq)?;
         let v0 = commitments.v0_prefix(&spent);
         // The shared digest cannot cover legacy coins. There is one amount per legacy input.
         let shared_pq = match pq_sighash_variant(tx) {

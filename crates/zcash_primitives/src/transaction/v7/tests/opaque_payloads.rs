@@ -13,7 +13,7 @@ use zcash_protocol::consensus::BranchId;
 
 use super::opaque_payload_vectors::TEST_VECTORS;
 use super::transaction::{
-    VectorParts, arb_vector_parts, shaped_tx, shielding_shape, verifying_vector,
+    VectorParts, arb_vector_parts, shaped_tx, shielding_shape, verifying_vector, with_spent_outputs,
 };
 use crate::transaction::{
     Authorized, Transaction, TransactionBranch, TransactionData, TxIdDigester, TxVersion,
@@ -71,6 +71,48 @@ fn standard_actions_cannot_carry_payloads() {
     }
 }
 
+pub(super) fn map_ironwood_payloads<A: crate::transaction::Authorization>(
+    tx: TransactionData<A>,
+) -> TransactionData<A> {
+    tx.map_bundles(
+        |t| t,
+        |s| s,
+        |bundle| {
+            bundle.map(|b| {
+                if b.bundle_version().value_pool() == orchard::ValuePool::Ironwood {
+                    let payloads = opaque_payloads(OPAQUE_PAYLOAD_LEN, b.actions().len());
+                    with_opaque_payloads_unchecked(b, payloads).unwrap()
+                } else {
+                    b
+                }
+            })
+        },
+        |pq| pq,
+    )
+}
+
+#[test]
+fn signing_rejects_action_payloads_added_after_construction() {
+    use crate::transaction::{
+        sighash::{SighashError, SignableInput, V7SignatureHashes, signature_hash},
+        v7::{ShieldedBundleType, ShieldedSignature},
+    };
+    let (tx, spent) = shaped_tx(&vector_parts(&mut runner()), shielding_shape());
+    let tx = with_spent_outputs(&rebuild(&tx, BranchId::Nu9, None).unwrap(), spent);
+    let input = SignableInput::V7Shielded {
+        bundle_type: ShieldedBundleType::Ironwood,
+        signature: ShieldedSignature::Binding,
+    };
+    assert!(signature_hash(&tx, &input, &tx.digest(TxIdDigester)).is_ok());
+    let mapped = map_ironwood_payloads(tx);
+    let expected = Some(SighashError::UnexpectedActionPayload);
+    assert_eq!(V7SignatureHashes::new(&mapped, &[]).err(), expected);
+    assert_eq!(
+        signature_hash(&mapped, &input, &mapped.digest(TxIdDigester)).err(),
+        expected
+    );
+}
+
 /// A payload of `len` bytes, distinct for each seed.
 fn entry(len: usize, seed: u8) -> OpaquePayload {
     OpaquePayload::from_bytes(
@@ -81,7 +123,6 @@ fn entry(len: usize, seed: u8) -> OpaquePayload {
     .unwrap()
 }
 
-/// One payload of `len` bytes for each of `n_actions` Actions.
 fn opaque_payloads(len: usize, n_actions: usize) -> OpaquePayloads {
     OpaquePayloads::from_payloads(
         NonEmpty::from_vec(
@@ -93,7 +134,6 @@ fn opaque_payloads(len: usize, n_actions: usize) -> OpaquePayloads {
     )
 }
 
-/// Opaque payloads of entries of `len` bytes for the Ironwood bundle of `tx`.
 fn opaque_payloads_for(tx: &TransactionData<Authorized>, len: usize) -> OpaquePayloads {
     opaque_payloads(len, tx.ironwood_bundle().unwrap().actions().len())
 }
@@ -109,8 +149,6 @@ fn vector_parts(runner: &mut TestRunner) -> VectorParts {
     arb_vector_parts().new_tree(runner).unwrap().current()
 }
 
-/// Rebuilds `tx` for the consensus branch `branch`, with `opaque_payloads`, if given, attached
-/// to its Ironwood bundle in place of any it has.
 fn rebuild(
     tx: &TransactionData<Authorized>,
     branch: BranchId,
@@ -187,7 +225,6 @@ fn opaque_payload_variant_is_rejected_before_v7() {
             ironwood,
         )
     };
-    // In either Orchard-family slot, the bundle is an Ironwood opaque payload bundle.
     for (orchard, ironwood) in [
         (None, Some(with_opaque_payloads.clone())),
         (Some(with_opaque_payloads.clone()), None),
@@ -198,7 +235,6 @@ fn opaque_payload_variant_is_rejected_before_v7() {
         );
     }
 
-    // The standard bundle encodings refuse it too.
     use crate::transaction::components::orchard::{write_v5_bundle, write_v6_bundle};
     type WriteBundle = fn(
         &orchard::Bundle<orchard::bundle::Authorized, zcash_protocol::value::ZatBalance>,
@@ -217,11 +253,6 @@ fn opaque_payload_variant_is_rejected_before_v7() {
     }
 }
 
-/// The constructor for a wallet-selected branch refuses opaque payloads in a v6
-/// transaction, in either Orchard-family slot, and in the Orchard slot of a v5
-/// transaction, on a known branch and on an unfamiliar NU8-compatible one, so no digest
-/// is ever computed over it. Without the opaque payloads the same parts are accepted and
-/// digest normally.
 #[test]
 fn branch_constructor_refuses_opaque_payloads_before_v7() {
     /// A branch ID this code does not know, read under NU8 rules.
@@ -273,7 +304,6 @@ fn branch_constructor_refuses_opaque_payloads_before_v7() {
     );
 }
 
-/// The v5 constructor takes only the Orchard slot, which cannot hold opaque payloads.
 #[test]
 #[should_panic(expected = "opaque payloads require an Ironwood JoinSplit")]
 fn v5_constructor_refuses_opaque_payloads() {

@@ -1,7 +1,6 @@
-//! Experimental closed-pool withdrawal with two Ironwood outputs.
-//! The borrowed view exposes each proof separately for inspection. Parsing
-//! verifies neither proof. With `closed-pool-verification`, use `Transfer::verify`
-//! to check both proofs against the same transaction before accepting a transfer.
+//! Sapling or Orchard withdrawal into two Ironwood outputs.
+//! After parsing, use `Transfer::verify` with `closed-pool-verification` to
+//! verify both proofs against the same transaction.
 #[cfg(any(test, feature = "closed-pool-transaction"))]
 use super::IRONWOOD_JOINSPLIT;
 use super::{BundleId, Envelope, Error, Pair, Transaction};
@@ -30,9 +29,9 @@ use {
     zcash_protocol::memo::MemoBytes,
 };
 
-/// Experimental source identifiers.
+/// Sapling withdrawal.
 pub const SAPLING: BundleId = BundleId::SAPLING_RECOVERY;
-/// Experimental Orchard withdrawal.
+/// Orchard withdrawal.
 pub const ORCHARD: BundleId = BundleId::ORCHARD_RECOVERY;
 
 /// A checked transaction shape. The caller must still verify both proofs

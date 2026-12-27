@@ -124,12 +124,7 @@ pub(crate) fn conform<A: Authorization>(
 pub(crate) fn check_bundle_local_rules<A: Authorization>(
     tx: &TransactionData<A>,
 ) -> Result<(), BundleRuleError> {
-    // A caller can supply a lower-level bundle directly. Never drop its payloads.
-    if [tx.orchard_bundle(), tx.ironwood_bundle()]
-        .into_iter()
-        .flatten()
-        .any(|b| b.opaque_payloads().is_some())
-    {
+    if tx.has_action_payloads() {
         return Err(BundleRuleError::UnexpectedActionPayload);
     }
     let Some(fields) = &tx.v7 else {

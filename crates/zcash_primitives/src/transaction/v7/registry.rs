@@ -50,7 +50,7 @@ pub struct BundleVariant(u32);
 impl BundleVariant {
     /// Variant 0, registered for each bundle type in v7.
     pub const V0: Self = Self(0);
-    /// Experimental closed-pool recovery and Ironwood JoinSplit.
+    /// Sapling and Orchard withdrawals and Ironwood JoinSplits.
     pub const V3: Self = Self(3);
 
     /// Constructs a bundle variant from its identifier.
@@ -84,11 +84,11 @@ impl BundleId {
     pub const ORCHARD: Self = Self::v0(BundleType::ORCHARD);
     /// Ironwood, variant 0.
     pub const IRONWOOD: Self = Self::v0(BundleType::IRONWOOD);
-    /// Experimental Sapling withdrawal.
+    /// Sapling withdrawal into Ironwood.
     pub const SAPLING_RECOVERY: Self = Self::new(BundleType::SAPLING, BundleVariant::V3);
-    /// Experimental Orchard withdrawal.
+    /// Orchard withdrawal into Ironwood.
     pub const ORCHARD_RECOVERY: Self = Self::new(BundleType::ORCHARD, BundleVariant::V3);
-    /// Experimental spending-key JoinSplit.
+    /// Ironwood spending-key JoinSplit.
     pub const IRONWOOD_JOINSPLIT: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V3);
 
     /// Whether this bundle requires explicit recovery support.
@@ -149,12 +149,8 @@ impl BundleId {
         }
     }
 
-    /// Returns whether this pair may appear in a v7 transaction of the consensus
-    /// branch `branch`, if it is registered.
-    ///
-    /// Every variant 0 pair is active wherever v7 transactions are valid.
-    /// Recovery has no branch-only activation. A node also needs explicit
-    /// Regtest activation and must check the candidate height independently.
+    /// Returns whether the branch alone permits this bundle in a v7 transaction.
+    /// Recovery also requires a network activation check at the candidate height.
     pub fn is_active_in(self, _branch: BranchId) -> bool {
         self.registration().is_some() && !self.is_recovery()
     }
