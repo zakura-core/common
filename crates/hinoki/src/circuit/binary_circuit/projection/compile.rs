@@ -95,6 +95,24 @@ fn intern(pool: &mut Pool, code: &mut Vec<u32>) -> Arc<[u32]> {
     page
 }
 
+/// The pool's one copy of the value of `page`, which is `page` itself if
+/// the pool had none. So a page that comes from another compiler is kept
+/// once, not copied.
+fn share(pool: &mut Pool, page: &Arc<[u32]>) -> Arc<[u32]> {
+    use core::hash::BuildHasher;
+    let mut key = pool.hasher().hash_one(&**page);
+    loop {
+        match pool.get(&key) {
+            Some(known) if **known == **page => return known.clone(),
+            Some(_) => key = key.wrapping_add(1),
+            None => {
+                pool.insert(key, page.clone());
+                return page.clone();
+            }
+        }
+    }
+}
+
 // For y = a + (a+b)(a+c), the five input references reduce to three.
 // Mark the output instead of the length so the evaluator can distinguish
 // this four-word encoding from a general affine or product gate.
@@ -393,10 +411,10 @@ impl Compiler {
         let (shape, compiled) = if let Some((shape, compiled)) = found {
             (shape.clone(), compiled.clone())
         } else {
-            let layered = intern(&mut self.layered_pool, &mut block.layered.to_vec());
+            let layered = share(&mut self.layered_pool, &block.layered);
             let mut pages = |program: &super::Program| -> Vec<Arc<[u32]>> {
                 (program.iter())
-                    .map(|page| intern(&mut self.pool, &mut page.to_vec()))
+                    .map(|page| share(&mut self.pool, page))
                     .collect()
             };
             let gates = pages(&block.gates);
@@ -444,10 +462,10 @@ impl Compiler {
             let (shape, compiled) = if let Some((shape, compiled)) = found {
                 (shape.clone(), compiled.clone())
             } else {
-                let layered = intern(&mut self.layered_pool, &mut block.layered.to_vec());
+                let layered = share(&mut self.layered_pool, &block.layered);
                 let mut pages = |program: &super::Program| -> Vec<Arc<[u32]>> {
                     (program.iter())
-                        .map(|page| intern(&mut self.pool, &mut page.to_vec()))
+                        .map(|page| share(&mut self.pool, page))
                         .collect()
                 };
                 let gates = pages(&block.gates);
