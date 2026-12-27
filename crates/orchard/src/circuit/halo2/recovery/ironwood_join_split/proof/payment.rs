@@ -96,6 +96,29 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
+        // The signature check is the last part of the binary circuit and
+        // most of it, and it reads nothing of the parts before it. Build it
+        // on another worker from the start, for the binary circuit to
+        // append when it gets there.
+        #[cfg(feature = "multicore")]
+        {
+            let signature = Early::new(|| {
+                binary::signature(BinaryCircuitBuilder::new().with_constant_folding())
+            });
+            maybe_rayon::scope(|scope| {
+                scope.spawn(|_| signature.run());
+                Self::compile_with(|| signature.take().ok())
+            })
+        }
+        #[cfg(not(feature = "multicore"))]
+        Self::compile_with(|| None)
+    }
+
+    /// [`Self::compile`], asking `signature` for the signature check when
+    /// the binary circuit has come to it.
+    fn compile_with(
+        signature: impl FnOnce() -> Option<binary::Signature> + Send,
+    ) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
@@ -135,6 +158,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             || {
                 let (binary, made) = binary::compile_after(
                     paths,
+                    signature(),
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
@@ -602,5 +626,48 @@ mod tests {
         assert_eq!(spend(ak, &mut keys), Ok(()));
         ak[31] |= 0x80;
         assert!(spend(ak, &mut keys).is_err());
+    }
+}
+
+/// A value that another thread makes while this one goes on, and this one
+/// makes itself if no other has started when it asks.
+#[cfg(feature = "multicore")]
+struct Early<T, F> {
+    make: std::sync::Mutex<Option<F>>,
+    made: std::sync::Mutex<Option<T>>,
+    done: std::sync::Condvar,
+}
+
+#[cfg(feature = "multicore")]
+impl<T, F: FnOnce() -> T> Early<T, F> {
+    fn new(make: F) -> Self {
+        Self {
+            make: std::sync::Mutex::new(Some(make)),
+            made: std::sync::Mutex::new(None),
+            done: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Make the value, unless a thread has started to.
+    fn run(&self) {
+        let make = self.make.lock().expect("no panic with the lock").take();
+        if let Some(make) = make {
+            let value = make();
+            *self.made.lock().expect("no panic with the lock") = Some(value);
+            self.done.notify_all();
+        }
+    }
+
+    /// The value. The thread that makes it waits on nothing, so waiting for
+    /// it here ends.
+    fn take(&self) -> T {
+        self.run();
+        let mut made = self.made.lock().expect("no panic with the lock");
+        loop {
+            if let Some(value) = made.take() {
+                return value;
+            }
+            made = self.done.wait(made).expect("no panic with the lock");
+        }
     }
 }
