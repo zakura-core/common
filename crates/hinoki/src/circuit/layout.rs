@@ -4,6 +4,7 @@
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     vec::Vec,
 };
 
@@ -275,6 +276,216 @@ impl Expr {
     }
 }
 
+impl Expr {
+    /// Put the number of each cell among the distinct cells of the
+    /// expression, in the order of their first use, in place of the cell.
+    /// `cells` is given empty and returns those cells in that order.
+    fn number_cells(&mut self, cells: &mut Vec<Cell>) {
+        match self {
+            Self::Atom(Atom::Cell(cell)) => {
+                let known = cells.iter().position(|other| other == cell);
+                let number = known.unwrap_or_else(|| {
+                    cells.push(*cell);
+                    cells.len() - 1
+                });
+                *cell = number as Cell;
+            }
+            Self::Atom(Atom::Const(_)) => {}
+            Self::Neg(value) | Self::Scale(_, value) => value.number_cells(cells),
+            Self::Add(left, right) | Self::Mul(left, right) => {
+                left.number_cells(cells);
+                right.number_cells(cells);
+            }
+        }
+    }
+
+    /// The expression with `cells[n]` in place of cell `n`: what
+    /// [`Self::number_cells`] was given, if `cells` is what it returned.
+    fn with_cells(&self, cells: &[Cell]) -> Self {
+        let boxed = |value: &Self| Box::new(value.with_cells(cells));
+        match self {
+            Self::Atom(Atom::Cell(cell)) => Self::Atom(Atom::Cell(cells[*cell as usize])),
+            Self::Atom(atom) => Self::Atom(*atom),
+            Self::Neg(value) => Self::Neg(boxed(value)),
+            Self::Scale(factor, value) => Self::Scale(*factor, boxed(value)),
+            Self::Add(left, right) => Self::Add(boxed(left), boxed(right)),
+            Self::Mul(left, right) => Self::Mul(boxed(left), boxed(right)),
+        }
+    }
+}
+
+/// What the gates of one shape have in common.
+///
+/// A circuit has a gate on many rows, and on most of them it comes to the
+/// same expression over other cells. Such gates differ in their cells and
+/// in nothing else, so the expression is kept once, with the number of a
+/// cell among the distinct cells of a gate, in the order of their first
+/// use, where a gate has the cell. Two gates of a shape have the same cell
+/// in two places together or not at all.
+///
+/// What a pass asks of a gate without changing it is mostly the same for
+/// every gate of a shape, up to the cells. So it is read here, once.
+pub struct Shape {
+    expr: Expr,
+    /// How many times the expression reads each cell.
+    uses: Vec<u32>,
+    /// [`Expr::range`] of the expression.
+    range: Option<(Cell, u16)>,
+    /// [`Expr::boolean_affine`] of the expression.
+    boolean: Option<(Fp, Vec<(Cell, Fp)>)>,
+    /// What [`Expr::affine`] collects from the expression.
+    affine: Option<AffineForm>,
+}
+
+impl Shape {
+    /// The shape of `expr`, and its distinct cells in the order of their
+    /// first use.
+    fn of(mut expr: Expr) -> (Self, Vec<Cell>) {
+        let mut cells = Vec::new();
+        expr.number_cells(&mut cells);
+        let mut uses = alloc::vec![0; cells.len()];
+        expr.visit_cells(&mut |cell| uses[cell as usize] += 1);
+        let mut constant = Fp::ZERO;
+        let mut terms = Terms::default();
+        let affine = expr.affine(Fp::ONE, &mut constant, &mut terms);
+        let shape = Self {
+            uses,
+            range: expr.range(),
+            boolean: expr.boolean_affine(),
+            affine: affine.map(|()| (constant, terms.0)),
+            expr,
+        };
+        (shape, cells)
+    }
+}
+
+/// A gate: an expression of its own, or a [`Shape`] with the cells of this
+/// gate. A pass that rewrites a gate gives it an expression of its own.
+pub enum Gate {
+    Owned(Expr),
+    Shaped(Arc<Shape>, Box<[Cell]>),
+}
+
+impl From<Expr> for Gate {
+    fn from(expr: Expr) -> Self {
+        Self::Owned(expr)
+    }
+}
+
+/// The cells of a form of a shape, in the order of the cells as
+/// [`Terms`] keeps them. Distinct numbers are distinct cells.
+fn form_cells(terms: &[(Cell, Fp)], cells: &[Cell]) -> Vec<(Cell, Fp)> {
+    let mut terms: Vec<_> = (terms.iter())
+        .map(|&(number, weight)| (cells[number as usize], weight))
+        .collect();
+    terms.sort_unstable_by_key(|&(cell, _)| cell);
+    terms
+}
+
+impl Gate {
+    /// The expression of the gate.
+    pub(crate) fn to_expr(&self) -> Expr {
+        match self {
+            Self::Owned(expr) => expr.clone(),
+            Self::Shaped(shape, cells) => shape.expr.with_cells(cells),
+        }
+    }
+
+    pub(crate) fn into_expr(self) -> Expr {
+        match self {
+            Self::Owned(expr) => expr,
+            Self::Shaped(shape, cells) => shape.expr.with_cells(&cells),
+        }
+    }
+
+    /// The expression to walk, and the cells that its cells are numbers
+    /// of, if they are.
+    pub(crate) fn view(&self) -> (&Expr, Option<&[Cell]>) {
+        match self {
+            Self::Owned(expr) => (expr, None),
+            Self::Shaped(shape, cells) => (&shape.expr, Some(cells)),
+        }
+    }
+
+    /// Every cell that the gate reads, at least once each. A cell that the
+    /// gate reads again may come again.
+    fn each_cell(&self, visit: &mut impl FnMut(Cell)) {
+        match self {
+            Self::Owned(expr) => expr.visit_cells(visit),
+            Self::Shaped(_, cells) => cells.iter().copied().for_each(visit),
+        }
+    }
+
+    /// The cells that the gate reads, with how many times it reads each. A
+    /// cell may come in several parts.
+    fn uses(&self, count: &mut impl FnMut(Cell, usize)) {
+        match self {
+            Self::Owned(expr) => expr.visit_cells(&mut |cell| count(cell, 1)),
+            Self::Shaped(shape, cells) => {
+                for (&cell, &uses) in cells.iter().zip(&shape.uses) {
+                    count(cell, uses as usize);
+                }
+            }
+        }
+    }
+
+    /// [`Expr::range`] of the gate.
+    pub fn range(&self) -> Option<(Cell, u16)> {
+        match self {
+            Self::Owned(expr) => expr.range(),
+            Self::Shaped(shape, cells) => shape
+                .range
+                .map(|(number, mask)| (cells[number as usize], mask)),
+        }
+    }
+
+    /// [`Expr::boolean_affine`] of the gate.
+    pub fn boolean_affine(&self) -> Option<(Fp, Vec<(Cell, Fp)>)> {
+        match self {
+            Self::Owned(expr) => expr.boolean_affine(),
+            Self::Shaped(shape, cells) => {
+                let (constant, terms) = shape.boolean.as_ref()?;
+                Some((*constant, form_cells(terms, cells)))
+            }
+        }
+    }
+
+    /// What [`Expr::affine`] collects from the gate.
+    fn affine_form(&self) -> Option<AffineForm> {
+        match self {
+            Self::Owned(expr) => {
+                let mut constant = Fp::ZERO;
+                let mut terms = Terms::default();
+                expr.affine(Fp::ONE, &mut constant, &mut terms)?;
+                Some((constant, terms.0))
+            }
+            Self::Shaped(shape, cells) => {
+                let (constant, terms) = shape.affine.as_ref()?;
+                Some((*constant, form_cells(terms, cells)))
+            }
+        }
+    }
+
+    /// [`Expr::substitute_linear`]. A gate that reads none of the defined
+    /// cells stays as it is.
+    fn substitute_linear(
+        &mut self,
+        definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>,
+        defined: &[bool],
+    ) {
+        if let Self::Shaped(shape, cells) = self {
+            let is_defined = |cell: &Cell| defined.get(*cell as usize).copied().unwrap_or(false);
+            if !cells.iter().any(is_defined) {
+                return;
+            }
+            *self = Self::Owned(shape.expr.with_cells(cells));
+        }
+        if let Self::Owned(expr) = self {
+            expr.substitute_linear(definitions, defined);
+        }
+    }
+}
+
 pub struct Lookup {
     pub table: Vec<Vec<Fp>>,
     pub key_positions: Vec<usize>,
@@ -298,7 +509,7 @@ pub struct Layout {
     /// read them and no gate has changed since. The next pass reads the
     /// same forms, and takes them from here.
     affine: Option<Vec<Option<AffineForm>>>,
-    pub gates: Vec<(usize, Expr)>,
+    pub gates: Vec<(usize, Gate)>,
     pub lookups: Vec<Lookup>,
     pub widths: Vec<u8>,
     /// The public cells that a declared advice width made narrower. Each needs its
@@ -345,11 +556,9 @@ impl Layout {
             // Limit expansion of the other gates.
             (constant == Fp::ZERO && terms.len() <= 5).then_some(terms)
         };
-        let linear = |(_, gate): &(usize, Expr)| {
-            let mut constant = Fp::ZERO;
-            let mut terms = Terms::default();
-            gate.affine(Fp::ONE, &mut constant, &mut terms)?;
-            short(constant, terms)
+        let linear = |(_, gate): &(usize, Gate)| {
+            let (constant, terms) = gate.affine_form()?;
+            short(constant, Terms(terms))
         };
         // `propagate_widths` has read the affine form of every gate, unless
         // a caller came here without it.
@@ -384,12 +593,12 @@ impl Layout {
             counted[*cell as usize] = true;
         }
         const PIECE: usize = 1 << 12;
-        let count = |piece: &[(usize, Expr)]| {
+        let count = |piece: &[(usize, Gate)]| {
             let mut counts = CellMap::<usize>::default();
             for (_, gate) in piece {
-                gate.visit_cells(&mut |cell| {
+                gate.uses(&mut |cell, uses| {
                     if counted[cell as usize] {
-                        *counts.entry(cell).or_default() += 1;
+                        *counts.entry(cell).or_default() += uses;
                     }
                 });
             }
@@ -708,7 +917,7 @@ impl Layout {
                         }
                         gates.push((
                             usize::MAX,
-                            Expr::add(Expr::Atom(value), Expr::neg(Expr::Atom(head))),
+                            Expr::add(Expr::Atom(value), Expr::neg(Expr::Atom(head))).into(),
                         ));
                     }
                 }
@@ -758,24 +967,26 @@ impl Layout {
                 leaf_expression => leaf(leaf_expression),
             }
         }
-        let specialize = |expr: &Expression<Fp>, row| {
+        // What a leaf of a gate is on a row.
+        let atom_at = |leaf: &Expression<Fp>, row: usize| {
             let at = |rotation| (row as i64 + i64::from(rotation)).rem_euclid(rows as i64) as usize;
-            specialize_with(expr, &|leaf| match leaf {
-                Expression::Constant(value) => Expr::constant(*value),
+            match leaf {
+                Expression::Constant(value) => Atom::Const(*value),
                 Expression::Selector(_) => unreachable!("compressed selectors"),
                 Expression::Fixed(query) => {
-                    Expr::constant(data.fixed[query.column_index()][at(query.rotation().0)])
+                    Atom::Const(data.fixed[query.column_index()][at(query.rotation().0)])
                 }
                 Expression::Advice(query) => {
-                    Expr::Atom(aliases.get(query.column_index() * rows + at(query.rotation().0)))
+                    aliases.get(query.column_index() * rows + at(query.rotation().0))
                 }
-                Expression::Instance(query) => Expr::Atom(public_cell(
-                    query.column_index(),
-                    at(query.rotation().0),
-                    &widths,
-                )),
+                Expression::Instance(query) => {
+                    public_cell(query.column_index(), at(query.rotation().0), &widths)
+                }
                 _ => unreachable!("interior nodes are handled by the caller"),
-            })
+            }
+        };
+        let specialize = |expr: &Expression<Fp>, row| {
+            specialize_with(expr, &|leaf| Expr::Atom(atom_at(leaf, row)))
         };
         // The constant that `specialize` would give, or `None` if it would
         // give anything else, without building the expression. A table is
@@ -852,6 +1063,12 @@ impl Layout {
             });
             result
         };
+        // Whether `check_advice` turns down an expression for this cell.
+        let unreadable = |cell: Cell| {
+            let cell = cell as usize;
+            cell < advice_len
+                && (cell % rows >= active || missing_binding(cell / rows, cell % rows))
+        };
         // A custom gate on a final row can still query a usable cell by rotation.
         // Rows are independent. Each block keeps its rows in order, and the
         // blocks are joined in order, so the gates and the first error are
@@ -881,23 +1098,136 @@ impl Layout {
                 _ => None,
             })
             .collect();
+        // A gate at one row and at another is mostly the same expression
+        // over other cells. What the expression is, apart from its cells,
+        // depends on the constants among the leaves of the gate and on
+        // which of the others are the same cell: `specialize_with` folds
+        // constants and does not look at a cell. So the expression is built
+        // for the first row of each kind, as a `Shape`, and every other row
+        // of the kind is given the shape and its own cells.
+        //
+        // The distinct columns that a gate reads, each at a rotation.
+        fn queries<'a>(
+            expr: &'a Expression<Fp>,
+            seen: &mut BTreeSet<(u8, usize, i32)>,
+            leaves: &mut Vec<&'a Expression<Fp>>,
+        ) {
+            let query = match expr {
+                Expression::Constant(_) | Expression::Selector(_) => return,
+                Expression::Fixed(query) => (0, query.column_index(), query.rotation().0),
+                Expression::Advice(query) => (1, query.column_index(), query.rotation().0),
+                Expression::Instance(query) => (2, query.column_index(), query.rotation().0),
+                Expression::Negated(a) | Expression::Scaled(a, _) => {
+                    return queries(a, seen, leaves);
+                }
+                Expression::Sum(a, b) | Expression::Product(a, b) => {
+                    queries(a, seen, leaves);
+                    return queries(b, seen, leaves);
+                }
+            };
+            if seen.insert(query) {
+                leaves.push(expr);
+            }
+        }
+        /// What a gate is on the rows of one kind.
+        #[derive(Clone)]
+        enum Kind {
+            Zero,
+            Fails,
+            /// The shape, and for each of its cells a leaf of the gate that
+            /// is the cell.
+            Shape(Arc<Shape>, Arc<[u16]>),
+        }
+        type Kinds = std::sync::RwLock<
+            std::collections::HashMap<Vec<u8>, Kind, crate::circuit::binary_circuit::FormBuild>,
+        >;
+        let kinds: Vec<(Vec<&Expression<Fp>>, Kinds)> = data
+            .gate_polynomials()
+            .map(|gate| {
+                let mut leaves = Vec::new();
+                queries(gate, &mut BTreeSet::new(), &mut leaves);
+                (leaves, Kinds::default())
+            })
+            .collect();
+        // Not a cell.
+        const CONSTANT: Cell = Cell::MAX;
+        let check_gate = |gate: &Gate, blinded| match gate {
+            Gate::Shaped(_, cells) if cells.iter().all(|&cell| !unreadable(cell)) => Ok(()),
+            // The error is that of the last cell at fault in the order of
+            // the expression.
+            gate => check_advice(&gate.to_expr(), blinded),
+        };
         const BLOCK: usize = 256;
-        let blocks: Vec<Result<Vec<(usize, Expr)>, &'static str>> = (0..rows.div_ceil(BLOCK))
+        let blocks: Vec<Result<Vec<(usize, Gate)>, &'static str>> = (0..rows.div_ceil(BLOCK))
             .into_par_iter()
             .map(|block| {
                 let mut kept = Vec::new();
+                // The leaves of a gate on a row that are cells, and what
+                // says which kind of row it is.
+                let mut cells: Vec<Cell> = Vec::new();
+                let mut key: Vec<u8> = Vec::new();
                 for row in block * BLOCK..rows.min((block + 1) * BLOCK) {
                     for (id, gate) in data.gate_polynomials().enumerate() {
                         if guards[id].is_some_and(|column| column[row] == Fp::ZERO) {
                             continue;
                         }
-                        let expression = specialize(gate, row);
-                        match expression.constant_value() {
-                            Some(c) if c == Fp::ZERO => {}
-                            Some(_) => return Err("constant gate fails"),
-                            None => {
-                                check_advice(&expression, "gate queries blinded advice")?;
-                                kept.push((id, expression));
+                        let (leaves, known) = &kinds[id];
+                        cells.clear();
+                        key.clear();
+                        for leaf in leaves {
+                            match atom_at(leaf, row) {
+                                Atom::Const(value) => {
+                                    if value == Fp::ZERO {
+                                        key.push(0);
+                                    } else {
+                                        key.push(1);
+                                        key.extend_from_slice(value.to_repr().as_ref());
+                                    }
+                                    cells.push(CONSTANT);
+                                }
+                                Atom::Cell(cell) => {
+                                    // The first leaf that is this cell.
+                                    let first = cells.iter().position(|&other| other == cell);
+                                    let first = first.unwrap_or(cells.len()) as u16;
+                                    key.push(2);
+                                    key.extend_from_slice(&first.to_le_bytes());
+                                    cells.push(cell);
+                                }
+                            }
+                        }
+                        let kind = known
+                            .read()
+                            .expect("no panic with the lock")
+                            .get(&key[..])
+                            .cloned();
+                        let kind = kind.unwrap_or_else(|| {
+                            let expression = specialize(gate, row);
+                            let kind = match expression.constant_value() {
+                                Some(c) if c == Fp::ZERO => Kind::Zero,
+                                Some(_) => Kind::Fails,
+                                None => {
+                                    let (shape, distinct) = Shape::of(expression);
+                                    let leaf = |cell: &Cell| {
+                                        let leaf = cells.iter().position(|other| other == cell);
+                                        leaf.expect("a cell of a gate is a leaf of it") as u16
+                                    };
+                                    Kind::Shape(
+                                        Arc::new(shape),
+                                        distinct.iter().map(leaf).collect(),
+                                    )
+                                }
+                            };
+                            let mut known = known.write().expect("no panic with the lock");
+                            known.entry(key.clone()).or_insert(kind).clone()
+                        });
+                        match kind {
+                            Kind::Zero => {}
+                            Kind::Fails => return Err("constant gate fails"),
+                            Kind::Shape(shape, leaves) => {
+                                let cells = leaves.iter().map(|&leaf| cells[leaf as usize]);
+                                let gate = Gate::Shaped(shape, cells.collect());
+                                check_gate(&gate, "gate queries blinded advice")?;
+                                kept.push((id, gate));
                             }
                         }
                     }
@@ -1093,7 +1423,7 @@ impl Layout {
 /// Returns the affine form of each gate that has one. The rows are read
 /// from those forms, and the caller keeps them for the pass that reads
 /// them next.
-fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) -> Vec<Option<AffineForm>> {
+fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut [u8]) -> Vec<Option<AffineForm>> {
     // BLAKE2b's packing rows express a wider word as a nonnegative
     // bounded sum of earlier nibbles. Infer those widths from the equality.
     // A gate's row depends on the gate alone, so the rows are read on all
@@ -1107,17 +1437,15 @@ fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) -> Vec<Opt
             .collect::<Option<Vec<_>>>()?;
         (terms.len() <= 16).then_some((c, terms, upper))
     };
-    let row = |(_, gate): &(usize, Expr)| {
+    let row = |(_, gate): &(usize, Gate)| {
         // A boolean check is a product, which has no affine form.
         if let Some((c, terms)) = gate.boolean_affine() {
             return (small(c, &terms, 1), None);
         }
-        let mut c = Fp::ZERO;
-        let mut terms = Terms::default();
-        if gate.affine(Fp::ONE, &mut c, &mut terms).is_none() {
+        let Some((c, terms)) = gate.affine_form() else {
             return (None, None);
-        }
-        (small(c, &terms.0, 0), Some((c, terms.0)))
+        };
+        (small(c, &terms, 0), Some((c, terms)))
     };
     #[cfg(feature = "multicore")]
     let read: Vec<_> = {
@@ -1247,7 +1575,7 @@ mod elimination_tests {
     fn product_layout(gates: Vec<Expr>) -> Layout {
         Layout {
             affine: None,
-            gates: gates.into_iter().enumerate().collect(),
+            gates: gates.into_iter().map(Gate::from).enumerate().collect(),
             lookups: vec![],
             widths: vec![Fp::NUM_BITS as u8; 4],
             narrowed_public: Vec::new(),
@@ -1277,7 +1605,7 @@ mod elimination_tests {
         assert_eq!(layout.gates.len(), 2);
         layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
         assert_eq!(layout.gates.len(), 1);
-        let reduced = &layout.gates[0].1;
+        let reduced = &layout.gates[0].1.to_expr();
         reduced.visit_cells(&mut |index| assert_ne!(index, 0));
         for x in 0..4 {
             for y in 0..4 {
@@ -1327,7 +1655,10 @@ mod elimination_tests {
             assert_eq!(layout.gates.len(), remaining);
             if n == 4 {
                 assert_eq!(
-                    evaluate(&layout.gates[1].1, &[Fp::ONE, Fp::ONE, Fp::ZERO, Fp::ZERO]),
+                    evaluate(
+                        &layout.gates[1].1.to_expr(),
+                        &[Fp::ONE, Fp::ONE, Fp::ZERO, Fp::ZERO]
+                    ),
                     Fp::ONE
                 );
             }
@@ -1355,7 +1686,7 @@ mod elimination_tests {
         layout.advice_len = 2;
         layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
         assert_eq!(layout.gates.len(), 1);
-        let gate = &layout.gates[0].1;
+        let gate = &layout.gates[0].1.to_expr();
         gate.visit_cells(&mut |i| assert!(i >= 2));
         for x in [Fp::ZERO, Fp::ONE, Fp::from(3)] {
             let z = ((x + Fp::ONE) * x).square();
@@ -1375,6 +1706,7 @@ mod elimination_tests {
             assert_eq!(layout.gates.len(), remaining);
             let mut uses = 0;
             for (_, gate) in &layout.gates {
+                let gate = &gate.to_expr();
                 gate.visit_cells(&mut |i| uses += usize::from(i == 0));
             }
             assert_eq!(uses, if total == 20 { 0 } else { 21 });
@@ -1403,12 +1735,12 @@ mod elimination_tests {
             // product of cells 0 and 3. The final equation ties the
             // bounded cell 3 to public cell 5.
             gates: vec![
-                (0, Expr::add(cell(0), Expr::neg(definition))),
+                (0, Expr::add(cell(0), Expr::neg(definition)).into()),
                 (
                     1,
-                    Expr::add(Expr::mul(cell(0), cell(3)), Expr::neg(cell(4))),
+                    Expr::add(Expr::mul(cell(0), cell(3)), Expr::neg(cell(4))).into(),
                 ),
-                (2, Expr::add(cell(3), Expr::neg(cell(5)))),
+                (2, Expr::add(cell(3), Expr::neg(cell(5))).into()),
             ],
             lookups: Vec::new(),
             widths: vec![
@@ -1422,6 +1754,7 @@ mod elimination_tests {
         layout.eliminate_linear_advice([1, 2].into_iter(), Inlining::Off);
         assert_eq!(layout.gates.len(), 2);
         for (_, gate) in &layout.gates {
+            let gate = &gate.to_expr();
             gate.visit_cells(&mut |i| assert_ne!(i, 0));
         }
         for left in 0..4 {
@@ -1442,14 +1775,14 @@ mod elimination_tests {
                     layout
                         .gates
                         .iter()
-                        .all(|(_, g)| evaluate(g, &values) == Fp::ZERO)
+                        .all(|(_, g)| evaluate(&g.to_expr(), &values) == Fp::ZERO)
                 );
                 values[4] += Fp::ONE;
                 assert!(
                     layout
                         .gates
                         .iter()
-                        .any(|(_, g)| evaluate(g, &values) != Fp::ZERO)
+                        .any(|(_, g)| evaluate(&g.to_expr(), &values) != Fp::ZERO)
                 );
             }
         }
