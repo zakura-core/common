@@ -10,8 +10,8 @@ See the [guide](README.md) for reproduction and review.
 AVX2 x86-64 Linux routine for **zero lane weights and arbitrary slices**, with
 an external contract from libc entry through its return.
 [Nonzero.correct](Hinoki/Nonzero.lean) covers the set-bit loop through the
-row test for **any nonzero weight and any contribution** under BMI1. The
-vector product that supplies the contribution remains open.
+row test for **any nonzero weight and any contribution**, with or without
+BMI1. The vector product that supplies the contribution remains open.
 The Hinoki proof-system release is independent of `zakurad`. The full
 nonzero path, release packaging and CI remain open. Pasta follows Hinoki.
 
@@ -165,7 +165,7 @@ The remaining one is padding skipped by the jump at `+0x62`.
 | 64 | Padding NOP | StartRow proves the jump at 62 skips this padding. Keep it unreachable in the full proof. |
 | bc, c2, d3, d9, f4 | VEX carry-less products | Check lane selection and prove that the five products and surrounding XORs implement field multiplication and reduction. |
 | fa | VPSLLDQ by 8 | Relate the byte shift to the two limbs of the product. |
-| 120, 125 | 64-bit TZCNT | Justify the feature assumption or show that the bit scan result is only used for a nonzero operand on machines without BMI1. |
+| 120, 125 | 64-bit TZCNT or BSF | [Decision 0002](decisions/0002-hinoki-bit-scan.md) covers both interpretations. Review the local BSF semantics and the nonzero premise. |
 
 [Decoder tests](Hinoki/DecoderTests.lean) exercise the product, shift and
 count encodings individually. Local decoder extensions do not inherit the
@@ -187,11 +187,14 @@ in the mask and RSI:RDI, its index and byte offset, and the buffer layout.
 
 The [existing workflow](../.github/workflows/hinoki-field-256.yml) and
 [reference build](Inventory.md) enable PCLMULQDQ, AVX2 and VPCLMULQDQ.
-Neither explicitly requires BMI1. Without BMI1, the two TZCNT encodings
-can execute as BSF. [`SelectBit.selected_eq`](Hinoki/SelectBit.lean) proves
-that arbitrary scan results on a zero limb cannot change the chosen index.
-The machine theorem uses the TZCNT interpretation. Covering the other
-interpretation requires modeling its unspecified results and flags.
+Neither explicitly requires BMI1. [Decision 0002](decisions/0002-hinoki-bit-scan.md)
+keeps those flags. [`Machine.Scan.run`](Machine/Scan.lean) takes the CPU
+mode as a parameter. The same bytes execute as TZCNT with BMI1 and BSF
+without it. [`SelectBit.selected_eq`](Hinoki/SelectBit.lean) proves that
+an arbitrary scan result for a zero limb cannot change the selected index.
+The machine proof covers the actual TEST and conditional move through
+`SelectBit.correct`, `Coordinates.correct` and `Nonzero.correct` for both
+modes. The local BSF interpretation has no independent Sail proof.
 
 A diagnostic rebuild with `,+bmi1` appended to the reference target features
 passed the native self-check. Both kernels were 372 bytes. The only kernel
@@ -203,8 +206,7 @@ The reference flags and accepted artifact remain unchanged.
 ### Remaining kernel obligations
 
 - Connect the nonzero exit of `Iteration.inspect` to a proof of the vector
-  product and the input requirements of `Nonzero.correct`. Establish
-  the scan semantics for every supported CPU.
+  product and the input requirements of `Nonzero.correct`.
 - Compose both paths under a shared row invariant and prove the output for
   arbitrary weights. Establish the initialized basis contents and all
   caller premises at the `reduce` boundary.

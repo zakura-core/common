@@ -31,7 +31,7 @@
       "symbol_va": "0x12eb00",
       "leaf_file_offset": "0x12db73",
       "kernel_guard": {
-        "scope": "The zero-weight theorem covers two machine runs separated by a libc contract. The nonzero segment assumes BMI1 and a supplied contribution. The full nonzero path, runtime basis initialization and libc execution remain open.",
+        "scope": "The zero-weight theorem covers two machine runs separated by a libc contract. The nonzero segment checks both BMI1 modes with a supplied contribution. The full nonzero path, runtime basis initialization and libc execution remain open.",
         "layout": "90/91 instruction boundaries have modeled semantics. The jump at +0x62 skips the 12 padding bytes at +0x64.",
         "sha256": "8d935d412267a724fba050543d6445951a5006437cac612112c7a141c0b53dd9",
         "segment_proofs": {
@@ -45,8 +45,8 @@
           "Hinoki.Iteration.inspect": "Indexed load at +0x9e through either branch exit",
           "Hinoki.Advance.correct": "Increment, update and row-end test at +0x70",
           "Hinoki.ZeroRow.suffix": "One to 128 remaining zero weights from +0x9e to +0x40",
-          "Hinoki.Coordinates.correct": "Under BMI1, at +0x120 XOR a supplied contribution exactly into the slots selected by any nonzero mask",
-          "Hinoki.Nonzero.correct": "Under BMI1, from +0x120 through the weight update and row test, with a supplied contribution and separate output and weight arrays",
+          "Hinoki.Coordinates.correct": "With or without BMI1, at +0x120 XOR a supplied contribution exactly into the slots selected by any nonzero mask",
+          "Hinoki.Nonzero.correct": "With or without BMI1, from +0x120 through the weight update and row test, with a supplied contribution and separate output and weight arrays",
           "Hinoki.Accumulate.correct": "Two memory XORs at +0x139, bound by Hinoki.Kernel.accumulate_bytes"
         },
         "basis": {

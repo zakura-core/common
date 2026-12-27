@@ -38,7 +38,7 @@ structure Post (base : W) (s t : State) (i : Fin 128) : Prop where
   frame : ∀ a, ¬ Within a (s.reg 14) 2048 → ¬ Within a (address (s.reg 4) i) 16 → t.mem a = s.mem a
   mapped : Kernel.image.In base t.mem
 
-theorem correct (s : State) (u : Choices) (base : W) (i : Fin 128)
+theorem correct (bmi1 : Bool) (s : State) (u : Choices) (base : W) (i : Fin 128)
     (safe : Coordinates.Safe base s) (pc : s.rip = base+0x120)
     (stack : (s.reg 4).toNat + 2048 ≤ 2^64)
     (code : Apart base 372 (s.reg 4) 2048)
@@ -48,8 +48,8 @@ theorem correct (s : State) (u : Choices) (base : W) (i : Fin 128)
     (loaded : s.reg 6 ++ s.reg 7 = weight s.mem (s.reg 4) i)
     (mask : ClearBit.coordinate s = s.reg 6 ++ s.reg 7)
     (nz : weight s.mem (s.reg 4) i ≠ 0) :
-    Runs s u (events base s i) (Post base s · i) := by
-  obtain ⟨v, run, loop⟩ := Coordinates.correct s u base safe pc (by rw [mask,loaded]; exact nz)
+    Scan.Runs bmi1 s u (events base s i) (Post base s · i) := by
+  obtain ⟨v, run, loop⟩ := Coordinates.correct bmi1 s u base safe pc (by rw [mask,loaded]; exact nz)
   have same := fun j => disjoint j stack sep loop.mem
   have sp := loop.regs 4 (by decide)
   obtain ⟨t, last, p⟩ := Advance.correct v
@@ -63,7 +63,10 @@ theorem correct (s : State) (u : Choices) (base : W) (i : Fin 128)
   rw [sp] at saved
   refine ⟨t, ?_, p.pc, p.index, ?_, ?_, ?_, ?_, p.mapped⟩
   · unfold events
-    rw [List.length_append]; exact Link.runM_append run last
+    have off := address_nat stack i
+    have steps := Scan.lift bmi1 (loop.toPreserved.safe safe).code last
+      (Ordinary.advance base _ safe.fits (by omega) (by unfold Apart at *; omega))
+    rw [List.length_append]; exact Scan.append run steps
   · intro r h
     simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at h
     obtain ⟨a,b,c,d,e,f,g,k,l,cf,zf,sf,ofl⟩ := h

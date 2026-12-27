@@ -5,6 +5,7 @@ import Machine.Smoke
 import Machine.IndirectTests
 import Hinoki.ZeroKernel
 import Hinoki.Nonzero
+import Hinoki.ScanTests
 import Hinoki.DecoderTests
 
 /-! Check the public statement independently of proof elaboration. The ABI here
@@ -30,6 +31,22 @@ example (s : State) (base target : W) (scratch : Nat)
           some (t, ZeroKernel.afterEvents base s w) ∧ ZeroKernel.Result scratch s t :=
   ZeroKernel.correct h u
 
+/- Keep both CPU interpretations in the audited interface. The event list
+and postcondition are independent of the CPU mode and undefined choices. -/
+example (bmi1 : Bool) (s : State) (u : Choices) (base : W) (i : Fin 128)
+    (safe : Coordinates.Safe base s) (pc : s.rip = base+0x120)
+    (stack : (s.reg 4).toNat + 2048 ≤ 2^64)
+    (code : Apart base 372 (s.reg 4) 2048)
+    (sep : Apart (s.reg 4) 2048 (s.reg 14) 2048)
+    (idx : s.reg 2 = BitVec.ofNat 64 i.val)
+    (scaled : s.reg 8 = BitVec.ofNat 64 (16 * i.val))
+    (loaded : s.reg 6 ++ s.reg 7 = weight s.mem (s.reg 4) i)
+    (mask : ClearBit.coordinate s = s.reg 6 ++ s.reg 7)
+    (nz : weight s.mem (s.reg 4) i ≠ 0) :
+    ∃ t, Scan.run bmi1 (Nonzero.events base s i).length u s =
+      some (t, Nonzero.events base s i) ∧ Nonzero.Post base s t i :=
+  Nonzero.correct bmi1 s u base i safe pc stack code sep idx scaled loaded mask nz
+
 open Lean in
 run_cmd do
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
@@ -48,6 +65,9 @@ run_cmd do
       ``Hinoki.Setup.correct, ``Hinoki.StartRow.correct, ``Hinoki.NextRow.correct,
       ``Hinoki.ZeroSlices.row, ``Hinoki.ZeroSlices.suffix, ``Hinoki.Epilogue.correct,
       ``Hinoki.Epilogue.Post.restore, ``Hinoki.ZeroKernel.possible, ``Hinoki.ZeroKernel.correct,
+      ``Machine.Scan.native, ``Machine.Scan.append, ``Machine.Scan.lift,
+      ``Hinoki.ScanTests.flags, ``Hinoki.ScanTests.offsets,
+      ``Hinoki.Ordinary.accumulate, ``Hinoki.Ordinary.clear, ``Hinoki.Ordinary.advance,
       ``Hinoki.SelectBit.tzcnt, ``Hinoki.SelectBit.ctz_append, ``Hinoki.SelectBit.first, ``Hinoki.SelectBit.selected_eq,
       ``Hinoki.SelectBit.correct, ``Hinoki.ClearBit.decreases, ``Hinoki.ClearBit.bit,
       ``Hinoki.ClearBit.length, ``Hinoki.ClearBit.correct, ``Hinoki.Coordinates.one,

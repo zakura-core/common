@@ -19,7 +19,9 @@ through both checks.
 *weight = weight.mul_by_x();
 ```
 
-See the [indirect call decision](decisions/0001-hinoki-indirect-call.md) for the trust boundary and alternatives.
+The decision records explain how the model handles
+[the call to memcpy](decisions/0001-hinoki-indirect-call.md) and
+[bit scans on different CPUs](decisions/0002-hinoki-bit-scan.md).
 For the list of theorems and their limits, see [PROGRESS.md](PROGRESS.md).
 For build configurations and the versions of each operation a program can
 select, see [Inventory.md](Inventory.md).
@@ -345,6 +347,28 @@ at addresses in the caller's buffer. The frame covers other memory too.
 Try changing one weight to `1` in your mental example. Now the loop adds a
 field product to the first output entry. The zero-input premise fails, so
 you need a separate argument for that path.
+
+### How the CPU interprets a bit scan
+
+Suppose only bit 70 of a weight is set. In Rust, `weight.trailing_zeros()`
+on the underlying `u128` would give 70. The machine scans the two 64-bit
+halves separately. The high half has bit 6 set. The low half is zero.
+
+| CPU | Scan of the low half | Scan of the high half | Index used |
+| --- | --- | --- | --- |
+| With BMI1, using TZCNT | 64 | 6 | 64 + 6 = 70 |
+| Without BMI1, using BSF | Unspecified | 6 | 64 + 6 = 70 |
+
+Why is the unspecified value harmless? The code tests the **original low
+half** to choose which result to keep. In this example it discards the low
+scan and uses the high result plus 64. If the entire weight were zero,
+neither half would provide a valid index. The [earlier branch](Hinoki/Branch.lean)
+skips the scans in that case.
+
+Look for the CPU mode `bmi1` in [the interpreter](Machine/Scan.lean) and
+the nonzero input premise in [the scan proof](Hinoki/SelectBit.lean).
+The [decision record](decisions/0002-hinoki-bit-scan.md) explains which
+flags also differ and how the code avoids depending on them.
 
 ### How correct arithmetic can still produce a wrong row
 

@@ -30,8 +30,9 @@ separate Sail correspondence proofs.
 * [Local decoder additions](EXTENSIONS.md) in `Isa/X86/Decode.lean`
   recognize selected VEX.128 register forms and 64-bit TZCNT. These
   changes reuse upstream operations. They require separate review and
-  are outside the upstream Sail proof. Treat BMI1 as a precondition for
-  the TZCNT interpretation.
+  are outside the upstream Sail proof. The [scan interpreter](../../Machine/Scan.lean)
+  selects TZCNT with BMI1 and BSF without it for the two Hinoki scans.
+  See [decision 0002](../../decisions/0002-hinoki-bit-scan.md).
 
 ## Reproduce or update
 

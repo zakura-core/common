@@ -56,11 +56,11 @@ structure Step (base : W) (s t : State) : Prop extends Preserved s t where
     if j.val = (coordinate s).ctz.toNat then
       Spec.F128.add (weight s.mem (s.reg 14) j) (contribution s) else weight s.mem (s.reg 14) j
 
-theorem one (s : State) (u : Choices) (base : W)
+theorem one (bmi1 : Bool) (s : State) (u : Choices) (base : W)
     (h : Safe base s) (pc : s.rip = base+0x120) (nz : coordinate s ≠ 0) :
-    Runs s u (events base (s.reg 14) (coordinate s)) (Step base s) := by
+    Scan.Runs bmi1 s u (events base (s.reg 14) (coordinate s)) (Step base s) := by
   let i := SelectBit.index s nz
-  obtain ⟨v, select, a⟩ := SelectBit.correct s u base h.code pc nz
+  obtain ⟨v, select, a⟩ := SelectBit.correct bmi1 s u base h.code pc nz
   have slot : Accumulate.slot v = address (s.reg 14) i := by
     rw [Accumulate.slot, a.frame 14 (by decide), a.offset]; rfl
   have ptr : v.rip.toNat = base.toNat + 313 := by
@@ -99,7 +99,11 @@ theorem one (s : State) (u : Choices) (base : W)
     by rw [c.mem]; exact keep.mem⟩, c.pc, by rw [c.value,eq], ?_⟩
   · unfold events
     rw [List.length_append]
-    have r := Link.runM_append (Link.runM_append select store) tailRun
+    have mappedV : Kernel.image.In base v.mem := by rw [a.mem]; exact h.code
+    have writes := Scan.lift bmi1 mappedV store (Ordinary.accumulate base _ fits (by omega)
+      (by unfold Apart; omega))
+    have tailSteps := Scan.lift bmi1 (keep.safe h).code tailRun (Ordinary.clear base _)
+    have r := Scan.append (Scan.append select writes) tailSteps
     exact r
   · intro j
     rw [c.mem]
@@ -137,9 +141,9 @@ structure Post (base : W) (s t : State) : Prop extends Preserved s t where
 
 /-- This version admits an empty mask at the loop exit. It permits induction
 over the remaining mask without assuming a bound on the number of visits. -/
-private theorem loop (s : State) (u : Choices) (base : W)
+private theorem loop (bmi1 : Bool) (s : State) (u : Choices) (base : W)
     (h : Safe base s) (pc : s.rip = ClearBit.exitPC base (coordinate s)) :
-    Runs s u (trace base (s.reg 14) (coordinate s)) (Post base s) := by
+    Scan.Runs bmi1 s u (trace base (s.reg 14) (coordinate s)) (Post base s) := by
   rw [trace]
   split
   · rename_i z
@@ -149,17 +153,17 @@ private theorem loop (s : State) (u : Choices) (base : W)
     simp [z]
   · rename_i nz
     rw [ClearBit.exitPC, ite_eq_right nz] at pc
-    obtain ⟨v, first, p⟩ := one s u base h pc nz
+    obtain ⟨v, first, p⟩ := one bmi1 s u base h pc nz
     have smaller : (coordinate v).toNat < (coordinate s).toNat := by
       rw [p.value]; exact ClearBit.decreases _ nz
-    obtain ⟨t, rest, q⟩ := loop v (fun k => u (k+(events base (s.reg 14) (coordinate s)).length))
+    obtain ⟨t, rest, q⟩ := loop bmi1 v (fun k => u (k+(events base (s.reg 14) (coordinate s)).length))
       base (p.toPreserved.safe h) p.pc
     have ptr := p.regs 14 (by decide)
     have same : contribution v = contribution s := by
       rw [contribution, p.regs 9 (by decide), p.regs 10 (by decide)]; rfl
     rw [ptr, p.value] at rest
     refine ⟨t, ?_, ⟨fun r hr => (q.regs r hr).trans (p.regs r hr), ?_⟩, q.pc, q.empty, ?_⟩
-    · rw [List.length_append]; exact Link.runM_append first rest
+    · rw [List.length_append]; exact Scan.append first rest
     · intro a out
       exact (q.mem a (by rw [ptr]; exact out)).trans (p.mem a out)
     · intro j
@@ -173,9 +177,9 @@ termination_by (coordinate s).toNat
 
 /-- At the nonzero entry, XOR the contribution into exactly the entries
 selected by the original mask. All other memory is unchanged. -/
-theorem correct (s : State) (u : Choices) (base : W)
+theorem correct (bmi1 : Bool) (s : State) (u : Choices) (base : W)
     (h : Safe base s) (pc : s.rip = base + 0x120) (nz : coordinate s ≠ 0) :
-    Runs s u (trace base (s.reg 14) (coordinate s)) (Post base s) :=
-  loop s u base h (by rw [ClearBit.exitPC, ite_eq_right nz]; exact pc)
+    Scan.Runs bmi1 s u (trace base (s.reg 14) (coordinate s)) (Post base s) :=
+  loop bmi1 s u base h (by rw [ClearBit.exitPC, ite_eq_right nz]; exact pc)
 
 end Hinoki.Coordinates

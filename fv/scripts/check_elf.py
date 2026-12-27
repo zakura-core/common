@@ -57,7 +57,8 @@ example (base : Isa.W) :
 #check Hinoki.Call.correct
 #check Hinoki.Libc.Post
 #check Hinoki.ZeroKernel.correct
-#check Hinoki.Nonzero.correct
+#check Hinoki.Nonzero.correct true
+#check Hinoki.Nonzero.correct false
 """
     subprocess.run(["lake", "env", "lean", "--stdin"], input=source,
                    cwd=FV, text=True, check=True)
@@ -279,7 +280,7 @@ def main():
             print(f"Matched {len(kernel.code)} bytes to Hinoki.Kernel.image.bytes and checked BASIS, "
                   f"reduce and memcpy linkage. Hinoki.Call.slot is at kernel + {kernel.slot_offset:#x}.")
             print("The return proof assumes zero weights, loader resolution and Hinoki.Libc.Post.")
-            print("The nonzero loop proof assumes BMI1 and a supplied contribution.")
+            print("The nonzero loop proof covers TZCNT and BSF with a supplied contribution.")
         else:
             print("Leaf only. The surrounding kernel and linkage were not checked.")
         for at, reason in fixtures or ():

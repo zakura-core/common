@@ -1,8 +1,7 @@
-import Hinoki.Kernel
+import Hinoki.Ordinary
 
 /-! Select the least set bit of R15:R11, then scale its index by the
-16-byte element size. This path assumes BMI1, so the two encodings at
-+0x120 and +0x125 execute TZCNT even when their source is zero. -/
+16-byte element size. The scans at +0x120 and +0x125 use TZCNT with BMI1 and BSF otherwise. -/
 namespace Hinoki.SelectBit
 open Isa Isa.Core Machine
 
@@ -100,17 +99,11 @@ theorem selected_eq (lo hi lowScan highScan : W) (nz : hi ++ lo ≠ 0#128)
     change narrow lo.ctz = _
     rw [narrow_eq _ (by omega), BitVec.ofNat_toNat]; rfl
 
-private def chosen (lo hi : W) :=
-  selected lo (Op.tzcnt.eval lo 0 0) (Op.tzcnt.eval hi 0 0)
-
-private theorem chosen_eq (lo hi : W) (nz : hi ++ lo ≠ 0#128) :
-    chosen lo hi = BitVec.ofNat 64 (hi ++ lo).ctz.toNat :=
-  selected_eq _ _ _ _ nz (fun _ => tzcnt _) (fun _ => tzcnt _)
-
-private theorem scale (lo hi : W) (nz : hi ++ lo ≠ 0#128) :
-    narrow (narrow (chosen lo hi) <<< 4) = BitVec.ofNat 64 (16 * (hi ++ lo).ctz.toNat) := by
+private theorem scale (lo hi l h : W) (nz : hi ++ lo ≠ 0#128)
+    (lowOk : lo ≠ 0 → l = lo.ctz) (highOk : hi ≠ 0 → h = hi.ctz) :
+    narrow (narrow (selected lo l h) <<< 4) = BitVec.ofNat 64 (16 * (hi ++ lo).ctz.toNat) := by
   have bound := ctz_lt nz
-  rw [chosen_eq _ _ nz, narrow_eq (BitVec.ofNat 64 _) (by rw [BitVec.toNat_ofNat]; omega),
+  rw [selected_eq _ _ _ _ nz lowOk highOk, narrow_eq (BitVec.ofNat 64 _) (by rw [BitVec.toNat_ofNat]; omega),
     narrow_eq _ (by rw [BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, Nat.shiftLeft_eq]; omega)]
   apply BitVec.eq_of_toNat_eq
   rw [BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
@@ -127,10 +120,50 @@ private def add64 :=
 private def select := E.mux (.op1 .eqz (.reg .zf)) (dword 12) (dword 13)
 private def scaled := (dword 13).shl 4
 
-private theorem low : decode Kernel.image 0x120 =
-    some (regs (count 12 11) [.sf, .of], 5) := by decide +kernel
-private theorem high : decode Kernel.image 0x125 =
-    some (regs (count 13 15) [.sf, .of], 5) := by decide +kernel
+private def scanInstr (d r : Loc) := X86.Dec.sI .tzcnt [.r d 64, .r r 64]
+
+private theorem scanStep (bmi1 : Bool) (s : State) (u : Loc → W) (base : W)
+    (a : Nat) (d r : Loc) (lim : d < 16)
+    (prefixByte : Kernel.image.bytes[a]? = some 0xf3)
+    (inst : X86.decode (Kernel.image.bytes.drop a) = some (scanInstr d r, 5))
+    (op : decode Kernel.image a = some (regs (count d r) [.sf, .of], 5))
+    (hm : Kernel.image.In base s.mem) (pc : s.rip = base + BitVec.ofNat 64 a) :
+    ∃ t, Scan.step bmi1 u s = some (t,[quiet s.rip]) ∧
+      t.rip = base + BitVec.ofNat 64 (a+5) ∧ t.mem = s.mem ∧
+      (s.reg r ≠ 0 → t.reg d = (s.reg r).ctz) ∧
+      ∀ l : Loc, l ∉ [d,Loc.cf,Loc.zf,Loc.sf,Loc.of] → t.reg l = s.reg l := by
+  have cf : d ≠ Loc.cf := Nat.ne_of_lt (Nat.lt_of_lt_of_le lim (by decide))
+  have zf : d ≠ Loc.zf := Nat.ne_of_lt (Nat.lt_of_lt_of_le lim (by decide))
+  have sf : d ≠ Loc.sf := Nat.ne_of_lt (Nat.lt_of_lt_of_le lim (by decide))
+  have ofl : d ≠ Loc.of := Nat.ne_of_lt (Nat.lt_of_lt_of_le lim (by decide))
+  cases bmi1
+  · have fetched := (Link.fetch_code (a := a) hm (by simp [Kernel.image])
+      (show Link.decode Kernel.image.a64 (Kernel.image.bytes.drop a) = some (scanInstr d r, 5)
+        from inst)).1
+    change (X86.fetch s.mem).code _ = _ at fetched
+    rw [← pc] at fetched
+    have byte : s.mem s.rip = 0xf3 := by rw [pc, hm a _ prefixByte]
+    refine ⟨Scan.bsf s u (base + BitVec.ofNat 64 (a+5)) d r, ?_, rfl, rfl, ?_, ?_⟩
+    · rw [Scan.step, ite_eq_left ⟨rfl, byte⟩, fetched]; rfl
+    · intro nz
+      simp only [Scan.bsf, setAll, ite_eq_right nz, cf,zf,sf,ofl,ite_false,ite_true]
+    · intro l h
+      simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at h
+      obtain ⟨hd,hc,hz,hs,ho⟩ := h
+      simp only [Scan.bsf, setAll, hd,hc,hz,hs,ho,ite_false]
+  · refine ⟨update s (base + BitVec.ofNat 64 (a+5)) u (count d r) [.sf,.of], ?_, rfl, rfl, ?_, ?_⟩
+    · rw [Scan.step, ite_eq_right (by simp)]
+      exact Indirect.ordinary ((stepAt rfl op hm pc u).trans rfl)
+    · intro _
+      simp only [update, count, List.map_cons, List.map_nil, List.cons_append, List.nil_append,
+        setAll, cf,zf,sf,ofl,ite_false,ite_true]
+      exact tzcnt _
+    · intro l h
+      simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at h
+      obtain ⟨hd,hc,hz,hs,ho⟩ := h
+      simp only [update, count, List.map_cons, List.map_nil, List.cons_append, List.nil_append,
+        setAll, hd,hc,hz,hs,ho,ite_false]
+
 private theorem add : decode Kernel.image 0x12a = some (regs add64, 4) := by decide +kernel
 private theorem test : decode Kernel.image 0x12e =
     some (regs (X86.logicFlags 64 (.and (.reg 11) (.reg 11))), 3) := by decide +kernel
@@ -162,33 +195,63 @@ structure Post (base : W) (s t : State) : Prop where
   aligned : (t.reg 13).toNat % 16 = 0
   frame : ∀ r : Loc, r ∉ [12,13,Loc.cf,Loc.zf,Loc.sf,Loc.of] → t.reg r = s.reg r
 
-theorem correct (s : State) (u : Choices) (base : W)
-    (hm : Kernel.image.In base s.mem) (pc : s.rip = base + 0x120) (nz : bits s ≠ 0) :
-    ∃ t, runM X86.fetch .standard 6 u s = some (t, events base) ∧ Post base s t := by
-  change Runs s u (events base) (Post base s)
-  unfold events
+private def suffix (base : W) := [quiet (base+0x12a), quiet (base+0x12e),
+   quiet (base+0x131), quiet (base+0x135)]
+
+private theorem finish (s : State) (u : Choices) (base : W)
+    (hm : Kernel.image.In base s.mem) (pc : s.rip = base + 0x12a) (nz : bits s ≠ 0)
+    (l : s.reg 11 ≠ 0 → s.reg 12 = (s.reg 11).ctz)
+    (h : s.reg 15 ≠ 0 → s.reg 13 = (s.reg 15).ctz) :
+    Runs s u (suffix base) (Post base s) := by
+  unfold suffix
   rw [← pc]
-  apply regStep rfl low hm pc
-  refine regStep (base := base) rfl high hm rfl ?_
-  refine regStep (base := base) rfl add hm rfl ?_
+  apply regStep rfl add hm pc
   refine regStep (base := base) rfl test hm rfl ?_
   refine regStep (base := base) rfl move hm rfl ?_
   refine regStep (base := base) rfl shift hm rfl ?_
-  have offset := scale (s.reg 11) (s.reg 15) nz
+  have offset := scale (s.reg 11) (s.reg 15) _ _ nz l h
   have bound := ctz_lt nz
   refine ⟨_, rfl, rfl, rfl, offset, ?_, ?_, ?_⟩
-  · change (narrow (narrow (chosen (s.reg 11) (s.reg 15)) <<< 4)).toNat < _
+  · change (narrow (narrow (selected (s.reg 11) (s.reg 12) (s.reg 13)) <<< 4)).toNat < _
     rw [offset, BitVec.toNat_ofNat]
     unfold bits at bound
     omega
-  · change (narrow (narrow (chosen (s.reg 11) (s.reg 15)) <<< 4)).toNat % 16 = _
+  · change (narrow (narrow (selected (s.reg 11) (s.reg 12) (s.reg 13)) <<< 4)).toNat % 16 = _
     rw [offset, BitVec.toNat_ofNat]
     unfold bits at bound
     omega
-  · intro r h
-    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at h
-    obtain ⟨h12,h13,cf,zf,sf,ofl⟩ := h
-    simp only [update, count, add64, X86.addFlags, X86.logicFlags, X86.zs, List.map_cons,
-      List.map_nil, List.cons_append, List.nil_append, setAll, h12, h13, cf, zf, sf, ofl, ite_false]
+  · intro r hr
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+    obtain ⟨_,h13,cf,zf,sf,ofl⟩ := hr
+    simp only [update, add64, X86.addFlags, X86.logicFlags, X86.zs, List.map_cons,
+      List.map_nil, List.cons_append, List.nil_append, setAll, h13, cf, zf, sf, ofl, ite_false]
+
+theorem correct (bmi1 : Bool) (s : State) (u : Choices) (base : W)
+    (hm : Kernel.image.In base s.mem) (pc : s.rip = base + 0x120) (nz : bits s ≠ 0) :
+    ∃ t, Scan.run bmi1 6 u s = some (t, events base) ∧ Post base s t := by
+  obtain ⟨v, lo, vp, vm, l, lv⟩ := scanStep bmi1 s (u 0) base 0x120 12 11 (by decide)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) hm pc
+  obtain ⟨w, hi, wp, wm, h, hw⟩ := scanStep bmi1 v (u 1) base 0x125 13 15 (by decide)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by rw [vm]; exact hm) vp
+  have mapped : Kernel.image.In base w.mem := by rw [wm,vm]; exact hm
+  have low : w.reg 11 = s.reg 11 := (hw _ (by decide)).trans (lv _ (by decide))
+  have same : bits w = bits s := by rw [bits, low, hw 15 (by decide), lv 15 (by decide)]; rfl
+  obtain ⟨t, last, post⟩ := finish w (fun j => u (j+2)) base mapped wp (by rw [same]; exact nz)
+    (by rw [low, hw 12 (by decide)]; exact l) (by rw [hw 15 (by decide)]; exact h)
+  have r := Scan.lift bmi1 mapped last (by
+    simp only [suffix, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+    repeat' first | apply Ordinary.silent | apply And.intro
+    all_goals decide +kernel)
+  rw [pc] at lo
+  rw [vp] at hi
+  refine ⟨t, ?_, post.pc, post.mem.trans (wm.trans vm), ?_, post.bound, post.aligned, ?_⟩
+  · have tailRun := Scan.cons (n := 4) (u := fun j => u (j+1)) (rest := suffix base) hi r
+    exact Scan.cons (n := 5) (u := u) lo tailRun
+  · rw [post.offset, same]
+  · intro a ha
+    rw [post.frame a ha]
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at ha
+    obtain ⟨h12,h13,cf,zf,sf,ofl⟩ := ha
+    rw [hw a (by simp [h13,cf,zf,sf,ofl]), lv a (by simp [h12,cf,zf,sf,ofl])]
 
 end Hinoki.SelectBit
