@@ -1,0 +1,53 @@
+{
+  "level": "inlined leaf in diagnostic builds",
+  "theorem": "Hinoki.mulByX_correct",
+  "source": "crates/hinoki/src/binary_field.rs (F128::mul_by_x)",
+  "caller": "crates/hinoki/src/pcs/ring_switch/trace_packing.rs (accumulate_shifted)",
+  "scope": "The caller must reach this offset with the input limbs in RSI:RDI and a writable 16-byte slot at RSP+R8. No coverage of the caller, control flow to this offset, feature selection, or a distributed executable.",
+  "offset": 115,
+  "length": 34,
+  "code_sha256": "f98f85b898defd8d724579df60b8f6d031f04d6edf1fe981e54e33ab7640745a",
+  "build": {
+    "commit": "9e958c4c4ab6844920b2d6cb115faddc3c4b4aa5",
+    "cargo_lock_sha256": "963bbb415ad5fc26a648d5a179dc92669656be96bb9421372b19b9a47684fca5",
+    "target": "x86_64-unknown-linux-gnu",
+    "format": "ELF64 little-endian Linux SysV PIE, unstripped",
+    "rustc": "1.97.1 (8bab26f4f68e0e26f0bb7960be334d5b520ea452), LLVM 22.1.6",
+    "cargo": "1.97.1 (c980f4866141969fab6254a680546a277789d6f0)",
+    "linker": "LLD 22.1.6 (dcc3606807c989700e0ac1cac18c31741bcd40d9), GCC 16.2.1",
+    "profile": "Cargo release defaults, opt-level=3, codegen-units=16, lto=false (local thin LTO), panic=unwind",
+    "target_dir": "/tmp/fv1127-cargo/x86_64-unknown-linux-gnu/release/deps"
+  },
+  "artifacts": [
+    {
+      "file": "bonsai_blake2b-e23f7ae95c79cb48",
+      "command": "CARGO_TARGET_DIR=/tmp/fv1127-cargo RUSTFLAGS='-C target-feature=+pclmulqdq' cargo build --locked --release -p zakura-halo2-gadgets --features unstable-hinoki,hinoki/experimental-field --target x86_64-unknown-linux-gnu --bench bonsai_blake2b --offline",
+      "hinoki_features": ["experimental-field", "std"],
+      "sha256": "0f2383541af90d493a0026d04f560b15c7b6dc98af9d0af62ff8b2c2bc3d397e",
+      "symbol": "_RNvNtNtNtCs6OHDCFpCl8R_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
+      "symbol_size": 388,
+      "symbol_va": "0x1a1930",
+      "leaf_file_offset": "0x1a09a3"
+    },
+    {
+      "file": "bonsai_blake2b-77e46f070d97947b",
+      "command": "CARGO_TARGET_DIR=/tmp/fv1127-cargo RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' cargo build --locked --release -p zakura-halo2-gadgets --features unstable-hinoki,hinoki/experimental-field --target x86_64-unknown-linux-gnu --bench bonsai_blake2b --offline",
+      "hinoki_features": ["experimental-field", "std"],
+      "sha256": "237e0bfde2790ff82de5def36917d60bbbdda64a572f873802b204d502bb70f5",
+      "symbol": "_RNvNtNtNtCs6OHDCFpCl8R_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
+      "symbol_size": 372,
+      "symbol_va": "0x193210",
+      "leaf_file_offset": "0x192283"
+    },
+    {
+      "file": "hinoki-a5f72980e66eeda6",
+      "command": "CARGO_TARGET_DIR=/tmp/fv1127-cargo RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' cargo test --locked --release -p zakura-hinoki --features experimental-field --target x86_64-unknown-linux-gnu --lib --no-run --offline",
+      "hinoki_features": ["default", "experimental-field", "multicore", "std"],
+      "sha256": "667ef4f2ff5196a179ec8dc06be0c4495a523130c2ebe76072611d52cd35cabe",
+      "symbol": "_RNvNtNtNtCsgZlxc4dsHf8_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
+      "symbol_size": 372,
+      "symbol_va": "0x52a950",
+      "leaf_file_offset": "0x5299c3"
+    }
+  ]
+}

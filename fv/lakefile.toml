@@ -1,0 +1,18 @@
+name = "CommonFV"
+version = "0.1.0"
+defaultTargets = ["CommonFV"]
+
+[[lean_lib]]
+name = "Isa"
+srcDir = ".lake/model"
+allowNonModules = true
+
+[[lean_lib]]
+name = "CommonFV"
+allowNonModules = true
+globs = ["Spec.+", "Machine.+", "Hinoki.+", "Audit"]
+
+[[lean_lib]]
+name = "BonsaiSpec"
+srcDir = ".lake/model"
+allowNonModules = true
