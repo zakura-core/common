@@ -1440,12 +1440,16 @@ criteria = "safe-to-deploy"
 version = "1.0.23"
 criteria = "safe-to-deploy"
 
+[[exemptions.zpq-blake2-144]]
+version = "0.1.0-alpha.1"
+criteria = "safe-to-run"
+
 [[exemptions.zpq-blake2-160]]
 version = "0.4.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.zpq-blake2-160]]
-version = "0.5.0-alpha.1"
+[[exemptions.zpq-blake2-core]]
+version = "0.1.0-alpha.1"
 criteria = "safe-to-run"
 
 [[exemptions.zstd]]
