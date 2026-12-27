@@ -8,7 +8,12 @@ use super::{
 use crate::backend::{ff::PrimeField, group::Curve};
 use alloc::{string::String, vec::Vec};
 use jubjub::{ExtendedPoint, Fr};
+use sapling::note_encryption::{
+    CompactOutputDescription, PreparedIncomingViewingKey, Zip212Enforcement,
+    try_sapling_compact_note_decryption,
+};
 use sapling::{Note, Rseed, zip32::ExtendedSpendingKey};
+use zcash_note_encryption::EphemeralKeyBytes;
 use zip32::{ChildIndex, Scope};
 
 /// Two funded Sapling notes and their private spending authority.
@@ -51,13 +56,31 @@ impl SaplingRecoveryWitness {
             index: account | (1 << 31),
         };
         let [a, b] = inputs.map(|(note, scope, path)| {
+            let output = CompactOutputDescription {
+                cmu: note.cmu(),
+                ephemeral_key: EphemeralKeyBytes(path.epk),
+                enc_ciphertext: path.ciphertext,
+            };
+            let position = path.position;
+            let path = path.checked(root, output.cmu.to_bytes(), None)?;
+            // A wallet can store just rcm for spending. The proof also needs the
+            // original plaintext version and seed. The frozen tree spans both
+            // versions and authenticates the compact bytes used to recover them.
+            let ivk = PreparedIncomingViewingKey::new(&dfvk.to_ivk(scope));
+            let (opened, _) =
+                try_sapling_compact_note_decryption(&ivk, &output, Zip212Enforcement::GracePeriod)?;
+            if opened.recipient() != note.recipient()
+                || opened.value() != note.value()
+                || opened.rcm() != note.rcm()
+            {
+                return None;
+            }
+            let note = opened;
             let nk = dfvk.to_nk(scope);
             let (lead_byte, rseed) = match note.rseed() {
                 Rseed::BeforeZip212(rcm) => (BEFORE_ZIP_212, rcm.to_repr()),
                 Rseed::AfterZip212(s) => (AFTER_ZIP_212, *s),
             };
-            let position = path.position;
-            let path = path.checked(root, note.cmu().to_bytes(), None)?;
             let eighth = Fr::from(8).invert().unwrap();
             let input = InputNote {
                 pre_nk: (ExtendedPoint::from(nk.0) * eighth).to_affine(),

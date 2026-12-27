@@ -247,7 +247,12 @@ fn wallet_proof_binds_funded_notes_and_transaction() {
     let inputs = core::array::from_fn(|i| {
         let path = tree.path(i as u32).unwrap();
         (
-            notes[i].clone(),
+            // SQLite reconstructs both plaintext versions from rcm.
+            SaplingNote::from_parts(
+                notes[i].recipient(),
+                notes[i].value(),
+                Rseed::BeforeZip212(notes[i].rcm()),
+            ),
             scopes[i],
             ClosedPoolPath {
                 position: path.position,
