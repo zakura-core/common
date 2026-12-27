@@ -4,6 +4,8 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+#[cfg(feature = "multicore")]
+use hinoki::PrebuiltBlocks;
 use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, HinokiVerifier, KeygenOptions};
 
 use super::{
@@ -30,6 +32,23 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
         5 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_payment_5"),
         _ => panic!("a payment has 2 or 5 inputs and outputs"),
     }
+}
+
+/// The blocks of a payment's membership paths and signature check that are
+/// built once and copied: the list that [`binary::announce`] takes. A test
+/// keeps it the list of the blocks that the circuit builds.
+///
+/// A key's build is as long as the longest chain of work in it, and that
+/// was the signature check: a thread that built eight kinds of block, one
+/// after another, and copied them. With the list each kind is built on a
+/// thread of its own from the start, and the check copies them all.
+#[cfg(feature = "multicore")]
+const BLOCKS: &[u8] = include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_payment");
+
+/// A builder of a part of the binary circuit that copies `blocks`.
+#[cfg(feature = "multicore")]
+fn part_builder(blocks: &PrebuiltBlocks) -> BinaryCircuitBuilder {
+    (BinaryCircuitBuilder::new().with_constant_folding()).with_prebuilt_blocks(blocks)
 }
 
 /// Circuit domain size for a payment of `notes` inputs and outputs. All its BLAKE2b is in
@@ -102,24 +121,31 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // append when it gets there.
         #[cfg(feature = "multicore")]
         {
-            let signature = Early::new(|| {
-                binary::signature(BinaryCircuitBuilder::new().with_constant_folding())
-            });
+            // Each kind of block that the paths and the signature check
+            // copy is built on a thread of its own, from now. They wait
+            // for the ones they come to first.
+            let blocks = PrebuiltBlocks::new();
+            let ahead = binary::announce(&blocks, BLOCKS);
+            let signature = Early::new(|| binary::signature(part_builder(&blocks)));
             // A thread of its own starts at once. The pool takes up a
             // task when one of its workers next looks for work, which for
             // this one was a tenth of a second into the build.
             std::thread::scope(|scope| {
+                for block in ahead {
+                    scope.spawn(move || block.build());
+                }
                 scope.spawn(|| signature.run());
-                Self::compile_with(|| signature.take().ok())
+                Self::compile_with(part_builder(&blocks), || signature.take().ok())
             })
         }
         #[cfg(not(feature = "multicore"))]
-        Self::compile_with(|| None)
+        Self::compile_with(BinaryCircuitBuilder::new().with_constant_folding(), || None)
     }
 
     /// [`Self::compile`], asking `signature` for the signature check when
     /// the binary circuit has come to it.
     fn compile_with(
+        paths: BinaryCircuitBuilder,
         signature: impl FnOnce() -> Option<binary::Signature> + Send,
     ) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
@@ -130,10 +156,8 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // their gates do not depend on where the field circuit puts its
         // cells. Build them while the field circuit is synthesized, which
         // nothing else can run beside.
-        let paths = || {
-            // Inlining fits a payment of 2 notes in a commitment of half the size.
-            binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding())
-        };
+        // Inlining fits a payment of 2 notes in a commitment of half the size.
+        let paths = || binary::paths::<N>(paths);
         let discover = || Layout::<N>::discover(k, &circuit, &config, Some(&lengths));
         #[cfg(feature = "multicore")]
         let (layout, paths) = maybe_rayon::join(discover, paths);
@@ -395,6 +419,53 @@ mod tests {
             .expect("a pool of one worker");
         let key = pool.install(|| BonsaiJoinSplitKey::<2>::compile().unwrap().key);
         assert_eq!(key.key_digest(), pinned_digest(2));
+    }
+
+    /// The list of blocks to build ahead is the list of the blocks that
+    /// the paths and the signature check build, for either number of notes.
+    /// A list that is not costs time and changes no key. To write the list
+    /// anew, run this with `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
+        let built = |notes: usize| {
+            let record = PrebuiltBlocks::recording();
+            let paths = match notes {
+                2 => binary::paths::<2>(part_builder(&record)).map(drop),
+                _ => binary::paths::<5>(part_builder(&record)).map(drop),
+            };
+            paths.unwrap();
+            binary::signature(part_builder(&record)).map(drop).unwrap();
+            binary::block_list(&record)
+        };
+        let list = built(5);
+        assert_eq!(
+            built(2),
+            list,
+            "payments of 2 and of 5 notes build other blocks"
+        );
+        if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/circuit_data/binary_blocks_ironwood_payment"
+            );
+            fs::write(path, &list).expect("write the list of blocks");
+        } else {
+            assert!(
+                list == BLOCKS,
+                "the binary circuit builds other blocks than the list names: write it anew"
+            );
+        }
+
+        // Built ahead, each is copied, and nothing is left to build.
+        let blocks = PrebuiltBlocks::recording();
+        for block in binary::announce(&blocks, &list) {
+            block.build();
+        }
+        binary::paths::<5>(part_builder(&blocks)).map(drop).unwrap();
+        binary::signature(part_builder(&blocks)).map(drop).unwrap();
+        assert_eq!(blocks.unused(), 0);
+        assert!(blocks.built().is_empty());
     }
 
     fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {

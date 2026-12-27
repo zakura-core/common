@@ -1303,10 +1303,8 @@ pub struct BinaryCircuitBuilder {
     // compiler holds, by the template's address: the one this builder
     // built, or its first copy of another builder's.
     local_blocks: HashMap<usize, usize, FormBuild>,
-    // Whether blocks are shared with the other builders of the process, if
-    // a test of this crate has said. Those tests count the blocks a builder
-    // builds, so there a builder shares them only if its test asks.
-    share_templates: Option<bool>,
+    // The blocks that are built ahead of this builder, if it was given any.
+    prebuilt: Option<repeated_blocks::PrebuiltBlocks>,
     // Whether there was a boundary.
     bounded: bool,
     // Whether no gate follows the last temporary product.
