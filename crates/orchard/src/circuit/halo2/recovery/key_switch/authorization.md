@@ -99,8 +99,8 @@ proof, at each key's size.
 
 | Statement | Packed words | Effective rates | Query grinding | Queries (bits) per stage | With grinding |
 |-----------|--------------|-----------------|----------------|--------------------------|---------------|
-| Key switch validity | 2^17 | 7296/524288, 912/262144 | 18 | 37 (114.1), 28 (113.7) | 132.1, 131.7 |
-| Key switch authorization | 2^13 | 360/8192, 45/8192 | 13 | 52 (118.0), 31 (116.8) | 131.0, 129.8 |
+| Key switch validity | 2^17 | 7360/524288, 920/262144 | 18 | 37 (113.8), 28 (113.5) | 131.8, 131.5 |
+| Key switch authorization | 2^13 | 424/8192, 53/8192 | 13 | 54 (116.1), 32 (116.8) | 129.1, 129.8 |
 
 These are the opening's parameter targets, not a proof of the composed system's
 soundness. The `hinoki` crate still lists a complete soundness analysis as open,
