@@ -10,7 +10,7 @@ import Hinoki.Backends
 import Hinoki.PclTests
 import Hinoki.ReduceTests
 import Hinoki.TargetBit
-import Hinoki.DotCall
+import Hinoki.DotGuard
 import Hinoki.DotProduct
 import Spec.ProductByX
 import Hinoki.DecoderTests
@@ -109,6 +109,8 @@ run_cmd do
       ``Hinoki.update_weight, ``Hinoki.DecoderTests.products, ``Hinoki.DecoderTests.shift,
       ``Hinoki.DecoderTests.counts, ``Hinoki.DecoderTests.boundaries, ``Hinoki.DecoderTests.rejects,
       ``Spec.F128.dot_congr, ``Hinoki.DotProduct.narrow_correct, ``Hinoki.DotProduct.wide_correct,
+      ``Hinoki.DotGuard.mask_avx2, ``Hinoki.DotGuard.mask_pclmul,
+      ``Hinoki.DotGuard.avx2_possible, ``Hinoki.DotGuard.pclmul_possible,
       ``Hinoki.Dot.layout, ``Hinoki.Pcl.Dot.layout, ``Hinoki.DotCall.avx2, ``Hinoki.DotCall.pclmul,
       ``Hinoki.ReducePrefix.layout, ``Hinoki.ReducePrefix.adjacent,
       ``Hinoki.Pcl.ReducePrefix.layout, ``Hinoki.Pcl.ReducePrefix.adjacent,

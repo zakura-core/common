@@ -135,8 +135,8 @@ lake build
    For the earlier code in `reduce` and the body of `dot`, **decoding only**
    means Lean checks instruction boundaries and model support. The checker
    resolves three calls to `dot` and compares the AVX2 helper targets and
-   hashes. The separate [call proof](Hinoki/DotCall.lean) covers argument
-   passing at the first site. Decoding alone cannot tell you which branches
+   hashes. The [first call proof](Hinoki/DotGuard.lean) follows the arguments
+   through the length check inside the callee. Decoding alone cannot tell you which branches
    run or what the buffers contain.
    The statements printed by `#check` tell you which theorems to read.
 5. The script tests the checker itself. It flips a bit in a temporary copy
@@ -532,8 +532,11 @@ call dot         save reduce + 0x8c on the stack and jump
 
 The proof starts with the first pointer in RDI and its length in RSI.
 Look at `DotCall.Post.equal`. It explains why the two lengths agree at
-entry to `dot`, where Rust asserts that they match. The proof also
-specifies exactly which bytes the call writes. To establish the result
+entry to `dot`, where Rust asserts that they match. In [DotGuard.lean](Hinoki/DotGuard.lean),
+`mask_avx2` and `mask_pclmul` take this one step further. They prove the
+comparison falls through in both binaries and the stack stores leave
+the return address intact. You can check the assumptions by reading
+`Valid` alongside `avx2_possible` and `pclmul_possible`. To establish the result
 of the Rust expression, we still need to show where the pointers came
 from, what the callee reads and which value it returns. Checking the
 target address prevents us from applying a theorem about the wrong code.

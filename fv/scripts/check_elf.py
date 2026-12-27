@@ -69,7 +69,7 @@ example (base : Isa.W) :
     {ns}.ReducePrefix.entry base = base + {kernel.caller_offset - len(kernel.prefix)} := rfl
 example (reduce : Isa.W) :
     {ns}.Dot.entry reduce = reduce + BitVec.ofNat 64 {kernel.dot_offset % (1 << 64)} := rfl
-#check Hinoki.DotCall.{kernel.backend}
+#check Hinoki.DotGuard.mask_{kernel.backend}
 #check {ns}.Dot.layout
 #check {ns}.ReducePrefix.layout
 #check {ns}.ReducePrefix.adjacent
@@ -286,6 +286,8 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
     require(caller["theorem"] == f"{ns}.ReduceCall.correct" and size == 21
             and 0 <= start and start + size == site + 5 and source + start > va,
             "invalid caller proof range")
+    require(caller["dot"]["mask_theorem"] == f"Hinoki.DotGuard.mask_{backend}",
+            "unexpected mask call theorem")
     dot, dot_offset = guard_dot(elf, caller["dot"], ns, source, base, instructions, fixtures)
     prefix = instructions[:start]
     require(source > va and caller["prefix"]["theorem"] == f"{ns}.ReducePrefix.layout",
@@ -434,8 +436,8 @@ def main():
                   f"at kernel - {-kernel.basis_offset:#x}.")
             print(f"{ns}.LinkedBasis.correct covers arbitrary weights and slices with TZCNT or BSF.")
             print(f"Matched {len(kernel.prefix)} earlier bytes in reduce for {ns}.ReducePrefix.layout.")
-            print(f"Checked mask call via Hinoki.DotCall.{kernel.backend}, two later targets and "
-                  f"{len(kernel.dot)} bytes for {ns}.Dot.layout (dot body decoding only).")
+            print(f"Checked mask call and length branch via Hinoki.DotGuard.mask_{kernel.backend}, "
+                  f"two later targets and {len(kernel.dot)} bytes for {ns}.Dot.layout (remaining instructions decoded only).")
             print(f"Matched {len(kernel.caller)} bytes in reduce to {ns}.Caller.image.bytes "
                   f"at kernel + {kernel.caller_offset:#x} for {ns}.ReduceCall.correct.")
             print("Assumes a valid entry, stable mappings, loader resolution and Hinoki.Libc.Post.")

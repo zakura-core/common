@@ -329,6 +329,12 @@ optimized releases and records the proof and isolated loop timings.
 [DotCall](Hinoki/DotCall.lean) proves the three instructions at
 `reduce + 0x81` transfer control to the linked function with two equal
 lengths and return address `reduce + 0x8c`. It assumes the register inputs.
+[DotGuard](Hinoki/DotGuard.lean) composes this transfer with the spills
+and length comparison. Ten AVX2 instructions reach `dot + 0x1d` and eight
+PCLMUL-only instructions reach `dot + 0x17` without taking the panic
+branch. Both preserve the return address. The code and stack assumptions
+have witnesses for any length register. Neither slice has been read yet.
+
 The checker resolves all three calls in each `reduce`. Lean checks the
 [207 AVX2 bytes](Hinoki/Dot.lean) and [495 PCLMUL-only bytes](Hinoki/Pcl/Dot.lean)
 for decoding. Python checks the two AVX2 helper targets and hashes.

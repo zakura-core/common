@@ -103,7 +103,8 @@
               2278
             ],
             "theorem": "Hinoki.Dot.layout",
-            "scope": "The mask call at reduce + 0x87 has checked argument setup and transfer. Other calls and the dot body have byte and linkage checks only.",
+            "mask_theorem": "Hinoki.DotGuard.mask_avx2",
+            "scope": "From reduce + 0x81 through the equal-length check to dot + 0x1d. The later calls have target checks only. The remaining dot instructions have layout checks only.",
             "helpers": [
               {
                 "symbol": "_RNvNtCsacZ0knw9WKM_6hinoki16binary_field_x8613add_pairs_256",
@@ -194,7 +195,8 @@
               2433
             ],
             "theorem": "Hinoki.Pcl.Dot.layout",
-            "scope": "The mask call at reduce + 0x87 has checked argument setup and transfer. Other calls and the dot body have byte and linkage checks only.",
+            "mask_theorem": "Hinoki.DotGuard.mask_pclmul",
+            "scope": "From reduce + 0x81 through the equal-length check to dot + 0x17. The later calls have target checks only. The remaining dot instructions have layout checks only.",
             "helpers": []
           }
         }
