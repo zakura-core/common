@@ -730,6 +730,10 @@ jobs:
         with:
           key: orchard-recovery
       - name: Run tests
+        env:
+          # A recovery worker can exhaust Rust's default stack on Linux.
+          # Give each test and worker thread 8 MiB for this suite.
+          RUST_MIN_STACK: '8388608'
         run: >-
           cargo +stable test --verbose --release
           -p zakura-orchard
