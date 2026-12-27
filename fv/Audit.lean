@@ -2,7 +2,7 @@ import Lean
 import Isa.Example
 import BonsaiSpec.Concrete.Blake2
 import Machine.Smoke
-import Hinoki.ZeroRow
+import Hinoki.ZeroKernel
 import Hinoki.DecoderTests
 
 /-! Check the public statement independently of proof elaboration. The ABI here
@@ -16,6 +16,16 @@ example (s : State) (u : Choices) (mapped : image.In s.rip s.mem)
     ∃ t, runM X86.fetch .standard 9 u s = some (t, trace s.rip (slot s)) ∧ Post s.rip s t :=
   mulByX_correct s u mapped fits bound sep
 
+/- Keep the call boundary and both exact step counts visible to a reviewer. -/
+example (s : State) (base : W) (scratch : Nat) (h : ZeroKernel.Entry base scratch s)
+    (u : Choices) :
+    ∃ v, runM X86.fetch .standard 10 u s = some (v, Prologue.events base (s.reg 4)) ∧
+      Prologue.Post s v base ∧ (∃ w, Copy.Post base scratch v w) ∧
+      ∀ w, Copy.Post base scratch v w → ∀ u' : Choices,
+        ∃ t, runM X86.fetch .standard 312332 u' w =
+          some (t, ZeroKernel.afterEvents base s w) ∧ ZeroKernel.Result scratch s t :=
+  ZeroKernel.correct h u
+
 open Lean in
 run_cmd do
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
@@ -26,7 +36,11 @@ run_cmd do
       ``Hinoki.Kernel.layout, ``Hinoki.Kernel.update_bytes, ``Hinoki.Kernel.accumulate_bytes,
       ``Hinoki.Accumulate.possible, ``Hinoki.Accumulate.correct, ``Hinoki.Load.correct,
       ``Hinoki.Branch.correct, ``Hinoki.Advance.correct, ``Hinoki.Iteration.inspect,
-      ``Hinoki.Iteration.zero, ``Hinoki.ZeroRow.suffix] do
+      ``Hinoki.Iteration.zero, ``Hinoki.ZeroRow.suffix,
+      ``Hinoki.Prologue.correct, ``Hinoki.Copy.possible, ``Hinoki.Copy.source,
+      ``Hinoki.Setup.correct, ``Hinoki.StartRow.correct, ``Hinoki.NextRow.correct,
+      ``Hinoki.ZeroSlices.row, ``Hinoki.ZeroSlices.suffix, ``Hinoki.Epilogue.correct,
+      ``Hinoki.Epilogue.Post.restore, ``Hinoki.ZeroKernel.possible, ``Hinoki.ZeroKernel.correct] do
     let some (.thmInfo _) := (← getEnv).find? name | throwError "expected theorem {name}"
     let deps ← collectAxioms name
     let bad := deps.filter (!allowed.contains ·)
