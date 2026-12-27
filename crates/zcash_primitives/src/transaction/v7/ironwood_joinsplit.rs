@@ -1,5 +1,4 @@
-//! Wire format for one spending-key Ironwood JoinSplit. This does not register
-//! the variant or enable it on any network. Parsing checks structure only.
+//! Ironwood JoinSplits. Parsing checks structure only.
 //! Enable `ironwood-joinsplit-verification` to verify proofs without wallet dependencies
 //! (disable default features), or `ironwood-joinsplit-transaction` to construct them too.
 //! Nodes must separately enforce anchor eligibility, spent nullifiers and fee policy.
@@ -10,21 +9,20 @@
 //! the envelope's CompactSize limit. The enclosing block limit also applies.
 
 use alloc::{vec, vec::Vec};
-use blake2b_simd::Params;
-use core::{convert::Infallible, num::NonZeroI64};
+use core::num::NonZeroI64;
 use orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN;
 use zcash_protocol::{TxId, value::Zatoshis};
 
 use super::{
-    BundleData, BundleId, BundleType, BundleVariant, Envelope, EnvelopeError, Header,
-    MAX_V7_EXPIRY_HEIGHT, ValuePoolDelta,
+    BundleData, BundleId, BundleType, Envelope, EnvelopeError, Header, MAX_V7_EXPIRY_HEIGHT,
+    ValuePoolDelta,
 };
 
 /// Closed Sapling and Orchard withdrawals. Parsing does not require proof features.
 pub mod closed;
 
-/// Provisional identifier, pending registration.
-pub const IRONWOOD_JOINSPLIT: BundleId = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(1));
+/// Identifier of a spending-key JoinSplit.
+pub const IRONWOOD_JOINSPLIT: BundleId = BundleId::IRONWOOD_JOINSPLIT;
 
 /// One input and its associated encrypted output, including padding.
 #[derive(Clone, PartialEq, Eq)]
@@ -94,20 +92,18 @@ pub enum Error {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Effects(Envelope);
 
-fn digest(domain: &[u8; 16], bundle: &BundleData) -> Result<[u8; 32], Infallible> {
-    Ok(Params::new()
-        .hash_length(32)
-        .personal(domain)
-        .hash(&bundle.data)
-        .as_bytes()
-        .try_into()
-        .expect("32-byte digest"))
+fn ironwood_joinsplit_txid(envelope: &Envelope) -> TxId {
+    envelope.txid(|_| None).expect("checked recovery effects")
 }
 
-fn ironwood_joinsplit_txid(envelope: &Envelope) -> TxId {
-    envelope
-        .txid_with_bundle_digests(|b| digest(b"ZTxIdIWRecovery_", b))
-        .unwrap()
+pub(super) fn valid_effect_length(effect: &BundleData) -> bool {
+    match effect.bundle {
+        closed::SAPLING | closed::ORCHARD => effect.data.len() == 96,
+        IRONWOOD_JOINSPLIT => {
+            matches!(effect.data.first(), Some(&n @ (2 | 5)) if effect.data.len() == 33 + usize::from(n) * Pair::LEN)
+        }
+        _ => false,
+    }
 }
 
 impl Effects {
@@ -214,10 +210,7 @@ impl Transaction {
                     && b.value.get() == -a.value.get() => {}
             _ => return Err(Error::Balance),
         }
-        let Some(&n @ (2 | 5)) = effects.data.first() else {
-            return Err(Error::Shape);
-        };
-        if effects.data.len() != 33 + usize::from(n) * Pair::LEN {
+        if !valid_effect_length(effects) {
             return Err(Error::Shape);
         }
         let tx = Self(envelope);
@@ -278,8 +271,8 @@ impl Transaction {
     /// Authorizing data commitment, including the proof.
     pub fn auth_digest(&self) -> [u8; 32] {
         self.0
-            .auth_digest_with_bundle_digests(|b| digest(b"ZAuthIWRecovery_", b))
-            .unwrap()
+            .auth_digest(|_| None)
+            .expect("checked recovery proofs")
             .as_bytes()
             .try_into()
             .expect("32-byte digest")

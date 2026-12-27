@@ -1,6 +1,6 @@
 //! NU9 recovery transactions with independently computed V7 commitments.
 use super::super::{
-    BundleId, BundleType, Envelope,
+    BundleId, BundleType, DigestError, Envelope, MapKind,
     ironwood_joinsplit::{
         Transaction as Payment,
         closed::{self, Transfer},
@@ -9,6 +9,111 @@ use super::super::{
 use crate::transaction::Transaction;
 use alloc::vec::Vec;
 use zcash_protocol::consensus::BranchId;
+
+fn invalid_payload<T>(result: Result<T, DigestError>, expected: BundleId, location: MapKind) {
+    assert!(
+        matches!(
+            result,
+            Err(DigestError::InvalidPayload { bundle, map, .. })
+                if bundle == expected && map == location
+        ),
+        "expected invalid {expected} payload in {location:?}"
+    );
+}
+
+#[test]
+fn envelope_digests_reject_malformed_recovery_effects() {
+    for fixture in SIGNED {
+        let (header, deltas, effects, auth) = Envelope::read(fixture.bytes).unwrap().into_parts();
+        for (index, effect) in effects.iter().enumerate() {
+            for length in [effect.data.len() - 1, effect.data.len() + 1] {
+                let mut malformed = effects.clone();
+                malformed[index].data.resize(length, 0);
+                let envelope =
+                    Envelope::new(header, deltas.clone(), malformed, auth.clone()).unwrap();
+                invalid_payload(
+                    envelope.txid(|_| panic!("registered effect")),
+                    effect.bundle,
+                    MapKind::EffectBundles,
+                );
+                invalid_payload(
+                    envelope.auth_digest(|_| panic!("registered proof")),
+                    effect.bundle,
+                    MapKind::EffectBundles,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn missing_recovery_proofs_leave_their_effects_out_of_the_authorizing_commitment() {
+    for fixture in SIGNED {
+        let (header, deltas, effects, auth) = Envelope::read(fixture.bytes).unwrap().into_parts();
+        for (index, effect) in effects.iter().enumerate() {
+            let mut proofs = auth.clone();
+            proofs.remove(index);
+            let incomplete =
+                Envelope::new(header, deltas.clone(), effects.clone(), proofs.clone()).unwrap();
+            assert_eq!(
+                hex::encode(incomplete.txid(|_| None).unwrap().as_ref()),
+                fixture.id
+            );
+
+            let mut malformed = effects.clone();
+            malformed[index].data.pop();
+            let altered = Envelope::new(header, deltas.clone(), malformed, proofs).unwrap();
+            invalid_payload(
+                altered.txid(|_| None),
+                effect.bundle,
+                MapKind::EffectBundles,
+            );
+            assert_eq!(
+                altered.auth_digest(|_| None).unwrap(),
+                incomplete.auth_digest(|_| None).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn empty_recovery_proofs_only_invalidate_the_authorizing_commitment() {
+    for fixture in SIGNED {
+        let (header, deltas, effects, auth) = Envelope::read(fixture.bytes).unwrap().into_parts();
+        for (index, proof) in auth.iter().enumerate() {
+            let mut malformed = auth.clone();
+            malformed[index].data.clear();
+            let envelope =
+                Envelope::new(header, deltas.clone(), effects.clone(), malformed).unwrap();
+            assert_eq!(
+                hex::encode(envelope.txid(|_| None).unwrap().as_ref()),
+                fixture.id
+            );
+            invalid_payload(
+                envelope.auth_digest(|_| panic!("registered proof")),
+                proof.bundle,
+                MapKind::AuthBundles,
+            );
+        }
+    }
+}
+
+#[test]
+fn recovery_delta_without_an_effect_is_not_an_ordinary_transaction() {
+    let (header, deltas, _, _) = Envelope::read(SIGNED[2].bytes).unwrap().into_parts();
+    for bundle in [
+        closed::SAPLING,
+        closed::ORCHARD,
+        BundleId::IRONWOOD_JOINSPLIT,
+    ] {
+        let mut delta = deltas[0];
+        delta.bundle = bundle;
+        let envelope = Envelope::new(header, alloc::vec![delta], Vec::new(), Vec::new()).unwrap();
+        let mut bytes = Vec::new();
+        envelope.write(&mut bytes).unwrap();
+        assert_requires_opt_in(&bytes, BranchId::Nu9);
+    }
+}
 
 struct Fixture {
     bytes: &'static [u8],
@@ -87,6 +192,8 @@ fn signed_wire_vectors() {
             let p = Payment::parse(e.clone()).unwrap();
             (p.txid(), p.auth_digest(), p.pairs().collect::<Vec<_>>())
         };
+        assert_eq!(e.txid(|_| None).unwrap(), id);
+        assert_eq!(e.auth_digest(|_| None).unwrap().as_bytes(), auth);
         assert_eq!(hex::encode(id.as_ref()), f.id);
         assert_eq!(hex::encode(auth), f.auth);
         #[cfg(feature = "ironwood-joinsplit-verification")]
@@ -224,6 +331,56 @@ fn withdrawals_reject_variant_three_on_either_side() {
                 matches!(Transfer::parse(mixed), Err(Error::Bundles)),
                 "withdrawal from {source} must reject variant 3 for pool {pool}"
             );
+        }
+    }
+}
+
+fn assert_requires_opt_in(bytes: &[u8], branch: BranchId) {
+    let error = Transaction::read(bytes, branch).unwrap_err();
+    assert_eq!(
+        alloc::format!("{error}"),
+        "recovery requires explicit opt-in"
+    );
+}
+
+#[test]
+fn ordinary_readers_reject_zero_fee_joinsplits() {
+    // With no deltas, the effect is the first recovery entry the reader sees.
+    // The fixture proof is only for framing after the fee changes.
+    for fixture in SIGNED.iter().filter(|f| f.source.is_none()) {
+        let (mut header, _, effects, auth) = Envelope::read(fixture.bytes).unwrap().into_parts();
+        for branch in [BranchId::Nu8, BranchId::Nu9] {
+            header.consensus_branch_id = branch.into();
+            let envelope =
+                Envelope::new(header, Vec::new(), effects.clone(), auth.clone()).unwrap();
+            let payment = Payment::parse(envelope).unwrap();
+            let mut bytes = Vec::new();
+            payment.envelope().write(&mut bytes).unwrap();
+            assert_requires_opt_in(&bytes, branch);
+        }
+    }
+}
+
+#[test]
+fn recovery_registration_does_not_enable_ordinary_decoding() {
+    use super::super::BundleVariant;
+    for id in [
+        BundleId::SAPLING_RECOVERY,
+        BundleId::ORCHARD_RECOVERY,
+        BundleId::IRONWOOD_JOINSPLIT,
+    ] {
+        assert_eq!(id.registration(), BundleId::IRONWOOD.registration());
+        assert!(id.is_recovery());
+        assert_eq!(
+            BundleId::new(id.bundle_type, BundleVariant::new(3)).registration(),
+            None
+        );
+    }
+    for f in SIGNED {
+        for branch in [BranchId::Nu8, BranchId::Nu9] {
+            let mut bytes = f.bytes.to_vec();
+            bytes[8..12].copy_from_slice(&u32::from(branch).to_le_bytes());
+            assert_requires_opt_in(&bytes, branch);
         }
     }
 }

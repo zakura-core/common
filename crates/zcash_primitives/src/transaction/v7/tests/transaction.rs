@@ -743,12 +743,12 @@ fn typed_decoding_rejects_invalid_bundles() {
                     .map(|d| &mut d.bundle)
                     .filter(|id| id.bundle_type == BundleType::SAPLING)
                 {
-                    id.variant = BundleVariant::new(1);
+                    id.variant = BundleVariant::new(3);
                 }
                 let i = position(e, BundleType::SAPLING);
-                e[i].bundle.variant = BundleVariant::new(1);
+                e[i].bundle.variant = BundleVariant::new(3);
                 let i = position(a, BundleType::SAPLING);
-                a[i].bundle.variant = BundleVariant::new(1);
+                a[i].bundle.variant = BundleVariant::new(3);
             }),
         ),
         (
