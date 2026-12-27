@@ -58,7 +58,7 @@ mod batch {
 }
 
 pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
-/// Secret seeds retain their original width.
+/// Salts and secret seeds retain their original width.
 pub(super) type Seed = [u8; blake2s_simd::OUTBYTES];
 
 /// Locks `mutex`, which no holder panics while holding.
@@ -113,20 +113,21 @@ impl Code {
             .for_each(|(i, block)| transform(i, block));
 
         let mut leaves = vec![[0; size_of::<Hash>()]; self.positions()];
-        hash_leaves(&codeword, self.lanes(), &mut leaves);
+        hash_leaves(&codeword, None, self.lanes(), &mut leaves);
         Oracle::new(self, RowSource::Encoded(codeword), leaves)
     }
 
-    /// Hash each coset as it is encoded. Keep the message so sampled rows can
-    /// be regenerated after the root is bound.
+    /// Hash each coset as it is encoded. Keep the message and salt seed so
+    /// sampled rows can be regenerated after the root is bound.
     ///
-    /// Leaves carry no salt, so hiding the rows behind the published siblings
-    /// is left to the random pads that the caller mixed into `message`.
-    pub(super) fn commit(self, message: &[F]) -> Oracle {
+    /// Without a `salt_seed` the leaves carry no salt, so hiding the rows
+    /// behind the published siblings is left to the random pads that the
+    /// caller mixed into `message`.
+    pub(super) fn commit(self, message: &[F], salt_seed: Option<Seed>) -> Oracle {
         assert_eq!(message.len(), 1 << self.message_log);
         let log = self.message_log - self.lanes_log;
         if crate::lowmem::active() && log > 0 {
-            return self.commit_roots(message);
+            return self.commit_roots(message, salt_seed);
         }
         let rows_per_coset = 1 << log;
         let basis = NovelBasis::new(log);
@@ -143,7 +144,8 @@ impl Code {
                 block.copy_from_slice(message);
                 basis.evaluate_coset(block, self.lanes(), offset, &twiddles);
             }
-            hash_leaves(block, self.lanes(), leaves);
+            let salts = salt_seed.map(|seed| row_salts(&seed, first_row, rows_per_coset));
+            hash_leaves(block, salts.as_deref(), self.lanes(), leaves);
         };
         #[cfg(feature = "multicore")]
         leaves
@@ -162,6 +164,7 @@ impl Code {
             self,
             RowSource::Message {
                 message: message.to_vec(),
+                salt_seed,
                 top,
             },
             leaves,
@@ -170,11 +173,12 @@ impl Code {
 
     /// [`Self::commit`] keeping only the tree above the coset roots.
     /// Queried cosets are encoded and hashed again when opened.
-    fn commit_roots(self, message: &[F]) -> Oracle {
+    fn commit_roots(self, message: &[F], salt_seed: Option<Seed>) -> Oracle {
         let log = self.message_log - self.lanes_log;
         let cosets = self.positions() >> log;
         let source = RowSource::Message {
             message: message.to_vec(),
+            salt_seed,
             top: None,
         };
         let mut roots = Vec::with_capacity(cosets);
@@ -721,9 +725,12 @@ fn tree_domain(personal: &[u8; blake2s_simd::PERSONALBYTES]) -> blake2s_simd::St
 
 const NODE_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiN1";
 const LEAF_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiL1";
+const SALTED_LEAF_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiA1";
 
 static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(NODE_PERSONAL));
 static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(LEAF_PERSONAL));
+static SALTED_LEAF_HASHER: LazyLock<blake2s_simd::State> =
+    LazyLock::new(|| tree_domain(SALTED_LEAF_PERSONAL));
 
 #[cfg(test)]
 #[test]
@@ -763,7 +770,18 @@ fn shared_top_stage_matches_each_coset_transform() {
     }
 }
 
-fn hash_leaves(codeword: &[F], lanes: usize, leaves: &mut [Hash]) {
+/// The salts of `count` rows from `first_row` on. Row `i` always reads the
+/// same bytes of the seed's stream.
+fn row_salts(seed: &Seed, first_row: usize, count: usize) -> Vec<Seed> {
+    let mut salts = vec![[0; size_of::<Seed>()]; count];
+    let mut stream = crate::suite::salts(seed);
+    stream.set_position((first_row * size_of::<Seed>()) as u64);
+    stream.fill(salts.as_flattened_mut());
+    salts
+}
+
+/// Hash each row of `codeword`, with its salt if the tree has them.
+fn hash_leaves(codeword: &[F], salts: Option<&[Seed]>, lanes: usize, leaves: &mut [Hash]) {
     #[cfg(any(
         all(
             target_arch = "aarch64",
@@ -773,16 +791,30 @@ fn hash_leaves(codeword: &[F], lanes: usize, leaves: &mut [Hash]) {
         all(target_arch = "x86_64", feature = "merkle-batches")
     ))]
     if leaves.len() >= batch::BATCH_SIZE && batch::enabled() {
-        match lanes {
-            8 => return hash_leaves_batched::<8, { padded_leaf_bytes(8) }>(codeword, leaves),
-            16 => return hash_leaves_batched::<16, { padded_leaf_bytes(16) }>(codeword, leaves),
+        match (lanes, salts) {
+            (16, None) => {
+                return hash_leaves_batched::<16, { padded_leaf_bytes(0, 16) }>(
+                    codeword, salts, leaves,
+                );
+            }
+            (8, Some(_)) => {
+                return hash_leaves_batched::<8, { padded_leaf_bytes(size_of::<Seed>(), 8) }>(
+                    codeword, salts, leaves,
+                );
+            }
+            (16, Some(_)) => {
+                return hash_leaves_batched::<16, { padded_leaf_bytes(size_of::<Seed>(), 16) }>(
+                    codeword, salts, leaves,
+                );
+            }
             _ => (),
         }
     }
     codeword
         .par_chunks_exact(lanes)
         .zip(leaves)
-        .for_each(|(row, leaf)| *leaf = hash_leaf(row));
+        .enumerate()
+        .for_each(|(i, (row, leaf))| *leaf = hash_leaf(row, salts.map(|salts| &salts[i])));
 }
 
 #[cfg(any(
@@ -793,8 +825,8 @@ fn hash_leaves(codeword: &[F], lanes: usize, leaves: &mut [Hash]) {
     ),
     all(target_arch = "x86_64", feature = "merkle-batches")
 ))]
-const fn padded_leaf_bytes(lanes: usize) -> usize {
-    (lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
+const fn padded_leaf_bytes(salt: usize, lanes: usize) -> usize {
+    (salt + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
 }
 
 #[cfg(any(
@@ -805,29 +837,46 @@ const fn padded_leaf_bytes(lanes: usize) -> usize {
     ),
     all(target_arch = "x86_64", feature = "merkle-batches")
 ))]
-/// [`hash_leaves`] for a batch of rows at a time. `PADDED` is a row's byte
-/// length rounded up to a whole block.
+/// [`hash_leaves`] for a batch of rows at a time. `PADDED` is the byte length
+/// of a row and its salt, rounded up to a whole block.
 fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
     codeword: &[F],
+    salts: Option<&[Seed]>,
     leaves: &mut [Hash],
 ) {
+    let (salt_bytes, personal) = match salts {
+        Some(_) => (size_of::<Seed>(), SALTED_LEAF_PERSONAL),
+        None => (0, LEAF_PERSONAL),
+    };
+    let salt = |row: usize| salts.map(|salts| &salts[row]);
     let (rows, row_tail) = codeword
         .as_chunks::<LANES>()
         .0
         .as_chunks::<{ batch::BATCH_SIZE }>();
     let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ batch::BATCH_SIZE }>();
-    leaves.into_par_iter().zip(rows).for_each(|(out, rows)| {
-        let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
-            let mut bytes = [0; PADDED];
-            for (&field, dst) in rows[i].iter().zip(bytes.as_chunks_mut::<16>().0) {
-                *dst = field.to_bytes();
-            }
-            bytes
+    let tail_start = rows.len() * batch::BATCH_SIZE;
+    leaves
+        .into_par_iter()
+        .zip(rows)
+        .enumerate()
+        .for_each(|(group, (out, rows))| {
+            let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
+                let mut bytes = [0; PADDED];
+                if let Some(salt) = salt(group * batch::BATCH_SIZE + i) {
+                    bytes[..salt_bytes].copy_from_slice(salt);
+                }
+                for (&field, dst) in rows[i]
+                    .iter()
+                    .zip(bytes[salt_bytes..].as_chunks_mut::<16>().0)
+                {
+                    *dst = field.to_bytes();
+                }
+                bytes
+            });
+            batch::hash_padded(&input, salt_bytes + LANES * size_of::<F>(), personal, out);
         });
-        batch::hash_padded(&input, LANES * size_of::<F>(), LEAF_PERSONAL, out);
-    });
-    for (leaf, row) in leaf_tail.iter_mut().zip(row_tail) {
-        *leaf = hash_leaf(row);
+    for (i, (leaf, row)) in leaf_tail.iter_mut().zip(row_tail).enumerate() {
+        *leaf = hash_leaf(row, salt(tail_start + i));
     }
 }
 
@@ -878,8 +927,16 @@ fn hash_node(left: &Hash, right: &Hash) -> Hash {
         .unwrap()
 }
 
-pub(super) fn hash_leaf(row: &[F]) -> Hash {
-    let mut hash = LEAF_HASHER.clone();
+/// Hash one row, after its salt if it has one.
+pub(super) fn hash_leaf(row: &[F], salt: Option<&Seed>) -> Hash {
+    let mut hash = match salt {
+        Some(salt) => {
+            let mut hash = SALTED_LEAF_HASHER.clone();
+            hash.update(salt);
+            hash
+        }
+        None => LEAF_HASHER.clone(),
+    };
     let mut bytes = [0; 256];
     for fields in row.chunks(16) {
         for (&value, dst) in fields.iter().zip(bytes.as_chunks_mut().0) {
@@ -895,6 +952,8 @@ enum RowSource {
     Encoded(Vec<F>),
     Message {
         message: Vec<F>,
+        /// The seed of the row salts, if the leaves carry them.
+        salt_seed: Option<Seed>,
         /// The products of the highest stage, if the commitment shared them.
         top: Option<TopStage>,
     },
@@ -913,10 +972,10 @@ pub(super) struct Oracle {
 /// Encode one coset of a commitment again and hash its subtree, returning
 /// the coset's rows and every tree level from its leaves to its root.
 fn coset_subtree(code: Code, source: &RowSource, coset: usize) -> (Vec<F>, Vec<Vec<Hash>>) {
-    // Tests have a second variant.
-    #[cfg_attr(not(test), allow(clippy::infallible_destructuring_match))]
-    let message = match source {
-        RowSource::Message { message, .. } => message,
+    let (message, salt_seed) = match source {
+        RowSource::Message {
+            message, salt_seed, ..
+        } => (message, salt_seed),
         #[cfg(test)]
         RowSource::Encoded(_) => unreachable!("only `commit` drops tree levels"),
     };
@@ -932,8 +991,9 @@ fn coset_subtree(code: Code, source: &RowSource, coset: usize) -> (Vec<F>, Vec<V
         F::from_bits(first_row as u128),
         &twiddles,
     );
+    let salts = salt_seed.map(|seed| row_salts(&seed, first_row, rows_per_coset));
     let mut leaves = vec![[0; size_of::<Hash>()]; rows_per_coset];
-    hash_leaves(&block, code.lanes(), &mut leaves);
+    hash_leaves(&block, salts.as_deref(), code.lanes(), &mut leaves);
     let mut levels = vec![leaves];
     while levels.last().unwrap().len() > 1 {
         levels.push(hash_parents(levels.last().unwrap()));
@@ -1024,6 +1084,19 @@ impl Oracle {
                 self.code.evaluate_rows(message, positions, top.as_ref())
             }
         }
+    }
+
+    /// The salts of the rows at `positions`. The leaves must carry salts.
+    pub(super) fn salts(&self, positions: &[usize]) -> Vec<Seed> {
+        let seed = match &self.source {
+            RowSource::Message { salt_seed, .. } => salt_seed.as_ref().expect("salted commitment"),
+            #[cfg(test)]
+            RowSource::Encoded(_) => unreachable!("salted commitment"),
+        };
+        positions
+            .iter()
+            .map(|&position| row_salts(seed, position, 1)[0])
+            .collect()
     }
 
     pub(super) fn root(&self) -> Hash {
@@ -1135,7 +1208,7 @@ mod tests {
 
     #[test]
     fn merkle_inputs_match_blake2s_256_vectors() {
-        // hashlib.blake2s(bytes(range(64)), person=tag) for HinokiN1 and HinokiL1.
+        // hashlib.blake2s(bytes(range(64)), person=tag) for HinokiN1, HinokiL1 and HinokiA1.
         let left: Hash = core::array::from_fn(|i| i as u8);
         let right: Hash = core::array::from_fn(|i| (left.len() + i) as u8);
         let expected = [
@@ -1151,10 +1224,18 @@ mod tests {
             F::from_bytes(core::array::from_fn(|j| (i * size_of::<F>() + j) as u8))
         });
         assert_eq!(
-            hash_leaf(&row),
+            hash_leaf(&row, None),
             [
                 147, 34, 145, 178, 204, 133, 83, 79, 136, 65, 104, 148, 181, 226, 6, 226, 52, 26,
                 208, 129, 142, 94, 151, 67, 176, 208, 37, 10, 153, 50, 2, 156
+            ]
+        );
+        // The salt takes the place of the first two fields.
+        assert_eq!(
+            hash_leaf(&row[2..], Some(&left)),
+            [
+                231, 206, 191, 156, 40, 68, 126, 228, 152, 96, 44, 117, 80, 105, 234, 164, 159, 73,
+                112, 149, 244, 49, 108, 187, 37, 56, 11, 69, 169, 223, 88, 81
             ]
         );
     }
@@ -1174,6 +1255,13 @@ mod tests {
         }
     }
 
+    /// [`hash_leaves`] one row at a time.
+    fn individual_leaves(codeword: &[F], salts: Option<&[Seed]>, lanes: usize) -> Vec<Hash> {
+        let rows = codeword.chunks_exact(lanes).enumerate();
+        rows.map(|(i, row)| hash_leaf(row, salts.map(|salts| &salts[i])))
+            .collect()
+    }
+
     #[test]
     fn leaf_batches_match_individual_hashes() {
         for lanes in [8, 16] {
@@ -1181,10 +1269,12 @@ mod tests {
                 let codeword: Vec<_> = (0..count * lanes)
                     .map(|i| F::from_bits((i as u128 + 71) * 193))
                     .collect();
-                let expected: Vec<_> = codeword.chunks_exact(lanes).map(hash_leaf).collect();
-                let mut actual = vec![[0; size_of::<Hash>()]; count];
-                hash_leaves(&codeword, lanes, &mut actual);
-                assert_eq!(actual, expected);
+                let salts: Vec<_> = (0..count).map(|i| [i as u8; size_of::<Seed>()]).collect();
+                for salts in [None, Some(&salts[..])] {
+                    let mut actual = vec![[0; size_of::<Hash>()]; count];
+                    hash_leaves(&codeword, salts, lanes, &mut actual);
+                    assert_eq!(actual, individual_leaves(&codeword, salts, lanes));
+                }
             }
         }
     }
@@ -1193,15 +1283,19 @@ mod tests {
         #[test]
         fn merkle_levels_match_individual_hashes(
             lanes in proptest::sample::select(vec![4usize, 8, 16]),
-            rows in proptest::collection::vec(proptest::arbitrary::any::<[u128; 16]>(), 1..=65)
+            salted in proptest::arbitrary::any::<bool>(),
+            rows in proptest::collection::vec(proptest::arbitrary::any::<([u128; 16], Seed)>(), 1..=65)
         ) {
             let mut fields = Vec::new();
-            for row in &rows {
+            let mut salts = Vec::new();
+            for (row, salt) in rows {
                 fields.extend(row[..lanes].iter().copied().map(F::from_bits));
+                salts.push(salt);
             }
-            let mut actual = vec![[0; size_of::<Hash>()]; rows.len()];
-            hash_leaves(&fields, lanes, &mut actual);
-            let mut expected: Vec<_> = fields.chunks_exact(lanes).map(hash_leaf).collect();
+            let mut actual = vec![[0; size_of::<Hash>()]; salts.len()];
+            let salts = salted.then_some(&salts[..]);
+            hash_leaves(&fields, salts, lanes, &mut actual);
+            let mut expected = individual_leaves(&fields, salts, lanes);
             assert_eq!(actual, expected);
             while actual.len() > 1 {
                 actual = hash_parents(&actual);
@@ -1321,7 +1415,7 @@ mod tests {
         let positions = [0, 1, 3, 5, 17, 18, 19, 63];
         let opened: Vec<_> = positions
             .iter()
-            .map(|&pos| hash_leaf(&codeword[pos * 4..][..4]))
+            .map(|&pos| hash_leaf(&codeword[pos * 4..][..4], None))
             .collect();
         let mut proof = oracle.open(&positions);
         assert!(verify(
@@ -1354,12 +1448,20 @@ mod tests {
                 let message: Vec<_> = (0..1 << code.message_log)
                     .map(|i: u128| F::from_bits((i + 1) * 0x9912_ab43_dc67_8fc2_aa52_1829))
                     .collect();
-                let materialized = code.commit_encoded(&message);
-                let encoded = materialized.rows(&positions);
-                let expected_leaves = &materialized.levels[0];
+                let encoded = code.commit_encoded(&message).rows(&positions);
+                let seed = [0x49; 32];
+                let salts = row_salts(&seed, 0, code.positions());
+                let salted = code.commit(&message, Some(seed));
+                assert_eq!(
+                    salted.levels[0],
+                    individual_leaves(&encoded, Some(&salts), code.lanes())
+                );
+                assert_eq!(salted.salts(&positions), salts);
+                assert_eq!(salted.rows(&positions), encoded);
 
-                let streamed = code.commit(&message);
-                assert_eq!(&streamed.levels[0], expected_leaves);
+                let expected_leaves = individual_leaves(&encoded, None, code.lanes());
+                let streamed = code.commit(&message, None);
+                assert_eq!(streamed.levels[0], expected_leaves);
                 assert_eq!(streamed.rows(&positions), encoded);
                 let scattered = [1, 0, code.positions() - 1, 1, code.positions() / 2];
                 let expected: Vec<_> = scattered

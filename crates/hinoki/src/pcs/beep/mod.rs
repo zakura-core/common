@@ -71,6 +71,15 @@ struct Security {
     fold_sample_bits: usize,
 }
 
+/// Whether the leaves of the tree at `level` carry a salt.
+///
+/// A multiproof publishes the leaf hashes of rows that stay closed. In the
+/// first tree the compact mask alone hides those rows. The argument for that
+/// doesn't cover the second tree, so its leaves carry salts.
+const fn salted(level: usize) -> bool {
+    level > 0
+}
+
 fn ceil_log2(x: usize) -> usize {
     usize::BITS as usize - (x - 1).leading_zeros() as usize
 }
@@ -79,10 +88,9 @@ impl Policy {
     /// Build the compact masking policy and check that its mask budget
     /// covers the number of disclosed linear functions with a row to spare.
     ///
-    /// Merkle leaves carry no salt, so a multiproof also publishes the
-    /// hashes of rows that stay closed. The spare row keeps the disclosed
-    /// values from accounting for every pad. Whether the pads hide a closed
-    /// row is part of the open hiding argument.
+    /// The first tree's leaves carry no salt, so its multiproof also publishes
+    /// unsalted hashes of rows that stay closed. The spare row keeps the
+    /// disclosed values from accounting for every pad. See [`salted`].
     pub(crate) fn new(
         packed_log: usize,
         inverse_rate_logs: [usize; 2],
@@ -141,11 +149,10 @@ impl Policy {
         Some(policy)
     }
 
-    /// The pads held back from the disclosed linear functions: as many as
-    /// the wider tree's row has words.
+    /// The pads held back from the disclosed linear functions: as many as a
+    /// row of the unsalted first tree has words.
     fn closed_row_reserve(&self) -> usize {
-        let [first, second] = self.levels;
-        1 << first.lanes_log.max(second.lanes_log)
+        1 << self.levels[0].lanes_log
     }
 
     pub(crate) fn packed_words(&self) -> usize {
@@ -181,17 +188,21 @@ impl Policy {
         let fields = self.view_count() - BINDING_SAMPLES;
         let levels = self.levels.len();
         let folds = self.packed_log - self.final_log();
-        let fixed = fields * size_of::<F>()
+        let mut fixed = fields * size_of::<F>()
             + 2 * (folds + levels) * size_of::<u64>()
             + (levels - 1) * size_of::<Hash>();
-        // Only the multiproof sibling count depends on the transcript. It is
-        // checked exactly in verify.
+        // Each queried row of a salted tree carries its salt. Only the
+        // multiproof sibling count depends on the transcript and is checked
+        // exactly in verify.
         let mut min = 0;
         let mut max = 0;
         let mut log = self.packed_log;
         for (level, geometry) in self.levels.iter().enumerate() {
             let security = self.security(&self.params(level, log), level);
             let (lo, hi) = commitment::sibling_bounds(security.queries, security.positions);
+            if salted(level) {
+                fixed += security.queries * size_of::<Seed>();
+            }
             min += lo;
             max += hi;
             log -= geometry.lanes_log;
@@ -1176,9 +1187,10 @@ fn prove_or_verify(
         } else {
             let new_params = policy.params(level + 1, log);
             let new_security = policy.security(&new_params, level + 1);
-            let new_oracle = witness
-                .as_ref()
-                .map(|state| new_params.commit(&state.message));
+            let new_oracle = match &witness {
+                Some(state) => Some(new_params.commit(&state.message, Some(random_seed()?))),
+                None => None,
+            };
             let new_root =
                 transcript.framed_bytes(1, || vec![new_oracle.as_ref().unwrap().root()])?[0];
             let pin_points = transcript.points(new_security.binding_samples(log));
@@ -1221,9 +1233,17 @@ fn prove_or_verify(
         let siblings = transcript.framed_bytes(hash_count, || {
             witness.as_ref().unwrap().oracle().open(&indices)
         })?;
+        let salts = if salted(level) {
+            transcript.framed_bytes(indices.len(), || {
+                witness.as_ref().unwrap().oracle().salts(&indices)
+            })?
+        } else {
+            Vec::new()
+        };
         let leaf_hashes: Vec<_> = opened
             .chunks_exact(width)
-            .map(commitment::hash_leaf)
+            .enumerate()
+            .map(|(i, row)| commitment::hash_leaf(row, salts.get(i)))
             .collect();
         if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
             return None;
@@ -1559,7 +1579,7 @@ mod tests {
             let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
             let weights: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
             let (message, mixer_seed) = policy.prepare_message(&words).unwrap();
-            let oracle = commit(policy.initial_params(), &message).unwrap();
+            let oracle = policy.initial_params().commit(&message, None);
             let root = oracle.root();
             let binding = policy.bind(root, &message, mixer_seed);
             let extended = policy
@@ -1719,9 +1739,10 @@ mod tests {
         let first = smaller.security(&smaller.initial_params(), 0);
         let second = smaller.security(&smaller.params(1, 11), 1);
         assert_eq!((first.queries, second.queries), (37, 28));
-        // The opening carries 1,130 fields, 18 nonces and one new root. The
-        // two trees need 15..=434 and 12..=312 siblings.
-        let fixed = 1_130 * 16 + 18 * 8 + size_of::<Hash>();
+        // The opening carries 1,130 fields, 18 nonces, one new root and the
+        // second tree's 28 salts. The two trees need 15..=434 and 12..=312
+        // siblings.
+        let fixed = 1_130 * 16 + 18 * 8 + size_of::<Hash>() + 28 * 32;
         let min = fixed + (15 + 12) * size_of::<Hash>();
         let max = fixed + (434 + 312) * size_of::<Hash>();
         assert!(smaller.accepts_proof_len(min));

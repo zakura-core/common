@@ -340,18 +340,19 @@ Benchmarks on an M3 Pro, single-threaded:
 Hinoki and [Longfellow][longfellow] both mask sumcheck messages with additive
 pads and commit to pads alongside the witness. Longfellow pads the Ligero rows,
 salts its Merkle leaves, and proves constraints on the padded transcript.
-Hinoki's leaves carry no salt, so it relies on the compact mask to keep the
-rows behind their hashes unpredictable. It uses committed multiplication
-triples for masked products and batches the resulting checks into the
-[BitZ][bitz] and [BEEP][beep] opening. A sacrificed triple checks each one,
-alone or in a batch.
+Hinoki salts only the leaves of its second tree. In the first it relies on the
+compact mask to keep the rows behind their hashes unpredictable. It uses
+committed multiplication triples for masked products and batches the resulting
+checks into the [BitZ][bitz] and [BEEP][beep] opening. A sacrificed triple
+checks each one, alone or in a batch.
 
 [Longfellow §4](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-4) · [§5](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-5) · [§6.5](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-6.5) · [Hinoki masks](../src/proof/reductions/masked_pallas.rs)
 
 For the Recovery circuit, Pallas and fp64 sumchecks use additive masks.
 Committed bit pads mask bridge sums, row folds, and quotients. Binary gates,
 GKR, and ring switching carry pad corrections. The BEEP commitment uses the
-compact mask with 2,048 random pad words in a 32,768-word domain.
+compact mask with 2,048 random pad words in a 32,768-word domain, and salted
+leaves in the second Merkle tree.
 
 [Compact BEEP mask](../src/pcs/beep/compact_mask.rs)
 

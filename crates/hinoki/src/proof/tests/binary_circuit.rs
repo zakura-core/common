@@ -1659,9 +1659,9 @@ fn fixed_randomness_proof_matches_reference_build() {
         .expect("fixed-randomness proof");
     assert!(keys.verify(&[&public], &bytes));
     // Recorded on AArch64 with FIXED_RANDOMNESS_KEY. Every field backend makes these bytes.
-    assert_eq!(bytes.len(), 54_186);
+    assert_eq!(bytes.len(), 55_818);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "bdaa977cf1469e0411897253dfdbfacaf2a0127df9163ede8f4088f53e54bd4f"
+        "a416cbe963698ad6e26d0dd70a2b0aff7ed42d2a7ea0a33cce68644153308188"
     );
 }

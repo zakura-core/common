@@ -264,7 +264,7 @@ impl CommittedWitness {
         message.truncate(mask_layout.witness_words);
         message.extend_from_slice(&binary_masks);
         let (message, mixer_seed) = policy.prepare_message(&message)?;
-        let oracle = policy.initial_params().commit(&message);
+        let oracle = policy.initial_params().commit(&message, None);
         Some(Self {
             message,
             oracle,

@@ -10,7 +10,8 @@ into bits.
 Pallas handles the circuit arithmetic. The bit sumcheck runs over
 $\mathbb{F}_{q^2}$ with $q = 2^{64} - 59$. The binary hash checks, GKR, ring
 switching, and BEEP use $\mathbb{F}_{2^{128}}$. The witness commitment uses
-the compact BEEP mask and a Merkle tree whose leaves carry no salt.
+the compact BEEP mask and a Merkle tree whose leaves carry no salt. The second
+tree, which BEEP commits to after its first fold, has salted leaves.
 
 ## Interactive protocol flow diagram
 
@@ -122,16 +123,17 @@ All [BLAKE2Xs](https://www.blake2.net/blake2x.pdf) streams use unknown
 output length (`0xffff`), even for a short read. To expand a BLAKE2s digest,
 use its 32 bytes as the entire message of an unkeyed BLAKE2Xs stream.
 
-The prover also uses two keyed BLAKE2Xs streams. Each takes a 32-byte
+The prover also uses three keyed BLAKE2Xs streams. Each takes a 32-byte
 seed as the key and the literal label bytes as the entire message.
 
 | Purpose | Message | Seed | Output order |
 | --- | --- | --- | --- |
+| Row salts | `Hinoki/S1/row-salts` | Fresh random seed for the second tree | Row $i$ reads 32 bytes at offset $32i$ |
 | Field masks | `Hinoki/S1/field-masks` | Fresh random seed per batch | 16 bytes per field element |
 | Binary weights | `Hinoki/S1/binary-weights` | Transcript sample | 16 bytes per bound bit |
 
 The verifier reproduces the binary weights from the transcript. The prover
-keeps the mask seeds private.
+reveals the salts for the opened rows and keeps the salt and mask seeds private.
 
 ### Transcript operations
 
@@ -496,13 +498,15 @@ target.
 - Query positions are the low bits of sampled field elements. Sampling
   repeats until the level has its number of distinct positions, which are
   then used in increasing order.
-- For each level the proof gives the opened rows and the 32-byte siblings.
-  At the final level each row omits the first lane
-  whose fold weight is nonzero, and the verifier reconstructs it from the
-  final message.
-- A leaf uses personalization `HinokiL1`.
-  Its payload is the complete row in lane order, with each field element
-  encoded as 16 little-endian bytes.
+- For each level the proof gives the opened rows and the 32-byte siblings. The
+  second level also gives one 32-byte salt per row. At the final level each
+  row omits the first lane whose fold weight is nonzero, and the verifier
+  reconstructs it from the final message.
+- A leaf of the first tree uses personalization `HinokiL1`. Its payload is the
+  complete row in lane order, with each field element encoded as 16
+  little-endian bytes.
+- A leaf of the second tree uses personalization `HinokiA1`. Its payload is the
+  32-byte salt followed by the row, encoded the same way.
 - A parent uses personalization `HinokiN1`. Its
   payload is the left child's digest followed by the right child's digest.
   These 64 bytes fill one compression block.
@@ -536,12 +540,14 @@ selection and 16 bytes per scale, drawing another scale if it is zero.
 Commitments encode one coset at a time and regenerate queried rows for the
 opening.
 
-Merkle leaves are plain hashes of their rows, and the multiproofs publish the
-hashes of rows that stay closed. Hiding those rows relies on the compact mask
-leaving each one unpredictable given everything else the proof discloses, in
-both trees. That has to be part of the argument below. The opening policy
+The multiproofs publish the leaf hashes of rows that stay closed. In the first
+tree those are plain hashes of their rows. Hiding the rows relies on the
+compact mask leaving each one unpredictable given everything else the proof
+discloses, which has to be part of the argument below. The opening policy
 holds one row of pads back from its count of disclosed values, so that the
-count alone cannot account for the whole mask.
+count alone cannot account for the whole mask. The second tree commits to a
+fold of the same masked message. The first tree's argument doesn't cover it,
+so its leaves keep a random salt.
 
 Proving joint hiding of the full transcript with the compact mask remains
 open. The protocol also needs a composed soundness argument. The reductions
