@@ -435,25 +435,6 @@ mod proof_binding {
         note::ExtractedNoteCommitment,
     };
 
-    /// The verifying keys of the four kinds of recovery proof.
-    struct Keys {
-        two: SpendingKeyJoinSplitKey<2>,
-        five: SpendingKeyJoinSplitKey<5>,
-        sapling: SaplingRecoveryKey,
-        orchard: OrchardRecoveryKey,
-    }
-
-    impl Keys {
-        fn compile() -> Self {
-            Self {
-                two: SpendingKeyJoinSplitKey::new().unwrap(),
-                five: SpendingKeyJoinSplitKey::new().unwrap(),
-                sapling: SaplingRecoveryKey::compile().unwrap(),
-                orchard: OrchardRecoveryKey::compile().unwrap(),
-            }
-        }
-    }
-
     /// The Pallas base field modulus, little-endian like the nullifiers and roots.
     const MODULUS: [u8; 32] = [
         0x01, 0x00, 0x00, 0x00, 0xed, 0x30, 0x2d, 0x99, 0x1b, 0xf9, 0x4c, 0x09, 0xfc, 0x98, 0x46,
@@ -489,7 +470,10 @@ mod proof_binding {
             "a Sapling withdrawal",
             "an Orchard withdrawal",
         ];
-        let keys = Keys::compile();
+        let two = SpendingKeyJoinSplitKey::<2>::new().unwrap();
+        let five = SpendingKeyJoinSplitKey::<5>::new().unwrap();
+        let sapling = SaplingRecoveryKey::compile().unwrap();
+        let orchard = OrchardRecoveryKey::compile().unwrap();
         for fixture in SIGNED {
             let own = match (fixture.source, fixture.pairs) {
                 (None, 2) => 0,
@@ -500,14 +484,12 @@ mod proof_binding {
             };
             let read = || Envelope::read(fixture.bytes).unwrap();
             let accepted = [
-                Payment::parse(read()).is_ok_and(|payment| payment.verify(&keys.two)),
-                Payment::parse(read()).is_ok_and(|payment| payment.verify(&keys.five)),
-                Transfer::parse(read()).is_ok_and(|transfer| {
-                    transfer.verify(Verifier::Sapling(&keys.sapling), &keys.two)
-                }),
-                Transfer::parse(read()).is_ok_and(|transfer| {
-                    transfer.verify(Verifier::Orchard(&keys.orchard), &keys.two)
-                }),
+                Payment::parse(read()).is_ok_and(|payment| payment.verify(&two)),
+                Payment::parse(read()).is_ok_and(|payment| payment.verify(&five)),
+                Transfer::parse(read())
+                    .is_ok_and(|transfer| transfer.verify(Verifier::Sapling(&sapling), &two)),
+                Transfer::parse(read())
+                    .is_ok_and(|transfer| transfer.verify(Verifier::Orchard(&orchard), &two)),
             ];
             for (way, accepted) in accepted.into_iter().enumerate() {
                 assert_eq!(
@@ -543,17 +525,18 @@ mod proof_binding {
             "second nullifier",
             "transaction digest",
         ];
-        let keys = Keys::compile();
+        let sapling = SaplingRecoveryKey::compile().unwrap();
+        let orchard = OrchardRecoveryKey::compile().unwrap();
         for fixture in SIGNED.iter().filter(|fixture| fixture.source.is_some()) {
             let transfer = Transfer::parse(Envelope::read(fixture.bytes).unwrap()).unwrap();
-            let sapling = transfer.pool() == closed::SAPLING;
-            let pool = if sapling { "Sapling" } else { "Orchard" };
+            let from_sapling = transfer.pool() == closed::SAPLING;
+            let pool = if from_sapling { "Sapling" } else { "Orchard" };
             let proof = transfer.envelope().auth_bundles()[0].data.as_slice();
             let verifies = |(statement, digest): (ClosedPoolStatement, [u8; 32])| {
-                if sapling {
-                    keys.sapling.verify(statement, digest, proof)
+                if from_sapling {
+                    sapling.verify(statement, digest, proof)
                 } else {
-                    keys.orchard.verify(statement, digest, proof)
+                    orchard.verify(statement, digest, proof)
                 }
             };
             let signed = transfer.source();
