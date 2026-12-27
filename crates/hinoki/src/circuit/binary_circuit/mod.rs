@@ -1779,6 +1779,28 @@ impl BinaryCircuitBuilder {
         self.circuit.bind_range(cell, start, wires.len(), context)
     }
 
+    /// Name the cell of every binding made so far, in the order they were
+    /// made, in place of the cell each was made with.
+    ///
+    /// The gates of a circuit do not depend on which cells its wires are
+    /// bound to. A caller that learns the cells late, from a synthesis of
+    /// the field circuit, can build the circuit meanwhile with any cells and
+    /// name the right ones here.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and changes nothing, unless there is one cell for
+    /// each binding.
+    pub fn set_bound_cells(&mut self, cells: &[CellAddress]) -> Result<(), &'static str> {
+        if cells.len() != self.circuit.bindings.len() {
+            return Err("one cell is needed for each binding");
+        }
+        for (binding, &cell) in self.circuit.bindings.iter_mut().zip(cells) {
+            binding.cell = cell;
+        }
+        Ok(())
+    }
+
     /// End the current block of a circuit made of repeated subcircuits.
     ///
     /// Call between them, such as after each hash compression. The circuit

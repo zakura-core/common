@@ -100,7 +100,21 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
         let k = const { payment_row_log(N) };
-        let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths))?;
+        // The membership paths are the first part of the binary circuit, and
+        // their gates do not depend on where the field circuit puts its
+        // cells. Build them while the field circuit is synthesized, which
+        // nothing else can run beside.
+        let paths = || {
+            // Inlining fits a payment of 2 notes in a commitment of half the size.
+            binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding())
+        };
+        let discover = || Layout::<N>::discover(k, &circuit, &config, Some(&lengths));
+        #[cfg(feature = "multicore")]
+        let (layout, paths) = maybe_rayon::join(discover, paths);
+        #[cfg(not(feature = "multicore"))]
+        let (layout, paths) = (discover(), paths());
+        let layout = layout?;
+        let paths = paths?;
         let signature_cells = (layout.signature.as_slice())
             .try_into()
             .map_err(|_| "expected every cell of the signature check")?;
@@ -119,9 +133,8 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             instance_shape(N),
             &bindings,
             || {
-                let (binary, made) = binary::compile(
-                    // Inlining fits a payment of 2 notes in a commitment of half the size.
-                    BinaryCircuitBuilder::new().with_constant_folding(),
+                let (binary, made) = binary::compile_after(
+                    paths,
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
