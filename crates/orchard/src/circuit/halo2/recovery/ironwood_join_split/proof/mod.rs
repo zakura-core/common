@@ -50,6 +50,14 @@ pub(crate) const PROFILE: OpeningProfile<'static> = OpeningProfile {
     final_log: 0,
 };
 
+/// [`PROFILE`] with a second fold of four variables, for the payment and key switch
+/// validity proofs. Their commitments are long enough that the shorter final message
+/// saves more than the wider rows of the second-stage queries cost.
+pub(crate) const WIDE_FOLD_PROFILE: OpeningProfile<'static> = OpeningProfile {
+    recursive_k: 4,
+    ..PROFILE
+};
+
 /// The compiled Orchard recovery relation for `N` inputs and `N` outputs, including
 /// every delegated hash.
 ///

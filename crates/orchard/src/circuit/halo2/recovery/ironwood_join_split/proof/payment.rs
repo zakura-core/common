@@ -10,7 +10,7 @@ use super::{
     super::{
         Fp, Instance, JoinSplitWitness, SIGHASH_BYTES, bonsai_payment::BonsaiPayment, row_log,
     },
-    PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_refs, instance_shape,
+    PRF_WORD_BUDGET, WIDE_FOLD_PROFILE, binary, distinct_nullifiers, instance_refs, instance_shape,
     layout::Layout,
     paths, preimages, signature,
 };
@@ -131,7 +131,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
                 recipe = Some(made);
                 Ok(binary)
             },
-            PROFILE,
+            WIDE_FOLD_PROFILE,
         )?;
         let recipe = recipe.expect("the key has the binary circuit of this recipe");
         Ok(Self { key, recipe })
