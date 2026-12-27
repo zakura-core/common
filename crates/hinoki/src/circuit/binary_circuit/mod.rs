@@ -1023,6 +1023,7 @@ impl BinaryCircuit {
             })
     }
 
+    #[cfg(test)]
     pub(crate) fn absorb(&self, hash: &mut blake2s_simd::State) {
         self.absorb_into(&mut crate::transcript::BufferedHasher::new(hash));
     }
