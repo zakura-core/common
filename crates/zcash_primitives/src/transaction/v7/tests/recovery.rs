@@ -456,9 +456,8 @@ fn signed_recovery_proofs_verify_with_variant_one() {
             _ => panic!("unsupported recovery fixture"),
         };
         let old = Envelope::read(bytes).unwrap();
-        if let Ok(tx) = Transaction::from_v7_envelope_with_recovery(old.clone()) {
-            assert!(!tx.verify_recovery(key()));
-        }
+        // The old bytes pass the structural checks, so only the proof rejects them.
+        assert!(!typed(old.clone()).verify_recovery(key()));
         let (header, deltas, mut effects, proofs) = old.into_parts();
         let data = &mut effects.last_mut().unwrap().data;
         let inline = data.split_off(33);

@@ -658,7 +658,7 @@ impl<A: Authorization> TransactionData<A> {
         matches!(self.ironwood_bundle, Some(v7::IronwoodBundle::JoinSplit(_)))
     }
 
-    /// Inline payloads in JoinSplit pair order, including padding. Standard actions have none.
+    /// Trailing payloads in JoinSplit pair order, including padding. Standard actions have none.
     pub fn ironwood_opaque_payloads(&self) -> impl Iterator<Item = &[u8]> {
         self.recovery_bundles()
             .into_iter()

@@ -8,6 +8,11 @@
 //! payloads in that same order, including padding. Each input nullifier is also the rho of the
 //! output at that index. The authorizing payload is the raw proof, bounded by
 //! the envelope's CompactSize limit. The enclosing block limit also applies.
+//!
+//! The earlier prototype stored each payload inside its record, with the same
+//! total length. Such bytes still pass the structural checks here, and decode
+//! to the wrong nullifiers, commitments and payloads. Only proof verification
+//! rejects them, so do not act on parsed fields before verifying the proof.
 
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroI64;
