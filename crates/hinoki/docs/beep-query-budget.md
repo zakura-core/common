@@ -66,25 +66,29 @@ at level one, so adopting them requires justifying the joint budget. The
 2×2 first-level term is 0.500140 in units of the full sampling subtotal,
 missing the half-budget by about 0.0004 bits. The 5×5 term is 0.558196.
 
-## Offline results
+## Query counts and opening size
 
-Run the [offline model](../../../scripts/beep_query_budget.py) with
-Python's standard library.
+The [Rust query-count solver](../src/pcs/beep/mod.rs) yields a
+conservative bound after each distinct query. The joint-budget test
+uses those same bounds. It holds the second level at its current count,
+rounds its contribution up to units of $2^{-128}/2^{64}$ after accounting
+for query work, and chooses the first count whose rounded upper bound
+fits the remainder. The shipped schedule gives each level half of the
+target sampling budget. The research solver runs in tests.
 
 ```sh
-python3 scripts/beep_query_budget.py
-python3 scripts/beep_query_budget.py --notes 2 --neighbor-blocks 1
-python3 scripts/beep_query_budget.py --notes 5 --occupied-words 100097 --neighbor-blocks 1
-python3 -m unittest discover -s scripts/tests -p test_beep_query_budget.py
+cargo test --release --locked -p zakura-hinoki --lib payment_query_budget_baselines
+cargo test --release --locked -p zakura-hinoki --lib distinct_query_budget_rounds_up
 ```
 
-The model derives the occupied prefix and integer Johnson thresholds from
-the payment geometry, checks the exact rational subtotal against the
-64-bit mantissa upper bound, and reports minimum, maximum and expected
-BEEP opening bytes. The subtotal columns use units of $2^{-128}$.
-The exact and upper results agree to the displayed precision. The
-wide-fold profiles use two 16× folds, inverse rate logs 6 and 8,
-Johnson slack logs 14 and 10, and 3,072 pad words.
+The test derives both levels from the current policy and covers the
+occupied-block boundaries and the measured payment fixtures. A small
+exact-rational cross-check covers the upward rounding and equality at a
+power-of-two threshold. In the table below the subtotal columns come
+from the exact binomial ratios, in units of $2^{-128}$. The conservative
+solver selects the same counts for these fixtures. The wide-fold
+profiles use two 16× folds, inverse rate logs 6 and 8, Johnson slack logs
+14 and 10, and 3,072 pad words.
 
 | Payment | Occupied words | Rounded prefix | Rows by level | Agreement by level |
 | --- | ---: | ---: | --- | --- |
@@ -120,7 +124,7 @@ authentication work.
 The query count changes across the 62,208 and 100,096 occupied-word
 boundaries. At 62,465 words, the 2×2 shape also needs a larger packed
 domain. Recompute the candidate budgets after changes to the occupied
-prefix or profile. At 62,024 words, for example, the current rule
+prefix or profile. At 62,208 words, for example, the current rule
 already selects 37 first-level queries, and subtracting one more exceeds
 the joint model budget.
 

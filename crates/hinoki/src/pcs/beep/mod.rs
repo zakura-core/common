@@ -65,6 +65,8 @@ pub(crate) struct Policy {
 
 struct Security {
     positions: usize,
+    #[cfg(test)]
+    agreement: usize,
     list: usize,
     fold_work: usize,
     batch_work: usize,
@@ -357,6 +359,8 @@ impl Policy {
         };
         Security {
             positions,
+            #[cfg(test)]
+            agreement: positions - bad_positions,
             list,
             queries,
             fold_work: ceil_log2(bad_positions + 1 + 2 * list),
@@ -443,25 +447,34 @@ fn johnson(positions: usize, dimension: usize, slack_log: u8) -> (usize, usize) 
     ((positions - agreement) as usize, list as usize)
 }
 
-/// Bound the chance that every distinct query lands in an agreement set.
-/// The running upper bound is `mantissa / 2^(PRECISION + exponent)`.
-fn distinct_queries(positions: usize, agreement: usize, required_bits: usize) -> usize {
-    const PRECISION: u32 = u64::BITS;
-    let unit = 1u128 << PRECISION;
-    let mut mantissa = unit;
-    let mut exponent = 0;
-    for i in 0..agreement {
+const QUERY_BOUND_PRECISION: u32 = u64::BITS;
+const QUERY_BOUND_UNIT: u128 = 1 << QUERY_BOUND_PRECISION;
+
+/// Yield an upper bound after each successive distinct query. Each
+/// (mantissa, exponent) represents mantissa / (unit * 2^exponent).
+/// The probability is zero once the number of queries exceeds agreement.
+fn distinct_query_bounds(
+    positions: usize,
+    agreement: usize,
+) -> impl Iterator<Item = (u128, usize)> {
+    (0..agreement).scan((QUERY_BOUND_UNIT, 0), move |(mantissa, exponent), i| {
         // The next conditional probability is (agreement - i)/(positions - i).
         // Round upward before normalizing so the bound stays conservative.
-        mantissa = (mantissa * (agreement - i) as u128).div_ceil((positions - i) as u128);
-        let shift = PRECISION - mantissa.ilog2();
-        mantissa <<= shift;
-        exponent += shift as usize;
-        if exponent > required_bits || (exponent == required_bits && mantissa == unit) {
-            return i + 1;
-        }
-    }
-    agreement + 1
+        *mantissa = (*mantissa * (agreement - i) as u128).div_ceil((positions - i) as u128);
+        let shift = QUERY_BOUND_PRECISION - mantissa.ilog2();
+        *mantissa <<= shift;
+        *exponent += shift as usize;
+        Some((*mantissa, *exponent))
+    })
+}
+
+/// The least positive query count whose bound is at most 2^-required_bits.
+fn distinct_queries(positions: usize, agreement: usize, required_bits: usize) -> usize {
+    distinct_query_bounds(positions, agreement)
+        .position(|(mantissa, exponent)| {
+            exponent > required_bits || (exponent == required_bits && mantissa == QUERY_BOUND_UNIT)
+        })
+        .map_or(agreement + 1, |index| index + 1)
 }
 
 pub(super) fn commit(params: Code, message: &[F]) -> Option<Oracle> {
@@ -1744,36 +1757,65 @@ mod tests {
         assert!(Policy::new(15, [6, 8], 18, 3, 28_976, Some([15, 10])).is_none());
     }
 
-    // Keep the offline payment model in scripts/beep_query_budget.py tied
-    // to the current protocol at the query and packed-domain boundaries.
+    /// Express a query bound in units of 2^-bits / [`QUERY_BOUND_UNIT`].
+    /// Round up, saturating above one full budget.
+    fn query_budget_units(mantissa: u128, exponent: usize, bits: usize) -> u128 {
+        let Some(shift) = exponent.checked_sub(bits) else {
+            return QUERY_BOUND_UNIT + 1;
+        };
+        if shift >= u128::BITS as usize {
+            return 1;
+        }
+        mantissa.div_ceil(1 << shift)
+    }
+
+    /// Keep the second level's count and find the least positive first
+    /// count within the remaining modeled sampling budget.
+    fn joint_first_level_queries(first: &Security, second: &Security, bits: usize) -> usize {
+        let second_units = distinct_query_bounds(second.positions, second.agreement)
+            .nth(second.queries - 1)
+            .map_or(0, |(mantissa, exponent)| {
+                query_budget_units(mantissa, exponent, bits)
+            });
+        let remaining = QUERY_BOUND_UNIT - second_units;
+        distinct_query_bounds(first.positions, first.agreement)
+            .position(|(mantissa, exponent)| {
+                query_budget_units(mantissa, exponent, bits) <= remaining
+            })
+            .map_or(first.agreement + 1, |index| index + 1)
+    }
+
     #[test]
     fn payment_query_budget_baselines() {
         let payment = |packed_log, words| {
             Policy::new(packed_log, [6, 8], 18, 4, words, Some([14, 10])).unwrap()
         };
+        // Include both sides of the query transitions, the packed-domain
+        // transition, and the two payment fixtures.
         let geometries = [
-            (16, 62_208, 16, [37, 28]),
-            (16, 62_209, 16, [38, 28]),
-            (16, 62_464, 16, [38, 28]),
-            (16, 62_465, 17, [32, 25]),
-            (17, 100_096, 17, [35, 27]),
-            (17, 100_097, 17, [36, 27]),
+            (16, 62_208, 16, [37, 28], 37),
+            (16, 62_209, 16, [38, 28], 37),
+            (16, 62_280, 16, [38, 28], 37),
+            (16, 62_464, 16, [38, 28], 37),
+            (16, 62_465, 17, [32, 25], 32),
+            (17, 100_096, 17, [35, 27], 35),
+            (17, 100_097, 17, [36, 27], 35),
+            (17, 100_656, 17, [36, 27], 35),
         ];
-        for (min_log, words, packed_log, queries) in geometries {
+        for (min_log, words, packed_log, queries, joint_first) in geometries {
             let policy = payment(min_log, words);
-            let first = policy.initial_params();
-            let second = policy.params(1, first.message_log - first.lanes_log);
-            assert_eq!(first.message_log, packed_log);
+            let initial = policy.initial_params();
+            let next = policy.params(1, initial.message_log - initial.lanes_log);
+            let first = policy.security(&initial, 0);
+            let second = policy.security(&next, 1);
+            assert_eq!(initial.message_log, packed_log);
+            assert_eq!([first.queries, second.queries], queries, "{words} words");
             assert_eq!(
-                [
-                    policy.security(&first, 0).queries,
-                    policy.security(&second, 1).queries
-                ],
-                queries,
-                "occupied words: {words}",
+                joint_first_level_queries(&first, &second, TARGET - policy.query_work),
+                joint_first,
+                "{words} words",
             );
         }
-        // Model checks for the two current payment fixtures.
         for (min_log, words, views, min, max) in [
             (16, 62_280, 1390, 25_376, 49_920),
             (17, 100_656, 1495, 27_056, 52_496),
@@ -1785,6 +1827,27 @@ mod tests {
             assert!(!policy.accepts_proof_len(min - size_of::<Hash>()));
             assert!(!policy.accepts_proof_len(max + size_of::<Hash>()));
         }
+    }
+
+    #[test]
+    fn distinct_query_budget_rounds_up_at_exact_thresholds() {
+        let positions = 16;
+        let agreement = 8;
+        let mut numerator = 1u128;
+        let mut denominator = 1u128;
+        for (i, (mantissa, exponent)) in distinct_query_bounds(positions, agreement).enumerate() {
+            numerator *= (agreement - i) as u128;
+            denominator *= (positions - i) as u128;
+            let unit = QUERY_BOUND_UNIT << exponent;
+            assert!(mantissa * denominator >= numerator * unit);
+        }
+        let (mantissa, exponent) = distinct_query_bounds(positions, agreement).next().unwrap();
+        assert_eq!(query_budget_units(mantissa, exponent, 1), QUERY_BOUND_UNIT);
+        assert!(query_budget_units(mantissa, exponent, 2) > QUERY_BOUND_UNIT);
+        assert_eq!(
+            query_budget_units(mantissa, exponent, 0),
+            QUERY_BOUND_UNIT / 2
+        );
     }
 
     #[test]
