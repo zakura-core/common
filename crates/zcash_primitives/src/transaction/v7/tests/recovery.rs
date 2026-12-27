@@ -225,7 +225,7 @@ fn recovery_maps_select_exactly_one_variant_per_pool() {
 }
 
 #[test]
-fn joinsplits_reject_appended_opaque_payloads() {
+fn joinsplits_reject_a_second_payload_vector() {
     use orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN;
 
     for fixture in SIGNED {
@@ -253,6 +253,14 @@ fn typed_signed_transactions_preserve_every_map() {
     for f in SIGNED {
         let e = Envelope::read(f.bytes).unwrap();
         let tx = typed(e.clone());
+        let payloads: Vec<_> = tx.ironwood_opaque_payloads().collect();
+        assert_eq!(payloads.len(), f.pairs);
+        for (payload, pair) in payloads
+            .iter()
+            .zip(e.recovery_bundles().unwrap().unwrap().joinsplit().pairs())
+        {
+            assert_eq!(*payload, pair.payload);
+        }
         tx.check_v7_transaction_rules().unwrap();
         assert_eq!(tx.value_pool_deltas().unwrap(), e.value_pool_deltas());
         assert_eq!(hex::encode(tx.txid().as_ref()), f.id);
@@ -293,6 +301,11 @@ fn ordinary_v7_uses_the_same_reader_with_recovery_enabled() {
         let bytes = hex::decode(v.tx).unwrap();
         let tx = typed(Envelope::read(&bytes[..]).unwrap());
         assert!(tx.recovery_bundles().is_none());
+        let expected = tx.ironwood_bundle().and_then(|b| b.opaque_payloads());
+        assert!(
+            tx.ironwood_opaque_payloads()
+                .eq(expected.into_iter().flat_map(|p| p.payloads()))
+        );
         assert_eq!(hex::encode(tx.txid().as_ref()), v.txid);
         assert_eq!(hex::encode(tx.auth_commitment().as_bytes()), v.auth_digest);
     }

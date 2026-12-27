@@ -259,7 +259,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         txid_parts: &TxDigests<Blake2bHash>,
         spent: SpentOutputs,
     ) -> Result<Self, SighashError> {
-        if tx.ironwood_bundle.recovery().is_some() {
+        if tx.has_joinsplit() {
             return Err(SighashError::SignerVersionMismatch);
         }
         let commitments = SighashCommitments::new(tx.branch, txid_parts, &spent.pq)?;

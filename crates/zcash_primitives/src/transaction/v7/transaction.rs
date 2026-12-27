@@ -34,7 +34,8 @@ use super::{
     coinbase::CoinbaseBundle,
     envelope::{BundleData, Envelope, Header},
     fields::{
-        PoolBundle, RecoveryData, ShieldedBalances, V7Fields, ValueDeltas, value_pool_deltas,
+        IronwoodBundle, JoinSplitData, OrchardBundle, SaplingBundle, ShieldedBalances, V7Fields,
+        ValueDeltas, WithdrawalData, value_pool_deltas,
     },
     registry::{BundleId, BundleType, Registration},
     rules::BundleRuleError,
@@ -53,16 +54,16 @@ impl Transaction {
     /// separately require Regtest activation at the candidate height and check
     /// the branch, anchors, spent nullifiers and proofs before admission.
     pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
-        match envelope.recovery_bundles() {
+        let statement = match envelope.recovery_bundles() {
             Ok(None) => return from_envelope(envelope, None)?.freeze(),
             Err(_) => return Err(invalid("invalid NU9 recovery bundles")),
-            Ok(Some(_)) => (),
-        }
+            Ok(Some(b)) => b.withdrawal().map(|w| w.statement()),
+        };
         let (header, deltas, effects, auth) = envelope.into_parts();
         let mut fields = V7Fields::default();
-        let mut sapling_bundle = PoolBundle::Standard(None);
-        let mut orchard_bundle = PoolBundle::Standard(None);
-        let mut ironwood_bundle = PoolBundle::Standard(None);
+        let mut sapling_bundle = None;
+        let mut orchard_bundle = None;
+        let mut ironwood_bundle = None;
         let balance = |id| {
             let value = deltas
                 .iter()
@@ -74,15 +75,26 @@ impl Transaction {
         // The checked view guarantees one proof for each effect, in map order.
         for (effect, proof) in effects.into_iter().zip(auth) {
             let id = effect.bundle;
-            let data = RecoveryData {
-                effect,
-                proof: proof.data,
-                balance: balance(id)?,
-            };
             match id {
-                BundleId::SAPLING_RECOVERY => sapling_bundle = PoolBundle::Recovery(data),
-                BundleId::ORCHARD_RECOVERY => orchard_bundle = PoolBundle::Recovery(data),
-                BundleId::IRONWOOD_JOINSPLIT => ironwood_bundle = PoolBundle::Recovery(data),
+                BundleId::SAPLING_RECOVERY | BundleId::ORCHARD_RECOVERY => {
+                    let data = WithdrawalData {
+                        effect,
+                        proof: proof.data,
+                        statement: statement.ok_or_else(|| invalid("missing withdrawal"))?,
+                    };
+                    if id == BundleId::SAPLING_RECOVERY {
+                        sapling_bundle = Some(SaplingBundle::Withdrawal(data));
+                    } else {
+                        orchard_bundle = Some(OrchardBundle::Withdrawal(data));
+                    }
+                }
+                BundleId::IRONWOOD_JOINSPLIT => {
+                    ironwood_bundle = Some(IronwoodBundle::JoinSplit(JoinSplitData {
+                        effects: effect.data,
+                        proof: proof.data,
+                        balance: balance(id)?,
+                    }));
+                }
                 _ => return Err(invalid("unexpected recovery bundle")),
             }
         }
@@ -342,19 +354,22 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         }
     }
 
-    for data in [
-        tx.sapling_bundle.recovery(),
-        tx.orchard_bundle.recovery(),
-        tx.ironwood_bundle.recovery(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        effects.push(data.effect.clone());
-        auths.push(BundleData {
-            bundle: data.effect.bundle,
-            data: data.proof.clone(),
-        });
+    if let Some(recovery) = tx.recovery_bundles() {
+        let mut append = |bundle, effect: &[u8], proof: &[u8]| {
+            effects.push(BundleData {
+                bundle,
+                data: effect.to_vec(),
+            });
+            auths.push(BundleData {
+                bundle,
+                data: proof.to_vec(),
+            });
+        };
+        if let Some(w) = recovery.withdrawal() {
+            append(w.bundle(), w.effects(), w.proof());
+        }
+        let j = recovery.joinsplit();
+        append(BundleId::IRONWOOD_JOINSPLIT, j.effects(), j.proof());
     }
     Envelope::new(
         Header {

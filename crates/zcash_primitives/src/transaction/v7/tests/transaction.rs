@@ -1931,9 +1931,9 @@ fn transaction_local_rules_reject_each_violation() {
             E::NoOutputs,
             Box::new(|tx| {
                 tx.transparent_bundle.as_mut().unwrap().vout.clear();
-                tx.sapling_bundle = None.into();
-                tx.orchard_bundle = None.into();
-                tx.ironwood_bundle = None.into();
+                tx.sapling_bundle = None;
+                tx.orchard_bundle = None;
+                tx.ironwood_bundle = None;
             }),
         ),
         // With inputs, the spent outputs are worth at least nothing, so the delta cannot
@@ -2036,8 +2036,8 @@ fn transaction_local_rules_reject_each_violation() {
         .unwrap()
         .vout
         .clear();
-    spends_only.sapling_bundle = None.into();
-    spends_only.ironwood_bundle = None.into();
+    spends_only.sapling_bundle = None;
+    spends_only.ironwood_bundle = None;
     assert_eq!(spends_only.check_v7_transaction_rules(), Err(E::NoOutputs));
 
     // Removing value from circulation counts as an output: the removal vector still
@@ -2131,7 +2131,7 @@ fn transaction_local_rules_reject_sapling_outputs_in_a_coinbase_transaction() {
     // transaction cannot carry, so this keeps only its outputs.
     let sapling = vector_data(STANDARD)
         .sapling_bundle
-        .into_standard()
+        .and_then(crate::transaction::v7::SaplingBundle::into_standard)
         .unwrap();
     assert!(!sapling.shielded_outputs().is_empty());
     let mut coinbase = vector_data(MINIMAL_COINBASE);
@@ -2141,7 +2141,7 @@ fn transaction_local_rules_reject_sapling_outputs_in_a_coinbase_transaction() {
         ZatBalance::zero(),
         *sapling.authorization(),
     )
-    .into();
+    .map(crate::transaction::v7::SaplingBundle::Standard);
     assert_eq!(
         coinbase.check_v7_transaction_rules(),
         Err(E::CoinbaseSaplingOutputs)

@@ -112,18 +112,27 @@ pub(crate) fn fit_v7_fields<A: Authorization>(tx: &mut TransactionData<A>) {
         tx.transparent_bundle = tx.transparent_bundle.take().filter(has_legacy_effects);
         if tx
             .sapling_bundle
-            .standard()
+            .as_ref()
+            .and_then(crate::transaction::v7::SaplingBundle::standard)
             .is_some_and(|b| !b.shielded_spends().is_empty())
         {
-            tx.sapling_bundle = None.into();
+            tx.sapling_bundle = None;
         }
-        for bundle in [&mut tx.orchard_bundle, &mut tx.ironwood_bundle] {
-            if bundle
-                .standard()
-                .is_some_and(|b| b.flags().spends_enabled())
-            {
-                *bundle = None.into();
-            }
+        if tx
+            .orchard_bundle
+            .as_ref()
+            .and_then(super::OrchardBundle::standard)
+            .is_some_and(|b| b.flags().spends_enabled())
+        {
+            tx.orchard_bundle = None;
+        }
+        if tx
+            .ironwood_bundle
+            .as_ref()
+            .and_then(super::IronwoodBundle::standard)
+            .is_some_and(|b| b.flags().spends_enabled())
+        {
+            tx.ironwood_bundle = None;
         }
     } else {
         fields.value_deltas.coinbase = ZatBalance::zero();

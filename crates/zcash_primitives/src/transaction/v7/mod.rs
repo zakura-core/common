@@ -60,7 +60,7 @@ pub use coinbase::{
 pub use digest::DigestError;
 pub(crate) use envelope::write_bundle_id;
 pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePoolDelta};
-pub(super) use fields::PoolBundle;
+pub(super) use fields::{IronwoodBundle, OrchardBundle, SaplingBundle};
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
 pub use ironwood_joinsplit::{JoinSplit, RecoveryBundles, Withdrawal};

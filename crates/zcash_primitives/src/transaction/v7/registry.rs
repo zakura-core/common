@@ -4,18 +4,13 @@ use core::fmt;
 
 use zcash_protocol::consensus::BranchId;
 
-/// Spending determines the permitted source pools. Payloads describe outputs.
-/// The wire format still selects both properties with one Ironwood identifier.
+/// Each JoinSplit pair includes its own opaque payload. Only ordinary
+/// opaque actions have a separate payload vector after the action flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum IronwoodSpending {
-    Standard,
+enum IronwoodFormat {
+    Base,
+    OpaqueActions,
     JoinSplit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct IronwoodFormat {
-    spending: IronwoodSpending,
-    opaque_payloads: bool,
 }
 
 /// A ZIP 248 `bundleType`: the protocol or value pool that a bundle operates on.
@@ -217,31 +212,24 @@ impl BundleId {
         }
     }
 
-    // Only registered combinations have a wire encoding. A JoinSplit with
-    // opaque outputs would need its own encoding and authorization rules.
     fn ironwood_format(self) -> Option<IronwoodFormat> {
-        let (spending, opaque_payloads) = match self {
-            Self::IRONWOOD => (IronwoodSpending::Standard, false),
-            Self::IRONWOOD_OPAQUE_PAYLOADS => (IronwoodSpending::Standard, true),
-            Self::IRONWOOD_JOINSPLIT => (IronwoodSpending::JoinSplit, false),
-            _ => return None,
-        };
-        Some(IronwoodFormat {
-            spending,
-            opaque_payloads,
-        })
+        match self {
+            Self::IRONWOOD => Some(IronwoodFormat::Base),
+            Self::IRONWOOD_OPAQUE_PAYLOADS => Some(IronwoodFormat::OpaqueActions),
+            Self::IRONWOOD_JOINSPLIT => Some(IronwoodFormat::JoinSplit),
+            _ => None,
+        }
     }
 
-    pub(in crate::transaction) fn has_opaque_payloads(self) -> bool {
-        self.ironwood_format()
-            .is_some_and(|format| format.opaque_payloads)
+    pub(in crate::transaction) fn has_action_payload_tail(self) -> bool {
+        self.ironwood_format() == Some(IronwoodFormat::OpaqueActions)
     }
 
-    // A JoinSplit admits only recovery sources, regardless of output format.
     pub(in crate::transaction) fn source_ids(self) -> (Self, Self) {
-        match self.ironwood_format().map(|format| format.spending) {
-            Some(IronwoodSpending::JoinSplit) => (Self::SAPLING_RECOVERY, Self::ORCHARD_RECOVERY),
-            Some(IronwoodSpending::Standard) | None => (Self::SAPLING, Self::ORCHARD),
+        if self.ironwood_format() == Some(IronwoodFormat::JoinSplit) {
+            (Self::SAPLING_RECOVERY, Self::ORCHARD_RECOVERY)
+        } else {
+            (Self::SAPLING, Self::ORCHARD)
         }
     }
 
@@ -313,15 +301,15 @@ mod tests {
     }
 
     #[test]
-    fn ironwood_payloads_do_not_select_the_source_pools() {
+    fn only_opaque_actions_have_a_separate_payload_tail() {
         let ordinary = (BundleId::SAPLING, BundleId::ORCHARD);
         let recovery = (BundleId::SAPLING_RECOVERY, BundleId::ORCHARD_RECOVERY);
-        for (id, opaque, sources) in [
+        for (id, tail, sources) in [
             (BundleId::IRONWOOD, false, ordinary),
             (BundleId::IRONWOOD_OPAQUE_PAYLOADS, true, ordinary),
             (BundleId::IRONWOOD_JOINSPLIT, false, recovery),
         ] {
-            assert_eq!(id.has_opaque_payloads(), opaque);
+            assert_eq!(id.has_action_payload_tail(), tail);
             assert_eq!(id.source_ids(), sources);
         }
         let unknown = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(4));

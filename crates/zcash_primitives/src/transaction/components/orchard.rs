@@ -188,7 +188,7 @@ impl V7Effects {
     /// Orchard or Ironwood pair, and must have at least one Action.
     pub(crate) fn read_for<R: Read>(bundle: v7::BundleId, mut reader: R) -> io::Result<Self> {
         let mut effects = Self::read(&mut reader)?;
-        if bundle.has_opaque_payloads() {
+        if bundle.has_action_payload_tail() {
             // The Action count determines the size of the entire payload vector.
             let entries = core::num::NonZeroUsize::new(effects.actions.len())
                 .expect("the effecting data has at least one Action");

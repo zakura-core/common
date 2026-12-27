@@ -59,6 +59,12 @@ impl<'a> JoinSplit<'a> {
     pub fn anchor(&self) -> [u8; 32] {
         self.effects[1..33].try_into().expect("checked root")
     }
+    pub(in crate::transaction) fn opaque_payloads(self) -> impl ExactSizeIterator<Item = &'a [u8]> {
+        self.effects[33..]
+            .chunks_exact(Pair::LEN)
+            .map(|pair| &pair[Pair::LEN - super::OPAQUE_PAYLOAD_LEN..])
+    }
+
     /// Inputs and encrypted outputs in tree order.
     pub fn pairs(self) -> impl ExactSizeIterator<Item = Pair> + 'a {
         self.effects[33..]
@@ -228,21 +234,24 @@ impl<A: crate::transaction::Authorization> crate::transaction::TransactionData<A
     /// The selected recovery variants. Ordinary shielded accessors only
     /// return standard bundles. Proof verification is a separate step.
     pub fn recovery_bundles(&self) -> Option<RecoveryBundles<'_>> {
-        let output = self.ironwood_bundle.recovery()?;
-        let withdrawal = self
-            .sapling_bundle
-            .recovery()
-            .or_else(|| self.orchard_bundle.recovery())
-            .map(|data| Withdrawal {
-                effects: &data.effect,
-                proof: &data.proof,
-                statement: decode_source(&data.effect, i64::from(data.balance))
-                    .expect("checked withdrawal"),
-            });
+        use crate::transaction::v7::{IronwoodBundle, OrchardBundle, SaplingBundle};
+        let IronwoodBundle::JoinSplit(output) = self.ironwood_bundle.as_ref()? else {
+            return None;
+        };
+        let withdrawal = match (&self.sapling_bundle, &self.orchard_bundle) {
+            (Some(SaplingBundle::Withdrawal(w)), _) | (_, Some(OrchardBundle::Withdrawal(w))) => {
+                Some(Withdrawal {
+                    effects: &w.effect,
+                    proof: &w.proof,
+                    statement: w.statement,
+                })
+            }
+            _ => None,
+        };
         Some(RecoveryBundles {
             withdrawal,
             joinsplit: JoinSplit {
-                effects: &output.effect.data,
+                effects: &output.effects,
                 proof: &output.proof,
                 balance: i64::from(output.balance),
             },

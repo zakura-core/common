@@ -167,7 +167,7 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
     };
     // Recovery slots can only enter through the checked NU9 reader.
     // Authorization mapping can still add ordinary bundles to vacant slots.
-    if tx.ironwood_bundle.recovery().is_some()
+    if tx.has_joinsplit()
         && (tx.sapling_bundle().is_some()
             || tx.orchard_bundle().is_some()
             || transparent::has_effects(tx)
@@ -234,7 +234,7 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
 
 /// Returns the first pool that the transaction spends from, if any.
 fn spent_pool<A: Authorization>(tx: &TransactionData<A>) -> Option<BundleType> {
-    if tx.ironwood_bundle.recovery().is_some() {
+    if tx.has_joinsplit() {
         return Some(BundleType::IRONWOOD);
     }
     let orchard_spends = |b: Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>>| {
@@ -633,7 +633,7 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     let orchard_outputs = |bundle: Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>>| {
         bundle.is_some_and(|b| b.flags().outputs_enabled())
     };
-    let has_outputs = tx.ironwood_bundle.recovery().is_some() || !transparent_outputs.is_empty()
+    let has_outputs = tx.has_joinsplit() || !transparent_outputs.is_empty()
         || !pq_outputs.is_empty()
         || tx.sapling_bundle()
             .is_some_and(|b| !b.shielded_outputs().is_empty())
