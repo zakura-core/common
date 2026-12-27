@@ -81,6 +81,26 @@ impl SlotOrder {
         seg.first + (i - seg.source.start) * seg.stride
     }
 
+    /// Write the order for a key digest: the slots each segment takes, the
+    /// place of its first and the distance between its places.
+    pub(crate) fn absorb(&self, hash: &mut crate::transcript::BufferedHasher<'_>) {
+        let number = |hash: &mut crate::transcript::BufferedHasher<'_>, n: usize| {
+            hash.update(&(n as u64).to_le_bytes());
+        };
+        number(hash, self.prefix);
+        number(hash, self.segments.len());
+        for segment in &self.segments {
+            for n in [
+                segment.source.start,
+                segment.source.end,
+                segment.first,
+                segment.stride,
+            ] {
+                number(hash, n);
+            }
+        }
+    }
+
     pub(crate) fn reorder<T: Copy + Default>(&self, input: &[T]) -> Vec<T> {
         let mut dst = vec![T::default(); input.len()];
         for s in &self.segments {

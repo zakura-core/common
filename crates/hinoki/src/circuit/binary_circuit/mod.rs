@@ -1023,8 +1023,13 @@ impl BinaryCircuit {
             })
     }
 
+    #[cfg(test)]
     pub(crate) fn absorb(&self, hash: &mut blake2s_simd::State) {
-        let hash = &mut crate::transcript::BufferedHasher::new(hash);
+        self.absorb_into(&mut crate::transcript::BufferedHasher::new(hash));
+    }
+
+    /// [`Self::absorb`], to a writer that may be a recording.
+    pub(crate) fn absorb_into(&self, hash: &mut crate::transcript::BufferedHasher<'_>) {
         #[cfg(feature = "std")]
         if let Some(plan) = self.projection.as_ref() {
             plan.absorb_alignment(hash);
@@ -1280,6 +1285,9 @@ pub struct BinaryCircuitBuilder {
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
     // How often `word_operands` was read.
     word_operand_uses: usize,
+    // The copied blocks whose operands `word_operands` does not hold, in
+    // the order of the circuit.
+    copies: Vec<repeated_blocks::CopiedBlock>,
     // The word operands that the block being built commits, while
     // `repeated_block` builds one that it may copy later.
     operand_log: Option<repeated_blocks::OperandLog>,
@@ -1772,6 +1780,28 @@ impl BinaryCircuitBuilder {
             }
         }
         self.circuit.bind_range(cell, start, wires.len(), context)
+    }
+
+    /// Name the cell of every binding made so far, in the order they were
+    /// made, in place of the cell each was made with.
+    ///
+    /// The gates of a circuit do not depend on which cells its wires are
+    /// bound to. A caller that learns the cells late, from a synthesis of
+    /// the field circuit, can build the circuit meanwhile with any cells and
+    /// name the right ones here.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and changes nothing, unless there is one cell for
+    /// each binding.
+    pub fn set_bound_cells(&mut self, cells: &[CellAddress]) -> Result<(), &'static str> {
+        if cells.len() != self.circuit.bindings.len() {
+            return Err("one cell is needed for each binding");
+        }
+        for (binding, &cell) in self.circuit.bindings.iter_mut().zip(cells) {
+            binding.cell = cell;
+        }
+        Ok(())
     }
 
     /// End the current block of a circuit made of repeated subcircuits.

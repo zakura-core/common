@@ -50,6 +50,14 @@ pub(crate) const PROFILE: OpeningProfile<'static> = OpeningProfile {
     final_log: 0,
 };
 
+/// [`PROFILE`] with a second fold of four variables, for the payment and key switch
+/// validity proofs. Their commitments are long enough that the shorter final message
+/// saves more than the wider rows of the second-stage queries cost.
+pub(crate) const WIDE_FOLD_PROFILE: OpeningProfile<'static> = OpeningProfile {
+    recursive_k: 4,
+    ..PROFILE
+};
+
 /// The compiled Orchard recovery relation for `N` inputs and `N` outputs, including
 /// every delegated hash.
 ///
@@ -293,6 +301,7 @@ mod tests {
     use super::super::testing::{
         FIXTURE_INPUTS, NOTES, fixture_with_output_rho, join_split_fixture,
     };
+    use super::super::tests::recovery_key;
     use super::*;
     use crate::backend::ff::{Field, PrimeField};
     use crate::backend::halo2_proofs::{
@@ -331,9 +340,9 @@ mod tests {
         // Pin the compiled relation separately from the domain and opening parameters.
         // This covers the shared BLAKE2s-256 parent rounds and the captured BLAKE2b-512 calls.
         const CIRCUIT_DIGEST: [u8; 32] = [
-            0x6c, 0xaf, 0xe1, 0x89, 0x19, 0xff, 0x49, 0x27, 0x58, 0x85, 0xa4, 0xcd, 0x47, 0x6f,
-            0x28, 0x26, 0xc7, 0x55, 0x04, 0xa4, 0x48, 0xff, 0x14, 0x53, 0x35, 0xdd, 0xd7, 0xb5,
-            0x6e, 0x2f, 0x5b, 0xdf,
+            0x86, 0x90, 0xcf, 0xad, 0x78, 0x84, 0xda, 0x4c, 0x9b, 0x0c, 0xa1, 0x13, 0xdd, 0x0d,
+            0x27, 0xa2, 0xf9, 0x78, 0xf4, 0x2f, 0x69, 0x97, 0xf4, 0x57, 0x2f, 0x1f, 0x4e, 0x5f,
+            0x7f, 0x02, 0x23, 0x9a,
         ];
         let (circuit, _) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>().without_witnesses();
@@ -358,7 +367,7 @@ mod tests {
         };
         instance.nullifiers[1] = instance.nullifiers[0];
         let circuit = circuit.with_blake2b::<true>();
-        let key = RecoveryKey::from_circuit(&circuit.without_witnesses()).unwrap();
+        let key = recovery_key();
         let instances = instance.to_halo2_instance();
         let columns = instance_refs(&instances);
         let paths = paths(&circuit.inputs).unwrap();
@@ -530,7 +539,7 @@ mod tests {
     fn rejects_a_hash_input_that_differs_from_its_captured_preimage() {
         let (circuit, instance) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>();
-        let key = RecoveryKey::from_circuit(&circuit).unwrap();
+        let key = recovery_key();
         let instances = instance.to_halo2_instance();
         let instances = instance_refs(&instances);
         let paths = paths(&circuit.inputs).unwrap();

@@ -223,7 +223,7 @@ impl BinaryCircuitBuilder {
             }),
             _ => {
                 self.word_operand_uses += 1;
-                let slot = if let Some(&slot) = self.word_operands.get(form) {
+                let slot = if let Some(slot) = self.committed_operand(form) {
                     if let Some(log) = &mut self.operand_log {
                         log.found(slot);
                     }
