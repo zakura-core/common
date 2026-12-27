@@ -4,7 +4,9 @@
 use super::{
     BundleId, BundleType, BundleVariant, Envelope, Error, IRONWOOD_JOINSPLIT, Pair, Transaction,
 };
+#[cfg(feature = "closed-pool-verification")]
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
+#[cfg(feature = "closed-pool-verification")]
 use orchard::circuit::{
     ClosedPoolStatement, OrchardRecoveryKey, SaplingRecoveryKey,
     ironwood_joinsplit::SpendingKeyJoinSplitKey,
@@ -33,10 +35,12 @@ pub const ORCHARD: BundleId = BundleId::new(BundleType::ORCHARD, BundleVariant::
 /// and check both anchors and all nullifiers against the parent chain.
 pub struct Transfer {
     inner: Transaction,
+    #[cfg(feature = "closed-pool-verification")]
     source: ClosedPoolStatement,
 }
 
 /// Choose the verifying key for the pool named in the envelope.
+#[cfg(feature = "closed-pool-verification")]
 pub enum Verifier<'a> {
     /// A ZIP 32 Sapling account.
     Sapling(&'a SaplingRecoveryKey),
@@ -89,16 +93,19 @@ impl Transfer {
         {
             return Err(Error::Balance);
         }
-        let [root, a, b] = <&[[u8; 32]; 3]>::try_from(source.data.as_chunks::<32>().0)
-            .map_err(|_| Error::Shape)?;
-        if source.data.len() != 96 {
+        let (fields, remainder) = source.data.as_chunks::<32>();
+        let [_, a, b] = fields else {
+            return Err(Error::Shape);
+        };
+        if !remainder.is_empty() {
             return Err(Error::Shape);
         }
         if a == b {
             return Err(Error::DuplicateInput);
         }
+        #[cfg(feature = "closed-pool-verification")]
         let source = ClosedPoolStatement {
-            root: *root,
+            root: fields[0],
             nullifiers: [*a, *b],
             balance,
         };
@@ -115,6 +122,7 @@ impl Transfer {
         }
         Ok(Self {
             inner: Transaction(envelope),
+            #[cfg(feature = "closed-pool-verification")]
             source,
         })
     }
@@ -127,6 +135,7 @@ impl Transfer {
         self.envelope().effect_bundles()[0].bundle
     }
     /// Source anchor, nullifiers and withdrawal.
+    #[cfg(feature = "closed-pool-verification")]
     pub fn source(&self) -> ClosedPoolStatement {
         self.source
     }
@@ -147,6 +156,7 @@ impl Transfer {
         self.inner.auth_digest()
     }
     /// Verify both statements against the same digest.
+    #[cfg(feature = "closed-pool-verification")]
     pub fn verify(&self, key: Verifier<'_>, ironwood: &SpendingKeyJoinSplitKey<2>) -> bool {
         let hash = ironwood_joinsplit_digest(self.txid());
         let proof = &self.envelope().auth_bundles()[0].data;

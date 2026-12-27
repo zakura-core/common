@@ -20,7 +20,7 @@ use super::{
     MAX_V7_EXPIRY_HEIGHT, ValuePoolDelta,
 };
 
-#[cfg(feature = "closed-pool-verification")]
+/// Closed Sapling and Orchard withdrawals. Parsing does not require proof features.
 pub mod closed;
 
 /// Provisional identifier, pending registration.
