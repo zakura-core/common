@@ -1863,6 +1863,131 @@ impl BinaryCircuitBuilder {
         Ok(())
     }
 
+    /// The word additions of two and of three operands that the circuit can
+    /// still take, as [`Self::with_word_additions`] set them and the
+    /// additions since have left them.
+    pub fn word_additions_left(&self) -> [usize; 2] {
+        self.word_addition_budgets
+    }
+
+    /// The cell of every binding made so far, in the order they were made.
+    pub fn bound_cells(&self) -> impl Iterator<Item = CellAddress> + '_ {
+        self.circuit.bindings.iter().map(|binding| binding.cell)
+    }
+
+    /// Append `other` as the part of the circuit that follows this one.
+    ///
+    /// The circuit is the one that results from building the gates of
+    /// `other` here, after what this builder holds, provided that:
+    ///
+    /// * this builder is at a [`Self::projection_boundary`], with no input
+    ///   or gate after it;
+    /// * `other` was made with the options of this builder, reads no wire of
+    ///   this builder, and has no word addition or word operand;
+    /// * this builder would have refused it the same word additions, which
+    ///   the caller knows from [`Self::word_additions_left`].
+    ///
+    /// Such a part can be built on another thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and changes nothing, if the first two conditions do
+    /// not hold or the circuit would be too large.
+    pub fn append(&mut self, mut other: Self) -> Result<(), &'static str> {
+        let end = self.blocks.end;
+        if self.circuit.bits != end.bits
+            || !self.circuit.gates.is_empty()
+            || !self.circuit.derived.is_empty()
+            || self.open_temporary
+            || self.operand_log.is_some()
+        {
+            return Err("a part is appended at a projection boundary");
+        }
+        if (self.alignment != other.alignment)
+            || [
+                self.fold_constants,
+                self.block_digest,
+                self.compression_blocks,
+            ] != [
+                other.fold_constants,
+                other.block_digest,
+                other.compression_blocks,
+            ]
+        {
+            return Err("a part is built with the options of the circuit");
+        }
+        if !other.circuit.additions.is_empty()
+            || !other.word_operands.is_empty()
+            || other.operand_log.is_some()
+        {
+            return Err("an appended part has no word additions");
+        }
+        let fits = |a: usize, b: usize| {
+            a.checked_add(b)
+                .is_some_and(|sum| u32::try_from(sum).is_ok())
+        };
+        if !fits(end.bits, other.circuit.bits) || !fits(end.derived, other.derived_count()) {
+            return Err("too many binary slots or derivations");
+        }
+        let [slot, derived] = [end.bits as u32, end.derived as u32];
+        // A form names its wires from the first of each kind, and has no
+        // first of a kind that it has no wire of.
+        let moved = |form: &mut Affine| {
+            for (base, by) in form.bases.iter_mut().zip([slot, derived]) {
+                if *base != u32::MAX {
+                    *base += by;
+                }
+            }
+        };
+        // The tables of `other` hold its last, open block. They index their
+        // own entries, and name wires by their place in the whole circuit.
+        let part = &mut other.circuit;
+        for gate in &mut part.gates {
+            gate.output += slot;
+            moved(&mut gate.linear);
+        }
+        part.product_factors.iter_mut().flatten().for_each(moved);
+        part.derived.iter_mut().for_each(moved);
+        for product in &mut part.hidden {
+            product.factors.iter_mut().for_each(moved);
+        }
+        for binding in &mut part.bindings {
+            binding.start += end.bits;
+        }
+        let nonlinear = core::mem::take(&mut other.nonlinear);
+        for (word, bits) in nonlinear.into_iter().enumerate() {
+            for bit in (0..64).filter(|bit| bits >> bit & 1 != 0) {
+                self.mark_nonlinear(derived + word as u32 * 64 + bit);
+            }
+        }
+        let circuit = &mut self.circuit;
+        circuit.gates = core::mem::take(&mut part.gates);
+        circuit.products = core::mem::take(&mut part.products);
+        circuit.product_factors = core::mem::take(&mut part.product_factors);
+        circuit.derived = core::mem::take(&mut part.derived);
+        circuit.hidden = core::mem::take(&mut part.hidden);
+        circuit.derivation_steps = core::mem::take(&mut part.derivation_steps);
+        // The forms of those tables are in the wire tables of `other`. This
+        // builder had none left to keep: its own tables were empty.
+        circuit.wire_offsets = core::mem::take(&mut part.wire_offsets);
+        circuit.wide_wire_offsets = core::mem::take(&mut part.wide_wire_offsets);
+        circuit.wide_spans = core::mem::take(&mut part.wide_spans);
+        self.shared_forms = core::mem::take(&mut other.shared_forms);
+        // The forms stored lately were in this builder's own wire tables.
+        self.recent_forms = core::mem::take(&mut other.recent_forms);
+        circuit.bits = end.bits + part.bits;
+        circuit
+            .inputs
+            .extend(part.inputs.iter().map(|input| input + slot));
+        circuit.bindings.append(&mut part.bindings);
+        self.blocks.append(core::mem::take(&mut other.blocks));
+        self.bounded |= other.bounded;
+        self.nested |= other.nested;
+        self.open_temporary = other.open_temporary;
+        self.word_operand_uses += other.word_operand_uses;
+        Ok(())
+    }
+
     /// End the current block of a circuit made of repeated subcircuits.
     ///
     /// Call between them, such as after each hash compression. The circuit

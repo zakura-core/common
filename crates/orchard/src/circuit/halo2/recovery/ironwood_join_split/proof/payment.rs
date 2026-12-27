@@ -96,6 +96,32 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
+        // The signature check is the last part of the binary circuit and
+        // most of it, and it reads nothing of the parts before it. Build it
+        // on another worker from the start, for the binary circuit to
+        // append when it gets there.
+        #[cfg(feature = "multicore")]
+        {
+            let signature = Early::new(|| {
+                binary::signature(BinaryCircuitBuilder::new().with_constant_folding())
+            });
+            // A thread of its own starts at once. The pool takes up a
+            // task when one of its workers next looks for work, which for
+            // this one was a tenth of a second into the build.
+            std::thread::scope(|scope| {
+                scope.spawn(|| signature.run());
+                Self::compile_with(|| signature.take().ok())
+            })
+        }
+        #[cfg(not(feature = "multicore"))]
+        Self::compile_with(|| None)
+    }
+
+    /// [`Self::compile`], asking `signature` for the signature check when
+    /// the binary circuit has come to it.
+    fn compile_with(
+        signature: impl FnOnce() -> Option<binary::Signature> + Send,
+    ) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
@@ -135,6 +161,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             || {
                 let (binary, made) = binary::compile_after(
                     paths,
+                    signature,
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
@@ -238,6 +265,49 @@ impl<const N: usize> BonsaiJoinSplitVerifier<N> {
     }
 }
 
+/// A value that another thread makes while this one goes on, and this one
+/// makes itself if no other has started when it asks.
+#[cfg(feature = "multicore")]
+struct Early<T, F> {
+    make: std::sync::Mutex<Option<F>>,
+    made: std::sync::Mutex<Option<T>>,
+    done: std::sync::Condvar,
+}
+
+#[cfg(feature = "multicore")]
+impl<T, F: FnOnce() -> T> Early<T, F> {
+    fn new(make: F) -> Self {
+        Self {
+            make: std::sync::Mutex::new(Some(make)),
+            made: std::sync::Mutex::new(None),
+            done: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Make the value, unless a thread has started to.
+    fn run(&self) {
+        let make = self.make.lock().expect("no panic with the lock").take();
+        if let Some(make) = make {
+            let value = make();
+            *self.made.lock().expect("no panic with the lock") = Some(value);
+            self.done.notify_all();
+        }
+    }
+
+    /// The value. The thread that makes it waits on nothing, so waiting for
+    /// it here ends.
+    fn take(&self) -> T {
+        self.run();
+        let mut made = self.made.lock().expect("no panic with the lock");
+        loop {
+            if let Some(value) = made.take() {
+                return value;
+            }
+            made = self.done.wait(made).expect("no panic with the lock");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, sync::OnceLock};
@@ -311,6 +381,20 @@ mod tests {
         }
         check::<2>("ironwood_payment", 1 << 16);
         check::<5>("ironwood_payment_5", 1 << 17);
+    }
+
+    /// The signature check is built on a thread of its own, and the worker
+    /// that builds the rest waits for it. With one worker that is every
+    /// worker, so the thread must not need one. It gives the pinned key.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn a_key_is_built_in_a_pool_of_one_worker() {
+        let pool = maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("a pool of one worker");
+        let key = pool.install(|| BonsaiJoinSplitKey::<2>::compile().unwrap().key);
+        assert_eq!(key.key_digest(), pinned_digest(2));
     }
 
     fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {

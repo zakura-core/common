@@ -895,8 +895,14 @@ impl Layout {
         for block in blocks {
             gates.extend(block?);
         }
-        let mut groups = BTreeMap::new();
-        for lookup in data.lookups() {
+        // A lookup's table and inputs depend on the lookup alone, and a
+        // circuit has a couple of dozen, most of them short. So they are
+        // read on all workers, each with its rows on all workers too, and
+        // grouped in order afterwards. The first error in the order of the
+        // lookups, and of the rows within one, is the one reported.
+        type Table = Vec<Vec<<Fp as PrimeField>::Repr>>;
+        let read = |index: usize| -> Result<(Table, Vec<Vec<Expr>>), &'static str> {
+            let lookup = &data.lookups()[index];
             // The distinct rows of the table, in order. Outside the table
             // itself one row repeats, so drop the runs of equal rows before
             // sorting what is left.
@@ -917,7 +923,7 @@ impl Layout {
             // Only a row that differs from the one before it is turned into
             // bytes.
             table_rows.dedup();
-            let mut table: Vec<Vec<_>> = table_rows
+            let mut table: Table = table_rows
                 .into_iter()
                 .map(|row| row.iter().map(Fp::to_repr).collect())
                 .collect();
@@ -932,9 +938,6 @@ impl Layout {
                 .collect();
             let zeros = vec![Fp::ZERO.to_repr(); lookup.input_expressions.len()];
             let zeros_in_table = table.binary_search(&zeros).is_ok();
-            let inputs = groups
-                .entry((table.clone(), lookup.key_positions.clone()))
-                .or_insert_with(Vec::new);
             // Each row is checked where it is specialized. A row of
             // constants has to be in the table and is then dropped, and any
             // other row is kept. The first error in the order of the rows is
@@ -972,9 +975,23 @@ impl Layout {
                     Ok(Some(values))
                 })
                 .collect();
+            let mut inputs = Vec::new();
             for values in input_rows {
                 inputs.extend(values?);
             }
+            Ok((table, inputs))
+        };
+        let read: Vec<_> = (0..data.lookups().len())
+            .into_par_iter()
+            .map(read)
+            .collect();
+        let mut groups = BTreeMap::new();
+        for (lookup, read) in data.lookups().iter().zip(read) {
+            let (table, inputs) = read?;
+            groups
+                .entry((table, lookup.key_positions.clone()))
+                .or_insert_with(Vec::new)
+                .extend(inputs);
         }
         let lookups: Vec<_> = groups
             .into_iter()

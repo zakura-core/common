@@ -48,6 +48,8 @@ pub struct BundleVariant(u32);
 impl BundleVariant {
     /// Variant 0, registered for each bundle type in v7.
     pub const V0: Self = Self(0);
+    /// Sapling and Orchard withdrawals and Ironwood JoinSplits.
+    pub const V1: Self = Self(1);
 
     /// Constructs a bundle variant from its identifier.
     pub const fn new(id: u32) -> Self {
@@ -80,6 +82,21 @@ impl BundleId {
     pub const ORCHARD: Self = Self::v0(BundleType::ORCHARD);
     /// Ironwood, variant 0.
     pub const IRONWOOD: Self = Self::v0(BundleType::IRONWOOD);
+    /// Sapling withdrawal into Ironwood.
+    pub const SAPLING_RECOVERY: Self = Self::new(BundleType::SAPLING, BundleVariant::V1);
+    /// Orchard withdrawal into Ironwood.
+    pub const ORCHARD_RECOVERY: Self = Self::new(BundleType::ORCHARD, BundleVariant::V1);
+    /// Ironwood spending-key JoinSplit.
+    pub const IRONWOOD_JOINSPLIT: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V1);
+
+    /// Whether this bundle requires explicit recovery support.
+    pub const fn is_recovery(self) -> bool {
+        matches!(
+            self,
+            Self::SAPLING_RECOVERY | Self::ORCHARD_RECOVERY | Self::IRONWOOD_JOINSPLIT
+        )
+    }
+
     /// Transaction fee, variant 0.
     pub const FEE: Self = Self::v0(BundleType::FEE);
     /// ZIP 233 NSM field, variant 0.
@@ -114,7 +131,13 @@ impl BundleId {
             authorizing: false,
         };
         match self {
-            Self::TRANSPARENT | Self::SAPLING | Self::ORCHARD | Self::IRONWOOD => Some(ALL),
+            Self::TRANSPARENT
+            | Self::SAPLING
+            | Self::ORCHARD
+            | Self::IRONWOOD
+            | Self::SAPLING_RECOVERY
+            | Self::ORCHARD_RECOVERY
+            | Self::IRONWOOD_JOINSPLIT => Some(ALL),
             Self::COINBASE => Some(Registration {
                 authorizing: false,
                 ..ALL
@@ -174,7 +197,7 @@ mod tests {
             None
         );
         assert_eq!(
-            BundleId::new(BundleType::SAPLING, BundleVariant::new(1)).registration(),
+            BundleId::new(BundleType::SAPLING, BundleVariant::new(3)).registration(),
             None
         );
     }
