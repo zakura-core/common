@@ -1,61 +1,44 @@
 //! The Hinoki key of the OrchardRecovery circuit.
 
-use alloc::{collections::BTreeSet, format, string::String, vec, vec::Vec};
-use core::fmt;
+use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
 
-use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::{
-    DIGEST_WORDS,
-    binary::{CapturedHash, CapturedHashes, message_bits},
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
+    CapturedHash, CapturedHashes, message_bits,
 };
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::keys::FullViewingKey;
-use crate::{Proof, hardware_wallet::commitment_preimage};
-use hinoki::{
-    CellAddress, CircuitLayout, HinokiKey, HinokiProof, InstanceShape, InstanceValue, KeygenOptions,
-};
+use hinoki::{CellAddress, CircuitLayout, HinokiKey, HinokiProof, KeygenOptions};
 
-use super::super::ironwood_join_split::{
-    BALANCE_ROW, ROOT_REGION, SIGHASH_BYTES,
-    proof::{PROFILE, distinct_nullifiers, instance_refs, preimages, shape_columns},
-    tree::ROOT_LIMBS,
+use super::super::{
+    gadget::NOTES,
+    ironwood_join_split::{
+        BALANCE_ROW, ROOT_REGION,
+        proof::{PROFILE, distinct_nullifiers, instance_refs, preimages, shape},
+        row_log,
+        tree::ROOT_LIMBS,
+    },
 };
 use super::{
-    FIELDS, FIELDS_REGION, INPUT_WORDS, KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor,
-    NOTES, OrchardRecovery, OrchardRecoveryWitness, ROW_LOG, WORDS_REGION,
+    Config, FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, OrchardRecovery, WORDS_REGION,
     binary::{Cells, bindings, compile, witness_input},
 };
 
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/orchard-recovery/native-pallas/v1";
 
-/// The compiled OrchardRecovery statement, shared by provers and verifiers.
+/// The compiled OrchardRecovery relation.
 ///
-/// It proves that up to
-/// [`KEY_SWITCH_ORCHARD_INPUTS`](crate::hardware_wallet::KEY_SWITCH_ORCHARD_INPUTS) notes of
-/// the closed Orchard pool are under the keys that a [`KeyCommitment`] commits to, without
-/// the spending key, and that the public balance is their value.
-///
-/// Experimental: nothing pins its digest, since the specification still has placeholders in
-/// the domains of its hashes, and Hinoki's complete soundness and zero-knowledge analyses
-/// are still open.
-pub struct OrchardRecoveryKey {
+/// Nothing pins its digest, since the specification still has placeholders in the domains
+/// of its hashes.
+pub(super) struct OrchardRecoveryKey {
     pub(super) key: HinokiKey,
     input_bits: usize,
 }
 
-impl fmt::Debug for OrchardRecoveryKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OrchardRecoveryKey").finish_non_exhaustive()
-    }
-}
-
 impl OrchardRecoveryKey {
-    /// Compiles the statement.
-    pub fn new() -> Result<Self, String> {
-        let (cells, hashes, synthesized) = Self::bound_cells(&OrchardRecovery::unknown())?;
-        // The anchor is the only digest, and what each input reveals is a field element.
-        let mut columns = shape_columns(1, NOTES, 0, BALANCE_ROW + 1);
-        columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
+    /// Compile the relation. The circuit needs no witness.
+    pub(super) fn from_circuit(circuit: &OrchardRecovery) -> Result<Self, String> {
+        let (cells, hashes, synthesized) = Self::bound_cells(circuit)?;
         // Compile the field circuit for these bindings while the binary
         // circuit is built.
         let bindings = bindings(&cells, &hashes);
@@ -63,10 +46,11 @@ impl OrchardRecoveryKey {
         let key = KeygenOptions::default().compile_synthesized(
             synthesized,
             TRANSCRIPT_DOMAIN,
-            InstanceShape::new(columns),
+            // The anchor is the only digest, and what each input reveals is a field element.
+            shape(1, NOTES, 0, BALANCE_ROW + 1),
             &bindings,
             || {
-                let binary = compile(&cells, &hashes)?;
+                let binary = compile(&cells, &hashes, usize::MAX)?;
                 input_bits = Some(binary.input_count());
                 Ok(binary)
             },
@@ -76,72 +60,31 @@ impl OrchardRecoveryKey {
         Ok(Self { key, input_bits })
     }
 
-    /// The cells of each input that the binary relation binds, and the
-    /// hashes that the field circuit delegated.
+    /// The [`bound_cells`] of the circuit.
     pub(super) fn bound_cells(
         circuit: &OrchardRecovery,
     ) -> Result<([Cells; NOTES], Vec<CapturedHash>, CircuitLayout), String> {
         let config = OrchardRecovery::configure(&mut ConstraintSystem::default());
-        let capture = config.shared.input_hashes[0]
-            .binary_capture()
-            .ok_or("missing BLAKE2b capture")?;
-        let mut hashes = CapturedHashes::new(capture);
-        // A region has one column of these cells, so they sort by region and then by row.
-        let mut fields = BTreeSet::new();
-        let mut words = BTreeSet::new();
-        let mut roots = BTreeSet::new();
-        let synthesized = CircuitLayout::from_circuit(ROW_LOG, circuit, |region, name, cell| {
-            match name {
-                FIELDS_REGION => _ = fields.insert((region, cell)),
-                WORDS_REGION => _ = words.insert((region, cell)),
-                ROOT_REGION => _ = roots.insert((region, cell)),
-                _ => {}
-            }
-            hashes.visit(region, cell);
-        })
-        .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
-        let fields = by_input::<FIELDS>(fields)?;
-        let words = by_input::<INPUT_WORDS>(words)?;
-        let roots = by_input::<ROOT_LIMBS>(roots)?;
-        let cells = core::array::from_fn(|index| Cells {
-            fields: fields[index],
-            words: words[index],
-            root: roots[index],
-        });
-        Ok((cells, hashes.finish()?, synthesized))
+        bound_cells(circuit, &config, row_log(NOTES, NOTES))
     }
 
-    /// Proves that `witness` spends its notes in a transaction with digest `sighash`, and
-    /// that its viewing key and `extra` open `KeyCommitment::derive(fvk, extra, trapdoor)`.
-    ///
-    /// `extra` is that of the transaction's JoinSplits, which
-    /// [`KeyCommitmentExtra::for_key_switch`] gives from the first one's first nullifier.
-    pub fn prove(
-        &self,
-        witness: &OrchardRecoveryWitness,
-        extra: &KeyCommitmentExtra,
-        trapdoor: &KeyCommitmentTrapdoor,
-        sighash: [u8; SIGHASH_BYTES],
-    ) -> Result<Proof, String> {
-        let fvk = &witness.fvk;
-        let circuit = OrchardRecovery::new(fvk, extra, trapdoor, witness.inputs());
-        let commitment = KeyCommitment::derive(fvk, extra, trapdoor);
-        self.prove_circuit(
-            &circuit,
-            &witness.instance(sighash).columns(&commitment),
-            &self.witness_bits(&circuit)?,
-        )
-        .map(|proof| Proof::new(proof.to_bytes()))
-    }
-
-    /// Prove with the given public columns and witness for the binary relation.
-    pub(super) fn prove_circuit(
+    pub(super) fn prove(
         &self,
         circuit: &OrchardRecovery,
-        columns: &[Vec<Fp>],
+        instance: &Instance,
+    ) -> Result<HinokiProof, String> {
+        self.prove_with_bits(circuit, instance, &self.witness_bits(circuit)?)
+    }
+
+    /// Prove with the given witness for the binary relation.
+    pub(super) fn prove_with_bits(
+        &self,
+        circuit: &OrchardRecovery,
+        instance: &Instance,
         bits: &[bool],
     ) -> Result<HinokiProof, String> {
-        let instances = instance_refs(columns);
+        let instances = instance.to_halo2_instance();
+        let instances = instance_refs(&instances);
         if !self.accepts_instance(&instances) {
             return Err("invalid recovery public inputs".into());
         }
@@ -151,19 +94,13 @@ impl OrchardRecoveryKey {
 
     /// Encode the witness of the binary relation.
     pub(super) fn witness_bits(&self, circuit: &OrchardRecovery) -> Result<Vec<bool>, String> {
-        let keys = preimages::known(circuit.keys)?;
-        let fvk = FullViewingKey::from_bytes(keys.as_flattened().try_into().expect("96 bytes"))
-            .ok_or("the keys are not a viewing key")?;
-        let extra = KeyCommitmentExtra::from_bytes(preimages::known(circuit.extra)?);
-        let trapdoor = KeyCommitmentTrapdoor::from_bytes(preimages::known(circuit.trapdoor)?);
+        let sk = preimages::known(circuit.sk.as_ref())?;
+        let fvk = FullViewingKey::from(sk);
         let mut bits = Vec::with_capacity(self.input_bits);
         for input in &circuit.inputs {
             bits.extend(witness_input(&fvk, input)?);
         }
-        for preimage in [
-            preimages::internal_rivk(&fvk),
-            commitment_preimage(&fvk, &extra, &trapdoor),
-        ] {
+        for preimage in preimages::keys(sk) {
             bits.extend(message_bits(&preimage));
         }
         if bits.len() != self.input_bits {
@@ -172,9 +109,8 @@ impl OrchardRecoveryKey {
         Ok(bits)
     }
 
-    /// Decode a proof and verify it alone, which doesn't authorize the spend. See
-    /// [`KeySwitchValidityKey::verify`](super::super::KeySwitchValidityKey::verify).
-    pub(in super::super) fn decode_and_verify(&self, instances: &[Vec<Fp>], proof: &[u8]) -> bool {
+    /// Decode a proof and verify it.
+    pub(super) fn decode_and_verify(&self, instances: &[Vec<Fp>], proof: &[u8]) -> bool {
         let instances = instance_refs(instances);
         self.accepts_instance(&instances)
             && HinokiProof::from_bytes(&self.key, proof)
@@ -182,18 +118,54 @@ impl OrchardRecoveryKey {
     }
 
     /// Check the shape and the bounds of the public inputs, and that the nullifiers differ,
-    /// since the circuit permits the same note in two slots.
+    /// since the circuit permits the same note in both slots.
     fn accepts_instance(&self, instances: &[&[Fp]]) -> bool {
         distinct_nullifiers::<NOTES>(instances) && self.key.accepts_instance(instances)
     }
 }
 
+/// The cells of each of a circuit's `N` inputs that the binary relation binds, and the
+/// hashes that the field circuit delegated.
+pub(crate) fn bound_cells<C: Circuit<Fp>, const N: usize, const M: usize>(
+    circuit: &C,
+    config: &Config<M>,
+    row_log: u32,
+) -> Result<([Cells; N], Vec<CapturedHash>, CircuitLayout), String> {
+    let capture = config.shared.input_hashes[0]
+        .binary_capture()
+        .ok_or("missing BLAKE2b capture")?;
+    let mut hashes = CapturedHashes::new(capture);
+    // A region has one column of these cells, so they sort by region and then by row.
+    let mut fields = BTreeSet::new();
+    let mut words = BTreeSet::new();
+    let mut roots = BTreeSet::new();
+    let synthesized = CircuitLayout::from_circuit(row_log, circuit, |region, name, cell| {
+        match name {
+            FIELDS_REGION => _ = fields.insert((region, cell)),
+            WORDS_REGION => _ = words.insert((region, cell)),
+            ROOT_REGION => _ = roots.insert((region, cell)),
+            _ => {}
+        }
+        hashes.visit(region, cell);
+    })
+    .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
+    let fields = by_input::<FIELDS, N>(fields)?;
+    let words = by_input::<INPUT_WORDS, N>(words)?;
+    let roots = by_input::<ROOT_LIMBS, N>(roots)?;
+    let cells = core::array::from_fn(|index| Cells {
+        fields: fields[index],
+        words: words[index],
+        root: roots[index],
+    });
+    Ok((cells, hashes.finish()?, synthesized))
+}
+
 /// Split cells, in synthesis order, between the inputs.
-fn by_input<const N: usize>(
+fn by_input<const CELLS: usize, const N: usize>(
     cells: BTreeSet<(usize, CellAddress)>,
-) -> Result<[[CellAddress; N]; NOTES], String> {
+) -> Result<[[CellAddress; CELLS]; N], String> {
     let cells: Vec<_> = cells.into_iter().map(|(_, cell)| cell).collect();
-    let (cells, []) = cells.as_chunks::<N>() else {
+    let (cells, []) = cells.as_chunks::<CELLS>() else {
         return Err("an input has too few cells for the binary relation".into());
     };
     cells

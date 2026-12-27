@@ -67,7 +67,13 @@ audit-as-crates-io = false
 [policy.zakura-keys]
 audit-as-crates-io = false
 
+[policy.zakura-note-encryption]
+audit-as-crates-io = false
+
 [policy.zakura-orchard]
+audit-as-crates-io = false
+
+[policy.zakura-orchard-legacy]
 audit-as-crates-io = false
 
 [policy.zakura-pairing]
@@ -1043,7 +1049,7 @@ version = "0.3.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.ruzstd]]
-version = "0.8.3"
+version = "0.9.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.same-file]]
