@@ -40,6 +40,11 @@ separate Sail correspondence proofs.
   through the legacy SSE wrapper. The [fixtures](../../Hinoki/PclTests.lean)
   check preservation of the upper vector lanes and the alignment requirement.
   These extensions have no independent Sail correspondence proof.
+* [Caller additions](EXTENSIONS.md#earlier-instructions-in-reduce) in
+  `Isa/X86/Decode.lean` extend the product row to VEX.256 and recognize
+  two exact scalar encodings and one 12-byte NOP. The existing scalar
+  and vector operations supply the semantics. See the
+  [caller fixtures](../../Hinoki/ReduceTests.lean) for the checked forms.
 
 ## Reproduce or update
 

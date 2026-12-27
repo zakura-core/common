@@ -39,17 +39,19 @@ class KernelBinding(NamedTuple):
     basis: bytes
     caller: bytes
     caller_offset: int
+    prefix: bytes
 
 
 def prove_match(leaf, manifest, kernel):
     # Only integer literals from the executable cross into generated Lean code.
     require(manifest["theorem"] == "Hinoki.mulByX_correct", "unexpected proof name")
-    source = "import Audit\nset_option maxRecDepth 4096\nset_option maxHeartbeats 2000000\n"
+    source = "import Audit\nset_option maxRecDepth 12000\nset_option maxHeartbeats 2000000\n"
     images = [("Hinoki", leaf)]
     if kernel:
         require(manifest["agreement"] == "Hinoki.Backends.agree", "unexpected agreement theorem")
         ns, _ = BACKENDS[kernel.backend]
-        images.extend([(f"{ns}.Kernel", kernel.code), (f"{ns}.Caller", kernel.caller)])
+        images.extend([(f"{ns}.Kernel", kernel.code), (f"{ns}.Caller", kernel.caller),
+                       (f"{ns}.ReducePrefix", kernel.prefix)])
     for image, code in images:
         literals = ", ".join(map(str, code))
         source += f"example : {image}.image.bytes = [{literals}] := by decide +kernel\n"
@@ -61,6 +63,10 @@ def prove_match(leaf, manifest, kernel):
         rows = [list(kernel.basis[i:i+16]) for i in range(0, len(kernel.basis), 16)]
         source += f"""
 example : Hinoki.Basis.image = {rows} := by decide +kernel
+example (base : Isa.W) :
+    {ns}.ReducePrefix.entry base = base + {kernel.caller_offset - len(kernel.prefix)} := rfl
+#check {ns}.ReducePrefix.layout
+#check {ns}.ReducePrefix.adjacent
 example (base : Isa.W) : {ns}.Caller.site base = base + {kernel.caller_offset} := rfl
 example : Machine.Indirect.displacement ({ns}.Kernel.image.bytes.drop {kernel.call_offset}) =
     some ((BitVec.ofNat 32 {kernel.disp32}).signExtend 64) := by decide +kernel
@@ -242,6 +248,11 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
     require(caller["theorem"] == f"{ns}.ReduceCall.correct" and size == 21
             and 0 <= start and start + size == site + 5 and source + start > va,
             "invalid caller proof range")
+    prefix = instructions[:start]
+    require(source > va and caller["prefix"]["theorem"] == f"{ns}.ReducePrefix.layout",
+            "unexpected reduce prefix")
+    require(not elf.overlapping(source, start), "relocation overlaps reduce prefix")
+    require(hashlib.sha256(prefix).hexdigest() == caller["prefix"]["sha256"], "reduce prefix differs")
     setup = instructions[start:start + size]
     require(not elf.overlapping(source + start, size), "relocation overlaps caller")
     require(hashlib.sha256(setup).hexdigest() == caller["setup_sha256"], "caller setup differs")
@@ -259,11 +270,12 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
             (pos + 2047, "BASIS dual differs"),
             (pos + 2048, "BASIS mask differs"),
             (elf.data.index(record) + 16, "memcpy GOT binding differs"),
+            (base + start - 1, "reduce prefix differs"),
             (base + start + 4, "caller setup differs"),
             (base + site + 1, "reduce call target differs"),
         ])
     return KernelBinding(backend, code, call, int.from_bytes(code[call + 2:call + 6], "little"), got - va,
-                         ptr - va, table, setup, source + start - va)
+                         ptr - va, table, setup, source + start - va, prefix)
 
 
 def check(path, manifest, require_kernel=False, fixtures=None, backend=None):
@@ -382,6 +394,8 @@ def main():
             print(f"Matched {len(kernel.basis)} immutable bytes to Hinoki.Basis.image "
                   f"at kernel - {-kernel.basis_offset:#x}.")
             print(f"{ns}.LinkedBasis.correct covers arbitrary weights and slices with TZCNT or BSF.")
+            print(f"Matched {len(kernel.prefix)} earlier bytes in reduce for "
+                  f"{ns}.ReducePrefix.layout (decoding only).")
             print(f"Matched {len(kernel.caller)} bytes in reduce to {ns}.Caller.image.bytes "
                   f"at kernel + {kernel.caller_offset:#x} for {ns}.ReduceCall.correct.")
             print("Assumes a valid entry, stable mappings, loader resolution and Hinoki.Libc.Post.")

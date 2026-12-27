@@ -115,11 +115,10 @@ def image : Image := ⟨false, code, [
   371], []⟩
 
 /-- Check lengths against the next boundary. CALL uses the two-access
-interpreter. The alignment padding is skipped by JMP. -/
+interpreter. Decode even the padding skipped by JMP. -/
 def checkLayout (offsets : List Nat) : Bool :=
   (offsets.zip (offsets.tail ++ [code.length])).all fun (a,b) =>
     if a == 0x1e then b == 0x24 && Machine.Indirect.displacement (code.drop a) == some 0x20e5e4
-    else if a == 0x64 then b == 0x70 && (code.drop 0x62).take 2 == [0xeb, 0x3a]
     else match Machine.decode image a with
       | some (_, n) => a + n == b
       | none => false

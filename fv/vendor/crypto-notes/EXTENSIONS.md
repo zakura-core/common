@@ -1,6 +1,6 @@
 # Local x86-64 decoder and interpreter changes
 
-## VEX.128 and bit scan decoder rows
+## VEX and bit scan decoder rows
 
 [Decode.lean](Isa/X86/Decode.lean) appends three register forms to the upstream
 tables. Earlier matches keep priority. The new rows reuse the existing
@@ -10,13 +10,14 @@ The instruction links below give the operand tables.
 
 | Form | Encoding | Model interpretation |
 | --- | --- | --- |
-| [VPCLMULQDQ](https://www.felixcloutier.com/x86/pclmulqdq) | VEX.128.66.0F3A.WIG 44 /r ib | ModRM.reg selects the destination. Immediate bits 0 and 4 select the limbs of VEX.vvvv and ModRM.r/m, respectively. Multiply those limbs without carries. |
+| [VPCLMULQDQ](https://www.felixcloutier.com/x86/pclmulqdq) | VEX.128 or VEX.256, 66.0F3A.WIG 44 /r ib | ModRM.reg selects the destination. Immediate bits 0 and 4 select the limbs of VEX.vvvv and ModRM.r/m, respectively. Multiply those limbs without carries. |
 | [VPSLLDQ](https://www.felixcloutier.com/x86/pslldq) | VEX.128.66.0F.WIG 73 /7 ib | VEX.vvvv selects the destination. Shift ModRM.r/m left by the immediate in bytes, filling with zero. Counts of 16 or more produce zero. |
 | [TZCNT](https://www.felixcloutier.com/x86/tzcnt) | F3 REX.W 0F BC /r | Count trailing zeros in ModRM.r/m into ModRM.reg. Zero input gives 64 and sets CF. Zero result sets ZF. SF and OF are unspecified. |
 
 All three require ModRM.mod = 3. The VEX forms ignore W and clear destination
-bits above 127. They require AVX with OS vector state enabled, and the VEX.128
-product also requires PCLMULQDQ. The release target or its dispatch must
+bits above the vector width. They require AVX with OS vector state enabled.
+The VEX.128 product requires PCLMULQDQ. VEX.256 requires VPCLMULQDQ
+and computes one independent product in each 128-bit half. The release target or its dispatch must
 establish the vector feature requirements. The decoder row alone gives
 the BMI1 interpretation of the scan. The execution proof also accounts
 for the alternative interpretation described below.
@@ -26,6 +27,24 @@ one shift and two counts from the AVX2 benchmark's `accumulate_shifted`.
 It compares decoded operands, lengths and complete micro-operations, runs
 boundary inputs and checks rejection of truncated or unsupported forms.
 Run `lake build +Hinoki.DecoderTests` from `fv/`.
+
+## Earlier instructions in reduce
+
+[ReduceTests](../../Hinoki/ReduceTests.lean) checks all eight distinct
+VEX.256 product encodings in the AVX2 prefix and executes a case with
+different values in the upper and lower halves. The decoder also accepts
+the exact 12-byte padding sequence `66 66 66 2e 0f 1f 84 00 00 00 00 00`
+in the AVX2 prefix and kernel. It advances the PC without a data access.
+
+Two additional byte sequences use existing scalar semantics.
+
+| Exact bytes | Instruction | Effect used by the proof |
+| --- | --- | --- |
+| `4d 0f a5 cb` | [SHLD](https://www.felixcloutier.com/x86/shld) R11, R9, CL | Use the low six bits of CL to shift R11 left, filling from R9. Zero leaves the destination unchanged. The model permits arbitrary flag values, even at count zero. |
+| `f6 c1 40` | [TEST](https://www.felixcloutier.com/x86/test) CL, 0x40 | Set ZF when bit six is clear. This determines which 64-bit limb contains the target bit. |
+
+The tests check the modeled flag writes, counts 0, 63, 64 and 127, and
+truncated instructions. The local rows have no independent Sail proof.
 
 ## Legacy SSE and alignment padding
 

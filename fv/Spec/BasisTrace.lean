@@ -75,7 +75,7 @@ private theorem times_sq (a b : Limb) :
   simp [BitVec.xor_assoc]
   rw [← BitVec.xor_assoc, ← BitVec.xor_assoc]; simp
 
-private theorem expand_sq (a : Element) :
+theorem expand_sq (a : Element) :
     let l := a.extractLsb' 0 64
     let h := a.extractLsb' 64 64
     expand a a = ⟨(times l l).1, (times l l).2, (times h h).1, (times h h).2⟩ := by

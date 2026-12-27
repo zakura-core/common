@@ -47,7 +47,7 @@ theorem counts :
     count [0xf3, 0x4d, 0x0f, 0xbc, 0xef] 13 15 := by
   decide +kernel
 
-private def runOne (bs : Bytes) (reg : Loc → W) (out : List Loc) : Option (List W) := do
+def runOne (bs : Bytes) (reg : Loc → W) (out : List Loc) : Option (List W) := do
   let (μ, n) ← Machine.decode ⟨false, bs, [], []⟩ 0
   let (s, _) ← μ.step (fun _ => 0) (.ofNat 64 n) (fun _ => 0) ⟨reg, fun _ => 0, 0⟩
   return out.map s.reg
@@ -76,14 +76,14 @@ theorem boundaries :
   decide +kernel
 
 /-- Truncated instructions, wrong mandatory prefix, and legal encodings outside
-the supported subset (memory, 256-bit vectors and 32-bit counts). -/
+the supported subset (memory, 256-bit byte shifts and 32-bit counts). -/
 theorem rejects :
     X86.decode [0xc4, 0xe3, 0x61, 0x44, 0xe1] = none ∧
     X86.decode [0xc5, 0xe1, 0x73, 0xfb] = none ∧
     X86.decode [0xf3, 0x4d, 0x0f, 0xbc] = none ∧
     X86.decode [0xc4, 0xe3, 0x60, 0x44, 0xe1, 0x00] = none ∧
     X86.decode [0xc4, 0xe3, 0x61, 0x44, 0x21, 0x00] = none ∧
-    X86.decode [0xc4, 0xe3, 0x65, 0x44, 0xe1, 0x00] = none ∧
+    X86.decode [0xc4, 0xe3, 0x65, 0x44, 0x21, 0x00] = none ∧
     X86.decode [0xc5, 0xe5, 0x73, 0xfb, 0x08] = none ∧
     X86.decode [0xc5, 0xe1, 0x73, 0x3b, 0x08] = none ∧
     X86.decode [0xf3, 0x4d, 0x0f, 0xbc, 0x23] = none ∧

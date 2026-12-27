@@ -40,7 +40,7 @@
       "kernel_guard": {
         "backend": "avx2",
         "scope": "All weights and slices under LinkedBasis.Valid, with or without BMI1. Uses the certified read-only dual table. Caller obligations, stable mappings, loader resolution and libc behavior remain external.",
-        "layout": "90/91 instruction boundaries have modeled semantics. The jump at +0x62 skips the 12 padding bytes at +0x64.",
+        "layout": "All 91 boundaries checked. The jump at +0x62 skips the 12 padding bytes at +0x64.",
         "sha256": "044e7eac2c6d31e71c8ec5574d5b70e58f433d3b34e9affd58c96f34c8ebac13",
         "theorem": "Hinoki.LinkedBasis.correct",
         "specification": "Spec.TracePacking.accumulate",
@@ -84,6 +84,11 @@
           "size": 5097,
           "call_offset": 1027,
           "setup_offset": 1011,
+          "prefix": {
+            "sha256": "7fa15d4da2b3e8173cbe2e182d4566d8839f0e43dab7c4ffc4abf68269b8e1d4",
+            "theorem": "Hinoki.ReducePrefix.layout",
+            "scope": "Decode only. Check 222 instruction boundaries from reduce entry to setup, without asserting execution."
+          },
           "setup_length": 21,
           "setup_sha256": "bdccf621ac0d4df09f88f0a3089021830592cec5d67b6a7504a1b662da011283",
           "theorem": "Hinoki.ReduceCall.correct",
@@ -144,6 +149,11 @@
           "size": 4866,
           "call_offset": 868,
           "setup_offset": 852,
+          "prefix": {
+            "sha256": "d97a4f5c034fe21c033de28db956af59adc410c7dce22ab4c5fe201ab16bee3e",
+            "theorem": "Hinoki.Pcl.ReducePrefix.layout",
+            "scope": "Decode only. Check 186 instruction boundaries from reduce entry to setup, without asserting execution."
+          },
           "setup_length": 21,
           "setup_sha256": "96dbd0c59a4e1defb8ee4bc72e1a4b0c2e8878f46932999a33c2f183fbd8add3",
           "theorem": "Hinoki.Pcl.ReduceCall.correct",

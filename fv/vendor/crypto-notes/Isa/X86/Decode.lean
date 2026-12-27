@@ -26,7 +26,7 @@ def tzcnt64 : HRow where
   ins bs h := sI .tzcnt [.r (reg4 h.r (regF bs (h.k + 1))) 64, (h.rm bs (h.k + 1)).op 64]
 
 def hinokiVex : List VRow := [
-  { map := 3, pp := 1, op := 0x44, l := some false, reg := some true, imm := 1,
+  { map := 3, pp := 1, op := 0x44, reg := some true, imm := 1,
     ins bs h := vI .vpclmulqdq (vexOps bs h ++ [.imm ((bs.getD (h.k + 1) 0#8).setWidth 64)]) },
   { map := 1, pp := 1, op := 0x73, l := some false, reg := some true, digit := some 7, imm := 1,
     ins bs h := vI .vpslldq (vexShOps bs h) }]
@@ -49,12 +49,21 @@ def hinokiLegacy : List HRow := [
     ins bs h := vI .pslldq [.v (h.rm bs (h.k + 1)).n 128,
       .imm ((bs.getD (h.k + 2) 0#8).setWidth 64)] }]
 
-def legacyRows : List HRow := legacyMoves ++ legacyAlu ++ legacyBits ++ legacyCompiled ++ legacyRare ++ legacyMixed ++ [tzcnt64] ++ hinokiLegacy
+/-- The two exact scalar forms used to select a bit of the target in
+trace_packing::reduce. Keep other widths and high byte registers out. -/
+def hinokiSelect : List HRow := [
+  { is bs _ := [0x4d, 0x0f, 0xa5, 0xcb].isPrefixOf bs,
+    len _ _ := 4, ins _ _ := sI .shld [.r 11 64, .r 9 64, .r 1 8] },
+  { is bs _ := [0xf6, 0xc1, 0x40].isPrefixOf bs,
+    len _ _ := 3, ins _ _ := sI .test [.r 1 8, .imm 0x40] }]
+
+def legacyRows : List HRow := legacyMoves ++ legacyAlu ++ legacyBits ++ legacyCompiled ++ legacyRare ++ legacyMixed ++ [tzcnt64] ++ hinokiLegacy ++ hinokiSelect
 def vexRows : List VRow := vexBits ++ vexMoves ++ vexArith ++ vexVMoves ++ vexPerm ++ vexLanes ++ vexProducts ++ vexBlocks ++ vexShuffles ++ vexMasks ++ vexMixed ++ vexDoubles ++ hinokiVex
 def evexRows : List ERow := evexArith ++ evexBits ++ evexVMoves ++ evexPerm ++ evexLanes ++ evexProducts ++ evexBlocks ++ evexShuffles ++ evexMasks ++ evexMixed
 
 /-- Long no-ops with a segment prefix, as assemblers pad -/
 def longNops : List Bytes := [[0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0], [0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0],
+  [0x66, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0],
   [0x66, 0x66, 0x66, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0]]
 
 /-- The first row that fits -/

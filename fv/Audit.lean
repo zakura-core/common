@@ -8,6 +8,10 @@ import Hinoki.Nonzero
 import Hinoki.ScanTests
 import Hinoki.Backends
 import Hinoki.PclTests
+import Hinoki.ReduceTests
+import Hinoki.TargetBit
+import Hinoki.ReducePrefix
+import Hinoki.Pcl.ReducePrefix
 import Spec.ProductByX
 import Hinoki.DecoderTests
 
@@ -104,6 +108,12 @@ run_cmd do
       ``Machine.Smoke.accepted, ``Spec.F128.mulByX_reduce, ``Hinoki.possible, ``Hinoki.mulByX_correct,
       ``Hinoki.update_weight, ``Hinoki.DecoderTests.products, ``Hinoki.DecoderTests.shift,
       ``Hinoki.DecoderTests.counts, ``Hinoki.DecoderTests.boundaries, ``Hinoki.DecoderTests.rejects,
+      ``Hinoki.ReducePrefix.layout, ``Hinoki.ReducePrefix.adjacent,
+      ``Hinoki.Pcl.ReducePrefix.layout, ``Hinoki.Pcl.ReducePrefix.adjacent,
+      ``Spec.TracePacking.rho_trace, ``Hinoki.TargetBit.mask,
+      ``Hinoki.TargetBit.correct, ``Hinoki.TargetBit.initial_value,
+      ``Hinoki.ReduceTests.products, ``Hinoki.ReduceTests.selection,
+      ``Hinoki.ReduceTests.boundaries, ``Hinoki.ReduceTests.rejects,
       ``Hinoki.PclTests.moves, ``Hinoki.PclTests.products, ``Hinoki.PclTests.shift,
       ``Hinoki.PclTests.padding, ``Hinoki.PclTests.boundaries, ``Hinoki.PclTests.rejects,
       ``Hinoki.Pcl.Kernel.layout, ``Hinoki.Pcl.Kernel.update_bytes, ``Hinoki.Pcl.Kernel.accumulate_bytes,
