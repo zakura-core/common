@@ -62,3 +62,7 @@ parallel-projection = ["multicore"]
 # Temporary binary products checked in an experimental masked layer. Using one
 # changes a circuit's key and proof format, so the circuit's crate has to opt in.
 unstable-temporary-products = []
+
+[[bin]]
+name = "hinoki-self-check"
+required-features = ["experimental-field"]
