@@ -4093,7 +4093,7 @@ dependencies = [
  "zakura-zcash-script",
  "zcash_spec",
  "zip32",
- "zpq-blake2-160 0.4.0",
+ "zpq-blake2-160",
 ]
 
 [[package]]
@@ -4210,9 +4210,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "zpq-blake2-144"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/valargroup/bonsai?rev=aa33c2cf49eb3f590b02f8e47d765869da88e996#aa33c2cf49eb3f590b02f8e47d765869da88e996"
+source = "git+https://github.com/valargroup/bonsai?rev=1e1dcf7af0c890dfe251e3a9308aa39d69e89a67#1e1dcf7af0c890dfe251e3a9308aa39d69e89a67"
 dependencies = [
- "zpq-blake2-160 0.5.0-alpha.2",
+ "zpq-blake2-core",
 ]
 
 [[package]]
@@ -4226,9 +4226,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "zpq-blake2-160"
-version = "0.5.0-alpha.2"
-source = "git+https://github.com/valargroup/bonsai?rev=aa33c2cf49eb3f590b02f8e47d765869da88e996#aa33c2cf49eb3f590b02f8e47d765869da88e996"
+name = "zpq-blake2-core"
+version = "0.1.0-alpha.1"
+source = "git+https://github.com/valargroup/bonsai?rev=1e1dcf7af0c890dfe251e3a9308aa39d69e89a67#1e1dcf7af0c890dfe251e3a9308aa39d69e89a67"
 dependencies = [
  "blake2 0.11.0",
  "zeroize",

@@ -59,7 +59,7 @@ sensei = { workspace = true, optional = true, features = ["aarch64-asm"] }
 
 [dev-dependencies]
 # Pin the proposed standalone Bonsai Lite API until the crate is released.
-zpq-blake2-144 = { git = "https://github.com/valargroup/bonsai", rev = "aa33c2cf49eb3f590b02f8e47d765869da88e996", default-features = false, features = ["sign"] }
+zpq-blake2-144 = { git = "https://github.com/valargroup/bonsai", rev = "1e1dcf7af0c890dfe251e3a9308aa39d69e89a67", default-features = false, features = ["sign"] }
 chacha20poly1305.workspace = true
 criterion = "0.5"
 hex = "0.4"
