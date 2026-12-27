@@ -84,21 +84,21 @@ fn configured(circuit: BinaryCircuitBuilder) -> BinaryCircuitBuilder {
         .with_word_additions(0, 0)
 }
 
-/// The functions of the blocks that [`paths`] and [`signature`] build once
-/// and copy. A list of blocks names each by its place here.
+/// The functions of the blocks that the binary circuit builds once and
+/// copies. A list of blocks names each by its place here.
 #[cfg(feature = "multicore")]
 fn block_bodies() -> [BlockBody; 2] {
     crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::compression_bodies()
 }
 
-/// Announce the blocks of `list` to `blocks`, for [`paths`] and
-/// [`signature`] to copy from builders that were given `blocks`. Each block
-/// that is returned is built on a thread of the caller's, and only there:
-/// its builder needs no worker of the pool.
+/// Announce the blocks of `list` to `blocks`, for [`paths`], [`signature`]
+/// and [`compile_after`] to copy from builders that were given `blocks`.
+/// Each block that is returned is built on a thread of the caller's, and
+/// only there: its builder needs no worker of the pool.
 ///
-/// `list` is what [`block_list`] made. A block of it that those two never
-/// come to is built for nothing, and one that is not in it is built where
-/// they come to it. The circuit is the same either way.
+/// `list` is what [`block_list`] made. A block of it that the circuit never
+/// comes to is built for nothing, and one that is not in it is built where
+/// the circuit comes to it. The circuit is the same either way.
 #[cfg(feature = "multicore")]
 pub(crate) fn announce(blocks: &PrebuiltBlocks, mut list: &[u8]) -> Vec<PrebuiltBlock> {
     let bodies = block_bodies();
@@ -127,6 +127,7 @@ pub(crate) fn block_list(blocks: &PrebuiltBlocks) -> Vec<u8> {
     let bodies = block_bodies();
     let mut list = Vec::new();
     for (body, form) in blocks.built() {
+        let form = &form[..];
         let place = (bodies.iter())
             .position(|&known| core::ptr::fn_addr_eq(known, body))
             .expect("add the function of this block to `block_bodies`");
@@ -135,6 +136,21 @@ pub(crate) fn block_list(blocks: &PrebuiltBlocks) -> Vec<u8> {
         list.extend(form);
     }
     list
+}
+
+/// The blocks of a list, in an order that does not depend on which thread
+/// built its block first.
+#[cfg(all(test, feature = "multicore"))]
+pub(crate) fn listed(mut list: &[u8]) -> Vec<&[u8]> {
+    let mut blocks = Vec::new();
+    while let Some(length) = list.get(1..5) {
+        let length = u32::from_le_bytes(length.try_into().expect("four bytes"));
+        let (block, rest) = list.split_at(5 + length as usize);
+        blocks.push(block);
+        list = rest;
+    }
+    blocks.sort();
+    blocks
 }
 
 /// The signature check of a payment, the last part of its binary circuit,

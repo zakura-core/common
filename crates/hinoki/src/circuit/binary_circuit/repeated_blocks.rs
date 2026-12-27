@@ -129,7 +129,7 @@ impl PrebuiltBlocks {
     }
 
     /// The function and the form of each block that a builder given these
-    /// built without word additions, in the order they were built. A form
+    /// built and can copy, in the order they were built. A form
     /// is what [`Self::announce`] takes. It is the same on every platform.
     pub fn built(&self) -> Built {
         (self.0.built.as_ref()).map_or_else(Vec::new, |built| locked(built).clone())
@@ -218,12 +218,15 @@ impl PrebuiltBlock {
         let &[outputs, fold, parameters, ref rest @ ..] = form else {
             return None;
         };
-        // A block that was built with word additions left depends on how
-        // many there were.
         let new = g.circuit.bits == 0 && !g.bounded && g.word_addition_budgets == [0; 2];
-        if budgets != 0 || !new || fold != usize::from(g.fold_constants) {
+        if budgets > 3 || !new || fold != usize::from(g.fold_constants) {
             return None;
         }
+        // The key says of each kind of word addition whether the block
+        // could take any. Here it can take as many as it asks for. A copy
+        // is made only where the circuit has as many left as this spends,
+        // and there the block that is built is given them all too.
+        g.word_addition_budgets = [budgets & 1, budgets >> 1].map(|some| some * (usize::MAX / 2));
         let (parameters, mut rest) = rest.split_at_checked(parameters)?;
         // The distinct wires, in the order of their first use, and each
         // input bit as its constant and the indices of its wires.
@@ -588,9 +591,7 @@ impl BinaryCircuitBuilder {
             let template = Arc::new(template);
             self.local_blocks
                 .insert(Arc::as_ptr(&template) as usize, block);
-            if budgets == [0; 2]
-                && let Some(built) =
-                    (self.prebuilt.as_ref()).and_then(|blocks| blocks.0.built.as_ref())
+            if let Some(built) = (self.prebuilt.as_ref()).and_then(|blocks| blocks.0.built.as_ref())
             {
                 let mut form = Vec::with_capacity(key.len());
                 for &number in &key[1..] {
