@@ -227,7 +227,7 @@ impl<const N: usize> BonsaiJoinSplitVerifier<N> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, sync::OnceLock};
 
     use rand::{SeedableRng, rngs::StdRng};
 
@@ -300,16 +300,37 @@ mod tests {
         check::<5>("ironwood_payment_5", 1 << 17);
     }
 
-    /// Proves a payment of `N` notes and checks that changing any public input fails.
-    fn binds_every_public_input<const N: usize>() {
-        let (mut wallet, authorization) = Wallet::with_bonsai_key();
-        let witness: JoinSplitWitness<N> = wallet.witness();
-        let key = BonsaiJoinSplitKey::<N>::new().unwrap();
-        let proof = key.prove(&authorization, &witness, SIGHASH).unwrap();
+    fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {
+        static KEY: OnceLock<BonsaiJoinSplitKey<2>> = OnceLock::new();
+        KEY.get_or_init(|| BonsaiJoinSplitKey::new().unwrap())
+    }
+
+    // Conversion consumes the proving key. Share a separate verifier so that
+    // tests can still exercise both verification paths.
+    fn two_note_verifier() -> &'static BonsaiJoinSplitVerifier<2> {
+        static VERIFIER: OnceLock<BonsaiJoinSplitVerifier<2>> = OnceLock::new();
+        VERIFIER.get_or_init(|| BonsaiJoinSplitKey::new().unwrap().into_verifier())
+    }
+
+    fn prove_payment<const N: usize>(
+        key: &BonsaiJoinSplitKey<N>,
+        authorization: &BonsaiAuthorization,
+        witness: &JoinSplitWitness<N>,
+    ) -> Proof {
+        let proof = key.prove(authorization, witness, SIGHASH).unwrap();
+        assert!(key.verify(&witness.instance(SIGHASH), &proof));
+        proof
+    }
+
+    /// Checks that the verifier rejects changes to a payment's public inputs.
+    fn binds_every_public_input<const N: usize>(
+        wallet: &mut Wallet,
+        witness: &JoinSplitWitness<N>,
+        proof: &Proof,
+        verifier: &BonsaiJoinSplitVerifier<N>,
+    ) {
         let instance = witness.instance(SIGHASH);
-        assert!(key.verify(&instance, &proof));
-        let verifier = key.into_verifier();
-        assert!(verifier.verify(&instance, &proof));
+        assert!(verifier.verify(&instance, proof));
 
         let other: JoinSplitWitness<N> = wallet.witness();
         let other = other.instance(SIGHASH);
@@ -328,7 +349,7 @@ mod tests {
             change(&|changed| changed.commitments[index] = other.commitments[index]);
         }
         for (index, changed) in changes.iter().enumerate() {
-            assert!(!verifier.verify(changed, &proof), "change {index}");
+            assert!(!verifier.verify(changed, proof), "change {index}");
         }
         let mut bytes = proof.as_ref().to_vec();
         bytes.pop();
@@ -337,12 +358,19 @@ mod tests {
 
     #[test]
     fn a_payment_of_two_notes_binds_every_public_input() {
-        binds_every_public_input::<2>();
+        let (mut wallet, authorization) = Wallet::with_bonsai_key();
+        let witness = wallet.witness();
+        let proof = prove_payment(two_note_key(), &authorization, &witness);
+        binds_every_public_input(&mut wallet, &witness, &proof, two_note_verifier());
     }
 
     #[test]
     fn a_payment_of_five_notes_binds_every_public_input() {
-        binds_every_public_input::<5>();
+        let (mut wallet, authorization) = Wallet::with_bonsai_key();
+        let witness = wallet.witness();
+        let key = BonsaiJoinSplitKey::<5>::new().unwrap();
+        let proof = prove_payment(&key, &authorization, &witness);
+        binds_every_public_input(&mut wallet, &witness, &proof, &key.into_verifier());
     }
 
     /// The parts of an honest payment of 2 notes, for tests that change one of them.
@@ -399,7 +427,7 @@ mod tests {
         let (mut wallet, authorization) = Wallet::with_bonsai_key();
         let inputs = core::array::from_fn(|_| wallet.input(0));
         let witness = wallet.spend(inputs, 1).unwrap();
-        let key = BonsaiJoinSplitKey::<2>::new().unwrap();
+        let key = two_note_key();
         assert!(key.prove(&authorization, &witness, SIGHASH).is_err());
 
         let honest = Honest::spending(witness, authorization);
@@ -415,20 +443,20 @@ mod tests {
         let raw = Proof::new(raw.to_bytes());
         let instance = honest.witness.instance(SIGHASH);
         assert!(!key.verify(&instance, &raw));
-        assert!(!key.into_verifier().verify(&instance, &raw));
+        assert!(!two_note_verifier().verify(&instance, &raw));
     }
 
     #[test]
     fn takes_only_a_signature_by_the_key_of_the_addresses() {
         let honest = Honest::new();
-        let key = BonsaiJoinSplitKey::<2>::new().unwrap();
+        let key = two_note_key();
         let witness = |authorization: &_, sighash| signature::witness(authorization, &sighash);
-        let proved = honest.proves(&key, &witness(&honest.authorization, SIGHASH));
+        let proved = honest.proves(key, &witness(&honest.authorization, SIGHASH));
         assert_eq!(proved, Ok(true));
         // Each payment below has a witness that the field circuit takes, so only the binary
         // claim may refuse it: the binding of `qk`, of `SigHash` or of the signature's result.
         let refusal =
-            |payment: &Honest, signature: &[bool]| payment.proves(&key, signature).unwrap_err();
+            |payment: &Honest, signature: &[bool]| payment.proves(key, signature).unwrap_err();
 
         // Someone who knows the viewing key signs with a key of their own.
         let thief = bonsai_authorization(&SpendingKey::from_bytes([7; 32]).unwrap());
@@ -483,9 +511,9 @@ mod tests {
         const KEY_NIBBLES: usize = 4 * WORD_NIBBLES;
 
         let honest = Honest::new();
-        let key = BonsaiJoinSplitKey::<2>::new().unwrap();
+        let key = two_note_key();
         let signature = signature::witness(&honest.authorization, &SIGHASH);
-        assert_eq!(honest.proves(&key, &signature), Ok(true));
+        assert_eq!(honest.proves(key, &signature), Ok(true));
 
         let (_, sites) = rigidity::sites(|| honest.mock());
         for (site, nth) in [
@@ -514,7 +542,7 @@ mod tests {
                 .map(|(index, _)| index)
                 .expect("the site is assigned");
             let (proved, lie) =
-                rigidity::lie(assignment, || honest.proves(&key, &signature) == Ok(true));
+                rigidity::lie(assignment, || honest.proves(key, &signature) == Ok(true));
             assert!(lie.is_some(), "{site} {nth} was not replaced");
             assert!(!proved, "{site} {nth}");
         }
