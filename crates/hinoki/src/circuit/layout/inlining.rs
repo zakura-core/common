@@ -283,14 +283,18 @@ impl Layout {
                 .collect::<Vec<_>>()
         };
         type Decision = Option<(Outcome, bool)>;
+        // With one worker a decision made ahead saves nothing, and those
+        // for candidates that the loop never reaches are made for nothing.
         #[cfg(feature = "multicore")]
-        let ahead: Vec<Vec<(Cell, Fp, bool, Decision)>> = {
+        let one_worker = crate::multicore::current_num_threads() == 1;
+        #[cfg(feature = "multicore")]
+        let mut ahead: Vec<Vec<(Cell, Fp, bool, Decision)>> = {
             use crate::multicore::prelude::*;
             let (gates, users) = (&self.gates, &users);
             (0..gates.len())
                 .into_par_iter()
                 .map(|row| {
-                    if !reads[row] {
+                    if !reads[row] || one_worker {
                         return Vec::new();
                     }
                     (candidates_of(&gates[row].1).into_iter())
@@ -316,12 +320,12 @@ impl Layout {
                 continue;
             }
             #[cfg(feature = "multicore")]
-            let mut candidates = if changed[row] {
+            let mut candidates = if changed[row] || one_worker {
                 (candidates_of(&self.gates[row].1).into_iter())
                     .map(|(cell, coefficient, once)| (cell, coefficient, once, None))
                     .collect()
             } else {
-                ahead[row].clone()
+                core::mem::take(&mut ahead[row])
             };
             #[cfg(not(feature = "multicore"))]
             let mut candidates: Vec<(Cell, Fp, bool, Decision)> =
