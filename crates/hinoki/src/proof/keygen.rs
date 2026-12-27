@@ -357,24 +357,41 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
     ] {
         number(h, n);
     }
+    // A relation has fewer than 2^32 bits, so its slots, its equations and
+    // the lengths of its forms are each written in four bytes.
+    let short = |x: usize| u32::try_from(x).expect("a relation has fewer than 2^32 bits");
+    h.update(b"Pallas relation in short numbers v1");
     for slot in &relation.slots {
-        number(h, slot.bit());
-        number(h, slot.width());
+        h.update(&short(slot.bit()).to_le_bytes());
+        h.update(&short(slot.width()).to_le_bytes());
+    }
+    // A relation has few distinct coefficients and a million terms. The
+    // coefficients are written once, in the order of their indices, and
+    // each term names its coefficient by index: eight bytes a term in place
+    // of thirty-six. An index is below the number of coefficients, which
+    // comes first, so the bytes say which coefficient every term has.
+    h.update(b"Pallas coefficients by index v1");
+    number(h, relation.coefficients().len());
+    for coefficient in relation.coefficients() {
+        h.update(coefficient.to_repr().as_ref());
     }
     // The equations and products are written on all workers, some at a
     // time. The hash reads them in order.
     use crate::circuit::binary_circuit::encode_blocks;
-    let number_to = |out: &mut Vec<u8>, x: usize| out.extend_from_slice(&(x as u64).to_le_bytes());
+    let number_to = |out: &mut Vec<u8>, x: usize| out.extend_from_slice(&short(x).to_le_bytes());
+    let terms_to = |out: &mut Vec<u8>, form: &_| {
+        for (slot, coefficient) in relation.indexed_terms(form) {
+            out.extend_from_slice(&slot.to_le_bytes());
+            out.extend_from_slice(&coefficient.to_le_bytes());
+        }
+    };
     for equations in relation.equations.chunks(1 << 14) {
         for bytes in encode_blocks(equations, 64, |equations| {
             let mut out = Vec::new();
             for equation in equations {
-                out.extend_from_slice(relation.coefficient(equation.constant).to_repr().as_ref());
+                out.extend_from_slice(&equation.constant.index().to_le_bytes());
                 number_to(&mut out, equation.linear.len());
-                for (slot, coefficient) in relation.terms(&equation.linear) {
-                    out.extend_from_slice(&slot.to_le_bytes());
-                    out.extend_from_slice(coefficient.to_repr().as_ref());
-                }
+                terms_to(&mut out, &equation.linear);
             }
             out
         }) {
@@ -396,12 +413,9 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
                 number_to(&mut out, run.degree);
                 for form in factors {
                     number_to(&mut out, form.len());
-                    for (slot, coefficient) in relation.terms(&form) {
-                        out.extend_from_slice(&slot.to_le_bytes());
-                        out.extend_from_slice(coefficient.to_repr().as_ref());
-                    }
+                    terms_to(&mut out, &form);
                 }
-                out.extend_from_slice(relation.coefficient(term.coefficient).to_repr().as_ref());
+                out.extend_from_slice(&term.coefficient.index().to_le_bytes());
             }
             out
         }) {

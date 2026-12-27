@@ -58,8 +58,7 @@ zip32 = { version = "0.2.0", default-features = false, optional = true }
 sensei = { workspace = true, optional = true, features = ["aarch64-asm"] }
 
 [dev-dependencies]
-# The native Bonsai Lite reference. Lite is experimental upstream, so pin the exact release.
-bonsai-reference = { package = "zpq-blake2-160", version = "=0.5.0-alpha.1", default-features = false, features = ["lite", "sign"] }
+zpq-blake2-144 = { version = "=0.1.0-alpha.1", default-features = false, features = ["sign"] }
 chacha20poly1305.workspace = true
 criterion = "0.5"
 hex = "0.4"
