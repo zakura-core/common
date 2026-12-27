@@ -140,6 +140,30 @@ impl Value {
     }
 }
 
+/// A gate as [`Compiler::gate`] compiles it.
+#[derive(Default)]
+struct CompiledGate {
+    /// The polynomial, with each cell where its slot goes.
+    poly: Poly,
+    /// The cells, in the order that the compiler reads them.
+    cells: Vec<Cell>,
+}
+
+/// What the compiler does with a gate, worked out ahead of the compiler's
+/// turn at it.
+enum Sized {
+    /// A range of four values: the two bits of the cell are not both set.
+    TwoBits(Cell),
+    /// A bit, as a constant and the cells it sums.
+    Bit(Fp, Vec<(Cell, Fp)>),
+    /// Any other gate, compiled if that needs no slot.
+    Gate(Option<CompiledGate>),
+    /// A range that the width of a public cell discharges.
+    Packed(Cell),
+    /// A range that the width of its cell discharges.
+    Nothing,
+}
+
 #[derive(Clone, Default)]
 struct Poly {
     constant: Fp,
@@ -978,42 +1002,60 @@ impl FieldSide {
                 witness_tables: Vec::new(),
             },
         };
-        // Whether a gate is a range check depends on the gate alone, so look
-        // at all of them on all workers before the gates are compiled in order.
-        #[cfg(feature = "multicore")]
-        let ranges: Vec<_> = {
-            use crate::multicore::prelude::*;
-            (layout.gates.par_iter())
-                .map(|(_, gate)| gate.range())
-                .collect()
-        };
-        #[cfg(not(feature = "multicore"))]
-        let ranges: Vec<_> = (layout.gates.iter())
-            .map(|(_, gate)| gate.range())
-            .collect();
-        for ((_, gate), range) in layout.gates.into_iter().zip(ranges) {
+        // What a gate becomes depends on the gate, on the widths and on
+        // which cells have a slot, none of which the compiler changes for a
+        // cell that it has not read. So all of that is worked out for every
+        // gate on all workers. What is left to do in order is what depends on
+        // the gates before: reading a gate's cells, which gives each its
+        // slot, and writing the equation.
+        let sized = |gate: &Expr| {
             // A rewritten gate may expose a range that was absent when the
             // slot widths were inferred. Use the packed range checks only when
             // the stored width is already small enough. Keep public checks
             // explicit in the reduced layout so they bind to their instances.
             // A packed range on a public cell still needs its bound slot.
-            let range = range.filter(|&(cell, mask)| {
+            let range = gate.range().filter(|&(cell, mask)| {
                 let largest_root = mask.ilog2();
                 let width = u32::BITS - largest_root.leading_zeros();
                 u32::from(c.widths[cell as usize]) <= width
                     && (options.is_none() || (cell as usize) < c.relation.advice_len)
             });
             if let Some((cell, 7)) = range {
-                let value = c.read(Atom::Cell(cell))?;
-                let lo = c.bit(value, 0);
-                let hi = c.bit(value, 1);
-                let exclusion = c.multiply(Poly::value(lo), Poly::value(hi))?;
-                c.emit(exclusion)?;
+                Sized::TwoBits(cell)
             } else if !range.is_some_and(|(_, mask)| {
                 let n = mask.count_ones();
                 n >= 2 && n.is_power_of_two() && u32::from(mask) == (1u32 << n) - 1
             }) {
                 if let Some((constant, terms)) = gate.boolean_affine() {
+                    Sized::Bit(constant, terms)
+                } else {
+                    Sized::Gate(c.gate(gate))
+                }
+            } else if let Some((cell, _)) = range {
+                Sized::Packed(cell)
+            } else {
+                Sized::Nothing
+            }
+        };
+        #[cfg(feature = "multicore")]
+        let sized: Vec<_> = {
+            use crate::multicore::prelude::*;
+            (layout.gates.par_iter())
+                .map(|(_, gate)| sized(gate))
+                .collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let sized: Vec<_> = (layout.gates.iter()).map(|(_, gate)| sized(gate)).collect();
+        for ((_, gate), sized) in layout.gates.into_iter().zip(sized) {
+            match sized {
+                Sized::TwoBits(cell) => {
+                    let value = c.read(Atom::Cell(cell))?;
+                    let lo = c.bit(value, 0);
+                    let hi = c.bit(value, 1);
+                    let exclusion = c.multiply(Poly::value(lo), Poly::value(hi))?;
+                    c.emit(exclusion)?;
+                }
+                Sized::Bit(constant, terms) => {
                     let mut poly = Poly {
                         constant,
                         ..Poly::default()
@@ -1022,12 +1064,22 @@ impl FieldSide {
                         poly = poly.add(Poly::value(c.read(Atom::Cell(cell))?).scale(coefficient));
                     }
                     c.assign(poly, 1)?;
-                } else {
-                    let poly = c.expression(gate)?;
+                }
+                Sized::Gate(compiled) => {
+                    let poly = match compiled {
+                        Some(compiled) => c.place(compiled)?,
+                        None => None,
+                    };
+                    // A gate that needs a slot for a part of itself, which
+                    // depends on the slots made before, is compiled here.
+                    let poly = match poly {
+                        Some(poly) => poly,
+                        None => c.expression(gate)?,
+                    };
                     c.emit(poly)?;
                 }
-            } else if let Some((cell, _)) = range {
-                c.pack_public(cell);
+                Sized::Packed(cell) => c.pack_public(cell),
+                Sized::Nothing => {}
             }
         }
         for (lookup, table) in layout.lookups.into_iter().zip(tables) {
@@ -1659,6 +1711,116 @@ impl Compiler {
                 Value::Var(view)
             }
         }
+    }
+
+    /// Whether [`Self::read`] gives `cell` a slot. It gives none to a cell
+    /// of no width that is not public, which is the constant zero. The
+    /// answer for a cell does not change: only reading it gives it a slot.
+    fn has_slot(&self, cell: Cell) -> bool {
+        self.sources[cell as usize].is_some()
+            || self.widths[cell as usize] != 0
+            || cell as usize >= self.relation.advice_len
+    }
+
+    /// What [`Self::expression`] makes of `gate`, with each cell in place of
+    /// its slot, and the cells in the order that it reads them. `None` if a
+    /// product in the gate is split, which takes a slot.
+    ///
+    /// This reads the compiler and changes nothing, so the gates can be
+    /// compiled all at once.
+    fn gate(&self, gate: &Expr) -> Option<CompiledGate> {
+        let mut compiled = CompiledGate::default();
+        self.accumulate_cells(gate, Fp::ONE, &mut compiled.poly, &mut compiled.cells)?;
+        Some(compiled)
+    }
+
+    /// [`Self::accumulate`] with cells for slots, as [`Self::gate`] says.
+    fn accumulate_cells(
+        &self,
+        expression: &Expr,
+        scale: Fp,
+        poly: &mut Poly,
+        cells: &mut Vec<Cell>,
+    ) -> Option<()> {
+        match expression {
+            Expr::Atom(Atom::Const(constant)) => poly.constant += *constant * scale,
+            Expr::Atom(Atom::Cell(cell)) => {
+                // A cell without a slot is zero, and reading it does nothing.
+                if self.has_slot(*cell) {
+                    cells.push(*cell);
+                    poly.linear.push((*cell, scale));
+                }
+            }
+            Expr::Neg(value) => self.accumulate_cells(value, -scale, poly, cells)?,
+            Expr::Scale(c, value) => self.accumulate_cells(value, scale * *c, poly, cells)?,
+            Expr::Add(a, b) => {
+                self.accumulate_cells(a, scale, poly, cells)?;
+                self.accumulate_cells(b, scale, poly, cells)?;
+            }
+            Expr::Mul(a, b) => {
+                let mut factor = |expression| {
+                    let mut poly = Poly::default();
+                    self.accumulate_cells(expression, Fp::ONE, &mut poly, cells)?;
+                    poly.normalize();
+                    Some(poly)
+                };
+                let a = factor(a)?;
+                let b = factor(b)?;
+                let product = if a.products.is_empty() && a.linear.is_empty() {
+                    b.scale(a.constant)
+                } else if b.products.is_empty() && b.linear.is_empty() {
+                    a.scale(b.constant)
+                } else {
+                    let split = Poly::splits(&a, &b, self.relation.factored);
+                    if split && !(a.products.is_empty() && b.products.is_empty()) {
+                        return None;
+                    }
+                    Poly::product(a, b)
+                };
+                poly.constant += product.constant * scale;
+                let linear = product.linear.into_iter();
+                poly.linear.extend(linear.map(|(var, c)| (var, c * scale)));
+                poly.products
+                    .extend(product.products.into_iter().map(|mut term| {
+                        term.coefficient *= scale;
+                        term
+                    }));
+            }
+        }
+        Some(())
+    }
+
+    /// Read the cells of a gate that [`Self::gate`] compiled, in its order,
+    /// and put each cell's slot in its place. This is the polynomial that
+    /// [`Self::expression`] makes of the gate, with the same reads.
+    ///
+    /// A linear form is kept in the order of its slots, so each is put in
+    /// that order again. `None`, with the cells read, if a cell has no slot
+    /// after all.
+    fn place(&mut self, compiled: CompiledGate) -> Result<Option<Poly>, &'static str> {
+        let CompiledGate { mut poly, cells } = compiled;
+        for cell in cells {
+            if !matches!(self.read(Atom::Cell(cell))?, Value::Var(_)) {
+                return Ok(None);
+            }
+        }
+        let sources = &self.sources;
+        let slots = |form: &mut LinearForm| {
+            for (var, _) in form.iter_mut() {
+                *var = sources[*var as usize].expect("the cell was read");
+            }
+        };
+        slots(&mut poly.linear);
+        for product in &mut poly.products {
+            let FactoredProduct {
+                left, right, extra, ..
+            } = product;
+            for form in [left, right].into_iter().chain(extra) {
+                slots(form);
+                form.sort_unstable_by_key(|&(var, _)| var);
+            }
+        }
+        Ok(Some(poly))
     }
 
     fn expression(&mut self, expression: Expr) -> Result<Poly, &'static str> {
