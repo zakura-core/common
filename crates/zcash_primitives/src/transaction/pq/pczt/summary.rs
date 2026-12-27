@@ -85,8 +85,9 @@ pub enum PaymentOutputKind {
 impl PaymentSummary {
     /// Summarizes `tx`, given the claimed coins of its legacy and PQ inputs.
     ///
-    /// Returns `None` for a coinbase transaction, which pays no fee, and when a total
-    /// falls outside the range of amounts.
+    /// Returns `None` for a coinbase transaction, which pays no fee, when a total falls
+    /// outside the range of amounts, and when no rules define the format and scheme pair
+    /// of a PQ output, which then names no parameter set.
     pub(super) fn new<A: Authorization>(
         tx: &TransactionData<A>,
         legacy_coins: &[TxOut],
@@ -105,13 +106,15 @@ impl PaymentSummary {
             }));
         }
         if let Some(parts) = tx.pq_parts() {
-            outputs.extend(parts.outputs().iter().map(|txout| PaymentOutput {
-                kind: PaymentOutputKind::Pq {
-                    parameters: txout.parameters(),
-                    commitment: *txout.commitment(),
-                },
-                value: txout.value(),
-            }));
+            for txout in parts.outputs() {
+                outputs.push(PaymentOutput {
+                    kind: PaymentOutputKind::Pq {
+                        parameters: txout.parameters()?,
+                        commitment: *txout.commitment(),
+                    },
+                    value: txout.value(),
+                });
+            }
         }
 
         // At most a few hundred thousand values of at most 2^63 each, so no sum of them

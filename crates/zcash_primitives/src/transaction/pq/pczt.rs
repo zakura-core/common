@@ -275,8 +275,9 @@ impl Bundle {
     pub fn output_is_change_to(&self, index: usize, threshold: &Threshold) -> bool {
         let parameters = threshold.parameters();
         let commitment = threshold.commitment();
-        let pays =
-            |coin: &PqTxOut| coin.parameters() == parameters && *coin.commitment() == commitment;
+        let pays = |coin: &PqTxOut| {
+            coin.parameters() == Some(parameters) && *coin.commitment() == commitment
+        };
         self.outputs
             .get(index)
             .is_some_and(|output| pays(&output.txout))
@@ -490,7 +491,7 @@ impl Input {
     /// The public key that [`Self::body`] names, if `body` is present and is the
     /// single-key script of a key under the coin's parameter set.
     pub fn single_key_public_key(&self) -> Option<&[u8]> {
-        single_key_public_key_of(self.coin.parameters(), self.body.as_deref()?)
+        single_key_public_key_of(self.coin.parameters()?, self.body.as_deref()?)
     }
 
     /// The keys that may sign this input, in the order [`Self::body`] names them, and how
@@ -499,7 +500,7 @@ impl Input {
     /// Returns `None` if `body` is absent or has another form, which no Signer or standard
     /// Spend Finalizer here handles.
     pub fn signing_keys(&self) -> Option<(usize, Vec<Vec<u8>>)> {
-        signing_keys_of(self.coin.parameters(), self.body.as_deref()?)
+        signing_keys_of(self.coin.parameters()?, self.body.as_deref()?)
     }
 
     /// Sets the minimum Unix timestamp lock time required by this input.
@@ -536,7 +537,7 @@ impl Input {
             return Err(ParseError::InvalidInputScript);
         }
         parse::check_body_keys(
-            self.coin.parameters(),
+            defined_parameters(&self.coin)?,
             Some(&body),
             self.key_origins
                 .keys()
@@ -569,11 +570,12 @@ impl Input {
         key_origin: KeyOrigin,
     ) -> Result<(), ParseError> {
         parse::check_key_origin(&key_origin, self.coin.scheme())?;
-        if public_key.len() != self.coin.parameters().public_key_bytes() {
+        let parameters = defined_parameters(&self.coin)?;
+        if public_key.len() != parameters.public_key_bytes() {
             return Err(ParseError::UnknownKey);
         }
         parse::check_body_keys(
-            self.coin.parameters(),
+            parameters,
             self.body.as_deref(),
             core::iter::once(public_key),
         )?;
@@ -615,11 +617,12 @@ impl Input {
         signatures: &BTreeMap<Vec<u8>, Vec<u8>>,
     ) -> Option<Script> {
         let body = self.body.as_deref()?;
-        if let Some(public_key) = single_key_public_key_of(self.coin.parameters(), body) {
+        let parameters = self.coin.parameters()?;
+        if let Some(public_key) = single_key_public_key_of(parameters, body) {
             let signature = signatures.get(public_key)?;
             return Some(super::single_key_script_sig(signature, body));
         }
-        let threshold = standard_threshold(self.coin.parameters(), body)?;
+        let threshold = standard_threshold(parameters, body)?;
         threshold
             .script_sig(|key| signatures.get(key).map(Vec::as_slice))
             .ok()
@@ -694,8 +697,10 @@ impl Output {
     /// A Signer calls this with the key that it derives from an entry in
     /// [`Self::key_origins`] before it treats the output as its change.
     pub fn is_single_key_output_of(&self, public_key: &[u8]) -> bool {
-        transparent::pq::single_key::commitment(self.txout.parameters(), public_key)
-            .is_ok_and(|commitment| commitment == *self.txout.commitment())
+        self.txout.parameters().is_some_and(|parameters| {
+            transparent::pq::single_key::commitment(parameters, public_key)
+                .is_ok_and(|commitment| commitment == *self.txout.commitment())
+        })
     }
 
     /// Sets the body that the output's commitment commits to. This is an Updater
@@ -707,7 +712,7 @@ impl Output {
     pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), ParseError> {
         parse::check_body(Some(&body), self.txout.commitment())?;
         parse::check_body_keys(
-            self.txout.parameters(),
+            defined_parameters(&self.txout)?,
             Some(&body),
             self.key_origins.keys().map(Vec::as_slice),
         )?;
@@ -733,11 +738,12 @@ impl Output {
         key_origin: KeyOrigin,
     ) -> Result<(), ParseError> {
         parse::check_key_origin(&key_origin, self.txout.scheme())?;
-        if public_key.len() != self.txout.parameters().public_key_bytes() {
+        let parameters = defined_parameters(&self.txout)?;
+        if public_key.len() != parameters.public_key_bytes() {
             return Err(ParseError::UnknownKey);
         }
         parse::check_body_keys(
-            self.txout.parameters(),
+            parameters,
             self.body.as_deref(),
             core::iter::once(public_key),
         )?;
@@ -838,6 +844,18 @@ impl KeyOrigin {
     }
 }
 
+/// The parameter set that the format and scheme of `coin` select.
+///
+/// Parsing and the builder accept only a coin or output whose pair some rules define, so
+/// this fails only for a section built another way. It returns
+/// [`ParseError::UnknownFormat`] then.
+pub(crate) fn defined_parameters(coin: &PqTxOut) -> Result<ParameterSet, ParseError> {
+    coin.parameters().ok_or(ParseError::UnknownFormat {
+        format: coin.format(),
+        scheme: coin.scheme(),
+    })
+}
+
 /// The public key named by `body`, if `body` is the canonical single-key script under
 /// `parameters`.
 pub(crate) fn single_key_public_key_of(parameters: ParameterSet, body: &[u8]) -> Option<&[u8]> {
@@ -882,7 +900,10 @@ pub(crate) fn script_spends(
     checker: &CallbackTransactionSignatureChecker<'_>,
     shared: bool,
 ) -> bool {
-    let output = coin.pq_output();
+    // A coin whose pair no rules define has no spend rules, so no script spends it.
+    let Some(output) = coin.pq_output() else {
+        return false;
+    };
     let verdict = if shared {
         output.verify_shared_spend(&script.0.0, checker)
     } else {

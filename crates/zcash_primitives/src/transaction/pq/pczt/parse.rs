@@ -111,9 +111,9 @@ impl Input {
             Some(value) if value[..] == SHARED_AUTHORIZATION_VALUE => true,
             Some(_) => return Err(ParseError::SharedMarker),
         };
-        let coin = parse_txout(value, format, scheme, commitment)?;
-        let expected_pk = coin.parameters().public_key_bytes();
-        let expected_sig = coin.parameters().signature_bytes();
+        let (coin, parameters) = parse_txout(value, format, scheme, commitment)?;
+        let expected_pk = parameters.public_key_bytes();
+        let expected_sig = parameters.signature_bytes();
 
         check_body(body.as_deref(), &commitment)?;
 
@@ -154,7 +154,7 @@ impl Input {
             return Err(ParseError::UnknownKey);
         }
         check_body_keys(
-            coin.parameters(),
+            parameters,
             body.as_deref(),
             key_origins
                 .keys()
@@ -200,14 +200,14 @@ impl Output {
         user_address: Option<String>,
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
-        let txout = parse_txout(value, format, scheme, commitment)?;
-        let expected_pk = txout.parameters().public_key_bytes();
+        let (txout, parameters) = parse_txout(value, format, scheme, commitment)?;
+        let expected_pk = parameters.public_key_bytes();
         check_body(body.as_deref(), &commitment)?;
         if key_origins.keys().any(|key| key.len() != expected_pk) {
             return Err(ParseError::UnknownKey);
         }
         check_body_keys(
-            txout.parameters(),
+            parameters,
             body.as_deref(),
             key_origins.keys().map(Vec::as_slice),
         )?;
@@ -310,16 +310,24 @@ pub(super) fn check_body_keys<'a>(
     }
 }
 
+/// Parses a PQ output or coin, and returns it with the parameter set its pair selects.
+///
+/// A PCZT holds only pairs that some rules define, so no role signs for, or pays, a pair
+/// that no rules define. Whether the pair is defined at the transaction's height is a
+/// consensus check that the network makes.
 fn parse_txout(
     value: u64,
     format: u8,
     scheme: u8,
     commitment: [u8; 32],
-) -> Result<PqTxOut, ParseError> {
+) -> Result<(PqTxOut, ParameterSet), ParseError> {
     let value = Zatoshis::from_u64(value).map_err(|_| ParseError::InvalidValue)?;
     let parameters =
         pq_parameters(format, scheme).ok_or(ParseError::UnknownFormat { format, scheme })?;
-    Ok(PqTxOut::new(value, parameters, commitment))
+    Ok((
+        PqTxOut::from_parts(value, format, scheme, commitment),
+        parameters,
+    ))
 }
 
 /// Errors that can occur while parsing or updating a PQ PCZT section.

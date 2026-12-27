@@ -8,6 +8,7 @@ pub(crate) mod opaque_payload_vectors;
 mod opaque_payloads;
 mod output_total;
 mod pq_input_script_size;
+mod pq_pairs;
 mod pq_vectors;
 mod recovery;
 mod repeated_prevouts;

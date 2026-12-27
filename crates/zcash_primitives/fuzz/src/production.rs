@@ -17,7 +17,11 @@ use zcash_primitives::transaction::{
     Authorization, Authorized, Transaction, TransactionData, pq::PqInputError,
     sighash::V7SignatureHashes, v7::PqTxOut,
 };
-use zcash_protocol::{consensus::BranchId, value::Zatoshis};
+use zcash_protocol::{
+    consensus::{BlockHeight, BranchId},
+    local_consensus::LocalNetwork,
+    value::Zatoshis,
+};
 use zcash_script::{
     interpreter::{self, CallbackTransactionSignatureChecker},
     pq,
@@ -207,8 +211,31 @@ pub fn pq_coin(coin: &Coin) -> Option<PqTxOut> {
     ))
 }
 
-/// The verifier's path: `prepare_pq_inputs`, then `PreparedPqInputs::verify` for every PQ
-/// input, each verdict in input order. A transaction that does not get as far as an input
+/// The height at which [`nu8_network`] activates NU8.
+const NU8_HEIGHT: u32 = 12;
+
+/// A local network with NU8 active from [`NU8_HEIGHT`], for the height-dependent pair rule.
+fn nu8_network() -> LocalNetwork {
+    let at = |h: u32| Some(BlockHeight::from_u32(h));
+    LocalNetwork {
+        overwinter: at(1),
+        sapling: at(2),
+        blossom: at(3),
+        heartwood: at(4),
+        canopy: at(5),
+        nu5: at(6),
+        nu6: at(7),
+        nu6_1: at(8),
+        nu6_2: at(9),
+        nu6_3: at(10),
+        nu7: at(11),
+        nu8: at(NU8_HEIGHT),
+        nu9: None,
+    }
+}
+
+/// The verifier's path: `check_pq_pairs`, `prepare_pq_inputs`, then
+/// `PreparedPqInputs::verify` for every PQ input, each verdict in input order. A transaction that does not get as far as an input
 /// has that one stage for all of them.
 pub fn verify_all(
     tx: &Transaction,
@@ -216,6 +243,11 @@ pub fn verify_all(
     pq_coins: &[PqTxOut],
     count: usize,
 ) -> Vec<TxStage> {
+    // Decoding accepts every format and scheme pair, so a validator applies the pair rule
+    // at the block height before it prepares the inputs. NU8 is active at this height.
+    if let Err(e) = tx.check_pq_pairs(&nu8_network(), BlockHeight::from_u32(NU8_HEIGHT), pq_coins) {
+        return vec![TxStage::Prepare(format!("{e:?}")); count];
+    }
     match tx.prepare_pq_inputs(legacy_coins, pq_coins) {
         Err(e) => vec![TxStage::Prepare(format!("{e:?}")); count],
         Ok(prepared) => (0..count)
