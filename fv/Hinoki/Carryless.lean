@@ -31,14 +31,6 @@ theorem low (x y : W) : Op.clmulLo.eval x y 0 = (times x y).1 := by
 theorem high (x y : W) : Op.clmulHi.eval x y 0 = (times x y).2 := by
   rw [Op.eval, polynomial_eq]; rfl
 
-private theorem left (a b c n : Nat) :
-    polynomial (a ^^^ b) c n = polynomial a c n ^^^ polynomial b c n := by
-  induction n with
-  | zero => simp [polynomial]
-  | succ n ih =>
-    simp only [polynomial, ih, Nat.shiftLeft_xor_distrib]
-    cases c.testBit n <;> simp <;> ac_rfl
-
 private theorem right (a b c n : Nat) :
     polynomial a (b ^^^ c) n = polynomial a b n ^^^ polynomial a c n := by
   induction n with
@@ -55,7 +47,7 @@ private theorem cross (a b c d : W) :
     polynomial (b ^^^ a).toNat (d ^^^ c).toNat 64 =
       polynomial a.toNat c.toNat 64 ^^^ polynomial b.toNat d.toNat 64 ^^^
         (polynomial a.toNat d.toNat 64 ^^^ polynomial b.toNat c.toNat 64) := by
-  rw [BitVec.toNat_xor, BitVec.toNat_xor, left, right, right]
+  rw [BitVec.toNat_xor, BitVec.toNat_xor, polynomial_xor, right, right]
   ac_rfl
 
 private theorem cancel (x y z : W) : x ^^^ y ^^^ z ^^^ x ^^^ y = z := by

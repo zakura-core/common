@@ -538,6 +538,22 @@ of the Rust expression, we still need to show where the pointers came
 from, what the callee reads and which value it returns. Checking the
 target address prevents us from applying a theorem about the wrong code.
 
+### Why both dot product loops can share one specification
+
+Read [the scalar definition](Spec/Dot.lean) as a Rust loop that starts
+at zero and XORs in one field product at a time. For five elements that
+means five multiplications, each followed by a reduction. The optimized
+loops keep three partial products per stream. The wide loop processes
+four elements together, combines the streams with XOR and adds the
+fifth element. It reduces the result just once.
+
+The key equality is `finish_combine` in [DotProduct.lean](Hinoki/DotProduct.lean).
+It says that combining partial products and then reducing gives the same
+answer as reducing each separately and XORing the answers. See
+`narrow_correct` and `wide_correct` for how this works at every length.
+A separate machine proof has to show that register contents actually
+represent these partial products and each load stays within its slice.
+
 ### How to compare the two executables
 
 Imagine passing the same arrays to both builds. Their memory addresses

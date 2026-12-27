@@ -30,6 +30,19 @@ def times (a b : Limb) : Limb × Limb :=
   let p := polynomial a.toNat b.toNat 64
   (BitVec.ofNat 64 p, BitVec.ofNat 64 (p >>> 64))
 
+theorem polynomial_xor (a b c n : Nat) :
+    polynomial (a ^^^ b) c n = polynomial a c n ^^^ polynomial b c n := by
+  induction n with
+  | zero => simp [polynomial]
+  | succ n ih =>
+    rw [polynomial, ih, polynomial, polynomial, Nat.shiftLeft_xor_distrib]
+    cases c.testBit n <;> simp <;> ac_rfl
+
+theorem times_xor (a b c : Limb) :
+    times (a ^^^ b) c = ((times a c).1 ^^^ (times b c).1,
+                          (times a c).2 ^^^ (times b c).2) := by
+  simp only [times, BitVec.toNat_xor, polynomial_xor, Nat.shiftRight_xor_distrib, BitVec.ofNat_xor]
+
 /-- A polynomial written in four consecutive blocks of 64 coefficients. -/
 structure Wide where
   w0 : Limb

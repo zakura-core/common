@@ -11,6 +11,7 @@ import Hinoki.PclTests
 import Hinoki.ReduceTests
 import Hinoki.TargetBit
 import Hinoki.DotCall
+import Hinoki.DotProduct
 import Spec.ProductByX
 import Hinoki.DecoderTests
 
@@ -107,6 +108,7 @@ run_cmd do
       ``Machine.Smoke.accepted, ``Spec.F128.mulByX_reduce, ``Hinoki.possible, ``Hinoki.mulByX_correct,
       ``Hinoki.update_weight, ``Hinoki.DecoderTests.products, ``Hinoki.DecoderTests.shift,
       ``Hinoki.DecoderTests.counts, ``Hinoki.DecoderTests.boundaries, ``Hinoki.DecoderTests.rejects,
+      ``Spec.F128.dot_congr, ``Hinoki.DotProduct.narrow_correct, ``Hinoki.DotProduct.wide_correct,
       ``Hinoki.Dot.layout, ``Hinoki.Pcl.Dot.layout, ``Hinoki.DotCall.avx2, ``Hinoki.DotCall.pclmul,
       ``Hinoki.ReducePrefix.layout, ``Hinoki.ReducePrefix.adjacent,
       ``Hinoki.Pcl.ReducePrefix.layout, ``Hinoki.Pcl.ReducePrefix.adjacent,

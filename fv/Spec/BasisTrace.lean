@@ -23,14 +23,6 @@ private theorem addCoefficient (a n : Nat) : a % 2^(n+1) =
   · simp only [show (i < n + 1) ↔ (i < n) by omega]
     cases a.testBit n <;> simp [Ne.symm eq]
 
-private theorem left (a b c n : Nat) :
-    polynomial (a ^^^ b) c n = polynomial a c n ^^^ polynomial b c n := by
-  induction n with
-  | zero => simp [polynomial]
-  | succ n ih =>
-    rw [polynomial, ih, polynomial, polynomial, Nat.shiftLeft_xor_distrib]
-    cases c.testBit n <;> simp <;> ac_rfl
-
 private theorem monomial (a i n : Nat) :
     polynomial (2^i) a n = (a % 2^n) <<< i := by
   induction n with
@@ -45,7 +37,7 @@ private theorem symm (a b n : Nat) :
   induction n with
   | zero => rfl
   | succ n ih =>
-    rw [polynomial, polynomial, addCoefficient, addCoefficient, left, left, ih]
+    rw [polynomial, polynomial, addCoefficient, addCoefficient, polynomial_xor, polynomial_xor, ih]
     have nil (x k : Nat) : polynomial 0 x k = 0 := by
       induction k with
       | zero => rfl
@@ -57,11 +49,6 @@ private theorem times_comm (a b : Limb) : times a b = times b a := by
   have h := symm a.toNat b.toNat 64
   rw [Nat.mod_eq_of_lt a.isLt, Nat.mod_eq_of_lt b.isLt] at h
   simp only [times, h]
-
-private theorem times_xor (a b c : Limb) :
-    times (a ^^^ b) c = ((times a c).1 ^^^ (times b c).1,
-                          (times a c).2 ^^^ (times b c).2) := by
-  simp only [times, BitVec.toNat_xor, left, Nat.shiftRight_xor_distrib, BitVec.ofNat_xor]
 
 private theorem times_right (a b c : Limb) :
     times a (b ^^^ c) = ((times a b).1 ^^^ (times a c).1,

@@ -334,6 +334,13 @@ The checker resolves all three calls in each `reduce`. Lean checks the
 for decoding. Python checks the two AVX2 helper targets and hashes.
 These checks alone do not establish the result of either loop.
 
+[DotProduct](Hinoki/DotProduct.lean) proves that merging two or four
+independent streams and reducing once gives the [scalar dot product](Spec/Dot.lean)
+for every common length. This includes zero, a remaining pair in the wide
+loop and the odd final element. `dot_congr` proves that elements outside
+the two slices cannot affect the mathematical answer. It makes no claim
+about the addresses accessed by the machine code.
+
 ### Remaining kernel obligations
 
 - Derive the earlier caller premises in `reduce`, including the provenance of
