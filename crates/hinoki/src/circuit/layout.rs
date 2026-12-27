@@ -378,7 +378,7 @@ impl Layout {
         let mut uses = CellMap::<usize>::default();
         // Every cell of every gate is asked whether it is counted, so a
         // table says so.
-        let mut counted = vec![false; self.widths.len()];
+        let mut counted = alloc::vec![false; self.widths.len()];
         for (cell, _) in forms.iter().flatten().flatten() {
             uses.insert(*cell, 0);
             counted[*cell as usize] = true;
@@ -442,7 +442,7 @@ impl Layout {
             false
         });
         if !definitions.is_empty() {
-            let mut defined = vec![false; self.advice_len];
+            let mut defined = alloc::vec![false; self.advice_len];
             for &cell in definitions.keys() {
                 defined[cell as usize] = true;
             }
