@@ -2093,4 +2093,426 @@ mod tests {
                 .is_none()
         );
     }
+
+    /// Run a cheating prover that commits to `message` (possibly with a
+    /// nonzero tail in `message[message_end..]`) and optionally injects a
+    /// nonzero tail into the Level-1 message before committing `C_1`, while
+    /// sending only the truncated `final_message[..used_words]` on the wire.
+    fn cheating_prove(
+        policy: &Policy,
+        statement: PackedClaim<'_>,
+        message: &[F],
+        oracle: &Oracle,
+        corrupt_level1_tail: bool,
+    ) -> Vec<u8> {
+        let PackedClaim {
+            root,
+            binding,
+            context,
+            weights,
+            target,
+        } = statement;
+        let weights = policy
+            .mask_layout()
+            .extend_weights(&weights, &binding.mixer_seed)
+            .unwrap();
+        let basis = NovelBasis::new(policy.packed_log);
+        let mut log = policy.packed_log;
+        let mut params = policy.params(0, log);
+        let initial = policy.security(&params, 0);
+        let mut transcript = Transcript::new(Wire::Prove(Vec::new()));
+        let mut witness = Witness {
+            message: message.to_vec(),
+            initial: oracle,
+            switched: None,
+        };
+        let mut dense = weights;
+        policy.bind_policy(&mut transcript.challenger, root, &binding.mixer_seed);
+        transcript.challenger.absorb_slice(&binding.values);
+        transcript.challenger.absorb_slice(&context);
+        transcript.challenger.absorb_fields(&dense);
+        transcript.challenger.absorb_slice(&target.to_bytes());
+        let pins = policy.binding_points(root, &binding.mixer_seed);
+        let (encoded_pins, _) = binding.values.as_chunks();
+        let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
+        transcript.work(initial.batch_work, Work::Batch).unwrap();
+        let gamma = transcript.points(pins.len() + 1);
+        let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
+        batch_interleaved(
+            &mut dense,
+            &gamma,
+            &pins,
+            &basis,
+            log,
+            policy.levels[0].lanes_log,
+        );
+
+        for (level, geometry) in policy.levels.iter().enumerate() {
+            let security = policy.security(&params, level);
+            let mut fold_point = Vec::with_capacity(geometry.lanes_log);
+            for fold in 0..geometry.lanes_log {
+                log -= 1;
+                let initial_fold = level == 0 && fold == 0;
+                let points = transcript.points(security.fold_samples(log));
+                let deep_weights: Vec<_> = points
+                    .iter()
+                    .copied()
+                    .map(|z| {
+                        if initial_fold {
+                            interleaved_evaluation_weights(&basis, log, geometry.lanes_log - 1, z)
+                        } else {
+                            basis.at(log, z)
+                        }
+                    })
+                    .collect();
+                let deep_evaluations = transcript
+                    .fields(2 * points.len(), || {
+                        let (pairs, _) = witness.message.as_chunks::<2>();
+                        deep_weights
+                            .iter()
+                            .flat_map(|w| {
+                                let mut sums: [ProductSum; 2] = Default::default();
+                                for (pair, &b) in pairs.iter().zip(w) {
+                                    sums[0].add(pair[0], b);
+                                    sums[1].add(pair[1], b);
+                                }
+                                sums.map(ProductSum::sum)
+                            })
+                            .collect()
+                    })
+                    .unwrap();
+                let polynomial = transcript
+                    .fields(2, || {
+                        let (pairs, _) = witness.message.as_chunks::<2>();
+                        let mut coefficients: [ProductSum; 2] = Default::default();
+                        for (f, w) in pairs.iter().zip(dense.as_chunks::<2>().0) {
+                            coefficients[0].add(f[0], w[0]);
+                            coefficients[1].add(f[1] + f[0], w[1] + w[0]);
+                        }
+                        coefficients.map(ProductSum::sum).to_vec()
+                    })
+                    .unwrap();
+                transcript.work(security.fold_work, Work::Fold).unwrap();
+                let x = transcript.challenger.field();
+                assert!(!(initial_fold && x == F::ZERO));
+                fold_point.push(x);
+                claim = polynomial[0] + x * (claim + (x + F::ONE) * polynomial[1]);
+                bind_low(&mut dense, x);
+                bind_low(&mut witness.message, x);
+                transcript.work(security.batch_work, Work::Batch).unwrap();
+                let gamma = transcript.points(points.len() + 1);
+                claim *= gamma[0];
+                for (pair, &coeff) in deep_evaluations.as_chunks::<2>().0.iter().zip(&gamma[1..]) {
+                    claim += coeff * interpolate(pair[0], pair[1], x);
+                }
+                batch_weights(&mut dense, &gamma, &deep_weights);
+            }
+
+            let (next, final_message) = if level + 1 == policy.levels.len() {
+                let used_words = policy.final_message_words();
+                let mut msg = transcript
+                    .fields(used_words, || witness.message[..used_words].to_vec())
+                    .unwrap();
+                msg.resize(1 << log, F::ZERO);
+                (None, Some(msg))
+            } else {
+                let new_params = policy.params(level + 1, log);
+                let new_security = policy.security(&new_params, level + 1);
+                if corrupt_level1_tail {
+                    let dim0 = policy.code_dimension(&params);
+                    witness.message[dim0] += F::from_bits(0xdead_beef);
+                }
+                let new_oracle = commit(new_params, &witness.message).unwrap();
+                let new_root = transcript
+                    .framed_bytes(1, || vec![new_oracle.root()])
+                    .unwrap()[0];
+                let pin_points = transcript.points(new_security.binding_samples(log));
+                let pins: Vec<_> = pin_points.iter().map(|&z| basis.at(log, z)).collect();
+                let pin_claims = transcript
+                    .fields(pin_points.len(), || {
+                        pins.iter().map(|row| dot(&witness.message, row)).collect()
+                    })
+                    .unwrap();
+                (
+                    Some((
+                        new_params,
+                        new_security,
+                        new_root,
+                        new_oracle,
+                        pins,
+                        pin_claims,
+                    )),
+                    None,
+                )
+            };
+
+            transcript.work(policy.query_work, Work::Query).unwrap();
+            let indices = transcript.positions(security.queries, security.positions);
+            let width = params.lanes();
+            let fold_basis = equality_table(&fold_point);
+            let query_values = || witness.oracle().rows(&indices);
+            let opened = if let Some(msg) = &final_message {
+                transcript
+                    .final_rows(security.queries, &fold_basis, query_values, |j| {
+                        dot(msg, &basis.at(log, F::from_bits(indices[j] as u128)))
+                    })
+                    .unwrap()
+            } else {
+                transcript
+                    .fields(security.queries * width, query_values)
+                    .unwrap()
+            };
+            let hash_count = commitment::sibling_count(&indices, security.positions);
+            let _siblings = transcript
+                .framed_bytes(hash_count, || witness.oracle().open(&indices))
+                .unwrap();
+            let _salts = transcript
+                .framed_bytes(indices.len(), || witness.oracle().salts(&indices))
+                .unwrap();
+            let folded_queries: Vec<_> = opened
+                .chunks_exact(width)
+                .map(|row| dot(row, &fold_basis))
+                .collect();
+            if final_message.is_some() {
+                break;
+            }
+            let (new_params, new_security, new_root, new_oracle, pins, pin_claims) = next.unwrap();
+            transcript
+                .work(new_security.batch_work, Work::Batch)
+                .unwrap();
+            let gamma = transcript.points(1 + pin_claims.len() + indices.len());
+            let (pin_coefficients, query_coefficients) = gamma[1..].split_at(pin_claims.len());
+            claim = gamma[0] * claim
+                + dot(pin_coefficients, &pin_claims)
+                + dot(query_coefficients, &folded_queries);
+            batch_weights(&mut dense, &gamma[..1 + pins.len()], &pins);
+            for (&coeff, i) in query_coefficients.iter().zip(indices) {
+                for (weight, value) in
+                    dense
+                        .iter_mut()
+                        .zip(basis.scaled_at(log, F::from_bits(i as u128), coeff))
+                {
+                    *weight += value;
+                }
+            }
+            params = new_params;
+            let _ = new_root;
+            witness.switched = Some(new_oracle);
+        }
+        let Wire::Prove(bytes) = transcript.wire else {
+            unreachable!()
+        };
+        bytes
+    }
+
+    #[test]
+    fn zero_tail_attack_level0_and_level1_nonzero_tails_are_rejected() {
+        let mut stream = Stream(0x1082);
+        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let layout = policy.mask_layout();
+        let end = layout.message_end();
+        assert!(end < policy.packed_words());
+
+        let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
+        let weights: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
+        let (mut message, mixer_seed) = policy.prepare_message(&words).unwrap();
+        assert!(message[end..].iter().all(|&w| w == F::ZERO));
+
+        // Attack 1: place nonzero values in the Level-0 padded tail and commit C_0.
+        let extended = layout.extend_weights(&weights, &mixer_seed).unwrap();
+        let honest_target = dot(&extended, &message);
+        message[end] = F::from_bits(0xcafe_babe);
+        let bad_oracle = commit(policy.initial_params(), &message).unwrap();
+        let bad_root = bad_oracle.root();
+        let bad_binding = policy.bind(bad_root, &message, mixer_seed);
+        let claim = PackedClaim {
+            root: bad_root,
+            binding: &bad_binding,
+            context: [9; 32],
+            weights: weights.clone(),
+            target: honest_target,
+        };
+        // The honest prover itself refuses a message with a nonzero tail.
+        assert!(
+            prove(
+                &policy,
+                PackedClaim {
+                    root: bad_root,
+                    binding: &bad_binding,
+                    context: [9; 32],
+                    weights: weights.clone(),
+                    target: honest_target,
+                },
+                &message,
+                &bad_oracle
+            )
+            .is_none()
+        );
+        // Even a cheating prover bypassing the prover-side check is rejected by verify.
+        let forged = cheating_prove(&policy, claim, &message, &bad_oracle, false);
+        assert!(policy.accepts_proof_len(forged.len()));
+        assert!(!verify(
+            &policy,
+            PackedClaim {
+                root: bad_root,
+                binding: &bad_binding,
+                context: [9; 32],
+                weights: weights.clone(),
+                target: honest_target,
+            },
+            &forged
+        ));
+
+        // Attack 2: honest C_0, inject nonzero tail into Level-1 message before C_1.
+        let (clean_message, clean_seed) = policy.prepare_message(&words).unwrap();
+        let clean_oracle = commit(policy.initial_params(), &clean_message).unwrap();
+        let clean_root = clean_oracle.root();
+        let clean_binding = policy.bind(clean_root, &clean_message, clean_seed);
+        let clean_ext = layout.extend_weights(&weights, &clean_seed).unwrap();
+        let clean_target = dot(&clean_ext, &clean_message);
+        let forged_l1 = cheating_prove(
+            &policy,
+            PackedClaim {
+                root: clean_root,
+                binding: &clean_binding,
+                context: [9; 32],
+                weights: weights.clone(),
+                target: clean_target,
+            },
+            &clean_message,
+            &clean_oracle,
+            true,
+        );
+        assert!(policy.accepts_proof_len(forged_l1.len()));
+        assert!(!verify(
+            &policy,
+            PackedClaim {
+                root: clean_root,
+                binding: &clean_binding,
+                context: [9; 32],
+                weights,
+                target: clean_target,
+            },
+            &forged_l1
+        ));
+    }
+
+    #[test]
+    fn zero_tail_boundary_policies_are_consistent() {
+        for second_fold_log in [3, 4] {
+            let final_lanes = 1 << (FIRST_FOLD_LOG + second_fold_log);
+            for packed_log in [12, 13, 15] {
+                let max_data = (1 << packed_log) - compact_mask::PAD_WORDS;
+                let max_fit = (compact_mask::PAD_WORDS
+                    - compact_mask::PAD_WORDS.div_ceil(final_lanes))
+                    * final_lanes;
+                let cap = max_data.min(max_fit);
+                let cases = [0, 1, final_lanes - 1, final_lanes, final_lanes + 1, cap];
+                for data_words in cases {
+                    for slack in [8u8, 10, 12, 14] {
+                        let Some(policy) = Policy::new(
+                            packed_log,
+                            [4, 7],
+                            13,
+                            second_fold_log,
+                            data_words,
+                            Some([slack, slack]),
+                        ) else {
+                            continue;
+                        };
+                        let layout = policy.mask_layout();
+                        let end = layout.message_end();
+                        assert!(end <= policy.packed_words());
+                        assert_eq!(end % final_lanes, 0);
+                        let p0 = policy.initial_params();
+                        let p1 = policy.params(1, packed_log - FIRST_FOLD_LOG);
+                        let d0 = policy.code_dimension(&p0);
+                        let d1 = policy.code_dimension(&p1);
+                        let df = policy.final_message_words();
+                        assert_eq!(d1, df);
+                        assert_eq!(d0, df << second_fold_log);
+                        assert_eq!(d0 << FIRST_FOLD_LOG, end);
+                        assert!(df >= 1);
+                        assert!(df <= 1 << policy.final_log());
+                        // `security` must never panic, overflow, or return zero queries.
+                        let s0 = policy.security(&p0, 0);
+                        let s1 = policy.security(&p1, 1);
+                        assert!(s0.queries >= 1 && s0.queries <= s0.positions);
+                        assert!(s1.queries >= 1 && s1.queries <= s1.positions);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_tail_cross_data_words_proof_is_rejected() {
+        let mut stream = Stream(0x3700);
+        let p_a = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let p_b = Policy::new(13, [4, 7], 13, 3, 3_713, Some([12, 10])).unwrap();
+        assert_eq!(p_a.frame(), p_b.frame());
+        assert_ne!(p_a.final_message_words(), p_b.final_message_words());
+
+        let opening = Opening::new(p_a, &mut stream);
+        assert!(verify(&p_a, opening.claim(), &opening.proof));
+        assert_ne!(
+            p_a.binding_points(opening.root, &opening.binding.mixer_seed),
+            p_b.binding_points(opening.root, &opening.binding.mixer_seed)
+        );
+        // Even if the verifier receives weights zero-padded to p_b.data_words,
+        // `verify` must reject because `data_words` is bound in the transcript
+        // and fixes the proof length and code dimension.
+        let mut extended_weights = opening.weights.clone();
+        extended_weights.resize(p_b.data_words, F::ZERO);
+        let claim_b = PackedClaim {
+            root: opening.root,
+            binding: &opening.binding,
+            context: [7; 32],
+            weights: extended_weights,
+            target: opening.target,
+        };
+        assert!(!p_b.accepts_proof_len(opening.proof.len()));
+        assert!(!verify(&p_b, claim_b, &opening.proof));
+    }
+
+    #[test]
+    fn zero_tail_novel_basis_enforces_exact_non_power_of_two_degree() {
+        // Test the exact non-power-of-two authorization dimension: 53 words
+        // inside a 64-word (2^6) domain, over 8192 evaluation points.
+        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let k = policy.final_message_words();
+        assert_eq!(k, 53);
+        let log = policy.final_log();
+        let basis = NovelBasis::new(log);
+        let positions = policy
+            .params(1, policy.packed_log - FIRST_FOLD_LOG)
+            .positions();
+
+        // A nonzero polynomial with support in 0..k has at most k - 1 roots.
+        let mut coeffs = vec![F::ZERO; 1 << log];
+        for (i, c) in coeffs[..k].iter_mut().enumerate() {
+            *c = F::from_bits(1 + 97 * i as u128);
+        }
+        let zeros = (0..positions)
+            .filter(|&i| dot(&coeffs, &basis.at(log, F::from_bits(i as u128))) == F::ZERO)
+            .count();
+        assert!(zeros < k, "degree-{k} bound violated: {zeros} zeros");
+
+        // Adding a single nonzero tail coefficient at index k puts the word
+        // strictly outside RS[D, k] — it agrees with the truncated prefix at
+        // most at k - 1 points (here strictly zero where S_k doesn't vanish,
+        // wait: specifically at most k points since X_k has degree k!).
+        let mut with_tail = coeffs.clone();
+        with_tail[k] = F::ONE;
+        let agree_with_truncated = (0..positions)
+            .filter(|&i| {
+                let row = basis.at(log, F::from_bits(i as u128));
+                dot(&with_tail, &row) == dot(&coeffs, &row)
+            })
+            .count();
+        assert!(
+            agree_with_truncated <= k,
+            "tail coefficient vanished at {agree_with_truncated} > {k} points"
+        );
+    }
 }
