@@ -1,0 +1,298 @@
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump2.bin -ranks -x 70001 -x 1 -x 99999
+CONFIG synth=0 seed=1 cluster=0 coll=0 qzero=0 g0zero=0 zerod=0 dead=0 x0=70001
+rank_U(nc) = 1113   (16s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+x=1: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+x=99999: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+x=1: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+x=99999: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=16  (38s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump3.bin -ranks -x 70001 -x 12345
+CONFIG synth=0 seed=1 cluster=0 coll=0 qzero=0 g0zero=0 zerod=0 dead=0 x0=70001
+rank_U(nc) = 1113   (17s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+x=12345: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+x=12345: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=16  (39s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump1.bin -ranks -synth 11 -x 70001 -x 3
+CONFIG synth=1 seed=11 cluster=0 coll=0 qzero=0 g0zero=0 zerod=0 dead=0 x0=70001
+rank_U(nc) = 1113   (17s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+x=3: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+x=3: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=16  (35s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump1.bin -ranks -synth 12 -coll 1 -x 70001 -x 3
+CONFIG synth=1 seed=12 cluster=0 coll=1 qzero=0 g0zero=0 zerod=0 dead=0 x0=70001
+rank_U(nc) = 1113   (18s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 14
+x=3: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 14 | gain on U 14, on Sigma* 14 (dim Lam_x = 2), rank(T''|Sigma) = 1140, rank(T''G) = 1140, a' = 1140, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 14 : chain holds
+x=3: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=14  (44s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump1.bin -ranks -synth 13 -coll 2 -x 70001 -x 3
+CONFIG synth=1 seed=13 cluster=0 coll=2 qzero=0 g0zero=0 zerod=0 dead=0 x0=70001
+rank_U(nc) = 1113   (19s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 14
+x=3: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 15 | gain on U 14, on Sigma* 14 (dim Lam_x = 2), rank(T''|Sigma) = 1140, rank(T''G) = 1140, a' = 1141, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 14 : chain holds
+x=3: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=15  (45s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump1.bin -ranks -synth 14 -coll 3 -x 70001 -x 3
+CONFIG synth=1 seed=14 cluster=0 coll=3 qzero=0 g0zero=0 zerod=0 dead=0 x0=70001
+rank_U(nc) = 1113   (19s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 13
+x=3: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 14 | gain on U 13, on Sigma* 13 (dim Lam_x = 3), rank(T''|Sigma) = 1139, rank(T''G) = 1139, a' = 1140, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 13 : chain holds
+x=3: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=14  (48s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump1.bin -ranks -synth 15 -coll 4 -x 70001
+CONFIG synth=1 seed=15 cluster=0 coll=4 qzero=0 g0zero=0 zerod=0 dead=0 x0=70001
+rank_U(nc) = 1113   (19s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 14
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 14 | gain on U 14, on Sigma* 14 (dim Lam_x = 2), rank(T''|Sigma) = 1140, rank(T''G) = 1140, a' = 1140, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 14 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=14  (45s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump1.bin -ranks -synth 16 -coll 5 -x 70001
+CONFIG synth=1 seed=16 cluster=0 coll=5 qzero=0 g0zero=0 zerod=0 dead=0 x0=70001
+rank_U(nc) = 1112   (21s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 12 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 11
+rank(nc G) = 1112, rank(V G) = a = 1125 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 104, pad blocks in K1 = 16 (need 16), |K_mix| = 88 (<= 92 needed)
+matching: left 918, matched 918, deficiency t = 0; |Sigma*| = 1910, |Sigma| = 1910, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1124 vs rank_U(T) = 1124 : EQUAL
+rank((nc+O)G) = 1124
+x=70001: d_x = 12 | gain on U 11, on Sigma* 11 (dim Lam_x = 5), rank(T''|Sigma) = 1135, rank(T''G) = 1135, a' = 1137, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 11 : chain holds
+SUMMARY rankU_nc=1112 gO=12 a=1125 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=12  (46s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump2.bin -ranks -synth 17 -cluster 1 -x 37 -x 38 -x 44 -x 70001
+CONFIG synth=1 seed=17 cluster=1 coll=0 qzero=0 g0zero=0 zerod=0 dead=0 x0=37
+rank_U(nc) = 1076   (9s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=37: rank_U(nc+O+lanes) - rank_U(nc+O) = 15
+x=38: rank_U(nc+O+lanes) - rank_U(nc+O) = 15
+x=44: rank_U(nc+O+lanes) - rank_U(nc+O) = 15
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1076, rank(V G) = a = 1089 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 69, pad blocks in K1 = 16 (need 16), |K_mix| = 53 (<= 92 needed)
+matching: left 673, matched 673, deficiency t = 0; |Sigma*| = 1665, |Sigma| = 1665, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1089 vs rank_U(T) = 1089 : EQUAL
+rank((nc+O)G) = 1089
+x=37: d_x = 15 | gain on U 15, on Sigma* 15 (dim Lam_x = 1), rank(T''|Sigma) = 1104, rank(T''G) = 1104, a' = 1104, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 15 : chain holds
+x=38: d_x = 15 | gain on U 15, on Sigma* 15 (dim Lam_x = 1), rank(T''|Sigma) = 1104, rank(T''G) = 1104, a' = 1104, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 15 : chain holds
+x=44: d_x = 15 | gain on U 15, on Sigma* 15 (dim Lam_x = 1), rank(T''|Sigma) = 1104, rank(T''G) = 1104, a' = 1104, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 15 : chain holds
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1105, rank(T''G) = 1105, a' = 1105, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1076 gO=13 a=1089 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=15  (39s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump2.bin -ranks -synth 18 -cluster 2 -x 1 -x 9 -x 300 -x 70001
+CONFIG synth=1 seed=18 cluster=2 coll=0 qzero=0 g0zero=0 zerod=0 dead=0 x0=1
+rank_U(nc) = 1113   (12s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=1: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+x=9: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+x=300: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 102, pad blocks in K1 = 16 (need 16), |K_mix| = 86 (<= 92 needed)
+matching: left 904, matched 904, deficiency t = 0; |Sigma*| = 1896, |Sigma| = 1896, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=1: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+x=9: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+x=300: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=16  (42s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump2.bin -ranks -synth 19 -cluster 3 -x 131034 -x 0 -x 70001
+CONFIG synth=1 seed=19 cluster=3 coll=0 qzero=0 g0zero=0 zerod=0 dead=0 x0=131034
+rank_U(nc) = 1109   (19s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=131034: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+x=0: rank_U(nc+O+lanes) - rank_U(nc+O) = 15
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1109, rank(V G) = a = 1122 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 74, pad blocks in K1 = 16 (need 16), |K_mix| = 58 (<= 92 needed)
+matching: left 708, matched 708, deficiency t = 0; |Sigma*| = 1700, |Sigma| = 1700, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1122 vs rank_U(T) = 1122 : EQUAL
+rank((nc+O)G) = 1122
+x=131034: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1138, rank(T''G) = 1138, a' = 1138, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+x=0: d_x = 15 | gain on U 15, on Sigma* 15 (dim Lam_x = 1), rank(T''|Sigma) = 1137, rank(T''G) = 1137, a' = 1137, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 15 : chain holds
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1138, rank(T''G) = 1138, a' = 1138, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1109 gO=13 a=1122 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=16  (51s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump3.bin -ranks -synth 20 -qzero -x 70001
+CONFIG synth=1 seed=20 cluster=0 coll=0 qzero=1 g0zero=0 zerod=0 dead=0 x0=70001
+rank_U(nc) = 1113   (20s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=16  (47s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump3.bin -ranks -synth 21 -g0zero -x 70001
+CONFIG synth=1 seed=21 cluster=0 coll=0 qzero=0 g0zero=1 zerod=0 dead=0 x0=70001
+rank_U(nc) = 1113   (25s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=16  (57s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump3.bin -ranks -synth 22 -qzero -zerod 15 -x 70001
+CONFIG synth=1 seed=22 cluster=0 coll=0 qzero=1 g0zero=0 zerod=15 dead=0 x0=70001
+rank_U(nc) = 1113   (21s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1124 = rank(ncG) + 11; a - rank_U(nc) = 11 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1140, delta_s = 0, delta_d = 2, bound 16-dimLam-t-ds-dd = 14 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1124 a-rankU_nc=11 t=0 TheoremF=ok chain=ok d_x0=16  (50s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump3.bin -ranks -synth 23 -zerod 15 -x 70001
+CONFIG synth=1 seed=23 cluster=0 coll=0 qzero=0 g0zero=0 zerod=15 dead=0 x0=70001
+rank_U(nc) = 1113   (21s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=16  (48s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump3.bin -ranks -synth 24 -qzero -zerod 1 -x 70001
+CONFIG synth=1 seed=24 cluster=0 coll=0 qzero=1 g0zero=0 zerod=1 dead=0 x0=70001
+rank_U(nc) = 1113   (22s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1124 = rank(ncG) + 11; a - rank_U(nc) = 11 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1140, delta_s = 0, delta_d = 2, bound 16-dimLam-t-ds-dd = 14 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1124 a-rankU_nc=11 t=0 TheoremF=ok chain=ok d_x0=16  (46s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump1.bin -ranks -synth 25 -dead 8 -x 70001 -x 3
+CONFIG synth=1 seed=25 cluster=0 coll=0 qzero=0 g0zero=0 zerod=0 dead=8 x0=70001
+rank_U(nc) = 1113   (17s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+x=3: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 924, deficiency t = 8; |Sigma*| = 1924, |Sigma| = 1916, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1141, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 8 : chain holds
+x=3: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1141, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 8 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=8 TheoremF=ok chain=ok d_x0=16  (49s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump1.bin -ranks -synth 26 -dead 20 -coll 1 -x 70001
+CONFIG synth=1 seed=26 cluster=0 coll=1 qzero=0 g0zero=0 zerod=0 dead=20 x0=70001
+rank_U(nc) = 1113   (21s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 14
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 912, deficiency t = 20; |Sigma*| = 1924, |Sigma| = 1904, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 14 | gain on U 14, on Sigma* 14 (dim Lam_x = 2), rank(T''|Sigma) = 1138, rank(T''G) = 1140, a' = 1140, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = -6 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=20 TheoremF=ok chain=ok d_x0=14  (47s)
+### /tmp/claude-0/s/819529963963/scratchpad/hyb/inherit/dump2.bin -ranks -synth 27 -cluster 1 -coll 5 -x 37 -dead 4
+CONFIG synth=1 seed=27 cluster=1 coll=5 qzero=0 g0zero=0 zerod=0 dead=4 x0=37
+rank_U(nc) = 1074   (8s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 11 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=37: rank_U(nc+O+lanes) - rank_U(nc+O) = 11
+rank(nc G) = 1071, rank(V G) = a = 1084 = rank(ncG) + 13; a - rank_U(nc) = 10 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 66, pad blocks in K1 = 16 (need 16), |K_mix| = 50 (<= 92 needed)
+matching: left 652, matched 648, deficiency t = 4; |Sigma*| = 1644, |Sigma| = 1640, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1085 vs rank_U(T) = 1085 : EQUAL
+rank((nc+O)G) = 1082
+x=37: d_x = 12 | gain on U 11, on Sigma* 11 (dim Lam_x = 5), rank(T''|Sigma) = 1092, rank(T''G) = 1093, a' = 1096, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 7 : chain holds
+SUMMARY rankU_nc=1074 gO=11 a=1084 a-rankU_nc=10 t=4 TheoremF=ok chain=ok d_x0=12  (26s)

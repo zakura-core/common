@@ -1,0 +1,341 @@
+### rkp -seed 301 -p1 0,1 -xs 0-23
+xseed=301 q=rnd gamma0=rnd coll=0 zeroed:  x0=125684 x1=19133 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 25
+ ROW x=125684 d_x=16 laneU=16
+ ROW x=0 d_x=15 laneU=15
+ ROW x=1 d_x=15 laneU=15
+ ROW x=2 d_x=15 laneU=15
+ ROW x=3 d_x=15 laneU=15
+ ROW x=4 d_x=15 laneU=15
+ ROW x=5 d_x=15 laneU=15
+ ROW x=6 d_x=15 laneU=15
+ ROW x=7 d_x=15 laneU=15
+ ROW x=8 d_x=15 laneU=15
+ ROW x=9 d_x=15 laneU=15
+ ROW x=10 d_x=15 laneU=15
+ ROW x=11 d_x=15 laneU=15
+ ROW x=12 d_x=15 laneU=15
+ ROW x=13 d_x=15 laneU=15
+ ROW x=14 d_x=15 laneU=15
+ ROW x=15 d_x=15 laneU=15
+ ROW x=16 d_x=16 laneU=16
+ ROW x=17 d_x=16 laneU=16
+ ROW x=18 d_x=16 laneU=16
+ ROW x=19 d_x=16 laneU=16
+ ROW x=20 d_x=16 laneU=16
+ ROW x=21 d_x=16 laneU=16
+ ROW x=22 d_x=16 laneU=16
+ ROW x=23 d_x=16 laneU=16
+ ROWHIST d: 15:16 16:9  laneU: 15:16 16:9
+ PAIR x=125684 y=0 xor=125684  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=1 xor=125685  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=2 xor=125686  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=3 xor=125687  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=4 xor=125680  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=5 xor=125681  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=6 xor=125682  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=7 xor=125683  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=8 xor=125692  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=9 xor=125693  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=10 xor=125694  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=11 xor=125695  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=12 xor=125688  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=13 xor=125689  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=14 xor=125690  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=15 xor=125691  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=125684 y=16 xor=125668  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=125684 y=17 xor=125669  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=125684 y=18 xor=125670  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=125684 y=19 xor=125671  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=125684 y=20 xor=125664  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=125684 y=21 xor=125665  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=125684 y=22 xor=125666  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=125684 y=23 xor=125667  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=0 y=1 xor=1  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=2 xor=2  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=3 xor=3  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=4 xor=4  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=5 xor=5  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=6 xor=6  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=7 xor=7  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=8 xor=8  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=9 xor=9  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=10 xor=10  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=11 xor=11  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=12 xor=12  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=13 xor=13  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=14 xor=14  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=15 xor=15  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=0 y=16 xor=16  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=0 y=17 xor=17  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=0 y=18 xor=18  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=0 y=19 xor=19  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=0 y=20 xor=20  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=0 y=21 xor=21  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=0 y=22 xor=22  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=0 y=23 xor=23  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1 y=2 xor=3  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=3 xor=2  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=4 xor=5  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=5 xor=4  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=6 xor=7  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=7 xor=6  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=8 xor=9  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=9 xor=8  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=10 xor=11  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=11 xor=10  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=12 xor=13  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=13 xor=12  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=14 xor=15  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=15 xor=14  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=1 y=16 xor=17  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1 y=17 xor=16  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1 y=18 xor=19  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1 y=19 xor=18  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1 y=20 xor=21  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1 y=21 xor=20  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1 y=22 xor=23  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1 y=23 xor=22  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=2 y=3 xor=1  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=4 xor=6  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=5 xor=7  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=6 xor=4  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=7 xor=5  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=8 xor=10  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=9 xor=11  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=10 xor=8  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=11 xor=9  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=12 xor=14  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=13 xor=15  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=14 xor=12  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=15 xor=13  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=2 y=16 xor=18  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=2 y=17 xor=19  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=2 y=18 xor=16  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=2 y=19 xor=17  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=2 y=20 xor=22  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=2 y=21 xor=23  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=2 y=22 xor=20  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=2 y=23 xor=21  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=3 y=4 xor=7  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=5 xor=6  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=6 xor=5  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=7 xor=4  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=8 xor=11  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=9 xor=10  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=10 xor=9  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=11 xor=8  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=12 xor=15  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=13 xor=14  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=14 xor=13  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=15 xor=12  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=3 y=16 xor=19  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=3 y=17 xor=18  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=3 y=18 xor=17  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=3 y=19 xor=16  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=3 y=20 xor=23  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=3 y=21 xor=22  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=3 y=22 xor=21  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=3 y=23 xor=20  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=4 y=5 xor=1  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=4 y=6 xor=2  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=4 y=7 xor=3  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=4 y=8 xor=12  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=4 y=9 xor=13  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=4 y=10 xor=14  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=4 y=11 xor=15  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=4 y=12 xor=8  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=4 y=13 xor=9  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=4 y=14 xor=10  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=4 y=15 xor=11  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=4 y=16 xor=20  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=4 y=17 xor=21  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=4 y=18 xor=22  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=4 y=19 xor=23  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=4 y=20 xor=16  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=4 y=21 xor=17  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=4 y=22 xor=18  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=4 y=23 xor=19  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=5 y=6 xor=3  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=5 y=7 xor=2  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=5 y=8 xor=13  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=5 y=9 xor=12  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=5 y=10 xor=15  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=5 y=11 xor=14  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=5 y=12 xor=9  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=5 y=13 xor=8  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=5 y=14 xor=11  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=5 y=15 xor=10  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=5 y=16 xor=21  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=5 y=17 xor=20  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=5 y=18 xor=23  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=5 y=19 xor=22  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=5 y=20 xor=17  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=5 y=21 xor=16  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=5 y=22 xor=19  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=5 y=23 xor=18  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=6 y=7 xor=1  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=6 y=8 xor=14  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=6 y=9 xor=15  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=6 y=10 xor=12  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=6 y=11 xor=13  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=6 y=12 xor=10  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=6 y=13 xor=11  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=6 y=14 xor=8  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=6 y=15 xor=9  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=6 y=16 xor=22  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=6 y=17 xor=23  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=6 y=18 xor=20  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=6 y=19 xor=21  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=6 y=20 xor=18  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=6 y=21 xor=19  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=6 y=22 xor=16  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=6 y=23 xor=17  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=7 y=8 xor=15  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=7 y=9 xor=14  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=7 y=10 xor=13  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=7 y=11 xor=12  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=7 y=12 xor=11  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=7 y=13 xor=10  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=7 y=14 xor=9  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=7 y=15 xor=8  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=7 y=16 xor=23  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=7 y=17 xor=22  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=7 y=18 xor=21  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=7 y=19 xor=20  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=7 y=20 xor=19  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=7 y=21 xor=18  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=7 y=22 xor=17  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=7 y=23 xor=16  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=8 y=9 xor=1  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=8 y=10 xor=2  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=8 y=11 xor=3  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=8 y=12 xor=4  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=8 y=13 xor=5  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=8 y=14 xor=6  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=8 y=15 xor=7  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=8 y=16 xor=24  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=8 y=17 xor=25  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=8 y=18 xor=26  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=8 y=19 xor=27  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=8 y=20 xor=28  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=8 y=21 xor=29  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=8 y=22 xor=30  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=8 y=23 xor=31  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=9 y=10 xor=3  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=9 y=11 xor=2  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=9 y=12 xor=5  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=9 y=13 xor=4  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=9 y=14 xor=7  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=9 y=15 xor=6  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=9 y=16 xor=25  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=9 y=17 xor=24  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=9 y=18 xor=27  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=9 y=19 xor=26  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=9 y=20 xor=29  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=9 y=21 xor=28  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=9 y=22 xor=31  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=9 y=23 xor=30  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=10 y=11 xor=1  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=10 y=12 xor=6  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=10 y=13 xor=7  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=10 y=14 xor=4  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=10 y=15 xor=5  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=10 y=16 xor=26  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=10 y=17 xor=27  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=10 y=18 xor=24  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=10 y=19 xor=25  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=10 y=20 xor=30  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=10 y=21 xor=31  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=10 y=22 xor=28  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=10 y=23 xor=29  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=11 y=12 xor=7  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=11 y=13 xor=6  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=11 y=14 xor=5  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=11 y=15 xor=4  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=11 y=16 xor=27  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=11 y=17 xor=26  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=11 y=18 xor=25  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=11 y=19 xor=24  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=11 y=20 xor=31  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=11 y=21 xor=30  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=11 y=22 xor=29  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=11 y=23 xor=28  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=12 y=13 xor=1  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=12 y=14 xor=2  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=12 y=15 xor=3  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=12 y=16 xor=28  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=12 y=17 xor=29  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=12 y=18 xor=30  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=12 y=19 xor=31  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=12 y=20 xor=24  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=12 y=21 xor=25  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=12 y=22 xor=26  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=12 y=23 xor=27  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=13 y=14 xor=3  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=13 y=15 xor=2  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=13 y=16 xor=29  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=13 y=17 xor=28  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=13 y=18 xor=31  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=13 y=19 xor=30  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=13 y=20 xor=25  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=13 y=21 xor=24  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=13 y=22 xor=27  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=13 y=23 xor=26  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=14 y=15 xor=1  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=14 y=16 xor=30  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=14 y=17 xor=31  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=14 y=18 xor=28  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=14 y=19 xor=29  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=14 y=20 xor=26  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=14 y=21 xor=27  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=14 y=22 xor=24  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=14 y=23 xor=25  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=16 xor=31  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=17 xor=30  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=18 xor=29  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=19 xor=28  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=20 xor=27  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=21 xor=26  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=22 xor=25  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=23 xor=24  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=16 y=17 xor=1  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=16 y=18 xor=2  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=16 y=19 xor=3  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=16 y=20 xor=4  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=16 y=21 xor=5  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=16 y=22 xor=6  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=16 y=23 xor=7  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=17 y=18 xor=3  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=17 y=19 xor=2  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=17 y=20 xor=5  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=17 y=21 xor=4  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=17 y=22 xor=7  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=17 y=23 xor=6  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=18 y=19 xor=1  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=18 y=20 xor=6  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=18 y=21 xor=7  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=18 y=22 xor=4  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=18 y=23 xor=5  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=19 y=20 xor=7  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=19 y=21 xor=6  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=19 y=22 xor=5  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=19 y=23 xor=4  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=20 y=21 xor=1  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=20 y=22 xor=2  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=20 y=23 xor=3  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=21 y=22 xor=3  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=21 y=23 xor=2  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ PAIR x=22 y=23 xor=1  pr=16 joint=32 uncond=16 prU=16  d_x=16 d_y=16
+ HIST cat=adjacent pr=15 joint=30 uncond=16 prU=15 count=8
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=4
+ HIST cat=octet pr=15 joint=30 uncond=16 prU=15 count=48
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=24
+ HIST cat=hex16 pr=15 joint=30 uncond=16 prU=15 count=64
+ HIST cat=onebit>=4 pr=16 joint=31 uncond=16 prU=16 count=8
+ HIST cat=other pr=16 joint=31 uncond=16 prU=16 count=136
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=8
+ HIST cat=low<16 pr=15 joint=30 uncond=16 prU=15 count=120
+ HIST cat=low<16 pr=16 joint=31 uncond=16 prU=16 count=144
+ SUMMARY seed=301 pairs=300 min_pr=15 min_joint=30 min_uncond=16 min_prU=15 a=1126

@@ -1,0 +1,3 @@
+kind=hybrid frame=[ef, 12, 04, 76, 03, 38] q0=37 q1=28 lanes=16/8 rows=131072/65536
+trial 0: proof 41936 bytes = fixed 19216 (1134 fields, 18 nonces, 1 root, 28 salts) + 710 siblings; verified; 258 corruptions rejected
+trial 1: proof 41392 bytes = fixed 19216 (1134 fields, 18 nonces, 1 root, 28 salts) + 693 siblings; verified; 258 corruptions rejected

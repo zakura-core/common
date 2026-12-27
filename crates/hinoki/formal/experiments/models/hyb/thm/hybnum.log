@@ -1,0 +1,24 @@
+level 0: leaves 131072 opened 37 hidden 131035 ; level 1: leaves 65536 opened 28 hidden 65508
+== proof size ==
+fixed part salted 20400, hybrid 19216, delta 1184 = 37*32
+range salted 21264..44272 ; hybrid 20080..43088
+leaf input bytes: level 0 salted 32+256=288 (5 blocks), bound tag 32+256=288 (5 blocks), 8-byte index prefix 264 (5 blocks), position-free 256 (4 blocks)
+== salted hop, level 1 (Lemma S) ==
+per H_A query: hidden1/2^256 = 2^-240.0006
+collision constant C(65508,2)/2^256 = 2^-225.001
+28 opened evaluations: 28*65508/2^256 = 2^-235.193
+== level-0 hop ==
+position-bound: per query 2^-256 ; 37 opened evaluations 37/2^256 = 2^-250.791
+position-free : per query 131035/2^256 = 2^-239.0004 ; pair constant C(131035,2)/2^256 = 2^-223.001 ; hidden-vs-opened included in the query count
+== conversion (relative theorem) ==
+per H_A query 2^17/2^256 = 2^-239 ; per H_N query (2^17-1)/2^256 = 2^-239.0000 ; per H query 1/2^256
+== tier 1 ==
+E_D rows 2^-99.973 ; E_D pairs: per pair 2074/2^128, 8585020095 pairs: 2^-83.983
+P=2048: c_P/2^128 2^-114.251 p_14 2^-117.78 | E_0 (rows, L0+) <= 2^-114.131 | pairs alone <= 2^-114.131 | E_0 u pair event <= 2^-114.131 (second-order: rows 2^-180.83 pairs 2^-164.83)
+P=2560: c_P/2^128 2^-114.276 p_14 2^-190.17 | E_0 (rows, L0+) <= 2^-114.276 | pairs alone <= 2^-114.276 | E_0 u pair event <= 2^-114.276 (second-order: rows 2^-232.44 pairs 2^-216.44)
+eps_coll <= 2^-217 (2^20 pre-BEEP squeezes), 2^-240.7 (BEEP only)  [inherited, t100-indep]
+== totals of the hash terms for sample query budgets (position-bound level 0; n_seed=6, n_fin=2^20, n_g=64) ==
+Q=2^64 each: prg 2^-189.42 fs 2^-172.00 salt1 2^-176.00 leaf0(pb) 2^-192.00 leaf0(pf) 2^-175.00 | Delta_hash(abs, pb) 2^-171.91 | Delta_rel 2^-170.79 | salted protocol's own leaf term 2^-174.42
+Q=2^80 each: prg 2^-173.42 fs 2^-156.00 salt1 2^-160.00 leaf0(pb) 2^-176.00 leaf0(pf) 2^-159.00 | Delta_hash(abs, pb) 2^-155.91 | Delta_rel 2^-154.79 | salted protocol's own leaf term 2^-158.42
+Q=2^100 each: prg 2^-153.42 fs 2^-136.00 salt1 2^-140.00 leaf0(pb) 2^-156.00 leaf0(pf) 2^-139.00 | Delta_hash(abs, pb) 2^-135.91 | Delta_rel 2^-134.79 | salted protocol's own leaf term 2^-138.42
+Q=2^128 each: prg 2^-125.42 fs 2^-108.00 salt1 2^-112.00 leaf0(pb) 2^-128.00 leaf0(pf) 2^-111.00 | Delta_hash(abs, pb) 2^-107.91 | Delta_rel 2^-106.79 | salted protocol's own leaf term 2^-110.42

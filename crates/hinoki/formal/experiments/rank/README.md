@@ -883,3 +883,43 @@ Does not show:
   "Generic" ranks are ranks at random scales and challenges.
 - The transversal certificates were computed for about 3,100 sampled rows, not
   for all rows.
+
+## Round 4 (`mode=x4-*`, `src/experiment4.rs`, `model/`)
+
+Purpose: compare an independent exact model of the opening with the
+executing prover, and run the level-0 analysis on other sizes. Notes and
+results: the `hyb-scope` notes of the level-0 hybrid (remove the level-0
+salts only). Nothing here changes the crate; the two optional source
+patches below are applied by `build.rs` to the copies in `OUT_DIR`.
+
+* `mode=x4-policy packed_log=.. rates=a,b slacks=a,b query_work=..
+  second_fold_log=.. data_words=n1,n2,..` prints what `Policy::new` gives
+  (N, trees, query counts, fold samples, view count, layout).
+* `mode=x4-dump out=<dir> <same arguments> trials=.. seed=..` runs the real
+  commit, bind, prove and verify, computes d_x for all rows of both trees as
+  in rounds 1 and 2, and writes one binary file per transcript: geometry,
+  mixer, masked data, the challenge log, the positions, the matrix
+  pads -> verifier view and the matrices pads -> lanes of probe rows.
+* `replay=1 [replay_cols=k] [replay_random=k]` (needs the build variable
+  `HINOKI_X4_REPLAY=1`): re-runs the real prover with pad vectors 0 and the
+  unit vectors under the recorded Fiat-Shamir sampled strings
+  (`src/transcript_replay.rs` is appended to the copy of
+  `transcript/mod.rs`; one line of `fill_sampling_bytes` is replaced) and
+  compares the differences of the real proof values and of the committed
+  rows (`Oracle::rows`) with the matrices of the functional path.
+* `HINOKI_X4_PAD_WORDS=n` at build time replaces `PAD_WORDS` in the copy of
+  `compact_mask.rs` (3,072 was used).
+* `model/mx.c` (C, no dependency on the crate): rebuilds every functional
+  from the challenge log and the positions alone, compares the matrices
+  entry by entry, recomputes the ranks; `-L` prints the objects of Theorem
+  L0+ (`formal/notes/t100-lvl0.md`), `-g0z` sets the batching scalar
+  gamma_0 to 0. `model/l0plus.py`: the constants and the bound of Theorem
+  L0+ for other profiles.
+
+Build variants used:
+
+```
+HINOKI_X4_REPLAY=1 CARGO_TARGET_DIR=<dir> cargo build --release
+HINOKI_X4_PAD_WORDS=3072 CARGO_TARGET_DIR=<dir2> cargo build --release
+gcc -O3 -march=native -fopenmp -o mx model/mx.c
+```

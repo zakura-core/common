@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized] target(s) in 0.02s
+     Running `/tmp/claude-0/s/819529963963/scratchpad/hyb/thm/target-a/release/hyb-thm-harness 6`
+kind=salted frame=[cf, 12, 04, 76, 03, 38] q0=37 q1=28 lanes=16/8 rows=131072/65536
+trial 0: proof 42480 bytes = fixed 20400 (1134 fields, 18 nonces, 1 root, 65 salts) + 690 siblings; verified; 258 corruptions rejected
+trial 1: proof 42704 bytes = fixed 20400 (1134 fields, 18 nonces, 1 root, 65 salts) + 697 siblings; verified; 258 corruptions rejected
+trial 2: proof 43056 bytes = fixed 20400 (1134 fields, 18 nonces, 1 root, 65 salts) + 708 siblings; verified; 258 corruptions rejected
+trial 3: proof 42544 bytes = fixed 20400 (1134 fields, 18 nonces, 1 root, 65 salts) + 692 siblings; verified; 258 corruptions rejected
+trial 4: proof 42736 bytes = fixed 20400 (1134 fields, 18 nonces, 1 root, 65 salts) + 698 siblings; verified; 258 corruptions rejected
+trial 5: proof 42448 bytes = fixed 20400 (1134 fields, 18 nonces, 1 root, 65 salts) + 689 siblings; verified; 258 corruptions rejected

@@ -1,0 +1,238 @@
+=== js5_17_d69332_p2048   $ tgt-replay mode=x4-dump packed_log=17 data_words=69332 seed=601 trials=3
+  harness (real prover, all rows): transcripts 3; pad-rank  3 1454,
+    L0 d histogram / S / B:  3 unopened 524250 [(16, 524250)] S=0 B=0;
+    L1 d histogram / S / B:  3 unopened 262116 [(7, 262116)] S=0 B=0;
+  model mx.c: dumps compared 0, RESULT AGREE 0; view-matrix lines with mismatches 0: 0; d lines with mismatches 0: 0
+    ranks: 
+    probe d (model): 
+    L0+ (A)/E_D: 
+    L0+ PAD: 
+    L0+ PAD x: 
+    L0+ U: 
+    L0+ U x: 
+    L0+ U coef mod nc (actual gamma_0): 
+    gamma_0=0 runs: 
+=== k13_d1819_p2048   $ tgt-replay mode=x4-dump packed_log=13 data_words=1819 seed=702 trials=10
+  harness (real prover, all rows): transcripts 10; pad-rank  10 847,
+    L0 d histogram / S / B:  10 unopened 32731 [(15, 32731)] S=0 B=0;
+    L1 d histogram / S / B:  10 unopened 16356 [(0, 16356)] S=16356 B=0;
+  model mx.c: dumps compared 1, RESULT AGREE 1; view-matrix lines with mismatches 0: 1; d lines with mismatches 0: 1
+    ranks:  1 rank(ncG)=840 coef-mod-nc=7 a=847 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=15:88; 1 PROBE d_x level 1 : d=0:88;
+    L0+ (A)/E_D:  1 rank 59, not-E_D 88 of 88;
+    L0+ PAD:  1 L0+ PAD: O mod nc=6 (of 13) a - rank(nc G)=7;
+    L0+ PAD x:  6 lanes mod (nc+O)G = 15, a_x - rank((nc+O+lanes)G) = 1;
+    L0+ U:  1 L0+ U: O mod nc=6 (of 13) coef mod nc+O=8 ; ok;
+    L0+ U x:  6 L0+ U x: lanes x mod nc+O = 15 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  1 L0+ U: coef mod nc = 8 of 14 (actual gamma_0);
+    gamma_0=0 runs: 
+=== ks13_p2048   $ tgt-replay mode=x4-dump packed_log=13 rates=4,7 slacks=12,11 query_work=13 data_words=3692 seed=301 trials=20
+  harness (real prover, all rows): transcripts 20; pad-rank  20 1274,
+    L0 d histogram / S / B:  20 unopened 8134 [(15, 8134)] S=0 B=0;
+    L1 d histogram / S / B:  20 unopened 8159 [(0, 8159)] S=8159 B=0;
+  model mx.c: dumps compared 20, RESULT AGREE 20; view-matrix lines with mismatches 0: 20; d lines with mismatches 0: 20
+    ranks:  20 rank(ncG)=1267 coef-mod-nc=7 a=1274 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=15:82; 1 PROBE d_x level 0 : d=15:83; 5 PROBE d_x level 0 : d=15:84; 4 PROBE d_x level 0 : d=15:85; 1 PROBE d_x level 0 : d=15:86; 8 PROBE d_x level 0 : d=15:87; 3 PROBE d_x level 1 : d=0:85; 17 PROBE d_x level 1 : d=0:87;
+    L0+ (A)/E_D:  1 rank 80, not-E_D 82 of 82; 1 rank 80, not-E_D 83 of 83; 5 rank 80, not-E_D 84 of 84; 4 rank 80, not-E_D 85 of 85; 1 rank 80, not-E_D 86 of 86; 8 rank 80, not-E_D 87 of 87;
+    L0+ PAD:  20 L0+ PAD: O mod nc=6 (of 13) a - rank(nc G)=7;
+    L0+ PAD x:  120 lanes mod (nc+O)G = 15, a_x - rank((nc+O+lanes)G) = 1;
+    L0+ U:  20 L0+ U: O mod nc=6 (of 13) coef mod nc+O=8 ; ok;
+    L0+ U x:  120 L0+ U x: lanes x mod nc+O = 15 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  20 L0+ U: coef mod nc = 8 of 14 (actual gamma_0);
+    gamma_0=0 runs:  2 [g0z] L0+ PAD: O mod nc=6 (of 13) ; 2 [g0z] L0+ U: O mod nc=6 (of 13) coef mod nc+O=5 ; ok; 2 [g0z] L0+ U: coef mod nc = 7 of 14 (gamma_0 = 0: this is (K0) when it is 13);
+=== ks13_p3072   $ tgt-p3072 mode=x4-dump packed_log=13 rates=4,7 slacks=12,11 query_work=13 data_words=3692 seed=302 trials=20
+  harness (real prover, all rows): transcripts 20; pad-rank  20 1294,
+    L0 d histogram / S / B:  20 unopened 8134 [(16, 8134)] S=0 B=0;
+    L1 d histogram / S / B:  3 unopened 8159 [(6, 1), (7, 8158)] S=0 B=0; 17 unopened 8159 [(7, 8159)] S=0 B=0;
+  model mx.c: dumps compared 1, RESULT AGREE 1; view-matrix lines with mismatches 0: 1; d lines with mismatches 0: 1
+    ranks:  1 rank(ncG)=1281 coef-mod-nc=13 a=1294 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=16:79; 1 PROBE d_x level 1 : d=7:79;
+    L0+ (A)/E_D:  1 rank 80, not-E_D 79 of 79;
+    L0+ PAD:  1 L0+ PAD: O mod nc=13 (of 13) a - rank(nc G)=13;
+    L0+ PAD x:  6 lanes mod (nc+O)G = 16, a_x - rank((nc+O+lanes)G) = 0;
+    L0+ U:  1 L0+ U: O mod nc=13 (of 13) coef mod nc+O=14 ; ok;
+    L0+ U x:  6 L0+ U x: lanes x mod nc+O = 16 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  1 L0+ U: coef mod nc = 14 of 14 (actual gamma_0);
+    gamma_0=0 runs: 
+=== ksv17_d114581_p2048   $ tgt-replay mode=x4-dump packed_log=17 data_words=114581 seed=602 trials=3
+  harness (real prover, all rows): transcripts 3; pad-rank  3 1808,
+    L0 d histogram / S / B:  3 unopened 524250 [(16, 524250)] S=0 B=0;
+    L1 d histogram / S / B:  3 unopened 262116 [(7, 262116)] S=0 B=0;
+  model mx.c: dumps compared 0, RESULT AGREE 0; view-matrix lines with mismatches 0: 0; d lines with mismatches 0: 0
+    ranks: 
+    probe d (model): 
+    L0+ (A)/E_D: 
+    L0+ PAD: 
+    L0+ PAD x: 
+    L0+ U: 
+    L0+ U x: 
+    L0+ U coef mod nc (actual gamma_0): 
+    gamma_0=0 runs: 
+=== ksv17_d114581_p3072   $ tgt-p3072 mode=x4-dump packed_log=17 data_words=114581 seed=603 trials=3
+  harness (real prover, all rows): transcripts 3; pad-rank  3 1816,
+    L0 d histogram / S / B:  3 unopened 524250 [(16, 524250)] S=0 B=0;
+    L1 d histogram / S / B:  3 unopened 262116 [(7, 262116)] S=0 B=0;
+  model mx.c: dumps compared 0, RESULT AGREE 0; view-matrix lines with mismatches 0: 0; d lines with mismatches 0: 0
+    ranks: 
+    probe d (model): 
+    L0+ (A)/E_D: 
+    L0+ PAD: 
+    L0+ PAD x: 
+    L0+ U: 
+    L0+ U x: 
+    L0+ U coef mod nc (actual gamma_0): 
+    gamma_0=0 runs: 
+=== orch16_d34525_p2048   $ tgt-replay mode=x4-dump packed_log=16 data_words=34525 seed=503 trials=4
+  harness (real prover, all rows): transcripts 4; pad-rank  4 1178,
+    L0 d histogram / S / B:  4 unopened 262106 [(16, 262106)] S=0 B=0;
+    L1 d histogram / S / B:  4 unopened 131044 [(7, 131044)] S=0 B=0;
+  model mx.c: dumps compared 1, RESULT AGREE 1; view-matrix lines with mismatches 0: 1; d lines with mismatches 0: 1
+    ranks:  1 rank(ncG)=1165 coef-mod-nc=13 a=1178 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=16:80; 1 PROBE d_x level 1 : d=7:80;
+    L0+ (A)/E_D:  1 rank 63, not-E_D 80 of 80;
+    L0+ PAD:  1 L0+ PAD: O mod nc=13 (of 13) a - rank(nc G)=13;
+    L0+ PAD x:  6 lanes mod (nc+O)G = 16, a_x - rank((nc+O+lanes)G) = 0;
+    L0+ U:  1 L0+ U: O mod nc=13 (of 13) coef mod nc+O=14 ; ok;
+    L0+ U x:  6 L0+ U x: lanes x mod nc+O = 16 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  1 L0+ U: coef mod nc = 14 of 14 (actual gamma_0);
+    gamma_0=0 runs: 
+=== pay16_d62280_p2048   $ tgt-replay mode=x4-dump packed_log=16 data_words=62280 seed=501 trials=6
+  harness (real prover, all rows): transcripts 6; pad-rank  6 1395,
+    L0 d histogram / S / B:  6 unopened 262106 [(16, 262106)] S=0 B=0;
+    L1 d histogram / S / B:  6 unopened 131044 [(7, 131044)] S=0 B=0;
+  model mx.c: dumps compared 1, RESULT AGREE 1; view-matrix lines with mismatches 0: 1; d lines with mismatches 0: 1
+    ranks:  1 rank(ncG)=1382 coef-mod-nc=13 a=1395 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=16:80; 1 PROBE d_x level 1 : d=7:80;
+    L0+ (A)/E_D:  1 rank 63, not-E_D 80 of 80;
+    L0+ PAD:  1 L0+ PAD: O mod nc=13 (of 13) a - rank(nc G)=13;
+    L0+ PAD x:  6 lanes mod (nc+O)G = 16, a_x - rank((nc+O+lanes)G) = 0;
+    L0+ U:  1 L0+ U: O mod nc=13 (of 13) coef mod nc+O=14 ; ok;
+    L0+ U x:  6 L0+ U x: lanes x mod nc+O = 16 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  1 L0+ U: coef mod nc = 14 of 14 (actual gamma_0);
+    gamma_0=0 runs: 
+=== pay16_d62280_p3072   $ tgt-p3072 mode=x4-dump packed_log=16 data_words=62280 seed=502 trials=6
+  harness (real prover, all rows): transcripts 6; pad-rank  6 1403,
+    L0 d histogram / S / B:  6 unopened 262106 [(16, 262106)] S=0 B=0;
+    L1 d histogram / S / B:  6 unopened 131044 [(7, 131044)] S=0 B=0;
+  model mx.c: dumps compared 1, RESULT AGREE 1; view-matrix lines with mismatches 0: 1; d lines with mismatches 0: 1
+    ranks:  1 rank(ncG)=1390 coef-mod-nc=13 a=1403 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=16:80; 1 PROBE d_x level 1 : d=7:80;
+    L0+ (A)/E_D:  1 rank 63, not-E_D 80 of 80;
+    L0+ PAD:  1 L0+ PAD: O mod nc=13 (of 13) a - rank(nc G)=13;
+    L0+ PAD x:  6 lanes mod (nc+O)G = 16, a_x - rank((nc+O+lanes)G) = 0;
+    L0+ U:  1 L0+ U: O mod nc=13 (of 13) coef mod nc+O=14 ; ok;
+    L0+ U x:  6 L0+ U x: lanes x mod nc+O = 16 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  1 L0+ U: coef mod nc = 14 of 14 (actual gamma_0);
+    gamma_0=0 runs: 
+=== real16_p2048   $ tgt-replay mode=x4-dump packed_log=16 data_words=30916 seed=101 trials=24
+  harness (real prover, all rows): transcripts 24; pad-rank  24 1150,
+    L0 d histogram / S / B:  24 unopened 262106 [(16, 262106)] S=0 B=0;
+    L1 d histogram / S / B:  24 unopened 131044 [(7, 131044)] S=0 B=0;
+  model mx.c: dumps compared 24, RESULT AGREE 24; view-matrix lines with mismatches 0: 24; d lines with mismatches 0: 24
+    ranks:  24 rank(ncG)=1137 coef-mod-nc=13 a=1150 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=16:79; 23 PROBE d_x level 0 : d=16:80; 2 PROBE d_x level 1 : d=7:79; 22 PROBE d_x level 1 : d=7:80;
+    L0+ (A)/E_D:  1 rank 63, not-E_D 79 of 79; 23 rank 63, not-E_D 80 of 80;
+    L0+ PAD:  24 L0+ PAD: O mod nc=13 (of 13) a - rank(nc G)=13;
+    L0+ PAD x:  144 lanes mod (nc+O)G = 16, a_x - rank((nc+O+lanes)G) = 0;
+    L0+ U:  24 L0+ U: O mod nc=13 (of 13) coef mod nc+O=14 ; ok;
+    L0+ U x:  144 L0+ U x: lanes x mod nc+O = 16 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  24 L0+ U: coef mod nc = 14 of 14 (actual gamma_0);
+    gamma_0=0 runs:  4 [g0z] L0+ PAD: O mod nc=13 (of 13) ; 4 [g0z] L0+ U: O mod nc=13 (of 13) coef mod nc+O=11 ; ok; 4 [g0z] L0+ U: coef mod nc = 13 of 14 (gamma_0 = 0: this is (K0) when it is 13);
+=== real16_p3072   $ tgt-p3072 mode=x4-dump packed_log=16 data_words=30916 seed=102 trials=20
+  harness (real prover, all rows): transcripts 20; pad-rank  20 1158,
+    L0 d histogram / S / B:  20 unopened 262106 [(16, 262106)] S=0 B=0;
+    L1 d histogram / S / B:  20 unopened 131044 [(7, 131044)] S=0 B=0;
+  model mx.c: dumps compared 20, RESULT AGREE 20; view-matrix lines with mismatches 0: 20; d lines with mismatches 0: 20
+    ranks:  20 rank(ncG)=1145 coef-mod-nc=13 a=1158 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=16:79; 19 PROBE d_x level 0 : d=16:80; 1 PROBE d_x level 1 : d=7:78; 19 PROBE d_x level 1 : d=7:80;
+    L0+ (A)/E_D:  1 rank 63, not-E_D 79 of 79; 19 rank 63, not-E_D 80 of 80;
+    L0+ PAD:  20 L0+ PAD: O mod nc=13 (of 13) a - rank(nc G)=13;
+    L0+ PAD x:  120 lanes mod (nc+O)G = 16, a_x - rank((nc+O+lanes)G) = 0;
+    L0+ U:  20 L0+ U: O mod nc=13 (of 13) coef mod nc+O=14 ; ok;
+    L0+ U x:  120 L0+ U x: lanes x mod nc+O = 16 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  20 L0+ U: coef mod nc = 14 of 14 (actual gamma_0);
+    gamma_0=0 runs:  4 [g0z] L0+ PAD: O mod nc=13 (of 13) ; 4 [g0z] L0+ U: O mod nc=13 (of 13) coef mod nc+O=11 ; ok; 4 [g0z] L0+ U: coef mod nc = 13 of 14 (gamma_0 = 0: this is (K0) when it is 13);
+=== sap16_d51931_p2048   $ tgt-replay mode=x4-dump packed_log=16 data_words=51931 seed=504 trials=4
+  harness (real prover, all rows): transcripts 4; pad-rank  4 1314,
+    L0 d histogram / S / B:  4 unopened 262106 [(16, 262106)] S=0 B=0;
+    L1 d histogram / S / B:  4 unopened 131044 [(7, 131044)] S=0 B=0;
+  model mx.c: dumps compared 1, RESULT AGREE 1; view-matrix lines with mismatches 0: 1; d lines with mismatches 0: 1
+    ranks:  1 rank(ncG)=1301 coef-mod-nc=13 a=1314 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=16:80; 1 PROBE d_x level 1 : d=7:80;
+    L0+ (A)/E_D:  1 rank 63, not-E_D 80 of 80;
+    L0+ PAD:  1 L0+ PAD: O mod nc=13 (of 13) a - rank(nc G)=13;
+    L0+ PAD x:  6 lanes mod (nc+O)G = 16, a_x - rank((nc+O+lanes)G) = 0;
+    L0+ U:  1 L0+ U: O mod nc=13 (of 13) coef mod nc+O=14 ; ok;
+    L0+ U x:  6 L0+ U x: lanes x mod nc+O = 16 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  1 L0+ U: coef mod nc = 14 of 14 (actual gamma_0);
+    gamma_0=0 runs: 
+=== small15_d2560_p2048   $ tgt-replay mode=x4-dump packed_log=15 data_words=2560 seed=403 trials=6
+  harness (real prover, all rows): transcripts 6; pad-rank  6 891,
+    L0 d histogram / S / B:  6 unopened 131035 [(15, 131035)] S=0 B=0;
+    L1 d histogram / S / B:  6 unopened 65508 [(0, 65508)] S=65508 B=0;
+  model mx.c: dumps compared 1, RESULT AGREE 1; view-matrix lines with mismatches 0: 1; d lines with mismatches 0: 1
+    ranks:  1 rank(ncG)=884 coef-mod-nc=7 a=891 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=15:88; 1 PROBE d_x level 1 : d=0:88;
+    L0+ (A)/E_D:  1 rank 61, not-E_D 88 of 88;
+    L0+ PAD:  1 L0+ PAD: O mod nc=6 (of 13) a - rank(nc G)=7;
+    L0+ PAD x:  6 lanes mod (nc+O)G = 15, a_x - rank((nc+O+lanes)G) = 1;
+    L0+ U:  1 L0+ U: O mod nc=6 (of 13) coef mod nc+O=8 ; ok;
+    L0+ U x:  6 L0+ U x: lanes x mod nc+O = 15 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  1 L0+ U: coef mod nc = 8 of 14 (actual gamma_0);
+    gamma_0=0 runs: 
+=== small15_d3072_p2048   $ tgt-replay mode=x4-dump packed_log=15 data_words=3072 seed=401 trials=20
+  harness (real prover, all rows): transcripts 20; pad-rank  20 914,
+    L0 d histogram / S / B:  20 unopened 131035 [(16, 131035)] S=0 B=0;
+    L1 d histogram / S / B:  1 unopened 65508 [(5, 1), (6, 65507)] S=0 B=0; 19 unopened 65508 [(6, 65508)] S=0 B=0;
+  model mx.c: dumps compared 1, RESULT AGREE 1; view-matrix lines with mismatches 0: 1; d lines with mismatches 0: 1
+    ranks:  1 rank(ncG)=901 coef-mod-nc=13 a=914 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=16:80; 1 PROBE d_x level 1 : d=6:88;
+    L0+ (A)/E_D:  1 rank 61, not-E_D 80 of 80;
+    L0+ PAD:  1 L0+ PAD: O mod nc=12 (of 13) a - rank(nc G)=13;
+    L0+ PAD x:  6 lanes mod (nc+O)G = 16, a_x - rank((nc+O+lanes)G) = 1;
+    L0+ U:  1 L0+ U: O mod nc=12 (of 13) coef mod nc+O=12 ; ok;
+    L0+ U x:  6 L0+ U x: lanes x mod nc+O = 16 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  1 L0+ U: coef mod nc = 14 of 14 (actual gamma_0);
+    gamma_0=0 runs: 
+=== small15_d3072_p3072   $ tgt-p3072 mode=x4-dump packed_log=15 data_words=3072 seed=402 trials=20
+  harness (real prover, all rows): transcripts 20; pad-rank  20 922,
+    L0 d histogram / S / B:  20 unopened 131035 [(16, 131035)] S=0 B=0;
+    L1 d histogram / S / B:  20 unopened 65508 [(7, 65508)] S=0 B=0;
+  model mx.c: dumps compared 1, RESULT AGREE 1; view-matrix lines with mismatches 0: 1; d lines with mismatches 0: 1
+    ranks:  1 rank(ncG)=909 coef-mod-nc=13 a=922 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=16:80; 1 PROBE d_x level 1 : d=7:80;
+    L0+ (A)/E_D:  1 rank 61, not-E_D 80 of 80;
+    L0+ PAD:  1 L0+ PAD: O mod nc=13 (of 13) a - rank(nc G)=13;
+    L0+ PAD x:  6 lanes mod (nc+O)G = 16, a_x - rank((nc+O+lanes)G) = 0;
+    L0+ U:  1 L0+ U: O mod nc=13 (of 13) coef mod nc+O=14 ; ok;
+    L0+ U x:  6 L0+ U x: lanes x mod nc+O = 16 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  1 L0+ U: coef mod nc = 14 of 14 (actual gamma_0);
+    gamma_0=0 runs: 
+=== standin15_p2048   $ tgt-replay mode=x4-dump packed_log=15 data_words=30100 seed=201 trials=20
+  harness (real prover, all rows): transcripts 20; pad-rank  20 1126,
+    L0 d histogram / S / B:  20 unopened 131035 [(16, 131035)] S=0 B=0;
+    L1 d histogram / S / B:  20 unopened 65508 [(7, 65508)] S=0 B=0;
+  model mx.c: dumps compared 20, RESULT AGREE 20; view-matrix lines with mismatches 0: 20; d lines with mismatches 0: 20
+    ranks:  20 rank(ncG)=1113 coef-mod-nc=13 a=1126 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=16:79; 19 PROBE d_x level 0 : d=16:80; 20 PROBE d_x level 1 : d=7:80;
+    L0+ (A)/E_D:  1 rank 61, not-E_D 79 of 79; 19 rank 61, not-E_D 80 of 80;
+    L0+ PAD:  20 L0+ PAD: O mod nc=13 (of 13) a - rank(nc G)=13;
+    L0+ PAD x:  120 lanes mod (nc+O)G = 16, a_x - rank((nc+O+lanes)G) = 0;
+    L0+ U:  20 L0+ U: O mod nc=13 (of 13) coef mod nc+O=14 ; ok;
+    L0+ U x:  120 L0+ U x: lanes x mod nc+O = 16 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  20 L0+ U: coef mod nc = 14 of 14 (actual gamma_0);
+    gamma_0=0 runs:  3 [g0z] L0+ PAD: O mod nc=13 (of 13) ; 3 [g0z] L0+ U: O mod nc=13 (of 13) coef mod nc+O=11 ; ok; 3 [g0z] L0+ U: coef mod nc = 13 of 14 (gamma_0 = 0: this is (K0) when it is 13);
+=== t15_d22834_p2048   $ tgt-replay mode=x4-dump packed_log=15 data_words=22834 seed=701 trials=6
+  harness (real prover, all rows): transcripts 6; pad-rank  6 1069,
+    L0 d histogram / S / B:  6 unopened 131035 [(16, 131035)] S=0 B=0;
+    L1 d histogram / S / B:  6 unopened 65508 [(7, 65508)] S=0 B=0;
+  model mx.c: dumps compared 1, RESULT AGREE 1; view-matrix lines with mismatches 0: 1; d lines with mismatches 0: 1
+    ranks:  1 rank(ncG)=1056 coef-mod-nc=13 a=1069 EQUAL;
+    probe d (model):  1 PROBE d_x level 0 : d=16:80; 1 PROBE d_x level 1 : d=7:80;
+    L0+ (A)/E_D:  1 rank 61, not-E_D 80 of 80;
+    L0+ PAD:  1 L0+ PAD: O mod nc=13 (of 13) a - rank(nc G)=13;
+    L0+ PAD x:  6 lanes mod (nc+O)G = 16, a_x - rank((nc+O+lanes)G) = 0;
+    L0+ U:  1 L0+ U: O mod nc=13 (of 13) coef mod nc+O=14 ; ok;
+    L0+ U x:  6 L0+ U x: lanes x mod nc+O = 16 (16 - dim Lam_x);
+    L0+ U coef mod nc (actual gamma_0):  1 L0+ U: coef mod nc = 14 of 14 (actual gamma_0);
+    gamma_0=0 runs: 

@@ -1,0 +1,35 @@
+Pr[E_D] <= 2^-99.9732
+Q_1 = 2^-100.781  Q_2 = 2^-219.563
+
+=== 2048 pad words; c_P = 13768 (as in t100-lvl0) or 9447 (with (A) counted in zeta = z^16, z^8, and (N) = 13) ===
+certified matching tails log2 p_t: 1:-5.825 2:-12.655 3:-20.069 4:-27.899 5:-36.050 6:-44.463 7:-53.097 8:-61.922 9:-70.914 10:-80.053 11:-89.323 12:-98.709 13:-108.199 14:-117.778 15:-127.435 16:-137.154
+criterion d_x >= 1 (bad: d_x <= 0): total <= 2^-114.251  [challenge 2^-114.251 | matching p_15 2^-127.435 | E_D*p_12 2^-198.682 | second-order 2^-190.104]   with c_P=9447: 2^-114.794   with Pr[E_D]:=1: 2^-98.709
+criterion d_x >= 2 (bad: d_x <= 1): total <= 2^-114.131  [challenge 2^-114.251 | matching p_14 2^-117.778 | E_D*p_11 2^-189.296 | second-order 2^-180.834]   with c_P=9447: 2^-114.623   with Pr[E_D]:=1: 2^-89.323
+criterion d_x >= 3 (bad: d_x <= 2): total <= 2^-108.177  [challenge 2^-114.251 | matching p_13 2^-108.199 | E_D*p_10 2^-180.026 | second-order 2^-171.695]   with c_P=9447: 2^-108.184   with Pr[E_D]:=1: 2^-80.053
+criterion d_x >= 4 (bad: d_x <= 3): total <= 2^-98.709  [challenge 2^-114.251 | matching p_12 2^-98.709 | E_D*p_9 2^-170.887 | second-order 2^-162.703]   with c_P=9447: 2^-98.709   with Pr[E_D]:=1: 2^-70.914
+criterion d_x >= 5 (bad: d_x <= 4): total <= 2^-89.323  [challenge 2^-114.251 | matching p_11 2^-89.323 | E_D*p_8 2^-161.895 | second-order 2^-153.878]   with c_P=9447: 2^-89.323   with Pr[E_D]:=1: 2^-61.922
+criterion d_x >= 6 (bad: d_x <= 5): total <= 2^-80.053  [challenge 2^-114.251 | matching p_10 2^-80.053 | E_D*p_7 2^-153.070 | second-order 2^-145.244]   with c_P=9447: 2^-80.053   with Pr[E_D]:=1: 2^-53.097
+criterion d_x >= 7 (bad: d_x <= 6): total <= 2^-70.914  [challenge 2^-114.251 | matching p_9 2^-70.914 | E_D*p_6 2^-144.436 | second-order 2^-136.831]   with c_P=9447: 2^-70.914   with Pr[E_D]:=1: 2^-44.463
+criterion d_x >= 8 (bad: d_x <= 7): total <= 2^-61.922  [challenge 2^-114.251 | matching p_8 2^-61.922 | E_D*p_5 2^-136.023 | second-order 2^-128.680]   with c_P=9447: 2^-61.922   with Pr[E_D]:=1: 2^-36.050
+
+=== 2560 pad words; c_P = 13528 (as in t100-lvl0) or 9207 (with (A) counted in zeta = z^16, z^8, and (N) = 13) ===
+certified matching tails log2 p_t: 1:-10.983 2:-22.967 3:-35.537 4:-48.523 5:-61.831 6:-75.403 7:-89.198 8:-103.186 9:-117.345 10:-131.657 11:-146.107 12:-160.682 13:-175.374 14:-190.173 15:-205.071 16:-220.063
+criterion d_x >= 1 (bad: d_x <= 0): total <= 2^-114.276  [challenge 2^-114.276 | matching p_15 2^-205.071 | E_D*p_12 2^-260.656 | second-order 2^-246.888]   with c_P=9207: 2^-114.831   with Pr[E_D]:=1: 2^-114.276
+criterion d_x >= 2 (bad: d_x <= 1): total <= 2^-114.276  [challenge 2^-114.276 | matching p_14 2^-190.173 | E_D*p_11 2^-246.080 | second-order 2^-232.438]   with c_P=9207: 2^-114.831   with Pr[E_D]:=1: 2^-114.276
+criterion d_x >= 3 (bad: d_x <= 2): total <= 2^-114.276  [challenge 2^-114.276 | matching p_13 2^-175.374 | E_D*p_10 2^-231.630 | second-order 2^-218.127]   with c_P=9207: 2^-114.831   with Pr[E_D]:=1: 2^-114.276
+criterion d_x >= 4 (bad: d_x <= 3): total <= 2^-114.276  [challenge 2^-114.276 | matching p_12 2^-160.682 | E_D*p_9 2^-217.318 | second-order 2^-203.968]   with c_P=9207: 2^-114.831   with Pr[E_D]:=1: 2^-114.114
+criterion d_x >= 5 (bad: d_x <= 4): total <= 2^-114.276  [challenge 2^-114.276 | matching p_11 2^-146.107 | E_D*p_8 2^-203.160 | second-order 2^-189.979]   with c_P=9207: 2^-114.831   with Pr[E_D]:=1: 2^-103.186
+criterion d_x >= 6 (bad: d_x <= 5): total <= 2^-114.276  [challenge 2^-114.276 | matching p_10 2^-131.657 | E_D*p_7 2^-189.171 | second-order 2^-176.184]   with c_P=9207: 2^-114.831   with Pr[E_D]:=1: 2^-89.198
+criterion d_x >= 7 (bad: d_x <= 6): total <= 2^-114.114  [challenge 2^-114.276 | matching p_9 2^-117.345 | E_D*p_6 2^-175.376 | second-order 2^-162.612]   with c_P=9207: 2^-114.599   with Pr[E_D]:=1: 2^-75.403
+criterion d_x >= 8 (bad: d_x <= 7): total <= 2^-103.186  [challenge 2^-114.276 | matching p_8 2^-103.186 | E_D*p_5 2^-161.804 | second-order 2^-149.304]   with c_P=9207: 2^-103.186   with Pr[E_D]:=1: 2^-61.831
+
+exact rational, family 't dead words' (i=h=0, T empty): C(1888,t)*(985/2032)^(16t)
+  t= 1  log2 = -5.832633
+  t= 2  log2 = -12.666031
+  t= 8  log2 = -61.981699
+  t=11  log2 = -89.451565
+  t=13  log2 = -108.419863
+  t=14  log2 = -118.069819
+  t=15  log2 = -127.820081
+exact Pr[a fixed word with l'=0 is dead] = 2^-16.73872 ; with l'=7: 2^-16.71528 ; bound used (985/2032)^16 = 2^-16.71528
+expected number of dead words (exact) = 0.017335 = 2^-5.8502

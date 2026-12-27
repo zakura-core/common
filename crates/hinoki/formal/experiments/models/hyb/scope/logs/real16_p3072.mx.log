@@ -1,0 +1,577 @@
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t0.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=3895: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=84745: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=79029: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=3895: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=84745: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=79029: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ [g0z] gamma_0 := 0 (the T_0 view of k0.md): the 14 coefficient rows differ from the harness by construction; mismatching rows 14
+ [g0z] L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ [g0z] L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=11 ; a=1158 <= rank_U(nc)+13: ok
+ [g0z] L0+ U: coef mod nc = 13 of 14 (gamma_0 = 0: this is (K0) when it is 13)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t1.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=7816: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=218343: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=189421: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=7816: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=218343: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=189421: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ [g0z] gamma_0 := 0 (the T_0 view of k0.md): the 14 coefficient rows differ from the harness by construction; mismatching rows 14
+ [g0z] L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ [g0z] L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=11 ; a=1158 <= rank_U(nc)+13: ok
+ [g0z] L0+ U: coef mod nc = 13 of 14 (gamma_0 = 0: this is (K0) when it is 13)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t10.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4536: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=139339: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=149994: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4536: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=139339: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=149994: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ [g0z] gamma_0 := 0 (the T_0 view of k0.md): the 14 coefficient rows differ from the harness by construction; mismatching rows 14
+ [g0z] L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ [g0z] L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=11 ; a=1158 <= rank_U(nc)+13: ok
+ [g0z] L0+ U: coef mod nc = 13 of 14 (gamma_0 = 0: this is (K0) when it is 13)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t11.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 78 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (78 rows): model histogram d=7:78
+ PROBE d_x model vs harness: 158 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=7580: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=156657: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=243512: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=7580: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=156657: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=243512: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ [g0z] gamma_0 := 0 (the T_0 view of k0.md): the 14 coefficient rows differ from the harness by construction; mismatching rows 14
+ [g0z] L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ [g0z] L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=11 ; a=1158 <= rank_U(nc)+13: ok
+ [g0z] L0+ U: coef mod nc = 13 of 14 (gamma_0 = 0: this is (K0) when it is 13)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t12.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=8232: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=7568: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=254251: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=8232: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=7568: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=254251: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t13.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=6299: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=241662: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=222217: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=6299: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=241662: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=222217: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t14.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=5740: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=166524: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=137588: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=5740: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=166524: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=137588: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t15.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=2512: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=156812: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=231514: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=2512: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=156812: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=231514: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t16.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=8639: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=147499: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=249726: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=8639: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=147499: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=249726: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t17.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=10692: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=188627: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=113528: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=10692: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=188627: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=113528: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t18.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=29850: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=5075: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=182542: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=29850: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=5075: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=182542: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t19.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=22485: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=211610: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=151237: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=22485: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=211610: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=151237: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t2.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=13899: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=53574: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=17116: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=13899: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=53574: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=17116: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t3.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 79 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (79 rows): model histogram d=16:79
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 159 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=20269: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=96063: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=70476: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 79 of 79 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=20269: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=96063: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=70476: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t4.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=8953: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=198514: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=181165: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=8953: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=198514: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=181165: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t5.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=15728: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=235031: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=218783: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=15728: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=235031: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=218783: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t6.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=8838: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=71442: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=60408: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=8838: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=71442: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=60408: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t7.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=13246: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=147462: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=124928: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=13246: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=147462: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=124928: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t8.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=12896: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=60317: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=243837: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=12896: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=60317: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=243837: lanes x mod nc+O = 16 (16 - dim Lam_x)
+mixer: 30976 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/real16_p3072/x4_p16_d30916_pads3072_s102_t9.bin
+ geometry: N=2^16 lanes 16/8 data_words=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows 262144/131072 queries 38/28 header pins 2 level-1 pins 2 fold samples 6 6 6 5 5 5 5 challenges 138
+ model rows: view 1438 (harness 1438), O 13
+ VIEW MATRIX model vs harness: 1438 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 80 level-0 rows x 16 lanes, 80 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1424, coef rows 14; rank(nc G)=1145  coef mod nc=13  a=rank(VG)=1158   harness pad-rank=1158  EQUAL
+ PROBE d_x level 0 (80 rows): model histogram d=16:80
+ PROBE d_x level 1 (80 rows): model histogram d=7:80
+ PROBE d_x model vs harness: 160 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1158/1158, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1145  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=30297: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=4096: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=66226: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ PAD x=179901: rank((nc+O)G)=1145+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1174 ; a'=a+d=1174 ; a' - that=0
+ L0+ U: slice vectors 63 (challenge 25, positional 38), A0=[0,64), column set 3088 of |U|=34048
+ L0+ (A): rank of the 63 slice vectors on the words a<63 = 63 ; not E_D(x) (rank 64 with ev_x on a<64) for 80 of 80 probe rows
+ L0+ U: rank_U(nc)>=1145  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1158 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=30297: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=4096: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=66226: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=179901: lanes x mod nc+O = 16 (16 - dim Lam_x)
+DONE

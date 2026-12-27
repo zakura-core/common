@@ -1,0 +1,200 @@
+selftest, stand-in, one fixed K1 with 91 mixed blocks, t=1: 6.779e-03 = 2^-7.20 (row-condition.md section 6: 6.780e-03)
+selftest, stand-in, one fixed K1 with 91 mixed blocks, t=2: 2.293e-05 = 2^-15.41 (row-condition.md section 6: 2.290e-05)
+selftest, stand-in, one fixed K1 with 91 mixed blocks, t=7: 1.266e-19 = 2^-62.78 (row-condition.md section 6: 1.245e-19)
+== stand-in (unit test): N=2^15 data_words=30100 pads=2048 | first_block=2560 zero_words=512 pad blocks 16 mixed blocks 236 |K_U|=252
+   slice vectors: 24 challenge + 37 positional = 61 ; A0 = [0,62) words = pads [0,992) ; block slices: 41 challenge + 65 positional, dim D1 <= 106
+   (A) degree 60*119 = 7140 ; (B7): K' = first 106 blocks of K_U, largest index 109, degree 6540 ; E_D: (6*4+5*2)*61 = 2074 per row, Pr[E_D] <= 2^-99.97
+   matching: reserve 992 pads, spendable 1056, pad words outside the reserve 66, K_mix <= 106 - 16 = 90 blocks, left side <= 66 + 8*90 + 146 = 932 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^-70.91  p_10 2^-80.05  p_11 2^-89.32  p_12 2^-98.71  p_13 2^-108.20  p_14 2^-117.78
+      c_P = 7140 + 6540 + 39 + 15 + 18 + 14 + 2 = 13768 -> 2^-114.251 ; Q_1 = 131035*1192/2^128 = 2^-100.78 ; sum_j p_(14-j) Q_j 2^-208.98 ; E_D branch 2^-180.83
+   RESULT stand-in (unit test) pads=2048 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-114.131   (challenge 2^-114.25, p_14 2^-117.78, rest 2^-180.83)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-83.52  p_10 2^-94.08  p_11 2^-104.77  p_12 2^-115.59  p_13 2^-126.51  p_14 2^-137.54
+      c_P = 7140 + 6540 + 39 + 15 + 18 + 14 + 2 = 13768 -> 2^-114.251 ; Q_1 = 131035*1192/2^128 = 2^-100.78 ; sum_j p_(14-j) Q_j 2^-227.30 ; E_D branch 2^-194.86
+   RESULT stand-in (unit test) pads=2048 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-114.251   (challenge 2^-114.25, p_14 2^-137.54, rest 2^-194.86)
+== IronwoodJoinSplit<2> (Recovery, pinned key): N=2^16 data_words=30916 pads=2048 | first_block=34560 zero_words=32512 pad blocks 16 mixed blocks 242 |K_U|=258
+   slice vectors: 25 challenge + 38 positional = 63 ; A0 = [0,64) words = pads [0,1024) ; block slices: 42 challenge + 66 positional, dim D1 <= 108
+   (A) degree 62*121 = 7502 ; (B7): K' = first 108 blocks of K_U, largest index 361, degree 21660 ; E_D: (6*4+6*2)*63 = 2268 per row, Pr[E_D] <= 2^-98.84
+   matching: reserve 1024 pads, spendable 1024, pad words outside the reserve 64, K_mix <= 108 - 16 = 92 blocks, left side <= 64 + 8*92 + 150 = 950 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^0.00  p_10 2^0.00  p_11 2^0.00  p_12 2^0.00  p_13 2^0.00  p_14 2^0.00
+      c_P = 7502 + 21660 + 39 + 15 + 18 + 14 + 2 = 29250 -> 2^-113.164 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-99.48 ; E_D branch 2^-98.13
+   RESULT IronwoodJoinSplit<2> (Recovery, pinned key) pads=2048 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^0.000   (challenge 2^-113.16, p_14 2^0.00, rest 2^-97.65)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-76.78  p_10 2^-86.59  p_11 2^-96.53  p_12 2^-106.59  p_13 2^-116.76  p_14 2^-127.02
+      c_P = 7502 + 21660 + 39 + 15 + 18 + 14 + 2 = 29250 -> 2^-113.164 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-216.24 ; E_D branch 2^-186.07
+   RESULT IronwoodJoinSplit<2> (Recovery, pinned key) pads=2048 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.164   (challenge 2^-113.16, p_14 2^-127.02, rest 2^-186.07)
+== OrchardRecovery: N=2^16 data_words=34525 pads=2048 | first_block=30976 zero_words=28928 pad blocks 16 mixed blocks 270 |K_U|=286
+   slice vectors: 25 challenge + 38 positional = 63 ; A0 = [0,64) words = pads [0,1024) ; block slices: 42 challenge + 66 positional, dim D1 <= 108
+   (A) degree 62*121 = 7502 ; (B7): K' = first 108 blocks of K_U, largest index 333, degree 19980 ; E_D: (6*4+6*2)*63 = 2268 per row, Pr[E_D] <= 2^-98.84
+   matching: reserve 1024 pads, spendable 1024, pad words outside the reserve 64, K_mix <= 108 - 16 = 92 blocks, left side <= 64 + 8*92 + 178 = 978 (fits)
+/home/user/common/crates/hinoki/formal/experiments/models/t100/lvl0/mbp.py:38: RuntimeWarning: overflow encountered in exp
+  total+=float(np.exp(lt).sum()); jj=int(lt.argmax()); top.append((float(lt[jj]),i,jj,h))
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^0.00  p_10 2^0.00  p_11 2^0.00  p_12 2^0.00  p_13 2^0.00  p_14 2^0.00
+      c_P = 7502 + 19980 + 39 + 15 + 18 + 14 + 2 = 27570 -> 2^-113.249 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-99.48 ; E_D branch 2^-98.13
+   RESULT OrchardRecovery pads=2048 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^0.000   (challenge 2^-113.25, p_14 2^0.00, rest 2^-97.65)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-76.78  p_10 2^-86.59  p_11 2^-96.53  p_12 2^-106.59  p_13 2^-116.76  p_14 2^-127.02
+      c_P = 7502 + 19980 + 39 + 15 + 18 + 14 + 2 = 27570 -> 2^-113.249 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-216.24 ; E_D branch 2^-186.07
+   RESULT OrchardRecovery pads=2048 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.249   (challenge 2^-113.25, p_14 2^-127.02, rest 2^-186.07)
+== SaplingRecovery: N=2^16 data_words=51931 pads=2048 | first_block=13568 zero_words=11520 pad blocks 16 mixed blocks 406 |K_U|=422
+   slice vectors: 25 challenge + 38 positional = 63 ; A0 = [0,64) words = pads [0,1024) ; block slices: 42 challenge + 66 positional, dim D1 <= 108
+   (A) degree 62*121 = 7502 ; (B7): K' = first 108 blocks of K_U, largest index 197, degree 11820 ; E_D: (6*4+6*2)*63 = 2268 per row, Pr[E_D] <= 2^-98.84
+   matching: reserve 1024 pads, spendable 1024, pad words outside the reserve 64, K_mix <= 108 - 16 = 92 blocks, left side <= 64 + 8*92 + 314 = 1114 > spendable pads: NO saturating matching exists
+   FAILS: matching: left side 1114 > 1024 spendable pads (deficiency >= 90 for every pi)
+   RESULT SaplingRecovery pads=2048: Theorem L0+ does NOT transfer (matching: left side 1114 > 1024 spendable pads (deficiency >= 90 for every pi))
+== payment key A: N=2^16 data_words=62280 pads=2048 | first_block=3200 zero_words=1152 pad blocks 16 mixed blocks 487 |K_U|=503
+   slice vectors: 25 challenge + 38 positional = 63 ; A0 = [0,64) words = pads [0,1024) ; block slices: 42 challenge + 66 positional, dim D1 <= 108
+   (A) degree 62*121 = 7502 ; (B7): K' = first 108 blocks of K_U, largest index 116, degree 6960 ; E_D: (6*4+6*2)*63 = 2268 per row, Pr[E_D] <= 2^-98.84
+   matching: reserve 1024 pads, spendable 1024, pad words outside the reserve 64, K_mix <= 108 - 16 = 92 blocks, left side <= 64 + 8*92 + 395 = 1195 > spendable pads: NO saturating matching exists
+   FAILS: matching: left side 1195 > 1024 spendable pads (deficiency >= 171 for every pi)
+   RESULT payment key A pads=2048: Theorem L0+ does NOT transfer (matching: left side 1195 > 1024 spendable pads (deficiency >= 171 for every pi))
+== IronwoodJoinSplit<5>: N=2^17 data_words=69332 pads=2048 | first_block=61696 zero_words=59648 pad blocks 16 mixed blocks 542 |K_U|=558
+   slice vectors: 26 challenge + 38 positional = 64 ; A0 = [0,65) words = pads [0,1040) ; block slices: 44 challenge + 66 positional, dim D1 <= 110
+   (A) degree 63*122 = 7686 ; (B7): K' = first 110 blocks of K_U, largest index 575, degree 34500 ; E_D: (6*4+6*2)*64 = 2304 per row, Pr[E_D] <= 2^-97.82
+   matching: reserve 1040 pads, spendable 1008, pad words outside the reserve 63, K_mix <= 110 - 16 = 94 blocks, left side <= 63 + 8*94 + 448 = 1263 > spendable pads: NO saturating matching exists
+   FAILS: matching: left side 1263 > 1008 spendable pads (deficiency >= 255 for every pi)
+   RESULT IronwoodJoinSplit<5> pads=2048: Theorem L0+ does NOT transfer (matching: left side 1263 > 1008 spendable pads (deficiency >= 255 for every pi))
+== payment key B: N=2^17 data_words=100656 pads=2048 | first_block=30336 zero_words=28288 pad blocks 16 mixed blocks 787 |K_U|=803
+   slice vectors: 26 challenge + 38 positional = 64 ; A0 = [0,65) words = pads [0,1040) ; block slices: 44 challenge + 66 positional, dim D1 <= 110
+   (A) degree 63*122 = 7686 ; (B7): K' = first 110 blocks of K_U, largest index 330, degree 19800 ; E_D: (6*4+6*2)*64 = 2304 per row, Pr[E_D] <= 2^-97.82
+   matching: reserve 1040 pads, spendable 1008, pad words outside the reserve 63, K_mix <= 110 - 16 = 94 blocks, left side <= 63 + 8*94 + 693 = 1508 > spendable pads: NO saturating matching exists
+   FAILS: matching: left side 1508 > 1008 spendable pads (deficiency >= 500 for every pi)
+   RESULT payment key B pads=2048: Theorem L0+ does NOT transfer (matching: left side 1508 > 1008 spendable pads (deficiency >= 500 for every pi))
+== key-switch validity: N=2^17 data_words=114581 pads=2048 | first_block=16384 zero_words=14336 pad blocks 16 mixed blocks 896 |K_U|=912
+   slice vectors: 26 challenge + 38 positional = 64 ; A0 = [0,65) words = pads [0,1040) ; block slices: 44 challenge + 66 positional, dim D1 <= 110
+   (A) degree 63*122 = 7686 ; (B7): K' = first 110 blocks of K_U, largest index 221, degree 13260 ; E_D: (6*4+6*2)*64 = 2304 per row, Pr[E_D] <= 2^-97.82
+   matching: reserve 1040 pads, spendable 1008, pad words outside the reserve 63, K_mix <= 110 - 16 = 94 blocks, left side <= 63 + 8*94 + 802 = 1617 > spendable pads: NO saturating matching exists
+   FAILS: matching: left side 1617 > 1008 spendable pads (deficiency >= 609 for every pi)
+   RESULT key-switch validity pads=2048: Theorem L0+ does NOT transfer (matching: left side 1617 > 1008 spendable pads (deficiency >= 609 for every pi))
+== key-switch authorization (4-7~12-11): N=2^13 data_words=3692 pads=2048 | first_block=4480 zero_words=2432 pad blocks 16 mixed blocks 29 |K_U|=45
+   slice vectors: 22 challenge + 58 positional = 80 ; A0 = [0,81) words = pads [0,1296) ; block slices: 39 challenge + 91 positional, dim D1 <= 130
+   (A) degree 79*107 = 8453 ; (B7): K' = first 130 blocks of K_U, largest index None, degree None ; E_D: (5*4+5*2)*80 = 2400 per row, Pr[E_D] <= 2^-103.77
+   matching: reserve 1296 pads, spendable 752, pad words outside the reserve 47, K_mix <= 130 - 16 = 114 blocks, left side <= 47 + 8*29 + 0 = 279 (fits)
+   FAILS: (B7)/Lemma 5.1: K_U has 45 blocks, fewer than dim D1 bound 130 (no K')
+   RESULT key-switch authorization (4-7~12-11) pads=2048: Theorem L0+ does NOT transfer ((B7)/Lemma 5.1: K_U has 45 blocks, fewer than dim D1 bound 130 (no K'))
+== test circuit, 22,834 words: N=2^15 data_words=22834 pads=2048 | first_block=9856 zero_words=7808 pad blocks 16 mixed blocks 179 |K_U|=195
+   slice vectors: 24 challenge + 37 positional = 61 ; A0 = [0,62) words = pads [0,992) ; block slices: 41 challenge + 65 positional, dim D1 <= 106
+   (A) degree 60*119 = 7140 ; (B7): K' = first 106 blocks of K_U, largest index 166, degree 9960 ; E_D: (6*4+5*2)*61 = 2074 per row, Pr[E_D] <= 2^-99.97
+   matching: reserve 992 pads, spendable 1056, pad words outside the reserve 66, K_mix <= 106 - 16 = 90 blocks, left side <= 66 + 8*90 + 89 = 875 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^-74.53  p_10 2^-84.08  p_11 2^-93.76  p_12 2^-103.55  p_13 2^-113.46  p_14 2^-123.45
+      c_P = 7140 + 9960 + 39 + 15 + 18 + 14 + 2 = 17188 -> 2^-113.931 ; Q_1 = 131035*1192/2^128 = 2^-100.78 ; sum_j p_(14-j) Q_j 2^-214.24 ; E_D branch 2^-184.85
+   RESULT test circuit, 22,834 words pads=2048 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.929   (challenge 2^-113.93, p_14 2^-123.45, rest 2^-184.85)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-83.52  p_10 2^-94.08  p_11 2^-104.77  p_12 2^-115.59  p_13 2^-126.51  p_14 2^-137.54
+      c_P = 7140 + 9960 + 39 + 15 + 18 + 14 + 2 = 17188 -> 2^-113.931 ; Q_1 = 131035*1192/2^128 = 2^-100.78 ; sum_j p_(14-j) Q_j 2^-227.30 ; E_D branch 2^-194.86
+   RESULT test circuit, 22,834 words pads=2048 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.931   (challenge 2^-113.93, p_14 2^-137.54, rest 2^-194.86)
+== stand-in geometry, 3,072 data words: N=2^15 data_words=3072 pads=2048 | first_block=29696 zero_words=27648 pad blocks 16 mixed blocks 24 |K_U|=40
+   slice vectors: 24 challenge + 37 positional = 61 ; A0 = [0,62) words = pads [0,992) ; block slices: 41 challenge + 65 positional, dim D1 <= 106
+   (A) degree 60*119 = 7140 ; (B7): K' = first 106 blocks of K_U, largest index None, degree None ; E_D: (6*4+5*2)*61 = 2074 per row, Pr[E_D] <= 2^-99.97
+   matching: reserve 992 pads, spendable 1056, pad words outside the reserve 66, K_mix <= 106 - 16 = 90 blocks, left side <= 66 + 8*24 + 0 = 258 (fits)
+   FAILS: (B7)/Lemma 5.1: K_U has 40 blocks, fewer than dim D1 bound 106 (no K')
+   RESULT stand-in geometry, 3,072 data words pads=2048: Theorem L0+ does NOT transfer ((B7)/Lemma 5.1: K_U has 40 blocks, fewer than dim D1 bound 106 (no K'))
+== user's 30,100 words at N=2^16: N=2^16 data_words=30100 pads=2048 | first_block=35328 zero_words=33280 pad blocks 16 mixed blocks 236 |K_U|=252
+   slice vectors: 25 challenge + 38 positional = 63 ; A0 = [0,64) words = pads [0,1024) ; block slices: 42 challenge + 66 positional, dim D1 <= 108
+   (A) degree 62*121 = 7502 ; (B7): K' = first 108 blocks of K_U, largest index 367, degree 22020 ; E_D: (6*4+6*2)*63 = 2268 per row, Pr[E_D] <= 2^-98.84
+   matching: reserve 1024 pads, spendable 1024, pad words outside the reserve 64, K_mix <= 108 - 16 = 92 blocks, left side <= 64 + 8*92 + 144 = 944 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^0.00  p_10 2^0.00  p_11 2^0.00  p_12 2^0.00  p_13 2^0.00  p_14 2^0.00
+      c_P = 7502 + 22020 + 39 + 15 + 18 + 14 + 2 = 29610 -> 2^-113.146 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-99.48 ; E_D branch 2^-98.13
+   RESULT user's 30,100 words at N=2^16 pads=2048 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^0.000   (challenge 2^-113.15, p_14 2^0.00, rest 2^-97.65)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-76.78  p_10 2^-86.59  p_11 2^-96.53  p_12 2^-106.59  p_13 2^-116.76  p_14 2^-127.02
+      c_P = 7502 + 22020 + 39 + 15 + 18 + 14 + 2 = 29610 -> 2^-113.146 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-216.24 ; E_D branch 2^-186.07
+   RESULT user's 30,100 words at N=2^16 pads=2048 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.146   (challenge 2^-113.15, p_14 2^-127.02, rest 2^-186.07)
+== stand-in (unit test) pads=3072: Policy::new moves to a larger N
+== IronwoodJoinSplit<2> (Recovery, pinned key): N=2^16 data_words=30916 pads=3072 | first_block=34560 zero_words=31488 pad blocks 24 mixed blocks 242 |K_U|=266
+   slice vectors: 25 challenge + 38 positional = 63 ; A0 = [0,64) words = pads [0,1024) ; block slices: 42 challenge + 66 positional, dim D1 <= 108
+   (A) degree 62*121 = 7502 ; (B7): K' = first 108 blocks of K_U, largest index 353, degree 21180 ; E_D: (6*4+6*2)*63 = 2268 per row, Pr[E_D] <= 2^-98.84
+   matching: reserve 1024 pads, spendable 2048, pad words outside the reserve 128, K_mix <= 108 - 24 = 84 blocks, left side <= 128 + 8*84 + 158 = 958 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^-148.46  p_10 2^-166.23  p_11 2^-184.14  p_12 2^-202.17  p_13 2^-220.32  p_14 2^-238.58
+      c_P = 7502 + 21180 + 39 + 15 + 18 + 14 + 2 = 28770 -> 2^-113.188 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-319.80 ; E_D branch 2^-265.71
+   RESULT IronwoodJoinSplit<2> (Recovery, pinned key) pads=3072 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.188   (challenge 2^-113.19, p_14 2^-238.58, rest 2^-265.71)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-162.25  p_10 2^-181.56  p_11 2^-201.01  p_12 2^-220.58  p_13 2^-240.28  p_14 2^-260.08
+      c_P = 7502 + 21180 + 39 + 15 + 18 + 14 + 2 = 28770 -> 2^-113.188 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-339.76 ; E_D branch 2^-281.04
+   RESULT IronwoodJoinSplit<2> (Recovery, pinned key) pads=3072 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.188   (challenge 2^-113.19, p_14 2^-260.08, rest 2^-281.04)
+== OrchardRecovery: N=2^16 data_words=34525 pads=3072 | first_block=30976 zero_words=27904 pad blocks 24 mixed blocks 270 |K_U|=294
+   slice vectors: 25 challenge + 38 positional = 63 ; A0 = [0,64) words = pads [0,1024) ; block slices: 42 challenge + 66 positional, dim D1 <= 108
+   (A) degree 62*121 = 7502 ; (B7): K' = first 108 blocks of K_U, largest index 325, degree 19500 ; E_D: (6*4+6*2)*63 = 2268 per row, Pr[E_D] <= 2^-98.84
+   matching: reserve 1024 pads, spendable 2048, pad words outside the reserve 128, K_mix <= 108 - 24 = 84 blocks, left side <= 128 + 8*84 + 186 = 986 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^-147.04  p_10 2^-164.65  p_11 2^-182.40  p_12 2^-200.27  p_13 2^-218.26  p_14 2^-236.36
+      c_P = 7502 + 19500 + 39 + 15 + 18 + 14 + 2 = 27090 -> 2^-113.275 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-317.74 ; E_D branch 2^-264.13
+   RESULT OrchardRecovery pads=3072 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.275   (challenge 2^-113.27, p_14 2^-236.36, rest 2^-264.13)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-162.25  p_10 2^-181.56  p_11 2^-201.01  p_12 2^-220.58  p_13 2^-240.28  p_14 2^-260.08
+      c_P = 7502 + 19500 + 39 + 15 + 18 + 14 + 2 = 27090 -> 2^-113.275 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-339.76 ; E_D branch 2^-281.04
+   RESULT OrchardRecovery pads=3072 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.275   (challenge 2^-113.27, p_14 2^-260.08, rest 2^-281.04)
+== SaplingRecovery: N=2^16 data_words=51931 pads=3072 | first_block=13568 zero_words=10496 pad blocks 24 mixed blocks 406 |K_U|=430
+   slice vectors: 25 challenge + 38 positional = 63 ; A0 = [0,64) words = pads [0,1024) ; block slices: 42 challenge + 66 positional, dim D1 <= 108
+   (A) degree 62*121 = 7502 ; (B7): K' = first 108 blocks of K_U, largest index 189, degree 11340 ; E_D: (6*4+6*2)*63 = 2268 per row, Pr[E_D] <= 2^-98.84
+   matching: reserve 1024 pads, spendable 2048, pad words outside the reserve 128, K_mix <= 108 - 24 = 84 blocks, left side <= 128 + 8*84 + 322 = 1122 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^-141.73  p_10 2^-158.75  p_11 2^-175.91  p_12 2^-193.19  p_13 2^-210.59  p_14 2^-228.10
+      c_P = 7502 + 11340 + 39 + 15 + 18 + 14 + 2 = 18930 -> 2^-113.792 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-310.07 ; E_D branch 2^-258.23
+   RESULT SaplingRecovery pads=3072 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.792   (challenge 2^-113.79, p_14 2^-228.10, rest 2^-258.23)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-162.25  p_10 2^-181.56  p_11 2^-201.01  p_12 2^-220.58  p_13 2^-240.28  p_14 2^-260.08
+      c_P = 7502 + 11340 + 39 + 15 + 18 + 14 + 2 = 18930 -> 2^-113.792 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-339.76 ; E_D branch 2^-281.04
+   RESULT SaplingRecovery pads=3072 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.792   (challenge 2^-113.79, p_14 2^-260.08, rest 2^-281.04)
+== payment key A: N=2^16 data_words=62280 pads=3072 | first_block=3200 zero_words=128 pad blocks 24 mixed blocks 487 |K_U|=511
+   slice vectors: 25 challenge + 38 positional = 63 ; A0 = [0,64) words = pads [0,1024) ; block slices: 42 challenge + 66 positional, dim D1 <= 108
+   (A) degree 62*121 = 7502 ; (B7): K' = first 108 blocks of K_U, largest index 108, degree 6480 ; E_D: (6*4+6*2)*63 = 2268 per row, Pr[E_D] <= 2^-98.84
+   matching: reserve 1024 pads, spendable 2048, pad words outside the reserve 128, K_mix <= 108 - 24 = 84 blocks, left side <= 128 + 8*84 + 403 = 1203 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^-139.37  p_10 2^-156.12  p_11 2^-173.02  p_12 2^-190.04  p_13 2^-207.17  p_14 2^-224.42
+      c_P = 7502 + 6480 + 39 + 15 + 18 + 14 + 2 = 14070 -> 2^-114.220 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-306.66 ; E_D branch 2^-255.61
+   RESULT payment key A pads=3072 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-114.220   (challenge 2^-114.22, p_14 2^-224.42, rest 2^-255.61)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-162.25  p_10 2^-181.56  p_11 2^-201.01  p_12 2^-220.58  p_13 2^-240.28  p_14 2^-260.08
+      c_P = 7502 + 6480 + 39 + 15 + 18 + 14 + 2 = 14070 -> 2^-114.220 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-339.76 ; E_D branch 2^-281.04
+   RESULT payment key A pads=3072 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-114.220   (challenge 2^-114.22, p_14 2^-260.08, rest 2^-281.04)
+== IronwoodJoinSplit<5>: N=2^17 data_words=69332 pads=3072 | first_block=61696 zero_words=58624 pad blocks 24 mixed blocks 542 |K_U|=566
+   slice vectors: 26 challenge + 38 positional = 64 ; A0 = [0,65) words = pads [0,1040) ; block slices: 44 challenge + 66 positional, dim D1 <= 110
+   (A) degree 63*122 = 7686 ; (B7): K' = first 110 blocks of K_U, largest index 567, degree 34020 ; E_D: (6*4+6*2)*64 = 2304 per row, Pr[E_D] <= 2^-97.82
+   matching: reserve 1040 pads, spendable 2032, pad words outside the reserve 127, K_mix <= 110 - 24 = 86 blocks, left side <= 127 + 8*86 + 456 = 1271 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^-134.73  p_10 2^-150.97  p_11 2^-167.35  p_12 2^-183.85  p_13 2^-200.48  p_14 2^-217.20
+      c_P = 7686 + 34020 + 39 + 15 + 18 + 14 + 2 = 41794 -> 2^-112.649 ; Q_1 = 524250*1982/2^128 = 2^-98.05 ; sum_j p_(14-j) Q_j 2^-298.52 ; E_D branch 2^-249.02
+   RESULT IronwoodJoinSplit<5> pads=3072 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-112.649   (challenge 2^-112.65, p_14 2^-217.20, rest 2^-249.02)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-158.70  p_10 2^-177.61  p_11 2^-196.66  p_12 2^-215.84  p_13 2^-235.14  p_14 2^-254.55
+      c_P = 7686 + 34020 + 39 + 15 + 18 + 14 + 2 = 41794 -> 2^-112.649 ; Q_1 = 524250*1982/2^128 = 2^-98.05 ; sum_j p_(14-j) Q_j 2^-333.19 ; E_D branch 2^-275.66
+   RESULT IronwoodJoinSplit<5> pads=3072 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-112.649   (challenge 2^-112.65, p_14 2^-254.55, rest 2^-275.66)
+== payment key B: N=2^17 data_words=100656 pads=3072 | first_block=30336 zero_words=27264 pad blocks 24 mixed blocks 787 |K_U|=811
+   slice vectors: 26 challenge + 38 positional = 64 ; A0 = [0,65) words = pads [0,1040) ; block slices: 44 challenge + 66 positional, dim D1 <= 110
+   (A) degree 63*122 = 7686 ; (B7): K' = first 110 blocks of K_U, largest index 322, degree 19320 ; E_D: (6*4+6*2)*64 = 2304 per row, Pr[E_D] <= 2^-97.82
+   matching: reserve 1040 pads, spendable 2032, pad words outside the reserve 127, K_mix <= 110 - 24 = 86 blocks, left side <= 127 + 8*86 + 701 = 1516 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^-129.88  p_10 2^-145.59  p_11 2^-161.42  p_12 2^-177.39  p_13 2^-193.47  p_14 2^-209.66
+      c_P = 7686 + 19320 + 39 + 15 + 18 + 14 + 2 = 27094 -> 2^-113.274 ; Q_1 = 524250*1982/2^128 = 2^-98.05 ; sum_j p_(14-j) Q_j 2^-291.52 ; E_D branch 2^-243.63
+   RESULT payment key B pads=3072 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.274   (challenge 2^-113.27, p_14 2^-209.66, rest 2^-243.63)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-158.70  p_10 2^-177.61  p_11 2^-196.66  p_12 2^-215.84  p_13 2^-235.14  p_14 2^-254.55
+      c_P = 7686 + 19320 + 39 + 15 + 18 + 14 + 2 = 27094 -> 2^-113.274 ; Q_1 = 524250*1982/2^128 = 2^-98.05 ; sum_j p_(14-j) Q_j 2^-333.19 ; E_D branch 2^-275.66
+   RESULT payment key B pads=3072 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.274   (challenge 2^-113.27, p_14 2^-254.55, rest 2^-275.66)
+== key-switch validity: N=2^17 data_words=114581 pads=3072 | first_block=16384 zero_words=13312 pad blocks 24 mixed blocks 896 |K_U|=920
+   slice vectors: 26 challenge + 38 positional = 64 ; A0 = [0,65) words = pads [0,1040) ; block slices: 44 challenge + 66 positional, dim D1 <= 110
+   (A) degree 63*122 = 7686 ; (B7): K' = first 110 blocks of K_U, largest index 213, degree 12780 ; E_D: (6*4+6*2)*64 = 2304 per row, Pr[E_D] <= 2^-97.82
+   matching: reserve 1040 pads, spendable 2032, pad words outside the reserve 127, K_mix <= 110 - 24 = 86 blocks, left side <= 127 + 8*86 + 810 = 1625 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^-128.20  p_10 2^-143.71  p_11 2^-159.36  p_12 2^-175.14  p_13 2^-191.04  p_14 2^-207.04
+      c_P = 7686 + 12780 + 39 + 15 + 18 + 14 + 2 = 20554 -> 2^-113.673 ; Q_1 = 524250*1982/2^128 = 2^-98.05 ; sum_j p_(14-j) Q_j 2^-289.08 ; E_D branch 2^-241.76
+   RESULT key-switch validity pads=3072 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.673   (challenge 2^-113.67, p_14 2^-207.04, rest 2^-241.76)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-158.70  p_10 2^-177.61  p_11 2^-196.66  p_12 2^-215.84  p_13 2^-235.14  p_14 2^-254.55
+      c_P = 7686 + 12780 + 39 + 15 + 18 + 14 + 2 = 20554 -> 2^-113.673 ; Q_1 = 524250*1982/2^128 = 2^-98.05 ; sum_j p_(14-j) Q_j 2^-333.19 ; E_D branch 2^-275.66
+   RESULT key-switch validity pads=3072 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.673   (challenge 2^-113.67, p_14 2^-254.55, rest 2^-275.66)
+== key-switch authorization (4-7~12-11): N=2^13 data_words=3692 pads=3072 | first_block=4480 zero_words=1408 pad blocks 24 mixed blocks 29 |K_U|=53
+   slice vectors: 22 challenge + 58 positional = 80 ; A0 = [0,81) words = pads [0,1296) ; block slices: 39 challenge + 91 positional, dim D1 <= 130
+   (A) degree 79*107 = 8453 ; (B7): K' = first 130 blocks of K_U, largest index None, degree None ; E_D: (5*4+5*2)*80 = 2400 per row, Pr[E_D] <= 2^-103.77
+   matching: reserve 1296 pads, spendable 1776, pad words outside the reserve 111, K_mix <= 130 - 24 = 106 blocks, left side <= 111 + 8*29 + 0 = 343 (fits)
+   FAILS: (B7)/Lemma 5.1: K_U has 53 blocks, fewer than dim D1 bound 130 (no K')
+   RESULT key-switch authorization (4-7~12-11) pads=3072: Theorem L0+ does NOT transfer ((B7)/Lemma 5.1: K_U has 53 blocks, fewer than dim D1 bound 130 (no K'))
+== test circuit, 22,834 words: N=2^15 data_words=22834 pads=3072 | first_block=9856 zero_words=6784 pad blocks 24 mixed blocks 179 |K_U|=203
+   slice vectors: 24 challenge + 37 positional = 61 ; A0 = [0,62) words = pads [0,992) ; block slices: 41 challenge + 65 positional, dim D1 <= 106
+   (A) degree 60*119 = 7140 ; (B7): K' = first 106 blocks of K_U, largest index 158, degree 9480 ; E_D: (6*4+5*2)*61 = 2074 per row, Pr[E_D] <= 2^-99.97
+   matching: reserve 992 pads, spendable 2080, pad words outside the reserve 130, K_mix <= 106 - 24 = 82 blocks, left side <= 130 + 8*82 + 97 = 883 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^-158.82  p_10 2^-177.74  p_11 2^-196.81  p_12 2^-215.99  p_13 2^-235.30  p_14 2^-254.71
+      c_P = 7140 + 9480 + 39 + 15 + 18 + 14 + 2 = 16708 -> 2^-113.972 ; Q_1 = 131035*1192/2^128 = 2^-100.78 ; sum_j p_(14-j) Q_j 2^-336.08 ; E_D branch 2^-278.53
+   RESULT test circuit, 22,834 words pads=3072 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.972   (challenge 2^-113.97, p_14 2^-254.71, rest 2^-278.53)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-169.00  p_10 2^-189.06  p_11 2^-209.26  p_12 2^-229.59  p_13 2^-250.03  p_14 2^-270.58
+      c_P = 7140 + 9480 + 39 + 15 + 18 + 14 + 2 = 16708 -> 2^-113.972 ; Q_1 = 131035*1192/2^128 = 2^-100.78 ; sum_j p_(14-j) Q_j 2^-350.81 ; E_D branch 2^-289.84
+   RESULT test circuit, 22,834 words pads=3072 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.972   (challenge 2^-113.97, p_14 2^-270.58, rest 2^-289.84)
+== stand-in geometry, 3,072 data words: N=2^15 data_words=3072 pads=3072 | first_block=29696 zero_words=26624 pad blocks 24 mixed blocks 24 |K_U|=48
+   slice vectors: 24 challenge + 37 positional = 61 ; A0 = [0,62) words = pads [0,992) ; block slices: 41 challenge + 65 positional, dim D1 <= 106
+   (A) degree 60*119 = 7140 ; (B7): K' = first 106 blocks of K_U, largest index None, degree None ; E_D: (6*4+5*2)*61 = 2074 per row, Pr[E_D] <= 2^-99.97
+   matching: reserve 992 pads, spendable 2080, pad words outside the reserve 130, K_mix <= 106 - 24 = 82 blocks, left side <= 130 + 8*24 + 0 = 322 (fits)
+   FAILS: (B7)/Lemma 5.1: K_U has 48 blocks, fewer than dim D1 bound 106 (no K')
+   RESULT stand-in geometry, 3,072 data words pads=3072: Theorem L0+ does NOT transfer ((B7)/Lemma 5.1: K_U has 48 blocks, fewer than dim D1 bound 106 (no K'))
+== user's 30,100 words at N=2^16: N=2^16 data_words=30100 pads=3072 | first_block=35328 zero_words=32256 pad blocks 24 mixed blocks 236 |K_U|=260
+   slice vectors: 25 challenge + 38 positional = 63 ; A0 = [0,64) words = pads [0,1024) ; block slices: 42 challenge + 66 positional, dim D1 <= 108
+   (A) degree 62*121 = 7502 ; (B7): K' = first 108 blocks of K_U, largest index 359, degree 21540 ; E_D: (6*4+6*2)*63 = 2268 per row, Pr[E_D] <= 2^-98.84
+   matching: reserve 1024 pads, spendable 2048, pad words outside the reserve 128, K_mix <= 108 - 24 = 84 blocks, left side <= 128 + 8*84 + 152 = 952 (fits)
+   matching tails, all K_mix (as in t100-lvl0.md): p_9 2^-148.79  p_10 2^-166.59  p_11 2^-184.54  p_12 2^-202.61  p_13 2^-220.79  p_14 2^-239.09
+      c_P = 7502 + 21540 + 39 + 15 + 18 + 14 + 2 = 29130 -> 2^-113.170 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-320.28 ; E_D branch 2^-266.08
+   RESULT user's 30,100 words at N=2^16 pads=3072 [all K_mix (as in t100-lvl0.md)]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.170   (challenge 2^-113.17, p_14 2^-239.09, rest 2^-266.08)
+   matching tails, one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved: p_9 2^-162.25  p_10 2^-181.56  p_11 2^-201.01  p_12 2^-220.58  p_13 2^-240.28  p_14 2^-260.08
+      c_P = 7502 + 21540 + 39 + 15 + 18 + 14 + 2 = 29130 -> 2^-113.170 ; Q_1 = 262106*1466/2^128 = 2^-99.48 ; sum_j p_(14-j) Q_j 2^-339.76 ; E_D branch 2^-281.04
+   RESULT user's 30,100 words at N=2^16 pads=3072 [one fixed K_mix: CONDITIONAL on a position-independent K1, NOT proved]: Pr[some unopened level-0 row has d_x <= 1] <= 2^-113.170   (challenge 2^-113.17, p_14 2^-260.08, rest 2^-281.04)

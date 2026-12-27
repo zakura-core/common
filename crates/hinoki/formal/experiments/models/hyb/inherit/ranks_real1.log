@@ -1,0 +1,24 @@
+VALIDATE against the real proof: 1164 functionals (nc 1150 + coef 14), mismatches 0; zero-region nonzero words 0
+mixer: every mixed position in [2560,32768) has a pad, distinct within each final lane, pad%128 != lane: yes
+ext_s(q): <ext,m>==target yes; ext∘G nonzero entries 0
+CONFIG synth=0 seed=1 cluster=0 coll=0 qzero=0 g0zero=0 zerod=0 dead=0 x0=70001
+rank_U(nc) = 1113   (18s)
+identities E+rho*O in span_U(nc), kappa+(1+rho)^2*O in span_U(nc), all sources of level<=5: 136 tested, 0 failures
+finite differences in the 13 chosen scalars: d(c0_f,c1_f)/dd_s = c*(z_s,B_s)*O_s mod nc (and c1_6 for level 5): 29 tested, 0 failures; lower-fold rows changed: 0
+rank_U(nc+O) - rank_U(nc) = 13 (Lemma 5.1 says 13 under (A),(B7),(C))
+x=70001: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+x=5: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+x=131071: rank_U(nc+O+lanes) - rank_U(nc+O) = 16
+rank(nc G) = 1113, rank(V G) = a = 1126 = rank(ncG) + 13; a - rank_U(nc) = 13 (upper bound says <= 13)
+D1: 106 generators, rank on K_U = 106, pad blocks in K1 = 16 (need 16), |K_mix| = 90 (<= 92 needed)
+matching: left 932, matched 932, deficiency t = 0; |Sigma*| = 1924, |Sigma| = 1924, Sigma partial transversal: yes
+Theorem F: rank(T|Sigma*) = 1126 vs rank_U(T) = 1126 : EQUAL
+rank((nc+O)G) = 1126
+x=70001: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+x=5: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+x=131071: d_x = 16 | gain on U 16, on Sigma* 16 (dim Lam_x = 0), rank(T''|Sigma) = 1142, rank(T''G) = 1142, a' = 1142, delta_s = 0, delta_d = 0, bound 16-dimLam-t-ds-dd = 16 : chain holds
+SUMMARY rankU_nc=1113 gO=13 a=1126 a-rankU_nc=13 t=0 TheoremF=ok chain=ok d_x0=16  (44s)
+
+real	0m44.373s
+user	0m43.700s
+sys	0m0.486s

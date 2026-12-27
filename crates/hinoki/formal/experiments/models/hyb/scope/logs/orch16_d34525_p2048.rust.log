@@ -1,0 +1,35 @@
+$ tgt-replay mode=x4-dump packed_log=16 data_words=34525 seed=503 trials=4
+policy: mode=x4-dump packed_log=16 words=65536 data_words=34525 pads=2048 final_lanes=128 final_words=512 start=31011 first_block=30976 zero_words=28928 mixed_blocks=270 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 2048)
+trial 0 seed 503: proof=49904B siblings=[464, 320] functionals=1438 pad-rank=1178 kernel-dim=870 leak-dim=0 | challenges=138 sampled strings=2+204 | t=15.9s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=464 (leaf-level 38) hid=464 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2601, 14714, 20463, 21535, 34885, 36706, 44377, 51466, 60438, 61619, 72171, 74405, 75012, 84224, 88893, 96667, 104032, 119579, 120064, 127065, 131427, 142335, 150594, 155384, 156770, 156823, 159618, 162565, 169001, 180733, 207609, 210458, 217329, 222137, 226508, 231906, 242973, 248890]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=320 (leaf-level 28) hid=320 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [3288, 16509, 25861, 27180, 35394, 38183, 43640, 46313, 48395, 53151, 68852, 73592, 75818, 85500, 87897, 90202, 96564, 104140, 106457, 106870, 106973, 109389, 109404, 112164, 114302, 115378, 124066, 129027]
+   wrote /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/orch16_d34525_p2048/x4_p16_d34525_pads2048_s503_t0.bin (111700072 bytes; probes L0=80 L1=80) t=16.3s
+trial 1 seed 503: proof=49744B siblings=[454, 325] functionals=1438 pad-rank=1178 kernel-dim=870 leak-dim=0 | challenges=138 sampled strings=2+204 | t=13.9s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=454 (leaf-level 38) hid=454 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [11068, 12795, 27995, 31900, 37949, 40588, 46174, 53205, 70441, 95924, 101661, 102360, 103473, 125510, 127176, 132700, 135279, 136690, 155514, 159543, 163404, 174794, 175676, 181534, 196947, 199562, 200402, 202276, 208255, 213564, 214052, 220701, 228449, 246335, 248534, 254951, 258888, 261858]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=325 (leaf-level 28) hid=325 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [650, 7651, 13459, 13980, 20926, 27990, 28740, 32047, 38077, 38694, 43517, 45760, 49192, 58651, 59606, 61971, 70708, 74766, 78067, 81574, 91290, 95580, 105834, 108755, 120369, 120636, 121364, 128066]
+   wrote /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/orch16_d34525_p2048/x4_p16_d34525_pads2048_s503_t1.bin (111700072 bytes; probes L0=80 L1=80) t=14.6s
+trial 2 seed 503: proof=49392B siblings=[454, 314] functionals=1438 pad-rank=1178 kernel-dim=870 leak-dim=0 | challenges=138 sampled strings=2+204 | t=15.1s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=454 (leaf-level 38) hid=454 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [9004, 9464, 19984, 20052, 28182, 31767, 34031, 36015, 36693, 43275, 57618, 79812, 85320, 100226, 101388, 104402, 106379, 110661, 116048, 124717, 138216, 143604, 144631, 145094, 152752, 154513, 163005, 176977, 191205, 196575, 201396, 210229, 214640, 219034, 224698, 228538, 234638, 250093]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=314 (leaf-level 28) hid=314 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [32, 12359, 12641, 24876, 33913, 36327, 37185, 43667, 48764, 51601, 72698, 80385, 80532, 87055, 87905, 89530, 92036, 99976, 100423, 104044, 106600, 106612, 114388, 115999, 118691, 121517, 124529, 130207]
+   wrote /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/orch16_d34525_p2048/x4_p16_d34525_pads2048_s503_t2.bin (111700072 bytes; probes L0=80 L1=80) t=15.5s
+trial 3 seed 503: proof=49328B siblings=[451, 315] functionals=1438 pad-rank=1178 kernel-dim=870 leak-dim=0 | challenges=138 sampled strings=2+204 | t=16.6s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=451 (leaf-level 38) hid=451 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2109, 7406, 26607, 26638, 36529, 38056, 41828, 42659, 65784, 84702, 92098, 103129, 106012, 107271, 109515, 127467, 136719, 138196, 144851, 147249, 150502, 162186, 163584, 168789, 169096, 169882, 178962, 184752, 185897, 206187, 208756, 210442, 227611, 228701, 243978, 250820, 252433, 259205]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=315 (leaf-level 28) hid=315 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [1606, 10076, 10392, 11728, 15482, 41074, 46459, 46696, 47023, 48757, 53855, 63439, 67369, 68932, 74754, 77087, 78417, 79936, 82252, 90656, 92005, 93268, 98684, 103752, 122302, 122790, 123860, 129401]
+   wrote /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/orch16_d34525_p2048/x4_p16_d34525_pads2048_s503_t3.bin (111700072 bytes; probes L0=80 L1=80) t=17.1s

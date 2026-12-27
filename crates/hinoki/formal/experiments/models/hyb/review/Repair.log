@@ -1,0 +1,2 @@
+'HinokiZK.HybridNumbers.tier1_total_repaired' depends on axioms: [propext, Classical.choice, Quot.sound]
+'HinokiZK.HybridNumbers.p14_logged_exceeds_h14' depends on axioms: [propext, Classical.choice, Quot.sound]

@@ -1,0 +1,15 @@
+VALIDATE against the real proof: 1164 functionals (nc 1150 + coef 14), mismatches 0; zero-region nonzero words 0
+mixer: every mixed position in [2560,32768) has a pad, distinct within each final lane, pad%128 != lane: yes
+ext_s(q): <ext,m>==target yes; ext∘G nonzero entries 0
+TENSOR TABLES: 1179 rows (all 1150 nc rows and the 13 O_s of S* plus non-chosen O_s of levels 1..5) compared entrywise with (lane vector) x (slice): 0 mismatches
+(D3) 3x3 determinant at the transcript's fold-4 points: nonzero
+VALIDATE against the real proof: 1164 functionals (nc 1150 + coef 14), mismatches 0; zero-region nonzero words 0
+mixer: every mixed position in [2560,32768) has a pad, distinct within each final lane, pad%128 != lane: yes
+ext_s(q): <ext,m>==target yes; ext∘G nonzero entries 0
+TENSOR TABLES: 1179 rows (all 1150 nc rows and the 13 O_s of S* plus non-chosen O_s of levels 1..5) compared entrywise with (lane vector) x (slice): 0 mismatches
+(D3) 3x3 determinant at the transcript's fold-4 points: nonzero
+VALIDATE against the real proof: 1164 functionals (nc 1150 + coef 14), mismatches 0; zero-region nonzero words 0
+mixer: every mixed position in [2560,32768) has a pad, distinct within each final lane, pad%128 != lane: yes
+ext_s(q): <ext,m>==target yes; ext∘G nonzero entries 0
+TENSOR TABLES: 1179 rows (all 1150 nc rows and the 13 O_s of S* plus non-chosen O_s of levels 1..5) compared entrywise with (lane vector) x (slice): 0 mismatches
+(D3) 3x3 determinant at the transcript's fold-4 points: nonzero

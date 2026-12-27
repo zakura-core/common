@@ -1,0 +1,9 @@
+VALIDATE against the real proof: 1164 functionals (nc 1150 + coef 14), mismatches 0; zero-region nonzero words 0
+mixer: every mixed position in [2560,32768) has a pad, distinct within each final lane, pad%128 != lane: yes
+ext_s(q): <ext,m>==target yes; ext∘G nonzero entries 0
+VALIDATE against the real proof: 1164 functionals (nc 1150 + coef 14), mismatches 0; zero-region nonzero words 0
+mixer: every mixed position in [2560,32768) has a pad, distinct within each final lane, pad%128 != lane: yes
+ext_s(q): <ext,m>==target yes; ext∘G nonzero entries 0
+VALIDATE against the real proof: 1164 functionals (nc 1150 + coef 14), mismatches 0; zero-region nonzero words 0
+mixer: every mixed position in [2560,32768) has a pad, distinct within each final lane, pad%128 != lane: yes
+ext_s(q): <ext,m>==target yes; ext∘G nonzero entries 0

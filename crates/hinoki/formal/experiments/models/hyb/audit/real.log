@@ -1,0 +1,2 @@
+N=2^16 (reserve 1024, 64 pad words, 242 blocks): log2 p_14 bound = +127.559
+control (stand-in reserve, 242 blocks): log2 p_14 bound = -117.262

@@ -1,0 +1,27 @@
+$ tgt-replay mode=x4-dump packed_log=17 data_words=114581 seed=602 trials=3
+policy: mode=x4-dump packed_log=17 words=131072 data_words=114581 pads=2048 final_lanes=128 final_words=1024 start=16491 first_block=16384 zero_words=14336 mixed_blocks=896 frame=[d1, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=524288 queries=38 list=6373 | level1: lanes=8 rows=262144 queries=28 list=469 | header_pins=2 fold_samples=[6, 6, 6, 6, 6, 5, 5] level1_pins=2 | view_count=1926 (pad budget 2048)
+trial 0 seed 602: proof=59856B siblings=[485, 352] functionals=1954 pad-rank=1808 kernel-dim=240 leak-dim=0 | challenges=142 sampled strings=2+208 | t=30.0s
+   L0: unopened=524250 rank-hist=[(16, 524250)] S=0 B=0 undet=0 | nodes=485 (leaf-level 38) hid=485 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [35408, 39412, 49248, 57478, 63180, 65649, 68272, 76558, 86951, 94890, 109465, 125307, 126361, 169892, 169953, 192926, 220841, 223696, 233317, 238155, 277824, 284271, 294896, 315558, 324940, 329020, 339613, 351144, 359116, 365637, 367237, 380905, 440135, 440809, 465911, 476452, 483847, 489664]
+   L1: unopened=262116 rank-hist=[(7, 262116)] S=0 B=0 undet=0 | nodes=352 (leaf-level 28) hid=352 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [5280, 13031, 21223, 49160, 58473, 61222, 63862, 79775, 99520, 104368, 118754, 159869, 165691, 171970, 178006, 188598, 190657, 204195, 208770, 215015, 221998, 224415, 232531, 237917, 245249, 247958, 250218, 252680]
+   wrote /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/ksv17_d114581_p2048/x4_p17_d114581_pads2048_s602_t0.bin (132453416 bytes; probes L0=80 L1=80) t=31.2s
+trial 1 seed 602: proof=59568B siblings=[479, 349] functionals=1954 pad-rank=1808 kernel-dim=240 leak-dim=0 | challenges=142 sampled strings=2+208 | t=32.6s
+   L0: unopened=524250 rank-hist=[(16, 524250)] S=0 B=0 undet=0 | nodes=479 (leaf-level 38) hid=479 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [16955, 18586, 19497, 22271, 41801, 43186, 51382, 55877, 81038, 81401, 102938, 125683, 176824, 189586, 214856, 217771, 218028, 227367, 228299, 241642, 244053, 319311, 326104, 332312, 368863, 386347, 397074, 401592, 412275, 414016, 417447, 417981, 427912, 460867, 487599, 494879, 508213, 520388]
+   L1: unopened=262116 rank-hist=[(7, 262116)] S=0 B=0 undet=0 | nodes=349 (leaf-level 28) hid=349 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [9330, 19387, 22967, 27941, 47745, 49601, 49982, 65947, 87755, 89845, 92230, 113744, 117205, 132257, 140552, 157044, 166620, 198562, 206078, 216885, 217395, 233103, 237587, 242674, 245869, 245926, 247115, 254342]
+   wrote /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/ksv17_d114581_p2048/x4_p17_d114581_pads2048_s602_t1.bin (132453416 bytes; probes L0=80 L1=80) t=33.9s
+trial 2 seed 602: proof=59536B siblings=[493, 334] functionals=1954 pad-rank=1808 kernel-dim=240 leak-dim=0 | challenges=142 sampled strings=2+208 | t=33.4s
+   L0: unopened=524250 rank-hist=[(16, 524250)] S=0 B=0 undet=0 | nodes=493 (leaf-level 38) hid=493 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2427, 14257, 39724, 42432, 46831, 84391, 88804, 92660, 95395, 153882, 154274, 167848, 199145, 204262, 207755, 217182, 220185, 227807, 238449, 268996, 293320, 306638, 328308, 331862, 338724, 345680, 350664, 367886, 386627, 391199, 395989, 399103, 425821, 444584, 447204, 467723, 490840, 493349]
+   L1: unopened=262116 rank-hist=[(7, 262116)] S=0 B=0 undet=0 | nodes=334 (leaf-level 28) hid=334 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [1895, 3403, 6313, 7330, 19252, 34442, 38777, 73992, 76981, 141057, 146975, 148955, 154063, 182504, 188352, 188643, 209896, 213807, 230302, 230311, 233043, 236095, 239443, 240586, 243027, 245063, 247033, 260812]
+   wrote /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/ksv17_d114581_p2048/x4_p17_d114581_pads2048_s602_t2.bin (132453416 bytes; probes L0=80 L1=80) t=34.6s

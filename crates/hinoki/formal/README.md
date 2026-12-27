@@ -33,7 +33,7 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
   toolchain from `github.com` / `releases.lean-lang.org`). In the environment where this was
   written the cache host was blocked by the proxy, so Mathlib was compiled from source
   (18,445 targets, several hours on 4 cores). With the cache the whole build takes minutes; the
-  nine `HinokiZK` modules themselves compile in well under a minute.
+  twelve `HinokiZK` modules themselves compile in well under a minute.
 - Never run `lake update`: it would move the pinned Mathlib revision.
 - Expected output: `Build completed successfully`, with `info:` lines from the `#print axioms`
   commands at the end of each file, all showing exactly `[propext, Classical.choice, Quot.sound]`.
@@ -41,7 +41,7 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
   Lean warnings about the proofs.
 - Check for forbidden constructs:
   `grep -nw 'sorry\|admit\|axiom\|native_decide\|unsafe\|opaque' HinokiZK/*.lean` matches only the
-  seven header comments that say "no `sorry`". (`-w` matches whole words, so the `#print axioms` lines
+  nine header comments that say "no `sorry`". (`-w` matches whole words, so the `#print axioms` lines
   do not match.) An independent audit also ran `Lean.collectAxioms` on every constant in the
   `HinokiZK` namespace: all depend only on `propext`, `Classical.choice`, `Quot.sound`.
 
@@ -58,6 +58,9 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
 | `HinokiZK/GenericRank.lean` | generic rank in the mixer scales: transversal lower bound, degree-1 Schwartz-Zippel on a grid, specialisation | `notes/beta-research.md`: Theorem R, and step (ii) of Theorem T (abstract cores) |
 | `HinokiZK/Main.lean` | composition: the leaf-hiding hop under the row condition | section 3 / hop G2 -> G3 of section 4 |
 | `HinokiZK/Numbers.lean` | arithmetic of the Recovery instantiation | section 3, 5.3, 5.6 |
+| `HinokiZK/TwoTier.lean` | two-tier composition (bad event + bound outside it), averaging over the public datum | `notes/target100.md` section 3 (Theorem 2T, Corollary G), abstract |
+| `HinokiZK/Hybrid.lean` | leaf oracle of the hybrid: unsalted level-0 leaves, salted level-1 leaves | `notes/target100.md` section 10 item 1(e) |
+| `HinokiZK/HybridNumbers.lean` | arithmetic of the hybrid and of Theorem L0+ (c) | `notes/target100.md` sections 3, 4 |
 | `experiments/rank/` | Rust rank harness (not Lean; see its own README) | C1 (computed evidence) |
 | `notes/` | the written analysis: synthesis, attempts, reviews, round-2 notes | |
 
@@ -174,6 +177,80 @@ are fixed.
 One correction found while checking: the synthesis quotes `2^-118.5` for the per-node bound
 `746 * 2^-128`. The exact value is about `2^-118.46`, so `2^-118.5` is a rounding and not an upper
 bound; `gamma_per_node` proves `< 2^-118.4` and that `746 > 2^9.5`.
+
+### Hybrid: level-0 tree unsalted, level-1 tree salted (TwoTier.lean, Hybrid.lean, HybridNumbers.lean)
+
+Added for the hybrid of `notes/hybrid.md` (level-0 salts removed, 28 level-1 salts kept; `37 * 32 =
+1,184` bytes saved on the unit-test stand-in profile, `38 * 32 = 1,216` on the pinned
+Recovery-ladder profiles). **These files check the composition and the arithmetic. They do not
+prove that the hybrid is zero knowledge**: the rank statements, the random-oracle modelling of the
+real prover, A4 and the bound on equal level-0 rows are outside them (list below). **All numerals
+are those of the stand-in profile (N = 2^15); for the pinned Recovery circuits (N = 2^16, 2^17)
+the first-tier bound that `tier1_total` evaluates has no proof at 2,048 pads**
+(`notes/hybrid.md` section 6).
+
+Model of `Hybrid.lean` (one fixed public datum, counting form): prover coins `(ω0, s)` uniform on
+`Ω0 × (J1 → Salt)`; the view `z ω0` does not depend on the hidden salts `s`; hidden unsalted leaf
+`x : J0` has preimage `inl (X0 ω0 x)`, hidden salted leaf `j : J1` has preimage
+`inr (s j, X1 ω0 j)`, in the oracle domain `Rows0 ⊕ (Salt × Rows1)` (the two kinds of leaves are
+hashed in disjoint domains: a modelling assumption). Hypothesis `hg0`, on the unsalted leaves only:
+`Pr[row_x = σ | view] ≤ e0 x / M0`. Nothing is assumed about the salted rows `X1`.
+
+| Lean theorem | Statement in words |
+|---|---|
+| `Hybrid.card_salt_coord_mul_le` | a uniform independent salt coordinate equals any value that does not depend on it with probability `<= 1/\|Salt\|` |
+| `Hybrid.hybrid_guess` | every hidden preimage has guessing probability `<= e0 x / M0` (unsalted) resp. `<= 1/\|Salt\|` (salted, no hypothesis on the row) given the view |
+| `Hybrid.hybrid_hit_count`, `hybrid_adaptive_hit` | `q` view-dependent points, resp. the points touched by a `q`-query adaptive run, hit some hidden preimage with probability `<= q * (Sum_x e0 x / M0 + n1/\|Salt\|)` (adaptive: `q + \|JS\|`) |
+| `Hybrid.hybrid_leaf_hiding` | real digests versus uniform digests for all hidden leaves: advantage `<= (q + \|JS\|)(Sum_x e0 x / M0 + n1/\|Salt\|) + delta`, `delta = Pr[hidden preimages not pairwise distinct]` |
+| `Hybrid.hybrid_collCount_mul_le` | `delta <= Pr[two hidden unsalted rows equal] + n1^2/\|Salt\|` |
+| `Hybrid.hybrid_leaf_hiding_explicit`, `hybrid_leaf_hiding_pr` | the two combined, in counting form and as an inequality between probabilities in `Q` |
+| `Hybrid.hybrid_leaf_hiding_explicit_of_injective` | if the unsalted hidden preimages are distinct by construction (position-bound level-0 hash): `(q + \|JS\|)(Sum_x e0 x / M0 + n1/\|Salt\|) + n1^2/\|Salt\|`, no pair clause |
+| `Hybrid.hybrid_position_bound` | every leaf hash position-bound: advantage `<= q * max(E0/M0, 1/\|Salt\|)` |
+| `Hybrid.linear_guess`, `hybrid_leaf_hiding_linear` | linear model of `Main.lean`: `dx x <= excess` gives `e0 x / M0 = \|F\|^-dx(x)`; the hop with `Sum_x \|F\|^-dx(x) + n1/\|Salt\|` |
+| `TwoTier.two_tier` | `\|Pr_r[D and not E] - Pr_s[D and not E]\| <= Delta` implies `\|Pr_r[D] - Pr_s[D]\| <= Delta + max(Pr_r[E], Pr_s[E])` |
+| `TwoTier.two_tier_real`, `two_tier_real_le` | with the joint bound for `D` and for its complement: `<= Delta + Pr_r[E]`; only the honest-prover bad-event probability enters |
+| `TwoTier.two_tier_conditional`, `two_tier_conditional_le` | `\|Pr_r[D \| not E] - Pr_s[D \| not E]\| <= 2 Delta / Pr_r[not E] <= 2 Delta/(1 - eps)` |
+| `TwoTier.averaging`, `averaging_const`, `graded` | per-public-datum bounds `delta(p) * Pr_r[pub = p]` on the good data sum to `Sum_p delta(p) Pr_r[pub = p]` (`<= delta`; Corollary G: `<= a Pr_r[E2] + b`) |
+| `TwoTier.two_tier_composed`, `hybrid_composed` | per-datum tier-2 bound `delta` outside `E` and `Pr_r[E] <= eps` give `\|Pr_r[D] - Pr_s[D]\| <= delta + eps`; with further hops `e02 + (delta + eps) + e34` |
+| `HybridNumbers.salt_bytes`, `salt_bytes_real`, `unopened` | `37*32 = 1184`, `28*32 = 896`, `38*32 = 1216`, `2^17 - 37 = 131035`, `2^16 - 28 = 65508` |
+| `HybridNumbers.gamma_level0`, `gamma_salted`, `gamma_hybrid`, `gamma_hybrid_cleared`, `gamma_position_bound` | `131035 * 2^-256 < 2^-239`; `65508 * 2^-256 < 2^-240`; sum `= 196543 * 2^-256 < 2^-238` (and `196543^5 <= 2^88`, i.e. `< 2^-238.4`); position-bound `2^-256` |
+| `HybridNumbers.delta_salt`, `constant_term`, `leaf_term_at_2_128` | `65508^2 * 2^-256 < 2^-224`; `2302 * 196543 * 2^-256 < 2^-227`; whole leaf term at `Q_L = 2^128` below `2^-110` |
+| `HybridNumbers.challenge_count`, `challenge_term` | `14 + 7140 + 6540 + 39 + 15 + 18 + 1 + 1 = 13768`; `13768/(2^128 - 1) < 2^-114.25` |
+| `HybridNumbers.ED_term`, `Q_one`, `Q_le` | `(131035 * 2074 + 13 * 2^17 + 78)/2^128 < 2^-99.97`; `Q_1 < 2^-100.78`; `Q_j <= 2^-219` for `j >= 2` |
+| `HybridNumbers.tier1_total`, `tier1_total_2560`, `exponent_brackets`, `p14_certified_exceeds_5824` | the formula of Theorem L0+ (c) is `< 0.9138 * 2^-114 <= 2^-114.13`, GIVEN the matching tails `p_t` and `Pr[E_D]` as hypotheses; the hypothesis on `p 14` is `<= 0.5832 * 2^-117`, which the certified tail `2^-117.7784` satisfies (a first version had `0.5824`, which it does not) |
+| `HybridNumbers.hybrid_total_at_2_100` | tier 1 + leaf term at `Q_L = 2^100`: below `2^-114` |
+
+What these theorems do NOT cover:
+
+- **The rank theorems.** That every unopened level-0 row outside the bad event keeps `d_x >= 2`
+  (Theorem L0+ of `notes/target100.md`: Lemma P, Theorem R+, Proposition C, Theorem F, the lane
+  lemmas, the matching bound) is a paper result. In Lean it is the hypothesis `hg0` / `hdx` of
+  `Hybrid.lean` and the hypothesis `Pr_r[E] <= eps` of `TwoTier.lean`. `HybridNumbers.tier1_total`
+  checks only the final arithmetic, and takes the matching tails `p_t` (an outward-rounded numerical
+  certificate, `notes/hyb-inherit.md` 6.2, not machine-checked) and
+  `Pr[E_D]` as hypotheses; the counts 13,768, 131,035, 1,192, 2,074 are inputs.
+- **The random-oracle modelling.** The leaf hash is a uniformly random function on
+  `Rows0 ⊕ (Salt × Rows1)`; the hidden salts are uniform and independent of everything else (in the
+  crate all salts of a commitment come from one seed through a keyed stream: that is the PRG hop);
+  the view does not depend on the hidden salts; unsalted and salted leaves are hashed in disjoint
+  domains. Proposition IND (the independence of pads, scales, challenges and positions for the real
+  prover) is not formalised.
+- **Equal level-0 rows.** With a position-free level-0 leaf hash the term
+  `Pr[two hidden unsalted rows are equal]` stays in the bound as an explicit term. It is not
+  bounded in Lean. On paper it is at most `2^-853.6` for the stand-in, with no condition on pairs
+  in the bad event (`notes/hyb-pair.md`, Lemma KP and Theorem PF). With a position-bound level-0
+  leaf the term is absent.
+- **The mixed coefficient.** No single Lean theorem gives level 0 at `2^-256` per query
+  (position-bound leaf) together with level 1 at `65,508 * 2^-256` (salted, position-free):
+  `hybrid_position_bound` needs both leaf hashes position-bound. `notes/hybrid.md` obtains it from
+  `LeafHiding.leafHiding_abs` and `Main.unsalted_leaf_hiding_position_bound` in two hops, on paper.
+- **The link between the files.** `TwoTier.lean` is about abstract experiments. That the
+  conditional experiment given the public datum is an instance of `Hybrid.lean`, that the public
+  datum has the same law in both games, and that the class-S / class-H split of the level-0 leaves
+  is a function of the public datum, are argued on paper.
+- **A4, the Fiat-Shamir hop, the PRG hop, Merkle nodes, several proofs**: as before, not in any
+  Lean statement (`TwoTier.hybrid_composed` takes the other hops as numbers `e02`, `e34`).
+- Distinguishers are deterministic query trees; `Hybrid.lean` has one oracle (the leaf hash).
 
 ## What is and is not machine-checked
 

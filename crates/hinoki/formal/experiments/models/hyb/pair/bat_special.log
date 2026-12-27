@@ -1,0 +1,590 @@
+### rkp -seed 201 -p0 0-36 -p1 0-27 -x0 37
+xseed=201 q=rnd gamma0=rnd coll=0 zeroed:  x0=37 x1=8604 chosen=13
+ PAD: rank(nc G)=1076  coef mod nc=13  a=1089
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1089   rows in X: 50
+ ROW x=37 d_x=15 laneU=15
+ ROWHIST d: 15:1 16:49  laneU: 15:1 16:49
+ PAIR x=37 y=69883 xor=69854  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69880 xor=69853  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69886 xor=69851  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69874 xor=69847  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69866 xor=69839  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69850 xor=69887  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69818 xor=69791  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69754 xor=69727  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=70138 xor=70111  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=70394 xor=70367  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=70906 xor=70879  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=71930 xor=71903  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=65786 xor=65759  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=78074 xor=78047  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=86266 xor=86239  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=102650 xor=102623  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=4346 xor=4319  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69882 xor=69855  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69881 xor=69852  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69887 xor=69850  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69884 xor=69849  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69885 xor=69848  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69875 xor=69846  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69872 xor=69845  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69873 xor=69844  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69878 xor=69843  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69879 xor=69842  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69876 xor=69841  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=69877 xor=69840  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=75067 xor=75038  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=59750 xor=59715  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=23509 xor=23536  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=16802 xor=16775  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=128714 xor=128751  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=102581 xor=102544  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=57699 xor=57670  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=74659 xor=74630  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=57256 xor=57229  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=6711 xor=6674  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=112171 xor=112142  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=73520 xor=73493  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=109201 xor=109236  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=25101 xor=25128  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=119113 xor=119148  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=14898 xor=14871  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=120911 xor=120938  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=17622 xor=17651  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=60171 xor=60206  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=37 y=4124 xor=4153  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=8
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=48
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=64
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=31 uncond=16 prU=16 count=49
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=1043
+ HIST cat=sib-of-open pr=16 joint=31 uncond=16 prU=16 count=49
+ SUMMARY seed=201 pairs=1225 min_pr=16 min_joint=31 min_uncond=16 min_prU=16 a=1089
+### rkp -seed 202 -p0 0-5 -x0 6
+xseed=202 q=rnd gamma0=rnd coll=0 zeroed:  x0=6 x1=40386 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 90
+ ROWHIST d: 16:90  laneU: 16:90
+ PAIR x=6 y=7 xor=1  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=16
+ HIST cat=adjacent pr=16 joint=31 uncond=16 prU=16 count=1
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=12
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=72
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=80
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=3827
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=2294
+ HIST cat=low<16 pr=16 joint=31 uncond=16 prU=16 count=1
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=844
+ SUMMARY seed=202 pairs=4005 min_pr=16 min_joint=31 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 203 -p0 8-13 -x0 7
+xseed=203 q=rnd gamma0=rnd coll=0 zeroed:  x0=7 x1=28914 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 90
+ ROWHIST d: 16:90  laneU: 16:90
+ PAIR x=14 y=15 xor=1  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=16
+ HIST cat=adjacent pr=16 joint=31 uncond=16 prU=16 count=1
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=12
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=72
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=80
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=3827
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=2294
+ HIST cat=low<16 pr=16 joint=31 uncond=16 prU=16 count=1
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=844
+ SUMMARY seed=203 pairs=4005 min_pr=16 min_joint=31 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 204 -x0 70001 -coll 1 -xs 70000-70015,5,99999
+xseed=204 q=rnd gamma0=rnd coll=1 zeroed:  x0=70001 x1=62758 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 18
+ ROW x=70001 d_x=14 laneU=14
+ ROW x=70000 d_x=16 laneU=15
+ ROWHIST d: 14:1 16:17  laneU: 14:1 15:1 16:16
+ PAIR x=70001 y=70000 xor=1  pr=16 joint=30 uncond=16 prU=15  d_x=14 d_y=16
+ PAIR x=70001 y=70002 xor=3  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70003 xor=2  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70004 xor=5  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70005 xor=4  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70006 xor=7  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70007 xor=6  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70008 xor=9  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70009 xor=8  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70010 xor=11  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70011 xor=10  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70012 xor=13  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70013 xor=12  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70014 xor=15  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70015 xor=14  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=5 xor=70004  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=99999 xor=38894  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ HIST cat=adjacent pr=16 joint=30 uncond=16 prU=15 count=1
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=7
+ HIST cat=octet pr=16 joint=30 uncond=16 prU=16 count=6
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=42
+ HIST cat=hex16 pr=16 joint=30 uncond=16 prU=16 count=8
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=56
+ HIST cat=other pr=16 joint=30 uncond=16 prU=16 count=2
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=31
+ HIST cat=low<16 pr=16 joint=30 uncond=16 prU=16 count=1
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=16
+ SUMMARY seed=204 pairs=153 min_pr=16 min_joint=30 min_uncond=16 min_prU=15 a=1126
+### rkp -seed 205 -x0 70001 -coll 2 -xs 70000-70015,5,99999
+xseed=205 q=rnd gamma0=rnd coll=2 zeroed:  x0=70001 x1=12067 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 18
+ ROW x=70001 d_x=15 laneU=14
+ ROWHIST d: 15:1 16:17  laneU: 14:1 16:17
+ PAIR x=70001 y=70000 xor=1  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70002 xor=3  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70003 xor=2  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70004 xor=5  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70005 xor=4  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70006 xor=7  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70007 xor=6  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70008 xor=9  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70009 xor=8  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70010 xor=11  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70011 xor=10  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70012 xor=13  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70013 xor=12  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70014 xor=15  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=70015 xor=14  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=5 xor=70004  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=70001 y=99999 xor=38894  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ HIST cat=adjacent pr=16 joint=31 uncond=16 prU=16 count=1
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=7
+ HIST cat=octet pr=16 joint=31 uncond=16 prU=16 count=6
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=42
+ HIST cat=hex16 pr=16 joint=31 uncond=16 prU=16 count=8
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=56
+ HIST cat=other pr=16 joint=31 uncond=16 prU=16 count=2
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=31
+ HIST cat=low<16 pr=16 joint=31 uncond=16 prU=16 count=1
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=16
+ SUMMARY seed=205 pairs=153 min_pr=16 min_joint=31 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 206 -x0 70001 -coll 3 -xs 70000-70015,5,99999
+xseed=206 q=rnd gamma0=rnd coll=3 zeroed:  x0=70001 x1=31870 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 18
+ ROW x=70001 d_x=14 laneU=13
+ ROWHIST d: 14:1 16:17  laneU: 13:1 16:17
+ PAIR x=70001 y=70000 xor=1  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70002 xor=3  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70003 xor=2  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70004 xor=5  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70005 xor=4  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70006 xor=7  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70007 xor=6  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70008 xor=9  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70009 xor=8  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70010 xor=11  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70011 xor=10  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70012 xor=13  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70013 xor=12  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70014 xor=15  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70015 xor=14  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=5 xor=70004  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=99999 xor=38894  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ HIST cat=adjacent pr=16 joint=30 uncond=16 prU=16 count=1
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=7
+ HIST cat=octet pr=16 joint=30 uncond=16 prU=16 count=6
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=42
+ HIST cat=hex16 pr=16 joint=30 uncond=16 prU=16 count=8
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=56
+ HIST cat=other pr=16 joint=30 uncond=16 prU=16 count=2
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=31
+ HIST cat=low<16 pr=16 joint=30 uncond=16 prU=16 count=1
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=16
+ SUMMARY seed=206 pairs=153 min_pr=16 min_joint=30 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 207 -x0 70001 -coll 4 -xs 70000-70015,5,99999
+xseed=207 q=rnd gamma0=rnd coll=4 zeroed:  x0=70001 x1=16024 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 18
+ ROW x=70001 d_x=14 laneU=14
+ ROWHIST d: 14:1 16:17  laneU: 14:1 16:17
+ PAIR x=70001 y=70000 xor=1  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70002 xor=3  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70003 xor=2  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70004 xor=5  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70005 xor=4  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70006 xor=7  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70007 xor=6  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70008 xor=9  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70009 xor=8  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70010 xor=11  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70011 xor=10  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70012 xor=13  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70013 xor=12  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70014 xor=15  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=70015 xor=14  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=5 xor=70004  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ PAIR x=70001 y=99999 xor=38894  pr=16 joint=30 uncond=16 prU=16  d_x=14 d_y=16
+ HIST cat=adjacent pr=16 joint=30 uncond=16 prU=16 count=1
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=7
+ HIST cat=octet pr=16 joint=30 uncond=16 prU=16 count=6
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=42
+ HIST cat=hex16 pr=16 joint=30 uncond=16 prU=16 count=8
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=56
+ HIST cat=other pr=16 joint=30 uncond=16 prU=16 count=2
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=31
+ HIST cat=low<16 pr=16 joint=30 uncond=16 prU=16 count=1
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=16
+ SUMMARY seed=207 pairs=153 min_pr=16 min_joint=30 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 208 -q0
+xseed=208 q=0 gamma0=rnd coll=0 zeroed:  x0=34851 x1=42940 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6944
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=208 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 209 -g0z
+xseed=209 q=rnd gamma0=0 coll=0 zeroed:  x0=76848 x1=42628 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6944
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=209 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 210 -xs 1000-1127
+xseed=210 q=rnd gamma0=rnd coll=0 zeroed:  x0=19706 x1=27401 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 129
+ ROWHIST d: 16:129  laneU: 16:129
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=64
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=384
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=448
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=136
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=7224
+ SUMMARY seed=210 pairs=8256 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 211 -p0 800-806,1024-1038 -xs 807,808-815,1039,1040-1055,0-31
+xseed=211 q=rnd gamma0=rnd coll=0 zeroed:  x0=35092 x1=32636 chosen=13
+ PAD: rank(nc G)=1112  coef mod nc=13  a=1125
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1125   rows in X: 59
+ ROW x=807 d_x=15 laneU=15
+ ROW x=1039 d_x=15 laneU=15
+ ROWHIST d: 15:2 16:57  laneU: 15:2 16:57
+ PAIR x=35092 y=807 xor=35379  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=810 y=1039 xor=1829  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=35092 y=1039 xor=36123  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=811 y=1039 xor=1828  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=807 y=808 xor=15  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=809 xor=14  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=810 xor=13  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=811 xor=12  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=812 xor=11  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=813 xor=10  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=814 xor=9  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=815 xor=8  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1039 xor=1832  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=807 y=1040 xor=1847  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=812 y=1039 xor=1827  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=807 y=1041 xor=1846  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1042 xor=1845  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1043 xor=1844  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1044 xor=1843  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1045 xor=1842  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1046 xor=1841  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1047 xor=1840  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1048 xor=1855  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1049 xor=1854  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1050 xor=1853  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1051 xor=1852  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1052 xor=1851  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1053 xor=1850  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1054 xor=1849  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1055 xor=1848  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=0 xor=807  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=1 xor=806  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=2 xor=805  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=3 xor=804  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=4 xor=803  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=5 xor=802  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=6 xor=801  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=7 xor=800  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=8 xor=815  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=9 xor=814  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=10 xor=813  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=11 xor=812  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=12 xor=811  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=13 xor=810  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=14 xor=809  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=15 xor=808  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=16 xor=823  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=17 xor=822  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=18 xor=821  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=19 xor=820  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=20 xor=819  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=21 xor=818  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=22 xor=817  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=23 xor=816  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=24 xor=831  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=25 xor=830  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=26 xor=829  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=27 xor=828  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=28 xor=827  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=29 xor=826  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=30 xor=825  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=807 y=31 xor=824  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=813 y=1039 xor=1826  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=808 y=1039 xor=1831  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=814 y=1039 xor=1825  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=809 y=1039 xor=1830  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=815 y=1039 xor=1824  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=1039 y=1040 xor=31  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1041 xor=30  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1042 xor=29  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1043 xor=28  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1044 xor=27  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1045 xor=26  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1046 xor=25  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1047 xor=24  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1048 xor=23  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1049 xor=22  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1050 xor=21  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1051 xor=20  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1052 xor=19  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1053 xor=18  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1054 xor=17  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1055 xor=16  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=0 xor=1039  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=1 xor=1038  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=2 xor=1037  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=3 xor=1036  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=4 xor=1035  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=5 xor=1034  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=6 xor=1033  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=7 xor=1032  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=8 xor=1031  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=9 xor=1030  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=10 xor=1029  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=11 xor=1028  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=12 xor=1027  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=13 xor=1026  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=14 xor=1025  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=15 xor=1024  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=16 xor=1055  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=17 xor=1054  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=18 xor=1053  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=19 xor=1052  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=20 xor=1051  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=21 xor=1050  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=22 xor=1049  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=23 xor=1048  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=24 xor=1047  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=25 xor=1046  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=26 xor=1045  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=27 xor=1044  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=28 xor=1043  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=29 xor=1042  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=30 xor=1041  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=1039 y=31 xor=1040  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=28
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=168
+ HIST cat=hex16 pr=16 joint=31 uncond=16 prU=16 count=8
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=192
+ HIST cat=onebit>=4 pr=16 joint=31 uncond=16 prU=16 count=2
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=32
+ HIST cat=other pr=15 joint=30 uncond=16 prU=15 count=1
+ HIST cat=other pr=16 joint=31 uncond=16 prU=16 count=104
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=1176
+ HIST cat=sib-of-open pr=15 joint=30 uncond=16 prU=15 count=1
+ HIST cat=sib-of-open pr=16 joint=31 uncond=16 prU=16 count=114
+ HIST cat=low<16 pr=16 joint=31 uncond=16 prU=16 count=32
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=776
+ SUMMARY seed=211 pairs=1711 min_pr=15 min_joint=30 min_uncond=16 min_prU=15 a=1125
+### rkp -seed 212 -p0 0-14,16-30,64-70 -xs 15,31,71,32-63,72-79
+xseed=212 q=rnd gamma0=rnd coll=0 zeroed:  x0=113346 x1=52340 chosen=13
+ PAD: rank(nc G)=1111  coef mod nc=13  a=1124
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1124   rows in X: 44
+ ROW x=15 d_x=15 laneU=15
+ ROW x=31 d_x=15 laneU=15
+ ROW x=71 d_x=15 laneU=15
+ ROWHIST d: 15:3 16:41  laneU: 15:3 16:41
+ PAIR x=113346 y=15 xor=113357  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=113346 y=31 xor=113373  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=113346 y=71 xor=113285  pr=16 joint=31 uncond=16 prU=16  d_x=16 d_y=15
+ PAIR x=15 y=31 xor=16  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=15 y=71 xor=72  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=15 y=32 xor=47  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=33 xor=46  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=34 xor=45  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=35 xor=44  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=36 xor=43  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=37 xor=42  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=38 xor=41  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=39 xor=40  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=40 xor=39  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=41 xor=38  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=42 xor=37  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=43 xor=36  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=44 xor=35  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=45 xor=34  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=46 xor=33  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=47 xor=32  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=48 xor=63  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=49 xor=62  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=50 xor=61  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=51 xor=60  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=52 xor=59  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=53 xor=58  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=54 xor=57  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=55 xor=56  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=56 xor=55  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=57 xor=54  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=58 xor=53  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=59 xor=52  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=60 xor=51  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=61 xor=50  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=62 xor=49  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=63 xor=48  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=72 xor=71  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=73 xor=70  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=74 xor=69  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=75 xor=68  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=76 xor=67  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=77 xor=66  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=78 xor=65  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=15 y=79 xor=64  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=71 xor=88  pr=15 joint=30 uncond=16 prU=15  d_x=15 d_y=15
+ PAIR x=31 y=32 xor=63  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=33 xor=62  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=34 xor=61  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=35 xor=60  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=36 xor=59  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=37 xor=58  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=38 xor=57  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=39 xor=56  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=40 xor=55  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=41 xor=54  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=42 xor=53  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=43 xor=52  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=44 xor=51  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=45 xor=50  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=46 xor=49  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=47 xor=48  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=48 xor=47  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=49 xor=46  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=50 xor=45  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=51 xor=44  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=52 xor=43  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=53 xor=42  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=54 xor=41  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=55 xor=40  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=56 xor=39  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=57 xor=38  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=58 xor=37  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=59 xor=36  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=60 xor=35  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=61 xor=34  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=62 xor=33  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=63 xor=32  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=72 xor=87  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=73 xor=86  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=74 xor=85  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=75 xor=84  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=76 xor=83  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=77 xor=82  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=78 xor=81  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=31 y=79 xor=80  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=32 xor=103  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=33 xor=102  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=34 xor=101  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=35 xor=100  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=36 xor=99  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=37 xor=98  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=38 xor=97  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=39 xor=96  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=40 xor=111  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=41 xor=110  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=42 xor=109  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=43 xor=108  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=44 xor=107  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=45 xor=106  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=46 xor=105  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=47 xor=104  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=48 xor=119  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=49 xor=118  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=50 xor=117  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=51 xor=116  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=52 xor=115  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=53 xor=114  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=54 xor=113  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=55 xor=112  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=56 xor=127  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=57 xor=126  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=58 xor=125  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=59 xor=124  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=60 xor=123  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=61 xor=122  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=62 xor=121  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=63 xor=120  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=72 xor=15  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=73 xor=14  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=74 xor=13  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=75 xor=12  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=76 xor=11  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=77 xor=10  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=78 xor=9  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ PAIR x=71 y=79 xor=8  pr=16 joint=31 uncond=16 prU=16  d_x=15 d_y=16
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=20
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=120
+ HIST cat=hex16 pr=16 joint=31 uncond=16 prU=16 count=8
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=15 joint=30 uncond=16 prU=15 count=1
+ HIST cat=onebit>=4 pr=16 joint=31 uncond=16 prU=16 count=3
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=16
+ HIST cat=other pr=15 joint=30 uncond=16 prU=15 count=2
+ HIST cat=other pr=16 joint=31 uncond=16 prU=16 count=112
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=536
+ HIST cat=sib-of-open pr=15 joint=30 uncond=16 prU=15 count=3
+ HIST cat=sib-of-open pr=16 joint=31 uncond=16 prU=16 count=123
+ HIST cat=low<16 pr=15 joint=30 uncond=16 prU=15 count=2
+ HIST cat=low<16 pr=16 joint=31 uncond=16 prU=16 count=41
+ SUMMARY seed=212 pairs=946 min_pr=15 min_joint=30 min_uncond=16 min_prU=15 a=1124
+### rkp -seed 213 -xs 0-127
+xseed=213 q=rnd gamma0=rnd coll=0 zeroed:  x0=89679 x1=40437 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 129
+ ROWHIST d: 16:129  laneU: 16:129
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=64
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=384
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=512
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=192
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=7104
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1928
+ SUMMARY seed=213 pairs=8256 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 214 -q0 -g0z -xs 65536-65663
+xseed=214 q=0 gamma0=0 coll=0 zeroed:  x0=61365 x1=27272 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 129
+ ROWHIST d: 16:129  laneU: 16:129
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=64
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=384
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=512
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=192
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=7104
+ SUMMARY seed=214 pairs=8256 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 215 -zero 0,1,2,3,4,5,6,7,8,9,10,11,12 -q0
+xseed=215 q=0 gamma0=rnd coll=0 zeroed: 0 1 2 3 4 5 6 7 8 9 10 11 12  x0=19171 x1=59487 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=11  a=1124
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=151
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6943
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=215 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1124

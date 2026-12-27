@@ -1,0 +1,21 @@
+P=2048 mixed_blocks=236 pad_words_left=66 spendable=1056 allowed/lane=2032 reserved/lane<=985  jmax=736
+t= 1  p_t <= 2^-5.8255  (1.763405e-02)  cheap bound 2^-5.8255  dead-word family share 0.995062  largest term 2^-5.833 at (i,j,h)=(0,1,0)  terms 4137966 refined 147
+t= 2  p_t <= 2^-12.6548  (1.550697e-04)  cheap bound 2^-12.6548  dead-word family share 0.992242  largest term 2^-12.666 at (i,j,h)=(0,2,0)  terms 4128602 refined 122
+t= 3  p_t <= 2^-20.0693  (9.089697e-07)  cheap bound 2^-20.0693  dead-word family share 0.989045  largest term 2^-20.085 at (i,j,h)=(0,3,0)  terms 4119238 refined 108
+t= 4  p_t <= 2^-27.8987  (3.996221e-09)  cheap bound 2^-27.8987  dead-word family share 0.985299  largest term 2^-27.920 at (i,j,h)=(0,4,0)  terms 4109874 refined 98
+t= 5  p_t <= 2^-36.0497  (1.405898e-11)  cheap bound 2^-36.0497  dead-word family share 0.980788  largest term 2^-36.078 at (i,j,h)=(0,5,0)  terms 4100511 refined 94
+t= 6  p_t <= 2^-44.4629  (4.123998e-14)  cheap bound 2^-44.4629  dead-word family share 0.975236  largest term 2^-44.499 at (i,j,h)=(0,6,0)  terms 4091148 refined 88
+t= 7  p_t <= 2^-53.0972  (1.037880e-16)  cheap bound 2^-53.0972  dead-word family share 0.968285  largest term 2^-53.144 at (i,j,h)=(0,7,0)  terms 4081785 refined 86
+t= 8  p_t <= 2^-61.9220  (2.288877e-19)  cheap bound 2^-61.9220  dead-word family share 0.959461  largest term 2^-61.982 at (i,j,h)=(0,8,0)  terms 4072422 refined 86
+t= 9  p_t <= 2^-70.9136  (4.496676e-22)  cheap bound 2^-70.9136  dead-word family share 0.948143  largest term 2^-70.990 at (i,j,h)=(0,9,0)  terms 4063059 refined 83
+t=10  p_t <= 2^-80.0526  (7.975719e-25)  cheap bound 2^-80.0526  dead-word family share 0.933518  largest term 2^-80.152 at (i,j,h)=(0,10,0)  terms 4053696 refined 81
+t=11  p_t <= 2^-89.3227  (1.291795e-27)  cheap bound 2^-89.3227  dead-word family share 0.914539  largest term 2^-89.452 at (i,j,h)=(0,11,0)  terms 4044333 refined 81
+t=12  p_t <= 2^-98.7093  (1.929932e-30)  cheap bound 2^-98.7093  dead-word family share 0.889892  largest term 2^-98.878 at (i,j,h)=(0,12,0)  terms 4034970 refined 83
+t=13  p_t <= 2^-108.1989  (2.684608e-33)  cheap bound 2^-108.1989  dead-word family share 0.858002  largest term 2^-108.420 at (i,j,h)=(0,13,0)  terms 4025608 refined 83
+t=14  p_t <= 2^-117.7784  (3.508769e-36)  cheap bound 2^-117.7784  dead-word family share 0.817124  largest term 2^-118.070 at (i,j,h)=(0,14,0)  terms 4016246 refined 86
+t=15  p_t <= 2^-127.4347  (4.348413e-39)  cheap bound 2^-127.4347  dead-word family share 0.765580  largest term 2^-127.820 at (i,j,h)=(0,15,0)  terms 4006884 refined 90
+t=16  p_t <= 2^-137.1542  (5.157904e-42)  cheap bound 2^-137.1542  dead-word family share 0.702209  largest term 2^-137.664 at (i,j,h)=(0,16,0)  terms 3997522 refined 93
+
+real	0m7.593s
+user	0m7.482s
+sys	0m0.000s

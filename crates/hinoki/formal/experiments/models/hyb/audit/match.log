@@ -1,0 +1,12 @@
+stand-in 2048 pads: log2 p_16 <= -137.1542   (largest single term -137.664)
+stand-in 2048 pads: log2 p_15 <= -127.4347   (largest single term -127.820)
+stand-in 2048 pads: log2 p_14 <= -117.7784   (largest single term -118.070)
+stand-in 2048 pads: log2 p_13 <= -108.1989   (largest single term -108.420)
+stand-in 2048 pads: log2 p_12 <= -98.7093   (largest single term -98.878)
+stand-in 2048 pads: log2 p_11 <= -89.3227   (largest single term -89.452)
+stand-in 2048 pads: log2 p_10 <= -80.0526   (largest single term -80.152)
+stand-in 2048 pads: log2 p_8 <= -61.9220   (largest single term -61.982)
+
+real	0m11.603s
+user	0m11.738s
+sys	0m0.208s

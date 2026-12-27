@@ -1,0 +1,20 @@
+policy: mode=x4-dump packed_log=15 words=32768 data_words=30100 pads=2048 final_lanes=128 final_words=256 start=2668 first_block=2560 zero_words=512 mixed_blocks=236 frame=[cf, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=131072 queries=37 list=4780 | level1: lanes=8 rows=65536 queries=28 list=430 | header_pins=2 fold_samples=[6, 6, 5, 5, 5, 5, 5] level1_pins=2 | view_count=1136 (pad budget 2048)
+trial 0 seed 4242: proof=42800B siblings=[410, 290] functionals=1164 pad-rank=1126 kernel-dim=922 leak-dim=0 | challenges=135 sampled strings=2+200 | t=3.4s
+   L0: unopened=131035 rank-hist=[(16, 131035)] S=0 B=0 undet=0 | nodes=410 (leaf-level 37) hid=410 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [497, 1612, 6054, 6383, 9109, 10862, 17619, 17794, 21047, 22221, 27252, 34196, 35086, 49485, 50844, 51661, 51790, 61626, 63887, 65550, 71522, 72584, 80891, 82021, 84164, 87907, 88255, 91030, 94889, 99192, 99761, 102089, 114712, 117640, 117802, 123261, 130900]
+   L1: unopened=65508 rank-hist=[(7, 65508)] S=0 B=0 undet=0 | nodes=290 (leaf-level 28) hid=290 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [2614, 4262, 4400, 5078, 7429, 10490, 10776, 11017, 11353, 14455, 15077, 18810, 22492, 24822, 28256, 28819, 29251, 30953, 33581, 33705, 34885, 40395, 42718, 49271, 51909, 58491, 64039, 64537]
+   wrote /tmp/claude-0/s/819529963963/scratchpad/hyb/audit/dump/x4_p15_d30100_pads2048_s4242_t0.bin (102511520 bytes; probes L0=80 L1=80) t=3.7s
+   replay: 256 columns, view mismatches 0, probe-row mismatches 0, t=24.0s
+   replay: 512 columns, view mismatches 0, probe-row mismatches 0, t=43.8s
+   replay: 768 columns, view mismatches 0, probe-row mismatches 0, t=63.6s
+   replay: 1024 columns, view mismatches 0, probe-row mismatches 0, t=90.8s
+   replay: 1280 columns, view mismatches 0, probe-row mismatches 0, t=114.7s
+   replay: 1536 columns, view mismatches 0, probe-row mismatches 0, t=137.2s
+   replay: 1792 columns, view mismatches 0, probe-row mismatches 0, t=157.2s
+   replay: 2048 columns, view mismatches 0, probe-row mismatches 0, t=178.1s
+   REPLAY trial 0: real prover re-run on iota(D) and on G e_j + iota(D) for 2048 pads with the recorded sampled strings: view entries compared 1164 x 2048, mismatches 0; committed probe rows compared 80 x 16 x 2048, mismatches 0; 4 random pad vectors, linearity mismatches 0; all 131072 committed level-0 rows of Oracle::rows against the harness encoder, mismatching symbols 0; t=182.7s
+EXIT 0

@@ -1,0 +1,19 @@
+c_P rho -114.2509686179598  Pr[E_D] -99.97318947824044  Q_1 -100.7812387919474  Q_2 -219.56328109408327
+Pr[some unopened L0 row d_x <= 1] log2 <= -114.1310
+Pr[some unopened L0 row d_x <= 2] log2 <= -108.1773
+Pr[some unopened L0 row d_x <= 3] log2 <= -98.7093
+tier1 + 2^-217: -114.13098355669172  < 2^-100: True  <= 0.9138*2^-114: True
+without E_D bound: -89.32269995088177
+eps_coll (C(nfin,2)+3)/2^256: -217.000001375854
+E|F|^-rho <= -886.6336777857541  delta_0 (2^17 rows) <= -853.6336887926859  (2^18 rows) -851.6336832892098
+== stand-in N=2^15: hidden L0 131035, hidden L1 65508; bytes saved 1184
+  salt1 per query -240.00061651753242 const -225.00125505842158 | leaf0 pf per query -239.00040731240958 | salted today per query -238.41551454335865 const -221.8310364270892
+  Q=2^64: Delta_h hash pb -171.91 pf -171.75 | Delta_rel pb -170.79 pf -170.71 | leaf hybrid pb -176.00 pf -174.42 | salted leaf -174.42
+  Q=2^100: Delta_h hash pb -135.91 pf -135.75 | Delta_rel pb -134.79 pf -134.71 | leaf hybrid pb -140.00 pf -138.42 | salted leaf -138.42
+  Q=2^128: Delta_h hash pb -107.91 pf -107.75 | Delta_rel pb -106.79 pf -106.71 | leaf hybrid pb -112.00 pf -110.42 | salted leaf -110.42
+== N=2^16 (carried over; tier 1 not proved): hidden L0 262106, hidden L1 131044; bytes saved 1216
+  salt1 per query -239.00030822583358 const -223.00062746095068 | leaf0 pf per query -238.00020914606256 | salted today per query -237.4152796711757 const -219.83056301193523
+  Q=2^64: Delta_h hash pb -171.83 pf -171.54 | Delta_rel pb -170.61 pf -170.48 | leaf hybrid pb -175.00 pf -173.42 | salted leaf -173.42
+  Q=2^100: Delta_h hash pb -135.83 pf -135.54 | Delta_rel pb -134.61 pf -134.48 | leaf hybrid pb -139.00 pf -137.42 | salted leaf -137.42
+  Q=2^128: Delta_h hash pb -107.83 pf -107.54 | Delta_rel pb -106.61 pf -106.48 | leaf hybrid pb -111.00 pf -109.42 | salted leaf -109.42
+scope: 28770 -> -113.18772239937336  29250 -> -113.16385099575452

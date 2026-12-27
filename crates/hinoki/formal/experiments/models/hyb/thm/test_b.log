@@ -1,0 +1,45 @@
+
+running 40 tests
+test binary_field::tests::carryless_matches_every_pair_of_basis_bits ... ok
+test binary_field::tests::independent_lanes_and_paired_sums_match_reference ... ok
+test binary_field::tests::reduction_matches_each_high_monomial ... ok
+test binary_field::tests::binary_multiply_matches_polynomial_arithmetic ... ok
+test binary_field::tests::dot_refuses_unequal_lengths - should panic ... ok
+test binary_field::tests::field_products_match_a_bitwise_reference ... ok
+test pcs::beep::compact_mask::tests::buffered_mixer_matches_the_unbuffered_stream ... ok
+test pcs::beep::tests::batch_weights_refuses_a_longer_row - should panic ... ok
+test pcs::beep::tests::default_threshold_and_query_count_are_exact ... ok
+test pcs::beep::compact_mask::tests::reweights_the_opening_and_assigns_distinct_unrevealed_pads ... ok
+test pcs::beep::tests::distinct_query_bound_handles_exact_thresholds_and_exhaustion ... ok
+test pcs::beep::tests::final_rows_reconstruct_the_same_transcript ... ok
+test pcs::beep::tests::query_bound_refuses_a_domain_that_is_not_a_power_of_two - should panic ... ok
+test pcs::beep::tests::query_bound_refuses_full_agreement - should panic ... ok
+test pcs::beep::tests::factored_batch_matches_full_interleaved_rows ... ok
+test pcs::beep::tests::smaller_compact_profile_counts_distinct_queries_and_mask_views ... ok
+test pcs::beep::tests::compact_recovery_geometry_matches_the_size_model ... ok
+test pcs::commitment::tests::encoding_and_multiproofs ... ok
+test pcs::commitment::tests::cosets_match_direct_evaluation_for_odd_and_even_stage_counts ... ok
+test pcs::commitment::tests::merkle_inputs_match_blake2s_256_vectors ... ok
+test pcs::beep::compact_mask::tests::mixes_every_word_of_the_first_occupied_block ... ok
+test pcs::commitment::tests::salted_leaf_batches_match_individual_hashes ... ok
+test pcs::commitment::tests::parent_batches_match_individual_hashes ... ok
+test pcs::commitment::tests::sibling_bounds_match_all_small_multiproofs ... ok
+test suite::tests::cannot_wrap_the_last_block - should panic ... ok
+test pcs::commitment::tests::salted_streaming_matches_materialized_rows_and_leaves ... ok
+test suite::tests::oversized_batch_fails_before_writing ... ok
+test suite::tests::seeded_streams_match_blake2xs_across_block_boundaries ... ok
+test suite::tests::xof_batches_match_short_reads ... ok
+test transcript::blake2s_avx2::tests::all_eight_avx2_lanes_match_library_across_nonce_carries ... ok
+test suite::tests::mixed_reads_and_seeks_match_short_reads ... ok
+test transcript::blake2s_avx2::tests::sumcheck_avx2_matches_scalar_first_nonce ... ok
+test transcript::tests::batched_fields_match_pinned_challenges ... ok
+test pcs::commitment::tests::salted_merkle_levels_match_individual_hashes ... ok
+test transcript::tests::individual_absorption_keeps_marker_and_little_endian_byte_length ... ok
+test pcs::beep::tests::verify_rejects_malformed_claims_and_proofs_without_panicking ... ok
+test transcript::tests::opening_work_binds_the_nonce_and_difficulty ... ok
+test transcript::tests::time_opening_work ... ignored, a timing harness, not a check
+test transcript::tests::batched_fields_preserve_individual_frames_and_challenges ... ok
+test transcript::blake2s_avx2::tests::avx2_and_parallel_search_return_exact_first_valid_nonce ... ok
+
+test result: ok. 39 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.33s
+

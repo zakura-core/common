@@ -1,0 +1,39 @@
+level-0 rows 2^17, unopened 131035 ; pairs of rows C(2^17,2) = 2^33.000 ; pairs of unopened rows = 2^32.999
+== Lemma KP: Pr_s[rank((R_x+R_y)G) <= k-1] <= (k rho)^floor(16/k) ==
+  k= 1: Pr[rank<= 0] <= 2^-2048.00 ; contribution to E|F|^-rank <= 2^-2048.00
+  k= 2: Pr[rank<= 1] <= 2^-1016.00 ; contribution to E|F|^-rank <= 2^-1144.00
+  k= 3: Pr[rank<= 2] <= 2^-632.08 ; contribution to E|F|^-rank <= 2^-888.08
+  k= 4: Pr[rank<= 3] <= 2^-504.00 ; contribution to E|F|^-rank <= 2^-888.00
+  k= 5: Pr[rank<= 4] <= 2^-377.03 ; contribution to E|F|^-rank <= 2^-889.03
+  k= 6: Pr[rank<= 5] <= 2^-250.83 ; contribution to E|F|^-rank <= 2^-890.83
+  k= 7: Pr[rank<= 6] <= 2^-250.39 ; contribution to E|F|^-rank <= 2^-1018.39
+  k= 8: Pr[rank<= 7] <= 2^-250.00 ; contribution to E|F|^-rank <= 2^-1146.00
+  k= 9: Pr[rank<= 8] <= 2^-124.83 ; contribution to E|F|^-rank <= 2^-1148.83
+  k=10: Pr[rank<= 9] <= 2^-124.68 ; contribution to E|F|^-rank <= 2^-1276.68
+  k=11: Pr[rank<=10] <= 2^-124.54 ; contribution to E|F|^-rank <= 2^-1404.54
+  k=12: Pr[rank<=11] <= 2^-124.42 ; contribution to E|F|^-rank <= 2^-1532.42
+  k=13: Pr[rank<=12] <= 2^-124.30 ; contribution to E|F|^-rank <= 2^-1660.30
+  k=14: Pr[rank<=13] <= 2^-124.19 ; contribution to E|F|^-rank <= 2^-1788.19
+  k=15: Pr[rank<=14] <= 2^-124.09 ; contribution to E|F|^-rank <= 2^-1916.09
+  k=16: Pr[rank<=15] <= 2^-124.00 ; contribution to E|F|^-rank <= 2^-2044.00
+E[|F|^-rank] <= 2^-886.634   (rank<=1 alone: Pr <= 2^-1016.00 ; then E <= 2^-256 + 2^-1016.00)
+delta_0 := Pr[two distinct level-0 rows are equal] <= C(2^17,2) * E = 2^-853.634
+  with rank >= 2 only: C(2^17,2) (2^-256 + (2 rho)^8) = 2^-223.000 ; unopened pairs only 2^-223.001
+  event E_pair0 = {some pair has rank <= 1}: <= C(2^17,2)(2 rho)^8 = 2^-983.00
+  salted reference: n(n-1)/2^257 with n = 2^17 leaves and 256-bit salts: 2^-223.000 ; both trees (196608): 2^-221.830
+guess term per H_L query, position-free, level 0 only: 131035 * 2^-256 = 2^-239.000 ; salted level 0: 2^17 * 2^-256 = 2^-239
+== Theorem PR: Pr[some pair of distinct unopened level-0 rows has pair rank <= 1] ==
+E_D pair: per pair 2074/2^128 ; union over pairs 2^-83.983 ; with point collisions 2^-83.983  (rows: 2^-99.973)
+Q^pair_1 = 2^-84.78  Q^pair_2 = 2^-203.56 ; Q^row_1 = 2^-100.78
+P=2048: challenge 2^-114.251 | p_14 2^-117.78 p_13 2^-108.20 p_11 2^-89.32
+   rows  (L0+): sum_j p_(14-j)Q_j 2^-208.98 | E_D branch 2^-180.83 | TOTAL 2^-114.131
+   pairs (PR) : sum_j p_(14-j)Q^pair_j 2^-192.98 | E_D pair branch 2^-164.83 | TOTAL 2^-114.131
+   union of both bad events (challenge event and {t>=14} shared): TOTAL 2^-114.131
+   pairs with NO bound on E_D pair (Pr := 1): 2^-89.323
+P=2560: challenge 2^-114.276 | p_14 2^-190.17 p_13 2^-175.37 p_11 2^-146.11
+   rows  (L0+): sum_j p_(14-j)Q_j 2^-276.16 | E_D branch 2^-232.44 | TOTAL 2^-114.276
+   pairs (PR) : sum_j p_(14-j)Q^pair_j 2^-260.16 | E_D pair branch 2^-216.44 | TOTAL 2^-114.276
+   union of both bad events (challenge event and {t>=14} shared): TOTAL 2^-114.276
+   pairs with NO bound on E_D pair (Pr := 1): 2^-114.276
+== inner nodes ==
+level-0 tree: 2^17 leaves, 2^17-1 inner nodes, path length 17; multiproof for 37 leaves shows at most 37*17 = 629 siblings (document: 434)

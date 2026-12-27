@@ -1,0 +1,12 @@
+X_0 = 1 and X_1(alpha_x) = alpha_x = from_bits(x) for all 2^17 level-0 points: ok (normalizer_0 = 1)
+S_i(2^i) = 1, S_i(z) = 0 for z < 2^i (samples), i < 11: ok
+x= 70000 y= 70001 xor=     1: u_0=0, u_1=x^y, nonzero u_a among pad words a<128:  64 ; among all 2048 words: 1024
+x= 70000 y= 70002 xor=     2: u_0=0, u_1=x^y, nonzero u_a among pad words a<128:  96 ; among all 2048 words: 1536
+x= 70000 y= 70008 xor=     8: u_0=0, u_1=x^y, nonzero u_a among pad words a<128: 120 ; among all 2048 words: 1920
+x= 70000 y= 69936 xor=    64: u_0=0, u_1=x^y, nonzero u_a among pad words a<128: 127 ; among all 2048 words: 2032
+x= 70000 y= 70128 xor=   128: u_0=0, u_1=x^y, nonzero u_a among pad words a<128: 127 ; among all 2048 words: 2040
+x= 70000 y=  4464 xor= 65536: u_0=0, u_1=x^y, nonzero u_a among pad words a<128: 127 ; among all 2048 words: 2047
+x=     5 y= 99999 xor= 99994: u_0=0, u_1=x^y, nonzero u_a among pad words a<128: 127 ; among all 2048 words: 2047
+x=     0 y=     1 xor=     1: u_0=0, u_1=x^y, nonzero u_a among pad words a<128:   1 ; among all 2048 words:    1
+x=     2 y=     3 xor=     1: u_0=0, u_1=x^y, nonzero u_a among pad words a<128:   2 ; among all 2048 words:    2
+x=     0 y= 65536 xor= 65536: u_0=0, u_1=x^y, nonzero u_a among pad words a<128: 127 ; among all 2048 words: 2047

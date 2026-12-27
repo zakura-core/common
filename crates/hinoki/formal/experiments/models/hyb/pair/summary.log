@@ -1,0 +1,28 @@
+complete runs: 42 pairs: 247634
+bat_rand : runs 26 pairs 188282 min pr 16 min joint 32 min uncond 16 min prU 16
+   rows d_x: [(16, 3142)]  laneU: [(16, 3142)]
+   adjacent     (pr=16,joint=32,uncond=16,prU=16):648
+   octet        (pr=16,joint=32,uncond=16,prU=16):3890
+   hex16        (pr=16,joint=32,uncond=16,prU=16):3326
+   onebit>=4    (pr=16,joint=32,uncond=16,prU=16):359
+   other        (pr=16,joint=32,uncond=16,prU=16):180059
+   sib-of-open  (pr=16,joint=32,uncond=16,prU=16):97976
+   low<16       (pr=16,joint=32,uncond=16,prU=16):46736
+bat_special : runs 15 pairs 59052 min pr 15 min joint 30 min uncond 16 min prU 15
+   rows d_x: [(14, 3), (15, 7), (16, 1145)]  laneU: [(13, 1), (14, 3), (15, 7), (16, 1144)]
+   adjacent     (pr=16,joint=30,uncond=16,prU=15):1 (pr=16,joint=30,uncond=16,prU=16):2 (pr=16,joint=31,uncond=16,prU=16):3 (pr=16,joint=32,uncond=16,prU=16):375
+   octet        (pr=16,joint=30,uncond=16,prU=16):18 (pr=16,joint=31,uncond=16,prU=16):6 (pr=16,joint=32,uncond=16,prU=16):2251
+   hex16        (pr=16,joint=30,uncond=16,prU=16):24 (pr=16,joint=31,uncond=16,prU=16):24 (pr=16,joint=32,uncond=16,prU=16):2624
+   onebit>=4    (pr=15,joint=30,uncond=16,prU=15):1 (pr=16,joint=31,uncond=16,prU=16):5 (pr=16,joint=32,uncond=16,prU=16):646
+   other        (pr=15,joint=30,uncond=16,prU=15):3 (pr=16,joint=30,uncond=16,prU=16):6 (pr=16,joint=31,uncond=16,prU=16):267 (pr=16,joint=32,uncond=16,prU=16):52796
+   sib-of-open  (pr=15,joint=30,uncond=16,prU=15):4 (pr=16,joint=31,uncond=16,prU=16):286 (pr=16,joint=32,uncond=16,prU=16):15910
+   low<16       (pr=15,joint=30,uncond=16,prU=15):2 (pr=16,joint=30,uncond=16,prU=16):3 (pr=16,joint=31,uncond=16,prU=16):76 (pr=16,joint=32,uncond=16,prU=16):9856
+bat_alias : runs 1 pairs 300 min pr 15 min joint 30 min uncond 16 min prU 15
+   rows d_x: [(15, 16), (16, 9)]  laneU: [(15, 16), (16, 9)]
+   adjacent     (pr=15,joint=30,uncond=16,prU=15):8 (pr=16,joint=32,uncond=16,prU=16):4
+   octet        (pr=15,joint=30,uncond=16,prU=15):48 (pr=16,joint=32,uncond=16,prU=16):24
+   hex16        (pr=15,joint=30,uncond=16,prU=15):64
+   onebit>=4    (pr=16,joint=31,uncond=16,prU=16):8
+   other        (pr=16,joint=31,uncond=16,prU=16):136 (pr=16,joint=32,uncond=16,prU=16):8
+   low<16       (pr=15,joint=30,uncond=16,prU=15):120 (pr=16,joint=31,uncond=16,prU=16):144
+random seeds: [101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 121, 122, 123, 124, 125, 126, 127, 128]

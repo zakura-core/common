@@ -1,0 +1,12 @@
+   Compiling rayon v1.12.0
+   Compiling rand v0.10.5
+   Compiling maybe-rayon v0.1.1
+    Finished `release` profile [optimized] target(s) in 15.50s
+     Running `/tmp/claude-0/s/819529963963/scratchpad/hyb/thm/target-b/release/hyb-thm-harness 6`
+kind=hybrid frame=[ef, 12, 04, 76, 03, 38] q0=37 q1=28 lanes=16/8 rows=131072/65536
+trial 0: proof 41424 bytes = fixed 19216 (1134 fields, 18 nonces, 1 root, 28 salts) + 694 siblings; verified; 258 corruptions rejected
+trial 1: proof 41296 bytes = fixed 19216 (1134 fields, 18 nonces, 1 root, 28 salts) + 690 siblings; verified; 259 corruptions rejected
+trial 2: proof 41040 bytes = fixed 19216 (1134 fields, 18 nonces, 1 root, 28 salts) + 682 siblings; verified; 259 corruptions rejected
+trial 3: proof 41136 bytes = fixed 19216 (1134 fields, 18 nonces, 1 root, 28 salts) + 685 siblings; verified; 258 corruptions rejected
+trial 4: proof 41552 bytes = fixed 19216 (1134 fields, 18 nonces, 1 root, 28 salts) + 698 siblings; verified; 259 corruptions rejected
+trial 5: proof 41424 bytes = fixed 19216 (1134 fields, 18 nonces, 1 root, 28 salts) + 694 siblings; verified; 258 corruptions rejected

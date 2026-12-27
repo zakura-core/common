@@ -1,0 +1,29 @@
+mixer: 3712 entries, layout rule violations 0
+file /tmp/claude-0/s/819529963963/scratchpad/hyb/scope/dump/ks13_p3072/x4_p13_d3692_pads3072_s302_t0.bin
+ geometry: N=2^13 lanes 16/8 data_words=3692 pads=3072 start=4500 first_block=4480 final_lanes=128 rows 8192/8192 queries 58/33 header pins 2 level-1 pins 2 fold samples 5 5 5 5 5 5 5 challenges 152
+ model rows: view 1344 (harness 1344), O 13
+ VIEW MATRIX model vs harness: 1344 x 3072 entries compared, mismatches 0 (rows 0)
+ PROBE MATRICES model vs harness: 79 level-0 rows x 16 lanes, 79 level-1 rows x 8 lanes, x 3072 pads: mismatches 0
+ RANKS on the pads: nc rows 1330, coef rows 14; rank(nc G)=1281  coef mod nc=13  a=rank(VG)=1294   harness pad-rank=1294  EQUAL
+ PROBE d_x level 0 (79 rows): model histogram d=16:79
+ PROBE d_x level 1 (79 rows): model histogram d=7:79
+ PROBE d_x model vs harness: 158 rows compared, mismatches 0
+RESULT AGREE: view-matrix mismatches 0, probe-matrix mismatches 0, a 1294/1294, d mismatches 0, min d level0 16 level1 7
+ L0+ PAD: rank(nc G)=1281  O mod nc=13 (of 13)  a - rank(nc G)=13
+ L0+ PAD x=0: rank((nc+O)G)=1281+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1310 ; a'=a+d=1310 ; a' - that=0
+ L0+ PAD x=1: rank((nc+O)G)=1281+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1310 ; a'=a+d=1310 ; a' - that=0
+ L0+ PAD x=502: rank((nc+O)G)=1281+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1310 ; a'=a+d=1310 ; a' - that=0
+ L0+ PAD x=977: rank((nc+O)G)=1281+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1310 ; a'=a+d=1310 ; a' - that=0
+ L0+ PAD x=8029: rank((nc+O)G)=1281+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1310 ; a'=a+d=1310 ; a' - that=0
+ L0+ PAD x=6988: rank((nc+O)G)=1281+13 ; lanes mod that=16 ; rank((nc+O+lanes x)G)=1310 ; a'=a+d=1310 ; a' - that=0
+ L0+ U: slice vectors 80 (challenge 22, positional 58), A0=[0,81), column set 1639 of |U|=6784
+ L0+ (A): rank of the 80 slice vectors on the words a<80 = 80 ; not E_D(x) (rank 81 with ev_x on a<81) for 79 of 79 probe rows
+ L0+ U: rank_U(nc)>=1281  O mod nc=13 (of 13)  coef mod nc+O=14 ; a=1294 <= rank_U(nc)+13: ok
+ L0+ U: coef mod nc = 14 of 14 (actual gamma_0)
+ L0+ U x=0: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=1: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=502: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=977: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=8029: lanes x mod nc+O = 16 (16 - dim Lam_x)
+ L0+ U x=6988: lanes x mod nc+O = 16 (16 - dim Lam_x)
+DONE

@@ -1,0 +1,43 @@
+== tier 1, stand-in (N=2^15, 30,100 words, 2,048 pads) ==
+ c_P rho           log2 = -114.2510
+ Pr[E_D]           log2 = -99.9732
+ Q_1               log2 = -100.7812
+ Pr[some unopened level-0 row has d_x <= 1]  log2 <= -114.1310
+ Pr[some unopened level-0 row has d_x <= 2]  log2 <= -108.1773
+ Pr[some unopened level-0 row has d_x <= 3]  log2 <= -98.7093
+ p_14 certified <= 0.5832*2^-117 : True ; > 0.5824*2^-117 : True
+ total + eps_coll(2^-217) log2 = -114.1310
+== Lemma KP ==  E|F|^-rho_xy log2 <= -886.634 ; Pr[rho<=1] log2 <= -1016.00
+== stand-in N=2^15 : level 0 131072 rows / 37 opened (hidden 131035), level 1 65536 rows / 28 opened (hidden 65508) ==
+ bytes saved 1184 ; salts kept 896 bytes
+ eps_salt1: per query log2 -240.0006 ; constant C(h1,2)/2^256 log2 -225.001 ; q1*h1/2^256 log2 -235.19
+ eps_leaf0 position-bound: per query 2^-256
+ eps_leaf0 position-free : per query log2 -239.0004 ; delta_0 <= C(n0,2) E|F|^-rho log2 -853.63
+ salted today: per query log2 -238.4150 ; constant log2 -221.830
+ Q=2^64: hash part of Delta_h pb -171.91 pf -171.75 | Delta_rel pb -170.79 pf -170.71 | leaf terms hybrid pb -176.00 pf -174.42 | leaf terms salted -174.42 | FS term n_fin(Q+1)/2^256 -172.00
+ Q=2^100: hash part of Delta_h pb -135.91 pf -135.75 | Delta_rel pb -134.79 pf -134.71 | leaf terms hybrid pb -140.00 pf -138.42 | leaf terms salted -138.42 | FS term n_fin(Q+1)/2^256 -136.00
+ Q=2^128: hash part of Delta_h pb -107.91 pf -107.75 | Delta_rel pb -106.79 pf -106.71 | leaf terms hybrid pb -112.00 pf -110.42 | leaf terms salted -110.42 | FS term n_fin(Q+1)/2^256 -108.00
+== real Recovery-ladder N=2^16 (formulas carried over; tier 1 NOT proved) : level 0 262144 rows / 38 opened (hidden 262106), level 1 131072 rows / 28 opened (hidden 131044) ==
+ bytes saved 1216 ; salts kept 896 bytes
+ eps_salt1: per query log2 -239.0003 ; constant C(h1,2)/2^256 log2 -223.001 ; q1*h1/2^256 log2 -234.19
+ eps_leaf0 position-bound: per query 2^-256
+ eps_leaf0 position-free : per query log2 -238.0002 ; delta_0 <= C(n0,2) E|F|^-rho log2 -851.63
+ salted today: per query log2 -237.4150 ; constant log2 -219.830
+ Q=2^64: hash part of Delta_h pb -171.83 pf -171.54 | Delta_rel pb -170.61 pf -170.48 | leaf terms hybrid pb -175.00 pf -173.42 | leaf terms salted -173.42 | FS term n_fin(Q+1)/2^256 -172.00
+ Q=2^100: hash part of Delta_h pb -135.83 pf -135.54 | Delta_rel pb -134.61 pf -134.48 | leaf terms hybrid pb -139.00 pf -137.42 | leaf terms salted -137.42 | FS term n_fin(Q+1)/2^256 -136.00
+ Q=2^128: hash part of Delta_h pb -107.83 pf -107.54 | Delta_rel pb -106.61 pf -106.48 | leaf terms hybrid pb -111.00 pf -109.42 | leaf terms salted -109.42 | FS term n_fin(Q+1)/2^256 -108.00
+== N=2^17 (same remark) : level 0 524288 rows / 38 opened (hidden 524250), level 1 262144 rows / 28 opened (hidden 262116) ==
+ bytes saved 1216 ; salts kept 896 bytes
+ eps_salt1: per query log2 -238.0002 ; constant C(h1,2)/2^256 log2 -221.000 ; q1*h1/2^256 log2 -233.19
+ eps_leaf0 position-bound: per query 2^-256
+ eps_leaf0 position-free : per query log2 -237.0001 ; delta_0 <= C(n0,2) E|F|^-rho log2 -849.63
+ salted today: per query log2 -236.4150 ; constant log2 -217.830
+ Q=2^64: hash part of Delta_h pb -171.68 pf -171.19 | Delta_rel pb -170.30 pf -170.09 | leaf terms hybrid pb -174.00 pf -172.42 | leaf terms salted -172.42 | FS term n_fin(Q+1)/2^256 -172.00
+ Q=2^100: hash part of Delta_h pb -135.68 pf -135.19 | Delta_rel pb -134.30 pf -134.09 | leaf terms hybrid pb -138.00 pf -136.42 | leaf terms salted -136.42 | FS term n_fin(Q+1)/2^256 -136.00
+ Q=2^128: hash part of Delta_h pb -107.68 pf -107.19 | Delta_rel pb -106.30 pf -106.09 | leaf terms hybrid pb -110.00 pf -108.42 | leaf terms salted -108.42 | FS term n_fin(Q+1)/2^256 -108.00
+== scope constants (hyb-scope) ==
+ c_P = 29250 : c_P rho log2 = -113.164
+ c_P = 28770 : c_P rho log2 = -113.188
+ 62*121 = 7502 ; 353*60 = 21180 ; 361*60 = 21660
+ 7502+21180+39+15+18+14+2 = 28770 ; 7502+21660+... = 29250
+ counting obstruction 51,931 words: 64 + 736 + 314 = 1114 > 1024

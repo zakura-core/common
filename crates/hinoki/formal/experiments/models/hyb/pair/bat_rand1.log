@@ -1,0 +1,235 @@
+### rkp -seed 101
+xseed=101 q=rnd gamma0=rnd coll=0 zeroed:  x0=9454 x1=57110 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6944
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=101 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 102
+xseed=102 q=rnd gamma0=rnd coll=0 zeroed:  x0=29804 x1=1600 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=14
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6943
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=102 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 103
+xseed=103 q=rnd gamma0=rnd coll=0 zeroed:  x0=39385 x1=42282 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6944
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=103 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 104
+xseed=104 q=rnd gamma0=rnd coll=0 zeroed:  x0=64068 x1=31794 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=15
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6942
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=104 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 105
+xseed=105 q=rnd gamma0=rnd coll=0 zeroed:  x0=120555 x1=33199 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=14
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6943
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=105 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 106
+xseed=106 q=rnd gamma0=rnd coll=0 zeroed:  x0=51286 x1=63715 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=14
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6943
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=106 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 107
+xseed=107 q=rnd gamma0=rnd coll=0 zeroed:  x0=120533 x1=54689 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=14
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6943
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=107 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 108
+xseed=108 q=rnd gamma0=rnd coll=0 zeroed:  x0=19925 x1=47846 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6944
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=108 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 109
+xseed=109 q=rnd gamma0=rnd coll=0 zeroed:  x0=28108 x1=44616 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=129
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6943
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=109 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 110
+xseed=110 q=rnd gamma0=rnd coll=0 zeroed:  x0=4456 x1=56687 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=15
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6942
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=110 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 111
+xseed=111 q=rnd gamma0=rnd coll=0 zeroed:  x0=56489 x1=56148 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 119
+ ROWHIST d: 16:119  laneU: 16:119
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=24
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=144
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=120
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6720
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3700
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1768
+ SUMMARY seed=111 pairs=7021 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 112
+xseed=112 q=rnd gamma0=rnd coll=0 zeroed:  x0=59270 x1=7731 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=14
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6943
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=112 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 113
+xseed=113 q=rnd gamma0=rnd coll=0 zeroed:  x0=91800 x1=8974 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 119
+ ROWHIST d: 16:119  laneU: 16:119
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=24
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=145
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=14
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6710
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3700
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1768
+ SUMMARY seed=113 pairs=7021 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 114
+xseed=114 q=rnd gamma0=rnd coll=0 zeroed:  x0=99360 x1=37373 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6944
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=114 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 115
+xseed=115 q=rnd gamma0=rnd coll=0 zeroed:  x0=82044 x1=34956 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6944
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=115 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 116
+xseed=116 q=rnd gamma0=rnd coll=0 zeroed:  x0=63016 x1=59143 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=128
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=15
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6942
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=116 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 117
+xseed=117 q=rnd gamma0=rnd coll=0 zeroed:  x0=12190 x1=55618 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=129
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=13
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6943
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=117 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 118
+xseed=118 q=rnd gamma0=rnd coll=0 zeroed:  x0=92022 x1=6174 chosen=13
+ PAD: rank(nc G)=1113  coef mod nc=13  a=1126
+ U (Sigma*-type set, 2946 columns): rank(nc+O)=1126   rows in X: 121
+ ROWHIST d: 16:121  laneU: 16:121
+ HIST cat=adjacent pr=16 joint=32 uncond=16 prU=16 count=25
+ HIST cat=octet pr=16 joint=32 uncond=16 prU=16 count=150
+ HIST cat=hex16 pr=16 joint=32 uncond=16 prU=16 count=129
+ HIST cat=onebit>=4 pr=16 joint=32 uncond=16 prU=16 count=14
+ HIST cat=other pr=16 joint=32 uncond=16 prU=16 count=6942
+ HIST cat=sib-of-open pr=16 joint=32 uncond=16 prU=16 count=3774
+ HIST cat=low<16 pr=16 joint=32 uncond=16 prU=16 count=1800
+ SUMMARY seed=118 pairs=7260 min_pr=16 min_joint=32 min_uncond=16 min_prU=16 a=1126
+### rkp -seed 119

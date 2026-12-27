@@ -24,6 +24,9 @@ use std::collections::HashSet;
 #[path = "experiment3.rs"]
 mod v3;
 
+#[path = "experiment4.rs"]
+mod v4;
+
 type Mixer = Vec<(usize, usize, F)>;
 
 struct Geo {
@@ -719,6 +722,10 @@ pub(crate) fn main() {
     // Third-round modes (see experiment3.rs) are selected with `mode=r3-*`.
     if std::env::args().any(|a| a.starts_with("mode=r3")) {
         return v3::main();
+    }
+    // Fourth-round modes (see experiment4.rs) are selected with `mode=x4-*`.
+    if std::env::args().any(|a| a.starts_with("mode=x4")) {
+        return v4::main();
     }
     let cfg = parse2();
     let pads = compact_mask::PAD_WORDS;

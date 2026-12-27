@@ -1,0 +1,33 @@
+Lemma P  p=2 k=1  W's: 2 (all)  cumulative tests 4 violations 0 tight 3
+Lemma P  p=2 k=2  W's: 16 (all)  cumulative tests 68 violations 0 tight 8
+Lemma P  p=2 k=3  W's: 512 (all)  cumulative tests 3140 violations 0 tight 17
+Lemma P  p=3 k=1  W's: 3 (all)  cumulative tests 3146 violations 0 tight 22
+Lemma P  p=3 k=2  W's: 81 (all)  cumulative tests 3470 violations 0 tight 35
+Lemma P  p=5 k=2  W's: 625 (all)  cumulative tests 5970 violations 0 tight 76
+Lemma P  p=7 k=2  W's: 2401 (all)  cumulative tests 15574 violations 0 tight 161
+Lemma P  p=3 k=3  W's: 19683 (all)  cumulative tests 133672 violations 0 tight 196
+Lemma P  p=2 k=4  W's: 3000 (random)  cumulative tests 157672 violations 0 tight 197
+Lemma P  p=5 k=3  W's: 1500 (random)  cumulative tests 166672 violations 0 tight 197
+Lemma P  p=7 k=3  W's: 300 (random)  cumulative tests 168472 violations 0 tight 197
+Lemma P  p=3 k=4  W's: 400 (random)  cumulative tests 171672 violations 0 tight 197
+Lemma T  p=2 k=2  random adaptive tables: 300  cumulative tests 172872 violations 0 tight 298
+Lemma T  p=2 k=3  random adaptive tables: 300  cumulative tests 174672 violations 0 tight 303
+Lemma T  p=2 k=4  random adaptive tables: 200  cumulative tests 176272 violations 0 tight 303
+Lemma T  p=3 k=2  random adaptive tables: 300  cumulative tests 177472 violations 0 tight 348
+Lemma T  p=3 k=3  random adaptive tables: 300  cumulative tests 179272 violations 0 tight 349
+Lemma T  p=5 k=2  random adaptive tables: 300  cumulative tests 180472 violations 0 tight 364
+Lemma T  p=5 k=3  random adaptive tables: 60  cumulative tests 180832 violations 0 tight 364
+Lemma T  p=3 k=4  random adaptive tables: 40  cumulative tests 181152 violations 0 tight 364
+Lemma T adversarial chains done; cumulative tests 181206 violations 0
+Theorem R+  p=3 clusters=3 sizes=[1, 2, 1] rows=3 instances=400  cumulative tests 182119 violations 0 tight 364
+Theorem R+  p=3 clusters=4 sizes=[1, 1, 2, 1] rows=4 instances=150  cumulative tests 182609 violations 0 tight 364
+Theorem R+  p=5 clusters=3 sizes=[1, 2, 1] rows=3 instances=150  cumulative tests 182973 violations 0 tight 364
+Theorem R+  p=5 clusters=3 sizes=[2, 1, 1] rows=2 instances=150  cumulative tests 183260 violations 0 tight 364
+Theorem R+  p=7 clusters=3 sizes=[1, 1, 1] rows=3 instances=150  cumulative tests 183637 violations 0 tight 364
+Theorem R+  p=7 clusters=2 sizes=[2, 1] rows=2 instances=150  cumulative tests 183881 violations 0 tight 364
+Theorem R+  p=5 clusters=4 sizes=[1, 1, 1, 1] rows=4 instances=60  cumulative tests 184089 violations 0 tight 364
+TOTAL tests 184089 violations 0 tight 364
+
+real	0m4.760s
+user	0m4.750s
+sys	0m0.008s

@@ -1,0 +1,7 @@
+X_0=1, X_1(alpha_x)=from_bits(x): ok on samples
+pair 0 1 nonzero words of ev_x+ev_y: 1 rho_xy = 16
+pair 2 3 nonzero words of ev_x+ev_y: 2 rho_xy = 16
+pair 6 7 nonzero words of ev_x+ev_y: 4 rho_xy = 16
+pair 100 101 nonzero words of ev_x+ev_y: 64 rho_xy = 16
+pair 8 131071 nonzero words of ev_x+ev_y: 2047 rho_xy = 16
+pair 18119 96340 nonzero words of ev_x+ev_y: 2047 rho_xy = 16

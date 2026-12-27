@@ -1,0 +1,19 @@
+Pr[E_D] log2 -99.97318947824044
+c_P term -114.2509686179598  Q1 -100.7812387919474
+L0+ d>=1: -114.13098355669172
+L0+ d>=2: -114.13098355669172
+L0+ d>=3: -108.1685509148383
+L0+ d>=4: -98.69996994877692
+L0+ d>=2 without E_D bound: -89.31999995097499
+pairs: 8585020095 E_D pair -83.9826253179761 Q'_1 -84.78165711439664
+PR total -114.13098355669172
+PR u L0+ (shared first-order): -114.13098355669172
+KP E|F|^-rho <= -886.6336777857541  delta_0 <= -853.6336887926859  Pr[rho<=1] per pair -1016.0  union -983.0000110069317
+salt1 per query -240.00061651753242 const -225.00125505842158 28*65508 -235.19326159547484
+pos-free L0 per query -239.00040731240958 pair const (if needed) -223.00082563485878
+salted full per query -238.41503749927884 const -221.83008233650278  (65508+131072 split trees: -222.6780851134407 )
+Q=2^64: Delta_h hash -171.91  Delta_rel -170.79  salted leaf terms -174.42 | pos-free variant Delta_h -171.75 ; leaf-only hybrid pos-bound -176.00 pos-free -174.42
+Q=2^100: Delta_h hash -135.91  Delta_rel -134.79  salted leaf terms -138.42 | pos-free variant Delta_h -135.75 ; leaf-only hybrid pos-bound -140.00 pos-free -138.42
+Q=2^128: Delta_h hash -107.91  Delta_rel -106.79  salted leaf terms -110.42 | pos-free variant Delta_h -107.75 ; leaf-only hybrid pos-bound -112.00 pos-free -110.42
+real16: c_P 29250 -> -113.16385099575452  28770 -> -113.18772239937336  Q1 real -99.48253975792875
+bytes 1184 1216

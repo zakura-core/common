@@ -1,0 +1,33 @@
+# Standalone rank experiment for the unsalted-Merkle question.
+# It compiles verbatim copies of the Hinoki BEEP sources (made by build.rs,
+# nothing in crates/hinoki/src is edited) plus the experiment as a child
+# module of `pcs::beep`, so it can call the crate's private prover code.
+[package]
+name = "hinoki-rank-experiment"
+version = "0.0.0"
+edition = "2024"
+publish = false
+build = "build.rs"
+
+[workspace]
+
+[dependencies]
+blake2s_simd = { version = "1" }
+maybe-rayon = { version = "0.1.0", features = ["threads"] }
+rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
+
+[features]
+default = ["std", "multicore"]
+std = []
+multicore = []
+# Declared so the copied sources' cfg checks are known. Never enabled.
+device-key = []
+device-prover = []
+merkle-batches = []
+xof-batches = []
+parallel-projection = []
+unstable-temporary-products = []
+
+[profile.release]
+opt-level = 3
+debug = false

@@ -1,0 +1,92 @@
+
+running 121 tests
+test recovery::gadget::keys::tests::matches_legacy_orchard_key_prfs ... ok
+test recovery::gadget::static_tree::tests::every_path_computes_the_root ... ok
+test recovery::gadget::keys::tests::rejects_zero_ask ... ok
+test recovery::ironwood_join_split::payment::tests::constrains_unsigned_values_and_public_balance ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=13 committed_words(data_words)=1819 relation_bits=118840 binary_bits=0 => packed_words=8192 final_log=6
+test recovery::ironwood_join_split::payment::tests::proves_balance_with_an_independent_verifier_key ... ok
+
+thread 'recovery::ironwood_join_split::proof::binary::bonsai_lite::a_context_too_long_for_its_length_byte_is_refused' (2133) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/binary/bonsai_lite.rs:197:46:
+a Bonsai context is at most 255 bytes: TryFromIntError(PosOverflow)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::a_context_too_long_for_its_length_byte_is_refused - should panic ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::node_prefix_matches_blake2s_before_and_after_the_budget_runs_out ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::only_the_fixed_digit_sum_passes_the_skipped_chain_check ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::path_pair_preserves_both_children_in_either_direction ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=13 committed_words(data_words)=1938 relation_bits=134554 binary_bits=69018 => packed_words=8192 final_log=6
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::short_nodes_compile_with_aligned_projection ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::signature_binds_the_payment_context ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::signature_binds_the_transaction_key_and_signature ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::witness::tests::each_chain_appears_once_and_zero_digits_lead_in_order ... ok
+test recovery::ironwood_join_split::proof::binary::tests::membership_matches_native_and_rejects_noncanonical_leaves ... ok
+test recovery::ironwood_join_split::note::tests::matches_the_v3_note_implementation ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=16 committed_words(data_words)=62280 relation_bits=7795167 binary_bits=5642199 => packed_words=65536 final_log=9
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=17 committed_words(data_words)=100656 relation_bits=12689130 binary_bits=7783650 => packed_words=131072 final_log=10
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_two_notes_binds_every_public_input ... ok
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_five_notes_binds_every_public_input ... ok
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_noncanonical_ak ... ok
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_qk_that_does_not_give_the_keys_of_the_inputs ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=16 committed_words(data_words)=62280 relation_bits=7795167 binary_bits=5642199 => packed_words=65536 final_log=9
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=16 committed_words(data_words)=62280 relation_bits=7795167 binary_bits=5642199 => packed_words=65536 final_log=9
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=17 committed_words(data_words)=100656 relation_bits=12689130 binary_bits=7783650 => packed_words=131072 final_log=10
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier ... ok
+test recovery::ironwood_join_split::proof::payment::tests::keys_match_the_pinned_digests ... ok
+test recovery::ironwood_join_split::proof::preimages::tests::captures_every_native_digest_in_synthesis_order ... ok
+test recovery::ironwood_join_split::proof::preimages::tests::rejects_each_missing_hash_input ... ok
+test recovery::ironwood_join_split::proof::tests::layout_discovers_every_hash_without_witness_values ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=16 committed_words(data_words)=62280 relation_bits=7795167 binary_bits=5642199 => packed_words=65536 final_log=9
+test recovery::ironwood_join_split::proof::tests::native_key_generation_rejects_the_circuit ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+test recovery::ironwood_join_split::proof::tests::recovery_circuit_and_verifying_key_are_pinned ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+test recovery::ironwood_join_split::proof::payment::tests::takes_only_a_signature_by_the_key_of_the_addresses has been running for over 60 seconds
+test recovery::ironwood_join_split::proof::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage has been running for over 60 seconds
+test recovery::ironwood_join_split::proof::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+test recovery::ironwood_join_split::proof::tests::rejects_a_key_that_omits_a_delegated_hash ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=22834 relation_bits=2758220 binary_bits=544780 => packed_words=32768 final_log=8
+test recovery::ironwood_join_split::proof::payment::tests::takes_only_a_signature_by_the_key_of_the_addresses ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+test recovery::ironwood_join_split::proof::tests::rejects_a_key_that_omits_a_membership_binding ... ok
+test recovery::ironwood_join_split::proof::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier ... ok
+test recovery::ironwood_join_split::proof::tests::rejects_repeated_membership_cells ... ok
+test recovery::ironwood_join_split::proof::tests::signed_statement_has_exact_lengths_and_bounds ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+test recovery::ironwood_join_split::proof::tests::rejects_crossed_membership_paths_even_with_distinct_cells ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+test recovery::ironwood_join_split::testing::recovery_binds_public_inputs ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=17 committed_words(data_words)=69332 relation_bits=8686201 binary_bits=3720249 => packed_words=131072 final_log=10
+test recovery::ironwood_join_split::testing::recovery_binds_the_opening_profile ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+test recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies ... ok
+test recovery::ironwood_join_split::tests::five_note_joinsplit_checks_every_input has been running for over 60 seconds
+test recovery::ironwood_join_split::tests::five_note_joinsplit_checks_every_input ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+test recovery::ironwood_join_split::tests::makes_notes_from_inputs_without_value ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+test recovery::ironwood_join_split::tests::recovery::a_note_without_value_needs_no_path ... ok
+test recovery::ironwood_join_split::tests::recovery::a_path_leads_to_the_anchor_only_from_its_own_position ... ok
+test recovery::ironwood_join_split::tests::recovery::a_path_needs_every_sibling_on_the_left ... ok
+test recovery::ironwood_join_split::tests::joinsplits_inputs_from_both_address_scopes has been running for over 60 seconds
+test recovery::ironwood_join_split::tests::recovery::a_proof_opens_paths_with_and_without_absent_siblings ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=16 committed_words(data_words)=62280 relation_bits=7795167 binary_bits=5642199 => packed_words=65536 final_log=9
+test recovery::ironwood_join_split::tests::recovery::a_recovery_and_a_payment_refuse_the_proofs_of_each_other ... ok
+test recovery::ironwood_join_split::tests::recovery::a_repeated_input_consumes_no_output_randomness ... ok
+test recovery::ironwood_join_split::tests::recovery::a_validator_accepts_only_the_statement_that_a_wallet_proved ... ok
+test recovery::ironwood_join_split::tests::recovery::a_wallet_cannot_build_a_witness_that_would_not_prove ... ok
+test recovery::ironwood_join_split::tests::recovery::debug_output_shows_nothing_secret ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=17 committed_words(data_words)=69332 relation_bits=8686201 binary_bits=3720249 => packed_words=131072 final_log=10
+test recovery::ironwood_join_split::tests::recovery::five_inputs_recover_three_notes_and_two_new_fillers ... ok
+test recovery::ironwood_join_split::tests::recovery::new_notes_go_to_their_recipients_with_the_nullifiers_of_the_old_ones ... ok
+test recovery::ironwood_join_split::tests::recovery::only_the_total_value_balance_has_to_fit ... ok
+test recovery::ironwood_join_split::tests::joinsplits_inputs_from_both_address_scopes ... ok
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=15 committed_words(data_words)=30916 relation_bits=3792238 binary_bits=1578798 => packed_words=65536 final_log=9
+HYB-SCOPE policy: ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 query_grinding=18 row_log=Some(16) log_packed_len=17 committed_words(data_words)=69332 relation_bits=8686201 binary_bits=3720249 => packed_words=131072 final_log=10
+test recovery::ironwood_join_split::tests::rejects_an_output_rho_that_is_not_the_nullifier_of_its_input ... ok
+test recovery::ironwood_join_split::tests::rejects_a_diversified_base_that_the_note_does_not_encode has been running for over 60 seconds
+test recovery::ironwood_join_split::tests::rejects_an_output_seed_that_does_not_match_its_commitment has been running for over 60 seconds
+EXIT 143
