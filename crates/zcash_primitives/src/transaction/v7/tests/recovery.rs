@@ -360,6 +360,31 @@ fn typed(envelope: Envelope) -> Transaction {
 }
 
 #[test]
+fn typed_recovery_moves_the_checked_effects_and_proof_buffers() {
+    for f in SIGNED {
+        let envelope = Envelope::read(f.bytes).unwrap();
+        let view = envelope.recovery_bundles().unwrap().unwrap();
+        let payment = view.joinsplit();
+        let effects = payment.effects().as_ptr();
+        let proof = payment.proof().as_ptr();
+        let withdrawal = view
+            .withdrawal()
+            .map(|w| (w.bundle(), w.statement(), w.proof().as_ptr()));
+
+        let tx = typed(envelope);
+        let owned = tx.recovery_bundles().unwrap();
+        assert_eq!(owned.joinsplit().effects().as_ptr(), effects);
+        assert_eq!(owned.joinsplit().proof().as_ptr(), proof);
+        assert_eq!(
+            owned
+                .withdrawal()
+                .map(|w| (w.bundle(), w.statement(), w.proof().as_ptr())),
+            withdrawal
+        );
+    }
+}
+
+#[test]
 fn typed_signed_transactions_preserve_every_map() {
     use crate::transaction::{sighash::SighashError, sighash_v7::V7SignatureHashes};
     for f in SIGNED {

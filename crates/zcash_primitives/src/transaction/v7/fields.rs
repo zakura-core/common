@@ -102,18 +102,13 @@ pub(crate) fn value_pool_deltas(
     .collect()
 }
 
-/// Checked source bytes and the statement used by the withdrawal verifier.
+/// The root and two nullifiers in wire order. The borrowed view can expose
+/// these as a contiguous byte slice without keeping a second encoding.
 #[derive(Clone, Debug)]
 pub(in crate::transaction) struct WithdrawalData {
-    pub(super) effect: super::BundleData,
+    pub(super) fields: [[u8; 32]; 3],
     pub(super) proof: Vec<u8>,
-    pub(super) statement: orchard::ClosedPoolStatement,
-}
-
-impl WithdrawalData {
-    pub(in crate::transaction) fn balance(&self) -> ZatBalance {
-        ZatBalance::from_i64(self.statement.balance).expect("checked withdrawal balance")
-    }
+    pub(in crate::transaction) balance: ZatBalance,
 }
 
 /// The complete JoinSplit encoding retains encrypted outputs and padding order.
