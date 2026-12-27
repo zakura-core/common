@@ -1,6 +1,6 @@
 //! NU9 Ironwood JoinSplits. Parsing checks structure only.
-//! Enable `ironwood-joinsplit-verification` to verify proofs without wallet dependencies
-//! (disable default features), or `ironwood-joinsplit-transaction` to construct them too.
+//! Enable `recovery-verification` to verify proofs without wallet dependencies
+//! (disable default features), or `recovery-transaction` to construct them too.
 //! Nodes must separately enforce anchor eligibility, spent nullifiers and fee policy.
 //!
 //! Effects encode the number of pairs as one byte, a 32-byte recovery root,
@@ -261,13 +261,13 @@ impl Transaction {
     }
 }
 
-#[cfg(feature = "ironwood-joinsplit-transaction")]
+#[cfg(feature = "recovery-transaction")]
 mod authorization;
-#[cfg(feature = "ironwood-joinsplit-verification")]
+#[cfg(feature = "recovery-verification")]
 mod verification;
-#[cfg(feature = "ironwood-joinsplit-transaction")]
+#[cfg(feature = "recovery-transaction")]
 pub use authorization::ProvingError;
-#[cfg(feature = "ironwood-joinsplit-verification")]
+#[cfg(feature = "recovery-verification")]
 pub use verification::RecoveryVerifier;
 
 /// Regtest relay policy for the standalone variant with one 1,600-byte

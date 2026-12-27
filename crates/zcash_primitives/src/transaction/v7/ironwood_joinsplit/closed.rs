@@ -1,20 +1,20 @@
 //! Sapling or Orchard withdrawal into two Ironwood outputs.
-//! After parsing, use `Transfer::verify` with `closed-pool-verification` to
+//! After parsing, use `Transfer::verify` with `recovery-verification` to
 //! verify both proofs against the same transaction.
-#[cfg(any(test, feature = "closed-pool-transaction"))]
+#[cfg(any(test, feature = "recovery-transaction"))]
 use super::IRONWOOD_JOINSPLIT;
 use super::{BundleId, Envelope, Error, Pair, Transaction};
-#[cfg(feature = "closed-pool-transaction")]
+#[cfg(feature = "recovery-transaction")]
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use orchard::ClosedPoolStatement;
-#[cfg(feature = "closed-pool-verification")]
+#[cfg(feature = "recovery-verification")]
 use orchard::circuit::{
     OrchardRecoveryKey, SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey,
 };
 use zcash_protocol::TxId;
-#[cfg(any(test, feature = "closed-pool-transaction"))]
+#[cfg(any(test, feature = "recovery-transaction"))]
 use zcash_protocol::value::Zatoshis;
-#[cfg(feature = "closed-pool-transaction")]
+#[cfg(feature = "recovery-transaction")]
 use {
     super::{
         BundleData, Effects, Header, ProvingError, ValuePoolDelta, authorization::encrypted_pairs,
@@ -42,7 +42,7 @@ pub struct Transfer {
 }
 
 /// Choose the verifying key for the pool named in the envelope.
-#[cfg(feature = "closed-pool-verification")]
+#[cfg(feature = "recovery-verification")]
 pub enum Verifier<'a> {
     /// A ZIP 32 Sapling account.
     Sapling(&'a SaplingRecoveryKey),
@@ -51,12 +51,19 @@ pub enum Verifier<'a> {
 }
 
 /// Private wallet input and the corresponding compiled key.
-#[cfg(feature = "closed-pool-transaction")]
+#[cfg(feature = "recovery-transaction")]
 pub enum Source<'a> {
     /// A ZIP 32 Sapling account.
     Sapling(&'a SaplingRecoveryKey, &'a SaplingRecoveryWitness),
     /// An Orchard account.
     Orchard(&'a OrchardRecoveryKey, &'a OrchardRecoveryWitness),
+}
+
+impl TryFrom<Transfer> for crate::transaction::Transaction {
+    type Error = corez::io::Error;
+    fn try_from(value: Transfer) -> Result<Self, Self::Error> {
+        Self::from_v7_envelope_with_recovery(value.inner.0)
+    }
 }
 
 impl Transfer {
@@ -103,7 +110,7 @@ impl Transfer {
         self.inner.auth_digest()
     }
     /// Verify both statements against the same digest.
-    #[cfg(feature = "closed-pool-verification")]
+    #[cfg(feature = "recovery-verification")]
     pub fn verify(&self, key: Verifier<'_>, ironwood: &SpendingKeyJoinSplitKey<2>) -> bool {
         super::RecoveryBundles::parse(self.envelope())
             .is_ok_and(|bundles| bundles.verify_withdrawal(self.txid(), key, ironwood))
@@ -111,7 +118,7 @@ impl Transfer {
     /// Encrypt both outputs without memos, then bind both proofs to the final effects.
     /// Existing Ironwood inputs may fund part of the outputs. The net deposit
     /// plus the fee must equal the amount withdrawn from the closed pool.
-    #[cfg(feature = "closed-pool-transaction")]
+    #[cfg(feature = "recovery-transaction")]
     pub fn prove(
         source: Source<'_>,
         key: &SpendingKeyJoinSplitKey<2>,
@@ -182,7 +189,7 @@ impl Transfer {
     }
 }
 
-#[cfg(all(test, feature = "closed-pool-transaction"))]
+#[cfg(all(test, feature = "recovery-transaction"))]
 mod tests {
     use super::parsing::{Change, changed, shift};
     use super::*;
@@ -439,6 +446,14 @@ mod tests {
                 }
             };
             assert!(decoded.verify(verifier(), &iw));
+            use super::super::RecoveryVerifier;
+            super::super::verification::check_typed_proof(&bytes, || {
+                RecoveryVerifier::Withdrawal(verifier(), &iw)
+            });
+            let typed =
+                crate::transaction::Transaction::from_v7_envelope_with_recovery(envelope.clone())
+                    .unwrap();
+            assert!(!typed.verify_recovery(RecoveryVerifier::Two(&iw)));
             // Spend only the notes recovered from the serialized transaction.
             let leaves = recovered.iter().map(LegacyLeaf::from).collect::<Vec<_>>();
             let tree = RecoveryTree::build(leaves.iter().copied()).unwrap();
@@ -545,7 +560,7 @@ mod parsing {
     }
 
     /// Add `amount` to a delta, which must not cancel it.
-    #[cfg(feature = "closed-pool-transaction")]
+    #[cfg(feature = "recovery-transaction")]
     pub(super) fn shift(delta: &mut ValuePoolDelta, amount: i64) {
         set(delta, delta.value.get() + amount);
     }

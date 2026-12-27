@@ -107,7 +107,12 @@ fn conditional_swap(g: &mut Builder, slots: &mut [Bits], i: usize, distance: usi
     let (left, right) = slots.split_at_mut(i + distance);
     for (a, b) in left[i].iter_mut().zip(&mut right[0]) {
         let difference = g.xor(a, b).unwrap();
-        let swap = g.and(flag, &difference).unwrap();
+        // Two literals differ or not whatever the witness is, and need no gate.
+        let swap = match difference.constant_value() {
+            Some(true) => flag.clone(),
+            Some(false) => Wire::constant(false),
+            None => g.and(flag, &difference).unwrap(),
+        };
         *a = g.derive(g.xor(a, &swap).unwrap()).unwrap();
         *b = g.derive(g.xor(b, &swap).unwrap()).unwrap();
     }
@@ -241,18 +246,90 @@ fn hashes() -> usize {
     CHAINS - sum()
 }
 
-/// Seven bits cover all possible counts of skipped chains (at most 91).
-const SWITCH_BITS: usize = 7;
+/// The switches that one stage of the routing network puts on one subsequence of
+/// the chains: the positions `base`, `base + stride`, `base + 2 * stride` and so on.
+///
+/// A switch joins two neighbours of the subsequence. A subsequence of odd length
+/// leaves its first position out, so its switches start at the second.
+struct Run {
+    stride: usize,
+    base: usize,
+    /// Whether the subsequence has an odd length.
+    odd: bool,
+    pairs: usize,
+}
 
-fn switch_sources(d: usize) -> impl Iterator<Item = usize> {
-    // At this stage a zero of rank r with x ones before it is at
-    // r + d * floor(x/d). Only odd multiples of d can move. There
-    // are HASHES possible ranks. Use the union in ascending order.
-    let mut sources = [false; CHAINS];
-    for start in (d..=sum()).step_by(2 * d) {
-        sources[start..start + hashes()].fill(true);
+impl Run {
+    /// The lower position of each switch. The upper one is `stride` above it.
+    fn switches(&self) -> impl Iterator<Item = usize> + use<> {
+        let (stride, start) = (self.stride, self.base + usize::from(self.odd) * self.stride);
+        (0..self.pairs).map(move |pair| start + 2 * pair * stride)
     }
-    (d..CHAINS).filter(move |&i| sources[i])
+}
+
+/// The routing network that moves `active` marked entries of `width` to the front,
+/// in their order. It is a fixed list of switches, which depends on no value.
+///
+/// # What a stage does
+///
+/// The stages have the strides 1, 2, 4 and so on below `width`. Number the marked
+/// entries 0, 1, 2 and so on in their original order, and call that number the
+/// rank. Before the stage of stride `d`, the entry of rank `r` is at a position
+/// congruent to `r` modulo `d`. After it, the position is congruent to `r` modulo
+/// `2 * d`. The last stride is at least half of `width`, so in the end the entry of
+/// rank `r` is at position `r`.
+///
+/// The stage of stride `d` handles each subsequence `base`, `base + d`, and so on
+/// by itself. By the invariant the marked entries of the subsequence have the ranks
+/// `base`, `base + d`, `base + 2 * d` and so on, and they are in that order. Count
+/// places along the subsequence from zero. The stage must move the marked entries
+/// that are first, third, fifth and so on to even places, and the others to odd
+/// places, which makes their positions right modulo `2 * d`.
+///
+/// It does so with one switch for each two neighbouring places. Let `p` be the
+/// parity of the number of marked entries before the pair, and `a` the mark of
+/// the lower entry of the pair.
+///
+/// - If the lower place is even, the pair swaps unless exactly one of `p` and `a`
+///   is set. A marked lower entry stays when it belongs at an even place (`p`
+///   clear), and an unmarked one stays when the upper entry, if it is marked,
+///   belongs at an odd place (`p` set).
+/// - If the lower place is odd, the rule is the opposite: the pair swaps when
+///   exactly one of `p` and `a` is set.
+///
+/// A pair has at most two marked entries, which have neighbouring ranks and so
+/// go to different places of the pair. Marked entries therefore never leave their
+/// pair, and two of them that go on to the same subsequence of the next stage
+/// keep their order.
+///
+/// A subsequence of odd length pairs its places from the second. Its first entry
+/// stays at place zero, which is right for it if it is marked, and its mark counts
+/// in `p`. Every pair then has an odd lower place.
+///
+/// # What is left out
+///
+/// Positions are congruent to ranks modulo `d` and ranks are below `active`, so a
+/// subsequence with `base >= active` has no marked entry and needs no switch.
+/// That holds only when exactly `active` entries are marked. The circuit checks
+/// that count, and separately that the first `active` entries are marked in the
+/// end.
+///
+/// The unmarked entries end in an order that follows from the switches and has
+/// no simpler description. [`witness::pack`] applies the same switches.
+fn runs(width: usize, active: usize) -> impl Iterator<Item = Run> {
+    core::iter::successors(Some(1), |stride| Some(2 * stride))
+        .take_while(move |&stride| stride < width)
+        .flat_map(move |stride| {
+            (0..stride.min(active)).map(move |base| {
+                let length = (width - base).div_ceil(stride);
+                Run {
+                    stride,
+                    base,
+                    odd: length % 2 == 1,
+                    pairs: length / 2,
+                }
+            })
+        })
 }
 
 /// Add one binary digit to the running count of skipped chains.
@@ -276,19 +353,17 @@ fn increment(g: &mut Builder, count: &[Wire; 8], digit: &Wire) -> [Wire; 8] {
 
 type Switch = (usize, usize, Wire);
 
-// The signed values travel with their original chain numbers. A zero digit
-// needs an F hash. A one digit bypasses every switch unless displaced by a
-// zero, and is restored by the inverse permutation after hashing.
+// The signed values travel with their original chain numbers and a mark, which
+// is set for a zero digit. A zero digit needs an F hash, and the network of
+// [`runs`] moves the chains that have one to the front. The inverse permutation
+// restores every chain after hashing.
 fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bits) -> Vec<Switch> {
     assert_eq!(rows.len(), CHAINS);
     let mut skipped = number::<8>(0);
     for (i, row) in rows.iter_mut().enumerate() {
         let digit = &digits[i ^ 7];
-        let active = g.xor(digit, &Wire::constant(true)).unwrap();
         row.extend(number::<8>(i as u64));
-        for bit in (0..SWITCH_BITS).rev() {
-            row.push(g.and(&active, &skipped[bit]).unwrap());
-        }
+        row.push(g.xor(digit, &Wire::constant(true)).unwrap());
         skipped = increment(g, &skipped, digit);
     }
     // Eight bits cover even the all-ones input. Check the full sum before
@@ -296,13 +371,30 @@ fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bit
     for (a, b) in skipped.iter().zip(number::<8>(sum() as u64)) {
         checks.push(g.xor(a, &b).unwrap());
     }
+    let mark = |rows: &[Bits], i: usize| rows[i].last().unwrap().clone();
     let mut switches = Vec::new();
-    for bit in 0..SWITCH_BITS {
-        let d = 1 << bit;
-        let flags: Vec<_> = rows.iter_mut().map(|r| r.pop().unwrap()).collect();
-        for i in switch_sources(d) {
-            conditional_swap(g, rows, i - d, d, &flags[i]);
-            switches.push((i - d, d, flags[i].clone()));
+    for run in runs(CHAINS, hashes()) {
+        // The parity of the marks before each pair.
+        let mut parity = if run.odd {
+            mark(rows, run.base)
+        } else {
+            Wire::constant(false)
+        };
+        for low in run.switches() {
+            let [a, b] = [low, low + run.stride].map(|i| mark(rows, i));
+            let before = g.xor(&parity, &a).unwrap();
+            let flag = g.xor(&before, &Wire::constant(!run.odd)).unwrap();
+            parity = g.derive(g.xor(&before, &b).unwrap()).unwrap();
+            conditional_swap(g, rows, low, run.stride, &flag);
+            switches.push((low, run.stride, flag));
+        }
+    }
+    // The chains at the front are hashed. Each of them must have a zero digit,
+    // whatever the switches did. With the sum above, no other chain has one.
+    for (i, row) in rows.iter_mut().enumerate() {
+        let mark = row.pop().unwrap();
+        if i < hashes() {
+            checks.push(g.xor(&mark, &Wire::constant(true)).unwrap());
         }
     }
     switches
@@ -327,10 +419,7 @@ fn restore(g: &mut Builder, rows: &mut [Bits], switches: Vec<Switch>) {
 /// Where [`compact`] makes its switches, in its order: the first row of
 /// each and how far the second is from it.
 fn switch_places() -> impl Iterator<Item = (usize, usize)> {
-    (0..SWITCH_BITS).flat_map(|bit| {
-        let d = 1 << bit;
-        switch_sources(d).map(move |i| (i - d, d))
-    })
+    runs(CHAINS, hashes()).flat_map(|run| run.switches().map(move |low| (low, run.stride)))
 }
 
 /// The functions of the blocks that the signature check builds once and
@@ -384,6 +473,170 @@ fn order_children(
         outputs[i + NODE] = right;
     }
     Ok(())
+}
+
+/// The gates route the chain numbers as [`witness::pack`] routes the chain values,
+/// and the inverse switches put every chain back where it came from.
+#[test]
+fn the_gates_route_the_chains_as_the_witness_does_and_restore_them() {
+    use proptest::{sample::subsequence, test_runner::TestRunner};
+
+    /// A stand-in for a chain value has its position in every byte.
+    const VALUE: usize = NODE;
+    let mut g = Builder::new().with_constant_folding();
+    let digits: Bits = (0..NODE).map(|_| g.input().unwrap()).collect();
+    let mut rows: Vec<Bits> = (0..CHAINS)
+        .map(|_| (0..VALUE).map(|_| g.input().unwrap()).collect())
+        .collect();
+    let mut tags = vec![vec![]; CHAINS];
+    let mut checks = Bits::new();
+    let switches = compact(&mut g, &digits, &mut tags, &mut checks);
+    restore(&mut g, &mut rows, switches);
+    let mut slots = |bits: Vec<Bits>| -> Vec<Vec<usize>> {
+        bits.into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|bit| {
+                        let bit = g.assign(bit, None).unwrap();
+                        g.wire_index(&bit).unwrap()
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let (tags, rows, checks) = (slots(tags), slots(rows), slots(vec![checks]));
+    let circuit = g.build().unwrap();
+    let number = |witness: &[bool], slots: &[usize]| -> usize {
+        slots
+            .iter()
+            .enumerate()
+            .map(|(bit, &slot)| usize::from(witness[slot]) << bit)
+            .sum()
+    };
+    let check = |active: &[bool]| {
+        // The values come in the order of the witness, as the chains of a signature do.
+        let order = witness::order(active);
+        let mut input: Vec<bool> = (0..NODE).map(|wire| !active[wire ^ 7]).collect();
+        for &chain in &order {
+            input.extend((0..VALUE).map(|bit| chain >> (bit % 8) & 1 == 1));
+        }
+        let witness = circuit.evaluate(&input).unwrap();
+        let marks = active.iter().filter(|&&mark| mark).count();
+        assert_eq!(
+            checks[0].iter().any(|&slot| witness[slot]),
+            marks != hashes(),
+            "{active:?}"
+        );
+        if marks != hashes() {
+            return;
+        }
+        for position in 0..CHAINS {
+            assert_eq!(number(&witness, &tags[position]), order[position]);
+            for byte in rows[position].as_chunks::<8>().0 {
+                assert_eq!(number(&witness, byte), position);
+            }
+        }
+    };
+    // Marks at either end, and one count on each side of the right one.
+    for count in [hashes() - 1, hashes(), hashes() + 1] {
+        check(&from_fn::<_, CHAINS, _>(|i| i < count));
+        check(&from_fn::<_, CHAINS, _>(|i| i >= CHAINS - count));
+    }
+    check(&from_fn::<_, CHAINS, _>(|i| i % 2 == 0 && i < 2 * hashes()));
+    let marks = subsequence((0..CHAINS).collect::<Vec<_>>(), hashes());
+    TestRunner::default()
+        .run(&marks, |marked| {
+            check(&from_fn::<_, CHAINS, _>(|i| marked.contains(&i)));
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// The switches permute whole rows and the inverse puts them back, whatever the
+/// flags are. Nothing here follows the rule that `compact` uses for its flags, so
+/// neither property depends on that rule.
+#[test]
+fn switches_with_any_flags_permute_the_rows_and_restore_undoes_them() {
+    use proptest::{collection::vec, prelude::any, test_runner::TestRunner};
+
+    /// Bytes of the value of a row, which come after its literal number.
+    const VALUE: usize = BYTES - 1;
+    let network: Vec<(usize, usize)> = runs(CHAINS, hashes())
+        .flat_map(|run| run.switches().map(move |low| (low, run.stride)))
+        .collect();
+    assert_eq!(network.len(), 485);
+
+    let mut g = Builder::new().with_constant_folding();
+    let flags: Bits = network.iter().map(|_| g.input().unwrap()).collect();
+    // A row has literal bits, as a chain number does, and bits of the witness.
+    let mut rows: Vec<Bits> = (0..CHAINS)
+        .map(|i| {
+            let mut row = number::<8>(i as u64).to_vec();
+            row.extend((0..8 * VALUE).map(|_| g.input().unwrap()));
+            row
+        })
+        .collect();
+    let mut switches = Vec::new();
+    for (&(low, stride), flag) in network.iter().zip(&flags) {
+        conditional_swap(&mut g, &mut rows, low, stride, flag);
+        switches.push((low, stride, flag.clone()));
+    }
+    let slots = |g: &mut Builder, rows: &[Bits]| -> Vec<Vec<usize>> {
+        rows.iter()
+            .map(|row| {
+                row.iter()
+                    .map(|bit| {
+                        let bit = g.assign(bit.clone(), None).unwrap();
+                        g.wire_index(&bit).unwrap()
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let routed = slots(&mut g, &rows);
+    restore(&mut g, &mut rows, switches);
+    let restored = slots(&mut g, &rows);
+    let circuit = g.build().unwrap();
+
+    let read = |witness: &[bool], slots: &[usize]| -> Vec<bool> {
+        slots.iter().map(|&slot| witness[slot]).collect()
+    };
+    let check = |flags: &[bool], values: &[u8]| {
+        // A row is its number and then its value, which is one byte repeated.
+        let row = |i: usize| -> Vec<bool> {
+            let bytes = core::iter::once(i as u8).chain([values[i]; VALUE]);
+            bytes.flat_map(super::byte_bits).collect()
+        };
+        let mut input = flags.to_vec();
+        for i in 0..CHAINS {
+            input.extend(&row(i)[8..]);
+        }
+        let witness = circuit.evaluate(&input).unwrap();
+        let mut order: Vec<usize> = (0..CHAINS).collect();
+        for (&(low, stride), &flag) in network.iter().zip(flags) {
+            if flag {
+                order.swap(low, low + stride);
+            }
+        }
+        for position in 0..CHAINS {
+            assert_eq!(read(&witness, &routed[position]), row(order[position]));
+            assert_eq!(read(&witness, &restored[position]), row(position));
+        }
+    };
+    let values: Vec<u8> = (0..CHAINS).map(|i| (i * 89 + 5) as u8).collect();
+    check(&[false; 485], &values);
+    check(&[true; 485], &values);
+    // Rows that are equal in their values still keep their numbers apart.
+    check(&[true; 485], &[0; CHAINS]);
+    TestRunner::default()
+        .run(
+            &(vec(any::<bool>(), 485), vec(any::<u8>(), CHAINS)),
+            |(flags, values)| {
+                check(&flags, &values);
+                Ok(())
+            },
+        )
+        .unwrap();
 }
 
 /// Digits with any other sum can come with chains and paths that are all

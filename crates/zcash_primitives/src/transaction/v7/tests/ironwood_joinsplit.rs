@@ -88,7 +88,7 @@ fn independent_wire_vectors() {
     }
 }
 
-#[cfg(feature = "ironwood-joinsplit-verification")]
+#[cfg(feature = "recovery-verification")]
 #[test]
 fn independent_ironwood_joinsplit_signature_digests() {
     // Python hashlib.blake2b with digest_size=32, using the independent txids
