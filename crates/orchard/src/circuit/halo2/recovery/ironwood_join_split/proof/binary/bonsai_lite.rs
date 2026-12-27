@@ -163,13 +163,12 @@ impl Hashes {
         kind: u8,
     ) -> Bits {
         for (level, other) in path.as_chunks::<NODE>().0.iter().enumerate() {
+            // Every level of every path orders its two children with the
+            // same gates, so they are a block that is built once and copied.
             let mut pair = vec![Wire::constant(false); 2 * NODE];
-            for i in 0..NODE {
-                let delta = g.xor(&node[i], &other[i]).unwrap();
-                let [left, right] = ordered_pair(g, &index[level], &node[i], delta);
-                pair[i] = left;
-                pair[i + NODE] = right;
-            }
+            let direction = core::slice::from_ref(&index[level]);
+            g.repeated_block(&[], &[&node, other, direction], &mut pair, order_children)
+                .unwrap();
             let address = pos.address(kind, level + 1, &shift(index, level + 1));
             node = self.node(g, address, &pair);
         }
@@ -309,10 +308,75 @@ fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bit
     switches
 }
 
+/// Undo the switches of [`compact`] on `rows`, which are a node each.
+///
+/// The switches are the same in every layer, each with its own flag, so
+/// the gates are a block that is built once and copied.
 fn restore(g: &mut Builder, rows: &mut [Bits], switches: Vec<Switch>) {
-    for (i, d, flag) in switches.into_iter().rev() {
-        conditional_swap(g, rows, i, d, &flag);
+    let nodes = rows.concat();
+    assert_eq!(nodes.len(), CHAINS * NODE);
+    let flags: Bits = switches.into_iter().map(|(_, _, flag)| flag).collect();
+    let mut restored = vec![Wire::constant(false); nodes.len()];
+    g.repeated_block(&[], &[&nodes, &flags], &mut restored, undo_switches)
+        .unwrap();
+    for (row, node) in rows.iter_mut().zip(restored.as_chunks::<NODE>().0) {
+        *row = node.to_vec();
     }
+}
+
+/// Where [`compact`] makes its switches, in its order: the first row of
+/// each and how far the second is from it.
+fn switch_places() -> impl Iterator<Item = (usize, usize)> {
+    (0..SWITCH_BITS).flat_map(|bit| {
+        let d = 1 << bit;
+        switch_sources(d).map(move |i| (i - d, d))
+    })
+}
+
+/// The gates of [`restore`]: the nodes and then the flag of each switch.
+fn undo_switches(
+    g: &mut Builder,
+    _: &[usize],
+    inputs: &[&[Wire]],
+    outputs: &mut [Wire],
+) -> Result<(), &'static str> {
+    let &[nodes, flags] = inputs else {
+        return Err("restoring takes the nodes and the flags of the switches");
+    };
+    let mut rows: Vec<Bits> = (nodes.as_chunks::<NODE>().0.iter())
+        .map(|node| node.to_vec())
+        .collect();
+    let places: Vec<_> = switch_places().collect();
+    if places.len() != flags.len() {
+        return Err("a flag for each switch");
+    }
+    for (&(i, d), flag) in places.iter().zip(flags).rev() {
+        conditional_swap(g, &mut rows, i, d, flag);
+    }
+    for (output, bit) in outputs.iter_mut().zip(rows.into_iter().flatten()) {
+        *output = bit;
+    }
+    Ok(())
+}
+
+/// The gates that order two children by a direction bit: the node, its
+/// sibling and the bit, giving the left child and then the right.
+fn order_children(
+    g: &mut Builder,
+    _: &[usize],
+    inputs: &[&[Wire]],
+    outputs: &mut [Wire],
+) -> Result<(), &'static str> {
+    let &[node, other, [direction]] = inputs else {
+        return Err("ordering takes a node, its sibling and a direction");
+    };
+    for i in 0..NODE {
+        let delta = g.xor(&node[i], &other[i])?;
+        let [left, right] = ordered_pair(g, direction, &node[i], delta);
+        outputs[i] = left;
+        outputs[i + NODE] = right;
+    }
+    Ok(())
 }
 
 /// Digits with any other sum can come with chains and paths that are all
