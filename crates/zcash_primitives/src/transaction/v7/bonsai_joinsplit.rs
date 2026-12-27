@@ -31,7 +31,7 @@ use zcash_note_encryption::{COMPACT_NOTE_SIZE, EphemeralKeyBytes};
 use zcash_protocol::{
     TxId,
     consensus::BranchId,
-    encoding::{CompactSize, Vector},
+    encoding::{CompactSize, MAX_COMPACT_SIZE, Vector},
     value::{ZatBalance, Zatoshis},
 };
 
@@ -232,6 +232,29 @@ fn read_balance(reader: &mut &[u8]) -> io::Result<ZatBalance> {
 /// The error for a field whose encoding stands for no value.
 fn invalid(field: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, field)
+}
+
+/// Measure one envelope entry with its wire encoder, without copying proof bytes.
+struct PayloadBudget(usize);
+
+impl PayloadBudget {
+    fn new() -> Self {
+        Self(MAX_COMPACT_SIZE as usize)
+    }
+}
+
+impl Write for PayloadBudget {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or_else(|| invalid("bundle exceeds the v7 payload limit"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Reads `count` proofs.
@@ -624,7 +647,7 @@ impl OrchardKeySwitch {
 
 impl Effects {
     /// Checks the effects of a transaction. `payloads` has one entry for each output, in the
-    /// order of `joinsplits` and their outputs.
+    /// order of `joinsplits` and their outputs. Rejects effects too large for a v7 bundle.
     pub fn new(
         header: Header,
         fee: Zatoshis,
@@ -643,6 +666,10 @@ impl Effects {
         let orchard = (!orchard.is_empty())
             .then(|| OrchardKeySwitch::new(orchard))
             .transpose()?;
+        joinsplits.write_effects(PayloadBudget::new())?;
+        if let Some(bundle) = &orchard {
+            bundle.write_effects(PayloadBudget::new())?;
+        }
         Self::from_bundles(header, fee, orchard, joinsplits)
     }
 
@@ -692,7 +719,8 @@ impl Effects {
         to_txid(self.0.version, self.0.branch, &self.0.digest(TxIdDigester))
     }
 
-    /// Attaches the proofs. This checks that none is missing, but verifies nothing.
+    /// Attaches the proofs, checking their number and each bundle's encoded size.
+    /// The proofs remain unverified.
     pub fn authorize(mut self, authorization: Authorization) -> Result<Transaction, Error> {
         let (proof, orchard) = match authorization.key_switch {
             None => (None, None),
@@ -702,10 +730,12 @@ impl Effects {
             return Err(Error::Bundles);
         };
         joinsplits.authorize(authorization.anchor, authorization.proofs, proof)?;
+        joinsplits.write_auth(PayloadBudget::new())?;
         match (&mut self.0.orchard_bundle, orchard) {
             (None, None) => {}
             (Some(OrchardBundle::KeySwitch(spends)), Some((anchor, proofs))) => {
-                spends.authorize(anchor, proofs)?
+                spends.authorize(anchor, proofs)?;
+                spends.write_auth(PayloadBudget::new())?
             }
             _ => return Err(Error::Proofs),
         }

@@ -278,6 +278,30 @@ fn malformed_effects() {
 }
 
 #[test]
+fn authorization_size_includes_anchor_and_proof_length() {
+    use zcash_protocol::encoding::MAX_COMPACT_SIZE;
+
+    // A proof this large has a five-byte CompactSize prefix.
+    let limit = MAX_COMPACT_SIZE as usize - 32 - 5;
+    let authorize = |len| {
+        effects(Kind::Payment, vec![joinsplit(1, 2, 2, 800)])
+            .unwrap()
+            .authorize(Authorization {
+                anchor: [7; 32],
+                proofs: vec![Proof::new(vec![0; len])],
+                key_switch: None,
+            })
+    };
+    assert!(authorize(limit).is_ok());
+    assert!(matches!(authorize(limit + 1), Err(Error::Encoding(_))));
+
+    let (effects, mut auth) = key_switch(5000);
+    auth.key_switch.as_mut().unwrap().orchard =
+        Some(([8; 32], vec![Proof::new(vec![0; limit + 1])]));
+    assert!(matches!(effects.authorize(auth), Err(Error::Encoding(_))));
+}
+
+#[test]
 fn malformed_proofs() {
     let rejects = |edit: fn(&mut Authorization)| {
         let (effects, mut changed) = key_switch(5000);
@@ -543,5 +567,77 @@ mod proofs {
         assert!(!payment.verify_recovery(RecoveryVerifier::Two(&key)));
         assert!(!verify_payment(&other, Some(&verifier)));
         assert!(!verify(&other));
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "proof generation requires --release")]
+    fn mixed_payment_requires_both_verifying_keys() {
+        let mut rng = StdRng::seed_from_u64(2);
+        let sk = SpendingKey::from_bytes([8; 32]).unwrap();
+        let mut secrets = DeviceSecrets::derive(&sk);
+        let signer = SigningKey::from_seed(
+            KeyMode::Regular,
+            &mut secrets.bonsai_secret,
+            secrets.bonsai_public_seed,
+        );
+        let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &signer.public_key()).unwrap();
+        let notes = [1, 2, 3, 4, 5, 6, 7].map(|seed| note(&fvk, 1000, seed, NoteVersion::V3));
+        let leaves = notes.each_ref().map(LegacyLeaf::from);
+        let tree = RecoveryTree::build(leaves).unwrap();
+        let input = |i: usize| (notes[i], tree.path(i as u32, leaves[i]).unwrap());
+        let output = |value| (address(&fvk), NoteValue::from_raw(value));
+        let anchor = tree.anchor();
+        let two = JoinSplitWitness::<2>::new(
+            fvk.clone(),
+            anchor,
+            [0, 1].map(input),
+            [1200, 0].map(output),
+            &mut rng,
+        )
+        .unwrap();
+        let five = JoinSplitWitness::<5>::new(
+            fvk.clone(),
+            anchor,
+            [2, 3, 4, 5, 6].map(input),
+            [5000, 0, 0, 0, 0].map(output),
+            &mut rng,
+        )
+        .unwrap();
+        let (first, mut payloads) =
+            JoinSplit::encrypt(&two, [(None, [0; 512]); 2], &mut rng).unwrap();
+        let (second, rest) = JoinSplit::encrypt(&five, [(None, [0; 512]); 5], &mut rng).unwrap();
+        payloads.extend(rest);
+        let effects = Effects::new(
+            header(),
+            Zatoshis::const_from_u64(800),
+            Kind::Payment,
+            vec![first, second],
+            payloads,
+        )
+        .unwrap();
+        let sighash = effects.sighash();
+        let signature = BonsaiAuthorization {
+            public_key: signer.public_key(),
+            signature: signer.sign(&sighash, BONSAI_V2.context).unwrap(),
+        };
+        let two_key = BonsaiJoinSplitKey::<2>::new().unwrap();
+        let five_key = BonsaiJoinSplitKey::<5>::new().unwrap();
+        let payment = effects
+            .authorize(Authorization {
+                anchor: anchor.to_bytes(),
+                proofs: vec![
+                    two_key.prove(&signature, &two, sighash).unwrap(),
+                    five_key.prove(&signature, &five, sighash).unwrap(),
+                ],
+                key_switch: None,
+            })
+            .unwrap();
+        let tx = sent(&payment);
+        let two = two_key.into_verifier();
+        let five = five_key.into_verifier();
+        let verify = |two, five| tx.verify_recovery(RecoveryVerifier::BonsaiPayment { two, five });
+        assert!(verify(Some(&two), Some(&five)));
+        assert!(!verify(Some(&two), None));
+        assert!(!verify(None, Some(&five)));
     }
 }
