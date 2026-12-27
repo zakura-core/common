@@ -1973,6 +1973,8 @@ impl BinaryCircuitBuilder {
         circuit.wide_wire_offsets = core::mem::take(&mut part.wide_wire_offsets);
         circuit.wide_spans = core::mem::take(&mut part.wide_spans);
         self.shared_forms = core::mem::take(&mut other.shared_forms);
+        // The forms stored lately were in this builder's own wire tables.
+        self.recent_forms = core::mem::take(&mut other.recent_forms);
         circuit.bits = end.bits + part.bits;
         circuit
             .inputs
