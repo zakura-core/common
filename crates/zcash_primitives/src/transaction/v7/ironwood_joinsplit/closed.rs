@@ -1,7 +1,9 @@
 //! Experimental closed-pool withdrawal with two Ironwood outputs.
 //! Both proofs authorize the same transaction. Only the combined verifier
 //! is exposed so a caller cannot accept just the output proof.
-use super::{BundleId, Envelope, Error, IRONWOOD_JOINSPLIT, Pair, Transaction};
+#[cfg(any(test, feature = "closed-pool-transaction"))]
+use super::IRONWOOD_JOINSPLIT;
+use super::{BundleId, Envelope, Error, Pair, Transaction};
 #[cfg(feature = "closed-pool-verification")]
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use orchard::ClosedPoolStatement;
