@@ -153,6 +153,7 @@ impl Envelope {
     ///   output names a defined format and scheme;
     /// - coinbase fields must have their exact encoding; their accounting, height and
     ///   miner signal validity are checked only when constructing a typed transaction;
+    /// - recovery effects have the exact withdrawal or JoinSplit length;
     /// - the Sapling `cmu` and `rk`, and the Orchard and Ironwood `nullifier`, `cmx`,
     ///   `cv` and `rk`, are canonical encodings of field elements or valid points.
     ///
@@ -193,8 +194,11 @@ impl Envelope {
     /// effecting one with the checks [`Envelope::txid`] lists. The authorizing payload
     /// must also have a canonical Sapling or Orchard anchor, and a `sighashInfo` of at
     /// least one byte for each signature. Each `sighashInfo` is hashed as its field
-    /// encoding, whatever sighash variant it selects, and an Orchard or Ironwood proof is
-    /// hashed whatever its length; full validators check both.
+    /// encoding, whatever sighash variant it selects. Recovery proofs must be nonempty.
+    /// Ordinary Orchard and Ironwood proofs are hashed at any length.
+    ///
+    /// Effects without an authorization entry are skipped. Use [`Envelope::recovery_bundles`]
+    /// to check that all required recovery proofs are present, then verify them.
     pub fn auth_digest(
         &self,
         opaque_auth_digest: impl Fn(BundleId) -> Option<[u8; 32]>,

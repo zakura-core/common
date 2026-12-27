@@ -1,9 +1,7 @@
 //! Closed-pool withdrawal with two Ironwood outputs.
 //! Both proofs authorize the same transaction. Only the combined verifier
 //! is exposed so a caller cannot accept just the output proof.
-use super::{
-    BundleId, BundleType, BundleVariant, Envelope, Error, IRONWOOD_JOINSPLIT, Pair, Transaction,
-};
+use super::{BundleId, Envelope, Error, IRONWOOD_JOINSPLIT, Pair, Transaction};
 #[cfg(feature = "closed-pool-verification")]
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use orchard::ClosedPoolStatement;
@@ -28,9 +26,9 @@ use {
 };
 
 /// Sapling withdrawal.
-pub const SAPLING: BundleId = BundleId::new(BundleType::SAPLING, BundleVariant::new(1));
+pub const SAPLING: BundleId = BundleId::SAPLING_RECOVERY;
 /// Orchard withdrawal.
-pub const ORCHARD: BundleId = BundleId::new(BundleType::ORCHARD, BundleVariant::new(1));
+pub const ORCHARD: BundleId = BundleId::ORCHARD_RECOVERY;
 
 /// A checked transaction shape. The caller must still verify both proofs
 /// and check both anchors and all nullifiers against the parent chain.

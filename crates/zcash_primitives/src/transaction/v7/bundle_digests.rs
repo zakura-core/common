@@ -27,6 +27,7 @@ use orchard::ValuePool;
 use super::{
     coinbase,
     envelope::{BundleData, MapKind},
+    ironwood_joinsplit,
     registry::BundleId,
     transparent,
 };
@@ -66,6 +67,7 @@ pub(super) fn effects_digest(effect: &BundleData) -> Option<Result<[u8; 32], Inv
         BundleId::IRONWOOD => {
             orchard_effects(effect).map(|e| e.effects_digest(ValuePool::Ironwood))
         }
+        id if id.is_recovery() => recovery_digest(effect, MapKind::EffectBundles),
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
@@ -100,9 +102,38 @@ pub(super) fn auth_digest(
         }),
         BundleId::ORCHARD => orchard_auth_digest(effect, auth, ValuePool::Orchard),
         BundleId::IRONWOOD => orchard_auth_digest(effect, auth, ValuePool::Ironwood),
+        id if id.is_recovery() && !ironwood_joinsplit::valid_effect_length(effect) => {
+            Err(InvalidPayload {
+                map: MapKind::EffectBundles,
+                error: io::Error::new(io::ErrorKind::InvalidData, "invalid recovery effect length"),
+            })
+        }
+        id if id.is_recovery() => recovery_digest(auth, MapKind::AuthBundles),
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
+}
+
+fn recovery_digest(bundle: &BundleData, map: MapKind) -> Result<Blake2bHash, InvalidPayload> {
+    let domain = match map {
+        MapKind::EffectBundles if ironwood_joinsplit::valid_effect_length(bundle) => {
+            b"ZTxIdIWRecovery_"
+        }
+        MapKind::AuthBundles if !bundle.data.is_empty() => b"ZAuthIWRecovery_",
+        _ => {
+            return Err(InvalidPayload {
+                map,
+                error: io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid recovery payload length",
+                ),
+            });
+        }
+    };
+    Ok(blake2b_simd::Params::new()
+        .hash_length(32)
+        .personal(domain)
+        .hash(&bundle.data))
 }
 
 /// Decodes the effecting data of an Orchard or Ironwood entry, in the encoding of its
