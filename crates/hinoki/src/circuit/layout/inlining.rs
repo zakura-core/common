@@ -75,25 +75,11 @@ impl Expr {
     }
 }
 
-/// A cell that [`Expr::linear_candidates`] finds in an expression.
-struct Candidate {
-    cell: Cell,
-    weight: Fp,
-    /// What is left of the expression with zero in place of the cell.
-    rest: Outcome,
-}
-
-/// The candidates of an expression, in its order.
-fn candidates(expr: &Expr) -> Vec<Candidate> {
+/// What [`Expr::linear_candidates`] finds in an expression, in its order.
+fn candidates(expr: &Expr) -> Vec<(Cell, Fp)> {
     let mut found = Vec::new();
     expr.linear_candidates(Fp::ONE, &mut found);
-    (found.into_iter())
-        .map(|(cell, weight)| Candidate {
-            cell,
-            weight,
-            rest: expr.substituted_outcome(cell, Outcome::Constant(Fp::ZERO)),
-        })
-        .collect()
+    found
 }
 
 /// What an expression that `substituted` returns is, as far as its cost and
@@ -204,19 +190,6 @@ impl Gate {
         }
     }
 
-    /// What is left of the gate with zero in place of `cell`, a candidate
-    /// of it: [`Self::substituted_outcome`] with that.
-    fn rest(&self, cell: Cell, known: &ShapeCandidates) -> Outcome {
-        if let Self::Shaped(shape, cells) = self
-            && let Some(candidates) = known.get(&Arc::as_ptr(shape).addr())
-            && let Some(candidate) =
-                (candidates.iter()).find(|candidate| cells[candidate.cell as usize] == cell)
-        {
-            return candidate.rest;
-        }
-        self.substituted_outcome(cell, Outcome::Constant(Fp::ZERO))
-    }
-
     /// The cells that [`Expr::linear_candidates`] finds in the gate and
     /// that are `tracked`, with their weights, in the order of the
     /// expression, each with whether the gate reads the cell once.
@@ -239,9 +212,9 @@ impl Gate {
                     .collect()
             }
             Self::Shaped(shape, cells) => {
-                let of_shape = |candidates: &[Candidate]| {
+                let of_shape = |candidates: &[(Cell, Fp)]| {
                     (candidates.iter())
-                        .map(|candidate| (candidate.cell as usize, candidate.weight))
+                        .map(|&(number, weight)| (number as usize, weight))
                         .filter(|&(number, _)| tracked(cells[number]))
                         .map(|(number, weight)| (cells[number], weight, shape.uses[number] == 1))
                         .collect()
@@ -258,7 +231,7 @@ impl Gate {
 /// The candidates of the shapes of the gates that read a cell that can be
 /// inlined, by where the shape is. Many gates have one shape, and what a
 /// gate is asked before it changes is the same for all of them.
-type ShapeCandidates = BTreeMap<usize, Vec<Candidate>>;
+type ShapeCandidates = BTreeMap<usize, Vec<(Cell, Fp)>>;
 
 // The gates that read each cell that can be inlined, in order. A cell has
 // few readers, so a sorted vector serves better than a tree for each.
@@ -368,7 +341,7 @@ impl Layout {
             // nonzero factor leaves the cost of anything but a constant,
             // and only a constant needs the factor.
             let gate = &gates[row].1;
-            let outcome = match gate.rest(cell, known) {
+            let outcome = match gate.substituted_outcome(cell, Outcome::Constant(Fp::ZERO)) {
                 Outcome::Constant(rest) => Outcome::Constant(rest * -coefficient.invert().unwrap()),
                 other => other,
             };
