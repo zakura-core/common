@@ -86,9 +86,12 @@ impl Transaction {
                     proof: pop_proof()?,
                 };
                 match w.source {
-                    BundleId::SAPLING_RECOVERY => (Some(SaplingBundle::Withdrawal(data)), None),
-                    BundleId::ORCHARD_RECOVERY => (None, Some(OrchardBundle::Withdrawal(data))),
-                    _ => return Err(invalid("unexpected withdrawal source")),
+                    super::WithdrawalSource::Sapling => {
+                        (Some(SaplingBundle::Withdrawal(data)), None)
+                    }
+                    super::WithdrawalSource::Orchard => {
+                        (None, Some(OrchardBundle::Withdrawal(data)))
+                    }
                 }
             }
             None => (None, None),

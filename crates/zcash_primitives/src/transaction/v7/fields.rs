@@ -58,10 +58,51 @@ pub struct V7Fields {
     pub coinbase_bundle: Option<CoinbaseBundle>,
 }
 
+/// A withdrawal names its own source pool. Ordinary payments and standalone
+/// JoinSplits have no withdrawal. Only present bundles enter the digest maps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::transaction) enum WithdrawalSource {
+    Sapling,
+    Orchard,
+}
+
+impl WithdrawalSource {
+    pub(in crate::transaction) fn id(self) -> BundleId {
+        match self {
+            Self::Sapling => BundleId::SAPLING_RECOVERY,
+            Self::Orchard => BundleId::ORCHARD_RECOVERY,
+        }
+    }
+
+    pub(in crate::transaction) fn from_id(id: BundleId) -> Option<Self> {
+        match id {
+            BundleId::SAPLING_RECOVERY => Some(Self::Sapling),
+            BundleId::ORCHARD_RECOVERY => Some(Self::Orchard),
+            _ => None,
+        }
+    }
+
+    // The digest trait receives the typed deltas. Every withdrawal must
+    // contribute a strictly positive delta, even when other entries are
+    // omitted. Never infer a source from the destination's format.
+    pub(in crate::transaction) fn from_deltas(deltas: &[ValuePoolDelta]) -> Option<Self> {
+        deltas.iter().find_map(|delta| Self::from_id(delta.bundle))
+    }
+
+    pub(in crate::transaction) fn bundle_ids(source: Option<Self>) -> (BundleId, BundleId) {
+        match source {
+            Some(Self::Sapling) => (BundleId::SAPLING_RECOVERY, BundleId::ORCHARD),
+            Some(Self::Orchard) => (BundleId::SAPLING, BundleId::ORCHARD_RECOVERY),
+            None => (BundleId::SAPLING, BundleId::ORCHARD),
+        }
+    }
+}
+
 /// The value balances of a v7 transaction's shielded bundles, which are their entries
 /// in `mValuePoolDeltas`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShieldedBalances {
+    pub(in crate::transaction) withdrawal: Option<WithdrawalSource>,
     pub(crate) sapling: ZatBalance,
     pub(crate) orchard: ZatBalance,
     pub(crate) ironwood: ZatBalance,
@@ -72,6 +113,7 @@ pub(crate) struct ShieldedBalances {
 impl Default for ShieldedBalances {
     fn default() -> Self {
         Self {
+            withdrawal: None,
             sapling: ZatBalance::zero(),
             orchard: ZatBalance::zero(),
             ironwood: ZatBalance::zero(),
@@ -85,7 +127,7 @@ pub(crate) fn value_pool_deltas(
     value_deltas: &ValueDeltas,
     shielded: &ShieldedBalances,
 ) -> Vec<ValuePoolDelta> {
-    let (sapling, orchard) = shielded.ironwood_bundle.source_ids();
+    let (sapling, orchard) = WithdrawalSource::bundle_ids(shielded.withdrawal);
     [
         (BundleId::TRANSPARENT, value_deltas.transparent),
         (BundleId::COINBASE, value_deltas.coinbase),

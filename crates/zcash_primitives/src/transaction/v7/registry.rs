@@ -225,14 +225,6 @@ impl BundleId {
         self.ironwood_format() == Some(IronwoodFormat::OpaqueActions)
     }
 
-    pub(in crate::transaction) fn source_ids(self) -> (Self, Self) {
-        if self.ironwood_format() == Some(IronwoodFormat::JoinSplit) {
-            (Self::SAPLING_RECOVERY, Self::ORCHARD_RECOVERY)
-        } else {
-            (Self::SAPLING, Self::ORCHARD)
-        }
-    }
-
     /// Returns the identifier of an Ironwood bundle: [`BundleId::IRONWOOD_OPAQUE_PAYLOADS`] if
     /// it carries opaque payloads, and [`BundleId::IRONWOOD`] otherwise.
     pub fn of_ironwood_bundle<A: orchard::bundle::Authorization, V>(
@@ -302,16 +294,9 @@ mod tests {
 
     #[test]
     fn only_opaque_actions_have_a_separate_payload_tail() {
-        let ordinary = (BundleId::SAPLING, BundleId::ORCHARD);
-        let recovery = (BundleId::SAPLING_RECOVERY, BundleId::ORCHARD_RECOVERY);
-        for (id, tail, sources) in [
-            (BundleId::IRONWOOD, false, ordinary),
-            (BundleId::IRONWOOD_OPAQUE_PAYLOADS, true, ordinary),
-            (BundleId::IRONWOOD_JOINSPLIT, false, recovery),
-        ] {
-            assert_eq!(id.has_action_payload_tail(), tail);
-            assert_eq!(id.source_ids(), sources);
-        }
+        assert!(!BundleId::IRONWOOD.has_action_payload_tail());
+        assert!(BundleId::IRONWOOD_OPAQUE_PAYLOADS.has_action_payload_tail());
+        assert!(!BundleId::IRONWOOD_JOINSPLIT.has_action_payload_tail());
         let unknown = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(4));
         assert_eq!(unknown.ironwood_format(), None);
         assert_eq!(unknown.registration(), None);

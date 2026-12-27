@@ -371,6 +371,20 @@ fn omitted_zero_deltas_preserve_the_joinsplit() {
 }
 
 #[test]
+fn typed_effects_commit_to_the_selected_source_and_destination_in_order() {
+    use crate::transaction::txid::{TxIdDigester, v7_bundle_effects_digests};
+    for f in SIGNED {
+        let tx = typed(Envelope::read(f.bytes).unwrap());
+        let parts = tx.digest(TxIdDigester);
+        let digests = v7_bundle_effects_digests(&parts).unwrap();
+        let expected = f.source.into_iter().chain([BundleId::IRONWOOD_JOINSPLIT]);
+        assert!(digests.iter().map(|(id, _)| *id).eq(expected));
+        let source = parts.v7_digests.unwrap().withdrawal;
+        assert_eq!(source.map(|pool| pool.id()), f.source);
+    }
+}
+
+#[test]
 fn changing_only_a_proof_changes_only_the_authorizing_commitment() {
     for f in SIGNED {
         let e = Envelope::read(f.bytes).unwrap();
