@@ -103,20 +103,22 @@
               2278
             ],
             "theorem": "Hinoki.Dot.layout",
-            "mask_theorem": "Hinoki.DotGuard.mask_avx2",
-            "scope": "From reduce + 0x81 through the equal-length check to dot + 0x1d. The later calls have target checks only. The remaining dot instructions have layout checks only.",
+            "mask_theorem": "Hinoki.MaskDispatch.avx2",
+            "scope": "From reduce + 0x81 to AVX2 helper entry after 21 instructions, with the 48-byte accumulator zeroed. The two later calls in reduce have target checks only. Loop execution and the returned value remain open.",
             "helpers": [
               {
                 "symbol": "_RNvNtCsacZ0knw9WKM_6hinoki16binary_field_x8613add_pairs_256",
                 "size": 483,
                 "sha256": "3bda848f3155a3d65a5b7e4ec1a99721bc8c94a06bddfd21d38d0a6e5f6fdd5d",
-                "call_offset": 68
+                "call_offset": 68,
+                "theorem": "Hinoki.AddPairs256.layout"
               },
               {
                 "symbol": "_RNvNtCsacZ0knw9WKM_6hinoki16binary_field_x8613add_pairs_128",
                 "size": 368,
                 "sha256": "a653f2c34c5d772988eb19de4e86c441c81d5c274c9dbb6729d5f588100a2284",
-                "call_offset": 78
+                "call_offset": 78,
+                "theorem": "Hinoki.AddPairs128.layout"
               }
             ]
           }
@@ -195,8 +197,8 @@
               2433
             ],
             "theorem": "Hinoki.Pcl.Dot.layout",
-            "mask_theorem": "Hinoki.DotGuard.mask_pclmul",
-            "scope": "From reduce + 0x81 through the equal-length check to dot + 0x17. The later calls have target checks only. The remaining dot instructions have layout checks only.",
+            "mask_theorem": "Hinoki.MaskDispatch.pclmul",
+            "scope": "From reduce + 0x81 to dot + 0x1d or + 0x3c after 10 instructions, depending on length. The two later calls in reduce have target checks only. Loop execution and the returned value remain open.",
             "helpers": []
           }
         }

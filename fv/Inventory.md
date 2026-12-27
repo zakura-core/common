@@ -34,6 +34,9 @@ Cargo's target directory when overridden.
 | `hinoki-self-check-pclmul` | `+pclmulqdq` | `target/fv-pclmul/` |
 
 Both exercise the public prover, proof encoding and verification.
+Both keep [`binary_field::dot` callable](decisions/0005-hinoki-dot.md).
+In AVX2, lengths 0 and 1 select `add_pairs_128` and longer slices select
+`add_pairs_256`. PCLMUL-only uses its own loop inside `dot`.
 The linked `accumulate_shifted` reads the [immutable basis](decisions/0003-hinoki-basis.md).
 [coverage.json](coverage.json) records both binaries, their exact flags and
 their distinct function sizes. Hinoki deployment is independent of the node

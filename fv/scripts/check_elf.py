@@ -42,6 +42,7 @@ class KernelBinding(NamedTuple):
     prefix: bytes
     dot: bytes
     dot_offset: int
+    helpers: list[tuple[str, bytes, int]]
 
 
 def prove_match(leaf, manifest, kernel):
@@ -54,6 +55,12 @@ def prove_match(leaf, manifest, kernel):
         ns, _ = BACKENDS[kernel.backend]
         images.extend([(f"{ns}.Kernel", kernel.code), (f"{ns}.Caller", kernel.caller),
                        (f"{ns}.ReducePrefix", kernel.prefix), (f"{ns}.Dot", kernel.dot)])
+        if kernel.helpers:
+            source += "#check Hinoki.DotHelperCall.correct\n"
+        for name, data, distance in kernel.helpers:
+            images.append((name, data))
+            source += f"example (dot : Isa.W) : {name}.entry dot = dot - {distance} := rfl\n"
+            source += f"#check {name}.layout\n"
     for image, code in images:
         literals = ", ".join(map(str, code))
         source += f"example : {image}.image.bytes = [{literals}] := by decide +kernel\n"
@@ -69,7 +76,8 @@ example (base : Isa.W) :
     {ns}.ReducePrefix.entry base = base + {kernel.caller_offset - len(kernel.prefix)} := rfl
 example (reduce : Isa.W) :
     {ns}.Dot.entry reduce = reduce + BitVec.ofNat 64 {kernel.dot_offset % (1 << 64)} := rfl
-#check Hinoki.DotGuard.mask_{kernel.backend}
+#check Hinoki.MaskDispatch.{kernel.backend}
+#check Hinoki.DotDispatch.{kernel.backend}
 #check {ns}.Dot.layout
 #check {ns}.ReducePrefix.layout
 #check {ns}.ReducePrefix.adjacent
@@ -223,12 +231,17 @@ def guard_dot(elf, spec, ns, source, base, instructions, fixtures):
     require(not elf.overlapping(target, len(body)), "relocation overlaps dot")
     # The wide build calls a separate helper for each length class.
     helpers = spec["helpers"]
-    expected = [0x44, 0x4e] if ns == "Hinoki" else []
-    require([h["call_offset"] for h in helpers] == expected, "unexpected dot helper sites")
+    expected = {0x44: "Hinoki.AddPairs256", 0x4e: "Hinoki.AddPairs128"} if ns == "Hinoki" else {}
+    bindings = []
+    require([h["call_offset"] for h in helpers] == list(expected), "unexpected dot helper sites")
     for helper in helpers:
         address, file_pos, data = elf.region(helper, visibility="HIDDEN")
         site = helper["call_offset"]
         require(relative(body, target, site, b"\xe8") == address, "dot helper target differs")
+        name = expected[site]
+        require(helper["theorem"] == f"{name}.layout" and address < target,
+                "unexpected helper proof or placement")
+        bindings.append((name, data, target - address))
         require(not elf.overlapping(address, len(data)), "relocation overlaps dot helper")
         require(hashlib.sha256(data).hexdigest() == helper["sha256"], "dot helper bytes differ")
         if fixtures is not None:
@@ -237,7 +250,7 @@ def guard_dot(elf, spec, ns, source, base, instructions, fixtures):
     require(hashlib.sha256(body).hexdigest() == spec["sha256"], "dot bytes differ")
     if fixtures is not None:
         fixtures.append((pos, "dot bytes differ"))
-    return body, target - source
+    return body, target - source, bindings
 
 
 def guard_kernel(elf, spec, va, offset, code, fixtures):
@@ -286,9 +299,9 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
     require(caller["theorem"] == f"{ns}.ReduceCall.correct" and size == 21
             and 0 <= start and start + size == site + 5 and source + start > va,
             "invalid caller proof range")
-    require(caller["dot"]["mask_theorem"] == f"Hinoki.DotGuard.mask_{backend}",
+    require(caller["dot"]["mask_theorem"] == f"Hinoki.MaskDispatch.{backend}",
             "unexpected mask call theorem")
-    dot, dot_offset = guard_dot(elf, caller["dot"], ns, source, base, instructions, fixtures)
+    dot, dot_offset, helpers = guard_dot(elf, caller["dot"], ns, source, base, instructions, fixtures)
     prefix = instructions[:start]
     require(source > va and caller["prefix"]["theorem"] == f"{ns}.ReducePrefix.layout",
             "unexpected reduce prefix")
@@ -316,7 +329,7 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
             (base + site + 1, "reduce call target differs"),
         ])
     return KernelBinding(backend, code, call, int.from_bytes(code[call + 2:call + 6], "little"), got - va,
-                         ptr - va, table, setup, source + start - va, prefix, dot, dot_offset)
+                         ptr - va, table, setup, source + start - va, prefix, dot, dot_offset, helpers)
 
 
 def check(path, manifest, require_kernel=False, fixtures=None, backend=None):
@@ -436,8 +449,12 @@ def main():
                   f"at kernel - {-kernel.basis_offset:#x}.")
             print(f"{ns}.LinkedBasis.correct covers arbitrary weights and slices with TZCNT or BSF.")
             print(f"Matched {len(kernel.prefix)} earlier bytes in reduce for {ns}.ReducePrefix.layout.")
-            print(f"Checked mask call and length branch via Hinoki.DotGuard.mask_{kernel.backend}, "
-                  f"two later targets and {len(kernel.dot)} bytes for {ns}.Dot.layout (remaining instructions decoded only).")
+            print(f"Checked mask call and dispatch via Hinoki.MaskDispatch.{kernel.backend}, "
+                  f"two later targets and {len(kernel.dot)} bytes for {ns}.Dot.layout.")
+            print(f"Checked length selection via Hinoki.DotDispatch.{kernel.backend}.")
+            for name, helper_bytes, _ in kernel.helpers:
+                print(f"Matched {len(helper_bytes)} bytes for {name}.layout and checked the helper call.")
+            print("Dot product loops and the returned field value still need machine proofs.")
             print(f"Matched {len(kernel.caller)} bytes in reduce to {ns}.Caller.image.bytes "
                   f"at kernel + {kernel.caller_offset:#x} for {ns}.ReduceCall.correct.")
             print("Assumes a valid entry, stable mappings, loader resolution and Hinoki.Libc.Post.")

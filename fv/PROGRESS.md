@@ -23,7 +23,7 @@ release CI remain open. Pasta follows Hinoki.
 | M0 · model and pilot | [ZakuraCommon](lakefile.toml) pins [Lean 4.37.1](lean-toolchain). [Machine/Smoke.lean](Machine/Smoke.lean) exercises the symbolic checker on the first two instructions. The instruction report below explains the choice. |
 | M1 · leaf | [`Hinoki.mulByX_correct`](Hinoki/MulByX.lean) proves the nine instructions for all input limbs and unspecified flag values. [`Hinoki.update_weight`](Hinoki/Row.lean) derives slot bounds and preserves the other 127 array entries under its caller assumptions. |
 | M2 · callable kernel and release check | [`hinoki-self-check`](../crates/hinoki/src/bin/hinoki-self-check.rs) supplies a linked `accumulate_shifted`. Both checks cover the kernel, table, selected links and a stripped copy. Release CI remains open. Segment proofs and outstanding obligations are listed below. |
-| M3 · family entry | Four caller instructions establish the kernel contract in both releases. The earlier mask call passes equal lengths. Prove the earlier buffer setup and branch selection. |
+| M3 · family entry | Four caller instructions establish the kernel contract in both releases. The earlier mask call reaches the selected helper or loop path. Prove the earlier buffer setup and branch selection. |
 | M4–M5 · rollout | Cover the five families and both target architectures, audit the [#1123 regression](https://github.com/zakura-core/common/pull/1123), then close the release matrix. |
 
 ## Toolchain and audit
@@ -335,10 +335,21 @@ PCLMUL-only instructions reach `dot + 0x17` without taking the panic
 branch. Both preserve the return address. The code and stack assumptions
 have witnesses for any length register. Neither slice has been read yet.
 
+[MaskDispatch](Hinoki/MaskDispatch.lean) extends the same run from
+`reduce + 0x81`. It proves the following for every unsigned length in RSI.
+
+| Release | Steps | Destination | Arguments at the destination |
+| --- | ---: | --- | --- |
+| AVX2 | 21 | `add_pairs_128` for 0 or 1, otherwise `add_pairs_256` | Both slice descriptors, the [zeroed 48-byte accumulator](Hinoki/DotSetup.lean) and the [helper return address](Hinoki/DotHelperCall.lean). Requires 88 bytes of stack space below the original RSP. |
+| PCLMUL-only | 10 | `dot + 0x1d` for 0 or 1, otherwise `dot + 0x3c` | Both pointers, their common length and the return address in `reduce`. |
+
 The checker resolves all three calls in each `reduce`. Lean checks the
-[207 AVX2 bytes](Hinoki/Dot.lean) and [495 PCLMUL-only bytes](Hinoki/Pcl/Dot.lean)
-for decoding. Python checks the two AVX2 helper targets and hashes.
-These checks alone do not establish the result of either loop.
+[207 AVX2 bytes](Hinoki/Dot.lean), [495 PCLMUL-only bytes](Hinoki/Pcl/Dot.lean)
+and both AVX2 helpers ([368](Hinoki/AddPairs128.lean) and
+[483 bytes](Hinoki/AddPairs256.lean)) against the ELF.
+[DotDispatch](Hinoki/DotDispatch.lean) proves the initial comparisons
+inside the helpers separately. A continuous proof into their loops still
+needs the code and buffer layout at the destination.
 
 [DotProduct](Hinoki/DotProduct.lean) proves that merging two or four
 independent streams and reducing once gives the [scalar dot product](Spec/Dot.lean)

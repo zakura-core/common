@@ -134,10 +134,10 @@ lake build
    bytes in the caller that set up the arguments and make the call.
    For the earlier code in `reduce` and the body of `dot`, **decoding only**
    means Lean checks instruction boundaries and model support. The checker
-   resolves three calls to `dot` and compares the AVX2 helper targets and
-   hashes. The [first call proof](Hinoki/DotGuard.lean) follows the arguments
-   through the length check inside the callee. Decoding alone cannot tell you which branches
-   run or what the buffers contain.
+   resolves three calls to `dot` and compares both AVX2 helper targets and
+   bodies with Lean. The [first call proof](Hinoki/MaskDispatch.lean) follows
+   the arguments through length checks to the selected implementation.
+   Decoding alone cannot tell you which branches run or what the buffers contain.
    The statements printed by `#check` tell you which theorems to read.
 5. The script tests the checker itself. It flips a bit in a temporary copy
    of the code and requires that copy to fail for a covered-byte mismatch.
@@ -540,6 +540,29 @@ the return address intact. You can check the assumptions by reading
 of the Rust expression, we still need to show where the pointers came
 from, what the callee reads and which value it returns. Checking the
 target address prevents us from applying a theorem about the wrong code.
+
+Look at [MaskDispatch.lean](Hinoki/MaskDispatch.lean) for the next branch.
+The AVX2 build still needs a way to handle fewer than two elements.
+For a slice of length one, the proof follows the left branch below.
+For a slice of length three, it follows the right branch.
+
+```text
+                  dot on AVX2
+                       │
+             zero 48 bytes on stack
+                       │
+              is length below 2?
+               ╱              ╲
+             yes               no
+              │                 │
+        add_pairs_128      add_pairs_256
+```
+
+Both callees receive the same kind of arguments. The `Helper.zero`
+clause guarantees that all three 16-byte accumulators start at zero.
+Try matching it to the two overlapping 32-byte stores in
+[the setup proof](Hinoki/DotSetup.lean). In the PCLMUL-only binary, the
+length test selects between two paths within `dot` itself.
 
 ### Why both dot product loops can share one specification
 

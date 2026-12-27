@@ -184,14 +184,15 @@ def FromMask (wide : Bool) (caller callee : Image) (entry : W → W) (bytes : Na
       DotCall.Post b (entry b) s c ∧ Post wide (entry b) sp c t ∧
       t.mem.word (s.reg 4-8) 8 0 = b+0x8c
 
-private theorem compose {wide : Bool} {caller callee : Image} {entry : W → W} {bytes : Nat}
-    (sz : 24 ≤ bytes) (call : DotCall.Reaches caller entry)
-    (start : Entry wide callee (BitVec.ofNat 64 bytes)) :
-    FromMask wide caller callee entry bytes := by
-  intro bmi1 b s u h sp
-  obtain ⟨hc,hd,pc,fits,stack,apart⟩ := h
+private theorem mappedAfterCall {caller callee : Image} {entry : W → W} {bytes : Nat}
+    {b : W} {s c : State} (sz : 24 ≤ bytes) (h : Valid caller callee entry bytes b s)
+    (cp : DotCall.Post b (entry b) s c) :
+    let sp := s.reg 4 - 8 - BitVec.ofNat 64 bytes
+    callee.In (entry b) c.mem ∧ Room callee (entry b) sp ∧
+    sp.toNat + bytes = (s.reg 4-8).toNat ∧ sp.toNat + bytes + 8 ≤ 2^64 := by
+  let sp := s.reg 4 - 8 - BitVec.ofNat 64 bytes
+  obtain ⟨_,hd,_,fits,stack,apart⟩ := h
   change Apart (entry b) callee.bytes.length sp (bytes+8) at apart
-  obtain ⟨c, first, cp⟩ := call bmi1 b s u hc pc (by omega)
   have pos : sp.toNat + bytes = (s.reg 4-8).toNat := by
     unfold sp
     rw [BitVec.toNat_sub, BitVec.toNat_sub, BitVec.toNat_ofNat,
@@ -208,12 +209,33 @@ private theorem compose {wide : Bool} {caller callee : Image} {entry : W → W} 
     unfold Within
     rw [BitVec.toNat_add, BitVec.toNat_ofNat]
     omega
-  have safe : Room callee (entry b) (c.reg 4 - BitVec.ofNat 64 bytes) := by
-    rw [cp.sp]
-    change Room _ _ sp
+  have safe : Room callee (entry b) sp := by
     unfold Apart at apart
     exact ⟨fits, by omega, by unfold Apart; omega⟩
-  obtain ⟨t, last, tp⟩ := start bmi1 (entry b) c (fun j => u (j+3)) mem cp.pc safe cp.equal
+  exact ⟨mem, safe, pos, bound⟩
+
+theorem preserves {caller callee : Image} {entry : W → W} {bytes : Nat}
+    {b : W} {s c t : State} {wide : Bool}
+    (sz : 24 ≤ bytes) (h : Valid caller callee entry bytes b s)
+    (cp : DotCall.Post b (entry b) s c)
+    (tp : Post wide (entry b) (s.reg 4-8-BitVec.ofNat 64 bytes) c t) :
+    callee.In (entry b) t.mem := by
+  obtain ⟨mem,safe,_⟩ := mappedAfterCall sz h cp
+  rw [tp.memory]
+  exact mapped (mapped mem safe _ (by decide)) safe _ (by decide)
+
+private theorem compose {wide : Bool} {caller callee : Image} {entry : W → W} {bytes : Nat}
+    (sz : 24 ≤ bytes) (call : DotCall.Reaches caller entry)
+    (start : Entry wide callee (BitVec.ofNat 64 bytes)) :
+    FromMask wide caller callee entry bytes := by
+  intro bmi1 b s u h sp
+  obtain ⟨c, first, cp⟩ := call bmi1 b s u h.callerCode h.pc (by have := h.stack; omega)
+  obtain ⟨mem, safe, pos, bound⟩ := mappedAfterCall sz h cp
+  change sp.toNat + bytes = (s.reg 4-8).toNat at pos
+  change sp.toNat + bytes + 8 ≤ 2^64 at bound
+  have room : Room callee (entry b) (c.reg 4 - BitVec.ofNat 64 bytes) := by
+    rw [cp.sp]; exact safe
+  obtain ⟨t, last, tp⟩ := start bmi1 (entry b) c (fun j => u (j+3)) mem cp.pc room cp.equal
   rw [cp.sp] at last tp
   refine ⟨c, t, Scan.append first last, cp, tp, ?_⟩
   rw [tp.memory]
@@ -237,7 +259,7 @@ theorem mask_pclmul : FromMask false Pcl.ReducePrefix.image Pcl.Dot.image Pcl.Do
 length in RSI. The segment does not yet dereference either slice. -/
 def Possible (caller callee : Image) (entry : W → W) (bytes : Nat) : Prop :=
   ∀ n : W, ∃ s, Valid caller callee entry bytes 0x100000 s ∧
-    s.reg 6 = n ∧ s.reg 7 = 0x20000 ∧ s.reg 5 = 0x40000
+    s.reg 4 = 0x80000 ∧ s.reg 6 = n ∧ s.reg 7 = 0x20000 ∧ s.reg 5 = 0x40000
 
 private theorem possible {caller callee : Image} {entry : W → W} {bytes : Nat}
     (first : 0x100000 + caller.bytes.length ≤ 2^64)
@@ -252,7 +274,7 @@ private theorem possible {caller callee : Image} {entry : W → W} {bytes : Nat}
   let m : Mem := fun p => if 0x100000 ≤ p.toNat ∧ p.toNat < 0x100000 + caller.bytes.length then
     caller.bytes[(p-0x100000).toNat]?.getD 0 else
     callee.bytes[(p-entry 0x100000).toNat]?.getD 0
-  refine ⟨⟨reg, m, 0x100000+0x81⟩, ⟨?_, ?_, rfl, second, room, away⟩, rfl, rfl, rfl⟩
+  refine ⟨⟨reg, m, 0x100000+0x81⟩, ⟨?_, ?_, rfl, second, room, away⟩, rfl, rfl, rfl, rfl⟩
   · intro k b h
     have hk := (List.getElem?_eq_some_iff.mp h).1
     change m _ = _
