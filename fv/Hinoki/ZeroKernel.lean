@@ -103,7 +103,7 @@ theorem possible : ∃ s, Entry 0x10000 0x50000 4096 s := by
   let reg : Loc → W := fun r =>
     if r = 4 then 0x80008 else if r = 6 then 0x20000 else if r = 7 then 0x30000 else 0x40000
   let m : Mem := fun a => if a.toNat < 0x20000 then
-    Kernel.image.bytes[(a-0x10000).toNat]?.getD 0 else if a.toNat = 0x20b372 then 5 else 0
+    Kernel.image.bytes[(a-0x10000).toNat]?.getD 0 else if a.toNat = 0x21e60a then 5 else 0
   refine ⟨⟨reg, m, 0x10000⟩, ⟨?_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
   · intro k b hb
     have lt : k < Kernel.code.length := (List.getElem?_eq_some_iff.mp hb).1

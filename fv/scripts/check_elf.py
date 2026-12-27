@@ -3,7 +3,7 @@
 
 The AVX2 self-check also pins the enclosing routine and selected link targets.
 Those checks detect stale inputs to the proof. They do not establish the
-semantics of the whole routine, its caller, the lazy initializer or libc.
+semantics of the whole routine, its caller, the loader or libc.
 """
 
 import argparse
@@ -31,6 +31,9 @@ class KernelBinding(NamedTuple):
     disp32: int
     slot_offset: int
     basis_offset: int
+    basis: bytes
+    caller: bytes
+    caller_offset: int
 
 
 def prove_match(leaf, manifest, kernel):
@@ -39,7 +42,7 @@ def prove_match(leaf, manifest, kernel):
     source = "import Audit\nset_option maxRecDepth 4096\nset_option maxHeartbeats 2000000\n"
     images = [("Hinoki", leaf)]
     if kernel:
-        images.append(("Hinoki.Kernel", kernel.code))
+        images.extend([("Hinoki.Kernel", kernel.code), ("Hinoki.Caller", kernel.caller)])
     for image, code in images:
         literals = ", ".join(map(str, code))
         source += f"example : {image}.image.bytes = [{literals}] := by decide +kernel\n"
@@ -47,7 +50,11 @@ def prove_match(leaf, manifest, kernel):
     if kernel:
         # The slot must match both the relocation and RIP after FF 15 plus
         # the sign-extended disp32. Quantify over the base to allow PIE slides.
+        # Preserve raw file order. Lean supplies the little-endian encoding.
+        rows = [list(kernel.basis[i:i+16]) for i in range(0, len(kernel.basis), 16)]
         source += f"""
+example : Hinoki.Basis.image = {rows} := by decide +kernel
+example (base : Isa.W) : Hinoki.Caller.site base = base + {kernel.caller_offset} := rfl
 example : Machine.Indirect.displacement (Hinoki.Kernel.image.bytes.drop {kernel.call_offset}) =
     some ((BitVec.ofNat 32 {kernel.disp32}).signExtend 64) := by decide +kernel
 example (base : Isa.W) :
@@ -56,12 +63,15 @@ example (base : Isa.W) :
       (BitVec.ofNat 32 {kernel.disp32}).signExtend 64 :=
   ⟨rfl, by rw [BitVec.add_assoc]; rfl⟩
 example (base : Isa.W) :
-    Hinoki.AccumulateShifted.basis base = base + {kernel.basis_offset} := rfl
+    Hinoki.AccumulateShifted.basis base = base - {-kernel.basis_offset} := rfl
 #check Hinoki.Call.correct
 #check Hinoki.Libc.Post
 #check Hinoki.ZeroKernel.correct
-#check Hinoki.AccumulateShifted.correct true
-#check Hinoki.AccumulateShifted.correct false
+#check Hinoki.LinkedBasis.trace
+#check Hinoki.LinkedBasis.coordinates
+#check Hinoki.LinkedBasis.correct true
+#check Hinoki.LinkedBasis.correct false
+#check Hinoki.ReduceCall.correct
 """
     subprocess.run(["lake", "env", "lean", "--stdin"], input=source,
                    cwd=FV, text=True, check=True)
@@ -121,10 +131,13 @@ class Image:
         require(len(matches) == 1, f"missing or ambiguous {name}")
         return matches[0]
 
-    def offset(self, address, size, index, writable=False):
+    def offset(self, address, size, index, region="code"):
         require(0 < index < len(self.sections), "invalid symbol section")
         _, kind, attrs, va, offset, length = self.sections[index]
-        require(kind == 1 and attrs == (3 if writable else 6)
+        # Section flags and loader permissions are separate ELF fields.
+        # The reference .rodata section is ALLOC | MERGE | STRINGS.
+        flags, permissions = {"code": (6, 5), "got": (3, 6), "constant": (0x32, 4)}[region]
+        require(kind == 1 and attrs == flags
                 and va <= address and address + size <= va + length,
                 "range outside the expected allocated PROGBITS section")
         # A second load overlapping even part of a page could replace the bytes.
@@ -133,7 +146,7 @@ class Image:
                     if memsz and base // 4096 <= last and first <= (base + memsz - 1) // 4096]
         require(len(mappings) == 1, "missing or ambiguous PT_LOAD")
         base, off, filesz, perms = mappings[0]
-        require(perms == (6 if writable else 5) and base <= address and address + size <= base + filesz,
+        require(perms == permissions and base <= address and address + size <= base + filesz,
                 "range outside the expected file-backed PT_LOAD")
         require(off + address - base == offset + address - va, "section and PT_LOAD disagree")
         return off + address - base
@@ -141,7 +154,7 @@ class Image:
     def region(self, spec, kind="FUNC", visibility="DEFAULT"):
         name, va, size, index = symbol(self.symbols, {spec["symbol"]}, kind, visibility)
         require(size == spec["size"], f"unexpected size for {name}")
-        off = self.offset(va, size, index, writable=kind == "OBJECT")
+        off = self.offset(va, size, index, "constant" if kind == "OBJECT" else "code")
         return va, off, self.data[off:off + size]
 
     def overlapping(self, start, size):
@@ -177,24 +190,22 @@ def relative(code, base, offset, opcode):
 
 
 def guard_kernel(elf, spec, va, offset, code, fixtures):
-    require(spec["theorem"] == "Hinoki.AccumulateShifted.correct" and
+    require(spec["theorem"] == "Hinoki.LinkedBasis.correct" and
             spec["specification"] == "Spec.TracePacking.accumulate", "unexpected kernel proof")
     require(not elf.overlapping(va, len(code)), "relocation overlaps kernel")
-    # BASIS is a LazyLock. The file contains its *initial* state, including
-    # one relative relocation to TraceBasis::new, not a table of dual weights.
+    # Resolve the LEA to an immutable object. No relocation may replace
+    # even one byte of the mathematical table checked by Lean.
     basis = spec["basis"]
-    ptr, pos, initial = elf.region(basis, "OBJECT")
+    require(basis["image"] == "Hinoki.Basis.image" and
+            basis["coordinates"] == "Hinoki.LinkedBasis.coordinates", "unexpected basis proof")
+    ptr, pos, table = elf.region(basis, "OBJECT", visibility="HIDDEN")
     lea = basis["lea_offset"]
     require(relative(code, va, lea, b"\x48\x8d\x0d") == ptr, "BASIS address differs")
-    require(ptr - va == int(basis["offset"], 16), "BASIS symbol offset differs")
-    require(ptr % 16 == 0 and hashlib.sha256(initial).hexdigest() == basis["sha256"],
-            "BASIS initial data differs")
-    init = basis["initializer"]
-    init_va, init_off, body = elf.region(init)
-    require(elf.overlapping(ptr, len(initial)) ==
-            [(ptr, 8, "R_X86_64_RELATIVE", [f"{init_va:x}"])], "BASIS initializer binding differs")
-    require(not elf.overlapping(init_va, len(body)) and hashlib.sha256(body).hexdigest() == init["sha256"],
-            "BASIS initializer code differs")
+    require(ptr - va == int(basis["offset"], 16) < 0, "BASIS symbol offset differs")
+    require(ptr % 16 == 0 and len(table) == 2064, "BASIS layout differs")
+    require(not elf.overlapping(ptr, len(table)), "relocation overlaps BASIS")
+    require(hashlib.sha256(table[:2048]).hexdigest() == basis["dual_sha256"], "BASIS dual differs")
+    require(hashlib.sha256(table[2048:]).hexdigest() == basis["mask_sha256"], "BASIS mask differs")
 
     # The loader resolves the indirect call. Check the versioned import
     # requested by this slot, leaving the implementation to a call contract.
@@ -202,7 +213,7 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
     call = memcpy["call_offset"]
     got = relative(code, va, call, b"\xff\x15")
     require(got - va == int(memcpy["slot_offset"], 16), "memcpy GOT address differs")
-    elf.offset(got, 8, elf.section(".got"), writable=True)
+    elf.offset(got, 8, elf.section(".got"), "got")
     bindings = elf.overlapping(got, 8)
     require(len(bindings) == 1 and bindings[0][0] == got and bindings[0][2] == "R_X86_64_GLOB_DAT"
             and bindings[0][3] == ["0" * 16, memcpy["import"], "+", "0"], "memcpy GOT binding differs")
@@ -216,6 +227,13 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
     site = caller["call_offset"]
     require(not elf.overlapping(source + site, 5)
             and relative(instructions, source, site, b"\xe8") == va, "reduce call target differs")
+    start, size = caller["setup_offset"], caller["setup_length"]
+    require(caller["theorem"] == "Hinoki.ReduceCall.correct" and size == 21
+            and 0 <= start and start + size == site + 5 and source + start > va,
+            "invalid caller proof range")
+    setup = instructions[start:start + size]
+    require(not elf.overlapping(source + start, size), "relocation overlaps caller")
+    require(hashlib.sha256(setup).hexdigest() == caller["setup_sha256"], "caller setup differs")
     require(hashlib.sha256(code).hexdigest() == spec["sha256"], "kernel bytes differ")
     if fixtures is not None:
         # Change the import's RELA addend, leaving the kernel bytes untouched.
@@ -225,12 +243,14 @@ def guard_kernel(elf, spec, va, offset, code, fixtures):
             (offset, "kernel bytes differ"),
             (offset + call + 2, "memcpy GOT address differs"),
             (offset + lea + 3, "BASIS address differs"),
-            (pos + 16, "BASIS initial data differs"),
-            (init_off, "BASIS initializer code differs"),
+            (pos + 2047, "BASIS dual differs"),
+            (pos + 2048, "BASIS mask differs"),
             (elf.data.index(record) + 16, "memcpy GOT binding differs"),
+            (base + start + 4, "caller setup differs"),
             (base + site + 1, "reduce call target differs"),
         ])
-    return KernelBinding(code, call, int.from_bytes(code[call + 2:call + 6], "little"), got - va, ptr - va)
+    return KernelBinding(code, call, int.from_bytes(code[call + 2:call + 6], "little"), got - va,
+                         ptr - va, table, setup, source + start - va)
 
 
 def check(path, manifest, require_kernel=False, fixtures=None):
@@ -264,11 +284,32 @@ def check(path, manifest, require_kernel=False, fixtures=None):
     return code, offset, start, digest, row["file"] if exact else "unrecorded ELF", kernel
 
 
+def check_stripped(original, stripped):
+    """Compare loader inputs, allowing strip to rewrite section metadata."""
+    # The source passed Image and the symbol/relocation checks first. Reject
+    # changes to entry point, program headers, segment contents and gaps.
+    ph = struct.unpack_from("<Q", original, 32)[0]
+    count = struct.unpack_from("<H", original, 56)[0]
+    require(ph == 64 and count > 0, "unexpected program header layout")
+    end = ph + 56 * count
+    for i in range(count):
+        _, _, off, _, _, size, _, _ = struct.unpack_from("<IIQQQQQQ", original, ph + 56 * i)
+        end = max(end, off + size)
+    require(end <= min(len(original), len(stripped)), "truncated program data")
+    # ELF64 e_shoff, e_shnum, and e_shstrndx describe the section table.
+    # These fields are outside every region consumed by the machine proof.
+    for start, stop in [(0, 40), (48, 60), (64, end)]:
+        require(original[start:stop] == stripped[start:stop], "stripped program data differs")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
     parser.add_argument("--self-test", action="store_true", help="require changed fixtures to fail")
     parser.add_argument("--require-kernel", action="store_true", help="require the AVX2 self-check layout")
+    pair = parser.add_mutually_exclusive_group()
+    pair.add_argument("--stripped", type=Path, help="also check this stripped copy of the kernel ELF")
+    pair.add_argument("--test-strip", action="store_true", help="strip and check a temporary copy")
     args = parser.parse_args()
     manifest = json.loads((FV / "coverage.json").read_text())
     # Keep the same file contents for all readelf passes and the byte comparison.
@@ -278,6 +319,26 @@ def main():
         path.write_bytes(data)
         fixtures = [] if args.self_test else None
         leaf, offset, start, digest, label, kernel = check(path, manifest, args.require_kernel, fixtures)
+        if args.stripped or args.test_strip:
+            require(kernel, "stripping check requires the kernel proof")
+            if args.test_strip:
+                candidate = Path(folder) / "stripped"
+                subprocess.run(["strip", "--strip-all", "-o", candidate, path], check=True)
+            else:
+                candidate = args.stripped
+            stripped = candidate.read_bytes()
+            check_stripped(data, stripped)
+            if args.self_test:
+                changed = bytearray(stripped)
+                changed[offset] ^= 1
+                try:
+                    check_stripped(data, changed)
+                except ValueError as exc:
+                    require(str(exc) == "stripped program data differs", "unexpected strip failure")
+                    print("Rejected changed code in stripped fixture")
+                else:
+                    raise ValueError("accepted changed code in stripped fixture")
+            print(f"Matched stripped program data sha256={hashlib.sha256(stripped).hexdigest()}")
         prove_match(leaf, manifest, kernel)
         print(f"{label} sha256={digest}")
         print(f"Matched {len(leaf)} bytes at VA {start:#x}, file {offset:#x} "
@@ -285,10 +346,12 @@ def main():
         if kernel:
             print(f"Matched {len(kernel.code)} bytes to Hinoki.Kernel.image.bytes and checked BASIS, "
                   f"reduce and memcpy linkage. Hinoki.Call.slot is at kernel + {kernel.slot_offset:#x}.")
-            print(f"Hinoki.AccumulateShifted.correct covers arbitrary weights and slices with "
-                  f"TZCNT or BSF, using the table at kernel + {kernel.basis_offset:#x}.")
-            print("Assumes a valid entry, loader resolution and Hinoki.Libc.Post. "
-                  "The initialized table contents remain a caller obligation.")
+            print(f"Matched {len(kernel.basis)} immutable bytes to Hinoki.Basis.image "
+                  f"at kernel - {-kernel.basis_offset:#x}.")
+            print("Hinoki.LinkedBasis.correct covers arbitrary weights and slices with TZCNT or BSF.")
+            print(f"Matched {len(kernel.caller)} bytes in reduce to Hinoki.Caller.image.bytes "
+                  f"at kernel + {kernel.caller_offset:#x} for Hinoki.ReduceCall.correct.")
+            print("Assumes a valid entry, stable mappings, loader resolution and Hinoki.Libc.Post.")
         else:
             print("Leaf only. The surrounding kernel and linkage were not checked.")
         for at, reason in fixtures or ():

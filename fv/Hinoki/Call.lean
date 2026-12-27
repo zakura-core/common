@@ -6,7 +6,7 @@ supplies the value in that slot. Neither operation runs any libc code. -/
 namespace Hinoki.Call
 open Isa Isa.Core Machine
 
-def slot (base : W) := base + 0x1fb370
+def slot (base : W) := base + 0x20e608
 
 def events (base sp target : W) :=
   [Indirect.readTarget (base+0x1e) (slot base) target, Prologue.store (base+0x1e) (sp-8)]
@@ -21,7 +21,7 @@ structure Post (base target : W) (v c : State) : Prop where
 private def window := (Kernel.code.drop 0x1e).take 15
 
 theorem decode : X86.decode window = none ∧
-    Indirect.displacement window = some 0x1fb34c := by decide +kernel
+    Indirect.displacement window = some 0x20e5e4 := by decide +kernel
 
 private theorem fetch {m : Mem} {base : W} (hm : Kernel.image.In base m) :
     m.bytes (base+0x1e) 15 = window := by
@@ -49,8 +49,8 @@ theorem correct (v : State) (u : Loc → W) (base target : W)
       simp only [X86.fetch, pc, fetch hm, decode.1, Option.map_none]
     rw [Indirect.step, missing]
     simp only [pc, fetch hm, decode.2, Option.bind_some]
-    change Indirect.call v u 0x1fb34c = _
-    have got : base + 0x24 + 0x1fb34c = slot base := by rw [BitVec.add_assoc]; rfl
+    change Indirect.call v u 0x20e5e4 = _
+    have got : base + 0x24 + 0x20e5e4 = slot base := by rw [BitVec.add_assoc]; rfl
     simp only [Indirect.call, got, resolved, X86.pushWord, Micro.step, Nat.mod_one, pc,
       BitVec.add_assoc, show (0x1e : W) + 6 = 0x24 by rfl]
     <;> rfl

@@ -2,17 +2,16 @@ import Hinoki.Entry
 import Hinoki.Slices
 
 /-! Callable AVX2 accumulate_shifted, from the first push through RET.
-The compiled routine uses the dual array in the initialized BASIS object.
-This theorem relates its output to the array present at entry, independently
-of which values the initializer computed. -/
+This general statement uses the array present at entry. LinkedBasis
+specializes it to the certified, read-only object in the executable. -/
 namespace Hinoki.AccumulateShifted
 open Isa Isa.Core Machine Spec.TracePacking
 
-def basis (base : W) := base + 0x1fda00
+def basis (base : W) := base - 0xd7d60
 
 structure Valid (base target : W) (scratch : Nat) (s : State) : Prop
     extends Entry.Valid base target scratch s where
-  basisFits : base.toNat + 0x1fda00 + 2048 ≤ 2^64
+  basisBefore : 0xd7d60 ≤ base.toNat
   basisAligned : (basis base).toNat % 16 = 0
   basisStack : Apart (basis base) 2048 (Copy.floor s scratch) (scratch+2088)
   basisOut : Apart (basis base) 2048 (s.reg 7) 2048
@@ -81,8 +80,8 @@ private theorem ready (h : Valid base target scratch s)
   have ptr : a.reg 1 = basis base := head.basis
   have st := h.stack
   have fits : (basis base).toNat + 2048 ≤ 2^64 := by
-    have := h.basisFits
-    rw [basis, BitVec.toNat_add, show (0x1fda00 : W).toNat = 0x1fda00 by rfl]; omega
+    have := h.basisBefore
+    rw [basis, BitVec.toNat_sub, show (0xd7d60 : W).toNat = 0xd7d60 by rfl]; omega
   have away {q : W} {n : Nat} (sep : Apart q n (Copy.floor s scratch) (scratch+2088)) :
       Apart q n (a.reg 4) 2048 := by
     rw [sp]
@@ -205,22 +204,23 @@ theorem correct (bmi1 : Bool) (h : Valid base target scratch s) (u : Choices) :
   exact ⟨v, c, run, p, call, args, possible, fun w ret u' => after bmi1 h p (copied w ret) u'⟩
 
 /-- One consistent layout where the first coordinate receives 1 × 1. -/
-theorem possible : ∃ s, Valid 0x10000 0x50000 4096 s ∧
+theorem possible : ∃ s, Valid 0x100000 0x50000 4096 s ∧
     weight s.mem (s.reg 6) 0 = 1 ∧ weight s.mem (s.reg 2) 0 = 1 ∧
-    weight s.mem (basis 0x10000) 0 = 1 := by
+    weight s.mem (basis 0x100000) 0 = 1 := by
   let reg : Loc → W := fun r =>
     if r = 4 then 0x80008 else if r = 6 then 0x20000 else if r = 7 then 0x30000 else 0x40000
-  let m : Mem := fun a => if a.toNat < 0x20000 then
-    Kernel.image.bytes[(a-0x10000).toNat]?.getD 0 else if a.toNat = 0x20b372 then 5 else
-    if a.toNat = 0x20000 ∨ a.toNat = 0x40000 ∨ a.toNat = 0x20da00 then 1 else 0
-  refine ⟨⟨reg, m, 0x10000⟩, ?_, ?_, ?_, ?_⟩
+  let m : Mem := fun a => if 0x100000 ≤ a.toNat ∧ a.toNat < 0x110000 then
+    Kernel.image.bytes[(a-0x100000).toNat]?.getD 0 else if a.toNat = 0x30e60a then 5 else
+    if a.toNat = 0x20000 ∨ a.toNat = 0x40000 ∨ a.toNat = 0x282a0 then 1 else 0
+  refine ⟨⟨reg, m, 0x100000⟩, ?_, ?_, ?_, ?_⟩
   constructor
   constructor
   · intro k b hb
     have lt : k < Kernel.code.length := (List.getElem?_eq_some_iff.mp hb).1
     rw [Kernel.layout.1] at lt
-    have below : ((0x10000 : W) + BitVec.ofNat 64 k).toNat < 0x20000 := by
-      rw [BitVec.toNat_add, BitVec.toNat_ofNat, show (0x10000 : W).toNat = 65536 by rfl]; omega
+    have below : 0x100000 ≤ ((0x100000 : W) + BitVec.ofNat 64 k).toNat ∧
+        ((0x100000 : W) + BitVec.ofNat 64 k).toNat < 0x110000 := by
+      rw [BitVec.toNat_add, BitVec.toNat_ofNat, show (0x100000 : W).toNat = 1048576 by rfl]; omega
     change m _ = _
     unfold m
     rw [ite_eq_left below, BitVec.add_comm, BitVec.add_sub_cancel, BitVec.toNat_ofNat,

@@ -6,7 +6,7 @@ import Machine.IndirectTests
 import Hinoki.ZeroKernel
 import Hinoki.Nonzero
 import Hinoki.ScanTests
-import Hinoki.AccumulateShifted
+import Hinoki.ReduceCall
 import Spec.ProductByX
 import Hinoki.DecoderTests
 
@@ -43,6 +43,30 @@ example (bmi1 : Bool) (s : State) (base target : W) (scratch : Nat)
         ∃ t, Scan.run bmi1 (5 + (AccumulateShifted.body base s).length + 7) u' w =
           some (t, AccumulateShifted.afterEvents base s w) ∧ AccumulateShifted.Result base scratch s t :=
   AccumulateShifted.correct bmi1 h u
+
+/- The release theorem instantiates the table and includes its absolute
+trace identity. The entry has no hypothesis about a lazy initializer. -/
+example (bmi1 : Bool) (s : State) (base target : W) (scratch : Nat)
+    (h : LinkedBasis.Valid base target scratch s) (u : Choices) :
+    ∃ v c, Scan.run bmi1 11 u s = some (c, Entry.beforeEvents base target s) ∧
+      Prologue.Post s v base ∧ Call.Post base target v c ∧ Libc.Args target scratch c ∧
+      (∃ w, Libc.Post scratch c w) ∧
+      ∀ w, Libc.Post scratch c w → ∀ u' : Choices,
+        ∃ t, Scan.run bmi1 (5 + (AccumulateShifted.body base s).length + 7) u' w =
+          some (t, AccumulateShifted.afterEvents base s w) ∧ LinkedBasis.Result base scratch s t :=
+  LinkedBasis.correct bmi1 h u
+
+/- Start four instructions earlier in the prover branch of reduce. -/
+example (bmi1 : Bool) (s : State) (base target : W) (scratch : Nat)
+    (h : ReduceCall.Valid base target scratch s) (u : Choices) :
+    ∃ a c, Scan.run bmi1 15 u s =
+        some (c, Caller.events base s ++ Entry.beforeEvents base target a) ∧
+      Caller.Post base s a ∧ LinkedBasis.Valid base target scratch a ∧
+      Libc.Args target scratch c ∧ (∃ w, Libc.Post scratch c w) ∧
+      ∀ w, Libc.Post scratch c w → ∀ u' : Choices,
+        ∃ t, Scan.run bmi1 (5 + (AccumulateShifted.body base a).length + 7) u' w =
+          some (t, AccumulateShifted.afterEvents base a w) ∧ ReduceCall.Result base scratch s t :=
+  ReduceCall.correct bmi1 h u
 
 /- Keep both CPU interpretations in the audited interface. The event list
 and postcondition are independent of the CPU mode and undefined choices. -/
@@ -91,6 +115,11 @@ run_cmd do
       ``Hinoki.Product.correct, ``Hinoki.ProductExit.correct, ``Hinoki.FromProduct.correct,
       ``Hinoki.Contribution.correct, ``Hinoki.InspectScan.inspect, ``Hinoki.InspectScan.zero,
       ``Hinoki.Lane.correct, ``Hinoki.Visit.correct, ``Hinoki.Slices.correct, ``Hinoki.Entry.correct,
+      ``Spec.Basis.trace_correct, ``Spec.Basis.absolute_eq, ``Spec.Basis.duality,
+      ``Hinoki.Basis.mapped_iff, ``Hinoki.Basis.read, ``Hinoki.Basis.view_eq, ``Hinoki.Basis.mask_eq,
+      ``Hinoki.LinkedBasis.coordinates, ``Hinoki.LinkedBasis.trace,
+      ``Hinoki.LinkedBasis.correct, ``Hinoki.Caller.correct, ``Hinoki.ReduceCall.enter,
+      ``Hinoki.ReduceCall.possible, ``Hinoki.ReduceCall.correct,
       ``Hinoki.AccumulateShifted.correct, ``Hinoki.AccumulateShifted.possible,
       ``Hinoki.OuterScan.setup, ``Hinoki.OuterScan.start, ``Hinoki.OuterScan.next, ``Hinoki.OuterScan.exit] do
     let some (.thmInfo _) := (← getEnv).find? name | throwError "expected theorem {name}"

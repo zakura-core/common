@@ -8,7 +8,7 @@
   "length": 34,
   "code_sha256": "f98f85b898defd8d724579df60b8f6d031f04d6edf1fe981e54e33ab7640745a",
   "build": {
-    "commit": "9e958c4c4ab6844920b2d6cb115faddc3c4b4aa5",
+    "commit": "cd4347a5d6d0e5c062da946ecd77ed446653492c",
     "cargo_lock_sha256": "963bbb415ad5fc26a648d5a179dc92669656be96bb9421372b19b9a47684fca5",
     "target": "x86_64-unknown-linux-gnu",
     "format": "ELF64 little-endian Linux SysV PIE, unstripped",
@@ -21,20 +21,25 @@
   "artifacts": [
     {
       "file": "hinoki-self-check",
-      "commit": "7c426e68f788a1871a5e3e465f3f1b89509da928",
+      "commit": "cd4347a5d6d0e5c062da946ecd77ed446653492c",
       "command": "RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' cargo build --locked --release -p zakura-hinoki --features experimental-field --target x86_64-unknown-linux-gnu --bin hinoki-self-check",
       "target_dir": "target/x86_64-unknown-linux-gnu/release",
       "hinoki_features": ["default", "experimental-field", "multicore", "std"],
-      "sha256": "8a7f3eafc231f7f007b3a168ed17dde72914ac52356408fffb40e1e304a25177",
+      "sha256": "0e9db9bbfedeadebb007d04e5399d49fad95bcf3a0b0c417d377120b3d126ccf",
+      "strip_comparison": {
+        "tool": "GNU strip 2.47.20260726 --strip-all",
+        "sha256": "e67e33f3a812f31ef49972528d166286bdaef5a246174ea0980a16b325c40858",
+        "scope": "Local stripped copy. Verify the actual distribution with --stripped."
+      },
       "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
       "symbol_size": 372,
-      "symbol_va": "0x12eb00",
-      "leaf_file_offset": "0x12db73",
+      "symbol_va": "0x11b6f0",
+      "leaf_file_offset": "0x11a763",
       "kernel_guard": {
-        "scope": "All input weights and slices under AccumulateShifted.Valid, with or without BMI1. The result uses the table in memory on entry. The caller, runtime basis initialization, loader resolution and libc behavior remain external.",
+        "scope": "All weights and slices under LinkedBasis.Valid, with or without BMI1. Uses the certified read-only dual table. Caller obligations, stable mappings, loader resolution and libc behavior remain external.",
         "layout": "90/91 instruction boundaries have modeled semantics. The jump at +0x62 skips the 12 padding bytes at +0x64.",
-        "sha256": "8d935d412267a724fba050543d6445951a5006437cac612112c7a141c0b53dd9",
-        "theorem": "Hinoki.AccumulateShifted.correct",
+        "sha256": "044e7eac2c6d31e71c8ec5574d5b70e58f433d3b34e9affd58c96f34c8ebac13",
+        "theorem": "Hinoki.LinkedBasis.correct",
         "specification": "Spec.TracePacking.accumulate",
         "segment_proofs": {
           "Hinoki.Entry.correct": "From entry through the indirect call, derive the memcpy arguments and relate every allowed libc return to the copied row",
@@ -58,69 +63,76 @@
         },
         "basis": {
           "lea_offset": 38,
-          "offset": "0x1fda00",
-          "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing5BASIS",
-          "size": 2080,
-          "sha256": "42b29d012d73abc3008153b3d0334f38ad2cd57f32dcbf354db38cf2f7de9925",
-          "initializer": {
-            "symbol": "_RNvMNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packingNtB2_10TraceBasis3new",
-            "size": 1504,
-            "sha256": "1b2a928b7eb37650c592e6214932484a12f9532612dfda1d4a458865ac3972e0"
-          }
+          "offset": "-0xd7d60",
+          "symbol": "_RNvNtNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing5basis5BASIS",
+          "size": 2064,
+          "dual_sha256": "13ad3d4ed60a46710605fde840bafaeeeb6677d63e64d3e473a921f21ccc520c",
+          "mask_sha256": "b2a7f0cf000cca5f0fdf0d97b7b7c1f4e7033e3c991222a3785bfe5d3269bb41",
+          "image": "Hinoki.Basis.image",
+          "coordinates": "Hinoki.LinkedBasis.coordinates"
         },
         "memcpy": {
           "call_offset": 30,
-          "slot_offset": "0x1fb370",
+          "slot_offset": "0x20e608",
           "import": "memcpy@GLIBC_2.14"
         },
         "caller": {
           "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing6reduce",
-          "size": 5374,
-          "call_offset": 1151
+          "size": 5097,
+          "call_offset": 1027,
+          "setup_offset": 1011,
+          "setup_length": 21,
+          "setup_sha256": "bdccf621ac0d4df09f88f0a3089021830592cec5d67b6a7504a1b662da011283",
+          "theorem": "Hinoki.ReduceCall.correct",
+          "scope": "The four instructions ending in the direct call through the return to reduce. The earlier branch and buffer construction remain external."
         }
       }
     },
     {
       "file": "hinoki-self-check",
-      "commit": "7c426e68f788a1871a5e3e465f3f1b89509da928",
+      "commit": "cd4347a5d6d0e5c062da946ecd77ed446653492c",
       "command": "CARGO_TARGET_DIR=/tmp/fv1127-cargo RUSTFLAGS='-C target-feature=+pclmulqdq' cargo build --locked --release -p zakura-hinoki --features experimental-field --target x86_64-unknown-linux-gnu --bin hinoki-self-check",
       "target_dir": "/tmp/fv1127-cargo/x86_64-unknown-linux-gnu/release",
       "hinoki_features": ["default", "experimental-field", "multicore", "std"],
-      "sha256": "68df13d28080873afd9a7993654db0c6b691e8419d361d43bc8a8f3d0dccf2e6",
+      "sha256": "96c4bcf52e9c2327ff8608626ddabbf8a22f11c534aa0996d74f4260114ddfde",
       "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
       "symbol_size": 388,
-      "symbol_va": "0x24a160",
-      "leaf_file_offset": "0x2491d3"
+      "symbol_va": "0x108b10",
+      "leaf_file_offset": "0x107b83"
     },
     {
       "file": "bonsai_blake2b-e23f7ae95c79cb48",
+      "commit": "cd4347a5d6d0e5c062da946ecd77ed446653492c",
       "command": "CARGO_TARGET_DIR=/tmp/fv1127-cargo RUSTFLAGS='-C target-feature=+pclmulqdq' cargo build --locked --release -p zakura-halo2-gadgets --features unstable-hinoki,hinoki/experimental-field --target x86_64-unknown-linux-gnu --bench bonsai_blake2b --offline",
       "hinoki_features": ["experimental-field", "std"],
-      "sha256": "0f2383541af90d493a0026d04f560b15c7b6dc98af9d0af62ff8b2c2bc3d397e",
+      "sha256": "749ad08261d2d2059f84f48db967136266ff1e081ea47f98b4a7dbdd4e14fc38",
       "symbol": "_RNvNtNtNtCs6OHDCFpCl8R_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
       "symbol_size": 388,
-      "symbol_va": "0x1a1930",
-      "leaf_file_offset": "0x1a09a3"
+      "symbol_va": "0x94ab0",
+      "leaf_file_offset": "0x93b23"
     },
     {
       "file": "bonsai_blake2b-77e46f070d97947b",
+      "commit": "cd4347a5d6d0e5c062da946ecd77ed446653492c",
       "command": "CARGO_TARGET_DIR=/tmp/fv1127-cargo RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' cargo build --locked --release -p zakura-halo2-gadgets --features unstable-hinoki,hinoki/experimental-field --target x86_64-unknown-linux-gnu --bench bonsai_blake2b --offline",
       "hinoki_features": ["experimental-field", "std"],
-      "sha256": "237e0bfde2790ff82de5def36917d60bbbdda64a572f873802b204d502bb70f5",
+      "sha256": "d1b01725a44386322eab76e788d961f62d1736b36609e7f1149c5e8b2edd38c5",
       "symbol": "_RNvNtNtNtCs6OHDCFpCl8R_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
       "symbol_size": 372,
-      "symbol_va": "0x193210",
-      "leaf_file_offset": "0x192283"
+      "symbol_va": "0x1dba30",
+      "leaf_file_offset": "0x1daaa3"
     },
     {
       "file": "hinoki-a5f72980e66eeda6",
-      "command": "CARGO_TARGET_DIR=/tmp/fv1127-cargo RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' cargo test --locked --release -p zakura-hinoki --features experimental-field --target x86_64-unknown-linux-gnu --lib --no-run --offline",
+      "commit": "cd4347a5d6d0e5c062da946ecd77ed446653492c",
+      "command": "RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' cargo test --locked --release -p zakura-hinoki --features experimental-field --target x86_64-unknown-linux-gnu --lib",
+      "target_dir": "target/x86_64-unknown-linux-gnu/release/deps",
       "hinoki_features": ["default", "experimental-field", "multicore", "std"],
-      "sha256": "667ef4f2ff5196a179ec8dc06be0c4495a523130c2ebe76072611d52cd35cabe",
+      "sha256": "0ee3abd70d1ba09c953bee2db2cc7d15067788947714febbaeb5ce5b7c17f74b",
       "symbol": "_RNvNtNtNtCsgZlxc4dsHf8_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
       "symbol_size": 372,
-      "symbol_va": "0x52a950",
-      "leaf_file_offset": "0x5299c3"
+      "symbol_va": "0x56ce90",
+      "leaf_file_offset": "0x56bf03"
     }
   ]
 }
