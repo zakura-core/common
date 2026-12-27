@@ -101,6 +101,29 @@ impl SlotOrder {
         }
     }
 
+    /// Where the order puts the slots `slots`, as runs of places, for slots
+    /// that no group interleaves.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a group interleaves one of them.
+    pub(crate) fn places(&self, slots: Range<usize>, visit: &mut impl FnMut(Range<usize>)) {
+        let mut at = self
+            .segments
+            .partition_point(|s| s.source.end <= slots.start);
+        let mut next = slots.start;
+        while next < slots.end {
+            let segment = &self.segments[at];
+            assert_eq!(segment.stride, 1, "a grouped slot is binary-only");
+            let end = slots.end.min(segment.source.end);
+            let first = segment.first + (next - segment.source.start);
+            visit(first..first + (end - next));
+            next = end;
+            at += 1;
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn reorder<T: Copy + Default>(&self, input: &[T]) -> Vec<T> {
         let mut dst = vec![T::default(); input.len()];
         for s in &self.segments {
