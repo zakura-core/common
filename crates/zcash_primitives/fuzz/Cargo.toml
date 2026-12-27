@@ -79,6 +79,20 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "v7_envelope"
+path = "fuzz_targets/v7_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "v7_ironwood"
+path = "fuzz_targets/v7_ironwood.rs"
+test = false
+doc = false
+bench = false
+
 # The harness itself, outside libFuzzer: replays inputs, generates the seed corpus and
 # times the planted-bug controls.
 [[bin]]

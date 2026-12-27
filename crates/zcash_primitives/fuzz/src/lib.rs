@@ -23,5 +23,7 @@ pub mod targets {
     pub mod address;
     pub mod script;
     pub mod spend;
+    pub mod v7_envelope;
+    pub mod v7_ironwood;
     pub mod wallet;
 }
