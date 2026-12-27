@@ -189,6 +189,9 @@ pub(crate) fn compile_after<const N: usize>(
             Some(Signature(mut part)) => {
                 let named: Vec<CellAddress> = part.bound_cells().map(|(_, i)| cells[i]).collect();
                 part.set_bound_cells(&named)?;
+                // The signature begins by ending the block before it,
+                // which a part built on its own has none of.
+                builder.circuit.projection_boundary();
                 builder.circuit.append(part).is_ok()
             }
             None => false,
