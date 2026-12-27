@@ -43,12 +43,12 @@ fn independent_wire_vectors() {
         (
             2,
             &include_bytes!("ironwood-joinsplit-2x2.bin")[..],
-            "26ca6890122c34321453e10d6ec8599f2ba22d316bc5e045abad6b1c494362a8",
+            "2ae18e3fc5a89206bc1d6947bd234a13f4dfae2fee8fcf18510bb52d5ca4b89c",
         ),
         (
             5,
             &include_bytes!("ironwood-joinsplit-5x5.bin")[..],
-            "cfaab365fc9787dbc6497b97fb015422d802b9debeb5ee39d3c413fcf76d4e31",
+            "ed458a319629bdd957c5788eac4dcc65143f43e17e33027ef719620213a744d9",
         ),
     ] {
         let pairs: Vec<_> = (0..n).map(|i| pair(i * 10)).collect();
@@ -97,11 +97,11 @@ fn independent_ironwood_joinsplit_signature_digests() {
     for (bytes, expected) in [
         (
             &include_bytes!("ironwood-joinsplit-2x2.bin")[..],
-            "aefc050be9e31f070de2d24505b97bd74422756e3d42919427f37dbc5cf3bb6c",
+            "67a083a80f472b4a5f776c61d3812aea1add86e32a98ded7b15e40c5f53b0338",
         ),
         (
             &include_bytes!("ironwood-joinsplit-5x5.bin")[..],
-            "ab69c21f3b2aac48de04fffe414781f8410195d659bde2794f2ac1677c78e84b",
+            "e56e93de1fd77184d8031fe6576408f6c1faef40ceff2f6f823ed73849b63937",
         ),
     ] {
         let id = Envelope::read(bytes).unwrap().txid(|_| None).unwrap();
@@ -138,7 +138,7 @@ fn malformed_ironwood_joinsplit() {
     repeated.push(effects[0].clone());
     assert!(Envelope::new(header, deltas.clone(), repeated, auth.clone()).is_err());
     let mut altered = effects.clone();
-    altered[0].data.copy_within(33..65, 33 + 2356);
+    altered[0].data.copy_within(33..65, 33 + 756);
     assert!(matches!(
         Transaction::parse(Envelope::new(header, deltas.clone(), altered, auth.clone()).unwrap()),
         Err(Error::DuplicateInput)
@@ -215,4 +215,123 @@ fn index_closed_pool_effects_without_verifying_proofs() {
         assert_eq!(transfer.source().nullifiers, [[2; 32], [3; 32]]);
         assert_eq!(transfer.source().balance, 200_000);
     }
+}
+
+#[test]
+fn compact_scans_pruned_records_and_private_retrieval_match_the_same_commitment() {
+    use super::super::{
+        bundle_digests::{joinsplit_groups, joinsplit_hash},
+        ironwood_joinsplit::Layout,
+    };
+    use blake2b_simd::Hash;
+    use orchard::bundle::{
+        commitments::{hash_ironwood_opaque_payload, hash_opaque_payload_hashes},
+        opaque_payloads::OpaquePayload,
+    };
+
+    fn digest(domain: &[u8; 16], bytes: &[u8]) -> Hash {
+        blake2b_simd::Params::new()
+            .hash_length(32)
+            .personal(domain)
+            .hash(bytes)
+    }
+
+    for bytes in [
+        include_bytes!("ironwood-joinsplit-2x2.bin").as_slice(),
+        include_bytes!("ironwood-joinsplit-5x5.bin").as_slice(),
+    ] {
+        let envelope = on_nu9(bytes);
+        let data = &envelope.effect_bundles()[0].data;
+        let layout = Layout::parse(data).unwrap();
+        let expected = joinsplit_hash(data).unwrap();
+        let [compact, memo, rest, payloads] = joinsplit_groups(&layout);
+        let n = usize::from(data[0]);
+        let (retained, trailing) = data.split_at(33 + n * 756);
+        let root = |groups: [Hash; 4]| {
+            let mut input = retained[..33].to_vec();
+            for group in groups {
+                input.extend_from_slice(group.as_bytes());
+            }
+            digest(b"ZTxIdIWJoinSplit", &input)
+        };
+
+        // Rebuild just the scan group with three supplied hashes. A pruned
+        // node can also reconstruct the other two groups from retained bytes.
+        let collect = |range: core::ops::Range<usize>| {
+            retained[33..]
+                .chunks_exact(756)
+                .flat_map(|record| record[range.clone()].iter().copied())
+                .collect::<Vec<_>>()
+        };
+        let scan = digest(b"ZTxIdIWJSCompact", &collect(0..148));
+        assert_eq!(root([scan, memo, rest, payloads]), expected);
+        let memos = digest(b"ZTxIdIWJSMemos__", &collect(148..660));
+        let remainder = digest(b"ZTxIdIWJSNonComp", &collect(660..756));
+        assert_eq!(root([scan, memos, remainder, payloads]), expected);
+        assert_eq!(root([compact, memos, rest, payloads]), expected);
+
+        // The client receives one payload and the other hashes in output order.
+        let leaf = |bytes: &[u8]| {
+            hash_ironwood_opaque_payload(&OpaquePayload::from_bytes(bytes.to_vec()).unwrap())
+        };
+        let leaves: Vec<_> = trailing.chunks_exact(1600).map(leaf).collect();
+        for (index, received) in trailing.chunks_exact(1600).enumerate() {
+            let mut siblings = leaves.clone();
+            siblings.remove(index);
+            let check =
+                |position,
+                 bytes: &[u8],
+                 siblings: &[orchard::bundle::commitments::OpaquePayloadHash]| {
+                    let mut hashes = siblings.to_vec();
+                    hashes.insert(position, leaf(bytes));
+                    hash_opaque_payload_hashes(&hashes, n) == Some(payloads)
+                };
+            assert!(check(index, received, &siblings));
+            assert!(!check((index + 1) % n, received, &siblings));
+            let mut wrong = received.to_vec();
+            wrong[1599] ^= 1;
+            assert!(!check(index, &wrong, &siblings));
+            siblings[0] = leaf(&wrong);
+            assert!(!check(index, received, &siblings));
+        }
+    }
+}
+
+#[test]
+fn each_field_changes_only_its_own_group_and_the_effects_commitment() {
+    use super::super::{
+        bundle_digests::{joinsplit_groups, joinsplit_hash},
+        ironwood_joinsplit::Layout,
+    };
+    let envelope = on_nu9(include_bytes!("ironwood-joinsplit-2x2.bin"));
+    let data = &envelope.effect_bundles()[0].data;
+    let groups = |bytes: &[u8]| joinsplit_groups(&Layout::parse(bytes).unwrap());
+    let before = groups(data);
+    for (offset, group) in [
+        (1, None),
+        (33, Some(0)),
+        (33 + 147, Some(0)),
+        (33 + 148, Some(1)),
+        (33 + 659, Some(1)),
+        (33 + 660, Some(2)),
+        (33 + 755, Some(2)),
+        (33 + 756, Some(0)),
+        (33 + 2 * 756, Some(3)),
+        (data.len() - 1, Some(3)),
+    ] {
+        let mut changed = data.clone();
+        changed[offset] ^= 1;
+        let after = groups(&changed);
+        for i in 0..4 {
+            assert_eq!(
+                before[i] != after[i],
+                group == Some(i),
+                "offset {offset}, group {i}"
+            );
+        }
+        assert_ne!(joinsplit_hash(&changed), joinsplit_hash(data));
+    }
+    let mut reordered = data.clone();
+    reordered[33 + 2 * 756..].rotate_left(1600);
+    assert_ne!(joinsplit_hash(&reordered), joinsplit_hash(data));
 }

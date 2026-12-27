@@ -4,7 +4,8 @@
 //! Nodes must separately enforce anchor eligibility, spent nullifiers and fee policy.
 //!
 //! Effects encode the number of pairs as one byte, a 32-byte recovery root,
-//! then the pairs in proof order. Each input nullifier is also the rho of the
+//! then all pair records in proof order and a trailing array of fixed-size
+//! payloads in that same order, including padding. Each input nullifier is also the rho of the
 //! output at that index. The authorizing payload is the raw proof, bounded by
 //! the envelope's CompactSize limit. The enclosing block limit also applies.
 
@@ -42,17 +43,16 @@ pub struct Pair {
 }
 
 impl Pair {
-    const LEN: usize = 32 * 3 + 580 + 80 + OPAQUE_PAYLOAD_LEN;
-    fn encode(&self, data: &mut Vec<u8>) {
+    const LEN: usize = 32 * 3 + 580 + 80;
+    fn encode_record(&self, data: &mut Vec<u8>) {
         data.extend_from_slice(&self.nullifier);
         data.extend_from_slice(&self.cmx);
         data.extend_from_slice(&self.epk);
         data.extend_from_slice(&self.enc_ciphertext);
         data.extend_from_slice(&self.out_ciphertext);
-        data.extend_from_slice(&self.payload);
     }
 
-    fn decode(mut data: &[u8]) -> Result<Self, Error> {
+    fn decode(mut data: &[u8], payload: &[u8; OPAQUE_PAYLOAD_LEN]) -> Result<Self, Error> {
         fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N], Error> {
             let (field, rest) = data.split_first_chunk::<N>().ok_or(Error::Shape)?;
             *data = rest;
@@ -64,8 +64,40 @@ impl Pair {
             epk: take(&mut data)?,
             enc_ciphertext: take(&mut data)?,
             out_ciphertext: take(&mut data)?,
-            payload: take(&mut data)?,
+            payload: *payload,
         })
+    }
+}
+
+/// The count frames both arrays. Check it before slicing untrusted effects.
+pub(super) struct Layout<'a> {
+    pub(super) header: &'a [u8],
+    pub(super) records: &'a [[u8; Pair::LEN]],
+    pub(super) payloads: &'a [[u8; OPAQUE_PAYLOAD_LEN]],
+}
+
+impl<'a> Layout<'a> {
+    pub(super) fn parse(data: &'a [u8]) -> Option<Self> {
+        let n = usize::from(*data.first()?);
+        if !matches!(n, 2 | 5) || data.len() != 33 + n * (Pair::LEN + OPAQUE_PAYLOAD_LEN) {
+            return None;
+        }
+        let (header, body) = data.split_at(33);
+        let (records, payloads) = body.split_at(n * Pair::LEN);
+        Some(Self {
+            header,
+            records: records.as_chunks().0,
+            payloads: payloads.as_chunks().0,
+        })
+    }
+
+    fn pairs(self) -> impl ExactSizeIterator<Item = Pair> + 'a {
+        self.records
+            .iter()
+            .zip(self.payloads)
+            .map(|(record, payload)| {
+                Pair::decode(record, payload).expect("fixed-width JoinSplit record")
+            })
     }
 }
 
@@ -120,14 +152,17 @@ impl Effects {
         if !matches!(pairs.len(), 2 | 5) {
             return Err(Error::Shape);
         }
-        let mut data = Vec::with_capacity(33 + pairs.len() * Pair::LEN);
+        let mut data = Vec::with_capacity(33 + pairs.len() * (Pair::LEN + OPAQUE_PAYLOAD_LEN));
         data.push(pairs.len() as u8);
         data.extend_from_slice(&anchor);
         for (i, pair) in pairs.iter().enumerate() {
             if pairs[..i].iter().any(|p| p.nullifier == pair.nullifier) {
                 return Err(Error::DuplicateInput);
             }
-            pair.encode(&mut data);
+            pair.encode_record(&mut data);
+        }
+        for pair in pairs {
+            data.extend_from_slice(&pair.payload);
         }
         let deltas = match NonZeroI64::new(i64::from_le_bytes(fee.to_i64_le_bytes())) {
             None => vec![],
@@ -209,21 +244,14 @@ impl Transaction {
         &self.0
     }
 
-    fn records(&self) -> impl ExactSizeIterator<Item = &[u8]> {
-        self.0
-            .effect_bundle(BundleType::IRONWOOD)
-            .expect("validated Ironwood effect")
-            .data[33..]
-            .as_chunks::<{ Pair::LEN }>()
-            .0
-            .iter()
-            .map(|pair| pair.as_slice())
-    }
-
     /// Pairs in commitment tree order.
     pub fn pairs(&self) -> impl ExactSizeIterator<Item = Pair> + '_ {
-        self.records()
-            .map(|bytes| Pair::decode(bytes).expect("checked pair length"))
+        let data = &self
+            .0
+            .effect_bundle(BundleType::IRONWOOD)
+            .expect("validated Ironwood effect")
+            .data;
+        Layout::parse(data).expect("checked JoinSplit").pairs()
     }
 
     /// Recovery root claimed by this transaction.
