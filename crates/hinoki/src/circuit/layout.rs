@@ -979,9 +979,19 @@ impl Layout {
                 leaf_expression => leaf(leaf_expression),
             }
         }
+        // The row that a rotation of a row is. A circuit has a power of two
+        // rows, and then no division finds it.
+        let mask = rows.is_power_of_two().then(|| rows - 1);
+        let rotated = move |row: usize, rotation: i32| {
+            let at = row as i64 + i64::from(rotation);
+            match mask {
+                Some(mask) => at as usize & mask,
+                None => at.rem_euclid(rows as i64) as usize,
+            }
+        };
         // What a leaf of a gate is on a row.
         let atom_at = |leaf: &Expression<Fp>, row: usize| {
-            let at = |rotation| (row as i64 + i64::from(rotation)).rem_euclid(rows as i64) as usize;
+            let at = |rotation| rotated(row, rotation);
             match leaf {
                 Expression::Constant(value) => Atom::Const(*value),
                 Expression::Selector(_) => unreachable!("compressed selectors"),
@@ -1036,7 +1046,7 @@ impl Layout {
             }
         }
         let constant_at = |expr: &Expression<Fp>, row| {
-            let at = |rotation| (row as i64 + i64::from(rotation)).rem_euclid(rows as i64) as usize;
+            let at = |rotation| rotated(row, rotation);
             let constant = |atom| match atom {
                 Atom::Const(value) => Some(value),
                 Atom::Cell(_) => None,
@@ -1161,6 +1171,40 @@ impl Layout {
                 (leaves, Kinds::default())
             })
             .collect();
+        // Which kind of row a row is depends on a fixed leaf only through
+        // its value, and a fixed column has few values, mostly in runs. So
+        // the values of a column that a gate reads are numbered once, zero
+        // as zero, and a row is asked for a number in place of a value.
+        let mut numbered = vec![false; data.fixed.len()];
+        for leaf in kinds.iter().flat_map(|(leaves, _)| leaves) {
+            if let Expression::Fixed(query) = leaf {
+                numbered[query.column_index()] = true;
+            }
+        }
+        let numbers: Vec<Vec<u32>> = (0..data.fixed.len())
+            .into_par_iter()
+            .map(|column| {
+                if !numbered[column] {
+                    return Vec::new();
+                }
+                let mut known = std::collections::HashMap::new();
+                let mut last = (Fp::ZERO, 0);
+                (data.fixed[column].iter())
+                    .map(|&value| {
+                        if value != last.0 {
+                            let number = if value == Fp::ZERO {
+                                0
+                            } else {
+                                let next = known.len() as u32 + 1;
+                                *known.entry(value.to_repr()).or_insert(next)
+                            };
+                            last = (value, number);
+                        }
+                        last.1
+                    })
+                    .collect()
+            })
+            .collect();
         // Not a cell.
         const CONSTANT: Cell = Cell::MAX;
         let check_gate = |gate: &Gate, blinded| match gate {
@@ -1187,6 +1231,18 @@ impl Layout {
                         cells.clear();
                         key.clear();
                         for leaf in leaves {
+                            if let Expression::Fixed(query) = leaf {
+                                let at = rotated(row, query.rotation().0);
+                                match numbers[query.column_index()][at] {
+                                    0 => key.push(0),
+                                    number => {
+                                        key.push(3);
+                                        key.extend_from_slice(&number.to_le_bytes());
+                                    }
+                                }
+                                cells.push(CONSTANT);
+                                continue;
+                            }
                             match atom_at(leaf, row) {
                                 Atom::Const(value) => {
                                     if value == Fp::ZERO {
