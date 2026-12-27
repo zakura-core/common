@@ -492,10 +492,15 @@ fn ordinary_readers_reject_zero_fee_joinsplits() {
             header.consensus_branch_id = branch.into();
             let envelope =
                 Envelope::new(header, Vec::new(), effects.clone(), auth.clone()).unwrap();
-            let payment = Payment::parse(envelope).unwrap();
             let mut bytes = Vec::new();
-            payment.envelope().write(&mut bytes).unwrap();
+            envelope.write(&mut bytes).unwrap();
             assert_requires_opt_in(&bytes, branch);
+
+            if branch == BranchId::Nu8 {
+                assert!(matches!(Payment::parse(envelope), Err(Error::Branch)));
+            } else {
+                Payment::parse(envelope).unwrap();
+            }
         }
     }
 }
