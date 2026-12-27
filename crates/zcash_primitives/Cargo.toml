@@ -63,8 +63,8 @@ pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 [features]
 # Nodes can verify Ironwood JoinSplit proofs without wallet features or output encryption.
 ironwood-joinsplit-verification = ["backend-halo2", "orchard/recovery-proofs"]
-closed-pool-verification = ["ironwood-joinsplit-verification", "orchard/closed-pool-recovery"]
-closed-pool-transaction = ["closed-pool-verification", "ironwood-joinsplit-transaction"]
+closed-pool-verification = ["ironwood-joinsplit-verification", "orchard/closed-pool-verification"]
+closed-pool-transaction = ["closed-pool-verification", "ironwood-joinsplit-transaction", "orchard/closed-pool-recovery"]
 ironwood-joinsplit-transaction = ["ironwood-joinsplit-verification", "circuits", "wallet", "orchard/mlkem1024"]
 backend-halo2 = ["orchard/backend-halo2"]
 backend-sensei = ["orchard/backend-sensei"]

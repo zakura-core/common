@@ -5,9 +5,9 @@ mod gadget;
 #[cfg(feature = "recovery-proofs")]
 mod ironwood_join_split;
 pub(super) mod key_switch;
-#[cfg(feature = "closed-pool-recovery")]
+#[cfg(feature = "closed-pool-verification")]
 mod orchard_recovery;
-#[cfg(feature = "closed-pool-recovery")]
+#[cfg(feature = "closed-pool-verification")]
 mod sapling_recovery;
 
 #[cfg(feature = "recovery-circuit")]
@@ -31,11 +31,17 @@ pub use orchard_recovery::OrchardRecoveryBenchmarkFixture;
 #[cfg(feature = "recovery-circuit")]
 pub use sapling_recovery::SaplingRecoveryBenchmarkFixture;
 
-#[cfg(feature = "closed-pool-recovery")]
+#[cfg(feature = "closed-pool-verification")]
 mod closed;
+#[cfg(feature = "closed-pool-verification")]
+pub use crate::ClosedPoolStatement;
 #[cfg(feature = "closed-pool-recovery")]
-pub use closed::{ClosedPoolPath, ClosedPoolStatement};
+pub use closed::ClosedPoolPath;
+#[cfg(feature = "closed-pool-verification")]
+pub use orchard_recovery::wallet::OrchardRecoveryKey;
 #[cfg(feature = "closed-pool-recovery")]
-pub use orchard_recovery::wallet::{OrchardRecoveryKey, OrchardRecoveryWitness};
+pub use orchard_recovery::wallet::OrchardRecoveryWitness;
+#[cfg(feature = "closed-pool-verification")]
+pub use sapling_recovery::wallet::SaplingRecoveryKey;
 #[cfg(feature = "closed-pool-recovery")]
-pub use sapling_recovery::wallet::{SaplingRecoveryKey, SaplingRecoveryWitness};
+pub use sapling_recovery::wallet::SaplingRecoveryWitness;

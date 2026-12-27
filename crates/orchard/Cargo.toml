@@ -42,7 +42,7 @@ proptest = { version = ">=1.0.0, <1.7.0", optional = true }
 rand = { version = "0.10", default-features = false }
 # The key switch device prover's key, zstd decoded in pure Rust.
 ruzstd = { version = "0.9.1", default-features = false, optional = true }
-sapling = { workspace = true, features = ["wallet"], optional = true }
+sapling = { workspace = true, optional = true }
 serde = { version = "1.0", features = ["derive"], default-features = false }
 subtle = { version = "2.6", default-features = false }
 tracing = { version = "0.1", default-features = false }
@@ -122,7 +122,8 @@ hardware-wallet = []
 # backend. The Bonsai Lite tests use temporary products. The recovery circuits
 # themselves use the ordinary layout.
 recovery-circuit = ["closed-pool-recovery", "test-dependencies"]
-closed-pool-recovery = ["recovery-proofs", "circuit", "dep:jubjub", "dep:sapling", "dep:zip32"]
+closed-pool-verification = ["recovery-proofs", "dep:jubjub", "dep:sapling"]
+closed-pool-recovery = ["closed-pool-verification", "circuit", "sapling/wallet", "dep:zip32"]
 # Transactions need the proof implementation without the generated benchmark fixtures.
 recovery-proofs = ["backend-halo2", "verifier", "dep:blake2s_simd", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki-temporary-products"]
 # The key switch authorization prover a hardware wallet runs without `std`, with the

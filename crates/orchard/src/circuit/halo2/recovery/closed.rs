@@ -1,6 +1,9 @@
 //! Inputs shared by the two frozen pools.
+#[cfg(feature = "closed-pool-recovery")]
 use super::gadget::static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, StaticLeaf, StaticPath};
+use crate::ClosedPoolStatement;
 
+#[cfg(feature = "closed-pool-recovery")]
 /// Compact output data and its authentication path at the pool's final block.
 #[derive(Clone, Copy, Debug)]
 pub struct ClosedPoolPath {
@@ -14,6 +17,7 @@ pub struct ClosedPoolPath {
     pub siblings: [Option<[u8; 32]>; DEPTH],
 }
 
+#[cfg(feature = "closed-pool-recovery")]
 impl ClosedPoolPath {
     pub(super) fn checked(
         self,
@@ -40,20 +44,11 @@ impl ClosedPoolPath {
     }
 }
 
-/// Effects that the caller binds to a transaction before requesting a proof.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClosedPoolStatement {
-    /// Frozen pool root.
-    pub root: [u8; 32],
-    /// Nullifiers in transaction order.
-    pub nullifiers: [[u8; 32]; 2],
-    /// Amount leaving the pool, in zatoshis.
-    pub balance: i64,
-}
 impl ClosedPoolStatement {
     pub(super) fn valid(&self) -> bool {
         self.balance > 0 && self.nullifiers[0] != self.nullifiers[1]
     }
+    #[cfg(feature = "closed-pool-recovery")]
     pub(super) fn new(root: [u8; 32], nullifiers: [[u8; 32]; 2], values: [u64; 2]) -> Option<Self> {
         let [a, b] = values;
         let statement = Self {

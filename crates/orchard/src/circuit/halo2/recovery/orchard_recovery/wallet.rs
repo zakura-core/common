@@ -1,21 +1,30 @@
 //! Wallet and verifier entry points for Orchard recovery.
-use super::super::{ClosedPoolPath, ClosedPoolStatement};
+use super::super::ClosedPoolStatement;
+use super::Nullifier;
 use super::{InputNote, Instance, OrchardRecovery, RecoveryAnchor, Value, ValueSum, proof};
-use super::{Note, Nullifier, Scope, SpendingKey, pallas};
-use crate::{backend::group::GroupEncoding, keys::FullViewingKey, note::ExtractedNoteCommitment};
-use alloc::{string::String, vec::Vec};
+use alloc::string::String;
+#[cfg(feature = "closed-pool-recovery")]
+use {
+    super::super::ClosedPoolPath,
+    super::{Note, Scope, SpendingKey, pallas},
+    crate::{backend::group::GroupEncoding, keys::FullViewingKey, note::ExtractedNoteCommitment},
+    alloc::vec::Vec,
+};
 
+#[cfg(feature = "closed-pool-recovery")]
 /// Two funded Orchard notes and their private spending authority.
 pub struct OrchardRecoveryWitness {
     circuit: OrchardRecovery,
     effects: ClosedPoolStatement,
 }
+#[cfg(feature = "closed-pool-recovery")]
 impl core::fmt::Debug for OrchardRecoveryWitness {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("OrchardRecoveryWitness")
             .finish_non_exhaustive()
     }
 }
+#[cfg(feature = "closed-pool-recovery")]
 impl OrchardRecoveryWitness {
     /// Prepare two positive, distinct notes under the frozen root.
     pub fn new(
@@ -94,6 +103,7 @@ impl OrchardRecoveryKey {
         };
         proof::OrchardRecoveryKey::from_circuit(&blank).map(Self)
     }
+    #[cfg(feature = "closed-pool-recovery")]
     /// Prove the funded notes against the final transaction digest.
     pub fn prove(
         &self,

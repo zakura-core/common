@@ -6,10 +6,10 @@ use super::{
 };
 #[cfg(feature = "closed-pool-verification")]
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
+use orchard::ClosedPoolStatement;
 #[cfg(feature = "closed-pool-verification")]
 use orchard::circuit::{
-    ClosedPoolStatement, OrchardRecoveryKey, SaplingRecoveryKey,
-    ironwood_joinsplit::SpendingKeyJoinSplitKey,
+    OrchardRecoveryKey, SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey,
 };
 use zcash_protocol::{TxId, value::Zatoshis};
 #[cfg(feature = "closed-pool-transaction")]
@@ -36,7 +36,6 @@ pub const ORCHARD: BundleId = BundleId::new(BundleType::ORCHARD, BundleVariant::
 /// and check both anchors and all nullifiers against the parent chain.
 pub struct Transfer {
     inner: Transaction,
-    #[cfg(feature = "closed-pool-verification")]
     source: ClosedPoolStatement,
 }
 
@@ -104,7 +103,6 @@ impl Transfer {
         if a == b {
             return Err(Error::DuplicateInput);
         }
-        #[cfg(feature = "closed-pool-verification")]
         let source = ClosedPoolStatement {
             root: fields[0],
             nullifiers: [*a, *b],
@@ -123,7 +121,6 @@ impl Transfer {
         }
         Ok(Self {
             inner: Transaction(envelope),
-            #[cfg(feature = "closed-pool-verification")]
             source,
         })
     }
@@ -136,7 +133,6 @@ impl Transfer {
         self.envelope().effect_bundles()[0].bundle
     }
     /// Source anchor, nullifiers and withdrawal.
-    #[cfg(feature = "closed-pool-verification")]
     pub fn source(&self) -> ClosedPoolStatement {
         self.source
     }
@@ -169,6 +165,8 @@ impl Transfer {
         valid && self.inner.verify(ironwood)
     }
     /// Encrypt both outputs without memos, then bind both proofs to the final effects.
+    /// Existing Ironwood inputs may fund part of the outputs. The net deposit
+    /// plus the fee must equal the amount withdrawn from the closed pool.
     #[cfg(feature = "closed-pool-transaction")]
     pub fn prove(
         source: Source<'_>,
@@ -246,7 +244,10 @@ mod tests {
     use alloc::vec::Vec;
     use orchard::{
         Note,
-        circuit::{ClosedPoolPath, RecoveryAnchor, ironwood_joinsplit::SpendingKeyJoinSplitInput},
+        circuit::{
+            ClosedPoolPath, LegacyLeaf, RecoveryAnchor, RecoveryTree,
+            ironwood_joinsplit::SpendingKeyJoinSplitInput,
+        },
         keys::{Diversifier, FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
         note::{ExtractedNoteCommitment, NoteVersion, RandomSeed, Rho},
         note_encryption::{IronwoodDomain, JoinSplitOutput, OrchardDomain, OrchardNoteEncryption},
@@ -283,6 +284,15 @@ mod tests {
 
     #[test]
     fn closed_pool_transfers_bind_both_proofs_to_the_encrypted_outputs() {
+        recover_and_spend(false);
+    }
+
+    #[test]
+    fn existing_ironwood_notes_can_contribute_to_the_outputs() {
+        recover_and_spend(true);
+    }
+
+    fn recover_and_spend(include_ironwood: bool) {
         let mut rng = StdRng::seed_from_u64(213);
         let mut parent = ExtendedSpendingKey::master(&[9; 32]);
         for _ in 0..u8::MAX - 1 {
@@ -347,20 +357,36 @@ mod tests {
         let sap = SaplingRecoveryKey::compile().unwrap();
         let orc = OrchardRecoveryKey::compile().unwrap();
         let iw = SpendingKeyJoinSplitKey::new().unwrap();
+        let recipient = SpendingKey::from_bytes([8; 32]).unwrap();
+        let receiver = FullViewingKey::from(&recipient);
+        let destination = receiver.address(Diversifier::from_bytes([0; 11]), Scope::External);
+        let ivk = PreparedIncomingViewingKey::new(&receiver.to_ivk(Scope::External));
         for source in [
             Source::Sapling(&sap, &sapling),
             Source::Orchard(&orc, &orchard),
         ] {
-            let inputs = core::array::from_fn(|_| SpendingKeyJoinSplitInput::dummy(&fvk, &mut rng));
-            let outputs = [(address, NoteValue::from_raw(36000)); 2];
-            let witness = SpendingKeyJoinSplitWitness::new(
-                sk,
-                RecoveryAnchor::from_bytes([7; 32]),
-                inputs,
-                outputs,
-                &mut rng,
-            )
-            .unwrap();
+            let mut inputs =
+                core::array::from_fn(|_| SpendingKeyJoinSplitInput::dummy(&fvk, &mut rng));
+            let (anchor, amount) = if include_ironwood {
+                let rho = Rho::from_bytes(&[3; 32]).unwrap();
+                let note = Note::from_parts(
+                    address,
+                    NoteValue::from_raw(10_000),
+                    rho,
+                    RandomSeed::from_bytes([4; 32], &rho).unwrap(),
+                    NoteVersion::V3,
+                )
+                .unwrap();
+                let leaf = LegacyLeaf::from(&note);
+                let tree = RecoveryTree::build([leaf]).unwrap();
+                inputs[0] = SpendingKeyJoinSplitInput::new(note, tree.path(0, leaf).unwrap());
+                (tree.anchor(), 41_000)
+            } else {
+                (RecoveryAnchor::from_bytes([7; 32]), 36_000)
+            };
+            let outputs = [(destination, NoteValue::from_raw(amount)); 2];
+            let witness =
+                SpendingKeyJoinSplitWitness::new(sk, anchor, inputs, outputs, &mut rng).unwrap();
             let header = Header {
                 consensus_branch_id: 0x3d9f4c21,
                 expiry_height: 200,
@@ -381,7 +407,7 @@ mod tests {
             assert!(Transaction::parse(envelope.clone()).is_err());
             let decoded = Transfer::parse(envelope.clone()).unwrap();
             assert_eq!(tx.txid(), decoded.txid());
-            let ivk = PreparedIncomingViewingKey::new(&fvk.to_ivk(Scope::External));
+            let mut recovered = Vec::new();
             for pair in decoded.pairs() {
                 let output = JoinSplitOutput::from_parts(
                     ExtractedNoteCommitment::from_bytes(&pair.cmx).unwrap(),
@@ -390,7 +416,11 @@ mod tests {
                     pair.out_ciphertext,
                 );
                 let domain = IronwoodDomain::for_rho(Rho::from_bytes(&pair.nullifier).unwrap());
-                let (_, _, memo) = try_note_decryption(&domain, &ivk, &output).unwrap();
+                let (note, received_at, memo) =
+                    try_note_decryption(&domain, &ivk, &output).unwrap();
+                assert_eq!(received_at, destination);
+                assert_eq!(note.value().inner(), amount);
+                recovered.push(note);
                 assert_eq!(memo, MemoBytes::empty().into_bytes());
             }
             let verifier = || {
@@ -401,6 +431,40 @@ mod tests {
                 }
             };
             assert!(decoded.verify(verifier(), &iw));
+            // Spend only the notes recovered from the serialized transaction.
+            let leaves = recovered.iter().map(LegacyLeaf::from).collect::<Vec<_>>();
+            let tree = RecoveryTree::build(leaves.iter().copied()).unwrap();
+            let spend_inputs = core::array::from_fn(|i| {
+                SpendingKeyJoinSplitInput::new(
+                    recovered[i],
+                    tree.path(i as u32, leaves[i]).unwrap(),
+                )
+            });
+            let fee = super::super::minimum_fee(2).unwrap();
+            let change = amount - u64::from(fee) / 2;
+            let spend = SpendingKeyJoinSplitWitness::new(
+                recipient,
+                tree.anchor(),
+                spend_inputs,
+                [(address, NoteValue::from_raw(change)); 2],
+                &mut rng,
+            )
+            .unwrap();
+            let paid = Transaction::prove(
+                &iw,
+                spend,
+                header,
+                fee,
+                None,
+                [MemoBytes::empty().into_bytes(); 2],
+                &mut rng,
+            )
+            .unwrap();
+            let mut wire = Vec::new();
+            paid.envelope().write(&mut wire).unwrap();
+            let parsed = Transaction::parse(Envelope::read(wire.as_slice()).unwrap()).unwrap();
+            assert!(parsed.verify(&iw));
+
             let (h, d, mut e, a) = envelope.into_parts();
             e[1].data[150] ^= 1;
             let changed = Transfer::parse(Envelope::new(h, d, e, a).unwrap()).unwrap();

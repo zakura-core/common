@@ -1,32 +1,40 @@
 //! Wallet and verifier entry points for Sapling recovery.
-use super::super::{ClosedPoolPath, ClosedPoolStatement};
-use super::{InputNote, Instance, RecoveryAnchor, SaplingRecovery, Value, ValueSum, proof};
-use super::{
-    SpendAuthority,
-    native::{AFTER_ZIP_212, BEFORE_ZIP_212},
+use super::super::ClosedPoolStatement;
+use super::{Instance, RecoveryAnchor, SaplingRecovery, Value, ValueSum, proof};
+use alloc::string::String;
+#[cfg(feature = "closed-pool-recovery")]
+use {
+    super::super::ClosedPoolPath,
+    super::{
+        InputNote, SpendAuthority,
+        native::{AFTER_ZIP_212, BEFORE_ZIP_212},
+    },
+    crate::backend::{ff::PrimeField, group::Curve},
+    alloc::vec::Vec,
+    jubjub::{ExtendedPoint, Fr},
+    sapling::note_encryption::{
+        CompactOutputDescription, PreparedIncomingViewingKey, Zip212Enforcement,
+        try_sapling_compact_note_decryption,
+    },
+    sapling::{Note, Rseed, zip32::ExtendedSpendingKey},
+    zcash_note_encryption::EphemeralKeyBytes,
+    zip32::{ChildIndex, Scope},
 };
-use crate::backend::{ff::PrimeField, group::Curve};
-use alloc::{string::String, vec::Vec};
-use jubjub::{ExtendedPoint, Fr};
-use sapling::note_encryption::{
-    CompactOutputDescription, PreparedIncomingViewingKey, Zip212Enforcement,
-    try_sapling_compact_note_decryption,
-};
-use sapling::{Note, Rseed, zip32::ExtendedSpendingKey};
-use zcash_note_encryption::EphemeralKeyBytes;
-use zip32::{ChildIndex, Scope};
 
+#[cfg(feature = "closed-pool-recovery")]
 /// Two funded Sapling notes and their private spending authority.
 pub struct SaplingRecoveryWitness {
     circuit: SaplingRecovery,
     effects: ClosedPoolStatement,
 }
+#[cfg(feature = "closed-pool-recovery")]
 impl core::fmt::Debug for SaplingRecoveryWitness {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("SaplingRecoveryWitness")
             .finish_non_exhaustive()
     }
 }
+#[cfg(feature = "closed-pool-recovery")]
 impl SaplingRecoveryWitness {
     /// Prepare two positive, distinct notes under the frozen root. The parent
     /// is the ZIP 32 key immediately above the hardened account index.
@@ -134,6 +142,7 @@ impl SaplingRecoveryKey {
         };
         proof::SaplingRecoveryKey::from_circuit(&blank).map(Self)
     }
+    #[cfg(feature = "closed-pool-recovery")]
     /// Prove the funded notes against the final transaction digest.
     pub fn prove(
         &self,
