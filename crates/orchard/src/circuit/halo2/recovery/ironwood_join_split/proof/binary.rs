@@ -87,8 +87,11 @@ fn configured(circuit: BinaryCircuitBuilder) -> BinaryCircuitBuilder {
 /// The functions of the blocks that the binary circuit builds once and
 /// copies. A list of blocks names each by its place here.
 #[cfg(feature = "multicore")]
-fn block_bodies() -> [BlockBody; 2] {
-    crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::compression_bodies()
+fn block_bodies() -> [BlockBody; 4] {
+    let [long, short] =
+        crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::compression_bodies();
+    let [switches, children] = bonsai_lite::block_bodies();
+    [long, short, switches, children]
 }
 
 /// Announce the blocks of `list` to `blocks`, for [`paths`], [`signature`]
