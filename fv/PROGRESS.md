@@ -6,24 +6,28 @@ and build configurations. [coverage.json](coverage.json) records the
 artifacts and the ranges tied to the machine proofs.
 See the [guide](README.md) for reproduction and review.
 
-**Current boundary.** [Decision 0004](decisions/0004-hinoki-release-builds.md)
-selects two Linux x86-64 executables. For each, the proof starts at the
-last 21 bytes of argument setup and call in `reduce` and returns to the
-following instruction. [Backends.agree](Hinoki/Backends.lean) proves
-equal outputs on the same **arbitrary initial values, weights and slices**
-with independent BMI1 settings. Both use the certified dual elements from
-read-only memory. Entry assumptions include the caller's stack and buffers,
-stable mappings, a resolved copy target and an external contract for libc.
-Earlier control flow and buffer construction in `reduce` remain open.
-The Hinoki proof-system release is independent of `zakurad`. Packaging and
-release CI remain open. Pasta follows Hinoki.
+**Current boundary.** [`Hinoki.Family.correct`](Hinoki/Family.lean) covers
+[`build_prover_row`](../crates/hinoki/src/pcs/ring_switch/trace_packing.rs)
+in the two Linux x86-64 executables selected by [decision 0004](decisions/0004-hinoki-release-builds.md).
+For either build, start inside `reduce` at `+0x76` with an **evaluated mask**,
+seeds, target, lane weights and slices. The proof covers the initialization
+loop and the call to `accumulate_shifted` through its return. It assumes a
+valid entry layout, stable mappings, loader resolution and a contract for
+libc. See [M3](#m3-the-prover-row) for the exact ranges and the separate
+mask proof. The earlier branch, the value returned by `dot` and the rest
+of `reduce` are outside the row theorem.
+
+The Hinoki proof-system release is independent of `zakurad`.
+[CI](../.github/workflows/hinoki-fv.yml) checks both release files and
+assigns each backend a native test job. Checking the final distributed
+files remains a release obligation. The next family is Pasta.
 
 | Milestone | Evidence and remaining work |
 | --- | --- |
 | M0 · model and pilot | [ZakuraCommon](lakefile.toml) pins [Lean 4.37.1](lean-toolchain). [Machine/Smoke.lean](Machine/Smoke.lean) exercises the symbolic checker on the first two instructions. The instruction report below explains the choice. |
 | M1 · leaf | [`Hinoki.mulByX_correct`](Hinoki/MulByX.lean) proves the nine instructions for all input limbs and unspecified flag values. [`Hinoki.update_weight`](Hinoki/Row.lean) derives slot bounds and preserves the other 127 array entries under its caller assumptions. |
-| M2 · callable kernel and release check | [`hinoki-self-check`](../crates/hinoki/src/bin/hinoki-self-check.rs) supplies a linked `accumulate_shifted`. Both checks cover the kernel, table, selected links and a stripped copy. Release CI remains open. Segment proofs and outstanding obligations are listed below. |
-| M3 · family entry | Four caller instructions establish the kernel contract in both releases. The earlier mask call reaches the selected helper or loop path. Prove the earlier buffer setup and branch selection. |
+| M2 · callable kernel and release check | [`hinoki-self-check`](../crates/hinoki/src/bin/hinoki-self-check.rs) supplies a linked `accumulate_shifted`. Both checks cover the kernel, table, selected links and a stripped copy. [`Backends.agree`](Hinoki/Backends.lean) compares arbitrary initial rows, weights and slices with independent BMI1 settings. |
+| M3 · family entry | Both inlined row builders refine [`Spec.TracePacking.proverRow`](Spec/ProverRow.lean). [Decision 0006](decisions/0006-hinoki-prover-row.md) records the entry choice, alternatives and timing trial. |
 | M4–M5 · rollout | Cover the five families and both target architectures, audit the [#1123 regression](https://github.com/zakura-core/common/pull/1123), then close the release matrix. |
 
 ## Toolchain and audit
@@ -39,17 +43,17 @@ unexpected axioms.
 
 ## Hinoki instruction report
 
-In the reference AVX2 self-check ELF, `trace_packing::accumulate_shifted` starts
-at virtual address `0x11ad50`. The [source update](../crates/hinoki/src/pcs/ring_switch/trace_packing.rs)
+In the reference AVX2 self-check ELF (Hinoki 0.4.0 at `ae0ab346`), `trace_packing::accumulate_shifted` starts
+at virtual address `0x2b3980`. The [source update](../crates/hinoki/src/pcs/ring_switch/trace_packing.rs)
 `*weight = weight.mul_by_x()` occupies the half-open range
 `[+0x73, +0x95)` relative to this symbol. Its 34 bytes start at virtual
-address `0x11adc3` and file offset `0x119dc3`. All five links in the
+address `0x2b39f3` and file offset `0x2b29f3`. All five links in the
 manifest contain this leaf at the same offset relative to the function.
 
 | Artifact | CPU features in addition to the target defaults | Function bytes | Weight update VA | Binding |
 | --- | --- | ---: | --- | --- |
-| `hinoki-self-check-avx2` | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x11adc3` | Caller segment, kernel and table |
-| `hinoki-self-check-pclmul` | PCLMULQDQ | 388 | `0x108b83` | Caller segment, kernel and table |
+| `hinoki-self-check-avx2` | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x2b39f3` | Prover row, kernel and table |
+| `hinoki-self-check-pclmul` | PCLMULQDQ | 388 | `0x14bd03` | Prover row, kernel and table |
 | `bonsai_blake2b` benchmark | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x1dbaa3` | Weight update |
 | `bonsai_blake2b` benchmark | PCLMULQDQ | 388 | `0x94b23` | Weight update |
 | Hinoki release-test executable | PCLMULQDQ, AVX2, VPCLMULQDQ | 372 | `0x5687c3` | Weight update |
@@ -96,26 +100,27 @@ self-check generates a proof, encodes and decodes it, accepts the expected
 public bit and rejects a changed bit. This is a smoke test. The Lean proof
 is about the machine instructions of `accumulate_shifted` in this executable.
 
-### What the outer theorem establishes
+### What the kernel call establishes
 
-For AVX2 start with [`ReduceCall.Valid`, `correct` and `Result`](Hinoki/ReduceCall.lean).
-At `reduce + 0x1c3` the weight pointer is at `[rsp + 0x50]` and the slice
-pointer is in RBX. [Caller.correct](Hinoki/Caller.lean) constructs the output
-pointer at `rsp + 0x120`, reloads the weight pointer, copies RBX to RDX and
-calls the kernel. The first 15 instructions reach libc. Every permitted
-return from libc takes the machine back through the kernel to
-`reduce + 0x1d8` with the caller's original RSP. The frame allows changes
-only to the output and declared stack workspace.
-`ReduceCall.possible` exhibits a consistent layout with nonzero initial
-weight and slice, both code regions, the GOT slot and the certified table.
+Read [`ReduceCall.Valid`, `correct` and `Result`](Hinoki/ReduceCall.lean)
+for the last four instructions before kernel entry. In both builds the
+caller loads the weight pointer from `[rbp + 0x30]`, computes the output
+address, copies R14 to RDX for the slices and calls `accumulate_shifted`.
+Here offsets are relative to `reduce` and RSP is the pre-call stack pointer.
 
-For PCLMUL-only, [Caller.correct](Hinoki/Pcl/Caller.lean) starts at
-`reduce + 0x1d5`, loads the weight pointer from `[rsp + 0x50]` and sets
-the output to `rsp + 0x110`. R14 supplies the slices via RDX. The first 15 steps
-reach libc. `Hinoki.Pcl.ReduceCall.correct` gives the continuation at
-`reduce + 0x1ea`. The [specializer](scripts/specialize_pcl.py) instantiates
-the shared proof sources for this layout during bootstrap. Both builds
-have checked witnesses for the caller premises and share [Libc.Post](Hinoki/Libc.lean).
+| Caller | Argument setup | Output | Call | Continuation |
+| --- | --- | --- | --- | --- |
+| [AVX2](Hinoki/Caller.lean) | `+0x1a2` | `rsp + 0x120` | `+0x1b1` | `+0x1b6` |
+| [PCLMUL-only](Hinoki/Pcl/Caller.lean) | `+0x1b5` | `rsp + 0x110` | `+0x1c4` | `+0x1c9` |
+
+For each build, 15 instructions reach libc. Every permitted return from
+libc takes the machine back through the kernel to the continuation with
+the original RSP. The frame allows changes only to the output and declared
+stack workspace. `ReduceCall.possible` exhibits a consistent layout with
+a nonzero initial weight and slice, both code regions, the GOT slot and
+the certified table. The [specializer](scripts/specialize_pcl.py) instantiates
+shared proofs for PCLMUL-only during bootstrap. Both builds have checked
+witnesses for the caller premises and share [Libc.Post](Hinoki/Libc.lean).
 
 [LinkedBasis.Result](Hinoki/LinkedBasis.lean) includes the arithmetic
 result with the fixed dual basis, the trace identity and preservation of
@@ -182,16 +187,16 @@ the precise preconditions and trace.
 [product](Hinoki/Pcl/Product.lean) at `+0xb6` and [extraction](Hinoki/Pcl/ProductExit.lean)
 at `+0x10d`. Its coordinate loop begins at `+0x130`, [XORs](Hinoki/Pcl/Accumulate.lean)
 at `+0x149` use R9 for the low limb and R10 for the high limb, and the
-epilogue begins at `+0x173`. Its basis is at `0x438a0`.
+epilogue begins at `+0x173`. Its basis is at `0x44ec0`.
 
-Each check binds the 21 caller bytes and target, the `memcpy@GLIBC_2.14`
-import and the read-only table. All 21 AVX2 and 17 PCLMUL-only negative cases passed.
-Eleven change the leaf, kernel entry, product lane, two displacements, dual
-array, trace mask, import relocation, earlier caller bytes, argument setup
-or direct call target.
-One changes stripped code and one supplies the wrong backend. Four change
-the three calls to `dot` and its body. Four more change the AVX2 helper
-targets and bodies. The three
+Each check binds the prefix, 20 caller bytes and call target, the
+`memcpy@GLIBC_2.14` import and the read-only table. The default
+[negative checks](scripts/check_elf.py) include 23 AVX2 and 19 PCLMUL-only
+cases. Both sets passed locally. Thirteen flip bytes in the leaf, kernel, import, table or caller,
+including the row's basis displacement and the first seed square's lane
+selector. Two more change stripped code or supply the wrong backend.
+Four change the three calls to `dot` and its body. Four additional AVX2
+cases change the two helper targets and bodies. The three
 diagnostic links still pass the leaf-only check. A separate test changed
 an AVX2 dual element and another flipped the PCLMUL lane selector at kernel
 `+0xce`. Lean rejected both even with updated manifest hashes.
@@ -199,22 +204,25 @@ an AVX2 dual element and another flipped the PCLMUL lane selector at kernel
 ### Immutable basis and AVX2 artifact identity
 
 [Decision 0003](decisions/0003-hinoki-basis.md) records the production
-change at `cd4347a5`. The 2,064 bytes at `0x43990` in that build (now `0x43910`) are in a read-only
-segment, with no overlapping relocations. Only two displacements changed
+change at `cd4347a5`. The 2,064 bytes at `0x43990` in that build are at
+`0x44ce0` in the reference AVX2 executable, in a read-only segment with no
+overlapping relocations. The original change affected only two displacements
 in the 372-byte kernel. Lean checks all 129 little-endian elements against
 the ELF, [the mask for every field element](Spec/BasisTrace.lean) and
 [all 16,384 pairings](Spec/Duality.lean). The [memory proof](Hinoki/Basis.lean)
 connects each group of 16 bytes to the CPU model's loads.
 
-The unstripped executable shrank from 4,776,368 to 4,773,520 bytes.
+**Historical trial at `cd4347a5`.** The unstripped executable shrank from 4,776,368 to 4,773,520 bytes.
 Twelve alternating runs per executable with one Rayon thread, after one
 warm-up each, gave median self-check times of 92.8 ms before and 91.9 ms
 after. The observed ranges overlap. This measures the whole self-check,
 including process startup, and cannot establish a kernel speedup.
 
-GNU strip 2.47.20260726 produced a 3,320,192-byte copy. Both executables
-passed the native self-check. [The manifest](coverage.json) records the current release
-digests. The check compares program headers and file-backed segment data
+That trial produced a 3,320,192-byte stripped copy.
+
+**Reference builds at `ae0ab346`.** GNU strip 2.47.20260726 produced
+3,395,512 bytes for AVX2 and 3,384,584 for PCLMUL-only.
+[The manifest](coverage.json) records the release digests. The check compares program headers and file-backed segment data
 through the last program region. It permits only section table metadata
 changes in that prefix. The final distributed package remains unchecked.
 
@@ -283,16 +291,18 @@ CARGO_TARGET_DIR=target/fv-pclmul RUSTFLAGS='-C target-feature=+pclmulqdq' \
   --target x86_64-unknown-linux-gnu --lib trace_packing::tests
 ```
 
-All three tests passed. `linked_basis_matches_constructor` compares every
+All four tests passed. `linked_basis_matches_constructor` compares every
 generated constant with the old constructor. `shifted_row_matches_direct_polynomial_products`
 compares rolling weights with direct polynomial products on a test input.
 `trace_dual_extracts_each_coordinate` checks all 128 × 128 pairings using
-the Rust mask. Both full library runs passed 237 tests each with one timing
-harness ignored. Both checked release files passed the native self-check
-on the same AVX2-capable machine.
+the Rust mask. `prover_row_includes_seed_mask_target_and_slice_terms`
+checks the full row against a direct calculation. The full AVX2, PCLMUL-only and scalar
+library runs each passed 243 tests with one timing harness ignored. Both
+checked release files passed the native self-check on the same AVX2-capable
+machine.
 
-The PCLMUL-only executable and the three trace packing tests also passed
-under QEMU 11.1.3 with the wider vector features and BMI1 disabled. After
+The checked PCLMUL-only executable also passed under QEMU with AVX,
+AVX2, VPCLMULQDQ and BMI1 disabled. After
 `./fv/scripts/check.sh`, reproduce the executable test with
 
 ```sh
@@ -304,44 +314,77 @@ RAYON_NUM_THREADS=1 qemu-x86_64-static \
 This exercises a different CPU configuration under emulation. Native tests
 on an older machine remain a deployment check.
 
-## M3 work in the caller
+## M3 The prover row
 
-Both prefix images start at the first instruction of `trace_packing::reduce`.
-Lean checks instruction lengths, the availability of modeled operations
-and adjacency to the proved call. The ELF check compares every prefix byte
-and rejects overlapping relocations. These checks do not prove a run
-from `reduce` entry.
+[Decision 0006](decisions/0006-hinoki-prover-row.md) keeps `reduce` callable
+and inlines `build_prover_row` into it. The [timings](decisions/0006-timings.csv)
+compare that choice with the historical inlined `reduce` at `a92afe17`.
+They measure process time under load and leave small differences unresolved.
 
-| Image | Prefix bytes | Boundaries | Initialization loop, relative to entry |
-| --- | ---: | ---: | --- |
-| [AVX2](Hinoki/ReducePrefix.lean) | 451 | 99 | `[0xd0, 0x1c3)` |
-| [PCLMUL-only](Hinoki/Pcl/ReducePrefix.lean) | 469 | 104 | `[0xd0, 0x1d5)` |
+[`Hinoki.Family.correct`](Hinoki/Family.lean) selects one of the two
+linked builds and requires its environment and [entry contract](Hinoki/RowEntry.lean).
+Both implementations meet [one specification](Spec/ProverRow.lean).
+`Family.possible` witnesses a common input and `Family.agree` proves
+equality of the resulting rows for equal inputs. The Lean build and axiom
+audit passed. Both ELF checks passed, including stripped copies, and
+all 42 mutated fixtures were rejected. A second checkout produced
+different whole-file hashes but matched both checked instruction ranges.
+There is no run-time backend branch in this operation. All ranges below
+are relative to the beginning of `reduce` and exclude the upper endpoint.
 
-The [initial row spec](Spec/TraceInitial.lean) takes the mask dot product
-as a parameter. It proves the selected constant is X¹²¹ with field trace
-one. [TargetBit.initial_value](Hinoki/TargetBit.lean) proves the two-limb
-bit selection and the reduced square formula for every row index and
-every input. Connecting that arithmetic to registers, loads and stores
-is still open.
+| Image | `reduce` VA and size | Checked prefix bytes / instructions | Initialization loop | Prover row through kernel return |
+| --- | --- | --- | --- | --- |
+| [AVX2](Hinoki/ReducePrefix.lean) | `0x2b3b00`, 3,900 bytes | 418 / 95 | `[0xb0, 0x1a2)` | `[0x76, 0x1b6)` |
+| [PCLMUL-only](Hinoki/Pcl/ReducePrefix.lean) | `0x14be20`, 3,717 bytes | 437 / 100 | `[0xb0, 0x1b5)` | `[0x76, 0x1c9)` |
+
+Lean checks instruction lengths, model support and adjacency of the prefix
+to the 20-byte caller. The ELF checker compares each byte, rejects overlapping
+relocations and verifies that the instruction at `+0x9c` selects the same
+table as the kernel. Execution starts at the mask call's return address.
+[`BuildRow.possible`](Hinoki/RowExample.lean) exhibits an entry with mask,
+target and every seed, weight and slice equal to one.
+
+1. [Setup](Hinoki/InitSetup.lean) takes 14 instructions. It consumes the
+   mask in RDX:RAX and the target at `[rbp + 0x20]`. R15 points to the
+   seeds and R14 to the slices. The caller later loads the weight pointer
+   from `[rbp + 0x30]`.
+2. [The product](Hinoki/InitProduct.lean) and [target-bit selection and stores](Hinoki/InitTail.lean)
+   implement [`initial`](Spec/TraceInitial.lean). Each slot receives the
+   seed square, seed, dual element times the mask, and X¹²¹ when the target
+   bit is set, combined by XOR. The spec proves that X¹²¹ has trace one.
+   [The loop invariant](Hinoki/InitLoop.lean) guarantees the first `n`
+   values and preserves memory outside the output. The 128 iterations
+   each take 51 instructions on AVX2 and 56 on PCLMUL-only.
+3. [`BuildRow.correct`](Hinoki/BuildRow.lean) and `Hinoki.Pcl.BuildRow.correct`
+   compose initialization with the kernel call above. Counting 15 further
+   instructions to libc gives 6,557 and 7,197 steps respectively. For
+   every permitted return, the result includes all 128 output values,
+   the continuation, the original RSP, RBP, R14 and R15, the intact
+   table and unchanged memory outside the output and stack workspace.
+   No initial value is required for any output slot.
+
+### Separate evidence for the mask call
 
 [Decision 0005](decisions/0005-hinoki-dot.md) keeps `dot` callable in both
-optimized releases and records the proof and isolated loop timings.
-[DotCall](Hinoki/DotCall.lean) proves the three instructions at
-`reduce + 0x81` transfer control to the linked function with two equal
-lengths and return address `reduce + 0x8c`. It assumes the register inputs.
+optimized releases. Its timings for proof generation and isolated loops
+describe the historical builds used to make that decision.
+[DotCall](Hinoki/DotCall.lean) proves the two instructions starting at
+`reduce + 0x6e`. Given pointers in RDI and RDX, `mov rsi,rcx` copies the
+common length and `call dot` at `+0x71` transfers control to the linked
+function with return address `reduce + 0x76`.
 [DotGuard](Hinoki/DotGuard.lean) composes this transfer with the spills
-and length comparison. Ten AVX2 instructions reach `dot + 0x1d` and eight
+and length comparison. Nine AVX2 instructions reach `dot + 0x1d` and seven
 PCLMUL-only instructions reach `dot + 0x17` without taking the panic
 branch. Both preserve the return address. The code and stack assumptions
-have witnesses for any length register. Neither slice has been read yet.
+have witnesses for every value of the length register. Neither slice has been read yet.
 
 [MaskDispatch](Hinoki/MaskDispatch.lean) extends the same run from
-`reduce + 0x81`. It proves the following for every unsigned length in RSI.
+`reduce + 0x6e`. It proves the following for every unsigned length in RCX.
 
 | Release | Steps | Destination | Arguments at the destination |
 | --- | ---: | --- | --- |
-| AVX2 | 21 | `add_pairs_128` for 0 or 1, otherwise `add_pairs_256` | Both slice descriptors, the [zeroed 48-byte accumulator](Hinoki/DotSetup.lean) and the [helper return address](Hinoki/DotHelperCall.lean). Requires 88 bytes of stack space below the original RSP. |
-| PCLMUL-only | 10 | `dot + 0x1d` for 0 or 1, otherwise `dot + 0x3c` | Both pointers, their common length and the return address in `reduce`. |
+| AVX2 | 20 | `add_pairs_128` for 0 or 1, otherwise `add_pairs_256` | Both slice descriptors, the [zeroed 48-byte accumulator](Hinoki/DotSetup.lean) and the [helper return address](Hinoki/DotHelperCall.lean). Requires 88 bytes of stack space below the original RSP. |
+| PCLMUL-only | 9 | `dot + 0x1d` for 0 or 1, otherwise `dot + 0x3c` | Both pointers, their common length and the return address in `reduce`. |
 
 The checker resolves all three calls in each `reduce`. Lean checks the
 [207 AVX2 bytes](Hinoki/Dot.lean), [495 PCLMUL-only bytes](Hinoki/Pcl/Dot.lean)
@@ -358,11 +401,14 @@ loop and the odd final element. `dot_congr` proves that elements outside
 the two slices cannot affect the mathematical answer. It makes no claim
 about the addresses accessed by the machine code.
 
-### Remaining kernel obligations
+### Remaining obligations
 
-- Derive the earlier caller premises in `reduce`, including the provenance of
-  the weight and slice pointers, the selected branch and initialization
-  of the output. Prove the selected dot product, including any tail.
-- Justify the external call and trace assumptions for the release. Check the
-  actual packaged executable after distribution processing. Before submitting
-  the PR, add CI jobs on machines supporting each selected backend.
+- To extend coverage to the enclosing `reduce`, prove entry to the prover
+  branch, the slice splits and pointer provenance, the mask dot product
+  through its tail and return, and the later protocol steps.
+- For deployment, justify the loader, libc and machine assumptions and
+  check the packaged files. The [CI workflow](../.github/workflows/hinoki-fv.yml)
+  runs the proof and both artifact checks on every PR, including forks,
+  merge groups, pushes to `main` and manual runs. Each of two jobs requires
+  the appropriate host features and executes one checked file and its Rust
+  tests. Hosted job results remain unconfirmed.

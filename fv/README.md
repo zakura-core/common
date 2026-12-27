@@ -23,8 +23,9 @@ The decision records explain how the model handles
 [the call to memcpy](decisions/0001-hinoki-indirect-call.md),
 [bit scans on different CPUs](decisions/0002-hinoki-bit-scan.md),
 [the immutable table](decisions/0003-hinoki-basis.md),
-[the two release builds](decisions/0004-hinoki-release-builds.md) and
-[keeping the dot product callable](decisions/0005-hinoki-dot.md).
+[the two release builds](decisions/0004-hinoki-release-builds.md),
+[keeping the dot product callable](decisions/0005-hinoki-dot.md) and
+[where the prover row begins](decisions/0006-hinoki-prover-row.md).
 For the list of theorems and their limits, see [PROGRESS.md](PROGRESS.md).
 For build configurations and the versions of each operation a program can
 select, see [Inventory.md](Inventory.md).
@@ -54,6 +55,14 @@ The choice is made when compiling the field code. Pick the executable
 that your CPU and OS support. Checking bytes needs neither feature set.
 Running the executable is a separate smoke test. For example, on a
 machine with PCLMULQDQ, run `../target/fv-release/hinoki-self-check-pclmul`.
+
+The [CI workflow](../.github/workflows/hinoki-fv.yml) runs this check
+on two separate runners. Each checks **both** binaries, probes the CPU
+and OS, then runs its assigned executable and matching Rust library tests.
+Missing CPU support fails the job. The workflow fixes the container image
+and the Rust toolchain and dependency paths. Even changing the length of
+a path embedded in a panic message can move a table relative to the code
+that reads it. Use the workflow's environment when investigating a mismatch.
 
 To inspect an existing build, supply the executable with its symbols intact.
 This skips the Rust build. Symbols give the names and addresses used to
@@ -101,9 +110,9 @@ lake build
                 |                                           |
       cargo build --release × 2                        lake build
                 |                                           |
-      two linked Linux executables               two proofs and agreement
+      two linked Linux executables               two builds, one row specification
                 |                                           |
-      readelf + check_elf.py                   leaf and kernel byte lists
+      readelf + check_elf.py                   code and table byte lists
                 |                                           |
             bytes found   -------- Lean checks = --------   bytes proved
 ```
@@ -130,15 +139,19 @@ lake build
    list of numbers. Lean proves that the list equals the one used by the
    theorem. For each release file, Lean also compares the whole enclosing
    function (372 or 388 bytes) and checks the offsets of the copy target slot
-   and the basis table. It also compares all 2,064 table bytes and the 21
-   bytes in the caller that set up the arguments and make the call.
-   For the earlier code in `reduce` and the body of `dot`, **decoding only**
-   means Lean checks instruction boundaries and model support. The checker
-   resolves three calls to `dot` and compares both AVX2 helper targets and
-   bodies with Lean. The [first call proof](Hinoki/MaskDispatch.lean) follows
-   the arguments through length checks to the selected implementation.
-   Decoding alone cannot tell you which branches run or what the buffers contain.
-   The statements printed by `#check` tell you which theorems to read.
+   and the basis table. Lean checks all 2,064 table bytes, the prefix
+   of `reduce` that contains the row loop, and the next 20 bytes that call
+   the kernel. The checker verifies that both the loop and the kernel
+   address the same table.
+
+   The script also checks three calls to `dot` and the two AVX2 helper
+   targets and bodies. **Decoding** checks the instruction boundaries
+   and model support. An **execution proof** follows the branches taken
+   from a specified entry state. For example, [mask dispatch](Hinoki/MaskDispatch.lean)
+   follows the first call to the selected implementation. The
+   [row proof](Hinoki/BuildRow.lean) starts at that call's return address
+   with the returned value as an input. There is a gap between these two
+   runs. A matching byte list alone says nothing about the value returned.
 5. The script tests the checker itself. It flips a bit in a temporary copy
    of the code and requires that copy to fail for a covered-byte mismatch.
    For each release it tries changing the product, caller, data and
@@ -149,7 +162,7 @@ lake build
 ### Reading the output
 
 For example, suppose the checker finds 34 bytes at virtual address
-`0x11adc3` and file offset `0x119dc3`. The first number locates the update
+`0x2b39f3` and file offset `0x2b29f3`. The first number locates the update
 in the linked image. The second tells you where the bytes came from on disk.
 The whole-file SHA-256 identifies the build. The label `unrecorded ELF`
 means the digest differs from the reference. The check can still pass if
@@ -441,7 +454,7 @@ right-hand side in the **entry** state, before any memory changes.
 | --- | --- |
 | `values` | RDI, register 7. The same buffer holds the returned result. |
 | `lane_weights` | RSI, register 6. The copy on the stack changes during the loop. |
-| `dual` | The address of `BASIS`, at function start minus `0xd7440`. |
+| `dual` | The address of `BASIS`, at function start minus `0x26eca0`. |
 | `slices` | RDX, register 2. |
 
 Why does a four-argument Rust function have only three input pointers in
@@ -496,41 +509,81 @@ alone cannot make the proof pass. When changing the field parameters,
 run `python3 scripts/generate_basis.py` from `fv/` to regenerate both files.
 Review the new field definition, proofs and linked layout together.
 
-### Where the arguments come from
+### Follow the row from the Rust inputs to the kernel
 
-A Rust call hides the work of passing arguments. Try reading the last
-four instructions in [the caller](Hinoki/Caller.lean) backwards from the
-call. The numbers in brackets are byte offsets into the caller's stack.
+Find `build_prover_row` in [trace_packing.rs](../crates/hinoki/src/pcs/ring_switch/trace_packing.rs).
+It is inlined, so there is no function symbol to search for. In both builds
+the first instruction of the operation sits at `reduce + 0x76`, just after
+the mask call. Think of that point as a breakpoint in a debugger.
+
+| Rust value at the breakpoint | Where to look in these builds |
+| --- | --- |
+| `seeds` | R15 points to 128 field elements. |
+| `mask_eval` | RDX holds the high 64 bits and RAX the low 64. |
+| `claim.target` | Read 16 bytes starting at `RBP + 0x20`. |
+| `claim.lane_weights` | Read an 8-byte pointer at `RBP + 0x30`, then follow it to 128 field elements. |
+| `slices` | R14 points to 128 field elements. |
+
+These offsets describe the layout emitted for this Rust `Claim`. Check
+them again after recompiling. [The input contract](Hinoki/RowEntry.lean)
+also requires alignment, room for the arrays and stack, and separation
+of the inputs from the memory that the code writes.
+
+Read [`proverRow`](Spec/ProverRow.lean) as two operations on one buffer.
 
 ```text
-lea rdi, [rsp + 0x120]     address of the local output array
-mov rsi, [rsp + 0x50]      pointer to the weights, loaded from memory
-mov rdx, rbx               pass the slice pointer already held in RBX
+ seeds, evaluated mask, target bits, dual table
+                     │
+              initialize 128 slots
+                     │
+              row on the stack ◄── weights, slices, dual table
+                     │
+              accumulate_shifted
+                     │
+              updated row on the stack
+```
+
+For slot `i`, [initialization](Spec/TraceInitial.lean) XORs together the
+seed squared, the seed, the dual element times the mask, and X¹²¹ if
+target bit `i` is set. Try a seed of one, a zero mask and a set target
+bit. The first two terms cancel and the product vanishes, leaving X¹²¹.
+With all lane weights zero, the kernel leaves that value in place.
+
+The proof tracks which slots have already been written. After `n`
+iterations, the first `n` slots contain the specified initial values.
+The remaining slots can still contain anything. Once `n = 128`,
+[`BuildRow.ready`](Hinoki/BuildRow.lean) establishes the preconditions
+of the [four instructions](Hinoki/Caller.lean) that call the kernel.
+Here is the AVX2 version.
+
+```text
+mov rsi, [rbp + 0x30]      load the pointer to the weights
+lea rdi, [rsp + 0x120]     compute the address of the newly filled row
+mov rdx, r14               copy the slice pointer
 call accumulate_shifted    push the next instruction's address and jump
 ```
 
-The difference between `lea` and `mov` matters here. Only the second
-instruction reads memory. The third copies a pointer between registers.
-[`ReduceCall.enter`](Hinoki/ReduceCall.lean) checks that these facts and
-the caller's layout give the kernel all of its preconditions.
-`ReduceCall.correct` then takes the proof back to the next instruction
-in the caller. To review the boundary, check which inputs are still
-premises in `ReduceCall.Valid` and what survives in `ReduceCall.Result`.
+Only the first instruction reads a pointer from memory. The second
+computes an address and the third copies a register. [`ReduceCall.correct`](Hinoki/ReduceCall.lean)
+carries the proof through the call and back. [`BuildRow.Result`](Hinoki/BuildRow.lean)
+relates the final row to the inputs at the breakpoint, so a load of a
+stale slot would have to give the right answer for every possible
+previous value of that slot.
 
 ### What a call proof buys us
 
-Earlier in the same Rust function, `dot(sumcheck, claim.sumcheck_weights)`
-computes a mask. Rust passes two slices as two pointer and length pairs.
-Read the [three instructions](Hinoki/DotCall.lean) starting at offset
-`0x81` in either release.
+Where did the mask come from? Earlier in the same Rust function,
+`dot(sumcheck, claim.sumcheck_weights)` computes a field element.
+Rust passes two slices as two pointer and length pairs. Read the
+[two instructions](Hinoki/DotCall.lean) starting at offset `0x6e` in
+either release.
 
 ```text
-mov rdx, rbp     second pointer
-mov rcx, rsi     second length equals the first length
-call dot         save reduce + 0x8c on the stack and jump
+mov rsi, rcx     give the first slice the same length as the second
+call dot         save reduce + 0x76 on the stack and jump
 ```
 
-The proof starts with the first pointer in RDI and its length in RSI.
+The proof starts with pointers in RDI and RDX and a common length in RCX.
 Look at `DotCall.Post.equal`. It explains why the two lengths agree at
 entry to `dot`, where Rust asserts that they match. In [DotGuard.lean](Hinoki/DotGuard.lean),
 `mask_avx2` and `mask_pclmul` take this one step further. They prove the
@@ -542,7 +595,8 @@ from, what the callee reads and which value it returns. Checking the
 target address prevents us from applying a theorem about the wrong code.
 
 Look at [MaskDispatch.lean](Hinoki/MaskDispatch.lean) for the next branch.
-The AVX2 build still needs a way to handle fewer than two elements.
+From `reduce + 0x6e` the AVX2 run takes 20 instructions and the
+PCLMUL-only run takes nine. AVX2 handles short inputs separately.
 For a slice of length one, the proof follows the left branch below.
 For a slice of length three, it follows the right branch.
 
@@ -589,15 +643,27 @@ the **contents** of the arrays before and after the calls.
 | Question | AVX2 | PCLMUL-only |
 | --- | --- | --- |
 | Where is the output? | `rsp + 0x120` | `rsp + 0x110` |
-| Where is the pointer to weights? | `[rsp + 0x50]` | `[rsp + 0x50]` |
-| Where is the table relative to the kernel? | `-0xd7440` | `-0xc5270` |
-| Which register supplies the slice pointer to RDX? | RBX | R14 |
-| How many instructions reach libc from the setup? | 15 | 15 |
+| Where is the pointer to weights? | `[rbp + 0x30]` | `[rbp + 0x30]` |
+| Where is the table relative to the kernel? | `-0x26eca0` | `-0x106dd0` |
+| Which register supplies the slice pointer to RDX? | R14 | R14 |
+| How many instructions initialize the row? | 14 + 128 × 51 | 14 + 128 × 56 |
+| How many more reach libc? | 15 | 15 |
+| Where does the kernel return in `reduce`? | `+0x1b6` | `+0x1c9` |
 | Which registers hold the low and high product halves? | R10, R9 | R9, R10 |
 
 ```sh
 lake env lean --stdin <<'LEAN'
 import Audit
+#check Hinoki.Family.correct
+#print Hinoki.Family.Compatible
+#print Hinoki.Family.Valid
+#print Hinoki.Family.Result
+#check Hinoki.Family.possible
+#check Hinoki.Family.agree
+#print Hinoki.BuildRow.Valid
+#print Hinoki.BuildRow.Result
+#check Hinoki.BuildRow.correct
+#check Hinoki.Pcl.BuildRow.correct
 #print Hinoki.Backends.SameInputs
 #check Hinoki.ReduceCall.correct
 #check Hinoki.Pcl.ReduceCall.correct
@@ -605,7 +671,17 @@ import Audit
 LEAN
 ```
 
-[`SameInputs`](Hinoki/Backends.lean) asks for identical initial values,
+Start with [`Hinoki.Family.correct`](Hinoki/Family.lean). Select a build
+and read the required environment alongside its `BuildRow.Valid`. Both
+builds must produce the same mathematical `proverRow` for the same inputs.
+`Family.possible` provides a concrete layout for the same nonzero input
+in each build. `Family.agree` compares the resulting rows even when the
+two stacks and output addresses differ. The proof stops at the instruction
+after the call to `accumulate_shifted`.
+It assumes the mask value and entry state. It does not cover all of
+`reduce` or the surrounding protocol.
+
+To isolate the kernel, [`SameInputs`](Hinoki/Backends.lean) asks for identical initial values,
 weights and slices. The two proofs already fix the same basis. Each
 call must satisfy its own preconditions, including a valid stack and
 separate buffers. For any two returns allowed by the shared
@@ -679,16 +755,19 @@ that two values agree modulo `p` would leave this obligation unanswered.
 Start with the outermost theorem that covers the operation you care about.
 Lean checks that the contracts of the lemmas it uses fit together. You can
 therefore concentrate on what that theorem promises and how it applies to
-the program.
+the program. For the prover row, begin with [`Family.correct`](Hinoki/Family.lean)
+and follow the selected build into [`BuildRow.correct`](Hinoki/BuildRow.lean).
 
-1. **Math.** Do [the field encoding](Spec/F128.lean), [product](Spec/Product.lean)
-   and [loop spec](Spec/TracePacking.lean) capture the intended operation?
+1. **Math.** Do [the field encoding](Spec/F128.lean), [product](Spec/Product.lean),
+   [row initialization](Spec/TraceInitial.lean) and [loop spec](Spec/TracePacking.lean)
+   capture the intended operation?
    Check the bit order, reduction polynomial and which mask selects each output.
 2. **Inputs.** Can real callers satisfy every precondition? An impossible
    premise makes any conclusion vacuously true. Identify which facts still
    depend on a caller, the loader or the operating system.
-3. **Outputs.** For the kernel, read `Result`, `Entry.beforeEvents` and
-   `afterEvents`. For a leaf, read `Post`, `trace` and `preserved`. Follow
+3. **Outputs.** For the row, read `BuildRow.Result` and `BuildRow.before`.
+   For the kernel, read `Result`, `Entry.beforeEvents` and `afterEvents`.
+   For a leaf, read `Post`, `trace` and `preserved`. Follow
    their definitions. Do they guarantee the memory accesses, value ranges
    and exit state the next operation needs?
 4. **Binding.** Did [the parser](scripts/check_elf.py) select the right
