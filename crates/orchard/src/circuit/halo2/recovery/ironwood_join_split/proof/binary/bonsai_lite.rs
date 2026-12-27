@@ -205,7 +205,7 @@ fn context_header(context: &[u8]) -> [u8; 2] {
 #[test]
 #[should_panic(expected = "a Bonsai context is at most 255 bytes")]
 fn a_context_too_long_for_its_length_byte_is_refused() {
-    use bonsai_reference::lite::MAX_CONTEXT_BYTES;
+    use zpq_blake2_144::MAX_CONTEXT_BYTES;
 
     assert_eq!(context_header(&[0; MAX_CONTEXT_BYTES]), [0, u8::MAX]);
     context_header(&[0; MAX_CONTEXT_BYTES + 1]);
@@ -598,7 +598,7 @@ fn path_pair_preserves_both_children_in_either_direction() {
 /// Compare the failure wire with the native verifier on the same fixed-width inputs.
 #[test]
 fn signature_binds_the_transaction_key_and_signature() {
-    use bonsai_reference::lite::{self, KeyMode, SigningKey, params};
+    use zpq_blake2_144::{self as lite, KeyMode, SigningKey, params};
 
     assert_eq!(TREES, params::FORS_TREES);
     assert_eq!(GRIND_BITS, params::GRIND_BITS);
@@ -698,7 +698,7 @@ fn signature_binds_the_transaction_key_and_signature() {
 #[test]
 fn signature_binds_the_payment_context() {
     use crate::hardware_wallet::CONTEXT as PAYMENT;
-    use bonsai_reference::lite::{KeyMode, SigningKey};
+    use zpq_blake2_144::{KeyMode, SigningKey};
 
     let mut g = Builder::new()
         .with_constant_folding()

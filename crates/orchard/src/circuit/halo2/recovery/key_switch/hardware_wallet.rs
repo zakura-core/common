@@ -343,9 +343,9 @@ pub struct BonsaiProfile {
     pub context: &'static [u8],
 }
 
-/// The v2 profile of `zpq-blake2-160` (W375).
+/// Bonsai Lite with 17 FORS trees and an 8,954-byte signature.
 pub const BONSAI_V2: BonsaiProfile = BonsaiProfile {
-    name: "zpq-blake2-160 v2 (W375)",
+    name: "zpq-blake2-144 (Bonsai Lite)",
     public_key_bytes: PUBLIC_KEY_BYTES,
     signature_bytes: SIGNATURE_BYTES,
     context: CONTEXT,

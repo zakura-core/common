@@ -58,8 +58,8 @@ zip32 = { version = "0.2.0", default-features = false, optional = true }
 sensei = { workspace = true, optional = true, features = ["aarch64-asm"] }
 
 [dev-dependencies]
-# The native Bonsai Lite reference. Lite is experimental upstream, so pin the exact release.
-bonsai-reference = { package = "zpq-blake2-160", git = "https://github.com/valargroup/bonsai", rev = "1d1499bee0221b1eb35a98a9cc381990c6738ab2", default-features = false, features = ["lite", "sign"] }
+# Pin the proposed standalone Bonsai Lite API until the crate is released.
+zpq-blake2-144 = { git = "https://github.com/valargroup/bonsai", rev = "abc172ce45bfc46bb093c20c40776c0bf87e9138", default-features = false, features = ["sign"] }
 chacha20poly1305.workspace = true
 criterion = "0.5"
 hex = "0.4"
