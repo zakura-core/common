@@ -52,8 +52,11 @@ struct Ahead {
     /// Told when a block is built or given up.
     changed: Condvar,
     /// The blocks that builders built themselves, if they are recorded.
-    built: Option<Mutex<Vec<(BlockBody, Vec<u8>)>>>,
+    built: Option<Mutex<Built>>,
 }
+
+/// The function and the form of each block that was built.
+type Built = Vec<(BlockBody, Vec<u8>)>;
 
 #[derive(Debug)]
 enum Prebuilt {
@@ -128,7 +131,7 @@ impl PrebuiltBlocks {
     /// The function and the form of each block that a builder given these
     /// built without word additions, in the order they were built. A form
     /// is what [`Self::announce`] takes. It is the same on every platform.
-    pub fn built(&self) -> Vec<(BlockBody, Vec<u8>)> {
+    pub fn built(&self) -> Built {
         (self.0.built.as_ref()).map_or_else(Vec::new, |built| locked(built).clone())
     }
 
