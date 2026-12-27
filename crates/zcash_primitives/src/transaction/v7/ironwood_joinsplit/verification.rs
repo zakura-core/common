@@ -1,5 +1,4 @@
 //! Verify every proof against the same transaction effects.
-#[cfg(feature = "closed-pool-verification")]
 use super::closed::{self, Verifier};
 use super::{JoinSplit, RecoveryBundles, Transaction};
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
@@ -13,7 +12,6 @@ use orchard::{
 };
 use zcash_protocol::TxId;
 
-#[cfg(feature = "closed-pool-verification")]
 impl RecoveryBundles<'_> {
     pub(super) fn verify_withdrawal(
         &self,
@@ -42,7 +40,6 @@ pub enum RecoveryVerifier<'a> {
     /// A five-pair standalone JoinSplit.
     Five(&'a SpendingKeyJoinSplitKey<5>),
     /// A withdrawal from one closed pool into Ironwood.
-    #[cfg(feature = "closed-pool-verification")]
     Withdrawal(Verifier<'a>, &'a SpendingKeyJoinSplitKey<2>),
 }
 
@@ -61,7 +58,6 @@ impl RecoveryBundles<'_> {
         match (self.withdrawal(), keys) {
             (None, RecoveryVerifier::Two(k)) => self.joinsplit().verify(id, k),
             (None, RecoveryVerifier::Five(k)) => self.joinsplit().verify(id, k),
-            #[cfg(feature = "closed-pool-verification")]
             (Some(_), RecoveryVerifier::Withdrawal(source, iw)) => {
                 self.verify_withdrawal(id, source, iw)
             }
@@ -118,7 +114,7 @@ impl JoinSplit<'_> {
 
 /// Exercise the typed reader with the exact bytes produced by the wallet.
 /// Reuse the keys and proofs built by the existing prover round trips.
-#[cfg(all(test, feature = "ironwood-joinsplit-transaction"))]
+#[cfg(all(test, feature = "recovery-transaction"))]
 pub(super) fn check_typed_proof<'a>(bytes: &[u8], keys: impl Fn() -> RecoveryVerifier<'a>) {
     use super::Envelope;
     use crate::transaction::Transaction;

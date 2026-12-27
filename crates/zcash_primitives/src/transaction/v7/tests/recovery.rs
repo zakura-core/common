@@ -158,7 +158,7 @@ struct Fixture {
     fee: i64,
     id: &'static str,
     auth: &'static str,
-    #[cfg(feature = "ironwood-joinsplit-verification")]
+    #[cfg(feature = "recovery-verification")]
     signature: &'static str,
 }
 
@@ -170,7 +170,7 @@ const SIGNED: &[Fixture] = &[
         fee: 64_000,
         id: "d829845546c9056b85ca0cf98bee771ed38190609ead6700061e6d87076cbbcc",
         auth: "43dc167cbaa3a7d6cc8609be59d5906476e4cf0e3b73b61c55bf15cb99a1499a",
-        #[cfg(feature = "ironwood-joinsplit-verification")]
+        #[cfg(feature = "recovery-verification")]
         signature: "cac9ea2b5ba89410a2b8d4c39025498bc78c2ff1864c1c6347ce19592f8c4a99",
     },
     Fixture {
@@ -180,7 +180,7 @@ const SIGNED: &[Fixture] = &[
         fee: 80_000,
         id: "649d9f06b544ce72c4628b7ca570f3b11d8be740ccd2fe4f1a92914dd611cf3e",
         auth: "03d042fc2db2c698906f1a496083975f957171c83c973483f96da5a5062a8a9f",
-        #[cfg(feature = "ironwood-joinsplit-verification")]
+        #[cfg(feature = "recovery-verification")]
         signature: "27ad49b0547627afaf2fe4345069be5e9678de817fb415da8e0417d9c577fb2a",
     },
     Fixture {
@@ -190,7 +190,7 @@ const SIGNED: &[Fixture] = &[
         fee: 128_000,
         id: "68985f0103b30c52b1b669df430a34f05eb35d58639e6447da4943370524831d",
         auth: "c74490c011d23134e152bbd3896a9898183aed6e6c6974fc4b1842a27fe9c9d1",
-        #[cfg(feature = "ironwood-joinsplit-verification")]
+        #[cfg(feature = "recovery-verification")]
         signature: "0f451834a45e5db364ddf95cb13492db9f5e1a5a97e44aa4cc7ad0986a577eae",
     },
     Fixture {
@@ -200,7 +200,7 @@ const SIGNED: &[Fixture] = &[
         fee: 128_000,
         id: "e30ee61fc2afe1704bd61b29ebaf20d36d81123158ccdc92ef3a1a2ca3573e0e",
         auth: "fc04929f773123b6c6784333b5c5d9be59c5d88c76fc7d27bd2b37e9edd322a8",
-        #[cfg(feature = "ironwood-joinsplit-verification")]
+        #[cfg(feature = "recovery-verification")]
         signature: "30038eb5b8d3091d9ee9c62ce21673e835064e36883fe72758c4cc93200b4e83",
     },
 ];
@@ -239,8 +239,10 @@ fn signed_wire_vectors() {
         }
         assert_eq!(output.value_balance(), f.fee - withdrawn);
         assert_eq!(output.effects(), e.effect_bundles().last().unwrap().data);
+        assert_eq!(output.proof(), e.auth_bundles().last().unwrap().data);
         assert_eq!(output.anchor(), output.effects()[1..33]);
         if let Some(withdrawal) = bundles.withdrawal() {
+            assert_eq!(withdrawal.proof(), e.auth_bundles()[0].data);
             let effect = &e.effect_bundles()[0].data;
             let statement = withdrawal.statement();
             assert_eq!(withdrawal.effects(), effect);
@@ -253,7 +255,7 @@ fn signed_wire_vectors() {
         assert_eq!(e.auth_digest(|_| None).unwrap().as_bytes(), auth);
         assert_eq!(hex::encode(id.as_ref()), f.id);
         assert_eq!(hex::encode(auth), f.auth);
-        #[cfg(feature = "ironwood-joinsplit-verification")]
+        #[cfg(feature = "recovery-verification")]
         assert_eq!(
             hex::encode(crate::transaction::sighash_v7::ironwood_joinsplit_digest(
                 id
@@ -386,7 +388,7 @@ fn joinsplit_payloads_are_mandatory_inline_effects() {
     }
 }
 
-#[cfg(feature = "closed-pool-verification")]
+#[cfg(feature = "recovery-verification")]
 #[test]
 fn signed_recovery_proofs_verify_with_variant_one() {
     use super::super::ironwood_joinsplit::RecoveryVerifier;
