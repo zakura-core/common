@@ -168,13 +168,12 @@ impl Hashes {
         kind: u8,
     ) -> Bits {
         for (level, other) in path.as_chunks::<NODE>().0.iter().enumerate() {
+            // Every level of every path orders its two children with the
+            // same gates, so they are a block that is built once and copied.
             let mut pair = vec![Wire::constant(false); 2 * NODE];
-            for i in 0..NODE {
-                let delta = g.xor(&node[i], &other[i]).unwrap();
-                let [left, right] = ordered_pair(g, &index[level], &node[i], delta);
-                pair[i] = left;
-                pair[i + NODE] = right;
-            }
+            let direction = core::slice::from_ref(&index[level]);
+            g.repeated_block(&[], &[&node, other, direction], &mut pair, order_children)
+                .unwrap();
             let address = pos.address(kind, level + 1, &shift(index, level + 1));
             node = self.node(g, address, &pair);
         }
@@ -401,10 +400,72 @@ fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bit
     switches
 }
 
+/// Undo the switches of [`compact`] on `rows`, which are a node each.
+///
+/// The switches are the same in every layer, each with its own flag, so
+/// the gates are a block that is built once and copied.
 fn restore(g: &mut Builder, rows: &mut [Bits], switches: Vec<Switch>) {
-    for (i, d, flag) in switches.into_iter().rev() {
-        conditional_swap(g, rows, i, d, &flag);
+    let nodes = rows.concat();
+    assert_eq!(nodes.len(), CHAINS * NODE);
+    let flags: Bits = switches.into_iter().map(|(_, _, flag)| flag).collect();
+    let mut restored = vec![Wire::constant(false); nodes.len()];
+    g.repeated_block(&[], &[&nodes, &flags], &mut restored, undo_switches)
+        .unwrap();
+    for (row, node) in rows.iter_mut().zip(restored.as_chunks::<NODE>().0) {
+        *row = node.to_vec();
     }
+}
+
+/// Where [`compact`] makes its switches, in its order: the first row of
+/// each and how far the second is from it.
+fn switch_places() -> impl Iterator<Item = (usize, usize)> {
+    runs(CHAINS, hashes()).flat_map(|run| run.switches().map(move |low| (low, run.stride)))
+}
+
+/// The gates of [`restore`]: the nodes and then the flag of each switch.
+fn undo_switches(
+    g: &mut Builder,
+    _: &[usize],
+    inputs: &[&[Wire]],
+    outputs: &mut [Wire],
+) -> Result<(), &'static str> {
+    let &[nodes, flags] = inputs else {
+        return Err("restoring takes the nodes and the flags of the switches");
+    };
+    let mut rows: Vec<Bits> = (nodes.as_chunks::<NODE>().0.iter())
+        .map(|node| node.to_vec())
+        .collect();
+    let places: Vec<_> = switch_places().collect();
+    if places.len() != flags.len() {
+        return Err("a flag for each switch");
+    }
+    for (&(i, d), flag) in places.iter().zip(flags).rev() {
+        conditional_swap(g, &mut rows, i, d, flag);
+    }
+    for (output, bit) in outputs.iter_mut().zip(rows.into_iter().flatten()) {
+        *output = bit;
+    }
+    Ok(())
+}
+
+/// The gates that order two children by a direction bit: the node, its
+/// sibling and the bit, giving the left child and then the right.
+fn order_children(
+    g: &mut Builder,
+    _: &[usize],
+    inputs: &[&[Wire]],
+    outputs: &mut [Wire],
+) -> Result<(), &'static str> {
+    let &[node, other, [direction]] = inputs else {
+        return Err("ordering takes a node, its sibling and a direction");
+    };
+    for i in 0..NODE {
+        let delta = g.xor(&node[i], &other[i])?;
+        let [left, right] = ordered_pair(g, direction, &node[i], delta);
+        outputs[i] = left;
+        outputs[i + NODE] = right;
+    }
+    Ok(())
 }
 
 /// The gates route the chain numbers as [`witness::pack`] routes the chain values,
@@ -413,8 +474,8 @@ fn restore(g: &mut Builder, rows: &mut [Bits], switches: Vec<Switch>) {
 fn the_gates_route_the_chains_as_the_witness_does_and_restore_them() {
     use proptest::{sample::subsequence, test_runner::TestRunner};
 
-    /// Bits of a stand-in for a chain value, which is its position.
-    const VALUE: usize = 8;
+    /// A stand-in for a chain value has its position in every byte.
+    const VALUE: usize = NODE;
     let mut g = Builder::new().with_constant_folding();
     let digits: Bits = (0..NODE).map(|_| g.input().unwrap()).collect();
     let mut rows: Vec<Bits> = (0..CHAINS)
@@ -450,7 +511,7 @@ fn the_gates_route_the_chains_as_the_witness_does_and_restore_them() {
         let order = witness::order(active);
         let mut input: Vec<bool> = (0..NODE).map(|wire| !active[wire ^ 7]).collect();
         for &chain in &order {
-            input.extend((0..VALUE).map(|bit| chain >> bit & 1 == 1));
+            input.extend((0..VALUE).map(|bit| chain >> (bit % 8) & 1 == 1));
         }
         let witness = circuit.evaluate(&input).unwrap();
         let marks = active.iter().filter(|&&mark| mark).count();
@@ -464,7 +525,9 @@ fn the_gates_route_the_chains_as_the_witness_does_and_restore_them() {
         }
         for position in 0..CHAINS {
             assert_eq!(number(&witness, &tags[position]), order[position]);
-            assert_eq!(number(&witness, &rows[position]), position);
+            for byte in rows[position].as_chunks::<8>().0 {
+                assert_eq!(number(&witness, byte), position);
+            }
         }
     };
     // Marks at either end, and one count on each side of the right one.
@@ -489,8 +552,8 @@ fn the_gates_route_the_chains_as_the_witness_does_and_restore_them() {
 fn switches_with_any_flags_permute_the_rows_and_restore_undoes_them() {
     use proptest::{collection::vec, prelude::any, test_runner::TestRunner};
 
-    /// Bits of the value of a row, which come after its literal number.
-    const VALUE: usize = 8;
+    /// Bytes of the value of a row, which come after its literal number.
+    const VALUE: usize = BYTES - 1;
     let network: Vec<(usize, usize)> = runs(CHAINS, hashes())
         .flat_map(|run| run.switches().map(move |low| (low, run.stride)))
         .collect();
@@ -502,7 +565,7 @@ fn switches_with_any_flags_permute_the_rows_and_restore_undoes_them() {
     let mut rows: Vec<Bits> = (0..CHAINS)
         .map(|i| {
             let mut row = number::<8>(i as u64).to_vec();
-            row.extend((0..VALUE).map(|_| g.input().unwrap()));
+            row.extend((0..8 * VALUE).map(|_| g.input().unwrap()));
             row
         })
         .collect();
@@ -528,19 +591,20 @@ fn switches_with_any_flags_permute_the_rows_and_restore_undoes_them() {
     let restored = slots(&mut g, &rows);
     let circuit = g.build().unwrap();
 
-    let read = |witness: &[bool], slots: &[usize]| -> usize {
-        slots
-            .iter()
-            .enumerate()
-            .map(|(bit, &slot)| usize::from(witness[slot]) << bit)
-            .sum()
+    let read = |witness: &[bool], slots: &[usize]| -> Vec<bool> {
+        slots.iter().map(|&slot| witness[slot]).collect()
     };
     let check = |flags: &[bool], values: &[u8]| {
+        // A row is its number and then its value, which is one byte repeated.
+        let row = |i: usize| -> Vec<bool> {
+            let bytes = core::iter::once(i as u8).chain([values[i]; VALUE]);
+            bytes.flat_map(super::byte_bits).collect()
+        };
         let mut input = flags.to_vec();
-        input.extend(values.iter().copied().flat_map(super::byte_bits));
+        for i in 0..CHAINS {
+            input.extend(&row(i)[8..]);
+        }
         let witness = circuit.evaluate(&input).unwrap();
-        // A row is its number below its value.
-        let row = |i: usize| i | usize::from(values[i]) << 8;
         let mut order: Vec<usize> = (0..CHAINS).collect();
         for (&(low, stride), &flag) in network.iter().zip(flags) {
             if flag {

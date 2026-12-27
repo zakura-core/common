@@ -3,7 +3,7 @@ use super::super::{
     ironwood_joinsplit::{Effects, Error, IRONWOOD_JOINSPLIT, Pair, Transaction},
 };
 use alloc::{vec, vec::Vec};
-use zcash_protocol::value::Zatoshis;
+use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 
 fn pair(i: u8) -> Pair {
     Pair {
@@ -18,13 +18,20 @@ fn pair(i: u8) -> Pair {
 fn effects(pairs: &[Pair]) -> Result<Effects, Error> {
     Effects::new(
         Header {
-            consensus_branch_id: 0x11223344,
+            consensus_branch_id: u32::from(BranchId::Nu9),
             expiry_height: 123,
         },
         Zatoshis::const_from_u64(800),
         [7; 32],
         pairs,
     )
+}
+
+// The independent wire vectors use a synthetic branch. Only typed tests need NU9.
+fn on_nu9(bytes: &[u8]) -> Envelope {
+    let (mut header, deltas, effects, auth) = Envelope::read(bytes).unwrap().into_parts();
+    header.consensus_branch_id = u32::from(BranchId::Nu9);
+    Envelope::new(header, deltas, effects, auth).unwrap()
 }
 
 // Encoded separately with little-endian struct.pack and Python hashlib.blake2b.
@@ -45,21 +52,36 @@ fn independent_wire_vectors() {
         ),
     ] {
         let pairs: Vec<_> = (0..n).map(|i| pair(i * 10)).collect();
-        let unsigned = effects(&pairs).unwrap();
-        assert_eq!(hex::encode(unsigned.txid().as_ref()), id);
-        let signed = unsigned.clone().with_proof(vec![1, 2, 3]).unwrap();
+        let raw = Envelope::read(bytes).unwrap();
         let mut encoded = vec![];
-        signed.envelope().write(&mut encoded).unwrap();
+        raw.write(&mut encoded).unwrap();
         assert_eq!(encoded, bytes);
-        let tx = Transaction::parse(Envelope::read(bytes).unwrap()).unwrap();
+        assert_eq!(hex::encode(raw.txid(|_| None).unwrap().as_ref()), id);
+        assert_eq!(
+            hex::encode(raw.auth_digest(|_| None).unwrap().as_bytes()),
+            "f45d93f768d88c099730ed36ce081e073ecef99b403306282aa9c861c03001e9"
+        );
+        assert!(matches!(
+            Effects::new(
+                *raw.header(),
+                Zatoshis::const_from_u64(800),
+                [7; 32],
+                &pairs
+            ),
+            Err(Error::Branch)
+        ));
+        assert!(matches!(Transaction::parse(raw), Err(Error::Branch)));
+
+        let unsigned = effects(&pairs).unwrap();
+        let signed = unsigned.clone().with_proof(vec![1, 2, 3]).unwrap();
+        let expected = on_nu9(bytes);
+        assert_eq!(signed.envelope(), &expected);
+        let tx = Transaction::parse(expected).unwrap();
         assert_eq!(tx.anchor(), [7; 32]);
         assert!(tx.pairs().eq(pairs));
         assert_eq!(tx.proof(), [1, 2, 3]);
         assert_eq!(tx.txid(), unsigned.txid());
-        assert_eq!(
-            hex::encode(tx.auth_digest()),
-            "f45d93f768d88c099730ed36ce081e073ecef99b403306282aa9c861c03001e9"
-        );
+        assert_eq!(tx.auth_digest(), signed.auth_digest());
         let other = unsigned.with_proof(vec![4]).unwrap();
         assert_eq!(tx.txid(), other.txid());
         assert_ne!(tx.auth_digest(), other.auth_digest());
@@ -82,8 +104,8 @@ fn independent_ironwood_joinsplit_signature_digests() {
             "ab69c21f3b2aac48de04fffe414781f8410195d659bde2794f2ac1677c78e84b",
         ),
     ] {
-        let tx = Transaction::parse(Envelope::read(bytes).unwrap()).unwrap();
-        let digest = crate::transaction::sighash_v7::ironwood_joinsplit_digest(tx.txid());
+        let id = Envelope::read(bytes).unwrap().txid(|_| None).unwrap();
+        let digest = crate::transaction::sighash_v7::ironwood_joinsplit_digest(id);
         assert_eq!(hex::encode(digest), expected);
     }
 }
@@ -96,7 +118,7 @@ fn malformed_ironwood_joinsplit() {
         Err(Error::DuplicateInput)
     ));
     let bytes = &include_bytes!("ironwood-joinsplit-2x2.bin")[..];
-    let (header, deltas, effects, auth) = Envelope::read(bytes).unwrap().into_parts();
+    let (header, deltas, effects, auth) = on_nu9(bytes).into_parts();
     for n in [0, 1, 3, 4, 5, 255] {
         let mut changed = effects.clone();
         changed[0].data[0] = n;
@@ -138,7 +160,7 @@ fn malformed_ironwood_joinsplit() {
 #[test]
 fn every_output_field_affects_the_id() {
     let bytes = &include_bytes!("ironwood-joinsplit-2x2.bin")[..];
-    let tx = Transaction::parse(Envelope::read(bytes).unwrap()).unwrap();
+    let tx = Transaction::parse(on_nu9(bytes)).unwrap();
     let (header, deltas, effects, auth) = tx.envelope().clone().into_parts();
     for offset in [1, 33, 65, 97, 129, 709, 789, 4744] {
         let mut altered = effects.clone();
@@ -162,9 +184,7 @@ fn index_closed_pool_effects_without_verifying_proofs() {
 
     for pool in [SAPLING, ORCHARD] {
         let (header, _, mut effects, mut auth) =
-            Envelope::read(&include_bytes!("ironwood-joinsplit-2x2.bin")[..])
-                .unwrap()
-                .into_parts();
+            on_nu9(include_bytes!("ironwood-joinsplit-2x2.bin")).into_parts();
         let delta = |bundle, amount| ValuePoolDelta {
             bundle,
             value: NonZeroI64::new(amount).unwrap(),

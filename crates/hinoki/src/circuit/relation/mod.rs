@@ -26,7 +26,7 @@ use crate::{
     circuit::binary_circuit::{FormBuild, Operands},
 };
 
-use super::layout::{self, Atom, Cell, CellAddress, Expr, Layout};
+use super::layout::{self, Atom, Cell, CellAddress, Expr, Gate, Layout};
 #[cfg(test)]
 pub(crate) use split_lookup::SelectionRow;
 
@@ -149,8 +149,80 @@ struct CompiledGate {
     cells: Vec<Cell>,
 }
 
+/// What [`Compiler::gate`] makes of the gates of a [`layout::Shape`]: the
+/// polynomial and the reads of a [`CompiledGate`], with the number that the
+/// shape has for a cell where the gate has the cell.
+///
+/// The polynomial is as [`Compiler::emit`] writes it, but for the order of
+/// the terms of a form, which is the order of the slots of a gate's cells:
+/// a form has one term for a cell and none that is zero, and no product is
+/// zero. See [`Compiler::emit_shaped`].
+#[cfg(feature = "std")]
+struct CompiledShape {
+    poly: Poly,
+    cells: Vec<Cell>,
+    /// The index of each coefficient of the polynomial, once a gate of the
+    /// shape has written it: the constant, then the terms of the linear
+    /// form, then the terms of each form of each product and its
+    /// coefficient. [`NOT_INTERNED`] until then.
+    interned: Vec<core::sync::atomic::AtomicU32>,
+    /// The address of a shape of the layout is in the key of its entry, so
+    /// the shape stays while the entry does.
+    _shape: Option<alloc::sync::Arc<layout::Shape>>,
+}
+
+/// No coefficient has this index: a relation has fewer.
+#[cfg(feature = "std")]
+const NOT_INTERNED: u32 = u32::MAX;
+
+#[cfg(feature = "std")]
+impl CompiledShape {
+    /// The shape of a gate that was compiled with the numbers of its
+    /// cells for the cells. Distinct numbers are distinct cells.
+    fn new(
+        mut poly: Poly,
+        cells: Vec<Cell>,
+        shape: Option<alloc::sync::Arc<layout::Shape>>,
+    ) -> Self {
+        poly.linear.sort_by_key(|&(number, _)| number);
+        poly.linear.dedup_by(|term, kept| {
+            let same = term.0 == kept.0;
+            if same {
+                kept.1 += term.1;
+            }
+            same
+        });
+        poly.linear.retain(|&(_, c)| c != Fp::ZERO);
+        poly.products.retain(|term| term.coefficient != Fp::ZERO);
+        let terms = |product: &FactoredProduct<LinearForm, Fp>| {
+            product.forms().map(Vec::len).sum::<usize>() + 1
+        };
+        let coefficients = 1 + poly.linear.len() + poly.products.iter().map(terms).sum::<usize>();
+        Self {
+            poly,
+            cells,
+            interned: (0..coefficients)
+                .map(|_| core::sync::atomic::AtomicU32::new(NOT_INTERNED))
+                .collect(),
+            _shape: shape,
+        }
+    }
+}
+
+/// The shapes compiled so far, by everything that [`Compiler::gate`] reads
+/// of a gate of a shape. See [`Compiler::shaped_gate`].
+#[cfg(feature = "std")]
+type CompiledShapes = std::sync::RwLock<
+    HashMap<
+        Vec<u8>,
+        Option<alloc::sync::Arc<CompiledShape>>,
+        crate::circuit::binary_circuit::FormBuild,
+    >,
+>;
+
 /// What the compiler does with a gate, worked out ahead of the compiler's
 /// turn at it.
+#[cfg(feature = "std")]
 enum Sized {
     /// A range of four values: the two bits of the cell are not both set.
     TwoBits(Cell),
@@ -158,6 +230,8 @@ enum Sized {
     Bit(Fp, Vec<(Cell, Fp)>),
     /// Any other gate, compiled if that needs no slot.
     Gate(Option<CompiledGate>),
+    /// A gate of a shape that compiles without a slot, and its cells.
+    Shaped(alloc::sync::Arc<CompiledShape>, Box<[Cell]>),
     /// A range that the width of a public cell discharges.
     Packed(Cell),
     /// A range that the width of its cell discharges.
@@ -1009,11 +1083,15 @@ impl FieldSide {
         // the gates before: reading a gate's cells, which gives each its
         // slot, and writing the equation.
         //
-        // With one worker there is nobody to compile a gate ahead, and the
-        // compiler does it when it comes to the gate, as it also does for a
-        // gate that could not be compiled ahead.
+        // With one worker there is nobody to work a gate out ahead, and the
+        // compiler does it when it comes to the gate, without keeping
+        // anything for all the gates at once. It then compiles a gate when
+        // it comes to it too, as it also does for a gate that could not be
+        // compiled ahead. A gate that differs from another only in its
+        // cells is not compiled at all.
         let ahead = crate::multicore::current_num_threads() > 1;
-        let sized = |gate: &Expr| {
+        let shapes = CompiledShapes::default();
+        let sized = |c: &Compiler, gate: &Gate| {
             // A rewritten gate may expose a range that was absent when the
             // slot widths were inferred. Use the packed range checks only when
             // the stored width is already small enough. Keep public checks
@@ -1034,7 +1112,13 @@ impl FieldSide {
                 if let Some((constant, terms)) = gate.boolean_affine() {
                     Sized::Bit(constant, terms)
                 } else {
-                    Sized::Gate(if ahead { c.gate(gate) } else { None })
+                    match c.compiled_shape(gate, &shapes) {
+                        // The cells of a shape of the layout are taken
+                        // from the gate below.
+                        Some((Some(shape), cells)) => Sized::Shaped(shape, cells),
+                        Some((None, _)) => Sized::Gate(None),
+                        None => Sized::Gate(if ahead { c.gate(gate) } else { None }),
+                    }
                 }
             } else if let Some((cell, _)) = range {
                 Sized::Packed(cell)
@@ -1042,24 +1126,40 @@ impl FieldSide {
                 Sized::Nothing
             }
         };
-        // A gate is a tree of boxes that the workers made. Only a gate that
-        // the compiler still has to compile is kept. The others are freed
-        // by the worker that has just read them: taking the trees apart one
-        // gate at a time in the loop below was two fifths of it.
-        let sized = |(_, gate): (usize, Expr)| {
-            let sized = sized(&gate);
-            let kept = matches!(sized, Sized::Gate(None)).then_some(gate);
-            (sized, kept)
+        // A gate with an expression of its own is a tree of boxes that the
+        // workers made. Only a gate that the compiler still has to compile
+        // is kept. The others are freed by the worker that has just read
+        // them: taking the trees apart one gate at a time in the loop below
+        // was two fifths of it.
+        let sized = |c: &Compiler, (_, gate): (usize, Gate)| match (sized(c, &gate), gate) {
+            (Sized::Shaped(shape, _), Gate::Shaped(_, cells)) => {
+                (Sized::Shaped(shape, cells), None)
+            }
+            (sized @ Sized::Shaped(..), Gate::Owned(_)) => (sized, None),
+            (sized, gate) => {
+                let kept = matches!(sized, Sized::Gate(None)).then_some(gate);
+                (sized, kept)
+            }
         };
         let gates = core::mem::take(&mut layout.gates);
         #[cfg(feature = "multicore")]
-        let sized: Vec<_> = {
+        let (worked_out, gates): (Vec<_>, _) = if ahead {
             use crate::multicore::prelude::*;
-            gates.into_par_iter().map(sized).collect()
+            let c = &c;
+            let worked_out = gates.into_par_iter().map(|gate| sized(c, gate));
+            (worked_out.collect(), Vec::new())
+        } else {
+            (Vec::new(), gates)
         };
         #[cfg(not(feature = "multicore"))]
-        let sized: Vec<_> = gates.into_iter().map(sized).collect();
-        for (sized, gate) in sized {
+        let worked_out = Vec::new();
+        let (mut worked_out, mut gates) = (worked_out.into_iter(), gates.into_iter());
+        loop {
+            let (sized, gate) = match (worked_out.next(), gates.next()) {
+                (Some(worked_out), _) => worked_out,
+                (None, Some(gate)) => sized(&c, gate),
+                (None, None) => break,
+            };
             match sized {
                 Sized::TwoBits(cell) => {
                     let value = c.read(Atom::Cell(cell))?;
@@ -1087,13 +1187,14 @@ impl FieldSide {
                     // depends on the slots made before, is compiled here.
                     let poly = match (poly, gate) {
                         (Some(poly), _) => poly,
-                        (None, Some(gate)) => c.expression(gate)?,
+                        (None, Some(gate)) => c.expression(gate.into_expr())?,
                         // A gate was compiled ahead with the cells that have
                         // slots, and a cell does not lose its slot.
                         (None, None) => return Err("a compiled gate read a cell without a slot"),
                     };
                     c.emit(poly)?;
                 }
+                Sized::Shaped(shape, cells) => c.emit_shaped(&shape, &cells)?,
                 Sized::Packed(cell) => c.pack_public(cell),
                 Sized::Nothing => {}
             }
@@ -1744,16 +1845,239 @@ impl Compiler {
     ///
     /// This reads the compiler and changes nothing, so the gates can be
     /// compiled all at once.
-    fn gate(&self, gate: &Expr) -> Option<CompiledGate> {
+    fn gate(&self, gate: &Gate) -> Option<CompiledGate> {
         let mut compiled = CompiledGate::default();
-        self.accumulate_cells(gate, Fp::ONE, &mut compiled.poly, &mut compiled.cells)?;
+        let (gate, numbered) = gate.view();
+        let (poly, cells) = (&mut compiled.poly, &mut compiled.cells);
+        self.accumulate_cells(gate, numbered, Fp::ONE, poly, cells)?;
         Some(compiled)
     }
 
+    /// [`Self::gate`], compiling once the gates that differ only in their
+    /// cells. With the compiled gate come the cells of a gate that has an
+    /// expression of its own, in the order of their first use. `None` for
+    /// a gate that is compiled by itself.
+    ///
+    /// The gates of a shape are one expression over other cells. What
+    /// `gate` makes of it depends, beyond the expression, on which of the
+    /// cells have a slot and on the order of the cells, since a form is
+    /// kept in the order of its cells. Two gates alike in that give the
+    /// same polynomial, each over its own cells. So the first is compiled,
+    /// and every other is given the result, to write with its own cells.
+    ///
+    /// A gate that a pass rewrote has an expression of its own. The pass
+    /// rewrites the gates of a shape alike, so most of these are again one
+    /// expression over other cells, and the expression is read to find
+    /// that out, which takes less than compiling it.
+    #[allow(clippy::type_complexity)]
+    fn compiled_shape(
+        &self,
+        gate: &Gate,
+        shapes: &CompiledShapes,
+    ) -> Option<(Option<alloc::sync::Arc<CompiledShape>>, Box<[Cell]>)> {
+        let mut key = Vec::new();
+        let mut own = Vec::new();
+        let (shape, cells) = match gate.shaped() {
+            Some((shape, cells)) => {
+                key.reserve(8 + 3 * cells.len());
+                key.extend_from_slice(&(alloc::sync::Arc::as_ptr(shape) as usize).to_le_bytes());
+                (Some(shape), cells)
+            }
+            None => {
+                // No shape is at address zero.
+                key.extend_from_slice(&0usize.to_le_bytes());
+                Self::expression_key(gate.view().0, &mut key, &mut own)?;
+                (None, &own[..])
+            }
+        };
+        // Whether each cell has a slot, and where the cell comes among the
+        // cells in their order.
+        let mut order: Vec<u16> = (0..cells.len() as u16).collect();
+        order.sort_unstable_by_key(|&number| cells[number as usize]);
+        for (&cell, place) in cells.iter().zip(order) {
+            key.push(u8::from(self.has_slot(cell)));
+            key.extend_from_slice(&place.to_le_bytes());
+        }
+        let known = shapes
+            .read()
+            .expect("no panic with the lock")
+            .get(&key)
+            .cloned();
+        let compiled = known.unwrap_or_else(|| {
+            let compiled = self.gate(gate).map(
+                |CompiledGate {
+                     mut poly,
+                     cells: read,
+                 }| {
+                    let number = |cell: Cell| {
+                        let number = cells.iter().position(|&other| other == cell);
+                        number.expect("a cell of the gate") as Cell
+                    };
+                    let numbered = |form: &mut LinearForm| {
+                        for (cell, _) in form.iter_mut() {
+                            *cell = number(*cell);
+                        }
+                    };
+                    numbered(&mut poly.linear);
+                    for product in &mut poly.products {
+                        let FactoredProduct {
+                            left, right, extra, ..
+                        } = product;
+                        [left, right].into_iter().chain(extra).for_each(numbered);
+                    }
+                    let read = read.into_iter().map(number).collect();
+                    alloc::sync::Arc::new(CompiledShape::new(poly, read, shape.cloned()))
+                },
+            );
+            let mut shapes = shapes.write().expect("no panic with the lock");
+            shapes.entry(key).or_insert(compiled).clone()
+        });
+        Some((compiled, own.into_boxed_slice()))
+    }
+
+    /// Add to `key` everything of `expression` but which cells it reads:
+    /// its nodes in order, each constant, and for a cell its number among
+    /// the distinct cells in the order of their first use, which are added
+    /// to `cells`. `None` for an expression with more cells than are worth
+    /// numbering this way.
+    fn expression_key(expression: &Expr, key: &mut Vec<u8>, cells: &mut Vec<Cell>) -> Option<()> {
+        const MOST_CELLS: usize = 1 << u8::BITS;
+        // Most constants are one or its negation, and the comparison is
+        // cheaper than the canonical bytes.
+        fn constant_key(constant: &Fp, key: &mut Vec<u8>) {
+            if *constant == Fp::ONE {
+                key.push(0);
+            } else if *constant == -Fp::ONE {
+                key.push(1);
+            } else {
+                key.push(2);
+                key.extend_from_slice(constant.to_repr().as_ref());
+            }
+        }
+        match expression {
+            Expr::Atom(Atom::Const(constant)) => {
+                key.push(0);
+                constant_key(constant, key);
+            }
+            Expr::Atom(Atom::Cell(cell)) => {
+                let known = cells.iter().position(|other| other == cell);
+                let number = match known {
+                    Some(number) => number,
+                    None if cells.len() == MOST_CELLS => return None,
+                    None => {
+                        cells.push(*cell);
+                        cells.len() - 1
+                    }
+                };
+                key.extend_from_slice(&[1, number as u8]);
+            }
+            Expr::Neg(value) => {
+                key.push(2);
+                Self::expression_key(value, key, cells)?;
+            }
+            Expr::Scale(constant, value) => {
+                key.push(3);
+                constant_key(constant, key);
+                Self::expression_key(value, key, cells)?;
+            }
+            Expr::Add(left, right) | Expr::Mul(left, right) => {
+                key.push(if matches!(expression, Expr::Add(..)) {
+                    4
+                } else {
+                    5
+                });
+                Self::expression_key(left, key, cells)?;
+                Self::expression_key(right, key, cells)?;
+            }
+        }
+        Some(())
+    }
+
+    /// Read the cells of a gate of a compiled shape and write its
+    /// equation: what [`Self::place`] and [`Self::emit`] do with the
+    /// polynomial of the shape over these cells, without making it.
+    ///
+    /// The polynomial of the shape is as `emit` writes one, so all that
+    /// is left for a gate is the order of each form, which is the order of
+    /// the slots of its cells. A coefficient is the same for every gate of
+    /// the shape, so only the first gate looks it up, in the order that
+    /// `emit` does, and the others are given its index.
+    fn emit_shaped(&mut self, shape: &CompiledShape, cells: &[Cell]) -> Result<(), &'static str> {
+        use core::sync::atomic::Ordering::Relaxed;
+        for &number in &shape.cells {
+            // A gate was compiled ahead with the cells that have slots,
+            // and a cell does not lose its slot.
+            if !matches!(
+                self.read(Atom::Cell(cells[number as usize]))?,
+                Value::Var(_)
+            ) {
+                return Err("a compiled gate read a cell without a slot");
+            }
+        }
+        let mut next = 0;
+        let mut ordered: Vec<(Var, u32)> = Vec::new();
+        // Write a form of the shape, whose coefficients start at `next`.
+        let mut store = |c: &mut Self, form: &LinearForm, next: &mut usize| {
+            ordered.clear();
+            let slot = |(place, &(number, _)): (usize, &(Cell, Fp))| {
+                let cell = cells[number as usize] as usize;
+                (c.sources[cell].expect("the cell was read"), place as u32)
+            };
+            ordered.extend(form.iter().enumerate().map(slot));
+            ordered.sort_unstable_by_key(|&(var, _)| var);
+            let start = offset(c.relation.terms.len());
+            c.relation.terms.reserve(form.len());
+            for &(var, place) in &ordered {
+                let at = &shape.interned[*next + place as usize];
+                let mut index = at.load(Relaxed);
+                if index == NOT_INTERNED {
+                    index = c.intern_coefficient(form[place as usize].1).0;
+                    at.store(index, Relaxed);
+                }
+                c.relation.terms.push((var, Coefficient(index)));
+            }
+            *next += form.len();
+            start..offset(c.relation.terms.len())
+        };
+        let coefficient = |c: &mut Self, value: Fp, next: &mut usize| {
+            let at = &shape.interned[*next];
+            *next += 1;
+            let mut index = at.load(Relaxed);
+            if index == NOT_INTERNED {
+                index = c.intern_coefficient(value).0;
+                at.store(index, Relaxed);
+            }
+            Coefficient(index)
+        };
+        let equation = self.relation.equations.len();
+        let constant = coefficient(self, shape.poly.constant, &mut next);
+        let linear = store(self, &shape.poly.linear, &mut next);
+        self.relation.equations.push(Equation { constant, linear });
+        for factors in &shape.poly.products {
+            self.product_degrees.push(offset(factors.len()));
+            self.relation
+                .factor_bounds
+                .push(offset(self.relation.terms.len()));
+            for form in factors.forms() {
+                let end = store(self, form, &mut next).end;
+                self.relation.factor_bounds.push(end);
+            }
+            let coefficient = coefficient(self, factors.coefficient, &mut next);
+            self.relation.products.push(Product {
+                equation: offset(equation),
+                coefficient,
+            });
+        }
+        Ok(())
+    }
+
     /// [`Self::accumulate`] with cells for slots, as [`Self::gate`] says.
+    /// With `numbered`, a cell of the expression is the number of one of
+    /// those cells, as in the expression of a [`layout::Shape`].
     fn accumulate_cells(
         &self,
         expression: &Expr,
+        numbered: Option<&[Cell]>,
         scale: Fp,
         poly: &mut Poly,
         cells: &mut Vec<Cell>,
@@ -1761,22 +2085,25 @@ impl Compiler {
         match expression {
             Expr::Atom(Atom::Const(constant)) => poly.constant += *constant * scale,
             Expr::Atom(Atom::Cell(cell)) => {
+                let cell = numbered.map_or(*cell, |cells| cells[*cell as usize]);
                 // A cell without a slot is zero, and reading it does nothing.
-                if self.has_slot(*cell) {
-                    cells.push(*cell);
-                    poly.linear.push((*cell, scale));
+                if self.has_slot(cell) {
+                    cells.push(cell);
+                    poly.linear.push((cell, scale));
                 }
             }
-            Expr::Neg(value) => self.accumulate_cells(value, -scale, poly, cells)?,
-            Expr::Scale(c, value) => self.accumulate_cells(value, scale * *c, poly, cells)?,
+            Expr::Neg(value) => self.accumulate_cells(value, numbered, -scale, poly, cells)?,
+            Expr::Scale(c, value) => {
+                self.accumulate_cells(value, numbered, scale * *c, poly, cells)?;
+            }
             Expr::Add(a, b) => {
-                self.accumulate_cells(a, scale, poly, cells)?;
-                self.accumulate_cells(b, scale, poly, cells)?;
+                self.accumulate_cells(a, numbered, scale, poly, cells)?;
+                self.accumulate_cells(b, numbered, scale, poly, cells)?;
             }
             Expr::Mul(a, b) => {
                 let mut factor = |expression| {
                     let mut poly = Poly::default();
-                    self.accumulate_cells(expression, Fp::ONE, &mut poly, cells)?;
+                    self.accumulate_cells(expression, numbered, Fp::ONE, &mut poly, cells)?;
                     poly.normalize();
                     Some(poly)
                 };
@@ -2163,6 +2490,55 @@ impl Compiler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The key that finds a compiled gate for a rewritten one has to tell
+    /// apart every two expressions that compile differently, and nothing
+    /// but the cells may be left out of it.
+    #[test]
+    fn an_expression_key_leaves_out_only_which_cells_are_read() {
+        let cell = |cell| Box::new(Expr::Atom(Atom::Cell(cell)));
+        let scale = |factor: u64, value| Box::new(Expr::Scale(Fp::from(factor), value));
+        let key = |expression: &Expr| {
+            let (mut key, mut cells) = (Vec::new(), Vec::new());
+            Compiler::expression_key(expression, &mut key, &mut cells).unwrap();
+            (key, cells)
+        };
+        let gate = |a, b, c, factor| {
+            Expr::Add(
+                Box::new(Expr::Mul(cell(a), cell(b))),
+                scale(factor, Box::new(Expr::Neg(cell(c)))),
+            )
+        };
+        let (first, cells) = key(&gate(7, 3, 7, 5));
+        assert_eq!(cells, [7, 3]);
+        // Other cells in the same places.
+        assert_eq!(key(&gate(2, 9, 2, 5)), (first.clone(), vec![2, 9]));
+        // A cell that is read again elsewhere, or not again.
+        assert_ne!(key(&gate(2, 9, 9, 5)).0, first);
+        assert_ne!(key(&gate(2, 9, 4, 5)).0, first);
+        // Another constant, also where the first is one or its negation.
+        assert_ne!(key(&gate(7, 3, 7, 6)).0, first);
+        let one = key(&gate(7, 3, 7, 1)).0;
+        assert_ne!(one, first);
+        assert_ne!(
+            key(&Expr::Scale(-Fp::ONE, cell(1))).0,
+            key(&Expr::Scale(Fp::ONE, cell(1))).0
+        );
+        assert_ne!(
+            key(&Expr::Scale(Fp::ONE, cell(1))).0,
+            key(&Expr::Neg(cell(1))).0
+        );
+        // A sum is not a product, and a constant is not a scaling.
+        assert_ne!(
+            key(&Expr::Add(cell(1), cell(2))).0,
+            key(&Expr::Mul(cell(1), cell(2))).0
+        );
+        // An expression with too many cells to number has no key.
+        let many =
+            (1..=1 << u8::BITS).fold(*cell(0), |sum, next| Expr::Add(Box::new(sum), cell(next)));
+        let (mut key, mut cells) = (Vec::new(), Vec::new());
+        assert!(Compiler::expression_key(&many, &mut key, &mut cells).is_none());
+    }
     use halo2_proofs::{
         circuit::{Layouter, SimpleFloorPlanner, Value as CircuitValue},
         plonk::{
