@@ -2659,8 +2659,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 //
                 // <https://zips.z.cash/protocol/protocol.pdf#txnconsensus>
                 sprout_bundle: None,
-                sapling_bundle,
-                orchard_bundle,
+                sapling_bundle: sapling_bundle.map(crate::transaction::v7::SaplingBundle::Standard),
+                orchard_bundle: orchard_bundle.map(crate::transaction::v7::OrchardBundle::Standard),
                 ironwood_bundle: ironwood_bundle
                     .map(crate::transaction::v7::IronwoodBundle::Standard),
                 v7: None,
@@ -2797,6 +2797,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         let sapling_asks = Vec::new();
         let sapling_bundle = unauthed_tx
             .sapling_bundle
+            .and_then(crate::transaction::v7::SaplingBundle::into_standard)
             .zip(sapling_sighashes)
             .map(|(b, sighashes)| b.apply_signatures(&mut rng, sighashes, &sapling_asks))
             .transpose()
@@ -2807,7 +2808,11 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // once from the branch rather than from a bundle. Only obtain the key when
         // an Orchard or Ironwood bundle is actually present.
         let orchard_circuit_version = {
-            let build_proving_key = unauthed_tx.orchard_bundle.as_ref().is_some()
+            let build_proving_key = unauthed_tx
+                .orchard_bundle
+                .as_ref()
+                .and_then(crate::transaction::v7::OrchardBundle::standard)
+                .is_some()
                 || unauthed_tx
                     .ironwood_bundle
                     .as_ref()
@@ -2842,6 +2847,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
         let orchard_bundle = unauthed_tx
             .orchard_bundle
+            .and_then(crate::transaction::v7::OrchardBundle::into_standard)
             .zip(orchard_sighashes)
             .map(|(b, sighashes)| {
                 b.create_proof(
@@ -2883,8 +2889,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             expiry_height: unauthed_tx.expiry_height,
             transparent_bundle,
             sprout_bundle: unauthed_tx.sprout_bundle,
-            sapling_bundle,
-            orchard_bundle,
+            sapling_bundle: sapling_bundle.map(crate::transaction::v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(crate::transaction::v7::OrchardBundle::Standard),
             ironwood_bundle: ironwood_bundle.map(crate::transaction::v7::IronwoodBundle::Standard),
             v7: unauthed_tx.v7,
             // The post-quantum inputs and outputs join once the inputs are signed.
@@ -4972,8 +4978,12 @@ mod tests {
                     expiry_height: parsed.expiry_height(),
                     transparent_bundle: None,
                     sprout_bundle: None,
-                    sapling_bundle: Some(sapling.clone()),
-                    orchard_bundle: Some(orchard_bundle.clone()),
+                    sapling_bundle: Some(crate::transaction::v7::SaplingBundle::Standard(
+                        sapling.clone(),
+                    )),
+                    orchard_bundle: Some(crate::transaction::v7::OrchardBundle::Standard(
+                        orchard_bundle.clone(),
+                    )),
                     ironwood_bundle: Some(crate::transaction::v7::IronwoodBundle::Standard(
                         ironwood_bundle.clone(),
                     )),

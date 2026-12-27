@@ -348,8 +348,8 @@ pub struct TransactionData<A: Authorization> {
     expiry_height: BlockHeight,
     transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
     sprout_bundle: Option<sprout::Bundle>,
-    sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
-    orchard_bundle: Option<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>,
+    sapling_bundle: Option<v7::SaplingBundle<sapling::Bundle<A::SaplingAuth, ZatBalance>>>,
+    orchard_bundle: Option<v7::OrchardBundle<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>>,
     ironwood_bundle:
         Option<v7::IronwoodBundle<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>>,
     /// The parts only a v7 transaction has; `Some` exactly when `version` is v7.
@@ -426,8 +426,8 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             transparent_bundle,
             sprout_bundle,
-            sapling_bundle,
-            orchard_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
             ironwood_bundle: None,
             v7: None,
             pq: None,
@@ -463,8 +463,8 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
             ironwood_bundle: ironwood_bundle.map(v7::IronwoodBundle::Standard),
             v7: None,
             pq: None,
@@ -508,8 +508,8 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
             ironwood_bundle: ironwood_bundle.map(v7::IronwoodBundle::Standard),
             v7: None,
             pq: None,
@@ -547,8 +547,8 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
             ironwood_bundle: ironwood_bundle.map(v7::IronwoodBundle::Standard),
             v7: Some(fields),
             pq,
@@ -633,12 +633,18 @@ impl<A: Authorization> TransactionData<A> {
         self.sprout_bundle.as_ref()
     }
 
+    /// Ordinary Sapling only. Use [Self::recovery_bundles] for withdrawals.
     pub fn sapling_bundle(&self) -> Option<&sapling::Bundle<A::SaplingAuth, ZatBalance>> {
-        self.sapling_bundle.as_ref()
+        self.sapling_bundle
+            .as_ref()
+            .and_then(v7::SaplingBundle::standard)
     }
 
+    /// Ordinary Orchard only. Use [Self::recovery_bundles] for withdrawals.
     pub fn orchard_bundle(&self) -> Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>> {
-        self.orchard_bundle.as_ref()
+        self.orchard_bundle
+            .as_ref()
+            .and_then(v7::OrchardBundle::standard)
     }
 
     /// Standard Ironwood. Use [Self::recovery_bundles] for JoinSplits.
@@ -750,10 +756,18 @@ impl<A: Authorization> TransactionData<A> {
 
     fn shielded_balances(&self) -> v7::ShieldedBalances {
         v7::ShieldedBalances {
+            withdrawal: self
+                .recovery_bundles()
+                .and_then(|r| r.withdrawal())
+                .map(|w| w.source()),
             sapling: self.sapling_value_balance(),
             orchard: self
-                .orchard_bundle()
-                .map_or(ZatBalance::zero(), |b| *b.value_balance()),
+                .orchard_bundle
+                .as_ref()
+                .map_or(ZatBalance::zero(), |b| match b {
+                    v7::OrchardBundle::Standard(b) => *b.value_balance(),
+                    v7::OrchardBundle::Withdrawal(w) => w.balance,
+                }),
             ironwood: self
                 .ironwood_bundle
                 .as_ref()
@@ -913,8 +927,8 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height: self.expiry_height,
             transparent_bundle: f_transparent(self.transparent_bundle),
             sprout_bundle: self.sprout_bundle,
-            sapling_bundle: f_sapling(self.sapling_bundle),
-            orchard_bundle: f_orchard(self.orchard_bundle),
+            sapling_bundle: v7::SaplingBundle::map_standard(self.sapling_bundle, f_sapling),
+            orchard_bundle: v7::OrchardBundle::map_standard(self.orchard_bundle, &mut f_orchard),
             ironwood_bundle: v7::IronwoodBundle::map_standard(self.ironwood_bundle, f_orchard),
             v7: self.v7,
             pq: f_pq(self.pq),
@@ -962,8 +976,11 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height: self.expiry_height,
             transparent_bundle: f_transparent(self.transparent_bundle)?,
             sprout_bundle: self.sprout_bundle,
-            sapling_bundle: f_sapling(self.sapling_bundle)?,
-            orchard_bundle: f_orchard(self.orchard_bundle)?,
+            sapling_bundle: v7::SaplingBundle::try_map_standard(self.sapling_bundle, f_sapling)?,
+            orchard_bundle: v7::OrchardBundle::try_map_standard(
+                self.orchard_bundle,
+                &mut f_orchard,
+            )?,
             ironwood_bundle: v7::IronwoodBundle::try_map_standard(self.ironwood_bundle, f_orchard)?,
             v7: self.v7,
             pq: f_pq(self.pq)?,
@@ -989,21 +1006,25 @@ impl<A: Authorization> TransactionData<A> {
                 .transparent_bundle
                 .map(|b| b.map_authorization(f_transparent)),
             sprout_bundle: self.sprout_bundle,
-            sapling_bundle: self.sapling_bundle.map(|b| {
-                b.map_authorization(
-                    &mut f_sapling,
-                    |f, p| f.map_spend_proof(p),
-                    |f, p| f.map_output_proof(p),
-                    |f, s| f.map_auth_sig(s),
-                    |f, a| f.map_authorization(a),
-                )
+            sapling_bundle: v7::SaplingBundle::map_standard(self.sapling_bundle, |bundle| {
+                bundle.map(|b| {
+                    b.map_authorization(
+                        &mut f_sapling,
+                        |f, p| f.map_spend_proof(p),
+                        |f, p| f.map_output_proof(p),
+                        |f, s| f.map_auth_sig(s),
+                        |f, a| f.map_authorization(a),
+                    )
+                })
             }),
-            orchard_bundle: self.orchard_bundle.map(|b| {
-                b.map_authorization(
-                    &mut f_orchard,
-                    |f, _, s| f.map_spend_auth(s),
-                    |f, a| f.map_authorization(a),
-                )
+            orchard_bundle: v7::OrchardBundle::map_standard(self.orchard_bundle, |bundle| {
+                bundle.map(|b| {
+                    b.map_authorization(
+                        &mut f_orchard,
+                        |f, _, s| f.map_spend_auth(s),
+                        |f, a| f.map_authorization(a),
+                    )
+                })
             }),
             ironwood_bundle: v7::IronwoodBundle::map_standard(self.ironwood_bundle, |bundle| {
                 bundle.map(|b| {
@@ -1022,6 +1043,9 @@ impl<A: Authorization> TransactionData<A> {
 
 impl<A: Authorization> TransactionData<A> {
     pub fn sapling_value_balance(&self) -> ZatBalance {
+        if let Some(v7::SaplingBundle::Withdrawal(data)) = &self.sapling_bundle {
+            return data.balance;
+        }
         self.sapling_bundle()
             .map_or(ZatBalance::zero(), |b| *b.value_balance())
     }
@@ -1204,14 +1228,16 @@ impl Transaction {
             expiry_height,
             transparent_bundle,
             sprout_bundle,
-            sapling_bundle: binding_sig.and_then(|binding_sig| {
-                sapling::Bundle::from_parts(
-                    shielded_spends,
-                    shielded_outputs,
-                    value_balance,
-                    sapling::bundle::Authorized { binding_sig },
-                )
-            }),
+            sapling_bundle: binding_sig
+                .and_then(|binding_sig| {
+                    sapling::Bundle::from_parts(
+                        shielded_spends,
+                        shielded_outputs,
+                        value_balance,
+                        sapling::bundle::Authorized { binding_sig },
+                    )
+                })
+                .map(v7::SaplingBundle::Standard),
             orchard_bundle: None,
             ironwood_bundle: None,
             v7: None,
@@ -1260,8 +1286,8 @@ impl Transaction {
             expiry_height,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
             ironwood_bundle: None,
             v7: None,
             pq: None,
@@ -1297,8 +1323,8 @@ impl Transaction {
             expiry_height: header_fragment.expiry_height,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
             ironwood_bundle: ironwood_bundle.map(v7::IronwoodBundle::Standard),
             v7: None,
             pq: None,
@@ -1530,6 +1556,7 @@ pub struct TxDigests<A> {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct V7TxIdDigests<A> {
+    withdrawal: Option<v7::WithdrawalSource>,
     /// T.2 `value_pool_deltas_digest`.
     pub value_pool_deltas_digest: A,
     /// T.3.1 `coinbase_effects_digest`, present exactly for a coinbase transaction.
@@ -1704,8 +1731,8 @@ pub mod testing {
                     version != TxVersion::V7 || super::v7::transparent::has_legacy_effects(b)
                 }),
                 sprout_bundle: None,
-                sapling_bundle,
-                orchard_bundle,
+                sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+                orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
                 ironwood_bundle: ironwood_bundle.map(v7::IronwoodBundle::Standard),
                 v7,
                 pq: None,

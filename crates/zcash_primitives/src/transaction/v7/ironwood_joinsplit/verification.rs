@@ -41,6 +41,9 @@ pub enum RecoveryVerifier<'a> {
     Two(&'a SpendingKeyJoinSplitKey<2>),
     /// A five-pair standalone JoinSplit.
     Five(&'a SpendingKeyJoinSplitKey<5>),
+    /// A withdrawal from one closed pool into Ironwood.
+    #[cfg(feature = "closed-pool-verification")]
+    Withdrawal(Verifier<'a>, &'a SpendingKeyJoinSplitKey<2>),
 }
 
 impl crate::transaction::Transaction {
@@ -58,6 +61,10 @@ impl RecoveryBundles<'_> {
         match (self.withdrawal(), keys) {
             (None, RecoveryVerifier::Two(k)) => self.joinsplit().verify(id, k),
             (None, RecoveryVerifier::Five(k)) => self.joinsplit().verify(id, k),
+            #[cfg(feature = "closed-pool-verification")]
+            (Some(_), RecoveryVerifier::Withdrawal(source, iw)) => {
+                self.verify_withdrawal(id, source, iw)
+            }
             _ => false,
         }
     }
