@@ -144,8 +144,12 @@ impl Blake2sTranscript {
 
 /// Gathers short writes so that the hasher compresses whole blocks at a time.
 /// The digest is that of the same bytes written directly.
+///
+/// One made with [`Self::recording`] has no hasher and keeps the bytes. A
+/// section of a digest is written to one on another thread, and its bytes
+/// are then given to the hasher where the section belongs.
 pub(crate) struct BufferedHasher<'a> {
-    hash: &'a mut blake2s_simd::State,
+    hash: Option<&'a mut blake2s_simd::State>,
     pending: Vec<u8>,
 }
 
@@ -154,15 +158,29 @@ impl<'a> BufferedHasher<'a> {
 
     pub(crate) fn new(hash: &'a mut blake2s_simd::State) -> Self {
         Self {
-            hash,
+            hash: Some(hash),
             pending: Vec::with_capacity(Self::FLUSH_BYTES + 64),
         }
+    }
+
+    /// A writer that keeps its bytes for [`Self::into_bytes`].
+    pub(crate) fn recording() -> BufferedHasher<'static> {
+        BufferedHasher {
+            hash: None,
+            pending: Vec::new(),
+        }
+    }
+
+    /// The bytes written to a recording writer.
+    pub(crate) fn into_bytes(mut self) -> Vec<u8> {
+        assert!(self.hash.is_none(), "only a recording keeps its bytes");
+        core::mem::take(&mut self.pending)
     }
 
     #[inline]
     pub(crate) fn update(&mut self, bytes: &[u8]) -> &mut Self {
         self.pending.extend_from_slice(bytes);
-        if self.pending.len() >= Self::FLUSH_BYTES {
+        if self.pending.len() >= Self::FLUSH_BYTES && self.hash.is_some() {
             self.flush();
         }
         self
@@ -171,12 +189,14 @@ impl<'a> BufferedHasher<'a> {
     /// The hasher, with every byte written so far.
     pub(crate) fn hasher(&mut self) -> &mut blake2s_simd::State {
         self.flush();
-        self.hash
+        self.hash.as_mut().expect("a recording has no hasher")
     }
 
     fn flush(&mut self) {
-        self.hash.update(&self.pending);
-        self.pending.clear();
+        if let Some(hash) = &mut self.hash {
+            hash.update(&self.pending);
+            self.pending.clear();
+        }
     }
 }
 
