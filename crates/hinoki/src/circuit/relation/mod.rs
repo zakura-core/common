@@ -1082,13 +1082,15 @@ impl FieldSide {
         // the gates before: reading a gate's cells, which gives each its
         // slot, and writing the equation.
         //
-        // With one worker there is nobody to compile a gate ahead, and the
-        // compiler does it when it comes to the gate, as it also does for a
-        // gate that could not be compiled ahead. A gate of a shape is still
-        // compiled ahead, since that is done once for the shape.
+        // With one worker there is nobody to work a gate out ahead, and the
+        // compiler does it when it comes to the gate, without keeping
+        // anything for all the gates at once. It then compiles a gate when
+        // it comes to it too, as it also does for a gate that could not be
+        // compiled ahead. A gate that differs from another only in its
+        // cells is not compiled at all.
         let ahead = crate::multicore::current_num_threads() > 1;
         let shapes = CompiledShapes::default();
-        let sized = |gate: &Gate| {
+        let sized = |c: &Compiler, gate: &Gate| {
             // A rewritten gate may expose a range that was absent when the
             // slot widths were inferred. Use the packed range checks only when
             // the stored width is already small enough. Keep public checks
@@ -1128,7 +1130,7 @@ impl FieldSide {
         // is kept. The others are freed by the worker that has just read
         // them: taking the trees apart one gate at a time in the loop below
         // was two fifths of it.
-        let sized = |(_, gate): (usize, Gate)| match (sized(&gate), gate) {
+        let sized = |c: &Compiler, (_, gate): (usize, Gate)| match (sized(c, &gate), gate) {
             (Sized::Shaped(shape, _), Gate::Shaped(_, cells)) => {
                 (Sized::Shaped(shape, cells), None)
             }
@@ -1140,13 +1142,23 @@ impl FieldSide {
         };
         let gates = core::mem::take(&mut layout.gates);
         #[cfg(feature = "multicore")]
-        let sized: Vec<_> = {
+        let (worked_out, gates): (Vec<_>, _) = if ahead {
             use crate::multicore::prelude::*;
-            gates.into_par_iter().map(sized).collect()
+            let c = &c;
+            let worked_out = gates.into_par_iter().map(|gate| sized(c, gate));
+            (worked_out.collect(), Vec::new())
+        } else {
+            (Vec::new(), gates)
         };
         #[cfg(not(feature = "multicore"))]
-        let sized: Vec<_> = gates.into_iter().map(sized).collect();
-        for (sized, gate) in sized {
+        let worked_out = Vec::new();
+        let (mut worked_out, mut gates) = (worked_out.into_iter(), gates.into_iter());
+        loop {
+            let (sized, gate) = match (worked_out.next(), gates.next()) {
+                (Some(worked_out), _) => worked_out,
+                (None, Some(gate)) => sized(&c, gate),
+                (None, None) => break,
+            };
             match sized {
                 Sized::TwoBits(cell) => {
                     let value = c.read(Atom::Cell(cell))?;
@@ -1928,11 +1940,23 @@ impl Compiler {
     /// to `cells`. `None` for an expression with more cells than are worth
     /// numbering this way.
     fn expression_key(expression: &Expr, key: &mut Vec<u8>, cells: &mut Vec<Cell>) -> Option<()> {
-        const MOST_CELLS: usize = 64;
+        const MOST_CELLS: usize = 1 << u8::BITS;
+        // Most constants are one or its negation, and the comparison is
+        // cheaper than the canonical bytes.
+        fn constant_key(constant: &Fp, key: &mut Vec<u8>) {
+            if *constant == Fp::ONE {
+                key.push(0);
+            } else if *constant == -Fp::ONE {
+                key.push(1);
+            } else {
+                key.push(2);
+                key.extend_from_slice(constant.to_repr().as_ref());
+            }
+        }
         match expression {
             Expr::Atom(Atom::Const(constant)) => {
                 key.push(0);
-                key.extend_from_slice(constant.to_repr().as_ref());
+                constant_key(constant, key);
             }
             Expr::Atom(Atom::Cell(cell)) => {
                 let known = cells.iter().position(|other| other == cell);
@@ -1952,7 +1976,7 @@ impl Compiler {
             }
             Expr::Scale(constant, value) => {
                 key.push(3);
-                key.extend_from_slice(constant.to_repr().as_ref());
+                constant_key(constant, key);
                 Self::expression_key(value, key, cells)?;
             }
             Expr::Add(left, right) | Expr::Mul(left, right) => {
