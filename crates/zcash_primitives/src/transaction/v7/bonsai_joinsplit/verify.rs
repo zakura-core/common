@@ -27,11 +27,11 @@ impl JoinSplit {
         anchor: [u8; 32],
         sighash: [u8; 32],
     ) -> Option<JoinSplitInstance<N, M>> {
-        let commitments: Vec<_> = self.outputs.iter().map(|output| *output.cmx()).collect();
+        let outputs: &[_; M] = self.outputs[..].try_into().ok()?;
         Some(JoinSplitInstance::from_parts(
             RecoveryAnchor::from_bytes(anchor),
             self.nullifiers[..].try_into().ok()?,
-            commitments.try_into().ok()?,
+            outputs.each_ref().map(|output| *output.cmx()),
             sighash,
             self.value_balance.into(),
         ))
