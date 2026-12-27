@@ -41,8 +41,12 @@ fn compile_pages(
     batch: core::ops::Range<usize>,
     page: &(impl Fn(usize) -> Vec<u32> + Sync),
 ) -> Vec<Vec<u32>> {
+    // A thread outside the pool compiles its pages itself. To use the pool
+    // it would wait for a worker, and a caller that builds a part of a
+    // circuit on a thread of its own may have the workers waiting for
+    // that part.
     #[cfg(feature = "multicore")]
-    if batch.len() >= 16 {
+    if batch.len() >= 16 && maybe_rayon::current_thread_index().is_some() {
         use crate::multicore::prelude::*;
         return batch.into_par_iter().map(page).collect();
     }
