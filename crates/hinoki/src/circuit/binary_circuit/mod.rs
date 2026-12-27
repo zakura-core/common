@@ -1423,14 +1423,29 @@ impl BinaryCircuitBuilder {
     /// serves the fingerprint, the comparison with a stored form and the
     /// stored form itself. `None` for any other form.
     fn store_packed(&mut self, expression: &AffineBuilder) -> Result<Option<Affine>, &'static str> {
+        self.store_packed_wires(expression.constant, expression.wires.as_slice())
+    }
+
+    /// [`Self::store_packed`] for a form given as its constant and wires.
+    pub(super) fn store_packed_wires(
+        &mut self,
+        constant: bool,
+        wires: &[Wire],
+    ) -> Result<Option<Affine>, &'static str> {
         use core::hash::Hasher;
         const SHORT: usize = 32;
-        let count = expression.wires.len();
+        let count = wires.len();
         if count > SHORT {
             return Ok(None);
         }
+        if count == 0 {
+            return Ok(Some(Affine {
+                span: Span::new(0..0, constant, &mut self.circuit.wide_spans)?,
+                bases: [0; 2],
+            }));
+        }
         let mut bases = [u32::MAX; 2];
-        for &wire in expression.wires.iter() {
+        for &wire in wires.iter() {
             match wire {
                 Wire::Witness(index) => bases[0] = bases[0].min(index),
                 Wire::Derived(index) => bases[1] = bases[1].min(index),
@@ -1439,7 +1454,7 @@ impl BinaryCircuitBuilder {
         let mut packed = [PackedWireOffset(0); SHORT];
         let mut hasher = FormHasher::default();
         hasher.write_usize(count);
-        for (slot, &wire) in packed.iter_mut().zip(expression.wires.iter()) {
+        for (slot, &wire) in packed.iter_mut().zip(wires.iter()) {
             let offset = match wire {
                 Wire::Witness(index) => Wire::Witness(index - bases[0]),
                 Wire::Derived(index) => Wire::Derived(index - bases[1]),
@@ -1467,7 +1482,7 @@ impl BinaryCircuitBuilder {
                 && form.offsets[..count] == *packed
             {
                 return Ok(Some(Affine {
-                    span: span.with_constant(expression.constant),
+                    span: span.with_constant(constant),
                     bases,
                 }));
             }
@@ -1496,7 +1511,7 @@ impl BinaryCircuitBuilder {
             };
         }
         Ok(Some(Affine {
-            span: span.with_constant(expression.constant),
+            span: span.with_constant(constant),
             bases,
         }))
     }
