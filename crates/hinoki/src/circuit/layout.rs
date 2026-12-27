@@ -716,6 +716,31 @@ impl Layout {
         // Rows are independent. Each block keeps its rows in order, and the
         // blocks are joined in order, so the gates and the first error are
         // those of a single pass.
+        //
+        // Most gates begin with a fixed column that switches them off on
+        // most rows: `specialize_with` returns zero as soon as the left
+        // factor of a product is zero. Find that column once for each gate,
+        // so that a row where it is zero costs one lookup.
+        fn guard(expr: &Expression<Fp>) -> Option<usize> {
+            match expr {
+                Expression::Negated(a) | Expression::Scaled(a, _) | Expression::Product(a, _) => {
+                    guard(a)
+                }
+                Expression::Fixed(query) if query.rotation().0 == 0 => Some(query.column_index()),
+                _ => None,
+            }
+        }
+        let guards: Vec<Option<&[Fp]>> = data
+            .gate_polynomials()
+            .map(|gate| match gate {
+                // A lone fixed column is not a product, and is not zero for
+                // this reason alone.
+                Expression::Product(..) | Expression::Negated(_) | Expression::Scaled(..) => {
+                    guard(gate).map(|column| &data.fixed[column][..])
+                }
+                _ => None,
+            })
+            .collect();
         const BLOCK: usize = 256;
         let blocks: Vec<Result<Vec<(usize, Expr)>, &'static str>> = (0..rows.div_ceil(BLOCK))
             .into_par_iter()
@@ -723,6 +748,9 @@ impl Layout {
                 let mut kept = Vec::new();
                 for row in block * BLOCK..rows.min((block + 1) * BLOCK) {
                     for (id, gate) in data.gate_polynomials().enumerate() {
+                        if guards[id].is_some_and(|column| column[row] == Fp::ZERO) {
+                            continue;
+                        }
                         let expression = specialize(gate, row);
                         match expression.constant_value() {
                             Some(c) if c == Fp::ZERO => {}

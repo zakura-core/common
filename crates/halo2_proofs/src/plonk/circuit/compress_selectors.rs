@@ -109,28 +109,34 @@ where
     // j and selector k conflict -- that is, they are both enabled on the same
     // row. This matrix is symmetric and the diagonal entries are false, so we
     // only need to store the lower triangular entries.
-    let mut exclusion_matrix = (0..selectors.len())
-        .map(|i| vec![false; i])
-        .collect::<Vec<_>>();
-
-    for (i, rows) in selectors
-        .iter()
-        .map(|selector| &selector.activations)
-        .enumerate()
-    {
-        // Loop over the selectors previous to this one
-        for (j, other_selector) in selectors.iter().enumerate().take(i) {
-            // Look at what selectors are active at the same row
-            if rows
-                .iter()
-                .zip(other_selector.activations.iter())
-                .any(|(l, r)| l & r)
-            {
-                // Mark them as incompatible
-                exclusion_matrix[i][j] = true;
-            }
-        }
+    //
+    // Every pair of selectors is compared over every row, so the rows are
+    // read eight at a time, and each selector is compared with the ones
+    // before it on its own worker.
+    fn conflict(left: &[bool], right: &[bool]) -> bool {
+        let word = |bits: &[bool; 8]| u64::from_ne_bytes(bits.map(u8::from));
+        let (left, left_rest) = left.as_chunks::<8>();
+        let (right, right_rest) = right.as_chunks::<8>();
+        (left.iter().zip(right)).any(|(l, r)| word(l) & word(r) != 0)
+            || (left_rest.iter().zip(right_rest)).any(|(l, r)| l & r)
     }
+    // Row `i` says which of the selectors before selector `i` it conflicts with.
+    let exclusions = |i: usize| -> Vec<bool> {
+        let rows = &selectors[i].activations;
+        (selectors[..i].iter())
+            .map(|other| conflict(rows, &other.activations))
+            .collect()
+    };
+    #[cfg(feature = "std")]
+    let exclusion_matrix: Vec<Vec<bool>> = {
+        use crate::multicore::{IntoParallelIterator, ParallelIterator};
+        (0..selectors.len())
+            .into_par_iter()
+            .map(exclusions)
+            .collect()
+    };
+    #[cfg(not(feature = "std"))]
+    let exclusion_matrix: Vec<Vec<bool>> = (0..selectors.len()).map(exclusions).collect();
 
     // Simple selectors that we've added to combinations already.
     let mut added = vec![false; selectors.len()];
