@@ -9,20 +9,14 @@
 //!
 //! ## Backend selection
 //!
-//! `backend-halo2` (enabled by default) and `backend-sensei` each select a
-//! complete cryptographic implementation. Builds with defaults disabled must
-//! select one explicitly, and a build that selects no backend or both fails
-//! to compile with a diagnostic naming the available selections.
+//! `backend-halo2` (enabled by default) selects the cryptographic
+//! implementation, and is the only backend. Builds with defaults disabled
+//! must select it explicitly, and a build that selects no backend fails to
+//! compile with a diagnostic naming the feature.
 //!
-//! Backend features are mutually exclusive, and the selection is resolved
-//! once for the final artifact. Cargo unifies features across every
-//! dependant, so a library that hard-enabled a backend would force it on the
-//! whole build; the workspace crates that depend on this one (`zakura-keys`,
-//! `zakura-primitives`, `zakura-proofs`) instead forward both selections
-//! through features of their own, with `backend-halo2` enabled by default.
-//! An application selecting `backend-sensei` disables default features along
-//! that chain and selects the backend, plus the capabilities it needs, at
-//! each crate. `--all-features` is unsupported because the backends conflict.
+//! The workspace crates that depend on this one (`zakura-keys`,
+//! `zakura-primitives`, `zakura-proofs`) forward the selection through a
+//! `backend-halo2` feature of their own, enabled by default.
 //!
 //! ## Proof capabilities
 //!
@@ -63,12 +57,8 @@ extern crate std;
 
 use alloc::vec::Vec;
 
-#[cfg(all(feature = "backend-halo2", feature = "backend-sensei"))]
-compile_error!(
-    "select exactly one Orchard backend; disable default features to select backend-sensei"
-);
-#[cfg(not(any(feature = "backend-halo2", feature = "backend-sensei")))]
-compile_error!("select an Orchard backend: backend-halo2 or backend-sensei");
+#[cfg(not(feature = "backend-halo2"))]
+compile_error!("select an Orchard backend: backend-halo2");
 
 mod action;
 mod closed_pool;
@@ -80,7 +70,6 @@ pub mod bundle;
 #[cfg(any(feature = "prover", feature = "verifier"))]
 pub mod circuit;
 #[cfg_attr(feature = "backend-halo2", path = "backend/halo2/constants.rs")]
-#[cfg_attr(feature = "backend-sensei", path = "backend/sensei/constants.rs")]
 mod constants;
 #[cfg(feature = "hardware-wallet")]
 pub use recovery::key_switch::hardware_wallet;
@@ -98,7 +87,6 @@ mod recovery;
 #[cfg(test)]
 mod rng_compat;
 #[cfg_attr(feature = "backend-halo2", path = "backend/halo2/spec.rs")]
-#[cfg_attr(feature = "backend-sensei", path = "backend/sensei/spec.rs")]
 mod spec;
 pub mod tree;
 pub mod value;

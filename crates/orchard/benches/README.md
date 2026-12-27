@@ -11,11 +11,7 @@ This does not change the workspace's minimum supported Rust version of 1.97,
 which is tested separately.
 
 Every Criterion target requires `test-dependencies` for its fixture generators.
-The commands below use the default Halo2 backend. For the public Criterion
-targets, select Sensei with `--no-default-features` and replace the feature list
-with `backend-sensei,circuit,multicore,zip32-addresses,test-dependencies`. The
-library-internal witness-assignment and batch-verifier corpus harnesses are
-Halo2-only.
+The commands below use the default Halo2 backend.
 
 ## Merkle hashing
 
@@ -214,60 +210,47 @@ construction, proving, and signing are outside every timed sample.
 [`BatchValidator`]: ../src/bundle/batch.rs
 
 This harness sweeps worker counts by installing outer Rayon pools inside one
-process. That resizes the pool Halo2 and Orchard's own fan-out use, but not
-Sensei's private pool, which is sized once per process. For the Sensei
-backend, use the `batch_validation` target below with one process per worker
-setting.
+process, which resizes the pool Halo2 and Orchard's own fan-out use.
 
-## Batch validation by backend
+## Batch validation in separate processes
 
-The `batch_validation` target measures the same `BatchValidator` path for
-whichever backend is compiled in, signatures included, over a corpus of
-distinct two-Action payments it proves at startup. Build once, then run the
-executable Cargo reports, one fresh process per worker setting:
+The `batch_validation` target measures the same `BatchValidator` path,
+signatures included, over a corpus of distinct two-Action payments it proves
+at startup. Build once, then run the executable Cargo reports, one fresh
+process per worker setting:
 
 ```console
 cargo +1.97.1 bench --locked --no-run -p zakura-orchard \
-    --bench batch_validation --no-default-features \
-    --features backend-sensei,circuit,multicore,zip32-addresses,test-dependencies,x86_64-asm
+    --bench batch_validation \
+    --features test-dependencies,x86_64-asm
 ```
 
-Use `aarch64-asm` on Apple silicon, and `backend-halo2` in place of
-`backend-sensei` for the Halo2 comparison. The first argument selects the mode
+Use `aarch64-asm` on Apple silicon. The first argument selects the mode
 (`isolated` by default, `concurrent`, or `cold`); an unknown mode fails before
 any key or proof is built.
 
 ```console
 RAYON_NUM_THREADS=16 BATCH_BUNDLES=1,16,64 BATCH_REPS=50 BATCH_WARMUP=5 \
-    ./batch-validation-sensei isolated
+    ./batch-validation isolated
 
 RAYON_NUM_THREADS=16 BATCH_SIZE=64 BATCH_CONCURRENT=4 BATCH_SECONDS=6 \
-    ./batch-validation-sensei concurrent
+    ./batch-validation concurrent
 ```
 
 Read the results with these qualifications:
 
-- **Worker counts.** `RAYON_NUM_THREADS` sizes both Rayon's global pool and
-  Sensei's private pool. Every result line reports the effective counts as
-  `rayon_workers` and, for the Sensei backend, `sensei_workers`; the latter
-  is one if the private pool could not be built. A worker count is an
-  experimental setting, not a topology: twelve workers on a 12P+4E host are
-  not pinned to performance cores, and sixteen on a 16-core/32-thread host
-  are not one per physical core. Record the affinity if you set one.
-- **Baselines.** Sensei revisions before the `configure_workers` change
-  ignore `RAYON_NUM_THREADS` and size their private pool from the detected
-  parallelism, so running this harness against such a revision with a
-  different environment value does not change its Sensei worker count. State
-  which revision a "before" figure comes from; an intermediate commit of the
-  same branch is a legitimate baseline only when it is named as one.
+- **Worker counts.** `RAYON_NUM_THREADS` sizes Rayon's global pool. Every
+  result line reports the effective count as `rayon_workers`. A worker count
+  is an experimental setting, not a topology: twelve workers on a 12P+4E host
+  are not pinned to performance cores, and sixteen on a 16-core/32-thread
+  host are not one per physical core. Record the affinity if you set one.
+- **Baselines.** State which revision a "before" figure comes from; an
+  intermediate commit of the same branch is a legitimate baseline only when
+  it is named as one.
 - **`cold`.** It times the first validation after the same process has
   proven its corpus and prepared the verifying key. Proving has already
-  initialized the shared workers, SRS, and prover state, and the mode does
-  not call Sensei's verifier scratch warm-up. It is the first validation
-  after setup, not process-startup latency. Sensei's ignored
-  `benchmark_cold_verification` and `benchmark_verification_stages` unit
-  tests measure proof-only first calls, with and without scratch warm-up, in
-  a process that has not proven anything.
+  initialized the shared workers, SRS, and prover state. It is the first
+  validation after setup, not process-startup latency.
 - **Memory.** `rss_kib` and `peak_rss_kib` come from `/proc/self/status` and
   cover the whole process. The peak is a high-water mark that includes corpus
   proving and every earlier cell, so compare memory with one concurrency
@@ -304,8 +287,8 @@ sample.
 When a sweep crosses the backend-selection change, read `required-features` from
 each revision's benchmark target in `Cargo.toml`. Current targets need
 `test-dependencies`; payment/proof targets also need `circuit` and
-`zip32-addresses`. With defaults disabled, select `backend-halo2` or
-`backend-sensei` explicitly. Older revisions may not recognize those selectors.
+`zip32-addresses`. With defaults disabled, select `backend-halo2` explicitly.
+Older revisions may not recognize that selector.
 Record the resolved features alongside each binary and result.
 
 Private Halo2 test harness names moved from `circuit::benchmark::...` to
@@ -313,6 +296,4 @@ Private Halo2 test harness names moved from `circuit::benchmark::...` to
 test instead of reporting a successful zero-test run.
 
 The `first-after-build-and-prepare` group's cache-reset interpretation applies to
-Halo2's per-key state. Sensei uses shared process state, so constructing another
-key does not reset its caches. Cross-backend cold-start comparisons need fresh
-processes and an appropriate timing harness.
+Halo2's per-key state.
