@@ -31,7 +31,7 @@ fn effects(pairs: &[Pair]) -> Result<Effects, Error> {
 // The three proof bytes exercise framing only. These are not valid spends.
 #[test]
 fn independent_wire_vectors() {
-    assert!(IRONWOOD_JOINSPLIT.registration().is_none());
+    assert!(IRONWOOD_JOINSPLIT.registration().is_some());
     for (n, bytes, id) in [
         (
             2,

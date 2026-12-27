@@ -1,9 +1,7 @@
 //! Experimental closed-pool withdrawal with two Ironwood outputs.
 //! Both proofs authorize the same transaction. Only the combined verifier
 //! is exposed so a caller cannot accept just the output proof.
-use super::{
-    BundleId, BundleType, BundleVariant, Envelope, Error, IRONWOOD_JOINSPLIT, Pair, Transaction,
-};
+use super::{BundleId, Envelope, Error, IRONWOOD_JOINSPLIT, Pair, Transaction};
 #[cfg(feature = "closed-pool-verification")]
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use orchard::ClosedPoolStatement;
@@ -11,7 +9,9 @@ use orchard::ClosedPoolStatement;
 use orchard::circuit::{
     OrchardRecoveryKey, SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey,
 };
-use zcash_protocol::{TxId, value::Zatoshis};
+use zcash_protocol::TxId;
+#[cfg(any(test, feature = "closed-pool-transaction"))]
+use zcash_protocol::value::Zatoshis;
 #[cfg(feature = "closed-pool-transaction")]
 use {
     super::{
@@ -28,9 +28,9 @@ use {
 };
 
 /// Experimental source identifiers.
-pub const SAPLING: BundleId = BundleId::new(BundleType::SAPLING, BundleVariant::new(3));
+pub const SAPLING: BundleId = BundleId::SAPLING_RECOVERY;
 /// Experimental Orchard withdrawal.
-pub const ORCHARD: BundleId = BundleId::new(BundleType::ORCHARD, BundleVariant::new(3));
+pub const ORCHARD: BundleId = BundleId::ORCHARD_RECOVERY;
 
 /// A checked transaction shape. The caller must still verify both proofs
 /// and check both anchors and all nullifiers against the parent chain.
@@ -60,65 +60,13 @@ pub enum Source<'a> {
 impl Transfer {
     /// Decode precisely one source, one two-pair Ironwood bundle and a fee.
     pub fn parse(envelope: Envelope) -> Result<Self, Error> {
-        let [source, output] = envelope.effect_bundles() else {
-            return Err(Error::Bundles);
-        };
-        let [proof, auth] = envelope.auth_bundles() else {
-            return Err(Error::Bundles);
-        };
-        if !matches!(source.bundle, SAPLING | ORCHARD)
-            || source.bundle != proof.bundle
-            || output.bundle != IRONWOOD_JOINSPLIT
-            || auth.bundle != output.bundle
-        {
+        if envelope.effect_bundles().len() != 2 {
             return Err(Error::Bundles);
         }
-        if proof.data.is_empty() {
-            return Err(Error::MissingProof);
-        }
-        let [withdraw, deposit, fee] = envelope.value_pool_deltas() else {
-            return Err(Error::Balance);
-        };
-        let balance = withdraw.value.get();
-        if withdraw.bundle != source.bundle
-            || deposit.bundle != IRONWOOD_JOINSPLIT
-            || fee.bundle != BundleId::FEE
-            || Zatoshis::from_nonnegative_i64(balance).is_err()
-            || deposit.value.get() >= 0
-            || fee.value.get() >= 0
-            || balance
-                .checked_add(deposit.value.get())
-                .and_then(|x| x.checked_add(fee.value.get()))
-                != Some(0)
-        {
-            return Err(Error::Balance);
-        }
-        let (fields, remainder) = source.data.as_chunks::<32>();
-        let [_, a, b] = fields else {
-            return Err(Error::Shape);
-        };
-        if !remainder.is_empty() {
-            return Err(Error::Shape);
-        }
-        if a == b {
-            return Err(Error::DuplicateInput);
-        }
-        let source = ClosedPoolStatement {
-            root: fields[0],
-            nullifiers: [*a, *b],
-            balance,
-        };
-        // Reuse all pair, header and proof length checks of the standalone parser.
-        let single = Envelope::new(
-            *envelope.header(),
-            alloc::vec![],
-            alloc::vec![output.clone()],
-            alloc::vec![auth.clone()],
-        )
-        .map_err(Error::Envelope)?;
-        if Transaction::parse(single)?.pairs().len() != 2 {
-            return Err(Error::Shape);
-        }
+        let source = super::RecoveryBundles::parse(&envelope)?
+            .withdrawal()
+            .ok_or(Error::Bundles)?
+            .statement();
         Ok(Self {
             inner: Transaction(envelope),
             source,

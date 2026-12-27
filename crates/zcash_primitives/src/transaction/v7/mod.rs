@@ -58,6 +58,7 @@ pub(crate) use envelope::write_bundle_id;
 pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePoolDelta};
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
+pub use ironwood_joinsplit::{JoinSplit, RecoveryBundles, Withdrawal};
 pub use pq::{
     PQ_FORMAT_0, PqParts, PqSighashVariant, PqTxIn, PqTxOut, SharedPqError, pq_outpoint,
     pq_output_index, pq_parameters,

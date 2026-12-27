@@ -153,6 +153,7 @@ impl Envelope {
     ///   output names a defined format and scheme;
     /// - coinbase fields must have their exact encoding; their accounting, height and
     ///   miner signal validity are checked only when constructing a typed transaction;
+    /// - recovery effects have the exact withdrawal or JoinSplit length;
     /// - the Sapling `cmu` and `rk`, and the Orchard and Ironwood `nullifier`, `cmx`,
     ///   `cv` and `rk`, are canonical encodings of field elements or valid points.
     ///

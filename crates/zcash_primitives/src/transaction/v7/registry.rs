@@ -57,6 +57,9 @@ impl BundleVariant {
     /// registry; variant 1 is provisionally ZIP 231's.
     pub const V2: Self = Self(2);
 
+    /// Experimental closed-pool recovery and Ironwood JoinSplit.
+    pub const V3: Self = Self(3);
+
     /// Constructs a bundle variant from its identifier.
     pub const fn new(id: u32) -> Self {
         Self(id)
@@ -96,6 +99,21 @@ impl BundleId {
     /// The variant number is a prototype placeholder pending its assignment in ZIP
     /// 248's registry.
     pub const IRONWOOD_OPAQUE_PAYLOADS: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V2);
+    /// Experimental Sapling withdrawal.
+    pub const SAPLING_RECOVERY: Self = Self::new(BundleType::SAPLING, BundleVariant::V3);
+    /// Experimental Orchard withdrawal.
+    pub const ORCHARD_RECOVERY: Self = Self::new(BundleType::ORCHARD, BundleVariant::V3);
+    /// Experimental spending-key JoinSplit.
+    pub const IRONWOOD_JOINSPLIT: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V3);
+
+    /// Whether this bundle requires explicit recovery support.
+    pub const fn is_recovery(self) -> bool {
+        matches!(
+            self,
+            Self::SAPLING_RECOVERY | Self::ORCHARD_RECOVERY | Self::IRONWOOD_JOINSPLIT
+        )
+    }
+
     /// Transaction fee, variant 0.
     pub const FEE: Self = Self::v0(BundleType::FEE);
     /// ZIP 233 NSM field, variant 0.
@@ -134,7 +152,10 @@ impl BundleId {
             | Self::SAPLING
             | Self::ORCHARD
             | Self::IRONWOOD
-            | Self::IRONWOOD_OPAQUE_PAYLOADS => Some(ALL),
+            | Self::IRONWOOD_OPAQUE_PAYLOADS
+            | Self::SAPLING_RECOVERY
+            | Self::ORCHARD_RECOVERY
+            | Self::IRONWOOD_JOINSPLIT => Some(ALL),
             Self::COINBASE => Some(Registration {
                 authorizing: false,
                 ..ALL
@@ -149,9 +170,19 @@ impl BundleId {
     ///
     /// Every variant 0 pair is active wherever v7 transactions are valid.
     /// [`BundleId::IRONWOOD_OPAQUE_PAYLOADS`] is active from NU9.
+    /// Recovery has no branch-only activation. A node also needs explicit
+    /// Regtest activation and must check the candidate height independently.
     pub fn is_active_in(self, branch: BranchId) -> bool {
-        if self != Self::IRONWOOD_OPAQUE_PAYLOADS {
-            return true;
+        match self {
+            Self::TRANSPARENT
+            | Self::COINBASE
+            | Self::SAPLING
+            | Self::ORCHARD
+            | Self::IRONWOOD
+            | Self::FEE
+            | Self::NSM => return true,
+            Self::IRONWOOD_OPAQUE_PAYLOADS => (),
+            _ => return false,
         }
         // Each new branch decides whether it keeps the opaque payload variant.
         match branch {
@@ -239,10 +270,9 @@ mod tests {
         );
     }
 
-    /// The Ironwood opaque payload variant is registered in every map, as variant 0 of the
-    /// Ironwood type is, and no other Ironwood variant is.
+    /// The Ironwood opaque payload variant is registered in every map, like variant 0.
     #[test]
-    fn ironwood_opaque_payloads_are_registered_and_its_neighbours_are_not() {
+    fn ironwood_variant_registration() {
         assert_eq!(
             BundleId::IRONWOOD_OPAQUE_PAYLOADS,
             BundleId::new(BundleType::IRONWOOD, BundleVariant::V2)
@@ -251,7 +281,7 @@ mod tests {
             BundleId::IRONWOOD_OPAQUE_PAYLOADS.registration(),
             BundleId::IRONWOOD.registration()
         );
-        for unregistered in [1, 3] {
+        for unregistered in [1, 4] {
             assert_eq!(
                 BundleId::new(BundleType::IRONWOOD, BundleVariant::new(unregistered))
                     .registration(),

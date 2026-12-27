@@ -86,7 +86,7 @@ fn from_envelope(
             BundleId::IRONWOOD | BundleId::IRONWOOD_OPAQUE_PAYLOADS => &mut shielded.ironwood,
             BundleId::FEE => &mut value_deltas.fee,
             BundleId::NSM => &mut value_deltas.nsm,
-            _ => unreachable!("check_registered accepts only registered pairs"),
+            _ => return Err(invalid("unsupported value pool delta")),
         } = value;
     }
     for effect in &effects {
@@ -309,6 +309,9 @@ fn check_registered(
     bundle: BundleId,
     permitted: impl FnOnce(&Registration) -> bool,
 ) -> io::Result<()> {
+    if bundle.is_recovery() {
+        return Err(invalid("recovery requires explicit opt-in"));
+    }
     match bundle.registration() {
         Some(registration) if permitted(&registration) => Ok(()),
         Some(_) => Err(invalid(

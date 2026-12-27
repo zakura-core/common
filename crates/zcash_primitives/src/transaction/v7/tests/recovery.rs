@@ -90,6 +90,15 @@ fn signed_wire_vectors() {
             let p = Payment::parse(e.clone()).unwrap();
             (p.txid(), p.auth_digest(), p.pairs().collect::<Vec<_>>())
         };
+        let bundles = e.recovery_bundles().unwrap().unwrap();
+        let output = bundles.joinsplit();
+        assert_eq!(bundles.withdrawal().map(|w| w.bundle()), f.source);
+        assert_eq!(output.pairs().len(), f.pairs);
+        assert_eq!(output.value_balance(), f.fee - withdrawn);
+        assert_eq!(output.effects(), e.effect_bundles().last().unwrap().data);
+        assert_eq!(output.proof(), e.auth_bundles().last().unwrap().data);
+        assert_eq!(e.txid(|_| None).unwrap(), id);
+        assert_eq!(e.auth_digest(|_| None).unwrap().as_bytes(), auth);
         assert_eq!(hex::encode(id.as_ref()), f.id);
         assert_eq!(hex::encode(auth), f.auth);
         #[cfg(feature = "ironwood-joinsplit-verification")]
@@ -136,4 +145,75 @@ fn base_ironwood_stays_available_on_nu9() {
     let mut encoded = Vec::new();
     tx.write(&mut encoded).unwrap();
     assert_eq!(encoded, bytes);
+}
+
+#[test]
+fn registration_is_not_activation() {
+    for id in [
+        BundleId::SAPLING_RECOVERY,
+        BundleId::ORCHARD_RECOVERY,
+        BundleId::IRONWOOD_JOINSPLIT,
+    ] {
+        assert_eq!(id.registration(), BundleId::IRONWOOD.registration());
+        assert!(!id.is_active_in(BranchId::Nu8));
+        assert!(!id.is_active_in(BranchId::Nu9));
+    }
+    for f in SIGNED {
+        let (mut h, d, e, a) = Envelope::read(f.bytes).unwrap().into_parts();
+        h.consensus_branch_id = u32::from(BranchId::Nu8);
+        let other = Envelope::new(h, d, e, a).unwrap();
+        assert!(other.recovery_bundles().is_err());
+    }
+}
+
+#[test]
+fn recovery_maps_select_exactly_one_variant_per_pool() {
+    use super::super::{BundleData, EnvelopeError};
+    let (h, d, e, a) = Envelope::read(SIGNED[2].bytes).unwrap().into_parts();
+    let mut effects = e.clone();
+    effects.insert(
+        0,
+        BundleData {
+            bundle: BundleId::SAPLING,
+            data: Vec::new(),
+        },
+    );
+    assert!(matches!(
+        Envelope::new(h, d.clone(), effects, a.clone()),
+        Err(EnvelopeError::UnorderedMap { .. })
+    ));
+    let mut deltas = d.clone();
+    deltas[0].bundle = BundleId::SAPLING;
+    assert!(Envelope::new(h, deltas, e.clone(), a.clone()).is_err());
+    let mut proofs = a.clone();
+    proofs[1].bundle = BundleId::IRONWOOD_OPAQUE_PAYLOADS;
+    assert!(Envelope::new(h, d.clone(), e.clone(), proofs).is_err());
+
+    // These maps have valid framing but cannot describe a withdrawal.
+    let orchard = Envelope::read(SIGNED[3].bytes).unwrap();
+    let mut both = e.clone();
+    both.insert(1, orchard.effect_bundles()[0].clone());
+    let mut both_proofs = a.clone();
+    both_proofs.insert(1, orchard.auth_bundles()[0].clone());
+    let mut extra = e.clone();
+    extra.insert(
+        0,
+        BundleData {
+            bundle: BundleId::TRANSPARENT,
+            data: Vec::new(),
+        },
+    );
+    let mut unbalanced = d.clone();
+    unbalanced[2].value = core::num::NonZeroI64::new(-1).unwrap();
+    for malformed in [
+        Envelope::new(h, d.clone(), both, both_proofs),
+        Envelope::new(h, d.clone(), extra, a.clone()),
+        Envelope::new(h, d.clone(), e[..1].to_vec(), a[..1].to_vec()),
+        Envelope::new(h, d.clone(), e.clone(), a[..1].to_vec()),
+        Envelope::new(h, d.clone(), e.clone(), a[1..].to_vec()),
+        Envelope::new(h, d, e.clone(), Vec::new()),
+        Envelope::new(h, unbalanced, e, a),
+    ] {
+        assert!(malformed.unwrap().recovery_bundles().is_err());
+    }
 }

@@ -589,7 +589,7 @@ fn ironwood_variants_must_agree_across_the_maps() {
 
 #[test]
 fn other_ironwood_variants_stay_unregistered() {
-    for variant in [1, 3] {
+    for variant in [1, 4] {
         let id = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(variant));
         let bytes = edit_vector(
             SHIELDING,
