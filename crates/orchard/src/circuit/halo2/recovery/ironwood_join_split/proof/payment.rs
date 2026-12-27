@@ -4,6 +4,8 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+#[cfg(feature = "multicore")]
+use hinoki::PrebuiltBlocks;
 use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, HinokiVerifier, KeygenOptions};
 
 use super::{
@@ -30,6 +32,29 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
         5 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_payment_5"),
         _ => panic!("a payment has 2 or 5 inputs and outputs"),
     }
+}
+
+/// The blocks of a payment's membership paths and signature check that are
+/// built once and copied: the list that [`binary::announce`] takes. A test
+/// keeps it the list of the blocks that the circuit builds.
+///
+/// A key's build is as long as the longest chain of work in it, which on
+/// some machines is the signature check: one thread that builds each kind
+/// of block and then copies it. With the list the kinds are built beside
+/// it from the start, and the check copies them all.
+#[cfg(feature = "multicore")]
+const BLOCKS: &[u8] = include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_payment");
+
+/// How many threads build [`BLOCKS`]. Two build them as soon as the
+/// circuit can copy them, on the machines this was measured on, and more
+/// take the pool's cores for no shorter a build.
+#[cfg(feature = "multicore")]
+const BLOCK_THREADS: usize = 3;
+
+/// A builder of a part of the binary circuit that copies `blocks`.
+#[cfg(feature = "multicore")]
+fn part_builder(blocks: &PrebuiltBlocks) -> BinaryCircuitBuilder {
+    (BinaryCircuitBuilder::new().with_constant_folding()).with_prebuilt_blocks(blocks)
 }
 
 /// Circuit domain size for a payment of `notes` inputs and outputs. All its BLAKE2b is in
@@ -102,24 +127,45 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // append when it gets there.
         #[cfg(feature = "multicore")]
         {
-            let signature = Early::new(|| {
-                binary::signature(BinaryCircuitBuilder::new().with_constant_folding())
-            });
-            // A thread of its own starts at once. The pool takes up a
-            // task when one of its workers next looks for work, which for
-            // this one was a tenth of a second into the build.
-            std::thread::scope(|scope| {
-                scope.spawn(|| signature.run());
-                Self::compile_with(|| signature.take().ok())
-            })
+            Self::compile_ahead(&PrebuiltBlocks::new(), BLOCKS)
         }
         #[cfg(not(feature = "multicore"))]
-        Self::compile_with(|| None)
+        Self::compile_with(BinaryCircuitBuilder::new().with_constant_folding(), || None)
+    }
+
+    /// [`Self::compile`], with the blocks of `list` built ahead in `blocks`.
+    #[cfg(feature = "multicore")]
+    fn compile_ahead(blocks: &PrebuiltBlocks, list: &[u8]) -> Result<Self, String> {
+        // The kinds of block that the binary circuit copies are built on
+        // threads of their own, from now. The circuit waits for one that
+        // it comes to first.
+        let ahead = std::sync::Mutex::new(binary::announce(blocks, list).into_iter());
+        let build_ahead = || {
+            loop {
+                let next = ahead.lock().expect("no panic with the lock").next();
+                match next {
+                    Some(block) => block.build(),
+                    None => break,
+                }
+            }
+        };
+        let signature = Early::new(|| binary::signature(part_builder(blocks)));
+        // A thread of its own starts at once. The pool takes up a
+        // task when one of its workers next looks for work, which for
+        // this one was a tenth of a second into the build.
+        std::thread::scope(|scope| {
+            for _ in 0..BLOCK_THREADS {
+                scope.spawn(build_ahead);
+            }
+            scope.spawn(|| signature.run());
+            Self::compile_with(part_builder(blocks), || signature.take().ok())
+        })
     }
 
     /// [`Self::compile`], asking `signature` for the signature check when
     /// the binary circuit has come to it.
     fn compile_with(
+        paths: BinaryCircuitBuilder,
         signature: impl FnOnce() -> Option<binary::Signature> + Send,
     ) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
@@ -130,10 +176,8 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // their gates do not depend on where the field circuit puts its
         // cells. Build them while the field circuit is synthesized, which
         // nothing else can run beside.
-        let paths = || {
-            // Inlining fits a payment of 2 notes in a commitment of half the size.
-            binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding())
-        };
+        // Inlining fits a payment of 2 notes in a commitment of half the size.
+        let paths = || binary::paths::<N>(paths);
         let discover = || Layout::<N>::discover(k, &circuit, &config, Some(&lengths));
         #[cfg(feature = "multicore")]
         let (layout, paths) = maybe_rayon::join(discover, paths);
@@ -395,6 +439,44 @@ mod tests {
             .expect("a pool of one worker");
         let key = pool.install(|| BonsaiJoinSplitKey::<2>::compile().unwrap().key);
         assert_eq!(key.key_digest(), pinned_digest(2));
+    }
+
+    /// The list of blocks to build ahead is the list of the blocks that a
+    /// payment's binary circuit builds. A list that is not costs time and
+    /// changes no key. To write the list anew, run this with
+    /// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
+        let record = PrebuiltBlocks::recording();
+        let key = BonsaiJoinSplitKey::<5>::compile_ahead(&record, &[]).unwrap();
+        assert_eq!(key.key.key_digest(), pinned_digest(5));
+        let list = binary::block_list(&record);
+        if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/circuit_data/binary_blocks_ironwood_payment"
+            );
+            fs::write(path, &list).expect("write the list of blocks");
+        } else {
+            assert!(
+                binary::listed(&list) == binary::listed(BLOCKS),
+                "the binary circuit builds other blocks than the list names: write it anew"
+            );
+        }
+
+        // Built ahead, each is copied, and none is left to build. A payment
+        // of 2 notes has the same kinds of block.
+        let ahead = PrebuiltBlocks::recording();
+        let key = BonsaiJoinSplitKey::<5>::compile_ahead(&ahead, &list).unwrap();
+        assert_eq!(key.key.key_digest(), pinned_digest(5));
+        assert_eq!(ahead.unused(), 0);
+        assert!(ahead.built().is_empty());
+        let ahead = PrebuiltBlocks::recording();
+        let key = BonsaiJoinSplitKey::<2>::compile_ahead(&ahead, &list).unwrap();
+        assert_eq!(key.key.key_digest(), pinned_digest(2));
+        assert_eq!(ahead.unused(), 0);
+        assert!(ahead.built().is_empty());
     }
 
     fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {

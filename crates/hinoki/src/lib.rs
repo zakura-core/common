@@ -59,7 +59,8 @@ use std::sync::LazyLock;
 pub use circuit::binary_circuit::BinaryCircuit;
 #[cfg(feature = "std")]
 pub use circuit::binary_circuit::{
-    AlignedProjection, BinaryCircuitBuilder, BinaryWire, repeated_blocks::BlockBody,
+    AlignedProjection, BinaryCircuitBuilder, BinaryWire,
+    repeated_blocks::{BlockBody, PrebuiltBlock, PrebuiltBlocks},
 };
 pub use circuit::layout::CellAddress;
 #[cfg(feature = "std")]

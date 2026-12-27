@@ -376,6 +376,58 @@ impl Compiler {
         self.end = end;
     }
 
+    /// Append a copy of `block`, a block of another compiler, that ends at
+    /// `end` and reads `imports`, and return its index.
+    ///
+    /// The result is what pushing the block's tables here would have made:
+    /// if this compiler has the shape, the copy takes that shape and its
+    /// programs, and the pages of a new shape go through this compiler's
+    /// pools.
+    pub(in crate::circuit::binary_circuit) fn adopt(
+        &mut self,
+        block: &Block,
+        end: Boundary,
+        imports: Vec<(usize, usize)>,
+    ) -> usize {
+        let found = self.shapes.get_key_value(&block.shape);
+        let (shape, compiled) = if let Some((shape, compiled)) = found {
+            (shape.clone(), compiled.clone())
+        } else {
+            let layered = intern(&mut self.layered_pool, &mut block.layered.to_vec());
+            let mut pages = |program: &super::Program| -> Vec<Arc<[u32]>> {
+                (program.iter())
+                    .map(|page| intern(&mut self.pool, &mut page.to_vec()))
+                    .collect()
+            };
+            let gates = pages(&block.gates);
+            let definitions = pages(&block.definitions);
+            let compiled = Compiled {
+                gates: self.programs.intern(gates),
+                definitions: self.programs.intern(definitions),
+                layered,
+                hidden_len: block.hidden_len,
+            };
+            self.shapes.insert(block.shape.clone(), compiled.clone());
+            (block.shape.clone(), compiled)
+        };
+        let from = self.end;
+        self.blocks.push(Block {
+            slots: from.bits..end.bits,
+            derived: from.derived..end.derived,
+            gate: from.gates,
+            product: from.products,
+            hidden_start: self.hidden_end(),
+            imports,
+            shape,
+            gates: compiled.gates,
+            definitions: compiled.definitions,
+            hidden_len: compiled.hidden_len,
+            layered: compiled.layered,
+        });
+        self.end = end;
+        self.blocks.len() - 1
+    }
+
     /// Append the blocks of `other`, a compiler of blocks that read nothing
     /// before their own first, as the blocks that follow this one's.
     ///
