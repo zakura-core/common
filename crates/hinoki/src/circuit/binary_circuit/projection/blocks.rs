@@ -496,6 +496,11 @@ fn constant_and_registers<T: Copy + Into<u32>>(
     (constant, registers)
 }
 
+/// A program to make: the block to make it from, the block's word additions
+/// over its own bits, the slots outside it that they read, and whether
+/// they write only slots of the block.
+type Job = (usize, Vec<Addition>, Box<[u32]>, bool);
+
 impl Plan {
     /// Make the programs of the shapes now, so that the first evaluation
     /// does not. They are a function of the circuit alone, whose word
@@ -579,7 +584,7 @@ impl Plan {
         // The jobs of each shape whose blocks hold additions. A circuit has
         // few of them.
         let mut adding: HashMap<_, Vec<usize>> = HashMap::new();
-        let mut jobs: Vec<(usize, Vec<Addition>, Box<[u32]>, bool)> = Vec::new();
+        let mut jobs: Vec<Job> = Vec::new();
         let mut additions = additions.iter().peekable();
         // The job of each block, and the slots that the block reads outside
         // itself if the job was made for another block.
@@ -638,7 +643,7 @@ impl Plan {
             .collect();
         drop(shapes);
         drop(adding);
-        let program = |(i, moved, outside, written): (usize, Vec<Addition>, Box<[u32]>, bool)| {
+        let program = |(i, moved, outside, written): Job| {
             let block = &self.blocks[i];
             let words = block.shape.words(places(block), moved, outside);
             words.filter(|_| written).map(Arc::new)
