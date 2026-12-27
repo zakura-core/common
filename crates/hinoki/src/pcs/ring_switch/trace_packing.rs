@@ -81,6 +81,15 @@ pub(super) struct Claim<'a> {
     pub(super) sumcheck_weights: &'a [F],
 }
 
+// Keep the linked row builder visible as one range in both release builds.
+#[cfg_attr(
+    all(
+        target_arch = "x86_64",
+        target_feature = "pclmulqdq",
+        feature = "experimental-field"
+    ),
+    inline(never)
+)]
 pub(super) fn reduce(
     exchange: &mut Exchange<'_>,
     claim: Claim<'_>,
@@ -92,37 +101,12 @@ pub(super) fn reduce(
         let (sumcheck, trace) = masks.split_at(claim.sumcheck_weights.len());
         let (seeds, blind) = trace.split_at(LANES);
         let mask_eval = dot(sumcheck, claim.sumcheck_weights);
-        let mut values = core::array::from_fn::<_, LANES, _>(|i| {
-            let seed = seeds[i];
-            let bit = claim.target.bits() >> i & 1;
-            let sq = if crate::binary_field::opt_f_enabled() {
-                seed.square()
-            } else {
-                seed * seed
-            };
-            sq + seed
-                + basis.dual[i] * mask_eval
-                + F::from_bits(rho.bits() & 0u128.wrapping_sub(bit))
-        });
-
-        // Q_{word,k} is a bit-linear map of the word weight. Evaluate it
-        // against the existing tensor slices locally. None of those slices
-        // are sent to the verifier.
-        if crate::binary_field::opt_f_enabled() {
-            accumulate_shifted(&mut values, claim.lane_weights, &basis.dual, slices);
-        } else {
-            for (i, &slice) in slices.iter().enumerate() {
-                let beta = F::from_bits(1 << i);
-                for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
-                    let contribution = dual * slice;
-                    let mut coordinates = (beta * weight).bits();
-                    while coordinates != 0 {
-                        values[coordinates.trailing_zeros() as usize] += contribution;
-                        coordinates &= coordinates - 1;
-                    }
-                }
-            }
-        }
+        let values = build_prover_row(
+            seeds.try_into().expect("split at LANES"),
+            mask_eval,
+            &claim,
+            slices,
+        );
         (values, seeds, blind[0])
     });
     let mut values = [F::ZERO; LANES];
@@ -208,6 +192,49 @@ pub(super) fn reduce(
     Some((weights, target))
 }
 
+/// Construct the trace row from the evaluated mask and the prover's
+/// local slices. The two optimized builds inline this into `reduce`.
+#[inline(always)]
+fn build_prover_row(
+    seeds: &[F; LANES],
+    mask_eval: F,
+    claim: &Claim<'_>,
+    slices: &[F; LANES],
+) -> [F; LANES] {
+    let basis = &BASIS;
+    let rho = F::from_bits(1 << basis.trace.trailing_zeros());
+    let mut values = core::array::from_fn::<_, LANES, _>(|i| {
+        let seed = seeds[i];
+        let bit = claim.target.bits() >> i & 1;
+        let sq = if crate::binary_field::opt_f_enabled() {
+            seed.square()
+        } else {
+            seed * seed
+        };
+        sq + seed + basis.dual[i] * mask_eval + F::from_bits(rho.bits() & 0u128.wrapping_sub(bit))
+    });
+
+    // Q_{word,k} is a bit-linear map of the word weight. Evaluate it
+    // against the existing tensor slices locally. None of those slices
+    // are sent to the verifier.
+    if crate::binary_field::opt_f_enabled() {
+        accumulate_shifted(&mut values, claim.lane_weights, &basis.dual, slices);
+    } else {
+        for (i, &slice) in slices.iter().enumerate() {
+            let beta = F::from_bits(1 << i);
+            for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
+                let contribution = dual * slice;
+                let mut coordinates = (beta * weight).bits();
+                while coordinates != 0 {
+                    values[coordinates.trailing_zeros() as usize] += contribution;
+                    coordinates &= coordinates - 1;
+                }
+            }
+        }
+    }
+    values
+}
+
 /// Add the slice contributions with one rolling row of shifted weights.
 // Keep the prover's row out of the verifier's frame.
 #[inline(never)]
@@ -265,6 +292,35 @@ mod tests {
         let mut actual = [F::ONE; LANES];
         accumulate_shifted(&mut actual, &weights, &BASIS.dual, &slices);
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn prover_row_includes_seed_mask_target_and_slice_terms() {
+        let seeds = core::array::from_fn(|i| F::from_bits(1u128.rotate_left(i as u32) ^ 7));
+        let weights = core::array::from_fn(|i| F::from_bits(1 << i));
+        let mut slices = [F::ZERO; LANES];
+        slices[0] = F::from_bits(0x1234);
+        let mask = F::from_bits(1 << 127 | 3);
+        let claim = Claim {
+            target: F::from_bits(1 << 127 | 1 << 64 | 1 << 63 | 1),
+            word_weights: &[],
+            lane_weights: &weights,
+            sumcheck_weights: &[],
+        };
+        let actual = build_prover_row(&seeds, mask, &claim, &slices);
+        // Slice zero has multiplier one, and weight i sets only coordinate i.
+        for i in 0..LANES {
+            let target = if matches!(i, 0 | 63 | 64 | 127) {
+                F::from_bits(1 << 121)
+            } else {
+                F::ZERO
+            };
+            let seed = seeds[i];
+            assert_eq!(
+                actual[i],
+                seed * seed + seed + BASIS.dual[i] * (mask + slices[0]) + target
+            );
+        }
     }
 
     #[test]
