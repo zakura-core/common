@@ -367,7 +367,7 @@ fn order_children(
     inputs: &[&[Wire]],
     outputs: &mut [Wire],
 ) -> Result<(), &'static str> {
-    let &[node, other, &[ref direction]] = inputs else {
+    let &[node, other, [direction]] = inputs else {
         return Err("ordering takes a node, its sibling and a direction");
     };
     for i in 0..NODE {
