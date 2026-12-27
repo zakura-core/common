@@ -231,7 +231,7 @@ where
     /// included.
     ///
     /// Returns [`SighashError::UnexpectedActionPayload`] if an action carries a payload,
-    /// [`SighashError::SignerVersionMismatch`] if the transaction is not v7, and
+    /// [`SighashError::SignerVersionMismatch`] for earlier versions and recovery bundles, and
     /// [`SighashError::SpentOutputMismatch`] if the transparent authorizing context does
     /// not describe one spent output per legacy input or `pq_spent_outputs` does not have
     /// one coin per PQ input.
@@ -264,6 +264,9 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         txid_parts: &TxDigests<Blake2bHash>,
         spent: SpentOutputs,
     ) -> Result<Self, SighashError> {
+        if tx.has_joinsplit() {
+            return Err(SighashError::SignerVersionMismatch);
+        }
         let commitments = SighashCommitments::new(tx, txid_parts, &spent.pq)?;
         let v0 = commitments.v0_prefix(&spent);
         // The shared digest cannot cover legacy coins. There is one amount per legacy input.
@@ -523,12 +526,9 @@ pub(crate) fn shielded_signature_count<A: Authorization>(
     bundle_type: ShieldedBundleType,
 ) -> Result<usize, SighashError> {
     match bundle_type {
-        ShieldedBundleType::Sapling => tx
-            .sapling_bundle
-            .as_ref()
-            .map(|b| b.shielded_spends().len()),
-        ShieldedBundleType::Orchard => tx.orchard_bundle.as_ref().map(|b| b.actions().len()),
-        ShieldedBundleType::Ironwood => tx.ironwood_bundle.as_ref().map(|b| b.actions().len()),
+        ShieldedBundleType::Sapling => tx.sapling_bundle().map(|b| b.shielded_spends().len()),
+        ShieldedBundleType::Orchard => tx.orchard_bundle().map(|b| b.actions().len()),
+        ShieldedBundleType::Ironwood => tx.ironwood_bundle().map(|b| b.actions().len()),
     }
     .ok_or(SighashError::MissingBundle(bundle_type))
 }

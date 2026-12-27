@@ -4,7 +4,7 @@ use super::{
     closed::{ORCHARD, SAPLING},
 };
 use orchard::ClosedPoolStatement;
-use zcash_protocol::value::Zatoshis;
+use zcash_protocol::value::{ZatBalance, Zatoshis};
 
 /// The two inputs and amount withdrawn from a closed pool.
 #[derive(Clone, Copy)]
@@ -34,9 +34,8 @@ impl<'a> Withdrawal<'a> {
 #[derive(Clone, Copy)]
 pub struct JoinSplit<'a> {
     effects: &'a [u8],
-    #[cfg(feature = "ironwood-joinsplit-verification")]
-    pub(super) proof: &'a [u8],
-    balance: i64,
+    pub(in crate::transaction) proof: &'a [u8],
+    balance: ZatBalance,
 }
 
 impl<'a> JoinSplit<'a> {
@@ -46,7 +45,7 @@ impl<'a> JoinSplit<'a> {
     }
     /// The signed Ironwood delta, zero when omitted.
     pub fn value_balance(&self) -> i64 {
-        self.balance
+        self.balance.into()
     }
     /// Ironwood recovery root.
     pub fn anchor(&self) -> [u8; 32] {
@@ -57,7 +56,7 @@ impl<'a> JoinSplit<'a> {
     }
 
     /// One inline opaque payload per pair, including padding, in tree order.
-    pub fn opaque_payloads(&self) -> impl ExactSizeIterator<Item = &'a [u8]> {
+    pub fn opaque_payloads(&self) -> impl ExactSizeIterator<Item = &'a [u8]> + use<'a> {
         self.records()
             .iter()
             .map(|pair| &pair[Pair::LEN - super::OPAQUE_PAYLOAD_LEN..])
@@ -166,9 +165,9 @@ impl<'a> RecoveryBundles<'a> {
             withdrawal,
             joinsplit: JoinSplit {
                 effects: &effects.data,
-                #[cfg(feature = "ironwood-joinsplit-verification")]
                 proof: &auth.data,
-                balance: envelope.value_pool_delta(BundleType::IRONWOOD),
+                balance: ZatBalance::from_i64(envelope.value_pool_delta(BundleType::IRONWOOD))
+                    .map_err(|_| Error::Balance)?,
             },
         })
     }
@@ -222,4 +221,22 @@ fn withdrawal_statement(
     };
 
     Ok(source)
+}
+impl<A: crate::transaction::Authorization> crate::transaction::TransactionData<A> {
+    /// The selected recovery variants. Ordinary shielded accessors only
+    /// return standard bundles. Proof verification is a separate step.
+    pub fn recovery_bundles(&self) -> Option<RecoveryBundles<'_>> {
+        use crate::transaction::v7::IronwoodBundle;
+        let IronwoodBundle::JoinSplit(output) = self.ironwood_bundle.as_ref()? else {
+            return None;
+        };
+        Some(RecoveryBundles {
+            withdrawal: None,
+            joinsplit: JoinSplit {
+                effects: &output.effects,
+                proof: &output.proof,
+                balance: output.balance,
+            },
+        })
+    }
 }

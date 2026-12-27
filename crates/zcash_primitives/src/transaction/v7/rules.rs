@@ -35,6 +35,8 @@ use crate::transaction::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BundleRuleError {
+    /// A mapping added an ordinary bundle to a recovery transaction.
+    MixedRecovery,
     /// Only v7 can encode PQ inputs and outputs.
     PqBeforeV7,
     /// The transaction version is unavailable in this consensus branch.
@@ -63,6 +65,7 @@ pub enum BundleRuleError {
 impl fmt::Display for BundleRuleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MixedRecovery => f.write_str("recovery cannot include ordinary bundles"),
             Self::PqBeforeV7 => f.write_str("PQ inputs and outputs require a v7 transaction"),
             Self::ExpiryHeightOutOfRange => f.write_str("v7 expiry height is out of range"),
             Self::MixedSaplingAnchors => f.write_str("v7 Sapling spends must share an anchor"),
@@ -133,6 +136,16 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         }
         return Ok(());
     };
+    // Recovery slots can only enter through the checked NU9 reader.
+    // Authorization mapping can still add ordinary bundles to vacant slots.
+    if tx.has_joinsplit()
+        && (tx.sapling_bundle().is_some()
+            || tx.orchard_bundle().is_some()
+            || transparent::has_effects(tx)
+            || fields.coinbase_bundle.is_some())
+    {
+        return Err(BundleRuleError::MixedRecovery);
+    }
     if !tx.version.valid_in_branch(tx.branch.rules()) {
         return Err(BundleRuleError::UnsupportedBranch(tx.branch.rules()));
     }
@@ -160,15 +173,15 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         (
             BundleType::ORCHARD,
             orchard::ValuePool::Orchard,
-            &tx.orchard_bundle,
+            tx.orchard_bundle(),
         ),
         (
             BundleType::IRONWOOD,
             orchard::ValuePool::Ironwood,
-            &tx.ironwood_bundle,
+            tx.ironwood_bundle(),
         ),
     ] {
-        if bundle.as_ref().is_some_and(|b| {
+        if bundle.is_some_and(|b| {
             Some(b.bundle_version()) != bundle_version_for_branch(tx.branch.rules(), pool)
         }) {
             return Err(BundleRuleError::WrongBundleVersion(bundle_type));
@@ -184,20 +197,22 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
 
 /// Returns the first pool that the transaction spends from, if any.
 fn spent_pool<A: Authorization>(tx: &TransactionData<A>) -> Option<BundleType> {
-    let orchard_spends = |b: &Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>| {
-        b.as_ref().is_some_and(|b| b.flags().spends_enabled())
+    if tx.has_joinsplit() {
+        return Some(BundleType::IRONWOOD);
+    }
+    let orchard_spends = |b: Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>>| {
+        b.is_some_and(|b| b.flags().spends_enabled())
     };
     [
         // Legacy and post-quantum inputs both spend from the transparent pool.
         (BundleType::TRANSPARENT, transparent::has_auth(tx)),
         (
             BundleType::SAPLING,
-            tx.sapling_bundle
-                .as_ref()
+            tx.sapling_bundle()
                 .is_some_and(|b| !b.shielded_spends().is_empty()),
         ),
-        (BundleType::ORCHARD, orchard_spends(&tx.orchard_bundle)),
-        (BundleType::IRONWOOD, orchard_spends(&tx.ironwood_bundle)),
+        (BundleType::ORCHARD, orchard_spends(tx.orchard_bundle())),
+        (BundleType::IRONWOOD, orchard_spends(tx.ironwood_bundle())),
     ]
     .into_iter()
     .find_map(|(pool, spends)| spends.then_some(pool))
@@ -425,14 +440,13 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
             // > descriptions.
             //
             // An Orchard bundle always has an action.
-            if tx.orchard_bundle.is_some() {
+            if tx.orchard_bundle().is_some() {
                 return Err(TransactionRuleError::CoinbaseOrchardActions);
             }
             // > [NU8 onward] A coinbase transaction MUST NOT contain any Sapling Output
             // > descriptions.
             if tx
-                .sapling_bundle
-                .as_ref()
+                .sapling_bundle()
                 .is_some_and(|b| !b.shielded_outputs().is_empty())
             {
                 return Err(TransactionRuleError::CoinbaseSaplingOutputs);
@@ -447,10 +461,10 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     //
     // The same holds for Ironwood, and a bundle always has an action.
     for (bundle_type, bundle) in [
-        (BundleType::ORCHARD, &tx.orchard_bundle),
-        (BundleType::IRONWOOD, &tx.ironwood_bundle),
+        (BundleType::ORCHARD, tx.orchard_bundle()),
+        (BundleType::IRONWOOD, tx.ironwood_bundle()),
     ] {
-        if bundle.as_ref().is_some_and(|b| {
+        if bundle.is_some_and(|b| {
             let flags = b.flags();
             !flags.spends_enabled() && !flags.outputs_enabled()
         }) {
@@ -579,17 +593,15 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     if fields.coinbase_bundle.is_none() && spent_pool(tx).is_none() {
         return Err(TransactionRuleError::NoInputs);
     }
-    let orchard_outputs = |bundle: &Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>| {
-        bundle.as_ref().is_some_and(|b| b.flags().outputs_enabled())
+    let orchard_outputs = |bundle: Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>>| {
+        bundle.is_some_and(|b| b.flags().outputs_enabled())
     };
-    let has_outputs = !transparent_outputs.is_empty()
+    let has_outputs = tx.has_joinsplit() || !transparent_outputs.is_empty()
         || !pq_outputs.is_empty()
-        || tx
-            .sapling_bundle
-            .as_ref()
+        || tx.sapling_bundle()
             .is_some_and(|b| !b.shielded_outputs().is_empty())
-        || orchard_outputs(&tx.orchard_bundle)
-        || orchard_outputs(&tx.ironwood_bundle)
+        || orchard_outputs(tx.orchard_bundle())
+        || orchard_outputs(tx.ironwood_bundle())
         // > zip233_amount > 0, as defined in ZIP 233.
         || zat(deltas.nsm) < 0;
     if !has_outputs {

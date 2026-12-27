@@ -100,3 +100,57 @@ pub(crate) fn value_pool_deltas(
     })
     .collect()
 }
+
+/// The complete JoinSplit encoding retains encrypted outputs and padding order.
+#[derive(Clone, Debug)]
+pub(in crate::transaction) struct JoinSplitData {
+    pub(super) effects: Vec<u8>,
+    pub(super) proof: Vec<u8>,
+    pub(in crate::transaction) balance: ZatBalance,
+}
+
+// Only a standard bundle changes authorization state. Mapping must still
+// call the closure for a vacant slot, but never replace a signed recovery.
+#[derive(Clone, Debug)]
+pub(in crate::transaction) enum IronwoodBundle<B> {
+    Standard(B),
+    JoinSplit(JoinSplitData),
+}
+
+impl<B> IronwoodBundle<B> {
+    pub(in crate::transaction) fn standard(&self) -> Option<&B> {
+        match self {
+            Self::Standard(bundle) => Some(bundle),
+            Self::JoinSplit(_) => None,
+        }
+    }
+
+    #[cfg(any(feature = "circuits", test))]
+    pub(in crate::transaction) fn into_standard(self) -> Option<B> {
+        match self {
+            Self::Standard(bundle) => Some(bundle),
+            Self::JoinSplit(_) => None,
+        }
+    }
+
+    pub(in crate::transaction) fn map_standard<C>(
+        slot: Option<Self>,
+        f: impl FnOnce(Option<B>) -> Option<C>,
+    ) -> Option<IronwoodBundle<C>> {
+        match Self::try_map_standard(slot, |b| Ok::<_, core::convert::Infallible>(f(b))) {
+            Ok(mapped) => mapped,
+            Err(never) => match never {},
+        }
+    }
+
+    pub(in crate::transaction) fn try_map_standard<C, E>(
+        slot: Option<Self>,
+        f: impl FnOnce(Option<B>) -> Result<Option<C>, E>,
+    ) -> Result<Option<IronwoodBundle<C>>, E> {
+        match slot {
+            Some(Self::JoinSplit(data)) => Ok(Some(IronwoodBundle::JoinSplit(data))),
+            Some(Self::Standard(b)) => f(Some(b)).map(|b| b.map(IronwoodBundle::Standard)),
+            None => f(None).map(|b| b.map(IronwoodBundle::Standard)),
+        }
+    }
+}
