@@ -1,4 +1,4 @@
-//! Experimental wire format for one spending-key Ironwood JoinSplit. This does not register
+//! Wire format for one spending-key Ironwood JoinSplit. This does not register
 //! the variant or enable it on any network. Parsing checks structure only.
 //! Enable `ironwood-joinsplit-verification` to verify proofs without wallet dependencies
 //! (disable default features), or `ironwood-joinsplit-transaction` to construct them too.
@@ -24,7 +24,7 @@ use super::{
 pub mod closed;
 
 /// Provisional identifier, pending registration.
-pub const IRONWOOD_JOINSPLIT: BundleId = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(3));
+pub const IRONWOOD_JOINSPLIT: BundleId = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(1));
 
 /// One input and its associated encrypted output, including padding.
 #[derive(Clone, PartialEq, Eq)]

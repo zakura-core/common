@@ -36,12 +36,12 @@ fn independent_wire_vectors() {
         (
             2,
             &include_bytes!("ironwood-joinsplit-2x2.bin")[..],
-            "b40767079704b207931e37f009a4657ffc695d6bd45f8d0e46d5b5e4a8249f2e",
+            "26ca6890122c34321453e10d6ec8599f2ba22d316bc5e045abad6b1c494362a8",
         ),
         (
             5,
             &include_bytes!("ironwood-joinsplit-5x5.bin")[..],
-            "596e02340c4d838ffd4f8691ddf76e02af120682cb2437cd4d749abe6f23e037",
+            "cfaab365fc9787dbc6497b97fb015422d802b9debeb5ee39d3c413fcf76d4e31",
         ),
     ] {
         let pairs: Vec<_> = (0..n).map(|i| pair(i * 10)).collect();
@@ -58,7 +58,7 @@ fn independent_wire_vectors() {
         assert_eq!(tx.txid(), unsigned.txid());
         assert_eq!(
             hex::encode(tx.auth_digest()),
-            "8a95e633c97821f51bb0e668e9dc350319369d3a01ccab662354a5c28243264b"
+            "f45d93f768d88c099730ed36ce081e073ecef99b403306282aa9c861c03001e9"
         );
         let other = unsigned.with_proof(vec![4]).unwrap();
         assert_eq!(tx.txid(), other.txid());
@@ -71,15 +71,15 @@ fn independent_wire_vectors() {
 fn independent_ironwood_joinsplit_signature_digests() {
     // Python hashlib.blake2b with digest_size=32, using the independent txids
     // above. Hash the three empty lists separately, then hash 00 || txid ||
-    // amounts || scripts || PQ outputs || 04 03 (Ironwood JoinSplit).
+    // amounts || scripts || PQ outputs || 04 01 (Ironwood JoinSplit).
     for (bytes, expected) in [
         (
             &include_bytes!("ironwood-joinsplit-2x2.bin")[..],
-            "3458ebfcf53fb65fc4e0f6442d2434c54189ba001123e4ed854c1b87c36d4193",
+            "aefc050be9e31f070de2d24505b97bd74422756e3d42919427f37dbc5cf3bb6c",
         ),
         (
             &include_bytes!("ironwood-joinsplit-5x5.bin")[..],
-            "697f21a7a16314912cd9a4e8779a8c74a1fa5c3339f859699caa4751c30e900d",
+            "ab69c21f3b2aac48de04fffe414781f8410195d659bde2794f2ac1677c78e84b",
         ),
     ] {
         let tx = Transaction::parse(Envelope::read(bytes).unwrap()).unwrap();
