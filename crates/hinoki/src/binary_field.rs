@@ -526,6 +526,16 @@ mod device {
 #[cfg(all(target_arch = "arm", not(feature = "std")))]
 use device::{carryless, product};
 
+// Keep one callable dot product for the optimized x86-64 proofs. The
+// release check verifies the actual call target (fv/decisions/0005-hinoki-dot.md).
+#[cfg_attr(
+    all(
+        target_arch = "x86_64",
+        target_feature = "pclmulqdq",
+        feature = "experimental-field"
+    ),
+    inline(never)
+)]
 pub(super) fn dot(left: &[F128], right: &[F128]) -> F128 {
     // `zip` would silently ignore the tail of the longer side.
     assert_eq!(left.len(), right.len(), "dot product of unequal lengths");

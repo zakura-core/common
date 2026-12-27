@@ -1,8 +1,16 @@
 # 0005 · Should optimized Hinoki builds keep a callable dot product?
 
-**Open for review.** Recommendation B would change Rust code generation
-in the two optimized builds selected by [decision 0004](0004-hinoki-release-builds.md).
-The checked release files still use the current Rust source.
+**Accepted · B.** Keep [`binary_field::dot`](../../crates/hinoki/src/binary_field.rs)
+callable on x86-64 with both `experimental-field` and target feature
+`pclmulqdq`. This covers the two optimized builds selected by
+[decision 0004](0004-hinoki-release-builds.md). Other configurations retain
+the compiler's usual inlining policy.
+
+We chose a reusable machine-code contract because several callers perform
+the same operation. The local tests below found a cost for very short
+slices and no clear difference in mean proving time. Revisit if small
+dot products dominate a workload or a compiler introduces new clones.
+The release check must verify actual call targets even with this attribute.
 
 ## Why this matters now
 
@@ -12,13 +20,12 @@ field element contributes to all 128 entries of the [initial row](../Spec/TraceI
 The kernel theorem accepts arbitrary initial entries. To prove the actual
 caller, we need to show how those entries were computed.
 
-Both releases already contain a named [binary_field::dot](../../crates/hinoki/src/binary_field.rs).
-The compiler also emits the mask dot product directly inside `reduce`.
+Before this change both releases contained a named [binary_field::dot](../../crates/hinoki/src/binary_field.rs).
+The compiler also emitted the mask dot product directly inside `reduce`.
 A proof of the named function alone would miss those instructions.
-The [AVX2 prefix](../Hinoki/ReducePrefix.lean) includes 256-bit groups,
-a smaller group and a possible last element. The
-[PCLMUL-only prefix](../Hinoki/Pcl/ReducePrefix.lean) has its own loop.
-Both currently decode in the model.
+The AVX2 mask calculation included 256-bit groups, a smaller group and
+a possible last element. The PCLMUL-only prefix had its own loop.
+See the original layouts in commit `f87d8ca8`.
 
 | Option | Change | Consequence for verification and users |
 | --- | --- | --- |
@@ -38,11 +45,11 @@ everywhere.
 
 An isolated archive of `7ff21286` was built with the [two commands](../coverage.json)
 and the same toolchain. The only experimental edit added `#[inline(never)]`
-above `pub(super) fn dot`. The proposed target restriction would keep
-other builds unchanged. Rebuilding without that edit in the same directory
-reproduced both recorded release SHA-256 digests.
+above `pub(super) fn dot`. The accepted change restricts the
+attribute to the optimized configurations. Rebuilding without that edit in the same directory
+reproduced both pre-change release SHA-256 digests.
 
-| Build | `reduce` bytes, current → trial | Bytes from entry through kernel call | Median self-check time |
+| Build | `reduce` bytes, A → B | Bytes from entry through kernel call | Median self-check time |
 | --- | ---: | ---: | ---: |
 | AVX2 | 5,097 → 3,949 | 1,032 → 472 | 106.9 → 106.1 ms |
 | PCLMUL-only | 4,866 → 3,761 | 873 → 490 | 184.8 → 181.4 ms |
@@ -60,8 +67,60 @@ order, `RAYON_NUM_THREADS=1` and CPU affinity fixed to logical CPU 4.
 The middle 50% of times overlapped for each pair. These measurements cannot
 resolve small performance changes or characterize heavy prover workloads.
 
-Before adopting B, compare representative prover workloads, confirm the
-target restriction and recheck both linked images. Prove the new calls
-against the shared dot-product specification. An inline attribute alone
-gives no machine-code guarantee. Revisit if the cost of a call becomes
-significant or a compiler introduces new clones.
+## Proof performance on the Bonsai BLAKE2b workload
+
+We compared A and B in isolated builds of `f87d8ca8` on an AMD Ryzen 7 PRO
+8840HS. Within each pair, the only field-code difference was the attribute
+on `dot`. Both experiments below used the release target features in
+[decision 0004](0004-hinoki-release-builds.md). Each percentage is the
+time A saved relative to B, computed as `100 × (1 − A/B)` before rounding.
+Positive numbers favor A. The [paired measurements](0005-timings.csv)
+record elapsed time for each sample.
+
+We used the aligned layout of the [Bonsai benchmark](../../crates/halo2_gadgets/benches/bonsai_blake2b.rs)
+with 2,261,208 slots, 48 grouped blocks and 32,768 packed words. This
+exercises real proof generation and verification for the BLAKE2b portion
+of the circuit with synthetic inputs. It excludes a full Bonsai signature.
+
+| Build | Operation | A mean | B mean | Time saved by A |
+| --- | --- | ---: | ---: | ---: |
+| AVX2 | Prove and encode | 245.27 ms | 245.79 ms | 0.21% |
+| AVX2 | Decode and verify | 20.85 ms | 20.86 ms | 0.08% |
+| PCLMUL-only | Prove and encode | 269.25 ms | 269.44 ms | 0.07% |
+| PCLMUL-only | Decode and verify | 23.96 ms | 23.74 ms | −0.94% |
+
+Each process kept its key in memory. After two warm-ups per process we
+alternated A-first and B-first for 32 pairs per build, with one Rayon
+worker pinned to logical CPU 4. Timers excluded setup and waiting between
+requests. Proof randomness stayed enabled and every proof verified.
+Approximate 95% intervals for the difference in means, relative to B,
+included zero in all four comparisons (4,000 paired bootstrap resamples).
+These runs cannot rule out small changes or predict parallel throughput.
+
+Build the benchmark with `unstable-hinoki,hinoki/experimental-field,hinoki/multicore`.
+Without `multicore`, A and B produced identical `.text` sections for each
+backend. We excluded that preliminary comparison. With the release features,
+the lengths through the kernel call matched the self-check table above.
+The two versions of `reduce` contained zero and three direct calls to `dot`,
+respectively.
+
+## Isolated dot performance
+
+A separate Rust harness compiled the same field modules with both versions
+of `dot`. The disassembly showed an inlined loop for A and a call for B.
+The harness passed dynamic slices through `black_box`, consumed the result
+through `black_box` and checked that both results agreed. Each observation
+averaged `floor(2,000,000 / elements)` calls on the same inputs. We report
+medians of 32 alternating pairs after two warm-up pairs on logical CPU 4.
+
+| Elements | AVX2 A / B (ns) | Time saved by A | PCLMUL-only A / B (ns) | Time saved by A |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 5.521 / 6.430 | 14.14% | 8.243 / 8.917 | 7.56% |
+| 32 | 27.788 / 28.493 | 2.48% | 51.930 / 52.490 | 1.07% |
+| 128 | 103.074 / 103.761 | 0.66% | 201.072 / 200.490 | −0.29% |
+| 4,096 | 3,205.633 / 3,206.803 | 0.04% | 6,477.609 / 6,449.697 | −0.43% |
+
+On four elements the saving was less than one nanosecond per invocation.
+At 128 elements and above the median differences were below 1% in either
+direction. Compiler context and cache locality matter, so these percentages
+apply only to the isolated loop.
