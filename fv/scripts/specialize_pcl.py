@@ -18,12 +18,11 @@ Contribution Caller Setup StartRow OuterScan""".split()
 
 # Signed RIP-relative displacements and the checked model's witness layout.
 CONSTANTS = {
-    "0x20e5e4": "0x21ca94", "0x20e608": "0x21cab8",
-    "0xd7d60": "0xc5270", "0x30e60a": "0x31caba",
-    "0x282a0": "0x3ad90", "0x28ab0": "0x3b5a0",
-    "0x100573": "0x1004e4", "0x100588": "0x1004f9",
-    "0x8004a": "0x800c2", "0x230": "0x1b0",
-    "0x588": "0x4f9", "0x589": "0x4fa",
+    "0x20dd84": "0x21c644", "0x20dda8": "0x21c668",
+    "0xd7440": "0xc5270", "0x30ddaa": "0x31c66a",
+    "0x28bc0": "0x3ad90", "0x293d0": "0x3b5a0",
+    "0x100343": "0x100365", "0x100358": "0x10037a",
+    "0x358": "0x37a", "0x359": "0x37b",
     "0xffffffffffffff0d": "0xfffffffffffffefd",
     "0x113": "0x123", "313": "329", "372": "388",
 }
@@ -39,6 +38,8 @@ def specialize(name):
     # The legacy product and extraction occupy 16 additional bytes.
     def address(m):
         x = m[0]
+        if name == "ReduceCall" and x == "0x120":
+            return "0x110"
         if x.startswith("0x") and 0x120 <= int(x, 16) <= 0x173:
             return hex(int(x, 16) + 16)
         return CONSTANTS.get(x, x)
@@ -48,8 +49,6 @@ def specialize(name):
     if name == "Coordinates":
         s = s.replace("R9:R10", "R10:R9")
         s = s.replace("s.reg 9 ++ s.reg 10", "s.reg 10 ++ s.reg 9")
-    if name == "ReduceCall":
-        s = s.replace("Scan.run bmi1 15", "Scan.run bmi1 14").replace("u (j+4)", "u (j+3)")
     return f"-- Generated from Hinoki/{name}.lean by scripts/specialize_pcl.py.\n" + s
 
 

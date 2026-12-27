@@ -52,7 +52,7 @@ private theorem finish (h : Valid base target scratch s)
   rw [List.mem_range] at hj
   have bound : (basis base).toNat + 2064 ≤ 2^64 := by
     have := h.basisBefore
-    rw [basis, BitVec.toNat_sub, show (0xd7d60 : W).toNat = 0xd7d60 by rfl]
+    rw [basis, BitVec.toNat_sub, show (0xd7440 : W).toNat = 0xd7440 by rfl]
     omega
   have stack := h.tableStack
   have out := h.tableOut

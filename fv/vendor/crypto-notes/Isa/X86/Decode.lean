@@ -26,6 +26,10 @@ def tzcnt64 : HRow where
   ins bs h := sI .tzcnt [.r (reg4 h.r (regF bs (h.k + 1))) 64, (h.rm bs (h.k + 1)).op 64]
 
 def hinokiVex : List VRow := [
+  { map := 1, pp := 0, op := 0x57, l := some false, reg := some true,
+    ins bs h := vI .vxorps (vexOps bs h) },
+  { map := 1, pp := 0, op := 0x11, l := some true, reg := some false, v := false,
+    ins bs h := vI .vmovups [(h.rm bs).vop h.vl, .v (reg4 h.r (regF bs h.k)) h.vl] },
   { map := 3, pp := 1, op := 0x44, reg := some true, imm := 1,
     ins bs h := vI .vpclmulqdq (vexOps bs h ++ [.imm ((bs.getD (h.k + 1) 0#8).setWidth 64)]) },
   { map := 1, pp := 1, op := 0x73, l := some false, reg := some true, digit := some 7, imm := 1,
@@ -49,9 +53,11 @@ def hinokiLegacy : List HRow := [
     ins bs h := vI .pslldq [.v (h.rm bs (h.k + 1)).n 128,
       .imm ((bs.getD (h.k + 2) 0#8).setWidth 64)] }]
 
-/-- The two exact scalar forms used to select a bit of the target in
+/-- The exact scalar forms used to select a bit of the target in
 trace_packing::reduce. Keep other widths and high byte registers out. -/
 def hinokiSelect : List HRow := [
+  { is bs _ := [0x4d, 0x0f, 0xa5, 0xc2].isPrefixOf bs,
+    len _ _ := 4, ins _ _ := sI .shld [.r 10 64, .r 8 64, .r 1 8] },
   { is bs _ := [0x4d, 0x0f, 0xa5, 0xcb].isPrefixOf bs,
     len _ _ := 4, ins _ _ := sI .shld [.r 11 64, .r 9 64, .r 1 8] },
   { is bs _ := [0xf6, 0xc1, 0x40].isPrefixOf bs,

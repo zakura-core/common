@@ -42,7 +42,8 @@ separate Sail correspondence proofs.
   These extensions have no independent Sail correspondence proof.
 * [Caller additions](EXTENSIONS.md#earlier-instructions-in-reduce) in
   `Isa/X86/Decode.lean` extend the product row to VEX.256 and recognize
-  two exact scalar encodings and one 12-byte NOP. The existing scalar
+  three exact scalar encodings and one 12-byte NOP. The callable `dot`
+  adds VEX.128 VXORPS and VEX.256 VMOVUPS stores. The existing scalar
   and vector operations supply the semantics. See the
   [caller fixtures](../../Hinoki/ReduceTests.lean) for the checked forms.
 

@@ -9,7 +9,7 @@
   "length": 34,
   "code_sha256": "f98f85b898defd8d724579df60b8f6d031f04d6edf1fe981e54e33ab7640745a",
   "build": {
-    "commit": "cd4347a5d6d0e5c062da946ecd77ed446653492c",
+    "commit": "d984de6b7686a6ec35dcfc4191d6fae38d6ad21b",
     "cargo_lock_sha256": "963bbb415ad5fc26a648d5a179dc92669656be96bb9421372b19b9a47684fca5",
     "target": "x86_64-unknown-linux-gnu",
     "format": "ELF64 little-endian Linux SysV PIE, unstripped",
@@ -22,26 +22,26 @@
   "artifacts": [
     {
       "file": "hinoki-self-check",
-      "commit": "cd4347a5d6d0e5c062da946ecd77ed446653492c",
+      "commit": "d984de6b7686a6ec35dcfc4191d6fae38d6ad21b",
       "command": "RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' cargo build --locked --release -p zakura-hinoki --features experimental-field --target x86_64-unknown-linux-gnu --bin hinoki-self-check",
       "target_dir": "target/x86_64-unknown-linux-gnu/release",
       "hinoki_features": ["default", "experimental-field", "multicore", "std"],
-      "sha256": "0e9db9bbfedeadebb007d04e5399d49fad95bcf3a0b0c417d377120b3d126ccf",
+      "sha256": "5dec61d764df3d4f24afe390af28dff3e737fc257335e1525f8c822051e8006f",
       "strip_comparison": {
         "tool": "GNU strip 2.47.20260726 --strip-all",
-        "sha256": "e67e33f3a812f31ef49972528d166286bdaef5a246174ea0980a16b325c40858",
+        "sha256": "ce82a5e4ebe873d4dd9613b6dc76987ae6ab2751120b27e2b4df70329a4738ca",
         "scope": "Local stripped copy. Verify the actual distribution with --stripped."
       },
       "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
       "symbol_size": 372,
-      "symbol_va": "0x11b6f0",
-      "leaf_file_offset": "0x11a763",
+      "symbol_va": "0x11ad50",
+      "leaf_file_offset": "0x119dc3",
       "release_file": "hinoki-self-check-avx2",
       "kernel_guard": {
         "backend": "avx2",
         "scope": "All weights and slices under LinkedBasis.Valid, with or without BMI1. Uses the certified read-only dual table. Caller obligations, stable mappings, loader resolution and libc behavior remain external.",
         "layout": "All 91 boundaries checked. The jump at +0x62 skips the 12 padding bytes at +0x64.",
-        "sha256": "044e7eac2c6d31e71c8ec5574d5b70e58f433d3b34e9affd58c96f34c8ebac13",
+        "sha256": "acbccc1aa09a72b4d64700bc6336a3949496dd20af5297160564ab2fe7f1e682",
         "theorem": "Hinoki.LinkedBasis.correct",
         "specification": "Spec.TracePacking.accumulate",
         "segment_proofs": {
@@ -66,7 +66,7 @@
         },
         "basis": {
           "lea_offset": 38,
-          "offset": "-0xd7d60",
+          "offset": "-0xd7440",
           "symbol": "_RNvNtNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing5basis5BASIS",
           "size": 2064,
           "dual_sha256": "13ad3d4ed60a46710605fde840bafaeeeb6677d63e64d3e473a921f21ccc520c",
@@ -76,40 +76,66 @@
         },
         "memcpy": {
           "call_offset": 30,
-          "slot_offset": "0x20e608",
+          "slot_offset": "0x20dda8",
           "import": "memcpy@GLIBC_2.14"
         },
         "caller": {
           "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing6reduce",
-          "size": 5097,
-          "call_offset": 1027,
-          "setup_offset": 1011,
+          "size": 3949,
+          "call_offset": 467,
+          "setup_offset": 451,
           "prefix": {
-            "sha256": "7fa15d4da2b3e8173cbe2e182d4566d8839f0e43dab7c4ffc4abf68269b8e1d4",
+            "sha256": "6139c35c2cd01eafde14b3a54258c6a25cd035d7db71a2c8a3c254c607800078",
             "theorem": "Hinoki.ReducePrefix.layout",
-            "scope": "Decode only. Check 222 instruction boundaries from reduce entry to setup, without asserting execution."
+            "scope": "Check 99 instruction boundaries from reduce entry to setup. Only the separate dot call segment has an execution proof here."
           },
           "setup_length": 21,
-          "setup_sha256": "bdccf621ac0d4df09f88f0a3089021830592cec5d67b6a7504a1b662da011283",
+          "setup_sha256": "ff8b527d9b21ba57e87aae88bdc910315105ddcefe963be04ee44e3f464eb2e8",
           "theorem": "Hinoki.ReduceCall.correct",
-          "scope": "The four instructions ending in the direct call through the return to reduce. The earlier branch and buffer construction remain external."
+          "scope": "The four instructions ending in the direct call through the return to reduce. The earlier branch and buffer construction remain external.",
+          "dot": {
+            "symbol": "_RNvNtCsacZ0knw9WKM_6hinoki12binary_field3dot",
+            "size": 207,
+            "sha256": "4ce302f76588799bf316355be55da807323622648a9f3792d18eac04eddeec95",
+            "call_offsets": [
+              135,
+              1215,
+              2278
+            ],
+            "theorem": "Hinoki.Dot.layout",
+            "scope": "The mask call at reduce + 0x87 has checked argument setup and transfer. Other calls and the dot body have byte and linkage checks only.",
+            "helpers": [
+              {
+                "symbol": "_RNvNtCsacZ0knw9WKM_6hinoki16binary_field_x8613add_pairs_256",
+                "size": 483,
+                "sha256": "3bda848f3155a3d65a5b7e4ec1a99721bc8c94a06bddfd21d38d0a6e5f6fdd5d",
+                "call_offset": 68
+              },
+              {
+                "symbol": "_RNvNtCsacZ0knw9WKM_6hinoki16binary_field_x8613add_pairs_128",
+                "size": 368,
+                "sha256": "a653f2c34c5d772988eb19de4e86c441c81d5c274c9dbb6729d5f588100a2284",
+                "call_offset": 78
+              }
+            ]
+          }
         }
       }
     },
     {
       "file": "hinoki-self-check",
-      "commit": "cd4347a5d6d0e5c062da946ecd77ed446653492c",
+      "commit": "d984de6b7686a6ec35dcfc4191d6fae38d6ad21b",
       "command": "CARGO_TARGET_DIR=target/fv-pclmul RUSTFLAGS='-C target-feature=+pclmulqdq' cargo build --locked --release -p zakura-hinoki --features experimental-field --target x86_64-unknown-linux-gnu --bin hinoki-self-check",
       "target_dir": "target/fv-pclmul/x86_64-unknown-linux-gnu/release",
       "hinoki_features": ["default", "experimental-field", "multicore", "std"],
-      "sha256": "96c4bcf52e9c2327ff8608626ddabbf8a22f11c534aa0996d74f4260114ddfde",
+      "sha256": "15abec4e535d4a8b7f2abb90a3db04c472d5bb82abe639fd7fb3baf759f9a430",
       "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
       "symbol_size": 388,
       "symbol_va": "0x108b10",
       "leaf_file_offset": "0x107b83",
       "strip_comparison": {
         "tool": "GNU strip 2.47.20260726 --strip-all",
-        "sha256": "7fafa1c42bf2829a8856a6a8c28fafcf841f8a59f3868fdd073fc892755fcdf3",
+        "sha256": "f77701ffea27b4c5feb467906f3d258b8f425622906accb2d15ccc12760afa60",
         "scope": "Local stripped copy. Verify the actual distribution with --stripped."
       },
       "release_file": "hinoki-self-check-pclmul",
@@ -117,7 +143,7 @@
         "backend": "pclmul",
         "scope": "All weights and slices under LinkedBasis.Valid, with or without BMI1. Uses the certified read-only dual table. Caller obligations, stable mappings, loader resolution and libc behavior remain external.",
         "layout": "All 94 boundaries checked, including skipped padding at +0x39 and +0x62. The 14-byte NOP at +0x122 executes on the product path.",
-        "sha256": "c2bdabab17be4a8d993e699494fb40c5fff6781e360ad4b2ed8486dd10eb1bdb",
+        "sha256": "7ae93ce09f2c66cb09970f33e780724f11cd2c3928c72f3cf14259079617164a",
         "theorem": "Hinoki.Pcl.LinkedBasis.correct",
         "specification": "Spec.TracePacking.accumulate",
         "segment_proofs": {
@@ -141,23 +167,36 @@
         },
         "memcpy": {
           "call_offset": 30,
-          "slot_offset": "0x21cab8",
+          "slot_offset": "0x21c668",
           "import": "memcpy@GLIBC_2.14"
         },
         "caller": {
           "symbol": "_RNvNtNtNtCsacZ0knw9WKM_6hinoki3pcs11ring_switch13trace_packing6reduce",
-          "size": 4866,
-          "call_offset": 868,
-          "setup_offset": 852,
+          "size": 3761,
+          "call_offset": 485,
+          "setup_offset": 469,
           "prefix": {
-            "sha256": "d97a4f5c034fe21c033de28db956af59adc410c7dce22ab4c5fe201ab16bee3e",
+            "sha256": "ade0868c1566eb2395c3739a6c9b45898a040b56623002fd84abf715ec6b551e",
             "theorem": "Hinoki.Pcl.ReducePrefix.layout",
-            "scope": "Decode only. Check 186 instruction boundaries from reduce entry to setup, without asserting execution."
+            "scope": "Check 104 instruction boundaries from reduce entry to setup. Only the separate dot call segment has an execution proof here."
           },
           "setup_length": 21,
-          "setup_sha256": "96dbd0c59a4e1defb8ee4bc72e1a4b0c2e8878f46932999a33c2f183fbd8add3",
+          "setup_sha256": "07ebf59fe4346d79badf2327b548ebff7f016fccd373f9aa574ab8eb1caf5229",
           "theorem": "Hinoki.Pcl.ReduceCall.correct",
-          "scope": "The three instructions ending in the direct call through the return to reduce. The earlier branch and buffer construction remain external."
+          "scope": "The four instructions ending in the direct call through the return to reduce. The earlier branch and buffer construction remain external.",
+          "dot": {
+            "symbol": "_RNvNtCsacZ0knw9WKM_6hinoki12binary_field3dot",
+            "size": 495,
+            "sha256": "f0fd038d3123826a38de45a1b358205c52d7d29e1ff7adad01fd63a7937365f5",
+            "call_offsets": [
+              135,
+              1221,
+              2433
+            ],
+            "theorem": "Hinoki.Pcl.Dot.layout",
+            "scope": "The mask call at reduce + 0x87 has checked argument setup and transfer. Other calls and the dot body have byte and linkage checks only.",
+            "helpers": []
+          }
         }
       }
     },
@@ -185,15 +224,15 @@
     },
     {
       "file": "hinoki-a5f72980e66eeda6",
-      "commit": "cd4347a5d6d0e5c062da946ecd77ed446653492c",
+      "commit": "d984de6b7686a6ec35dcfc4191d6fae38d6ad21b",
       "command": "RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' cargo test --locked --release -p zakura-hinoki --features experimental-field --target x86_64-unknown-linux-gnu --lib",
       "target_dir": "target/x86_64-unknown-linux-gnu/release/deps",
       "hinoki_features": ["default", "experimental-field", "multicore", "std"],
-      "sha256": "0ee3abd70d1ba09c953bee2db2cc7d15067788947714febbaeb5ce5b7c17f74b",
+      "sha256": "1b85056982fa911f3e1c08ab9d388e1a6c6d749812437656454e41b64ba33ca8",
       "symbol": "_RNvNtNtNtCsgZlxc4dsHf8_6hinoki3pcs11ring_switch13trace_packing18accumulate_shifted",
       "symbol_size": 372,
-      "symbol_va": "0x56ce90",
-      "leaf_file_offset": "0x56bf03"
+      "symbol_va": "0x568750",
+      "leaf_file_offset": "0x5677c3"
     }
   ]
 }

@@ -31,20 +31,34 @@ Run `lake build +Hinoki.DecoderTests` from `fv/`.
 ## Earlier instructions in reduce
 
 [ReduceTests](../../Hinoki/ReduceTests.lean) checks all eight distinct
-VEX.256 product encodings in the AVX2 prefix and executes a case with
+VEX.256 product encodings in the original AVX2 prefix and executes a case with
 different values in the upper and lower halves. The decoder also accepts
 the exact 12-byte padding sequence `66 66 66 2e 0f 1f 84 00 00 00 00 00`
 in the AVX2 prefix and kernel. It advances the PC without a data access.
 
-Two additional byte sequences use existing scalar semantics.
+Three additional byte sequences use existing scalar semantics.
 
 | Exact bytes | Instruction | Effect used by the proof |
 | --- | --- | --- |
+| `4d 0f a5 c2` | SHLD R10, R8, CL | Both releases after decision 0005 shift R10, filling from R8, with the count and flags as below. |
 | `4d 0f a5 cb` | [SHLD](https://www.felixcloutier.com/x86/shld) R11, R9, CL | Use the low six bits of CL to shift R11 left, filling from R9. Zero leaves the destination unchanged. The model permits arbitrary flag values, even at count zero. |
 | `f6 c1 40` | [TEST](https://www.felixcloutier.com/x86/test) CL, 0x40 | Set ZF when bit six is clear. This determines which 64-bit limb contains the target bit. |
 
 The tests check the modeled flag writes, counts 0, 63, 64 and 127, and
 truncated instructions. The local rows have no independent Sail proof.
+
+## Clearing the AVX2 dot product accumulators
+
+Two rows in `hinokiVex` reuse the existing vector semantics.
+VEX.128.0F.WIG 57 /r (VXORPS) accepts register operands only.
+XOR of XMM0 with itself clears the low 128 bits and VEX clears the
+upper lanes. VEX.256.0F.WIG 11 /r (VMOVUPS) accepts memory destinations
+only and requires the reserved encoded vvvv field to be all ones.
+[ReduceTests.clears](../../Hinoki/ReduceTests.lean) checks the decoded
+operations for the two 32-byte stores at RSP + 32 and RSP + 16. Their
+16-byte overlap leaves 48 bytes initialized. It also checks truncated
+instructions and a reserved-field violation. These rows have no
+independent Sail proof.
 
 ## Legacy SSE and alignment padding
 

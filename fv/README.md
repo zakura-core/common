@@ -22,8 +22,9 @@ through both checks.
 The decision records explain how the model handles
 [the call to memcpy](decisions/0001-hinoki-indirect-call.md),
 [bit scans on different CPUs](decisions/0002-hinoki-bit-scan.md),
-[the immutable table](decisions/0003-hinoki-basis.md) and
-[the two release builds](decisions/0004-hinoki-release-builds.md).
+[the immutable table](decisions/0003-hinoki-basis.md),
+[the two release builds](decisions/0004-hinoki-release-builds.md) and
+[keeping the dot product callable](decisions/0005-hinoki-dot.md).
 For the list of theorems and their limits, see [PROGRESS.md](PROGRESS.md).
 For build configurations and the versions of each operation a program can
 select, see [Inventory.md](Inventory.md).
@@ -131,10 +132,12 @@ lake build
    function (372 or 388 bytes) and checks the offsets of the copy target slot
    and the basis table. It also compares all 2,064 table bytes and the 21
    bytes in the caller that set up the arguments and make the call.
-   The earlier code in `reduce` is labeled **decoding only**. Lean checks
-   that the model understands each instruction at the listed offset and
-   that the last instruction ends where argument setup begins. This
-   alone cannot tell you which branches run or what the buffers contain.
+   For the earlier code in `reduce` and the body of `dot`, **decoding only**
+   means Lean checks instruction boundaries and model support. The checker
+   resolves three calls to `dot` and compares the AVX2 helper targets and
+   hashes. The separate [call proof](Hinoki/DotCall.lean) covers argument
+   passing at the first site. Decoding alone cannot tell you which branches
+   run or what the buffers contain.
    The statements printed by `#check` tell you which theorems to read.
 5. The script tests the checker itself. It flips a bit in a temporary copy
    of the code and requires that copy to fail for a covered-byte mismatch.
@@ -146,7 +149,7 @@ lake build
 ### Reading the output
 
 For example, suppose the checker finds 34 bytes at virtual address
-`0x11b763` and file offset `0x11a763`. The first number locates the update
+`0x11adc3` and file offset `0x119dc3`. The first number locates the update
 in the linked image. The second tells you where the bytes came from on disk.
 The whole-file SHA-256 identifies the build. The label `unrecorded ELF`
 means the digest differs from the reference. The check can still pass if
@@ -438,7 +441,7 @@ right-hand side in the **entry** state, before any memory changes.
 | --- | --- |
 | `values` | RDI, register 7. The same buffer holds the returned result. |
 | `lane_weights` | RSI, register 6. The copy on the stack changes during the loop. |
-| `dual` | The address of `BASIS`, at function start minus `0xd7d60`. |
+| `dual` | The address of `BASIS`, at function start minus `0xd7440`. |
 | `slices` | RDX, register 2. |
 
 Why does a four-argument Rust function have only three input pointers in
@@ -500,19 +503,40 @@ four instructions in [the caller](Hinoki/Caller.lean) backwards from the
 call. The numbers in brackets are byte offsets into the caller's stack.
 
 ```text
-lea rdi, [rsp + 0x230]     address of the local output array
-mov rsi, [rsp + 0x38]      pointer to the weights, loaded from memory
-vzeroupper                 clear upper vector lanes
+lea rdi, [rsp + 0x120]     address of the local output array
+mov rsi, [rsp + 0x50]      pointer to the weights, loaded from memory
+mov rdx, rbx               pass the slice pointer already held in RBX
 call accumulate_shifted    push the next instruction's address and jump
 ```
 
 The difference between `lea` and `mov` matters here. Only the second
-instruction reads memory. RDX must already hold the slice pointer.
+instruction reads memory. The third copies a pointer between registers.
 [`ReduceCall.enter`](Hinoki/ReduceCall.lean) checks that these facts and
 the caller's layout give the kernel all of its preconditions.
 `ReduceCall.correct` then takes the proof back to the next instruction
 in the caller. To review the boundary, check which inputs are still
 premises in `ReduceCall.Valid` and what survives in `ReduceCall.Result`.
+
+### What a call proof buys us
+
+Earlier in the same Rust function, `dot(sumcheck, claim.sumcheck_weights)`
+computes a mask. Rust passes two slices as two pointer and length pairs.
+Read the [three instructions](Hinoki/DotCall.lean) starting at offset
+`0x81` in either release.
+
+```text
+mov rdx, rbp     second pointer
+mov rcx, rsi     second length equals the first length
+call dot         save reduce + 0x8c on the stack and jump
+```
+
+The proof starts with the first pointer in RDI and its length in RSI.
+Look at `DotCall.Post.equal`. It explains why the two lengths agree at
+entry to `dot`, where Rust asserts that they match. The proof also
+specifies exactly which bytes the call writes. To establish the result
+of the Rust expression, we still need to show where the pointers came
+from, what the callee reads and which value it returns. Checking the
+target address prevents us from applying a theorem about the wrong code.
 
 ### How to compare the two executables
 
@@ -522,10 +546,11 @@ the **contents** of the arrays before and after the calls.
 
 | Question | AVX2 | PCLMUL-only |
 | --- | --- | --- |
-| Where is the output? | `rsp + 0x230` | `rsp + 0x1b0` |
-| Where is the pointer to weights? | `[rsp + 0x38]` | `[rsp + 0xb0]` |
-| Where is the table relative to the kernel? | `-0xd7d60` | `-0xc5270` |
-| How many instructions reach libc from the setup? | 15 | 14, with no `vzeroupper` |
+| Where is the output? | `rsp + 0x120` | `rsp + 0x110` |
+| Where is the pointer to weights? | `[rsp + 0x50]` | `[rsp + 0x50]` |
+| Where is the table relative to the kernel? | `-0xd7440` | `-0xc5270` |
+| Which register supplies the slice pointer to RDX? | RBX | R14 |
+| How many instructions reach libc from the setup? | 15 | 15 |
 | Which registers hold the low and high product halves? | R10, R9 | R9, R10 |
 
 ```sh

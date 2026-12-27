@@ -20,9 +20,9 @@ def code : List Byte := [
   0x49, 0x89, 0xfe,                          -- +013  mov    r14,rdi
   0x48, 0x89, 0xe7,                          -- +016  mov    rdi,rsp
   0xba, 0x00, 0x08, 0x00, 0x00,              -- +019  mov    edx,0x800
-  0xff, 0x15, 0xe4, 0xe5, 0x20, 0x00,        -- +01e  call   QWORD PTR [rip+0x20e5e4]
+  0xff, 0x15, 0x84, 0xdd, 0x20, 0x00,        -- +01e  call   QWORD PTR [rip+0x20dd84]
   0x31, 0xc0,                                -- +024  xor    eax,eax
-  0x48, 0x8d, 0x0d, 0x73, 0x82, 0xf2, 0xff,  -- +026  lea    rcx,[rip-0xd7d8d]
+  0x48, 0x8d, 0x0d, 0x93, 0x8b, 0xf2, 0xff,  -- +026  lea    rcx,[rip-0xd746d]
   0xba, 0x87, 0x00, 0x00, 0x00,              -- +02d  mov    edx,0x87
   0xc4, 0xe1, 0xf9, 0x6e, 0xc2,              -- +032  vmovq  xmm0,rdx
   0xeb, 0x17,                                -- +037  jmp    +0x050
@@ -118,7 +118,7 @@ def image : Image := ⟨false, code, [
 interpreter. Decode even the padding skipped by JMP. -/
 def checkLayout (offsets : List Nat) : Bool :=
   (offsets.zip (offsets.tail ++ [code.length])).all fun (a,b) =>
-    if a == 0x1e then b == 0x24 && Machine.Indirect.displacement (code.drop a) == some 0x20e5e4
+    if a == 0x1e then b == 0x24 && Machine.Indirect.displacement (code.drop a) == some 0x20dd84
     else match Machine.decode image a with
       | some (_, n) => a + n == b
       | none => false

@@ -7,11 +7,11 @@ specializes it to the certified, read-only object in the executable. -/
 namespace Hinoki.AccumulateShifted
 open Isa Isa.Core Machine Spec.TracePacking
 
-def basis (base : W) := base - 0xd7d60
+def basis (base : W) := base - 0xd7440
 
 structure Valid (base target : W) (scratch : Nat) (s : State) : Prop
     extends Entry.Valid base target scratch s where
-  basisBefore : 0xd7d60 ≤ base.toNat
+  basisBefore : 0xd7440 ≤ base.toNat
   basisAligned : (basis base).toNat % 16 = 0
   basisStack : Apart (basis base) 2048 (Copy.floor s scratch) (scratch+2088)
   basisOut : Apart (basis base) 2048 (s.reg 7) 2048
@@ -81,7 +81,7 @@ private theorem ready (h : Valid base target scratch s)
   have st := h.stack
   have fits : (basis base).toNat + 2048 ≤ 2^64 := by
     have := h.basisBefore
-    rw [basis, BitVec.toNat_sub, show (0xd7d60 : W).toNat = 0xd7d60 by rfl]; omega
+    rw [basis, BitVec.toNat_sub, show (0xd7440 : W).toNat = 0xd7440 by rfl]; omega
   have away {q : W} {n : Nat} (sep : Apart q n (Copy.floor s scratch) (scratch+2088)) :
       Apart q n (a.reg 4) 2048 := by
     rw [sp]
@@ -210,8 +210,8 @@ theorem possible : ∃ s, Valid 0x100000 0x50000 4096 s ∧
   let reg : Loc → W := fun r =>
     if r = 4 then 0x80008 else if r = 6 then 0x20000 else if r = 7 then 0x30000 else 0x40000
   let m : Mem := fun a => if 0x100000 ≤ a.toNat ∧ a.toNat < 0x110000 then
-    Kernel.image.bytes[(a-0x100000).toNat]?.getD 0 else if a.toNat = 0x30e60a then 5 else
-    if a.toNat = 0x20000 ∨ a.toNat = 0x40000 ∨ a.toNat = 0x282a0 then 1 else 0
+    Kernel.image.bytes[(a-0x100000).toNat]?.getD 0 else if a.toNat = 0x30ddaa then 5 else
+    if a.toNat = 0x20000 ∨ a.toNat = 0x40000 ∨ a.toNat = 0x28bc0 then 1 else 0
   refine ⟨⟨reg, m, 0x100000⟩, ?_, ?_, ?_, ?_⟩
   constructor
   constructor

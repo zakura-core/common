@@ -10,8 +10,7 @@ import Hinoki.Backends
 import Hinoki.PclTests
 import Hinoki.ReduceTests
 import Hinoki.TargetBit
-import Hinoki.ReducePrefix
-import Hinoki.Pcl.ReducePrefix
+import Hinoki.DotCall
 import Spec.ProductByX
 import Hinoki.DecoderTests
 
@@ -73,10 +72,10 @@ example (bmi1 : Bool) (s : State) (base target : W) (scratch : Nat)
           some (t, AccumulateShifted.afterEvents base a w) ∧ ReduceCall.Result base scratch s t :=
   ReduceCall.correct bmi1 h u
 
-/- Start three instructions earlier in the prover branch of reduce. -/
+/- Start four instructions earlier in the prover branch of reduce. -/
 example (bmi1 : Bool) (s : State) (base target : W) (scratch : Nat)
     (h : Pcl.ReduceCall.Valid base target scratch s) (u : Choices) :
-    ∃ a c, Scan.run bmi1 14 u s =
+    ∃ a c, Scan.run bmi1 15 u s =
         some (c, Pcl.Caller.events base s ++ Pcl.Entry.beforeEvents base target a) ∧
       Pcl.Caller.Post base s a ∧ Pcl.LinkedBasis.Valid base target scratch a ∧
       Libc.Args target scratch c ∧ (∃ w, Libc.Post scratch c w) ∧
@@ -108,11 +107,12 @@ run_cmd do
       ``Machine.Smoke.accepted, ``Spec.F128.mulByX_reduce, ``Hinoki.possible, ``Hinoki.mulByX_correct,
       ``Hinoki.update_weight, ``Hinoki.DecoderTests.products, ``Hinoki.DecoderTests.shift,
       ``Hinoki.DecoderTests.counts, ``Hinoki.DecoderTests.boundaries, ``Hinoki.DecoderTests.rejects,
+      ``Hinoki.Dot.layout, ``Hinoki.Pcl.Dot.layout, ``Hinoki.DotCall.avx2, ``Hinoki.DotCall.pclmul,
       ``Hinoki.ReducePrefix.layout, ``Hinoki.ReducePrefix.adjacent,
       ``Hinoki.Pcl.ReducePrefix.layout, ``Hinoki.Pcl.ReducePrefix.adjacent,
       ``Spec.TracePacking.rho_trace, ``Hinoki.TargetBit.mask,
       ``Hinoki.TargetBit.correct, ``Hinoki.TargetBit.initial_value,
-      ``Hinoki.ReduceTests.products, ``Hinoki.ReduceTests.selection,
+      ``Hinoki.ReduceTests.clears, ``Hinoki.ReduceTests.products, ``Hinoki.ReduceTests.selection,
       ``Hinoki.ReduceTests.boundaries, ``Hinoki.ReduceTests.rejects,
       ``Hinoki.PclTests.moves, ``Hinoki.PclTests.products, ``Hinoki.PclTests.shift,
       ``Hinoki.PclTests.padding, ``Hinoki.PclTests.boundaries, ``Hinoki.PclTests.rejects,

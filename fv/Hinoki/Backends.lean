@@ -10,7 +10,7 @@ open Isa Isa.Core Machine
 structure SameInputs (a p : State) : Prop where
   values : view a.mem (Caller.values a) = view p.mem (Pcl.Caller.values p)
   weights : view a.mem (Caller.weights a) = view p.mem (Pcl.Caller.weights p)
-  slices : view a.mem (a.reg 2) = view p.mem (p.reg 2)
+  slices : view a.mem (Caller.inputSlices a) = view p.mem (Pcl.Caller.inputSlices p)
 
 /-- For any two valid caller states representing the same three input arrays,
 both binaries reach the copy routine. Every allowed pair of libc returns
@@ -20,7 +20,7 @@ theorem agree {ba bp fa fp : W} {na np : Nat} {a p : State}
     (same : SameInputs a p) (ma mp : Bool) (ua up : Choices) :
     ∃ va vp ca cp,
       Scan.run ma 15 ua a = some (ca, Caller.events ba a ++ Entry.beforeEvents ba fa va) ∧
-      Scan.run mp 14 up p = some (cp, Pcl.Caller.events bp p ++ Pcl.Entry.beforeEvents bp fp vp) ∧
+      Scan.run mp 15 up p = some (cp, Pcl.Caller.events bp p ++ Pcl.Entry.beforeEvents bp fp vp) ∧
       Libc.Args fa na ca ∧ Libc.Args fp np cp ∧
       (∃ wa wp, Libc.Post na ca wa ∧ Libc.Post np cp wp) ∧
       ∀ wa wp, Libc.Post na ca wa → Libc.Post np cp wp → ∀ ua' up' : Choices,

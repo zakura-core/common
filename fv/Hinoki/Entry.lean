@@ -17,7 +17,7 @@ structure Valid (base target : W) (scratch : Nat) (s : State) : Prop where
   ret : (s.reg 4).toNat + 8 ≤ 2^64
   abi : (s.reg 4).toNat % 16 = 8
   code : Apart base 372 (Copy.floor s scratch) (scratch+2088)
-  gotFits : base.toNat + 0x20e608 + 8 ≤ 2^64
+  gotFits : base.toNat + 0x20dda8 + 8 ≤ 2^64
   gotSep : Apart (Call.slot base) 8 (Copy.floor s scratch) (scratch+2088)
   resolved : s.mem.word (Call.slot base) 8 0 = target
   nonnull : target ≠ 0
@@ -70,7 +70,7 @@ theorem resolved (h : Valid base target scratch s) (p : Prologue.Post s v base) 
   have sep := substack h h.gotSep
   rw [Apart, BitVec.toNat_sub, show (2088 : W).toNat = 2088 by rfl] at sep
   have fits : (Call.slot base).toNat + 8 ≤ 2^64 := by
-    rw [Call.slot, BitVec.toNat_add, show (0x20e608 : W).toNat = 0x20e608 by rfl]; omega
+    rw [Call.slot, BitVec.toNat_add, show (0x20dda8 : W).toNat = 0x20dda8 by rfl]; omega
   apply Abi.word_congr
   intro j hj _
   apply p.frame
