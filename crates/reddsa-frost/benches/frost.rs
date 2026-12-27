@@ -1,21 +1,21 @@
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 use reddsa_frost::redpallas::{PallasBlake2b512, rand_core::OsRng};
 
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 use std::collections::BTreeMap;
 
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 use reddsa_frost::redpallas::rand_core::{CryptoRng, RngCore};
 
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 use frost_rerandomized::frost_core::Ciphersuite;
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 use frost_rerandomized::{RandomizedParams, frost_core as frost};
 
 /// Benchmark FROST signing with the specified ciphersuite.
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 fn bench_rerandomized_sign<
     C: Ciphersuite + frost_rerandomized::RandomizedCiphersuite,
     R: RngCore + CryptoRng + Clone,
@@ -169,7 +169,7 @@ fn bench_rerandomized_sign<
     group.finish();
 }
 
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 fn bench_sign_redpallas(c: &mut Criterion) {
     let mut rng = OsRng;
 
@@ -180,21 +180,21 @@ fn bench_sign_redpallas(c: &mut Criterion) {
     );
 }
 
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 fn bench_rerandomized_sign_redpallas(c: &mut Criterion) {
     let mut rng = OsRng;
 
     bench_rerandomized_sign::<PallasBlake2b512, _>(c, "redpallas", &mut rng);
 }
 
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 criterion_group!(
     benches,
     bench_sign_redpallas,
     bench_rerandomized_sign_redpallas
 );
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 criterion_main!(benches);
 
-#[cfg(not(any(feature = "pallas-pasta", feature = "pallas-sensei")))]
+#[cfg(not(feature = "pallas-pasta"))]
 fn main() {}

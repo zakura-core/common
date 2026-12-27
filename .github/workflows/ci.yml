@@ -1239,7 +1239,7 @@ jobs:
         run: git diff --exit-code
 
   orchard-no-std:
-    name: orchard / ${{ matrix.backend }} no_std for ${{ matrix.target }}
+    name: orchard / no_std for ${{ matrix.target }}
     needs: changes
     if: needs.changes.outputs.orchard == 'true'
     runs-on: ubuntu-latest
@@ -1250,7 +1250,6 @@ jobs:
         target:
           - wasm32-wasip1
           - thumbv7em-none-eabihf
-        backend: [halo2, sensei]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1263,17 +1262,17 @@ jobs:
       - name: Build no_std target with the hardware wallet code
         run: >-
           cargo +1.97.0 build -p zakura-orchard
-          --no-default-features --features backend-${{ matrix.backend }},hardware-wallet
+          --no-default-features --features backend-halo2,hardware-wallet
           --target ${{ matrix.target }}
           --verbose
       - name: Build no_std target
         run: >-
           cargo +1.97.0 build -p zakura-orchard
-          --no-default-features --features backend-${{ matrix.backend }}
+          --no-default-features --features backend-halo2
           --target ${{ matrix.target }}
           --verbose
       - name: Build the key switch device prover
-        if: matrix.backend == 'halo2' && matrix.target == 'thumbv7em-none-eabihf'
+        if: matrix.target == 'thumbv7em-none-eabihf'
         run: >-
           cargo +1.97.0 build -p zakura-orchard
           --no-default-features --features backend-halo2,key-switch-device
@@ -2553,14 +2552,8 @@ jobs:
       - if: matrix.part == 'feature-checks'
         run: python3 .github/scripts/test_supported_features.py
       - if: matrix.part == 'feature-checks'
-        run: python3 .github/scripts/check_native_backend.py
-      - if: matrix.part == 'feature-checks'
         run: python3 .github/scripts/check_orchard_backends.py --checks-only
       - if: matrix.part == 'proof-interop'
         run: python3 .github/scripts/check_orchard_backends.py --interop-only
       - if: matrix.part == 'backend-tests'
         run: cargo test --release --locked -p zakura-orchard --features test-dependencies
-      - if: matrix.part == 'backend-tests'
-        run: cargo test --release --locked -p zakura-orchard --no-default-features --features backend-sensei,circuit,multicore,zip32-addresses,test-dependencies,weighted-merkle
-      - if: matrix.part == 'backend-tests'
-        run: cargo test --release --locked -p zakura-reddsa -p zakura-reddsa-frost --no-default-features --features pallas-sensei,std
