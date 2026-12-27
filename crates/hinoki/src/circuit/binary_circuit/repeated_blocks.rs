@@ -77,6 +77,10 @@ pub(super) struct Template {
     inputs: HashMap<Wire, usize, FormBuild>,
     /// The word operands that the block committed, as it was built.
     operands: Vec<(AffineBuilder, u32)>,
+    /// Which of them have no wire of the block. Only these can be committed
+    /// already where the block is copied: any other names a wire that the
+    /// copy is the first to have.
+    outside: Vec<u32>,
     /// The word additions of the block, as it was built.
     additions: Vec<Addition>,
     /// The two-operand and three-operand additions that the block spent.
@@ -295,8 +299,17 @@ impl BinaryCircuitBuilder {
             return None;
         }
         let additions = additions.to_vec();
+        let inside = |wire: &Wire| match *wire {
+            Wire::Witness(slot) => slot as usize >= start.bits,
+            Wire::Derived(index) => index as usize >= start.derived,
+        };
+        let outside = (log.committed.iter().zip(0..))
+            .filter(|((form, _), _)| !form.wires.iter().any(inside))
+            .map(|(_, index)| index)
+            .collect();
         Some(Template {
             additions,
+            outside,
             operands: log.committed,
             spent,
             block,
@@ -368,7 +381,8 @@ impl BinaryCircuitBuilder {
                 (form, slot - from.bits as u32 + start.bits as u32)
             })
             .collect();
-        if (operands.iter()).any(|(form, _)| self.word_operands.contains_key(form)) {
+        let committed = |&index: &u32| self.word_operands.contains_key(&operands[index as usize].0);
+        if template.outside.iter().any(committed) {
             return Ok(false);
         }
         let blocks = self.blocks.blocks();
