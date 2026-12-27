@@ -397,32 +397,32 @@ fn signed_recovery_proofs_verify_with_variant_one() {
 
     let two = SpendingKeyJoinSplitKey::<2>::new().unwrap();
     let five = SpendingKeyJoinSplitKey::<5>::new().unwrap();
+    let sapling = SaplingRecoveryKey::compile().unwrap();
+    let orchard = OrchardRecoveryKey::compile().unwrap();
+    let sapling_key = || Verifier::Sapling(&sapling);
+    let orchard_key = || Verifier::Orchard(&orchard);
     for f in SIGNED {
         let envelope = Envelope::read(f.bytes).unwrap();
         let tx = typed(envelope.clone());
         match f.source {
             Some(closed::SAPLING) => {
-                let key = SaplingRecoveryKey::compile().unwrap();
-                assert!(
-                    tx.verify_recovery(RecoveryVerifier::Withdrawal(Verifier::Sapling(&key), &two))
-                );
+                assert!(tx.verify_recovery(RecoveryVerifier::Withdrawal(sapling_key(), &two)));
+                assert!(!tx.verify_recovery(RecoveryVerifier::Withdrawal(orchard_key(), &two)));
                 assert!(!tx.verify_recovery(RecoveryVerifier::Two(&two)));
                 assert!(
                     Transfer::parse(envelope)
                         .unwrap()
-                        .verify(Verifier::Sapling(&key), &two)
+                        .verify(sapling_key(), &two)
                 );
             }
             Some(closed::ORCHARD) => {
-                let key = OrchardRecoveryKey::compile().unwrap();
-                assert!(
-                    tx.verify_recovery(RecoveryVerifier::Withdrawal(Verifier::Orchard(&key), &two))
-                );
+                assert!(tx.verify_recovery(RecoveryVerifier::Withdrawal(orchard_key(), &two)));
+                assert!(!tx.verify_recovery(RecoveryVerifier::Withdrawal(sapling_key(), &two)));
                 assert!(!tx.verify_recovery(RecoveryVerifier::Two(&two)));
                 assert!(
                     Transfer::parse(envelope)
                         .unwrap()
-                        .verify(Verifier::Orchard(&key), &two)
+                        .verify(orchard_key(), &two)
                 );
             }
             None if f.pairs == 2 => {
