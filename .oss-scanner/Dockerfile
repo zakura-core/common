@@ -64,8 +64,6 @@ RUN cargo test --locked --no-run -p zakura-redjubjub --all-features
 RUN cargo test --locked --no-run \
       -p zakura-sinsemilla -p zakura-note-encryption -p zakura-halo2-legacy-pdqsort \
       --features "$(python3 .github/scripts/supported_features.py zakura-sinsemilla zakura-note-encryption zakura-halo2-legacy-pdqsort)"
-RUN cargo test --locked --no-run \
-      -p zakura-bento-core -p zakura-bento-macros -p zakura-bento -p zakura-udon --all-features
 
 # Run the cheap tests so the image is known to work, but do not let a failing test abort
 # the build.

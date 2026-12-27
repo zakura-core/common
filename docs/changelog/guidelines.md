@@ -17,10 +17,9 @@ in commit messages and pull requests instead.
 Workspace members with `publish = false` are excluded from Common's changelog
 checks and release assembly. PRs affecting only these unpublished crates still
 follow the fragment requirement below, using `<!-- changelog: none -->` with a
-reason. Sensei, Udon, Bento, and their implementation crates allow publication
-and participate in changelog checks while retaining their independent
-`0.1.0` package versions. Zcash Script does the same at `0.0.1` until it joins
-the coordinated Common version.
+reason. Zcash Script allows publication and participates in changelog checks
+while retaining its independent `0.0.1` package version until it joins the
+coordinated Common version.
 
 ## Per-crate changelog structure
 
