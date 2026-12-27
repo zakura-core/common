@@ -113,6 +113,7 @@ pub(crate) fn fit_v7_fields<A: Authorization>(tx: &mut TransactionData<A>) {
         if tx
             .sapling_bundle
             .as_ref()
+            .and_then(crate::transaction::v7::SaplingBundle::standard)
             .is_some_and(|b| !b.shielded_spends().is_empty())
         {
             tx.sapling_bundle = None;
@@ -120,6 +121,7 @@ pub(crate) fn fit_v7_fields<A: Authorization>(tx: &mut TransactionData<A>) {
         if tx
             .orchard_bundle
             .as_ref()
+            .and_then(super::OrchardBundle::standard)
             .is_some_and(|b| b.flags().spends_enabled())
         {
             tx.orchard_bundle = None;

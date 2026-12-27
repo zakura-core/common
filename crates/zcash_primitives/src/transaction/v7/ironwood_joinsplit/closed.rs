@@ -59,6 +59,13 @@ pub enum Source<'a> {
     Orchard(&'a OrchardRecoveryKey, &'a OrchardRecoveryWitness),
 }
 
+impl TryFrom<Transfer> for crate::transaction::Transaction {
+    type Error = corez::io::Error;
+    fn try_from(value: Transfer) -> Result<Self, Self::Error> {
+        Self::from_v7_envelope_with_recovery(value.inner.0)
+    }
+}
+
 impl Transfer {
     /// Decode precisely one source, one two-pair Ironwood bundle and a fee on NU9.
     pub fn parse(envelope: Envelope) -> Result<Self, Error> {
@@ -439,6 +446,14 @@ mod tests {
                 }
             };
             assert!(decoded.verify(verifier(), &iw));
+            use super::super::RecoveryVerifier;
+            super::super::verification::check_typed_proof(&bytes, || {
+                RecoveryVerifier::Withdrawal(verifier(), &iw)
+            });
+            let typed =
+                crate::transaction::Transaction::from_v7_envelope_with_recovery(envelope.clone())
+                    .unwrap();
+            assert!(!typed.verify_recovery(RecoveryVerifier::Two(&iw)));
             // Spend only the notes recovered from the serialized transaction.
             let leaves = recovered.iter().map(LegacyLeaf::from).collect::<Vec<_>>();
             let tree = RecoveryTree::build(leaves.iter().copied()).unwrap();
