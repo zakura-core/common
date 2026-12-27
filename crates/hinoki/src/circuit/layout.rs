@@ -1252,7 +1252,44 @@ impl Layout {
         // grouped in order afterwards. The first error in the order of the
         // lookups, and of the rows within one, is the one reported.
         type Table = Vec<Vec<<Fp as PrimeField>::Repr>>;
-        let read = |index: usize| -> Result<(Table, Vec<Vec<Expr>>), &'static str> {
+        // Whether two expressions are the same on every row.
+        fn same(a: &Expression<Fp>, b: &Expression<Fp>) -> bool {
+            use Expression::*;
+            match (a, b) {
+                (Constant(a), Constant(b)) => a == b,
+                (Fixed(a), Fixed(b)) => {
+                    (a.column_index(), a.rotation().0) == (b.column_index(), b.rotation().0)
+                }
+                (Advice(a), Advice(b)) => {
+                    (a.column_index(), a.rotation().0) == (b.column_index(), b.rotation().0)
+                }
+                (Instance(a), Instance(b)) => {
+                    (a.column_index(), a.rotation().0) == (b.column_index(), b.rotation().0)
+                }
+                (Negated(a), Negated(b)) => same(a, b),
+                (Sum(a, c), Sum(b, d)) | (Product(a, c), Product(b, d)) => same(a, b) && same(c, d),
+                (Scaled(a, c), Scaled(b, d)) => c == d && same(a, b),
+                _ => false,
+            }
+        }
+        // Most lookups of a circuit are in one of a few tables, and a table
+        // is read on every row. So each distinct table is read once: by the
+        // first lookup that has its expressions.
+        let table_of: Vec<usize> = (0..data.lookups().len())
+            .map(|index| {
+                let table = &data.lookups()[index].table_expressions;
+                let first = data.lookups()[..index].iter().position(|earlier| {
+                    let earlier = &earlier.table_expressions;
+                    earlier.len() == table.len()
+                        && earlier.iter().zip(table).all(|(a, b)| same(a, b))
+                });
+                first.unwrap_or(index)
+            })
+            .collect();
+        let read_table = |index: usize| -> Option<Result<Table, &'static str>> {
+            if table_of[index] != index {
+                return None;
+            }
             let lookup = &data.lookups()[index];
             // The distinct rows of the table, in order. Outside the table
             // itself one row repeats, so drop the runs of equal rows before
@@ -1267,10 +1304,10 @@ impl Layout {
                         .collect::<Option<Vec<_>>>()
                 })
                 .collect();
-            let mut table_rows = table_rows
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
-                .ok_or("private table")?;
+            let table_rows = table_rows.into_iter().collect::<Option<Vec<_>>>();
+            let Some(mut table_rows) = table_rows else {
+                return Some(Err("private table"));
+            };
             // Only a row that differs from the one before it is turned into
             // bytes.
             table_rows.dedup();
@@ -1280,6 +1317,18 @@ impl Layout {
                 .collect();
             table.sort_unstable();
             table.dedup();
+            Some(Ok(table))
+        };
+        let tables: Vec<_> = (0..data.lookups().len())
+            .into_par_iter()
+            .map(read_table)
+            .collect();
+        let read = |index: usize| -> Result<(Table, Vec<Vec<Expr>>), &'static str> {
+            let lookup = &data.lookups()[index];
+            let table = tables[table_of[index]]
+                .as_ref()
+                .expect("the first lookup in a table reads it");
+            let table = table.as_ref().map_err(|&error| error)?;
             // An input that begins with a fixed column is zero on the rows
             // where the column is zero, as a gate is. On a row where every
             // input is, the row is all zeros, which is in the table or not
@@ -1330,7 +1379,7 @@ impl Layout {
             for values in input_rows {
                 inputs.extend(values?);
             }
-            Ok((table, inputs))
+            Ok((table.clone(), inputs))
         };
         let read: Vec<_> = (0..data.lookups().len())
             .into_par_iter()
