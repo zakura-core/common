@@ -1,5 +1,7 @@
-//! Verify the proof using only the decoded transaction and the spending-key JoinSplit verifying key.
-use super::{BundleType, Transaction};
+//! Verify every proof against the same transaction effects.
+#[cfg(feature = "closed-pool-verification")]
+use super::closed::{self, Verifier};
+use super::{JoinSplit, RecoveryBundles, Transaction};
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use alloc::vec::Vec;
 use orchard::{
@@ -9,6 +11,28 @@ use orchard::{
     },
     note::{ExtractedNoteCommitment, Nullifier},
 };
+use zcash_protocol::TxId;
+
+#[cfg(feature = "closed-pool-verification")]
+impl RecoveryBundles<'_> {
+    pub(super) fn verify_withdrawal(
+        &self,
+        id: TxId,
+        source: Verifier<'_>,
+        iw: &SpendingKeyJoinSplitKey<2>,
+    ) -> bool {
+        let Some(w) = self.withdrawal() else {
+            return false;
+        };
+        let digest = ironwood_joinsplit_digest(id);
+        let valid = match (w.bundle(), source) {
+            (closed::SAPLING, Verifier::Sapling(k)) => k.verify(w.statement(), digest, w.proof),
+            (closed::ORCHARD, Verifier::Orchard(k)) => k.verify(w.statement(), digest, w.proof),
+            _ => false,
+        };
+        valid && self.joinsplit().verify(id, iw)
+    }
+}
 
 impl Transaction {
     /// Reconstruct the public statement from the wire data. The caller still
@@ -16,12 +40,19 @@ impl Transaction {
     /// In particular, a proof with only filler inputs does not establish that
     /// its root belongs to the chain or that its fee meets admission policy.
     pub fn verify<const N: usize>(&self, key: &SpendingKeyJoinSplitKey<N>) -> bool {
+        RecoveryBundles::parse(self.envelope())
+            .is_ok_and(|b| b.withdrawal().is_none() && b.joinsplit().verify(self.txid(), key))
+    }
+}
+
+impl JoinSplit<'_> {
+    pub(super) fn verify<const N: usize>(
+        &self,
+        id: TxId,
+        key: &SpendingKeyJoinSplitKey<N>,
+    ) -> bool {
         self.payment_statement().is_some_and(|statement| {
-            key.verify_bytes(
-                &statement,
-                &ironwood_joinsplit_digest(self.txid()),
-                self.proof(),
-            )
+            key.verify_bytes(&statement, &ironwood_joinsplit_digest(id), self.proof)
         })
     }
 
@@ -44,7 +75,7 @@ impl Transaction {
             anchor: RecoveryAnchor::from_bytes(self.anchor()),
             nullifiers: nullifiers.try_into().ok()?,
             commitments: commitments.try_into().ok()?,
-            value_balance: self.envelope().value_pool_delta(BundleType::IRONWOOD),
+            value_balance: self.value_balance(),
         })
     }
 }
