@@ -23,6 +23,7 @@ const JOHNSON_SLACK_LOG: u32 = 8;
 const MIN_SLACK_LOG: u8 = 8;
 const MAX_SLACK_LOG: u8 = 14;
 const FIRST_FOLD_LOG: usize = 4;
+const MAX_SECOND_FOLD_LOG: usize = 4;
 // The transcript frame binds the compact mask and the trailing-zero layout.
 const COMPACT_MASK_FLAGS: u8 = 0b1110_0000;
 const BINDING_SAMPLES: usize = 2;
@@ -92,7 +93,7 @@ impl Policy {
         if !(10..=18).contains(&packed_log)
             || !(4..=7).contains(&first)
             || !(5..=8).contains(&second)
-            || !(3..=4).contains(&second_fold_log)
+            || !(3..=MAX_SECOND_FOLD_LOG).contains(&second_fold_log)
             || query_work > 24
             || slack_logs.is_some_and(|logs| {
                 logs.iter()
@@ -1590,7 +1591,7 @@ mod tests {
     fn policies() -> [Policy; 3] {
         [
             Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap(),
-            Policy::new(15, [6, 8], 18, 3, 30_100, Some([14, 10])).unwrap(),
+            Policy::new(15, [6, 8], 18, 3, 29_076, Some([14, 10])).unwrap(),
             Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap(),
         ]
     }
@@ -1700,13 +1701,13 @@ mod tests {
         assert_eq!(policy.final_log(), 8);
         assert_eq!(policy.security(&first, 0).queries, 39);
         assert_eq!(policy.security(&second, 1).queries, 34);
-        assert_eq!(policy.view_count(), 1379);
+        assert_eq!(policy.view_count(), 1383);
     }
 
     #[test]
     fn smaller_compact_profile_counts_distinct_queries_and_mask_views() {
-        let default = Policy::new(15, [6, 8], 18, 3, 30_000, None).unwrap();
-        let smaller = Policy::new(15, [6, 8], 18, 3, 30_100, Some([14, 10])).unwrap();
+        let default = Policy::new(15, [6, 8], 18, 3, 28_976, None).unwrap();
+        let smaller = Policy::new(15, [6, 8], 18, 3, 29_076, Some([14, 10])).unwrap();
         assert_eq!(default.frame(), [0xef, 18, 4, 6, 3, 8]);
         assert_eq!(smaller.frame(), [0xef, 18, 4, 0x76, 3, 0x38]);
         assert_eq!(smaller.packed_words(), default.packed_words());
@@ -1740,15 +1741,26 @@ mod tests {
             [6, 6, 5, 5]
         );
         assert_eq!([10, 9, 8].map(|log| second.fold_samples(log)), [5, 5, 5]);
-        assert!(Policy::new(15, [6, 8], 18, 3, 30_000, Some([15, 10])).is_none());
+        assert!(Policy::new(15, [6, 8], 18, 3, 28_976, Some([15, 10])).is_none());
+    }
+
+    #[test]
+    fn mask_budget_bounds_the_disclosed_values() {
+        // Each final-fold block adds a word to the final message. The first
+        // schedule leaves one row of pads to spare. The second would disclose
+        // one value more than the mask has pads.
+        let schedule = |data_words| Policy::new(18, [4, 5], 0, 3, data_words, None);
+        let spare = compact_mask::PAD_WORDS - schedule(193_152).unwrap().view_count();
+        assert_eq!(spare, 1 << FIRST_FOLD_LOG);
+        assert!(schedule(195_201).is_none());
     }
 
     #[test]
     fn authorization_degree_bound_uses_complete_final_fold_blocks() {
         let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
-        assert_eq!(policy.final_message_words(), 45);
+        assert_eq!(policy.final_message_words(), 53);
         for (level, (log, dimension, queries)) in
-            [(13, 360, 52), (9, 45, 31)].into_iter().enumerate()
+            [(13, 424, 54), (9, 53, 32)].into_iter().enumerate()
         {
             let params = policy.params(level, log);
             assert_eq!(policy.code_dimension(&params), dimension);
