@@ -271,7 +271,17 @@ mod tests {
             !changed.verify(key)
         };
         assert!(rejects(|tx| tx.header.expiry_height += 1));
-        assert!(rejects(|tx| tx.header.consensus_branch_id ^= 1));
+        let mut wrong_branch = header;
+        wrong_branch.consensus_branch_id ^= 1;
+        assert!(matches!(
+            Effects::new(
+                wrong_branch,
+                fee,
+                tx.anchor(),
+                &tx.pairs().collect::<Vec<_>>()
+            ),
+            Err(Error::Branch)
+        ));
         assert!(rejects(|tx| tx.fee = Zatoshis::const_from_u64(1600)));
         assert!(rejects(|tx| tx.anchor[0] ^= 1));
         assert!(rejects(|tx| tx.pairs[0].enc_ciphertext[0] ^= 1));

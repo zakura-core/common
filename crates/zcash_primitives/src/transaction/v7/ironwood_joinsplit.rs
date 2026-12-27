@@ -1,4 +1,4 @@
-//! Ironwood JoinSplits. Parsing checks structure only.
+//! NU9 Ironwood JoinSplits. Parsing checks structure only.
 //! Enable `ironwood-joinsplit-verification` to verify proofs without wallet dependencies
 //! (disable default features), or `ironwood-joinsplit-transaction` to construct them too.
 //! Nodes must separately enforce anchor eligibility, spent nullifiers and fee policy.
@@ -11,14 +11,14 @@
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroI64;
 use orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN;
-use zcash_protocol::{TxId, value::Zatoshis};
+use zcash_protocol::{TxId, consensus::BranchId, value::Zatoshis};
 
 use super::{
     BundleData, BundleId, BundleType, Envelope, EnvelopeError, Header, MAX_V7_EXPIRY_HEIGHT,
     ValuePoolDelta,
 };
 
-/// Closed Sapling and Orchard withdrawals. Parsing does not require proof features.
+/// Sapling and Orchard withdrawals into Ironwood.
 pub mod closed;
 
 /// Identifier of a spending-key JoinSplit.
@@ -69,23 +69,32 @@ impl Pair {
     }
 }
 
-/// Structural failure in the candidate encoding.
+/// Invalid recovery transaction structure.
 #[derive(Debug)]
 pub enum Error {
     /// The generic v7 rules failed.
     Envelope(EnvelopeError),
+    /// The typed recovery format requires NU9.
+    Branch,
     /// Unexpected maps or bundle identifiers.
     Bundles,
     /// Unsupported pair count or inconsistent lengths.
     Shape,
     /// Input nullifiers must be unique, including fillers.
     DuplicateInput,
-    /// The Ironwood withdrawal must exactly fund the fee.
+    /// The pool balances and fee do not describe a valid payment or withdrawal.
     Balance,
     /// Expiry exceeds the non-coinbase limit.
     Expiry,
     /// The authorizing payload is empty.
     MissingProof,
+}
+
+fn check_branch(header: &Header) -> Result<(), Error> {
+    if header.consensus_branch_id != u32::from(BranchId::Nu9) {
+        return Err(Error::Branch);
+    }
+    Ok(())
 }
 
 /// Checked effects available before proving.
@@ -96,24 +105,15 @@ fn ironwood_joinsplit_txid(envelope: &Envelope) -> TxId {
     envelope.txid(|_| None).expect("checked recovery effects")
 }
 
-pub(super) fn valid_effect_length(effect: &BundleData) -> bool {
-    match effect.bundle {
-        closed::SAPLING | closed::ORCHARD => effect.data.len() == 96,
-        IRONWOOD_JOINSPLIT => {
-            matches!(effect.data.first(), Some(&n @ (2 | 5)) if effect.data.len() == 33 + usize::from(n) * Pair::LEN)
-        }
-        _ => false,
-    }
-}
-
 impl Effects {
-    /// The fee is the only value leaving Ironwood. Zero deltas are omitted.
+    /// Build NU9 effects. The fee is the only value leaving Ironwood. Zero deltas are omitted.
     pub fn new(
         header: Header,
         fee: Zatoshis,
         anchor: [u8; 32],
         pairs: &[Pair],
     ) -> Result<Self, Error> {
+        check_branch(&header)?;
         if header.expiry_height > MAX_V7_EXPIRY_HEIGHT {
             return Err(Error::Expiry);
         }
@@ -180,46 +180,21 @@ impl Effects {
     }
 }
 
+mod bundles;
+pub(super) use bundles::valid_effect_length;
+pub use bundles::{JoinSplit, RecoveryBundles, Withdrawal};
+
 /// A structurally valid Ironwood JoinSplit envelope. The proof is still unverified.
 pub struct Transaction(Envelope);
 
 impl Transaction {
-    /// Parses a standalone Ironwood JoinSplit transaction, rejecting any other bundles.
+    /// Parses a standalone NU9 Ironwood JoinSplit transaction, rejecting any other bundles.
     pub fn parse(envelope: Envelope) -> Result<Self, Error> {
-        let [effects] = envelope.effect_bundles() else {
-            return Err(Error::Bundles);
-        };
-        let [auth] = envelope.auth_bundles() else {
-            return Err(Error::Bundles);
-        };
-        if effects.bundle != IRONWOOD_JOINSPLIT || auth.bundle != IRONWOOD_JOINSPLIT {
+        if envelope.effect_bundles().len() != 1 {
             return Err(Error::Bundles);
         }
-        if auth.data.is_empty() {
-            return Err(Error::MissingProof);
-        }
-        if envelope.header().expiry_height > MAX_V7_EXPIRY_HEIGHT {
-            return Err(Error::Expiry);
-        }
-        match envelope.value_pool_deltas() {
-            [] => {}
-            [a, b]
-                if a.bundle == IRONWOOD_JOINSPLIT
-                    && b.bundle == BundleId::FEE
-                    && Zatoshis::from_nonnegative_i64(a.value.get()).is_ok()
-                    && b.value.get() == -a.value.get() => {}
-            _ => return Err(Error::Balance),
-        }
-        if !valid_effect_length(effects) {
-            return Err(Error::Shape);
-        }
-        let tx = Self(envelope);
-        for (i, pair) in tx.records().enumerate() {
-            if tx.records().take(i).any(|p| p[..32] == pair[..32]) {
-                return Err(Error::DuplicateInput);
-            }
-        }
-        Ok(tx)
+        RecoveryBundles::parse(&envelope)?;
+        Ok(Self(envelope))
     }
 
     /// Canonical envelope for serialization.
