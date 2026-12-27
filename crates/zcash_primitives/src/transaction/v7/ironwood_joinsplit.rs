@@ -187,6 +187,13 @@ pub use bundles::{JoinSplit, RecoveryBundles, Withdrawal};
 /// A structurally valid Ironwood JoinSplit envelope. The proof is still unverified.
 pub struct Transaction(Envelope);
 
+impl TryFrom<Transaction> for crate::transaction::Transaction {
+    type Error = corez::io::Error;
+    fn try_from(value: Transaction) -> Result<Self, Self::Error> {
+        Self::from_v7_envelope_with_recovery(value.0)
+    }
+}
+
 impl Transaction {
     /// Parses a standalone NU9 Ironwood JoinSplit transaction, rejecting any other bundles.
     pub fn parse(envelope: Envelope) -> Result<Self, Error> {
@@ -260,6 +267,8 @@ mod authorization;
 mod verification;
 #[cfg(feature = "ironwood-joinsplit-transaction")]
 pub use authorization::ProvingError;
+#[cfg(feature = "ironwood-joinsplit-verification")]
+pub use verification::RecoveryVerifier;
 
 /// Regtest relay policy for the standalone variant with one 1,600-byte
 /// payload per pair. The proof encoding varies with prover randomness. Quote
