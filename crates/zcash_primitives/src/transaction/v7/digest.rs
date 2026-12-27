@@ -197,8 +197,10 @@ impl Envelope {
     /// encoding, whatever sighash variant it selects. Recovery proofs must be nonempty.
     /// Ordinary Orchard and Ironwood proofs are hashed at any length.
     ///
-    /// Effects without an authorization entry are skipped. Use [`Envelope::recovery_bundles`]
-    /// to check that all required recovery proofs are present, then verify them.
+    /// Effects without an authorization entry are skipped. To check that all required
+    /// proofs are present, use [`Transaction::parse`](super::ironwood_joinsplit::Transaction::parse)
+    /// for an Ironwood payment or [`Transfer::parse`](super::ironwood_joinsplit::closed::Transfer::parse)
+    /// for a Sapling or Orchard withdrawal. Verify the proofs separately.
     pub fn auth_digest(
         &self,
         opaque_auth_digest: impl Fn(BundleId) -> Option<[u8; 32]>,

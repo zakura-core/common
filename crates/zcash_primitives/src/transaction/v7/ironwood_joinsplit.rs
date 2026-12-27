@@ -210,10 +210,7 @@ impl Transaction {
                     && b.value.get() == -a.value.get() => {}
             _ => return Err(Error::Balance),
         }
-        let Some(&n @ (2 | 5)) = effects.data.first() else {
-            return Err(Error::Shape);
-        };
-        if effects.data.len() != 33 + usize::from(n) * Pair::LEN {
+        if !valid_effect_length(effects) {
             return Err(Error::Shape);
         }
         let tx = Self(envelope);
