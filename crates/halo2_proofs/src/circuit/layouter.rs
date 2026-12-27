@@ -170,7 +170,37 @@ pub struct RegionShape {
     pub(super) region_index: RegionIndex,
     pub(super) columns: HashSet<RegionColumn>,
     pub(super) last_column: Option<RegionColumn>,
+    // The columns that `use_column` has put in `columns`. A region assigns
+    // the same few columns on every row, and a bit here answers for them
+    // without hashing the column.
+    pub(super) seen: SeenColumns,
     pub(super) row_count: usize,
+}
+
+/// A set of columns as a bit for each index, for each kind of column.
+#[derive(Clone, Debug, Default)]
+pub(super) struct SeenColumns([alloc::vec::Vec<u64>; 4]);
+
+impl SeenColumns {
+    /// Add `column`. Returns whether it was not in the set.
+    fn insert(&mut self, column: RegionColumn) -> bool {
+        let (kind, index) = match column {
+            RegionColumn::Column(column) => match column.column_type() {
+                Any::Advice => (0, column.index()),
+                Any::Fixed => (1, column.index()),
+                Any::Instance => (2, column.index()),
+            },
+            RegionColumn::Selector(selector) => (3, selector.0),
+        };
+        let words = &mut self.0[kind];
+        let (word, bit) = (index / 64, 1u64 << (index % 64));
+        if words.len() <= word {
+            words.resize(word + 1, 0);
+        }
+        let new = words[word] & bit == 0;
+        words[word] |= bit;
+        new
+    }
 }
 
 /// The virtual column involved in a region. This includes concrete columns,
@@ -219,13 +249,16 @@ impl RegionShape {
             region_index,
             columns: HashSet::default(),
             last_column: None,
+            seen: SeenColumns::default(),
             row_count: 0,
         }
     }
 
     fn use_column(&mut self, column: RegionColumn) {
         if self.last_column != Some(column) {
-            self.columns.insert(column);
+            if self.seen.insert(column) {
+                self.columns.insert(column);
+            }
             self.last_column = Some(column);
         }
     }

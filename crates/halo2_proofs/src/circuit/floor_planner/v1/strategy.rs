@@ -245,6 +245,7 @@ fn test_slot_in() {
                 .map(|a| a.into())
                 .collect(),
             last_column: None,
+            seen: Default::default(),
             row_count: 15,
         },
         RegionShape {
@@ -254,6 +255,7 @@ fn test_slot_in() {
                 .map(|a| a.into())
                 .collect(),
             last_column: None,
+            seen: Default::default(),
             row_count: 10,
         },
         RegionShape {
@@ -263,6 +265,7 @@ fn test_slot_in() {
                 .map(|a| a.into())
                 .collect(),
             last_column: None,
+            seen: Default::default(),
             row_count: 10,
         },
     ];
