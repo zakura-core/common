@@ -748,7 +748,9 @@ impl Layout {
         }
         let mut groups = BTreeMap::new();
         for lookup in data.lookups() {
-            let mut table = BTreeSet::new();
+            // The distinct rows of the table, in order. Outside the table
+            // itself one row repeats, so drop the runs of equal rows before
+            // sorting what is left.
             let table_rows: Vec<_> = (0..active)
                 .into_par_iter()
                 .map(|row| {
@@ -759,14 +761,21 @@ impl Layout {
                         .collect::<Option<Vec<_>>>()
                 })
                 .collect();
-            for values in table_rows {
-                table.insert(values.ok_or("private table")?);
-            }
-            let tuples: Vec<_> = table.iter().cloned().collect();
+            let mut table = table_rows
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or("private table")?;
+            table.dedup();
+            table.sort_unstable();
+            table.dedup();
             let inputs = groups
-                .entry((tuples, lookup.key_positions.clone()))
+                .entry((table.clone(), lookup.key_positions.clone()))
                 .or_insert_with(Vec::new);
-            let input_rows: Vec<_> = (0..active)
+            // Each row is checked where it is specialized. A row of
+            // constants has to be in the table and is then dropped, and any
+            // other row is kept. The first error in the order of the rows is
+            // the one reported.
+            let input_rows: Vec<Result<Option<Vec<Expr>>, &'static str>> = (0..active)
                 .into_par_iter()
                 .map(|row| {
                     let values = lookup
@@ -778,20 +787,20 @@ impl Layout {
                         .iter()
                         .map(|expr| expr.constant_value().map(|value| value.to_repr()))
                         .collect::<Option<Vec<_>>>();
-                    (values, constants)
-                })
-                .collect();
-            for (values, constants) in input_rows {
-                if let Some(constants) = constants {
-                    if !table.contains(&constants) {
-                        return Err("constant lookup fails");
+                    if let Some(constants) = constants {
+                        if table.binary_search(&constants).is_err() {
+                            return Err("constant lookup fails");
+                        }
+                        return Ok(None);
                     }
-                } else {
                     for value in &values {
                         check_advice(value, "lookup queries blinded advice")?;
                     }
-                    inputs.push(values);
-                }
+                    Ok(Some(values))
+                })
+                .collect();
+            for values in input_rows {
+                inputs.extend(values?);
             }
         }
         let lookups: Vec<_> = groups
