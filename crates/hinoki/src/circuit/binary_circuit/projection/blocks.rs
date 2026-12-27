@@ -13,8 +13,11 @@ use std::{collections::HashMap, sync::Arc};
 /// The gates and definitions of a block over its local registers, in the
 /// order that evaluates them. Blocks that differ only in where their
 /// registers live share one.
-#[derive(Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Shape {
+    // A hash of the rest, worked out once. A shape is as long as its block,
+    // and a table that grows asks every key for its hash again.
+    hash: u64,
     pub(super) slots: usize,
     pub(super) derived: usize,
     pub(super) imports: usize,
@@ -26,6 +29,18 @@ pub(super) struct Shape {
 enum Code {
     Narrow(Box<[u16]>),
     Wide(Box<[u32]>),
+}
+
+impl core::hash::Hash for Shape {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self::new([0; 3], &[])
+    }
 }
 
 impl Default for Code {
@@ -186,16 +201,19 @@ impl Shape {
     pub(super) fn new([slots, derived, imports]: [usize; 3], code: &[u32]) -> Self {
         // Look for a wide word before copying, so that both passes are
         // plain loops over the words.
+        use core::hash::BuildHasher;
         let narrow = code.iter().all(|&word| word <= u32::from(u16::MAX));
+        let code = if narrow {
+            Code::Narrow(code.iter().map(|&word| word as u16).collect())
+        } else {
+            Code::Wide(code.into())
+        };
         Self {
+            hash: super::super::FormBuild::default().hash_one((slots, derived, imports, &code)),
             slots,
             derived,
             imports,
-            code: if narrow {
-                Code::Narrow(code.iter().map(|&word| word as u16).collect())
-            } else {
-                Code::Wide(code.into())
-            },
+            code,
         }
     }
 
