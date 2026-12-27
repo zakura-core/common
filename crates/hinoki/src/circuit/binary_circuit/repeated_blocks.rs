@@ -804,6 +804,102 @@ mod tests {
         assert!(first.append(second).is_err());
     }
 
+    /// How often [`counted`] has run.
+    static BUILT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    /// [`add`] as a function of its own, so that no other test's blocks
+    /// have its key among the blocks that builders share.
+    fn counted(
+        circuit: &mut BinaryCircuitBuilder,
+        parameters: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        BUILT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        add(circuit, parameters, inputs, outputs)
+    }
+
+    /// Blocks that repeat, with and without temporary products, over
+    /// inputs, constants and each other's outputs. Returns the circuit and
+    /// how many of its blocks the function built.
+    fn counted_chain(mut g: BinaryCircuitBuilder) -> (BinaryCircuit, usize) {
+        let before = BUILT.load(core::sync::atomic::Ordering::Relaxed);
+        let [x, y, z]: [Vec<_>; 3] =
+            core::array::from_fn(|_| (0..WIDTH).map(|_| g.input().unwrap()).collect());
+        let five: Vec<_> = (0..WIDTH)
+            .map(|i| BinaryWire::constant(5 >> i & 1 != 0))
+            .collect();
+        g.projection_boundary();
+        let mut all = Vec::new();
+        for temporary in [0, 1] {
+            let mut block = |g: &mut BinaryCircuitBuilder, a: &[_], b: &[_]| {
+                let mut outputs = vec![BinaryWire::default(); WIDTH];
+                g.repeated_block(&[temporary], &[a, b], &mut outputs, counted)
+                    .unwrap();
+                all.extend(outputs.clone());
+                outputs
+            };
+            let s = block(&mut g, &x, &y);
+            let t = block(&mut g, &y, &z);
+            block(&mut g, &x, &five);
+            let u = block(&mut g, &s, &z);
+            block(&mut g, &t, &x);
+            block(&mut g, &u, &y);
+            block(&mut g, &z, &five);
+        }
+        for wire in all {
+            g.assign(wire, None).unwrap();
+        }
+        let built = BUILT.load(core::sync::atomic::Ordering::Relaxed) - before;
+        (g.build().unwrap(), built)
+    }
+
+    /// A builder that shares its blocks with the others of the process, as
+    /// builders outside this crate's tests do.
+    fn sharing() -> BinaryCircuitBuilder {
+        BinaryCircuitBuilder {
+            share_templates: Some(true),
+            ..BinaryCircuitBuilder::new()
+        }
+    }
+
+    #[test]
+    fn a_block_of_another_builder_gives_the_circuit_that_building_it_gives() {
+        // No other test uses `counted`, so the count is this test's own.
+        let (alone, built_alone) = counted_chain(BinaryCircuitBuilder::new());
+        let (first, built_first) = counted_chain(sharing());
+        let (second, built_second) = counted_chain(sharing());
+        // The first builder to share builds what a builder alone builds.
+        // The second builds only what cannot be copied anywhere.
+        assert_eq!(built_first, built_alone);
+        assert!(built_second < built_first);
+        assert_eq!(digest(&first), digest(&alone));
+        assert_eq!(digest(&second), digest(&alone));
+        for seed in [0u32, 0x00ff_ffff, 0x005a_c3e1, 0x0093_7b2d] {
+            let inputs: Vec<_> = (0..3 * WIDTH).map(|i| seed >> i & 1 != 0).collect();
+            let expected = alone.evaluate_with_operands(&inputs).unwrap();
+            assert_eq!(first.evaluate_with_operands(&inputs).unwrap(), expected);
+            assert_eq!(second.evaluate_with_operands(&inputs).unwrap(), expected);
+        }
+
+        // A builder with other options builds its own: the gates of a block
+        // can depend on them.
+        let (folded_alone, _) = counted_chain(BinaryCircuitBuilder::new().with_constant_folding());
+        let (folded, built_folded) = counted_chain(sharing().with_constant_folding());
+        assert_eq!(built_folded, built_alone);
+        assert_eq!(digest(&folded), digest(&folded_alone));
+        let (digested, built_digested) = counted_chain(sharing().with_block_digest());
+        assert_eq!(built_digested, built_alone);
+        let (digested_alone, _) = counted_chain(BinaryCircuitBuilder::new().with_block_digest());
+        assert_eq!(digest(&digested), digest(&digested_alone));
+
+        // A block that is appended to another builder's circuit is still
+        // one of the appending builder's own.
+        let (again, built_again) = counted_chain(sharing());
+        assert_eq!(built_again, built_second);
+        assert_eq!(digest(&again), digest(&alone));
+    }
+
     const WORD: usize = 32;
 
     /// The sum of two words, the first of them the XOR of two inputs: a word
