@@ -175,6 +175,30 @@ impl Expr {
         }
     }
 
+    /// The affine form of an expression that names one cell: its constant
+    /// and the cell with its weight, as [`Self::affine`] would collect them.
+    /// `None` for a product, as there, and also as soon as a second cell
+    /// appears. Most gates are sums of many cells, and a range check asks
+    /// this of every one, so it stops early and allocates nothing.
+    fn one_cell(&self, scale: Fp, constant: &mut Fp, term: &mut Option<(Cell, Fp)>) -> Option<()> {
+        match self {
+            Self::Atom(Atom::Const(c)) => *constant += scale * c,
+            Self::Atom(Atom::Cell(cell)) => match term {
+                Some((other, weight)) if other == cell => *weight += scale,
+                Some(_) => return None,
+                None => *term = Some((*cell, scale)),
+            },
+            Self::Neg(inner) => inner.one_cell(-scale, constant, term)?,
+            Self::Scale(c, inner) => inner.one_cell(scale * c, constant, term)?,
+            Self::Add(a, b) => {
+                a.one_cell(scale, constant, term)?;
+                b.one_cell(scale, constant, term)?;
+            }
+            Self::Mul(..) => return None,
+        }
+        Some(())
+    }
+
     fn range_factors(&self, limits: &mut Option<(Cell, u16)>) -> Option<()> {
         match self {
             Self::Mul(a, b) => {
@@ -184,11 +208,9 @@ impl Expr {
             Self::Neg(inner) | Self::Scale(_, inner) => inner.range_factors(limits)?,
             factor => {
                 let mut constant = Fp::ZERO;
-                let mut terms = Terms::default();
-                factor.affine(Fp::ONE, &mut constant, &mut terms)?;
-                let &[(cell, coef)] = &terms.0[..] else {
-                    return None;
-                };
+                let mut term = None;
+                factor.one_cell(Fp::ONE, &mut constant, &mut term)?;
+                let (cell, coef) = term?;
                 let root = if coef == Fp::ONE {
                     -constant
                 } else if coef == -Fp::ONE {
