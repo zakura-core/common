@@ -2,7 +2,7 @@ import Lean
 import Isa.Example
 import BonsaiSpec.Concrete.Blake2
 import Machine.Smoke
-import Hinoki.Row
+import Hinoki.ZeroRow
 import Hinoki.DecoderTests
 
 /-! Check the public statement independently of proof elaboration. The ABI here
@@ -22,7 +22,11 @@ run_cmd do
   for name in [``Isa.Example.accepted, ``Isa.Sym.check_sound, ``Isa.Link.valid, ``Isa.Link.stepM_at,
       ``Machine.Smoke.accepted, ``Spec.F128.mulByX_reduce, ``Hinoki.possible, ``Hinoki.mulByX_correct,
       ``Hinoki.update_weight, ``Hinoki.DecoderTests.products, ``Hinoki.DecoderTests.shift,
-      ``Hinoki.DecoderTests.counts, ``Hinoki.DecoderTests.boundaries, ``Hinoki.DecoderTests.rejects] do
+      ``Hinoki.DecoderTests.counts, ``Hinoki.DecoderTests.boundaries, ``Hinoki.DecoderTests.rejects,
+      ``Hinoki.Kernel.layout, ``Hinoki.Kernel.update_bytes, ``Hinoki.Kernel.accumulate_bytes,
+      ``Hinoki.Accumulate.possible, ``Hinoki.Accumulate.correct, ``Hinoki.Load.correct,
+      ``Hinoki.Branch.correct, ``Hinoki.Advance.correct, ``Hinoki.Iteration.inspect,
+      ``Hinoki.Iteration.zero, ``Hinoki.ZeroRow.suffix] do
     let some (.thmInfo _) := (← getEnv).find? name | throwError "expected theorem {name}"
     let deps ← collectAxioms name
     let bad := deps.filter (!allowed.contains ·)
