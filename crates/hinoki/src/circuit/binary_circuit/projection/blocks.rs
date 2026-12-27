@@ -250,6 +250,20 @@ pub(super) struct Words {
     tail: Vec<(bool, Box<[u32]>)>,
 }
 
+impl Words {
+    /// The same program for another block of the shape with the same word
+    /// additions, which reads `outside` where this one reads its own.
+    fn with_outside(&self, outside: Box<[u32]>) -> Self {
+        Self {
+            program: self.program.clone(),
+            additions: self.additions.clone(),
+            outside,
+            imports: self.imports.clone(),
+            tail: self.tail.clone(),
+        }
+    }
+}
+
 impl Shape {
     /// The shape's own circuit: its slots, its imports and `outside` are the
     /// witness bits, with import `i` at `imports[i]` among the imports.
@@ -479,16 +493,22 @@ impl Plan {
         // their own, and with which additions. The programs are then made
         // on all workers: each depends on its own block alone.
         let mut shapes = HashMap::new();
-        let mut jobs = Vec::new();
+        // The jobs of each shape whose blocks hold additions. A circuit has
+        // few of them.
+        let mut adding: HashMap<_, Vec<usize>> = HashMap::new();
+        let mut jobs: Vec<(usize, Vec<Addition>, Box<[u32]>, bool)> = Vec::new();
         let mut additions = additions.iter().peekable();
-        let job: Vec<usize> = (self.blocks.iter().enumerate())
+        // The job of each block, and the slots that the block reads outside
+        // itself if the job was made for another block.
+        let job: Vec<(usize, Option<Box<[u32]>>)> = (self.blocks.iter().enumerate())
             .map(|(i, block)| {
                 let inside = self.additions_inside(i, &mut additions);
                 if inside.is_empty() {
-                    return *shapes.entry(Arc::as_ptr(&block.shape)).or_insert_with(|| {
+                    let job = *shapes.entry(Arc::as_ptr(&block.shape)).or_insert_with(|| {
                         jobs.push((i, Vec::new(), Box::default(), true));
                         jobs.len() - 1
                     });
+                    return (job, None);
                 }
                 // An addition writes the block's own slots, and reads
                 // those or slots from outside, which are bits of their
@@ -515,11 +535,26 @@ impl Plan {
                         })
                     })
                     .collect();
-                jobs.push((i, moved, outside.into_boxed_slice(), written));
-                jobs.len() - 1
+                let outside = outside.into_boxed_slice();
+                // The program is a function of the shape and of the
+                // additions as the block has them. Two blocks that agree in
+                // both differ only in the slots they read outside, and the
+                // program names those by their order.
+                let known = adding.entry(Arc::as_ptr(&block.shape)).or_default();
+                let same = known.iter().copied().find(|&job| {
+                    let (_, additions, others, whole) = &jobs[job];
+                    *whole == written && others.len() == outside.len() && *additions == moved
+                });
+                if let Some(job) = same {
+                    return (job, Some(outside));
+                }
+                jobs.push((i, moved, outside, written));
+                known.push(jobs.len() - 1);
+                (jobs.len() - 1, None)
             })
             .collect();
         drop(shapes);
+        drop(adding);
         let program = |(i, moved, outside, written): (usize, Vec<Addition>, Box<[u32]>, bool)| {
             let block = &self.blocks[i];
             let words = block.shape.words(places(block), moved, outside);
@@ -532,7 +567,12 @@ impl Plan {
         };
         #[cfg(not(feature = "multicore"))]
         let programs: Vec<Option<Arc<Words>>> = jobs.into_iter().map(program).collect();
-        job.into_iter().map(|job| programs[job].clone()).collect()
+        job.into_iter()
+            .map(|(job, outside)| match (&programs[job], outside) {
+                (Some(words), Some(outside)) => Some(Arc::new(words.with_outside(outside))),
+                (words, _) => words.clone(),
+            })
+            .collect()
     }
 
     /// The circuit wire that a local register other than the constant names.
