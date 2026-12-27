@@ -155,10 +155,19 @@ impl Expr {
         }
     }
 
-    fn substitute_linear(&mut self, definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>) {
+    /// Replace each cell that has a definition by its definition. `defined`
+    /// says which cells have one: nearly all cells have none, and a table
+    /// answers for those without a search of the definitions.
+    fn substitute_linear(
+        &mut self,
+        definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>,
+        defined: &[bool],
+    ) {
         match self {
             Self::Atom(Atom::Cell(cell)) => {
-                if let Some(terms) = definitions.get(cell) {
+                if defined.get(*cell as usize).copied().unwrap_or(false)
+                    && let Some(terms) = definitions.get(cell)
+                {
                     *self = terms
                         .iter()
                         .fold(Self::constant(Fp::ZERO), |sum, &(term, weight)| {
@@ -167,10 +176,12 @@ impl Expr {
                 }
             }
             Self::Atom(Atom::Const(_)) => {}
-            Self::Neg(value) | Self::Scale(_, value) => value.substitute_linear(definitions),
+            Self::Neg(value) | Self::Scale(_, value) => {
+                value.substitute_linear(definitions, defined);
+            }
             Self::Add(left, right) | Self::Mul(left, right) => {
-                left.substitute_linear(definitions);
-                right.substitute_linear(definitions);
+                left.substitute_linear(definitions, defined);
+                right.substitute_linear(definitions, defined);
             }
         }
     }
@@ -342,15 +353,19 @@ impl Layout {
         // so count those alone, in pieces of the gates on all workers. Only
         // looked up by cell, so the counts need no order.
         let mut uses = CellMap::<usize>::default();
+        // Every cell of every gate is asked whether it is counted, so a
+        // table says so.
+        let mut counted = vec![false; self.widths.len()];
         for (cell, _) in forms.iter().flatten().flatten() {
             uses.insert(*cell, 0);
+            counted[*cell as usize] = true;
         }
         const PIECE: usize = 1 << 12;
         let count = |piece: &[(usize, Expr)]| {
             let mut counts = CellMap::<usize>::default();
             for (_, gate) in piece {
                 gate.visit_cells(&mut |cell| {
-                    if uses.contains_key(&cell) {
+                    if counted[cell as usize] {
                         *counts.entry(cell).or_default() += 1;
                     }
                 });
@@ -404,15 +419,19 @@ impl Layout {
             false
         });
         if !definitions.is_empty() {
+            let mut defined = vec![false; self.advice_len];
+            for &cell in definitions.keys() {
+                defined[cell as usize] = true;
+            }
             #[cfg(feature = "multicore")]
             {
                 use crate::multicore::prelude::*;
                 (self.gates.par_iter_mut())
-                    .for_each(|(_, gate)| gate.substitute_linear(&definitions));
+                    .for_each(|(_, gate)| gate.substitute_linear(&definitions, &defined));
             }
             #[cfg(not(feature = "multicore"))]
             for (_, gate) in &mut self.gates {
-                gate.substitute_linear(&definitions);
+                gate.substitute_linear(&definitions, &defined);
             }
         }
         if let Some(reserved) = reserved {
@@ -722,6 +741,64 @@ impl Layout {
                 _ => unreachable!("interior nodes are handled by the caller"),
             })
         };
+        // The constant that `specialize` would give, or `None` if it would
+        // give anything else, without building the expression. A table is
+        // all constants, on every row.
+        fn constant_with(
+            expr: &Expression<Fp>,
+            leaf: &impl Fn(&Expression<Fp>) -> Option<Fp>,
+        ) -> Option<Fp> {
+            match expr {
+                Expression::Negated(a) => constant_with(a, leaf).map(|value| -value),
+                Expression::Sum(a, b) => {
+                    let a = constant_with(a, leaf);
+                    let b = constant_with(b, leaf);
+                    Some(a? + b?)
+                }
+                Expression::Product(a, b) => {
+                    let a = constant_with(a, leaf);
+                    if a == Some(Fp::ZERO) {
+                        return a;
+                    }
+                    match (a, constant_with(b, leaf)) {
+                        (Some(a), Some(b)) => Some(a * b),
+                        // A product with zero is zero, whatever the other
+                        // factor is.
+                        (Some(c), None) | (None, Some(c)) => (c == Fp::ZERO).then_some(c),
+                        (None, None) => None,
+                    }
+                }
+                Expression::Scaled(a, factor) if *factor == Fp::ZERO => {
+                    let _ = a;
+                    Some(Fp::ZERO)
+                }
+                Expression::Scaled(a, factor) => constant_with(a, leaf).map(|value| value * factor),
+                leaf_expression => leaf(leaf_expression),
+            }
+        }
+        let constant_at = |expr: &Expression<Fp>, row| {
+            let at = |rotation| (row as i64 + i64::from(rotation)).rem_euclid(rows as i64) as usize;
+            let constant = |atom| match atom {
+                Atom::Const(value) => Some(value),
+                Atom::Cell(_) => None,
+            };
+            constant_with(expr, &|leaf| match leaf {
+                Expression::Constant(value) => Some(*value),
+                Expression::Selector(_) => unreachable!("compressed selectors"),
+                Expression::Fixed(query) => {
+                    Some(data.fixed[query.column_index()][at(query.rotation().0)])
+                }
+                Expression::Advice(query) => {
+                    constant(aliases.get(query.column_index() * rows + at(query.rotation().0)))
+                }
+                Expression::Instance(query) => constant(public_cell(
+                    query.column_index(),
+                    at(query.rotation().0),
+                    &widths,
+                )),
+                _ => unreachable!("interior nodes are handled by the caller"),
+            })
+        };
         // Check surviving reads after disabled terms have folded away and before
         // linear elimination can remove a cell and its defining gate.
         let check_advice = |expr: &Expr, blinded| {
@@ -806,7 +883,7 @@ impl Layout {
                     lookup
                         .table_expressions
                         .iter()
-                        .map(|expr| specialize(expr, row).constant_value())
+                        .map(|expr| constant_at(expr, row))
                         .collect::<Option<Vec<_>>>()
                 })
                 .collect();
