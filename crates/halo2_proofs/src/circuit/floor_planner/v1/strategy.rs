@@ -238,36 +238,27 @@ fn test_slot_in() {
     use crate::plonk::Column;
 
     let regions = vec![
-        RegionShape {
-            region_index: 0.into(),
-            columns: vec![Column::new(0, Any::Advice), Column::new(1, Any::Advice)]
+        RegionShape::with_columns(
+            0.into(),
+            vec![Column::new(0, Any::Advice), Column::new(1, Any::Advice)]
                 .into_iter()
-                .map(|a| a.into())
-                .collect(),
-            last_column: None,
-            seen: Default::default(),
-            row_count: 15,
-        },
-        RegionShape {
-            region_index: 1.into(),
-            columns: vec![Column::new(2, Any::Advice)]
+                .map(Into::into),
+            15,
+        ),
+        RegionShape::with_columns(
+            1.into(),
+            vec![Column::new(2, Any::Advice)]
                 .into_iter()
-                .map(|a| a.into())
-                .collect(),
-            last_column: None,
-            seen: Default::default(),
-            row_count: 10,
-        },
-        RegionShape {
-            region_index: 2.into(),
-            columns: vec![Column::new(2, Any::Advice), Column::new(0, Any::Advice)]
+                .map(Into::into),
+            10,
+        ),
+        RegionShape::with_columns(
+            2.into(),
+            vec![Column::new(2, Any::Advice), Column::new(0, Any::Advice)]
                 .into_iter()
-                .map(|a| a.into())
-                .collect(),
-            last_column: None,
-            seen: Default::default(),
-            row_count: 10,
-        },
+                .map(Into::into),
+            10,
+        ),
     ];
     assert_eq!(
         slot_in(regions)
