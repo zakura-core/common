@@ -299,6 +299,11 @@ impl<F: Field> Assignment<F> for Assembly<F> {
             .ok_or(Error::BoundsFailure)?;
         let value = to().into_field().assign()?;
         if col.len() <= row {
+            // A column grows a row at a time, so ask for all its rows at
+            // once. The rows that are never assigned are never written.
+            if col.capacity() <= row {
+                col.reserve_exact(self.usable_rows.end - col.len());
+            }
             col.resize(row + 1, Assigned::Zero);
         }
         col[row] = value;
