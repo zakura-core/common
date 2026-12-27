@@ -1,0 +1,112 @@
+== ks13_3692: B=29 nu=80 nu7=75 reserve=1245 rho=1827 padwords=112 s_max=1236 n'_min(rule)=1812 kappa=29
+p_fix1 (fixed K_mix of <= 29 blocks, deficiency >= 1): log2 <= -12.8129   [dead-word term -12.9770]
+p_big (some circuit of the word graph with 24 < size <= 232): log2 <= -218.1520
+p_nul[1] (nullity of the union of circuits of size <= 24 is >= 1): log2 <= -12.8129   [dominant C(232,1)(s/3048)^(16*1): -12.9770]
+p_nul[2] (nullity of the union of circuits of size <= 24 is >= 2): log2 <= -26.8489   [dominant C(232,2)(s/3048)^(16*2): -26.9602]
+p_nul[3] (nullity of the union of circuits of size <= 24 is >= 3): log2 <= -41.4501   [dominant C(232,3)(s/3048)^(16*3): -41.5346]
+p_nul[4] (nullity of the union of circuits of size <= 24 is >= 4): log2 <= -56.4620   [dominant C(232,4)(s/3048)^(16*4): -56.5303]
+p_nul[5] (nullity of the union of circuits of size <= 24 is >= 5): log2 <= -71.7968   [dominant C(232,5)(s/3048)^(16*5): -71.8543]
+p_nul[6] (nullity of the union of circuits of size <= 24 is >= 6): log2 <= -87.3980   [dominant C(232,6)(s/3048)^(16*6): -87.4477]
+p_nul[7] (nullity of the union of circuits of size <= 24 is >= 7): log2 <= -103.2259   [dominant C(232,7)(s/3048)^(16*7): -103.2698]
+p_nul[8] (nullity of the union of circuits of size <= 24 is >= 8): log2 <= -119.2516   [dominant C(232,8)(s/3048)^(16*8): -119.2910]
+p_IH (minimal violator containing a pad word or a block vertex, any K_mix): log2 <= -241.0603
+p_def[1] (all 232 mixed words as left vertices, deficiency >= 1): log2 <= -12.8129
+p_def[2] (all 232 mixed words as left vertices, deficiency >= 2): log2 <= -26.8489
+p_def[3] (all 232 mixed words as left vertices, deficiency >= 3): log2 <= -41.4501
+p_def[4] (all 232 mixed words as left vertices, deficiency >= 4): log2 <= -56.4620
+p_def[5] (all 232 mixed words as left vertices, deficiency >= 5): log2 <= -71.7968
+p_def[6] (all 232 mixed words as left vertices, deficiency >= 6): log2 <= -87.3980
+p_def[7] (all 232 mixed words as left vertices, deficiency >= 7): log2 <= -103.2259
+p_def[8] (all 232 mixed words as left vertices, deficiency >= 8): log2 <= -119.2516
+p_rule (mixer rule, fixed K_mix, deficiency >= 1): log2 <= -320.8028
+== js2_30916: B=242 nu=63 nu7=58 reserve=973 rho=2099 padwords=129 s_max=966 n'_min(rule)=2082 kappa=84
+p_fix1 (fixed K_mix of <= 84 blocks, deficiency >= 1): log2 <= -17.1211   [dead-word term -17.1320]
+p_big (some circuit of the word graph with 24 < size <= 672): log2 <= -274.2556
+p_nul[1] (nullity of the union of circuits of size <= 24 is >= 1): log2 <= -15.5742   [dominant C(1936,1)(s/3048)^(16*1): -15.6054]
+p_nul[2] (nullity of the union of circuits of size <= 24 is >= 2): log2 <= -32.1904   [dominant C(1936,2)(s/3048)^(16*2): -32.2116]
+p_nul[3] (nullity of the union of circuits of size <= 24 is >= 3): log2 <= -49.3873   [dominant C(1936,3)(s/3048)^(16*3): -49.4035]
+p_nul[4] (nullity of the union of circuits of size <= 24 is >= 4): log2 <= -66.9980   [dominant C(1936,4)(s/3048)^(16*4): -67.0111]
+p_nul[5] (nullity of the union of circuits of size <= 24 is >= 5): log2 <= -84.9303   [dominant C(1936,5)(s/3048)^(16*5): -84.9415]
+p_nul[6] (nullity of the union of circuits of size <= 24 is >= 6): log2 <= -103.1259   [dominant C(1936,6)(s/3048)^(16*6): -103.1356]
+p_nul[7] (nullity of the union of circuits of size <= 24 is >= 7): log2 <= -121.5442   [dominant C(1936,7)(s/3048)^(16*7): -121.5528]
+p_nul[8] (nullity of the union of circuits of size <= 24 is >= 8): log2 <= -140.1557   [dominant C(1936,8)(s/3048)^(16*8): -140.1635]
+p_IH (minimal violator containing a pad word or a block vertex, any K_mix): log2 <= -204.2057
+p_rule (mixer rule, fixed K_mix, deficiency >= 1): log2 <= -323.9422
+== orc_34525: B=270 nu=63 nu7=58 reserve=973 rho=2099 padwords=129 s_max=966 n'_min(rule)=2082 kappa=84
+p_fix1 (fixed K_mix of <= 84 blocks, deficiency >= 1): log2 <= -17.1211   [dead-word term -17.1320]
+p_big (some circuit of the word graph with 24 < size <= 672): log2 <= -270.2834
+p_nul[1] (nullity of the union of circuits of size <= 24 is >= 1): log2 <= -15.4126   [dominant C(2160,1)(s/3048)^(16*1): -15.4475]
+p_nul[2] (nullity of the union of circuits of size <= 24 is >= 2): log2 <= -31.8719   [dominant C(2160,2)(s/3048)^(16*2): -31.8956]
+p_nul[3] (nullity of the union of circuits of size <= 24 is >= 3): log2 <= -48.9113   [dominant C(2160,3)(s/3048)^(16*3): -48.9294]
+p_nul[4] (nullity of the union of circuits of size <= 24 is >= 4): log2 <= -66.3642   [dominant C(2160,4)(s/3048)^(16*4): -66.3788]
+p_nul[5] (nullity of the union of circuits of size <= 24 is >= 5): log2 <= -84.1385   [dominant C(2160,5)(s/3048)^(16*5): -84.1509]
+p_nul[6] (nullity of the union of circuits of size <= 24 is >= 6): log2 <= -102.1759   [dominant C(2160,6)(s/3048)^(16*6): -102.1867]
+p_nul[7] (nullity of the union of circuits of size <= 24 is >= 7): log2 <= -120.4359   [dominant C(2160,7)(s/3048)^(16*7): -120.4455]
+p_nul[8] (nullity of the union of circuits of size <= 24 is >= 8): log2 <= -138.8890   [dominant C(2160,8)(s/3048)^(16*8): -138.8977]
+p_IH (minimal violator containing a pad word or a block vertex, any K_mix): log2 <= -204.0398
+p_rule (mixer rule, fixed K_mix, deficiency >= 1): log2 <= -323.9422
+== sap_51931: B=406 nu=63 nu7=58 reserve=973 rho=2099 padwords=129 s_max=966 n'_min(rule)=2082 kappa=84
+p_fix1 (fixed K_mix of <= 84 blocks, deficiency >= 1): log2 <= -17.1211   [dead-word term -17.1320]
+p_big (some circuit of the word graph with 24 < size <= 672): log2 <= -255.5027
+p_nul[1] (nullity of the union of circuits of size <= 24 is >= 1): log2 <= -14.8066   [dominant C(3248,1)(s/3048)^(16*1): -14.8589]
+p_nul[2] (nullity of the union of circuits of size <= 24 is >= 2): log2 <= -30.6828   [dominant C(3248,2)(s/3048)^(16*2): -30.7183]
+p_nul[3] (nullity of the union of circuits of size <= 24 is >= 3): log2 <= -47.1360   [dominant C(3248,3)(s/3048)^(16*3): -47.1631]
+p_nul[4] (nullity of the union of circuits of size <= 24 is >= 4): log2 <= -64.0013   [dominant C(3248,4)(s/3048)^(16*4): -64.0234]
+p_nul[5] (nullity of the union of circuits of size <= 24 is >= 5): log2 <= -81.1874   [dominant C(3248,5)(s/3048)^(16*5): -81.2061]
+p_nul[6] (nullity of the union of circuits of size <= 24 is >= 6): log2 <= -98.6359   [dominant C(3248,6)(s/3048)^(16*6): -98.6522]
+p_nul[7] (nullity of the union of circuits of size <= 24 is >= 7): log2 <= -116.3067   [dominant C(3248,7)(s/3048)^(16*7): -116.3212]
+p_nul[8] (nullity of the union of circuits of size <= 24 is >= 8): log2 <= -134.1701   [dominant C(3248,8)(s/3048)^(16*8): -134.1832]
+p_IH (minimal violator containing a pad word or a block vertex, any K_mix): log2 <= -203.4129
+p_rule (mixer rule, fixed K_mix, deficiency >= 1): log2 <= -323.9422
+== pay_62280: B=487 nu=63 nu7=58 reserve=973 rho=2099 padwords=129 s_max=966 n'_min(rule)=2082 kappa=84
+p_fix1 (fixed K_mix of <= 84 blocks, deficiency >= 1): log2 <= -17.1211   [dead-word term -17.1320]
+p_big (some circuit of the word graph with 24 < size <= 672): log2 <= -248.9194
+p_nul[1] (nullity of the union of circuits of size <= 24 is >= 1): log2 <= -14.5338   [dominant C(3896,1)(s/3048)^(16*1): -14.5965]
+p_nul[2] (nullity of the union of circuits of size <= 24 is >= 2): log2 <= -30.1507   [dominant C(3896,2)(s/3048)^(16*2): -30.1934]
+p_nul[3] (nullity of the union of circuits of size <= 24 is >= 3): log2 <= -46.3430   [dominant C(3896,3)(s/3048)^(16*3): -46.3756]
+p_nul[4] (nullity of the union of circuits of size <= 24 is >= 4): log2 <= -62.9467   [dominant C(3896,4)(s/3048)^(16*4): -62.9732]
+p_nul[5] (nullity of the union of circuits of size <= 24 is >= 5): log2 <= -79.8707   [dominant C(3896,5)(s/3048)^(16*5): -79.8931]
+p_nul[6] (nullity of the union of circuits of size <= 24 is >= 6): log2 <= -97.0569   [dominant C(3896,6)(s/3048)^(16*6): -97.0765]
+p_nul[7] (nullity of the union of circuits of size <= 24 is >= 7): log2 <= -114.4651   [dominant C(3896,7)(s/3048)^(16*7): -114.4825]
+p_nul[8] (nullity of the union of circuits of size <= 24 is >= 8): log2 <= -132.0659   [dominant C(3896,8)(s/3048)^(16*8): -132.0816]
+p_IH (minimal violator containing a pad word or a block vertex, any K_mix): log2 <= -203.1279
+p_rule (mixer rule, fixed K_mix, deficiency >= 1): log2 <= -323.9422
+== k69_69332: B=542 nu=64 nu7=58 reserve=982 rho=2090 padwords=128 s_max=975 n'_min(rule)=2073 kappa=86
+p_fix1 (fixed K_mix of <= 86 blocks, deficiency >= 1): log2 <= -16.8711   [dead-word term -16.8840]
+p_big (some circuit of the word graph with 24 < size <= 688): log2 <= -239.9758
+p_nul[1] (nullity of the union of circuits of size <= 24 is >= 1): log2 <= -14.1476   [dominant C(4336,1)(s/3048)^(16*1): -14.2281]
+p_nul[2] (nullity of the union of circuits of size <= 24 is >= 2): log2 <= -29.4017   [dominant C(4336,2)(s/3048)^(16*2): -29.4565]
+p_nul[3] (nullity of the union of circuits of size <= 24 is >= 3): log2 <= -45.2284   [dominant C(4336,3)(s/3048)^(16*3): -45.2702]
+p_nul[4] (nullity of the union of circuits of size <= 24 is >= 4): log2 <= -61.4652   [dominant C(4336,4)(s/3048)^(16*4): -61.4992]
+p_nul[5] (nullity of the union of circuits of size <= 24 is >= 5): log2 <= -78.0217   [dominant C(4336,5)(s/3048)^(16*5): -78.0506]
+p_nul[6] (nullity of the union of circuits of size <= 24 is >= 6): log2 <= -94.8402   [dominant C(4336,6)(s/3048)^(16*6): -94.8653]
+p_nul[7] (nullity of the union of circuits of size <= 24 is >= 7): log2 <= -111.8804   [dominant C(4336,7)(s/3048)^(16*7): -111.9027]
+p_nul[8] (nullity of the union of circuits of size <= 24 is >= 8): log2 <= -129.1129   [dominant C(4336,8)(s/3048)^(16*8): -129.1331]
+p_IH (minimal violator containing a pad word or a block vertex, any K_mix): log2 <= -201.2228
+p_rule (mixer rule, fixed K_mix, deficiency >= 1): log2 <= -323.6804
+== p100_100656: B=787 nu=64 nu7=58 reserve=982 rho=2090 padwords=128 s_max=975 n'_min(rule)=2073 kappa=86
+p_fix1 (fixed K_mix of <= 86 blocks, deficiency >= 1): log2 <= -16.8711   [dead-word term -16.8840]
+p_big (some circuit of the word graph with 24 < size <= 688): log2 <= -226.4926
+p_nul[1] (nullity of the union of circuits of size <= 24 is >= 1): log2 <= -13.5736   [dominant C(6296,1)(s/3048)^(16*1): -13.6900]
+p_nul[2] (nullity of the union of circuits of size <= 24 is >= 2): log2 <= -28.3009   [dominant C(6296,2)(s/3048)^(16*2): -28.3802]
+p_nul[3] (nullity of the union of circuits of size <= 24 is >= 3): log2 <= -43.5950   [dominant C(6296,3)(s/3048)^(16*3): -43.6557]
+p_nul[4] (nullity of the union of circuits of size <= 24 is >= 4): log2 <= -59.2970   [dominant C(6296,4)(s/3048)^(16*4): -59.3463]
+p_nul[5] (nullity of the union of circuits of size <= 24 is >= 5): log2 <= -75.3173   [dominant C(6296,5)(s/3048)^(16*5): -75.3592]
+p_nul[6] (nullity of the union of circuits of size <= 24 is >= 6): log2 <= -91.5988   [dominant C(6296,6)(s/3048)^(16*6): -91.6353]
+p_nul[7] (nullity of the union of circuits of size <= 24 is >= 7): log2 <= -108.1016   [dominant C(6296,7)(s/3048)^(16*7): -108.1340]
+p_nul[8] (nullity of the union of circuits of size <= 24 is >= 8): log2 <= -124.7963   [dominant C(6296,8)(s/3048)^(16*8): -124.8256]
+p_IH (minimal violator containing a pad word or a block vertex, any K_mix): log2 <= -200.6080
+p_rule (mixer rule, fixed K_mix, deficiency >= 1): log2 <= -323.6804
+== ksv_114581: B=896 nu=64 nu7=58 reserve=982 rho=2090 padwords=128 s_max=975 n'_min(rule)=2073 kappa=86
+p_fix1 (fixed K_mix of <= 86 blocks, deficiency >= 1): log2 <= -16.8711   [dead-word term -16.8840]
+p_big (some circuit of the word graph with 24 < size <= 688): log2 <= -221.8057
+p_nul[1] (nullity of the union of circuits of size <= 24 is >= 1): log2 <= -13.3706   [dominant C(7168,1)(s/3048)^(16*1): -13.5029]
+p_nul[2] (nullity of the union of circuits of size <= 24 is >= 2): log2 <= -27.9156   [dominant C(7168,2)(s/3048)^(16*2): -28.0059]
+p_nul[3] (nullity of the union of circuits of size <= 24 is >= 3): log2 <= -43.0251   [dominant C(7168,3)(s/3048)^(16*3): -43.0942]
+p_nul[4] (nullity of the union of circuits of size <= 24 is >= 4): log2 <= -58.5414   [dominant C(7168,4)(s/3048)^(16*4): -58.5976]
+p_nul[5] (nullity of the union of circuits of size <= 24 is >= 5): log2 <= -74.3756   [dominant C(7168,5)(s/3048)^(16*5): -74.4232]
+p_nul[6] (nullity of the union of circuits of size <= 24 is >= 6): log2 <= -90.4705   [dominant C(7168,6)(s/3048)^(16*6): -90.5121]
+p_nul[7] (nullity of the union of circuits of size <= 24 is >= 7): log2 <= -106.7865   [dominant C(7168,7)(s/3048)^(16*7): -106.8235]
+p_nul[8] (nullity of the union of circuits of size <= 24 is >= 8): log2 <= -123.2944   [dominant C(7168,8)(s/3048)^(16*8): -123.3278]
+p_IH (minimal violator containing a pad word or a block vertex, any K_mix): log2 <= -200.3873
+p_rule (mixer rule, fixed K_mix, deficiency >= 1): log2 <= -323.6804

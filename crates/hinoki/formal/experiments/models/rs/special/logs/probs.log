@@ -1,0 +1,24 @@
+N=2^13 P[L4 family] = 2^-11.133  (single event 2^-12.133)
+   length 2: all 2 level-1 positions in [2,4) and a level-0 position in [16,32): 2^-19.17
+   length 3: all 4 level-1 positions in [4,8) and a level-0 position in [32,64): 2^-34.39
+   length 4: all 8 level-1 positions in [8,16) and a level-0 position in [64,128): 2^-66.42
+   some full level-0 octet: <= 2^-47.86
+   E[#level-0 positions with class < nb] = 3.625, E[#level-1 positions < nb] = 0.2578
+   P[>= 9 level-1 positions below 32] = 2^-48.7
+   P[>= 25 level-1 positions below 32] = 2^-195.9
+N=2^16 P[L4 family] = 2^-20.945  (single event 2^-21.945)
+   length 2: all 2 level-1 positions in [2,4) and a level-0 position in [16,32): 2^-33.19
+   length 3: all 4 level-1 positions in [4,8) and a level-0 position in [32,64): 2^-56.85
+   length 4: all 8 level-1 positions in [8,16) and a level-0 position in [64,128): 2^-105.89
+   some full level-0 octet: <= 2^-88.16
+   E[#level-0 positions with class < nb] = 0.594, E[#level-1 positions < nb] = 0.1094
+   P[>= 9 level-1 positions below 32] = 2^-87.1
+   P[>= 25 level-1 positions below 32] = 2^-308.0
+N=2^17 P[L4 family] = 2^-22.945  (single event 2^-23.945)
+   length 2: all 2 level-1 positions in [2,4) and a level-0 position in [16,32): 2^-36.19
+   length 3: all 4 level-1 positions in [4,8) and a level-0 position in [32,64): 2^-61.85
+   length 4: all 8 level-1 positions in [8,16) and a level-0 position in [64,128): 2^-114.89
+   some full level-0 octet: <= 2^-95.16
+   E[#level-0 positions with class < nb] = 0.594, E[#level-1 positions < nb] = 0.1094
+   P[>= 9 level-1 positions below 32] = 2^-96.1
+   P[>= 25 level-1 positions below 32] = 2^-333.0

@@ -1,0 +1,2 @@
+# N=2^13 pads 3072 data 3692 start 4500 first_block 4480 (block 35) mixed blocks 29 ; view rows n=1344 k*=50 target rank n-k*=1294 ; Q0=58 of 2^13, Q1=33 of 2^13
+SUMMARY N=2^13 data=3692 pos=0 count=100 seed0=6000100 : fast certificates=100 exact runs=0 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 508.4s

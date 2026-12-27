@@ -1,0 +1,10 @@
+UEXACT rank_U(nc)=1167 rank_U(T)=1180 (difference 13)
+STAT n=13 data=3692 seed=201 pos=1 rule=0 q=0 | rows=1344 kstar=50 target=1294 | rank(VG)=1180 rank(ncG)=-1 rank(T|Sigma)=1180 rank(TG)=1180 | (A)=80/80 (A7)=75/75 | reserve=1245 rankD1=53 padrank=24 Kmix=29 | left=344 deficiency=0 iters=0 excluded_blocks=0 dead_words=0 |Sigma|=1589 | OK-nongeneric(rank(VG)=rank_U(nc)+13 exact)
+UEXACT rank_U(nc)=1252 rank_U(T)=1265 (difference 13)
+STAT n=13 data=3692 seed=202 pos=2 rule=0 q=0 | rows=1344 kstar=50 target=1294 | rank(VG)=1265 rank(ncG)=-1 rank(T|Sigma)=1265 rank(TG)=1265 | (A)=80/80 (A7)=75/75 | reserve=1245 rankD1=53 padrank=24 Kmix=29 | left=344 deficiency=0 iters=0 excluded_blocks=0 dead_words=0 |Sigma|=1589 | OK-nongeneric(rank(VG)=rank_U(nc)+13 exact)
+UEXACT rank_U(nc)=1281 rank_U(T)=1294 (difference 13)
+STAT n=13 data=3692 seed=203 pos=3 rule=0 q=0 | rows=1344 kstar=50 target=1294 | rank(VG)=1294 rank(ncG)=-1 rank(T|Sigma)=1294 rank(TG)=1294 | (A)=80/80 (A7)=75/75 | reserve=1245 rankD1=53 padrank=24 Kmix=29 | left=344 deficiency=0 iters=0 excluded_blocks=0 dead_words=0 |Sigma|=1589 | OK
+UEXACT rank_U(nc)=1274 rank_U(T)=1287 (difference 13)
+STAT n=13 data=3692 seed=204 pos=4 rule=0 q=0 | rows=1344 kstar=50 target=1294 | rank(VG)=1287 rank(ncG)=-1 rank(T|Sigma)=1287 rank(TG)=1287 | (A)=80/80 (A7)=75/75 | reserve=1245 rankD1=53 padrank=24 Kmix=29 | left=344 deficiency=0 iters=0 excluded_blocks=0 dead_words=0 |Sigma|=1589 | OK-nongeneric(rank(VG)=rank_U(nc)+13 exact)
+UEXACT rank_U(nc)=1193 rank_U(T)=1206 (difference 13)
+STAT n=13 data=3692 seed=205 pos=5 rule=0 q=0 | rows=1344 kstar=50 target=1294 | rank(VG)=1206 rank(ncG)=-1 rank(T|Sigma)=1206 rank(TG)=1206 | (A)=80/80 (A7)=75/75 | reserve=1245 rankD1=53 padrank=24 Kmix=29 | left=344 deficiency=0 iters=0 excluded_blocks=0 dead_words=0 |Sigma|=1589 | OK-nongeneric(rank(VG)=rank_U(nc)+13 exact)

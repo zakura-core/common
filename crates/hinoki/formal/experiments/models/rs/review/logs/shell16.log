@@ -1,0 +1,20 @@
+### 62280 pos=30 posarg=5 posarg2=16 wordcap=5 wordblock=27 wordlq=3
+  forced: wordcapture: word 219 (block 27 lane' 3), 16 coords into [0,512) ok=1 ; dead words (reserve of Thm CV-rank)=1 ; pos=30 bool1=0 bool0=0
+EXACT seed=91 N=2^16 data=62280 n=1438 k*=35 | rank_pads(V)=1399 rank_pads(nc)=1386 | rank_M(V)=1399 rank_M(nc)=1386 | deficit vs n-k*=4 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=62280 pos=30 count=1 seed0=91 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 2.5s
+### 62280 pos=30 posarg=5 posarg2=16 capb=5 capn=128
+  forced: capture: 1 block(s) from 395, 128 lanes each, pads forced into [0,512) ok=1 ; dead words (reserve of Thm CV-rank)=8 ; pos=30 bool1=0 bool0=0
+EXACT seed=91 N=2^16 data=62280 n=1438 k*=35 | rank_pads(V)=1398 rank_pads(nc)=1385 | rank_M(V)=1399 rank_M(nc)=1386 | deficit vs n-k*=5 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 1) | LEAK dim (Lambda mod q)=1 | (O') rank_pads(V)=rank_M(nc)+13: NO | CV(q=0): FAILS
+SUMMARY N=2^16 data=62280 pos=30 count=1 seed0=91 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=1 ; (O') failures=1 ; 2.6s
+### 62280 pos=30 posarg=5 posarg2=16 capb=5 capn=127
+  forced: capture: 1 block(s) from 395, 127 lanes each, pads forced into [0,512) ok=1 ; dead words (reserve of Thm CV-rank)=7 ; pos=30 bool1=0 bool0=0
+EXACT seed=91 N=2^16 data=62280 n=1438 k*=35 | rank_pads(V)=1399 rank_pads(nc)=1386 | rank_M(V)=1399 rank_M(nc)=1386 | deficit vs n-k*=4 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=62280 pos=30 count=1 seed0=91 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 2.7s
+### 62280 pos=23 posarg=38 posarg2=28 wordcap=5 wordblock=25 wordlq=5
+  forced: wordcapture: word 205 (block 25 lane' 5), 16 coords into [0,512) ok=1 ; dead words (reserve of Thm CV-rank)=1 ; pos=23 bool1=0 bool0=0
+EXACT seed=91 N=2^16 data=62280 n=1438 k*=35 | rank_pads(V)=1365 rank_pads(nc)=1352 | rank_M(V)=1365 rank_M(nc)=1352 | deficit vs n-k*=38 of which extra data-free identities=38 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=62280 pos=23 count=1 seed0=91 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 2.5s
+### 62280 pos=30 posarg=5 posarg2=16 capset=2048 capblocks=7
+  forced: capture: 7 block(s) from 409, 128 lanes each, pads forced into [0,2048) ok=1 ; dead words (reserve of Thm CV-rank)=0 ; pos=30 bool1=0 bool0=0
+EXACT seed=91 N=2^16 data=62280 n=1438 k*=35 | rank_pads(V)=1399 rank_pads(nc)=1386 | rank_M(V)=1399 rank_M(nc)=1386 | deficit vs n-k*=4 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=62280 pos=30 count=1 seed0=91 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 3.4s

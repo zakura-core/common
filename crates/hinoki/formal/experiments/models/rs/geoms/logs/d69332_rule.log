@@ -1,0 +1,1 @@
+STAT n=17 data=69332 seed=400 pos=0 rule=1 q=0 | rows=1954 kstar=492 target=1462 | rank(VG)=1462 rank(ncG)=-1 rank(T|Sigma)=1462 rank(TG)=-1 | (A)=64/64 (A7)=58/58 | reserve=982 rankD1=110 padrank=24 Kmix=86 | left=1272 deficiency=0 iters=0 excluded_blocks=0 dead_words=0 |Sigma|=2254 | OK

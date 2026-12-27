@@ -1,0 +1,12 @@
+252c252
+<   int f_dead=0,f_deadsame=0,f_capb=-1,f_capn=128,f_capblocks=1,f_wordcap=-1,f_wordn=16,f_tj=0,f_tt=0,f_tmode=0,f_blkj=0,f_blkt=0,f_tclear=-1,f_capset=0,f_wordlq=-1; int f_wordblock=-1;
+---
+>   int f_dead=0,f_deadsame=0,f_capb=-1,f_capn=128,f_capblocks=1,f_wordcap=-1,f_wordn=16,f_tj=0,f_tt=0,f_tmode=0,f_blkj=0,f_blkt=0,f_tclear=-1,f_capset=0,f_wordlq=-1; int f_wordblock=-1; int f_capoff=0;
+259c259
+<     else if(IS("capb")) f_capb=v; else if(IS("capn")) f_capn=v; else if(IS("capblocks")) f_capblocks=v; else if(IS("capset")) f_capset=v;
+---
+>     else if(IS("capb")) f_capb=v; else if(IS("capn")) f_capn=v; else if(IS("capblocks")) f_capblocks=v; else if(IS("capset")) f_capset=v; else if(IS("capoff")) f_capoff=v;
+277c277
+<         for(int b=0;b<f_capblocks;b++) for(int lam=0;lam<f_capn;lam++) okc&=force_into(128*(k0+b)+lam,T,nt,&R);
+---
+>         for(int b=0;b<f_capblocks;b++) for(int lam=0;lam<f_capn;lam++) okc&=force_into(128*(k0+b)+((lam+f_capoff)&127),T,nt,&R);

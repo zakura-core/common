@@ -1,0 +1,3 @@
+# N=2^13 pads 3072 data 3692 start 4500 first_block 4480 (block 35) mixed blocks 29 ; view rows n=1344 k*=50 target rank n-k*=1294 ; Q0=58 of 2^13, Q1=33 of 2^13
+  seed=1000413 fast sketch rank 1293 < n-k* = 1294: exact path
+NONGEN seed=1000413 N=2^13 data=3692 n=1344 k*=50 | rank_pads(V)=1293 rank_pads(nc)=1280 | rank_M(V)=1293 rank_M(nc)=1280 | deficit vs n-k*=1 extra identities=1 | leak dim=0 (nc rows alone: 0; mod q: 0) | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds

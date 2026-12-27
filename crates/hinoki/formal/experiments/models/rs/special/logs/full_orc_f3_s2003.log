@@ -1,0 +1,4 @@
+FULL geom=orc fam=3 seed=2003 it=0 n=1438 d1=0 dx=2 pred_dx=2 formula=1171 generic=1173 rankU_nc=1171 rank_ncG=1171 rank_V0G=1184  K=OK  O=OK  t=7.6s
+   L0 low: 3 6 | L1 low: 0
+FULL geom=orc fam=3 seed=2003 it=1 n=1438 d1=0 dx=3 pred_dx=3 formula=1170 generic=1173 rankU_nc=1170 rank_ncG=1170 rank_V0G=1183  K=OK  O=OK  t=7.3s
+   L0 low: 7 11 13 | L1 low: 0 1 280

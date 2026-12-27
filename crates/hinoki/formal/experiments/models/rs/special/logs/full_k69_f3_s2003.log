@@ -1,0 +1,4 @@
+FULL geom=k69 fam=3 seed=2003 it=0 n=1954 d1=0 dx=2 pred_dx=2 formula=1447 generic=1449 rankU_nc=1447 rank_ncG=1447 rank_V0G=1460  K=OK  O=OK  t=10.3s
+   L0 low: 3 6 | L1 low: 0
+FULL geom=k69 fam=3 seed=2003 it=1 n=1954 d1=0 dx=3 pred_dx=3 formula=1446 generic=1449 rankU_nc=1446 rank_ncG=1446 rank_V0G=1459  K=OK  O=OK  t=10.3s
+   L0 low: 0 2 5 9 13 3467 | L1 low: 0

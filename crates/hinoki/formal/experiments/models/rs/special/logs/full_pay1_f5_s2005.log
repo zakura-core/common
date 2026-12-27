@@ -1,0 +1,5 @@
+FULL geom=pay1 fam=5 seed=2005 it=0 n=1438 d1=0 dx=1 pred_dx=1 formula=1389 generic=1390 rankU_nc=1389 rank_ncG=1389 rank_V0G=1402  K=OK  O=OK  t=8.9s
+   L0 low: 0 2 3 4 5 7 8 10 11 13 14 21 22 23 24 25 26 27 28 29 30 31 33 34 35 38 39 41 43 44 45 47 50 51 53 54 57 62 | L1 low: 13 21 31 43 49 51 57 84 88 91 93 123 204 214 220 241 248 250 269 301 303 315 401 403 435 446 470 472
+FULL geom=pay1 fam=5 seed=2005 it=1 n=1438 d1=0 dx=20 pred_dx=0 formula=1370 generic=1390 rankU_nc=1370 rank_ncG=1370 rank_V0G=1383  K=OK  O=OK  t=9.4s
+   L0 low: 0 1 7 20 37 42 45 62 66 67 69 80 84 93 96 98 99 105 107 108 110 113 119 121 127 137 157 163 165 167 172 176 178 196 204 229 235 253 | L1 low: 1 2 3 4 5 6 8 9 10 11 13 14 15 16 17 18 19 20 21 22 23 24 25 27 28 29 30 31
+FULL geom=pay1 fam=5 seed=2005 it=2 n=1438 d1=0 dx=0 pred_dx=0 formula=1390 generic=1390 rankU_nc=1390 rank_ncG=1390 rank_V0G=1403  K=OK  O=OK  t=8.9s

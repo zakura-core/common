@@ -1,0 +1,10 @@
+FULL geom=js2 fam=4 seed=2004 it=0 n=1438 d1=0 dx=3 pred_dx=3 formula=1142 generic=1145 rankU_nc=1142 rank_ncG=1142 rank_V0G=1155  K=OK  O=OK  t=6.3s
+   L0 low: 0 1 7 16 173 644 851 1823 3670 | L1 low: 0 1 4 19 301
+FULL geom=js2 fam=4 seed=2004 it=1 n=1438 d1=0 dx=6 pred_dx=6 formula=1139 generic=1145 rankU_nc=1139 rank_ncG=1139 rank_V0G=1152  K=OK  O=OK  t=6.7s
+   L0 low: 0 1 3 7 11 12 28 73 80 232 358 542 1470 3556 | L1 low: 0 1 2 6 10 11 121 343 395
+FULL geom=js2 fam=4 seed=2004 it=2 n=1438 d1=0 dx=3 pred_dx=3 formula=1142 generic=1145 rankU_nc=1142 rank_ncG=1142 rank_V0G=1155  K=OK  O=OK  t=6.7s
+   L0 low: 0 1 6 28 30 153 344 756 | L1 low: 0 2 4 10 13 31 41 220 456
+FULL geom=js2 fam=4 seed=2004 it=3 n=1438 d1=0 dx=4 pred_dx=4 formula=1141 generic=1145 rankU_nc=1141 rank_ncG=1141 rank_V0G=1154  K=OK  O=OK  t=6.6s
+   L0 low: 0 1 3 7 18 36 50 74 98 107 111 164 337 514 1165 1171 | L1 low: 0 3
+FULL geom=js2 fam=4 seed=2004 it=4 n=1438 d1=0 dx=1 pred_dx=1 formula=1144 generic=1145 rankU_nc=1144 rank_ncG=1144 rank_V0G=1157  K=OK  O=OK  t=6.8s
+   L0 low: 0 1 4 9 16 17 47 57 97 133 179 186 229 336 993 1788 1916 2694 3901 | L1 low: 1 12 57 330 430

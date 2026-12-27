@@ -1,0 +1,4 @@
+FULL geom=sap fam=3 seed=2003 it=0 n=1438 d1=0 dx=2 pred_dx=2 formula=1307 generic=1309 rankU_nc=1307 rank_ncG=1307 rank_V0G=1320  K=OK  O=OK  t=8.2s
+   L0 low: 3 6 | L1 low: 0
+FULL geom=sap fam=3 seed=2003 it=1 n=1438 d1=0 dx=2 pred_dx=2 formula=1307 generic=1309 rankU_nc=1307 rank_ncG=1307 rank_V0G=1320  K=OK  O=OK  t=8.4s
+   L0 low: 3 6 12 14 | L1 low: 0

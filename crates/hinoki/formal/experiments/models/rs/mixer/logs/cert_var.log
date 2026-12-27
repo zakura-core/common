@@ -1,0 +1,28 @@
+N=2^13 3,692     g= 0: log2 p <=   -17.493   largest term (i,j,h)=(0, 1, 0) -17.501
+N=2^13 3,692     g= 1: log2 p <=   -43.774   largest term (i,j,h)=(0, 2, 0) -43.774
+N=2^13 3,692     g= 2: log2 p <=   -62.584   largest term (i,j,h)=(0, 2, 0) -62.584
+N=2^13 3,692     g= 4: log2 p <=  -100.205   largest term (i,j,h)=(0, 2, 0) -100.205
+N=2^13 3,692     g= 5: log2 p <=  -119.015   largest term (i,j,h)=(0, 2, 0) -119.015
+N=2^13 3,692     g= 6: log2 p <=  -137.825   largest term (i,j,h)=(0, 2, 0) -137.825
+N=2^13 3,692     g= 8: log2 p <=  -175.446   largest term (i,j,h)=(0, 2, 0) -175.446
+N=2^13 3,692     g=16: log2 p <=  -325.928   largest term (i,j,h)=(0, 2, 0) -325.928
+N=2^16 62,280    g= 0: log2 p <=   -13.296   largest term (i,j,h)=(0, 1, 0) -13.432
+N=2^16 62,280    g= 1: log2 p <=   -35.628   largest term (i,j,h)=(0, 2, 0) -35.628
+N=2^16 62,280    g= 2: log2 p <=   -54.439   largest term (i,j,h)=(0, 2, 0) -54.439
+N=2^16 62,280    g= 4: log2 p <=   -92.059   largest term (i,j,h)=(0, 2, 0) -92.059
+N=2^16 62,280    g= 5: log2 p <=  -110.870   largest term (i,j,h)=(0, 2, 0) -110.870
+N=2^16 62,280    g= 6: log2 p <=  -129.680   largest term (i,j,h)=(0, 2, 0) -129.680
+N=2^16 62,280    g= 8: log2 p <=  -167.300   largest term (i,j,h)=(0, 2, 0) -167.300
+N=2^16 62,280    g=16: log2 p <=  -317.783   largest term (i,j,h)=(0, 2, 0) -317.783
+N=2^17 114,581   g= 0: log2 p <=   -12.305   largest term (i,j,h)=(0, 1, 0) -12.552
+N=2^17 114,581   g= 1: log2 p <=   -33.868   largest term (i,j,h)=(0, 2, 0) -33.869
+N=2^17 114,581   g= 2: log2 p <=   -52.679   largest term (i,j,h)=(0, 2, 0) -52.679
+N=2^17 114,581   g= 4: log2 p <=   -90.300   largest term (i,j,h)=(0, 2, 0) -90.300
+N=2^17 114,581   g= 5: log2 p <=  -109.110   largest term (i,j,h)=(0, 2, 0) -109.110
+N=2^17 114,581   g= 6: log2 p <=  -127.921   largest term (i,j,h)=(0, 2, 0) -127.921
+N=2^17 114,581   g= 8: log2 p <=  -165.541   largest term (i,j,h)=(0, 2, 0) -165.541
+N=2^17 114,581   g=16: log2 p <=  -316.023   largest term (i,j,h)=(0, 2, 0) -316.023
+
+real	2m16.726s
+user	0m57.752s
+sys	0m15.606s

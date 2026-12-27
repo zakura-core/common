@@ -1,0 +1,2 @@
+# N=2^16 pads 3072 data 51931 start 13605 first_block 13568 (block 106) mixed blocks 406 ; view rows n=1438 k*=116 target rank n-k*=1322 ; Q0=38 of 2^18, Q1=28 of 2^17
+SUMMARY N=2^16 data=51931 pos=0 count=25 seed0=2450125 : fast certificates=25 exact runs=0 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 103.1s

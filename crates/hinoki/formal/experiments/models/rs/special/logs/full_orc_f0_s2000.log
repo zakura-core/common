@@ -1,0 +1,3 @@
+FULL geom=orc fam=0 seed=2000 it=0 n=1438 d1=0 dx=0 pred_dx=0 formula=1173 generic=1173 rankU_nc=1173 rank_ncG=1173 rank_V0G=1186  K=OK  O=OK  t=6.9s
+FULL geom=orc fam=0 seed=2000 it=1 n=1438 d1=0 dx=0 pred_dx=0 formula=1173 generic=1173 rankU_nc=1173 rank_ncG=1173 rank_V0G=1186  K=OK  O=OK  t=6.3s
+FULL geom=orc fam=0 seed=2000 it=2 n=1438 d1=0 dx=0 pred_dx=0 formula=1173 generic=1173 rankU_nc=1173 rank_ncG=1173 rank_V0G=1186  K=OK  O=OK  t=6.7s

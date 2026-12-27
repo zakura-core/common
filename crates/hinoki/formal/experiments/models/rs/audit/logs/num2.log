@@ -1,0 +1,15 @@
+p_fix full, JS2 (B=242): -17.121099687429847
+p_fix full, ksv (B=896): -16.87111098072502
+p_priv rw=80 NMB 29 -319.95618252395195
+p_priv rw=80 NMB 242 -313.8289314721868
+p_priv rw=80 NMB 487 -311.81072698546166
+p_priv rw=80 NMB 542 -311.50194724103756
+p_priv rw=80 NMB 896 -310.05140399925847
+3692 BOOL(2,3) union of 4 patterns: 2^-453.72
+30916 BOOL(2,2) union of 4 patterns: 2^-476.00
+34525 BOOL(2,2) union of 4 patterns: 2^-475.84
+51931 BOOL(2,2) union of 4 patterns: 2^-475.25
+62280 BOOL(2,2) union of 4 patterns: 2^-474.99
+69332 BOOL(2,2) union of 4 patterns: 2^-478.84
+100656 BOOL(2,2) union of 4 patterns: 2^-478.30
+114581 BOOL(2,2) union of 4 patterns: 2^-478.11

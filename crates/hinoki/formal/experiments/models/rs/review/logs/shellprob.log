@@ -1,0 +1,7 @@
+shell [32,64) in level-1 set: -293.20487937557186
+b=0: Pr[L0 contains [0,1)]=2^-7.14  Pr_pi[some of 64 words captured] in [2^-115.299, 2^-115.299]  joint honest >= 2^-415.65 (<= 2^-415.65)
+b=1: Pr[L0 contains [0,2)]=2^-14.31  Pr_pi[some of 64 words captured] in [2^-99.330, 2^-99.330]  joint honest >= 2^-406.84 (<= 2^-406.84)
+b=2: Pr[L0 contains [0,4)]=2^-28.72  Pr_pi[some of 64 words captured] in [2^-83.349, 2^-83.349]  joint honest >= 2^-405.27 (<= 2^-405.27)
+b=3: Pr[L0 contains [0,8)]=2^-57.86  Pr_pi[some of 64 words captured] in [2^-67.359, 2^-67.359]  joint honest >= 2^-418.42 (<= 2^-418.42)
+b=4: Pr[L0 contains [0,16)]=2^-117.54  Pr_pi[some of 64 words captured] in [2^-51.359, 2^-51.359]  joint honest >= 2^-462.11 (<= 2^-462.11)
+b=5: Pr[L0 contains [0,32)]=2^-243.95  Pr_pi[some of 71 words captured] in [2^-35.210, 2^-35.210]  joint honest >= 2^-572.37 (<= 2^-572.37)

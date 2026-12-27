@@ -1,0 +1,6 @@
+FULL geom=full16 fam=4 seed=2004 it=0 n=1438 d1=0 dx=3 pred_dx=3 formula=1388 generic=1391 rankU_nc=1388 rank_ncG=1388 rank_V0G=1401  K=OK  O=OK  t=10.9s
+   L0 low: 0 1 7 16 173 644 851 1823 3670 | L1 low: 0 1 4 19 301
+FULL geom=full16 fam=4 seed=2004 it=1 n=1438 d1=0 dx=4 pred_dx=4 formula=1387 generic=1391 rankU_nc=1387 rank_ncG=1387 rank_V0G=1400  K=OK  O=OK  t=9.7s
+   L0 low: 0 1 6 13 93 234 348 352 369 1530 3599 | L1 low: 0 1 7 106 126 130
+FULL geom=full16 fam=4 seed=2004 it=2 n=1438 d1=0 dx=3 pred_dx=3 formula=1388 generic=1391 rankU_nc=1388 rank_ncG=1388 rank_V0G=1401  K=OK  O=OK  t=9.8s
+   L0 low: 0 3 10 26 58 617 725 831 875 895 1375 2394 | L1 low: 0 1 4 6 12 18 42 71 107 212

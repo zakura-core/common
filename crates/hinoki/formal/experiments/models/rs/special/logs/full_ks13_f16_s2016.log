@@ -1,0 +1,3 @@
+FULL geom=ks13 fam=16 seed=2016 it=0 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=10.2s
+FULL geom=ks13 fam=16 seed=2016 it=1 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=7.7s
+FULL geom=ks13 fam=16 seed=2016 it=2 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=7.6s

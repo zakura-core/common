@@ -1,0 +1,10 @@
+FULL geom=ks13 fam=1 seed=2001 it=0 n=1344 d1=0 dx=1 pred_dx=1 formula=1280 generic=1281 rankU_nc=1280 rank_ncG=1280 rank_V0G=1293  K=OK  O=OK  t=8.2s
+   L0 low: 5 132 156 211 | L1 low: 0
+FULL geom=ks13 fam=1 seed=2001 it=1 n=1344 d1=0 dx=1 pred_dx=1 formula=1280 generic=1281 rankU_nc=1280 rank_ncG=1280 rank_V0G=1293  K=OK  O=OK  t=8.6s
+   L0 low: 1 30 48 212 284 302 426 | L1 low: 0
+FULL geom=ks13 fam=1 seed=2001 it=2 n=1344 d1=0 dx=1 pred_dx=1 formula=1280 generic=1281 rankU_nc=1280 rank_ncG=1280 rank_V0G=1293  K=OK  O=OK  t=8.0s
+   L0 low: 3 155 197 221 283 367 506 | L1 low: 0
+FULL geom=ks13 fam=1 seed=2001 it=3 n=1344 d1=0 dx=2 pred_dx=2 formula=1279 generic=1281 rankU_nc=1279 rank_ncG=1279 rank_V0G=1292  K=OK  O=OK  t=8.1s
+   L0 low: 2 4 9 201 346 | L1 low: 0
+FULL geom=ks13 fam=1 seed=2001 it=4 n=1344 d1=0 dx=1 pred_dx=1 formula=1280 generic=1281 rankU_nc=1280 rank_ncG=1280 rank_V0G=1293  K=OK  O=OK  t=9.2s
+   L0 low: 5 80 | L1 low: 0

@@ -1,0 +1,2 @@
+# N=2^17 pads 3072 data 100656 start 30416 first_block 30336 (block 237) mixed blocks 787 ; view rows n=1954 k*=247 target rank n-k*=1707 ; Q0=38 of 2^19, Q1=28 of 2^18
+SUMMARY N=2^17 data=100656 pos=0 count=10 seed0=2500020 : fast certificates=10 exact runs=0 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 183.2s

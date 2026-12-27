@@ -1,0 +1,3 @@
+FULL geom=pay1 fam=8 seed=2008 it=0 n=1438 d1=0 dx=0 pred_dx=0 formula=1390 generic=1390 rankU_nc=1390 rank_ncG=1390 rank_V0G=1403  K=OK  O=OK  t=9.8s
+FULL geom=pay1 fam=8 seed=2008 it=1 n=1438 d1=0 dx=0 pred_dx=0 formula=1390 generic=1390 rankU_nc=1390 rank_ncG=1390 rank_V0G=1403  K=OK  O=OK  t=9.3s
+FULL geom=pay1 fam=8 seed=2008 it=2 n=1438 d1=0 dx=0 pred_dx=0 formula=1390 generic=1390 rankU_nc=1390 rank_ncG=1390 rank_V0G=1403  K=OK  O=OK  t=9.3s

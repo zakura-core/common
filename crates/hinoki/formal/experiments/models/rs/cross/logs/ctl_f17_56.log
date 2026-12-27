@@ -1,0 +1,4 @@
+selftest ok (3000 products vs bit-serial, inverse)
+it=0 fam=17 t=56 lanes=8 xf=1(50/50) rank_all=500 rank_live=493 loss=7
+it=1 fam=17 t=56 lanes=8 xf=1(49/49) rank_all=500 rank_live=493 loss=7
+SUMMARY mode=dead n=2 fam=17 t=56 lanemode=7 KB=270 xf_fail=0 loss_cases=2

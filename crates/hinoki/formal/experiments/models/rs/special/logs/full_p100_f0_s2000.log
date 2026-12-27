@@ -1,0 +1,2 @@
+FULL geom=p100 fam=0 seed=2000 it=0 n=1954 d1=0 dx=0 pred_dx=0 formula=1694 generic=1694 rankU_nc=1694 rank_ncG=1694 rank_V0G=1707  K=OK  O=OK  t=15.3s
+FULL geom=p100 fam=0 seed=2000 it=1 n=1954 d1=0 dx=0 pred_dx=0 formula=1694 generic=1694 rankU_nc=1694 rank_ncG=1694 rank_V0G=1707  K=OK  O=OK  t=13.7s

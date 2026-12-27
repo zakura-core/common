@@ -1,0 +1,3 @@
+FULL geom=js2 fam=14 seed=2014 it=0 n=1438 d1=0 dx=0 pred_dx=0 formula=1145 generic=1145 rankU_nc=1145 rank_ncG=1145 rank_V0G=1158  K=OK  O=OK  t=7.4s
+FULL geom=js2 fam=14 seed=2014 it=1 n=1438 d1=0 dx=1 pred_dx=1 formula=1144 generic=1145 rankU_nc=1144 rank_ncG=1144 rank_V0G=1157  K=OK  O=OK  t=7.6s
+   L0 low: 216 217 218 219 220 221 222 223 1862 | L1 low: 10 14 31

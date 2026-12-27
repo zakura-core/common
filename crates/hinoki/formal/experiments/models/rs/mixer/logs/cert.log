@@ -1,0 +1,42 @@
+== (P) private reserve: universal Hall bound  Pr[some left set with <= J word vertices violates Hall]
+   left: pad words outside the reserve (own 16 pads), ANY <= J mixed words, ANY blocks; right: pads [16 rw, 3072)
+   rw=64 SP=2048 cand/lane=2032 | key-switch authorization   N=2^13 data=  3692 kb= 35 blocks= 29 words= 232 J= 232 | log2 p_priv <=  -325.928  (largest term at (i,j,h)=(0, 2, 0): -325.928; exact C(W,2) SP/cand^32 = 2^-325.928)
+   rw=64 SP=2048 cand/lane=2032 | IronwoodJoinSplit<2>       N=2^16 data= 30916 kb=270 blocks=242 words=1936 J=1024 | log2 p_priv <=  -319.801  (largest term at (i,j,h)=(0, 2, 0): -319.801; exact C(W,2) SP/cand^32 = 2^-319.801)
+   rw=64 SP=2048 cand/lane=2032 | OrchardRecovery            N=2^16 data= 34525 kb=242 blocks=270 words=2160 J=1024 | log2 p_priv <=  -319.485  (largest term at (i,j,h)=(0, 2, 0): -319.485; exact C(W,2) SP/cand^32 = 2^-319.485)
+   rw=64 SP=2048 cand/lane=2032 | SaplingRecovery            N=2^16 data= 51931 kb=106 blocks=406 words=3248 J=1024 | log2 p_priv <=  -318.308  (largest term at (i,j,h)=(0, 2, 0): -318.308; exact C(W,2) SP/cand^32 = 2^-318.308)
+   rw=64 SP=2048 cand/lane=2032 | payment, first key         N=2^16 data= 62280 kb= 25 blocks=487 words=3896 J=1024 | log2 p_priv <=  -317.783  (largest term at (i,j,h)=(0, 2, 0): -317.783; exact C(W,2) SP/cand^32 = 2^-317.783)
+   rw=64 SP=2048 cand/lane=2032 | IronwoodJoinSplit<5>       N=2^17 data= 69332 kb=482 blocks=542 words=4336 J=1024 | log2 p_priv <=  -317.474  (largest term at (i,j,h)=(0, 2, 0): -317.474; exact C(W,2) SP/cand^32 = 2^-317.474)
+   rw=64 SP=2048 cand/lane=2032 | payment, second key        N=2^17 data=100656 kb=237 blocks=787 words=6296 J=1024 | log2 p_priv <=  -316.398  (largest term at (i,j,h)=(0, 2, 0): -316.398; exact C(W,2) SP/cand^32 = 2^-316.398)
+   rw=64 SP=2048 cand/lane=2032 | key-switch validity        N=2^17 data=114581 kb=128 blocks=896 words=7168 J=1024 | log2 p_priv <=  4399.688  (largest term at (i,j,h)=(120, 1024, 889): 4397.932; exact C(W,2) SP/cand^32 = 2^-316.023)
+   rw=80 SP=1792 cand/lane=1778 | key-switch authorization   N=2^13 data=  3692 kb= 35 blocks= 29 words= 232 J= 232 | log2 p_priv <=  -319.956  (largest term at (i,j,h)=(0, 2, 0): -319.956; exact C(W,2) SP/cand^32 = 2^-319.956)
+   rw=80 SP=1792 cand/lane=1778 | IronwoodJoinSplit<2>       N=2^16 data= 30916 kb=270 blocks=242 words=1936 J=1024 | log2 p_priv <=  -313.829  (largest term at (i,j,h)=(0, 2, 0): -313.829; exact C(W,2) SP/cand^32 = 2^-313.829)
+   rw=80 SP=1792 cand/lane=1778 | OrchardRecovery            N=2^16 data= 34525 kb=242 blocks=270 words=2160 J=1024 | log2 p_priv <=  -313.513  (largest term at (i,j,h)=(0, 2, 0): -313.513; exact C(W,2) SP/cand^32 = 2^-313.513)
+   rw=80 SP=1792 cand/lane=1778 | SaplingRecovery            N=2^16 data= 51931 kb=106 blocks=406 words=3248 J=1024 | log2 p_priv <=  -312.336  (largest term at (i,j,h)=(0, 2, 0): -312.336; exact C(W,2) SP/cand^32 = 2^-312.336)
+   rw=80 SP=1792 cand/lane=1778 | payment, first key         N=2^16 data= 62280 kb= 25 blocks=487 words=3896 J=1024 | log2 p_priv <=  -311.811  (largest term at (i,j,h)=(0, 2, 0): -311.811; exact C(W,2) SP/cand^32 = 2^-311.811)
+   rw=80 SP=1792 cand/lane=1778 | IronwoodJoinSplit<5>       N=2^17 data= 69332 kb=482 blocks=542 words=4336 J=1024 | log2 p_priv <=  -311.502  (largest term at (i,j,h)=(0, 2, 0): -311.502; exact C(W,2) SP/cand^32 = 2^-311.502)
+   rw=80 SP=1792 cand/lane=1778 | payment, second key        N=2^17 data=100656 kb=237 blocks=787 words=6296 J=1024 | log2 p_priv <=  4674.561  (largest term at (i,j,h)=(86, 1024, 669): 4671.364; exact C(W,2) SP/cand^32 = 2^-310.426)
+   rw=80 SP=1792 cand/lane=1778 | key-switch validity        N=2^17 data=114581 kb=128 blocks=896 words=7168 J=1024 | log2 p_priv <=  5138.593  (largest term at (i,j,h)=(76, 1024, 679): 5135.122; exact C(W,2) SP/cand^32 = 2^-310.051)
+== (S) stock mixer, rigid reserve, fixed K_mix (Corollary FIX): log2 Pr[deficiency >= t], t = 1..8, and the dead-word term
+   A80     key-switch authorization   N=2^13 data=  3692 blocks= 29 word vertices= 232 block vertices=  0 |  -12.105  -25.540  -39.528  -53.922  -68.636  -83.614  -98.819 -114.220 | dead-word term exact 2^-12.3506 | exact lower bound Pr[dead required word] >= 2^-12.3507
+   F1024   IronwoodJoinSplit<2>       N=2^16 data= 30916 blocks=242 word vertices= 672 block vertices=158 |  -15.943  -32.920  -50.480  -68.456  -86.755 -105.319 -124.108 -143.090 | dead-word term exact 2^-15.9671 | exact lower bound Pr[dead required word] >= 2^-15.9671
+   S1-973  IronwoodJoinSplit<2>       N=2^16 data= 30916 blocks=242 word vertices= 672 block vertices=158 |  -17.121  -35.259  -53.982  -73.121  -92.584 -112.313 -132.265 -152.413 | dead-word term exact 2^-17.1320
+   F1024   OrchardRecovery            N=2^16 data= 34525 blocks=270 word vertices= 672 block vertices=186 |  -15.943  -32.920  -50.480  -68.456  -86.755 -105.319 -124.108 -143.090 | dead-word term exact 2^-15.9671 | exact lower bound Pr[dead required word] >= 2^-15.9671
+   S1-973  OrchardRecovery            N=2^16 data= 34525 blocks=270 word vertices= 672 block vertices=186 |  -17.121  -35.259  -53.982  -73.121  -92.584 -112.313 -132.265 -152.413 | dead-word term exact 2^-17.1320
+   F1024   SaplingRecovery            N=2^16 data= 51931 blocks=406 word vertices= 672 block vertices=322 |  -15.943  -32.920  -50.480  -68.456  -86.755 -105.319 -124.108 -143.090 | dead-word term exact 2^-15.9671 | exact lower bound Pr[dead required word] >= 2^-15.9671
+   S1-973  SaplingRecovery            N=2^16 data= 51931 blocks=406 word vertices= 672 block vertices=322 |  -17.121  -35.259  -53.982  -73.121  -92.584 -112.313 -132.265 -152.413 | dead-word term exact 2^-17.1320
+   F1024   payment, first key         N=2^16 data= 62280 blocks=487 word vertices= 672 block vertices=403 |  -15.943  -32.920  -50.480  -68.456  -86.755 -105.319 -124.108 -143.090 | dead-word term exact 2^-15.9671 | exact lower bound Pr[dead required word] >= 2^-15.9671
+   S1-973  payment, first key         N=2^16 data= 62280 blocks=487 word vertices= 672 block vertices=403 |  -17.121  -35.259  -53.982  -73.121  -92.584 -112.313 -132.265 -152.413 | dead-word term exact 2^-17.1320
+   F1024   IronwoodJoinSplit<5>       N=2^17 data= 69332 blocks=542 word vertices= 688 block vertices=456 |  -15.909  -32.852  -50.378  -68.320  -86.585 -105.115 -123.869 -142.817 | dead-word term exact 2^-15.9331 | exact lower bound Pr[dead required word] >= 2^-15.9331
+   F1024   payment, second key        N=2^17 data=100656 blocks=787 word vertices= 688 block vertices=701 |  -15.909  -32.852  -50.378  -68.320  -86.585 -105.115 -123.869 -142.817 | dead-word term exact 2^-15.9331 | exact lower bound Pr[dead required word] >= 2^-15.9331
+   F1024   key-switch validity        N=2^17 data=114581 blocks=896 word vertices= 688 block vertices=810 |  -15.909  -32.852  -50.378  -68.320  -86.585 -105.115 -123.869 -142.817 | dead-word term exact 2^-15.9331 | exact lower bound Pr[dead required word] >= 2^-15.9331
+== exact constants
+   NEG 2^13: Pr_pi[some word (35,l'), l'=1..7, has all 16 pads < 512] = 1-(1-(508/3048)^16)^7 = 2^-38.5520
+   NEG 2^13: Pr[level-0 set contains [0,32)] = 2^-243.95, Pr[level-1 set contains [32,64)] = 2^-293.20
+   2^16 data=30916: challenge+scale constant c_P + 1437 + 13 = 30219: 2^-113.1168
+   2^16 data=34525: challenge+scale constant c_P + 1437 + 13 = 28539: 2^-113.1994
+   2^16 data=51931: challenge+scale constant c_P + 1437 + 13 = 20379: 2^-113.6852
+   2^16 data=62280: challenge+scale constant c_P + 1437 + 13 = 15519: 2^-114.0783
+
+real	5m20.275s
+user	2m9.175s
+sys	0m23.201s

@@ -1,0 +1,2 @@
+FULL geom=full16 fam=0 seed=2000 it=0 n=1438 d1=0 dx=0 pred_dx=0 formula=1391 generic=1391 rankU_nc=1391 rank_ncG=1391 rank_V0G=1404  K=OK  O=OK  t=10.3s
+FULL geom=full16 fam=0 seed=2000 it=1 n=1438 d1=0 dx=0 pred_dx=0 formula=1391 generic=1391 rankU_nc=1391 rank_ncG=1391 rank_V0G=1404  K=OK  O=OK  t=10.5s

@@ -1,0 +1,4 @@
+# N=2^13 pads 3072 data 3692 start 4500 first_block 4480 (block 35) mixed blocks 29 ; view rows n=1344 k*=50 target rank n-k*=1294 ; Q0=58 of 2^13, Q1=33 of 2^13
+  seed=6000756 fast sketch rank 1293 < n-k* = 1294: exact path
+NONGEN seed=6000756 N=2^13 data=3692 n=1344 k*=50 | rank_pads(V)=1294 rank_pads(nc)=1281 | rank_M(V)=1294 rank_M(nc)=1281 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^13 data=3692 pos=0 count=100 seed0=6000700 : fast certificates=99 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 343.3s

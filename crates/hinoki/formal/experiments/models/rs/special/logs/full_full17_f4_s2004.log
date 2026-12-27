@@ -1,0 +1,4 @@
+FULL geom=full17 fam=4 seed=2004 it=0 n=1954 d1=0 dx=5 pred_dx=5 formula=1902 generic=1907 rankU_nc=1902 rank_ncG=1902 rank_V0G=1915  K=OK  O=OK  t=20.0s
+   L0 low: 0 4 7 12 13 17 19 173 231 781 784 1823 | L1 low: 0 1 12 692
+FULL geom=full17 fam=4 seed=2004 it=1 n=1954 d1=0 dx=3 pred_dx=3 formula=1904 generic=1907 rankU_nc=1904 rank_ncG=1904 rank_V0G=1917  K=OK  O=OK  t=18.9s
+   L0 low: 0 1 2 21 361 424 3759 7187 | L1 low: 0 1 62 105 402 447 463 547

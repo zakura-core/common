@@ -1,0 +1,6 @@
+EXC it=92827 d1=0 dx=1 pred_dx=0
+   L0 low: 31 176 257 | L1 low: 2 3
+INV geom=ks13 fam=0 seed=12 count=400000 generic(d1=0,dx=0)=399819 simple_prediction_ok=399999 exceptions=1
+   d1=0 dx=0 : 399819
+   d1=0 dx=1 : 178
+   d1=0 dx=2 : 3

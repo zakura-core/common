@@ -1,0 +1,2 @@
+FULL geom=k69 fam=0 seed=2000 it=0 n=1954 d1=0 dx=0 pred_dx=0 formula=1449 generic=1449 rankU_nc=1449 rank_ncG=1449 rank_V0G=1462  K=OK  O=OK  t=11.2s
+FULL geom=k69 fam=0 seed=2000 it=1 n=1954 d1=0 dx=0 pred_dx=0 formula=1449 generic=1449 rankU_nc=1449 rank_ncG=1449 rank_V0G=1462  K=OK  O=OK  t=11.0s

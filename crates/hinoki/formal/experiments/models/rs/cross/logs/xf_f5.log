@@ -1,0 +1,20 @@
+selftest ok (3000 products vs bit-serial, inverse)
+XF FAIL it=166 rank=64 of 65
+XF FAIL it=240 rank=64 of 65
+XF FAIL it=251 rank=62 of 63
+XF FAIL it=386 rank=64 of 65
+XF FAIL it=588 rank=64 of 65
+XF FAIL it=808 rank=64 of 65
+XF FAIL it=848 rank=64 of 65
+XF FAIL it=900 rank=63 of 64
+XF FAIL it=925 rank=64 of 65
+XF FAIL it=1011 rank=64 of 65
+XF FAIL it=1037 rank=62 of 63
+XF FAIL it=1330 rank=64 of 65
+XF FAIL it=1345 rank=64 of 65
+XF FAIL it=1415 rank=64 of 65
+XF FAIL it=1646 rank=64 of 65
+XF FAIL it=1685 rank=64 of 65
+XF FAIL it=1926 rank=63 of 64
+XF FAIL it=1931 rank=64 of 65
+SUMMARY mode=xf n=2000 fam=5 t=6 lanemode=0 KB=270 xf_fail=18 loss_cases=0

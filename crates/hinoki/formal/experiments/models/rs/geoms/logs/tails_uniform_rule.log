@@ -1,0 +1,9 @@
+== ks13_uniform: B=29 nu=80 nu7=75 reserve=1245 rho=1827 padwords=112 s_max=1236 n'_min(rule)=1812 kappa=29
+override: candidates per lane >= 1778
+p_rule (mixer rule, fixed K_mix, deficiency >= 1): log2 <= -319.9283
+== n16_uniform: B=487 nu=63 nu7=58 reserve=973 rho=2099 padwords=129 s_max=966 n'_min(rule)=2082 kappa=84
+override: candidates per lane >= 1778
+p_rule (mixer rule, fixed K_mix, deficiency >= 1): log2 <= -316.6553
+== n17_uniform: B=896 nu=64 nu7=58 reserve=982 rho=2090 padwords=128 s_max=975 n'_min(rule)=2073 kappa=86
+override: candidates per lane >= 1778
+p_rule (mixer rule, fixed K_mix, deficiency >= 1): log2 <= -316.5935

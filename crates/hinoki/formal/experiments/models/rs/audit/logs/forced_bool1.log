@@ -1,0 +1,12 @@
+## bool1=96 capoff=96 capn=32
+  forced: capture: 1 block(s) from 345, 32 lanes each, pads forced into [0,64) ok=1 ; dead
+EXACT seed=2712281 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1157 rank_pads(nc)=1144 (q=0): FAILS
+## bool1=96 capoff=96 capn=31
+  forced: capture: 1 block(s) from 345, 31 lanes each, pads forced into [0,64) ok=1 ; dead
+EXACT seed=2712281 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 V(q=0): holds
+## bool0=32 bool1=64 capoff=64 capn=32
+  forced: capture: 1 block(s) from 345, 32 lanes each, pads forced into [0,64) ok=1 ; dead
+EXACT seed=2712281 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1157 rank_pads(nc)=1144 (q=0): FAILS
+## bool1=96 capoff=0 capn=32
+  forced: capture: 1 block(s) from 345, 32 lanes each, pads forced into [0,64) ok=1 ; dead
+EXACT seed=2712281 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 V(q=0): holds

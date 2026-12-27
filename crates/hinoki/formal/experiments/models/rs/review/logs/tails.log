@@ -1,0 +1,23 @@
+T1 cv-rank p_t (129 pad words, 1936 words, R=2099, s=966): -15.5742 -32.1904 -49.3873 -66.9980 -84.9303 -103.1259 -121.5442 -140.1557
+T2 p_fix 2^16 B=242: -17.1211 (largest term -17.1320)
+T2 p_fix 2^16 B=270: -17.1211 (largest term -17.1320)
+T2 p_fix 2^16 B=406: -17.1211 (largest term -17.1320)
+T2 p_fix 2^16 B=487: -17.1211 (largest term -17.1320)
+T2 p_fix 2^17 B=542: -16.8711 (largest -16.8840)
+T2 p_fix 2^17 B=787: -16.8711 (largest -16.8840)
+T2 p_fix 2^17 B=896: -16.8711 (largest -16.8840)
+T2' (F) 2^16 reserve 1024, 672 words, B=242: -15.943 -32.920 -50.480 -68.456 -86.755 -105.319 -124.108 -143.090
+T2' (F) 2^17 reserve 1024, 688 words, B=896: -15.909 -32.852
+T2' (S1F) 2^16 973 reserve t=1..8: -17.121 -35.259 -53.982 -73.121 -92.584 -112.313 -132.265 -152.413
+T3 p_def 2^13 (112, 232, R=1827, s=1236): -12.813 -26.849 -41.450 -56.462 -71.797 -87.398 -103.226 -119.252
+T3' (W) 2^13 reserve [0,80) (112, 232, R=1792, s=1270): -12.105 -25.540 -39.528 -53.922 -68.636 -83.614 -98.819 -114.220
+T4 p_priv NMB=29 kmax=29: rw64 -325.928 rw80 -319.956 (largest rw80 -319.956) [words restricted to 8kmax of them]
+T4 p_priv NMB=242 kmax=128: rw64 -321.639 rw80 -315.667 (largest rw80 -315.667) [words restricted to 8kmax of them]
+T4 p_priv NMB=270 kmax=128: rw64 -321.639 rw80 -315.667 (largest rw80 -315.667) [words restricted to 8kmax of them]
+T4 p_priv NMB=406 kmax=128: rw64 -321.639 rw80 -315.667 (largest rw80 -315.667) [words restricted to 8kmax of them]
+T4 p_priv NMB=487 kmax=128: rw64 -321.639 rw80 -315.667 (largest rw80 -315.667) [words restricted to 8kmax of them]
+T4 p_priv NMB=542 kmax=96: rw64 -322.470 rw80 -316.498 (largest rw80 -316.498) [words restricted to 8kmax of them]
+T4 p_priv NMB=787 kmax=96: rw64 -322.470 rw80 -316.498 (largest rw80 -316.498) [words restricted to 8kmax of them]
+T4 p_priv NMB=896 kmax=96: rw64 -322.470 rw80 -316.498 (largest rw80 -316.498) [words restricted to 8kmax of them]
+T4' p_rule uniform rule: 2^16 -316.66  2^17 -316.59  2^13 -319.93
+T4' p_rule geometry rule (n'=2082/2073/1812): -323.94 -323.68 -320.80

@@ -1,0 +1,4 @@
+INV geom=pay1 fam=11 seed=31 count=200 generic(d1=0,dx=0)=198 simple_prediction_ok=198 exceptions=2 decoupled_ok=200 decoupled_exceptions=0
+   d1=0 dx=0 : 198
+   d1=0 dx=1 : 1
+   d1=0 dx=7+ : 1

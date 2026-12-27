@@ -1,0 +1,10 @@
+POSCERT n=16 data=30916 seed=701 pos=1 | rank(P on K_U)=24 groups=11 removed=6 combos=462 fails=0 => d_pos certified > removed
+POSCERT n=17 data=114581 seed=701 pos=1 | rank(P on K_U)=24 groups=11 removed=6 combos=462 fails=0 => d_pos certified > removed
+POSCERT n=16 data=30916 seed=702 pos=2 | rank(P on K_U)=47 groups=11 removed=6 combos=462 fails=0 => d_pos certified > removed
+POSCERT n=17 data=114581 seed=702 pos=2 | rank(P on K_U)=47 groups=11 removed=6 combos=462 fails=0 => d_pos certified > removed
+POSCERT n=16 data=30916 seed=703 pos=3 | rank(P on K_U)=24 groups=11 removed=6 combos=462 fails=0 => d_pos certified > removed
+POSCERT n=17 data=114581 seed=703 pos=3 | rank(P on K_U)=54 groups=11 removed=6 combos=462 fails=126 => NOT certified
+POSCERT n=16 data=30916 seed=704 pos=4 | rank(P on K_U)=33 groups=11 removed=6 combos=462 fails=0 => d_pos certified > removed
+POSCERT n=17 data=114581 seed=704 pos=4 | rank(P on K_U)=33 groups=11 removed=6 combos=462 fails=0 => d_pos certified > removed
+POSCERT n=16 data=30916 seed=705 pos=5 | rank(P on K_U)=24 groups=11 removed=6 combos=462 fails=0 => d_pos certified > removed
+POSCERT n=17 data=114581 seed=705 pos=5 | rank(P on K_U)=24 groups=11 removed=6 combos=462 fails=0 => d_pos certified > removed

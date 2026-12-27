@@ -30,7 +30,8 @@ runs today, is zero knowledge in its clear part (hypothesis A4).
 ## 1. Summary and status
 
 **Clear-view zero knowledge (A4) of the salted protocol, examined at
-3,072 pads (§10, [clearview](../formal/notes/clearview.md)).** A4 says
+3,072 pads (§10, [clearview](../formal/notes/clearview.md),
+[rankstmt](../formal/notes/rankstmt.md)).** A4 says
 that everything in a proof other than Merkle digests and salts can be
 simulated without the witness. The salted protocol needs it, and so does
 every absolute statement below. First what is not proved and what was
@@ -44,16 +45,33 @@ found:
   $`\varepsilon_{\mathrm{pre}} \le n_P \cdot 2^{-260.99}`$ covers the
   layers before the opening (**PAPER**, one complete reading of the
   code). $`\varepsilon_{\mathrm{CV}}`$ is the probability that the 3,072
-  compact pads fail to hide the opening's linear view. It is proved on
-  paper, modulo lemmas inherited from earlier rounds, to be
-  at most $2^{-15.57}$ for the pinned Recovery circuit
-  ($2^{-110.48}$ under an open hypothesis on the query positions) and is
-  not bounded for the other seven circuits.
-- **The obstruction is one statement**, (O′) of §10.4: for all but a
-  negligible set of mixer seeds and position sets, the opening view has
-  on the pads the rank it has on the message space, less the claim.
-  Given it, $`\varepsilon_{\mathrm{CV}}`$ is at most its failure
-  probability plus $2^{-106.18}$.
+  compact pads fail to hide the opening's linear view. A round that set
+  out to prove $`\varepsilon_{\mathrm{CV}} \le 2^{-100}`$ did not reach
+  it for any circuit. What is proved on paper, modulo lemmas inherited
+  from earlier rounds, for every position set and under the current
+  rules: at most $2^{-17.12}$ for the four circuits with $2^{16}$
+  message words, at most $2^{-16.87}$ for the three with $2^{17}$ (by a
+  transfer of the inherited lemmas that nobody re-derived line by line),
+  and no bound for key-switch authorization ($2^{13}$).
+- **The obstruction is exact.** For $2^{16}$ and $2^{17}$ message words
+  99% of the bound is the union bound for one event: one of 672 (688)
+  mixed words that the proof must cover has all 16 pads in a fixed
+  reserve of 973 (982) pads. Removing it needs a statement about fixed field constants,
+  independence across the basis towers of the two trees, which is
+  **OPEN** (under it: $2^{-106.71}$ to $2^{-111.78}$), or a reserve
+  chosen after the mixer, whose failure probability nobody computed. For
+  $2^{13}$ a lemma of the chain has no proof at that geometry, and for
+  some position sets the condition really fails with probability
+  $2^{-35.21}$ over the mixer; those position sets have probability
+  below $2^{-290}$ for an honest verifier.
+- **With a change of the public mixer rule** (mixed positions never
+  select the first 1,280 pads; not implemented, not compiled, not run)
+  the bound is $2^{-112.58}$ or better for the seven large circuits, on
+  paper, and still not unconditional for $2^{13}$ (§10.4).
+- **The cheapest failures of the condition that were found** have
+  probability $2^{-405.27}$ ($2^{13}$), about $2^{-476}$ ($2^{16}$) and
+  $2^{-479}$ ($2^{17}$) for an honest verifier. Nothing found suggests
+  that the true error is near $2^{-100}$; what is missing is a proof.
 - **No leak was found for an honest verifier**: 0 exceptions on several
   hundred transcripts with exact linear algebra, among them 209 fresh
   transcripts of the real prover, and 26 more in the final audit over
@@ -69,7 +87,8 @@ found:
 - The condition is a public predicate that the prover could check
   before releasing a proof, which would make
   $`\varepsilon_{\mathrm{CV}} = 0`$ without further theory (§10.8). Not
-  in the code.
+  in the code. After the failed attempt at a proof this is the
+  recommended route to an error of $2^{-100}$ for all eight circuits.
 - At the crate's 2,048 pads the reduction is the same and no rank
   statement was examined.
 
@@ -100,8 +119,9 @@ first what is not proved:
   paper proofs. The Lean file of this round checks the leaf hop of the
   second tier and arithmetic.
 - **A4 is open**, for the hybrid as for the salted protocol (§10: reduced
-  to a rank condition on the opening, proved with error $2^{-15.57}$ for
-  the pinned Recovery circuit only). The absolute form of the second tier
+  to a rank condition on the opening, proved with error $2^{-17.12}$ or
+  $2^{-16.87}$ for seven circuits and not at all for key-switch
+  authorization). The absolute form of the second tier
   is conditional on it.
 - **Neither change is in the code.** `PAD_WORDS` is 2,048 and the level-0
   leaf is salted. At 2,048 pads no pinned circuit has a first-tier bound
@@ -559,7 +579,8 @@ for the protocol as it is.
 | Position-driven identities (octet, alias, shell); some unopened row is class S with probability $\ge 2^{-78.72}$ | **PAPER**; the classification "no other identities" is conditional, and its list is incomplete for all position sets (shell merge, §5.6) | §6.3 |
 | Pair clause of the row condition | level-0 tree: not needed, and holds (**PAPER**, §4.7); level-1 tree and hence the fully unsalted protocol: **OPEN**; not needed with a position-bound leaf hash | §2.7, §4.7, §8.2 |
 | A cryptographic bound on $\beta$ (A5) | **OPEN**; for the stronger two-tier bad event a bound below $2^{-65.70}$ is impossible for the present protocol | §5, §9 |
-| Clear-view zero knowledge (A4) | **OPEN**, also with salts. Reduced to $`\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$ (**PAPER**; linear core **LEAN** `ClearView`); at 3,072 pads $`\varepsilon_{\mathrm{CV}} \le 2^{-15.57}`$ for the pinned Recovery circuit (**PAPER**, modulo inherited lemmas), no bound for the other seven circuits; no leak found for an honest verifier (**COMPUTED**) | §10 |
+| Clear-view zero knowledge (A4) | **OPEN**, also with salts. Reduced to $`\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$ (**PAPER**; linear core **LEAN** `ClearView`); at 3,072 pads $`\varepsilon_{\mathrm{CV}} \le 2^{-17.12}`$ for the four circuits with $2^{16}$ message words and $2^{-16.87}$ for the three with $2^{17}$ (**PAPER**, modulo inherited lemmas; the latter by transfer), no bound for key-switch authorization; $2^{-100}$ not reached for any circuit; no leak found for an honest verifier (**COMPUTED**) | §10 |
+| The same with a changed public mixer rule (not implemented): $2^{-112.58}$ or better for the seven large circuits; not unconditional for $2^{13}$ | **PAPER**, about a protocol that is not in the code | §10.4 |
 | Layers before the opening are simulatable, $`\varepsilon_{\mathrm{pre}} \le n_P \cdot 2^{-260.99}`$ | **PAPER**, one complete reading; **COMPUTED** on 3 of 8 circuits | §10.3 |
 | Interactive protocol against a malicious verifier | **broken** (all fold challenges 1 and level-0 row 0); outside the model; $2^{-890}$ under Fiat–Shamir | §10.1 |
 | Lowmem and device prover paths | not examined (the hybrid's commit path was run in low-memory mode on a scratch copy, nothing else); the key-switch authorization circuit is proved on the device path | §9 |
@@ -3765,7 +3786,8 @@ None of these has been applied or tested.
      low-memory prover paths, on which that circuit is proved; until
      then its bound is for the stock path;
    - A4, if an absolute statement is wanted (§10; a prover-side check
-     of the rank condition would supply its open part, §10.8); the relative statement "the
+     of the rank condition would supply its open part and is the
+     recommended route, §10.8); the relative statement "the
      hybrid is zero knowledge whenever the salted protocol is" needs only
      the first-tier bound;
    - the implementation: a personalisation of its own for the unsalted
@@ -3827,8 +3849,10 @@ None of these has been applied or tested.
    the guarantee in graded form (Corollary G, §4.6), which is an average
    over proofs and not a statement outside a bad event.
 9. **For the salted protocol itself (A4, §10.8).** Independently of any
-   decision on salts: consider a prover-side check of the rank condition
-   (CV), which removes the unproved term $`\varepsilon_{\mathrm{CV}}`$;
+   decision on salts: add a prover-side check of the rank condition
+   (CV), which removes the unproved term $`\varepsilon_{\mathrm{CV}}`$
+   (the attempt to prove it small reached $2^{-17}$ for seven circuits
+   and nothing for the eighth);
    reject Boolean fold challenges at all seven folds; never run the
    protocol interactively; and do not describe the salted protocol as
    proved zero knowledge.
@@ -4065,9 +4089,10 @@ None of these has been applied or tested.
 2. **$`\varepsilon_{\mathrm{int}}`$ (A4).** Clear-view zero knowledge with
    the compact mask, open with salts as well. §10 reduces it to
    $`\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$ and proves
-   $`\varepsilon_{\mathrm{CV}} \le 2^{-15.57}`$ for the pinned Recovery
-   circuit at 3,072 pads; what is open is statement (O′) of §10.4 for
-   every circuit (list in §10.7). The harness finds no clear-view leak in
+   $`\varepsilon_{\mathrm{CV}} \le 2^{-17.12}`$ ($2^{16}$ message
+   words) and $2^{-16.87}$ ($2^{17}$) at 3,072 pads, and nothing for
+   key-switch authorization; what is open is a bound of $2^{-100}$ for
+   every circuit (obstructions in §10.4, list in §10.7). The harness finds no clear-view leak in
    any sampled honest transcript; with the certificates of §10.4 this is
    evidence for the condition itself, per sampled pad selection and
    position sets, and for nothing beyond the sample.
@@ -4218,6 +4243,13 @@ with `PAD_WORDS` = 3,072. The consolidated note is
 `cv-reduce.md`, `cv-layers.md`, `cv-rank.md`, `cv-geoms.md`,
 `cv-redteam.md`, and the adversarial review is `cv-review.md`, in the same
 directory. Where they differ, `clearview.md` is the corrected version.
+A later round tried to prove the rank statement of §10.4 with error
+$2^{-100}$ and did not reach it; its consolidated note is
+[rankstmt](../formal/notes/rankstmt.md) (attack notes `rs-geoms.md`,
+`rs-mixer.md`, `rs-cross.md`, `rs-special.md`, `rs-force.md`, review
+`rs-review.md`), and §10.4 to §10.8 state its results. Where it differs
+from `clearview.md` on the rank statement, `rankstmt.md` is the
+corrected version.
 
 Model: one proof, honest prover, honest verifier, stock prover path,
 statistical distance against a distinguisher that knows the witness, in
@@ -4231,16 +4263,32 @@ it is inherited and was not re-derived in this round.
 
 - **A4 is not proved with a cryptographically small error for any pinned
   circuit.** It is reduced to a rank condition on the opening, (CV)
-  below. The failure probability of (CV) is proved to be at most
-  $2^{-15.57}$ for the pinned Recovery circuit (IronwoodJoinSplit with
-  two inputs, 30,916 data words) and is not bounded at all for the other
-  seven circuits. **PAPER**
+  below. A round whose target was failure probability at most
+  $2^{-100}$ for every circuit, with a complete proof, did not reach it
+  for any circuit. Under the current rules the failure probability of
+  (CV) is proved to be at most $2^{-17.12}$ for the four circuits with
+  $2^{16}$ message words and $2^{-16.87}$ for the three with $2^{17}$,
+  and is not bounded for key-switch authorization ($2^{13}$).
+  **PAPER**, modulo inherited lemmas
+- **(CV) does fail on explicit configurations, all of them far below
+  $2^{-100}$ for an honest verifier.** The cheapest found: at $2^{13}$
+  message words, a fully opened shell of 32 level-1 rows, four low
+  level-0 rows and one mixed word whose 16 pads are among the first 64,
+  with generic challenges, probability $2^{-405.27}$; at $2^{16}$ and
+  $2^{17}$, two Boolean last fold challenges, level-0 rows 0 to 3 and a
+  quarter block on the first 64 pads, about $2^{-476}$ and $2^{-479}$
+  ($2^{-659}$ to $2^{-675}$ with generic challenges). So the true
+  failure probability is not zero. That these are the cheapest is not
+  proved. **PAPER**, **MODEL**
 - **No leak was found for an honest verifier.** Five independent lines
   and the review computed the condition exactly on several hundred
   transcripts of the real prover and of models of it, with honest and
-  with adversarial position sets and pad selections. Every pad-free
-  combination of view rows was an identity valid for every message, or
-  the public claim. **COMPUTED**, **MODEL**; evidence only.
+  with adversarial position sets and pad selections. Apart from the
+  forced configurations of the previous item, which exist only in
+  models and combine a forced pad selection with forced positions or
+  Boolean fold challenges, every pad-free combination of view rows was
+  an identity valid for every message, or the public claim.
+  **COMPUTED**, **MODEL**; evidence only.
 - **The interactive protocol is not zero knowledge against a malicious
   verifier.** A verifier that sends 1 for all seven fold challenges and
   queries level-0 row 0 reads committed data words in the clear: each
@@ -4271,8 +4319,9 @@ it is inherited and was not re-derived in this round.
   $2^{17}$ message words: a level-0 position below 8 together with
   level-1 position 0 (or 8 to 15 with 1) gives one more relation among
   view elements. In every forced instance the relation is free of the
-  data, so this is not a leak. It limits one proof route (§10.4).
-  **PAPER**, **COMPUTED** (lab)
+  data, so this is not a leak. The relations among view elements are now
+  classified for every position set (§10.4), and the rank statement is
+  formulated relative to them. **PAPER**, **COMPUTED** (lab)
 - Outside the model and not analysed: a repeated or stuck random number
   generator (two proofs with the same pads leak), the device and
   low-memory prover paths, side channels.
@@ -4385,59 +4434,143 @@ most the rank of the non-coefficient rows on the message space plus 13,
 and (CV) holds whenever that bound is attained. The view uses 1,158 to
 1,816 of the 3,072 pad dimensions (table in §10.5).
 
-**Theorem CV-rank. PAPER**, modulo Proposition IND and the lemmas
-inherited from [r3k-rederive](../formal/notes/r3k-rederive.md); not
-machine-checked. Pinned Recovery circuit, 3,072 pads. For every pair of
-position sets and every $q$, in the product experiment,
+**The rank statement. PAPER.** Write nc for the view rows other than the
+14 fold coefficients, $M$ for the span of honest messages and $U$ for the
+pad and mixed coordinates. For every public datum and every $q$
+(**PAPER**, [rs-special §6.2](../formal/notes/rs-special.md)),
 
 ```math
-\Pr[\,(\mathrm{CV})\ \text{fails}\,] \;\le\; 2^{-15.57},
+\operatorname{rank}(V G) \;\le\; \operatorname{rank}_M(\mathrm{nc}) + 13 \;\le\; \operatorname{rank}_U(\mathrm{nc}) + 13 ,
 ```
 
-and $2^{-110.48}$ for position sets whose positional distance is at
-least 7. The positional distance is the least number of mixed blocks
-that can carry a nonzero combination of the block slices of the opened
-positions of both trees. That it is at least 7 for every position set is
-**OPEN**: it is proved within each tree, the value 7 is attained, and no
-set below 7 was found by two independent programs on more than 10,000 sets.
-The number $2^{-15.57}$ is the probability that some mixed word has all
-16 of its pads in a fixed reserve of 973 pads that the proof sets aside.
-It is a limit of the proof, not a measured rate: in forced instances of
-that event the rank was still correct.
+and (CV) holds when the first inequality is an equality. The statement
+to prove is: for every fixed $q$, outside a small probability over the
+mixer seed, the scales and the challenges,
+$`\operatorname{rank}(V G) = \operatorname{rank}_U(\mathrm{nc}) + 13`$.
+Three points of form:
 
-**Theorem SZ′. PAPER**, by the reviewer, replacing a per-$q$ statement
-that the measurements did not support. Fix a pad selection and position
-sets. If one exact computation with $q = 0$ finds the rank of $V G$ equal
-to $n$ minus the number of relations above, then for every $q$ the
-probability over the mixer scales and the field challenges that (CV)
-fails is at most $2^{-110.27}$, $2^{-107.19}$, $2^{-106.18}$ for $2^{13}$,
-$2^{16}$, $2^{17}$ message words (Schwartz–Zippel, degree at most
-216,676, 1,828,066, 3,678,448). The claim vector enters the view only
-through one batching scalar, so a certificate at $q = 0$ serves every
-$q$.
+- Only this direction holds. Equality implies (CV); the failure of
+  equality is not known to imply a failure of (CV).
+- The right-hand side is the actual rank, not $n$ minus the relations
+  listed under Structure. For position sets not in general position
+  (§10.1) there are further relations. They are classified: for every
+  position set and every challenge value with no Boolean fold challenge,
+  $`\operatorname{rank}_U(\mathrm{nc})`$ is at most an explicit function
+  of two small ranks built from the positions, with equality for generic
+  challenges at $2^{16}$ and $2^{17}$ message words; every further
+  relation is free of the data (Theorem K,
+  [rs-special §3](../formal/notes/rs-special.md); equality at $2^{13}$ is
+  **OPEN** for general position sets and **COMPUTED** on every set
+  tried). No theorem below excludes a position set.
+- Each bound is for a fixed $q$ and is uniform in $q$. "Outside the bad
+  event (CV) holds for every $q$" is not what is proved: one bad event
+  depends on $q$.
 
-**The obstruction.** Statement (O′): outside probability
-$`\varepsilon_{O'}`$ over the mixer seed and the position sets, the
-generic rank of $V G$ at $q = 0$ equals the generic rank of the
-non-coefficient rows on the message space plus 13. Given (O′),
+**Theorem U. PAPER**, modulo Proposition IND and the lemmas inherited
+from [r3k-rederive](../formal/notes/r3k-rederive.md) and
+[cv-rank](../formal/notes/cv-rank.md); re-derived by the reviewer of the
+round; not machine-checked ([rs-geoms §5](../formal/notes/rs-geoms.md);
+obtained independently for $2^{16}$ in
+[rs-mixer §3.1](../formal/notes/rs-mixer.md)). Any of the seven circuits
+with $2^{16}$ or $2^{17}$ message words, 3,072 pads, the mixer as it is.
+For every pair of position sets and every fixed $q$, in the product
+experiment,
 
 ```math
-\varepsilon_{\mathrm{CV}} \;\le\; \varepsilon_{O'} + \frac{D + 1}{2^{128} - 1}
+\Pr[\,(\mathrm{CV})\ \text{fails}\,] \;\le\; 2^{-17.12}\quad(2^{16}),
+\qquad 2^{-16.87}\quad(2^{17}).
 ```
 
-for every $q$ (the general form is a paper argument of the
-consolidation, re-derived once in the final audit). $`\varepsilon_{O'}`$ is
-unknown: at most $2^{-15.57}$ for the pinned Recovery circuit, nothing
-elsewhere. The hypothesis of Theorem SZ′ held on 209 of 209 fresh honest
-transcripts of the real prover (56, 40, 40, 40, 33 at 3,692, 30,916,
-62,280, 69,332, 114,581 data words), which excludes nothing below 5 to
-9 percent per geometry. The final audit added 26 of 26 (4, 4, 4, 4, 3,
-4, 3 at 3,692, 30,916, 34,525, 51,931, 69,332, 100,656, 114,581 data
-words); for OrchardRecovery, SaplingRecovery and the second payment key
-these 4 transcripts each are the only certificates. In the form "rank equal to $n$ minus the listed
-relations" the statement fails with the probabilities given in §10.1
-for position sets not in general position, so a proof must use the
-form stated here.
+For $2^{17}$ two inherited lemmas were written for $2^{16}$ and were
+read for the new parameters with only their parameter-dependent inputs
+re-derived. Each number is a union bound over the ways a matching of
+the mixer can fail; 99% of it ($2^{-17.132}$, $2^{-16.884}$) is the
+event that one of 672 (688) mixed words that the proof must cover has
+all 16 pads in a fixed reserve of 973 (982) pads that the proof sets
+aside. This is a limit of the proof:
+in every forced instance of that event at these sizes the rank was
+still correct (**MODEL**). It supersedes Theorem CV-rank of the
+earlier round ($2^{-15.57}$, pinned Recovery circuit only).
+
+**Conditional forms. PAPER**, hypotheses **OPEN**. If the positional
+distance of the position sets is at least 7, the bound is $2^{-110.48}$,
+$2^{-110.59}$, $2^{-111.27}$, $2^{-111.78}$ for the four sizes of
+$2^{16}$ and $2^{-109.48}$, $2^{-107.86}$, $2^{-106.71}$ for the three of
+$2^{17}$ (Theorem C, [rs-geoms §6](../formal/notes/rs-geoms.md)). The
+positional distance is the least number of mixed blocks that can carry a
+nonzero combination of the block slices of the opened positions of both
+trees. That it is at least 7 for every position set is a statement about
+fixed field constants of two different basis towers. It is proved within
+each tree for one size, certified by exact computation as at least 8 for
+20 of 20 random position sets at each of the seven circuits, and not
+proved. Two weaker hypotheses of the same kind were isolated (an
+independence statement on all mixed blocks,
+[rs-cross §3](../formal/notes/rs-cross.md); an average over positions for
+fixed block sets, [rs-mixer §3.3](../formal/notes/rs-mixer.md)); both are
+**OPEN**. An exhaustive computation shows that the two towers coincide
+only at their bottom, which rules out counterexamples of that one
+(tensor) type and proves none of the hypotheses.
+
+**Key-switch authorization ($2^{13}$). OPEN.** Nothing is proved without
+hypotheses. One lemma of the chain (the 13 fold-coefficient directions
+are independent of the other rows on $U$) has no proof at this geometry:
+its proof needs 108 blocks and there are 53. Under that lemma as a
+hypothesis on the position sets, the bound is $2^{-12.81}$; under it and
+a second hypothesis (no element of the row space is supported on fewer
+than 7 mixed words), $2^{-103.21}$ (Theorem 13,
+[rs-geoms §8](../formal/notes/rs-geoms.md)). The second hypothesis is
+false for some position sets: with level-1 rows 32 to 63 and level-0
+rows 0 to 31 opened, (CV) fails with probability at least $2^{-35.21}$
+over the mixer seed, for generic challenges (**PAPER**, **MODEL**;
+[rs-review §4](../formal/notes/rs-review.md)). So at this size no bound
+below $2^{-35.2}$ can hold for every position set, and a proof must use
+the joint law of positions and mixer. There is no analogue at $2^{16}$
+or $2^{17}$.
+
+**With a changed public rule. PAPER**, about a protocol that is not in
+the code. If the mixer never selects the first 1,280 pads for a mixed
+position, no word can have all its pads in the reserve, and for every
+position set and every fixed $q$ the failure probability of (CV) is at
+most $2^{-113.11}$, $2^{-113.19}$, $2^{-113.68}$, $2^{-114.07}$ ($2^{16}$)
+and $2^{-112.58}$, $2^{-113.17}$, $2^{-113.54}$ ($2^{17}$, by transfer)
+([rs-mixer §5](../formal/notes/rs-mixer.md)). For $2^{13}$ the rule
+removes the failures above and the mixer loss, and leaves the missing
+lemma: $2^{-110.90}$ under it. For the pinned Recovery circuit alone, a
+rule that redraws the mixer seed until a matching exists gives
+$2^{-110.50}$ ([rs-cross §6](../formal/notes/rs-cross.md)). Neither rule
+is implemented, compiled or run through the prover, and no other part of
+this document was re-examined under them.
+
+**Theorem SZ″. PAPER** ([rs-special §6](../formal/notes/rs-special.md);
+it replaces Theorem SZ′ of the earlier round and needs no general
+position). Fix a pad selection and position sets. If the generic rank of
+$V G$ at $q = 0$ equals the generic rank of the nc rows on the message
+space plus 13, then for every $q$ the probability over the mixer scales
+and the field challenges that (CV) fails is at most $2^{-110.27}$,
+$2^{-107.19}$, $2^{-106.18}$ for $2^{13}$, $2^{16}$, $2^{17}$ message
+words (Schwartz–Zippel, degree at most 216,676, 1,828,066, 3,678,448).
+The hypothesis is certified without error by one exact rank computation
+at one point when the rank found there equals the proved upper bound
+(for position sets in general position, $n$ minus the relations listed
+under Structure), and otherwise at a uniformly random point with error
+at most the same Schwartz–Zippel bound. It held on 209 of 209 fresh honest transcripts of the real prover and on
+26 more in the final audit of the earlier round, and in the later round
+on every one of 4,785 honest-distribution samples of a model whose pad
+side agrees with the prover entry by entry (3,200, 1,375, 210 for
+$2^{13}$, $2^{16}$, $2^{17}$; pad selection from the ideal law, not
+through the hash; one sample, a position set not in general position,
+certified at a random point; [rs-force §5](../formal/notes/rs-force.md)).
+A sample excludes nothing below about one over its size.
+
+**Failures found. PAPER**, **MODEL**
+([rankstmt §6](../formal/notes/rankstmt.md)). A loss of rank through the
+mixer needs a set of pads on which the view has more independent
+functionals than the set has pads. Three families realise it: low
+level-0 rows that put pads in the clear together with a block, or under
+Boolean fold challenges part of a block, whose pads are all among them;
+at $2^{13}$ the shell family of §10.1; and many whole blocks sharing few
+pads (largest term of a union bound: $2^{-7{,}148}$). Their probabilities are in
+§10.1. None contradicts a bound above.
 
 ### 10.5 Status
 
@@ -4446,11 +4579,15 @@ form stated here.
 | Reduction $`\varepsilon_{\mathrm{int}} \le \varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$ (Theorem RED) | **PAPER**, two derivations, reviewed; linear core **LEAN** `ClearView` | §10.2 |
 | (CV) is equivalent to perfect independence of the opening view from the data given the claim | **LEAN** `ClearView.cv_iff_card_fibre_eq` | §10.2 |
 | Layers before the opening: $`\varepsilon_{\mathrm{pre}} \le n_P \cdot 2^{-260.99}`$ (Theorem L) | **PAPER**, one complete reading; **COMPUTED** on 3 of 8 circuits | §10.3 |
-| Pinned Recovery circuit: $`\varepsilon_{\mathrm{CV}} \le 2^{-15.57}`$ for every position set and every $q$ | **PAPER**, modulo Proposition IND and inherited lemmas | §10.4 |
-| The same with $2^{-110.48}$ | **PAPER**, conditional on positional distance $\ge 7$ (**OPEN**) | §10.4 |
-| The other seven circuits: any bound on $`\varepsilon_{\mathrm{CV}}`$ | **OPEN** | §10.4 |
-| Per pad selection and position sets with a $q = 0$ certificate: $2^{-110.27}$, $2^{-107.19}$, $2^{-106.18}$ for every $q$ (Theorem SZ′) | **PAPER**, reviewer's repair; certificates **COMPUTED** on 209 transcripts | §10.4 |
-| (O′) for all but a negligible set of mixer seeds and position sets | **OPEN**; the exact obstruction | §10.4 |
+| $`\varepsilon_{\mathrm{CV}} \le 2^{-100}`$ for every pinned circuit, current rules | **not reached** for any circuit | §10.4, [rankstmt](../formal/notes/rankstmt.md) |
+| Four circuits with $2^{16}$ message words: $`\varepsilon_{\mathrm{CV}} \le 2^{-17.12}`$ for every position set and every fixed $q$ (Theorem U) | **PAPER**, modulo Proposition IND and inherited lemmas; reviewed | §10.4 |
+| Three circuits with $2^{17}$ message words: $`\varepsilon_{\mathrm{CV}} \le 2^{-16.87}`$ | **PAPER**, the same, with two inherited lemmas transferred from $2^{16}$ and not re-derived line by line | §10.4 |
+| Key-switch authorization ($2^{13}$): any bound on $`\varepsilon_{\mathrm{CV}}`$ | **OPEN**; $2^{-12.81}$ under one unproved lemma; no bound below $2^{-35.2}$ can hold for every position set | §10.4 |
+| Seven large circuits with $2^{-110.48}$, $2^{-110.59}$, $2^{-111.27}$, $2^{-111.78}$, $2^{-109.48}$, $2^{-107.86}$, $2^{-106.71}$ | **PAPER**, conditional on positional distance $\ge 7$ (**OPEN**; a statement about fixed field constants) | §10.4 |
+| Changed public mixer rule: $2^{-113.11}$ to $2^{-114.07}$ ($2^{16}$), $2^{-112.58}$ to $2^{-113.54}$ ($2^{17}$, by transfer); $2^{13}$: $2^{-110.90}$ under the unproved lemma | **PAPER**; the rule is not implemented, not compiled, not run | §10.4 |
+| Relations among view elements for every position set (Theorem K): upper bound for every challenge value with no Boolean fold challenge; equality for generic challenges at $2^{16}$, $2^{17}$ | **PAPER** (the equality was read by the reviewer, not re-derived; no bound uses it); **MODEL** on 213 instances; equality at $2^{13}$ **OPEN** | §10.4 |
+| Per pad selection and position sets with a rank certificate: $2^{-110.27}$, $2^{-107.19}$, $2^{-106.18}$ for every $q$ (Theorem SZ″) | **PAPER**; certificates **COMPUTED** on 209 and 26 transcripts, **MODEL** on 4,785 samples | §10.4 |
+| Explicit failures of (CV) for an honest verifier: probability $2^{-405.27}$ ($2^{13}$, generic challenges), about $2^{-476}$ ($2^{16}$) and $2^{-479}$ ($2^{17}$) (two Boolean fold challenges) | **PAPER**, **MODEL**; minimality not proved | §10.1, §10.4 |
 | No data-seeing kernel direction other than the claim on honest transcripts at 3,072 pads | **COMPUTED**: 209 and 26 ($q = 0$, exact kernel), 83 and 12 (synthetic $q$); **MODEL**: about 80 | [clearview §7](../formal/notes/clearview.md) |
 | Two-witness experiment on the real prover: 22 claim-equal pairs made byte-identical in every field element by a pad adjustment; 11 controls with no adjustment | **COMPUTED** | [cv-geoms §6](../formal/notes/cv-geoms.md) |
 | Final words alone disclose nothing, given a matching and outside $2^{-118.1}$ over the scales (Proposition D) | **PAPER**; matching **COMPUTED** for 320 mixers, no bound over the seed; subsumed by (CV) | [cv-redteam §4](../formal/notes/cv-redteam.md) |
@@ -4480,18 +4617,27 @@ and not sufficient. **COMPUTED**, **READ**
 
 ### 10.6 Verdict
 
-- **Pinned Recovery circuit:** A4 is proved on paper with error
-  $2^{-15.57}$ plus $`\varepsilon_{\mathrm{pre}}`$, which is not a
-  cryptographic error. With the open positional hypothesis the error
-  would be $2^{-110.48}$.
-- **The other seven circuits:** A4 is not proved. What is missing is a
-  bound on $`\varepsilon_{O'}`$. For OrchardRecovery, SaplingRecovery and the
-  second payment key the measurements are 4 transcripts each.
+- **The target of an error of $2^{-100}$ is not reached for any
+  circuit.**
+- **The seven circuits with $2^{16}$ or $2^{17}$ message words:** A4 is
+  proved on paper, modulo Proposition IND and the inherited lemmas of
+  §10.4, with error $2^{-17.12}$ ($2^{16}$) or $2^{-16.87}$ ($2^{17}$,
+  by transfer) plus $`\varepsilon_{\mathrm{pre}}`$, which is not a
+  cryptographic error. With the open positional hypothesis the
+  error would be $2^{-106.71}$ to $2^{-111.78}$; with the changed mixer
+  rule, $2^{-112.58}$ to $2^{-114.07}$.
+- **Key-switch authorization:** A4 is not proved with any error. A lemma
+  of the proof is missing at that geometry, with or without the changed
+  rule.
+- **The cheapest failures found** are at $2^{-405}$, $2^{-476}$,
+  $2^{-479}$. The gap between $2^{-17}$ and these is a gap of proof, as
+  far as anything measured shows.
 - **Nothing found is a break of the deployed non-interactive protocol.**
   What was found is that its zero knowledge rests on a rank property of
   the compact mask that the code does not check and that is proved only
-  at the level above. The measured margin is large and the measured
-  behaviour is uniformly benign.
+  at the level above. The measured margin is large, and on every honest
+  transcript and honest-distribution sample the measured behaviour is
+  benign; the failures of §10.4 were forced in models.
 - **At the crate's 2,048 pads:** the reduction and Theorem L hold
   unchanged. No rank statement was examined; the logs of the earlier
   rounds show no clear-view leak on their transcripts. Counting leaves
@@ -4503,28 +4649,42 @@ Consequence for the rest of this document: every statement marked
 "conditional on A4" stays conditional. Where
 $`\varepsilon_{\mathrm{int}}`$ occurs it may be read as
 $`\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$, for which the
-only proved value is $2^{-15.57}$, for one circuit, at 3,072 pads. The
+only proved values are $2^{-17.12}$ and $2^{-16.87}$, for seven
+circuits, at 3,072 pads. The
 relative statements of §4.7 do not use A4 and are unaffected.
 
 ### 10.7 Open problems, in order of leverage
 
-1. **(O′)**: the generic rank of the opening view on the pads, for all
-   but a negligible set of mixer seeds and position sets, for each of the
-   eight circuits. For the pinned Recovery circuit it would follow at
-   $2^{-110.48}$ from positional distance $\ge 7$, a statement about
-   fixed field constants that needs independence across the two basis
-   towers of the two trees; author and reviewer tried and failed. For
-   $2^{13}$ and $2^{17}$ message words and for the other three sizes of
-   $2^{16}$ no proof design exists.
+1. **The rank statement at $2^{-100}$**
+   ([rankstmt §7](../formal/notes/rankstmt.md)). For $2^{16}$ and
+   $2^{17}$ message words, one of:
+   - independence across the two basis towers of the two trees
+     (positional distance $\ge 7$, or one of the two weaker forms of
+     §10.4), a statement about fixed field constants; two rounds of
+     authors and reviewers tried and failed, and the only general tool
+     gives about $2^{-9}$ per position where $2^{-85}$ is needed;
+   - a reserve that the proof chooses after seeing the mixer; the
+     algebra needs only statements that are proved, the failure
+     probability needs a union bound that nobody carried out;
+   - a public rule change or the prover-side check (§10.8).
+
+   For $2^{13}$: the missing lemma on the 13 fold-coefficient
+   directions, and a treatment of the mixer that uses the joint law of
+   positions and mixer seed.
 2. **A second complete reading of the layers before the opening**, and a
    machine check of the chain-of-pads argument.
 3. **Inherited statements**: Proposition IND for the real transcript
-   schedule, the lemmas of `r3k-rederive.md` used by Theorem CV-rank, and
+   schedule, the lemmas of `r3k-rederive.md` used by Theorem U (line by
+   line at $2^{17}$ message words), and
    the hash hops from $`G_{\mathrm{int}}`$ to the proof string.
-4. **Measurements**: more than four $q = 0$ certificates for
-   OrchardRecovery, SaplingRecovery and the second payment key; an independent model of
-   the view rows including the data side; a certificate procedure for
-   position sets not in general position.
+4. **Measurements**: on the real prover OrchardRecovery,
+   SaplingRecovery and the second payment key still have four $q = 0$
+   certificates each (the later round added 350, 350 and 70 samples of
+   a model with ideal-law pad selection); the data side of the row
+   models was never compared with the prover; the forced failures of
+   §10.4 exist only in models, because the harness cannot force the
+   mixer or the fold challenges. A certificate procedure for position
+   sets not in general position now exists (Theorem SZ″).
 5. **2,048 pads**: nothing of §10.4 was done.
 
 ### 10.8 Recommendations
@@ -4537,18 +4697,37 @@ None of these has been applied or tested.
    evaluates it before releasing a proof and restarts on failure makes
    the opening perfectly simulatable for an honest verifier:
    $`\varepsilon_{\mathrm{CV}} = 0`$, with no further theory, no change
-   to the verifier and no change to the proof format. The harness needs
-   about 20 seconds to 2 minutes per exact kernel, unoptimised; whether
-   the hardware wallet can afford it for key-switch authorization was
-   not examined.
-2. **Reject Boolean fold challenges at all seven folds**, not only 0 at
+   to the verifier and no change to the proof format. After the round
+   that tried to prove the rank statement this is the recommended route
+   to an error of $2^{-100}$ for all eight circuits: under the current
+   rules the proved numbers are $2^{-17}$ for seven circuits and nothing
+   for the eighth, the ways to improve them are open mathematics, and
+   the rule change of item 2 does not cover key-switch authorization.
+   The check restarts with the failure probability of (CV), at most
+   $2^{-16.87}$ where proved and never observed. The harness needs
+   about 20 seconds to 2 minutes per exact kernel, unoptimised; the
+   elimination for key-switch authorization holds about 66 MB, and
+   whether the hardware wallet can afford it was not examined. No
+   optimised implementation was measured. The check is not designed
+   here.
+2. **Or, in addition, change the mixer rule** so that mixed positions
+   never select the first 1,280 pads (patch in
+   [`../formal/experiments/models/rs/mixer/`](../formal/experiments/models/rs/mixer),
+   not applied). On paper this gives $2^{-112.58}$ or better for the
+   seven large circuits and nothing unconditional for key-switch
+   authorization. It changes the pad map, so every earlier measurement
+   and every statement of this document that counts on the reuse of
+   pads would have to be re-examined, and the rule would have to be
+   bound into the frame or key digest. It is not a substitute for
+   item 1 at $2^{13}$ message words.
+3. **Reject Boolean fold challenges at all seven folds**, not only 0 at
    the first. This costs $14 \cdot 2^{-128}$ completeness and removes
    the malicious-verifier family of §10.1. It does not prove (CV).
-3. **Never run the protocol interactively**, or with challenges that any
+4. **Never run the protocol interactively**, or with challenges that any
    party other than the prover's own hash can influence.
-4. **Do not describe the salted protocol as proved zero knowledge.**
+5. **Do not describe the salted protocol as proved zero knowledge.**
    State A4 as an assumption with the evidence of this section.
-5. If `PAD_WORDS` is raised, bind the pad count or a version byte into
+6. If `PAD_WORDS` is raised, bind the pad count or a version byte into
    the frame (§8.1 item 8), and extend the $q = 0$ certificates for the
    three circuits that have only four.
 
@@ -4578,6 +4757,48 @@ layers or re-derive the inherited lemmas. Every run at 3,072 pads used a
 scratch build that differs
 from the repository in the constant `PAD_WORDS`.
 
+Sources and logs of the round on the rank statement are in
+[`../formal/experiments/models/rs/`](../formal/experiments/models/rs)
+(same exclusions; its README lists them): five row models with their own
+$GF(2^{128})$ arithmetic, the matching sums, the exact probabilities of
+the failure families, and the reviewer's recomputations. Two of the
+models were compared with the pad matrix of the executing prover entry
+by entry (15 and 3 dumps, no mismatch); the other three were not; the
+data side of the models,
+the forced pad selections and the forced fold challenges exist only in
+the models. The reviewer recomputed every matching tail and exact
+constant quoted in §10.4 with its own code and reproduced the failure
+families on a scratch copy of one author's model; it did not repeat that
+model's validation against the prover and did not re-derive Proposition
+IND or the inherited lemmas. The matching tails are floating-point sums
+with outward margins, with leading terms in exact rationals. The
+consolidation of that round ([rankstmt](../formal/notes/rankstmt.md))
+re-ran nothing. Nothing of that round is machine-checked, and the rule
+changes of §10.4 exist only as a patch that was not compiled.
+
+A final audit of that round by a reader who wrote none of it
+([rankstmt §11](../formal/notes/rankstmt.md), `rs/audit/`) re-derived
+Theorem U for 30,916 and for 114,581 data words from the row table
+(stage 1, the block stage, the matching and its union bound, the
+constants), read the inherited lemmas it uses line by line with the
+parameters of both sizes (the scale and coefficient steps, the
+independence of the 13 directions) without finding an error,
+recomputed with
+its own script every bound of §10.4 and §10.5 of this round and the
+leading terms in exact rationals, with no difference in the printed
+digits, ran 5 fresh $q = 0$ exact kernel tests on the real prover
+(30,916, 62,280 and 114,581 data words; no leak, pad rank as in the
+table), compared the model used for the forced runs with 2 fresh prover
+dumps entry by entry ($2^{16}$ and $2^{17}$; no mismatch), and re-ran 19
+forced instances on fresh seeds (words with all pads in the reserve at
+$2^{16}$ and $2^{17}$: rank correct; the three failure families with
+their controls, among them all four Boolean patterns: as predicted),
+and ran `lake build` (6,707 jobs, no `sorry`). It corrected this
+document in nine places (list in the note). It did not re-derive
+Proposition IND, Theorem RED, Theorem L or the degree bound of Theorem
+SZ″, did not check the conditional theorems beyond their numbers, and
+did not examine the rule changes beyond their arithmetic.
+
 ## References
 
 - Eli Ben-Sasson, Alessandro Chiesa, and Nicholas Spooner. *Interactive
@@ -4606,8 +4827,9 @@ from the repository in the constant `PAD_WORDS`.
   `l1-*.md`), the notes on the two-tier target (`target100.md`,
   `t100-*.md`), the notes on the hybrid (`hybrid.md`, `hyb-*.md`), the
   notes on the pinned circuits at 3,072 pads (`real3072.md`, `r3k-*.md`),
-  and the notes on clear-view zero knowledge of the salted protocol
-  (`clearview.md`, `cv-*.md`):
+  the notes on clear-view zero knowledge of the salted protocol
+  (`clearview.md`, `cv-*.md`), and the notes on the rank statement of
+  the opening (`rankstmt.md`, `rs-*.md`):
   [`../formal/notes/`](../formal/notes).
 
 [bcs]: https://eprint.iacr.org/2016/116

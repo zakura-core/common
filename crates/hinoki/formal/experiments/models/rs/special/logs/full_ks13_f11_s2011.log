@@ -1,0 +1,4 @@
+FULL geom=ks13 fam=11 seed=2011 it=0 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=9.4s
+FULL geom=ks13 fam=11 seed=2011 it=1 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=9.4s
+FULL geom=ks13 fam=11 seed=2011 it=2 n=1344 d1=0 dx=1 pred_dx=0 formula=1280 generic=1281 rankU_nc=1280 rank_ncG=1280 rank_V0G=1293  K=OK  O=OK  t=9.5s
+   L0 low: 104 261 266 279 283 294 297 304 314 321 335 337 348 358 365 371 380 389 392 400 414 418 431 436 446 453 459 471 475 482 494 499 508 | L1 low: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 46

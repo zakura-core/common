@@ -1,0 +1,8 @@
+S_b(x^i)=0 for i<b and S_b(x^b)=1, b<19: True
+additivity violations (300 random): 0
+zero/one pattern violations, q<2^13, b<13: 0
+constants (rs-special sec 7): S_3 at classes 2,3: 0x116 0x117  S_3 classes 4..7: ['0x1177c', '0x1177d', '0x1166a', '0x1166b']  S_4: ['0x10116', '0x10116', '0x10117', '0x10117']
+2^16 kernel dims (w,dim): [(0, 1), (1, 3), (2, 5), (3, 7), (4, 9), (5, 11), (6, 13), (7, 15), (8, 17), (9, 32)]  expected dim 2w+1 for w<nb: True
+2^17 kernel dims (w,dim): [(0, 1), (1, 3), (2, 5), (3, 7), (4, 9), (5, 11), (6, 13), (7, 15), (8, 17), (9, 19), (10, 34)]  expected dim 2w+1 for w<nb: True
+2^13 kernel dims (w,dim): [(0, 1), (1, 3), (2, 5), (3, 7), (4, 9), (5, 11), (6, 23)]  expected dim 2w+1 for w<nb: True
+S_5=1 on [32,64): True  S_4=1 on [16,32): True

@@ -1,0 +1,6 @@
+FULL geom=js2 fam=12 seed=2012 it=0 n=1438 d1=0 dx=2 pred_dx=0 formula=1143 generic=1145 rankU_nc=1143 rank_ncG=1143 rank_V0G=1156  K=OK  O=OK  t=6.5s
+   L0 low: 19 28 1122 | L1 low: 2 3
+FULL geom=js2 fam=12 seed=2012 it=1 n=1438 d1=0 dx=2 pred_dx=0 formula=1143 generic=1145 rankU_nc=1143 rank_ncG=1143 rank_V0G=1156  K=OK  O=OK  t=6.7s
+   L0 low: 20 24 | L1 low: 2 3
+FULL geom=js2 fam=12 seed=2012 it=2 n=1438 d1=0 dx=2 pred_dx=0 formula=1143 generic=1145 rankU_nc=1143 rank_ncG=1143 rank_V0G=1156  K=OK  O=OK  t=7.0s
+   L0 low: 16 31 | L1 low: 2 3

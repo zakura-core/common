@@ -1,0 +1,8 @@
+VALIDATE own rows o G against the executing prover's matrix (1954 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^17 data=100656 n=1954 k*=247 | rank_pads(V)=1707 rank_pads(nc)=1694 | rank_M(V)=1708 rank_M(nc)=1694 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=ra
+VALIDATE own rows o G against the executing prover's matrix (1954 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^17 data=114581 n=1954 k*=138 | rank_pads(V)=1816 rank_pads(nc)=1803 | rank_M(V)=1817 rank_M(nc)=1803 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=ra
+VALIDATE own rows o G against the executing prover's matrix (1954 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^17 data=69332 n=1954 k*=492 | rank_pads(V)=1462 rank_pads(nc)=1449 | rank_M(V)=1462 rank_M(nc)=1449 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0):
+VALIDATE own rows o G against the executing prover's matrix (1344 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^13 data=3692 n=1344 k*=50 | rank_pads(V)=1294 rank_pads(nc)=1281 | rank_M(V)=1294 rank_M(nc)=1281 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): h

@@ -1,0 +1,5 @@
+# dump /tmp/claude-0/s/819529963963/scratchpad/rs/audit/dump/x5_p16_d30916_pads3072_s27122611_t0_honest.bin: N=2^16 data=30916 q=nonzero harness rows=1438 harness pad-rank=1158 mixer_ok=1
+# N=2^16 pads 3072 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 ; view rows n=1438 k*=280 target rank n-k*=1158 ; Q0=38 of 2^18, Q1=28 of 2^17
+VALIDATE own rows o G against the executing prover's matrix (1438 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 | rank_M(V)=1159 rank_M(nc)=1145 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^16 data=30916 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 1.6s

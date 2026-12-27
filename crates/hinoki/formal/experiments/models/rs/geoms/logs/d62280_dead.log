@@ -1,0 +1,2 @@
+STAT n=16 data=62280 seed=303 pos=0 rule=0 q=0 | rows=1438 kstar=35 target=1403 | rank(VG)=1403 rank(ncG)=-1 rank(T|Sigma)=1403 rank(TG)=-1 | (A)=63/63 (A7)=58/58 | reserve=973 rankD1=108 padrank=24 Kmix=84 | left=1204 deficiency=0 iters=1 excluded_blocks=3 dead_words=3 |Sigma|=2177 | OK
+STAT n=16 data=62280 seed=306 pos=0 rule=0 q=0 | rows=1438 kstar=35 target=1403 | rank(VG)=1403 rank(ncG)=-1 rank(T|Sigma)=1403 rank(TG)=-1 | (A)=63/63 (A7)=58/58 | reserve=973 rankD1=108 padrank=24 Kmix=84 | left=1204 deficiency=0 iters=1 excluded_blocks=6 dead_words=6 |Sigma|=2177 | OK

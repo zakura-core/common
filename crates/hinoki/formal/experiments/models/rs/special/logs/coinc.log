@@ -1,0 +1,7 @@
+COINC L=1: 2 (J,c) pairs tested, 1 with the class slice in span(J); structural (J full) = 1
+COINC L=2: 8 (J,c) pairs tested, 2 with the class slice in span(J); structural (J full) = 2
+COINC L=3: 64 (J,c) pairs tested, 4 with the class slice in span(J); structural (J full) = 4
+COINC L=4: 2048 (J,c) pairs tested, 8 with the class slice in span(J); structural (J full) = 8
+COINC2 L=2: 0 (J proper, pair) with a two-class relation modulo span(J)
+COINC2 L=3: 0 (J proper, pair) with a two-class relation modulo span(J)
+COINC2 L=4: 0 (J proper, pair) with a two-class relation modulo span(J)

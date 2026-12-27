@@ -1,0 +1,6 @@
+DECEXC it=0 d1=4 dx=38 dec_d1=0 dec_dx=38
+   L0 low: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 | L1 low: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
+DECEXC it=1 d1=4 dx=38 dec_d1=0 dec_dx=38
+   L0 low: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 | L1 low: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
+INV geom=ksv fam=7 seed=31 count=2 generic(d1=0,dx=0)=0 simple_prediction_ok=0 exceptions=2 decoupled_ok=0 decoupled_exceptions=2
+   d1=4 dx=7+ : 2

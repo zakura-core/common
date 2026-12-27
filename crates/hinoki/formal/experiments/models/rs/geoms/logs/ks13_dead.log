@@ -1,0 +1,8 @@
+UEXACT rank_U(nc)=1281 rank_U(T)=1294 (difference 13)
+STAT n=13 data=3692 seed=301 pos=0 rule=0 q=0 | rows=1344 kstar=50 target=1294 | rank(VG)=1294 rank(ncG)=-1 rank(T|Sigma)=1294 rank(TG)=1294 | (A)=80/80 (A7)=75/75 | reserve=1245 rankD1=52 padrank=24 Kmix=28 | left=337 deficiency=0 iters=1 excluded_blocks=1 dead_words=1 |Sigma|=1582 | OK
+UEXACT rank_U(nc)=1281 rank_U(T)=1294 (difference 13)
+STAT n=13 data=3692 seed=302 pos=0 rule=0 q=0 | rows=1344 kstar=50 target=1294 | rank(VG)=1294 rank(ncG)=-1 rank(T|Sigma)=1294 rank(TG)=1294 | (A)=80/80 (A7)=75/75 | reserve=1245 rankD1=51 padrank=24 Kmix=27 | left=330 deficiency=0 iters=1 excluded_blocks=2 dead_words=2 |Sigma|=1575 | OK
+UEXACT rank_U(nc)=1281 rank_U(T)=1294 (difference 13)
+STAT n=13 data=3692 seed=303 pos=0 rule=0 q=0 | rows=1344 kstar=50 target=1294 | rank(VG)=1294 rank(ncG)=-1 rank(T|Sigma)=1294 rank(TG)=1294 | (A)=80/80 (A7)=75/75 | reserve=1245 rankD1=51 padrank=24 Kmix=27 | left=330 deficiency=0 iters=1 excluded_blocks=2 dead_words=3 |Sigma|=1575 | OK
+UEXACT rank_U(nc)=1281 rank_U(T)=1294 (difference 13)
+STAT n=13 data=3692 seed=305 pos=0 rule=0 q=0 | rows=1344 kstar=50 target=1294 | rank(VG)=1294 rank(ncG)=-1 rank(T|Sigma)=1294 rank(TG)=1294 | (A)=80/80 (A7)=75/75 | reserve=1245 rankD1=49 padrank=24 Kmix=25 | left=316 deficiency=0 iters=1 excluded_blocks=4 dead_words=5 |Sigma|=1561 | OK

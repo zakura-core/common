@@ -1,0 +1,11 @@
+logn=13 data=3692 seed=11 pos0=1 pos1=2 priv=0 dset=512 | kb=35 mixedblocks=29 rows=1330 structural_identities=49 (rows-ident=1281) | deadwords(wrt [0,512))=0 | rank(ncG)=1246 rank_M(nc)=1246 rank_U(nc)=-1 LEAK=0
+logn=13 data=3692 seed=11 pos0=1 pos1=2 priv=0 dset=512 | kb=35 mixedblocks=29 rows=1330 structural_identities=49 (rows-ident=1281) | deadwords(wrt [0,512))=1 | rank(ncG)=1245 rank_M(nc)=1246 rank_U(nc)=-1 LEAK=1
+logn=13 data=3692 seed=11 pos0=1 pos1=2 priv=0 dset=512 | kb=35 mixedblocks=29 rows=1330 structural_identities=49 (rows-ident=1281) | deadwords(wrt [0,512))=1 | rank(ncG)=1245 rank_M(nc)=1246 rank_U(nc)=-1 LEAK=1
+logn=13 data=3692 seed=12 pos0=1 pos1=2 priv=0 dset=512 | kb=35 mixedblocks=29 rows=1330 structural_identities=49 (rows-ident=1281) | deadwords(wrt [0,512))=7 | rank(ncG)=1239 rank_M(nc)=1246 rank_U(nc)=-1 LEAK=7
+logn=13 data=3692 seed=13 pos0=1 pos1=2 priv=0 dset=512 | kb=35 mixedblocks=29 rows=1330 structural_identities=49 (rows-ident=1281) | deadwords(wrt [0,512))=1 | rank(ncG)=1246 rank_M(nc)=1246 rank_U(nc)=-1 LEAK=0
+logn=13 data=3692 seed=14 pos0=1 pos1=2 priv=0 dset=512 | kb=35 mixedblocks=29 rows=1330 structural_identities=49 (rows-ident=1281) | deadwords(wrt [0,512))=1 | rank(ncG)=1245 rank_M(nc)=1245 rank_U(nc)=-1 LEAK=0
+logn=13 data=3692 seed=15 pos0=2 pos1=2 priv=0 dset=512 | kb=35 mixedblocks=29 rows=1330 structural_identities=49 (rows-ident=1281) | deadwords(wrt [0,512))=1 | rank(ncG)=1247 rank_M(nc)=1248 rank_U(nc)=-1 LEAK=1
+logn=13 data=3692 seed=16 pos0=0 pos1=2 priv=0 dset=512 | kb=35 mixedblocks=29 rows=1330 structural_identities=49 (rows-ident=1281) | deadwords(wrt [0,512))=1 | rank(ncG)=1273 rank_M(nc)=1273 rank_U(nc)=-1 LEAK=0
+logn=13 data=3692 seed=17 pos0=1 pos1=0 priv=0 dset=512 | kb=35 mixedblocks=29 rows=1330 structural_identities=49 (rows-ident=1281) | deadwords(wrt [0,512))=1 | rank(ncG)=1274 rank_M(nc)=1274 rank_U(nc)=-1 LEAK=0
+logn=13 data=3692 seed=18 pos0=1 pos1=2 priv=1280 dset=512 | kb=35 mixedblocks=29 rows=1330 structural_identities=49 (rows-ident=1281) | deadwords(wrt [0,512))=0 | rank(ncG)=1246 rank_M(nc)=1246 rank_U(nc)=-1 LEAK=0
+done

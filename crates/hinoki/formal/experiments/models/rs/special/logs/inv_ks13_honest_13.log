@@ -1,0 +1,4 @@
+INV geom=ks13 fam=0 seed=13 count=400000 generic(d1=0,dx=0)=399797 simple_prediction_ok=400000 exceptions=0
+   d1=0 dx=0 : 399797
+   d1=0 dx=1 : 200
+   d1=0 dx=2 : 3

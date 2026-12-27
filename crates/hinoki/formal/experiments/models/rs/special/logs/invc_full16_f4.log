@@ -1,0 +1,9 @@
+INV geom=full16 fam=4 seed=31 count=200 generic(d1=0,dx=0)=27 simple_prediction_ok=184 exceptions=16 decoupled_ok=200 decoupled_exceptions=0
+   d1=0 dx=0 : 27
+   d1=0 dx=1 : 11
+   d1=0 dx=2 : 30
+   d1=0 dx=3 : 44
+   d1=0 dx=4 : 41
+   d1=0 dx=5 : 34
+   d1=0 dx=6 : 9
+   d1=0 dx=7+ : 4

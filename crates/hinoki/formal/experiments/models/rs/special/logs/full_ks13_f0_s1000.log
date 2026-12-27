@@ -1,0 +1,10 @@
+FULL geom=ks13 fam=0 seed=1000 it=0 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=9.0s
+FULL geom=ks13 fam=0 seed=1000 it=1 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=9.6s
+FULL geom=ks13 fam=0 seed=1000 it=2 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=9.3s
+FULL geom=ks13 fam=0 seed=1000 it=3 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=9.0s
+FULL geom=ks13 fam=0 seed=1000 it=4 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=9.2s
+FULL geom=ks13 fam=0 seed=1000 it=5 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=9.0s
+FULL geom=ks13 fam=0 seed=1000 it=6 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=9.5s
+FULL geom=ks13 fam=0 seed=1000 it=7 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=8.3s
+FULL geom=ks13 fam=0 seed=1000 it=8 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=8.3s
+FULL geom=ks13 fam=0 seed=1000 it=9 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=8.3s

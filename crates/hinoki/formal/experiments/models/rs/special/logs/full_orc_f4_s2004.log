@@ -1,0 +1,6 @@
+FULL geom=orc fam=4 seed=2004 it=0 n=1438 d1=0 dx=3 pred_dx=3 formula=1170 generic=1173 rankU_nc=1170 rank_ncG=1170 rank_V0G=1183  K=OK  O=OK  t=6.8s
+   L0 low: 0 1 7 16 173 644 851 1823 3670 | L1 low: 0 1 4 19 301
+FULL geom=orc fam=4 seed=2004 it=1 n=1438 d1=0 dx=6 pred_dx=6 formula=1167 generic=1173 rankU_nc=1167 rank_ncG=1167 rank_V0G=1180  K=OK  O=OK  t=6.9s
+   L0 low: 0 1 2 4 5 7 16 70 72 256 275 2203 4001 | L1 low: 0 3 31 58 192 205
+FULL geom=orc fam=4 seed=2004 it=2 n=1438 d1=0 dx=1 pred_dx=1 formula=1172 generic=1173 rankU_nc=1172 rank_ncG=1172 rank_V0G=1185  K=OK  O=OK  t=7.6s
+   L0 low: 3 13 43 68 93 173 228 580 596 1509 2836 2966 | L1 low: 0 2 4 6 54 62 147 296

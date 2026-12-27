@@ -1,0 +1,21 @@
+### seed=9900 blkj=200 blkt=202
+  forced: tight blocks: 200 blocks onto 202 pads ok=1 ; dead words (reserve of Thm CV-rank)=0 ; pos=0 bool1=0 bool0=0
+EXACT seed=9900 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=0 count=1 seed0=9900 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 6.9s
+### seed=9901 blkj=220 blkt=222
+  forced: tight blocks: 220 blocks onto 222 pads ok=1 ; dead words (reserve of Thm CV-rank)=0 ; pos=0 bool1=0 bool0=0
+EXACT seed=9901 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=0 count=1 seed0=9901 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 6.0s
+### seed=9902 blkj=228 blkt=230
+  forced: tight blocks: 228 blocks onto 230 pads ok=1 ; dead words (reserve of Thm CV-rank)=0 ; pos=0 bool1=0 bool0=0
+EXACT seed=9902 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1154 rank_pads(nc)=1145 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=4 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=4 (nc rows alone: 0) | LEAK dim (Lambda mod q)=4 | (O') rank_pads(V)=rank_M(nc)+13: NO | CV(q=0): FAILS
+SUMMARY N=2^16 data=30916 pos=0 count=1 seed0=9902 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=1 ; (O') failures=1 ; 6.2s
+### seed=9903 blkj=232 blkt=234
+  forced: tight blocks: 232 blocks onto 234 pads ok=1 ; dead words (reserve of Thm CV-rank)=0 ; pos=0 bool1=0 bool0=0
+EXACT seed=9903 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1126 rank_pads(nc)=1119 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=32 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=32 (nc rows alone: 26) | LEAK dim (Lambda mod q)=32 | (O') rank_pads(V)=rank_M(nc)+13: NO | CV(q=0): FAILS
+SUMMARY N=2^16 data=30916 pos=0 count=1 seed0=9903 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=1 ; (O') failures=1 ; 6.5s
+### seed=9904 blkj=240 blkt=242
+  forced: tight blocks: 240 blocks onto 242 pads ok=1 ; dead words (reserve of Thm CV-rank)=0 ; pos=0 bool1=0 bool0=0
+EXACT seed=9904 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1070 rank_pads(nc)=1063 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=88 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=88 (nc rows alone: 82) | LEAK dim (Lambda mod q)=88 | (O') rank_pads(V)=rank_M(nc)+13: NO | CV(q=0): FAILS
+SUMMARY N=2^16 data=30916 pos=0 count=1 seed0=9904 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=1 ; (O') failures=1 ; 7.2s
+DONE

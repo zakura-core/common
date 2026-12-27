@@ -1,0 +1,9 @@
+INV geom=ks13 fam=4 seed=31 count=200 generic(d1=0,dx=0)=4 simple_prediction_ok=168 exceptions=32 decoupled_ok=200 decoupled_exceptions=0
+   d1=0 dx=0 : 4
+   d1=0 dx=1 : 2
+   d1=0 dx=2 : 8
+   d1=0 dx=3 : 10
+   d1=0 dx=4 : 17
+   d1=0 dx=5 : 35
+   d1=0 dx=6 : 40
+   d1=0 dx=7+ : 84

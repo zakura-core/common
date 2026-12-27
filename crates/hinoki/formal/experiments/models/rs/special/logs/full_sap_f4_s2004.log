@@ -1,0 +1,6 @@
+FULL geom=sap fam=4 seed=2004 it=0 n=1438 d1=0 dx=3 pred_dx=3 formula=1306 generic=1309 rankU_nc=1306 rank_ncG=1306 rank_V0G=1319  K=OK  O=OK  t=8.5s
+   L0 low: 0 1 7 16 173 644 851 1823 3670 | L1 low: 0 1 4 19 301
+FULL geom=sap fam=4 seed=2004 it=1 n=1438 d1=0 dx=5 pred_dx=4 formula=1304 generic=1309 rankU_nc=1304 rank_ncG=1304 rank_V0G=1317  K=OK  O=OK  t=9.0s
+   L0 low: 0 1 2 3 29 144 302 426 933 1457 1780 3601 | L1 low: 0 1 2 3 6
+FULL geom=sap fam=4 seed=2004 it=2 n=1438 d1=0 dx=3 pred_dx=3 formula=1306 generic=1309 rankU_nc=1306 rank_ncG=1306 rank_V0G=1319  K=OK  O=OK  t=9.0s
+   L0 low: 0 1 4 9 12 36 229 245 356 590 601 720 981 1060 1064 1124 | L1 low: 0 3 4 8 16 124 441

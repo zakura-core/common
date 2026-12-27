@@ -1,0 +1,77 @@
+### seed=9000 pos=1
+EXACT seed=9000 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1154 rank_pads(nc)=1141 | rank_M(V)=1154 rank_M(nc)=1141 | deficit vs n-k*=4 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=1 count=1 seed0=9000 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 5.0s
+### seed=9001 pos=2
+EXACT seed=9001 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1092 rank_pads(nc)=1079 | rank_M(V)=1092 rank_M(nc)=1079 | deficit vs n-k*=66 of which extra data-free identities=66 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=2 count=1 seed0=9001 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 3.8s
+### seed=9002 pos=3
+EXACT seed=9002 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1092 rank_pads(nc)=1079 | rank_M(V)=1092 rank_M(nc)=1079 | deficit vs n-k*=66 of which extra data-free identities=66 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=3 count=1 seed0=9002 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 2.8s
+### seed=9003 pos=4
+EXACT seed=9003 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1154 rank_pads(nc)=1141 | rank_M(V)=1154 rank_M(nc)=1141 | deficit vs n-k*=4 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=4 count=1 seed0=9003 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 4.3s
+### seed=9004 pos=5
+EXACT seed=9004 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=5 count=1 seed0=9004 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 5.2s
+### seed=9005 pos=6
+EXACT seed=9005 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=6 count=1 seed0=9005 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 5.8s
+### seed=9006 pos=7
+EXACT seed=9006 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1154 rank_pads(nc)=1141 | rank_M(V)=1154 rank_M(nc)=1141 | deficit vs n-k*=4 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=7 count=1 seed0=9006 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 5.8s
+### seed=9007 pos=9
+EXACT seed=9007 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1154 rank_pads(nc)=1141 | rank_M(V)=1154 rank_M(nc)=1141 | deficit vs n-k*=4 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=9 count=1 seed0=9007 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 8.9s
+### seed=9008 pos=10
+EXACT seed=9008 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1139 rank_pads(nc)=1126 | rank_M(V)=1139 rank_M(nc)=1126 | deficit vs n-k*=19 of which extra data-free identities=19 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=10 count=1 seed0=9008 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 8.1s
+### seed=9009 pos=11
+EXACT seed=9009 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1092 rank_pads(nc)=1079 | rank_M(V)=1092 rank_M(nc)=1079 | deficit vs n-k*=66 of which extra data-free identities=66 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=11 count=1 seed0=9009 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 6.8s
+### seed=9010 pos=12
+EXACT seed=9010 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=12 count=1 seed0=9010 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 6.1s
+### seed=9011 pos=17
+EXACT seed=9011 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=17 count=1 seed0=9011 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 4.8s
+### seed=9012 pos=18
+EXACT seed=9012 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=18 count=1 seed0=9012 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 4.8s
+### seed=9013 pos=19
+EXACT seed=9013 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1154 rank_pads(nc)=1141 | rank_M(V)=1154 rank_M(nc)=1141 | deficit vs n-k*=4 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=19 count=1 seed0=9013 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 4.9s
+### seed=9014 pos=21
+EXACT seed=9014 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1157 rank_pads(nc)=1144 | rank_M(V)=1157 rank_M(nc)=1144 | deficit vs n-k*=1 of which extra data-free identities=1 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=21 count=1 seed0=9014 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 6.7s
+### seed=9015 pos=22
+EXACT seed=9015 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1157 rank_pads(nc)=1144 | rank_M(V)=1157 rank_M(nc)=1144 | deficit vs n-k*=1 of which extra data-free identities=1 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=22 count=1 seed0=9015 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 6.4s
+### seed=9016 pos=24
+EXACT seed=9016 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1154 rank_pads(nc)=1141 | rank_M(V)=1154 rank_M(nc)=1141 | deficit vs n-k*=4 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=24 count=1 seed0=9016 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 6.9s
+### seed=9017 pos=2 dead=20
+  forced: dead=20 ; dead words (reserve of Thm CV-rank)=20 ; pos=2 bool1=0 bool0=0
+EXACT seed=9017 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1092 rank_pads(nc)=1079 | rank_M(V)=1092 rank_M(nc)=1079 | deficit vs n-k*=66 of which extra data-free identities=66 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=2 count=1 seed0=9017 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 7.0s
+### seed=9018 pos=19 dead=20
+  forced: dead=20 ; dead words (reserve of Thm CV-rank)=20 ; pos=19 bool1=0 bool0=0
+EXACT seed=9018 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1154 rank_pads(nc)=1141 | rank_M(V)=1154 rank_M(nc)=1141 | deficit vs n-k*=4 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=19 count=1 seed0=9018 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 7.4s
+### seed=9019 pos=17 deadsame=8
+  forced: dead=8(consecutive words) ; dead words (reserve of Thm CV-rank)=8 ; pos=17 bool1=0 bool0=0
+EXACT seed=9019 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=17 count=1 seed0=9019 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 7.6s
+### seed=9020 pos=11 blkj=5 blkt=6
+  forced: tight blocks: 5 blocks onto 6 pads ok=1 ; dead words (reserve of Thm CV-rank)=0 ; pos=11 bool1=0 bool0=0
+EXACT seed=9020 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1092 rank_pads(nc)=1079 | rank_M(V)=1092 rank_M(nc)=1079 | deficit vs n-k*=66 of which extra data-free identities=66 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=11 count=1 seed0=9020 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 9.5s
+### seed=9021 pos=2 q=1
+EXACT seed=9021 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1092 rank_pads(nc)=1079 | rank_M(V)=1093 rank_M(nc)=1079 | deficit vs n-k*=66 of which extra data-free identities=66 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^16 data=30916 pos=2 count=1 seed0=9021 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 8.6s
+### seed=9022 pos=19 q=1
+EXACT seed=9022 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1154 rank_pads(nc)=1141 | rank_M(V)=1155 rank_M(nc)=1141 | deficit vs n-k*=4 of which extra data-free identities=4 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^16 data=30916 pos=19 count=1 seed0=9022 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 13.0s
+### seed=9023 pos=21 q=1
+EXACT seed=9023 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1157 rank_pads(nc)=1144 | rank_M(V)=1158 rank_M(nc)=1144 | deficit vs n-k*=1 of which extra data-free identities=1 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^16 data=30916 pos=21 count=1 seed0=9023 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 13.2s
+DONE

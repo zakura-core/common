@@ -1,0 +1,6 @@
+INV geom=k69 fam=3 seed=31 count=200 generic(d1=0,dx=0)=0 simple_prediction_ok=200 exceptions=0 decoupled_ok=200 decoupled_exceptions=0
+   d1=0 dx=1 : 46
+   d1=0 dx=2 : 69
+   d1=0 dx=3 : 63
+   d1=0 dx=4 : 18
+   d1=0 dx=5 : 4

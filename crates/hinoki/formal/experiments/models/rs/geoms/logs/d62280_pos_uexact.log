@@ -1,0 +1,6 @@
+UEXACT rank_U(nc)=1352 rank_U(T)=1365 (difference 13)
+STAT n=16 data=62280 seed=201 pos=1 rule=0 q=0 | rows=1438 kstar=35 target=1403 | rank(VG)=1365 rank(ncG)=-1 rank(T|Sigma)=1365 rank(TG)=-1 | (A)=63/63 (A7)=58/58 | reserve=973 rankD1=70 padrank=24 Kmix=46 | left=938 deficiency=0 iters=0 excluded_blocks=0 dead_words=0 |Sigma|=1911 | OK-nongeneric(rank(VG)=rank_U(nc)+13 exact)
+
+real	4m6.087s
+user	4m4.428s
+sys	0m1.527s

@@ -1,0 +1,17 @@
+### seed=9800 capblocks=896 capn=128 capset=960 ns=1024
+  forced: capture: 896 block(s) from 128, 128 lanes each, pads forced into [0,960) ok=1 ; dead words (reserve of Thm CV-rank)=5697 ; pos=0 bool1=0 bool0=0
+EXACT seed=9800 N=2^17 data=114581 n=1954 k*=138 | rank_pads(V)=1713 rank_pads(nc)=1706 | rank_M(V)=1816 rank_M(nc)=1803 | deficit vs n-k*=103 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=103 (nc rows alone: 97) | LEAK dim (Lambda mod q)=103 | (O') rank_pads(V)=rank_M(nc)+13: NO | CV(q=0): FAILS
+SUMMARY N=2^17 data=114581 pos=0 count=1 seed0=9800 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=1 ; (O') failures=1 ; 165.3s
+### seed=9801 capblocks=896 capn=128 capset=1000 ns=1024
+  forced: capture: 896 block(s) from 128, 128 lanes each, pads forced into [0,1000) ok=1 ; dead words (reserve of Thm CV-rank)=4033 ; pos=0 bool1=0 bool0=0
+EXACT seed=9801 N=2^17 data=114581 n=1954 k*=138 | rank_pads(V)=1751 rank_pads(nc)=1744 | rank_M(V)=1816 rank_M(nc)=1803 | deficit vs n-k*=65 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=65 (nc rows alone: 59) | LEAK dim (Lambda mod q)=65 | (O') rank_pads(V)=rank_M(nc)+13: NO | CV(q=0): FAILS
+SUMMARY N=2^17 data=114581 pos=0 count=1 seed0=9801 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=1 ; (O') failures=1 ; 160.2s
+### seed=9802 capblocks=896 capn=128 capset=1040 ns=1024
+  forced: capture: 896 block(s) from 128, 128 lanes each, pads forced into [0,1040) ok=1 ; dead words (reserve of Thm CV-rank)=2485 ; pos=0 bool1=0 bool0=0
+EXACT seed=9802 N=2^17 data=114581 n=1954 k*=138 | rank_pads(V)=1788 rank_pads(nc)=1781 | rank_M(V)=1816 rank_M(nc)=1803 | deficit vs n-k*=28 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=28 (nc rows alone: 22) | LEAK dim (Lambda mod q)=28 | (O') rank_pads(V)=rank_M(nc)+13: NO | CV(q=0): FAILS
+SUMMARY N=2^17 data=114581 pos=0 count=1 seed0=9802 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=1 ; (O') failures=1 ; 172.5s
+### seed=9803 capblocks=896 capn=128 capset=1100 ns=1024
+  forced: capture: 896 block(s) from 128, 128 lanes each, pads forced into [0,1100) ok=1 ; dead words (reserve of Thm CV-rank)=1009 ; pos=0 bool1=0 bool0=0
+EXACT seed=9803 N=2^17 data=114581 n=1954 k*=138 | rank_pads(V)=1816 rank_pads(nc)=1803 | rank_M(V)=1816 rank_M(nc)=1803 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^17 data=114581 pos=0 count=1 seed0=9803 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 213.5s
+DONE

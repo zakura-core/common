@@ -1,0 +1,3 @@
+FULL geom=sap fam=0 seed=2000 it=0 n=1438 d1=0 dx=0 pred_dx=0 formula=1309 generic=1309 rankU_nc=1309 rank_ncG=1309 rank_V0G=1322  K=OK  O=OK  t=8.6s
+FULL geom=sap fam=0 seed=2000 it=1 n=1438 d1=0 dx=0 pred_dx=0 formula=1309 generic=1309 rankU_nc=1309 rank_ncG=1309 rank_V0G=1322  K=OK  O=OK  t=8.3s
+FULL geom=sap fam=0 seed=2000 it=2 n=1438 d1=0 dx=0 pred_dx=0 formula=1309 generic=1309 rankU_nc=1309 rank_ncG=1309 rank_V0G=1322  K=OK  O=OK  t=7.9s

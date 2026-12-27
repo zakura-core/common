@@ -1,0 +1,2 @@
+FULL geom=ksv fam=0 seed=2000 it=0 n=1954 d1=0 dx=0 pred_dx=0 formula=1803 generic=1803 rankU_nc=1803 rank_ncG=1803 rank_V0G=1816  K=OK  O=OK  t=15.5s
+FULL geom=ksv fam=0 seed=2000 it=1 n=1954 d1=0 dx=0 pred_dx=0 formula=1803 generic=1803 rankU_nc=1803 rank_ncG=1803 rank_V0G=1816  K=OK  O=OK  t=14.8s

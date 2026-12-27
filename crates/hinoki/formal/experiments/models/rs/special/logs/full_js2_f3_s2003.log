@@ -1,0 +1,8 @@
+FULL geom=js2 fam=3 seed=2003 it=0 n=1438 d1=0 dx=2 pred_dx=2 formula=1143 generic=1145 rankU_nc=1143 rank_ncG=1143 rank_V0G=1156  K=OK  O=OK  t=6.7s
+   L0 low: 3 6 | L1 low: 0
+FULL geom=js2 fam=3 seed=2003 it=1 n=1438 d1=0 dx=4 pred_dx=4 formula=1141 generic=1145 rankU_nc=1141 rank_ncG=1141 rank_V0G=1154  K=OK  O=OK  t=6.8s
+   L0 low: 4 5 6 15 | L1 low: 0 1
+FULL geom=js2 fam=3 seed=2003 it=2 n=1438 d1=0 dx=3 pred_dx=3 formula=1142 generic=1145 rankU_nc=1142 rank_ncG=1142 rank_V0G=1155  K=OK  O=OK  t=6.8s
+   L0 low: 2 4 6 | L1 low: 0 1
+FULL geom=js2 fam=3 seed=2003 it=3 n=1438 d1=0 dx=1 pred_dx=1 formula=1144 generic=1145 rankU_nc=1144 rank_ncG=1144 rank_V0G=1157  K=OK  O=OK  t=7.0s
+   L0 low: 1 8 13 | L1 low: 0

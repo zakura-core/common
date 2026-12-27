@@ -62,6 +62,7 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
 | `HinokiZK/Hybrid.lean` | leaf oracle of the hybrid: unsalted level-0 leaves, salted level-1 leaves | `notes/target100.md` section 10 item 1(e) |
 | `HinokiZK/HybridNumbers.lean` | arithmetic of the hybrid and of Theorem L0+ (c) | `notes/target100.md` sections 3, 4 |
 | `HinokiZK/HybridReal.lean` | leaf hop of the hybrid with one coefficient for both leaf families; arithmetic of the pinned geometries at 3,072 pads | `notes/real3072.md` section 4, `notes/r3k-tier2.md` section 9 |
+| `HinokiZK/ClearView.lean` | linear core of the clear-view reduction (A4 of the salted protocol): the condition (CV) is equivalent to equal pad-fibre counts for data vectors with the same claim value (`CV.card_fibre_eq`, `cv_of_card_fibre_eq`, `cv_iff_card_fibre_eq`), and implies the row form (`CV.row_form`). Abstract; it does not prove (CV) or any rank statement for Hinoki's matrices | `notes/cv-reduce.md` section 5; `notes/clearview.md` section 3; status of (CV) itself: `notes/rankstmt.md` |
 | `experiments/rank/` | Rust rank harness (not Lean; see its own README) | C1 (computed evidence) |
 | `notes/` | the written analysis: synthesis, attempts, reviews, round-2 notes | |
 

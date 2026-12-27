@@ -1,0 +1,42 @@
+selftest ok (3000 products vs bit-serial, inverse)
+it=0 fam=0 t=6 lanes=3 xf=1(65/65) rank_all=500 rank_live=500 loss=0
+it=1 fam=0 t=6 lanes=5 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=2 fam=0 t=6 lanes=5 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=3 fam=0 t=6 lanes=4 xf=1(65/65) rank_all=500 rank_live=500 loss=0
+it=4 fam=0 t=6 lanes=4 xf=1(65/65) rank_all=500 rank_live=500 loss=0
+it=5 fam=0 t=6 lanes=4 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=6 fam=0 t=6 lanes=4 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=7 fam=0 t=6 lanes=4 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=8 fam=0 t=6 lanes=6 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=9 fam=0 t=6 lanes=4 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=10 fam=0 t=6 lanes=4 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=11 fam=0 t=6 lanes=3 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+SUMMARY mode=dead n=12 fam=0 t=6 lanemode=0 KB=270 xf_fail=0 loss_cases=0
+selftest ok (3000 products vs bit-serial, inverse)
+it=0 fam=0 t=6 lanes=6 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=1 fam=0 t=6 lanes=6 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=2 fam=0 t=6 lanes=6 xf=1(65/65) rank_all=500 rank_live=500 loss=0
+it=3 fam=0 t=6 lanes=6 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=4 fam=0 t=6 lanes=6 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=5 fam=0 t=6 lanes=6 xf=1(65/65) rank_all=500 rank_live=500 loss=0
+it=6 fam=0 t=6 lanes=6 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=7 fam=0 t=6 lanes=6 xf=1(65/65) rank_all=500 rank_live=500 loss=0
+it=8 fam=0 t=6 lanes=6 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=9 fam=0 t=6 lanes=6 xf=1(65/65) rank_all=500 rank_live=500 loss=0
+it=10 fam=0 t=6 lanes=6 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=11 fam=0 t=6 lanes=6 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+SUMMARY mode=dead n=12 fam=0 t=6 lanemode=1 KB=270 xf_fail=0 loss_cases=0
+selftest ok (3000 products vs bit-serial, inverse)
+it=0 fam=0 t=6 lanes=1 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=1 fam=0 t=6 lanes=1 xf=1(65/65) rank_all=500 rank_live=500 loss=0
+it=2 fam=0 t=6 lanes=1 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=3 fam=0 t=6 lanes=1 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=4 fam=0 t=6 lanes=1 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=5 fam=0 t=6 lanes=1 xf=1(65/65) rank_all=500 rank_live=500 loss=0
+it=6 fam=0 t=6 lanes=1 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=7 fam=0 t=6 lanes=1 xf=1(65/65) rank_all=500 rank_live=500 loss=0
+it=8 fam=0 t=6 lanes=1 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=9 fam=0 t=6 lanes=1 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=10 fam=0 t=6 lanes=1 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+it=11 fam=0 t=6 lanes=1 xf=1(66/66) rank_all=500 rank_live=500 loss=0
+SUMMARY mode=dead n=12 fam=0 t=6 lanemode=2 KB=270 xf_fail=0 loss_cases=0

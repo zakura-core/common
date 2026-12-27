@@ -1,0 +1,3 @@
+FULL geom=js2 fam=9 seed=2009 it=0 n=1438 d1=0 dx=0 pred_dx=0 formula=1145 generic=1145 rankU_nc=1145 rank_ncG=1145 rank_V0G=1158  K=OK  O=OK  t=8.4s
+FULL geom=js2 fam=9 seed=2009 it=1 n=1438 d1=0 dx=0 pred_dx=0 formula=1145 generic=1145 rankU_nc=1145 rank_ncG=1145 rank_V0G=1158  K=OK  O=OK  t=8.3s
+FULL geom=js2 fam=9 seed=2009 it=2 n=1438 d1=0 dx=0 pred_dx=0 formula=1145 generic=1145 rankU_nc=1145 rank_ncG=1145 rank_V0G=1158  K=OK  O=OK  t=7.1s

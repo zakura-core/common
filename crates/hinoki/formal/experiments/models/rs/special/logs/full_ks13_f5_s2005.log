@@ -1,0 +1,8 @@
+FULL geom=ks13 fam=5 seed=2005 it=0 n=1344 d1=0 dx=3 pred_dx=3 formula=1278 generic=1281 rankU_nc=1278 rank_ncG=1278 rank_V0G=1291  K=OK  O=OK  t=9.2s
+   L0 low: 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 33 34 35 36 37 38 39 40 41 43 44 45 46 47 49 50 51 53 54 55 56 57 58 59 60 61 62 | L1 low: 13 18 49 50
+FULL geom=ks13 fam=5 seed=2005 it=1 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=9.0s
+FULL geom=ks13 fam=5 seed=2005 it=2 n=1344 d1=0 dx=3 pred_dx=3 formula=1278 generic=1281 rankU_nc=1278 rank_ncG=1278 rank_V0G=1291  K=OK  O=OK  t=8.2s
+   L0 low: 0 1 7 11 14 15 18 19 20 21 22 23 25 27 29 32 33 36 38 42 43 45 47 48 49 50 51 56 63 64 65 67 69 70 72 73 75 78 81 83 91 92 96 97 100 101 103 104 108 109 113 114 115 117 118 121 123 125 | L1 low: 1 6 9 10 15 18 21 22 23 24 27 37 44 45 49 52 56 60 62 63
+FULL geom=ks13 fam=5 seed=2005 it=3 n=1344 d1=0 dx=16 pred_dx=4 formula=1265 generic=1281 rankU_nc=1265 rank_ncG=1265 rank_V0G=1278  K=OK  O=OK  t=9.1s
+   L0 low: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 23 24 25 27 28 29 31 33 34 35 36 38 39 40 41 42 43 44 45 46 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 | L1 low: 3 4 14 15 21 24 27 29 31 35 41 42 54 55 56 57
+FULL geom=ks13 fam=5 seed=2005 it=4 n=1344 d1=0 dx=0 pred_dx=0 formula=1281 generic=1281 rankU_nc=1281 rank_ncG=1281 rank_V0G=1294  K=OK  O=OK  t=8.8s

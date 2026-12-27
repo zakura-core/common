@@ -1,0 +1,103 @@
+circuit | N | A | start | first_block | kb | Z | B | NB | n rows | k* | n-k* | nu | nu7 | reserve | nsl | kappa
+key-switch authorization | 2^13 | 3692 | 4500 | 4480 | 35 | 11 | 29 | 64 | 1344 | 50 | 1294 | 80 | 75 | 1245 | 130 | 29
+   deg(A)=3318 deg(A7)=2738; c_T=132780 (rows 100259 + O_s 32521); PropC conditions 44; R+ 1343; PropC 13; no block-level stage (|K_U|=53 < nsl=130)
+   mixer bias 1+2^-40.57; p_def[d] d=1..8: -12.813, -26.849, -41.450, -56.462, -71.797, -87.398, -103.226, -119.252; p_rule -320.8
+     d=1: constant 140249 (2^-110.902): eps <= 2^-12.813
+     d=2: constant 273029 (2^-109.941): eps <= 2^-26.849
+     d=3: constant 273029 (2^-109.941): eps <= 2^-41.450
+     d=4: constant 273029 (2^-109.941): eps <= 2^-56.462
+     d=5: constant 273029 (2^-109.941): eps <= 2^-71.797
+     d=6: constant 273029 (2^-109.941): eps <= 2^-87.398
+     d=7: constant 273029 (2^-109.941): eps <= 2^-103.212
+     d=8: constant 273029 (2^-109.941): eps <= 2^-109.939
+     mixer rule: constant 140249: eps <= 2^-110.902
+IronwoodJoinSplit<2> | 2^16 | 30916 | 34620 | 34560 | 270 | 246 | 242 | 512 | 1438 | 280 | 1158 | 63 | 58 | 973 | 108 | 84
+   deg(A)=3038 deg(B7)=21180 c_E=24305 deg(A7)=2508 sum c_i=443 R+ 1437 PropC 13; unconditional constant 28263: log2 -113.213; mixer bias 1+2^-37.51
+   EVERY position set (fixed K_mix): eps <= 2^-17.121   [p_fix1 2^-17.1211]
+     d_pos >= 1: constant 184642 (2^-110.506), p_nul 2^-15.5742: eps <= 2^-15.574
+     d_pos >= 2: constant 185085 (2^-110.502), p_nul 2^-32.1904: eps <= 2^-32.190
+     d_pos >= 3: constant 185528 (2^-110.499), p_nul 2^-49.3873: eps <= 2^-49.387
+     d_pos >= 4: constant 185971 (2^-110.495), p_nul 2^-66.9980: eps <= 2^-66.998
+     d_pos >= 5: constant 186414 (2^-110.492), p_nul 2^-84.9303: eps <= 2^-84.930
+     d_pos >= 6: constant 186857 (2^-110.488), p_nul 2^-103.1259: eps <= 2^-103.117
+     d_pos >= 7: constant 187300 (2^-110.485), p_nul 2^-121.5442: eps <= 2^-110.484
+     d_pos >= 8: constant 187743 (2^-110.482), p_nul 2^-140.1557: eps <= 2^-110.482
+   mixer rule (reserve never selected), EVERY position set: eps <= 2^-113.213  [p_rule 2^-323.9]
+OrchardRecovery | 2^16 | 34525 | 31011 | 30976 | 242 | 218 | 270 | 512 | 1438 | 252 | 1186 | 63 | 58 | 973 | 108 | 84
+   deg(A)=3038 deg(B7)=19500 c_E=22625 deg(A7)=2508 sum c_i=443 R+ 1437 PropC 13; unconditional constant 26583: log2 -113.302; mixer bias 1+2^-37.35
+   EVERY position set (fixed K_mix): eps <= 2^-17.121   [p_fix1 2^-17.1211]
+     d_pos >= 1: constant 170558 (2^-110.620), p_nul 2^-15.4126: eps <= 2^-15.413
+     d_pos >= 2: constant 171001 (2^-110.616), p_nul 2^-31.8719: eps <= 2^-31.872
+     d_pos >= 3: constant 171444 (2^-110.613), p_nul 2^-48.9113: eps <= 2^-48.911
+     d_pos >= 4: constant 171887 (2^-110.609), p_nul 2^-66.3642: eps <= 2^-66.364
+     d_pos >= 5: constant 172330 (2^-110.605), p_nul 2^-84.1385: eps <= 2^-84.138
+     d_pos >= 6: constant 172773 (2^-110.601), p_nul 2^-102.1759: eps <= 2^-102.172
+     d_pos >= 7: constant 173216 (2^-110.598), p_nul 2^-120.4359: eps <= 2^-110.596
+     d_pos >= 8: constant 173659 (2^-110.594), p_nul 2^-138.8890: eps <= 2^-110.594
+   mixer rule (reserve never selected), EVERY position set: eps <= 2^-113.302  [p_rule 2^-323.9]
+SaplingRecovery | 2^16 | 51931 | 13605 | 13568 | 106 | 82 | 406 | 512 | 1438 | 116 | 1322 | 63 | 58 | 973 | 108 | 84
+   deg(A)=3038 deg(B7)=11340 c_E=14465 deg(A7)=2508 sum c_i=443 R+ 1437 PropC 13; unconditional constant 18423: log2 -113.831; mixer bias 1+2^-36.76
+   EVERY position set (fixed K_mix): eps <= 2^-17.121   [p_fix1 2^-17.1211]
+     d_pos >= 1: constant 102150 (2^-111.360), p_nul 2^-14.8066: eps <= 2^-14.807
+     d_pos >= 2: constant 102593 (2^-111.353), p_nul 2^-30.6828: eps <= 2^-30.683
+     d_pos >= 3: constant 103036 (2^-111.347), p_nul 2^-47.1360: eps <= 2^-47.136
+     d_pos >= 4: constant 103479 (2^-111.341), p_nul 2^-64.0013: eps <= 2^-64.001
+     d_pos >= 5: constant 103922 (2^-111.335), p_nul 2^-81.1874: eps <= 2^-81.187
+     d_pos >= 6: constant 104365 (2^-111.329), p_nul 2^-98.6359: eps <= 2^-98.636
+     d_pos >= 7: constant 104808 (2^-111.323), p_nul 2^-116.3067: eps <= 2^-111.278
+     d_pos >= 8: constant 105251 (2^-111.317), p_nul 2^-134.1701: eps <= 2^-111.317
+   mixer rule (reserve never selected), EVERY position set: eps <= 2^-113.831  [p_rule 2^-323.9]
+payment, first key | 2^16 | 62280 | 3256 | 3200 | 25 | 1 | 487 | 512 | 1438 | 35 | 1403 | 63 | 58 | 973 | 108 | 84
+   deg(A)=3038 deg(B7)=6480 c_E=9605 deg(A7)=2508 sum c_i=443 R+ 1437 PropC 13; unconditional constant 13563: log2 -114.273; mixer bias 1+2^-36.50
+   EVERY position set (fixed K_mix): eps <= 2^-17.121   [p_fix1 2^-17.1211]
+     d_pos >= 1: constant 61407 (2^-112.094), p_nul 2^-14.5338: eps <= 2^-14.534
+     d_pos >= 2: constant 61850 (2^-112.084), p_nul 2^-30.1507: eps <= 2^-30.151
+     d_pos >= 3: constant 62293 (2^-112.073), p_nul 2^-46.3430: eps <= 2^-46.343
+     d_pos >= 4: constant 62736 (2^-112.063), p_nul 2^-62.9467: eps <= 2^-62.947
+     d_pos >= 5: constant 63179 (2^-112.053), p_nul 2^-79.8707: eps <= 2^-79.871
+     d_pos >= 6: constant 63622 (2^-112.043), p_nul 2^-97.0569: eps <= 2^-97.057
+     d_pos >= 7: constant 64065 (2^-112.033), p_nul 2^-114.4651: eps <= 2^-111.788
+     d_pos >= 8: constant 64508 (2^-112.023), p_nul 2^-132.0659: eps <= 2^-112.023
+   mixer rule (reserve never selected), EVERY position set: eps <= 2^-114.273  [p_rule 2^-323.9]
+IronwoodJoinSplit<5> | 2^17 | 69332 | 61740 | 61696 | 482 | 458 | 542 | 1024 | 1954 | 492 | 1462 | 64 | 58 | 982 | 110 | 86
+   deg(A)=3150 deg(B7)=34020 c_E=37257 deg(A7)=2508 sum c_i=455 R+ 1953 PropC 13; unconditional constant 41731: log2 -112.651; mixer bias 1+2^-36.34
+   EVERY position set (fixed K_mix): eps <= 2^-16.871   [p_fix1 2^-16.8711]
+     d_pos >= 1: constant 299716 (2^-109.807), p_nul 2^-14.1476: eps <= 2^-14.148
+     d_pos >= 2: constant 300171 (2^-109.805), p_nul 2^-29.4017: eps <= 2^-29.402
+     d_pos >= 3: constant 300626 (2^-109.802), p_nul 2^-45.2284: eps <= 2^-45.228
+     d_pos >= 4: constant 301081 (2^-109.800), p_nul 2^-61.4652: eps <= 2^-61.465
+     d_pos >= 5: constant 301536 (2^-109.798), p_nul 2^-78.0217: eps <= 2^-78.022
+     d_pos >= 6: constant 301991 (2^-109.796), p_nul 2^-94.8402: eps <= 2^-94.840
+     d_pos >= 7: constant 302446 (2^-109.794), p_nul 2^-111.8804: eps <= 2^-109.489
+     d_pos >= 8: constant 302901 (2^-109.792), p_nul 2^-129.1129: eps <= 2^-109.792
+   mixer rule (reserve never selected), EVERY position set: eps <= 2^-112.651  [p_rule 2^-323.7]
+payment, second key | 2^17 | 100656 | 30416 | 30336 | 237 | 213 | 787 | 1024 | 1954 | 247 | 1707 | 64 | 58 | 982 | 110 | 86
+   deg(A)=3150 deg(B7)=19320 c_E=22557 deg(A7)=2508 sum c_i=455 R+ 1953 PropC 13; unconditional constant 27031: log2 -113.278; mixer bias 1+2^-35.81
+   EVERY position set (fixed K_mix): eps <= 2^-16.871   [p_fix1 2^-16.8711]
+     d_pos >= 1: constant 173541 (2^-110.595), p_nul 2^-13.5736: eps <= 2^-13.574
+     d_pos >= 2: constant 173996 (2^-110.591), p_nul 2^-28.3009: eps <= 2^-28.301
+     d_pos >= 3: constant 174451 (2^-110.588), p_nul 2^-43.5950: eps <= 2^-43.595
+     d_pos >= 4: constant 174906 (2^-110.584), p_nul 2^-59.2970: eps <= 2^-59.297
+     d_pos >= 5: constant 175361 (2^-110.580), p_nul 2^-75.3173: eps <= 2^-75.317
+     d_pos >= 6: constant 175816 (2^-110.576), p_nul 2^-91.5988: eps <= 2^-91.599
+     d_pos >= 7: constant 176271 (2^-110.573), p_nul 2^-108.1016: eps <= 2^-107.862
+     d_pos >= 8: constant 176726 (2^-110.569), p_nul 2^-124.7963: eps <= 2^-110.569
+   mixer rule (reserve never selected), EVERY position set: eps <= 2^-113.278  [p_rule 2^-323.7]
+key-switch validity | 2^17 | 114581 | 16491 | 16384 | 128 | 104 | 896 | 1024 | 1954 | 138 | 1816 | 64 | 58 | 982 | 110 | 86
+   deg(A)=3150 deg(B7)=12780 c_E=16017 deg(A7)=2508 sum c_i=455 R+ 1953 PropC 13; unconditional constant 20491: log2 -113.677; mixer bias 1+2^-35.62
+   EVERY position set (fixed K_mix): eps <= 2^-16.871   [p_fix1 2^-16.8711]
+     d_pos >= 1: constant 117406 (2^-111.159), p_nul 2^-13.3706: eps <= 2^-13.371
+     d_pos >= 2: constant 117861 (2^-111.153), p_nul 2^-27.9156: eps <= 2^-27.916
+     d_pos >= 3: constant 118316 (2^-111.148), p_nul 2^-43.0251: eps <= 2^-43.025
+     d_pos >= 4: constant 118771 (2^-111.142), p_nul 2^-58.5414: eps <= 2^-58.541
+     d_pos >= 5: constant 119226 (2^-111.137), p_nul 2^-74.3756: eps <= 2^-74.376
+     d_pos >= 6: constant 119681 (2^-111.131), p_nul 2^-90.4705: eps <= 2^-90.470
+     d_pos >= 7: constant 120136 (2^-111.126), p_nul 2^-106.7865: eps <= 2^-106.717
+     d_pos >= 8: constant 120591 (2^-111.120), p_nul 2^-123.2944: eps <= 2^-111.120
+   mixer rule (reserve never selected), EVERY position set: eps <= 2^-113.677  [p_rule 2^-323.7]
+exact dominant term js2 d=1: log2 C(1936,1)(966/3048)^(16*1) = -15.6054
+exact dominant term js2 d=7: log2 C(1936,7)(966/3048)^(16*7) = -121.5528
+exact dominant term ksv d=1: log2 C(7168,1)(975/3048)^(16*1) = -13.5029
+exact dominant term ksv d=7: log2 C(7168,7)(975/3048)^(16*7) = -106.8235
+exact dominant term ks13 d=1: log2 C(232,1)(1236/3048)^(16*1) = -12.9770
+exact dominant term ks13 d=7: log2 C(232,7)(1236/3048)^(16*7) = -103.2698

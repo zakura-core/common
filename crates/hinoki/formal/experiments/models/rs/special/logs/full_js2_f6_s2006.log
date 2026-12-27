@@ -1,0 +1,4 @@
+FULL geom=js2 fam=6 seed=2006 it=0 n=1438 d1=0 dx=1 pred_dx=1 formula=1144 generic=1145 rankU_nc=1144 rank_ncG=1144 rank_V0G=1157  K=OK  O=OK  t=7.0s
+   L0 low: 1324 2708 | L1 low:
+FULL geom=js2 fam=6 seed=2006 it=1 n=1438 d1=0 dx=4 pred_dx=4 formula=1141 generic=1145 rankU_nc=1141 rank_ncG=1141 rank_V0G=1154  K=OK  O=OK  t=6.8s
+   L0 low: | L1 low:

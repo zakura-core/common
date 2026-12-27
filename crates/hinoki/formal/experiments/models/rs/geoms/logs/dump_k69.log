@@ -1,0 +1,10 @@
+policy: mode=x4-dump packed_log=17 words=131072 data_words=69332 pads=3072 final_lanes=128 final_words=1024 start=61740 first_block=61696 zero_words=58624 mixed_blocks=542 frame=[d1, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=524288 queries=38 list=6373 | level1: lanes=8 rows=262144 queries=28 list=469 | header_pins=2 fold_samples=[6, 6, 6, 6, 6, 5, 5] level1_pins=2 | view_count=1926 (pad budget 3072)
+trial 0 seed 8802: proof=59696B siblings=[497, 335] functionals=1954 pad-rank=1462 kernel-dim=1610 leak-dim=0 | challenges=142 sampled strings=2+208 | t=107.7s
+   L0: unopened=524250 rank-hist=[(16, 524250)] S=0 B=0 undet=0 | nodes=497 (leaf-level 38) hid=497 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [5909, 9550, 11307, 17605, 36043, 41831, 56912, 74121, 84277, 100588, 121206, 121746, 123515, 134671, 144864, 147206, 158188, 168936, 172068, 197051, 207679, 261390, 279108, 284437, 285614, 287487, 302821, 316489, 354466, 363449, 403299, 416163, 447422, 452852, 487197, 489465, 495674, 499286]
+   L1: unopened=262116 rank-hist=[(7, 262116)] S=0 B=0 undet=0 | nodes=335 (leaf-level 28) hid=335 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [29671, 38061, 61391, 68272, 68334, 75176, 76844, 110041, 110378, 130699, 149083, 150593, 164542, 166445, 174837, 185788, 195064, 211241, 213211, 218368, 219666, 219736, 222661, 232695, 238531, 239984, 242178, 260237]
+   wrote dump/x4_p17_d69332_pads3072_s8802_t0.bin (193751064 bytes; probes L0=80 L1=80) t=110.6s

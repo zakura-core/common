@@ -1,0 +1,4 @@
+FULL geom=full13 fam=0 seed=2000 it=0 n=1344 d1=0 dx=0 pred_dx=0 formula=1292 generic=1292 rankU_nc=1292 rank_ncG=1292 rank_V0G=1305  K=OK  O=OK  t=8.7s
+FULL geom=full13 fam=0 seed=2000 it=1 n=1344 d1=0 dx=0 pred_dx=0 formula=1292 generic=1292 rankU_nc=1292 rank_ncG=1292 rank_V0G=1305  K=OK  O=OK  t=8.7s
+FULL geom=full13 fam=0 seed=2000 it=2 n=1344 d1=0 dx=0 pred_dx=0 formula=1292 generic=1292 rankU_nc=1292 rank_ncG=1292 rank_V0G=1305  K=OK  O=OK  t=9.4s
+FULL geom=full13 fam=0 seed=2000 it=3 n=1344 d1=0 dx=0 pred_dx=0 formula=1292 generic=1292 rankU_nc=1292 rank_ncG=1292 rank_V0G=1305  K=OK  O=OK  t=9.8s

@@ -1,0 +1,2 @@
+selftest ok (3000 products vs bit-serial, inverse)
+SUMMARY mode=xf n=2000 fam=3 t=6 lanemode=0 KB=270 xf_fail=0 loss_cases=0

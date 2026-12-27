@@ -1,0 +1,82 @@
+== layouts, constants, Theorem U ==
+ks-auth 3692 {'kb': 35, 'Z': 11, 'B': 29, 'NB': 64, 'n': 1344, 'kst': 50, 'nu': 80, 'nu7': 75, 'R0': 1245, 's': 1236, 'rho': 1827, 'nsl': 130, 'kappa': 106, 'sumc': 387, 'dA': 3318, 'dA7': 2738} n-k* 1294
+JS2 30916 {'kb': 270, 'Z': 246, 'B': 242, 'NB': 512, 'n': 1438, 'kst': 280, 'nu': 63, 'nu7': 58, 'R0': 973, 's': 966, 'rho': 2099, 'nsl': 108, 'kappa': 84, 'sumc': 443, 'dA': 3038, 'dA7': 2508} n-k* 1158
+Orchard 34525 {'kb': 242, 'Z': 218, 'B': 270, 'NB': 512, 'n': 1438, 'kst': 252, 'nu': 63, 'nu7': 58, 'R0': 973, 's': 966, 'rho': 2099, 'nsl': 108, 'kappa': 84, 'sumc': 443, 'dA': 3038, 'dA7': 2508} n-k* 1186
+Sapling 51931 {'kb': 106, 'Z': 82, 'B': 406, 'NB': 512, 'n': 1438, 'kst': 116, 'nu': 63, 'nu7': 58, 'R0': 973, 's': 966, 'rho': 2099, 'nsl': 108, 'kappa': 84, 'sumc': 443, 'dA': 3038, 'dA7': 2508} n-k* 1322
+pay1 62280 {'kb': 25, 'Z': 1, 'B': 487, 'NB': 512, 'n': 1438, 'kst': 35, 'nu': 63, 'nu7': 58, 'R0': 973, 's': 966, 'rho': 2099, 'nsl': 108, 'kappa': 84, 'sumc': 443, 'dA': 3038, 'dA7': 2508} n-k* 1403
+JS5 69332 {'kb': 482, 'Z': 458, 'B': 542, 'NB': 1024, 'n': 1954, 'kst': 492, 'nu': 64, 'nu7': 58, 'R0': 982, 's': 975, 'rho': 2090, 'nsl': 110, 'kappa': 86, 'sumc': 455, 'dA': 3150, 'dA7': 2508} n-k* 1462
+pay2 100656 {'kb': 237, 'Z': 213, 'B': 787, 'NB': 1024, 'n': 1954, 'kst': 247, 'nu': 64, 'nu7': 58, 'R0': 982, 's': 975, 'rho': 2090, 'nsl': 110, 'kappa': 86, 'sumc': 455, 'dA': 3150, 'dA7': 2508} n-k* 1707
+ksv 114581 {'kb': 128, 'Z': 104, 'B': 896, 'NB': 1024, 'n': 1954, 'kst': 138, 'nu': 64, 'nu7': 58, 'R0': 982, 's': 975, 'rho': 2090, 'nsl': 110, 'kappa': 86, 'sumc': 455, 'dA': 3150, 'dA7': 2508} n-k* 1816
+JS2 30916: c_E=24305 c_U=28263 log2(c_U rho)=-113.213  log2 p_fix=-17.1211 argmax=(0, 1, 0) lead(exact)=-17.1320  Theorem U bound log2=-17.1211
+     d=7: const=187300 log2=-110.485 p_nul=-121.544 lead=-121.5528 bound(without p_big,p_IH)=-110.484
+     d=8: const=187743 log2=-110.482 p_nul=-140.156 lead=-140.1635 bound(without p_big,p_IH)=-110.482
+     ruleP80(approx with C(8kmax,j)): -315.667 argmax=(0, 2, 0)
+     ruleP80 lead (0,2,0) exact=-313.8289  c_P=28769  P bound log2=-113.117 (with 2^-310 for the mixer)
+Orchard 34525: c_E=22625 c_U=26583 log2(c_U rho)=-113.302  log2 p_fix=-17.1211 argmax=(0, 1, 0) lead(exact)=-17.1320  Theorem U bound log2=-17.1211
+     d=7: const=173216 log2=-110.598 p_nul=-120.436 lead=-120.4455 bound(without p_big,p_IH)=-110.596
+     d=8: const=173659 log2=-110.594 p_nul=-138.889 lead=-138.8977 bound(without p_big,p_IH)=-110.594
+     ruleP80(approx with C(8kmax,j)): -315.667 argmax=(0, 2, 0)
+     ruleP80 lead (0,2,0) exact=-313.5129  c_P=27089  P bound log2=-113.199 (with 2^-310 for the mixer)
+Sapling 51931: c_E=14465 c_U=18423 log2(c_U rho)=-113.831  log2 p_fix=-17.1211 argmax=(0, 1, 0) lead(exact)=-17.1320  Theorem U bound log2=-17.1211
+     d=7: const=104808 log2=-111.323 p_nul=-116.307 lead=-116.3212 bound(without p_big,p_IH)=-111.278
+     d=8: const=105251 log2=-111.317 p_nul=-134.170 lead=-134.1832 bound(without p_big,p_IH)=-111.317
+     ruleP80(approx with C(8kmax,j)): -315.667 argmax=(0, 2, 0)
+     ruleP80 lead (0,2,0) exact=-312.3357  c_P=18929  P bound log2=-113.685 (with 2^-310 for the mixer)
+pay1 62280: c_E=9605 c_U=13563 log2(c_U rho)=-114.273  log2 p_fix=-17.1211 argmax=(0, 1, 0) lead(exact)=-17.1320  Theorem U bound log2=-17.1211
+     d=7: const=64065 log2=-112.033 p_nul=-114.465 lead=-114.4825 bound(without p_big,p_IH)=-111.788
+     d=8: const=64508 log2=-112.023 p_nul=-132.066 lead=-132.0816 bound(without p_big,p_IH)=-112.023
+     ruleP80(approx with C(8kmax,j)): -315.667 argmax=(0, 2, 0)
+     ruleP80 lead (0,2,0) exact=-311.8107  c_P=14069  P bound log2=-114.078 (with 2^-310 for the mixer)
+JS5 69332: c_E=37257 c_U=41731 log2(c_U rho)=-112.651  log2 p_fix=-16.8711 argmax=(0, 1, 0) lead(exact)=-16.8840  Theorem U bound log2=-16.8711
+     d=7: const=302446 log2=-109.794 p_nul=-111.880 lead=-111.9027 bound(without p_big,p_IH)=-109.489
+     d=8: const=302901 log2=-109.792 p_nul=-129.113 lead=-129.1331 bound(without p_big,p_IH)=-109.792
+     ruleP80(approx with C(8kmax,j)): -316.498 argmax=(0, 2, 0)
+     ruleP80 lead (0,2,0) exact=-311.5019  c_P=41793  P bound log2=-112.583 (with 2^-310 for the mixer)
+pay2 100656: c_E=22557 c_U=27031 log2(c_U rho)=-113.278  log2 p_fix=-16.8711 argmax=(0, 1, 0) lead(exact)=-16.8840  Theorem U bound log2=-16.8711
+     d=7: const=176271 log2=-110.573 p_nul=-108.102 lead=-108.1340 bound(without p_big,p_IH)=-107.862
+     d=8: const=176726 log2=-110.569 p_nul=-124.796 lead=-124.8256 bound(without p_big,p_IH)=-110.569
+     ruleP80(approx with C(8kmax,j)): -316.498 argmax=(0, 2, 0)
+     ruleP80 lead (0,2,0) exact=-310.4257  c_P=27093  P bound log2=-113.173 (with 2^-310 for the mixer)
+ksv 114581: c_E=16017 c_U=20491 log2(c_U rho)=-113.677  log2 p_fix=-16.8711 argmax=(0, 1, 0) lead(exact)=-16.8840  Theorem U bound log2=-16.8711
+     d=7: const=120136 log2=-111.126 p_nul=-106.787 lead=-106.8235 bound(without p_big,p_IH)=-106.717
+     d=8: const=120591 log2=-111.120 p_nul=-123.294 lead=-123.3278 bound(without p_big,p_IH)=-111.120
+     ruleP80(approx with C(8kmax,j)): -316.498 argmax=(0, 2, 0)
+     ruleP80 lead (0,2,0) exact=-310.0514  c_P=20553  P bound log2=-113.541 (with 2^-310 for the mixer)
+== floor 1024-pad reserve, 672 words (Bonferroni) ==
+floor >= -15.96709383296281  s1= -15.96708258875974
+== N=2^13 Theorem 13 ==
+d=1 p_def=-12.813 bound=-12.813
+d=2 p_def=-26.849 bound=-26.849
+d=3 p_def=-41.450 bound=-41.450
+d=4 p_def=-56.462 bound=-56.462
+d=5 p_def=-71.797 bound=-71.797
+d=6 p_def=-87.398 bound=-87.398
+d=7 p_def=-103.226 bound=-103.212
+d=8 p_def=-119.252 bound=-109.939
+140249 rho: -110.90236904136145  dead word 2^13: -20.83494655342315 -12.976965558295575
+== SZ'' ==
+216676 -110.27482016261845
+1828066 -107.19811327266834
+3678448 -106.18933423368333
+== seed rule 184642 rho, 187300 rho == -110.50562876943913 -110.48500862598222
+== special position sets F0 u F1 ==
+13 -11.132863088114732
+16 -20.945430411312458
+17 -22.945073950238907
+== SH(b), N=2^13 ==
+shell -293.20487937557186
+0 pos -7.14 pi in [-115.30,-115.30] joint >= -415.65
+1 pos -14.31 pi in [-99.33,-99.33] joint >= -406.84
+2 pos -28.72 pi in [-83.35,-83.35] joint >= -405.27
+3 pos -57.86 pi in [-67.36,-67.36] joint >= -418.42
+4 pos -117.54 pi in [-51.36,-51.36] joint >= -462.11
+5 pos -243.95 pi in [-35.21,-35.21] joint >= -572.37
+== CAP(b)/BOOL(2,b) ==
+ks-auth 3692 generic: 2^-569.97 (b=5)  two last folds=0: 2^-455.72 (b=3)  x4 patterns: 2^-453.72
+JS2 30916 generic: 2^-660.33 (b=4)  two last folds=0: 2^-478.41 (b=2)  x4 patterns: 2^-476.41
+Orchard 34525 generic: 2^-660.18 (b=4)  two last folds=0: 2^-478.25 (b=2)  x4 patterns: 2^-476.25
+Sapling 51931 generic: 2^-659.59 (b=4)  two last folds=0: 2^-477.66 (b=2)  x4 patterns: 2^-475.66
+pay1 62280 generic: 2^-659.32 (b=4)  two last folds=0: 2^-477.40 (b=2)  x4 patterns: 2^-475.40
+JS5 69332 generic: 2^-675.17 (b=4)  two last folds=0: 2^-481.24 (b=2)  x4 patterns: 2^-479.24
+pay2 100656 generic: 2^-674.63 (b=4)  two last folds=0: 2^-480.71 (b=2)  x4 patterns: 2^-478.71
+ksv 114581 generic: 2^-674.44 (b=4)  two last folds=0: 2^-480.52 (b=2)  x4 patterns: 2^-478.52

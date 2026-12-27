@@ -1,0 +1,22 @@
+# rs-mixer: the public rule change "private reserve" (rule P), as a patch against crates/hinoki/src/pcs/beep.
+# NOT applied anywhere, NOT compiled, NOT tested: it documents the rule that Theorem P of rs-mixer.md is about.
+# RESERVE_WORDS = 1280 = 16 * 80 covers the largest number of level-0 slice vectors of the pinned profiles
+# (nu = 80 at N = 2^13; 63 / 64 at N = 2^16 / 2^17).  The mixer stream, the scales and the frame are unchanged;
+# only the candidate list of every final lane loses its pads below RESERVE_WORDS.
+--- a/crates/hinoki/src/pcs/beep/compact_mask.rs
++++ b/crates/hinoki/src/pcs/beep/compact_mask.rs
+@@ -18 +18,4 @@
+ pub(super) const PAD_WORDS: usize = 3072;
++/// Pads below this index are never selected by the mixer: each of them masks its own
++/// message word only.
++pub(super) const RESERVE_WORDS: usize = 1280;
+@@ -61 +64 @@
+-            available.extend((0..PAD_WORDS).filter(|i| i % self.final_lanes != lane));
++            available.extend((RESERVE_WORDS..PAD_WORDS).filter(|i| i % self.final_lanes != lane));
+--- a/crates/hinoki/src/pcs/beep/mod.rs
++++ b/crates/hinoki/src/pcs/beep/mod.rs
+@@ -129,2 +129,3 @@
+-        let hidden_pads_per_lane =
+-            compact_mask::PAD_WORDS - compact_mask::PAD_WORDS.div_ceil(layout.final_lanes);
++        let selectable = compact_mask::PAD_WORDS - compact_mask::RESERVE_WORDS;
++        let hidden_pads_per_lane = selectable - selectable.div_ceil(layout.final_lanes);

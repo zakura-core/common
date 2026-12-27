@@ -1,0 +1,6 @@
+WCODE n=13 data=3692 seed=611 pos=0 | words on U=424 rank eta-part=913 dim{e0(x)g in T}=430 dim W=381 codim=43 paritycheck_bad=0 | groups of 6 mixed words: 40, removing 6
+WCERT n=13 data=3692 seed=611 wmode=3 | removed groups=6 (of 6 words) leaves checked=3838380 dependent prefixes=0 => no nonzero g supported on that many groups: word distance certified
+STAT n=13 data=3692 seed=611 pos=0 rule=0 q=0 | rows=1344 kstar=50 target=1294 | rank(VG)=1294 rank(ncG)=-1 rank(T|Sigma)=1294 rank(TG)=1294 | (A)=80/80 (A7)=75/75 | reserve=1245 rankD1=53 padrank=24 Kmix=29 | left=344 deficiency=0 iters=0 excluded_blocks=0 dead_words=0 |Sigma|=1589 | OK
+WCODE n=13 data=3692 seed=612 pos=0 | words on U=424 rank eta-part=913 dim{e0(x)g in T}=430 dim W=381 codim=43 paritycheck_bad=0 | groups of 6 mixed words: 40, removing 6
+WCERT n=13 data=3692 seed=612 wmode=3 | removed groups=6 (of 6 words) leaves checked=3838380 dependent prefixes=0 => no nonzero g supported on that many groups: word distance certified
+STAT n=13 data=3692 seed=612 pos=0 rule=0 q=0 | rows=1344 kstar=50 target=1294 | rank(VG)=1294 rank(ncG)=-1 rank(T|Sigma)=1294 rank(TG)=1294 | (A)=80/80 (A7)=75/75 | reserve=1245 rankD1=53 padrank=24 Kmix=29 | left=344 deficiency=0 iters=0 excluded_blocks=0 dead_words=0 |Sigma|=1589 | OK

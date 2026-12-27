@@ -1,0 +1,94 @@
+family CAP(b): level-0 positions {0..2^b-1} all opened  AND  some mixed block has all 128 pads below 16*2^b ; generic challenges
+family BOOL(g,b): additionally the last g fold challenges in {0,1}; a sub-block of 128/2^g lanes captured
+ks13  3,692 (2^13): mixed blocks B=29
+   g=0 Boolean folds: b=0: 2^-973.2  b=1: 2^-852.3  b=2: 2^-738.7  b=3: 2^-639.9  b=4: 2^-571.6  b=5: 2^-570.0
+   g=1 Boolean folds: b=0: 2^-614.6  b=1: 2^-557.7  b=2: 2^-508.1  b=3: 2^-473.4  b=4: 2^-469.1  b=5: 2^-531.5
+   g=2 Boolean folds: b=0: 2^-498.9  b=1: 2^-474.1  b=2: 2^-456.5  b=3: 2^-453.7  b=4: 2^-481.4  b=5: 2^-575.8
+   g=3 Boolean folds: b=0: 2^-504.6  b=1: 2^-495.8  b=2: 2^-494.2  b=3: 2^-507.4  b=4: 2^-551.0  b=5: 2^-661.5
+   g=4 Boolean folds: b=0: 2^-570.9  b=1: 2^-570.1  b=2: 2^-576.5  b=3: 2^-597.7  b=4: 2^-649.4  b=5: 2^-767.8
+   g=5 Boolean folds: b=0: 2^-667.6  b=1: 2^-670.8  b=2: 2^-681.2  b=3: 2^-706.3  b=4: 2^-762.0  b=5: 2^-884.4
+   g=6 Boolean folds: b=0: 2^-779.5  b=1: 2^-784.6  b=2: 2^-797.0  b=3: 2^-824.2  b=4: 2^-882.0  b=5: 2^-1007.0
+   g=7 Boolean folds: b=0: 2^-900.0  b=1: 2^-906.3  b=2: 2^-919.9  b=3: 2^-948.8  b=4: 2^-1008.4  b=5: 2^-1134.7
+   best: b=3 g=2  log2 Pr = -453.72 ; best with generic challenges (g=0): -569.97
+js2  30,916 (2^16): mixed blocks B=242
+   g=0 Boolean folds: b=0: 2^-975.7  b=1: 2^-860.5  b=2: 2^-758.2  b=3: 2^-682.1  b=4: 2^-660.3  b=5: 2^-759.9
+   g=1 Boolean folds: b=0: 2^-617.1  b=1: 2^-565.9  b=2: 2^-527.6  b=3: 2^-515.7  b=4: 2^-557.9  b=5: 2^-721.5
+   g=2 Boolean folds: b=0: 2^-501.4  b=1: 2^-482.2  b=2: 2^-476.0  b=3: 2^-496.0  b=4: 2^-570.2  b=5: 2^-765.7
+   g=3 Boolean folds: b=0: 2^-507.1  b=1: 2^-504.0  b=2: 2^-513.7  b=3: 2^-549.6  b=4: 2^-639.8  b=5: 2^-851.4
+   g=4 Boolean folds: b=0: 2^-573.5  b=1: 2^-578.3  b=2: 2^-596.0  b=3: 2^-639.9  b=4: 2^-738.1  b=5: 2^-957.7
+   g=5 Boolean folds: b=0: 2^-670.2  b=1: 2^-679.0  b=2: 2^-700.7  b=3: 2^-748.6  b=4: 2^-850.8  b=5: 2^-1074.5
+   g=6 Boolean folds: b=0: 2^-782.0  b=1: 2^-792.8  b=2: 2^-816.6  b=3: 2^-866.7  b=4: 2^-972.4  b=5: 2^-1199.9
+   g=7 Boolean folds: b=0: 2^-903.7  b=1: 2^-916.5  b=2: 2^-942.2  b=3: 2^-994.1  b=4: 2^-1100.3  b=5: 2^-1327.7
+   best: b=2 g=2  log2 Pr = -476.00 ; best with generic challenges (g=0): -660.33
+orc  34,525 (2^16): mixed blocks B=270
+   g=0 Boolean folds: b=0: 2^-975.6  b=1: 2^-860.4  b=2: 2^-758.0  b=3: 2^-682.0  b=4: 2^-660.2  b=5: 2^-759.7
+   g=1 Boolean folds: b=0: 2^-616.9  b=1: 2^-565.7  b=2: 2^-527.4  b=3: 2^-515.5  b=4: 2^-557.7  b=5: 2^-721.3
+   g=2 Boolean folds: b=0: 2^-501.3  b=1: 2^-482.1  b=2: 2^-475.8  b=3: 2^-495.8  b=4: 2^-570.0  b=5: 2^-765.6
+   g=3 Boolean folds: b=0: 2^-507.0  b=1: 2^-503.8  b=2: 2^-513.5  b=3: 2^-549.4  b=4: 2^-639.7  b=5: 2^-851.2
+   g=4 Boolean folds: b=0: 2^-573.3  b=1: 2^-578.1  b=2: 2^-595.8  b=3: 2^-639.8  b=4: 2^-738.0  b=5: 2^-957.5
+   g=5 Boolean folds: b=0: 2^-670.0  b=1: 2^-678.8  b=2: 2^-700.5  b=3: 2^-748.4  b=4: 2^-850.6  b=5: 2^-1074.4
+   g=6 Boolean folds: b=0: 2^-781.8  b=1: 2^-792.7  b=2: 2^-816.4  b=3: 2^-866.6  b=4: 2^-972.4  b=5: 2^-1199.9
+   g=7 Boolean folds: b=0: 2^-903.7  b=1: 2^-916.5  b=2: 2^-942.2  b=3: 2^-994.1  b=4: 2^-1100.3  b=5: 2^-1327.7
+   best: b=2 g=2  log2 Pr = -475.84 ; best with generic challenges (g=0): -660.18
+sap  51,931 (2^16): mixed blocks B=406
+   g=0 Boolean folds: b=0: 2^-975.0  b=1: 2^-859.8  b=2: 2^-757.5  b=3: 2^-681.4  b=4: 2^-659.6  b=5: 2^-759.1
+   g=1 Boolean folds: b=0: 2^-616.4  b=1: 2^-565.1  b=2: 2^-526.8  b=3: 2^-514.9  b=4: 2^-557.1  b=5: 2^-720.7
+   g=2 Boolean folds: b=0: 2^-500.7  b=1: 2^-481.5  b=2: 2^-475.3  b=3: 2^-495.2  b=4: 2^-569.4  b=5: 2^-765.0
+   g=3 Boolean folds: b=0: 2^-506.4  b=1: 2^-503.2  b=2: 2^-512.9  b=3: 2^-548.9  b=4: 2^-639.1  b=5: 2^-850.6
+   g=4 Boolean folds: b=0: 2^-572.8  b=1: 2^-577.5  b=2: 2^-595.3  b=3: 2^-639.2  b=4: 2^-737.4  b=5: 2^-957.0
+   g=5 Boolean folds: b=0: 2^-669.4  b=1: 2^-678.2  b=2: 2^-699.9  b=3: 2^-747.8  b=4: 2^-850.1  b=5: 2^-1073.9
+   g=6 Boolean folds: b=0: 2^-781.3  b=1: 2^-792.1  b=2: 2^-815.9  b=3: 2^-866.3  b=4: 2^-972.4  b=5: 2^-1199.9
+   g=7 Boolean folds: b=0: 2^-903.7  b=1: 2^-916.5  b=2: 2^-942.2  b=3: 2^-994.1  b=4: 2^-1100.3  b=5: 2^-1327.7
+   best: b=2 g=2  log2 Pr = -475.25 ; best with generic challenges (g=0): -659.59
+pay  62,280 (2^16): mixed blocks B=487
+   g=0 Boolean folds: b=0: 2^-974.7  b=1: 2^-859.5  b=2: 2^-757.2  b=3: 2^-681.1  b=4: 2^-659.3  b=5: 2^-758.9
+   g=1 Boolean folds: b=0: 2^-616.1  b=1: 2^-564.9  b=2: 2^-526.6  b=3: 2^-514.7  b=4: 2^-556.9  b=5: 2^-720.4
+   g=2 Boolean folds: b=0: 2^-500.4  b=1: 2^-481.2  b=2: 2^-475.0  b=3: 2^-494.9  b=4: 2^-569.2  b=5: 2^-764.7
+   g=3 Boolean folds: b=0: 2^-506.1  b=1: 2^-502.9  b=2: 2^-512.7  b=3: 2^-548.6  b=4: 2^-638.8  b=5: 2^-850.4
+   g=4 Boolean folds: b=0: 2^-572.5  b=1: 2^-577.3  b=2: 2^-595.0  b=3: 2^-638.9  b=4: 2^-737.1  b=5: 2^-956.7
+   g=5 Boolean folds: b=0: 2^-669.2  b=1: 2^-678.0  b=2: 2^-699.7  b=3: 2^-747.6  b=4: 2^-849.8  b=5: 2^-1073.6
+   g=6 Boolean folds: b=0: 2^-781.0  b=1: 2^-791.8  b=2: 2^-815.6  b=3: 2^-866.2  b=4: 2^-972.4  b=5: 2^-1199.9
+   g=7 Boolean folds: b=0: 2^-903.7  b=1: 2^-916.5  b=2: 2^-942.2  b=3: 2^-994.1  b=4: 2^-1100.3  b=5: 2^-1327.7
+   best: b=2 g=2  log2 Pr = -474.99 ; best with generic challenges (g=0): -659.32
+js5  69,332 (2^17): mixed blocks B=542
+   g=0 Boolean folds: b=0: 2^-975.6  b=1: 2^-861.4  b=2: 2^-761.0  b=3: 2^-689.0  b=4: 2^-675.2  b=5: 2^-790.7
+   g=1 Boolean folds: b=0: 2^-616.9  b=1: 2^-566.7  b=2: 2^-530.4  b=3: 2^-522.5  b=4: 2^-572.7  b=5: 2^-752.3
+   g=2 Boolean folds: b=0: 2^-501.3  b=1: 2^-483.1  b=2: 2^-478.8  b=3: 2^-502.8  b=4: 2^-585.0  b=5: 2^-796.6
+   g=3 Boolean folds: b=0: 2^-507.0  b=1: 2^-504.8  b=2: 2^-516.5  b=3: 2^-556.4  b=4: 2^-654.7  b=5: 2^-882.2
+   g=4 Boolean folds: b=0: 2^-573.3  b=1: 2^-579.1  b=2: 2^-598.8  b=3: 2^-646.8  b=4: 2^-753.0  b=5: 2^-988.5
+   g=5 Boolean folds: b=0: 2^-670.0  b=1: 2^-679.8  b=2: 2^-703.5  b=3: 2^-755.4  b=4: 2^-865.7  b=5: 2^-1105.5
+   g=6 Boolean folds: b=0: 2^-781.8  b=1: 2^-793.7  b=2: 2^-819.5  b=3: 2^-874.2  b=4: 2^-988.4  b=5: 2^-1231.9
+   g=7 Boolean folds: b=0: 2^-904.7  b=1: 2^-918.5  b=2: 2^-946.2  b=3: 2^-1002.1  b=4: 2^-1116.3  b=5: 2^-1359.7
+   best: b=2 g=2  log2 Pr = -478.84 ; best with generic challenges (g=0): -675.17
+p100 100,656 (2^17): mixed blocks B=787
+   g=0 Boolean folds: b=0: 2^-975.0  b=1: 2^-860.8  b=2: 2^-760.5  b=3: 2^-688.4  b=4: 2^-674.6  b=5: 2^-790.2
+   g=1 Boolean folds: b=0: 2^-616.4  b=1: 2^-566.2  b=2: 2^-529.9  b=3: 2^-522.0  b=4: 2^-572.2  b=5: 2^-751.8
+   g=2 Boolean folds: b=0: 2^-500.7  b=1: 2^-482.5  b=2: 2^-478.3  b=3: 2^-502.3  b=4: 2^-584.5  b=5: 2^-796.0
+   g=3 Boolean folds: b=0: 2^-506.4  b=1: 2^-504.3  b=2: 2^-516.0  b=3: 2^-555.9  b=4: 2^-654.1  b=5: 2^-881.7
+   g=4 Boolean folds: b=0: 2^-572.8  b=1: 2^-578.6  b=2: 2^-598.3  b=3: 2^-646.2  b=4: 2^-752.4  b=5: 2^-988.0
+   g=5 Boolean folds: b=0: 2^-669.5  b=1: 2^-679.3  b=2: 2^-703.0  b=3: 2^-754.9  b=4: 2^-865.1  b=5: 2^-1105.2
+   g=6 Boolean folds: b=0: 2^-781.3  b=1: 2^-793.2  b=2: 2^-819.1  b=3: 2^-874.2  b=4: 2^-988.4  b=5: 2^-1231.9
+   g=7 Boolean folds: b=0: 2^-904.7  b=1: 2^-918.5  b=2: 2^-946.2  b=3: 2^-1002.1  b=4: 2^-1116.3  b=5: 2^-1359.7
+   best: b=2 g=2  log2 Pr = -478.30 ; best with generic challenges (g=0): -674.63
+ksv 114,581 (2^17): mixed blocks B=896
+   g=0 Boolean folds: b=0: 2^-974.9  b=1: 2^-860.6  b=2: 2^-760.3  b=3: 2^-688.2  b=4: 2^-674.4  b=5: 2^-790.0
+   g=1 Boolean folds: b=0: 2^-616.2  b=1: 2^-566.0  b=2: 2^-529.7  b=3: 2^-521.8  b=4: 2^-572.0  b=5: 2^-751.6
+   g=2 Boolean folds: b=0: 2^-500.6  b=1: 2^-482.3  b=2: 2^-478.1  b=3: 2^-502.1  b=4: 2^-584.3  b=5: 2^-795.9
+   g=3 Boolean folds: b=0: 2^-506.2  b=1: 2^-504.1  b=2: 2^-515.8  b=3: 2^-555.7  b=4: 2^-653.9  b=5: 2^-881.5
+   g=4 Boolean folds: b=0: 2^-572.6  b=1: 2^-578.4  b=2: 2^-598.1  b=3: 2^-646.0  b=4: 2^-752.2  b=5: 2^-987.8
+   g=5 Boolean folds: b=0: 2^-669.3  b=1: 2^-679.1  b=2: 2^-702.8  b=3: 2^-754.7  b=4: 2^-864.9  b=5: 2^-1105.1
+   g=6 Boolean folds: b=0: 2^-781.1  b=1: 2^-793.0  b=2: 2^-818.9  b=3: 2^-874.2  b=4: 2^-988.4  b=5: 2^-1231.9
+   g=7 Boolean folds: b=0: 2^-904.7  b=1: 2^-918.5  b=2: 2^-946.2  b=3: 2^-1002.1  b=4: 2^-1116.3  b=5: 2^-1359.7
+   best: b=2 g=2  log2 Pr = -478.11 ; best with generic challenges (g=0): -674.44
+ks13  3,692 (2^13): seven Boolean folds and level-0 position 0: log2 <= -897.1 (times Pr[a selected word uses a pad below 16] ~ 1-exp(-16B/3048) = 0.14)
+js2  30,916 (2^16): seven Boolean folds and level-0 position 0: log2 <= -902.8 (times Pr[a selected word uses a pad below 16] ~ 1-exp(-16B/3048) = 0.72)
+orc  34,525 (2^16): seven Boolean folds and level-0 position 0: log2 <= -902.8 (times Pr[a selected word uses a pad below 16] ~ 1-exp(-16B/3048) = 0.76)
+sap  51,931 (2^16): seven Boolean folds and level-0 position 0: log2 <= -902.8 (times Pr[a selected word uses a pad below 16] ~ 1-exp(-16B/3048) = 0.88)
+pay  62,280 (2^16): seven Boolean folds and level-0 position 0: log2 <= -902.8 (times Pr[a selected word uses a pad below 16] ~ 1-exp(-16B/3048) = 0.92)
+js5  69,332 (2^17): seven Boolean folds and level-0 position 0: log2 <= -903.8 (times Pr[a selected word uses a pad below 16] ~ 1-exp(-16B/3048) = 0.94)
+p100 100,656 (2^17): seven Boolean folds and level-0 position 0: log2 <= -903.8 (times Pr[a selected word uses a pad below 16] ~ 1-exp(-16B/3048) = 0.98)
+ksv 114,581 (2^17): seven Boolean folds and level-0 position 0: log2 <= -903.8 (times Pr[a selected word uses a pad below 16] ~ 1-exp(-16B/3048) = 0.99)
+N=2^13: Pr[L4 non-general] ~ 2 * -12.13 = 2^-11.13 ; expected in 10^4/10^3/200 samples: 4.45 / 0.4454 / 0.08907
+N=2^16: Pr[L4 non-general] ~ 2 * -21.95 = 2^-20.95 ; expected in 10^4/10^3/200 samples: 0.00 / 0.0005 / 0.00010
+N=2^17: Pr[L4 non-general] ~ 2 * -23.95 = 2^-22.95 ; expected in 10^4/10^3/200 samples: 0.00 / 0.0001 / 0.00002
+ks13 family TB: largest union-bound term 2^-7148 at j=7 blocks, t=11 pads

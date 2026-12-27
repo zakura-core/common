@@ -1,0 +1,9 @@
+(F4) S_b(alpha_p)=0 iff p<2^b, S_b=1 on shell b: all p<2^19, b<19: violations 0
+NEG(1) nonzero entries X_a(alpha_p), p<32, 32<=a<512: 0; rank on a<32: 32
+NEG(2) mismatches X_{32+j}(beta_q) vs X_j(beta_q), q in [32,64), j<32: 0; rank: 32
+prefix Vandermonde n=38 rep=0 (positions all below 64): rank 38
+prefix Vandermonde n=38 rep=1 (positions random below 2^13): rank 38
+prefix Vandermonde n=38 rep=2 (positions random below 2^13): rank 38
+prefix Vandermonde n=58 rep=0 (positions all below 64): rank 58
+prefix Vandermonde n=58 rep=1 (positions random below 2^13): rank 58
+prefix Vandermonde n=58 rep=2 (positions random below 2^13): rank 58
