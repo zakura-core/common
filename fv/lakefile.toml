@@ -1,18 +1,17 @@
-name = "CommonFV"
+name = "ZakuraCommon"
 version = "0.1.0"
-defaultTargets = ["CommonFV"]
+defaultTargets = ["ZakuraCommon"]
+
+[[require]]
+name = "BonsaiSpec"
+path = "deps/BonsaiSpec"
 
 [[lean_lib]]
 name = "Isa"
-srcDir = ".lake/model"
+srcDir = "vendor/crypto-notes"
 allowNonModules = true
 
 [[lean_lib]]
-name = "CommonFV"
+name = "ZakuraCommon"
 allowNonModules = true
 globs = ["Spec.+", "Machine.+", "Hinoki.+", "Audit"]
-
-[[lean_lib]]
-name = "BonsaiSpec"
-srcDir = ".lake/model"
-allowNonModules = true

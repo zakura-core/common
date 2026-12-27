@@ -1,0 +1,10 @@
+# Only the Std-only BLAKE2 module is needed from Bonsai. Its sources are
+# downloaded and pinned by ../../scripts/bootstrap.py, never checked in here.
+name = "BonsaiSpec"
+defaultTargets = ["BonsaiSpec"]
+
+[[lean_lib]]
+name = "BonsaiSpec"
+srcDir = ".lake/src"
+globs = ["BonsaiSpec.Concrete.Blake2"]
+allowNonModules = true

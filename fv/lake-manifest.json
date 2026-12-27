@@ -1,6 +1,14 @@
 {"version": "1.3.0",
  "packagesDir": ".lake/packages",
- "packages": [],
- "name": "CommonFV",
+ "packages":
+ [{"type": "path",
+   "scope": "",
+   "name": "BonsaiSpec",
+   "manifestFile": "lake-manifest.json",
+   "inherited": false,
+   "dir": "deps/BonsaiSpec",
+   "copy": false,
+   "configFile": "lakefile.toml"}],
+ "name": "ZakuraCommon",
  "lakeDir": ".lake",
  "fixedToolchain": false}
