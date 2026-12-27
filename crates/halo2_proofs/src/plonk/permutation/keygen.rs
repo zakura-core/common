@@ -26,7 +26,9 @@ pub(crate) struct Mapping(pub(crate) Vec<Vec<(usize, usize)>>);
 
 #[derive(Debug)]
 pub(crate) struct Assembly {
-    columns: Vec<Column<Any>>,
+    // For each kind of column, where the column with each index is in
+    // `columns`, plus one. Zero for a column that is not there.
+    positions: [Vec<u32>; 3],
     pub(crate) mapping: Vec<Vec<(usize, usize)>>,
     aux: Vec<Vec<(usize, usize)>>,
     sizes: Vec<Vec<usize>>,
@@ -45,12 +47,35 @@ impl Assembly {
         // Before any equality constraints are applied, every cell in the permutation is
         // in a 1-cycle; therefore mapping and aux are identical, because every cell is
         // its own distinguished element.
+        let mut positions: [Vec<u32>; 3] = Default::default();
+        // The first of equal columns, as a search from the front finds it.
+        for (position, column) in p.columns.iter().enumerate().rev() {
+            let positions = &mut positions[Self::kind(column)];
+            if positions.len() <= column.index() {
+                positions.resize(column.index() + 1, 0);
+            }
+            positions[column.index()] = position as u32 + 1;
+        }
         Assembly {
-            columns: p.columns.clone(),
+            positions,
             mapping: columns.clone(),
             aux: columns,
             sizes: vec![vec![1usize; n]; p.columns.len()],
         }
+    }
+
+    fn kind(column: &Column<Any>) -> usize {
+        match column.column_type() {
+            Any::Advice => 0,
+            Any::Fixed => 1,
+            Any::Instance => 2,
+        }
+    }
+
+    /// Where `column` is among the columns of the permutation.
+    fn position(&self, column: &Column<Any>) -> Option<usize> {
+        let position = *self.positions[Self::kind(column)].get(column.index())?;
+        (position != 0).then(|| position as usize - 1)
     }
 
     pub(crate) fn copy(
@@ -61,14 +86,10 @@ impl Assembly {
         right_row: usize,
     ) -> Result<(), Error> {
         let left_column = self
-            .columns
-            .iter()
-            .position(|c| c == &left_column)
+            .position(&left_column)
             .ok_or(Error::ColumnNotInPermutation(left_column))?;
         let right_column = self
-            .columns
-            .iter()
-            .position(|c| c == &right_column)
+            .position(&right_column)
             .ok_or(Error::ColumnNotInPermutation(right_column))?;
 
         // Check bounds

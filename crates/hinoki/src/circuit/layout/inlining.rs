@@ -151,11 +151,15 @@ impl Expr {
 // few readers, so a sorted vector serves better than a tree for each.
 type Users = CellMap<Vec<usize>>;
 
-fn register(users: &mut Users, row: usize, gate: &Expr, tracked: impl Fn(Cell) -> bool) {
+/// Enter the gate at `row` as a reader of each of its cells that can be
+/// inlined. Returns whether it has one.
+fn register(users: &mut Users, row: usize, gate: &Expr, tracked: impl Fn(Cell) -> bool) -> bool {
+    let mut any = false;
     gate.visit_cells(&mut |cell| {
         if !tracked(cell) {
             return;
         }
+        any = true;
         let rows = users.entry(cell).or_default();
         // Rows mostly arrive in order.
         if rows.last().is_none_or(|&last| last < row) {
@@ -164,6 +168,7 @@ fn register(users: &mut Users, row: usize, gate: &Expr, tracked: impl Fn(Cell) -
             rows.insert(at, row);
         }
     });
+    any
 }
 
 fn unregister(users: &mut Users, row: usize, gate: &Expr) {
@@ -187,12 +192,17 @@ impl Layout {
                 && !reserved.contains(&cell)
         };
         let mut users = Users::default();
-        for (row, (_, gate)) in self.gates.iter().enumerate() {
-            register(&mut users, row, gate, tracked);
-        }
+        // Whether a gate reads a cell that can be inlined. Most do not, and
+        // such a gate defines none, so it is passed over below.
+        let mut reads: Vec<bool> = (self.gates.iter().enumerate())
+            .map(|(row, (_, gate))| register(&mut users, row, gate, tracked))
+            .collect();
 
         let mut removed = vec![false; self.gates.len()];
         for (row, remove) in removed.iter_mut().enumerate() {
+            if !reads[row] {
+                continue;
+            }
             let gate = &self.gates[row].1;
             let mut candidates = Vec::new();
             gate.linear_candidates(Fp::ONE, &mut candidates);
@@ -241,7 +251,7 @@ impl Layout {
                 for (other, next) in changes {
                     let gate = &mut self.gates[other].1;
                     unregister(&mut users, other, gate);
-                    register(&mut users, other, &next, tracked);
+                    reads[other] = register(&mut users, other, &next, tracked);
                     *gate = next;
                 }
                 break;

@@ -13,8 +13,11 @@ use std::{collections::HashMap, sync::Arc};
 /// The gates and definitions of a block over its local registers, in the
 /// order that evaluates them. Blocks that differ only in where their
 /// registers live share one.
-#[derive(Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Shape {
+    // A hash of the rest, worked out once. A shape is as long as its block,
+    // and a table that grows asks every key for its hash again.
+    hash: u64,
     pub(super) slots: usize,
     pub(super) derived: usize,
     pub(super) imports: usize,
@@ -26,6 +29,18 @@ pub(super) struct Shape {
 enum Code {
     Narrow(Box<[u16]>),
     Wide(Box<[u32]>),
+}
+
+impl core::hash::Hash for Shape {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self::new([0; 3], &[])
+    }
 }
 
 impl Default for Code {
@@ -186,16 +201,19 @@ impl Shape {
     pub(super) fn new([slots, derived, imports]: [usize; 3], code: &[u32]) -> Self {
         // Look for a wide word before copying, so that both passes are
         // plain loops over the words.
+        use core::hash::BuildHasher;
         let narrow = code.iter().all(|&word| word <= u32::from(u16::MAX));
+        let code = if narrow {
+            Code::Narrow(code.iter().map(|&word| word as u16).collect())
+        } else {
+            Code::Wide(code.into())
+        };
         Self {
+            hash: super::super::FormBuild::default().hash_one((slots, derived, imports, &code)),
             slots,
             derived,
             imports,
-            code: if narrow {
-                Code::Narrow(code.iter().map(|&word| word as u16).collect())
-            } else {
-                Code::Wide(code.into())
-            },
+            code,
         }
     }
 
@@ -243,36 +261,44 @@ impl Shape {
         additions: Vec<Addition>,
         outside: Box<[u32]>,
     ) -> Option<Words> {
-        let temporary = with_steps!(self, |steps| steps.into_iter().any(|step| {
-            matches!(
-                step,
-                Step::Derived {
-                    factors: Some(_),
-                    ..
-                }
-            )
-        }));
-        if temporary {
-            return None;
-        }
         // A program schedules a derived wire before the next gate, so it
         // holds those before the last gate of the shape.
-        let scheduled = with_steps!(self, |steps| {
-            let (mut derived, mut scheduled) = (0, 0);
+        let (scheduled, gates, products, derivation_steps) = with_steps!(self, |steps| {
+            let mut derived = 0;
+            let mut scheduled = 0;
+            let mut gates = 0;
+            let mut products = 0;
+            let mut derivation_steps = 0;
             for step in steps {
                 match step {
-                    Step::Derived { .. } => derived += 1,
-                    Step::Gate { .. } => scheduled = derived,
+                    Step::Derived {
+                        factors: Some(_), ..
+                    } => return None,
+                    Step::Derived { factors: None, .. } => derived += 1,
+                    Step::Gate { factors, .. } => {
+                        gates += 1;
+                        products += usize::from(factors.is_some());
+                        derivation_steps += usize::from(derived != scheduled);
+                        scheduled = derived;
+                    }
                 }
             }
-            scheduled
+            (scheduled, gates, products, derivation_steps)
         });
         let settled = self.slots + self.imports + outside.len();
         let places = (&imports[..], settled);
         let mut builder = BinaryCircuitBuilder::new();
         builder.circuit.bits = settled;
         builder.circuit.additions = additions;
-        let mut tail = Vec::new();
+        builder.circuit.gates.reserve_exact(gates);
+        builder.circuit.products.reserve_exact(products);
+        builder.circuit.product_factors.reserve_exact(products);
+        builder.circuit.derived.reserve_exact(scheduled);
+        builder
+            .circuit
+            .derivation_steps
+            .reserve_exact(derivation_steps);
+        let mut tail = Vec::with_capacity(self.derived - scheduled);
         with_steps!(self, |steps| {
             for step in steps {
                 match step {

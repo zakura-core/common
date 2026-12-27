@@ -7,6 +7,7 @@
 use super::{
     AffineBuilder, BinaryCircuitBuilder, BinaryWire, FormBuild, Wire,
     projection::{Boundary, locate},
+    word_additions::{Addition, Bit},
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -31,6 +32,33 @@ enum Local {
     Input(usize),
 }
 
+/// The word operands that a block commits while it is built.
+///
+/// An operand that is not a constant or a slot is committed once, to a slot
+/// that every later operand of the same form shares. So what a block
+/// commits depends on what the circuit committed before it. A block can be
+/// copied only if it found no operand from before it, and only where the
+/// operands it commits are new again.
+#[derive(Debug)]
+pub(super) struct OperandLog {
+    /// The first slot of the block.
+    start: u32,
+    /// The forms that the block committed, each with its slot.
+    committed: Vec<(AffineBuilder, u32)>,
+    /// Whether the block found an operand that was committed before it.
+    earlier: bool,
+}
+
+impl OperandLog {
+    pub(super) fn committed(&mut self, form: AffineBuilder, slot: u32) {
+        self.committed.push((form, slot));
+    }
+
+    pub(super) fn found(&mut self, slot: u32) {
+        self.earlier |= slot < self.start;
+    }
+}
+
 /// A block that was built, and how to copy it.
 #[derive(Debug)]
 pub(super) struct Template {
@@ -45,6 +73,14 @@ pub(super) struct Template {
     nonlinear: Vec<u32>,
     nested: bool,
     open_temporary: bool,
+    /// The index of each wire of the inputs among the distinct ones.
+    inputs: HashMap<Wire, usize, FormBuild>,
+    /// The word operands that the block committed, as it was built.
+    operands: Vec<(AffineBuilder, u32)>,
+    /// The word additions of the block, as it was built.
+    additions: Vec<Addition>,
+    /// The two-operand and three-operand additions that the block spent.
+    spent: [usize; 2],
 }
 
 /// The distinct wires of a block's inputs, in the order of their first use.
@@ -67,9 +103,14 @@ impl BinaryCircuitBuilder {
     /// time, and so are its digest and proofs.
     ///
     /// `body` runs every time if there were gates or inputs since the last
-    /// boundary, or while the builder has word additions left to spend. It
-    /// also does if it adds inputs, bindings or word additions, commits a
-    /// word operand, adds no gate, or ends a block itself.
+    /// boundary. It also does if it adds inputs or bindings, adds no gate,
+    /// ends a block itself, or uses the last word addition of a budget.
+    ///
+    /// A block can spend word additions and commit word operands. An operand
+    /// shares its slot with every earlier operand of the same form, so such
+    /// a block is copied only where the circuit has committed none of its
+    /// operands yet, and only if it found none from before it when it was
+    /// built. Anywhere else `body` runs.
     ///
     /// # Errors
     ///
@@ -89,35 +130,70 @@ impl BinaryCircuitBuilder {
         let open = self.circuit.bits != start.bits
             || !self.circuit.gates.is_empty()
             || !self.circuit.derived.is_empty();
-        if open || self.word_addition_budgets != [0; 2] {
+        if open {
             body(self, parameters, inputs, outputs)?;
             self.projection_boundary();
             return Ok(());
         }
-        let (key, used) = self.block_key(parameters, inputs, outputs.len(), body);
+        let budgets = self.word_addition_budgets;
+        let (mut key, used) = self.block_key(parameters, inputs, outputs.len(), body);
+        // A block asks for word additions, and gets one where a budget has
+        // some left. With none left it builds gates in their place.
+        key.push(usize::from(budgets[0] != 0) | usize::from(budgets[1] != 0) << 1);
         if let Some(template) = self.templates.get(&key).cloned() {
-            return self.copy_block(&template, &used.wires, outputs);
+            if self.copy_block(&template, &used.wires, outputs)? {
+                return Ok(());
+            }
+            // This copy would not be the block built again. Build it.
+            body(self, parameters, inputs, outputs)?;
+            self.projection_boundary();
+            return Ok(());
         }
 
         let outside = |builder: &Self| {
             let circuit = &builder.circuit;
-            [
-                circuit.inputs.len(),
-                circuit.bindings.len(),
-                circuit.additions.len(),
-                builder.word_operand_uses,
-            ]
+            [circuit.inputs.len(), circuit.bindings.len()]
         };
         let before = outside(self);
+        let additions = self.circuit.additions.len();
         let block = self.blocks.blocks().len();
         let nested = core::mem::take(&mut self.nested);
+        let log = OperandLog {
+            start: start.bits as u32,
+            committed: Vec::new(),
+            earlier: false,
+        };
+        let enclosing = self.operand_log.replace(log);
         let result = body(self, parameters, inputs, outputs);
+        let log = core::mem::replace(&mut self.operand_log, enclosing);
+        // A block that builds another inside it is not copied, and neither
+        // is the one around it.
+        if let Some(enclosing) = &mut self.operand_log {
+            enclosing.earlier = true;
+        }
         let block_nested = self.nested;
         self.nested |= nested;
         result?;
         self.projection_boundary();
+        // If a budget ran out in the block, a later request in it may have
+        // been refused, and a copy made with more left would differ.
+        let left = self.word_addition_budgets;
+        let spent = [0, 1].map(|kind| budgets[kind].saturating_sub(left[kind]));
+        let ran_out =
+            (0..2).any(|kind| budgets[kind] != 0 && left[kind] == 0 || left[kind] > budgets[kind]);
         if outside(self) == before
-            && let Some(template) = self.template(block, start, &used, outputs, block_nested)
+            && !ran_out
+            && let Some(log) = log.filter(|log| !log.earlier)
+            && let Some(template) = self.template(
+                block,
+                start,
+                used,
+                outputs,
+                block_nested,
+                log,
+                additions,
+                spent,
+            )
         {
             self.templates.insert(key, Arc::new(template));
         }
@@ -141,6 +217,11 @@ impl BinaryCircuitBuilder {
         ];
         key.extend(parameters);
         let mut used = Inputs::default();
+        // Most inputs are single wires, each seen once.
+        let bits: usize = inputs.iter().map(|input| input.len()).sum();
+        used.indices.reserve(bits);
+        used.wires.reserve(bits);
+        key.reserve(inputs.len() + 2 * bits);
         for &input in inputs {
             key.push(input.len());
             for BinaryWire { value, .. } in input {
@@ -164,13 +245,17 @@ impl BinaryCircuitBuilder {
     /// Describe the `block` that was just built from `start`. `None` if it is
     /// not a single block with a gate, or if it reads a wire that is not one
     /// of its inputs.
+    #[allow(clippy::too_many_arguments)]
     fn template(
         &self,
         block: usize,
         start: Boundary,
-        inputs: &Inputs,
+        inputs: Inputs,
         outputs: &[BinaryWire],
         nested: bool,
+        log: OperandLog,
+        additions: usize,
+        spent: [usize; 2],
     ) -> Option<Template> {
         let end = self.blocks.end;
         let blocks = self.blocks.blocks();
@@ -192,7 +277,28 @@ impl BinaryCircuitBuilder {
             }
             wire => inputs.indices.get(&wire).copied().map(Local::Input),
         };
+        // Every wire of a committed operand, and every slot that an addition
+        // reads or writes, has to be one that a copy can name: a wire of the
+        // block, or a wire of the inputs.
+        let named = |wire: &Wire| local(wire).is_some();
+        let additions = &self.circuit.additions[additions..];
+        let known = (log.committed.iter())
+            .all(|(form, slot)| *slot as usize >= start.bits && form.wires.iter().all(named))
+            && additions.iter().all(|addition| {
+                addition.output as usize >= start.bits
+                    && addition.inputs().flatten().all(|bit| match *bit {
+                        Bit::Constant(_) => true,
+                        Bit::Witness { slot, .. } => named(&Wire::Witness(slot)),
+                    })
+            });
+        if !known {
+            return None;
+        }
+        let additions = additions.to_vec();
         Some(Template {
+            additions,
+            operands: log.committed,
+            spent,
             block,
             range: [start, end],
             imports: blocks[block]
@@ -214,16 +320,20 @@ impl BinaryCircuitBuilder {
                 .collect(),
             nested,
             open_temporary: self.open_temporary,
+            inputs: inputs.indices,
         })
     }
 
     /// Add a copy of `template` whose distinct input wires are `inputs`.
+    /// Returns `false`, having added nothing, if the copy would not be the
+    /// block built again here: a budget has less left than the block spends,
+    /// or the circuit has already committed one of its word operands.
     fn copy_block(
         &mut self,
         template: &Template,
         inputs: &[Wire],
         outputs: &mut [BinaryWire],
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
         let start = self.blocks.end;
         let end = start.after(template.range);
         // The indices of the last slot and derived wire have to fit u32.
@@ -232,6 +342,34 @@ impl BinaryCircuitBuilder {
             .any(|&count| u32::try_from(count.saturating_sub(1)).is_err())
         {
             return Err("too many binary slots or derivations");
+        }
+        if (0..2).any(|kind| self.word_addition_budgets[kind] < template.spent[kind]) {
+            return Ok(false);
+        }
+        // Where a wire of the block as it was built is in the copy.
+        let from = template.range[0];
+        let moved = |wire: Wire| match wire {
+            Wire::Witness(slot) if slot as usize >= from.bits => {
+                Wire::Witness(slot - from.bits as u32 + start.bits as u32)
+            }
+            Wire::Derived(index) if index as usize >= from.derived => {
+                Wire::Derived(index - from.derived as u32 + start.derived as u32)
+            }
+            wire => inputs[template.inputs[&wire]],
+        };
+        // The block built here would commit the same operands at the same
+        // places, as long as none of them is committed already.
+        let operands: Vec<_> = (template.operands.iter())
+            .map(|(form, slot)| {
+                let form = AffineBuilder {
+                    constant: form.constant,
+                    wires: form.wires.iter().map(|&wire| moved(wire)).collect(),
+                };
+                (form, slot - from.bits as u32 + start.bits as u32)
+            })
+            .collect();
+        if (operands.iter()).any(|(form, _)| self.word_operands.contains_key(form)) {
+            return Ok(false);
         }
         let blocks = self.blocks.blocks();
         let imports = template
@@ -264,7 +402,20 @@ impl BinaryCircuitBuilder {
         for index in &template.nonlinear {
             self.mark_nonlinear(derived + index);
         }
-        Ok(())
+        self.word_operand_uses += operands.len();
+        self.word_operands.extend(operands);
+        for addition in &template.additions {
+            let before_gate = addition.before_gate - from.gates + start.gates;
+            let addition = addition.moved(before_gate, |slot| match moved(Wire::Witness(slot)) {
+                Wire::Witness(slot) => slot,
+                Wire::Derived(_) => unreachable!("the key tells a slot from a derived wire"),
+            });
+            self.circuit.additions.push(addition);
+        }
+        for kind in 0..2 {
+            self.word_addition_budgets[kind] -= template.spent[kind];
+        }
+        Ok(true)
     }
 }
 
@@ -378,17 +529,92 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_word_addition_budget_turns_copying_off() {
-        let mut g = BinaryCircuitBuilder::new().with_word_additions(0, 1);
-        let x: Vec<_> = (0..WIDTH).map(|_| g.input().unwrap()).collect();
-        g.projection_boundary();
-        for _ in 0..2 {
-            let mut outputs = vec![BinaryWire::default(); WIDTH];
-            g.repeated_block(&[0], &[&x, &x], &mut outputs, add)
-                .unwrap();
+    const WORD: usize = 32;
+
+    /// The sum of two words, the first of them the XOR of two inputs: a word
+    /// addition if the budget has one left, and a gate for each bit if not.
+    fn word_sum(
+        circuit: &mut BinaryCircuitBuilder,
+        _: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        let mut left: [BinaryWire; WORD] = core::array::from_fn(|_| BinaryWire::default());
+        for (i, bit) in left.iter_mut().enumerate() {
+            *bit = circuit.xor(&inputs[0][i], &inputs[1][i])?;
         }
-        assert!(g.templates.is_empty());
+        let right: [BinaryWire; WORD] = core::array::from_fn(|i| inputs[2][i].clone());
+        if circuit.use_word_addition(2) {
+            outputs.clone_from_slice(&circuit.add_words(&[&left, &right])?);
+        } else {
+            for (i, output) in outputs.iter_mut().enumerate() {
+                let factors = [left[i].clone(), right[i].clone()];
+                *output = circuit.assign(circuit.xor(&left[i], &right[i])?, Some(factors))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Blocks of `word_sum` under a budget of `budget` additions. Some can
+    /// be copied and some cannot. Returns the circuit and the number of
+    /// templates.
+    fn sums(copy: bool, budget: usize) -> (BinaryCircuit, usize) {
+        let mut g = BinaryCircuitBuilder::new().with_word_additions(budget, 0);
+        let [x, y, z, w]: [Vec<_>; 4] =
+            core::array::from_fn(|_| (0..WORD).map(|_| g.input().unwrap()).collect());
+        g.projection_boundary();
+        let mut all = Vec::new();
+        let mut block = |g: &mut BinaryCircuitBuilder, a: &[_], b: &[_], c: &[_]| {
+            let mut outputs = vec![BinaryWire::default(); WORD];
+            if copy {
+                g.repeated_block(&[], &[a, b, c], &mut outputs, word_sum)
+                    .unwrap();
+            } else {
+                word_sum(g, &[], &[a, b, c], &mut outputs).unwrap();
+                g.projection_boundary();
+            }
+            all.extend(outputs.clone());
+            outputs
+        };
+        // The first is built. The second has other inputs and is a copy.
+        block(&mut g, &x, &y, &z);
+        let second = block(&mut g, &y, &z, &x);
+        // The third commits the operands of the first again, so it shares
+        // their slots and is not a copy.
+        block(&mut g, &x, &y, &z);
+        // The outputs of a block are slots, as the inputs are.
+        block(&mut g, &second, &w, &y);
+        // An operand of the next block, committed before it.
+        g.commit_word_operand(g.xor(&z[3], &w[3]).unwrap()).unwrap();
+        g.projection_boundary();
+        block(&mut g, &z, &w, &x);
+        block(&mut g, &w, &x, &second);
+        for wire in all {
+            g.assign(wire, None).unwrap();
+        }
+        let templates = g.templates.len();
+        (g.build().unwrap(), templates)
+    }
+
+    #[test]
+    fn copied_blocks_with_word_additions_give_the_circuit_that_building_them_gives() {
+        // No additions, budgets that run out part of the way, and budgets
+        // that do not. A budget that runs out leaves a second template, for
+        // the block built from gates.
+        for (budget, expected) in [(0, 1), (2, 2), (4, 2), (6, 1), (usize::MAX, 1)] {
+            let (built, _) = sums(false, budget);
+            let (copied, templates) = sums(true, budget);
+            assert_eq!(templates, expected, "budget {budget}");
+            assert_eq!(digest(&copied), digest(&built), "budget {budget}");
+            for seed in [0u128, !0, 0x5ac3_e1f0_937b_2d44_8c1e_66a0_19d7_b3f5] {
+                let inputs: Vec<_> = (0..4 * WORD).map(|i| seed >> i & 1 != 0).collect();
+                assert_eq!(
+                    copied.evaluate_with_operands(&inputs).unwrap(),
+                    built.evaluate_with_operands(&inputs).unwrap(),
+                    "budget {budget}"
+                );
+            }
+        }
     }
 
     /// Commit the XOR of two inputs as a word operand, then use it.
