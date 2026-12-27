@@ -259,7 +259,9 @@ fn compact_scans_pruned_records_and_private_retrieval_match_the_same_commitment(
         // node can also reconstruct the other two groups from retained bytes.
         let collect = |range: core::ops::Range<usize>| {
             retained[33..]
-                .chunks_exact(756)
+                .as_chunks::<756>()
+                .0
+                .iter()
                 .flat_map(|record| record[range.clone()].iter().copied())
                 .collect::<Vec<_>>()
         };
@@ -274,8 +276,13 @@ fn compact_scans_pruned_records_and_private_retrieval_match_the_same_commitment(
         let leaf = |bytes: &[u8]| {
             hash_ironwood_opaque_payload(&OpaquePayload::from_bytes(bytes.to_vec()).unwrap())
         };
-        let leaves: Vec<_> = trailing.chunks_exact(1600).map(leaf).collect();
-        for (index, received) in trailing.chunks_exact(1600).enumerate() {
+        let leaves: Vec<_> = trailing
+            .as_chunks::<1600>()
+            .0
+            .iter()
+            .map(|bytes| leaf(bytes))
+            .collect();
+        for (index, received) in trailing.as_chunks::<1600>().0.iter().enumerate() {
             let mut siblings = leaves.clone();
             siblings.remove(index);
             let check =

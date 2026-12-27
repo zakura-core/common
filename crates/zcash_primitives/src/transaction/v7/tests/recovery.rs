@@ -462,10 +462,10 @@ fn signed_recovery_proofs_verify_with_variant_one() {
         let (header, deltas, mut effects, proofs) = old.into_parts();
         let data = &mut effects.last_mut().unwrap().data;
         let inline = data.split_off(33);
-        for record in inline.chunks_exact(2356) {
+        for record in inline.as_chunks::<2356>().0 {
             data.extend_from_slice(&record[..756]);
         }
-        for record in inline.chunks_exact(2356) {
+        for record in inline.as_chunks::<2356>().0 {
             data.extend_from_slice(&record[756..]);
         }
         let replay = typed(Envelope::new(header, deltas, effects, proofs).unwrap());
