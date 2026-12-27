@@ -85,11 +85,12 @@ pub(crate) fn value_pool_deltas(
     value_deltas: &ValueDeltas,
     shielded: &ShieldedBalances,
 ) -> Vec<ValuePoolDelta> {
+    let (sapling, orchard) = shielded.ironwood_bundle.source_ids();
     [
         (BundleId::TRANSPARENT, value_deltas.transparent),
         (BundleId::COINBASE, value_deltas.coinbase),
-        (BundleId::SAPLING, shielded.sapling),
-        (BundleId::ORCHARD, shielded.orchard),
+        (sapling, shielded.sapling),
+        (orchard, shielded.orchard),
         (shielded.ironwood_bundle, shielded.ironwood),
         (BundleId::FEE, value_deltas.fee),
         (BundleId::NSM, value_deltas.nsm),
@@ -100,3 +101,79 @@ pub(crate) fn value_pool_deltas(
     })
     .collect()
 }
+
+/// Checked source bytes and the statement used by the withdrawal verifier.
+#[derive(Clone, Debug)]
+pub(in crate::transaction) struct WithdrawalData {
+    pub(super) effect: super::BundleData,
+    pub(super) proof: Vec<u8>,
+    pub(super) statement: orchard::ClosedPoolStatement,
+}
+
+impl WithdrawalData {
+    pub(in crate::transaction) fn balance(&self) -> ZatBalance {
+        ZatBalance::from_i64(self.statement.balance).expect("checked withdrawal balance")
+    }
+}
+
+/// The complete JoinSplit encoding retains encrypted outputs and padding order.
+#[derive(Clone, Debug)]
+pub(in crate::transaction) struct JoinSplitData {
+    pub(super) effects: Vec<u8>,
+    pub(super) proof: Vec<u8>,
+    pub(in crate::transaction) balance: ZatBalance,
+}
+
+// Only a standard bundle changes authorization state. Mapping must still
+// call the closure for a vacant slot, but never replace a signed recovery.
+macro_rules! pool_bundle {
+    ($name:ident, $variant:ident, $data:ty) => {
+        #[derive(Clone, Debug)]
+        pub(in crate::transaction) enum $name<B> {
+            Standard(B),
+            $variant($data),
+        }
+
+        impl<B> $name<B> {
+            pub(in crate::transaction) fn standard(&self) -> Option<&B> {
+                match self {
+                    Self::Standard(bundle) => Some(bundle),
+                    Self::$variant(_) => None,
+                }
+            }
+
+            #[cfg(any(feature = "circuits", test))]
+            pub(in crate::transaction) fn into_standard(self) -> Option<B> {
+                match self {
+                    Self::Standard(bundle) => Some(bundle),
+                    Self::$variant(_) => None,
+                }
+            }
+
+            pub(in crate::transaction) fn map_standard<C>(
+                slot: Option<Self>,
+                f: impl FnOnce(Option<B>) -> Option<C>,
+            ) -> Option<$name<C>> {
+                match Self::try_map_standard(slot, |b| Ok::<_, core::convert::Infallible>(f(b))) {
+                    Ok(mapped) => mapped,
+                    Err(never) => match never {},
+                }
+            }
+
+            pub(in crate::transaction) fn try_map_standard<C, E>(
+                slot: Option<Self>,
+                f: impl FnOnce(Option<B>) -> Result<Option<C>, E>,
+            ) -> Result<Option<$name<C>>, E> {
+                match slot {
+                    Some(Self::$variant(data)) => Ok(Some($name::$variant(data))),
+                    Some(Self::Standard(b)) => f(Some(b)).map(|b| b.map($name::Standard)),
+                    None => f(None).map(|b| b.map($name::Standard)),
+                }
+            }
+        }
+    };
+}
+
+pool_bundle!(SaplingBundle, Withdrawal, WithdrawalData);
+pool_bundle!(OrchardBundle, Withdrawal, WithdrawalData);
+pool_bundle!(IronwoodBundle, JoinSplit, JoinSplitData);

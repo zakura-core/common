@@ -188,6 +188,13 @@ pub use bundles::{JoinSplit, RecoveryBundles, Withdrawal};
 /// A structurally valid Ironwood JoinSplit envelope. The proof is still unverified.
 pub struct Transaction(Envelope);
 
+impl TryFrom<Transaction> for crate::transaction::Transaction {
+    type Error = corez::io::Error;
+    fn try_from(value: Transaction) -> Result<Self, Self::Error> {
+        Self::from_v7_envelope_with_recovery(value.0)
+    }
+}
+
 impl Transaction {
     /// Parses a standalone NU9 Ironwood JoinSplit transaction, rejecting any other bundles.
     pub fn parse(envelope: Envelope) -> Result<Self, Error> {
@@ -203,40 +210,22 @@ impl Transaction {
         &self.0
     }
 
-    fn records(&self) -> impl ExactSizeIterator<Item = &[u8]> {
-        self.0
-            .effect_bundle(BundleType::IRONWOOD)
-            .expect("validated Ironwood effect")
-            .data[33..]
-            .as_chunks::<{ Pair::LEN }>()
-            .0
-            .iter()
-            .map(|pair| pair.as_slice())
+    fn joinsplit(&self) -> JoinSplit<'_> {
+        RecoveryBundles::parse(&self.0)
+            .expect("checked recovery maps")
+            .joinsplit()
     }
-
     /// Pairs in commitment tree order.
     pub fn pairs(&self) -> impl ExactSizeIterator<Item = Pair> + '_ {
-        self.records()
-            .map(|bytes| Pair::decode(bytes).expect("checked pair length"))
+        self.joinsplit().pairs()
     }
-
     /// Recovery root claimed by this transaction.
     pub fn anchor(&self) -> [u8; 32] {
-        self.0
-            .effect_bundle(BundleType::IRONWOOD)
-            .expect("validated Ironwood effect")
-            .data[1..33]
-            .try_into()
-            .expect("checked anchor")
+        self.joinsplit().anchor()
     }
-
     /// Proof bytes to verify against the decoded statement.
     pub fn proof(&self) -> &[u8] {
-        &self
-            .0
-            .auth_bundle(BundleType::IRONWOOD)
-            .expect("validated Ironwood proof")
-            .data
+        self.joinsplit().proof()
     }
 
     /// Identifier of the transaction effects.
@@ -261,6 +250,8 @@ mod authorization;
 mod verification;
 #[cfg(feature = "ironwood-joinsplit-transaction")]
 pub use authorization::ProvingError;
+#[cfg(feature = "ironwood-joinsplit-verification")]
+pub use verification::RecoveryVerifier;
 
 /// Regtest relay policy for the standalone variant with one 1,600-byte
 /// payload per pair. The proof encoding varies with prover randomness. Quote

@@ -2142,7 +2142,10 @@ fn transaction_local_rules_reject_sapling_outputs_in_a_coinbase_transaction() {
 
     // The vector with Sapling outputs also has Sapling spends, which a coinbase
     // transaction cannot carry, so this keeps only its outputs.
-    let sapling = vector_data(STANDARD).sapling_bundle.unwrap();
+    let sapling = vector_data(STANDARD)
+        .sapling_bundle
+        .and_then(crate::transaction::v7::SaplingBundle::into_standard)
+        .unwrap();
     assert!(!sapling.shielded_outputs().is_empty());
     let mut coinbase = vector_data(MINIMAL_COINBASE);
     coinbase.sapling_bundle = sapling::Bundle::from_parts(
@@ -2150,7 +2153,8 @@ fn transaction_local_rules_reject_sapling_outputs_in_a_coinbase_transaction() {
         sapling.shielded_outputs().to_vec(),
         ZatBalance::zero(),
         *sapling.authorization(),
-    );
+    )
+    .map(crate::transaction::v7::SaplingBundle::Standard);
     assert_eq!(
         coinbase.check_v7_transaction_rules(),
         Err(E::CoinbaseSaplingOutputs)

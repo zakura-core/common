@@ -65,14 +65,14 @@ impl<'a> JoinSplit<'a> {
     }
 
     /// One inline opaque payload per pair, including padding, in tree order.
-    pub fn opaque_payloads(&self) -> impl ExactSizeIterator<Item = &'a [u8]> {
+    pub fn opaque_payloads(self) -> impl ExactSizeIterator<Item = &'a [u8]> {
         self.records()
             .iter()
             .map(|pair| &pair[Pair::LEN - super::OPAQUE_PAYLOAD_LEN..])
     }
 
     /// Inputs and encrypted outputs in tree order.
-    pub fn pairs(&self) -> impl ExactSizeIterator<Item = Pair> + 'a {
+    pub fn pairs(self) -> impl ExactSizeIterator<Item = Pair> + 'a {
         self.records()
             .iter()
             .map(|b| Pair::decode(b).expect("checked pair"))
@@ -210,6 +210,10 @@ fn withdrawal_statement(
     {
         return Err(Error::Balance);
     }
+    decode_source(source, balance)
+}
+
+fn decode_source(source: &BundleData, balance: i64) -> Result<ClosedPoolStatement, Error> {
     let (fields, remainder) = source.data.as_chunks::<32>();
     let [_, a, b] = fields else {
         return Err(Error::Shape);
@@ -227,4 +231,33 @@ fn withdrawal_statement(
     };
 
     Ok(source)
+}
+
+impl<A: crate::transaction::Authorization> crate::transaction::TransactionData<A> {
+    /// The selected recovery variants. Ordinary shielded accessors only
+    /// return standard bundles. Proof verification is a separate step.
+    pub fn recovery_bundles(&self) -> Option<RecoveryBundles<'_>> {
+        use crate::transaction::v7::{IronwoodBundle, OrchardBundle, SaplingBundle};
+        let IronwoodBundle::JoinSplit(output) = self.ironwood_bundle.as_ref()? else {
+            return None;
+        };
+        let withdrawal = match (&self.sapling_bundle, &self.orchard_bundle) {
+            (Some(SaplingBundle::Withdrawal(w)), _) | (_, Some(OrchardBundle::Withdrawal(w))) => {
+                Some(Withdrawal {
+                    effects: &w.effect,
+                    proof: &w.proof,
+                    statement: w.statement,
+                })
+            }
+            _ => None,
+        };
+        Some(RecoveryBundles {
+            withdrawal,
+            joinsplit: JoinSplit {
+                effects: &output.effects,
+                proof: &output.proof,
+                balance: i64::from(output.balance),
+            },
+        })
+    }
 }

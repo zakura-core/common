@@ -6,6 +6,10 @@
 //! levels of the transaction identifier and authorizing data commitment that combine
 //! per-bundle digests.
 //!
+//! [Envelope::recovery_bundles] checks experimental recovery shapes without
+//! copying the payloads. [super::Transaction::from_v7_envelope_with_recovery]
+//! opts into those shapes on NU9. Ordinary reads still reject recovery.
+//!
 //! The typed layer represents the bundles ZIP 248 registers in a
 //! [`TransactionData`](super::TransactionData): the coinbase bundle and the value pool
 //! deltas that no bundle carries as its value balance are its [`V7Fields`]. Every v7
@@ -17,7 +21,7 @@
 //!
 //! [ZIP 248]: https://zips.z.cash/zip-0248
 
-mod bundle_digests;
+pub(super) mod bundle_digests;
 /// Largest expiry height of a v7 transaction that is not a coinbase transaction
 /// ([ZIP 203]). A coinbase transaction expires at its block height, which has no bound
 /// below 2^32.
@@ -56,6 +60,7 @@ pub use coinbase::{
 pub use digest::DigestError;
 pub(crate) use envelope::write_bundle_id;
 pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePoolDelta};
+pub(super) use fields::{IronwoodBundle, OrchardBundle, SaplingBundle};
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
 pub use ironwood_joinsplit::{JoinSplit, RecoveryBundles, Withdrawal};
