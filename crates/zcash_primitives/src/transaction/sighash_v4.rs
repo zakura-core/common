@@ -221,17 +221,15 @@ pub fn v4_signature_hash<
         if tx.version.has_sapling() {
             update_hash!(
                 h,
-                !tx.sapling_bundle
-                    .as_ref()
+                !tx.sapling_bundle()
                     .is_none_or(|b| b.shielded_spends().is_empty()),
-                sapling_spends_hash(tx.sapling_bundle.as_ref().unwrap().shielded_spends())
+                sapling_spends_hash(tx.sapling_bundle().unwrap().shielded_spends())
             );
             update_hash!(
                 h,
-                !tx.sapling_bundle
-                    .as_ref()
+                !tx.sapling_bundle()
                     .is_none_or(|b| b.shielded_outputs().is_empty()),
-                sapling_outputs_hash(tx.sapling_bundle.as_ref().unwrap().shielded_outputs())
+                sapling_outputs_hash(tx.sapling_bundle().unwrap().shielded_outputs())
             );
         }
         h.update(&tx.lock_time.to_le_bytes());

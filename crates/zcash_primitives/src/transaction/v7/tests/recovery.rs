@@ -141,6 +141,7 @@ fn recovery_parsers_require_nu9() {
                 original.txid(|_| None).unwrap()
             );
             assert!(matches!(other.recovery_bundles(), Err(Error::Branch)));
+            assert!(Transaction::from_v7_envelope_with_recovery(other.clone()).is_err());
             if fixture.source.is_some() {
                 assert!(matches!(Transfer::parse(other), Err(Error::Branch)));
             } else {
@@ -350,7 +351,9 @@ fn recovery_maps_select_exactly_one_variant_per_pool() {
         Envelope::new(h, d, e.clone(), Vec::new()),
         Envelope::new(h, unbalanced, e, a),
     ] {
-        assert!(malformed.unwrap().recovery_bundles().is_err());
+        let malformed = malformed.unwrap();
+        assert!(malformed.recovery_bundles().is_err());
+        assert!(Transaction::from_v7_envelope_with_recovery(malformed).is_err());
     }
 }
 
@@ -378,6 +381,7 @@ fn joinsplit_payloads_are_mandatory_inline_effects() {
             let altered = Envelope::new(header, deltas.clone(), malformed, auth.clone()).unwrap();
             assert!(altered.recovery_bundles().is_err());
             assert!(altered.txid(|_| None).is_err());
+            assert!(Transaction::from_v7_envelope_with_recovery(altered).is_err());
         }
     }
 }
@@ -385,6 +389,7 @@ fn joinsplit_payloads_are_mandatory_inline_effects() {
 #[cfg(feature = "closed-pool-verification")]
 #[test]
 fn signed_recovery_proofs_verify_with_variant_one() {
+    use super::super::ironwood_joinsplit::RecoveryVerifier;
     use closed::Verifier;
     use orchard::circuit::{
         OrchardRecoveryKey, SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey,
@@ -392,27 +397,42 @@ fn signed_recovery_proofs_verify_with_variant_one() {
 
     let two = SpendingKeyJoinSplitKey::<2>::new().unwrap();
     let five = SpendingKeyJoinSplitKey::<5>::new().unwrap();
+    let sapling = SaplingRecoveryKey::compile().unwrap();
+    let orchard = OrchardRecoveryKey::compile().unwrap();
+    let sapling_key = || Verifier::Sapling(&sapling);
+    let orchard_key = || Verifier::Orchard(&orchard);
     for f in SIGNED {
         let envelope = Envelope::read(f.bytes).unwrap();
+        let tx = typed(envelope.clone());
         match f.source {
             Some(closed::SAPLING) => {
-                let key = SaplingRecoveryKey::compile().unwrap();
+                assert!(tx.verify_recovery(RecoveryVerifier::Withdrawal(sapling_key(), &two)));
+                assert!(!tx.verify_recovery(RecoveryVerifier::Withdrawal(orchard_key(), &two)));
+                assert!(!tx.verify_recovery(RecoveryVerifier::Two(&two)));
                 assert!(
                     Transfer::parse(envelope)
                         .unwrap()
-                        .verify(Verifier::Sapling(&key), &two)
+                        .verify(sapling_key(), &two)
                 );
             }
             Some(closed::ORCHARD) => {
-                let key = OrchardRecoveryKey::compile().unwrap();
+                assert!(tx.verify_recovery(RecoveryVerifier::Withdrawal(orchard_key(), &two)));
+                assert!(!tx.verify_recovery(RecoveryVerifier::Withdrawal(sapling_key(), &two)));
+                assert!(!tx.verify_recovery(RecoveryVerifier::Two(&two)));
                 assert!(
                     Transfer::parse(envelope)
                         .unwrap()
-                        .verify(Verifier::Orchard(&key), &two)
+                        .verify(orchard_key(), &two)
                 );
             }
-            None if f.pairs == 2 => assert!(Payment::parse(envelope).unwrap().verify(&two)),
-            None if f.pairs == 5 => assert!(Payment::parse(envelope).unwrap().verify(&five)),
+            None if f.pairs == 2 => {
+                assert!(Payment::parse(envelope).unwrap().verify(&two));
+                assert!(tx.verify_recovery(RecoveryVerifier::Two(&two)));
+            }
+            None if f.pairs == 5 => {
+                assert!(Payment::parse(envelope).unwrap().verify(&five));
+                assert!(tx.verify_recovery(RecoveryVerifier::Five(&five)));
+            }
             _ => panic!("unsupported recovery fixture"),
         }
     }
@@ -583,5 +603,186 @@ fn standalone_joinsplits_cannot_deposit_or_use_another_pool_to_pay_fees() {
             assert!(matches!(bad.recovery_bundles(), Err(Error::Balance)));
             assert!(matches!(Payment::parse(bad), Err(Error::Balance)));
         }
+    }
+}
+
+fn typed(envelope: Envelope) -> Transaction {
+    Transaction::from_v7_envelope_with_recovery(envelope).unwrap()
+}
+
+#[test]
+fn typed_recovery_moves_the_checked_effects_and_proof_buffers() {
+    for f in SIGNED {
+        let envelope = Envelope::read(f.bytes).unwrap();
+        let view = envelope.recovery_bundles().unwrap().unwrap();
+        let payment = view.joinsplit();
+        let effects = payment.effects().as_ptr();
+        let proof = payment.proof().as_ptr();
+        let withdrawal = view
+            .withdrawal()
+            .map(|w| (w.bundle(), w.statement(), w.proof().as_ptr()));
+
+        let tx = typed(envelope);
+        let owned = tx.recovery_bundles().unwrap();
+        assert_eq!(owned.joinsplit().effects().as_ptr(), effects);
+        assert_eq!(owned.joinsplit().proof().as_ptr(), proof);
+        assert_eq!(
+            owned
+                .withdrawal()
+                .map(|w| (w.bundle(), w.statement(), w.proof().as_ptr())),
+            withdrawal
+        );
+    }
+}
+
+#[test]
+fn typed_signed_transactions_preserve_every_map() {
+    use crate::transaction::{sighash::SighashError, sighash_v7::V7SignatureHashes};
+    for f in SIGNED {
+        let e = Envelope::read(f.bytes).unwrap();
+        let tx = typed(e.clone());
+        let payloads: Vec<_> = tx.ironwood_opaque_payloads().collect();
+        assert_eq!(payloads.len(), f.pairs);
+        for (payload, pair) in payloads
+            .iter()
+            .zip(e.recovery_bundles().unwrap().unwrap().joinsplit().pairs())
+        {
+            assert_eq!(*payload, pair.payload);
+        }
+        tx.check_v7_transaction_rules().unwrap();
+        assert_eq!(tx.value_pool_deltas().unwrap(), e.value_pool_deltas());
+        assert_eq!(hex::encode(tx.txid().as_ref()), f.id);
+        assert_eq!(hex::encode(tx.auth_commitment().as_bytes()), f.auth);
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes).unwrap();
+        assert_eq!(bytes, f.bytes);
+        let converted = if f.source.is_some() {
+            Transaction::try_from(Transfer::parse(e.clone()).unwrap()).unwrap()
+        } else {
+            Transaction::try_from(Payment::parse(e.clone()).unwrap()).unwrap()
+        };
+        assert_eq!(converted.txid(), tx.txid());
+        assert_eq!(converted.auth_commitment(), tx.auth_commitment());
+        let data = tx
+            .clone()
+            .into_data()
+            .map_bundles::<super::transaction::Verifying>(|_| None, |s| s, |o| o, |_| None);
+        assert!(matches!(
+            V7SignatureHashes::new(&data, &[]),
+            Err(SighashError::SignerVersionMismatch)
+        ));
+        let mapped = data
+            .map_bundles::<crate::transaction::Authorized>(|_| None, |s| s, |o| o, |_| None)
+            .freeze()
+            .unwrap();
+        assert_eq!(mapped.txid(), tx.txid());
+        assert_eq!(mapped.auth_commitment(), tx.auth_commitment());
+    }
+}
+
+#[test]
+fn ordinary_v7_uses_the_same_reader_with_recovery_enabled() {
+    for v in super::vectors::TEST_VECTORS {
+        let bytes = hex::decode(v.tx).unwrap();
+        let tx = typed(Envelope::read(&bytes[..]).unwrap());
+        assert!(tx.recovery_bundles().is_none());
+        assert!(tx.ironwood_opaque_payloads().next().is_none());
+        assert_eq!(hex::encode(tx.txid().as_ref()), v.txid);
+        assert_eq!(hex::encode(tx.auth_commitment().as_bytes()), v.auth_digest);
+    }
+}
+
+#[test]
+fn mapped_bundles_are_digested_but_cannot_be_frozen_with_a_payment() {
+    use crate::transaction::txid::{BlockTxCommitmentDigester, TxIdDigester};
+
+    let ordinary = typed(
+        Envelope::read(&hex::decode(super::vectors::TEST_VECTORS[0].tx).unwrap()[..]).unwrap(),
+    );
+    let payment = typed(Envelope::read(SIGNED[0].bytes).unwrap());
+    let standard = ordinary.digest(TxIdDigester);
+    let recovery = payment.digest(TxIdDigester);
+    assert!(standard.sapling_digest.is_some() && standard.orchard_digest.is_some());
+    for sapling in [true, false] {
+        let mixed = payment
+            .clone()
+            .into_data()
+            .map_bundles::<crate::transaction::Authorized>(
+                |_| None,
+                |_| ordinary.sapling_bundle().filter(|_| sapling).cloned(),
+                |_| ordinary.orchard_bundle().filter(|_| !sapling).cloned(),
+                |_| None,
+            );
+        let parts = mixed.digest(TxIdDigester);
+        assert_eq!(
+            parts.sapling_digest,
+            standard.sapling_digest.filter(|_| sapling)
+        );
+        assert_eq!(
+            parts.orchard_digest,
+            standard.orchard_digest.filter(|_| !sapling)
+        );
+        assert_eq!(parts.ironwood_digest, recovery.ironwood_digest);
+        assert_ne!(
+            mixed.digest(BlockTxCommitmentDigester),
+            payment.auth_commitment()
+        );
+        assert!(mixed.freeze().is_err());
+    }
+}
+
+#[test]
+fn omitted_zero_deltas_preserve_the_joinsplit() {
+    let (h, _, e, a) = Envelope::read(SIGNED[0].bytes).unwrap().into_parts();
+    let envelope = Envelope::new(h, Vec::new(), e, a).unwrap();
+    let tx = typed(envelope.clone());
+    tx.check_v7_transaction_rules().unwrap();
+    assert!(tx.value_pool_deltas().unwrap().is_empty());
+    assert_eq!(
+        tx.recovery_bundles().unwrap().joinsplit().value_balance(),
+        0
+    );
+    assert_eq!(tx.txid(), envelope.txid(|_| None).unwrap());
+    let mut bytes = Vec::new();
+    tx.write(&mut bytes).unwrap();
+    assert_eq!(Envelope::read(&bytes[..]).unwrap(), envelope);
+}
+
+#[test]
+fn typed_effects_commit_to_the_selected_source_and_destination_in_order() {
+    use crate::transaction::txid::{TxIdDigester, v7_bundle_effects_digests};
+    for f in SIGNED {
+        let tx = typed(Envelope::read(f.bytes).unwrap());
+        let parts = tx.digest(TxIdDigester);
+        let digests = v7_bundle_effects_digests(&parts).unwrap();
+        let expected = f.source.into_iter().chain([BundleId::IRONWOOD_JOINSPLIT]);
+        assert!(digests.iter().map(|(id, _)| *id).eq(expected));
+        let source = parts.v7_digests.unwrap().withdrawal;
+        assert_eq!(source.map(|pool| pool.id()), f.source);
+    }
+}
+
+#[test]
+fn changing_only_a_proof_changes_only_the_authorizing_commitment() {
+    for f in SIGNED {
+        let e = Envelope::read(f.bytes).unwrap();
+        let tx = typed(e.clone());
+        let (h, d, e, a) = e.into_parts();
+        for i in 0..a.len() {
+            let mut proofs = a.clone();
+            proofs[i].data[0] ^= 1;
+            let changed = typed(Envelope::new(h, d.clone(), e.clone(), proofs).unwrap());
+            assert_eq!(changed.txid(), tx.txid());
+            assert_ne!(changed.auth_commitment(), tx.auth_commitment());
+        }
+    }
+}
+
+#[test]
+fn recovery_reader_refuses_retired_action_payloads() {
+    for vector in super::opaque_payload_vectors::TEST_VECTORS {
+        let bytes = hex::decode(vector.tx).unwrap();
+        let envelope = Envelope::read(&bytes[..]).unwrap();
+        assert!(Transaction::from_v7_envelope_with_recovery(envelope).is_err());
     }
 }

@@ -117,25 +117,32 @@ pub(super) fn auth_digest(
 }
 
 fn recovery_digest(bundle: &BundleData, map: MapKind) -> Result<Blake2bHash, InvalidPayload> {
-    let domain = match map {
+    match map {
         MapKind::EffectBundles if ironwood_joinsplit::valid_effect_length(bundle) => {
-            b"ZTxIdIWRecovery_"
+            Ok(recovery_effects_hash(&bundle.data))
         }
-        MapKind::AuthBundles if !bundle.data.is_empty() => b"ZAuthIWRecovery_",
-        _ => {
-            return Err(InvalidPayload {
-                map,
-                error: io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid recovery payload length",
-                ),
-            });
-        }
-    };
-    Ok(blake2b_simd::Params::new()
+        MapKind::AuthBundles if !bundle.data.is_empty() => Ok(recovery_auth_hash(&bundle.data)),
+        _ => Err(InvalidPayload {
+            map,
+            error: io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid recovery payload length",
+            ),
+        }),
+    }
+}
+
+pub(in crate::transaction) fn recovery_effects_hash(data: &[u8]) -> Blake2bHash {
+    recovery_hash(b"ZTxIdIWRecovery_", data)
+}
+pub(in crate::transaction) fn recovery_auth_hash(data: &[u8]) -> Blake2bHash {
+    recovery_hash(b"ZAuthIWRecovery_", data)
+}
+fn recovery_hash(domain: &[u8; 16], data: &[u8]) -> Blake2bHash {
+    blake2b_simd::Params::new()
         .hash_length(32)
         .personal(domain)
-        .hash(&bundle.data))
+        .hash(data)
 }
 
 /// Decodes the effecting data of an Orchard or Ironwood entry, in the encoding of its

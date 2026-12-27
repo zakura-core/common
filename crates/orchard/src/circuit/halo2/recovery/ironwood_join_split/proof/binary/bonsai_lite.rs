@@ -333,6 +333,13 @@ fn switch_places() -> impl Iterator<Item = (usize, usize)> {
     })
 }
 
+/// The functions of the blocks that the signature check builds once and
+/// copies, apart from its compressions.
+#[cfg(feature = "multicore")]
+pub(super) fn block_bodies() -> [hinoki::BlockBody; 2] {
+    [undo_switches, order_children]
+}
+
 /// The gates of [`restore`]: the nodes and then the flag of each switch.
 fn undo_switches(
     g: &mut Builder,
