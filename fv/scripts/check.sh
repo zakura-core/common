@@ -1,26 +1,27 @@
 #!/usr/bin/env bash
-# Run from any directory. With no ELF, link the pilot's
-# AVX2 build and take the path from Cargo, including on a warm cache.
+# With no ELF arguments, link and inspect the Hinoki proof-system executable.
+# Read the path from Cargo so a warm cache and CARGO_TARGET_DIR both work.
 set -euo pipefail
 fv=$(cd "$(dirname "$0")/.." && pwd)
 python3 "$fv/scripts/bootstrap.py"
 (cd "$fv" && lake build)
+mode=()
 if (( $# == 0 )); then
     elf=$(
         cd "$fv/.."
         RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' \
-            cargo build --locked --release -p zakura-halo2-gadgets \
-            --features unstable-hinoki,hinoki/experimental-field \
-            --target x86_64-unknown-linux-gnu --bench bonsai_blake2b \
-            --message-format=json-render-diagnostics |
+            cargo build --locked --release -p zakura-hinoki \
+            --features experimental-field --target x86_64-unknown-linux-gnu \
+            --bin hinoki-self-check --message-format=json-render-diagnostics |
         python3 -c '
 import json, sys
 path, = (x["executable"] for x in map(json.loads, sys.stdin)
-         if x.get("executable") and x["target"]["name"] == "bonsai_blake2b")
+         if x.get("executable") and x["target"]["name"] == "hinoki-self-check")
 print(path)'
     )
     set -- "$elf"
+    mode=(--require-kernel)
 fi
 for elf in "$@"; do
-    python3 "$fv/scripts/check_elf.py" --self-test "$elf"
+    python3 "$fv/scripts/check_elf.py" --self-test "${mode[@]}" "$elf"
 done
