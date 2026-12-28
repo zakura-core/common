@@ -67,9 +67,9 @@ pub struct V7Fields {
 pub(in crate::transaction) fn sapling_id(deltas: &[ValuePoolDelta]) -> BundleId {
     if deltas
         .iter()
-        .any(|d| d.bundle == BundleId::SAPLING_RECOVERY)
+        .any(|d| d.bundle == BundleId::SAPLING_WITHDRAWAL)
     {
-        BundleId::SAPLING_RECOVERY
+        BundleId::SAPLING_WITHDRAWAL
     } else {
         BundleId::SAPLING
     }
@@ -140,7 +140,7 @@ pub struct SaplingWithdrawal {
 }
 
 // Only a standard bundle changes authorization state. Mapping must still
-// call the closure for a vacant slot, but never replace a signed recovery.
+// call the closure for a vacant slot, but never replace a signed PQ shielded bundle.
 macro_rules! pool_bundle {
     ($name:ident, $($variant:ident($data:ty)),+) => {
         #[derive(Clone, Debug)]

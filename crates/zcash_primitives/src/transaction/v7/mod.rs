@@ -6,9 +6,9 @@
 //! levels of the transaction identifier and authorizing data commitment that combine
 //! per-bundle digests.
 //!
-//! [super::Transaction::from_v7_envelope_with_recovery] accepts key switches,
+//! [super::Transaction::from_v7_envelope_with_pq_shielded] accepts key switches,
 //! Bonsai payments and Sapling withdrawals to PQ transparent outputs on NU9.
-//! Ordinary reads still reject recovery.
+//! Ordinary reads still reject PQ shielded bundles.
 //!
 //! The typed layer represents the bundles ZIP 248 registers in a
 //! [`TransactionData`](super::TransactionData): the coinbase bundle and the value pool
@@ -45,11 +45,11 @@ pub(crate) mod digest;
 mod envelope;
 mod fields;
 pub mod ironwood_joinsplit;
-pub(crate) mod pq;
-pub mod recovery;
+pub mod pq_shielded;
+pub(crate) mod pq_transparent;
 mod registry;
 mod rules;
-pub mod sapling_recovery;
+pub mod sapling_withdrawal;
 pub(crate) mod sighash_info;
 pub(crate) mod transaction;
 pub(crate) mod transparent;
@@ -66,7 +66,7 @@ pub(super) use fields::{IronwoodBundle, OrchardBundle, SaplingBundle, orchard_id
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
 
-pub use pq::{
+pub use pq_transparent::{
     PQ_FORMAT_0, PqParts, PqSighashVariant, PqTxIn, PqTxOut, SharedPqError, pq_outpoint,
     pq_output_index, pq_parameters,
 };

@@ -10,13 +10,13 @@ use zcash_protocol::TxId;
 
 use super::{Effects, IronwoodJoinSplits, JoinSplit, JoinSplitShape, OrchardKeySwitch};
 use crate::transaction::{
-    sighash_v7::recovery_digest,
-    v7::{BundleId, recovery::RecoveryVerifier},
+    sighash_v7::pq_shielded_digest,
+    v7::{BundleId, pq_shielded::Verifier},
 };
 
 /// The digest that every proof and signature of the transaction covers.
 fn sighash(txid: TxId) -> [u8; 32] {
-    recovery_digest(BundleId::IRONWOOD_JOINSPLIT, txid)
+    pq_shielded_digest(BundleId::IRONWOOD_JOINSPLIT, txid)
 }
 
 impl Effects {
@@ -51,7 +51,7 @@ impl IronwoodJoinSplits {
         &self,
         orchard: Option<&OrchardKeySwitch>,
         txid: TxId,
-        keys: RecoveryVerifier<'_>,
+        keys: Verifier<'_>,
     ) -> bool {
         // Reading and authorizing a bundle give each statement a proof. Refuse any other
         // bundle here too, since pairing them below would skip a statement without one.
@@ -62,13 +62,13 @@ impl IronwoodJoinSplits {
         }
         let sighash = sighash(txid);
         match (&self.commitment, &self.authorization, keys) {
-            (None, None, RecoveryVerifier::BonsaiPayment { two, five }) => {
+            (None, None, Verifier::BonsaiPayment { two, five }) => {
                 orchard.is_none() && self.verify_payment(sighash, two, five)
             }
             (
                 Some(commitment),
                 Some(authorization),
-                RecoveryVerifier::KeySwitch {
+                Verifier::KeySwitch {
                     authorization: authorization_key,
                     validity,
                     orchard: orchard_key,

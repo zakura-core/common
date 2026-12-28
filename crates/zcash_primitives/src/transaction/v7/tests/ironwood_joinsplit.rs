@@ -19,7 +19,7 @@ use super::super::{
         Authorization, Effects, EncryptedJoinSplit, Error, JoinSplit, KeySwitchAuthorization, Kind,
         OrchardSpend, minimum_fee, read,
     },
-    recovery::Recovery,
+    pq_shielded::Operation,
 };
 use crate::transaction::Transaction;
 
@@ -128,14 +128,14 @@ fn encode(tx: &Transaction) -> Vec<u8> {
 }
 
 /// `tx` as a node reads it, which must be the same transaction. Only the reader that opts in
-/// to recovery reads it, and only on NU9.
+/// to PQ shielded bundles reads it, and only on NU9.
 pub(super) fn sent(tx: &Transaction) -> Transaction {
     let mut bytes = encode(tx);
     let envelope = Envelope::read(&bytes[..]).unwrap();
     assert_eq!(envelope.txid(|_| None).unwrap(), tx.txid());
     let auth_digest = envelope.auth_digest(|_| None).unwrap();
     assert_eq!(auth_digest, tx.auth_commitment());
-    let read = Transaction::from_v7_envelope_with_recovery(envelope).unwrap();
+    let read = Transaction::from_v7_envelope_with_pq_shielded(envelope).unwrap();
     assert_eq!(read.txid(), tx.txid());
     assert_eq!(read.auth_commitment(), auth_digest);
     assert_eq!(encode(&read), bytes);
@@ -146,11 +146,11 @@ pub(super) fn sent(tx: &Transaction) -> Transaction {
         let error = Transaction::read(&bytes[..], branch).unwrap_err();
         assert_eq!(
             alloc::format!("{error}"),
-            "recovery requires explicit opt-in"
+            "PQ shielded bundles require explicit opt-in"
         );
     }
     let other = Envelope::read(&bytes[..]).unwrap();
-    assert!(Transaction::from_v7_envelope_with_recovery(other).is_err());
+    assert!(Transaction::from_v7_envelope_with_pq_shielded(other).is_err());
     read
 }
 
@@ -204,7 +204,7 @@ fn independent_vectors() {
         assert_eq!(hex::encode(auth.as_bytes()), auth_digest);
         #[cfg(feature = "recovery-verification")]
         assert_eq!(
-            hex::encode(crate::transaction::sighash_v7::recovery_digest(
+            hex::encode(crate::transaction::sighash_v7::pq_shielded_digest(
                 BundleId::IRONWOOD_JOINSPLIT,
                 id
             )),
@@ -248,12 +248,12 @@ fn payments_and_key_switches_use_variant_one() {
             signed_key_switch(),
             BundleType::IRONWOOD,
             "04afcb1d2c803ec10f4a181eef6ad1f0dedbee2f31d4e238ad3ef12b597dbcb9",
-            "recovery requires explicit opt-in",
+            "PQ shielded bundles require explicit opt-in",
         ),
     ] {
         let mut bytes = encode(&tx);
         let retired = retire(Envelope::read(&bytes[..]).unwrap(), pool);
-        let rejected = Transaction::from_v7_envelope_with_recovery(retired);
+        let rejected = Transaction::from_v7_envelope_with_pq_shielded(retired);
         assert_eq!(alloc::format!("{}", rejected.unwrap_err()), error);
 
         // Reproduce the historical wire hashes on the branch used by independent_vectors.
@@ -323,17 +323,17 @@ fn payload_order_is_bound_even_when_compact_fields_are_unchanged() {
 }
 
 #[test]
-fn recovery_distinguishes_switches_without_orchard_from_payments() {
+fn pq_shielded_distinguishes_switches_without_orchard_from_payments() {
     let ordinary = Envelope::read(&include_bytes!("nu8/ironwood.bin")[..]).unwrap();
     assert!(
-        Transaction::from_v7_envelope_with_recovery(ordinary)
+        Transaction::from_v7_envelope_with_pq_shielded(ordinary)
             .unwrap()
-            .recovery()
+            .pq_shielded()
             .is_none()
     );
     assert!(matches!(
-        sent(&payment()).recovery(),
-        Some(Recovery::BonsaiPayment { .. })
+        sent(&payment()).pq_shielded(),
+        Some(Operation::Payment { .. })
     ));
     let switch = effects(
         Kind::KeySwitch {
@@ -353,8 +353,8 @@ fn recovery_distinguishes_switches_without_orchard_from_payments() {
     })
     .unwrap();
     assert!(matches!(
-        sent(&switch).recovery(),
-        Some(Recovery::KeySwitch { orchard: None, .. })
+        sent(&switch).pq_shielded(),
+        Some(Operation::KeySwitch { orchard: None, .. })
     ));
 }
 
@@ -398,8 +398,8 @@ fn typed_round_trips() {
             Some(&[9; 64])
         );
         assert!(matches!(
-            tx.recovery(),
-            Some(Recovery::KeySwitch {
+            tx.pq_shielded(),
+            Some(Operation::KeySwitch {
                 orchard: Some(_),
                 ..
             })
@@ -417,7 +417,8 @@ fn mapped_bundles_are_digested_but_cannot_be_frozen_with_a_payment() {
 
     let bytes = hex::decode(super::vectors::TEST_VECTORS[0].tx).unwrap();
     let ordinary =
-        Transaction::from_v7_envelope_with_recovery(Envelope::read(&bytes[..]).unwrap()).unwrap();
+        Transaction::from_v7_envelope_with_pq_shielded(Envelope::read(&bytes[..]).unwrap())
+            .unwrap();
     let standard = ordinary.digest(TxIdDigester);
     assert!(standard.sapling_digest.is_some() && standard.orchard_digest.is_some());
 
@@ -452,16 +453,16 @@ fn mapped_bundles_are_digested_but_cannot_be_frozen_with_a_payment() {
             error
                 .get_ref()
                 .and_then(|e| e.downcast_ref::<BundleRuleError>()),
-            Some(&BundleRuleError::MixedRecovery)
+            Some(&BundleRuleError::MixedPqShielded)
         );
     }
 }
 
 #[test]
-fn recovery_quotes_match_the_signed_operation() {
-    use super::super::recovery::RecoveryFeeInputs::{BonsaiPayment, KeySwitch};
-    let quoted = |tx: Transaction| sent(&tx).recovery().unwrap().fee_inputs().unwrap();
-    assert_eq!(quoted(payment()), BonsaiPayment { two: 1, five: 0 });
+fn pq_shielded_quotes_match_the_signed_operation() {
+    use super::super::pq_shielded::FeeInputs::{KeySwitch, Payment};
+    let quoted = |tx: Transaction| sent(&tx).pq_shielded().unwrap().fee_inputs().unwrap();
+    assert_eq!(quoted(payment()), Payment { two: 1, five: 0 });
     assert_eq!(
         quoted(signed_key_switch()),
         KeySwitch {
@@ -494,16 +495,16 @@ fn recovery_quotes_match_the_signed_operation() {
             .eq(payloads(7).iter())
     );
     let inputs = quoted(mixed);
-    assert_eq!(inputs, BonsaiPayment { two: 1, five: 1 });
+    assert_eq!(inputs, Payment { two: 1, five: 1 });
     assert_eq!(inputs.logical_actions(), Some(360));
     assert_eq!(inputs.minimum_fee(), minimum_fee(&[2, 5], 0));
     for invalid in [
-        BonsaiPayment { two: 0, five: 0 },
+        Payment { two: 0, five: 0 },
         KeySwitch {
             joinsplits: 0,
             orchard_spends: 1,
         },
-        BonsaiPayment {
+        Payment {
             two: usize::MAX,
             five: 0,
         },
@@ -511,7 +512,7 @@ fn recovery_quotes_match_the_signed_operation() {
             joinsplits: 1,
             orchard_spends: usize::MAX,
         },
-        BonsaiPayment {
+        Payment {
             two: (u32::MAX / 160) as usize,
             five: 1,
         },
@@ -645,7 +646,7 @@ fn malformed_envelopes() {
     let parse = |tx: Transaction, edit: Edit| {
         let envelope = edited(&tx, edit);
         let parsed = read(&envelope);
-        let typed = Transaction::from_v7_envelope_with_recovery(envelope);
+        let typed = Transaction::from_v7_envelope_with_pq_shielded(envelope);
         assert_eq!(typed.is_ok(), parsed.is_ok());
         parsed
     };
@@ -722,14 +723,14 @@ fn malformed_effects_have_no_digest() {
 #[cfg(feature = "recovery-verification")]
 #[test]
 fn a_bundle_without_its_proofs_does_not_verify() {
-    use super::super::ironwood_joinsplit::{IronwoodJoinSplits, RecoveryVerifier};
+    use super::super::{ironwood_joinsplit::IronwoodJoinSplits, pq_shielded::Verifier};
 
     let tx = payment();
     let mut effects = vec![];
     let bundle = tx.ironwood_joinsplits().unwrap();
     bundle.write_effects(&mut effects).unwrap();
     let unproved = IronwoodJoinSplits::read_effects(&mut &effects[..]).unwrap();
-    let keys = RecoveryVerifier::BonsaiPayment {
+    let keys = Verifier::BonsaiPayment {
         two: None,
         five: None,
     };
@@ -756,7 +757,7 @@ mod proofs {
     use rand::{SeedableRng, rngs::StdRng};
     use zcash_note_encryption::Domain;
 
-    use super::{super::super::ironwood_joinsplit::RecoveryVerifier, *};
+    use super::{super::super::pq_shielded::Verifier, *};
 
     fn address(fvk: &FullViewingKey) -> Address {
         fvk.address(Diversifier::from_bytes([1; 11]), Scope::External)
@@ -886,7 +887,7 @@ mod proofs {
             (tx, *witness.output_notes())
         };
         let verify = |tx: &Transaction| {
-            tx.verify_recovery(RecoveryVerifier::KeySwitch {
+            tx.verify_pq_shielded(Verifier::KeySwitch {
                 authorization: &auth_key,
                 validity: &validity_key,
                 orchard: &orchard_key,
@@ -894,12 +895,12 @@ mod proofs {
         };
         let (ironwood_only, _) = switch(note(&old, 6000, 4, NoteVersion::V3), None);
         assert!(matches!(
-            ironwood_only.recovery(),
-            Some(Recovery::KeySwitch { orchard: None, .. })
+            ironwood_only.pq_shielded(),
+            Some(Operation::KeySwitch { orchard: None, .. })
         ));
         assert!(verify(&ironwood_only));
         let changed = edited(&ironwood_only, |(header, ..)| header.expiry_height += 1);
-        let changed = Transaction::from_v7_envelope_with_recovery(changed).unwrap();
+        let changed = Transaction::from_v7_envelope_with_pq_shielded(changed).unwrap();
         assert!(!verify(&changed));
 
         let (tx, notes) = switch(note(&old, 1000, 2, NoteVersion::V3), Some(&orchard));
@@ -922,7 +923,7 @@ mod proofs {
             |(_, _, effects, _)| *effects[1].data.last_mut().unwrap() ^= 1,
         ] {
             let changed = edited(&tx, edit);
-            let changed = Transaction::from_v7_envelope_with_recovery(changed).unwrap();
+            let changed = Transaction::from_v7_envelope_with_pq_shielded(changed).unwrap();
             assert!(!verify(&changed));
         }
 
@@ -955,7 +956,7 @@ mod proofs {
         let payment = sent(&payment.unwrap());
         let verifier = key.into_verifier();
         let verify_payment = |tx: &Transaction, two| {
-            tx.verify_recovery(RecoveryVerifier::BonsaiPayment { two, five: None })
+            tx.verify_pq_shielded(Verifier::BonsaiPayment { two, five: None })
         };
         assert!(verify_payment(&payment, Some(&verifier)));
         assert!(!verify_payment(&payment, None));
@@ -970,7 +971,7 @@ mod proofs {
             |(.., auth)| auth[0].data[200] ^= 1,
         ] {
             let changed = edited(&payment, edit);
-            let changed = Transaction::from_v7_envelope_with_recovery(changed).unwrap();
+            let changed = Transaction::from_v7_envelope_with_pq_shielded(changed).unwrap();
             assert!(!verify_payment(&changed, Some(&verifier)));
         }
 
@@ -980,7 +981,7 @@ mod proofs {
         assert!(!verify_payment(&ironwood_only, Some(&verifier)));
         let bytes = include_bytes!("signed/ironwood-joinsplit-2x2.bin");
         let other = Envelope::read(&bytes[..]).unwrap();
-        assert!(Transaction::from_v7_envelope_with_recovery(other).is_err());
+        assert!(Transaction::from_v7_envelope_with_pq_shielded(other).is_err());
     }
 
     #[test]
@@ -1046,7 +1047,7 @@ mod proofs {
         let tx = sent(&payment);
         let two = two_key.into_verifier();
         let five = five_key.into_verifier();
-        let verify = |two, five| tx.verify_recovery(RecoveryVerifier::BonsaiPayment { two, five });
+        let verify = |two, five| tx.verify_pq_shielded(Verifier::BonsaiPayment { two, five });
         assert!(verify(Some(&two), Some(&five)));
         assert!(!verify(Some(&two), None));
         assert!(!verify(None, Some(&five)));

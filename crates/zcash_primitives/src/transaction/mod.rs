@@ -633,7 +633,7 @@ impl<A: Authorization> TransactionData<A> {
         self.sprout_bundle.as_ref()
     }
 
-    /// Ordinary Sapling only. Use [Self::sapling_withdrawal] for recovery.
+    /// Ordinary Sapling only. Use [Self::sapling_withdrawal] for withdrawals.
     pub fn sapling_bundle(&self) -> Option<&sapling::Bundle<A::SaplingAuth, ZatBalance>> {
         self.sapling_bundle
             .as_ref()
@@ -759,7 +759,7 @@ impl<A: Authorization> TransactionData<A> {
     fn shielded_balances(&self) -> v7::ShieldedBalances {
         v7::ShieldedBalances {
             sapling_bundle: if self.sapling_withdrawal().is_some() {
-                v7::BundleId::SAPLING_RECOVERY
+                v7::BundleId::SAPLING_WITHDRAWAL
             } else {
                 v7::BundleId::SAPLING
             },
@@ -896,7 +896,7 @@ impl<A: Authorization> TransactionData<A> {
     /// cross-FFI builder logic in `zcashd`.
     ///
     /// `f_orchard` is also applied to the Ironwood bundle because Ironwood is
-    /// represented with the Orchard bundle type. Recovery slots keep their proofs
+    /// represented with the Orchard bundle type. PQ shielded slots keep their proofs
     /// and skip the ordinary callback. The v7 fields are kept, so the new
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
@@ -941,7 +941,7 @@ impl<A: Authorization> TransactionData<A> {
     /// transaction extraction logic in the `pczt` crate.
     ///
     /// `f_orchard` is also applied to the Ironwood bundle because Ironwood is
-    /// represented with the Orchard bundle type. Recovery slots keep their proofs
+    /// represented with the Orchard bundle type. PQ shielded slots keep their proofs
     /// and skip the ordinary callback. The v7 fields are kept, so the new
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
@@ -1646,7 +1646,7 @@ pub trait TransactionDigest<A: Authorization> {
     /// Digests a Sapling withdrawal to a PQ transparent output.
     fn digest_sapling_withdrawal(
         &self,
-        withdrawal: &v7::sapling_recovery::SaplingWithdrawal,
+        withdrawal: &v7::sapling_withdrawal::SaplingWithdrawal,
     ) -> Self::SaplingDigest;
 
     /// Digests the bundles of a key switch or a Bonsai payment in Orchard, Ironwood order.

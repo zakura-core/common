@@ -223,7 +223,7 @@ impl Bundle {
     ) -> Result<PqSighashVariant, ParseError> {
         let variant = self.check_shared_section()?;
         if variant == PqSighashVariant::Shared {
-            crate::transaction::v7::pq::check_shared_layout(
+            crate::transaction::v7::pq_transparent::check_shared_layout(
                 consensus_branch_id,
                 legacy_inputs,
                 self.inputs.iter().map(Input::shared_layout),
@@ -242,12 +242,14 @@ impl Bundle {
         if variant != PqSighashVariant::Shared {
             return Ok(variant);
         }
-        crate::transaction::v7::pq::check_shared_inputs(
+        crate::transaction::v7::pq_transparent::check_shared_inputs(
             self.inputs.iter().map(Input::shared_layout),
         )
         .map_err(parse::ParseError::SharedAuthorization)?;
-        crate::transaction::v7::pq::check_shared_coins(self.inputs.iter().map(|i| &i.coin))
-            .map_err(parse::ParseError::SharedAuthorization)?;
+        crate::transaction::v7::pq_transparent::check_shared_coins(
+            self.inputs.iter().map(|i| &i.coin),
+        )
+        .map_err(parse::ParseError::SharedAuthorization)?;
         match self
             .inputs
             .iter()

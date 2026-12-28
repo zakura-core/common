@@ -35,8 +35,8 @@ use crate::transaction::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BundleRuleError {
-    /// A recovery transaction contains an incompatible bundle or destination.
-    MixedRecovery,
+    /// A PQ shielded transaction contains an incompatible bundle or destination.
+    MixedPqShielded,
     /// Only v7 can encode PQ inputs and outputs.
     PqBeforeV7,
     /// The transaction version is unavailable in this consensus branch.
@@ -65,8 +65,8 @@ pub enum BundleRuleError {
 impl fmt::Display for BundleRuleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MixedRecovery => {
-                f.write_str("invalid combination of recovery bundles and outputs")
+            Self::MixedPqShielded => {
+                f.write_str("invalid combination of PQ shielded bundles and outputs")
             }
             Self::PqBeforeV7 => f.write_str("PQ inputs and outputs require a v7 transaction"),
             Self::ExpiryHeightOutOfRange => f.write_str("v7 expiry height is out of range"),
@@ -138,7 +138,7 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         }
         return Ok(());
     };
-    // Only the checked NU9 constructors create recovery bundles.
+    // Only the checked NU9 constructors create PQ shielded bundles.
     // Authorization mapping can still add ordinary bundles to vacant slots.
     if tx.sapling_withdrawal().is_some() {
         // Mapping can replace the destination or populate a vacant bundle slot.
@@ -153,7 +153,7 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
             || tx.ironwood_bundle.is_some()
             || fields.coinbase_bundle.is_some()
         {
-            return Err(BundleRuleError::MixedRecovery);
+            return Err(BundleRuleError::MixedPqShielded);
         }
     }
     if tx.has_joinsplit()
@@ -162,7 +162,7 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
             || transparent::has_effects(tx)
             || fields.coinbase_bundle.is_some())
     {
-        return Err(BundleRuleError::MixedRecovery);
+        return Err(BundleRuleError::MixedPqShielded);
     }
     if !tx.version.valid_in_branch(tx.branch.rules()) {
         return Err(BundleRuleError::UnsupportedBranch(tx.branch.rules()));
@@ -540,7 +540,7 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         .as_ref()
         .is_some_and(|parts| parts.sighash_variant() == super::PqSighashVariant::Shared)
     {
-        super::pq::check_shared_layout(
+        super::pq_transparent::check_shared_layout(
             tx.branch.rules(),
             transparent_inputs.len(),
             pq_inputs.iter().map(|input| {

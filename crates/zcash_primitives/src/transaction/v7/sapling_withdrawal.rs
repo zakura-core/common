@@ -62,7 +62,7 @@ impl<A: Authorization> TransactionData<A> {
 /// against it, so both take it from here.
 #[cfg(feature = "recovery-verification")]
 pub(super) fn sighash(txid: TxId) -> [u8; 32] {
-    crate::transaction::sighash_v7::recovery_digest(BundleId::SAPLING_RECOVERY, txid)
+    crate::transaction::sighash_v7::pq_shielded_digest(BundleId::SAPLING_WITHDRAWAL, txid)
 }
 
 /// A withdrawal ready for its Sapling proof.
@@ -75,7 +75,7 @@ impl Effects {
     /// Fails unless the output and the fee are both positive and together equal the
     /// balance of `statement`. A withdrawal therefore always pays a fee, and never
     /// gives its whole balance to miners.
-    /// [`Transaction::from_v7_envelope_with_recovery`] decodes through this check, so
+    /// [`Transaction::from_v7_envelope_with_pq_shielded`] decodes through this check, so
     /// it refuses a withdrawal that breaks either rule.
     pub fn new(
         header: Header,
@@ -135,7 +135,7 @@ impl Effects {
     /// Attach the proof. The node still verifies it against its frozen root.
     pub fn authorize(mut self, proof: Vec<u8>) -> io::Result<Transaction> {
         if proof.is_empty() || proof.len() > MAX_COMPACT_SIZE as usize {
-            return Err(invalid("invalid Sapling recovery proof length"));
+            return Err(invalid("invalid Sapling withdrawal proof length"));
         }
         let Some(SaplingBundle::Withdrawal(w)) = &mut self.0.sapling_bundle else {
             return Err(invalid("missing Sapling withdrawal"));
@@ -159,8 +159,8 @@ pub(super) fn read(envelope: Envelope) -> io::Result<Transaction> {
         ));
     };
     if transparent.bundle != BundleId::TRANSPARENT
-        || sapling.bundle != BundleId::SAPLING_RECOVERY
-        || auth.bundle != BundleId::SAPLING_RECOVERY
+        || sapling.bundle != BundleId::SAPLING_WITHDRAWAL
+        || auth.bundle != BundleId::SAPLING_WITHDRAWAL
     {
         return Err(invalid("unexpected bundle in Sapling withdrawal"));
     }

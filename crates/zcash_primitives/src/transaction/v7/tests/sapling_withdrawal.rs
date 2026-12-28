@@ -5,7 +5,8 @@ use transparent::pq::ParameterSet;
 use zcash_protocol::value::Zatoshis;
 
 use super::super::{
-    BundleData, BundleId, Header, MAX_V7_EXPIRY_HEIGHT, PqParts, PqTxOut, sapling_recovery::Effects,
+    BundleData, BundleId, Header, MAX_V7_EXPIRY_HEIGHT, PqParts, PqTxOut,
+    sapling_withdrawal::Effects,
 };
 use super::ironwood_joinsplit::{Edit, edited, header, sent};
 use crate::transaction::{Authorized, Transaction};
@@ -38,10 +39,10 @@ pub(super) fn withdrawal() -> Transaction {
 #[test]
 fn withdrawal_funds_only_the_pq_output_and_fee() {
     let tx = sent(&withdrawal());
-    assert!(matches!(tx.recovery(),
-        Some(super::super::recovery::Recovery::SaplingWithdrawal { withdrawal, output })
+    assert!(matches!(tx.pq_shielded(),
+        Some(super::super::pq_shielded::Operation::SaplingWithdrawal { withdrawal, output })
         if withdrawal.statement() == statement() && *output == destination()));
-    let quote = tx.recovery().unwrap().fee_inputs().unwrap();
+    let quote = tx.pq_shielded().unwrap().fee_inputs().unwrap();
     assert_eq!(quote.logical_actions(), Some(140));
     assert_eq!(quote.minimum_fee().map(u64::from), Some(56_000));
     assert_eq!(tx.sapling_withdrawal().unwrap().statement(), statement());
@@ -135,14 +136,14 @@ fn reject_mixed_bundles_extra_outputs_and_missing_proofs_at_decode() {
             deltas.pop();
         },
     ] {
-        assert!(Transaction::from_v7_envelope_with_recovery(edited(&tx, change)).is_err());
+        assert!(Transaction::from_v7_envelope_with_pq_shielded(edited(&tx, change)).is_err());
     }
 }
 
 #[cfg(feature = "recovery-transaction")]
 mod proofs {
     use super::*;
-    use crate::transaction::v7::ironwood_joinsplit::RecoveryVerifier;
+    use crate::transaction::v7::pq_shielded::Verifier;
     use orchard::circuit::{ClosedPoolPath, SaplingRecoveryKey, SaplingRecoveryWitness};
     use rand::{SeedableRng, rngs::StdRng};
     use sapling::{
@@ -225,7 +226,7 @@ mod proofs {
             assert_eq!(tx.txid(), txid);
             assert_eq!(tx.sapling_withdrawal().unwrap().statement(), statement);
             assert_eq!(tx.pq_parts().unwrap().outputs(), &[output]);
-            assert!(tx.verify_recovery(RecoveryVerifier::SaplingWithdrawal {
+            assert!(tx.verify_pq_shielded(Verifier::SaplingWithdrawal {
                 sapling: &sapling,
                 frozen_root: statement.root,
             }));

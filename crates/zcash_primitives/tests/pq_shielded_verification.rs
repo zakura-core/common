@@ -2,7 +2,7 @@
 use orchard::circuit::SaplingRecoveryKey;
 use zcash_primitives::transaction::{
     Transaction,
-    v7::{Envelope, PqTxOut, ironwood_joinsplit::RecoveryVerifier, sapling_recovery::Effects},
+    v7::{Envelope, PqTxOut, pq_shielded::Verifier, sapling_withdrawal::Effects},
 };
 use zcash_protocol::value::Zatoshis;
 
@@ -11,7 +11,7 @@ fn verify_signed_sapling_withdrawal() {
     // Independent ZIP 248 Python calculations pin the effects, proof and signing domain.
     let bytes = include_bytes!("../src/transaction/v7/tests/signed/sapling-pq.bin");
     let envelope = Envelope::read(&bytes[..]).unwrap();
-    let read = Transaction::from_v7_envelope_with_recovery;
+    let read = Transaction::from_v7_envelope_with_pq_shielded;
     let tx = read(envelope.clone()).unwrap();
     tx.check_v7_transaction_rules().unwrap();
     assert_eq!(
@@ -30,20 +30,29 @@ fn verify_signed_sapling_withdrawal() {
         .try_into()
         .unwrap();
     let verify_at = |tx: &Transaction, frozen_root| {
-        tx.verify_recovery(RecoveryVerifier::SaplingWithdrawal {
+        tx.verify_pq_shielded(Verifier::SaplingWithdrawal {
             sapling: &sapling,
             frozen_root,
         })
     };
     assert!(verify_at(&tx, root));
     assert!(!verify_at(&tx, [0; 32]));
-    assert!(!tx.verify_recovery(RecoveryVerifier::BonsaiPayment {
+    assert!(!tx.verify_pq_shielded(Verifier::BonsaiPayment {
         two: None,
         five: None
     }));
     assert_eq!(statement.balance, 200_000);
     let output = tx.pq_parts().unwrap().outputs()[0];
     let fee = Zatoshis::const_from_u64(10_000);
+    // This signed withdrawal still verifies below the Regtest relay quote.
+    let quote = tx
+        .pq_shielded()
+        .unwrap()
+        .fee_inputs()
+        .unwrap()
+        .minimum_fee()
+        .unwrap();
+    assert!(fee < quote);
     let header = *envelope.header();
     let effects = Effects::new(header, statement, output, fee).unwrap();
     assert_eq!(
@@ -91,7 +100,7 @@ fn verify_signed_sapling_withdrawal() {
 }
 
 #[test]
-fn retired_recovery_transactions_are_not_payments() {
+fn retired_pq_shielded_transactions_are_not_payments() {
     for bytes in [
         include_bytes!("../src/transaction/v7/tests/signed/ironwood-joinsplit-2x2.bin").as_slice(),
         include_bytes!("../src/transaction/v7/tests/signed/ironwood-joinsplit-5x5.bin").as_slice(),
@@ -99,6 +108,6 @@ fn retired_recovery_transactions_are_not_payments() {
         include_bytes!("../src/transaction/v7/tests/signed/orchard-recovery.bin").as_slice(),
     ] {
         let envelope = Envelope::read(bytes).unwrap();
-        assert!(Transaction::from_v7_envelope_with_recovery(envelope).is_err());
+        assert!(Transaction::from_v7_envelope_with_pq_shielded(envelope).is_err());
     }
 }
