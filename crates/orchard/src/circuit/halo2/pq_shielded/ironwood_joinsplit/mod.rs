@@ -17,8 +17,9 @@
 //! - exposes the signed sum of input note values minus output note values, over
 //!   the integers.
 //!
-//! The original spending-key relation remains an internal reference for circuit
-//! tests and benchmarks. Wallets and validators use the Bonsai and key switch APIs.
+//! The original relation, which takes only a spending key, remains an internal reference
+//! for circuit tests and benchmarks. Wallets and validators use the payment and key switch
+//! APIs.
 //!
 //! # Relation to the Action circuit
 //!
@@ -65,8 +66,8 @@
 //!
 //! # What the model leaves open
 //!
-//! - It covers the keys that derive `rivk` from `sk`. The `qsk` branch of ZIP 2005 is
-//!   not constrained.
+//! - A payment covers the keys that derive `rivk` from `sk` or from a Bonsai key. The `qsk`
+//!   branch of ZIP 2005 is not constrained.
 //! - ZIP 2005 leaves the hash of the rehashed tree open. This model uses BLAKE2s-256.
 //! - The proof binds `SigHash` through the transcript. A transaction validator
 //!   must supply the expected digest and check that the anchor is accepted.
