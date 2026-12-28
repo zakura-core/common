@@ -59,31 +59,6 @@ fn is_zero<const N: usize>(word: &Word<N>) -> bool {
     word.iter().all(|bit| bit.constant_value() == Some(false))
 }
 
-fn carry(
-    circuit: &mut BinaryCircuitBuilder,
-    a: &BinaryWire,
-    b: &BinaryWire,
-    c: &BinaryWire,
-) -> Result<BinaryWire, &'static str> {
-    if circuit.folds_constants() {
-        let fixed = |x, y, remaining: &BinaryWire| {
-            if x == y {
-                BinaryWire::constant(x)
-            } else {
-                remaining.clone()
-            }
-        };
-        match (a.constant_value(), b.constant_value(), c.constant_value()) {
-            (Some(x), Some(y), _) => return Ok(fixed(x, y, c)),
-            (Some(x), _, Some(y)) => return Ok(fixed(x, y, b)),
-            (_, Some(x), Some(y)) => return Ok(fixed(x, y, a)),
-            _ => {}
-        }
-    }
-    // In characteristic two, (a+b)(a+c)+a is the majority bit ab+ac+bc.
-    circuit.assign(a.clone(), Some([a.clone().xor(b)?, a.clone().xor(c)?]))
-}
-
 /// Return `a + b`, first naming `b` in place if `name` is set (see `name_operand`).
 pub(crate) fn add<const N: usize>(
     circuit: &mut BinaryCircuitBuilder,
@@ -106,14 +81,10 @@ pub(crate) fn add<const N: usize>(
     if words {
         return circuit.add_words(&[a, b]);
     }
-    let mut carry_in = BinaryWire::default();
-    try_word(|i| {
-        let sum = a[i].clone().xor(&b[i])?.xor(&carry_in)?;
-        if i + 1 < N {
-            carry_in = carry(circuit, &carry_in, &a[i], &b[i])?;
-        }
-        circuit.derive(sum)
-    })
+    // The builder makes the carries and the bits of the sum a word at a time.
+    let mut sum = array::from_fn(|_| BinaryWire::default());
+    circuit.add_with_carries(a, b, &mut sum)?;
+    Ok(sum)
 }
 
 /// [`add`] of two words that names the second, as a part that a circuit
@@ -163,13 +134,8 @@ fn add_three<const N: usize>(
     }
     // Carry-save addition writes a+b+c as parity + 2*majority.
     let parity = try_word::<N>(|i| a[i].clone().xor(&b[i])?.xor(&c[i]))?;
-    let mut shifted = try_word(|i| {
-        if i == 0 {
-            Ok(BinaryWire::default())
-        } else {
-            carry(circuit, &a[i - 1], &b[i - 1], &c[i - 1])
-        }
-    })?;
+    let mut shifted = array::from_fn(|_| BinaryWire::default());
+    circuit.carries_of_three(a, b, c, &mut shifted)?;
     add(circuit, &parity, &mut shifted, false)
 }
 
@@ -274,13 +240,11 @@ fn name_operand<const N: usize>(
     word: &mut Word<N>,
     words: bool,
 ) -> Result<(), &'static str> {
+    if !words {
+        return circuit.derive_each(word);
+    }
     for bit in word {
-        let form = core::mem::take(bit);
-        *bit = if words {
-            circuit.commit_word_operand(form)?
-        } else {
-            circuit.derive(form)?
-        };
+        *bit = circuit.commit_word_operand(core::mem::take(bit))?;
     }
     Ok(())
 }
