@@ -1750,7 +1750,9 @@ jobs:
   librustzcash-configurations:
     name: librustzcash subset / Configuration checks
     needs: changes
-    if: needs.changes.outputs.librustzcash == 'true'
+    # Hinoki makes and checks the recovery proofs that this job verifies and proves, so
+    # a change to Hinoki alone runs it too, as it runs the Orchard recovery tests.
+    if: needs.changes.outputs.librustzcash == 'true' || needs.changes.outputs.hinoki == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
