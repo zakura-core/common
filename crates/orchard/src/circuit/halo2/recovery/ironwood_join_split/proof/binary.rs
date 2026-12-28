@@ -118,16 +118,20 @@ fn block_bodies() -> [BlockBody; 4] {
 
 /// Announce the blocks of `list` to `blocks`, for [`paths`], [`signature`]
 /// and [`compile_after`] to copy from builders that were given `blocks`.
-/// Each block that is returned is built on a thread of the caller's, and
-/// only there: its builder needs no worker of the pool.
+/// Each block is given to `announced` as soon as it is announced, to be
+/// built on a thread of the caller's, and only there: its builder needs no
+/// worker of the pool.
 ///
 /// `list` is what [`block_list`] made. A block of it that the circuit never
 /// comes to is built for nothing, and one that is not in it is built where
 /// the circuit comes to it. The circuit is the same either way.
 #[cfg(feature = "multicore")]
-pub(crate) fn announce(blocks: &PrebuiltBlocks, mut list: &[u8]) -> Vec<PrebuiltBlock> {
+pub(crate) fn announce(
+    blocks: &PrebuiltBlocks,
+    mut list: &[u8],
+    mut announced: impl FnMut(PrebuiltBlock),
+) {
     let bodies = block_bodies();
-    let mut announced = Vec::new();
     while let Some((&body, rest)) = list.split_first() {
         let Some((length, rest)) = rest.split_first_chunk() else {
             break;
@@ -138,10 +142,11 @@ pub(crate) fn announce(blocks: &PrebuiltBlocks, mut list: &[u8]) -> Vec<Prebuilt
         list = rest;
         if let Some(&body) = bodies.get(usize::from(body)) {
             let builder = configured(BinaryCircuitBuilder::new().with_constant_folding());
-            announced.extend(blocks.announce(builder, body, form));
+            if let Some(block) = blocks.announce(builder, body, form) {
+                announced(block);
+            }
         }
     }
-    announced
 }
 
 /// The list of the blocks that two builders built, from the record of

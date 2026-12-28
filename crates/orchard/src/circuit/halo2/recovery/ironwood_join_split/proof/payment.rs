@@ -188,29 +188,42 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // The kinds of block that the binary circuit copies are built on
         // threads of their own, from now. The circuit waits for one that
         // it comes to first.
-        let ahead = std::sync::Mutex::new(binary::announce(blocks, list).into_iter());
+        //
+        // Reading the list takes a few milliseconds, which the first block
+        // and the field circuit need not wait for. So a thread reads it,
+        // and each block is built from when it is read. A part of the
+        // binary circuit starts when the whole list is read: a block that
+        // it came to before would not be one that it waits for.
+        let ahead = Ahead::default();
+        let announce = || {
+            let _all = ahead.all_on_drop();
+            binary::announce(blocks, list, |block| ahead.push(block));
+        };
         let build_ahead = || {
-            loop {
-                let next = ahead.lock().expect("no panic with the lock").next();
-                match next {
-                    Some(block) => block.build(),
-                    None => break,
-                }
+            while let Some(block) = ahead.next() {
+                block.build();
             }
         };
         // A circuit that groups hashes spends fewer word additions on
         // them, and has some left when it comes to the signature check.
-        let signature = Early::new(|| binary::signature(part_builder(check), grouped != 0));
+        let signature = Early::new(|| {
+            ahead.wait();
+            binary::signature(part_builder(check), grouped != 0)
+        });
         // The membership paths are the first part of the binary circuit, and
         // their gates do not depend on where the field circuit puts its
         // cells. Another worker builds them from the start. Only the binary
         // circuit waits for them: they can take longer than the field
         // circuit takes to be synthesized, and its field side goes on then.
-        let paths = Early::new(|| binary::paths::<N>(part_builder(blocks)));
+        let paths = Early::new(|| {
+            ahead.wait();
+            binary::paths::<N>(part_builder(blocks))
+        });
         // A thread of its own starts at once. The pool takes up a
         // task when one of its workers next looks for work, which for
         // this one was a tenth of a second into the build.
         std::thread::scope(|scope| {
+            scope.spawn(announce);
             for _ in 0..BLOCK_THREADS {
                 scope.spawn(build_ahead);
             }
@@ -356,6 +369,65 @@ impl<const N: usize> BonsaiJoinSplitVerifier<N> {
                 .0
                 .decode_proof(proof.as_ref())
                 .is_some_and(|proof| self.0.verify(&instances, &proof))
+    }
+}
+
+/// The blocks to build ahead, as a thread announces them and others take
+/// them to build.
+#[cfg(feature = "multicore")]
+#[derive(Default)]
+struct Ahead {
+    /// The blocks that no thread has taken, and whether all are announced.
+    blocks: std::sync::Mutex<(std::collections::VecDeque<hinoki::PrebuiltBlock>, bool)>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(feature = "multicore")]
+impl Ahead {
+    fn push(&self, block: hinoki::PrebuiltBlock) {
+        let mut blocks = self.blocks.lock().expect("no panic with the lock");
+        blocks.0.push_back(block);
+        self.changed.notify_all();
+    }
+
+    /// Say that all blocks are announced when what this returns is
+    /// dropped, which it also is if announcing them panics.
+    fn all_on_drop(&self) -> impl Drop + '_ {
+        struct All<'a>(&'a Ahead);
+        impl Drop for All<'_> {
+            fn drop(&mut self) {
+                // A waiting thread must wake even if another panicked.
+                let mut blocks =
+                    (self.0.blocks.lock()).unwrap_or_else(|poisoned| poisoned.into_inner());
+                blocks.1 = true;
+                self.0.changed.notify_all();
+            }
+        }
+        All(self)
+    }
+
+    /// The next block to build, waiting for one to be announced. `None`
+    /// when all are announced and taken.
+    fn next(&self) -> Option<hinoki::PrebuiltBlock> {
+        let mut blocks = self.blocks.lock().expect("no panic with the lock");
+        loop {
+            if let Some(block) = blocks.0.pop_front() {
+                return Some(block);
+            }
+            if blocks.1 {
+                return None;
+            }
+            blocks = self.changed.wait(blocks).expect("no panic with the lock");
+        }
+    }
+
+    /// Wait until all blocks are announced. The thread that announces them
+    /// waits on nothing, so this ends.
+    fn wait(&self) {
+        let mut blocks = self.blocks.lock().expect("no panic with the lock");
+        while !blocks.1 {
+            blocks = self.changed.wait(blocks).expect("no panic with the lock");
+        }
     }
 }
 
