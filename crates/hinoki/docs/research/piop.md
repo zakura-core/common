@@ -45,12 +45,12 @@ sequenceDiagram
 Both parties derive challenges from the transcript with Fiat–Shamir. Each
 arrow groups the proof messages for that step.
 
-[BitZ PCS](https://opencryptology.org/2026/2141) · [BEEP](https://opencryptology.org/2026/2930) · [GKR](https://guyrothblum.wordpress.com/wp-content/uploads/2014/11/gkr08.pdf)
+BitZ PCS (ePrint 2026/2141) · BEEP (ePrint 2026/2930) · GKR (2008)
 
 <details>
 <summary>Witness commitment</summary>
 
-The prover [packs 128 bits per word](../Hinoki.pdf#page=2).
+The prover packs 128 bits per word.
 It keeps the words through the last arithmetic pad, then appends the masks
 for GKR, the optional binary circuit, the opening sumcheck and trace packing.
 This gives the data vector $M$ of length `data_words`. The count excludes the
@@ -100,7 +100,7 @@ the optional binary gate reduction, the binary opening sumcheck, trace
 packing and BEEP. For a given key, only the number of Merkle siblings affects
 the proof length. Decoding checks the key's multiproof bounds. Verification
 derives the exact paths from the transcript and consumes each stream in full.
-[Section 9 of the overview](../Hinoki.pdf#page=7) reports payment proof sizes.
+Section 9 of the overview reports payment proof sizes.
 
 ### Hash domains and byte streams
 
@@ -149,8 +149,8 @@ the default Johnson slack log (4 bytes), binding sample count (8 bytes),
 both effective slack logs (one byte each) and the sumcheck work threshold
 (4 bytes). Concatenate the fields directly in little-endian order.
 
-All [BLAKE2Xs](https://www.blake2.net/blake2x.pdf) streams use unknown
-output length (`0xffff`), even for a short read. To expand a BLAKE2s digest,
+All BLAKE2Xs streams use unknown output length (`0xffff`), even for a
+short read. To expand a BLAKE2s digest,
 use its 32 bytes as the entire message of an unkeyed BLAKE2Xs stream.
 
 The prover also uses three keyed BLAKE2Xs streams. Each takes a 32-byte
@@ -246,7 +246,7 @@ the result and its high bit. Other lookups use one selector bit per table
 row for every query. This includes the two indexed formats above when the
 circuit omits the key declaration.
 
-The [bridge](../Hinoki.pdf#page=3) collects products
+The bridge collects products
 of 20-bit digits of the Pallas weights and slot values by powers of
 $2^{20}$. The prover XORs the sums with committed pads. The verifier batches
 them in $\mathbb{F}_{q^2}$ and replays the masked fp64 bit sumcheck. The
@@ -302,7 +302,7 @@ transcript. The BitZ reduction and ring switch transcripts absorb it.
 <details>
 <summary>BitZ integer folds, fingerprints, and GKR</summary>
 
-The [fp64 opening](../Hinoki.pdf#page=4) uses
+The fp64 opening uses
 the first $r$ coordinates of the bit sumcheck point for the $2^r$ rows.
 The remaining coordinates give column weights, scaled by the terminal
 weight. The prover lifts the two coordinates of each row weight to integers.
@@ -382,7 +382,7 @@ block batches four mask checks per layer.
 This stage runs after GKR if the compiled circuit has any binary bits.
 Otherwise the GKR claim goes directly to the opening sumcheck.
 
-The application specifies the [gates and cell bindings](../Hinoki.pdf#page=3)
+The application specifies the gates and cell bindings
 at key generation. The prover supplies the private binary inputs. In a
 separated layout, the opening checks the bindings against canonical Pallas
 encodings. Binary-only columns share the commitment but skip the arithmetic
@@ -434,7 +434,7 @@ The opening stream has the third transcript, with the domain
 transcript, then the whole reduction stream as one message. It uses the same
 challenge blocks, work check, and nonce width.
 
-After the optional binary gate reduction, the [opening sumcheck](../Hinoki.pdf#page=5)
+After the optional binary gate reduction, the opening sumcheck
 runs once per bit address coordinate. Each round sends the masked constant
 and quadratic coefficients and samples one scalar. At the terminal point
 $z$ the verifier scales the bit weights by the terminal weight and the
@@ -482,14 +482,16 @@ The argument takes the committed message as fixed. Tying that message to the
 Merkle root through the binding evaluations and BEEP belongs to the composed
 argument, which remains open.
 
-[Ring switch](../../src/pcs/ring_switch/mod.rs) · [Trace packing implementation](../../src/pcs/ring_switch/trace_packing.rs) · [Sumcheck bit packing paper](https://opencryptology.org/2026/2770) · [Shared opening](../../src/pcs/mod.rs)
+[Ring switch](../../src/pcs/ring_switch/mod.rs) · [Trace packing](../../src/pcs/ring_switch/trace_packing.rs) · [Shared opening](../../src/pcs/mod.rs)
+
+Frigo and shelat, *Sumcheck bit packing* (ePrint 2026/2770).
 
 </details>
 
 <details>
 <summary>BEEP opening</summary>
 
-The prover [folds the masked message](../Hinoki.pdf#page=5)
+The prover folds the masked message
 $\widetilde M$. Both parties extend the weights $q_i$ to cancel the mixer's
 pad contributions, leaving $t$ unchanged. The prover maintains dense
 weights. The verifier records the folds and batching weights and computes
@@ -596,16 +598,14 @@ each level with integer arithmetic. Let $w$ be `query_grinding`.
 
 Both paths sample distinct rows. For explicit slacks the occupied prefix
 includes the pad anchors and every complete masked block. It shrinks by the
-fold factor at each level. [Section 8 of the overview](../Hinoki.pdf#page=6)
+fold factor at each level. Section 8 of the overview
 lists the query counts for the pinned application keys.
 
-[BEEP Theorem 4.6][beep-theorem] motivates the folding and code-switching
+BEEP Theorem 4.6 motivates the folding and code-switching
 parameters. The implementation also uses initial binding evaluations,
 interleaved first-fold evaluations, distinct queries, a direct final-message
 check and proof of work. A composed argument must account for those choices
 and link the earlier reductions to the same committed message.
-
-[beep-theorem]: https://opencryptology.org/2026/2930/versions/20261128T184421Z.pdf#page=23
 
 [Compact BEEP mask](../../src/pcs/beep/compact_mask.rs) · [GKR masks](../../src/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](../../src/pcs/ring_switch/trace_packing.rs) · [Pallas masks](../../src/proof/reductions/masked_pallas.rs)
 
