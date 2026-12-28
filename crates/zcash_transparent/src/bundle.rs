@@ -382,19 +382,23 @@ impl TxOut {
         }
     }
 
-    pub fn read<R: Read>(mut reader: &mut R) -> io::Result<Self> {
-        let value = {
-            let mut tmp = [0u8; 8];
-            reader.read_exact(&mut tmp)?;
-            Zatoshis::from_nonnegative_i64_le_bytes(tmp)
-        }
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "value out of range"))?;
-        let script_pubkey = Script::read(&mut reader)?;
+    fn read_value<R: Read>(reader: &mut R) -> io::Result<Zatoshis> {
+        let mut bytes = [0; 8];
+        reader.read_exact(&mut bytes)?;
+        Zatoshis::from_nonnegative_i64_le_bytes(bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "value out of range"))
+    }
 
-        Ok(TxOut {
-            value,
-            script_pubkey,
-        })
+    pub fn read<R: Read>(reader: &mut R) -> io::Result<Self> {
+        Ok(Self::new(Self::read_value(reader)?, Script::read(reader)?))
+    }
+
+    /// Reads an output from a complete buffer, allocating only the script bytes present.
+    pub fn read_from_slice(reader: &mut &[u8]) -> io::Result<Self> {
+        Ok(Self::new(
+            Self::read_value(reader)?,
+            Script::read_from_slice(reader)?,
+        ))
     }
 
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {

@@ -1581,3 +1581,59 @@ mod proofs {
         assert!(!verify(None, Some(&five)));
     }
 }
+
+#[test]
+fn decoded_payments_keep_only_the_script_and_proof_bytes_read() {
+    let coins = coins([2; 32]);
+    let encrypted = EncryptedJoinSplit::new(joinsplit(1, 2, 2, -1200), payloads(2)).unwrap();
+    let effects = Effects::with_transparent(
+        header(),
+        Zatoshis::const_from_u64(800),
+        vec![encrypted],
+        transparent(Some(&coins), 500),
+    )
+    .unwrap();
+    let decode = |proof_len, script_len| {
+        let auth = Authorization {
+            anchor: [7; 32],
+            proofs: vec![Proof::new(vec![1; proof_len])],
+            key_switch: None,
+        };
+        let scripts = vec![Script(zcash_script::script::Code(vec![2; script_len])); 2];
+        let tx = effects
+            .clone()
+            .authorize_with_transparent(auth, scripts)
+            .unwrap();
+        sent(&tx)
+    };
+    let base = decode(1, 1);
+    let heap = base.pq_shielded_heap_bytes().unwrap();
+    assert_eq!(
+        base.transparent_bundle().unwrap().vout[0]
+            .script_pubkey()
+            .0
+            .0
+            .capacity(),
+        1
+    );
+    for len in [4_096, 4_097, 68_352] {
+        let tx = decode(len, 1);
+        assert_eq!(tx.pq_shielded_heap_bytes(), Some(heap + len - 1));
+    }
+    // One legacy and one PQ transparent input.
+    assert_eq!(
+        decode(1, 4097).pq_shielded_heap_bytes(),
+        Some(heap + 2 * 4096)
+    );
+}
+
+#[test]
+fn key_switch_heap_includes_spare_capacity_until_decoded() {
+    let (effects, mut auth) = key_switch(500);
+    auth.key_switch.as_mut().unwrap().proof.reserve(4096);
+    let tx = effects.authorize(auth).unwrap();
+    let decoded = sent(&tx);
+    let heap = decoded.pq_shielded_heap_bytes().unwrap();
+    assert!(tx.pq_shielded_heap_bytes().unwrap() >= heap + 4096 - 2);
+    assert_eq!(decoded.clone().pq_shielded_heap_bytes(), Some(heap));
+}

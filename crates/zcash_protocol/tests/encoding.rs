@@ -310,3 +310,38 @@ fn read_bytes_reads_in_bounded_chunks() {
     );
     assert_eq!(reader.largest_request, 4096);
 }
+
+#[test]
+fn bounded_bytes_allocate_only_the_declared_payload() {
+    for len in [0, 1, 4096, 4097, 68_352] {
+        let mut encoded = Vec::new();
+        CompactSize::write(&mut encoded, len).unwrap();
+        encoded.resize(encoded.len() + len, 42);
+        encoded.push(99);
+        let mut reader = encoded.as_slice();
+        let bytes = Vector::read_bytes_from_slice(&mut reader).unwrap();
+        assert_eq!(bytes, vec![42; len]);
+        assert_eq!(bytes.capacity(), len);
+        assert_eq!(reader, &[99]);
+    }
+}
+
+#[test]
+fn bounded_bytes_reject_missing_bytes_and_invalid_lengths() {
+    for mut bytes in [&[2, 1][..], &[254, 0, 0, 0, 2]] {
+        assert_eq!(
+            Vector::read_bytes_from_slice(&mut bytes)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+    for mut bytes in [&[253, 1, 0, 1][..], &[254, 1, 0, 0, 2]] {
+        assert_eq!(
+            Vector::read_bytes_from_slice(&mut bytes)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}

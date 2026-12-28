@@ -156,14 +156,14 @@ pub(crate) struct Effects {
 impl Effects {
     /// Reads the effecting data, which must have at least one legacy or PQ input or
     /// output.
-    pub(crate) fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let input_count = read_input_count(&mut reader)?;
-        let inputs = Array::read(&mut reader, input_count, |r| {
+    pub(crate) fn read(reader: &mut &[u8]) -> io::Result<Self> {
+        let input_count = read_input_count(&mut *reader)?;
+        let inputs = Array::read(&mut *reader, input_count, |r| {
             let prevout = OutPoint::read(&mut *r)?;
             Ok(TxIn::from_parts(prevout, (), r.read_u32_le()?))
         })?;
-        let outputs = Vector::read(&mut reader, TxOut::read)?;
-        let pq = pq::Effects::read(&mut reader)?;
+        let outputs = Vector::read(&mut *reader, |r| TxOut::read_from_slice(r))?;
+        let pq = pq::Effects::read(&mut *reader)?;
         if inputs.is_empty() && outputs.is_empty() && pq.is_empty() {
             return Err(invalid("an empty v7 transparent bundle must be omitted"));
         }
@@ -203,9 +203,9 @@ impl Effects {
 
     /// Reads the authorizing data: one `sighashInfo` and `scriptSig` per legacy input,
     /// then one per PQ input, each `sighashInfo` of any variant.
-    pub(crate) fn read_auth<R: Read>(&self, mut reader: R) -> io::Result<Auth> {
-        let legacy = Array::read(&mut reader, self.inputs.len(), |r| InputAuth::read(r))?;
-        let pq = pq::read_auth(&mut reader, self.pq.input_count())?;
+    pub(crate) fn read_auth(&self, reader: &mut &[u8]) -> io::Result<Auth> {
+        let legacy = Array::read(&mut *reader, self.inputs.len(), |r| InputAuth::read(r))?;
+        let pq = pq::read_auth(&mut *reader, self.pq.input_count())?;
         Ok(Auth { legacy, pq })
     }
 
@@ -270,10 +270,10 @@ pub(crate) struct InputAuth {
 }
 
 impl InputAuth {
-    pub(crate) fn read<R: Read>(mut reader: R) -> io::Result<Self> {
+    pub(crate) fn read(reader: &mut &[u8]) -> io::Result<Self> {
         Ok(Self {
-            sighash_info: SighashInfo::read(&mut reader)?,
-            script_sig: Script::read(reader)?,
+            sighash_info: SighashInfo::read(&mut *reader)?,
+            script_sig: Script::read_from_slice(reader)?,
         })
     }
 

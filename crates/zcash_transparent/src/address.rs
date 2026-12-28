@@ -64,6 +64,11 @@ impl Script {
         Ok(Script(script::Code(script)))
     }
 
+    /// Reads a script from a complete buffer without reserving spare capacity.
+    pub fn read_from_slice(reader: &mut &[u8]) -> io::Result<Self> {
+        Vector::read_bytes_from_slice(reader).map(|bytes| Script(script::Code(bytes)))
+    }
+
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         Vector::write(&mut writer, &self.0.0, |w, e| w.write_all(&[*e]))
     }
