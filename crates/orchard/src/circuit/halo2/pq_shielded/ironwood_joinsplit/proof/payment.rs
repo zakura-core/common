@@ -175,7 +175,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         }
         #[cfg(not(feature = "multicore"))]
         Self::compile_with(
-            || binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding()),
+            || binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding(), true),
             || None,
             ADDITIONS,
         )
@@ -208,7 +208,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // circuit takes to be synthesized, and its field side goes on then.
         let paths = Early::new(|| {
             ahead.wait();
-            binary::paths::<N>(part_builder(blocks))
+            binary::paths::<N>(part_builder(blocks), true)
         });
         // A thread of its own starts at once. The pool takes up a
         // task when one of its workers next looks for work, which for
@@ -620,7 +620,7 @@ mod tests {
         let words = {
             let _guard = keygen_test_guard();
             BonsaiJoinSplitKey::<N>::compile_with(
-                || binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding()),
+                || binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding(), true),
                 || None,
                 binary::Additions::Words(PRF_WORD_BUDGET),
             )
@@ -644,7 +644,7 @@ mod tests {
         let _guard = keygen_test_guard();
         fn check<const N: usize>() {
             let key = BonsaiJoinSplitKey::<N>::compile_with(
-                || binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding()),
+                || binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding(), true),
                 || None,
                 ADDITIONS,
             )
@@ -691,8 +691,8 @@ mod tests {
             assert_eq!(digest, pinned_digest(N));
             assert_eq!(key.packed_words(), packed_words);
         }
-        check::<2>("ironwood_payment", 1 << 16, [37, 28], [14, 13]);
-        check::<5>("ironwood_payment_5", 1 << 17, [35, 27], [14, 12]);
+        check::<2>("ironwood_payment", 1 << 16, [37, 28], [14, 11]);
+        check::<5>("ironwood_payment_5", 1 << 17, [35, 27], [14, 11]);
     }
 
     /// The signature check is built on a thread of its own, and the worker

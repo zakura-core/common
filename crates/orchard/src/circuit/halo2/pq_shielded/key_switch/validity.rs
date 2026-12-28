@@ -116,7 +116,7 @@ impl KeySwitchValidityKey {
         // to before would not be one that it waits for.
         let paths = Early::new(|| {
             ahead.wait();
-            binary::paths::<KEY_SWITCH_INPUTS>(part_builder(blocks))
+            binary::paths::<KEY_SWITCH_INPUTS>(part_builder(blocks), false)
         });
         std::thread::scope(|scope| {
             // As for a payment: the generators that the synthesis

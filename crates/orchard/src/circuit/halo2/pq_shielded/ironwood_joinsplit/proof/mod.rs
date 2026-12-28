@@ -126,7 +126,7 @@ impl<const N: usize> RecoveryKey<N> {
     /// The membership paths, built where they are asked for.
     #[cfg(any(test, not(feature = "multicore")))]
     fn paths() -> Result<binary::Paths, &'static str> {
-        binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding())
+        binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding(), false)
     }
 
     /// Compile `circuit` without enforcing the pinned digest.
@@ -163,7 +163,7 @@ impl<const N: usize> RecoveryKey<N> {
         // to before would not be one that it waits for.
         let paths = Early::new(|| {
             ahead.wait();
-            binary::paths::<N>(part_builder(blocks))
+            binary::paths::<N>(part_builder(blocks), false)
         });
         std::thread::scope(|scope| {
             ahead.build_on(scope, |announced| binary::announce(blocks, list, announced));
