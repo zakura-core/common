@@ -14,6 +14,11 @@ use crate::{
     transcript::Blake2sTranscript,
 };
 
+// A test of the mask records the prover's challenges and disclosed values
+// through `closed_row_hiding::record`, which does nothing unless that test is
+// running on the thread.
+#[cfg(test)]
+mod closed_row_hiding;
 mod compact_mask;
 
 const FIELD_BITS: usize = 128;
@@ -708,6 +713,8 @@ impl<'a> Transcript<'a> {
         let bytes = self.fixed(len, || produce().into_iter().map(F::to_bytes).collect())?;
         let values: Vec<_> = bytes.iter().copied().map(F::from_bytes).collect();
         self.challenger.absorb_fields(&values);
+        #[cfg(test)]
+        closed_row_hiding::record(|| closed_row_hiding::Event::Fields(values.clone()));
         Some(values)
     }
 
@@ -754,6 +761,11 @@ impl<'a> Transcript<'a> {
             }
         };
         self.challenger.absorb_fields(&values);
+        #[cfg(test)]
+        closed_row_hiding::record(|| closed_row_hiding::Event::FinalRows {
+            values: values.clone(),
+            omitted,
+        });
         Some(values)
     }
 
@@ -792,7 +804,10 @@ impl<'a> Transcript<'a> {
     }
 
     fn points(&mut self, count: usize) -> Vec<F> {
-        self.challenger.fields(count)
+        let points = self.challenger.fields(count);
+        #[cfg(test)]
+        closed_row_hiding::record(|| closed_row_hiding::Event::Points(points.clone()));
+        points
     }
 
     fn positions(&mut self, count: usize, positions: usize) -> Vec<usize> {
@@ -800,7 +815,10 @@ impl<'a> Transcript<'a> {
         while indices.len() < count {
             indices.insert(self.challenger.field().bits() as usize & (positions - 1));
         }
-        indices.into_iter().collect()
+        let indices: Vec<_> = indices.into_iter().collect();
+        #[cfg(test)]
+        closed_row_hiding::record(|| closed_row_hiding::Event::Positions(indices.clone()));
+        indices
     }
 }
 
@@ -1132,6 +1150,8 @@ fn prove_or_verify(
             })?;
             transcript.work(security.fold_work, Work::Fold)?;
             let x = transcript.challenger.field();
+            #[cfg(test)]
+            closed_row_hiding::record(|| closed_row_hiding::Event::Fold(x));
             // At zero the first fold would keep the first word of each pair
             // and drop the second. Rejecting that challenge spares the
             // masking argument the case. It is safe: the verifier only

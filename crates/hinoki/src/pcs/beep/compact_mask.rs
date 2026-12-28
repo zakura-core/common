@@ -90,6 +90,15 @@ impl Layout {
         Some(())
     }
 
+    /// The mixer's whole schedule: for each mixed word its position, the pad
+    /// added to it and the pad's scale, in the order [`Self::visit`] yields.
+    #[cfg(test)]
+    pub(super) fn schedule(&self, seed: &Seed) -> Option<Vec<(usize, usize, F)>> {
+        let mut schedule = Vec::with_capacity(self.message_end() - PAD_WORDS);
+        self.visit(seed, |pos, pad, scale| schedule.push((pos, pad, scale)))?;
+        Some(schedule)
+    }
+
     pub(super) fn mask(&self, words: &[F], seed: &Seed) -> Option<Vec<F>> {
         let (data, unused) = words.split_at_checked(self.active)?;
         if unused.iter().any(|&word| word != F::ZERO) {
