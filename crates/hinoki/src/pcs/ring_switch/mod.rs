@@ -876,30 +876,42 @@ impl<'a> RowWitness<'a> {
 fn combine_columns(shape: Shape, weights: &[F], witness: &Packed) -> Vec<F> {
     let mut values = vec![F::ZERO; shape.rows()];
     let words = shape.rows() / 64;
-    let combine = |start: usize, rows: &mut [F]| {
-        for (column, &weight) in weights.iter().enumerate().filter(|&(_, &w)| w != F::ZERO) {
-            let first = column * words + start / 64;
-            for (i, &bits) in witness.words[first..][..rows.len() / 64].iter().enumerate() {
-                for bit in set_bits(u128::from(bits)) {
-                    rows[i * 64 + bit] += weight;
-                }
-            }
-        }
-    };
     #[cfg(feature = "multicore")]
     {
-        // Each worker owns whole witness words and writes a disjoint range
-        // of 4096 rows (64 KiB). Keep small tables on the calling thread.
+        // A chunk owns whole witness words and writes 64 KiB of output.
+        // Keep tables with fewer than four chunks on the calling thread.
         const ROWS: usize = 4096;
         if values.len() >= 4 * ROWS && crate::multicore::current_num_threads() > 1 {
             values
                 .par_chunks_mut(ROWS)
                 .enumerate()
-                .for_each(|(i, rows)| combine(i * ROWS, rows));
+                .for_each(|(chunk, rows)| {
+                    for (column, &weight) in
+                        weights.iter().enumerate().filter(|&(_, &w)| w != F::ZERO)
+                    {
+                        let first = column * words + chunk * (ROWS / 64);
+                        let source = &witness.words[first..][..ROWS / 64];
+                        for (i, &bits) in source.iter().enumerate() {
+                            for bit in set_bits(u128::from(bits)) {
+                                rows[i * 64 + bit] += weight;
+                            }
+                        }
+                    }
+                });
             return values;
         }
     }
-    combine(0, &mut values);
+    for (column, &weight) in weights
+        .iter()
+        .enumerate()
+        .filter(|&(_, &weight)| weight != F::ZERO)
+    {
+        for (i, &bits) in witness.words[column * words..][..words].iter().enumerate() {
+            for bit in set_bits(u128::from(bits)) {
+                values[i * 64 + bit] += weight;
+            }
+        }
+    }
     values
 }
 
