@@ -1,0 +1,9 @@
+
+running 1 test
+test pcs::beep::us_attack::us_fuzz has been running for over 60 seconds
+USATT fuzz rec16 hybrid=false seed=1 proofs=4 mutants=10000 accepted=0 skipped_identical=508 per_kind=[829, 824, 840, 791, 357, 778, 815, 792, 804, 768, 818, 799, 785] secs=183.8 rejected_after_reading(or at merkle)={"final_message1": 429, "merkle0": 3026, "merkle1": 1657, "salts1": 1616, "work.batch.init0": 77, "work.batch.level1": 76, "work.batch0": 323, "work.batch1": 256, "work.fold0": 1122, "work.fold1": 800, "work.query0": 551, "work.query1": 67}
+test pcs::beep::us_attack::us_fuzz ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 219 filtered out; finished in 186.86s
+
+EXIT 0

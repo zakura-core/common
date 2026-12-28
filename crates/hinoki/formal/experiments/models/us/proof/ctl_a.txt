@@ -1,0 +1,6 @@
+kind=a (unmodified salted verifier) geometry=ks13 frame=[cd, 0d, 04, 54, 03, 47]
+trial 0: salted verifier on converted proof (42912 bytes): REJECT
+trial 1: salted verifier on converted proof (43392 bytes): REJECT
+trial 2: salted verifier on converted proof (43168 bytes): REJECT
+trial 3: salted verifier on converted proof (43648 bytes): REJECT
+accepted 0/4; wrong-target rejected 4/4

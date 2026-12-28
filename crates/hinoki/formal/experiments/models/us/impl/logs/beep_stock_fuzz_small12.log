@@ -1,0 +1,8 @@
+
+running 1 test
+USATT fuzz small12 hybrid=false seed=1 proofs=8 mutants=10000 accepted=0 skipped_identical=565 per_kind=[797, 863, 806, 779, 330, 823, 756, 803, 859, 829, 789, 792, 774] secs=14.8 rejected_after_reading(or at merkle)={"final_message1": 132, "merkle0": 3788, "merkle1": 1723, "salts1": 1729, "work.batch.init0": 74, "work.batch.level1": 69, "work.batch0": 347, "work.batch1": 224, "work.fold0": 1133, "work.fold1": 781}
+test pcs::beep::us_attack::us_fuzz ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 219 filtered out; finished in 15.11s
+
+EXIT 0

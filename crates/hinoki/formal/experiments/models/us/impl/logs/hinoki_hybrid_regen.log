@@ -1,0 +1,64 @@
+warning: unused import: `IntoParallelIterator`
+  --> crates/halo2_proofs/src/multicore.rs:16:12
+   |
+16 |     iter::{IntoParallelIterator, ParallelIterator},
+   |            ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: trait `TryFoldAndReduce` is never used
+  --> crates/halo2_proofs/src/multicore.rs:59:11
+   |
+59 | pub trait TryFoldAndReduce<T, E> {
+   |           ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `keys` is never read
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:130:5
+    |
+129 | pub(crate) struct KnownTerms<C: CurveAffine> {
+    |                   ---------- field in this struct
+130 |     keys: Vec<(CanonicalFieldKey<C::Base>, usize)>,
+    |     ^^^^
+    |
+    = note: `KnownTerms` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: associated items `new` and `find` are never used
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:135:19
+    |
+134 | impl<C: CurveAffine> KnownTerms<C> {
+    | ---------------------------------- associated items in this implementation
+135 |     pub(crate) fn new(points: impl IntoIterator<Item = C>) -> Self {
+    |                   ^^^
+...
+154 |     fn find(&self, x: &CanonicalFieldKey<C::Base>) -> Option<usize> {
+    |        ^^^^
+
+warning: methods `add_msm_batch` and `extract_known` are never used
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:250:19
+    |
+199 | impl<'a, C: CurveAffine> MSM<'a, C> {
+    | ----------------------------------- methods in this implementation
+...
+250 |     pub(crate) fn add_msm_batch(&mut self, other: Self) {
+    |                   ^^^^^^^^^^^^^
+...
+299 |     pub(crate) fn extract_known(&mut self, known: &std::sync::Arc<KnownTerms<C>>) {
+    |                   ^^^^^^^^^^^^^
+
+warning: `zakura-halo2-proofs` (lib) generated 5 warnings (run `cargo fix --lib -p zakura-halo2-proofs` to apply 1 suggestion)
+   Compiling zakura-hinoki v0.3.0 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/hinoki)
+    Finished `release` profile [optimized] target(s) in 34.67s
+     Running unittests src/lib.rs (/tmp/claude-0/s/819529963963/scratchpad/us/impl/tgt-h/release/deps/hinoki-8807be21068e943c)
+
+running 6 tests
+test proof::tests::aligned::us_regenerate_aligned_proof ... ok
+test proof::tests::binary_circuit::us_regenerate_words_proof ... ok
+test proof::tests::known_answers::product_gate_digests_are_pinned ... ok
+test proof::tests::binary_circuit::layered_products_verify_the_pinned_proof ... ok
+test proof::tests::known_answers::binary_circuit_answers_are_pinned ... ok
+test proof::tests::known_answers::indexed_lookup_answers_are_pinned ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 217 filtered out; finished in 0.98s
+

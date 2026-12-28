@@ -65,6 +65,7 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
 | `HinokiZK/ClearView.lean` | linear core of the clear-view reduction (A4 of the salted protocol): the condition (CV) is equivalent to equal pad-fibre counts for data vectors with the same claim value (`CV.card_fibre_eq`, `cv_of_card_fibre_eq`, `cv_iff_card_fibre_eq`), and implies the row form (`CV.row_form`). Abstract; it does not prove (CV) or any rank statement for Hinoki's matrices | `notes/cv-reduce.md` section 5; `notes/clearview.md` section 3; status of (CV) itself: `notes/rankstmt.md` |
 | `HinokiZK/PrivateReserve.lean` | the matching theorem of the mixer rule change P_80 ("private reserve": mixed positions never select pads below 1,280; **not in the crate**), for an abstract model under the ideal law: for per-lane uniform injections of the mixed blocks into at least 1,778 candidates, the fraction of mixers for which some admissible family of pad words, mixed words and mixed blocks has no saturating matching is at most `pPriv` (`theoremP`); numerically at most 2^-310 / 2^-311 / 2^-319 (`theoremP_P80_310`, `_311`, `_319`; `table_*` for the eight pinned sizes). Abstract: 128 final lanes; that the patched `Layout::visit` realises the model, the real sampler, and the link to `RuleP.IsSatMatching` are paper | `notes/rulep.md` sections 2, 3; `notes/rp-leanhall.md`; Theorem P of `notes/rs-mixer.md` 5.1 |
 | `HinokiZK/RuleP.lean` | the chain from a matching to the rank statement to (CV), abstract: Lemma 2 with deficiency 0 (`lemma2_transversal`), Lemma 1 (a) with d = 1 (`matching_card_rank_lt_le`), Lemma U (`lemmaU`), row form implies (CV) (`rowCV_imp_CV`), the union-bound composition from named hypotheses (`eps_cv_le`, `eps_cv_le_rho`), the arithmetic of the headline numbers (`headline_*`). Every fact about Hinoki (Theorem F, Lemma 5.1, Proposition C, Theorem P, the degree counts, the product experiment) is a hypothesis; `headline_3692` is arithmetic for a figure that is not a bound (its hypothesis is false on explicit position sets) | `notes/rulep.md` sections 2, 3; `notes/rp-leanrank.md`; Corollaries P16 / P17 of `notes/rs-mixer.md` |
+| `HinokiZK/UnsaltSound.lean` | hash-level core of the SOUNDNESS argument for removing the level-0 leaf salts (hybrid `P_h`; **not in the crate**), abstract: Merkle binding at a fixed position with an explicit collision finder, for plain, salted, fixed-salt and position-bound leaves (`binding`, `salted_binding`, `fixedSalt_accepts_iff`, `posBound_binding`), for partial trees (`pt_binding`, `pt_compat_or_coll`) and for both trees under one hash on tagged inputs (`two_tree_binding`); counting for a uniformly random function and a deterministic adaptive querier (`bad_count`, `collision_count`, `guess_count`); a union-bound composition whose Hinoki-specific hypotheses are not proved (`soundness_compose`). **It does not prove `P` or `P_h` sound, and it does not contain the relative theorem "`P_h` is as sound as `P`", which is a paper proof** | `notes/unsalt-sound.md` sections 2, 3; `notes/us-lean.md` |
 | `experiments/rank/` | Rust rank harness (not Lean; see its own README) | C1 (computed evidence) |
 | `notes/` | the written analysis: synthesis, attempts, reviews, round-2 notes | |
 
@@ -353,6 +354,43 @@ What these two files do NOT say:
   sets (`notes/rp-ks13.md`), so `headline_3692` is arithmetic only.
 - 128 final lanes only; the numeric certificates stop at 896 mixed blocks; rank deficit `d >= 2` and
   positive matching deficiency are not formalised.
+
+### Soundness of the level-0 salt removal (`UnsaltSound.lean`)
+
+Added for `notes/unsalt-sound.md`. Protocol `P_h`: the level-0 Merkle leaf is BLAKE2s under a
+personalisation of its own of a 32-byte position tag and the row, with no salt; level 1 stays salted.
+**`P_h` is not in the crate**, and the repository has no soundness proof of the salted protocol `P`.
+
+| Lean | What it says |
+|---|---|
+| `UnsaltSound.binding`, `binding_of_injective` | two accepted openings of one root with the same position bits and different leaves: the computable `findColl` returns a collision of the leaf hash or of the node hash; it evaluates the hashes only where the verifier does. Any depth |
+| `UnsaltSound.salted_binding` | the same for a leaf hash on (salt, leaf) pairs, with no hypothesis on the two salts |
+| `UnsaltSound.fixedSalt_accepts_iff`, `fixedSalt_coll` | if the unsalted leaf hash is the salted one at a constant salt, the unsalted verifier is the salted verifier with that salt, and collisions transfer |
+| `UnsaltSound.posBound_binding` | the leaf of the diff, a digest of (position, row) with the position recomputed by the verifier |
+| `UnsaltSound.position_swap` | the same digest and siblings accepted at two positions: a node collision, or a node with two equal children. So the node chain alone does not bind the position; the verifier fixes it |
+| `UnsaltSound.pt_binding`, `pt_compat_or_coll` | partial trees (the multiproof abstraction): equal roots and an opened leaf at the same position; arbitrary shapes when leaf and node hash are one function on injective encodings with disjoint ranges |
+| `UnsaltSound.coll_of_comp`, `cross_role`, `tagged_cross`, `two_tree_binding` | a digest valid in two roles is a collision of the one underlying hash; a binding break of either tree of `P_h` is such a collision |
+| `UnsaltSound.bad_count`, `bad_count_nil`, `natBad_imp_Bad`, `collision_imp_Bad` | uniform `f : X -> D` on finite types, deterministic adaptive algorithm with at most `q` queries, at most `m` digests mentioned per input: `Pr[Bad] <= ((1+m) q(q-1)/2 + m q) / \|D\|`, where `Bad` = a fresh answer equals an earlier answer or a mentioned digest |
+| `UnsaltSound.collision_count`, `fixed_point_hit`, `guess_count` | adaptive birthday bound `q(q-1) / (2 \|D\|)`; an unqueried point is hit with probability at most `1 / \|D\|` |
+| `UnsaltSound.compose_count`, `soundness_compose` | union bound: from `hRed` (accept false implies `Bad` or `Win`) and `hWin` (`Pr[Win] <= e/E`): `Pr[accept false] <= W m q 0 / \|D\| + e/E` |
+| `UnsaltSound.W_closed`, `W_two_le`, `W_zero`, `loss_le_pow`, `loss_64`, `loss_77`, `loss_96`, `loss_vacuous_128`, `verifier_hashes_le` | arithmetic of the hash term for a 256-bit digest (at most `2^-127` for `2^64` queries; vacuous at `2^128`); at most `2^12` Merkle hash evaluations per verification for (38, 28) or (58, 33) queries and depth at most 24 (the depth is a hypothesis) |
+
+What this file does NOT say:
+
+- **Not the relative theorem.** "For every prover against `P_h` there is a prover against `P` with the
+  same acceptance probability" (`notes/unsalt-sound.md` section 1) is a paper proof by relabelling of
+  random-oracle inputs. It is not formalised, and no theorem here implies it.
+- **Not soundness of `P` or of `P_h`.** In `soundness_compose` everything specific to Hinoki is in the
+  hypotheses `hRed` (the whole BCS-type reduction) and `hWin` (soundness of the interactive oracle
+  proof). Neither is proved anywhere. The theorem gives the same formula for `P` and `P_h` because the
+  salt occurs in neither hypothesis; that is not a comparison of the two protocols.
+- Nothing about BLAKE2s, byte encodings, the transcript, the Fiat-Shamir transform or the proximity
+  test. That `commitment::verify` evaluates a uniform-depth partial tree with the opened leaves at the
+  queried positions, and that the encodings are injective with disjoint ranges, are read from the code.
+- No knowledge-soundness statement, no quantum queries, no randomised adversary (averaging is on
+  paper).
+- `#print axioms` over all 50 theorems of the file (`experiments/models/us/review/ax_all.lean`): 44
+  depend on a subset of `propext`, `Classical.choice`, `Quot.sound`, and 6 on no axiom.
 
 Modelling choices to keep in mind when reading the Lean statements:
 

@@ -1,0 +1,280 @@
+warning: unused import: `IntoParallelIterator`
+  --> crates/halo2_proofs/src/multicore.rs:16:12
+   |
+16 |     iter::{IntoParallelIterator, ParallelIterator},
+   |            ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: trait `TryFoldAndReduce` is never used
+  --> crates/halo2_proofs/src/multicore.rs:59:11
+   |
+59 | pub trait TryFoldAndReduce<T, E> {
+   |           ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `keys` is never read
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:130:5
+    |
+129 | pub(crate) struct KnownTerms<C: CurveAffine> {
+    |                   ---------- field in this struct
+130 |     keys: Vec<(CanonicalFieldKey<C::Base>, usize)>,
+    |     ^^^^
+    |
+    = note: `KnownTerms` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: associated items `new` and `find` are never used
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:135:19
+    |
+134 | impl<C: CurveAffine> KnownTerms<C> {
+    | ---------------------------------- associated items in this implementation
+135 |     pub(crate) fn new(points: impl IntoIterator<Item = C>) -> Self {
+    |                   ^^^
+...
+154 |     fn find(&self, x: &CanonicalFieldKey<C::Base>) -> Option<usize> {
+    |        ^^^^
+
+warning: methods `add_msm_batch` and `extract_known` are never used
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:250:19
+    |
+199 | impl<'a, C: CurveAffine> MSM<'a, C> {
+    | ----------------------------------- methods in this implementation
+...
+250 |     pub(crate) fn add_msm_batch(&mut self, other: Self) {
+    |                   ^^^^^^^^^^^^^
+...
+299 |     pub(crate) fn extract_known(&mut self, known: &std::sync::Arc<KnownTerms<C>>) {
+    |                   ^^^^^^^^^^^^^
+
+warning: `zakura-halo2-proofs` (lib) generated 5 warnings (run `cargo fix --lib -p zakura-halo2-proofs` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 0.07s
+     Running unittests src/lib.rs (/tmp/claude-0/s/819529963963/scratchpad/us/review/tgt/release/deps/hinoki-8807be21068e943c)
+
+running 210 tests
+test binary_field::tests::carryless_matches_every_pair_of_basis_bits ... ok
+test binary_field::tests::dot_refuses_unequal_lengths - should panic ... ok
+test binary_field::tests::binary_multiply_matches_polynomial_arithmetic ... ok
+test binary_field::tests::independent_lanes_and_paired_sums_match_reference ... ok
+test binary_field::tests::reduction_matches_each_high_monomial ... ok
+test circuit::binary_circuit::evaluation::tests::a_circuit_with_temporary_products_keeps_no_program ... ok
+test circuit::binary_circuit::evaluation::tests::a_block_with_a_temporary_product_keeps_its_steps ... ok
+test binary_field::tests::field_products_match_a_bitwise_reference ... ok
+test circuit::binary_circuit::evaluation::tests::packed_bits_read_and_write_across_words ... ok
+test circuit::binary_circuit::evaluation::tests::a_carry_chain_is_one_group_and_a_wide_one_spans_words ... ok
+test circuit::binary_circuit::projection::aligned::slots::tests::a_transposed_square_of_bits_swaps_rows_and_columns ... ok
+test circuit::binary_circuit::projection::aligned::slots::tests::bits_are_reordered_as_slots_are ... ok
+test circuit::binary_circuit::projection::aligned::tests::batched_weights_match_individual_lookups_across_rows ... ok
+test circuit::binary_circuit::evaluation::tests::a_form_that_reads_only_a_far_output_reads_every_slot_before_the_run ... ok
+test circuit::binary_circuit::projection::aligned::tests::grouped_imports_can_return_to_an_earlier_block ... ok
+test circuit::binary_circuit::projection::aligned::tests::grouped_carry_runs_match_a_direct_walk_in_both_slot_orders ... ok
+test circuit::binary_circuit::projection::compile::tests::feedback_runs_match_individual_gates_on_both_sides ... ok
+test circuit::binary_circuit::projection::execute::tests::carry_at_end_of_sum_keeps_the_constant_in_the_left_factor ... ok
+test circuit::binary_circuit::projection::execute::tests::concurrent_projections_share_schedules_and_use_separate_weights ... ok
+test circuit::binary_circuit::projection::execute::tests::consecutive_carries_match_single_gates_across_pages ... ok
+test circuit::binary_circuit::projection::execute::tests::finished_slots_receive_same_batch_and_later_contributions ... ok
+test circuit::binary_circuit::projection::execute::tests::grouped_xors_read_updated_weights_across_runs_and_tails ... ok
+test circuit::binary_circuit::projection::execute::tests::in_place_projection_matches_separate_scratch_and_output ... ok
+test circuit::binary_circuit::projection::execute::tests::paired_gates_match_scalar_updates_across_pages_and_tails ... ok
+test circuit::binary_circuit::projection::execute::tests::parallel_projection_reads_uneven_blocks_in_slot_order ... ok
+test circuit::binary_circuit::projection::execute::tests::repeated_blocks_share_code_but_route_to_distinct_inputs ... ok
+test circuit::binary_circuit::projection::execute::tests::reused_lanes_keep_earlier_outputs_across_empty_slot_ranges ... ok
+test circuit::binary_circuit::projection::execute::tests::shared_sum_and_shortened_definition_preserve_every_coefficient ... ok
+test circuit::binary_circuit::projection::execute::tests::shifted_definitions_preserve_imports_overlaps_and_dependencies ... ok
+test circuit::binary_circuit::projection::execute::tests::swapped_sum_and_first_bit_preserve_both_factor_weights ... ok
+test circuit::binary_circuit::projection::tests::accepts_backward_imports ... ok
+test circuit::binary_circuit::projection::tests::refuses_an_import_from_a_later_block - should panic ... ok
+test circuit::binary_circuit::projection::tests::refuses_an_import_from_the_same_block - should panic ... ok
+test circuit::binary_circuit::projection::tests::schedule_refuses_to_drop_blocks - should panic ... ok
+test circuit::binary_circuit::span::tests::preserves_inline_and_wide_ranges_and_constants ... ok
+test circuit::binary_circuit::tests::absorption_includes_input_order_and_cell_bindings ... ok
+test circuit::binary_circuit::tests::bindings_accept_full_width_but_require_contiguous_slots ... ok
+test circuit::binary_circuit::tests::constant_factors_fold_into_affine_gates ... ok
+test circuit::binary_circuit::tests::derived_forms_evaluate_across_committed_gates ... ok
+test circuit::binary_circuit::tests::empty_affine_and_product_circuits_evaluate ... ok
+test circuit::binary_circuit::tests::foreign_and_invalid_wires_are_rejected_without_mutation ... ok
+test circuit::binary_circuit::tests::preserves_packed_and_full_width_wire_offsets ... ok
+test circuit::binary_circuit::tests::shares_translated_lists_with_committed_and_derived_wires ... ok
+test circuit::layout::elimination_tests::inlining_counts_the_definition_toward_the_twenty_gate_limit ... ok
+test circuit::layout::elimination_tests::inlining_preserves_external_bindings_restricted_widths_and_repeated_cells ... ok
+test circuit::layout::elimination_tests::inlining_preserves_the_public_equation_after_reconstruction ... ok
+test circuit::layout::elimination_tests::inlining_requires_every_use_to_fit_before_rewriting_any_gate ... ok
+test circuit::layout::elimination_tests::inlining_updates_earlier_gates_after_chained_substitutions ... ok
+test circuit::layout::elimination_tests::reconstructs_private_advice_across_product_and_public_checks ... ok
+test circuit::layout::query_tests::compilation_rejects_inconsistent_queries ... ok
+test circuit::relation::separated_binary::tests::address_map_refuses_an_unknown_region - should panic ... ok
+test circuit::relation::separated_binary::tests::binary_addresses_preserve_dense_placement ... ok
+test circuit::relation::separated_binary::tests::packs_every_byte_in_little_endian_order ... ok
+test circuit::relation::split_lookup::tests::selection_slots_accept_only_bits ... ok
+test circuit::relation::tests::advice_widths_hold_for_a_public_input_that_nothing_else_reads ... ok
+test circuit::relation::tests::advice_widths_hold_through_copies ... ok
+test circuit::relation::tests::binary_binding_addresses_are_checked ... ok
+test circuit::relation::tests::binary_binding_contexts_must_match_each_configured_cell ... ok
+test circuit::relation::tests::binary_binding_widths_propagate_to_packed_preimages ... ok
+test circuit::relation::tests::binary_bindings_check_fixed_alias_widths ... ok
+test circuit::relation::tests::binary_bindings_resolve_aliases_and_require_exact_inputs ... ok
+test circuit::relation::tests::coefficient_shortcuts_match_field_multiplication ... ok
+test circuit::relation::tests::copied_public_zero_still_constrains_the_other_public_cell ... ok
+test circuit::relation::tests::delegated_cells_require_binary_bindings ... ok
+test circuit::relation::tests::delegated_copy_endpoints_need_their_own_bindings ... ok
+test circuit::relation::tests::delegated_reads_need_bindings_before_linear_elimination ... ok
+test circuit::relation::tests::elimination_preserves_offsets_and_products ... ok
+test circuit::relation::tests::exact_binary_bindings_check_addresses_multiplicity_and_width ... ok
+test circuit::relation::tests::final_row_rotation_constrains_the_first_public_input ... ok
+test circuit::relation::tests::full_width_binary_binding_rejects_modulus_alias ... ok
+test circuit::relation::tests::indexed_lookup_bounds_expansion_of_unrelated_gates ... ok
+test circuit::relation::tests::inverted_word_operand_is_subtracted ... ok
+test circuit::relation::tests::lookup_rotations_only_read_usable_advice ... ok
+test circuit::relation::tests::public_lookup_preserves_the_actual_table ... ok
+test circuit::relation::tests::public_zeros_disable_blinded_gate_and_lookup_queries ... ok
+test circuit::relation::tests::queries_of_a_table_share_one_copy ... ok
+test circuit::relation::tests::recognizes_both_indexed_encodings_without_table_order ... ok
+test circuit::relation::tests::rejects_a_gate_that_rotates_into_blinded_advice ... ok
+test circuit::relation::tests::rejects_incomplete_or_ambiguous_indexed_encodings ... ok
+test circuit::relation::tests::requires_the_exact_declared_key_positions ... ok
+test circuit::relation::tests::rewritten_range_is_checked_with_full_width_advice ... ok
+test circuit::relation::tests::separated_binding_moves_cached_bit_views_with_their_cells ... ok
+test circuit::relation::tests::separated_full_width_binding_rejects_modulus_alias ... ok
+test circuit::relation::tests::separated_remap_rejects_a_slot_that_alternates_between_regions ... ok
+test circuit::binary_circuit::projection::compile::tests::compiled_shortcuts_match_a_direct_walk_on_seeded_circuits ... ok
+test circuit::relation::tests::two_roots_need_not_fill_the_packed_range ... ok
+test circuit::relation::tests::whole_word_overflow_is_checked ... ok
+test circuit::binary_circuit::evaluation::tests::blocks_are_evaluated_a_word_at_a_time ... ok
+test fp64_field::tests::base_field_matches_integer_modular_arithmetic ... ok
+test fp64_field::tests::extension_product_matches_separate_coordinate_reductions ... ok
+test fp64_field::tests::extension_uses_the_quadratic_basis_and_canonical_encoding ... ok
+test instance::tests::lengths_and_unsigned_bounds ... ok
+test instance::tests::signed_bounds_are_asymmetric ... ok
+test lowmem::tests::live_map_matches_a_model ... ok
+test pcs::beep::compact_mask::tests::buffered_mixer_matches_the_unbuffered_stream ... ok
+test circuit::relation::tests::xor_lookup_checks_all_result_bits_and_the_high_bit ... ok
+test pcs::beep::compact_mask::tests::mixes_every_word_of_the_first_occupied_block ... ok
+test pcs::beep::tests::batch_weights_refuses_a_longer_row - should panic ... ok
+test pcs::beep::tests::compact_recovery_geometry_matches_the_size_model ... ok
+test pcs::beep::tests::default_threshold_and_query_count_are_exact ... ok
+test pcs::beep::tests::distinct_query_bound_handles_exact_thresholds_and_exhaustion ... ok
+test pcs::beep::tests::factored_batch_matches_full_interleaved_rows ... ok
+test pcs::beep::tests::final_rows_reconstruct_the_same_transcript ... ok
+test pcs::beep::tests::query_bound_refuses_a_domain_that_is_not_a_power_of_two - should panic ... ok
+test pcs::beep::tests::query_bound_refuses_full_agreement - should panic ... ok
+test pcs::beep::tests::smaller_compact_profile_counts_distinct_queries_and_mask_views ... ok
+test pcs::beep::compact_mask::tests::reweights_the_opening_and_assigns_distinct_unrevealed_pads ... ok
+test pcs::bitz::integer_folds::tests::integer_image_generator ... ok
+test pcs::bitz::prime_fingerprints::tests::canonical_doubling_matches_pallas ... ok
+test pcs::bitz::prime_fingerprints::tests::finds_the_exact_pallas_quotient ... ok
+test pcs::bitz::prime_fingerprints::tests::montgomery_projection_matches_division ... ok
+test pcs::bitz::prime_fingerprints::tests::samples_distinct_primes_from_the_transcript ... ok
+test pcs::bitz::tests::integer_product_binds_the_masked_quotient ... ok
+test pcs::commitment::tests::cosets_match_direct_evaluation_for_odd_and_even_stage_counts ... ok
+test pcs::commitment::tests::encoding_and_multiproofs ... ok
+test pcs::commitment::tests::merkle_inputs_match_blake2s_256_vectors ... ok
+test pcs::commitment::tests::parent_batches_match_individual_hashes ... ok
+test pcs::commitment::tests::salted_leaf_batches_match_individual_hashes ... ok
+test pcs::beep::tests::verify_rejects_malformed_claims_and_proofs_without_panicking ... ok
+test pcs::commitment::tests::salted_streaming_matches_materialized_rows_and_leaves ... ok
+test pcs::commitment::tests::sibling_bounds_match_all_small_multiproofs ... ok
+test pcs::gkr::leaf_cross::tests::cross_sums_match_three_leaf_rounds ... ok
+test pcs::gkr::tests::joined_products_match_the_dense_terminal_evaluation ... ok
+test pcs::commitment::tests::salted_merkle_levels_match_individual_hashes ... ok
+test pcs::gkr::tests::row_weights_match_dense_active_lanes ... ok
+test pcs::gkr::transcript_masks::tests::sacrifice_checks_the_product_and_binds_the_pad_triples ... ok
+test pcs::gkr::transcript_masks::tests::sacrifice_links_the_differences_to_the_pads ... ok
+test pcs::opening_tests::an_empty_challenge_block_needs_no_work ... ok
+test pcs::ring_switch::tests::mask_rounds_match_the_sum_over_the_boolean_tail ... ok
+test pcs::ring_switch::tests::packed_column_round_matches_dense ... ok
+test pcs::ring_switch::trace_packing::tests::trace_dual_extracts_each_coordinate ... ok
+test proof::reductions::binary_sumcheck::tests::aligned_projection_reports_when_no_group_forms ... ok
+test proof::reductions::binary_sumcheck::tests::deferred_weights_match_dense_evaluation_across_column_boundaries ... ok
+test proof::reductions::binary_sumcheck::tests::forward_evaluation_matches_transposed_projection ... ok
+test proof::reductions::binary_sumcheck::tests::interleaved_projection_matches_individually_weighted_blocks ... ok
+test pcs::gkr::tests::packed_leaf_round_matches_dense_products ... ok
+test proof::reductions::binary_sumcheck::tests::layered_coefficients_match_dense_transpose_on_seeded_circuits ... ok
+test proof::reductions::binary_sumcheck::tests::prepared_projection_matches_forward_evaluation ... ok
+test proof::reductions::binary_sumcheck::tests::prepared_projection_preserves_imports_across_batches ... ok
+test proof::reductions::binary_sumcheck::tests::projection_is_identical_across_worker_counts ... ok
+test proof::reductions::binary_sumcheck::tests::required_alignment_refuses_each_slot_packing_fallback ... ok
+test proof::reductions::binary_sumcheck::tests::separated_bindings_reject_mismatched_bits ... ok
+test proof::reductions::binary_sumcheck::tests::slot_layout_places_every_coefficient ... ok
+test proof::reductions::binary_sumcheck::tests::slot_layout_refuses_unplaced_coefficients - should panic ... ok
+test proof::reductions::binary_sumcheck::tests::slot_order_refuses_a_group_at_a_misaligned_address ... ok
+test proof::reductions::binary_sumcheck::tests::streamed_binary_products_match_dense_rounds ... ok
+test proof::reductions::bit_sumcheck::tests::packed_rounds_match_dense_rounds ... ok
+test proof::reductions::fp64_bit_sumcheck::layout_refuses_intervals_the_limbs_leave_over ... ok
+test proof::reductions::fp64_bit_sumcheck::streamed_limb_weights_match_individual_bits_across_row_boundaries ... ok
+test proof::reductions::masked_pallas::tests::batched_products_check_each_committed_product ... ok
+test proof::reductions::pallas_gate_sumcheck::lookup_selection::tests::shared_rounds_and_projection_match_dense_padded_tables ... ok
+test proof::reductions::pallas_gate_sumcheck::tests::factored_round_matches_evaluation_on_the_padded_cube ... ok
+test proof::reductions::sumcheck::tests::dot_sumcheck_accepts_only_a_zero_claim_for_empty_tables ... ok
+test proof::reductions::sumcheck::tests::fused_fold_matches_separate_sumcheck_passes ... ok
+test circuit::relation::tests::split_index_enforces_both_coordinates_and_the_disabled_row ... ok
+test circuit::binary_circuit::evaluation::tests::programs_agree_with_the_gates_of_word_circuits ... ok
+test proof::tests::aligned::aligned_key_digests_and_proof_are_fixed ... ok
+test proof::reductions::binary_sumcheck::tests::prepared_coefficients_match_transpose_on_seeded_circuits ... ok
+test proof::tests::aligned::aligned_interleaved_layout_proves_and_verifies ... ok
+test proof::tests::binary_circuit::fp64_checks_the_final_message_length_after_sizing ... ok
+test proof::tests::binary_circuit::fp64_rejects_retired_opening_schedules ... ok
+test proof::tests::aligned::aligned_keys_reject_proofs_for_the_ungrouped_circuit ... ok
+test proof::tests::aligned::grouped_word_additions_prove_and_verify_with_ordinary_packing ... ok
+test proof::tests::aligned::aligned_separated_layout_proves_and_verifies ... ok
+test proof::tests::binary_circuit::layered_products_verify_the_pinned_proof ... ok
+test proof::tests::binary_circuit::nested_temporaries_explain_required_alignment_failure ... ok
+test proof::tests::binary_circuit::full_and_stripped_keys_reject_an_incorrect_temporary_product ... ok
+test proof::tests::binary_circuit::one_temporary_product_needs_no_ordinary_product_gate ... ok
+test proof::tests::binary_circuit::fp64_reserves_bridge_pads_when_the_witness_fills_the_grid ... ok
+test proof::tests::binary_circuit::separated_binary_claim_binds_halo2_cells ... ok
+test proof::tests::binary_circuit::layered_products_round_trip_with_full_and_stripped_keys ... ok
+test proof::tests::binary_circuit::prepared_projection_binds_interleaved_word_and_binary_slots ... ok
+test proof::tests::binary_circuit::separated_fp64_sizes_only_the_actual_bridge ... ok
+test proof::tests::binary_circuit::separated_words_verify_the_pinned_proof ... ok
+test proof::tests::binary_circuit::trailing_temporary_is_rejected_during_construction ... ok
+test proof::tests::binary_circuit::prepared_verifier_accepts_original_proofs_and_rejects_changed_inputs ... ok
+test proof::tests::circuit_layout_reports_assigned_advice_locations ... ok
+test proof::tests::binary_circuit::verifier_only_key_preserves_aligned_proofs_and_fallbacks ... ok
+test proof::tests::binary_circuit::temporaries_round_trip_beside_derived_wires ... ok
+test proof::tests::binary_circuit::separated_binary_gates_bind_words_and_reject_tampering ... ok
+test proof::tests::decoding_and_verification_check_framed_stream_lengths ... ok
+test proof::tests::circuits_without_product_constraints_prove_and_verify ... ok
+test proof::tests::compact_beep_round_trips_and_binds_the_mixer_seed ... ok
+test proof::tests::indexed_lookup::compact_opening_work_bounds_nested_temporaries ... ok
+test proof::tests::indexed_lookup::temporary_products_round_trip_with_compact_opening_work ... ok
+test proof::tests::instance_shape_dimensions_and_descriptor_are_bound_to_key ... ok
+test proof::tests::indexed_lookup::inlining_preserves_binary_bindings_and_indexed_lookup_membership ... ok
+test proof::tests::direct_circuit_proof_round_trip_and_invalid_input ... ok
+test proof::tests::key_digest_binds_the_domain_and_opening_parameters ... ok
+test proof::tests::known_answers::binary_circuit_answers_are_pinned ... ok
+test proof::tests::known_answers::product_gate_digests_are_pinned ... ok
+test proof::tests::known_answers::indexed_lookup_answers_are_pinned ... ok
+test proof::tests::indexed_lookup::split_indexed_tables_round_trip_with_masked_gates ... ok
+test proof::tests::unfactored_products_keep_the_shared_witness ... ok
+test suite::tests::cannot_wrap_the_last_block - should panic ... ok
+test suite::tests::mixed_reads_and_seeks_match_short_reads ... ok
+test suite::tests::oversized_batch_fails_before_writing ... ok
+test suite::tests::seeded_streams_match_blake2xs_across_block_boundaries ... ok
+test suite::tests::xof_batches_match_short_reads ... ok
+test transcript::blake2s_avx2::tests::all_eight_avx2_lanes_match_library_across_nonce_carries ... ok
+test transcript::blake2s_avx2::tests::avx2_and_parallel_search_return_exact_first_valid_nonce ... ok
+test transcript::blake2s_avx2::tests::sumcheck_avx2_matches_scalar_first_nonce ... ok
+test transcript::tests::batched_fields_match_pinned_challenges ... ok
+test transcript::tests::batched_fields_preserve_individual_frames_and_challenges ... ok
+test transcript::tests::individual_absorption_keeps_marker_and_little_endian_byte_length ... ok
+test transcript::tests::opening_work_binds_the_nonce_and_difficulty ... ok
+test transcript::tests::time_opening_work ... ignored, a timing harness, not a check
+test proof::tests::private_advice_inlining_keeps_the_public_increment_constraint ... ok
+test proof::tests::instance_shape_reduces_widths_and_rejects_invalid_inputs ... ok
+test proof::tests::range_checks_bind_public_cells_without_other_readers ... ok
+
+test result: ok. 209 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 12.01s
+
+     Running tests/device_key.rs (/tmp/claude-0/s/819529963963/scratchpad/us/review/tgt/release/deps/device_key-17ee1161c38fefbf)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests hinoki
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+done

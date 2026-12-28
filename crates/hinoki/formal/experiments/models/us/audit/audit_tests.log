@@ -1,0 +1,20 @@
+AUDIT ks13: proof_len 41408 q0 58 | bitflips 0/41408 | structural 0/25810 | length 0/42 | statement 0/1248 | cross 0/404 | accepted/total 0/68912
+AUDIT params ks13: rows 8192/8192 queries 58/33 lanes 16/8 leaf_bytes 288/160 frame0 0xed fold_work 13/13 batch_work 10/9
+AUDIT params rec16: rows 262144/131072 queries 38/28 lanes 16/8 leaf_bytes 288/160 frame0 0xf0 fold_work 18/17 batch_work 13/9
+AUDIT params rec17: rows 524288/262144 queries 38/28 lanes 16/8 leaf_bytes 288/160 frame0 0xf1 fold_work 19/18 batch_work 13/9
+test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 210 filtered out; finished in 375.01s
+AUDIT rec16: proof_len 48720 q0 38 | bitflips 0/1500 | structural 0/473 | length 0/42 | statement 0/1248 | cross 0/404 | accepted/total 0/3667
+AUDIT rec17: proof_len 58640 q0 38 | bitflips 0/700 | structural 0/287 | length 0/42 | statement 0/1248 | cross 0/402 | accepted/total 0/2679
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 212 filtered out; finished in 254.97s
+AUDIT full words.proof: len 55642 mutants 73115 decoded 59065 accepted 0; wrong-public accepted 0/400
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 210 filtered out; finished in 2338.32s
+test result: FAILED. 201 passed; 8 failed; 1 ignored; 0 measured; 0 filtered out; finished in 10.95s
+test result: ok. 209 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 23.32s
+    proof::tests::aligned::aligned_key_digests_and_proof_are_fixed
+    proof::tests::binary_circuit::layered_products_verify_the_pinned_proof
+    proof::tests::binary_circuit::prepared_verifier_accepts_original_proofs_and_rejects_changed_inputs
+    proof::tests::binary_circuit::separated_words_verify_the_pinned_proof
+    proof::tests::known_answers::binary_circuit_answers_are_pinned
+    proof::tests::known_answers::indexed_lookup_answers_are_pinned
+    proof::tests::known_answers::product_gate_digests_are_pinned
+    proof::tests::private_advice_inlining_keeps_the_public_increment_constraint

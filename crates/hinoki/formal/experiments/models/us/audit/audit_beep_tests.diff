@@ -1,0 +1,279 @@
+--- mod.rs.diffonly	2026-12-28 07:15:35.290240386 +0000
++++ ws/crates/hinoki/src/pcs/beep/mod.rs	2026-12-28 07:15:35.290240386 +0000
+@@ -1263,3 +1263,276 @@
+         );
+     }
+ }
++
++#[cfg(test)]
++mod audit {
++    use super::*;
++
++    struct Rng(u64);
++    impl Rng {
++        fn next(&mut self) -> u64 {
++            self.0 ^= self.0 << 13;
++            self.0 ^= self.0 >> 7;
++            self.0 ^= self.0 << 17;
++            self.0
++        }
++        fn field(&mut self) -> F {
++            F::from_bits(u128::from(self.next()) | (u128::from(self.next()) << 64))
++        }
++        fn below(&mut self, n: usize) -> usize {
++            (self.next() % n as u64) as usize
++        }
++    }
++
++    struct Case {
++        policy: Policy,
++        root: Hash,
++        binding: Binding,
++        context: [u8; 32],
++        weights: Vec<F>,
++        target: F,
++        proof: Vec<u8>,
++    }
++
++    fn geometries() -> Vec<(&'static str, Policy)> {
++        vec![
++            ("ks13", Policy::new(13, [4, 7], 13, 3, 3_692, Some([12, 11])).unwrap()),
++            ("rec16", Policy::new(16, [6, 8], 18, 3, 34_525, Some([14, 10])).unwrap()),
++            ("rec17", Policy::new(17, [6, 8], 18, 3, 100_656, Some([14, 10])).unwrap()),
++        ]
++    }
++
++    fn make(policy: Policy, rng: &mut Rng) -> Case {
++        let words: Vec<F> = (0..policy.data_words).map(|_| rng.field()).collect();
++        let (message, seed) = policy.prepare_message(&words).unwrap();
++        let oracle = commit(policy.initial_params(), &message, false).unwrap();
++        let root = oracle.root();
++        let binding = policy.bind(root, &message, seed);
++        let weights: Vec<F> = (0..policy.data_words).map(|_| rng.field()).collect();
++        let extended = policy.mask_layout().extend_weights(&weights, &seed).unwrap();
++        let target = dot(&extended, &message);
++        let mut context = [0; 32];
++        for b in &mut context {
++            *b = rng.next() as u8;
++        }
++        let claim = PackedClaim { root, binding: &binding, context, weights: weights.clone(), target };
++        let proof = prove(&policy, claim, &message, &oracle).unwrap();
++        Case { policy, root, binding, context, weights, target, proof }
++    }
++
++    fn check(c: &Case, proof: &[u8]) -> bool {
++        let claim = PackedClaim {
++            root: c.root,
++            binding: &c.binding,
++            context: c.context,
++            weights: c.weights.clone(),
++            target: c.target,
++        };
++        verify(&c.policy, claim, proof)
++    }
++
++    #[test]
++    fn audit_parameters() {
++        for (name, policy) in geometries() {
++            let p0 = policy.initial_params();
++            let s0 = policy.security(&p0, 0);
++            let p1 = policy.params(1, policy.packed_log - FIRST_FOLD_LOG);
++            let s1 = policy.security(&p1, 1);
++            println!(
++                "AUDIT params {name}: rows {}/{} queries {}/{} lanes {}/{} leaf_bytes {}/{} frame0 {:#x} fold_work {}/{} batch_work {}/{}",
++                s0.positions, s1.positions, s0.queries, s1.queries, p0.lanes(), p1.lanes(),
++                32 + 16 * p0.lanes(), 32 + 16 * p1.lanes(), policy.frame()[0],
++                s0.fold_work, s1.fold_work, s0.batch_work, s1.batch_work
++            );
++        }
++    }
++
++    fn mutate(name: &str, flips: usize, structural_step: usize, seed: u64) {
++        let (_, policy) = geometries().into_iter().find(|(n, _)| *n == name).unwrap();
++        let mut rng = Rng(seed);
++        let c = make(policy, &mut rng);
++        let q0 = c.policy.security(&c.policy.initial_params(), 0).queries;
++        assert!(check(&c, &c.proof), "control");
++        assert!(c.policy.accepts_proof_len(c.proof.len()));
++        let n = c.proof.len();
++        let mut tried = 0usize;
++        let mut accepted = 0usize;
++        let mut run = |p: &[u8], tried: &mut usize, accepted: &mut usize| {
++            *tried += 1;
++            if check(&c, p) {
++                *accepted += 1;
++            }
++        };
++        // (1) single bit flips: every byte if flips == 0, else `flips` random bytes.
++        let positions: Vec<usize> = if flips == 0 {
++            (0..n).collect()
++        } else {
++            (0..flips).map(|_| rng.below(n)).collect()
++        };
++        let mut flip_tried = 0;
++        let mut flip_acc = 0;
++        for &i in &positions {
++            let mut p = c.proof.clone();
++            p[i] ^= 1 << rng.below(8);
++            run(&p, &mut flip_tried, &mut flip_acc);
++        }
++        // (2) structural: at offsets stepping by `structural_step`.
++        let mut st_tried = 0;
++        let mut st_acc = 0;
++        let mut off = 0;
++        while off + 64 <= n {
++            // delete 32 bytes; duplicate 32 bytes; swap two adjacent 16-byte chunks;
++            // overwrite 32 bytes with a position-tag-shaped value; zero 16 bytes.
++            let mut p = c.proof.clone();
++            p.drain(off..off + 32);
++            run(&p, &mut st_tried, &mut st_acc);
++            let mut p = c.proof.clone();
++            let dup: Vec<u8> = p[off..off + 32].to_vec();
++            p.splice(off..off, dup);
++            run(&p, &mut st_tried, &mut st_acc);
++            let mut p = c.proof.clone();
++            if p[off..off + 16] != p[off + 16..off + 32] {
++                let (a, b) = p[off..off + 32].split_at_mut(16);
++                a.swap_with_slice(b);
++                run(&p, &mut st_tried, &mut st_acc);
++            }
++            let mut p = c.proof.clone();
++            let mut tag = [0u8; 32];
++            tag[..8].copy_from_slice(&(rng.below(1 << 13) as u64).to_le_bytes());
++            if p[off..off + 32] != tag {
++                p[off..off + 32].copy_from_slice(&tag);
++                run(&p, &mut st_tried, &mut st_acc);
++            }
++            // a whole block of q0 tag-shaped salts inserted here (salted-proof shape)
++            let mut p = c.proof.clone();
++            let block: Vec<u8> = (0..q0)
++                .flat_map(|_| {
++                    let mut t = [0u8; 32];
++                    t[..8].copy_from_slice(&(rng.below(1 << 13) as u64).to_le_bytes());
++                    t
++                })
++                .collect();
++            p.splice(off..off, block);
++            run(&p, &mut st_tried, &mut st_acc);
++            off += structural_step;
++        }
++        // (3) truncation and extension
++        let mut len_tried = 0;
++        let mut len_acc = 0;
++        for k in [1usize, 2, 7, 8, 15, 16, 31, 32, 33, 64, 32 * q0, n / 2, n - 1, n] {
++            run(&c.proof[..n - k], &mut len_tried, &mut len_acc);
++            let mut p = c.proof.clone();
++            p.extend(core::iter::repeat_n(0u8, k));
++            run(&p, &mut len_tried, &mut len_acc);
++            let mut p = vec![0u8; k];
++            p.extend_from_slice(&c.proof);
++            run(&p, &mut len_tried, &mut len_acc);
++        }
++        // (4) statement mutations with the honest proof
++        let mut stmt_tried = 0;
++        let mut stmt_acc = 0;
++        let mut go = |d: Case| {
++            stmt_tried += 1;
++            if check(&d, &c.proof) {
++                stmt_acc += 1;
++            }
++        };
++        let base = || Case {
++            policy: Policy::new(
++                c.policy.packed_log,
++                [c.policy.levels[0].inverse_rate_log, c.policy.levels[1].inverse_rate_log],
++                c.policy.query_work,
++                3,
++                c.policy.data_words,
++                c.policy.slack_logs,
++            )
++            .unwrap(),
++            root: c.root,
++            binding: Binding { mixer_seed: c.binding.mixer_seed, values: c.binding.values },
++            context: c.context,
++            weights: c.weights.clone(),
++            target: c.target,
++            proof: Vec::new(),
++        };
++        for bit in 0..256 {
++            let mut d = base();
++            d.root[bit / 8] ^= 1 << (bit % 8);
++            go(d);
++            let mut d = base();
++            d.context[bit / 8] ^= 1 << (bit % 8);
++            go(d);
++            let mut d = base();
++            d.binding.mixer_seed[bit / 8] ^= 1 << (bit % 8);
++            go(d);
++            let mut d = base();
++            d.binding.values[bit / 8] ^= 1 << (bit % 8);
++            go(d);
++        }
++        for bit in 0..128 {
++            let mut d = base();
++            d.target = d.target + F::from_bits(1u128 << bit);
++            go(d);
++        }
++        for _ in 0..64 {
++            let mut d = base();
++            let i = rng.below(d.weights.len());
++            d.weights[i] = d.weights[i] + F::from_bits(1u128 << rng.below(128));
++            go(d);
++        }
++        // weights shifted by a pair that keeps nothing fixed: swap two entries
++        for _ in 0..32 {
++            let mut d = base();
++            let i = rng.below(d.weights.len());
++            let j = rng.below(d.weights.len());
++            if d.weights[i] != d.weights[j] {
++                d.weights.swap(i, j);
++                go(d);
++            }
++        }
++        // (5) a second honest proof for another message under the same policy:
++        // each proof against the other statement, and spliced halves.
++        let c2 = make(base().policy, &mut rng);
++        assert!(check(&c2, &c2.proof), "control 2");
++        let mut cross_tried = 0;
++        let mut cross_acc = 0;
++        run(&c2.proof, &mut cross_tried, &mut cross_acc);
++        cross_tried += 1;
++        if check(&c2, &c.proof) {
++            cross_acc += 1;
++        }
++        let m = n.min(c2.proof.len());
++        for cut in (0..m).step_by((m / 400).max(1)).skip(1) {
++            let mut p = c.proof[..cut].to_vec();
++            p.extend_from_slice(&c2.proof[cut..]);
++            run(&p, &mut cross_tried, &mut cross_acc);
++            // keep total length of proof 1
++            if c2.proof.len() >= n {
++                let mut p = c2.proof[..cut].to_vec();
++                p.extend_from_slice(&c.proof[cut..]);
++                run(&p, &mut cross_tried, &mut cross_acc);
++            }
++        }
++        assert!(check(&c, &c.proof), "control after");
++        println!(
++            "AUDIT {name}: proof_len {n} q0 {q0} | bitflips {flip_acc}/{flip_tried} | structural {st_acc}/{st_tried} | length {len_acc}/{len_tried} | statement {stmt_acc}/{stmt_tried} | cross {cross_acc}/{cross_tried} | accepted/total {}/{}",
++            flip_acc + st_acc + len_acc + stmt_acc + cross_acc,
++            flip_tried + st_tried + len_tried + stmt_tried + cross_tried
++        );
++        assert_eq!(flip_acc + st_acc + len_acc + stmt_acc + cross_acc, 0);
++    }
++
++    #[test]
++    fn audit_mutants_ks13() {
++        mutate("ks13", 0, 8, 0x9e37_79b9_7f4a_7c15);
++    }
++    #[test]
++    #[ignore]
++    fn audit_mutants_rec16() {
++        mutate("rec16", 1500, 512, 0x1234_5678_9abc_def1);
++    }
++    #[test]
++    #[ignore]
++    fn audit_mutants_rec17() {
++        mutate("rec17", 700, 1024, 0x0fed_cba9_8765_4321);
++    }
++}

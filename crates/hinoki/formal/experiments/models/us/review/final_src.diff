@@ -1,0 +1,451 @@
+diff -ru crates/hinoki/src/pcs/beep/mod.rs /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/pcs/beep/mod.rs
+--- crates/hinoki/src/pcs/beep/mod.rs	2026-12-28 01:27:10.000000000 +0000
++++ /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/pcs/beep/mod.rs	2026-12-28 06:32:10.464219825 +0000
+@@ -23,8 +23,9 @@
+ const MIN_SLACK_LOG: u8 = 8;
+ const MAX_SLACK_LOG: u8 = 14;
+ const FIRST_FOLD_LOG: usize = 4;
+-// The transcript frame binds both the masked and compact profile flags.
+-const COMPACT_MASK_FLAGS: u8 = 0b1100_0000;
++// The transcript frame binds both the masked and compact profile flags, and
++// the flag for a first tree whose leaves bind positions and carry no salts.
++const COMPACT_MASK_FLAGS: u8 = 0b1110_0000;
+ const BINDING_SAMPLES: usize = 2;
+ const BINDING_BYTES: usize = BINDING_SAMPLES * size_of::<F>();
+ pub(crate) struct Binding {
+@@ -172,15 +173,18 @@
+         let mut fixed = fields * size_of::<F>()
+             + 2 * (folds + levels) * size_of::<u64>()
+             + (levels - 1) * size_of::<Hash>();
+-        // Each queried row carries a salt. Only the multiproof sibling
+-        // count depends on the transcript and is checked exactly in verify.
++        // Each queried row after the first tree carries a salt. Only the
++        // multiproof sibling count depends on the transcript and is checked
++        // exactly in verify.
+         let mut min = 0;
+         let mut max = 0;
+         let mut log = self.packed_log;
+         for (level, geometry) in self.levels.iter().enumerate() {
+             let security = self.security(&self.params(level, log), level);
+             let (lo, hi) = commitment::sibling_bounds(security.queries, security.positions);
+-            fixed += security.queries * size_of::<Seed>();
++            if level > 0 {
++                fixed += security.queries * size_of::<Seed>();
++            }
+             min += lo;
+             max += hi;
+             log -= geometry.lanes_log;
+@@ -429,8 +433,10 @@
+     agreement + 1
+ }
+ 
+-pub(super) fn commit(params: Code, message: &[F]) -> Option<Oracle> {
+-    Some(params.commit_salted(message, random_seed()?))
++/// Commit to `message`. Only a tree after the first salts its leaves.
++pub(super) fn commit(params: Code, message: &[F], salted: bool) -> Option<Oracle> {
++    let seed = if salted { Some(random_seed()?) } else { None };
++    Some(params.commit_salted(message, seed))
+ }
+ 
+ #[cfg(all(test, feature = "device-key"))]
+@@ -907,7 +913,7 @@
+             let new_params = policy.params(level + 1, log);
+             let new_security = policy.security(&new_params, level + 1);
+             let new_oracle = match &witness {
+-                Some(state) => Some(commit(new_params, &state.message)?),
++                Some(state) => Some(commit(new_params, &state.message, true)?),
+                 None => None,
+             };
+             let new_root =
+@@ -950,14 +956,23 @@
+         let siblings = transcript.framed_bytes(hash_count, || {
+             witness.as_ref().unwrap().oracle().open(&indices)
+         })?;
+-        let salts = transcript.framed_bytes(indices.len(), || {
+-            witness.as_ref().unwrap().oracle().salts(&indices)
+-        })?;
+-        let leaf_hashes: Vec<_> = opened
+-            .chunks_exact(width)
+-            .zip(&salts)
+-            .map(|(row, salt)| commitment::hash_salted_leaf(row, salt))
+-            .collect();
++        // The first tree's leaves bind their positions and carry no salts.
++        let leaf_hashes: Vec<_> = if level == 0 {
++            opened
++                .chunks_exact(width)
++                .zip(&indices)
++                .map(|(row, &position)| commitment::hash_bound_leaf(row, position))
++                .collect()
++        } else {
++            let salts = transcript.framed_bytes(indices.len(), || {
++                witness.as_ref().unwrap().oracle().salts(&indices)
++            })?;
++            opened
++                .chunks_exact(width)
++                .zip(&salts)
++                .map(|(row, salt)| commitment::hash_salted_leaf(row, salt))
++                .collect()
++        };
+         if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
+             return None;
+         }
+@@ -1162,8 +1177,8 @@
+     fn smaller_compact_profile_counts_distinct_queries_and_mask_views() {
+         let default = Policy::new(15, [6, 8], 18, 3, 30_000, None).unwrap();
+         let smaller = Policy::new(15, [6, 8], 18, 3, 30_100, Some([14, 10])).unwrap();
+-        assert_eq!(default.frame(), [0xcf, 18, 4, 6, 3, 8]);
+-        assert_eq!(smaller.frame(), [0xcf, 18, 4, 0x76, 3, 0x38]);
++        assert_eq!(default.frame(), [0xef, 18, 4, 6, 3, 8]);
++        assert_eq!(smaller.frame(), [0xef, 18, 4, 0x76, 3, 0x38]);
+         assert_eq!(smaller.packed_words(), default.packed_words());
+         assert_eq!(smaller.final_log(), default.final_log());
+         assert_eq!(default.view_count(), 1182);
+@@ -1173,8 +1188,9 @@
+         let second = smaller.security(&smaller.params(1, 11), 1);
+         assert_eq!((first.queries, second.queries), (37, 28));
+         // The opening carries 1,134 fields, 18 nonces, one new root and
+-        // 65 salts. The two trees need 15..=434 and 12..=312 siblings.
+-        let fixed = 1_134 * 16 + 18 * 8 + size_of::<Hash>() + 65 * 32;
++        // the 28 salts of the second tree. The two trees need 15..=434 and
++        // 12..=312 siblings.
++        let fixed = 1_134 * 16 + 18 * 8 + size_of::<Hash>() + 28 * 32;
+         let min = fixed + (15 + 12) * size_of::<Hash>();
+         let max = fixed + (434 + 312) * size_of::<Hash>();
+         assert!(smaller.accepts_proof_len(min));
+diff -ru crates/hinoki/src/pcs/commitment.rs /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/pcs/commitment.rs
+--- crates/hinoki/src/pcs/commitment.rs	2026-12-28 01:27:10.000000000 +0000
++++ /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/pcs/commitment.rs	2026-12-28 06:32:10.464399620 +0000
+@@ -117,8 +117,9 @@
+     }
+ 
+     /// Hash each coset as it is encoded. Keep the message and salt seed so
+-    /// sampled rows can be regenerated after the root is bound.
+-    pub(super) fn commit_salted(self, message: &[F], seed: Seed) -> Oracle {
++    /// sampled rows can be regenerated after the root is bound. Without a
++    /// seed each leaf binds its position in place of a salt.
++    pub(super) fn commit_salted(self, message: &[F], seed: Option<Seed>) -> Oracle {
+         assert_eq!(message.len(), 1 << self.message_log);
+         let log = self.message_log - self.lanes_log;
+         if crate::lowmem::active() && log > 0 {
+@@ -145,10 +146,8 @@
+                 &twiddles,
+             );
+ 
+-            let mut stream = crate::suite::salts(&seed);
+-            stream.set_position((first_row * size_of::<Seed>()) as u64);
+-            stream.fill(salts.as_flattened_mut());
+-            hash_salted_leaves(block, salts, self.lanes(), leaves);
++            fill_leaf_tags(&seed, first_row, salts);
++            hash_salted_leaves(block, salts, self.lanes(), seed.is_some(), leaves);
+         };
+         #[cfg(feature = "multicore")]
+         leaves
+@@ -175,7 +174,7 @@
+ 
+     /// [`Self::commit_salted`] keeping only the tree above the coset roots.
+     /// Queried cosets are encoded and hashed again when opened.
+-    fn commit_salted_roots(self, message: &[F], seed: Seed) -> Oracle {
++    fn commit_salted_roots(self, message: &[F], seed: Option<Seed>) -> Oracle {
+         let log = self.message_log - self.lanes_log;
+         let cosets = self.positions() >> log;
+         let source = RowSource::Salted {
+@@ -450,19 +449,53 @@
+ 
+ const NODE_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiN1";
+ const SALTED_LEAF_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiA1";
++// Leaves that bind their position carry no salt and use their own domain.
++const BOUND_LEAF_PERSONAL: &[u8; blake2s_simd::PERSONALBYTES] = b"HinokiB1";
+ 
+ static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(NODE_PERSONAL));
+ #[cfg(test)]
+ static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiL1"));
+ static SALTED_LEAF_HASHER: LazyLock<blake2s_simd::State> =
+     LazyLock::new(|| tree_domain(SALTED_LEAF_PERSONAL));
++static BOUND_LEAF_HASHER: LazyLock<blake2s_simd::State> =
++    LazyLock::new(|| tree_domain(BOUND_LEAF_PERSONAL));
++
++/// The 32 bytes hashed before the row at `position` of a tree without salts.
++fn position_tag(position: usize) -> Seed {
++    let mut tag = [0; size_of::<Seed>()];
++    tag[..size_of::<u64>()].copy_from_slice(&(position as u64).to_le_bytes());
++    tag
++}
++
++/// Fill the 32 bytes hashed before each row from `first_row` on: its secret
++/// salt, or without a seed its position.
++fn fill_leaf_tags(seed: &Option<Seed>, first_row: usize, tags: &mut [Seed]) {
++    match seed {
++        Some(seed) => {
++            let mut stream = crate::suite::salts(seed);
++            stream.set_position((first_row * size_of::<Seed>()) as u64);
++            stream.fill(tags.as_flattened_mut());
++        }
++        None => {
++            for (i, tag) in tags.iter_mut().enumerate() {
++                *tag = position_tag(first_row + i);
++            }
++        }
++    }
++}
+ 
+ #[cfg(test)]
+ fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
+     codeword.par_chunks_exact(lanes).map(hash_leaf).collect()
+ }
+ 
+-fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
++fn hash_salted_leaves(
++    codeword: &[F],
++    salts: &[Seed],
++    lanes: usize,
++    salted: bool,
++    leaves: &mut [Hash],
++) {
+     #[cfg(any(
+         all(
+             target_arch = "aarch64",
+@@ -475,12 +508,12 @@
+         match lanes {
+             8 => {
+                 return hash_salted_leaves_batched::<8, { padded_leaf_bytes(8) }>(
+-                    codeword, salts, leaves,
++                    codeword, salts, salted, leaves,
+                 );
+             }
+             16 => {
+                 return hash_salted_leaves_batched::<16, { padded_leaf_bytes(16) }>(
+-                    codeword, salts, leaves,
++                    codeword, salts, salted, leaves,
+                 );
+             }
+             _ => (),
+@@ -490,7 +523,7 @@
+         .par_chunks_exact(lanes)
+         .zip(salts)
+         .zip(leaves)
+-        .for_each(|((row, salt), leaf)| *leaf = hash_salted_leaf(row, salt));
++        .for_each(|((row, salt), leaf)| *leaf = hash_tagged_leaf(row, salt, salted));
+ }
+ 
+ #[cfg(any(
+@@ -516,8 +549,14 @@
+ fn hash_salted_leaves_batched<const LANES: usize, const PADDED: usize>(
+     codeword: &[F],
+     salts: &[Seed],
++    salted: bool,
+     leaves: &mut [Hash],
+ ) {
++    let personal = if salted {
++        SALTED_LEAF_PERSONAL
++    } else {
++        BOUND_LEAF_PERSONAL
++    };
+     let (rows, row_tail) = codeword
+         .as_chunks::<LANES>()
+         .0
+@@ -543,12 +582,12 @@
+             batch::hash_padded(
+                 &input,
+                 size_of::<Seed>() + LANES * size_of::<F>(),
+-                SALTED_LEAF_PERSONAL,
++                personal,
+                 out,
+             );
+         });
+     for ((leaf, row), salt) in leaf_tail.iter_mut().zip(row_tail).zip(salt_tail) {
+-        *leaf = hash_salted_leaf(row, salt);
++        *leaf = hash_tagged_leaf(row, salt, salted);
+     }
+ }
+ 
+@@ -605,8 +644,21 @@
+ }
+ 
+ pub(super) fn hash_salted_leaf(row: &[F], salt: &Seed) -> Hash {
+-    let mut hash = SALTED_LEAF_HASHER.clone();
+-    hash.update(salt);
++    hash_tagged_leaf(row, salt, true)
++}
++
++/// The leaf of a tree without salts: the row's position, then the row.
++pub(super) fn hash_bound_leaf(row: &[F], position: usize) -> Hash {
++    hash_tagged_leaf(row, &position_tag(position), false)
++}
++
++fn hash_tagged_leaf(row: &[F], tag: &Seed, salted: bool) -> Hash {
++    let mut hash = if salted {
++        SALTED_LEAF_HASHER.clone()
++    } else {
++        BOUND_LEAF_HASHER.clone()
++    };
++    hash.update(tag);
+     hash_row(hash, row)
+ }
+ 
+@@ -626,7 +678,7 @@
+     Encoded(Vec<F>),
+     Salted {
+         message: Vec<F>,
+-        seed: Seed,
++        seed: Option<Seed>,
+     },
+ }
+ 
+@@ -661,11 +713,9 @@
+         &twiddles,
+     );
+     let mut salts = vec![[0; size_of::<Seed>()]; rows_per_coset];
+-    let mut stream = crate::suite::salts(seed);
+-    stream.set_position((first_row * size_of::<Seed>()) as u64);
+-    stream.fill(salts.as_flattened_mut());
++    fill_leaf_tags(seed, first_row, &mut salts);
+     let mut leaves = vec![[0; size_of::<Hash>()]; rows_per_coset];
+-    hash_salted_leaves(&block, &salts, code.lanes(), &mut leaves);
++    hash_salted_leaves(&block, &salts, code.lanes(), seed.is_some(), &mut leaves);
+     let mut levels = vec![leaves];
+     while levels.last().unwrap().len() > 1 {
+         levels.push(hash_parents(levels.last().unwrap()));
+@@ -758,9 +808,10 @@
+ 
+     pub(super) fn salts(&self, positions: &[usize]) -> Vec<Seed> {
+         let seed = match &self.source {
+-            RowSource::Salted { seed, .. } => seed,
+-            #[cfg(test)]
+-            RowSource::Encoded(_) => unreachable!("salted commitment"),
++            RowSource::Salted {
++                seed: Some(seed), ..
++            } => seed,
++            _ => unreachable!("salted commitment"),
+         };
+         let mut stream = crate::suite::salts(seed);
+         positions
+@@ -939,8 +990,20 @@
+                     .map(|(row, salt)| hash_salted_leaf(row, salt))
+                     .collect();
+                 let mut actual = vec![[0; size_of::<Hash>()]; count];
+-                hash_salted_leaves(&codeword, &salts, lanes, &mut actual);
++                hash_salted_leaves(&codeword, &salts, lanes, true, &mut actual);
++                assert_eq!(actual, expected);
++                // Without salts the same batches hash position tags.
++                let tags: Vec<_> = (0..count).map(position_tag).collect();
++                let expected: Vec<_> = codeword
++                    .chunks_exact(lanes)
++                    .enumerate()
++                    .map(|(position, row)| hash_bound_leaf(row, position))
++                    .collect();
++                hash_salted_leaves(&codeword, &tags, lanes, false, &mut actual);
+                 assert_eq!(actual, expected);
++                if count > 0 {
++                    assert_ne!(expected[0], hash_salted_leaf(&codeword[..lanes], &tags[0]));
++                }
+             }
+         }
+     }
+@@ -958,7 +1021,7 @@
+                 salts.push(salt);
+             }
+             let mut actual = vec![[0; size_of::<Hash>()]; salts.len()];
+-            hash_salted_leaves(&fields, &salts, lanes, &mut actual);
++            hash_salted_leaves(&fields, &salts, lanes, true, &mut actual);
+             let mut expected: Vec<_> = fields.chunks_exact(lanes).zip(&salts)
+                 .map(|(row, salt)| hash_salted_leaf(row, salt))
+                 .collect();
+@@ -1102,7 +1165,7 @@
+                     .map(|(row, salt)| hash_salted_leaf(row, salt))
+                     .collect();
+ 
+-                let streamed = code.commit_salted(&message, seed);
++                let streamed = code.commit_salted(&message, Some(seed));
+                 assert_eq!(streamed.levels[0], expected_leaves);
+                 assert_eq!(streamed.rows(&positions), encoded);
+                 let scattered = [1, 0, code.positions() - 1, 1, code.positions() / 2];
+diff -ru crates/hinoki/src/pcs/mod.rs /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/pcs/mod.rs
+--- crates/hinoki/src/pcs/mod.rs	2026-12-28 01:27:10.000000000 +0000
++++ /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/pcs/mod.rs	2026-12-28 06:32:10.464532376 +0000
+@@ -264,7 +264,7 @@
+         message.truncate(mask_layout.witness_words);
+         message.extend_from_slice(&binary_masks);
+         let (message, mixer_seed) = policy.prepare_message(&message)?;
+-        let oracle = beep::commit(policy.initial_params(), &message)?;
++        let oracle = beep::commit(policy.initial_params(), &message, false)?;
+         Some(Self {
+             message,
+             oracle,
+diff -ru crates/hinoki/src/proof/tests/aligned.rs /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/proof/tests/aligned.rs
+--- crates/hinoki/src/proof/tests/aligned.rs	2026-12-28 01:27:10.000000000 +0000
++++ /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/proof/tests/aligned.rs	2026-12-28 06:32:10.464612017 +0000
+@@ -393,8 +393,8 @@
+         ],
+         [
+             "210d5bbc399df74efe886af68b408877dc59e254b060af59c21393cd96245705",
+-            "a2bc73b42c050540538df54a484bddf6cb6a71d3fe5877f2af06684c19ff22cf",
+-            "f71287a92d29cde2bef58f3c0e672f48bf3e1a347274e36b140478b9392f9566",
++            "775b5c09b3f4f065ed29c97563203359acb9d4aa3f351b67c7ab5cfaf64c6437",
++            "e1ee0e98766a7138604a2088feee399f2c5af4b580d235f31fec7520ee46def1",
+         ]
+     );
+ 
+diff -ru crates/hinoki/src/proof/tests/binary_circuit.rs /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/proof/tests/binary_circuit.rs
+--- crates/hinoki/src/proof/tests/binary_circuit.rs	2026-12-28 01:27:10.000000000 +0000
++++ /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/proof/tests/binary_circuit.rs	2026-12-28 06:32:10.464782771 +0000
+@@ -322,7 +322,7 @@
+     let key = separated_word_key();
+     assert_eq!(
+         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
+-        "51656963cde240f18c38cb425102d31cef3398915f6bb7cd9480291e569bf52e"
++        "23ec3df1924b5964faee191c5ad146e6e3cfcb5fe193c900321ad8dae0cb1e61"
+     );
+ 
+     let bytes = include_bytes!("words.proof");
+@@ -1552,7 +1552,7 @@
+     let key = layered_key(circuit, true);
+     assert_eq!(
+         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
+-        "746d4f3e990961be1acfec23652d6d346b90dbc9f13976ac9eba0e6f966ac803"
++        "13e418873335314919ccafbe724e8b894a2e04e974582d1e133148ad17622aec"
+     );
+     let public = [Fp::ZERO];
+     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {
+diff -ru crates/hinoki/src/proof/tests/known_answers.rs /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/proof/tests/known_answers.rs
+--- crates/hinoki/src/proof/tests/known_answers.rs	2026-12-28 01:27:10.000000000 +0000
++++ /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/proof/tests/known_answers.rs	2026-12-28 06:32:10.464889043 +0000
+@@ -70,7 +70,7 @@
+     check_digests(
+         &key,
+         "e2c785652287add84c7822b8df0131d318c05e4442edd1b65b515c480e9db157",
+-        "b4d7fd9a6daa3383ff0a3a8f9be385f3cddeb7d5506fdd7fcc74fc657dd3c39d",
++        "87458ba6a0d4a0f099821f824106e5474eb1c8ddde43bf016acb93a8aaaa23b3",
+     );
+ }
+ 
+@@ -83,7 +83,7 @@
+     check_digests(
+         &key,
+         "af80493b780c65b96cf0214cc13a7810ab673c91315e2beb6ad1f74fce3a301d",
+-        "4afd4176f8a7a93385542557c4159a6dbf715f39d6bd6fa7120ddd217200ed92",
++        "c0193a2f18f98df17e8bf4fff6a748bbeb289eb8e76894554a1d4f63ca7ce3d4",
+     );
+     check_stored_proof(&key, "indexed_lookup_proof.bin", &[], || {
+         key.prove_circuit_with_binary(&circuit, &[], &[])
+@@ -99,7 +99,7 @@
+     check_digests(
+         &key,
+         "329370f4b2f7a5e7959d7a2ce807b64e84eb128e0ee0298cb9b74a4bf43b977a",
+-        "094a416db98035e29fb6071f9b0dd91442cdb3704f9c93664f2490fb8e0360b1",
++        "348c6b2fa9703752117c1d90ccf4da3c5e3bd787ab18ba3f8b8d1551042f8dd6",
+     );
+     check_stored_proof(&key, "binary_circuit_proof.bin", &[&public], || {
+         key.prove_circuit_with_binary(&cells, &[&public], &inputs)
+diff -ru crates/hinoki/src/proof/tests/mod.rs /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/proof/tests/mod.rs
+--- crates/hinoki/src/proof/tests/mod.rs	2026-12-28 01:27:10.000000000 +0000
++++ /tmp/claude-0/s/819529963963/scratchpad/us/review/ws-h/crates/hinoki/src/proof/tests/mod.rs	2026-12-28 06:32:10.464941959 +0000
+@@ -878,8 +878,7 @@
+     assert_eq!(
+         key.key_digest(),
+         [
+-            27, 188, 156, 208, 25, 111, 190, 247, 131, 144, 122, 248, 31, 211, 33, 157, 228, 216,
+-            154, 174, 30, 250, 20, 66, 145, 134, 139, 6, 113, 211, 33, 101
++            96, 145, 223, 53, 76, 187, 33, 70, 218, 140, 205, 124, 238, 166, 98, 248, 31, 146, 103, 134, 28, 23, 5, 26, 49, 19, 55, 238, 191, 239, 8, 159
+         ]
+     );
+     // The private value a = p + 1 disappears. The verifier still checks (p + 1) * p = 6.

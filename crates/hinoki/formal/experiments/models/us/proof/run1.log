@@ -1,0 +1,26 @@
+kind=c geometry=standin frame=[ef, 12, 04, 76, 03, 38] q0=37 q1=28 lanes=16/8 rows=131072/65536 ctrl=0
+trial 0: A=822407 hybrid proof 40752 bytes, V_h^(H') accepts, converted 41936 bytes, 37 level-0 indices, siblings0=394
+trial 1: A=822407 hybrid proof 41456 bytes, V_h^(H') accepts, converted 42640 bytes, 37 level-0 indices, siblings0=414
+trial 2: A=822407 hybrid proof 41232 bytes, V_h^(H') accepts, converted 42416 bytes, 37 level-0 indices, siblings0=401
+
+real	0m2.426s
+user	0m3.887s
+sys	0m0.044s
+kind=a (unmodified salted verifier) geometry=standin frame=[cf, 12, 04, 76, 03, 38]
+trial 0: salted verifier on converted proof (41936 bytes): ACCEPT
+trial 1: salted verifier on converted proof (42640 bytes): ACCEPT
+trial 2: salted verifier on converted proof (42416 bytes): ACCEPT
+accepted 3/3; wrong-target rejected 3/3
+kind=c geometry=ks13 frame=[ed, 0d, 04, 54, 03, 47] q0=58 q1=33 lanes=16/8 rows=8192/8192 ctrl=0
+trial 0: A=207807 hybrid proof 41216 bytes, V_h^(H') accepts, converted 43072 bytes, 58 level-0 indices, siblings0=356
+trial 1: A=207807 hybrid proof 41248 bytes, V_h^(H') accepts, converted 43104 bytes, 58 level-0 indices, siblings0=359
+trial 2: A=207807 hybrid proof 41472 bytes, V_h^(H') accepts, converted 43328 bytes, 58 level-0 indices, siblings0=366
+
+real	0m0.628s
+user	0m0.695s
+sys	0m0.020s
+kind=a (unmodified salted verifier) geometry=ks13 frame=[cd, 0d, 04, 54, 03, 47]
+trial 0: salted verifier on converted proof (43072 bytes): ACCEPT
+trial 1: salted verifier on converted proof (43104 bytes): ACCEPT
+trial 2: salted verifier on converted proof (43328 bytes): ACCEPT
+accepted 3/3; wrong-target rejected 3/3

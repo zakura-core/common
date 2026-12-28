@@ -1,0 +1,9 @@
+kind=c geometry=ks13 frame=[ed, 0d, 04, 54, 03, 47] q0=58 q1=33 lanes=16/8 rows=8192/8192 ctrl=0
+  kind a: accepted 6/6; wrong-target rejected 6/6
+kind=c geometry=standin frame=[ef, 12, 04, 76, 03, 38] q0=37 q1=28 lanes=16/8 rows=131072/65536 ctrl=0
+  kind a: accepted 6/6; wrong-target rejected 6/6
+kind=c geometry=rec16 frame=[f0, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=262144/131072 ctrl=0
+  kind a: accepted 6/6; wrong-target rejected 6/6
+kind=c geometry=rec17 frame=[f1, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=524288/262144 ctrl=0
+  kind a: accepted 6/6; wrong-target rejected 6/6
+controls (3 proofs each): noiota ks13 0/3, noiota rec16 0/3, nopsi ks13 0/3, nopsi rec16 0/3 accepted by the unmodified salted verifier

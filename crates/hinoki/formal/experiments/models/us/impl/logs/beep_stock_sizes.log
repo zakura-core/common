@@ -1,0 +1,9 @@
+USATT sizes ks13 hybrid=false proofs=16 beep_bytes min=42496 mean=43178.0 max=43680 fixed_part=24032 salts_bytes(level0,level1)=(1856, 1056) sibling_bytes mean=19146.0
+USATT sizes rec16 hybrid=false proofs=16 beep_bytes min=48784 mean=49336.0 max=49936 fixed_part=24816 salts_bytes(level0,level1)=(1216, 896) sibling_bytes mean=24520.0
+test pcs::beep::us_attack::us_sizes has been running for over 60 seconds
+USATT sizes rec17 hybrid=false proofs=16 beep_bytes min=59216 mean=59778.0 max=60432 fixed_part=33072 salts_bytes(level0,level1)=(1216, 896) sibling_bytes mean=26706.0
+USATT sizes small12 hybrid=false proofs=16 beep_bytes min=44880 mean=45750.0 max=46480 fixed_part=28848 salts_bytes(level0,level1)=(2112, 1728) sibling_bytes mean=16902.0
+test pcs::beep::us_attack::us_sizes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 77.27s
+

@@ -1,0 +1,5 @@
+kind=c geometry=ks13 frame=[ed, 0d, 04, 54, 03, 47] q0=58 q1=33 lanes=16/8 rows=8192/8192 ctrl=2
+trial 0: A=207807 hybrid proof 41056 bytes, V_h^(H') accepts, converted 42912 bytes, 58 level-0 indices, siblings0=359
+trial 1: A=207807 hybrid proof 41536 bytes, V_h^(H') accepts, converted 43392 bytes, 58 level-0 indices, siblings0=365
+trial 2: A=207807 hybrid proof 41312 bytes, V_h^(H') accepts, converted 43168 bytes, 58 level-0 indices, siblings0=373
+trial 3: A=207807 hybrid proof 41792 bytes, V_h^(H') accepts, converted 43648 bytes, 58 level-0 indices, siblings0=370

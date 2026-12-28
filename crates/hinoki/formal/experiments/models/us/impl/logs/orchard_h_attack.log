@@ -1,0 +1,16 @@
+    Finished `release` profile [optimized] target(s) in 0.13s
+     Running unittests src/lib.rs (/tmp/claude-0/s/819529963963/scratchpad/us/impl/tgt-ho/release/deps/orchard-7e1e4131d2987541)
+
+running 2 tests
+test recovery::ironwood_join_split::tests::fixtures::us_attack_stored_join_split_proof has been running for over 60 seconds
+test recovery::key_switch::authorization::tests::us_attack_stored_device_proof has been running for over 60 seconds
+USORCH key_switch_authorization: proof_bytes=57782 mutants=5998 accepted=0 secs=305
+USORCH key_switch cross-protocol: other build's proof (59062 bytes): verified=false
+test recovery::key_switch::authorization::tests::us_attack_stored_device_proof ... ok
+USORCH join_split: proof_bytes=68420 packed_words=65536 mutants=5994 rejected_by_decoder=1003 decoded_then_rejected=4991 accepted=0 secs=672
+USORCH join_split cross-protocol: other build's proof (70404 bytes): (decoded, verified)=(false, false)
+test recovery::ironwood_join_split::tests::fixtures::us_attack_stored_join_split_proof ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 334 filtered out; finished in 680.66s
+
+EXIT 0

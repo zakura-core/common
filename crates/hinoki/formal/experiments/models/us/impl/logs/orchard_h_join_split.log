@@ -1,0 +1,31 @@
+   Compiling zakura-orchard v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/orchard)
+    Finished `release` profile [optimized] target(s) in 1m 13s
+     Running tests/join_split.rs (/tmp/claude-0/s/819529963963/scratchpad/us/impl/tgt-ho/release/deps/join_split-6b5d806931d0978e)
+
+running 3 tests
+test a_path_can_be_built_from_its_siblings ... ok
+test a_switched_note_pays_with_a_signature ... FAILED
+test a_spending_key_recovers_a_note ... FAILED
+
+failures:
+
+---- a_switched_note_pays_with_a_signature stdout ----
+
+thread 'a_switched_note_pays_with_a_signature' (10524) panicked at crates/orchard/tests/join_split.rs:57:53:
+called `Result::unwrap()` on an `Err` value: "compiled key switch authorization key differs from the pinned digest"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_spending_key_recovers_a_note stdout ----
+
+thread 'a_spending_key_recovers_a_note' (10523) panicked at crates/orchard/tests/join_split.rs:134:48:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+
+failures:
+    a_spending_key_recovers_a_note
+    a_switched_note_pays_with_a_signature
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.29s
+
+error: test failed, to rerun pass `-p zakura-orchard --test join_split`
+EXIT 101

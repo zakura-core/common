@@ -1,0 +1,12 @@
+   Compiling zakura-orchard v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/orchard)
+    Finished `release` profile [optimized] target(s) in 1m 11s
+     Running tests/join_split.rs (/tmp/claude-0/s/819529963963/scratchpad/us/impl/tgt-ho/release/deps/join_split-6b5d806931d0978e)
+
+running 3 tests
+test a_path_can_be_built_from_its_siblings ... ok
+test a_spending_key_recovers_a_note ... ok
+test a_switched_note_pays_with_a_signature ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.31s
+
+EXIT 0

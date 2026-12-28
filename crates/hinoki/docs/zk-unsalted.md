@@ -27,6 +27,12 @@ Section 10 is about a different question, on which every absolute
 statement of this document depends: whether the salted protocol, as it
 runs today, is zero knowledge in its clear part (hypothesis A4).
 
+Section 11 is about soundness of the hybrid, which the zero-knowledge
+analysis does not touch. Its result is relative: the hybrid is as sound
+as the salted protocol in the random-oracle model, by a proof on paper.
+The repository has no soundness proof of the salted protocol, so
+nothing absolute follows.
+
 ## 1. Summary and status
 
 **Clear-view zero knowledge (A4) of the salted protocol, examined at
@@ -154,8 +160,13 @@ first what is not proved:
   to depend on the message size (§4.7). The data sizes of OrchardRecovery and
   SaplingRecovery are measured by a test run and not pinned by a fixture.
 - Not covered: a prover that chooses its seeds, several proofs or several
-  openings under one oracle, soundness of the changed protocol, BLAKE2s
-  as it is.
+  openings under one oracle, BLAKE2s as it is.
+- Soundness of the hybrid is treated in §11, and only relative to the
+  salted protocol: for the pinned profiles every prover against the
+  hybrid converts into a prover against the salted protocol with the
+  same success probability, in the random-oracle model (**PAPER**, not
+  machine-checked). No absolute soundness bound exists for either
+  protocol, and simulation extractability is not covered.
 
 What is established, for each of the eight pinned circuits, at 3,072 pads,
 for one honest proof on the stock prover path, in the ideal-hash model
@@ -559,6 +570,8 @@ for the protocol as it is.
 | Map from the pads to the view and the level-0 rows: model against the executing prover | **COMPUTED**: replay of the real prover, $1{,}164 \times 2{,}048$ entries, 0 mismatches, two stand-in transcripts (the second in the final audit); 3 real proofs reproduced by a separate model; layers before the opening and larger profiles not compared | §4.7 |
 | Data sizes of the pinned circuits: Recovery 30,916 words, $2^{16}$ message words | **READ** (fixture assertion) and executed on a scratch copy | §2.1 |
 | Hybrid code change | a diff, not applied; compiled and tested on a scratch copy (39 unit tests, honest proofs verify, corruptions rejected); not reviewed as code | [hybrid §9](../formal/notes/hybrid.md) |
+| Soundness of the hybrid relative to the salted protocol, pinned profiles, random-oracle model, no additive loss | **PAPER** (two derivations, one re-derivation by a reviewer); executed on honest proofs for the opening's transcripts; not machine-checked. No soundness proof of the salted protocol exists | §11 |
+| Merkle binding at a fixed position for salted, fixed-salt and position-bound leaves; counting bounds for a random function | **LEAN** `UnsaltSound.lean`; abstract, not tied to BLAKE2s or the transcript; not the relative statement | §11.3 |
 | Conditional theorem: A1–A5 imply the bound above | **PAPER**; the leaf-hiding hop for one fixed good public datum is **LEAN** | §3, §4 |
 | Conditional law of a row given a linear view (L1) | **LEAN** | `Coset.lean` |
 | Classes H / S / B are exhaustive and exclusive (L2) | **LEAN** | `Coset.lean` |
@@ -1474,8 +1487,10 @@ is the corrected version where the notes differ, and
   readers; its matching tail is a numerical certificate with outward
   rounding.
 - Anything for a prover that chooses its seeds, several proofs or several
-  openings under one oracle, the device and low-memory prover paths, the
-  soundness of the changed protocol, or BLAKE2s as it is.
+  openings under one oracle, the device and low-memory prover paths, or
+  BLAKE2s as it is.
+- Soundness of $`P_h`$ beyond the relative statement of §11. An absolute
+  bound, and simulation extractability, are open.
 - An implementation. The code change is a diff that is not applied
   ([hybrid §9](../formal/notes/hybrid.md)).
 
@@ -4117,8 +4132,9 @@ None of these has been applied or tested.
       authorization above 4,480 pads; the direct evaluation form of the
       committed rows as a proved statement.
    11. **Comparison with the prover** beyond the opening layer and
-      synthetic claims; several proofs; chosen seeds; soundness of the
-      changed protocol.
+      synthetic claims; several proofs; chosen seeds. Soundness of the
+      changed protocol is now covered relative to the salted protocol
+      (§11); its open items are in §11.7.
 1. **$\beta$ (A5).** No cryptographic bound. In order of leverage
    ([row-condition §10](../formal/notes/row-condition.md)):
    1. **What Theorem K0 leaves open** (§5.6,
@@ -5176,6 +5192,292 @@ theorems under the rule beyond their first-tier numbers, did not run
 word-level computations for key-switch authorization beyond their
 constants and probabilities.
 
+## 11. Soundness of the hybrid
+
+Sources: the consolidated note
+[unsalt-sound](../formal/notes/unsalt-sound.md), which is the corrected
+version where the notes differ, and
+[us-code](../formal/notes/us-code.md),
+[us-proof](../formal/notes/us-proof.md),
+[us-lean](../formal/notes/us-lean.md),
+[us-impl](../formal/notes/us-impl.md),
+[us-model](../formal/notes/us-model.md), with the adversarial review
+[us-review](../formal/notes/us-review.md). Lean:
+[`UnsaltSound.lean`](../formal/HinokiZK/UnsaltSound.lean). Scripts,
+harnesses, diffs and logs:
+[`../formal/experiments/models/us/`](../formal/experiments/models/us).
+
+This section is about a different property from the rest of the
+document. Zero knowledge asks what an honest proof reveals. Soundness
+asks whether a cheating prover can make the verifier accept. The
+question here: does removing the level-0 leaf salts, as in the hybrid
+$`P_h`$ of §4.7 (position-bound form), make cheating easier than in the
+salted protocol $`P_s`$?
+
+Executed runs in this section were made on scratch copies of the crate
+with the diff applied. They are evidence for those runs only and carry
+no status mark of the table at the top.
+
+### 11.1 Result and what it does not say
+
+- **Relative soundness, no additive loss (PAPER).** In the model of
+  §11.2, for each of the three pinned profiles, every prover against
+  $`P_h`$ that makes $Q$ oracle queries converts into a prover against
+  $`P_s`$ that makes $`Q + q_T`$ queries and convinces the salted
+  verifier of the same statement with exactly the same probability.
+  Here $`q_T`$ is the cost of replaying the transcripts once. So the
+  soundness error of $`P_h`$ at $Q$ queries is at most that of $`P_s`$
+  at $`Q + q_T`$ queries.
+- **The reason.** An unsalted proof is a salted proof whose prover chose
+  the salt of row $i$ to be the position tag of $i$. The salted verifier
+  accepts any 32 bytes as a salt (**READ**). Taking a choice away from
+  the prover cannot help it cheat.
+- **Nothing absolute follows.** The repository has no soundness proof of
+  the salted protocol (**READ**: [`protocol.md`](protocol.md) §11 says
+  that a composed analysis "still needs to establish round-by-round
+  soundness, end-to-end classical security in the random-oracle model,
+  and zero knowledge"). The statement above compares the two protocols.
+  It says nothing about how sound either is.
+- **The proof is on paper.** It was derived independently in two notes
+  and re-derived by a reviewer. It is not machine-checked. The Lean file
+  of §11.3 proves hash-level lemmas around it, not the statement itself.
+- **The model is ideal.** BLAKE2s under distinct personalisations is
+  treated as independent random functions. Outside that model the claim
+  is a heuristic, which the salted protocol already relies on for its
+  existing personalisations.
+- **Not covered:** quantum queries (a sketch exists); soundness from
+  collision resistance alone; simulation soundness, simulation
+  extractability and non-malleability (§11.6); the diff as production
+  code.
+
+### 11.2 Statement
+
+**Model.** BLAKE2s-256 under the personalisations `HinokiS1`
+(transcripts, work checks, mixer, digests), `HinokiA1` (salted leaf) and
+`HinokiB1` (the unsalted leaf of the hybrid) are three independent
+uniformly random functions on byte strings. Every other hash, including
+the node hash `HinokiN1`, is an arbitrary independent oracle and may be
+a fixed function. Adversaries are classical, randomised, and bounded
+only in the number of oracle queries.
+
+**Hypothesis G.** The level-0 and level-1 leaf inputs differ in byte
+length. They are 288 and 160 bytes whenever `recursive_k` is 3, which
+holds for every pinned profile (**READ**). With `recursive_k` 4, which
+`Policy::new` allows and only test profiles use, both are 288 bytes and
+G fails.
+
+**Theorem US (PAPER).** Assume the model and G. Fix a key of $`P_h`$,
+and take for $`P_s`$ the key of the same relation and policy. For every
+prover $`A_h`$ against $`P_h`$ with at most $Q$ queries there is a
+prover $B$ against $`P_s`$ with at most $`Q + q_T`$ queries such that,
+for every predicate $W$ on statements,
+
+```math
+\Pr[\,V_h \text{ accepts } A_h\text{'s output } (x, \pi_h) \text{ and } W(x)\,]
+\;=\;
+\Pr[\,V_s \text{ accepts } B\text{'s output } (x, \pi) \text{ and } W(x)\,].
+```
+
+$`q_T`$ is the number of hash evaluations in one replay of the
+transcripts up to the level-0 position samples. It is 0 if the game
+counts the verifier's own queries.
+
+| Profile | Level-0 / level-1 queries | Leaf input bytes | Additive loss |
+| --- | --- | --- | --- |
+| Recovery `6-8~14-10`, $2^{16}$ message words | 38 / 28 | 288 / 160 | 0 |
+| Recovery `6-8~14-10`, $2^{17}$ message words | 38 / 28 | 288 / 160 | 0 |
+| Key-switch authorization `4-7~12-11`, $2^{13}$ message words | 58 / 33 | 288 / 160 | 0 |
+
+*Proof idea.* $B$ runs $`A_h`$ and relabels its oracle queries. A
+`HinokiB1` query on 288 bytes is answered with $B$'s own `HinokiA1`
+oracle. A `HinokiA1` query on 288 bytes is answered from a private
+random table; under G the salted verifier never evaluates `HinokiA1` at
+that length except for level-0 leaves. A transcript query $\tau$ is
+answered with the transcript oracle at $\varphi(\tau)$. The map
+$\varphi$ flips the one frame bit that distinguishes the two protocols,
+and inserts the salt records after the level-0 siblings. The inserted
+salts are the position tags; the positions are in the string itself,
+because sampled bytes are written back into the transcript. $\varphi$
+is injective, so the relabelled oracle is again uniformly random.
+$B$ outputs the proof with the tags inserted as salts. The salted
+verifier on that proof then makes, step by step, the images of the
+hybrid verifier's queries and reaches the same decision. The full
+argument is in [unsalt-sound §1.5](../formal/notes/unsalt-sound.md).
+
+**Without G** ([us-proof](../formal/notes/us-proof.md), Theorem R;
+**PAPER**). The comparison holds with an additive loss
+$`\delta_R = Q_A \cdot \min(n_0,\, Q_B + q_0) / 2^{256}`$, where $`Q_A`$
+counts 288-byte `HinokiA1` queries, $`Q_B`$ counts `HinokiB1` queries
+and $`n_0`$ is the number of level-0 rows. For $`Q_A = Q_B = 2^{64}`$
+that is $2^{-174}$, $2^{-173}$ and $2^{-179}$ for the three sizes
+above. No pinned profile needs this form.
+
+**Knowledge soundness.** The salted protocol claims none in writing;
+the applications need it. The reduction transfers it: an extractor for
+$`P_s`$ that handles randomised stateful provers, run on $B$, is an
+extractor for $`P_h`$ whose knowledge error at $Q$ queries is that of
+the given extractor at $`Q + q_T`$ queries (**PAPER**). No extractor
+for $`P_s`$ exists in writing.
+
+### 11.3 What is machine-checked
+
+[`UnsaltSound.lean`](../formal/HinokiZK/UnsaltSound.lean) has 50
+theorems, no `sorry`, no `native_decide` and no added axiom. They are
+abstract statements about hash trees and about a uniformly random
+function between finite types (**LEAN**):
+
+- Two accepted openings of one root at one position with different rows
+  give a collision of the leaf hash or of the node hash, by an explicit
+  procedure: `binding`; with a salted leaf and no assumption on the
+  salts, `salted_binding`; with the position-bound leaf of the hybrid,
+  `posBound_binding`; for partial trees, which model multiproofs,
+  `pt_binding`.
+- If the unsalted leaf hash is the salted one at a constant salt, the
+  unsalted verifier is the salted verifier with that salt:
+  `fixedSalt_accepts_iff`. This holds by unfolding the definitions and
+  is for one salt shared by all positions; it records the idea of
+  Theorem US and is not a step of its proof.
+- Adaptive birthday and guessing bounds for a random function:
+  `collision_count`, `guess_count`, `bad_count`.
+- A union bound whose hypotheses carry everything specific to Hinoki
+  and are not proved: `soundness_compose`.
+
+These theorems do not mention BLAKE2s, bytes, the transcript or the
+proximity test. They do not prove $`P_s`$ or $`P_h`$ sound, and none of
+them is Theorem US. That the multiproof check of the crate evaluates
+such a partial tree is **READ**. The final audit rebuilt the project,
+elaborated the file from source and printed the axioms of all 50
+theorems: 44 use a subset of `propext`, `Classical.choice` and
+`Quot.sound`, 6 use none.
+
+### 11.4 What the proof needs from the implementation
+
+Each item was read in the source by at least two readers
+([unsalt-sound §4](../formal/notes/unsalt-sound.md)) and again in the
+final audit; all are **READ**.
+
+1. The salted verifier uses a salt in two places only: as the first 32
+   bytes of the leaf-hash input, and in one absorption into the
+   transcript. It applies no other check to it.
+2. The level-0 salts are absorbed directly after the level-0 siblings,
+   and no challenge or work check is derived in between. The hybrid
+   absorbs nothing there.
+3. Everything absorbed or sampled before the level-0 positions has a
+   length fixed by the policy, and the position samples are part of the
+   transcript.
+4. The leaf input is 32 bytes followed by a fixed-length injective
+   encoding of the row. The position tag is a function of the position
+   alone.
+5. The Merkle check fixes the depth, takes left or right from the bits
+   of a position that comes from the transcript, and requires the exact
+   sibling count. The verifier recomputes every leaf hash.
+6. The frames of the two protocols differ in one bit, at an offset the
+   key fixes in each transcript that absorbs the frame. In the circuit
+   transcript this holds because the key fixes the length of every
+   instance column.
+7. No other verifier input contains the frame: the key digest does, but
+   verification absorbs the relation digest, which does not.
+8. Hypothesis G.
+
+If the diff changes, items 2, 3 and 4 have to be read again.
+
+### 11.5 Tests
+
+None of these bounds a probability, and none can find an attack that
+needs a designed false codeword or a hash collision.
+
+- **The relabelling, executed on honest proofs.** 80 hybrid proofs made
+  under the relabelled oracles (four geometries, among them the three
+  above) were converted and given to the unmodified salted verifier,
+  which accepted all 80; with either part of $\varphi$ switched off it
+  accepted 0 of 16. That run was made by the author of the proof and
+  used salts shifted by a fixed constant (the form without G of
+  §11.2). The final audit repeated it on fresh copies with the position
+  tags themselves as salts, as in Theorem US: 24 of 24 accepted, 0 of
+  12 with either part of $\varphi$ switched off. Both runs use honest
+  proofs and cover the opening and binding transcripts only. For the
+  circuit and exchange transcripts the frame offsets are read, not run.
+- **The diff, built.** It applies and compiles. Alone it fails the 8
+  tests that pin key digests and stored proofs (201 passed, 8 failed, 1
+  ignored). After regenerating 8 pinned key digests and 5 proof
+  fixtures the crate's suite passes (209 passed, 1 ignored), in three
+  independent builds; the second and third reused the first one's
+  regenerated fixtures. The `orchard` tests
+  need 6 further digests, one device-proof digest and 2 stored proofs
+  regenerated, and then pass (one run).
+- **Mutated and malicious proofs.** One line reports 918,724 mutated or
+  maliciously produced proofs against the patched verifier and 210,695
+  against the stock verifier, none accepted. The reviewer did not
+  repeat that run. The reviewer's own attacks, with a prover that
+  commits to forged level-0 leaves and then proves normally: nine wrong
+  leaf rules, 0 accepted of 4 each; 10,258 proofs with salt-sized
+  insertions and 1,152 statement bit flips, 0 accepted; the controls
+  were accepted. These ran at the key-switch geometry; at $2^{16}$
+  message words only two wrong rules ran, and nothing ran at $2^{17}$.
+  The final audit added 148,773 mutants of honest proofs and of their
+  statements, none accepted: 75,258 on the opening alone (68,912 at the
+  key-switch geometry, 3,667 and 2,679 at $2^{16}$ and $2^{17}$ message
+  words) and 73,515 on a complete encoded proof of a test key. Mutants
+  of honest proofs are mostly rejected at the first hash check after
+  the change.
+- **No proof of one protocol verifies under the other**, in either
+  direction.
+
+### 11.6 Other notions and interactions
+
+- **Simulation extractability is not settled.** Both deployed uses are
+  signatures of knowledge, which need more than soundness: seeing
+  honest proofs must not help forge. The adversary's own trees are
+  covered by Theorem US. A simulator, however, has to publish level-0
+  sibling hashes of rows it does not know, and that is exactly where
+  the salt did work. So this notion depends on the zero-knowledge
+  results of §4.7 for several proofs under one oracle, which §4.7 lists
+  as not covered. It is open for the salted protocol as well.
+- **Several proofs.** Equal rows at equal positions give equal level-0
+  leaf hashes across proofs and keys. This has no effect on soundness,
+  since a salted prover may already reuse one salt everywhere. It is a
+  matter of hiding.
+- **Proof of work.** The level-0 salts were absorbed before a work
+  check, but each was fixed by its leaf under the committed root, so
+  they were never a free nonce.
+- **Pad count and mixer rule.** One note argues that 3,072 pads and the
+  rule of §10.4 do not interact with the salt removal for soundness.
+  That argument was not reviewed, and §10.4's "soundness was not
+  re-proved" stands.
+- **Proof size.** 1,216 bytes less for both Recovery sizes and 1,856
+  bytes less for key-switch authorization (measured).
+
+### 11.7 Found about the salted protocol, and open items
+
+Found while reading, independent of the salt removal, none an attack:
+
+- There is no soundness proof and no accounting of hash terms for the
+  salted protocol.
+- [`protocol.md`](protocol.md) §8 describes the JoinSplit at $2^{15}$
+  packed words with 37 queries, and its §11 says other rounds use up to
+  17 bits of proof of work. The pinned key has $2^{16}$ words and 38
+  queries, and the fold work is 18 and 19 bits at $2^{16}$ and $2^{17}$.
+- With `recursive_k` 4 both trees have 288-byte leaves under one
+  personalisation. That is not a break, and no pinned profile uses it.
+  If one ever does, Theorem US has to be replaced by the form with
+  $`\delta_R`$.
+
+Open, in order of leverage:
+
+1. A soundness proof of the salted protocol. Theorem US passes on
+   whatever is proved there.
+2. A machine check of Theorem US. The natural statement is about two
+   abstract verifiers that use a level-0 salt only in the leaf hash and
+   in one absorption.
+3. The relabelling executed on complete proofs, including the circuit
+   and exchange transcripts.
+4. Simulation extractability of either protocol.
+5. A review of the diff as production code, on the device prover and
+   on aarch64, and the forged-leaf attacks at $2^{16}$ and $2^{17}$
+   message words.
+6. A review of the argument that the pad count and the mixer rule do
+   not interact with the salt removal.
+
 ## References
 
 - Eli Ben-Sasson, Alessandro Chiesa, and Nicholas Spooner. *Interactive
@@ -5206,8 +5508,9 @@ constants and probabilities.
   notes on the pinned circuits at 3,072 pads (`real3072.md`, `r3k-*.md`),
   the notes on clear-view zero knowledge of the salted protocol
   (`clearview.md`, `cv-*.md`), the notes on the rank statement of
-  the opening (`rankstmt.md`, `rs-*.md`), and the notes on the changed
-  mixer rule (`rulep.md`, `rp-*.md`):
+  the opening (`rankstmt.md`, `rs-*.md`), the notes on the changed
+  mixer rule (`rulep.md`, `rp-*.md`), and the notes on soundness of
+  the hybrid (`unsalt-sound.md`, `us-*.md`):
   [`../formal/notes/`](../formal/notes).
 
 [bcs]: https://eprint.iacr.org/2016/116

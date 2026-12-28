@@ -1,0 +1,12 @@
+rec16 (N=2^16, 6-8~14-10) n0=2^18 n1=2^17 q0=38 q1=28 verifier: <=1160 node, 38 B1-leaf, 28 A1-leaf hashes
+  Q=2^64: delta_R=2^-174.00  delta_R(position-free)=2^-192.00 | Merkle terms: hybrid col 2^-127.42 inv 2^-124.42 sum 2^-124.25 ; salted col 2^-126.68 inv 2^-124.42 sum 2^-124.14 ; hybrid<=salted: True
+  Q=2^100: delta_R=2^-138.00  delta_R(position-free)=2^-156.00 | Merkle terms: hybrid col 2^-55.42 inv 2^-52.42 sum 2^-52.25 ; salted col 2^-54.68 inv 2^-52.42 sum 2^-52.14 ; hybrid<=salted: True
+  Q=2^128: delta_R=2^-110.00  delta_R(position-free)=2^-128.00 | Merkle terms: hybrid col 2^0.58 inv 2^3.58 sum 2^3.75 ; salted col 2^1.32 inv 2^3.58 sum 2^3.86 ; hybrid<=salted: True
+rec17 (N=2^17, 6-8~14-10) n0=2^19 n1=2^18 q0=38 q1=28 verifier: <=1226 node, 38 B1-leaf, 28 A1-leaf hashes
+  Q=2^64: delta_R=2^-173.00  delta_R(position-free)=2^-192.00 | Merkle terms: hybrid col 2^-127.42 inv 2^-124.42 sum 2^-124.25 ; salted col 2^-126.68 inv 2^-124.42 sum 2^-124.14 ; hybrid<=salted: True
+  Q=2^100: delta_R=2^-137.00  delta_R(position-free)=2^-156.00 | Merkle terms: hybrid col 2^-55.42 inv 2^-52.42 sum 2^-52.25 ; salted col 2^-54.68 inv 2^-52.42 sum 2^-52.14 ; hybrid<=salted: True
+  Q=2^128: delta_R=2^-109.00  delta_R(position-free)=2^-128.00 | Merkle terms: hybrid col 2^0.58 inv 2^3.58 sum 2^3.75 ; salted col 2^1.32 inv 2^3.58 sum 2^3.86 ; hybrid<=salted: True
+ks13 (N=2^13, 4-7~12-11) n0=2^13 n1=2^13 q0=58 q1=33 verifier: <=1183 node, 58 B1-leaf, 33 A1-leaf hashes
+  Q=2^64: delta_R=2^-179.00  delta_R(position-free)=2^-192.00 | Merkle terms: hybrid col 2^-127.42 inv 2^-124.42 sum 2^-124.25 ; salted col 2^-126.68 inv 2^-124.42 sum 2^-124.14 ; hybrid<=salted: True
+  Q=2^100: delta_R=2^-143.00  delta_R(position-free)=2^-156.00 | Merkle terms: hybrid col 2^-55.42 inv 2^-52.42 sum 2^-52.25 ; salted col 2^-54.68 inv 2^-52.42 sum 2^-52.14 ; hybrid<=salted: True
+  Q=2^128: delta_R=2^-115.00  delta_R(position-free)=2^-128.00 | Merkle terms: hybrid col 2^0.58 inv 2^3.58 sum 2^3.75 ; salted col 2^1.32 inv 2^3.58 sum 2^3.86 ; hybrid<=salted: True

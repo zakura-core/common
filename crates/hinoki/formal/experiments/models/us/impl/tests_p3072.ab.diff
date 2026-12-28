@@ -1,0 +1,139 @@
+--- a/crates/hinoki/src/pcs/beep/compact_mask.rs	2026-12-25 05:11:34.633866583 +0000
++++ b/crates/hinoki/src/pcs/beep/compact_mask.rs	2026-12-27 08:33:07.321027330 +0000
+@@ -15,7 +15,7 @@
+ #[cfg(feature = "std")]
+ use std::io::{BufReader, Read};
+ 
+-pub(super) const PAD_WORDS: usize = 2048;
++pub(super) const PAD_WORDS: usize = 3072;
+ 
+ /// Reads the XOF without a buffer in builds without `std`, for the same bytes.
+ #[cfg(not(feature = "std"))]
+@@ -121,7 +121,7 @@
+     #[test]
+     fn buffered_mixer_matches_the_unbuffered_stream() {
+         let layout = Layout {
+-            active: 5761,
++            active: 4865,
+             words: 8192,
+             final_lanes: 128,
+         };
+@@ -161,7 +161,7 @@
+     #[test]
+     fn reweights_the_opening_and_assigns_distinct_unrevealed_pads() {
+         let layout = Layout {
+-            active: 5500,
++            active: 4900,
+             words: 8192,
+             final_lanes: 256,
+         };
+@@ -190,7 +190,7 @@
+     fn mixes_every_word_of_the_first_occupied_block() {
+         // The first data word is the last word of its block.
+         let layout = Layout {
+-            active: 5761,
++            active: 4865,
+             words: 8192,
+             final_lanes: 128,
+         };
+--- a/crates/hinoki/src/pcs/beep/mod.rs	2026-12-25 05:11:34.633926876 +0000
++++ b/crates/hinoki/src/pcs/beep/mod.rs	2026-12-27 08:33:07.345056231 +0000
+@@ -1160,8 +1160,8 @@
+ 
+     #[test]
+     fn smaller_compact_profile_counts_distinct_queries_and_mask_views() {
+-        let default = Policy::new(15, [6, 8], 18, 3, 30_000, None).unwrap();
+-        let smaller = Policy::new(15, [6, 8], 18, 3, 30_100, Some([14, 10])).unwrap();
++        let default = Policy::new(15, [6, 8], 18, 3, 29_000, None).unwrap();
++        let smaller = Policy::new(15, [6, 8], 18, 3, 29_100, Some([14, 10])).unwrap();
+         assert_eq!(default.frame(), [0xcf, 18, 4, 6, 3, 8]);
+         assert_eq!(smaller.frame(), [0xcf, 18, 4, 0x76, 3, 0x38]);
+         assert_eq!(smaller.packed_words(), default.packed_words());
+@@ -1195,7 +1195,7 @@
+             [6, 6, 5, 5]
+         );
+         assert_eq!([10, 9, 8].map(|log| second.fold_samples(log)), [5, 5, 5]);
+-        assert!(Policy::new(15, [6, 8], 18, 3, 30_000, Some([15, 10])).is_none());
++        assert!(Policy::new(15, [6, 8], 18, 3, 29_000, Some([15, 10])).is_none());
+     }
+ 
+     #[test]
+--- a/crates/hinoki/src/proof/tests/binary_circuit.rs	2026-12-26 04:42:43.080265029 +0000
++++ b/crates/hinoki/src/proof/tests/binary_circuit.rs	2026-12-27 08:46:44.641123071 +0000
+@@ -1131,13 +1131,13 @@
+         )
+     };
+     // Sizing every column for the arithmetic opening rejected even the first of these.
+-    for bits in [1_710_337, 1_725_824] {
++    for bits in [1_579_265, 1_594_752] {
+         let key = compile(bits).unwrap();
+         assert_eq!(key.opening_columns(), (1, 32));
+         assert_eq!(key.packed_words(), 1 << 14);
+     }
+-    // The next bit exceeds the compact policy's actual mask budget.
+-    assert_eq!(compile(1_725_825).unwrap_err(), "invalid BEEP parameters");
++    // r3k (PAD_WORDS = 3072): the next bit moves to 2^15 words, whose 4-5 view now fits the pad budget.
++    assert_eq!(compile(1_594_753).unwrap().packed_words(), 1 << 15);
+ }
+ 
+ #[test]
+@@ -1566,3 +1566,41 @@
+     assert!(verifier.verify(&[&[Fp::ZERO]], &decoded));
+     assert!(!verifier.verify(&[&[Fp::ONE]], &decoded));
+ }
++
++#[test]
++fn r3k_regenerate_words_proof() {
++    if std::env::var_os("R3K_REGEN").is_none() {
++        return;
++    }
++    let key = separated_word_key();
++    let (cells, public, inputs) = valid_words();
++    assert_eq!(public[0], Fp::from(77));
++    let proof = key.prove_circuit_with_binary(&cells, &[&public], &inputs).unwrap();
++    let path = format!("{}/src/proof/tests/words.proof", env!("CARGO_MANIFEST_DIR"));
++    std::fs::write(path, proof.to_bytes()).unwrap();
++}
++
++#[test]
++fn r3k_fp64_boundary() {
++    if std::env::var_os("R3K_REGEN").is_none() {
++        return;
++    }
++    let profile = OpeningProfile {
++        recursive_k: 4,
++        ..word_profile("beep-mask-pallas-compact:4-5", Some(16))
++    };
++    let cells = Cells([false, false, true]);
++    for bits in [1_579_265usize, 1_594_752, 1_594_753, 1_710_337, 1_725_824, 1_725_825, 3_500_000] {
++        let mut builder = BinaryCircuitBuilder::new();
++        for _ in 1..bits - (1 << 16) {
++            builder.input().unwrap();
++        }
++        let last = builder.input().unwrap();
++        builder.bind((0, 2), &[last]).unwrap();
++        let key = HinokiKey::from_circuit_with_separated_binary(4, &cells, b"grid", InstanceShape::unbounded([1]), builder.build().unwrap(), profile);
++        match key {
++            Ok(key) => eprintln!("R3K fp64 bits={bits}: opening_columns={:?} packed_words={}", key.opening_columns(), key.packed_words()),
++            Err(e) => eprintln!("R3K fp64 bits={bits}: error {e}"),
++        }
++    }
++}
+--- a/crates/hinoki/src/proof/tests/aligned.rs	2026-12-25 05:11:34.636337843 +0000
++++ b/crates/hinoki/src/proof/tests/aligned.rs	2026-12-27 08:33:07.357016677 +0000
+@@ -429,3 +429,15 @@
+ fn aligned_keys_have_no_device_form() {
+     separated_key(aligned(true).circuit).into_device();
+ }
++
++#[test]
++fn r3k_regenerate_aligned_proof() {
++    if std::env::var_os("R3K_REGEN").is_none() {
++        return;
++    }
++    let key = separated_key(aligned(true).circuit);
++    let (bytes, public) = prove(&key, &aligned(true), &inputs(0x89ab_cdef, 0x7654_3211, 1));
++    assert_eq!(public, Fp::from(0xc6));
++    let path = format!("{}/src/proof/tests/aligned.proof", env!("CARGO_MANIFEST_DIR"));
++    std::fs::write(path, bytes).unwrap();
++}

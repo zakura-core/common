@@ -1,0 +1,544 @@
+   Compiling cfg-if v1.0.4
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.24
+   Compiling libc v0.2.189
+   Compiling typenum v1.20.1
+   Compiling zeroize v1.9.0
+   Compiling rand_core v0.10.1
+   Compiling once_cell v1.21.4
+   Compiling crossbeam-utils v0.8.22
+   Compiling hybrid-array v0.4.15
+   Compiling syn v2.0.119
+   Compiling getrandom v0.4.3
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling inout v0.2.2
+   Compiling arrayvec v0.7.8
+   Compiling either v1.17.0
+   Compiling crossbeam-epoch v0.9.20
+   Compiling cipher v0.5.2
+   Compiling zerocopy v0.8.56
+   Compiling cpufeatures v0.3.0
+   Compiling crossbeam-deque v0.8.7
+   Compiling radium v0.7.0
+   Compiling jobserver v0.1.36
+   Compiling tap v1.0.1
+   Compiling rayon-core v1.13.0
+   Compiling shlex v2.0.1
+   Compiling subtle v2.6.1
+   Compiling find-msvc-tools v0.1.10
+   Compiling wyz v0.5.1
+   Compiling cc v1.4.2
+   Compiling autocfg v1.5.1
+   Compiling funty v2.0.0
+   Compiling constant_time_eq v0.4.2
+   Compiling num-traits v0.2.19
+   Compiling bitvec v1.1.1
+   Compiling arrayref v0.3.9
+   Compiling rayon v1.12.0
+   Compiling zerocopy-derive v0.8.56
+   Compiling chacha20 v0.10.2
+   Compiling ff v0.14.0
+   Compiling group v0.14.0
+   Compiling blake2b_simd v1.0.4
+   Compiling syn v3.0.3
+   Compiling serde_core v1.0.229
+   Compiling zakura-pasta-curves v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/pasta_curves)
+   Compiling maybe-rayon v0.1.1
+   Compiling rand v0.10.2
+   Compiling serde v1.0.229
+   Compiling static_assertions v1.1.0
+   Compiling serde_derive v1.0.229
+   Compiling cmov v0.5.4
+   Compiling rustix v1.1.4
+   Compiling ctutils v0.4.3
+   Compiling getrandom v0.2.17
+   Compiling memchr v2.8.3
+   Compiling regex-syntax v0.8.11
+   Compiling linux-raw-sys v0.12.1
+   Compiling bitflags v2.13.1
+   Compiling rand_core v0.6.4
+   Compiling ppv-lite86 v0.2.21
+   Compiling tracing-attributes v0.1.31
+   Compiling tracing-core v0.1.36
+   Compiling fastrand v2.5.0
+   Compiling pin-project-lite v0.2.17
+   Compiling tempfile v3.27.0
+   Compiling tracing v0.1.44
+   Compiling zmij v1.0.23
+   Compiling itoa v1.0.18
+   Compiling pkg-config v0.3.33
+   Compiling rand_chacha v0.3.1
+   Compiling zstd-sys v2.2.0+zstd.1.6.0
+   Compiling zakura-bls12-381 v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/bls12_381)
+   Compiling wait-timeout v0.2.1
+   Compiling bit-vec v0.8.0
+   Compiling version_check v0.9.5
+   Compiling serde_json v1.0.151
+   Compiling fnv v1.0.7
+   Compiling getrandom v0.3.4
+   Compiling quick-error v1.2.3
+   Compiling rusty-fork v0.3.1
+   Compiling ahash v0.8.12
+   Compiling bit-set v0.8.0
+   Compiling zakura-jubjub v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/jubjub)
+   Compiling rand v0.8.7
+   Compiling rand_xorshift v0.3.0
+   Compiling universal-hash v0.6.1
+   Compiling half v2.7.1
+   Compiling num-integer v0.1.46
+   Compiling blake2s_simd v1.0.4
+   Compiling blake3 v1.8.7
+   Compiling ciborium-io v0.2.2
+   Compiling unarray v0.1.4
+   Compiling clap_lex v1.1.0
+   Compiling hex v0.4.3
+   Compiling anstyle v1.0.14
+   Compiling uuid v1.24.0
+   Compiling plotters-backend v0.3.7
+   Compiling cpp_demangle v0.4.5
+   Compiling lazy_static v1.5.0
+   Compiling object v0.37.3
+   Compiling proptest v1.6.0
+   Compiling plotters-svg v0.3.7
+   Compiling debugid v0.8.0
+   Compiling clap_builder v4.6.6
+   Compiling zakura-reddsa v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/reddsa)
+   Compiling ciborium-ll v0.2.2
+   Compiling num-bigint v0.5.1
+   Compiling poly1305 v0.9.1
+   Compiling zakura-halo2-proofs v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/halo2_proofs)
+   Compiling regex-automata v0.4.18
+   Compiling equator-macro v0.4.2
+   Compiling findshlibs v0.10.2
+   Compiling aead v0.6.1
+   Compiling itertools v0.10.5
+   Compiling is-terminal v0.4.17
+   Compiling memmap2 v0.9.11
+   Compiling thiserror v2.0.20
+   Compiling gimli v0.32.3
+   Compiling hashbrown v0.17.1
+   Compiling bytemuck v1.25.2
+   Compiling ruzstd v0.8.3
+   Compiling scopeguard v1.2.0
+   Compiling cast v0.3.0
+   Compiling libm v0.2.16
+   Compiling stable_deref_trait v1.2.1
+   Compiling equivalent v1.0.2
+   Compiling symbolic-demangle v12.18.3
+   Compiling zstd-safe v7.4.2
+   Compiling adler2 v2.0.1
+   Compiling same-file v1.0.6
+   Compiling rustc-demangle v0.1.28
+   Compiling walkdir v2.5.0
+   Compiling miniz_oxide v0.8.9
+   Compiling zakura-hinoki v0.3.0 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/hinoki)
+   Compiling indexmap v2.14.2
+   Compiling symbolic-common v12.18.3
+   Compiling criterion-plot v0.5.0
+   Compiling lock_api v0.4.14
+   Compiling rgb v0.8.53
+   Compiling addr2line v0.25.1
+   Compiling chacha20poly1305 v0.11.0
+   Compiling equator v0.4.2
+   Compiling regex v1.13.1
+   Compiling tinytemplate v1.2.1
+   Compiling ciborium v0.2.2
+   Compiling incrementalmerkletree v0.8.2
+   Compiling clap v4.6.6
+   Compiling plotters v0.3.7
+   Compiling num-format v0.4.4
+   Compiling zakura-halo2-poseidon v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/halo2_poseidon)
+   Compiling zakura-sinsemilla v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/sinsemilla)
+   Compiling quick-xml v0.26.0
+   Compiling digest v0.11.3
+   Compiling thiserror-impl v2.0.20
+   Compiling zcash_spec v0.2.1
+   Compiling pprof v0.15.0
+   Compiling bech32 v0.11.1
+   Compiling bitflags v1.3.2
+   Compiling log v0.4.33
+   Compiling oorandom v11.1.5
+   Compiling str_stack v0.1.1
+   Compiling memuse v0.2.2
+   Compiling anes v0.1.6
+   Compiling inferno v0.11.21
+   Compiling zip32 v0.2.1
+   Compiling criterion v0.5.1
+   Compiling nix v0.26.4
+   Compiling blake2 v0.11.0
+   Compiling zakura-halo2-gadgets v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/halo2_gadgets)
+   Compiling backtrace v0.3.76
+   Compiling aligned-vec v0.6.4
+   Compiling zakura-note-encryption v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/zcash_note_encryption)
+   Compiling spin v0.10.1
+   Compiling zakura-redjubjub v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/redjubjub)
+   Compiling getset v0.1.7
+   Compiling cbc v0.2.1
+   Compiling smallvec v1.15.2
+   Compiling cpubits v0.1.1
+   Compiling corez v0.1.1
+   Compiling zakura-sapling-crypto v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/sapling-crypto)
+   Compiling aes v0.9.3
+   Compiling fpe v0.7.0
+   Compiling zstd v0.13.6
+   Compiling zakura-orchard-legacy v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/orchard-legacy)
+   Compiling zpq-blake2-160 v0.5.0-alpha.1
+   Compiling shardtree v0.6.2
+   Compiling rand_chacha v0.10.0
+   Compiling nonempty v0.11.0
+   Compiling zakura-orchard v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/orchard)
+    Finished `release` profile [optimized] target(s) in 3m 58s
+     Running unittests src/lib.rs (/tmp/claude-0/s/819529963963/scratchpad/us/impl/tgt-ho/release/deps/orchard-7e1e4131d2987541)
+
+running 121 tests
+test recovery::gadget::static_tree::tests::every_path_computes_the_root ... ok
+test recovery::ironwood_join_split::payment::tests::constrains_unsigned_values_and_public_balance ... ok
+test recovery::ironwood_join_split::payment::tests::proves_balance_with_an_independent_verifier_key ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::a_context_too_long_for_its_length_byte_is_refused - should panic ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::node_prefix_matches_blake2s_before_and_after_the_budget_runs_out ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::only_the_fixed_digit_sum_passes_the_skipped_chain_check ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::path_pair_preserves_both_children_in_either_direction ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::short_nodes_compile_with_aligned_projection ... ok
+test recovery::gadget::keys::tests::rejects_zero_ask ... ok
+test recovery::gadget::keys::tests::matches_legacy_orchard_key_prfs ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::witness::tests::each_chain_appears_once_and_zero_digits_lead_in_order ... ok
+test recovery::ironwood_join_split::proof::binary::tests::membership_matches_native_and_rejects_noncanonical_leaves ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::signature_binds_the_payment_context ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::signature_binds_the_transaction_key_and_signature ... ok
+test recovery::ironwood_join_split::note::tests::matches_the_v3_note_implementation ... ok
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_noncanonical_ak ... ok
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_qk_that_does_not_give_the_keys_of_the_inputs ... ok
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_five_notes_binds_every_public_input ... FAILED
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_two_notes_binds_every_public_input ... FAILED
+test recovery::ironwood_join_split::proof::preimages::tests::captures_every_native_digest_in_synthesis_order ... ok
+test recovery::ironwood_join_split::proof::preimages::tests::rejects_each_missing_hash_input ... ok
+test recovery::ironwood_join_split::proof::tests::layout_discovers_every_hash_without_witness_values ... ok
+test recovery::ironwood_join_split::proof::tests::native_key_generation_rejects_the_circuit ... ok
+test recovery::ironwood_join_split::proof::payment::tests::keys_match_the_pinned_digests ... FAILED
+test recovery::ironwood_join_split::proof::tests::recovery_circuit_and_verifying_key_are_pinned ... FAILED
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier ... FAILED
+test recovery::ironwood_join_split::proof::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage ... FAILED
+test recovery::ironwood_join_split::proof::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier ... FAILED
+test recovery::ironwood_join_split::proof::payment::tests::takes_only_a_signature_by_the_key_of_the_addresses ... FAILED
+test recovery::ironwood_join_split::proof::tests::rejects_repeated_membership_cells ... ok
+test recovery::ironwood_join_split::proof::tests::signed_statement_has_exact_lengths_and_bounds ... ok
+test recovery::ironwood_join_split::proof::tests::rejects_a_key_that_omits_a_delegated_hash ... ok
+test recovery::ironwood_join_split::proof::tests::rejects_crossed_membership_paths_even_with_distinct_cells ... ok
+test recovery::ironwood_join_split::testing::recovery_binds_public_inputs ... FAILED
+test recovery::ironwood_join_split::proof::tests::rejects_a_key_that_omits_a_membership_binding ... ok
+test recovery::ironwood_join_split::testing::recovery_binds_the_opening_profile ... FAILED
+test recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies ... FAILED
+test recovery::ironwood_join_split::tests::five_note_joinsplit_checks_every_input ... FAILED
+test recovery::ironwood_join_split::tests::recovery::a_path_leads_to_the_anchor_only_from_its_own_position ... ok
+test recovery::ironwood_join_split::tests::recovery::a_path_needs_every_sibling_on_the_left ... ok
+test recovery::ironwood_join_split::tests::recovery::a_note_without_value_needs_no_path ... FAILED
+test recovery::ironwood_join_split::tests::makes_notes_from_inputs_without_value ... FAILED
+test recovery::ironwood_join_split::tests::recovery::a_repeated_input_consumes_no_output_randomness ... ok
+test recovery::ironwood_join_split::tests::recovery::a_proof_opens_paths_with_and_without_absent_siblings ... FAILED
+test recovery::ironwood_join_split::tests::recovery::a_wallet_cannot_build_a_witness_that_would_not_prove ... ok
+test recovery::ironwood_join_split::tests::recovery::debug_output_shows_nothing_secret ... ok
+test recovery::ironwood_join_split::tests::recovery::a_validator_accepts_only_the_statement_that_a_wallet_proved ... FAILED
+test recovery::ironwood_join_split::tests::recovery::new_notes_go_to_their_recipients_with_the_nullifiers_of_the_old_ones ... ok
+test recovery::ironwood_join_split::tests::recovery::only_the_total_value_balance_has_to_fit ... ok
+test recovery::ironwood_join_split::tests::recovery::five_inputs_recover_three_notes_and_two_new_fillers ... FAILED
+test recovery::ironwood_join_split::tests::recovery::a_recovery_and_a_payment_refuse_the_proofs_of_each_other ... FAILED
+test recovery::ironwood_join_split::tests::rejects_an_output_rho_that_is_not_the_nullifier_of_its_input ... FAILED
+test recovery::ironwood_join_split::tests::joinsplits_inputs_from_both_address_scopes has been running for over 60 seconds
+test recovery::ironwood_join_split::tests::rejects_a_diversified_base_that_the_note_does_not_encode has been running for over 60 seconds
+test recovery::ironwood_join_split::tests::rejects_an_output_seed_that_does_not_match_its_commitment has been running for over 60 seconds
+test recovery::ironwood_join_split::tests::rejects_an_output_value_that_does_not_match_its_commitment has been running for over 60 seconds
+test recovery::ironwood_join_split::tests::joinsplits_inputs_from_both_address_scopes ... ok
+test recovery::ironwood_join_split::tests::rejects_each_changed_primary_input ... ok
+test recovery::ironwood_join_split::tests::rejects_a_diversified_base_that_the_note_does_not_encode ... ok
+test recovery::ironwood_join_split::tests::rejects_the_membership_path_of_another_note ... FAILED
+test recovery::ironwood_join_split::tests::rejects_wrong_membership_for_a_nonzero_input ... FAILED
+test recovery::ironwood_join_split::tests::roots::native_path_preserves_recovery_hash_conventions ... ok
+test recovery::ironwood_join_split::tests::roots::paths_require_the_leaf_at_the_requested_position ... ok
+test recovery::ironwood_join_split::tests::roots::root_limbs_are_conditional_on_nonzero_value ... ok
+test recovery::ironwood_join_split::tests::roots::root_limbs_preserve_all_anchor_bits ... ok
+test recovery::ironwood_join_split::tests::zero_value_input_can_omit_membership ... FAILED
+test recovery::ironwood_join_split::tree::blake2s_tree_vectors ... ok
+test recovery::ironwood_join_split::tree::trees_of_several_notes_match_frozen_vectors ... ok
+test recovery::ironwood_join_split::witness::tests::a_hardware_wallet_rebuilds_the_public_inputs ... ok
+test recovery::ironwood_join_split::witness::tests::a_rejected_input_uses_no_randomness ... ok
+test recovery::ironwood_join_split::witness::tests::rejects_inputs_that_make_no_witness ... ok
+test recovery::key_switch::authorization::tests::commitment_matches_independent_vectors ... ok
+test recovery::key_switch::authorization::tests::each_extra_gets_its_own_trapdoor ... ok
+test recovery::key_switch::authorization::tests::key_matches_the_pinned_digest ... FAILED
+test recovery::key_switch::authorization::tests::proof_binds_the_commitment_and_the_message ... FAILED
+test recovery::key_switch::authorization::tests::proves_each_vector ... FAILED
+test recovery::key_switch::authorization::tests::rejects_a_commitment_to_bytes_the_circuit_did_not_hash ... FAILED
+test recovery::key_switch::authorization::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage ... FAILED
+test recovery::key_switch::authorization::tests::rejects_a_key_that_omits_a_delegated_hash ... ok
+test recovery::key_switch::authorization::tests::rejects_a_witness_that_does_not_open_the_commitment ... FAILED
+test recovery::key_switch::authorization::tests::rejects_public_words_out_of_range_or_missing ... FAILED
+test recovery::key_switch::authorization::tests::trapdoor_derivation_matches_independent_vectors ... ok
+test recovery::key_switch::authorization::tests::verifies_a_device_proof ... FAILED
+test recovery::key_switch::hardware_wallet::join_split::tests::a_changed_note_changes_the_public_values ... ok
+test recovery::key_switch::hardware_wallet::join_split::tests::rejects_an_output_that_is_not_its_inputs_ironwood_note ... ok
+test recovery::key_switch::hardware_wallet::join_split::tests::rejects_notes_that_make_no_joinsplit ... ok
+test recovery::key_switch::hardware_wallet::tests::bonsai_viewing_key_matches_an_independent_vector ... ok
+test recovery::key_switch::hardware_wallet::tests::device_secrets_match_independent_vectors ... ok
+test recovery::key_switch::hardware_wallet::tests::each_key_switch_has_its_own_commitment ... ok
+test recovery::ironwood_join_split::tests::rejects_wrong_scope_and_requires_the_same_key_for_both_inputs has been running for over 60 seconds
+test recovery::key_switch::validity::tests::a_proof_binds_every_public_input ... FAILED
+test recovery::key_switch::validity::tests::key_matches_the_pinned_digest ... FAILED
+test recovery::key_switch::validity::tests::one_authorization_covers_every_join_split_of_its_transaction ... FAILED
+test recovery::key_switch::validity::tests::rejects_a_noncanonical_ak ... ok
+test recovery::key_switch::validity::tests::rejects_a_noncanonical_nk ... ok
+test recovery::ironwood_join_split::tests::rejects_an_output_seed_that_does_not_match_its_commitment ... ok
+test recovery::key_switch::validity::tests::rejects_a_noncanonical_rivk ... ok
+test recovery::key_switch::validity::tests::rejects_each_changed_public_value ... ok
+test recovery::ironwood_join_split::tests::rejects_an_output_value_that_does_not_match_its_commitment ... ok
+test recovery::key_switch::validity::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier ... FAILED
+test recovery::key_switch::validity::tests::rejects_keys_that_do_not_open_the_commitment ... ok
+test recovery::orchard_recovery::tests::a_commitment_cannot_open_to_another_value_than_its_ciphertext ... ok
+test recovery::orchard_recovery::tests::a_leaf_must_hold_the_commitment_the_rho_and_the_ciphertext_of_its_note has been running for over 60 seconds
+test recovery::orchard_recovery::tests::a_path_cannot_lie_about_a_sibling ... ok
+test recovery::orchard_recovery::tests::a_path_turns_either_way_at_every_level ... ok
+test recovery::ironwood_join_split::tests::rejects_wrong_scope_and_requires_the_same_key_for_both_inputs ... ok
+test recovery::orchard_recovery::tests::rejects_the_wrong_scope ... ok
+test recovery::orchard_recovery::tests::a_leaf_must_hold_the_commitment_the_rho_and_the_ciphertext_of_its_note ... ok
+test recovery::orchard_recovery::tests::only_a_zero_value_input_can_omit_membership ... ok
+test recovery::sapling_recovery::binary::tests::a_coordinate_is_below_the_modulus ... ok
+test recovery::orchard_recovery::tests::only_an_input_with_a_value_reveals_its_nullifier ... ok
+test recovery::orchard_recovery::tests::spends_orchard_notes_of_both_scopes ... ok
+test recovery::orchard_recovery::tests::the_balance_is_the_total_of_the_inputs ... ok
+test recovery::sapling_recovery::tests::a_commitment_cannot_open_to_another_value_than_its_ciphertext ... ok
+test recovery::sapling_recovery::tests::a_note_commitment_randomness_field_must_be_a_scalar ... ok
+test recovery::sapling_recovery::tests::a_note_of_another_key_has_no_proof ... ok
+test recovery::sapling_recovery::tests::a_leaf_must_hold_the_commitment_and_ciphertext_of_its_note has been running for over 60 seconds
+test recovery::sapling_recovery::tests::a_spend_authorizing_key_of_zero_has_no_proof ... ok
+test recovery::sapling_recovery::tests::only_a_zero_value_input_can_omit_membership ... ok
+test recovery::sapling_recovery::tests::an_input_without_a_value_has_no_sapling_nullifier ... ok
+test recovery::sapling_recovery::tests::recovers_sapling_notes_under_a_spending_key ... ok
+test recovery::sapling_recovery::tests::only_a_pre_quantum_statement_takes_a_key_without_its_derivation has been running for over 60 seconds
+test recovery::sapling_recovery::tests::only_a_pre_quantum_statement_takes_a_key_without_its_derivation ... ok
+test recovery::sapling_recovery::tests::the_model_derives_what_sapling_derives ... ok
+test recovery::sapling_recovery::tests::a_leaf_must_hold_the_commitment_and_ciphertext_of_its_note ... ok
+test recovery::sapling_recovery::tests::the_balance_is_the_total_of_the_inputs ... ok
+test recovery::sapling_recovery::tests::recovers_sapling_notes_under_a_zip_32_child ... ok
+test recovery::sapling_recovery::tests::the_verifier_refuses_one_note_in_both_slots ... ok
+test recovery::sapling_recovery::tests::the_public_flag_is_the_bit_that_selects_the_key ... ok
+
+failures:
+
+---- recovery::ironwood_join_split::proof::payment::tests::a_payment_of_five_notes_binds_every_public_input stdout ----
+
+thread 'recovery::ironwood_join_split::proof::payment::tests::a_payment_of_five_notes_binds_every_public_input' (10129) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/payment.rs:260:44:
+called `Result::unwrap()` on an `Err` value: "compiled payment key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::proof::payment::tests::a_payment_of_two_notes_binds_every_public_input stdout ----
+
+thread 'recovery::ironwood_join_split::proof::payment::tests::a_payment_of_two_notes_binds_every_public_input' (10131) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/payment.rs:260:44:
+called `Result::unwrap()` on an `Err` value: "compiled payment key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::proof::payment::tests::keys_match_the_pinned_digests stdout ----
+
+thread 'recovery::ironwood_join_split::proof::payment::tests::keys_match_the_pinned_digests' (10135) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/payment.rs:250:13:
+assertion `left == right` failed
+  left: [224, 65, 194, 144, 25, 246, 202, 227, 39, 92, 108, 8, 124, 116, 41, 80, 213, 145, 57, 131, 12, 251, 186, 115, 160, 141, 49, 164, 84, 169, 123, 104]
+ right: [214, 53, 143, 34, 199, 255, 210, 195, 100, 184, 236, 184, 185, 136, 235, 112, 218, 203, 135, 243, 28, 118, 238, 187, 28, 115, 145, 174, 163, 204, 244, 140]
+
+---- recovery::ironwood_join_split::proof::tests::recovery_circuit_and_verifying_key_are_pinned stdout ----
+
+thread 'recovery::ironwood_join_split::proof::tests::recovery_circuit_and_verifying_key_are_pinned' (10149) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/mod.rs:313:9:
+assertion `left == right` failed
+  left: [143, 62, 189, 73, 6, 201, 2, 49, 202, 67, 207, 170, 134, 217, 235, 107, 253, 201, 1, 119, 213, 228, 216, 26, 253, 237, 22, 226, 218, 144, 56, 233]
+ right: [107, 109, 145, 85, 100, 172, 64, 54, 197, 158, 128, 56, 147, 86, 235, 47, 247, 146, 249, 138, 255, 206, 160, 155, 1, 227, 89, 133, 66, 114, 0, 3]
+
+---- recovery::ironwood_join_split::proof::payment::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier stdout ----
+
+thread 'recovery::ironwood_join_split::proof::payment::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier' (10139) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/payment.rs:355:44:
+called `Result::unwrap()` on an `Err` value: "compiled payment key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::proof::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage stdout ----
+
+thread 'recovery::ironwood_join_split::proof::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage' (10150) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/mod.rs:503:55:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::proof::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier stdout ----
+
+thread 'recovery::ironwood_join_split::proof::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier' (10155) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/mod.rs:331:75:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::proof::payment::tests::takes_only_a_signature_by_the_key_of_the_addresses stdout ----
+
+thread 'recovery::ironwood_join_split::proof::payment::tests::takes_only_a_signature_by_the_key_of_the_addresses' (10140) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/payment.rs:377:44:
+called `Result::unwrap()` on an `Err` value: "compiled payment key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::testing::recovery_binds_public_inputs stdout ----
+
+thread 'recovery::ironwood_join_split::testing::recovery_binds_public_inputs' (10160) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/testing.rs:195:37:
+compile Recovery for Hinoki: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::testing::recovery_binds_the_opening_profile stdout ----
+
+thread 'recovery::ironwood_join_split::testing::recovery_binds_the_opening_profile' (10161) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/testing.rs:195:37:
+compile Recovery for Hinoki: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies stdout ----
+
+thread 'recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies' (10163) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/fixtures.rs:61:51:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::five_note_joinsplit_checks_every_input stdout ----
+
+thread 'recovery::ironwood_join_split::tests::five_note_joinsplit_checks_every_input' (10162) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/mod.rs:108:51:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::recovery::a_note_without_value_needs_no_path stdout ----
+
+thread 'recovery::ironwood_join_split::tests::recovery::a_note_without_value_needs_no_path' (10169) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/recovery.rs:35:52:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::makes_notes_from_inputs_without_value stdout ----
+
+thread 'recovery::ironwood_join_split::tests::makes_notes_from_inputs_without_value' (10168) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/mod.rs:65:51:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::recovery::a_proof_opens_paths_with_and_without_absent_siblings stdout ----
+
+thread 'recovery::ironwood_join_split::tests::recovery::a_proof_opens_paths_with_and_without_absent_siblings' (10183) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/recovery.rs:35:52:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::recovery::a_validator_accepts_only_the_statement_that_a_wallet_proved stdout ----
+
+thread 'recovery::ironwood_join_split::tests::recovery::a_validator_accepts_only_the_statement_that_a_wallet_proved' (10188) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/recovery.rs:35:52:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::recovery::five_inputs_recover_three_notes_and_two_new_fillers stdout ----
+
+thread 'recovery::ironwood_join_split::tests::recovery::five_inputs_recover_three_notes_and_two_new_fillers' (10192) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/recovery.rs:221:48:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::recovery::a_recovery_and_a_payment_refuse_the_proofs_of_each_other stdout ----
+
+thread 'recovery::ironwood_join_split::tests::recovery::a_recovery_and_a_payment_refuse_the_proofs_of_each_other' (10185) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/recovery.rs:233:48:
+called `Result::unwrap()` on an `Err` value: "compiled payment key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::rejects_an_output_rho_that_is_not_the_nullifier_of_its_input stdout ----
+
+thread 'recovery::ironwood_join_split::tests::rejects_an_output_rho_that_is_not_the_nullifier_of_its_input' (10201) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/mod.rs:322:51:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::rejects_the_membership_path_of_another_note stdout ----
+
+thread 'recovery::ironwood_join_split::tests::rejects_the_membership_path_of_another_note' (10230) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/mod.rs:90:51:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::rejects_wrong_membership_for_a_nonzero_input stdout ----
+
+thread 'recovery::ironwood_join_split::tests::rejects_wrong_membership_for_a_nonzero_input' (10233) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/mod.rs:80:51:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::ironwood_join_split::tests::zero_value_input_can_omit_membership stdout ----
+
+thread 'recovery::ironwood_join_split::tests::zero_value_input_can_omit_membership' (10242) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/mod.rs:50:51:
+called `Result::unwrap()` on an `Err` value: "compiled Recovery key differs from the pinned digest"
+
+---- recovery::key_switch::authorization::tests::key_matches_the_pinned_digest stdout ----
+
+thread 'recovery::key_switch::authorization::tests::key_matches_the_pinned_digest' (10252) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs:113:29:
+called `Result::unwrap()` on an `Err` value: "compiled key switch authorization key differs from the pinned digest"
+
+---- recovery::key_switch::authorization::tests::proof_binds_the_commitment_and_the_message stdout ----
+
+thread 'recovery::key_switch::authorization::tests::proof_binds_the_commitment_and_the_message' (10253) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs:46:48:
+called `Result::unwrap()` on an `Err` value: "compiled key switch authorization key differs from the pinned digest"
+
+---- recovery::key_switch::authorization::tests::proves_each_vector stdout ----
+
+thread 'recovery::key_switch::authorization::tests::proves_each_vector' (10255) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs:46:48:
+called `Result::unwrap()` on an `Err` value: "compiled key switch authorization key differs from the pinned digest"
+
+---- recovery::key_switch::authorization::tests::rejects_a_commitment_to_bytes_the_circuit_did_not_hash stdout ----
+
+thread 'recovery::key_switch::authorization::tests::rejects_a_commitment_to_bytes_the_circuit_did_not_hash' (10256) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs:46:48:
+called `Result::unwrap()` on an `Err` value: "compiled key switch authorization key differs from the pinned digest"
+
+---- recovery::key_switch::authorization::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage stdout ----
+
+thread 'recovery::key_switch::authorization::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage' (10257) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs:46:48:
+called `Result::unwrap()` on an `Err` value: "compiled key switch authorization key differs from the pinned digest"
+
+---- recovery::key_switch::authorization::tests::rejects_a_witness_that_does_not_open_the_commitment stdout ----
+
+thread 'recovery::key_switch::authorization::tests::rejects_a_witness_that_does_not_open_the_commitment' (10259) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs:46:48:
+called `Result::unwrap()` on an `Err` value: "compiled key switch authorization key differs from the pinned digest"
+
+---- recovery::key_switch::authorization::tests::rejects_public_words_out_of_range_or_missing stdout ----
+
+thread 'recovery::key_switch::authorization::tests::rejects_public_words_out_of_range_or_missing' (10260) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs:46:48:
+called `Result::unwrap()` on an `Err` value: "compiled key switch authorization key differs from the pinned digest"
+
+---- recovery::key_switch::authorization::tests::verifies_a_device_proof stdout ----
+
+thread 'recovery::key_switch::authorization::tests::verifies_a_device_proof' (10262) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs:46:48:
+called `Result::unwrap()` on an `Err` value: "compiled key switch authorization key differs from the pinned digest"
+
+---- recovery::key_switch::validity::tests::a_proof_binds_every_public_input stdout ----
+
+thread 'recovery::key_switch::validity::tests::a_proof_binds_every_public_input' (10269) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/validity.rs:280:47:
+called `Result::unwrap()` on an `Err` value: "compiled key switch validity key differs from the pinned digest"
+
+---- recovery::key_switch::validity::tests::key_matches_the_pinned_digest stdout ----
+
+thread 'recovery::key_switch::validity::tests::key_matches_the_pinned_digest' (10275) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/validity.rs:271:9:
+assertion `left == right` failed
+  left: [160, 196, 72, 4, 151, 1, 41, 12, 155, 57, 122, 162, 136, 82, 120, 190, 132, 137, 239, 20, 137, 235, 177, 137, 55, 63, 58, 79, 223, 112, 146, 88]
+ right: [15, 92, 106, 46, 202, 184, 210, 134, 94, 85, 91, 63, 156, 236, 254, 158, 215, 234, 53, 131, 62, 226, 141, 107, 225, 12, 199, 254, 139, 180, 147, 84]
+
+---- recovery::key_switch::validity::tests::one_authorization_covers_every_join_split_of_its_transaction stdout ----
+
+thread 'recovery::key_switch::validity::tests::one_authorization_covers_every_join_split_of_its_transaction' (10280) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/validity.rs:357:57:
+called `Result::unwrap()` on an `Err` value: "compiled key switch authorization key differs from the pinned digest"
+
+---- recovery::key_switch::validity::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier stdout ----
+
+thread 'recovery::key_switch::validity::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier' (10290) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/validity.rs:331:47:
+called `Result::unwrap()` on an `Err` value: "compiled key switch validity key differs from the pinned digest"
+
+
+failures:
+    recovery::ironwood_join_split::proof::payment::tests::a_payment_of_five_notes_binds_every_public_input
+    recovery::ironwood_join_split::proof::payment::tests::a_payment_of_two_notes_binds_every_public_input
+    recovery::ironwood_join_split::proof::payment::tests::keys_match_the_pinned_digests
+    recovery::ironwood_join_split::proof::payment::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier
+    recovery::ironwood_join_split::proof::payment::tests::takes_only_a_signature_by_the_key_of_the_addresses
+    recovery::ironwood_join_split::proof::tests::recovery_circuit_and_verifying_key_are_pinned
+    recovery::ironwood_join_split::proof::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage
+    recovery::ironwood_join_split::proof::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier
+    recovery::ironwood_join_split::testing::recovery_binds_public_inputs
+    recovery::ironwood_join_split::testing::recovery_binds_the_opening_profile
+    recovery::ironwood_join_split::tests::five_note_joinsplit_checks_every_input
+    recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies
+    recovery::ironwood_join_split::tests::makes_notes_from_inputs_without_value
+    recovery::ironwood_join_split::tests::recovery::a_note_without_value_needs_no_path
+    recovery::ironwood_join_split::tests::recovery::a_proof_opens_paths_with_and_without_absent_siblings
+    recovery::ironwood_join_split::tests::recovery::a_recovery_and_a_payment_refuse_the_proofs_of_each_other
+    recovery::ironwood_join_split::tests::recovery::a_validator_accepts_only_the_statement_that_a_wallet_proved
+    recovery::ironwood_join_split::tests::recovery::five_inputs_recover_three_notes_and_two_new_fillers
+    recovery::ironwood_join_split::tests::rejects_an_output_rho_that_is_not_the_nullifier_of_its_input
+    recovery::ironwood_join_split::tests::rejects_the_membership_path_of_another_note
+    recovery::ironwood_join_split::tests::rejects_wrong_membership_for_a_nonzero_input
+    recovery::ironwood_join_split::tests::zero_value_input_can_omit_membership
+    recovery::key_switch::authorization::tests::key_matches_the_pinned_digest
+    recovery::key_switch::authorization::tests::proof_binds_the_commitment_and_the_message
+    recovery::key_switch::authorization::tests::proves_each_vector
+    recovery::key_switch::authorization::tests::rejects_a_commitment_to_bytes_the_circuit_did_not_hash
+    recovery::key_switch::authorization::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage
+    recovery::key_switch::authorization::tests::rejects_a_witness_that_does_not_open_the_commitment
+    recovery::key_switch::authorization::tests::rejects_public_words_out_of_range_or_missing
+    recovery::key_switch::authorization::tests::verifies_a_device_proof
+    recovery::key_switch::validity::tests::a_proof_binds_every_public_input
+    recovery::key_switch::validity::tests::key_matches_the_pinned_digest
+    recovery::key_switch::validity::tests::one_authorization_covers_every_join_split_of_its_transaction
+    recovery::key_switch::validity::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier
+
+test result: FAILED. 87 passed; 34 failed; 0 ignored; 0 measured; 213 filtered out; finished in 636.97s
+
+error: test failed, to rerun pass `-p zakura-orchard --lib`
+EXIT 101

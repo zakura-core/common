@@ -1,0 +1,14 @@
+
+running 1 test
+USATT cross ks13 trial 0: hybrid proof (41184 bytes) under the stock verifier: length_accepted_by_decoder=true accepted=false reject=Some("merkle") last_segment=Some(("salts", 0)); reformatted variants=3 accepted=0; exact reformat (accepted, reject, last_segment)=(false, None, Some(("work.batch.level", 1)))
+USATT cross ks13 trial 1: hybrid proof (41536 bytes) under the stock verifier: length_accepted_by_decoder=true accepted=false reject=Some("merkle") last_segment=Some(("salts", 0)); reformatted variants=3 accepted=0; exact reformat (accepted, reject, last_segment)=(false, None, Some(("work.batch.level", 1)))
+USATT cross rec16 trial 0: hybrid proof (48304 bytes) under the stock verifier: length_accepted_by_decoder=true accepted=false reject=Some("merkle") last_segment=Some(("salts", 0)); reformatted variants=3 accepted=0; exact reformat (accepted, reject, last_segment)=(false, None, Some(("work.batch.level", 1)))
+USATT cross rec16 trial 1: hybrid proof (48432 bytes) under the stock verifier: length_accepted_by_decoder=true accepted=false reject=Some("merkle") last_segment=Some(("salts", 0)); reformatted variants=3 accepted=0; exact reformat (accepted, reject, last_segment)=(false, None, Some(("work.batch.level", 1)))
+USATT cross rec17 trial 0: hybrid proof (58736 bytes) under the stock verifier: length_accepted_by_decoder=true accepted=false reject=Some("merkle") last_segment=Some(("salts", 0)); reformatted variants=3 accepted=0; exact reformat (accepted, reject, last_segment)=(false, None, Some(("work.batch.level", 1)))
+USATT cross rec17 trial 1: hybrid proof (58672 bytes) under the stock verifier: length_accepted_by_decoder=true accepted=false reject=Some("merkle") last_segment=Some(("salts", 0)); reformatted variants=3 accepted=0; exact reformat (accepted, reject, last_segment)=(false, None, Some(("work.batch.level", 1)))
+USATT cross small12 trial 0: hybrid proof (43280 bytes) under the stock verifier: length_accepted_by_decoder=true accepted=false reject=Some("merkle") last_segment=Some(("salts", 0)); reformatted variants=3 accepted=0; exact reformat (accepted, reject, last_segment)=(false, None, Some(("work.batch.level", 1)))
+USATT cross small12 trial 1: hybrid proof (42864 bytes) under the stock verifier: length_accepted_by_decoder=true accepted=false reject=Some("merkle") last_segment=Some(("salts", 0)); reformatted variants=3 accepted=0; exact reformat (accepted, reject, last_segment)=(false, None, Some(("work.batch.level", 1)))
+test pcs::beep::us_attack::us_cross_protocol ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 219 filtered out; finished in 1.05s
+

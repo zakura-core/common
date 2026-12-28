@@ -1,0 +1,10 @@
+   Compiling zakura-orchard v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/orchard)
+    Finished `release` profile [optimized] target(s) in 0.65s
+     Running tests/key_switch_device.rs (/tmp/claude-0/s/819529963963/scratchpad/us/impl/tgt-ho/release/deps/key_switch_device-3e1bef4744139195)
+
+running 1 test
+test a_device_build_proves_the_pinned_proof ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.26s
+
+EXIT 0

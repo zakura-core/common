@@ -1,0 +1,136 @@
+   Compiling subtle v2.6.1
+   Compiling cc v1.4.2
+   Compiling chacha20 v0.10.2
+   Compiling zakura-pasta-curves v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/pasta_curves)
+   Compiling ff v0.14.0
+   Compiling either v1.17.0
+   Compiling group v0.14.0
+   Compiling rand v0.10.2
+   Compiling maybe-rayon v0.1.1
+   Compiling itertools v0.10.5
+   Compiling rayon v1.12.0
+   Compiling findshlibs v0.10.2
+   Compiling blake3 v1.8.7
+   Compiling criterion-plot v0.5.0
+   Compiling rand v0.8.7
+   Compiling criterion v0.5.1
+   Compiling zakura-bls12-381 v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/bls12_381)
+   Compiling proptest v1.6.0
+   Compiling zakura-jubjub v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/jubjub)
+   Compiling zakura-halo2-proofs v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/halo2_proofs)
+warning: unused imports: `IntoParallelIterator` and `ParallelIterator`
+  --> crates/halo2_proofs/src/multicore.rs:16:12
+   |
+16 |     iter::{IntoParallelIterator, ParallelIterator},
+   |            ^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: trait `TryFoldAndReduce` is never used
+  --> crates/halo2_proofs/src/multicore.rs:59:11
+   |
+59 | pub trait TryFoldAndReduce<T, E> {
+   |           ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `keys` is never read
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:130:5
+    |
+129 | pub(crate) struct KnownTerms<C: CurveAffine> {
+    |                   ---------- field in this struct
+130 |     keys: Vec<(CanonicalFieldKey<C::Base>, usize)>,
+    |     ^^^^
+    |
+    = note: `KnownTerms` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: associated items `new` and `find` are never used
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:135:19
+    |
+134 | impl<C: CurveAffine> KnownTerms<C> {
+    | ---------------------------------- associated items in this implementation
+135 |     pub(crate) fn new(points: impl IntoIterator<Item = C>) -> Self {
+    |                   ^^^
+...
+154 |     fn find(&self, x: &CanonicalFieldKey<C::Base>) -> Option<usize> {
+    |        ^^^^
+
+warning: methods `add_msm_batch` and `extract_known` are never used
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:250:19
+    |
+199 | impl<'a, C: CurveAffine> MSM<'a, C> {
+    | ----------------------------------- methods in this implementation
+...
+250 |     pub(crate) fn add_msm_batch(&mut self, other: Self) {
+    |                   ^^^^^^^^^^^^^
+...
+299 |     pub(crate) fn extract_known(&mut self, known: &std::sync::Arc<KnownTerms<C>>) {
+    |                   ^^^^^^^^^^^^^
+
+   Compiling zakura-hinoki v0.3.0 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/hinoki)
+warning: `zakura-halo2-proofs` (lib) generated 5 warnings (run `cargo fix --lib -p zakura-halo2-proofs` to apply 1 suggestion)
+   Compiling pprof v0.15.0
+   Compiling zakura-halo2-poseidon v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/halo2_poseidon)
+   Compiling zakura-sinsemilla v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/sinsemilla)
+   Compiling zakura-halo2-gadgets v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/halo2_gadgets)
+    Finished `release` profile [optimized] target(s) in 2m 07s
+     Running unittests src/lib.rs (/tmp/claude-0/s/819529963963/scratchpad/us/impl/tgt-ho/release/deps/halo2_gadgets-e7684210262a416e)
+
+running 53 tests
+test utilities::hinoki::binary_arx::tests::naming_a_repeated_form_adds_no_bit ... ok
+test utilities::hinoki::blake2b::binary::capture_tests::binding_can_return_the_message_inputs_in_bit_order ... ok
+test utilities::hinoki::blake2b::binary::capture_tests::finds_whole_calls_only ... ok
+test utilities::hinoki::blake2b::binary::capture_tests::keys_require_every_captured_hash_bound ... ok
+test utilities::hinoki::blake2b::binary::capture_tests::rejects_a_capture_with_a_different_preimage_length ... ok
+test utilities::hinoki::blake2b::binary::capture_tests::finds_and_binds_every_captured_hash ... ok
+test utilities::hinoki::blake2b::binary::capture_tests::rejects_capture_from_a_different_personalization ... ok
+test utilities::hinoki::blake2b::binary::tests::a_full_leaf_reuses_the_second_half_of_the_block ... ok
+test utilities::hinoki::blake2b::binary::capture_tests::a_hash_bound_to_other_cells_rejects_the_honest_witness ... ok
+test utilities::hinoki::blake2b::binary::tests::prefix_rejects_bad_lengths_and_foreign_wires ... ok
+test utilities::hinoki::blake2b::binary::tests::repeated_blocks_with_derived_inputs_share_one_projection ... ok
+test utilities::hinoki::blake2b::binary::tests::salted_leaf_spans_two_blocks ... ok
+test utilities::hinoki::blake2b::binary::tests::salted_node_matches_blake2s ... ok
+test utilities::hinoki::blake2b::binary::tests::shared_prefix_matches_independent_native_hashes ... ok
+test utilities::hinoki::blake2b::binary::tests::shorter_digest_uses_its_own_parameter_block ... ok
+test utilities::hinoki::blake2b::binary::tests::tree_nodes_require_two_digest_sized_inputs ... ok
+test utilities::hinoki::blake2b::binary::tests::varying_personalization_matches_fixed_bytes ... ok
+test utilities::hinoki::blake2b::tests::capture_mode_hashes_only_under_its_personalization ... ok
+test utilities::hinoki::blake2b::tests::encodes_words_as_nibbles_and_packs_them_back ... ok
+test utilities::hinoki::blake2b::binary::tests::personalized_hash_matches_native_for_block_boundaries ... ok
+test utilities::hinoki::blake2b::tests::rejects_a_constant_wider_than_its_nibbles - should panic ... ok
+test utilities::hinoki::blake3::binary::tests::word_additions_match_native_blake3 ... ok
+test utilities::hinoki::blake2b::binary::capture_tests::binds_shared_preimage_cells_and_constant_bytes ... ok
+test utilities::hinoki::blake3::tests::rejects_empty_and_overlong_inputs ... ok
+test utilities::hinoki::chacha20::tests::matches_rfc_8439 ... ok
+test utilities::hinoki::edwards::tests::a_curve_without_a_complete_addition_law_is_refused - should panic ... ok
+test utilities::hinoki::edwards::tests::a_window_takes_points_of_the_curve - should panic ... ok
+test utilities::hinoki::edwards::tests::hinoki_proves_products ... ok
+test utilities::hinoki::edwards::tests::hinoki_rejects_a_selection_of_several_points ... ok
+test utilities::hinoki::blake2b::binary::capture_tests::rejects_a_digest_that_is_not_the_hash_of_the_captured_preimage ... ok
+test utilities::hinoki::edwards::tests::hinoki_rejects_a_selection_that_one_equation_refuses ... ok
+test utilities::hinoki::edwards::tests::products_agree_with_jubjub ... ok
+test utilities::hinoki::foreign_field::tests::a_modulus_whose_quotients_do_not_fit_is_refused - should panic ... ok
+test utilities::hinoki::foreign_field::tests::congruences_hold_for_the_values_of_the_field ... ok
+test utilities::hinoki::foreign_field::tests::hinoki_proves_congruences ... ok
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_a_carry_of_119_bits ... ok
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_a_limb_of_69_bits ... ok
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_a_limb_wider_than_its_column ... ok
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_a_quotient_of_272_bits ... ok
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_carries_wider_than_their_column ... ok
+test utilities::hinoki::edwards::tests::hinoki_rejects_a_step_that_one_congruence_refuses ... ok
+test utilities::hinoki::hash_to_field::tests::a_domain_separator_has_at_most_255_bytes ... ok
+test utilities::hinoki::hash_to_field::tests::matches_the_native_integers ... ok
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_what_one_equation_of_the_gate_refuses ... ok
+test utilities::hinoki::reduction::tests::decomposition_bit_must_be_boolean ... ok
+test utilities::hinoki::reduction::tests::integer_equality_requires_zero_final_carry ... ok
+test utilities::hinoki::reduction::tests::modulus_must_span_exactly_four_words ... ok
+test utilities::hinoki::reduction::tests::decomposes_base_values_into_canonical_words ... ok
+test utilities::hinoki::reduction::tests::rejects_wrong_base_word_counts_during_synthesis ... ok
+test utilities::hinoki::reduction::tests::requires_canonical_base_words ... ok
+test utilities::hinoki::reduction::tests::reduces_like_to_base_and_to_scalar ... ok
+test utilities::hinoki::blake2b::tests::hashes_like_blake2b ... ok
+test utilities::hinoki::blake3::tests::matches_blake3_through_the_chunk_boundary ... ok
+
+test result: ok. 53 passed; 0 failed; 0 ignored; 0 measured; 67 filtered out; finished in 55.81s
+
+EXIT 0

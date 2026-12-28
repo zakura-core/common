@@ -1,0 +1,1957 @@
+diff -ruN '--exclude=*.proof' '--exclude=*.bin' a/src/pcs/beep/mod.rs b/src/pcs/beep/mod.rs
+--- a/src/pcs/beep/mod.rs	2026-12-28 06:24:35.929410310 +0000
++++ b/src/pcs/beep/mod.rs	2026-12-28 06:24:35.932084935 +0000
+@@ -16,6 +16,120 @@
+ 
+ mod compact_mask;
+ 
++/// US-IMPL test instrumentation: byte segments the verifier reads, the query
++/// positions it derives, and where it rejected. Compiled only in tests.
++#[cfg(test)]
++pub(crate) mod trace {
++    use std::cell::{Cell, RefCell};
++    #[derive(Clone, Debug)]
++    pub(crate) struct Seg {
++        pub label: &'static str,
++        pub level: usize,
++        pub remaining: usize,
++        pub len: usize,
++    }
++    #[derive(Default, Debug)]
++    pub(crate) struct Trace {
++        pub segs: Vec<Seg>,
++        pub positions: Vec<Vec<usize>>,
++        pub merkle_checks: Vec<(usize, usize, bool)>,
++        pub reject: Option<&'static str>,
++    }
++    thread_local! {
++        pub(crate) static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
++        static LABEL: Cell<(&'static str, usize)> = const { Cell::new(("", 0)) };
++    }
++    pub(crate) fn start() {
++        TRACE.with(|t| *t.borrow_mut() = Some(Trace::default()));
++    }
++    pub(crate) fn take() -> Trace {
++        TRACE.with(|t| t.borrow_mut().take().unwrap())
++    }
++    pub(crate) fn mark(label: &'static str, level: usize) {
++        LABEL.with(|l| l.set((label, level)));
++    }
++    pub(crate) fn record(remaining: usize, len: usize) {
++        let (label, level) = LABEL.with(|l| l.get());
++        TRACE.with(|t| {
++            if let Some(t) = t.borrow_mut().as_mut() {
++                t.segs.push(Seg { label, level, remaining, len });
++            }
++        });
++    }
++    pub(crate) fn positions(indices: &[usize]) {
++        TRACE.with(|t| {
++            if let Some(t) = t.borrow_mut().as_mut() {
++                t.positions.push(indices.to_vec());
++            }
++        });
++    }
++    pub(crate) fn merkle(level: usize, leaves: usize, ok: bool) {
++        TRACE.with(|t| {
++            if let Some(t) = t.borrow_mut().as_mut() {
++                t.merkle_checks.push((level, leaves, ok));
++            }
++        });
++    }
++    #[derive(Clone, Copy, Debug)]
++    pub(crate) struct Tamper {
++        pub label: &'static str,
++        pub level: usize,
++        pub occurrence: usize,
++        pub byte: usize,
++        pub xor: u8,
++    }
++    thread_local! {
++        static TAMPER: Cell<Option<Tamper>> = const { Cell::new(None) };
++        static SEEN: Cell<usize> = const { Cell::new(0) };
++        static HIT: Cell<bool> = const { Cell::new(false) };
++    }
++    pub(crate) fn set_tamper(tamper: Option<Tamper>) {
++        TAMPER.with(|t| t.set(tamper));
++        SEEN.with(|s| s.set(0));
++        HIT.with(|h| h.set(false));
++    }
++    pub(crate) fn tamper_hit() -> bool {
++        HIT.with(|h| h.get())
++    }
++    /// Called by the prover on the bytes of each value it is about to send.
++    pub(crate) fn tamper(bytes: &mut [u8]) {
++        let Some(t) = TAMPER.with(|t| t.get()) else {
++            return;
++        };
++        if LABEL.with(|l| l.get()) != (t.label, t.level) {
++            return;
++        }
++        let seen = SEEN.with(|s| s.replace(s.get() + 1));
++        if seen == t.occurrence && !bytes.is_empty() {
++            let at = t.byte % bytes.len();
++            bytes[at] ^= t.xor;
++            HIT.with(|h| h.set(true));
++        }
++    }
++    /// A tampering prover continues past its own failed checks. Never true for a verifier.
++    pub(crate) fn keep_going(prover: bool) -> bool {
++        prover && TAMPER.with(|t| t.get()).is_some()
++    }
++    pub(crate) fn reject(why: &'static str) {
++        TRACE.with(|t| {
++            if let Some(t) = t.borrow_mut().as_mut() {
++                t.reject.get_or_insert(why);
++            }
++        });
++    }
++}
++#[cfg(not(test))]
++mod trace {
++    #[inline(always)]
++    pub(super) fn mark(_: &'static str, _: usize) {}
++    #[inline(always)]
++    pub(super) fn keep_going(_: bool) -> bool {
++        false
++    }
++}
++#[cfg(test)]
++mod us_attack;
++
+ const FIELD_BITS: usize = 128;
+ const TARGET: usize = 128;
+ // Without explicit slacks the agreement fraction is sqrt(rate) + 2^-8.
+@@ -613,6 +727,12 @@
+         match &mut self.wire {
+             Wire::Prove(bytes) => {
+                 let values = produce();
++                #[cfg(test)]
++                let values = {
++                    let mut values = values;
++                    trace::tamper(values.as_flattened_mut());
++                    values
++                };
+                 assert_eq!(values.len(), count);
+                 for value in &values {
+                     bytes.extend_from_slice(value);
+@@ -620,6 +740,8 @@
+                 Some(values)
+             }
+             Wire::Verify(bytes) => {
++                #[cfg(test)]
++                trace::record(bytes.len(), count.saturating_mul(N));
+                 let (prefix, rest) = bytes.split_at_checked(count.checked_mul(N)?)?;
+                 *bytes = rest;
+                 Some(prefix.as_chunks::<N>().0.to_vec())
+@@ -659,6 +781,8 @@
+                 values
+             }
+             Wire::Verify(bytes) => {
++                #[cfg(test)]
++                trace::record(bytes.len(), count * (width - 1) * size_of::<F>());
+                 let (encoded, rest) =
+                     bytes.split_at_checked(count * (width - 1) * size_of::<F>())?;
+                 *bytes = rest;
+@@ -706,6 +830,8 @@
+                 Some(())
+             }
+             Wire::Verify(bytes) => {
++                #[cfg(test)]
++                trace::record(bytes.len(), 8);
+                 let (prefix, rest) = bytes.split_at_checked(8)?;
+                 *bytes = rest;
+                 let nonce = u64::from_le_bytes(prefix.try_into().ok()?);
+@@ -803,6 +929,7 @@
+     let pins = policy.binding_points(root, &binding.mixer_seed);
+     let (encoded_pins, _) = binding.values.as_chunks();
+     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
++    trace::mark("work.batch.init", 0);
+     transcript.work(initial.batch_work, Work::Batch)?;
+     let gamma = transcript.points(pins.len() + 1);
+     let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
+@@ -840,6 +967,7 @@
+                     })
+                     .collect()
+             };
++            trace::mark("deep", level);
+             let deep_evaluations = transcript.fields(2 * points.len(), || {
+                 let (pairs, _) = witness.as_ref().unwrap().message.as_chunks::<2>();
+                 deep_weights
+@@ -854,6 +982,7 @@
+                     })
+                     .collect()
+             })?;
++            trace::mark("poly", level);
+             let polynomial = transcript.fields(2, || {
+                 let (pairs, _) = witness.as_ref().unwrap().message.as_chunks::<2>();
+                 let mut coefficients: [ProductSum; 2] = Default::default();
+@@ -863,6 +992,7 @@
+                 }
+                 coefficients.map(ProductSum::sum).to_vec()
+             })?;
++            trace::mark("work.fold", level);
+             transcript.work(security.fold_work, Work::Fold)?;
+             let x = transcript.challenger.field();
+             // At zero the first fold would keep the first word of each pair
+@@ -882,6 +1012,7 @@
+                 bind_low(&mut state.message, x);
+             }
+ 
++            trace::mark("work.batch", level);
+             transcript.work(security.batch_work, Work::Batch)?;
+             let gamma = transcript.points(points.len() + 1);
+             claim *= gamma[0];
+@@ -903,9 +1034,10 @@
+         }
+ 
+         let (next, final_message) = if level + 1 == policy.levels.len() {
++            trace::mark("final_message", level);
+             let message =
+                 transcript.fields(1 << log, || witness.as_ref().unwrap().message.clone())?;
+-            if dot(&weights, &message) != claim {
++            if dot(&weights, &message) != claim && !trace::keep_going(witness.is_some()) {
+                 return None;
+             }
+             (None, Some(message))
+@@ -916,6 +1048,7 @@
+                 Some(state) => Some(commit(new_params, &state.message, true)?),
+                 None => None,
+             };
++            trace::mark("root", level + 1);
+             let new_root =
+                 transcript.framed_bytes(1, || vec![new_oracle.as_ref().unwrap().root()])?[0];
+             let pins: Vec<_> = transcript
+@@ -923,6 +1056,7 @@
+                 .into_iter()
+                 .map(|z| basis.at(log, z))
+                 .collect();
++            trace::mark("pins", level + 1);
+             let pin_claims = transcript.fields(pins.len(), || {
+                 let message = &witness.as_ref().unwrap().message;
+                 pins.iter().map(|row| dot(message, row)).collect()
+@@ -940,8 +1074,12 @@
+             )
+         };
+ 
++        trace::mark("work.query", level);
+         transcript.work(policy.query_work, Work::Query)?;
+         let indices = transcript.positions(security.queries, security.positions);
++        #[cfg(test)]
++        trace::positions(&indices);
++        trace::mark("rows", level);
+         let width = params.lanes();
+         let fold_basis = equality_table(&fold_point);
+         let query_values = || witness.as_ref().unwrap().oracle().rows(&indices);
+@@ -953,6 +1091,7 @@
+             transcript.fields(security.queries * width, query_values)?
+         };
+         let hash_count = commitment::sibling_count(&indices, security.positions);
++        trace::mark("siblings", level);
+         let siblings = transcript.framed_bytes(hash_count, || {
+             witness.as_ref().unwrap().oracle().open(&indices)
+         })?;
+@@ -964,7 +1103,8 @@
+                 .map(|(row, &position)| commitment::hash_bound_leaf(row, position))
+                 .collect()
+         } else {
+-            let salts = transcript.framed_bytes(indices.len(), || {
++            trace::mark("salts", level);
++        let salts = transcript.framed_bytes(indices.len(), || {
+                 witness.as_ref().unwrap().oracle().salts(&indices)
+             })?;
+             opened
+@@ -973,7 +1113,16 @@
+                 .map(|(row, salt)| commitment::hash_salted_leaf(row, salt))
+                 .collect()
+         };
+-        if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
++        let merkle_ok =
++            commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings);
++        #[cfg(test)]
++        {
++            trace::merkle(level, security.positions, merkle_ok);
++            if !merkle_ok {
++                trace::reject("merkle");
++            }
++        }
++        if !merkle_ok && !trace::keep_going(witness.is_some()) {
+             return None;
+         }
+         if final_message.is_some() && witness.is_none() {
+@@ -985,15 +1134,13 @@
+             .map(|row| dot(row, &fold_basis))
+             .collect();
+         if let Some(message) = final_message {
+-            return indices
+-                .iter()
+-                .zip(folded_queries)
+-                .all(|(&i, expected)| {
+-                    dot(&message, &basis.at(log, F::from_bits(i as u128))) == expected
+-                })
+-                .then_some(());
++            let consistent = indices.iter().zip(folded_queries).all(|(&i, expected)| {
++                dot(&message, &basis.at(log, F::from_bits(i as u128))) == expected
++            });
++            return (consistent || trace::keep_going(witness.is_some())).then_some(());
+         }
+         let (new_params, new_security, new_root, new_oracle, pins, pin_claims) = next?;
++        trace::mark("work.batch.level", level + 1);
+         transcript.work(new_security.batch_work, Work::Batch)?;
+         let gamma = transcript.points(1 + pin_claims.len() + indices.len());
+         let (pin_coefficients, query_coefficients) = gamma[1..].split_at(pin_claims.len());
+@@ -1263,3 +1410,10 @@
+         );
+     }
+ }
++
++#[cfg(test)]
++pub(crate) const US_HYBRID: bool = true;
++#[cfg(test)]
++pub(crate) fn us_commit0(params: Code, message: &[F]) -> Option<Oracle> {
++    commit(params, message, false)
++}
+diff -ruN '--exclude=*.proof' '--exclude=*.bin' a/src/pcs/beep/us_attack.rs b/src/pcs/beep/us_attack.rs
+--- a/src/pcs/beep/us_attack.rs	1970-01-01 00:00:00.000000000 +0000
++++ b/src/pcs/beep/us_attack.rs	2026-12-28 06:24:35.932064229 +0000
+@@ -0,0 +1,1025 @@
++//! US-IMPL: negative tests of the BEEP opening verifier at the pinned
++//! geometries. The same file is compiled into the stock copy (both trees
++//! salted) and the hybrid copy (first tree unsalted, position-bound leaves).
++//! Run with `--nocapture`; every test prints `USATT` lines with its counts.
++
++use super::*;
++use std::sync::atomic::{AtomicU64, Ordering};
++
++struct Rng(u64);
++impl Rng {
++    fn next(&mut self) -> u64 {
++        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
++        let mut z = self.0;
++        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
++        z ^ (z >> 31)
++    }
++    fn below(&mut self, n: usize) -> usize {
++        (self.next() % n as u64) as usize
++    }
++    fn field(&mut self) -> F {
++        F::from_bits(u128::from(self.next()) | (u128::from(self.next()) << 64))
++    }
++}
++
++#[derive(Clone)]
++struct Case {
++    name: &'static str,
++    policy: Policy,
++    root: Hash,
++    mixer_seed: Seed,
++    values: [u8; BINDING_BYTES],
++    context: [u8; 32],
++    weights: Vec<F>,
++    target: F,
++    proof: Vec<u8>,
++}
++
++/// (name, policy). The three pinned geometries and one small one in which
++/// queried leaves are often siblings of each other.
++fn geometries() -> Vec<(&'static str, Policy)> {
++    vec![
++        // key-switch authorization: 4-7~12-11, 13 bits of query work, N = 2^13
++        (
++            "ks13",
++            Policy::new(13, [4, 7], 13, 3, 3_692, Some([12, 11])).unwrap(),
++        ),
++        // Recovery 6-8~14-10, 18 bits, N = 2^16 and 2^17
++        (
++            "rec16",
++            Policy::new(16, [6, 8], 18, 3, 34_525, Some([14, 10])).unwrap(),
++        ),
++        (
++            "rec17",
++            Policy::new(16, [6, 8], 18, 3, 100_656, Some([14, 10])).unwrap(),
++        ),
++        // not pinned anywhere: dense queries, so leaves pair up
++        ("small12", Policy::new(12, [4, 5], 0, 3, 1_000, None).unwrap()),
++    ]
++}
++
++fn geometry(name: &str) -> (&'static str, Policy) {
++    geometries().into_iter().find(|g| g.0 == name).unwrap()
++}
++
++fn make(name: &'static str, policy: Policy, seed: u64) -> Case {
++    let mut rng = Rng(seed);
++    let n = policy.data_words;
++    let data: Vec<F> = (0..n).map(|_| rng.field()).collect();
++    let weights: Vec<F> = (0..n).map(|_| rng.field()).collect();
++    let (message, mixer_seed) = policy.prepare_message(&data).unwrap();
++    let oracle = us_commit0(policy.initial_params(), &message).unwrap();
++    let root = oracle.root();
++    let binding = policy.bind(root, &message, mixer_seed);
++    let target = dot(&weights, &data);
++    let mut context = [0; 32];
++    for b in &mut context {
++        *b = rng.next() as u8;
++    }
++    let claim = PackedClaim {
++        root,
++        binding: &binding,
++        context,
++        weights: weights.clone(),
++        target,
++    };
++    let proof = prove(&policy, claim, &message, &oracle).unwrap();
++    Case {
++        name,
++        policy,
++        root,
++        mixer_seed,
++        values: binding.values,
++        context,
++        weights,
++        target,
++        proof,
++    }
++}
++
++impl Case {
++    fn check(&self, proof: &[u8]) -> bool {
++        let binding = Binding {
++            mixer_seed: self.mixer_seed,
++            values: self.values,
++        };
++        let claim = PackedClaim {
++            root: self.root,
++            binding: &binding,
++            context: self.context,
++            weights: self.weights.clone(),
++            target: self.target,
++        };
++        verify(&self.policy, claim, proof)
++    }
++
++    fn traced(&self, proof: &[u8]) -> (bool, trace::Trace) {
++        trace::start();
++        let ok = self.check(proof);
++        (ok, trace::take())
++    }
++
++    /// (label, level, offset, len) of every segment of the honest proof.
++    fn segments(&self) -> Vec<(&'static str, usize, usize, usize)> {
++        let (ok, t) = self.traced(&self.proof);
++        assert!(ok, "honest proof verifies");
++        let total = self.proof.len();
++        let segs: Vec<_> = t
++            .segs
++            .iter()
++            .map(|s| (s.label, s.level, total - s.remaining, s.len))
++            .collect();
++        // The segments tile the proof.
++        let mut at = 0;
++        for &(_, _, offset, len) in &segs {
++            assert_eq!(offset, at);
++            at += len;
++        }
++        assert_eq!(at, total);
++        segs
++    }
++
++    fn seg(&self, label: &str, level: usize) -> Option<(usize, usize)> {
++        let found: Vec<_> = self
++            .segments()
++            .into_iter()
++            .filter(|s| s.0 == label && s.1 == level)
++            .collect();
++        assert!(found.len() <= 1);
++        found.first().map(|s| (s.2, s.3))
++    }
++}
++
++fn describe(case: &Case) -> String {
++    let p = &case.policy;
++    let first = p.security(&p.initial_params(), 0);
++    let second_params = p.params(1, p.packed_log - FIRST_FOLD_LOG);
++    let second = p.security(&second_params, 1);
++    let mut by_label = std::collections::BTreeMap::new();
++    for (label, level, _, len) in case.segments() {
++        *by_label.entry((level, label)).or_insert(0usize) += len;
++    }
++    format!(
++        "{} hybrid={} frame={:02x?} N=2^{} data={} q0={} q1={} positions={}/{} lanes={}/{} proof={} segs={:?}",
++        case.name,
++        US_HYBRID,
++        p.frame(),
++        p.packed_log,
++        p.data_words,
++        first.queries,
++        second.queries,
++        first.positions,
++        second.positions,
++        p.initial_params().lanes(),
++        second_params.lanes(),
++        case.proof.len(),
++        by_label
++    )
++}
++
++fn env(name: &str, default: u64) -> u64 {
++    std::env::var(name)
++        .ok()
++        .and_then(|v| v.parse().ok())
++        .unwrap_or(default)
++}
++
++fn selected() -> Vec<(&'static str, Policy)> {
++    match std::env::var("US_GEOM") {
++        Ok(names) => names.split(',').map(geometry).collect(),
++        Err(_) => geometries(),
++    }
++}
++
++/// Run `job(worker)` on `threads` threads.
++fn parallel(threads: usize, job: impl Fn(usize) + Sync) {
++    std::thread::scope(|scope| {
++        for worker in 0..threads {
++            let job = &job;
++            scope.spawn(move || job(worker));
++        }
++    });
++}
++
++// ---------------------------------------------------------------------------
++// The geometries are the pinned ones, and the format is the expected one.
++#[test]
++fn us_geometry_and_format() {
++    for (name, policy) in geometries() {
++        let case = make(name, policy, 1);
++        eprintln!("USATT geometry {}", describe(&case));
++        let first = policy.security(&policy.initial_params(), 0);
++        let second = policy.security(&policy.params(1, policy.packed_log - FIRST_FOLD_LOG), 1);
++        match name {
++            "ks13" => assert_eq!((policy.packed_log, first.queries, second.queries), (13, 58, 33)),
++            "rec16" => assert_eq!((policy.packed_log, first.queries, second.queries), (16, 38, 28)),
++            "rec17" => assert_eq!((policy.packed_log, first.queries, second.queries), (17, 38, 28)),
++            _ => (),
++        }
++        // Salts on the wire: both levels in the stock protocol, only the
++        // second level in the hybrid.
++        assert_eq!(case.seg("salts", 0).is_some(), !US_HYBRID);
++        assert_eq!(case.seg("salts", 1).unwrap().1, 32 * second.queries);
++        if let Some((_, len)) = case.seg("salts", 0) {
++            assert_eq!(len, 32 * first.queries);
++        }
++        assert_eq!(
++            case.seg("rows", 0).unwrap().1,
++            first.queries * 16 * policy.initial_params().lanes()
++        );
++        assert!(policy.accepts_proof_len(case.proof.len()));
++        // One Merkle check per level, each over all derived positions.
++        let (ok, t) = case.traced(&case.proof);
++        assert!(ok);
++        assert_eq!(t.positions.len(), 2);
++        assert_eq!(t.positions[0].len(), first.queries);
++        assert_eq!(t.positions[1].len(), second.queries);
++        for p in &t.positions {
++            assert!(p.windows(2).all(|w| w[0] < w[1]), "sorted and distinct");
++        }
++        assert_eq!(
++            t.merkle_checks,
++            vec![(0, first.positions, true), (1, second.positions, true)]
++        );
++    }
++}
++
++// ---------------------------------------------------------------------------
++// (a) Every bit of every proof field, for the cheap geometries; one bit of
++// every byte (and every bit of rows, siblings, salts, roots, nonces) for all.
++#[test]
++fn us_bitflips() {
++    let all_bits_cap = env("US_ALLBITS_MAX_LOG", 13) as usize;
++    let threads = env("US_THREADS", 4) as usize;
++    let stride = env("US_STRIDE", 1) as usize;
++    for (name, policy) in selected() {
++        let proofs = env("US_PROOFS", 1);
++        for trial in 0..proofs {
++            let case = make(name, policy, 100 + trial);
++            let segs = case.segments();
++            let every_bit = policy.packed_log <= all_bits_cap;
++            // (byte, bit, segment index)
++            let mut jobs = Vec::new();
++            for (index, &(label, _, offset, len)) in segs.iter().enumerate() {
++                // Every bit for the cheap geometries, and always for roots
++                // and nonces. Otherwise one bit of every `stride`-th byte,
++                // the bit and the byte within the stride varying.
++                let dense = every_bit || label == "root" || label.starts_with("work");
++                for byte in offset..offset + len {
++                    if dense {
++                        for bit in 0..8 {
++                            jobs.push((byte, bit, index));
++                        }
++                    } else if (byte - offset) % stride == ((byte - offset) / stride) % stride {
++                        jobs.push((byte, (byte / stride + byte / 8) % 8, index));
++                    }
++                }
++            }
++            let accepted = AtomicU64::new(0);
++            let run = AtomicU64::new(0);
++            let merkle_reject: Vec<AtomicU64> = segs.iter().map(|_| AtomicU64::new(0)).collect();
++            let tried: Vec<AtomicU64> = segs.iter().map(|_| AtomicU64::new(0)).collect();
++            parallel(threads, |worker| {
++                for (k, &(byte, bit, index)) in jobs.iter().enumerate() {
++                    if k % threads != worker {
++                        continue;
++                    }
++                    let mut mutant = case.proof.clone();
++                    mutant[byte] ^= 1 << bit;
++                    let (ok, t) = case.traced(&mutant);
++                    run.fetch_add(1, Ordering::Relaxed);
++                    tried[index].fetch_add(1, Ordering::Relaxed);
++                    if ok {
++                        accepted.fetch_add(1, Ordering::Relaxed);
++                        eprintln!("USATT ACCEPTED bitflip {name} trial {trial} byte {byte} bit {bit}");
++                    }
++                    if t.reject == Some("merkle") {
++                        merkle_reject[index].fetch_add(1, Ordering::Relaxed);
++                    }
++                }
++            });
++            // Per label: flips tried, and how many were rejected by the Merkle check itself.
++            let mut summary = std::collections::BTreeMap::new();
++            for (index, &(label, level, _, _)) in segs.iter().enumerate() {
++                let e = summary.entry((level, label)).or_insert((0u64, 0u64));
++                e.0 += tried[index].load(Ordering::Relaxed);
++                e.1 += merkle_reject[index].load(Ordering::Relaxed);
++            }
++            eprintln!(
++                "USATT bitflips {name} hybrid={US_HYBRID} trial={trial} proof_bytes={} every_bit={every_bit} stride={stride} flips={} accepted={} (level,label)->(flips,rejected_at_merkle)={:?}",
++                case.proof.len(),
++                run.load(Ordering::Relaxed),
++                accepted.load(Ordering::Relaxed),
++                summary
++            );
++            assert_eq!(accepted.load(Ordering::Relaxed), 0);
++            // (e) Every flip in an opened row, a sibling or a salt is rejected
++            // by the Merkle check of its level (the first check after them).
++            for ((level, label), (flips, at_merkle)) in summary {
++                if matches!(label, "rows" | "siblings" | "salts") {
++                    assert_eq!(flips, at_merkle, "{name} level {level} {label}");
++                }
++            }
++        }
++    }
++}
++
++// (a) The statement: every bit of the root, mixer seed, binding values,
++// context and target, and a bit of some weights.
++#[test]
++fn us_statement_flips() {
++    for (name, policy) in selected() {
++        let case = make(name, policy, 200);
++        let mut run = 0u64;
++        let mut accepted = 0u64;
++        let mut try_case = |mutant: &Case, what: &str| {
++            run += 1;
++            if mutant.check(&case.proof) {
++                accepted += 1;
++                eprintln!("USATT ACCEPTED statement flip {name} {what}");
++            }
++        };
++        for bit in 0..256 {
++            let mut m = case.clone();
++            m.root[bit / 8] ^= 1 << (bit % 8);
++            try_case(&m, "root");
++            let mut m = case.clone();
++            m.mixer_seed[bit / 8] ^= 1 << (bit % 8);
++            try_case(&m, "mixer_seed");
++            let mut m = case.clone();
++            m.values[bit / 8] ^= 1 << (bit % 8);
++            try_case(&m, "values");
++            let mut m = case.clone();
++            m.context[bit / 8] ^= 1 << (bit % 8);
++            try_case(&m, "context");
++        }
++        for bit in 0..128 {
++            let mut m = case.clone();
++            m.target = F::from_bits(m.target.bits() ^ (1 << bit));
++            try_case(&m, "target");
++            let mut m = case.clone();
++            let i = (bit * 7919) % m.weights.len();
++            m.weights[i] = F::from_bits(m.weights[i].bits() ^ (1 << bit));
++            try_case(&m, "weight");
++        }
++        eprintln!("USATT statement {name} hybrid={US_HYBRID} flips={run} accepted={accepted}");
++        assert_eq!(accepted, 0);
++    }
++}
++
++// ---------------------------------------------------------------------------
++// (b), (c), (d): structural mutations.
++#[test]
++fn us_structural() {
++    for (name, policy) in selected() {
++        let trials = env("US_PROOFS", 2);
++        let run = std::cell::Cell::new(0u64);
++        let accepted = std::cell::Cell::new(0u64);
++        let mut paired_leaves = 0usize;
++        let mut log = Vec::new();
++        for trial in 0..trials {
++            let case = make(name, policy, 300 + trial);
++            let (_, honest) = case.traced(&case.proof);
++            let mut attempt = |mutant: Vec<u8>, what: String| {
++                if mutant == case.proof {
++                    return;
++                }
++                run.set(run.get() + 1);
++                let (ok, t) = case.traced(&mutant);
++                if ok {
++                    accepted.set(accepted.get() + 1);
++                    eprintln!("USATT ACCEPTED structural {name} trial {trial}: {what}");
++                }
++                if trial == 0 {
++                    log.push((what, t.reject, t.segs.last().map(|s| (s.label, s.level))));
++                }
++            };
++            let proof = &case.proof;
++            for level in 0..2 {
++                let params = if level == 0 {
++                    policy.initial_params()
++                } else {
++                    policy.params(1, policy.packed_log - FIRST_FOLD_LOG)
++                };
++                let queries = honest.positions[level].len();
++                paired_leaves += honest.positions[level]
++                    .windows(2)
++                    .filter(|w| w[0] & 1 == 0 && w[1] == w[0] + 1)
++                    .count();
++                let (rows_at, rows_len) = case.seg("rows", level).unwrap();
++                let row = rows_len / queries;
++                assert_eq!(row, 16 * (params.lanes() - level));
++                let salts = case.seg("salts", level);
++                let (sib_at, sib_len) = case.seg("siblings", level).unwrap();
++
++                // (c) swap two opened rows (with their salts, where there are any);
++                // copy one opened row (and salt) over another.
++                for (i, j) in [(0, 1), (0, queries - 1), (queries / 2, queries / 2 + 1)] {
++                    for with_salt in [false, true] {
++                        if with_salt && salts.is_none() {
++                            continue;
++                        }
++                        let mut m = proof.clone();
++                        let (a, b) = (rows_at + i * row, rows_at + j * row);
++                        for k in 0..row {
++                            m.swap(a + k, b + k);
++                        }
++                        if let (true, Some((at, _))) = (with_salt, salts) {
++                            for k in 0..32 {
++                                m.swap(at + 32 * i + k, at + 32 * j + k);
++                            }
++                        }
++                        attempt(m, format!("level {level} swap rows {i},{j} salts={with_salt}"));
++                        let mut m = proof.clone();
++                        m.copy_within(a..a + row, b);
++                        if let (true, Some((at, _))) = (with_salt, salts) {
++                            m.copy_within(at + 32 * i..at + 32 * i + 32, at + 32 * j);
++                        }
++                        attempt(m, format!("level {level} reuse row {i} at query {j} salts={with_salt}"));
++                    }
++                }
++                // rotate all rows by one query (every row at a neighbour's position)
++                let mut m = proof.clone();
++                m[rows_at..rows_at + rows_len].rotate_left(row);
++                if let Some((at, len)) = salts {
++                    m[at..at + len].rotate_left(32);
++                }
++                attempt(m, format!("level {level} rotate rows and salts by one query"));
++                // siblings: swap first two, rotate, reverse
++                if sib_len >= 64 {
++                    let mut m = proof.clone();
++                    for k in 0..32 {
++                        m.swap(sib_at + k, sib_at + 32 + k);
++                    }
++                    attempt(m, format!("level {level} swap first two siblings"));
++                    let mut m = proof.clone();
++                    m[sib_at..sib_at + sib_len].rotate_left(32);
++                    attempt(m, format!("level {level} rotate siblings"));
++                }
++                // drop / duplicate a sibling, drop / add a salt: lengths change
++                let mut m = proof.clone();
++                m.drain(sib_at..sib_at + 32);
++                attempt(m, format!("level {level} drop a sibling"));
++                let mut m = proof.clone();
++                let first: Vec<u8> = m[sib_at..sib_at + 32].to_vec();
++                m.splice(sib_at..sib_at, first);
++                attempt(m, format!("level {level} duplicate a sibling"));
++                if let Some((at, len)) = salts {
++                    let mut m = proof.clone();
++                    m.drain(at..at + 32);
++                    attempt(m, format!("level {level} drop a salt"));
++                    // salted-format proof to an unsalted reader: strip all salts
++                    let mut m = proof.clone();
++                    m.drain(at..at + len);
++                    attempt(m, format!("level {level} strip all salts"));
++                    let mut m = proof.clone();
++                    m[at..at + len].fill(0);
++                    attempt(m, format!("level {level} zero all salts"));
++                } else {
++                    // unsalted-format proof to a salted reader: insert salts
++                    // (zeros, and the position tags the leaves hash)
++                    let at = sib_at + sib_len;
++                    let mut m = proof.clone();
++                    m.splice(at..at, vec![0u8; 32 * queries]);
++                    attempt(m, format!("level {level} insert zero salts"));
++                    let mut tags = Vec::new();
++                    for &p in &honest.positions[level] {
++                        let mut tag = [0u8; 32];
++                        tag[..8].copy_from_slice(&(p as u64).to_le_bytes());
++                        tags.extend_from_slice(&tag);
++                    }
++                    let mut m = proof.clone();
++                    m.splice(at..at, tags);
++                    attempt(m, format!("level {level} insert position tags as salts"));
++                }
++                // a row replaced by sibling bytes (node pair / node as leaf content)
++                if sib_len >= row {
++                    let mut m = proof.clone();
++                    let node: Vec<u8> = m[sib_at..sib_at + row].to_vec();
++                    m[rows_at..rows_at + row].copy_from_slice(&node);
++                    attempt(m, format!("level {level} siblings' bytes as the first row"));
++                }
++            }
++            // (b) cross-level: the first level-1 row's bytes inside a level-0 row and back
++            let (r0, _) = case.seg("rows", 0).unwrap();
++            let (r1, l1) = case.seg("rows", 1).unwrap();
++            let row1 = l1 / honest.positions[1].len();
++            let mut m = proof.clone();
++            let bytes: Vec<u8> = m[r1..r1 + row1].to_vec();
++            m[r0..r0 + row1].copy_from_slice(&bytes);
++            attempt(m, "level-1 row bytes inside the first level-0 row".into());
++            let mut m = proof.clone();
++            let bytes: Vec<u8> = m[r0..r0 + row1].to_vec();
++            m[r1..r1 + row1].copy_from_slice(&bytes);
++            attempt(m, "level-0 row bytes as the first level-1 row".into());
++            // swap the sibling segments of the two trees (as far as they overlap)
++            let (s0, n0) = case.seg("siblings", 0).unwrap();
++            let (s1, n1) = case.seg("siblings", 1).unwrap();
++            let mut m = proof.clone();
++            for k in 0..n0.min(n1) {
++                m.swap(s0 + k, s1 + k);
++            }
++            attempt(m, "swap the sibling bytes of the two trees".into());
++            // (d) swap the two roots: second root on the wire <-> statement root
++            let (root1_at, _) = case.seg("root", 1).unwrap();
++            let mut swapped = case.clone();
++            swapped.root.copy_from_slice(&proof[root1_at..root1_at + 32]);
++            swapped.proof[root1_at..root1_at + 32].copy_from_slice(&case.root);
++            run.set(run.get() + 1);
++            if swapped.check(&swapped.proof) {
++                accepted.set(accepted.get() + 1);
++                eprintln!("USATT ACCEPTED root swap {name}");
++            }
++            // second root replaced by the first, first by the second (one at a time)
++            let mut m = proof.clone();
++            m[root1_at..root1_at + 32].copy_from_slice(&case.root);
++            attempt(m, "second root := first root".into());
++            let mut same = case.clone();
++            same.root.copy_from_slice(&proof[root1_at..root1_at + 32]);
++            run.set(run.get() + 1);
++            if same.check(proof) {
++                accepted.set(accepted.get() + 1);
++                eprintln!("USATT ACCEPTED first root := second root {name}");
++            }
++            // truncations and extensions
++            for cut in [1, 2, 7, 8, 15, 16, 31, 32, 33, 64, 160, 288] {
++                attempt(proof[..proof.len() - cut].to_vec(), format!("truncate {cut}"));
++                attempt(proof[cut..].to_vec(), format!("drop the first {cut}"));
++            }
++            for add in [1usize, 8, 16, 32, 64] {
++                for fill in [0u8, 0xff] {
++                    let mut m = proof.clone();
++                    m.extend(std::iter::repeat_n(fill, add));
++                    attempt(m, format!("append {add} bytes {fill:#x}"));
++                }
++            }
++            let mut m = proof.clone();
++            m.extend_from_slice(&proof[proof.len() - 32..]);
++            attempt(m, "append a copy of the last 32 bytes".into());
++            attempt(Vec::new(), "empty".into());
++            let mut m = proof.clone();
++            m.extend_from_slice(proof);
++            attempt(m, "proof twice".into());
++        }
++        eprintln!(
++            "USATT structural {name} hybrid={US_HYBRID} proofs={trials} mutants={} accepted={} leaf_pairs_seen={paired_leaves}",
++            run.get(),
++            accepted.get()
++        );
++        for (what, reject, last) in log {
++            eprintln!("USATT   {name}: {what}: reject={reject:?} last_segment_read={last:?}");
++        }
++        assert_eq!(accepted.get(), 0);
++    }
++}
++
++// ---------------------------------------------------------------------------
++// (g) random mutants.
++fn mutate(rng: &mut Rng, case: &Case, segs: &[(&'static str, usize, usize, usize)]) -> (Vec<u8>, usize) {
++    let mut m = case.proof.clone();
++    let n = m.len();
++    let kind = rng.below(13);
++    let pick = |rng: &mut Rng| segs[rng.below(segs.len())];
++    match kind {
++        0 => {
++            let at = rng.below(n);
++            m[at] ^= 1 << rng.below(8);
++        }
++        1 => {
++            for _ in 0..2 + rng.below(3) {
++                let at = rng.below(n);
++                m[at] ^= 1 << rng.below(8);
++            }
++        }
++        2 => {
++            let at = rng.below(n);
++            m[at] = m[at].wrapping_add(1 + rng.below(255) as u8);
++        }
++        3 => {
++            // a bit in a uniformly chosen segment, so short segments are hit
++            let (_, _, offset, len) = pick(rng);
++            if len > 0 {
++                m[offset + rng.below(len)] ^= 1 << rng.below(8);
++            }
++        }
++        4 => {
++            // swap two 16-byte fields inside one segment
++            let (_, _, offset, len) = pick(rng);
++            if len >= 32 {
++                let (a, b) = (rng.below(len / 16), rng.below(len / 16));
++                for k in 0..16 {
++                    m.swap(offset + 16 * a + k, offset + 16 * b + k);
++                }
++            }
++        }
++        5 => {
++            // swap two aligned 32-byte chunks anywhere in rows, siblings, salts
++            let wide: Vec<_> = segs
++                .iter()
++                .filter(|s| matches!(s.0, "rows" | "siblings" | "salts" | "root") && s.3 >= 32)
++                .collect();
++            let a = wide[rng.below(wide.len())];
++            let b = wide[rng.below(wide.len())];
++            let (x, y) = (a.2 + 32 * rng.below(a.3 / 32), b.2 + 32 * rng.below(b.3 / 32));
++            for k in 0..32 {
++                m.swap(x + k, y + k);
++            }
++        }
++        6 => {
++            // copy a 32-byte chunk over another
++            let wide: Vec<_> = segs
++                .iter()
++                .filter(|s| matches!(s.0, "rows" | "siblings" | "salts" | "root") && s.3 >= 32)
++                .collect();
++            let a = wide[rng.below(wide.len())];
++            let b = wide[rng.below(wide.len())];
++            let (x, y) = (a.2 + 32 * rng.below(a.3 / 32), b.2 + 32 * rng.below(b.3 / 32));
++            m.copy_within(x..x + 32, y);
++        }
++        7 => {
++            let cut = 1 + rng.below(96);
++            m.truncate(n - cut);
++        }
++        8 => {
++            for _ in 0..1 + rng.below(96) {
++                m.push(rng.next() as u8);
++            }
++        }
++        9 => {
++            // random bytes over a whole short segment or 16 bytes of a long one
++            let (_, _, offset, len) = pick(rng);
++            let span = len.min(16);
++            let at = offset + if len > span { rng.below(len - span) } else { 0 };
++            for b in &mut m[at..at + span] {
++                *b = rng.next() as u8;
++            }
++        }
++        10 => {
++            // zero a field
++            let (_, _, offset, len) = pick(rng);
++            let span = len.min(16);
++            let at = offset + if len > span { rng.below(len - span) } else { 0 };
++            m[at..at + span].fill(0);
++        }
++        11 => {
++            // insert or delete 16 or 32 bytes at a segment boundary
++            let (_, _, offset, _) = pick(rng);
++            let size = if rng.below(2) == 0 { 16 } else { 32 };
++            if rng.below(2) == 0 && offset + size <= n {
++                m.drain(offset..offset + size);
++            } else {
++                let bytes: Vec<u8> = (0..size).map(|_| rng.next() as u8).collect();
++                m.splice(offset..offset, bytes);
++            }
++        }
++        _ => {
++            // swap two whole opened rows of one level
++            let rows: Vec<_> = segs.iter().filter(|s| s.0 == "rows").collect();
++            let s = rows[rng.below(rows.len())];
++            let lanes = if s.1 == 0 { 16 } else { (1 << case.policy.levels[1].lanes_log) - 1 };
++            let row = 16 * lanes;
++            let q = s.3 / row;
++            let (a, b) = (rng.below(q), rng.below(q));
++            for k in 0..row {
++                m.swap(s.2 + a * row + k, s.2 + b * row + k);
++            }
++        }
++    }
++    (m, kind)
++}
++
++#[test]
++fn us_fuzz() {
++    let threads = env("US_THREADS", 4) as usize;
++    let total = env("US_FUZZ", 2_000);
++    let proofs = env("US_PROOFS", 2);
++    let seed = env("US_SEED", 1);
++    for (name, policy) in selected() {
++        let cases: Vec<Case> = (0..proofs).map(|t| make(name, policy, 400 + t)).collect();
++        let segs: Vec<_> = cases.iter().map(Case::segments).collect();
++        let run = AtomicU64::new(0);
++        let identical = AtomicU64::new(0);
++        let accepted = AtomicU64::new(0);
++        let kinds: Vec<AtomicU64> = (0..13).map(|_| AtomicU64::new(0)).collect();
++        let where_ = std::sync::Mutex::new(std::collections::BTreeMap::<String, u64>::new());
++        let start = std::time::Instant::now();
++        parallel(threads, |worker| {
++            let mut rng = Rng(seed.wrapping_mul(0x1234_5678_9abc_def1) ^ ((worker as u64) << 48) ^ policy.packed_log as u64);
++            let share = total / threads as u64 + u64::from((worker as u64) < total % threads as u64);
++            let mut done = 0;
++            while done < share {
++                let which = rng.below(cases.len());
++                let case = &cases[which];
++                let (mutant, kind) = mutate(&mut rng, case, &segs[which]);
++                if mutant == case.proof {
++                    identical.fetch_add(1, Ordering::Relaxed);
++                    continue;
++                }
++                done += 1;
++                run.fetch_add(1, Ordering::Relaxed);
++                kinds[kind].fetch_add(1, Ordering::Relaxed);
++                let (ok, t) = case.traced(&mutant);
++                if ok {
++                    accepted.fetch_add(1, Ordering::Relaxed);
++                    eprintln!("USATT ACCEPTED fuzz {name} kind {kind} len {}", mutant.len());
++                }
++                let key = match (t.reject, t.segs.last()) {
++                    (Some("merkle"), Some(s)) => format!("merkle{}", s.level),
++                    (_, Some(s)) => format!("{}{}", s.label, s.level),
++                    (_, None) => "before-first-read".into(),
++                };
++                *where_.lock().unwrap().entry(key).or_insert(0u64) += 1;
++            }
++        });
++        // The originals still verify after the run.
++        assert!(cases.iter().all(|c| c.check(&c.proof)));
++        eprintln!(
++            "USATT fuzz {name} hybrid={US_HYBRID} seed={seed} proofs={proofs} mutants={} accepted={} skipped_identical={} per_kind={:?} secs={:.1} rejected_after_reading(or at merkle)={:?}",
++            run.load(Ordering::Relaxed),
++            accepted.load(Ordering::Relaxed),
++            identical.load(Ordering::Relaxed),
++            kinds.iter().map(|k| k.load(Ordering::Relaxed)).collect::<Vec<_>>(),
++            start.elapsed().as_secs_f64(),
++            where_.lock().unwrap()
++        );
++        assert_eq!(accepted.load(Ordering::Relaxed), 0);
++    }
++}
++
++// ---------------------------------------------------------------------------
++// A prover that sends one wrong value and then keeps proving with its honest
++// witness: every later proof-of-work nonce is ground again, so the proof can
++// only be rejected by an algebraic or a Merkle check, not by stale work.
++fn make_tampered(name: &'static str, policy: Policy, seed: u64, tamper: trace::Tamper) -> Option<(Case, bool)> {
++    let mut rng = Rng(seed);
++    let n = policy.data_words;
++    let data: Vec<F> = (0..n).map(|_| rng.field()).collect();
++    let weights: Vec<F> = (0..n).map(|_| rng.field()).collect();
++    let (message, mixer_seed) = policy.prepare_message(&data).unwrap();
++    let oracle = us_commit0(policy.initial_params(), &message).unwrap();
++    let root = oracle.root();
++    let binding = policy.bind(root, &message, mixer_seed);
++    let target = dot(&weights, &data);
++    let context = [seed as u8; 32];
++    let claim = PackedClaim {
++        root,
++        binding: &binding,
++        context,
++        weights: weights.clone(),
++        target,
++    };
++    trace::set_tamper(Some(tamper));
++    let proof = prove(&policy, claim, &message, &oracle);
++    let hit = trace::tamper_hit();
++    trace::set_tamper(None);
++    Some((
++        Case {
++            name,
++            policy,
++            root,
++            mixer_seed,
++            values: binding.values,
++            context,
++            weights,
++            target,
++            proof: proof?,
++        },
++        hit,
++    ))
++}
++
++#[test]
++fn us_regrinding_prover() {
++    let per_label = env("US_REGRIND", 3) as usize;
++    for (name, policy) in selected() {
++        let honest = make(name, policy, 600);
++        // (label, level, number of segments with that label)
++        let mut labels = std::collections::BTreeMap::new();
++        for (label, level, _, len) in honest.segments() {
++            if !label.starts_with("work") && !(label == "rows" && level == 1) {
++                let e = labels.entry((level, label)).or_insert((0usize, 0usize));
++                e.0 += 1;
++                e.1 = len;
++            }
++        }
++        let mut rng = Rng(name.len() as u64 * 7717);
++        let (mut made, mut accepted, mut no_proof, mut not_hit) = (0u64, 0u64, 0u64, 0u64);
++        let mut outcomes = std::collections::BTreeMap::<String, u64>::new();
++        for (&(level, label), &(count, len)) in &labels {
++            for _ in 0..per_label {
++                let tamper = trace::Tamper {
++                    label,
++                    level,
++                    occurrence: rng.below(count),
++                    byte: rng.below(len.max(1)),
++                    xor: 1 << rng.below(8),
++                };
++                let Some((case, hit)) = make_tampered(name, policy, 700 + rng.next() % 1000, tamper) else {
++                    no_proof += 1;
++                    continue;
++                };
++                if !hit {
++                    not_hit += 1;
++                    continue;
++                }
++                made += 1;
++                let (ok, t) = case.traced(&case.proof);
++                if ok {
++                    accepted += 1;
++                    eprintln!("USATT ACCEPTED regrinding prover {name} {tamper:?}");
++                }
++                let last = t.segs.last().map(|s| format!("{}{}", s.label, s.level)).unwrap_or_default();
++                let consumed = t.segs.last().map(|s| s.remaining - s.len.min(s.remaining)).unwrap_or(1) == 0;
++                let key = format!(
++                    "{label}{level} -> {}",
++                    match t.reject {
++                        Some("merkle") => format!("merkle check after {last}"),
++                        _ if ok => "ACCEPTED".into(),
++                        _ if consumed => format!("final check (whole proof read, last {last})"),
++                        _ => format!("check after {last}"),
++                    }
++                );
++                *outcomes.entry(key).or_insert(0) += 1;
++            }
++        }
++        eprintln!(
++            "USATT regrind {name} hybrid={US_HYBRID} tampered_proofs={made} accepted={accepted} prover_gave_no_proof={no_proof} tamper_not_applied={not_hit} outcomes={outcomes:?}"
++        );
++        assert_eq!(accepted, 0);
++    }
++}
++
++// Write honest proofs and their statements for the other build to read.
++fn exchange_dir() -> Option<std::path::PathBuf> {
++    std::env::var_os("US_EXCHANGE").map(std::path::PathBuf::from)
++}
++
++fn statement_bytes(case: &Case) -> Vec<u8> {
++    let mut out = Vec::new();
++    out.extend_from_slice(&case.root);
++    out.extend_from_slice(&case.mixer_seed);
++    out.extend_from_slice(&case.values);
++    out.extend_from_slice(&case.context);
++    out.extend_from_slice(&case.target.to_bytes());
++    for w in &case.weights {
++        out.extend_from_slice(&w.to_bytes());
++    }
++    out
++}
++
++fn read_statement(name: &'static str, policy: Policy, bytes: &[u8], proof: Vec<u8>) -> Case {
++    let take = |at: usize| -> [u8; 32] { bytes[at..at + 32].try_into().unwrap() };
++    let weights = bytes[144..]
++        .as_chunks::<16>()
++        .0
++        .iter()
++        .map(|b| F::from_bytes(*b))
++        .collect();
++    Case {
++        name,
++        policy,
++        root: take(0),
++        mixer_seed: take(32),
++        values: take(64),
++        context: take(96),
++        weights,
++        target: F::from_bytes(bytes[128..144].try_into().unwrap()),
++        proof,
++    }
++}
++
++/// (f) With `US_EXCHANGE=dir US_WRITE=1` write this build's proofs; without
++/// `US_WRITE` read the other build's proofs from `dir` and check that this
++/// build's verifier rejects them as they are and after reformatting.
++#[test]
++fn us_cross_protocol() {
++    let Some(dir) = exchange_dir() else {
++        eprintln!("USATT cross: US_EXCHANGE not set, skipped");
++        return;
++    };
++    let mine = if US_HYBRID { "hybrid" } else { "stock" };
++    let other = if US_HYBRID { "stock" } else { "hybrid" };
++    if std::env::var_os("US_WRITE").is_some() {
++        for (name, policy) in geometries() {
++            for trial in 0..2u64 {
++                let case = make(name, policy, 500 + trial);
++                assert!(case.check(&case.proof));
++                std::fs::write(dir.join(format!("{mine}-{name}-{trial}.stmt")), statement_bytes(&case)).unwrap();
++                std::fs::write(dir.join(format!("{mine}-{name}-{trial}.proof")), &case.proof).unwrap();
++                let segs: String = case
++                    .segments()
++                    .iter()
++                    .map(|(label, level, at, len)| format!("{label} {level} {at} {len}\n"))
++                    .collect();
++                std::fs::write(dir.join(format!("{mine}-{name}-{trial}.segs")), segs).unwrap();
++                let (_, t) = case.traced(&case.proof);
++                let pos: Vec<String> = t.positions[0].iter().map(|p| p.to_string()).collect();
++                std::fs::write(dir.join(format!("{mine}-{name}-{trial}.pos")), pos.join(" ")).unwrap();
++            }
++        }
++        eprintln!("USATT cross: wrote {mine} proofs");
++        return;
++    }
++    for (name, policy) in geometries() {
++        for trial in 0..2u64 {
++            let stmt = std::fs::read(dir.join(format!("{other}-{name}-{trial}.stmt"))).unwrap();
++            let proof = std::fs::read(dir.join(format!("{other}-{name}-{trial}.proof"))).unwrap();
++            let case = read_statement(name, policy, &stmt, proof.clone());
++            let len_ok = policy.accepts_proof_len(proof.len());
++            let (as_is, t) = case.traced(&proof);
++            // Reformat to this build's layout, using the segment offsets the
++            // other build recorded for its own proof.
++            let segs = std::fs::read_to_string(dir.join(format!("{other}-{name}-{trial}.segs"))).unwrap();
++            let find = |label: &str, level: usize| {
++                segs.lines().find_map(|line| {
++                    let mut p = line.split(' ');
++                    let (l, lv, at, len) = (p.next()?, p.next()?, p.next()?, p.next()?);
++                    (l == label && lv.parse::<usize>().ok()? == level)
++                        .then(|| (at.parse::<usize>().unwrap(), len.parse::<usize>().unwrap()))
++                })
++            };
++            let first = policy.security(&policy.initial_params(), 0);
++            let salts = 32 * first.queries;
++            let mut reformatted = 0u64;
++            let mut accepted = 0u64;
++            let mut exact = (false, None, None);
++            if US_HYBRID {
++                // strip the level-0 salts exactly, and at nearby offsets
++                let (at, len) = find("salts", 0).unwrap();
++                assert_eq!(len, salts);
++                for shift in [0isize, -32, 32, -16, 16, -(len as isize), len as isize] {
++                    let at = (at as isize + shift) as usize;
++                    let mut m = proof.clone();
++                    m.drain(at..at + salts);
++                    reformatted += 1;
++                    let (ok, t) = case.traced(&m);
++                    accepted += u64::from(ok);
++                    if shift == 0 {
++                        exact = (ok, t.reject, t.segs.last().map(|s| (s.label, s.level)));
++                    }
++                }
++            } else {
++                // insert salts right after the level-0 siblings: zeros, ones,
++                // and the position tags of the hybrid leaves
++                assert!(find("salts", 0).is_none());
++                let (sib, len) = find("siblings", 0).unwrap();
++                let at = sib + len;
++                let positions = std::fs::read_to_string(dir.join(format!("{other}-{name}-{trial}.pos"))).unwrap();
++                let mut tags = Vec::new();
++                for p in positions.split_whitespace() {
++                    let mut tag = [0u8; 32];
++                    tag[..8].copy_from_slice(&p.parse::<u64>().unwrap().to_le_bytes());
++                    tags.extend_from_slice(&tag);
++                }
++                assert_eq!(tags.len(), salts);
++                for (k, fill) in [tags, vec![0u8; salts], vec![0xffu8; salts]].into_iter().enumerate() {
++                    let mut m = proof.clone();
++                    m.splice(at..at, fill);
++                    reformatted += 1;
++                    let (ok, t) = case.traced(&m);
++                    accepted += u64::from(ok);
++                    if k == 0 {
++                        exact = (ok, t.reject, t.segs.last().map(|s| (s.label, s.level)));
++                    }
++                }
++            }
++            eprintln!(
++                "USATT cross {name} trial {trial}: {other} proof ({} bytes) under the {mine} verifier: length_accepted_by_decoder={len_ok} accepted={as_is} reject={:?} last_segment={:?}; reformatted variants={reformatted} accepted={accepted}; exact reformat (accepted, reject, last_segment)={exact:?}",
++                proof.len(),
++                t.reject,
++                t.segs.last().map(|s| (s.label, s.level)),
++            );
++            assert!(!as_is);
++            assert_eq!(accepted, 0);
++        }
++    }
++}
++
++/// Proof size: BEEP opening bytes over several honest proofs per geometry.
++#[test]
++fn us_sizes() {
++    let proofs = env("US_PROOFS", 16);
++    for (name, policy) in selected() {
++        let mut lens = Vec::new();
++        let mut siblings = Vec::new();
++        let mut salts = (0, 0);
++        for t in 0..proofs {
++            let case = make(name, policy, 900 + t);
++            lens.push(case.proof.len());
++            let s0 = case.seg("siblings", 0).unwrap().1;
++            let s1 = case.seg("siblings", 1).unwrap().1;
++            siblings.push(s0 + s1);
++            salts = (case.seg("salts", 0).map_or(0, |s| s.1), case.seg("salts", 1).unwrap().1);
++        }
++        let mean = |v: &[usize]| v.iter().sum::<usize>() as f64 / v.len() as f64;
++        eprintln!(
++            "USATT sizes {name} hybrid={US_HYBRID} proofs={proofs} beep_bytes min={} mean={:.1} max={} fixed_part={} salts_bytes(level0,level1)={salts:?} sibling_bytes mean={:.1}",
++            lens.iter().min().unwrap(),
++            mean(&lens),
++            lens.iter().max().unwrap(),
++            lens[0] - siblings[0],
++            mean(&siblings)
++        );
++    }
++}
+diff -ruN '--exclude=*.proof' '--exclude=*.bin' a/src/pcs/commitment.rs b/src/pcs/commitment.rs
+--- a/src/pcs/commitment.rs	2026-12-28 06:24:35.929431224 +0000
++++ b/src/pcs/commitment.rs	2026-12-28 06:24:35.932104651 +0000
+@@ -928,6 +928,10 @@
+ }
+ 
+ #[cfg(test)]
++#[path = "us_commit_attack.rs"]
++mod us_attack;
++
++#[cfg(test)]
+ mod tests {
+     use super::*;
+     use crate::binary_field::dot;
+diff -ruN '--exclude=*.proof' '--exclude=*.bin' a/src/pcs/us_commit_attack.rs b/src/pcs/us_commit_attack.rs
+--- a/src/pcs/us_commit_attack.rs	1970-01-01 00:00:00.000000000 +0000
++++ b/src/pcs/us_commit_attack.rs	2026-12-28 06:24:35.932223152 +0000
+@@ -0,0 +1,278 @@
++//! US-IMPL: the Merkle multiproof verifier and the hash domains, on their own.
++use super::*;
++
++fn rnd(state: &mut u64) -> u64 {
++    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
++    let mut z = *state;
++    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
++    z ^ (z >> 31)
++}
++
++fn tree(leaves: &[Hash]) -> Vec<Vec<Hash>> {
++    let mut levels = vec![leaves.to_vec()];
++    while levels.last().unwrap().len() > 1 {
++        levels.push(hash_parents(levels.last().unwrap()));
++    }
++    levels
++}
++
++fn open(levels: &[Vec<Hash>], positions: &[usize]) -> Vec<Hash> {
++    let mut siblings = Vec::new();
++    walk(positions, levels.len() - 1, |level, position, paired| {
++        if !paired {
++            siblings.push(levels[level][position ^ 1]);
++        }
++    });
++    siblings
++}
++
++/// Every nonempty set of positions of every tree with 2, 4, 8 and 16 leaves:
++/// the honest multiproof verifies; changing any one opened leaf, any one
++/// sibling, the sibling count, or the claimed position set is rejected. So no
++/// queried position is skipped, whichever positions coincide in a subtree.
++#[test]
++fn us_multiproof_exhaustive() {
++    let mut state = 7u64;
++    let (mut sets, mut accepted_bad, mut bad) = (0u64, 0u64, 0u64);
++    for height in 1..=4usize {
++        let n = 1usize << height;
++        let leaves: Vec<Hash> = (0..n)
++            .map(|_| {
++                let mut h = [0u8; 32];
++                for c in h.chunks_mut(8) {
++                    c.copy_from_slice(&rnd(&mut state).to_le_bytes());
++                }
++                h
++            })
++            .collect();
++        let levels = tree(&leaves);
++        let root = levels.last().unwrap()[0];
++        for mask in 1u32..(1 << n) {
++            let positions: Vec<usize> = (0..n).filter(|i| mask >> i & 1 == 1).collect();
++            let hashes: Vec<Hash> = positions.iter().map(|&p| leaves[p]).collect();
++            let siblings = open(&levels, &positions);
++            assert_eq!(siblings.len(), sibling_count(&positions, n));
++            let (lo, hi) = sibling_bounds(positions.len(), n);
++            assert!((lo..=hi).contains(&siblings.len()) || n == 2);
++            assert!(verify(root, n, &positions, &hashes, &siblings));
++            sets += 1;
++            let mut reject = |ok: bool| {
++                bad += 1;
++                accepted_bad += u64::from(ok);
++            };
++            for j in 0..hashes.len() {
++                let mut h = hashes.clone();
++                h[j][(j * 5) % 32] ^= 1 << (j % 8);
++                reject(verify(root, n, &positions, &h, &siblings));
++                // another leaf of the tree presented at this position
++                let other = leaves[(positions[j] + 1) % n];
++                let mut h = hashes.clone();
++                h[j] = other;
++                reject(verify(root, n, &positions, &h, &siblings));
++            }
++            for j in 0..siblings.len() {
++                let mut s = siblings.clone();
++                s[j][(j * 3) % 32] ^= 0x80 >> (j % 8);
++                reject(verify(root, n, &positions, &hashes, &s));
++            }
++            if !siblings.is_empty() {
++                reject(verify(root, n, &positions, &hashes, &siblings[1..]));
++                reject(verify(root, n, &positions, &hashes, &siblings[..siblings.len() - 1]));
++            }
++            let mut s = siblings.clone();
++            s.push(root);
++            reject(verify(root, n, &positions, &hashes, &s));
++            // the same hashes claimed at another position set of the same size
++            let shifted: Vec<usize> = positions.iter().map(|&p| (p + 1) % n).collect();
++            let mut sorted = shifted.clone();
++            sorted.sort_unstable();
++            if sorted != positions {
++                reject(verify(root, n, &sorted, &hashes, &open(&levels, &sorted)));
++                reject(verify(root, n, &sorted, &hashes, &siblings));
++            }
++            // duplicate, unsorted and out-of-range positions
++            if positions.len() >= 2 {
++                let mut p = positions.clone();
++                p[1] = p[0];
++                reject(verify(root, n, &p, &hashes, &siblings));
++                let mut p = positions.clone();
++                p.swap(0, 1);
++                let mut h = hashes.clone();
++                h.swap(0, 1);
++                reject(verify(root, n, &p, &h, &siblings));
++            }
++            let mut p = positions.clone();
++            *p.last_mut().unwrap() += n;
++            reject(verify(root, n, &p, &hashes, &siblings));
++            // a tree of another height
++            reject(verify(root, 2 * n, &positions, &hashes, &siblings));
++            if n > 2 && *positions.last().unwrap() < n / 2 {
++                reject(verify(root, n / 2, &positions, &hashes, &siblings));
++            }
++        }
++        // An internal node presented as a leaf one level up: a proof for the
++        // tree of half the height against the same root.
++        if height >= 2 {
++            for p in 0..n / 2 {
++                let positions = [p];
++                let hashes = [levels[1][p]];
++                let siblings = open(&levels[1..], &positions);
++                // It verifies against a tree declared to have n/2 leaves ...
++                assert!(verify(root, n / 2, &positions, &hashes, &siblings));
++                // ... and never against the n leaves the verifier's parameters fix.
++                bad += 1;
++                accepted_bad += u64::from(verify(root, n, &positions, &hashes, &siblings));
++            }
++        }
++    }
++    eprintln!("USATT multiproof exhaustive: position sets={sets} bad inputs={bad} accepted bad={accepted_bad}");
++    assert_eq!(accepted_bad, 0);
++}
++
++/// Random larger trees with dense position sets (many paired leaves).
++#[test]
++fn us_multiproof_random() {
++    let mut state = 99u64;
++    let (mut bad, mut accepted_bad, mut pairs) = (0u64, 0u64, 0u64);
++    for round in 0..400 {
++        let height = 5 + round % 8;
++        let n = 1usize << height;
++        let leaves: Vec<Hash> = (0..n)
++            .map(|_| {
++                let mut h = [0u8; 32];
++                h[..8].copy_from_slice(&rnd(&mut state).to_le_bytes());
++                h
++            })
++            .collect();
++        let levels = tree(&leaves);
++        let root = levels.last().unwrap()[0];
++        let count = 1 + rnd(&mut state) as usize % (n / 2);
++        let mut set = alloc::collections::BTreeSet::new();
++        while set.len() < count {
++            let p = rnd(&mut state) as usize % n;
++            set.insert(p);
++            if rnd(&mut state) % 3 == 0 {
++                set.insert(p ^ 1);
++            }
++        }
++        let positions: Vec<usize> = set.into_iter().collect();
++        pairs += positions.windows(2).filter(|w| w[0] ^ 1 == w[1] && w[0] & 1 == 0).count() as u64;
++        let hashes: Vec<Hash> = positions.iter().map(|&p| leaves[p]).collect();
++        let siblings = open(&levels, &positions);
++        assert!(verify(root, n, &positions, &hashes, &siblings));
++        for j in 0..hashes.len() {
++            let mut h = hashes.clone();
++            h[j][31] ^= 1;
++            bad += 1;
++            accepted_bad += u64::from(verify(root, n, &positions, &h, &siblings));
++        }
++        for j in 0..siblings.len() {
++            let mut s = siblings.clone();
++            s[j][0] ^= 1;
++            bad += 1;
++            accepted_bad += u64::from(verify(root, n, &positions, &hashes, &s));
++        }
++    }
++    eprintln!("USATT multiproof random: bad inputs={bad} accepted bad={accepted_bad} leaf pairs={pairs}");
++    assert_eq!(accepted_bad, 0);
++}
++
++fn digest(personal: &[u8; 8], input: &[u8]) -> Hash {
++    *blake2s_simd::Params::new().personal(personal).hash(input).as_array()
++}
++
++/// What each tree hash is, as bytes: checked against plain BLAKE2s-256 with
++/// the personalisation and the input written out here.
++#[test]
++fn us_hash_inputs_and_domains() {
++    let mut state = 5u64;
++    for lanes in [8usize, 16] {
++        let row: Vec<F> = (0..lanes)
++            .map(|_| F::from_bits(u128::from(rnd(&mut state)) | (u128::from(rnd(&mut state)) << 64)))
++            .collect();
++        let mut salt = [0u8; 32];
++        for c in salt.chunks_mut(8) {
++            c.copy_from_slice(&rnd(&mut state).to_le_bytes());
++        }
++        let mut input = salt.to_vec();
++        for f in &row {
++            input.extend_from_slice(&f.to_bytes());
++        }
++        assert_eq!(input.len(), 32 + 16 * lanes);
++        // salted leaf = BLAKE2s-256[HinokiA1](salt || row), no length prefix, no position
++        assert_eq!(hash_salted_leaf(&row, &salt), digest(b"HinokiA1", &input));
++        // node = BLAKE2s-256[HinokiN1](left || right)
++        let left = digest(b"x.......", b"l");
++        let right = digest(b"x.......", b"r");
++        let mut pair = left.to_vec();
++        pair.extend_from_slice(&right);
++        assert_eq!(hash_node(&left, &right), digest(b"HinokiN1", &pair));
++        // The three personalisations and the transcript's give four distinct
++        // digests of the same bytes, for a 64-byte and a leaf-sized input.
++        for bytes in [&pair[..], &input[..]] {
++            let all = [
++                digest(b"HinokiN1", bytes),
++                digest(b"HinokiA1", bytes),
++                digest(b"HinokiB1", bytes),
++                digest(b"HinokiS1", bytes),
++                digest(b"HinokiL1", bytes),
++                *blake2s_simd::blake2s(bytes).as_array(),
++            ];
++            for i in 0..all.len() {
++                for j in 0..i {
++                    assert_ne!(all[i], all[j]);
++                }
++            }
++        }
++        us_variant_checks(&row, &salt, &input);
++    }
++    eprintln!("USATT hash inputs: salted leaf, node and domain checks passed (lanes 8 and 16)");
++}
++
++/// Hybrid build: the unsalted leaf is BLAKE2s-256[HinokiB1](u64_le(position)
++/// || 24 zero bytes || row), and differs from the salted leaf of the same
++/// bytes and from the leaf of the same row at any other position tried.
++fn us_variant_checks(row: &[F], _salt: &Seed, input: &[u8]) {
++    for position in [0usize, 1, 2, 255, 256, 65_535, 65_536, (1 << 18) - 1, 1 << 18, usize::MAX >> 1] {
++        let mut bytes = (position as u64).to_le_bytes().to_vec();
++        bytes.extend_from_slice(&[0u8; 24]);
++        bytes.extend_from_slice(&input[32..]);
++        assert_eq!(bytes.len(), 32 + 16 * row.len());
++        let leaf = hash_bound_leaf(row, position);
++        assert_eq!(leaf, digest(b"HinokiB1", &bytes));
++        assert_eq!(position_tag(position)[..], bytes[..32]);
++        assert_ne!(leaf, hash_salted_leaf(row, &position_tag(position)));
++        assert_ne!(leaf, hash_bound_leaf(row, position ^ 1));
++        assert_ne!(leaf, hash_bound_leaf(row, position ^ (1 << 17)));
++    }
++}
++
++/// (c) A committer that hashes each row with the tag of ANOTHER position:
++/// the verifier recomputes the leaf with the queried position, so no opened
++/// row is accepted at a position other than the one hashed with it.
++#[test]
++fn us_bound_leaf_rejects_a_row_at_another_position() {
++    let mut state = 11u64;
++    let n = 64usize;
++    let lanes = 16usize;
++    let rows: Vec<Vec<F>> = (0..n)
++        .map(|_| (0..lanes).map(|_| F::from_bits(u128::from(rnd(&mut state)))).collect())
++        .collect();
++    // cheating tree: the leaf at position p commits to rows[p] tagged p ^ 1
++    let leaves: Vec<Hash> = (0..n).map(|p| hash_bound_leaf(&rows[p], p ^ 1)).collect();
++    let levels = tree(&leaves);
++    let root = levels.last().unwrap()[0];
++    let mut accepted = 0;
++    for p in 0..n {
++        let siblings = open(&levels, &[p]);
++        // the verifier's leaf for the opened row rows[p] at queried position p
++        accepted += usize::from(verify(root, n, &[p], &[hash_bound_leaf(&rows[p], p)], &siblings));
++        // ... and for the row the neighbour's tag belongs to
++        accepted += usize::from(verify(root, n, &[p], &[hash_bound_leaf(&rows[p ^ 1], p)], &siblings));
++        // control: the committed leaf itself does verify
++        assert!(verify(root, n, &[p], &[leaves[p]], &siblings));
++    }
++    eprintln!("USATT bound leaf at another position: accepted={accepted} of {}", 2 * n);
++    assert_eq!(accepted, 0);
++}
+diff -ruN '--exclude=*.proof' '--exclude=*.bin' a/src/proof/tests/aligned.rs b/src/proof/tests/aligned.rs
+--- a/src/proof/tests/aligned.rs	2026-12-28 06:24:35.930251867 +0000
++++ b/src/proof/tests/aligned.rs	2026-12-28 06:24:35.932867820 +0000
+@@ -429,3 +429,21 @@
+ fn aligned_keys_have_no_device_form() {
+     separated_key(aligned(true).circuit).into_device();
+ }
++
++#[test]
++fn us_regenerate_aligned_proof() {
++    if std::env::var_os("US_REGEN").is_none() {
++        return;
++    }
++    let key = separated_key(aligned(true).circuit);
++    let (bytes, public) = prove(&key, &aligned(true), &inputs(0x89ab_cdef, 0x7654_3211, 1));
++    assert_eq!(public, Fp::from(0xc6));
++    let path = format!("{}/src/proof/tests/aligned.proof", env!("CARGO_MANIFEST_DIR"));
++    std::fs::write(path, bytes).unwrap();
++}
++
++#[test]
++fn us_attack_full_aligned() {
++    let key = separated_key(aligned(true).circuit);
++    super::us_full_attack("aligned", "aligned.proof", &key, &[&[Fp::from(0xc6)]]);
++}
+diff -ruN '--exclude=*.proof' '--exclude=*.bin' a/src/proof/tests/binary_circuit.rs b/src/proof/tests/binary_circuit.rs
+--- a/src/proof/tests/binary_circuit.rs	2026-12-28 06:24:35.930217343 +0000
++++ b/src/proof/tests/binary_circuit.rs	2026-12-28 06:24:35.932843814 +0000
+@@ -1566,3 +1566,29 @@
+     assert!(verifier.verify(&[&[Fp::ZERO]], &decoded));
+     assert!(!verifier.verify(&[&[Fp::ONE]], &decoded));
+ }
++
++#[test]
++fn us_regenerate_words_proof() {
++    if std::env::var_os("US_REGEN").is_none() {
++        return;
++    }
++    let key = separated_word_key();
++    let (cells, public, inputs) = valid_words();
++    assert_eq!(public[0], Fp::from(77));
++    let proof = key.prove_circuit_with_binary(&cells, &[&public], &inputs).unwrap();
++    let path = format!("{}/src/proof/tests/words.proof", env!("CARGO_MANIFEST_DIR"));
++    std::fs::write(path, proof.to_bytes()).unwrap();
++}
++
++#[test]
++fn us_attack_full_words() {
++    let key = separated_word_key();
++    super::us_full_attack("words(6-8)", "words.proof", &key, &[&[Fp::from(77)]]);
++}
++
++#[test]
++fn us_attack_full_layered() {
++    let circuit = layered_circuit(BinaryCircuitBuilder::new().require_aligned_projection(), 1);
++    let key = layered_key(circuit, true);
++    super::us_full_attack("layered", "layered.proof", &key, &[&[Fp::ZERO]]);
++}
+diff -ruN '--exclude=*.proof' '--exclude=*.bin' a/src/proof/tests/known_answers.rs b/src/proof/tests/known_answers.rs
+--- a/src/proof/tests/known_answers.rs	2026-12-28 06:24:35.930387023 +0000
++++ b/src/proof/tests/known_answers.rs	2026-12-28 06:24:35.933017332 +0000
+@@ -105,3 +105,14 @@
+         key.prove_circuit_with_binary(&cells, &[&public], &inputs)
+     });
+ }
++
++#[test]
++fn us_attack_full_known_answers() {
++    let circuit = MixedLookups::valid();
++    let k = key(11, &circuit, InstanceShape::unbounded([]), BinaryCircuit::default());
++    super::us_full_attack("indexed_lookup(6-8~14-10,18)", "indexed_lookup_proof.bin", &k, &[]);
++    let (cells, public, _) = valid_words();
++    let shape = InstanceShape::new([[InstanceValue::Unsigned(8)]]);
++    let k = key(4, &cells, shape, word_circuit());
++    super::us_full_attack("binary_circuit(6-8~14-10,18)", "binary_circuit_proof.bin", &k, &[&public]);
++}
+diff -ruN '--exclude=*.proof' '--exclude=*.bin' a/src/proof/tests/mod.rs b/src/proof/tests/mod.rs
+--- a/src/proof/tests/mod.rs	2026-12-28 06:24:35.930312057 +0000
++++ b/src/proof/tests/mod.rs	2026-12-28 06:24:35.932921561 +0000
+@@ -967,3 +967,239 @@
+     assert_eq!(key.relation.bits, original.relation.bits);
+     assert_eq!(key.key_digest(), original.key_digest());
+ }
++
++// ---------------------------------------------------------------------------
++// US-IMPL: negative tests on complete encoded proofs (decoder + verifier).
++// Appended to proof/tests/mod.rs of both scratch copies.
++pub(super) fn us_full_attack(name: &str, file: &str, key: &HinokiKey, instance: &[&[Fp]]) {
++    use std::sync::atomic::{AtomicU64, Ordering};
++    let env = |n: &str, d: u64| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
++    let path = format!("{}/src/proof/tests/{file}", env!("CARGO_MANIFEST_DIR"));
++    let bytes = std::fs::read(&path).unwrap();
++    // (decoded, verified)
++    let check = |b: &[u8]| match HinokiProof::from_bytes(key, b) {
++        None => (false, false),
++        Some(proof) => (true, key.verify(instance, &proof)),
++    };
++    assert_eq!(check(&bytes), (true, true), "{name}: stored proof verifies");
++
++    // Layout of the encoding.
++    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
++    let header = 32 + 32 + 32 + 8;
++    let pallas_len = word(header);
++    let bits_at = header + 4 + pallas_len;
++    let bits_len = fp64_bit_sumcheck::Proof::encoded_len(key.shape.log_bits());
++    let reduction_at = bits_at + bits_len;
++    let reduction_len = word(reduction_at);
++    let opening_at = reduction_at + 4 + reduction_len;
++    let opening_len = word(opening_at);
++    assert_eq!(opening_at + 4 + opening_len, bytes.len());
++    let (_, prefix_len) = key.binary_masks.proof_lengths(
++        key.opening,
++        key.relation.binary.gate_count(),
++        key.relation.compact_opening_work(),
++    );
++    let beep_len = opening_len - prefix_len;
++    let hex = |d: [u8; 32]| blake2s_simd::Hash::from(d).to_hex().to_string();
++    eprintln!(
++        "USFULL {name}: file={file} total={} header={header} pallas={pallas_len} bits={bits_len} reduction={reduction_len} opening={opening_len} (ring switch prefix {prefix_len} + BEEP {beep_len}) packed_words={} frame={:02x?} key_digest={} circuit_digest={}",
++        bytes.len(),
++        key.packed_words(),
++        key.beep.frame(),
++        hex(key.key_digest()),
++        hex(key.circuit_digest()),
++    );
++
++    let threads = 4usize;
++    let counts = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
++    let tally = |mutant: &[u8], what: &dyn Fn() -> String| {
++        if mutant == bytes.as_slice() {
++            return;
++        }
++        let (decoded, verified) = check(mutant);
++        counts[if verified { 2 } else { usize::from(decoded) }].fetch_add(1, Ordering::Relaxed);
++        if verified {
++            eprintln!("USFULL ACCEPTED {name}: {}", what());
++        }
++    };
++    let report = |stage: &str| {
++        let c: Vec<u64> = counts.iter().map(|c| c.swap(0, Ordering::Relaxed)).collect();
++        eprintln!(
++            "USFULL {name}: {stage}: mutants={} rejected_by_decoder={} decoded_then_rejected_by_verifier={} accepted={}",
++            c[0] + c[1] + c[2],
++            c[0],
++            c[1],
++            c[2]
++        );
++        assert_eq!(c[2], 0, "{name}: {stage}");
++    };
++
++    // (a) one bit of every byte of the proof
++    let stride = env("US_FULL_STRIDE", 1) as usize;
++    std::thread::scope(|scope| {
++        for worker in 0..threads {
++            let (bytes, tally) = (&bytes, &tally);
++            scope.spawn(move || {
++                for at in (0..bytes.len()).step_by(stride).filter(|at| (at / stride) % threads == worker) {
++                    let mut m = bytes.clone();
++                    let bit = (at + at / 8) % 8;
++                    m[at] ^= 1 << bit;
++                    tally(&m, &|| format!("flip byte {at} bit {bit}"));
++                }
++            });
++        }
++    });
++    report("one bit of every byte");
++
++    // (a) every bit of the header and of the three length prefixes
++    for at in (0..header).chain(header..header + 4).chain(reduction_at..reduction_at + 4).chain(opening_at..opening_at + 4) {
++        for bit in 0..8 {
++            let mut m = bytes.clone();
++            m[at] ^= 1 << bit;
++            tally(&m, &|| format!("flip byte {at} bit {bit}"));
++        }
++    }
++    report("every bit of root, mixer seed, binding values, nonce and the length prefixes");
++
++    // (b) truncated, extended, trailing bytes
++    for cut in 1..=96usize {
++        tally(&bytes[..bytes.len() - cut], &|| format!("truncate {cut}"));
++    }
++    for add in 1..=96usize {
++        for fill in [0u8, 0xff] {
++            let mut m = bytes.clone();
++            m.extend(std::iter::repeat_n(fill, add));
++            tally(&m, &|| format!("append {add} x {fill:#x}"));
++        }
++    }
++    tally(&[], &|| "empty".into());
++    report("truncations, appended bytes");
++
++    // (b) the opening stream made longer or shorter with a consistent length prefix
++    let set_len = |m: &mut Vec<u8>, len: usize| {
++        m[opening_at..opening_at + 4].copy_from_slice(&(len as u32).to_le_bytes());
++    };
++    for delta in [1usize, 8, 16, 31, 32, 33, 64, 96, 32 * 37, 32 * 38, 32 * 58, 32 * 65, 32 * 66] {
++        for fill in [0u8, 0xa5] {
++            let mut m = bytes.clone();
++            m.extend(std::iter::repeat_n(fill, delta));
++            set_len(&mut m, opening_len + delta);
++            tally(&m, &|| format!("opening + {delta} bytes {fill:#x}, prefix adjusted"));
++        }
++        if delta < beep_len {
++            let mut m = bytes[..bytes.len() - delta].to_vec();
++            set_len(&mut m, opening_len - delta);
++            tally(&m, &|| format!("opening - {delta} bytes, prefix adjusted"));
++        }
++        // bytes inserted at the start of the BEEP part, and after the ring switch prefix
++        let at = opening_at + 4 + prefix_len;
++        let mut m = bytes.clone();
++        m.splice(at..at, vec![0u8; delta]);
++        set_len(&mut m, opening_len + delta);
++        tally(&m, &|| format!("{delta} zero bytes inserted before the BEEP part"));
++    }
++    // a copy of the last 32-byte item appended (one more sibling or salt)
++    let mut m = bytes.clone();
++    m.extend_from_slice(&bytes[bytes.len() - 32..]);
++    set_len(&mut m, opening_len + 32);
++    tally(&m, &|| "last 32 bytes repeated".into());
++    // the first root repeated as a sibling (the repository's own test)
++    let mut m = bytes.clone();
++    m.extend_from_slice(&bytes[..32]);
++    set_len(&mut m, opening_len + 32);
++    tally(&m, &|| "root appended as a sibling".into());
++    report("opening stream resized with a consistent prefix");
++
++    // (g) random mutants of the whole encoding
++    let total = env("US_FULL_FUZZ", 4_000);
++    std::thread::scope(|scope| {
++        for worker in 0..threads {
++            let (bytes, tally) = (&bytes, &tally);
++            scope.spawn(move || {
++                let mut state = 0x5151_0000 + worker as u64 + bytes.len() as u64 * 1000;
++                let mut next = move || {
++                    state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
++                    let mut z = state;
++                    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++                    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
++                    z ^ (z >> 31)
++                };
++                for _ in 0..total / threads as u64 {
++                    let mut m = bytes.clone();
++                    let n = m.len();
++                    let kind = next() % 8;
++                    match kind {
++                        0 => m[next() as usize % n] ^= 1 << (next() % 8),
++                        1 => {
++                            for _ in 0..2 + next() % 4 {
++                                m[next() as usize % n] ^= 1 << (next() % 8);
++                            }
++                        }
++                        2 => {
++                            let at = next() as usize % n;
++                            m[at] = m[at].wrapping_add(1 + (next() % 255) as u8);
++                        }
++                        3 => {
++                            // swap two 32-byte chunks of the opening
++                            let base = opening_at + 4 + prefix_len;
++                            let (a, b) = (next() as usize % (beep_len / 32), next() as usize % (beep_len / 32));
++                            for k in 0..32 {
++                                m.swap(base + 32 * a + k, base + 32 * b + k);
++                            }
++                        }
++                        4 => {
++                            // swap two 16-byte chunks anywhere
++                            let (a, b) = (next() as usize % (n / 16), next() as usize % (n / 16));
++                            for k in 0..16 {
++                                m.swap(16 * a + k, 16 * b + k);
++                            }
++                        }
++                        5 => {
++                            let at = next() as usize % (n - 16);
++                            for b in &mut m[at..at + 16] {
++                                *b = next() as u8;
++                            }
++                        }
++                        6 => {
++                            let at = next() as usize % (n - 32);
++                            m[at..at + 16 + (next() % 17) as usize].fill(0);
++                        }
++                        _ => {
++                            // resize the opening by a multiple of 16 bytes, prefix adjusted
++                            let delta = 16 * (1 + next() as usize % 8);
++                            if next() % 2 == 0 {
++                                m.extend((0..delta).map(|_| next() as u8));
++                                m[opening_at..opening_at + 4].copy_from_slice(&((opening_len + delta) as u32).to_le_bytes());
++                            } else {
++                                m.truncate(n - delta);
++                                m[opening_at..opening_at + 4].copy_from_slice(&((opening_len - delta) as u32).to_le_bytes());
++                            }
++                        }
++                    }
++                    tally(&m, &|| format!("fuzz kind {kind}"));
++                }
++            });
++        }
++    });
++    report("random mutants");
++
++    // (f) the other protocol's stored proof for the same circuit
++    if let Some(dir) = std::env::var_os("US_OTHER_FIXTURES") {
++        let other = std::fs::read(std::path::Path::new(&dir).join(file)).unwrap();
++        let (decoded, verified) = check(&other);
++        let other_opening = u32::from_le_bytes(other[other.len() - 4 - {
++            // the opening is the last stream: find its prefix by walking the encoding
++            let w = |at: usize| u32::from_le_bytes(other[at..at + 4].try_into().unwrap()) as usize;
++            let r = header + 4 + w(header) + bits_len;
++            let o = r + 4 + w(r);
++            other.len() - 4 - o
++        }..][..4].try_into().unwrap()) as usize;
++        eprintln!(
++            "USFULL {name}: cross-protocol: other build's {file} ({} bytes, opening {other_opening}, BEEP {}): decoded={decoded} verified={verified}; BEEP length accepted by this key={}",
++            other.len(),
++            other_opening - prefix_len,
++            key.beep.accepts_proof_len(other_opening - prefix_len),
++        );
++        assert!(!verified, "{name}: cross-protocol proof accepted");
++    }
++}

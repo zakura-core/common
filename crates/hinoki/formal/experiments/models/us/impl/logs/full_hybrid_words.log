@@ -1,0 +1,14 @@
+
+running 1 test
+USFULL words(6-8): file=words.proof total=55642 header=104 pallas=816 bits=1000 reduction=10934 opening=42776 (ring switch prefix 3112 + BEEP 39664) packed_words=8192 frame=[ed, 00, 04, 06, 03, 08] key_digest=23ec3df1924b5964faee191c5ad146e6e3cfcb5fe193c900321ad8dae0cb1e61 circuit_digest=0a5edb2db7e01fb4422a0e98dbf1d535047f0a599b606684d8bab33751d2e5c8
+test proof::tests::binary_circuit::us_attack_full_words has been running for over 60 seconds
+USFULL words(6-8): one bit of every byte: mutants=27821 rejected_by_decoder=6 decoded_then_rejected_by_verifier=27815 accepted=0
+USFULL words(6-8): every bit of root, mixer seed, binding values, nonce and the length prefixes: mutants=928 rejected_by_decoder=96 decoded_then_rejected_by_verifier=832 accepted=0
+USFULL words(6-8): truncations, appended bytes: mutants=289 rejected_by_decoder=289 decoded_then_rejected_by_verifier=0 accepted=0
+USFULL words(6-8): opening stream resized with a consistent prefix: mutants=54 rejected_by_decoder=20 decoded_then_rejected_by_verifier=34 accepted=0
+USFULL words(6-8): random mutants: mutants=5997 rejected_by_decoder=351 decoded_then_rejected_by_verifier=5646 accepted=0
+USFULL words(6-8): cross-protocol: other build's words.proof (57882 bytes, opening 45016, BEEP 41904): decoded=true verified=false; BEEP length accepted by this key=true
+test proof::tests::binary_circuit::us_attack_full_words ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 226 filtered out; finished in 868.53s
+

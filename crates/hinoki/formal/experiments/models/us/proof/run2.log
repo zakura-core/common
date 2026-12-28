@@ -1,0 +1,56 @@
+kind=c geometry=standin frame=[ef, 12, 04, 76, 03, 38] q0=37 q1=28 lanes=16/8 rows=131072/65536 ctrl=0
+trial 19: A=822407 hybrid proof 41808 bytes, V_h^(H') accepts, converted 42992 bytes, 37 level-0 indices, siblings0=412
+kind=a (unmodified salted verifier) geometry=standin frame=[cf, 12, 04, 76, 03, 38]
+accepted 20/20; wrong-target rejected 20/20
+kind=c geometry=rec16 frame=[f0, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=262144/131072 ctrl=0
+trial 19: A=1641707 hybrid proof 48656 bytes, V_h^(H') accepts, converted 49872 bytes, 38 level-0 indices, siblings0=458
+kind=a (unmodified salted verifier) geometry=rec16 frame=[d0, 12, 04, 76, 03, 38]
+accepted 20/20; wrong-target rejected 20/20
+kind=c geometry=rec17 frame=[f1, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=524288/262144 ctrl=0
+trial 19: A=3280207 hybrid proof 58800 bytes, V_h^(H') accepts, converted 60016 bytes, 38 level-0 indices, siblings0=499
+kind=a (unmodified salted verifier) geometry=rec17 frame=[d1, 12, 04, 76, 03, 38]
+accepted 20/20; wrong-target rejected 20/20
+kind=c geometry=ks13 frame=[ed, 0d, 04, 54, 03, 47] q0=58 q1=33 lanes=16/8 rows=8192/8192 ctrl=0
+trial 19: A=207807 hybrid proof 41664 bytes, V_h^(H') accepts, converted 43520 bytes, 58 level-0 indices, siblings0=369
+kind=a (unmodified salted verifier) geometry=ks13 frame=[cd, 0d, 04, 54, 03, 47]
+accepted 20/20; wrong-target rejected 20/20
+kind=c geometry=rec16 frame=[f0, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=262144/131072 ctrl=1
+
+thread 'main' (26090) panicked at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/io/stdio.rs:1209:9:
+failed printing to stdout: Broken pipe (os error 32)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'main' (26096) panicked at /tmp/claude-0/s/819529963963/scratchpad/us/proof/h/src/exp.rs:187:63:
+called `Result::unwrap()` on an `Err` value: Error { kind: UnexpectedEof, message: "failed to fill whole buffer" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+trial 0: salted verifier on converted proof (49552 bytes): REJECT
+kind=c geometry=ks13 frame=[ed, 0d, 04, 54, 03, 47] q0=58 q1=33 lanes=16/8 rows=8192/8192 ctrl=1
+
+thread 'main' (26098) panicked at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/io/stdio.rs:1209:9:
+failed printing to stdout: Broken pipe (os error 32)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'main' (26104) panicked at /tmp/claude-0/s/819529963963/scratchpad/us/proof/h/src/exp.rs:187:63:
+called `Result::unwrap()` on an `Err` value: Error { kind: UnexpectedEof, message: "failed to fill whole buffer" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+trial 0: salted verifier on converted proof (43392 bytes): REJECT
+kind=c geometry=rec16 frame=[f0, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=262144/131072 ctrl=2
+
+thread 'main' (26106) panicked at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/io/stdio.rs:1209:9:
+failed printing to stdout: Broken pipe (os error 32)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'main' (26112) panicked at /tmp/claude-0/s/819529963963/scratchpad/us/proof/h/src/exp.rs:187:63:
+called `Result::unwrap()` on an `Err` value: Error { kind: UnexpectedEof, message: "failed to fill whole buffer" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+trial 0: salted verifier on converted proof (49168 bytes): REJECT
+kind=c geometry=ks13 frame=[ed, 0d, 04, 54, 03, 47] q0=58 q1=33 lanes=16/8 rows=8192/8192 ctrl=2
+
+thread 'main' (26114) panicked at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/io/stdio.rs:1209:9:
+failed printing to stdout: Broken pipe (os error 32)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'main' (26120) panicked at /tmp/claude-0/s/819529963963/scratchpad/us/proof/h/src/exp.rs:187:63:
+called `Result::unwrap()` on an `Err` value: Error { kind: UnexpectedEof, message: "failed to fill whole buffer" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+trial 0: salted verifier on converted proof (43168 bytes): REJECT

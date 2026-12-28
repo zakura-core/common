@@ -1,0 +1,8 @@
+
+running 1 test
+USATT cross: wrote hybrid proofs
+test pcs::beep::us_attack::us_cross_protocol ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 222 filtered out; finished in 4.14s
+
+EXIT 0

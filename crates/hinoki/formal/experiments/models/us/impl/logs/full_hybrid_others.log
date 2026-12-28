@@ -1,0 +1,39 @@
+
+running 3 tests
+USFULL aligned: file=aligned.proof total=55506 header=104 pallas=48 bits=1000 reduction=10934 opening=43408 (ring switch prefix 3392 + BEEP 40016) packed_words=8192 frame=[ed, 00, 04, 06, 03, 08] key_digest=775b5c09b3f4f065ed29c97563203359acb9d4aa3f351b67c7ab5cfaf64c6437 circuit_digest=ce4d25b4417d5c4b44671be9c150dc9c946e51615ceca19fbad0f785669bb947
+USFULL layered: file=layered.proof total=56130 header=104 pallas=48 bits=1000 reduction=10934 opening=44032 (ring switch prefix 3888 + BEEP 40144) packed_words=8192 frame=[ed, 00, 04, 06, 03, 08] key_digest=13e418873335314919ccafbe724e8b894a2e04e974582d1e133148ad17622aec circuit_digest=c6da570aa59384331ad2abfec92bf18a746df26d87308b7807414f2bb9ba6b1c
+USFULL indexed_lookup(6-8~14-10,18): file=indexed_lookup_proof.bin total=48910 header=104 pallas=1776 bits=1000 reduction=9590 opening=36428 (ring switch prefix 2748 + BEEP 33680) packed_words=8192 frame=[ed, 12, 04, 76, 03, 38] key_digest=c0193a2f18f98df17e8bf4fff6a748bbeb289eb8e76894554a1d4f63ca7ce3d4 circuit_digest=af80493b780c65b96cf0214cc13a7810ab673c91315e2beb6ad1f74fce3a301d
+test proof::tests::aligned::us_attack_full_aligned has been running for over 60 seconds
+test proof::tests::binary_circuit::us_attack_full_layered has been running for over 60 seconds
+test proof::tests::known_answers::us_attack_full_known_answers has been running for over 60 seconds
+USFULL indexed_lookup(6-8~14-10,18): one bit of every byte: mutants=3057 rejected_by_decoder=1 decoded_then_rejected_by_verifier=3056 accepted=0
+USFULL indexed_lookup(6-8~14-10,18): every bit of root, mixer seed, binding values, nonce and the length prefixes: mutants=928 rejected_by_decoder=96 decoded_then_rejected_by_verifier=832 accepted=0
+USFULL indexed_lookup(6-8~14-10,18): truncations, appended bytes: mutants=289 rejected_by_decoder=289 decoded_then_rejected_by_verifier=0 accepted=0
+USFULL indexed_lookup(6-8~14-10,18): opening stream resized with a consistent prefix: mutants=54 rejected_by_decoder=20 decoded_then_rejected_by_verifier=34 accepted=0
+USFULL layered: one bit of every byte: mutants=3509 rejected_by_decoder=1 decoded_then_rejected_by_verifier=3508 accepted=0
+USFULL layered: every bit of root, mixer seed, binding values, nonce and the length prefixes: mutants=928 rejected_by_decoder=96 decoded_then_rejected_by_verifier=832 accepted=0
+USFULL layered: truncations, appended bytes: mutants=289 rejected_by_decoder=289 decoded_then_rejected_by_verifier=0 accepted=0
+USFULL layered: opening stream resized with a consistent prefix: mutants=54 rejected_by_decoder=23 decoded_then_rejected_by_verifier=31 accepted=0
+USFULL aligned: one bit of every byte: mutants=3470 rejected_by_decoder=1 decoded_then_rejected_by_verifier=3469 accepted=0
+USFULL aligned: every bit of root, mixer seed, binding values, nonce and the length prefixes: mutants=928 rejected_by_decoder=96 decoded_then_rejected_by_verifier=832 accepted=0
+USFULL aligned: truncations, appended bytes: mutants=289 rejected_by_decoder=289 decoded_then_rejected_by_verifier=0 accepted=0
+USFULL aligned: opening stream resized with a consistent prefix: mutants=54 rejected_by_decoder=20 decoded_then_rejected_by_verifier=34 accepted=0
+USFULL indexed_lookup(6-8~14-10,18): random mutants: mutants=2998 rejected_by_decoder=182 decoded_then_rejected_by_verifier=2816 accepted=0
+USFULL indexed_lookup(6-8~14-10,18): cross-protocol: other build's indexed_lookup_proof.bin (50382 bytes, opening 37900, BEEP 35152): decoded=true verified=false; BEEP length accepted by this key=true
+USFULL binary_circuit(6-8~14-10,18): file=binary_circuit_proof.bin total=49882 header=104 pallas=816 bits=1000 reduction=10934 opening=37016 (ring switch prefix 3112 + BEEP 33904) packed_words=8192 frame=[ed, 12, 04, 76, 03, 38] key_digest=348c6b2fa9703752117c1d90ccf4da3c5e3bd787ab18ba3f8b8d1551042f8dd6 circuit_digest=329370f4b2f7a5e7959d7a2ce807b64e84eb128e0ee0298cb9b74a4bf43b977a
+USFULL layered: random mutants: mutants=2992 rejected_by_decoder=189 decoded_then_rejected_by_verifier=2803 accepted=0
+USFULL layered: cross-protocol: other build's layered.proof (57922 bytes, opening 45824, BEEP 41936): decoded=true verified=false; BEEP length accepted by this key=true
+test proof::tests::binary_circuit::us_attack_full_layered ... ok
+USFULL aligned: random mutants: mutants=2996 rejected_by_decoder=221 decoded_then_rejected_by_verifier=2775 accepted=0
+USFULL aligned: cross-protocol: other build's aligned.proof (57170 bytes, opening 45072, BEEP 41680): decoded=true verified=false; BEEP length accepted by this key=true
+test proof::tests::aligned::us_attack_full_aligned ... ok
+USFULL binary_circuit(6-8~14-10,18): one bit of every byte: mutants=3118 rejected_by_decoder=1 decoded_then_rejected_by_verifier=3117 accepted=0
+USFULL binary_circuit(6-8~14-10,18): every bit of root, mixer seed, binding values, nonce and the length prefixes: mutants=928 rejected_by_decoder=96 decoded_then_rejected_by_verifier=832 accepted=0
+USFULL binary_circuit(6-8~14-10,18): truncations, appended bytes: mutants=289 rejected_by_decoder=289 decoded_then_rejected_by_verifier=0 accepted=0
+USFULL binary_circuit(6-8~14-10,18): opening stream resized with a consistent prefix: mutants=54 rejected_by_decoder=26 decoded_then_rejected_by_verifier=28 accepted=0
+USFULL binary_circuit(6-8~14-10,18): random mutants: mutants=2995 rejected_by_decoder=184 decoded_then_rejected_by_verifier=2811 accepted=0
+USFULL binary_circuit(6-8~14-10,18): cross-protocol: other build's binary_circuit_proof.bin (51386 bytes, opening 38520, BEEP 35408): decoded=true verified=false; BEEP length accepted by this key=true
+test proof::tests::known_answers::us_attack_full_known_answers ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 433.62s
+

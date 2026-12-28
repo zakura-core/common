@@ -1,0 +1,9 @@
+
+running 1 test
+test pcs::beep::us_attack::us_bitflips has been running for over 60 seconds
+USATT bitflips rec16 hybrid=true trial=0 proof_bytes=48208 every_bit=false stride=2 flips=25424 accepted=0 (level,label)->(flips,rejected_at_merkle)={(0, "deep"): (368, 0), (0, "poly"): (64, 0), (0, "rows"): (4864, 4864), (0, "siblings"): (7152, 7152), (0, "work.batch"): (256, 0), (0, "work.batch.init"): (64, 0), (0, "work.fold"): (256, 0), (0, "work.query"): (64, 0), (1, "deep"): (240, 0), (1, "final_message"): (4096, 0), (1, "pins"): (16, 0), (1, "poly"): (48, 0), (1, "root"): (256, 0), (1, "rows"): (1568, 1568), (1, "salts"): (448, 448), (1, "siblings"): (5152, 5152), (1, "work.batch"): (192, 0), (1, "work.batch.level"): (64, 0), (1, "work.fold"): (192, 0), (1, "work.query"): (64, 0)}
+test pcs::beep::us_attack::us_bitflips ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 222 filtered out; finished in 494.86s
+
+EXIT 0

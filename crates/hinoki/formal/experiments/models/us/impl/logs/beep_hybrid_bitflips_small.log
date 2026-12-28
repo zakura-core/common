@@ -1,0 +1,10 @@
+
+running 1 test
+test pcs::beep::us_attack::us_bitflips has been running for over 60 seconds
+USATT bitflips ks13 hybrid=true trial=0 proof_bytes=41152 every_bit=true stride=1 flips=329216 accepted=0 (level,label)->(flips,rejected_at_merkle)={(0, "deep"): (5120, 0), (0, "poly"): (1024, 0), (0, "rows"): (118784, 118784), (0, "siblings"): (93440, 93440), (0, "work.batch"): (256, 0), (0, "work.batch.init"): (64, 0), (0, "work.fold"): (256, 0), (0, "work.query"): (64, 0), (1, "deep"): (3840, 0), (1, "final_message"): (8192, 0), (1, "pins"): (256, 0), (1, "poly"): (768, 0), (1, "root"): (256, 0), (1, "rows"): (29568, 29568), (1, "salts"): (8448, 8448), (1, "siblings"): (58368, 58368), (1, "work.batch"): (192, 0), (1, "work.batch.level"): (64, 0), (1, "work.fold"): (192, 0), (1, "work.query"): (64, 0)}
+USATT bitflips small12 hybrid=true trial=0 proof_bytes=43664 every_bit=true stride=1 flips=349312 accepted=0 (level,label)->(flips,rejected_at_merkle)={(0, "deep"): (5120, 0), (0, "poly"): (1024, 0), (0, "rows"): (135168, 135168), (0, "siblings"): (87808, 87808), (0, "work.batch"): (256, 0), (0, "work.batch.init"): (64, 0), (0, "work.fold"): (256, 0), (0, "work.query"): (64, 64), (1, "deep"): (3840, 0), (1, "final_message"): (4096, 0), (1, "pins"): (256, 256), (1, "poly"): (768, 0), (1, "root"): (256, 256), (1, "rows"): (48384, 48384), (1, "salts"): (13824, 13824), (1, "siblings"): (47616, 47616), (1, "work.batch"): (192, 0), (1, "work.batch.level"): (64, 0), (1, "work.fold"): (192, 0), (1, "work.query"): (64, 22)}
+test pcs::beep::us_attack::us_bitflips ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 222 filtered out; finished in 1570.25s
+
+EXIT 0

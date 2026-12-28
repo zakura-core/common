@@ -1,0 +1,22 @@
+   Compiling zakura-orchard v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/us/impl/ws-h/crates/orchard)
+    Finished `release` profile [optimized] target(s) in 2m 02s
+     Running unittests src/lib.rs (/tmp/claude-0/s/819529963963/scratchpad/us/impl/tgt-ho/release/deps/orchard-509b0d9f21e201c8)
+
+running 13 tests
+test recovery::key_switch::authorization::tests::commitment_matches_independent_vectors ... ok
+test recovery::key_switch::authorization::tests::each_extra_gets_its_own_trapdoor ... ok
+test recovery::key_switch::authorization::tests::proof_binds_the_commitment_and_the_message ... ok
+test recovery::key_switch::authorization::tests::key_matches_the_pinned_digest ... ok
+test recovery::key_switch::authorization::tests::device_key_matches_the_statement ... ok
+test recovery::key_switch::authorization::tests::rejects_a_key_that_omits_a_delegated_hash ... ok
+test recovery::key_switch::authorization::tests::proves_each_vector ... ok
+test recovery::key_switch::authorization::tests::rejects_public_words_out_of_range_or_missing ... ok
+test recovery::key_switch::authorization::tests::trapdoor_derivation_matches_independent_vectors ... ok
+test recovery::key_switch::authorization::tests::verifies_a_device_proof ... ok
+test recovery::key_switch::authorization::tests::rejects_a_witness_that_does_not_open_the_commitment ... ok
+test recovery::key_switch::authorization::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage ... ok
+test recovery::key_switch::authorization::tests::rejects_a_commitment_to_bytes_the_circuit_did_not_hash ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 328 filtered out; finished in 7.98s
+
+EXIT 0

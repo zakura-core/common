@@ -1,0 +1,17 @@
+
+running 4 tests
+USATT hash inputs: salted leaf, node and domain checks passed (lanes 8 and 16)
+test pcs::commitment::us_attack::us_hash_inputs_and_domains ... ok
+USATT geometry ks13 hybrid=false frame=[cd, 0d, 04, 54, 03, 47] N=2^13 data=3692 q0=58 q1=33 positions=8192/8192 lanes=16/8 proof=42880 segs={(0, "deep"): 640, (0, "poly"): 128, (0, "rows"): 14848, (0, "salts"): 1856, (0, "siblings"): 11648, (0, "work.batch"): 32, (0, "work.batch.init"): 8, (0, "work.fold"): 32, (0, "work.query"): 8, (1, "deep"): 480, (1, "final_message"): 1024, (1, "pins"): 32, (1, "poly"): 96, (1, "root"): 32, (1, "rows"): 3696, (1, "salts"): 1056, (1, "siblings"): 7200, (1, "work.batch"): 24, (1, "work.batch.level"): 8, (1, "work.fold"): 24, (1, "work.query"): 8}
+USATT geometry rec16 hybrid=false frame=[d0, 12, 04, 76, 03, 38] N=2^16 data=34525 q0=38 q1=28 positions=262144/131072 lanes=16/8 proof=49296 segs={(0, "deep"): 736, (0, "poly"): 128, (0, "rows"): 9728, (0, "salts"): 1216, (0, "siblings"): 14304, (0, "work.batch"): 32, (0, "work.batch.init"): 8, (0, "work.fold"): 32, (0, "work.query"): 8, (1, "deep"): 480, (1, "final_message"): 8192, (1, "pins"): 32, (1, "poly"): 96, (1, "root"): 32, (1, "rows"): 3136, (1, "salts"): 896, (1, "siblings"): 10176, (1, "work.batch"): 24, (1, "work.batch.level"): 8, (1, "work.fold"): 24, (1, "work.query"): 8}
+USATT geometry rec17 hybrid=false frame=[d1, 12, 04, 76, 03, 38] N=2^17 data=100656 q0=38 q1=28 positions=524288/262144 lanes=16/8 proof=60048 segs={(0, "deep"): 768, (0, "poly"): 128, (0, "rows"): 9728, (0, "salts"): 1216, (0, "siblings"): 15840, (0, "work.batch"): 32, (0, "work.batch.init"): 8, (0, "work.fold"): 32, (0, "work.query"): 8, (1, "deep"): 512, (1, "final_message"): 16384, (1, "pins"): 32, (1, "poly"): 96, (1, "root"): 32, (1, "rows"): 3136, (1, "salts"): 896, (1, "siblings"): 11136, (1, "work.batch"): 24, (1, "work.batch.level"): 8, (1, "work.fold"): 24, (1, "work.query"): 8}
+USATT multiproof exhaustive: position sets=65808 bad inputs=2020255 accepted bad=0
+test pcs::commitment::us_attack::us_multiproof_exhaustive ... ok
+USATT geometry small12 hybrid=false frame=[cc, 00, 04, 04, 03, 05] N=2^12 data=1000 q0=66 q1=54 positions=4096/1024 lanes=16/8 proof=45872 segs={(0, "deep"): 640, (0, "poly"): 128, (0, "rows"): 16896, (0, "salts"): 2112, (0, "siblings"): 10912, (0, "work.batch"): 32, (0, "work.batch.init"): 8, (0, "work.fold"): 32, (0, "work.query"): 8, (1, "deep"): 480, (1, "final_message"): 512, (1, "pins"): 32, (1, "poly"): 96, (1, "root"): 32, (1, "rows"): 6048, (1, "salts"): 1728, (1, "siblings"): 6112, (1, "work.batch"): 24, (1, "work.batch.level"): 8, (1, "work.fold"): 24, (1, "work.query"): 8}
+test pcs::beep::us_attack::us_geometry_and_format ... ok
+USATT multiproof random: bad inputs=205450 accepted bad=0 leaf pairs=31897
+test pcs::commitment::us_attack::us_multiproof_random ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 216 filtered out; finished in 40.28s
+
+EXIT 0
