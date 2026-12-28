@@ -60,12 +60,12 @@ impl<A: Authorization> TransactionData<A> {
 /// The ZIP 248 variant 0 digest that the Sapling proof of the withdrawal with this
 /// transaction identifier covers. The wallet proves against it and the node verifies
 /// against it, so both take it from here.
-#[cfg(feature = "recovery-verification")]
+#[cfg(feature = "pq-shielded-verification")]
 fn sighash(txid: TxId) -> [u8; 32] {
     crate::transaction::sighash_v7::pq_shielded_digest(BundleId::SAPLING_WITHDRAWAL, txid)
 }
 
-#[cfg(feature = "recovery-verification")]
+#[cfg(feature = "pq-shielded-verification")]
 impl SaplingWithdrawal {
     /// Check the withdrawal against the network's independently supplied final root.
     pub(super) fn verify(
@@ -141,7 +141,7 @@ impl Effects {
     }
 
     /// The ZIP 248 variant 0 digest to supply to the Sapling prover.
-    #[cfg(feature = "recovery-verification")]
+    #[cfg(feature = "pq-shielded-verification")]
     pub fn sighash(&self) -> [u8; 32] {
         sighash(self.txid())
     }

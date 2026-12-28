@@ -5,8 +5,8 @@
 //! spends Ironwood notes using a Bonsai signature checked inside its proofs.
 //! Both use the [PQ shielded reader](crate::transaction::Transaction::from_v7_envelope_with_pq_shielded).
 //!
-//! Reading checks structure only. Enable `recovery-verification` to verify the
-//! proofs, or `recovery-transaction` to build a transaction too. A node must
+//! Reading checks structure only. Enable `pq-shielded-verification` to verify the
+//! proofs, or `pq-shielded-transaction` to build a transaction too. A node must
 //! separately check activation, both anchors, spent nullifiers and fee policy.
 //!
 //! The effects of the Ironwood bundle are its JoinSplits, a tag byte, the key commitment of
@@ -35,14 +35,14 @@ use orchard::{
 };
 use zcash_protocol::value::{ZatBalance, Zatoshis};
 
-#[cfg(feature = "recovery-transaction")]
+#[cfg(feature = "pq-shielded-transaction")]
 mod build;
 mod encoding;
-#[cfg(feature = "recovery-transaction")]
+#[cfg(feature = "pq-shielded-transaction")]
 pub use build::EncryptedWitness;
-#[cfg(feature = "recovery-verification")]
+#[cfg(feature = "pq-shielded-verification")]
 mod verify;
-#[cfg(feature = "recovery-verification")]
+#[cfg(feature = "pq-shielded-verification")]
 /// Verifier import used by existing nodes.
 pub use super::pq_shielded::Verifier as RecoveryVerifier;
 
@@ -88,7 +88,7 @@ pub enum Error {
     /// A payload does not decode, or has bytes left over.
     Encoding(io::Error),
     /// An output could not be encrypted.
-    #[cfg(feature = "recovery-transaction")]
+    #[cfg(feature = "pq-shielded-transaction")]
     Encryption(orchard::builder::BuildError),
     /// Unexpected maps or bundle identifiers.
     Bundles,
@@ -109,7 +109,7 @@ impl fmt::Display for Error {
         match self {
             Error::Branch => f.write_str("the NU9 branch is required"),
             Error::Encoding(error) => write!(f, "invalid bundle payload: {error}"),
-            #[cfg(feature = "recovery-transaction")]
+            #[cfg(feature = "pq-shielded-transaction")]
             Error::Encryption(error) => write!(f, "output encryption failed: {error}"),
             Error::Bundles => f.write_str("unexpected bundles"),
             Error::Size => f.write_str("unsupported JoinSplit size"),

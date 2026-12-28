@@ -208,7 +208,7 @@ fn ordinary_v7_uses_the_same_reader_with_pq_shielded_enabled() {
 }
 
 /// Keys for one kind of PQ shielded transaction accept no other kind and no ordinary one.
-#[cfg(feature = "recovery-verification")]
+#[cfg(feature = "pq-shielded-verification")]
 #[test]
 fn payment_keys_accept_only_payments() {
     use super::super::pq_shielded::Verifier;

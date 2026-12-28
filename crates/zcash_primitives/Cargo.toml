@@ -63,9 +63,12 @@ zip32 = { version = "0.2", default-features = false }
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
-# One feature enables both recovery verifiers. Only construction needs wallet keys and encryption.
-recovery-verification = ["backend-halo2", "orchard/closed-pool-verification"]
-recovery-transaction = ["recovery-verification", "circuits", "wallet", "orchard/mlkem1024", "orchard/closed-pool-recovery"]
+# Verify all PQ shielded operations without proving. Only construction needs wallet keys and encryption.
+pq-shielded-verification = ["backend-halo2", "orchard/closed-pool-verification"]
+pq-shielded-transaction = ["pq-shielded-verification", "circuits", "wallet", "orchard/mlkem1024", "orchard/closed-pool-recovery"]
+# Existing node and wallet builds still select these feature names.
+recovery-verification = ["pq-shielded-verification"]
+recovery-transaction = ["pq-shielded-transaction"]
 backend-halo2 = ["orchard/backend-halo2"]
 # Wallet key derivation and spending transaction construction.
 wallet = ["sapling/wallet", "orchard/wallet", "transparent/wallet"]
@@ -120,7 +123,7 @@ required-features = ["circuits", "wallet"]
 
 [[test]]
 name = "pq_shielded_verification"
-required-features = ["recovery-verification"]
+required-features = ["pq-shielded-verification"]
 
 [[test]]
 name = "pq_conformance"

@@ -648,7 +648,7 @@ impl V7ShieldedSighashes {
 }
 
 /// Variant 0 digest for a PQ shielded bundle with empty context and no transparent inputs.
-#[cfg(feature = "recovery-verification")]
+#[cfg(feature = "pq-shielded-verification")]
 pub(super) fn pq_shielded_digest(bundle: BundleId, txid: zcash_protocol::TxId) -> [u8; 32] {
     let spent = SpentOutputs::default();
     let prefix = SighashV0Prefix::new(

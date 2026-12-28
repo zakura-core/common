@@ -10,9 +10,9 @@ pub(super) mod encoding;
 mod fees;
 pub(super) mod transaction;
 pub use fees::FeeInputs;
-#[cfg(feature = "recovery-verification")]
+#[cfg(feature = "pq-shielded-verification")]
 mod verification;
-#[cfg(feature = "recovery-verification")]
+#[cfg(feature = "pq-shielded-verification")]
 pub use verification::Verifier;
 
 /// The operation a PQ shielded transaction performs, borrowing its signed data.
