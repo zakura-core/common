@@ -5,7 +5,7 @@ use crate::ClosedPoolStatement;
 
 #[cfg(feature = "closed-pool-recovery")]
 /// Compact output data and its authentication path at the pool's final block.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct ClosedPoolPath {
     /// Position in the recovery tree.
     pub position: u32,
@@ -15,6 +15,14 @@ pub struct ClosedPoolPath {
     pub ciphertext: [u8; CIPHERTEXT_BYTES],
     /// Siblings from the leaf upwards. Absent right subtrees have no hash.
     pub siblings: [Option<[u8; 32]>; DEPTH],
+}
+
+/// Prints nothing of the path, which says which note of the pool the wallet holds.
+#[cfg(feature = "closed-pool-recovery")]
+impl core::fmt::Debug for ClosedPoolPath {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ClosedPoolPath").finish_non_exhaustive()
+    }
 }
 
 #[cfg(feature = "closed-pool-recovery")]
@@ -165,4 +173,17 @@ fn shifted_by_modulus(value: [u8; 32]) -> impl Iterator<Item = [u8; 32]> {
         (carry == 0).then_some(shifted)
     };
     [shift(1), shift(-1)].into_iter().flatten()
+}
+
+/// A log line with a path does not say which note of the pool is the wallet's.
+#[cfg(all(test, feature = "recovery-circuit"))]
+#[test]
+fn a_path_prints_none_of_its_fields() {
+    let path = ClosedPoolPath {
+        position: 7,
+        epk: [1; 32],
+        ciphertext: [2; CIPHERTEXT_BYTES],
+        siblings: [Some([3; 32]); DEPTH],
+    };
+    assert_eq!(alloc::format!("{path:?}"), "ClosedPoolPath { .. }");
 }
