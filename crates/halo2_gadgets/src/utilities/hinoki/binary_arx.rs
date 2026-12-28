@@ -170,7 +170,12 @@ impl Mixing {
                     let mut words: [Word<N>; 2] =
                         array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
                     let inputs = [&a[..], &b[..]];
-                    circuit.repeated_part(&[], &inputs, words.as_flattened_mut(), named_sum::<N>)?;
+                    circuit.repeated_part(
+                        &[],
+                        &inputs,
+                        words.as_flattened_mut(),
+                        named_sum::<N>,
+                    )?;
                     let [sum, named] = words;
                     *b = named;
                     Ok(sum)

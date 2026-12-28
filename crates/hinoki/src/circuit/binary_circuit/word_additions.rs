@@ -207,7 +207,8 @@ impl BinaryCircuitBuilder {
     /// adds no bit.
     pub fn commit_word_operand(&mut self, wire: BinaryWire) -> Result<BinaryWire, &'static str> {
         self.validate(&wire)?;
-        Ok(match self.word_operand(&wire, &mut LastForm::NONE)? {
+        let mut last = LastForm::NONE;
+        Ok(match self.word_operand(&wire, &mut last)? {
             Bit::Witness {
                 slot,
                 inverted: false,

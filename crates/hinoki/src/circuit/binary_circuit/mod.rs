@@ -3193,7 +3193,7 @@ mod tests {
             .map(|_| match pick(12) {
                 0 | 1 => BinaryWire::constant(false),
                 2 => BinaryWire::constant(true),
-                3 | 4 | 5 => any(&mut *pick),
+                3..=5 => any(&mut *pick),
                 6 => any(&mut *pick).xor(&BinaryWire::constant(true)).unwrap(),
                 7 => {
                     let form = (0..2 + pick(3)).fold(BinaryWire::default(), |form, _| {
@@ -3263,7 +3263,10 @@ mod tests {
                         g.add_with_carries(&a, two, &mut sum).unwrap();
                         sum
                     };
-                    forms.extend(sum.iter().map(|bit| (bit.value.clone(), bit.owner.is_some())));
+                    forms.extend(
+                        sum.iter()
+                            .map(|bit| (bit.value.clone(), bit.owner.is_some())),
+                    );
                     // The carries of three words, and the sum of the three.
                     let carries = if by_steps {
                         (0..width)
@@ -3277,7 +3280,11 @@ mod tests {
                         g.carries_of_three(&sum, &b, &c, &mut carries).unwrap();
                         carries
                     };
-                    forms.extend(carries.iter().map(|bit| (bit.value.clone(), bit.owner.is_some())));
+                    forms.extend(
+                        carries
+                            .iter()
+                            .map(|bit| (bit.value.clone(), bit.owner.is_some())),
+                    );
                     let parity: Vec<BinaryWire> = (0..width)
                         .map(|i| sum[i].clone().xor(&b[i]).unwrap().xor(&c[i]).unwrap())
                         .collect();
@@ -3319,7 +3326,10 @@ mod tests {
         let mut sum = vec![BinaryWire::default(); 4];
         assert!(g.add_with_carries(&word[..3], &word, &mut sum).is_err());
         assert!(g.add_with_carries(&word, &other, &mut sum).is_err());
-        assert!(g.carries_of_three(&word, &word, &word[..3], &mut sum).is_err());
+        assert!(
+            g.carries_of_three(&word, &word, &word[..3], &mut sum)
+                .is_err()
+        );
         assert!(g.carries_of_three(&word, &other, &word, &mut sum).is_err());
         assert!(g.derive_each(&mut other.clone()).is_err());
     }
@@ -3368,7 +3378,10 @@ mod tests {
                     }
                 }
                 let sum = g.add_words(&words).unwrap();
-                forms.extend(sum.iter().map(|bit| (bit.value.clone(), bit.owner.is_some())));
+                forms.extend(
+                    sum.iter()
+                        .map(|bit| (bit.value.clone(), bit.owner.is_some())),
+                );
                 // Mix the sum with a word, so that later operands are forms.
                 a = core::array::from_fn(|i| sum[i].clone().xor(&b[(i + 5) % N]).unwrap());
             }
