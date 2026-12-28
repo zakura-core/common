@@ -175,6 +175,9 @@ pub(super) fn signed_key_switch() -> Transaction {
 #[test]
 fn a_key_switch_reports_the_value_leaving_each_pool() {
     let tx = sent(&signed_key_switch());
+    let view = tx.v7_transparent().unwrap();
+    assert!(view.inputs.is_empty() && view.outputs.is_empty());
+    assert!(view.pq_inputs.is_empty() && view.pq_outputs.is_empty());
     assert_eq!(i64::from(tx.orchard_value_balance()), 5000);
     assert_eq!(i64::from(tx.ironwood_value_balance()), -4200);
 }
@@ -321,10 +324,19 @@ fn transparent_bundles() {
         assert_eq!(delta, balance);
         assert_eq!(i64::from(tx.ironwood_value_balance()), value_balance);
         assert_eq!(tx.orchard_value_balance(), ZatBalance::zero());
-        let (bundle, pq) = (tx.transparent_bundle(), tx.pq_parts().unwrap());
-        let read: Vec<_> = (bundle.iter())
-            .flat_map(|bundle| bundle.vin.iter().map(TxIn::script_sig))
-            .chain(pq.inputs().iter().map(PqTxIn::script_sig))
+        let view = tx.v7_transparent().unwrap();
+        assert_eq!(view.lock_time, 0);
+        assert_eq!(view.outputs.len(), usize::from(paid > 0));
+        assert_eq!(view.pq_outputs.len(), usize::from(paid > 0));
+        assert_eq!(
+            view.pq_sighash_variant,
+            tx.pq_parts().unwrap().sighash_variant()
+        );
+        let read: Vec<_> = view
+            .inputs
+            .iter()
+            .map(TxIn::script_sig)
+            .chain(view.pq_inputs.iter().map(PqTxIn::script_sig))
             .cloned()
             .collect();
         assert_eq!(read, scripts);
