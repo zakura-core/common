@@ -376,3 +376,48 @@ fn accepts_only_lies_that_leave_the_spend_true() {
         ["SWU choice", "SWU root", "isogeny x", "isogeny y"]
     );
 }
+
+/// Anyone can put a note on the chain whose commitment is to another base than the hash of its
+/// diversifier. Nobody can spend it, though everything else about it holds.
+#[cfg(feature = "test-rigidity")]
+#[test]
+fn the_base_of_an_address_is_the_hash_of_its_diversifier() {
+    use super::super::super::statements::Statement;
+    use crate::backend::{ff::PrimeField, halo2_gadgets::utilities::hinoki::rigidity};
+    use hinoki::AdviceTrace;
+
+    /// The place of the extracted commitment among the fields of an input.
+    const COMMITMENT: usize = 4;
+
+    let key = KeySwitchOrchardKey::new().unwrap();
+    let (cells, _, _) = KeySwitchOrchardKey::bound_cells().unwrap();
+    let assign = |fixture: &Fixture| {
+        let columns = fixture.columns();
+        AdviceTrace::from_circuit(ROW_LOG, &fixture.circuit, &instance_refs(&columns)).unwrap()
+    };
+    let commitment = |trace: &AdviceTrace| {
+        let commitment = trace.value(cells[0].fields[COMMITMENT]).unwrap();
+        commitment.to_repr()
+    };
+    let honest = Fixture::new(FIXTURE_INPUTS);
+    let (_, sites) = rigidity::sites(|| assign(&honest));
+    let base = sites.iter().position(|site| site == "diversified base");
+    let base = base.expect("the first input has a base");
+    let (trace, _) = rigidity::lie(base, || assign(&honest));
+    let false_commitment = commitment(&trace);
+    assert_ne!(false_commitment, commitment(&assign(&honest)));
+
+    let sent = Fixture::with_leaves(FIXTURE_INPUTS, |leaves| leaves[1].cmx = false_commitment);
+    let statement = Statement {
+        key: &key.key,
+        row_log: ROW_LOG,
+        circuit: &sent.circuit,
+        instance: sent.columns(),
+        inputs: key.witness_bits(&sent.circuit).unwrap(),
+        follow: (),
+    };
+    let judged = statement.judge(Some(base));
+    let (trace, _) = judged.witness.expect("every value is assigned");
+    assert_eq!(commitment(&trace), false_commitment);
+    assert!(judged.verdict.is_err());
+}

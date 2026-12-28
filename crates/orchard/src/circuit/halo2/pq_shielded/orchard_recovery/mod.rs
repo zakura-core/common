@@ -55,8 +55,11 @@ use crate::backend::ff::Field;
 use crate::backend::halo2_gadgets::{
     ecc::chip::SimplifiedSwuConfig,
     utilities::hinoki::{
-        blake2b::DIGEST_WORDS, bound_words::BoundWordsConfig, hash_to_field::integers,
-        reduction::CheckedWord, rigidity::Witness,
+        blake2b::DIGEST_WORDS,
+        bound_words::BoundWordsConfig,
+        hash_to_field::integers,
+        reduction::CheckedWord,
+        rigidity::{self, Witness},
     },
 };
 use crate::backend::halo2_proofs::{
@@ -329,8 +332,10 @@ impl InputNote {
             &first.into(),
             &second.into(),
         )?;
-        let g_d =
-            curve.nonidentity_point(layouter.namespace(|| "diversified base"), sum.point())?;
+        let g_d = curve.nonidentity_point(
+            layouter.namespace(|| "diversified base"),
+            rigidity::point("diversified base", sum.point()),
+        )?;
         layouter.assign_region(
             || "gd is the group hash",
             |mut region| {

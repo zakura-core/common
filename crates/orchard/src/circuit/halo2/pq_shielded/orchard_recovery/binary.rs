@@ -51,7 +51,9 @@ const NOTE_BLOCK: u32 = 1;
 /// order that the parent module lists them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cells {
-    pub(super) fields: [CellAddress; FIELDS],
+    /// The coordinates of the ephemeral key and of the shared secret, the extracted
+    /// commitment, and `rho`.
+    pub(crate) fields: [CellAddress; FIELDS],
     pub(super) words: [CellAddress; INPUT_WORDS],
     pub(super) root: [CellAddress; ROOT_LIMBS],
 }
