@@ -1799,17 +1799,25 @@ mod tests {
         let payment = |packed_log, words| {
             Policy::new(packed_log, [6, 8], 18, 4, words, Some([14, 10])).unwrap()
         };
-        // Include both sides of the query transitions, the packed-domain
-        // transition, and the two payment fixtures.
+        // Include the two payment sizes, both sides of each end of the
+        // ranges of occupied words around them on which the current rule
+        // and the joint budget agree or differ, and the packed-domain
+        // transition.
         let geometries = [
+            (16, 57_088, 16, [37, 28], 36),
+            (16, 57_089, 16, [37, 28], 37),
+            (16, 60_599, 16, [37, 28], 37),
             (16, 62_208, 16, [37, 28], 37),
             (16, 62_209, 16, [38, 28], 37),
-            (16, 62_280, 16, [38, 28], 37),
             (16, 62_464, 16, [38, 28], 37),
             (16, 62_465, 17, [32, 25], 32),
+            (17, 90_880, 17, [35, 27], 34),
+            (17, 90_881, 17, [35, 27], 35),
+            (17, 98_975, 17, [35, 27], 35),
             (17, 100_096, 17, [35, 27], 35),
             (17, 100_097, 17, [36, 27], 35),
-            (17, 100_656, 17, [36, 27], 35),
+            (17, 101_888, 17, [36, 27], 35),
+            (17, 101_889, 17, [36, 27], 36),
         ];
         for (min_log, words, packed_log, queries, joint_first) in geometries {
             let policy = payment(min_log, words);
@@ -1826,8 +1834,8 @@ mod tests {
             );
         }
         for (min_log, words, views, min, max) in [
-            (16, 62_280, 1390, 25_376, 49_920),
-            (17, 100_656, 1495, 27_056, 52_496),
+            (16, 60_599, 1367, 25_008, 49_168),
+            (17, 98_975, 1472, 26_688, 51_712),
         ] {
             let policy = payment(min_log, words);
             assert_eq!(policy.view_count(), views);
