@@ -22,9 +22,10 @@ pub(super) const PAD_WORDS: usize = 3072;
 /// PR #1082 claimed bit 5 of `Policy::frame()[0]` (`COMPACT_MASK_FLAGS =
 /// 0b1110_0000`), leaving only bits `0..=4` for `packed_log` (`10..=18`).
 /// Because no free flag bit remains in byte 0, the mask layout version and
-/// `PAD_WORDS` are bound explicitly in `Policy::update_key_digest` and
-/// `Policy::bind_policy`. `PlacementSV1 = 2` is reserved for the structured
-/// seedless placement analyzed in `pqzcash`'s `fv-hinoki-zk`.
+/// `PAD_WORDS` are bound explicitly in `Policy::update_key_digest` and in the
+/// pre-hashed witness-binding and opening transcript prefixes.
+/// `PlacementSV1 = 2` is reserved for the structured seedless placement
+/// analyzed in `pqzcash`'s `fv-hinoki-zk`.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MaskLayoutVersion {

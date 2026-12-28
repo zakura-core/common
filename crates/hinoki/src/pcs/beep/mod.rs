@@ -50,10 +50,83 @@ struct Level {
     inverse_rate_log: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+const WITNESS_BINDING_DOMAIN: &str = "Halo2 BEEP witness binding v1";
+const OPENING_DOMAIN: &str = "Halo2 BEEP opening v1";
+
+fn encode_frame(
+    levels: [Level; 2],
+    packed_log: usize,
+    query_work: usize,
+    slack_logs: Option<[u8; 2]>,
+) -> [u8; 6] {
+    let mut rates = levels.map(|level| level.inverse_rate_log as u8);
+    if let Some(logs) = slack_logs {
+        for (rate, log) in rates.iter_mut().zip(logs) {
+            // Rate logs fit in the low nibble. The high nibble binds
+            // the explicit Johnson slack and selects the finite bound.
+            *rate |= (1 + log - MIN_SLACK_LOG) << 4;
+        }
+    }
+    [
+        packed_log as u8 | COMPACT_MASK_FLAGS,
+        query_work as u8,
+        levels[0].lanes_log as u8,
+        rates[0],
+        levels[1].lanes_log as u8,
+        rates[1],
+    ]
+}
+
+fn prepare_policy_transcript(domain: &str, frame: [u8; 6], data_words: usize) -> Blake2sTranscript {
+    let mut transcript = Blake2sTranscript::with_domain(domain);
+    transcript.absorb_slice(&frame);
+    transcript.absorb_slice(&[compact_mask::MaskLayoutVersion::SeededCompactV1 as u8]);
+    transcript.absorb_slice(&(compact_mask::PAD_WORDS as u64).to_le_bytes());
+    transcript.absorb_slice(&(data_words as u64).to_le_bytes());
+    transcript
+}
+
+#[cfg(any(feature = "device-key", feature = "device-prover"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RawPolicy {
+    packed_log: usize,
+    levels: [Level; 2],
+    query_work: usize,
+    slack_logs: Option<[u8; 2]>,
+    data_words: usize,
+}
+
+#[cfg(any(feature = "device-key", feature = "device-prover"))]
+impl From<Policy> for RawPolicy {
+    fn from(policy: Policy) -> Self {
+        Self {
+            packed_log: policy.packed_log,
+            levels: policy.levels,
+            query_work: policy.query_work,
+            slack_logs: policy.slack_logs,
+            data_words: policy.data_words,
+        }
+    }
+}
+
+#[cfg(any(feature = "device-key", feature = "device-prover"))]
+impl From<RawPolicy> for Policy {
+    fn from(raw: RawPolicy) -> Self {
+        Self::from_parts(
+            raw.packed_log,
+            raw.levels,
+            raw.query_work,
+            raw.slack_logs,
+            raw.data_words,
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
 #[cfg_attr(
     any(feature = "device-key", feature = "device-prover"),
-    derive(serde::Serialize, serde::Deserialize)
+    derive(serde::Serialize, serde::Deserialize),
+    serde(from = "RawPolicy", into = "RawPolicy")
 )]
 pub(crate) struct Policy {
     packed_log: usize,
@@ -61,6 +134,8 @@ pub(crate) struct Policy {
     query_work: usize,
     slack_logs: Option<[u8; 2]>,
     data_words: usize,
+    witness_binding_transcript: Blake2sTranscript,
+    opening_transcript: Blake2sTranscript,
 }
 
 struct Security {
@@ -77,6 +152,28 @@ fn ceil_log2(x: usize) -> usize {
 }
 
 impl Policy {
+    fn from_parts(
+        packed_log: usize,
+        levels: [Level; 2],
+        query_work: usize,
+        slack_logs: Option<[u8; 2]>,
+        data_words: usize,
+    ) -> Self {
+        let frame = encode_frame(levels, packed_log, query_work, slack_logs);
+        let witness_binding_transcript =
+            prepare_policy_transcript(WITNESS_BINDING_DOMAIN, frame, data_words);
+        let opening_transcript = prepare_policy_transcript(OPENING_DOMAIN, frame, data_words);
+        Self {
+            packed_log,
+            levels,
+            query_work,
+            slack_logs,
+            data_words,
+            witness_binding_transcript,
+            opening_transcript,
+        }
+    }
+
     /// Build the compact masking policy and check that its mask
     /// budget covers the number of disclosed linear functions.
     pub(crate) fn new(
@@ -102,9 +199,9 @@ impl Policy {
         {
             return None;
         }
-        let policy = Self {
+        let policy = Self::from_parts(
             packed_log,
-            levels: [
+            [
                 Level {
                     lanes_log: FIRST_FOLD_LOG,
                     inverse_rate_log: first,
@@ -117,7 +214,7 @@ impl Policy {
             query_work,
             slack_logs,
             data_words,
-        };
+        );
         let initial = policy.security(&policy.initial_params(), 0);
         let next = policy.security(&policy.params(1, packed_log - FIRST_FOLD_LOG), 1);
         if initial.binding_samples(packed_log) > BINDING_SAMPLES
@@ -235,22 +332,12 @@ impl Policy {
     }
 
     pub(crate) fn frame(&self) -> [u8; 6] {
-        let mut rates = self.levels.map(|level| level.inverse_rate_log as u8);
-        if let Some(logs) = self.slack_logs {
-            for (rate, log) in rates.iter_mut().zip(logs) {
-                // Rate logs fit in the low nibble. The high nibble binds
-                // the explicit Johnson slack and selects the finite bound.
-                *rate |= (1 + log - MIN_SLACK_LOG) << 4;
-            }
-        }
-        [
-            self.packed_log as u8 | COMPACT_MASK_FLAGS,
-            self.query_work as u8,
-            self.levels[0].lanes_log as u8,
-            rates[0],
-            self.levels[1].lanes_log as u8,
-            rates[1],
-        ]
+        encode_frame(
+            self.levels,
+            self.packed_log,
+            self.query_work,
+            self.slack_logs,
+        )
     }
 
     pub(crate) fn update_key_digest(&self, digest: &mut blake2s_simd::State) {
@@ -269,18 +356,10 @@ impl Policy {
         digest.update(&self.slack_logs.unwrap_or([JOHNSON_SLACK_LOG as u8; 2]));
     }
 
-    fn bind_policy(&self, challenger: &mut Blake2sTranscript, root: Hash, seed: &Seed) {
-        challenger.absorb_slice(&root);
-        challenger.absorb_slice(&self.frame());
-        challenger.absorb_slice(&[compact_mask::MaskLayoutVersion::SeededCompactV1 as u8]);
-        challenger.absorb_slice(&(compact_mask::PAD_WORDS as u64).to_le_bytes());
-        challenger.absorb_slice(&(self.data_words as u64).to_le_bytes());
-        challenger.absorb_slice(seed);
-    }
-
     fn binding_points(&self, root: Hash, seed: &Seed) -> Vec<F> {
-        let mut challenger = Blake2sTranscript::with_domain("Halo2 BEEP witness binding v1");
-        self.bind_policy(&mut challenger, root, seed);
+        let mut challenger = self.witness_binding_transcript.clone();
+        challenger.absorb_slice(&root);
+        challenger.absorb_slice(seed);
         challenger.fields(BINDING_SAMPLES)
     }
 
@@ -639,9 +718,9 @@ enum Work {
 }
 
 impl<'a> Transcript<'a> {
-    fn new(wire: Wire<'a>) -> Self {
+    fn new(policy: &Policy, wire: Wire<'a>) -> Self {
         Self {
-            challenger: Blake2sTranscript::with_domain("Halo2 BEEP opening v1"),
+            challenger: policy.opening_transcript.clone(),
             wire,
             #[cfg(feature = "std")]
             grinding: None,
@@ -980,7 +1059,8 @@ fn prove_or_verify(
     let mut log = policy.packed_log;
     let mut params = policy.params(0, log);
     let initial = policy.security(&params, 0);
-    policy.bind_policy(&mut transcript.challenger, root, &binding.mixer_seed);
+    transcript.challenger.absorb_slice(&root);
+    transcript.challenger.absorb_slice(&binding.mixer_seed);
     transcript.challenger.absorb_slice(&binding.values);
     transcript.challenger.absorb_slice(&context);
     transcript.challenger.absorb_fields(&weights);
@@ -1309,7 +1389,7 @@ pub(super) fn prove(
         initial: oracle,
         switched: None,
     };
-    let mut transcript = Transcript::new(Wire::Prove(Vec::new()));
+    let mut transcript = Transcript::new(policy, Wire::Prove(Vec::new()));
     #[cfg(feature = "std")]
     {
         transcript.grinding = start.map(|_| [Duration::ZERO; 3]);
@@ -1332,7 +1412,7 @@ pub(super) fn prove(
 }
 
 pub(super) fn verify(policy: &Policy, claim: PackedClaim<'_>, proof: &[u8]) -> bool {
-    let mut transcript = Transcript::new(Wire::Verify(proof));
+    let mut transcript = Transcript::new(policy, Wire::Verify(proof));
     prove_or_verify(policy, claim, &mut transcript, None).is_some()
         && matches!(transcript.wire, Wire::Verify([]))
 }
@@ -1611,10 +1691,10 @@ mod tests {
         // The second pass verifies as other crates do.
         for (policy, deferred_only) in policies()
             .into_iter()
-            .flat_map(|policy| [(policy, false), (policy, true)])
+            .flat_map(|policy| [(policy.clone(), false), (policy, true)])
         {
             DEFERRED_ONLY.with(|only| only.set(deferred_only));
-            let opening = Opening::new(policy, &mut stream);
+            let opening = Opening::new(policy.clone(), &mut stream);
             let proof = &opening.proof;
             assert!(policy.accepts_proof_len(proof.len()));
             assert!(verify(&policy, opening.claim(), proof));
@@ -1829,12 +1909,12 @@ mod tests {
         let root = [0x11; size_of::<Hash>()];
         let seed = [0x22; size_of::<Seed>()];
         let binding_for = |version: u8, pad_words: usize| {
-            let mut t = Blake2sTranscript::with_domain("Halo2 BEEP witness binding v1");
-            t.absorb_slice(&root);
+            let mut t = Blake2sTranscript::with_domain(WITNESS_BINDING_DOMAIN);
             t.absorb_slice(&policy.frame());
             t.absorb_slice(&[version]);
             t.absorb_slice(&(pad_words as u64).to_le_bytes());
             t.absorb_slice(&(policy.data_words as u64).to_le_bytes());
+            t.absorb_slice(&root);
             t.absorb_slice(&seed);
             t.fields(BINDING_SAMPLES)
         };
@@ -1851,6 +1931,18 @@ mod tests {
             actual_points,
             binding_for(compact_mask::MaskLayoutVersion::SeededCompactV1 as u8, 2048)
         );
+
+        let mut expected_opening = Blake2sTranscript::with_domain(OPENING_DOMAIN);
+        expected_opening.absorb_slice(&policy.frame());
+        expected_opening.absorb_slice(&[compact_mask::MaskLayoutVersion::SeededCompactV1 as u8]);
+        expected_opening.absorb_slice(&(compact_mask::PAD_WORDS as u64).to_le_bytes());
+        expected_opening.absorb_slice(&(policy.data_words as u64).to_le_bytes());
+        expected_opening.absorb_slice(&root);
+        expected_opening.absorb_slice(&seed);
+        let mut actual_opening = policy.opening_transcript.clone();
+        actual_opening.absorb_slice(&root);
+        actual_opening.absorb_slice(&seed);
+        assert_eq!(actual_opening.field(), expected_opening.field());
     }
 
     #[test]
@@ -1878,7 +1970,8 @@ mod tests {
         let weights = [F::ZERO, F::from_bits(11), F::from_bits(3), F::ONE];
         let values: Vec<_> = (1..=8).map(F::from_bits).collect();
         let expected = |i: usize| dot(&values[i * 4..(i + 1) * 4], &weights);
-        let mut prover = Transcript::new(Wire::Prove(Vec::new()));
+        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let mut prover = Transcript::new(&policy, Wire::Prove(Vec::new()));
         assert_eq!(
             prover.final_rows(2, &weights, || values.clone(), expected),
             Some(values.clone())
@@ -1887,14 +1980,14 @@ mod tests {
             unreachable!()
         };
         assert_eq!(encoded.len(), 6 * size_of::<F>());
-        let mut verifier = Transcript::new(Wire::Verify(&encoded));
+        let mut verifier = Transcript::new(&policy, Wire::Verify(&encoded));
         assert_eq!(
             verifier.final_rows(2, &weights, || unreachable!(), expected),
             Some(values.clone())
         );
         assert!(matches!(verifier.wire, Wire::Verify([])));
         assert_eq!(prover.challenger.field(), verifier.challenger.field());
-        let mut truncated = Transcript::new(Wire::Verify(&encoded[..encoded.len() - 1]));
+        let mut truncated = Transcript::new(&policy, Wire::Verify(&encoded[..encoded.len() - 1]));
         assert!(
             truncated
                 .final_rows(2, &weights, || unreachable!(), expected)

@@ -3,6 +3,7 @@
 use super::binary_field::F128;
 use alloc::{vec, vec::Vec};
 
+#[derive(Clone, Debug)]
 pub(super) struct Blake2sTranscript(blake2s_simd::State);
 
 // Keep the staging buffer at 12.5 KiB even for large opening weight tables.
