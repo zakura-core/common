@@ -13,7 +13,8 @@ use zcash_protocol::{
 };
 
 use super::super::{
-    BundleData, BundleId, BundleType, BundleVariant, Envelope, Header, ValuePoolDelta,
+    BundleData, BundleId, BundleRuleError, BundleType, BundleVariant, Envelope, Header,
+    ValuePoolDelta,
     ironwood_joinsplit::{
         Authorization, Effects, Error, JoinSplit, KeySwitchAuthorization, Kind, OrchardSpend,
         minimum_fee, read,
@@ -343,8 +344,10 @@ fn mapped_bundles_are_digested_but_cannot_be_frozen_with_a_payment() {
         );
         let error = mixed.freeze().unwrap_err();
         assert_eq!(
-            alloc::format!("{error}"),
-            "recovery cannot include ordinary bundles"
+            error
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<BundleRuleError>()),
+            Some(&BundleRuleError::MixedRecovery)
         );
     }
 }
