@@ -401,6 +401,10 @@ impl GateWeights {
 trait ProductOperands: Sync {
     fn pair(&self, index: usize) -> [bool; 2];
 
+    fn contiguous(&self) -> Option<ContiguousOperands<'_>> {
+        None
+    }
+
     fn left_bits(&self, len: usize) -> Vec<u8> {
         (0..len)
             .step_by(u8::BITS as usize)
@@ -419,6 +423,7 @@ impl<T: Fn(usize) -> [bool; 2] + Sync> ProductOperands for T {
     }
 }
 
+#[derive(Clone, Copy)]
 struct ContiguousOperands<'a> {
     operands: &'a Operands,
     start: usize,
@@ -427,6 +432,10 @@ struct ContiguousOperands<'a> {
 impl ProductOperands for ContiguousOperands<'_> {
     fn pair(&self, index: usize) -> [bool; 2] {
         self.operands.get(self.start + index)
+    }
+
+    fn contiguous(&self) -> Option<ContiguousOperands<'_>> {
+        Some(*self)
     }
 
     fn left_bits(&self, len: usize) -> Vec<u8> {
@@ -488,27 +497,60 @@ impl<O: ProductOperands, I: Fn(usize) -> (usize, usize) + Sync> ProductSource<'_
                 let mut totals: [ProductSum; 3] = Default::default();
                 let mut sums = [Gf::ZERO; 3];
                 let mut current = 0;
-                for pair in first..(first + Self::PAIRS_PER_TASK).min(pairs) {
-                    let ([a0, a1], right) = self.pair(pair);
-                    for (lane, product) in right.into_iter().enumerate() {
-                        let Some((entry, row)) = product else {
-                            continue;
-                        };
-                        if row != current {
-                            for (total, sum) in totals.iter_mut().zip(&mut sums) {
-                                total.add(core::mem::take(sum), self.high[current]);
-                            }
-                            current = row;
+                let end = (first + Self::PAIRS_PER_TASK).min(pairs);
+                let mut add = |(entry, row), at_one, constant, quadratic| {
+                    if row != current {
+                        for (total, sum) in totals.iter_mut().zip(&mut sums) {
+                            total.add(core::mem::take(sum), self.high[current]);
                         }
-                        let weight = self.low[entry];
-                        if [a0, a1][lane] {
-                            sums[0] += weight;
-                            if lane == 0 {
-                                sums[1] += weight;
-                            }
+                        current = row;
+                    }
+                    let weight = self.low[entry];
+                    if at_one {
+                        sums[0] += weight;
+                    }
+                    if constant {
+                        sums[1] += weight;
+                    }
+                    if quadratic {
+                        sums[2] += weight;
+                    }
+                };
+                if let Some(packed) = self.operands.contiguous() {
+                    let end = (2 * end).min(self.len);
+                    // The lane-zero left bits of adjacent products.
+                    const EVEN_LEFT: u64 = 0x1111_1111_1111_1111;
+                    for start in (2 * first..end).step_by(Operands::PAIRS) {
+                        let count = (end - start).min(Operands::PAIRS);
+                        let word = packed.operands.word_at(packed.start + start);
+                        let word = word & (u64::MAX >> (2 * (Operands::PAIRS - count)));
+                        let left = word & Operands::LEFT_MASK;
+                        let right = (word >> 1) & Operands::LEFT_MASK;
+                        // The quadratic coefficient selects the right bits of
+                        // both products whose two left bits differ.
+                        let difference = (left ^ (left >> 2)) & EVEN_LEFT;
+                        let quadratic = difference | (difference << 2);
+                        let mut used = right & (left | quadratic);
+                        while used != 0 {
+                            let shift = used.trailing_zeros() as usize;
+                            let bit = 1u64 << shift;
+                            used &= used - 1;
+                            add(
+                                (self.index)(start + shift / 2),
+                                left & bit != 0,
+                                left & EVEN_LEFT & bit != 0,
+                                quadratic & bit != 0,
+                            );
                         }
-                        if a0 ^ a1 {
-                            sums[2] += weight;
+                    }
+                } else {
+                    for pair in first..end {
+                        let ([a0, a1], right) = self.pair(pair);
+                        for (lane, product) in right.into_iter().enumerate() {
+                            if let Some(product) = product {
+                                let at_one = [a0, a1][lane];
+                                add(product, at_one, at_one && lane == 0, a0 ^ a1);
+                            }
                         }
                     }
                 }
@@ -2025,6 +2067,27 @@ mod tests {
                     bound.push(interpolate(b0, b1, at));
                 }
                 assert_eq!(source.first_round(), expected, "{len} products");
+                for start in [0, 1, Operands::PAIRS - 1] {
+                    let packed: Operands = core::iter::repeat_n([true; 2], start)
+                        .chain(operands.iter().copied())
+                        .chain(core::iter::repeat_n([true; 2], Operands::PAIRS))
+                        .collect();
+                    let packed_source = ProductSource {
+                        operands: ContiguousOperands {
+                            operands: &packed,
+                            start,
+                        },
+                        len,
+                        low,
+                        high,
+                        index,
+                    };
+                    assert_eq!(
+                        packed_source.first_round(),
+                        expected,
+                        "{len} products at {start}"
+                    );
+                }
                 assert_eq!(source.bound_right(at), bound, "{len} products");
                 let [one, weight0] = source.single();
                 assert_eq!(one == Gf::ONE, operands[0][0]);
