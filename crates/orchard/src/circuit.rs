@@ -26,10 +26,10 @@ pub(crate) use halo2::gadget::{
 pub use crate::Proof;
 /// Ironwood JoinSplit proofs for 2x2 and 5x5 payments.
 ///
-/// Both payment sizes include padding and require a Bonsai signature.
+/// Both payment sizes include padding. A spending key or a Bonsai signature authorizes a
+/// payment, and the proof doesn't show which.
 #[cfg(feature = "pq-shielded-proofs")]
 pub mod ironwood_joinsplit {
-    /// A Bonsai signature authorizes the payment.
     pub use crate::pq_shielded::{
         BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier,
     };
