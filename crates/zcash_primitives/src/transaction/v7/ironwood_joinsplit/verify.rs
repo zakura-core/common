@@ -48,6 +48,13 @@ impl IronwoodJoinSplits {
         sighash: [u8; 32],
         keys: RecoveryVerifier<'_>,
     ) -> bool {
+        // Reading and authorizing a bundle give each statement a proof. Refuse any other
+        // bundle here too, since pairing them below would skip a statement without one.
+        if self.proofs.len() != self.joinsplits.len()
+            || orchard.is_some_and(|bundle| bundle.proofs.len() != bundle.spends.len())
+        {
+            return false;
+        }
         match (&self.commitment, &self.authorization, keys) {
             (None, None, RecoveryVerifier::BonsaiPayment { two, five }) => {
                 orchard.is_none() && self.verify_payment(sighash, two, five)

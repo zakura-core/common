@@ -20,7 +20,7 @@ use zcash_protocol::{
 use super::{
     super::{
         BundleData, BundleId, BundleRuleError, BundleType, BundleVariant, Envelope, Header,
-        PqParts, PqTxIn, PqTxOut, ValuePoolDelta,
+        MAX_V7_EXPIRY_HEIGHT, PqParts, PqTxIn, PqTxOut, ValuePoolDelta,
         ironwood_joinsplit::{
             Authorization, Effects, Error, JoinSplit, KeySwitchAuthorization, Kind, OrchardSpend,
             UnsignedTransparent, minimum_fee, read,
@@ -617,8 +617,20 @@ fn malformed_effects() {
     };
     let fee = Zatoshis::const_from_u64(800);
     let joinsplits = vec![joinsplit(1, 2, 2, 800)];
-    let error = Effects::new(other, fee, Kind::Payment, joinsplits, payloads(2));
+    let error = Effects::new(other, fee, Kind::Payment, joinsplits.clone(), payloads(2));
     assert!(matches!(error, Err(Error::Branch)));
+
+    let last = Header {
+        expiry_height: MAX_V7_EXPIRY_HEIGHT,
+        ..header()
+    };
+    assert!(Effects::new(last, fee, Kind::Payment, joinsplits.clone(), payloads(2)).is_ok());
+    let late = Header {
+        expiry_height: MAX_V7_EXPIRY_HEIGHT + 1,
+        ..header()
+    };
+    let error = Effects::new(late, fee, Kind::Payment, joinsplits, payloads(2));
+    assert!(matches!(error, Err(Error::Expiry)));
 }
 
 #[test]
@@ -680,12 +692,26 @@ fn malformed_envelopes() {
         let error = parse(signed_key_switch(), edit);
         assert!(matches!(error, Err(Error::Encoding(_))));
     }
+    // The tag byte follows the two JoinSplits of the key switch.
+    const TAG: usize = 1 + 2 * (2 + 10 * 32 + 8 + 2 * 724);
     // A payment can't spend Orchard notes.
     let edit: Edit = |(_, _, effects, _)| {
-        let tag = 1 + 2 * (2 + 10 * 32 + 8 + 2 * 724);
-        assert_eq!(core::mem::replace(&mut effects[1].data[tag], 1), 3);
+        assert_eq!(core::mem::replace(&mut effects[1].data[TAG], 1), 3);
     };
     assert!(parse(signed_key_switch(), edit).is_err());
+    // No other byte marks a kind of transaction.
+    for edit in [
+        (|(_, _, effects, _)| effects[1].data[TAG] = 0) as Edit,
+        |(_, _, effects, _)| effects[1].data[TAG] = 2,
+        |(_, _, effects, _)| effects[1].data[TAG] = 4,
+        |(_, _, effects, _)| effects[1].data[TAG] = 0xff,
+    ] {
+        let error = parse(signed_key_switch(), edit);
+        assert!(matches!(error, Err(Error::Encoding(_))));
+    }
+    // A node refuses an expiry height past the limit when it reads the transaction.
+    let edit: Edit = |(header, ..)| header.expiry_height = MAX_V7_EXPIRY_HEIGHT + 1;
+    assert!(matches!(parse(payment(), edit), Err(Error::Expiry)));
     // Another bundle can't take the place of ours, and the Orchard one can't be alone.
     let edit: Edit = |(_, deltas, effects, auth)| {
         deltas[0].bundle = BundleId::IRONWOOD;
@@ -723,6 +749,25 @@ fn malformed_effects_have_no_digest() {
 }
 
 /// Real proofs of both kinds, checked from the encoded transactions alone.
+/// Reading and authorizing a bundle give each statement a proof. The verifier refuses a
+/// bundle that lacks them, where it once had no statement left to check and accepted it.
+#[cfg(feature = "recovery-verification")]
+#[test]
+fn a_bundle_without_its_proofs_does_not_verify() {
+    use super::super::ironwood_joinsplit::{IronwoodJoinSplits, RecoveryVerifier};
+
+    let tx = payment();
+    let mut effects = vec![];
+    let bundle = tx.ironwood_joinsplits().unwrap();
+    bundle.write_effects(&mut effects).unwrap();
+    let unproved = IronwoodJoinSplits::read_effects(&mut &effects[..]).unwrap();
+    let keys = RecoveryVerifier::BonsaiPayment {
+        two: None,
+        five: None,
+    };
+    assert!(!unproved.verify(None, [0; 32], keys));
+}
+
 #[cfg(feature = "recovery-transaction")]
 mod proofs {
     use bonsai_reference::{KeyMode, SigningKey};
@@ -882,6 +927,12 @@ mod proofs {
             |(.., auth)| auth[0].data[200] ^= 1,
             |(.., auth)| auth[1].data[200] ^= 1,
             |(.., auth)| *auth[1].data.last_mut().unwrap() ^= 1,
+            // A nullifier of each pool, the key commitment after the tag byte, and the
+            // payload of the last output.
+            |(_, _, effects, _)| effects[0].data[1] ^= 1,
+            |(_, _, effects, _)| effects[1].data[3] ^= 1,
+            |(_, _, effects, _)| effects[1].data[1 + (2 + 10 * 32 + 8 + 2 * 724) + 1] ^= 1,
+            |(_, _, effects, _)| *effects[1].data.last_mut().unwrap() ^= 1,
         ] {
             let changed = edited(&tx, edit);
             let changed = Transaction::from_v7_envelope_with_recovery(changed).unwrap();
@@ -922,9 +973,20 @@ mod proofs {
         };
         assert!(verify_payment(&payment, Some(&verifier)));
         assert!(!verify_payment(&payment, None));
-        let changed = edited(&payment, |(.., auth)| auth[0].data[200] ^= 1);
-        let changed = Transaction::from_v7_envelope_with_recovery(changed).unwrap();
-        assert!(!verify_payment(&changed, Some(&verifier)));
+        // The proof and the signature inside it are for these effects and this anchor.
+        for edit in [
+            (|(header, ..)| header.expiry_height += 1) as Edit,
+            // A nullifier and the payload of the last output.
+            |(_, _, effects, _)| effects[0].data[3] ^= 1,
+            |(_, _, effects, _)| *effects[0].data.last_mut().unwrap() ^= 1,
+            // The anchor and the proof.
+            |(.., auth)| auth[0].data[0] ^= 1,
+            |(.., auth)| auth[0].data[200] ^= 1,
+        ] {
+            let changed = edited(&payment, edit);
+            let changed = Transaction::from_v7_envelope_with_recovery(changed).unwrap();
+            assert!(!verify_payment(&changed, Some(&verifier)));
+        }
 
         // No kind passes for another, including a payment that a spending key authorizes.
         assert!(!verify(&payment));

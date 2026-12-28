@@ -204,3 +204,26 @@ fn ordinary_v7_uses_the_same_reader_with_recovery_enabled() {
         assert_eq!(hex::encode(tx.auth_commitment().as_bytes()), v.auth_digest);
     }
 }
+
+/// Keys for one kind of recovery transaction accept no other kind and no ordinary one.
+#[cfg(feature = "recovery-verification")]
+#[test]
+fn payment_keys_accept_only_payments() {
+    use super::super::ironwood_joinsplit::RecoveryVerifier;
+
+    let keys = || RecoveryVerifier::BonsaiPayment {
+        two: None,
+        five: None,
+    };
+    // The key switch and the withdrawal carry no payment at all.
+    assert!(!signed_key_switch().verify_recovery(keys()));
+    assert!(!super::sapling_recovery::withdrawal().verify_recovery(keys()));
+    // A payment needs the key for the size of each of its JoinSplits.
+    assert!(!payment().verify_recovery(keys()));
+    for v in super::vectors::TEST_VECTORS {
+        let bytes = hex::decode(v.tx).unwrap();
+        let tx = Transaction::from_v7_envelope_with_recovery(Envelope::read(&bytes[..]).unwrap())
+            .unwrap();
+        assert!(!tx.verify_recovery(keys()));
+    }
+}
