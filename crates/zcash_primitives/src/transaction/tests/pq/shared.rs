@@ -81,7 +81,7 @@ fn verify_all(tx: &Fixture) -> Result<(), PqInputError> {
 }
 
 fn verify_all_on(tx: &Fixture, legacy: &[TxOut], pq: &[PqTxOut]) -> Result<(), PqInputError> {
-    let prepared = tx.prepare_pq_inputs(legacy, pq)?;
+    let prepared = tx.prepare_pq_inputs(legacy, &tx.paired_with_prevouts(pq))?;
     let count = tx.pq_parts().unwrap().inputs().len();
     let verdicts: Vec<_> = (0..count)
         .rev()
@@ -94,7 +94,9 @@ fn verify_all_on(tx: &Fixture, legacy: &[TxOut], pq: &[PqTxOut]) -> Result<(), P
     assert_eq!(prepared.verify(count), Err(PqInputError::MissingInput));
     // Verifying the whole transaction at once gives the same verdict, named on the first
     // input, from a fresh preparation that has computed nothing yet.
-    let whole = tx.prepare_pq_inputs(legacy, pq)?.verify_all();
+    let whole = tx
+        .prepare_pq_inputs(legacy, &tx.paired_with_prevouts(pq))?
+        .verify_all();
     assert_eq!(whole, verdicts[0].clone().map_err(|error| (0, error)));
     verdicts[0].clone()
 }
@@ -182,7 +184,9 @@ fn shared_spends_verify_from_two_inputs_through_large_consolidations() {
         let mut tx = shared(&body, u32::try_from(count).unwrap());
         sign_single(&mut tx, &key, &body);
         assert_eq!(tx.check_v7_transaction_rules(), Ok(()), "{count} inputs");
-        let prepared = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+        let prepared = tx
+            .prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+            .unwrap();
         let expected = pq_digest(&tx, 0);
         let parsed = authorized(&tx);
         assert_eq!(
@@ -209,7 +213,8 @@ fn a_single_input_cannot_share() {
     let error = SharedPqError::InputCount(1);
     assert_eq!(tx.check_v7_transaction_rules(), Err(rule_error(error)));
     assert_eq!(
-        tx.prepare_pq_inputs(&[], &tx.spent).err(),
+        tx.prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+            .err(),
         Some(shared_error(error))
     );
 }
@@ -234,12 +239,16 @@ fn verifying_every_individual_input_names_the_first_that_fails() {
     for index in [0, 2] {
         install_input_at(&mut tx, index, &pushed(&anyone.0));
     }
-    let prepared = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+    let prepared = tx
+        .prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+        .unwrap();
     let failure = prepared.verify(1).unwrap_err();
     assert_eq!(prepared.verify_all(), Err((1, failure)));
 
     install_input_at(&mut tx, 1, &pushed(&anyone.0));
-    let prepared = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+    let prepared = tx
+        .prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+        .unwrap();
     assert_eq!(prepared.verify_all(), Ok(()));
 }
 
@@ -264,7 +273,9 @@ fn shared_spends_round_trip_at_both_input_count_widths() {
         parsed.write(&mut rewritten).unwrap();
         assert_eq!(rewritten, wire);
         assert_eq!(parsed.check_v7_transaction_rules(), Ok(()));
-        let prepared = parsed.prepare_pq_inputs(&[], &tx.spent).unwrap();
+        let prepared = parsed
+            .prepare_pq_inputs(&[], &parsed.paired_with_prevouts(&tx.spent))
+            .unwrap();
         assert_eq!(prepared.verify(usize::try_from(count).unwrap() - 1), Ok(()));
         effects.push(payload(&tx, false).len());
     }
@@ -306,7 +317,8 @@ fn shared_spends_have_no_legacy_inputs() {
     let error = SharedPqError::LegacyInputs;
     assert_eq!(tx.check_v7_transaction_rules(), Err(rule_error(error)));
     assert_eq!(
-        tx.prepare_pq_inputs(&legacy, &tx.spent).err(),
+        tx.prepare_pq_inputs(&legacy, &tx.paired_with_prevouts(&tx.spent))
+            .err(),
         Some(shared_error(error))
     );
 }
@@ -318,7 +330,8 @@ fn shared_spends_have_no_legacy_inputs() {
 fn no_shared_digest_exists_with_a_legacy_input() {
     let body = Code(vec![0x51]);
     let valid = shared(&body, 2);
-    let hashes = V7SignatureHashes::new(&valid.tx, &valid.spent).unwrap();
+    let hashes =
+        V7SignatureHashes::new(&valid.tx, &valid.tx.paired_with_prevouts(&valid.spent)).unwrap();
     assert_eq!(
         *hashes.shared_pq_signature_hash().unwrap().as_ref(),
         pq_digest(&valid, 0)
@@ -326,7 +339,8 @@ fn no_shared_digest_exists_with_a_legacy_input() {
     for value in [50, 51] {
         let mut tx = shared(&body, 2);
         add_legacy_input(&mut tx, value);
-        let hashes = V7SignatureHashes::new(&tx.tx, &tx.spent).unwrap();
+        let hashes =
+            V7SignatureHashes::new(&tx.tx, &tx.tx.paired_with_prevouts(&tx.spent)).unwrap();
         let none = Some(crate::transaction::sighash::SighashError::NotSharedPqAuthorization);
         assert_eq!(hashes.shared_pq_signature_hash().err(), none);
         assert_eq!(hashes.pq_signature_hash(0).err(), none);
@@ -345,7 +359,8 @@ fn shared_spends_have_one_sequence_one_lock_and_distinct_coins() {
     let error = SharedPqError::SequenceMismatch(2);
     assert_eq!(tx.check_v7_transaction_rules(), Err(rule_error(error)));
     assert_eq!(
-        tx.prepare_pq_inputs(&[], &tx.spent).err(),
+        tx.prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+            .err(),
         Some(shared_error(error))
     );
 
@@ -355,7 +370,8 @@ fn shared_spends_have_one_sequence_one_lock_and_distinct_coins() {
     tx.spent[1] = PqTxOut::new(tx.spent[1].value(), PARAMETERS, [9; 32]);
     assert_eq!(tx.check_v7_transaction_rules(), Ok(()));
     assert_eq!(
-        tx.prepare_pq_inputs(&[], &tx.spent).err(),
+        tx.prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+            .err(),
         Some(shared_error(SharedPqError::CoinMismatch(1)))
     );
 
@@ -512,7 +528,9 @@ fn shared_spends_carry_one_script_on_the_first_input() {
         let parsed = read_with_records(&tx, &records).unwrap();
         assert_eq!(parsed.check_v7_transaction_rules(), Err(rule_error(error)));
         assert_eq!(
-            parsed.prepare_pq_inputs(&[], &tx.spent).err(),
+            parsed
+                .prepare_pq_inputs(&[], &parsed.paired_with_prevouts(&tx.spent))
+                .err(),
             Some(shared_error(error))
         );
     }
@@ -521,7 +539,9 @@ fn shared_spends_carry_one_script_on_the_first_input() {
     let mut later_op_0 = tx;
     install_input_at(&mut later_op_0, 1, &[0x00]);
     assert_eq!(
-        later_op_0.prepare_pq_inputs(&[], &later_op_0.spent).err(),
+        later_op_0
+            .prepare_pq_inputs(&[], &later_op_0.paired_with_prevouts(&later_op_0.spent))
+            .err(),
         Some(shared_error(SharedPqError::LaterScriptNotEmpty(1)))
     );
 }
@@ -538,7 +558,8 @@ fn shared_spends_are_rejected_before_nu9() {
     let error = SharedPqError::InactiveBranch(BranchId::Nu8);
     assert_eq!(tx.check_v7_transaction_rules(), Err(rule_error(error)));
     assert_eq!(
-        tx.prepare_pq_inputs(&[], &tx.spent).err(),
+        tx.prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+            .err(),
         Some(shared_error(error))
     );
     let mut wire = Vec::new();
@@ -839,12 +860,20 @@ fn shared_and_individual_signatures_do_not_mix() {
     for index in 0..3 {
         assert_eq!(pq_digest(&shared_tx, index), shared_digest);
     }
-    let hashes = V7SignatureHashes::new(&shared_tx.tx, &shared_tx.spent).unwrap();
+    let hashes = V7SignatureHashes::new(
+        &shared_tx.tx,
+        &shared_tx.tx.paired_with_prevouts(&shared_tx.spent),
+    )
+    .unwrap();
     assert_eq!(
         *hashes.shared_pq_signature_hash().unwrap().as_ref(),
         shared_digest
     );
-    let hashes = V7SignatureHashes::new(&individual.tx, &individual.spent).unwrap();
+    let hashes = V7SignatureHashes::new(
+        &individual.tx,
+        &individual.tx.paired_with_prevouts(&individual.spent),
+    )
+    .unwrap();
     assert_eq!(
         hashes.shared_pq_signature_hash().err(),
         Some(crate::transaction::sighash::SighashError::NotSharedPqAuthorization)
@@ -858,7 +887,7 @@ fn shared_and_individual_signatures_do_not_mix() {
     }
     install_input_at(&mut individual, 0, &signed(&shared_digest));
     let prepared = individual
-        .prepare_pq_inputs(&[], &individual.spent)
+        .prepare_pq_inputs(&[], &individual.paired_with_prevouts(&individual.spent))
         .unwrap();
     assert_eq!(prepared.verify(0), Err(null_fail()));
     assert_eq!(prepared.verify(1), Ok(()));
@@ -899,14 +928,18 @@ fn a_later_input_may_be_verified_first_and_from_several_threads() {
     let mut tx = shared(&body, 4);
     sign_single(&mut tx, &key, &body);
 
-    let prepared = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+    let prepared = tx
+        .prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+        .unwrap();
     assert_eq!(prepared.verify(3), Ok(()));
     assert_eq!(prepared.verify(0), Ok(()));
     // A copy made after the verdict keeps it.
     assert_eq!(prepared.clone().verify(1), Ok(()));
 
     let race = |tx: &Fixture, expected: Result<(), PqInputError>| {
-        let prepared = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+        let prepared = tx
+            .prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+            .unwrap();
         std::thread::scope(|scope| {
             let handles: Vec<_> = (0..8)
                 .map(|thread| {
@@ -1018,7 +1051,7 @@ fn the_shared_digest_is_the_hash_of_its_preimage() {
     let digest = blake2b(b"ZcashSigHash_v7_", &preimage);
     assert_eq!(hex::encode(digest), SHARED_DIGEST);
 
-    let hashes = V7SignatureHashes::new(&tx.tx, &tx.spent).unwrap();
+    let hashes = V7SignatureHashes::new(&tx.tx, &tx.tx.paired_with_prevouts(&tx.spent)).unwrap();
     assert_eq!(*hashes.shared_pq_signature_hash().unwrap().as_ref(), digest);
     assert_eq!(pq_digest(&tx, 1), digest);
 
@@ -1269,12 +1302,15 @@ fn a_later_input_with_unparsable_bytes_is_refused_as_a_script() {
         read_with_records(&tx, &[record(&[1, 1], &script), record(&[1, 1], &garbage)]).unwrap();
     assert_eq!(parsed.check_v7_transaction_rules(), Err(rule_error(error)));
     assert_eq!(
-        parsed.prepare_pq_inputs(&[], &tx.spent).err(),
+        parsed
+            .prepare_pq_inputs(&[], &parsed.paired_with_prevouts(&tx.spent))
+            .err(),
         Some(shared_error(error))
     );
     install_input_at(&mut tx, 1, &garbage);
     assert_eq!(
-        tx.prepare_pq_inputs(&[], &tx.spent).err(),
+        tx.prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+            .err(),
         Some(shared_error(error))
     );
 }

@@ -320,10 +320,11 @@ fn scenario(s: &mut Suite, c: Case) {
         b.get_fee(&zip317::FeeRule::standard()).unwrap()
     });
     let eff = effects(&p);
+    let pq_coins = c.pq_coins();
     s.simple("digest_prepare", || {
-        V7SignatureHashes::new(&eff, &c.coins).unwrap()
+        V7SignatureHashes::new(&eff, &pq_coins).unwrap()
     });
-    let hashes = V7SignatureHashes::new(&eff, &c.coins).unwrap();
+    let hashes = V7SignatureHashes::new(&eff, &pq_coins).unwrap();
     s.simple("digest_input", || hashes.pq_signature_hash(0).unwrap());
     if c.threshold.is_none() {
         external(s, &c)
@@ -341,7 +342,7 @@ fn scenario(s: &mut Suite, c: Case) {
         )
     });
     s.simple("serialization_auth", || tx.auth_commitment());
-    let prepare = || tx.prepare_pq_inputs(&c.legacy, &c.coins).unwrap();
+    let prepare = || tx.prepare_pq_inputs(&c.legacy, &pq_coins).unwrap();
     s.simple("verification_prepare", prepare);
     s.measure("verification_input", prepare, |v| v.verify(0).unwrap());
     s.measure("verification_all", prepare, |v| v.verify_all().unwrap());

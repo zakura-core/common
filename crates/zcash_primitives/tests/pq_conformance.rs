@@ -22,7 +22,7 @@ fn vector(name: &str, c: Case) -> Value {
         c.parts()
     };
     let effects = effects(&parts);
-    let hashes = V7SignatureHashes::new(&effects, &c.coins).unwrap();
+    let hashes = V7SignatureHashes::new(&effects, &c.pq_coins()).unwrap();
     let combined = c.combined(&parts);
     let mut inputs = Vec::new();
     for (i, input) in combined.inputs().iter().enumerate() {

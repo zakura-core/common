@@ -207,6 +207,28 @@ pub fn pq_coin(coin: &Coin) -> Option<PqTxOut> {
     ))
 }
 
+/// Pairs each of `coins` with the previous output of the PQ input at its position. The
+/// targets look coins up by position, so this states that lookup to the production API. A
+/// coin past the last PQ input keeps an outpoint no input spends, so a count mismatch
+/// stays one.
+fn paired<A: Authorization>(
+    tx: &TransactionData<A>,
+    coins: &[PqTxOut],
+) -> Vec<(OutPoint, PqTxOut)> {
+    let inputs = tx.pq_parts().map_or(&[][..], |parts| parts.inputs());
+    coins
+        .iter()
+        .enumerate()
+        .map(|(index, coin)| {
+            let outpoint = inputs.get(index).map_or_else(
+                || OutPoint::new([0xff; 32], u32::MAX),
+                |input| input.prevout().clone(),
+            );
+            (outpoint, *coin)
+        })
+        .collect()
+}
+
 /// The verifier's path: `prepare_pq_inputs`, then `PreparedPqInputs::verify` for every PQ
 /// input, each verdict in input order. A transaction that does not get as far as an input
 /// has that one stage for all of them.
@@ -216,7 +238,7 @@ pub fn verify_all(
     pq_coins: &[PqTxOut],
     count: usize,
 ) -> Vec<TxStage> {
-    match tx.prepare_pq_inputs(legacy_coins, pq_coins) {
+    match tx.prepare_pq_inputs(legacy_coins, &paired(tx, pq_coins)) {
         Err(e) => vec![TxStage::Prepare(format!("{e:?}")); count],
         Ok(prepared) => (0..count)
             .map(|i| match prepared.verify(i) {
@@ -278,7 +300,8 @@ pub fn signer_digests(
 ) -> Result<Vec<[u8; 32]>, String> {
     let data: TransactionData<WithCoins> =
         data.map_authorization(AttachCoins(legacy_coins.to_vec()), (), ());
-    let hashes = V7SignatureHashes::new(&data, pq_coins).map_err(|e| format!("{e:?}"))?;
+    let hashes =
+        V7SignatureHashes::new(&data, &paired(&data, pq_coins)).map_err(|e| format!("{e:?}"))?;
     (0..count)
         .map(|i| {
             hashes
