@@ -123,30 +123,49 @@ impl KeygenOptions {
             .row_log
             .and_then(|log| 1usize.checked_shl(log.try_into().ok()?))
             .ok_or("separated binary layout requires an explicit opening row log")?;
-        let (binary, field) = crate::multicore::join(binary, || {
-            let data = assembled()?;
-            // A failure here is found again below, after the errors that
-            // `compile` reports first.
-            let field =
-                FieldSide::compile(&data, instance_shape.clone(), bindings, Some(self)).ok();
-            Ok::<_, String>((data, field))
+        // A key needs a schedule of its binary circuit and what its digest
+        // absorbs for the circuit, and both read the circuit alone. So they
+        // are made from when the circuit is whole, beside what is left of
+        // the field side and beside binding the circuit to it, which reads
+        // the circuit and changes nothing of it.
+        let (whole, part) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
+        let bound = crate::multicore::scope(|scope| {
+            let (whole, part) = (&whole, &part);
+            let binary = || {
+                let binary: &BinaryCircuit = whole.get_or_init(|| binary()).as_ref()?;
+                scope.spawn(move |_| {
+                    part.get_or_init(|| BinaryPart::new(binary));
+                });
+                Ok::<_, &String>(binary)
+            };
+            let (binary, field) = crate::multicore::join(binary, || {
+                let data = assembled()?;
+                // A failure here is found again below, after the errors that
+                // `compile` reports first.
+                let field =
+                    FieldSide::compile(&data, instance_shape.clone(), bindings, Some(self)).ok();
+                Ok::<_, String>((data, field))
+            });
+            let binary = binary.map_err(String::clone)?;
+            let (data, field) = field?;
+            let relation = Relation::compile_bound(
+                &data,
+                instance_shape,
+                binary,
+                Some(self),
+                Some(rows),
+                field,
+            )?;
+            Ok::<_, String>((relation, data))
         });
-        let binary = binary?;
-        let (data, field) = field?;
-        // The binary circuit is whole from here, and what a key needs of
-        // it alone is made while it is bound to the field side.
-        let (relation, binary) = Relation::compile_beside(
-            &data,
-            instance_shape,
-            binary,
-            Some(self),
-            Some(rows),
-            field,
-            BinaryPart::new,
-        )?;
+        let (mut relation, data) = bound?;
+        let (Some(Ok(binary)), part) = (whole.into_inner(), part.into_inner()) else {
+            unreachable!("a relation was bound to a binary circuit");
+        };
+        relation.binary = binary;
         // As in `compile`, free the assembled circuit before the digest.
         // Nothing waits for that: it is freed as the key is made.
-        let key = || HinokiKey::from_relation_with(relation, domain, profile, Some(binary));
+        let key = || HinokiKey::from_relation_with(relation, domain, profile, part);
         crate::multicore::join(move || drop(data), key).1
     }
 }

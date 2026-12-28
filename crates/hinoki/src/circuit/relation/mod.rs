@@ -895,37 +895,29 @@ impl Relation {
         options: Option<crate::KeygenOptions>,
         separate_at: Option<usize>,
     ) -> Result<Self, &'static str> {
-        let beside = |_: &BinaryCircuit| ();
-        let made = Self::compile_beside(
-            data,
-            instance_shape,
-            binary,
-            options,
-            separate_at,
-            None,
-            beside,
-        );
-        Ok(made?.0)
+        let mut relation =
+            Self::compile_bound(data, instance_shape, &binary, options, separate_at, None)?;
+        relation.binary = binary;
+        Ok(relation)
     }
 
-    /// Like [`Self::compile_for_key`]. `early` is a [`FieldSide`] made for
-    /// the same `data`, `instance_shape` and `options`, and is used only if
-    /// it was made for the cells and widths that `binary` binds.
+    /// Like [`Self::compile_for_key`], but the relation is returned without
+    /// its binary circuit, which the caller puts in [`Self::binary`]. Binding
+    /// the circuit to the field side reads it and changes nothing of it, so
+    /// a caller can make what else it needs of the circuit meanwhile.
     ///
-    /// Binding the binary circuit to the field side reads the circuit and
-    /// changes nothing of it. So `beside` is given the circuit meanwhile,
-    /// for what a key needs of the binary circuit alone, and what it returns
-    /// comes with the relation.
+    /// `early` is a [`FieldSide`] made for the same `data`, `instance_shape`
+    /// and `options`, and is used only if it was made for the cells and
+    /// widths that `binary` binds.
     #[cfg(feature = "std")]
-    pub(crate) fn compile_beside<T: Send>(
+    pub(crate) fn compile_bound(
         data: &Assembled<Fp>,
         instance_shape: InstanceShape,
-        binary: BinaryCircuit,
+        binary: &BinaryCircuit,
         options: Option<crate::KeygenOptions>,
         separate_at: Option<usize>,
         early: Option<FieldSide>,
-        beside: impl FnOnce(&BinaryCircuit) -> T + Send,
-    ) -> Result<(Self, T), &'static str> {
+    ) -> Result<Self, &'static str> {
         binary.check_alignment()?;
         // Check physical addresses before copy aliases can merge them. Layout
         // compilation checks the other direction, including any missing cells.
@@ -969,18 +961,12 @@ impl Relation {
             .iter()
             .map(|binding| (binding.start, binding.bits, atoms[&binding.cell]))
             .collect();
-        let bind = |c: &mut Compiler| {
-            match separate_at.filter(|_| binary.bits != 0) {
-                Some(rows) => c.bind_separated_binary_of(&binary, bindings, rows)?,
-                None => c.bind_binary_of(&binary, bindings)?,
-            }
-            c.check_step_order()?;
-            c.order_products();
-            Ok::<_, &'static str>(())
-        };
-        let (bound, beside) = crate::multicore::join(|| bind(&mut c), || beside(&binary));
-        bound?;
-        c.relation.binary = binary;
+        match separate_at.filter(|_| binary.bits != 0) {
+            Some(rows) => c.bind_separated_binary_of(binary, bindings, rows)?,
+            None => c.bind_binary_of(binary, bindings)?,
+        }
+        c.check_step_order()?;
+        c.order_products();
         #[cfg(feature = "std")]
         if std::env::var_os("HALO2_FULL_BITZ_CENSUS").is_some() {
             println!(
@@ -989,7 +975,7 @@ impl Relation {
                 c.materialized.len(),
             );
         }
-        Ok((Self::finish_compile(c)?, beside))
+        Self::finish_compile(c)
     }
 }
 
