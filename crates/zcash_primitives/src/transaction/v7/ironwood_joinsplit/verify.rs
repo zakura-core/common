@@ -6,20 +6,15 @@ use orchard::circuit::{
     KeySwitchValidityKey, RecoveryAnchor,
     ironwood_joinsplit::{BonsaiJoinSplitVerifier, JoinSplitInstance},
 };
-use zcash_protocol::TxId;
 
 use super::{Effects, IronwoodJoinSplits, JoinSplit, JoinSplitShape, OrchardKeySwitch};
 use crate::transaction::{sighash_v7::pq_shielded_digest, v7::BundleId};
 
-/// The digest that every proof and signature of the transaction covers.
-fn sighash(txid: TxId) -> [u8; 32] {
-    pq_shielded_digest(BundleId::IRONWOOD_JOINSPLIT, txid)
-}
-
 impl Effects {
-    /// The digest that every proof and signature of the transaction covers.
+    /// The digest that every proof covers, and with it the signature of the Bonsai or the
+    /// spending key. It commits to the coins that the transparent inputs spend.
     pub fn sighash(&self) -> [u8; 32] {
-        sighash(self.txid())
+        pq_shielded_digest(BundleId::IRONWOOD_JOINSPLIT, self.txid(), &self.spent)
     }
 }
 
@@ -47,17 +42,16 @@ impl IronwoodJoinSplits {
         !self.joinsplits.is_empty() && self.proofs.len() == self.joinsplits.len()
     }
 
-    /// Check each payment with the key for its JoinSplit size.
+    /// Check each payment over `sighash` with the key for its JoinSplit size.
     pub(in crate::transaction::v7) fn verify_payment(
         &self,
-        txid: TxId,
+        sighash: [u8; 32],
         two: Option<&BonsaiJoinSplitVerifier<2>>,
         five: Option<&BonsaiJoinSplitVerifier<5>>,
     ) -> bool {
         if !self.has_all_proofs() || self.commitment.is_some() || self.authorization.is_some() {
             return false;
         }
-        let sighash = sighash(txid);
         (self.joinsplits.iter())
             .zip(&self.proofs)
             .all(|(joinsplit, proof)| match joinsplit.shape() {
@@ -75,10 +69,10 @@ impl IronwoodJoinSplits {
             })
     }
 
-    /// Whether the proofs of a key switch hold, for one commitment to its keys.
+    /// Whether the proofs of a key switch hold over `sighash`, for one commitment to its keys.
     pub(in crate::transaction::v7) fn verify_key_switch(
         &self,
-        txid: TxId,
+        sighash: [u8; 32],
         orchard: Option<&OrchardKeySwitch>,
         authorization_key: &KeySwitchAuthKey,
         validity_key: &KeySwitchValidityKey,
@@ -93,7 +87,6 @@ impl IronwoodJoinSplits {
         {
             return false;
         }
-        let sighash = sighash(txid);
         let joinsplits: Option<Vec<_>> = (self.joinsplits.iter())
             .map(|joinsplit| joinsplit.instance(self.anchor, sighash))
             .collect();

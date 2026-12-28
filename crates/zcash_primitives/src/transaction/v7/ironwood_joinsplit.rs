@@ -13,10 +13,16 @@
 //! a key switch, and then the payload of every output. Those of the Orchard bundle, which
 //! only a key switch has, are the closed pool's notes that it spends. Anchors are authorizing
 //! data, so a wallet can pick them after its hardware wallet has approved the transaction.
+//!
+//! A payment can also have ZIP 248's transparent bundle, with the encoding, signatures and
+//! rules it has in any v7 transaction. It holds legacy and post-quantum inputs and outputs.
+//! A payment to a transparent address or a vault takes value from its JoinSplits, and one
+//! that shields coins can leave every JoinSplit input unused. The JoinSplit proofs commit to
+//! the coins that the transparent inputs spend, as every v7 signature does.
 
 pub use super::orchard_key_switch::{OrchardKeySwitch, OrchardSpend};
 pub use super::pq_shielded::transaction::{
-    Authorization, Effects, JoinSplitKind, KeySwitchAuthorization,
+    Authorization, Effects, JoinSplitKind, KeySwitchAuthorization, UnsignedTransparent,
 };
 use super::{
     IronwoodBundle,
@@ -106,6 +112,8 @@ pub enum Error {
     Expiry,
     /// There is not exactly one nonempty proof for each statement.
     Proofs,
+    /// There is not exactly one spent coin and one script for each transparent input.
+    TransparentInputs,
 }
 
 impl fmt::Display for Error {
@@ -121,6 +129,9 @@ impl fmt::Display for Error {
             Error::Balance => f.write_str("the value balances do not pay the fee"),
             Error::Expiry => f.write_str("expiry height out of range"),
             Error::Proofs => f.write_str("missing or extra proofs"),
+            Error::TransparentInputs => {
+                f.write_str("missing or extra coins or scripts of transparent inputs")
+            }
         }
     }
 }
@@ -331,6 +342,12 @@ impl<A: crate::transaction::Authorization> TransactionData<A> {
             _ => None,
         }
     }
+
+    /// Whether this is a payment that a Bonsai key signed, the only kind of transaction with
+    /// JoinSplits that can also have a transparent bundle.
+    pub(in crate::transaction) fn is_bonsai_payment(&self) -> bool {
+        (self.ironwood_joinsplits()).is_some_and(|bundle| bundle.commitment.is_none())
+    }
 }
 /// Regtest relay actions for the input count of each JoinSplit and the number
 /// of Orchard spend proofs. Returns `None` for incompatible counts or overflow.
@@ -338,7 +355,8 @@ pub fn logical_actions(joinsplits: &[usize], orchard_spends: usize) -> Option<u3
     fee_inputs(joinsplits, orchard_spends)?.logical_actions()
 }
 
-/// Regtest relay fee to quote before selecting notes.
+/// Regtest quote for JoinSplits and Orchard spends alone. For a mixed payment,
+/// use [UnsignedTransparent::payment_fee_inputs] to include the coins as well.
 pub fn minimum_fee(joinsplits: &[usize], orchard_spends: usize) -> Option<Zatoshis> {
     fee_inputs(joinsplits, orchard_spends)?.minimum_fee()
 }
