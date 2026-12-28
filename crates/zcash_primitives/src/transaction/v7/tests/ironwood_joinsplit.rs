@@ -431,9 +431,62 @@ fn mapped_bundles_are_digested_but_cannot_be_frozen_with_a_payment() {
 }
 
 #[test]
+fn recovery_quotes_match_the_signed_operation() {
+    use super::super::recovery::RecoveryFeeInputs::{BonsaiPayment, KeySwitch};
+    let quoted = |tx: Transaction| sent(&tx).recovery().unwrap().fee_inputs().unwrap();
+    assert_eq!(quoted(payment()), BonsaiPayment { two: 1, five: 0 });
+    assert_eq!(
+        quoted(signed_key_switch()),
+        KeySwitch {
+            joinsplits: 2,
+            orchard_spends: 1
+        }
+    );
+    let mixed = effects(
+        Kind::Payment,
+        vec![joinsplit(1, 2, 2, 400), joinsplit(3, 5, 5, 400)],
+    )
+    .unwrap()
+    .authorize(Authorization {
+        anchor: [7; 32],
+        proofs: vec![proof(&[1]), proof(&[2])],
+        key_switch: None,
+    })
+    .unwrap();
+    let inputs = quoted(mixed);
+    assert_eq!(inputs, BonsaiPayment { two: 1, five: 1 });
+    assert_eq!(inputs.logical_actions(), Some(360));
+    assert_eq!(inputs.minimum_fee(), minimum_fee(&[2, 5], 0));
+    for invalid in [
+        BonsaiPayment { two: 0, five: 0 },
+        KeySwitch {
+            joinsplits: 0,
+            orchard_spends: 1,
+        },
+        BonsaiPayment {
+            two: usize::MAX,
+            five: 0,
+        },
+        KeySwitch {
+            joinsplits: 1,
+            orchard_spends: usize::MAX,
+        },
+        BonsaiPayment {
+            two: (u32::MAX / 160) as usize,
+            five: 1,
+        },
+    ] {
+        assert_eq!(invalid.logical_actions(), None);
+        assert_eq!(invalid.minimum_fee(), None);
+    }
+}
+
+#[test]
 fn fees() {
     let fee = |joinsplits: &[usize], orchard| minimum_fee(joinsplits, orchard).map(u64::from);
     assert_eq!(fee(&[2], 0), Some(64_000));
+    assert_eq!(fee(&[5], 0), Some(80_000));
+    assert_eq!(fee(&[10], 1), Some(188_000));
     assert_eq!(fee(&[5, 5], 0), Some(160_000));
     assert_eq!(fee(&[10], 0), Some(120_000));
     assert_eq!(fee(&[10, 10], 1), Some(260_000));

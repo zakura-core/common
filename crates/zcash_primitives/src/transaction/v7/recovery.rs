@@ -7,6 +7,8 @@ use super::{
 };
 use crate::transaction::Transaction;
 
+mod fees;
+pub use fees::RecoveryFeeInputs;
 #[cfg(feature = "recovery-verification")]
 mod verification;
 #[cfg(feature = "recovery-verification")]

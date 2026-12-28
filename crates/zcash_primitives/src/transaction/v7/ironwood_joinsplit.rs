@@ -56,8 +56,40 @@ mod verify;
 #[cfg(feature = "recovery-verification")]
 pub use super::recovery::RecoveryVerifier;
 
-/// How many notes a key switch JoinSplit spends and makes.
-const KEY_SWITCH_SIZE: (usize, usize) = (10, 2);
+/// Supported input and output counts for one Ironwood JoinSplit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinSplitShape {
+    /// Ten legacy inputs and two new outputs.
+    KeySwitch10x2,
+    /// Two inputs and two outputs.
+    Payment2x2,
+    /// Five inputs and five outputs.
+    Payment5x5,
+}
+
+impl JoinSplitShape {
+    /// The input and output counts, including padding.
+    pub const fn dimensions(self) -> (usize, usize) {
+        match self {
+            Self::KeySwitch10x2 => (10, 2),
+            Self::Payment2x2 => (2, 2),
+            Self::Payment5x5 => (5, 5),
+        }
+    }
+
+    // Each supported shape currently has a distinct input count.
+    fn from_inputs(inputs: usize) -> Option<Self> {
+        [Self::KeySwitch10x2, Self::Payment2x2, Self::Payment5x5]
+            .into_iter()
+            .find(|shape| shape.dimensions().0 == inputs)
+    }
+
+    /// Identifies a supported pair of counts.
+    pub fn from_dimensions(inputs: usize, outputs: usize) -> Option<Self> {
+        Self::from_inputs(inputs).filter(|shape| shape.dimensions().1 == outputs)
+    }
+}
+
 /// How many notes one proof for old Orchard notes spends.
 const ORCHARD_INPUTS: usize = 10;
 /// The length of a memo.
@@ -306,9 +338,9 @@ impl JoinSplit {
         CompactSize::write(&mut writer, self.outputs.len())
     }
 
-    /// Its number of inputs and outputs.
-    fn size(&self) -> (usize, usize) {
-        (self.nullifiers.len(), self.outputs.len())
+    /// The proof shape, or `None` for an unsupported pair of counts before construction.
+    pub fn shape(&self) -> Option<JoinSplitShape> {
+        JoinSplitShape::from_dimensions(self.nullifiers.len(), self.outputs.len())
     }
 
     /// Writes its encoding.
@@ -331,10 +363,7 @@ impl JoinSplit {
     fn read(reader: &mut &[u8]) -> io::Result<Self> {
         let inputs = CompactSize::read_t(&mut *reader)?;
         let outputs = CompactSize::read_t(&mut *reader)?;
-        let size = (inputs, outputs);
-        if !has_size(size, false) && !has_size(size, true) {
-            return Err(Error::Size.into());
-        }
+        JoinSplitShape::from_dimensions(inputs, outputs).ok_or(Error::Size)?;
         Ok(Self {
             nullifiers: (0..inputs)
                 .map(|_| read_nullifier(reader))
@@ -352,15 +381,6 @@ impl JoinSplit {
                 })
                 .collect::<io::Result<_>>()?,
         })
-    }
-}
-
-/// Whether a key switch, or a payment if not `key_switch`, has JoinSplits of `size`.
-fn has_size(size: (usize, usize), key_switch: bool) -> bool {
-    if key_switch {
-        size == KEY_SWITCH_SIZE
-    } else {
-        matches!(size, (2, 2) | (5, 5))
     }
 }
 
@@ -395,7 +415,11 @@ impl IronwoodJoinSplits {
     ) -> Result<Self, Error> {
         let outputs: usize = joinsplits.iter().map(|js| js.outputs.len()).sum();
         if joinsplits.is_empty()
-            || !(joinsplits.iter()).all(|js| has_size(js.size(), commitment.is_some()))
+            || !joinsplits.iter().all(|js| {
+                js.shape().is_some_and(|shape| {
+                    (shape == JoinSplitShape::KeySwitch10x2) == commitment.is_some()
+                })
+            })
             || payloads.len() != outputs
         {
             return Err(Error::Size);
@@ -809,41 +833,23 @@ impl<A: crate::transaction::Authorization> TransactionData<A> {
     }
 }
 
-/// Regtest relay policy for ordinary payments and key switches: 500 bytes
-/// of the transaction per action, rounded up from measured proofs. `joinsplits` has the
-/// number of inputs of each JoinSplit, 10 in a key switch. Returns `None` for sizes that no
-/// transaction has together.
-///
-/// Six local runs gave proofs of 56 kB for a key switch's authorization, 81 kB for each of
-/// its JoinSplits, 83 kB for each Orchard spend, and 71 and 78 kB for a 2x2 and a 5x5
-/// payment. Recalibrate if the proof
-/// or payload format changes.
+/// Regtest relay actions for the input count of each JoinSplit and the number
+/// of Orchard spend proofs. Returns `None` for incompatible counts or overflow.
 pub fn logical_actions(joinsplits: &[usize], orchard_spends: usize) -> Option<u32> {
-    let key_switch = joinsplits.first()? == &KEY_SWITCH_SIZE.0;
-    if !key_switch && orchard_spends > 0 {
-        return None;
-    }
-    let authorization = if key_switch { 120 } else { 0 };
-    let orchard = u32::try_from(orchard_spends).ok()?.checked_mul(170)?;
-    (joinsplits.iter())
-        .map(|&inputs| {
-            if key_switch {
-                (inputs == KEY_SWITCH_SIZE.0).then_some(180)
-            } else {
-                match inputs {
-                    2 => Some(160),
-                    5 => Some(200),
-                    _ => None,
-                }
-            }
-        })
-        .try_fold(orchard.checked_add(authorization)?, |total, actions| {
-            total.checked_add(actions?)
-        })
+    fee_inputs(joinsplits, orchard_spends)?.logical_actions()
 }
 
-/// The minimum relay fee, to quote before selecting notes.
+/// Regtest relay fee to quote before selecting notes.
 pub fn minimum_fee(joinsplits: &[usize], orchard_spends: usize) -> Option<Zatoshis> {
-    let actions = logical_actions(joinsplits, orchard_spends)?;
-    Zatoshis::from_u64(400 * u64::from(actions)).ok()
+    fee_inputs(joinsplits, orchard_spends)?.minimum_fee()
+}
+
+fn fee_inputs(
+    joinsplits: &[usize],
+    orchard_spends: usize,
+) -> Option<super::recovery::RecoveryFeeInputs> {
+    super::recovery::RecoveryFeeInputs::from_shapes(
+        joinsplits.iter().copied().map(JoinSplitShape::from_inputs),
+        orchard_spends,
+    )
 }
