@@ -130,11 +130,11 @@ fn named_sum<const N: usize>(
     let (Ok(a), Ok(b)) = (<&Word<N>>::try_from(a), <&Word<N>>::try_from(b)) else {
         return Err("a sum has two words");
     };
-    let mut b = b.clone();
-    let sum = add(circuit, a, &mut b, true)?;
-    for (output, bit) in outputs.iter_mut().zip(sum.into_iter().chain(b)) {
-        *output = bit;
-    }
+    let ([first, second], []) = outputs.as_chunks_mut::<N>() else {
+        return Err("a sum returns two words");
+    };
+    *second = b.clone();
+    *first = add(circuit, a, second, true)?;
     Ok(())
 }
 
@@ -199,11 +199,14 @@ impl Mixing {
                 // mix around it may get one of three, the mix is not
                 // repeated, and this sum is.
                 None if matches!(circuit.word_additions_left(), [0, three] if three != 0) => {
-                    let mut sum = vec![BinaryWire::default(); 2 * N];
-                    circuit.repeated_part(&[], &[&a[..], &b[..]], &mut sum, named_sum::<N>)?;
-                    let mut bits = sum.into_iter();
-                    let sum = array::from_fn(|_| bits.next().unwrap_or_default());
-                    *b = array::from_fn(|_| bits.next().unwrap_or_default());
+                    // The two words it returns are kept as words, and
+                    // moved whole.
+                    let mut words: [Word<N>; 2] =
+                        array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
+                    let inputs = [&a[..], &b[..]];
+                    circuit.repeated_part(&[], &inputs, words.as_flattened_mut(), named_sum::<N>)?;
+                    let [sum, named] = words;
+                    *b = named;
                     Ok(sum)
                 }
                 None => add(circuit, a, b, true),
