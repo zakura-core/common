@@ -69,7 +69,19 @@ impl ProverTables {
 
     fn fold(&mut self, at: Fp) {
         for table in self.gates.iter_mut().flatten() {
-            *table = fold(core::mem::take(table), at);
+            // Avoid scheduling and allocating a new vector for each small
+            // table in the last rounds. Large tables still shrink on each fold.
+            if table.len() >= 4096 {
+                *table = fold(core::mem::take(table), at);
+                continue;
+            }
+            let keep = table.len().div_ceil(2);
+            for i in 0..keep {
+                let a = table[2 * i];
+                let b = table.get(2 * i + 1).copied().unwrap_or(Fp::ZERO);
+                table[i] = a + at * (b - a);
+            }
+            table.truncate(keep);
         }
         for selection in &mut self.selections {
             selection.fold(at);
@@ -361,5 +373,22 @@ mod tests {
             .map(|i| folded[0][i] * folded[1][i] * folded[2][i])
             .sum();
         assert_eq!(eval_round(claim, &coefficients, x), expected);
+    }
+
+    #[test]
+    fn gate_tables_match_separate_folds() {
+        for len in [0, 1, 2, 3, 4095, 4096, 4097] {
+            let mut expected: Vec<_> = (1..=len).map(Fp::from).collect();
+            let mut tables = ProverTables {
+                gates: vec![vec![expected.clone()]],
+                selections: vec![],
+            };
+            for round in 0..14 {
+                let at = Fp::from(round + 3);
+                expected = fold(expected, at);
+                tables.fold(at);
+                assert_eq!(tables.gates[0][0], expected);
+            }
+        }
     }
 }
