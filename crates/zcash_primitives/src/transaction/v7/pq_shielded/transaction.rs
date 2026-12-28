@@ -58,7 +58,7 @@ pub struct Effects {
 #[derive(Clone, Debug)]
 pub struct UnsignedTransparent {
     /// Its inputs have empty scripts.
-    parts: Parts,
+    pub(super) parts: Parts,
     spent: SpentOutputs,
     /// The value of the coins it spends less that of its outputs.
     delta: ZatBalance,
@@ -73,16 +73,8 @@ impl UnsignedTransparent {
         pq_coins: &[PqTxOut],
     ) -> Result<Self, Error> {
         let pq_inputs = pq.as_ref().map_or(0, |pq| pq.inputs().len());
-        let spent = match &bundle {
-            Some(bundle) => SpentOutputs::from_context(
-                bundle.vin.len(),
-                &bundle.authorization,
-                pq_inputs,
-                pq_coins,
-            ),
-            None => SpentOutputs::from_previous(0, &[], pq_inputs, pq_coins),
-        }
-        .map_err(|_| Error::TransparentInputs)?;
+        let spent = SpentOutputs::from_context(bundle.as_ref(), pq_inputs, pq_coins)
+            .map_err(|_| Error::TransparentInputs)?;
         let created = (bundle.iter())
             .flat_map(|bundle| bundle.vout.iter().map(TxOut::value))
             .chain((pq.iter()).flat_map(|pq| pq.outputs().iter().map(PqTxOut::value)))

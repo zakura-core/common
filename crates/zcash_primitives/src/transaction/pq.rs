@@ -15,7 +15,6 @@ use transparent::{
     address::Script,
     bundle::{self, TxOut},
     pq::output,
-    sighash::TransparentAuthorizingContext,
 };
 use zcash_protocol::{
     encoding::CompactSize,
@@ -78,25 +77,6 @@ impl core::error::Error for PqInputError {
             Self::SharedAuthorization(e) => Some(e),
             _ => None,
         }
-    }
-}
-
-// A decoded transaction carries scripts and signatures. The UTXO set supplies their amounts
-// and locking scripts to the same digest implementation that a signer uses.
-#[derive(Debug)]
-struct PreviousOutputs<'a>(&'a [TxOut]);
-impl bundle::Authorization for PreviousOutputs<'_> {
-    type ScriptSig = Script;
-}
-impl TransparentAuthorizingContext for PreviousOutputs<'_> {
-    fn input_amounts(&self) -> Vec<Zatoshis> {
-        self.0.iter().map(TxOut::value).collect()
-    }
-    fn input_scriptpubkeys(&self) -> Vec<Script> {
-        self.0
-            .iter()
-            .map(|out| out.script_pubkey().clone())
-            .collect()
     }
 }
 
@@ -182,14 +162,10 @@ where
         }
         // An undefined digest fails a signature check, but the committed script
         // may succeed without checking any signatures.
-        let prefix = SpentOutputs::from_context(
-            transparent_inputs,
-            &PreviousOutputs(transparent_previous_outputs),
-            inputs.len(),
-            pq_previous_outputs,
-        )
-        .and_then(|spent| commitments().map(|c| c.v0_prefix(&spent)))
-        .ok();
+        let prefix =
+            SpentOutputs::from_previous(self, transparent_previous_outputs, pq_previous_outputs)
+                .and_then(|spent| commitments().map(|c| c.v0_prefix(&spent)))
+                .ok();
         let inputs = inputs
             .iter()
             .zip(pq_previous_outputs)
@@ -493,14 +469,8 @@ fn verifier_sighashes<'a, A: Authorization>(
     transparent_previous_outputs: &[TxOut],
     pq_previous_outputs: &[PqTxOut],
 ) -> Option<V7SignatureHashes<'a, A>> {
-    let pq_inputs = tx.pq_parts().map_or(0, |parts| parts.inputs().len());
-    let spent = SpentOutputs::from_context(
-        transparent_previous_outputs.len(),
-        &PreviousOutputs(transparent_previous_outputs),
-        pq_inputs,
-        pq_previous_outputs,
-    )
-    .ok()?;
+    let spent =
+        SpentOutputs::from_previous(tx, transparent_previous_outputs, pq_previous_outputs).ok()?;
     V7SignatureHashes::with_spent_outputs(tx, &tx.digest(TxIdDigester), spent).ok()
 }
 

@@ -355,7 +355,8 @@ pub fn logical_actions(joinsplits: &[usize], orchard_spends: usize) -> Option<u3
     fee_inputs(joinsplits, orchard_spends)?.logical_actions()
 }
 
-/// Regtest relay fee to quote before selecting notes.
+/// Regtest quote for JoinSplits and Orchard spends alone. For a mixed payment,
+/// use [UnsignedTransparent::payment_fee_inputs] to include the coins as well.
 pub fn minimum_fee(joinsplits: &[usize], orchard_spends: usize) -> Option<Zatoshis> {
     fee_inputs(joinsplits, orchard_spends)?.minimum_fee()
 }

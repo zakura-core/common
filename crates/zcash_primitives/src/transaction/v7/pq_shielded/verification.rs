@@ -76,10 +76,7 @@ impl Transaction {
         transparent_coins: &[TxOut],
         pq_coins: &[PqTxOut],
     ) -> bool {
-        let inputs = self.transparent_bundle().map_or(0, |b| b.vin.len());
-        let pq_inputs = self.pq_parts().map_or(0, |pq| pq.inputs().len());
-        let Ok(spent) = SpentOutputs::from_previous(inputs, transparent_coins, pq_inputs, pq_coins)
-        else {
+        let Ok(spent) = SpentOutputs::from_previous(self, transparent_coins, pq_coins) else {
             return false;
         };
         let joinsplit_sighash =
@@ -106,7 +103,7 @@ impl Transaction {
                 validity,
                 orchard_key,
             ),
-            (Some(Operation::Payment { ironwood }), Verifier::BonsaiPayment { two, five }) => {
+            (Some(Operation::Payment { ironwood, .. }), Verifier::BonsaiPayment { two, five }) => {
                 self.orchard_key_switch().is_none()
                     && ironwood.verify_payment(joinsplit_sighash, two, five)
             }

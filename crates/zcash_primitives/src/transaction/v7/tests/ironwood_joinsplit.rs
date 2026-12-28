@@ -287,7 +287,10 @@ fn transparent_bundles() {
         (None, 500, 800 + 1000),
         (Some(&coins), 500, 800 - 3000 + 1000),
     ] {
-        let effects = pay(value_balance, transparent(coins, paid)).unwrap();
+        let bundle = transparent(coins, paid);
+        let lengths = &[1][..usize::from(coins.is_some())];
+        let estimate = bundle.payment_fee_inputs(1, 0, lengths, lengths).unwrap();
+        let effects = pay(value_balance, bundle).unwrap();
         let id = effects.txid();
         let scripts = scripts[..2 * usize::from(coins.is_some())].to_vec();
         let tx = effects
@@ -296,6 +299,15 @@ fn transparent_bundles() {
             .unwrap();
         let tx = sent(&tx);
         assert_eq!(tx.txid(), id);
+        let signed = tx.pq_shielded().unwrap().fee_inputs().unwrap();
+        assert_eq!(signed, estimate);
+        // The two short inputs share one action. The 52 output bytes cost two.
+        let actions = if paid == 0 { 161 } else { 162 };
+        assert_eq!(signed.logical_actions(), Some(actions));
+        assert_eq!(
+            signed.minimum_fee().unwrap().into_u64(),
+            u64::from(actions) * 400
+        );
         let delta = tx.v7_fields().unwrap().value_deltas.transparent;
         assert_eq!(i64::from(delta), 800 - value_balance);
         let (bundle, pq) = (tx.transparent_bundle(), tx.pq_parts().unwrap());
@@ -328,6 +340,52 @@ fn transparent_bundles() {
     effects.insert(0, paid_effects[0].clone());
     let envelope = Envelope::new(header, deltas, effects, auth).unwrap();
     assert!(matches!(read_joinsplit(&envelope), Err(Error::Bundles)));
+}
+
+#[test]
+fn payment_quotes_round_all_inputs_together_and_count_both_proof_sizes() {
+    let bundle = transparent(Some(&coins([2; 32])), 0);
+    let quote = |legacy, pq| {
+        bundle
+            .payment_fee_inputs(1, 1, legacy, pq)?
+            .logical_actions()
+    };
+    // The legacy input weighs 5 * 44 bytes and the PQ input 45 + 535 bytes.
+    assert_eq!(quote(&[1], &[535]), Some(361));
+    assert_eq!(quote(&[1], &[536]), Some(362));
+    assert_eq!(quote(&[], &[535]), None);
+    assert_eq!(quote(&[1], &[535, 0]), None);
+    assert_eq!(quote(&[1], &[usize::MAX]), None);
+    assert!(bundle.payment_fee_inputs(0, 0, &[1], &[535]).is_none());
+    assert!(
+        bundle
+            .payment_fee_inputs(usize::MAX, 1, &[1], &[535])
+            .is_none()
+    );
+}
+
+#[test]
+fn shared_vault_inputs_use_one_signature_and_credit_net_removals() {
+    use super::super::PqSighashVariant;
+    let coin = coins([2; 32]).1;
+    let quote = |outputs, lengths: &[usize]| {
+        let inputs = (0..2)
+            .map(|i| PqTxIn::from_parts(OutPoint::new([7; 32], i), Script::default(), 5))
+            .collect();
+        let pq = PqParts::<SpentOutputs>::from_parts(inputs, vec![coin; outputs])
+            .with_sighash_variant(PqSighashVariant::Shared);
+        UnsignedTransparent::new(None, Some(pq), &[coin; 2])
+            .unwrap()
+            .payment_fee_inputs(1, 0, &[], lengths)?
+            .logical_actions()
+    };
+    // The first input weighs 1340 + 45, and the later one 5 * 43. Removing both
+    // coins halves the resulting 1600 bytes. One output reduces that credit to 25%.
+    assert_eq!(quote(0, &[1340, 0]), Some(161));
+    assert_eq!(quote(0, &[1341, 0]), Some(162));
+    assert_eq!(quote(1, &[1340, 0]), Some(162));
+    assert_eq!(quote(0, &[1340, 1]), None);
+    assert_eq!(quote(0, &[0, 0]), None);
 }
 
 /// The identifier and the digest under the proofs, hashed separately with Python's
@@ -1215,6 +1273,17 @@ mod proofs {
         let inputs = [(); 2].map(|_| JoinSplitWitness::<2>::dummy_input(&fvk, &mut rng));
         let tree = RecoveryTree::build([LegacyLeaf::from(&inputs[0].0)]).unwrap();
         let bundle = transparent(Some(&coins), 0);
+        let estimated = bundle
+            .payment_fee_inputs(
+                1,
+                0,
+                &[1],
+                &[crate::transaction::pq::single_key_script_sig_len(
+                    ParameterSet::Bonsai,
+                    body.0.len(),
+                )],
+            )
+            .unwrap();
         let (effects, authorization, note) = prove(inputs, &tree, 2200, bundle, &mut rng);
         let digests = effects.signature_hashes().unwrap();
         let digest = digests.pq_signature_hash(0).unwrap();
@@ -1222,6 +1291,7 @@ mod proofs {
         let scripts = vec![script(0x51), single_key_script_sig(&signature, &body.0)];
         let shield = effects.authorize_with_transparent(authorization, scripts);
         let shield = sent(&shield.unwrap());
+        assert_eq!(shield.pq_shielded().unwrap().fee_inputs(), Some(estimated));
 
         let leaf = LegacyLeaf::from(&note);
         let tree = RecoveryTree::build([leaf]).unwrap();
@@ -1250,6 +1320,15 @@ mod proofs {
         let inputs = shield.prepare_pq_inputs(&coins, &pq_coins).unwrap();
         inputs.verify_all().unwrap();
         assert!(!verify(&shield, &[], &[]));
+        assert!(!verify(&shield, &coins, &[]));
+        assert!(!verify(&shield, &[], &pq_coins));
+        assert!(!verify(&pay, &coins, &pq_coins));
+        let wrong_value = [PqTxOut::new(
+            Zatoshis::const_from_u64(1999),
+            ParameterSet::Bonsai,
+            *output.commitment(),
+        )];
+        assert!(!verify(&shield, &coins, &wrong_value));
         let other = [TxOut::new(coins[0].value(), script(0x53))];
         assert!(!verify(&shield, &other, &pq_coins));
         // Another output script, and another outpoint.

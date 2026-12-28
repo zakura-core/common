@@ -10,7 +10,7 @@ use corez::io::Write;
 
 use ::transparent::{
     address::Script,
-    bundle::TxOut,
+    bundle::{Bundle, TxOut},
     sighash::{SighashType, TransparentAuthorizingContext},
 };
 use zcash_protocol::{encoding::Array, value::Zatoshis};
@@ -440,43 +440,39 @@ impl SpentOutputs {
         tx: &TransactionData<A>,
         pq: &[PqTxOut],
     ) -> Result<Self, SighashError> {
-        let pq_inputs = tx.pq.as_ref().map_or(0, |parts| parts.inputs().len());
-        match &tx.transparent_bundle {
-            Some(bundle) => {
-                Self::from_context(bundle.vin.len(), &bundle.authorization, pq_inputs, pq)
-            }
-            None => Self::checked(Vec::new(), Vec::new(), 0, pq_inputs, pq),
-        }
-    }
-
-    /// The amounts and script public keys that `context` gives for `count` legacy
-    /// inputs, with `pq` as the coins of `pq_count` PQ inputs, or
-    /// [`SighashError::SpentOutputMismatch`] if `context` does not give one amount and
-    /// one script public key per legacy input or `pq` does not hold one coin per PQ
-    /// input.
-    pub(super) fn from_context(
-        count: usize,
-        context: &impl TransparentAuthorizingContext,
-        pq_count: usize,
-        pq: &[PqTxOut],
-    ) -> Result<Self, SighashError> {
-        Self::checked(
-            context.input_amounts(),
-            context.input_scriptpubkeys(),
-            count,
-            pq_count,
+        Self::from_context(
+            tx.transparent_bundle(),
+            tx.pq.as_ref().map_or(0, |p| p.inputs().len()),
             pq,
         )
     }
 
-    /// The coins that `count` legacy inputs and `pq_count` PQ inputs spend, as a verifier
-    /// looks them up, or [`SighashError::SpentOutputMismatch`] if there is not one for each.
-    pub(crate) fn from_previous(
-        count: usize,
-        transparent: &[TxOut],
+    /// Read the signer's legacy coins from the bundle authorization, when present.
+    pub(super) fn from_context<A: TransparentAuthorizingContext>(
+        bundle: Option<&Bundle<A>>,
         pq_count: usize,
         pq: &[PqTxOut],
     ) -> Result<Self, SighashError> {
+        match bundle {
+            Some(b) => Self::checked(
+                b.authorization.input_amounts(),
+                b.authorization.input_scriptpubkeys(),
+                b.vin.len(),
+                pq_count,
+                pq,
+            ),
+            None => Self::checked(Vec::new(), Vec::new(), 0, pq_count, pq),
+        }
+    }
+
+    /// Resolve the same inputs from a verifier's coins, in each bundle's input order.
+    pub(super) fn from_previous<A: Authorization>(
+        tx: &TransactionData<A>,
+        transparent: &[TxOut],
+        pq: &[PqTxOut],
+    ) -> Result<Self, SighashError> {
+        let count = tx.transparent_bundle().map_or(0, |b| b.vin.len());
+        let pq_count = tx.pq_parts().map_or(0, |p| p.inputs().len());
         Self::checked(
             transparent.iter().map(TxOut::value).collect(),
             (transparent.iter())
@@ -489,7 +485,7 @@ impl SpentOutputs {
     }
 
     /// The value of every coin.
-    pub(crate) fn values(&self) -> impl Iterator<Item = Zatoshis> {
+    pub(super) fn values(&self) -> impl Iterator<Item = Zatoshis> {
         (self.amounts.iter().copied()).chain(self.pq.iter().map(PqTxOut::value))
     }
 
