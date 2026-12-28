@@ -1,7 +1,11 @@
 //! Static circuit assembly that does not prepare univariate polynomials: fixed
 //! columns, selectors and copy cycles. Native key generation keeps its own assembly.
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ops::Range,
+    sync::{Arc, Mutex},
+};
 
 use ff::Field;
 
@@ -15,19 +19,180 @@ use super::super::{
 };
 use crate::circuit::Value;
 
+/// What a fixed column is given.
+#[derive(Clone, Copy, Debug)]
+enum Given<F> {
+    /// A row and its value.
+    Cell(usize, F),
+    /// A row, and the numerator and denominator of its value.
+    Fraction(usize, F, F),
+    /// A value for every row from the given one to the last usable one.
+    Fill(usize, F),
+}
+
+/// A fixed column as far as it was given, from what it was given in order,
+/// with the numerator and denominator of each row that holds a fraction.
+/// Such a row is zero in the column. `end` is the row after the last that a
+/// fill reaches.
+///
+/// The rows after the last given one are zero and are not written. The
+/// last value given to a cell is the one it holds.
+fn fixed_column<F: Field>(given: &[Given<F>], end: usize) -> (Vec<F>, BTreeMap<usize, (F, F)>) {
+    // The length the column ends with, so that it is asked for once.
+    let rows = given.iter().fold(0, |rows: usize, given| match *given {
+        Given::Cell(row, _) | Given::Fraction(row, ..) => rows.max(row + 1),
+        Given::Fill(from, _) => from.max(end),
+    });
+    let mut column = Vec::with_capacity(rows);
+    let mut fractions = BTreeMap::new();
+    for given in given {
+        match *given {
+            Given::Cell(row, value) => {
+                if column.len() <= row {
+                    column.resize(row + 1, F::ZERO);
+                }
+                column[row] = value;
+                // The cell may have held a fraction before.
+                if !fractions.is_empty() {
+                    fractions.remove(&row);
+                }
+            }
+            Given::Fraction(row, numerator, denominator) => {
+                if column.len() <= row {
+                    column.resize(row + 1, F::ZERO);
+                }
+                column[row] = F::ZERO;
+                fractions.insert(row, (numerator, denominator));
+            }
+            Given::Fill(from, filler) => {
+                column.truncate(from);
+                column.resize(from, F::ZERO);
+                column.resize(from.max(end), filler);
+                fractions.retain(|&row, _| row < from);
+            }
+        }
+    }
+    debug_assert_eq!(column.len(), rows);
+    (column, fractions)
+}
+
+/// The copies of a circuit, whose cycles are joined on another worker while
+/// the circuit is synthesized.
+///
+/// Joining the cycles of a copy reads and writes tables of every cell that
+/// a copy has named, and nothing that the synthesis reads before it ends.
+/// So a copy is only checked and written down when it is made. The copies
+/// are joined in the order they were made, which is what the cycles depend
+/// on, by whichever worker is free, or when the circuit is finished.
+#[derive(Debug)]
+struct Copies {
+    places: permutation::keygen::Places,
+    /// The copies made since the last ones were handed over.
+    made: Vec<(u32, u32)>,
+    joining: Arc<Joining>,
+}
+
+/// The copies that are handed over, and the cycles they are joined in.
+#[derive(Debug)]
+struct Joining {
+    /// The copies that are not joined yet, oldest first.
+    waiting: Mutex<VecDeque<Vec<(u32, u32)>>>,
+    /// Only the holder takes from `waiting`, so the copies are joined in
+    /// order. `None` once the circuit is finished.
+    cycles: Mutex<Option<permutation::keygen::CopyCycles>>,
+}
+
+impl Joining {
+    /// Join the copies that wait, oldest first, in `cycles`.
+    fn join(&self, cycles: &mut permutation::keygen::CopyCycles) {
+        loop {
+            // Not kept while the copies are joined: the synthesis hands
+            // more over meanwhile.
+            let next = self
+                .waiting
+                .lock()
+                .expect("no panic with the lock")
+                .pop_front();
+            let Some(copies) = next else { break };
+            for (left, right) in copies {
+                cycles.join(left, right);
+            }
+        }
+    }
+}
+
+impl Copies {
+    /// How many copies are handed over at once.
+    const AT_ONCE: usize = 1 << 11;
+
+    fn new(cycles: permutation::keygen::CopyCycles) -> Self {
+        Self {
+            places: cycles.places(),
+            made: Vec::new(),
+            joining: Arc::new(Joining {
+                waiting: Mutex::new(VecDeque::new()),
+                cycles: Mutex::new(Some(cycles)),
+            }),
+        }
+    }
+
+    fn copy(
+        &mut self,
+        left_column: Column<Any>,
+        left_row: usize,
+        right_column: Column<Any>,
+        right_row: usize,
+    ) -> Result<(), Error> {
+        let copy = (self.places).of(left_column, left_row, right_column, right_row)?;
+        if self.made.capacity() == 0 {
+            self.made.reserve_exact(Self::AT_ONCE);
+        }
+        self.made.push(copy);
+        if self.made.len() == Self::AT_ONCE {
+            self.hand_over();
+            // Nothing waits for this. A worker that is free joins what
+            // waits, and `finish` joins whatever is left then. With one
+            // worker, which may be the one that synthesizes, that is all.
+            #[cfg(feature = "multicore")]
+            if crate::multicore::current_num_threads() > 1 {
+                let joining = Arc::clone(&self.joining);
+                maybe_rayon::spawn(move || {
+                    let mut cycles = joining.cycles.lock().expect("no panic with the lock");
+                    if let Some(cycles) = cycles.as_mut() {
+                        joining.join(cycles);
+                    }
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn hand_over(&mut self) {
+        let copies = core::mem::take(&mut self.made);
+        let mut waiting = (self.joining.waiting.lock()).expect("no panic with the lock");
+        waiting.push_back(copies);
+    }
+
+    /// The cycles of all the copies, without what only joining them needed.
+    fn finish(mut self) -> permutation::keygen::CopyCycles {
+        self.hand_over();
+        let mut cycles = (self.joining.cycles.lock()).expect("no panic with the lock");
+        let mut cycles = cycles.take().expect("the cycles are taken once, here");
+        self.joining.join(&mut cycles);
+        cycles.finish()
+    }
+}
+
 /// Records the fixed cells, selectors and copies of a circuit during synthesis.
 #[derive(Debug)]
 pub struct Assembly<F: Field> {
     pub(super) k: u32,
-    // Each fixed column up to its last assigned row. The rows after that are
-    // zero, and a column that is never assigned stays empty: a circuit has
-    // many fixed columns of `2^k` rows, and most are assigned on few of them.
-    // A cell holds its value. One assigned a fraction holds zero.
-    pub(super) fixed: Vec<Vec<F>>,
-    // The fixed cells that hold a fraction, by column and row, each with its
-    // numerator and denominator. Fixed columns seldom hold one.
-    fractions: BTreeMap<(usize, usize), (F, F)>,
-    pub(super) permutation: permutation::keygen::CopyCycles,
+    // What each fixed column was given, in order. A column is written when
+    // the circuit is finished: its rows are fresh memory then, and the
+    // columns are written beside each other, where writing a cell as it is
+    // assigned waits for its page on the thread that runs the circuit.
+    fixed: Vec<Vec<Given<F>>>,
+    copies: Copies,
     pub(super) selectors: Vec<Vec<bool>>,
     // A range of available rows for assignment and copies.
     pub(super) usable_rows: Range<usize>,
@@ -172,8 +337,7 @@ impl<F: Field> Assembly<F> {
         Ok(Self {
             k,
             fixed: vec![Vec::new(); cs.num_fixed_columns],
-            fractions: BTreeMap::new(),
-            permutation: permutation::keygen::CopyCycles::new(rows, &cs.permutation)?,
+            copies: Copies::new(permutation::keygen::CopyCycles::new(rows, &cs.permutation)?),
             // Each asked for by itself, so that the allocator hands out rows
             // that are false already and nothing is written to them here.
             selectors: (0..cs.num_selectors).map(|_| vec![false; rows]).collect(),
@@ -189,28 +353,51 @@ impl<F: Field> Assembly<F> {
     /// constraint system that this assembly was created for.
     pub fn finish(self, cs: ConstraintSystem<F>) -> Assembled<F> {
         let rows = 1usize << self.k;
-        // Free what only merging copies needed before allocating the selector columns.
-        let permutation = self.permutation.finish();
-        let mut fixed = self.fixed;
-        // A fraction needs its denominator inverted, which is done for all
-        // of them at once. A zero denominator gives zero.
-        if !self.fractions.is_empty() {
-            use ff::BatchInvert;
-            let mut denominators: Vec<F> = (self.fractions.values())
-                .map(|&(_, denominator)| denominator)
+        let end = self.usable_rows.end;
+        let (copies, given, selectors) = (self.copies, self.fixed, self.selectors);
+        // The cycles, the fixed columns and the selectors do not depend on
+        // one another, and nothing else runs beside the synthesis, so the
+        // workers are free: they take the three at once, and a column each.
+        let fixed_columns = || {
+            #[cfg(feature = "multicore")]
+            let columns: Vec<_> = {
+                use crate::multicore::{IntoParallelIterator, ParallelIterator};
+                (given.into_par_iter())
+                    .map(|given| fixed_column(&given, end))
+                    .collect()
+            };
+            #[cfg(not(feature = "multicore"))]
+            let columns: Vec<_> = (given.iter())
+                .map(|given| fixed_column(given, end))
                 .collect();
-            denominators.iter_mut().batch_invert();
-            for ((&(column, row), &(numerator, _)), inverse) in
-                self.fractions.iter().zip(denominators)
-            {
-                fixed[column][row] = numerator * inverse;
+            let (mut fixed, fractions): (Vec<Vec<F>>, Vec<_>) = columns.into_iter().unzip();
+            // A fraction needs its denominator inverted, which is done for
+            // all of them at once. A zero denominator gives zero. Fixed
+            // columns seldom hold a fraction.
+            if fractions.iter().any(|column| !column.is_empty()) {
+                use ff::BatchInvert;
+                let cells = || {
+                    (fractions.iter().enumerate()).flat_map(|(column, rows)| {
+                        rows.iter().map(move |(&row, of)| (column, row, of))
+                    })
+                };
+                let mut denominators: Vec<F> =
+                    cells().map(|(.., &(_, denominator))| denominator).collect();
+                denominators.iter_mut().batch_invert();
+                for ((column, row, &(numerator, _)), inverse) in cells().zip(denominators) {
+                    fixed[column][row] = numerator * inverse;
+                }
             }
-        }
-        // A column is kept as far as it was assigned, and a selector's as
-        // far as it is enabled. The rows after that are zero, and nothing
-        // is written for them.
+            fixed
+        };
+        let ((permutation, mut fixed), (cs, selector_polys, _)) = crate::multicore::join(
+            || crate::multicore::join(|| copies.finish(), fixed_columns),
+            // A column is kept as far as it was assigned, and a selector's
+            // as far as it is enabled. The rows after that are zero, and
+            // nothing is written for them.
+            || cs.compress_selectors_to_last_row(selectors),
+        );
         debug_assert!(fixed.iter().all(|column| column.len() <= rows));
-        let (cs, selector_polys, _) = cs.compress_selectors_to_last_row(self.selectors);
         fixed.extend(selector_polys);
         let binary_bound_cells = {
             let mut cells = self.binary_bound_cells;
@@ -309,29 +496,13 @@ impl<F: Field> Assignment<F> for Assembly<F> {
             .fixed
             .get_mut(column.index())
             .ok_or(Error::BoundsFailure)?;
-        let value = to().into_field().assign()?;
-        if col.len() <= row {
-            // A column grows a row at a time, so ask for all its rows at
-            // once. The rows that are never assigned are never written
-            // before the column is finished, which then has room for them.
-            if col.capacity() <= row {
-                col.reserve_exact((1 << self.k) - col.len());
-            }
-            col.resize(row + 1, F::ZERO);
-        }
-        let cell = (column.index(), row);
-        col[row] = match value {
-            Assigned::Zero => F::ZERO,
-            Assigned::Trivial(value) => value,
+        col.push(match to().into_field().assign()? {
+            Assigned::Zero => Given::Cell(row, F::ZERO),
+            Assigned::Trivial(value) => Given::Cell(row, value),
             Assigned::Rational(numerator, denominator) => {
-                self.fractions.insert(cell, (numerator, denominator));
-                return Ok(());
+                Given::Fraction(row, numerator, denominator)
             }
-        };
-        // The cell may have held a fraction before.
-        if !self.fractions.is_empty() {
-            self.fractions.remove(&cell);
-        }
+        });
 
         Ok(())
     }
@@ -347,7 +518,7 @@ impl<F: Field> Assignment<F> for Assembly<F> {
             return Err(Error::not_enough_rows_available(self.k));
         }
 
-        self.permutation
+        self.copies
             .copy(left_column, left_row, right_column, right_row)
     }
 
@@ -367,14 +538,7 @@ impl<F: Field> Assignment<F> for Assembly<F> {
             .ok_or(Error::BoundsFailure)?;
 
         // One value for all the rows, so a fraction is worked out here.
-        let filler = to.assign()?.evaluate();
-        col.truncate(from_row);
-        col.resize(from_row, F::ZERO);
-        col.resize(self.usable_rows.end, filler);
-        if !self.fractions.is_empty() {
-            let column = column.index();
-            (self.fractions).retain(|&(other, row), _| other != column || row < from_row);
-        }
+        col.push(Given::Fill(from_row, to.assign()?.evaluate()));
 
         Ok(())
     }
@@ -477,5 +641,49 @@ mod tests {
             false,
         );
         assert_eq!(values, [3, 0, 2, 2, 2].map(Fp::from));
+    }
+
+    /// Copies are handed over to be joined while more are made. The cycles
+    /// are the ones that joining each copy as it is made gives, with the
+    /// cells in the same order.
+    #[test]
+    fn copies_joined_later_give_the_cycles_of_copies_joined_at_once() {
+        const K: u32 = 9;
+        let mut cs = ConstraintSystem::<Fp>::default();
+        let columns: Vec<Column<Any>> = (0..3).map(|_| cs.advice_column().into()).collect();
+        for column in &columns {
+            cs.enable_equality(*column);
+        }
+        let mut assembly = Assembly::new(K, &cs).unwrap();
+        let mut at_once = permutation::keygen::CopyCycles::new(1 << K, &cs.permutation).unwrap();
+        let usable = assembly.usable_rows.end;
+        // More copies than are handed over at once, several times over,
+        // and some left for `finish`. Most cells are named many times.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |below: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % below
+        };
+        for _ in 0..3 * Copies::AT_ONCE + 17 {
+            let (left, right) = (columns[next(3)], columns[next(3)]);
+            let (left_row, right_row) = (next(usable), next(usable));
+            assembly.copy(left, left_row, right, right_row).unwrap();
+            at_once.copy(left, left_row, right, right_row).unwrap();
+        }
+        // A copy that is refused is refused when it is made.
+        assert!(assembly.copy(columns[0], 0, columns[1], usable).is_err());
+        let outside: Column<Any> = cs.advice_column().into();
+        assert!(assembly.copy(columns[0], 0, outside, 0).is_err());
+
+        let done = assembly.finish(cs);
+        let cycles = done.copy_cycles();
+        let named: Vec<_> = cycles.named().collect();
+        assert_eq!(named, at_once.named().collect::<Vec<_>>());
+        assert!(named.len() > 1000);
+        for (column, row) in named {
+            assert_eq!(cycles.next(column, row), at_once.next(column, row));
+        }
     }
 }

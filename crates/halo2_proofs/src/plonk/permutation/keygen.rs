@@ -50,6 +50,39 @@ fn position(positions: &Positions, column: &Column<Any>) -> Option<usize> {
     (position != 0).then(|| position as usize - 1)
 }
 
+/// Where the cells of a permutation are among all of its cells, by column
+/// and then row. A copy is checked here when it is made, and its cycles can
+/// be joined later and elsewhere.
+#[cfg(feature = "unstable-hinoki")]
+#[derive(Clone, Debug)]
+pub(crate) struct Places {
+    positions: Positions,
+    rows: usize,
+}
+
+#[cfg(feature = "unstable-hinoki")]
+impl Places {
+    /// The places of the two cells of a copy.
+    pub(crate) fn of(
+        &self,
+        left_column: Column<Any>,
+        left_row: usize,
+        right_column: Column<Any>,
+        right_row: usize,
+    ) -> Result<(u32, u32), Error> {
+        let left_column = position(&self.positions, &left_column)
+            .ok_or(Error::ColumnNotInPermutation(left_column))?;
+        let right_column = position(&self.positions, &right_column)
+            .ok_or(Error::ColumnNotInPermutation(right_column))?;
+        if left_row >= self.rows || right_row >= self.rows {
+            return Err(Error::BoundsFailure);
+        }
+        // The cycles saw that every place fits when they were made.
+        let place = |column: usize, row: usize| (column * self.rows + row) as u32;
+        Ok((place(left_column, left_row), place(right_column, right_row)))
+    }
+}
+
 /// The copy cycles of a circuit, kept for the cells that a copy names.
 ///
 /// A circuit copies few of its cells, and [`Assembly`] writes three tables
@@ -84,6 +117,10 @@ impl CopyCycles {
     pub(crate) fn new(rows: usize, p: &Argument) -> Result<Self, Error> {
         let columns = p.columns.len();
         let cells = columns.checked_mul(rows).ok_or(Error::BoundsFailure)?;
+        // A cell has a number of 32 bits, and so does its place.
+        if u32::try_from(cells).is_err() {
+            return Err(Error::BoundsFailure);
+        }
         Ok(Self {
             positions: positions(p),
             columns,
@@ -99,21 +136,32 @@ impl CopyCycles {
     }
 
     /// The number of `cell`, which gets the next one if it has none.
-    fn number(&mut self, cell: usize) -> Result<u32, Error> {
-        if let Some(number) = self.numbers[cell].checked_sub(1) {
-            return Ok(number);
+    fn number(&mut self, cell: u32) -> u32 {
+        if let Some(number) = self.numbers[cell as usize].checked_sub(1) {
+            return number;
         }
         // Before any copy, a cell is alone in its cycle and stands for it.
-        let number = u32::try_from(self.cells.len()).map_err(|_| Error::BoundsFailure)?;
-        self.numbers[cell] = number.checked_add(1).ok_or(Error::BoundsFailure)?;
-        self.named[cell / u64::BITS as usize] |= 1 << (cell % u64::BITS as usize);
-        self.cells.push(cell);
+        // There are fewer cells than numbers of 32 bits, so this fits.
+        let number = self.cells.len() as u32;
+        self.numbers[cell as usize] = number + 1;
+        self.named[cell as usize / u64::BITS as usize] |= 1 << (cell % u64::BITS);
+        self.cells.push(cell as usize);
         self.next.push(number);
         self.head.push(number);
         self.size.push(1);
-        Ok(number)
+        number
     }
 
+    /// What finds the places of cells, for [`Self::join`].
+    pub(crate) fn places(&self) -> Places {
+        Places {
+            positions: self.positions.clone(),
+            rows: self.rows,
+        }
+    }
+
+    /// Copy one cell to another, checked and joined at once.
+    #[cfg(test)]
     pub(crate) fn copy(
         &mut self,
         left_column: Column<Any>,
@@ -121,21 +169,28 @@ impl CopyCycles {
         right_column: Column<Any>,
         right_row: usize,
     ) -> Result<(), Error> {
-        let left_column = position(&self.positions, &left_column)
-            .ok_or(Error::ColumnNotInPermutation(left_column))?;
-        let right_column = position(&self.positions, &right_column)
-            .ok_or(Error::ColumnNotInPermutation(right_column))?;
-        if left_row >= self.rows || right_row >= self.rows {
-            return Err(Error::BoundsFailure);
-        }
-        let left = self.number(left_column * self.rows + left_row)?;
-        let right = self.number(right_column * self.rows + right_row)?;
+        let places = Places {
+            positions: core::mem::take(&mut self.positions),
+            rows: self.rows,
+        };
+        let found = places.of(left_column, left_row, right_column, right_row);
+        self.positions = places.positions;
+        let (left, right) = found?;
+        self.join(left, right);
+        Ok(())
+    }
+
+    /// Copy the cell at one place to the cell at another. The places are
+    /// those that [`Places::of`] gives.
+    pub(crate) fn join(&mut self, left: u32, right: u32) {
+        let left = self.number(left);
+        let right = self.number(right);
 
         // The same steps as `Assembly::copy`, on numbers in place of cells.
         let mut left_cycle = self.head[left as usize];
         let mut right_cycle = self.head[right as usize];
         if left_cycle == right_cycle {
-            return Ok(());
+            return;
         }
         if self.size[left_cycle as usize] < self.size[right_cycle as usize] {
             core::mem::swap(&mut left_cycle, &mut right_cycle);
@@ -150,7 +205,6 @@ impl CopyCycles {
             }
         }
         self.next.swap(left as usize, right as usize);
-        Ok(())
     }
 
     /// Drop what only merging cycles needed.
