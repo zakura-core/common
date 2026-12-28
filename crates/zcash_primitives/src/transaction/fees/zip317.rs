@@ -69,6 +69,7 @@ pub const MINIMUM_FEE: Zatoshis = Zatoshis::const_from_u64(10_000);
 pub struct FeeRule {
     marginal_fee: Zatoshis,
     grace_actions: usize,
+    discount_consolidation: bool,
     input_bytes_per_action_override: Option<usize>,
     p2pkh_standard_output_size: usize,
 }
@@ -81,9 +82,17 @@ impl FeeRule {
         Self {
             marginal_fee: MARGINAL_FEE,
             grace_actions: GRACE_ACTIONS,
+            discount_consolidation: false,
             input_bytes_per_action_override: None,
             p2pkh_standard_output_size: P2PKH_STANDARD_OUTPUT_SIZE,
         }
+    }
+
+    /// Apply Zakura's relay discount for removing more PQ coins than the
+    /// number of transparent outputs created. Standard ZIP 317 leaves it off.
+    pub fn with_pq_consolidation_discount(mut self) -> Self {
+        self.discount_consolidation = true;
+        self
     }
 
     /// Override the marginal fee while retaining the target height's ZIP 317 sizes.
@@ -120,6 +129,7 @@ impl FeeRule {
             Some(Self {
                 marginal_fee,
                 grace_actions,
+                discount_consolidation: false,
                 input_bytes_per_action_override: Some(p2pkh_standard_input_size),
                 p2pkh_standard_output_size,
             })
@@ -268,6 +278,71 @@ impl super::FeeRule for FeeRule {
     }
 }
 
+/// Serialized sizes, before rounding or applying the transaction's grace actions.
+#[derive(Default)]
+pub(crate) struct TransparentUsage {
+    legacy: u128,
+    pq: u128,
+    shared: u128,
+    pq_count: usize,
+    outputs: usize,
+    output_bytes: usize,
+}
+
+impl TransparentUsage {
+    pub(crate) fn legacy_input(&mut self, bytes: usize) {
+        self.legacy += bytes as u128;
+    }
+
+    pub(crate) fn pq_input(&mut self, bytes: usize, shares_previous_signature: bool) {
+        self.pq_count += 1;
+        if shares_previous_signature {
+            self.shared += bytes as u128;
+        } else {
+            self.pq += bytes as u128;
+        }
+    }
+
+    pub(crate) fn output(&mut self, bytes: usize) -> Option<()> {
+        self.outputs += 1;
+        self.output_bytes = self.output_bytes.checked_add(bytes)?;
+        Some(())
+    }
+
+    pub(crate) fn actions(self, rule: &FeeRule, nu8_active: bool) -> Option<usize> {
+        let input_size = rule
+            .input_bytes_per_action_override
+            .unwrap_or(if nu8_active {
+                TRANSPARENT_INPUT_BYTES_PER_ACTION
+            } else {
+                P2PKH_STANDARD_INPUT_SIZE
+            });
+        let weight = if nu8_active {
+            (PQ_INPUT_BYTES_PER_ACTION / TRANSPARENT_INPUT_BYTES_PER_ACTION) as u128
+        } else {
+            1
+        };
+        // Later shared inputs count at the legacy rate but remain PQ coins
+        // for the discount. Every transparent output offsets one removal.
+        let pq = self.pq.checked_add(self.shared.checked_mul(weight)?)?;
+        let credit = if rule.discount_consolidation
+            && nu8_active
+            && self.pq_count >= 2
+            && self.pq_count > self.outputs
+        {
+            pq.checked_mul((self.pq_count - self.outputs) as u128)? / (2 * self.pq_count as u128)
+        } else {
+            0
+        };
+        let bytes = self.legacy.checked_mul(weight)?.checked_add(pq - credit)?;
+        let inputs = usize::try_from(bytes.div_ceil(input_size as u128 * weight)).ok()?;
+        Some(max(
+            inputs,
+            self.output_bytes.div_ceil(rule.p2pkh_standard_output_size),
+        ))
+    }
+}
+
 impl FeeRule {
     /// ZIP 317 Revision 3 weights legacy and PQ inputs from NU8. Revision 4
     /// adds the later shared inputs from NU9. The caller checks activation before
@@ -291,57 +366,30 @@ impl FeeRule {
         orchard_action_count: usize,
         ironwood: IronwoodFeeInputs,
     ) -> Result<Zatoshis, FeeError> {
-        let input_size = self
-            .input_bytes_per_action_override
-            .unwrap_or(if nu8_active {
-                TRANSPARENT_INPUT_BYTES_PER_ACTION
-            } else {
-                P2PKH_STANDARD_INPUT_SIZE
-            });
-        // Aggregate in PQ-byte units so mixed inputs share the final partial action.
-        let weight = if nu8_active {
-            PQ_INPUT_BYTES_PER_ACTION / TRANSPARENT_INPUT_BYTES_PER_ACTION
-        } else {
-            1
-        };
-        let mut t_in_total_size = 0u128;
+        let mut usage = TransparentUsage::default();
         let mut unknown_p2sh_outpoints = vec![];
-        for sz in transparent_input_sizes.into_iter() {
-            match sz {
-                transparent::InputSize::Known(s) => {
-                    t_in_total_size += s as u128 * weight as u128;
-                }
-                transparent::InputSize::Unknown(outpoint) => {
-                    unknown_p2sh_outpoints.push(outpoint.clone());
-                }
+        for size in transparent_input_sizes {
+            match size {
+                transparent::InputSize::Known(bytes) => usage.legacy_input(bytes),
+                transparent::InputSize::Unknown(outpoint) => unknown_p2sh_outpoints.push(outpoint),
             }
         }
-
         if !unknown_p2sh_outpoints.is_empty() {
             return Err(FeeError::UnknownP2shInputs(unknown_p2sh_outpoints));
         }
-
-        t_in_total_size += pq_input_sizes.into_iter().map(|s| s as u128).sum::<u128>();
-        // Later shared inputs carry no signature: count them as legacy input bytes.
-        t_in_total_size += shared_pq_input_sizes
-            .into_iter()
-            .map(|s| s as u128 * weight as u128)
-            .sum::<u128>();
-        let input_actions =
-            usize::try_from(t_in_total_size.div_ceil(input_size as u128 * weight as u128))
-                .map_err(|_| BalanceError::Overflow)?;
-        let t_out_total_size = transparent_output_sizes
-            .into_iter()
-            .try_fold(0usize, usize::checked_add)
-            .ok_or(BalanceError::Overflow)?;
-
-        let ceildiv = |num: usize, den: usize| num.div_ceil(den);
-
+        for bytes in pq_input_sizes {
+            usage.pq_input(bytes, false);
+        }
+        for bytes in shared_pq_input_sizes {
+            usage.pq_input(bytes, true);
+        }
+        for bytes in transparent_output_sizes {
+            usage.output(bytes).ok_or(BalanceError::Overflow)?;
+        }
         let logical_actions = [
-            max(
-                input_actions,
-                ceildiv(t_out_total_size, self.p2pkh_standard_output_size),
-            ),
+            usage
+                .actions(self, nu8_active)
+                .ok_or(BalanceError::Overflow)?,
             max(sapling_input_count, sapling_output_count),
             orchard_action_count,
             ironwood_logical_actions(ironwood).ok_or(BalanceError::Overflow)?,
@@ -429,6 +477,36 @@ mod tests {
     /// From NU9 the later inputs of a shared authorization count as legacy input bytes,
     /// five times the weight of PQ input bytes, and every input is combined before
     /// rounding up to whole actions. Inputs that sign alone are unchanged.
+    #[test]
+    fn consolidation_only_discounts_pq_bytes_when_requested() {
+        let quote = |rule: FeeRule, outputs: &[usize]| {
+            rule.fee_for_upgrade(
+                true,
+                [InputSize::Known(160)],
+                [2400],
+                [160],
+                outputs.iter().copied(),
+                0,
+                0,
+                0,
+                IronwoodFeeInputs::default(),
+            )
+            .unwrap()
+        };
+        let discounted = || FeeRule::standard().with_pq_consolidation_discount();
+        // One legacy action and four PQ actions, including the shared input.
+        assert_eq!(
+            quote(FeeRule::standard(), &[]),
+            (MARGINAL_FEE * 5usize).unwrap()
+        );
+        for (outputs, actions) in [(&[][..], 3usize), (&[34][..], 4), (&[34, 34][..], 5)] {
+            assert_eq!(
+                quote(discounted(), outputs),
+                (MARGINAL_FEE * actions).unwrap()
+            );
+        }
+    }
+
     #[test]
     fn later_shared_inputs_count_at_the_legacy_rate() {
         use zcash_protocol::local_consensus::LocalNetwork;
