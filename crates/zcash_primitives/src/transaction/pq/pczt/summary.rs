@@ -139,8 +139,10 @@ impl PaymentSummary {
             ),
             (
                 ShieldedPool::Ironwood,
-                tx.ironwood_bundle()
-                    .is_some_and(|bundle| !bundle.actions().is_empty()),
+                tx.has_joinsplit()
+                    || tx
+                        .ironwood_bundle()
+                        .is_some_and(|bundle| !bundle.actions().is_empty()),
             ),
         ]
         .into_iter()

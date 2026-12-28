@@ -19,6 +19,8 @@ use super::{
     BundleId, BundleType, Envelope, Header, PqParts, PqTxOut, SaplingBundle, V7Fields,
     transaction::invalid,
 };
+#[cfg(feature = "pq-shielded-verification")]
+use crate::transaction::sighash_v7::{SpentOutputs, pq_shielded_digest};
 use crate::transaction::{
     Authorization, Authorized, Transaction, TransactionData,
     txid::{TxIdDigester, to_txid},
@@ -62,7 +64,7 @@ impl<A: Authorization> TransactionData<A> {
 /// against it, so both take it from here.
 #[cfg(feature = "pq-shielded-verification")]
 fn sighash(txid: TxId) -> [u8; 32] {
-    crate::transaction::sighash_v7::pq_shielded_digest(BundleId::SAPLING_WITHDRAWAL, txid)
+    pq_shielded_digest(BundleId::SAPLING_WITHDRAWAL, txid, &SpentOutputs::default())
 }
 
 #[cfg(feature = "pq-shielded-verification")]
