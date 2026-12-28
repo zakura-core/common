@@ -1040,18 +1040,21 @@ jobs:
           -p zakura-hinoki
           --target ${{ matrix.target }}
           ${{ matrix.features }}
-      - name: Test automatic Merkle and BLAKE2Xs batches
+      # `x86-64-v3` guarantees AVX2 without PCLMULQDQ. The wallet release
+      # target in the crate documentation enables both.
+      - name: Test automatic batches on AVX2 targets
         if: matrix.name == 'Merkle batches'
-        env:
-          RUSTFLAGS: -C target-feature=+avx2
         run: |
           args=()
-          if ! grep -qw avx2 /proc/cpuinfo; then
-            echo "::warning::Runner lacks AVX2. Compile the batch tests without running them."
+          if ! grep -qw avx2 /proc/cpuinfo || ! grep -qw pclmulqdq /proc/cpuinfo; then
+            echo "::warning::Runner lacks AVX2 or PCLMULQDQ. Compile the batch tests without running them."
             args+=(--no-run)
           fi
-          cargo +1.97.0 test --locked --release -p zakura-hinoki \
-            --target x86_64-unknown-linux-gnu "${args[@]}"
+          for features in +avx2 +avx2,+pclmulqdq; do
+            RUSTFLAGS="-C target-feature=$features" \
+              cargo +1.97.0 test --locked --release -p zakura-hinoki \
+              --target x86_64-unknown-linux-gnu "${args[@]}"
+          done
       - name: Execute all-feature tests
         if: matrix.test_all_features
         env:
