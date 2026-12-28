@@ -81,11 +81,11 @@ impl Rho {
         self.0.to_repr()
     }
 
-    /// Constructs the [`Rho`] value to be used to construct a new note from the revealed nullifier
-    /// of the note being spent in the [`Action`] under construction.
+    /// Derives the output note's `rho` from the corresponding spent nullifier.
     ///
-    /// [`Action`]: crate::action::Action
-    pub(crate) fn from_nf_old(nf: Nullifier) -> Self {
+    /// For an Action, use its own nullifier. For Ironwood JoinSplit output
+    /// `i`, use input `i` of the same JoinSplit, restarting at each JoinSplit.
+    pub fn from_nf_old(nf: Nullifier) -> Self {
         Rho(nf.inner())
     }
 

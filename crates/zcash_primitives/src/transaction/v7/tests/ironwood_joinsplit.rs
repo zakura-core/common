@@ -351,6 +351,25 @@ fn recovery_distinguishes_switches_without_orchard_from_payments() {
 }
 
 #[test]
+fn output_positions_restart_but_payloads_continue_across_joinsplits() {
+    let tx = sent(&signed_key_switch());
+    let bundle = tx.ironwood_joinsplits().unwrap();
+    let spent: Vec<_> = bundle.nullifiers().copied().collect();
+    assert_eq!(spent, (1..=20).map(nullifier).collect::<Vec<_>>());
+    let outputs: Vec<_> = bundle.outputs().collect();
+    assert_eq!(outputs.len(), 4);
+    for (position, input) in [0, 1, 10, 11].into_iter().enumerate() {
+        let item = outputs[position];
+        assert_eq!(item.rho.to_bytes(), spent[input].to_bytes());
+        assert_eq!(
+            item.output,
+            &bundle.joinsplits()[position / 2].outputs[position % 2]
+        );
+        assert_eq!(item.payload, &payloads(4)[position]);
+    }
+}
+
+#[test]
 fn typed_round_trips() {
     let payment = sent(&payment());
     let joinsplits = payment.ironwood_joinsplits().unwrap();
@@ -453,6 +472,19 @@ fn recovery_quotes_match_the_signed_operation() {
         key_switch: None,
     })
     .unwrap();
+    let bundle = mixed.ironwood_joinsplits().unwrap();
+    assert!(
+        bundle
+            .outputs()
+            .map(|item| item.rho.to_bytes())
+            .eq((1..=7).map(|i| nullifier(i).to_bytes()))
+    );
+    assert!(
+        bundle
+            .outputs()
+            .map(|item| item.payload)
+            .eq(payloads(7).iter())
+    );
     let inputs = quoted(mixed);
     assert_eq!(inputs, BonsaiPayment { two: 1, five: 1 });
     assert_eq!(inputs.logical_actions(), Some(360));
@@ -872,11 +904,12 @@ mod proofs {
         }
 
         // A node adds the outputs of the key switch to its tree, and the payment spends them.
-        let joinsplit = &tx.ironwood_joinsplits().unwrap().joinsplits()[0];
-        let leaves = [0, 1].map(|i| {
-            let rho = Rho::from_bytes(&joinsplit.nullifiers[i].to_bytes()).unwrap();
-            LegacyLeaf::from_parts(*joinsplit.outputs[i].cmx(), rho)
+        let mut outputs = tx.ironwood_joinsplits().unwrap().outputs();
+        let leaves: [_; 2] = core::array::from_fn(|_| {
+            let item = outputs.next().unwrap();
+            LegacyLeaf::from_parts(*item.output.cmx(), item.rho)
         });
+        assert!(outputs.next().is_none());
         let tree = RecoveryTree::build(leaves).unwrap();
         let inputs = [0, 1].map(|i| (notes[i], tree.path(i as u32, leaves[i]).unwrap()));
         let outputs = [4400, 0].map(|value| (address(&new), NoteValue::from_raw(value)));

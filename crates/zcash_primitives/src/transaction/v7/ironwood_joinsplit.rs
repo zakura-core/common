@@ -24,7 +24,7 @@ use orchard::{
         commitments::{hash_ironwood_opaque_payload, hash_opaque_payload_hashes},
         opaque_payloads::{OPAQUE_PAYLOAD_LEN, OpaquePayload},
     },
-    note::{ExtractedNoteCommitment, Nullifier},
+    note::{ExtractedNoteCommitment, Nullifier, Rho},
     note_encryption::JoinSplitOutput,
 };
 use zcash_note_encryption::{COMPACT_NOTE_SIZE, EphemeralKeyBytes};
@@ -214,6 +214,18 @@ pub struct KeySwitchAuthorization {
     /// The final root of the Orchard recovery tree and the proof of each Orchard spend, if
     /// it has any.
     pub orchard: Option<([u8; 32], Vec<Proof>)>,
+}
+
+/// An Ironwood output with its note randomness and corresponding opaque payload.
+/// The nullifier that supplies `rho` is local to this output's JoinSplit.
+#[derive(Clone, Copy)]
+pub struct OutputRef<'a> {
+    /// The note commitment and ciphertexts.
+    pub output: &'a JoinSplitOutput,
+    /// The input nullifier at the same position, interpreted as note randomness.
+    pub rho: Rho,
+    /// The trailing payload at this output's position in the bundle.
+    pub payload: &'a OpaquePayload,
 }
 
 /// The Ironwood bundle of a key switch or a Bonsai payment. Its proofs are unverified.
@@ -441,6 +453,26 @@ impl IronwoodJoinSplits {
     /// The JoinSplits, whose outputs enter the note commitment tree in this order.
     pub fn joinsplits(&self) -> &[JoinSplit] {
         &self.joinsplits
+    }
+
+    /// All spent nullifiers in wire order, including unused inputs.
+    pub fn nullifiers(&self) -> impl Iterator<Item = &Nullifier> {
+        self.joinsplits.iter().flat_map(|js| &js.nullifiers)
+    }
+
+    /// Every output in wire order, including padding. The input index restarts
+    /// at each JoinSplit, while payloads are ordered across the whole bundle.
+    pub fn outputs(&self) -> impl Iterator<Item = OutputRef<'_>> {
+        // Construction checks each shape and the total payload count.
+        self.joinsplits
+            .iter()
+            .flat_map(|js| js.outputs.iter().zip(&js.nullifiers))
+            .zip(&self.payloads)
+            .map(|((output, nf), payload)| OutputRef {
+                output,
+                rho: Rho::from_nf_old(*nf),
+                payload,
+            })
     }
 
     /// The payload of every output, in the same order.
