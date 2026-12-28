@@ -1368,11 +1368,21 @@ impl<'a> BindingWeights<'a> {
     fn apply(&self, mut add_bit: impl FnMut(usize, Gf)) -> Gf {
         let mut constant = Gf::ZERO;
         let mut weights = crate::suite::weights(&self.seed);
+        // Sixteen weights fill eight BLAKE2Xs blocks. Keep the batch across
+        // binding boundaries and request only the weights left in the last batch.
+        let mut batch = [[0; 16]; 16];
+        let mut next = batch.len();
+        let mut remaining: u64 = self.placement.bindings.iter().map(|b| b.width as u64).sum();
         for binding in &self.placement.bindings {
             for i in 0..binding.width {
-                let mut weight = [0; 16];
-                weights.fill(&mut weight);
-                let weight = Gf::from_bytes(weight);
+                if next == batch.len() {
+                    let count = remaining.min(batch.len() as u64);
+                    weights.fill(batch[..count as usize].as_flattened_mut());
+                    remaining -= count;
+                    next = 0;
+                }
+                let weight = Gf::from_bytes(batch[next]);
+                next += 1;
                 add_bit(self.placement.address(binding.start + i), weight);
                 match &binding.bits {
                     BoundBits::Cell(slot) if i < slot.width() => add_bit(slot.bit() + i, weight),
@@ -1843,6 +1853,55 @@ mod tests {
     use super::super::sumcheck::dot_round;
     use super::*;
     use crate::{AlignedProjection, BinaryCircuitBuilder};
+
+    #[test]
+    fn binding_updates_match_individual_weight_reads() {
+        use crate::{InstanceShape, circuit::relation::Relation};
+        use halo2_proofs::plonk::{ConstraintSystem, backend::Assembly};
+        use pasta_curves::pallas::Base as Fp;
+
+        let mut cs = ConstraintSystem::<Fp>::default();
+        cs.advice_column();
+        let data = Assembly::new(4, &cs).unwrap().finish(cs);
+        for count in [15, 16, 17, 33] {
+            let mut builder = BinaryCircuitBuilder::new();
+            let bits: Vec<_> = (0..count).map(|_| builder.input().unwrap()).collect();
+            builder.bind((0, 0), &bits[..7]).unwrap();
+            builder.bind((0, 0), &bits[7..]).unwrap();
+            let relation = Relation::compile_binary(
+                &data,
+                InstanceShape::unbounded([]),
+                builder.build().unwrap(),
+                false,
+                Some(128),
+            )
+            .unwrap();
+            let placement = relation.separated_binary.as_ref().unwrap();
+            let BoundBits::Cell(cell) = &placement.bindings[0].bits else {
+                panic!("expected a cell")
+            };
+            let weights = BindingWeights {
+                placement,
+                seed: [7; 32],
+            };
+            let mut actual = vec![];
+            assert_eq!(weights.apply(|bit, w| actual.push((bit, w))), Gf::ZERO);
+
+            let mut stream = crate::suite::weights(&weights.seed);
+            let mut expected = vec![];
+            for bit in 0..count {
+                let mut bytes = [0; 16];
+                stream.fill(&mut bytes);
+                let weight = Gf::from_bytes(bytes);
+                expected.push((placement.address(bit), weight));
+                let i = if bit < 7 { bit } else { bit - 7 };
+                if i < 7 {
+                    expected.push((cell.bit() + i, weight));
+                }
+            }
+            assert_eq!(actual, expected);
+        }
+    }
 
     // Each pass over a product source must give the sums and the bound table
     // of the weights taken one product at a time, whatever rows the products

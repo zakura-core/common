@@ -24,7 +24,7 @@ use super::{
     ValuePoolDelta,
 };
 
-/// Sapling and Orchard withdrawals into Ironwood.
+/// Sapling withdrawals into Ironwood. Orchard spends require a key switch.
 pub mod closed;
 
 /// Identifier of a spending-key JoinSplit.

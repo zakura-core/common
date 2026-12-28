@@ -1,5 +1,5 @@
 //! Verify every proof against the same transaction effects.
-use super::closed::{self, Verifier};
+use super::closed::Verifier;
 use super::{JoinSplit, RecoveryBundles, Transaction};
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use alloc::vec::Vec;
@@ -25,12 +25,8 @@ impl RecoveryBundles<'_> {
             return false;
         };
         let digest = ironwood_joinsplit_digest(id);
-        let valid = match (w.bundle(), source) {
-            (closed::SAPLING, Verifier::Sapling(k)) => k.verify(w.statement(), digest, w.proof()),
-            (closed::ORCHARD, Verifier::Orchard(k)) => k.verify(w.statement(), digest, w.proof()),
-            _ => false,
-        };
-        valid && self.joinsplit().verify(id, iw)
+        let Verifier::Sapling(key) = source;
+        key.verify(w.statement(), digest, w.proof()) && self.joinsplit().verify(id, iw)
     }
 }
 
@@ -41,7 +37,7 @@ pub enum RecoveryVerifier<'a> {
     Two(&'a SpendingKeyJoinSplitKey<2>),
     /// A five-pair standalone JoinSplit.
     Five(&'a SpendingKeyJoinSplitKey<5>),
-    /// A withdrawal from one closed pool into Ironwood.
+    /// A withdrawal from Sapling into Ironwood.
     Withdrawal(Verifier<'a>, &'a SpendingKeyJoinSplitKey<2>),
     /// A payment that a Bonsai key signed. It needs the key of each size that its JoinSplits
     /// have, and fails without it.

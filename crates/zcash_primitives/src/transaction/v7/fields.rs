@@ -68,30 +68,17 @@ pub struct V7Fields {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::transaction) enum WithdrawalSource {
     Sapling,
-    Orchard,
 }
 
 impl WithdrawalSource {
-    pub(in crate::transaction) fn id(self) -> BundleId {
-        match self {
-            Self::Sapling => BundleId::SAPLING_RECOVERY,
-            Self::Orchard => BundleId::ORCHARD_RECOVERY,
-        }
-    }
-
-    pub(in crate::transaction) fn from_id(id: BundleId) -> Option<Self> {
-        match id {
-            BundleId::SAPLING_RECOVERY => Some(Self::Sapling),
-            BundleId::ORCHARD_RECOVERY => Some(Self::Orchard),
-            _ => None,
-        }
-    }
-
     // The digest trait receives the typed deltas. Every withdrawal must
     // contribute a strictly positive delta, even when other entries are
     // omitted. Never infer a source from the destination's format.
     pub(in crate::transaction) fn from_deltas(deltas: &[ValuePoolDelta]) -> Option<Self> {
-        deltas.iter().find_map(|delta| Self::from_id(delta.bundle))
+        deltas
+            .iter()
+            .any(|d| d.bundle == BundleId::SAPLING_RECOVERY)
+            .then_some(Self::Sapling)
     }
 
     /// The identifiers of the Sapling and Orchard bundles beside this Ironwood bundle.
@@ -101,7 +88,6 @@ impl WithdrawalSource {
     ) -> (BundleId, BundleId) {
         match source {
             Some(Self::Sapling) => (BundleId::SAPLING_RECOVERY, BundleId::ORCHARD),
-            Some(Self::Orchard) => (BundleId::SAPLING, BundleId::ORCHARD_RECOVERY),
             // A key switch's Orchard spends can be worth nothing, so they may have no delta
             // to name them. No other Orchard bundle can be beside its JoinSplits.
             None if ironwood == BundleId::BONSAI_JOINSPLIT => {
@@ -227,11 +213,7 @@ macro_rules! pool_bundle {
 }
 
 pool_bundle!(SaplingBundle, Withdrawal(WithdrawalData));
-pool_bundle!(
-    OrchardBundle,
-    Withdrawal(WithdrawalData),
-    KeySwitch(OrchardKeySwitch)
-);
+pool_bundle!(OrchardBundle, KeySwitch(OrchardKeySwitch));
 pool_bundle!(
     IronwoodBundle,
     JoinSplit(JoinSplitData),

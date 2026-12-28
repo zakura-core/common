@@ -161,7 +161,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         }
         #[cfg(not(feature = "multicore"))]
         Self::compile_with(
-            BinaryCircuitBuilder::new().with_constant_folding(),
+            || binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding()),
             || None,
             grouped,
         )
@@ -196,6 +196,12 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // A circuit that groups hashes spends fewer word additions on
         // them, and has some left when it comes to the signature check.
         let signature = Early::new(|| binary::signature(part_builder(blocks), grouped != 0));
+        // The membership paths are the first part of the binary circuit, and
+        // their gates do not depend on where the field circuit puts its
+        // cells. Another worker builds them from the start. Only the binary
+        // circuit waits for them: they can take longer than the field
+        // circuit takes to be synthesized, and its field side goes on then.
+        let paths = Early::new(|| binary::paths::<N>(part_builder(blocks)));
         // A thread of its own starts at once. The pool takes up a
         // task when one of its workers next looks for work, which for
         // this one was a tenth of a second into the build.
@@ -204,14 +210,16 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
                 scope.spawn(build_ahead);
             }
             scope.spawn(|| signature.run());
-            Self::compile_with(part_builder(blocks), || signature.take().ok(), grouped)
+            let key = || Self::compile_with(|| paths.take(), || signature.take().ok(), grouped);
+            maybe_rayon::join(key, || paths.run()).0
         })
     }
 
-    /// [`Self::compile`], asking `signature` for the signature check when
-    /// the binary circuit has come to it.
+    /// [`Self::compile`], asking `paths` for the membership paths when the
+    /// binary circuit is built, and `signature` for the signature check
+    /// when the binary circuit has come to it.
     fn compile_with(
-        paths: BinaryCircuitBuilder,
+        paths: impl FnOnce() -> Result<binary::Paths, &'static str> + Send,
         signature: impl FnOnce() -> Option<binary::Signature> + Send,
         grouped: usize,
     ) -> Result<Self, String> {
@@ -219,19 +227,8 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
         let k = const { payment_row_log(N) };
-        // The membership paths are the first part of the binary circuit, and
-        // their gates do not depend on where the field circuit puts its
-        // cells. Build them while the field circuit is synthesized, which
-        // nothing else can run beside.
         // Inlining fits a payment of 2 notes in a commitment of half the size.
-        let paths = || binary::paths::<N>(paths);
-        let discover = || Layout::<N>::discover(k, &circuit, &config, Some(&lengths));
-        #[cfg(feature = "multicore")]
-        let (layout, paths) = maybe_rayon::join(discover, paths);
-        #[cfg(not(feature = "multicore"))]
-        let (layout, paths) = (discover(), paths());
-        let layout = layout?;
-        let paths = paths?;
+        let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths))?;
         let signature_cells = (layout.signature.as_slice())
             .try_into()
             .map_err(|_| "expected every cell of the signature check")?;
@@ -251,7 +248,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             &bindings,
             || {
                 let (binary, made) = binary::compile_after(
-                    paths,
+                    paths()?,
                     signature,
                     layout.leaves,
                     layout.roots,

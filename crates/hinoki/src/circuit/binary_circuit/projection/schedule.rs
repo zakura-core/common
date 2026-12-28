@@ -11,7 +11,7 @@ pub(super) struct Schedule {
 }
 
 impl Plan {
-    fn is_slot(&self, owner: usize, register: usize) -> bool {
+    pub(super) fn is_slot(&self, owner: usize, register: usize) -> bool {
         register <= self.blocks[owner].slots.len()
     }
 

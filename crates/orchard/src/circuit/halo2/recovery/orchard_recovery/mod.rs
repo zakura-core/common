@@ -1,5 +1,9 @@
-//! A model of the OrchardRecovery statement, which spends the notes of the closed
-//! Orchard pool.
+//! Standalone OrchardRecovery circuit, superseded by Orchard key switches.
+//!
+//! NU9 transactions spend closed Orchard notes through the key switch mechanism.
+//! Its Orchard proof opens a shared key commitment and requires a separate
+//! authorization proof. This standalone circuit takes the spending key as a
+//! private input and remains available for reference and tests.
 //!
 //! An Orchard note has no `rcm` that binds its fields, so its commitment alone does not
 //! say which note it is once discrete logarithms are easy to find. This statement gets the
@@ -18,8 +22,7 @@
 //!
 //! The derivation of the keys is that of the [IronwoodJoinSplit] statement. The statement
 //! makes no note. Its public balance is the value that leaves the Orchard pool.
-//! The accompanying [IronwoodJoinSplit] deposits that value less the fee.
-//! Its inputs may have zero value or contribute existing Ironwood funds to the outputs.
+//! In the retired transaction format an [IronwoodJoinSplit] deposited that value less the fee.
 //!
 //! # Division between the relations
 //!
@@ -240,7 +243,7 @@ pub(super) struct InputNote {
     pub(super) path: Option<StaticPath>,
 }
 
-/// The OrchardRecovery circuit, with its private inputs.
+/// The standalone OrchardRecovery circuit, superseded by the key switch mechanism.
 struct OrchardRecovery {
     /// The spending key that every input is under.
     sk: Value<SpendingKey>,

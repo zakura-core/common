@@ -69,8 +69,8 @@ fn product_gate_digests_are_pinned() {
     let key = key(4, &StaticCircuit, shape, BinaryCircuit::default());
     check_digests(
         &key,
-        "0efacaa46ba5413f38216b247e62091bf04702837441445ca3a3b01120693cec",
-        "87f6aa28114113e983b3019cf8b03c4f28e094254143bb44284011268df62799",
+        "5ae305c5f66c46631c1c9e349a6a8b79886c9c08ed94496a63c3a15796580dc3",
+        "fd45eebd527e6d8dbc789dd4d7bbdde3a6b250d11b56a42613175d4169c09a5e",
     );
 }
 
@@ -82,8 +82,8 @@ fn indexed_lookup_answers_are_pinned() {
     let key = key(11, &circuit, shape, BinaryCircuit::default());
     check_digests(
         &key,
-        "5f95eb18966e10ed445bc40ee372473c7b829686f509008f0f09ffbb211ecef6",
-        "12d89e30d4b616c332e567f236f89ce0fa1ae8817d9434bb5202c90226c5dfc9",
+        "8eef69d152943001823139b11b04f4c469222ef8d972d27426794443737c7527",
+        "7d73532d2fc43beb6bad332ba683465d7c54ee92be7de737bc56c0c46c92ed8f",
     );
     check_stored_proof(&key, "indexed_lookup_proof.bin", &[], || {
         key.prove_circuit_with_binary(&circuit, &[], &[])
@@ -98,8 +98,8 @@ fn binary_circuit_answers_are_pinned() {
     let key = key(4, &cells, shape, word_circuit());
     check_digests(
         &key,
-        "cdf9f86653990536d7064e7aef9d63552c615e45638f0c135a0a3cf2f06e5d9d",
-        "8f09d2e558e9cb6d2be40ba1193bfbd57b08c91cdad98ddb7f8d1dc4c819cc2c",
+        "eb97f6af71ed52ad039995612b2f964ad810ae0fca8ebf869fb642436bd91de8",
+        "05bf21482e05e1a8f3dae36d7ddacf0fc88ee20530678b941c402852914fcb91",
     );
     check_stored_proof(&key, "binary_circuit_proof.bin", &[&public], || {
         key.prove_circuit_with_binary(&cells, &[&public], &inputs)
