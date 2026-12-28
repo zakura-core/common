@@ -21,8 +21,8 @@
 //!
 //! The statement makes no note. Its public balance is the value that leaves the Sapling
 //! pool.
-//! The accompanying [IronwoodJoinSplit] deposits that value less the fee.
-//! Its inputs may have zero value or contribute existing Ironwood funds to the outputs.
+//! The transaction pays that value to one post-quantum transparent output and the fee.
+//! No IronwoodJoinSplit accompanies it.
 //!
 //! # Pre-quantum statements
 //!
@@ -61,7 +61,6 @@
 //!
 //! The rest of what [`super`] leaves open applies here too.
 //!
-//! [IronwoodJoinSplit]: super
 //! [`static_tree`]: super::gadget::static_tree
 
 use alloc::{format, vec::Vec};
