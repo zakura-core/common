@@ -1463,39 +1463,45 @@ mod proofs {
     #[test]
     #[cfg_attr(debug_assertions, ignore = "proof generation requires --release")]
     fn mixed_payment_requires_both_verifying_keys() {
+        // Two wallets share the transaction, and each signs for its own inputs.
         let mut rng = StdRng::seed_from_u64(2);
-        let sk = SpendingKey::from_bytes([8; 32]).unwrap();
-        let mut secrets = DeviceSecrets::derive(&sk);
-        let signer = SigningKey::from_seed(
-            KeyMode::Regular,
-            &mut secrets.bonsai_secret,
-            secrets.bonsai_public_seed,
-        );
-        let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &signer.public_key()).unwrap();
-        let notes = [1, 2, 3, 4, 5, 6, 7].map(|seed| note(&fvk, 1000, seed, NoteVersion::V3));
+        let [alice, bob] = [8, 9].map(|byte| {
+            let sk = SpendingKey::from_bytes([byte; 32]).unwrap();
+            let mut secrets = DeviceSecrets::derive(&sk);
+            let signer = SigningKey::from_seed(
+                KeyMode::Regular,
+                &mut secrets.bonsai_secret,
+                secrets.bonsai_public_seed,
+            );
+            let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &signer.public_key()).unwrap();
+            (signer, fvk)
+        });
+        let notes = [1, 2, 3, 4, 5, 6, 7].map(|seed| {
+            let owner = if seed <= 5 { &alice } else { &bob };
+            note(&owner.1, 1000, seed, NoteVersion::V3)
+        });
         let leaves = notes.each_ref().map(LegacyLeaf::from);
         let tree = RecoveryTree::build(leaves).unwrap();
         let input = |i: usize| (notes[i], tree.path(i as u32, leaves[i]).unwrap());
-        let output = |value| (address(&fvk), NoteValue::from_raw(value));
         let anchor = tree.anchor();
-        let two = JoinSplitWitness::<2>::new(
-            fvk.clone(),
-            anchor,
-            [0, 1].map(input),
-            [1200, 0].map(output),
-            &mut rng,
-        )
-        .unwrap();
         let five = JoinSplitWitness::<5>::new(
-            fvk.clone(),
+            alice.1.clone(),
             anchor,
-            [2, 3, 4, 5, 6].map(input),
-            [5000, 0, 0, 0, 0].map(output),
+            [0, 1, 2, 3, 4].map(input),
+            [5000, 0, 0, 0, 0].map(|value| (address(&alice.1), NoteValue::from_raw(value))),
             &mut rng,
         )
         .unwrap();
-        let (first, two) = JoinSplit::encrypt(two, [(None, [0; 512]); 2], &mut rng).unwrap();
-        let (second, five) = JoinSplit::encrypt(five, [(None, [0; 512]); 5], &mut rng).unwrap();
+        let two = JoinSplitWitness::<2>::new(
+            bob.1.clone(),
+            anchor,
+            [5, 6].map(input),
+            [1200, 0].map(|value| (address(&bob.1), NoteValue::from_raw(value))),
+            &mut rng,
+        )
+        .unwrap();
+        let (first, five) = JoinSplit::encrypt(five, [(None, [0; 512]); 5], &mut rng).unwrap();
+        let (second, two) = JoinSplit::encrypt(two, [(None, [0; 512]); 2], &mut rng).unwrap();
         let effects = Effects::new(
             header(),
             Zatoshis::const_from_u64(800),
@@ -1504,21 +1510,27 @@ mod proofs {
         )
         .unwrap();
         let sighash = effects.sighash();
-        let message = payment_message(&sighash, &(0..7));
-        let signature = BonsaiAuthorization {
+        let sign = |signer: &SigningKey, inputs: core::ops::Range<u16>| BonsaiAuthorization {
             public_key: signer.public_key(),
-            inputs: 0..7,
-            signature: signer.sign(&message, BONSAI_V2.context).unwrap(),
+            signature: signer
+                .sign(&payment_message(&sighash, &inputs), BONSAI_V2.context)
+                .unwrap(),
+            inputs,
         };
         let two_key = BonsaiJoinSplitKey::<2>::new().unwrap();
         let five_key = BonsaiJoinSplitKey::<5>::new().unwrap();
+        let proofs = vec![
+            five_key
+                .prove(&sign(&alice.0, 0..5), &five, sighash, 0)
+                .unwrap(),
+            two_key
+                .prove(&sign(&bob.0, 5..7), &two, sighash, 5)
+                .unwrap(),
+        ];
         let payment = effects
             .authorize(Authorization {
                 anchor: anchor.to_bytes(),
-                proofs: vec![
-                    two_key.prove(&signature, &two, sighash, 0).unwrap(),
-                    five_key.prove(&signature, &five, sighash, 2).unwrap(),
-                ],
+                proofs,
                 key_switch: None,
             })
             .unwrap();
