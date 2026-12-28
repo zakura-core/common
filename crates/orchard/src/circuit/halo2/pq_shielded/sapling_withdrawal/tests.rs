@@ -59,6 +59,58 @@ fn the_binary_circuit_binds_the_cells_named_in_advance() {
 
 /// A witness does not change the key. Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to
 /// write a new digest.
+/// The key is built where the binary circuit builds its own blocks, in a
+/// small pool, and every build gives the same key
+/// ([`built_in_a_small_pool`]).
+#[cfg(feature = "multicore")]
+#[test]
+fn a_key_whose_circuit_builds_its_own_blocks_is_built() {
+    use hinoki::PrebuiltBlocks;
+
+    use super::super::ahead::built_in_a_small_pool;
+
+    let key = || {
+        let circuit = fixture(FIXTURE_INPUTS).0.without_witnesses();
+        SaplingRecoveryKey::compile_ahead(&PrebuiltBlocks::new(), &[], &circuit)
+    };
+    let digests = built_in_a_small_pool(4, move || key().unwrap().key.key_digest());
+    assert!(digests.iter().all(|digest| *digest == digests[0]));
+}
+
+/// The list of blocks to build ahead is the list of the blocks that the
+/// binary circuit builds, in the order it comes to them, and the key is the
+/// same with them built ahead. A list that is not costs time and changes no
+/// key. To write it anew, run this with
+/// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
+#[cfg(feature = "multicore")]
+#[test]
+fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
+    use hinoki::PrebuiltBlocks;
+
+    use super::proof::BLOCKS;
+
+    let circuit = fixture(FIXTURE_INPUTS).0.without_witnesses();
+    let record = PrebuiltBlocks::recording();
+    let alone = SaplingRecoveryKey::compile_ahead(&record, &[], &circuit).unwrap();
+    let list = super::binary::block_list(&record);
+    if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+        let path = "src/circuit_data/binary_blocks_sapling_recovery";
+        std::fs::write(path, &list).expect("write the list of blocks");
+    } else {
+        assert!(
+            list == BLOCKS,
+            "the binary circuit builds other blocks than the list names, or in another order: \
+             write it anew"
+        );
+    }
+    // Built ahead, each is copied, and none is left to build.
+    let ahead = PrebuiltBlocks::recording();
+    let key = SaplingRecoveryKey::compile_ahead(&ahead, &list, &circuit).unwrap();
+    assert_eq!(key.key.key_digest(), alone.key.key_digest());
+    assert_eq!(ahead.unused(), 0);
+    assert!(ahead.built().is_empty());
+}
+
 #[test]
 fn key_matches_the_pinned_digest() {
     let (circuit, _) = fixture(FIXTURE_INPUTS);
