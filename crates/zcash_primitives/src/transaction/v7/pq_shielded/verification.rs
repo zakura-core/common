@@ -81,6 +81,14 @@ impl Transaction {
         };
         let joinsplit_sighash =
             pq_shielded_digest(BundleId::IRONWOOD_JOINSPLIT, self.txid(), &spent);
+        self.verify_pq_shielded_digest(keys, joinsplit_sighash)
+    }
+
+    pub(super) fn verify_pq_shielded_digest(
+        &self,
+        keys: Verifier<'_>,
+        joinsplit_sighash: [u8; 32],
+    ) -> bool {
         match (self.pq_shielded(), keys) {
             (
                 Some(Operation::SaplingWithdrawal { withdrawal, .. }),

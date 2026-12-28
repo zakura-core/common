@@ -175,6 +175,9 @@ pub(super) fn signed_key_switch() -> Transaction {
 #[test]
 fn a_key_switch_reports_the_value_leaving_each_pool() {
     let tx = sent(&signed_key_switch());
+    let view = tx.v7_transparent().unwrap();
+    assert!(view.inputs.is_empty() && view.outputs.is_empty());
+    assert!(view.pq_inputs.is_empty() && view.pq_outputs.is_empty());
     assert_eq!(i64::from(tx.orchard_value_balance()), 5000);
     assert_eq!(i64::from(tx.ironwood_value_balance()), -4200);
 }
@@ -321,13 +324,42 @@ fn transparent_bundles() {
         assert_eq!(delta, balance);
         assert_eq!(i64::from(tx.ironwood_value_balance()), value_balance);
         assert_eq!(tx.orchard_value_balance(), ZatBalance::zero());
-        let (bundle, pq) = (tx.transparent_bundle(), tx.pq_parts().unwrap());
-        let read: Vec<_> = (bundle.iter())
-            .flat_map(|bundle| bundle.vin.iter().map(TxIn::script_sig))
-            .chain(pq.inputs().iter().map(PqTxIn::script_sig))
+        let view = tx.v7_transparent().unwrap();
+        assert_eq!(view.lock_time, 0);
+        assert_eq!(view.outputs.len(), usize::from(paid > 0));
+        assert_eq!(view.pq_outputs.len(), usize::from(paid > 0));
+        assert_eq!(
+            view.pq_sighash_variant,
+            tx.pq_parts().unwrap().sighash_variant()
+        );
+        let read: Vec<_> = view
+            .inputs
+            .iter()
+            .map(TxIn::script_sig)
+            .chain(view.pq_inputs.iter().map(PqTxIn::script_sig))
             .cloned()
             .collect();
         assert_eq!(read, scripts);
+
+        #[cfg(feature = "std")]
+        {
+            use super::super::pq_shielded::PreparedPayment;
+            use alloc::sync::Arc;
+            let tx = Arc::new(tx);
+            let legacy = coins.map_or(&[][..], |c| core::slice::from_ref(&c.0));
+            let pq = coins.map_or(&[][..], |c| core::slice::from_ref(&c.1));
+            let prepared = PreparedPayment::new(tx.clone(), legacy, pq).unwrap();
+            assert!(core::ptr::eq(prepared.transaction(), tx.as_ref()));
+            assert_eq!(prepared.pq_inputs().is_some(), coins.is_some());
+            #[cfg(feature = "pq-shielded-verification")]
+            assert_eq!(prepared.sighash(), effects.sighash());
+            if coins.is_some() {
+                assert!(PreparedPayment::new(tx.clone(), legacy, &[]).is_none());
+                assert!(PreparedPayment::new(tx.clone(), &[], pq).is_none());
+                let wrong = TxOut::new(Zatoshis::ZERO, script(0x51));
+                assert!(PreparedPayment::new(tx, &[wrong], pq).is_none());
+            }
+        }
 
         // Each input has one script.
         let extra = [scripts, vec![script(0x63)]].concat();
@@ -1358,7 +1390,7 @@ mod proofs {
         let signature = vault_key.sign(digest.as_ref(), SIGNING_CONTEXT).unwrap();
         let scripts = vec![script(0x51), single_key_script_sig(&signature, &body.0)];
         let shield = effects.authorize_with_transparent(authorization, scripts);
-        let shield = sent(&shield.unwrap());
+        let shield = alloc::sync::Arc::new(sent(&shield.unwrap()));
         assert_eq!(shield.pq_shielded().unwrap().fee_inputs(), Some(estimated));
 
         let leaf = LegacyLeaf::from(&note);
@@ -1385,8 +1417,20 @@ mod proofs {
         let (coins, pq_coins) = ([coins.0], [coins.1]);
         assert!(verify(&shield, &coins, &pq_coins));
         assert!(transparent_sighash(&shield, 0, &coins, &pq_coins).is_some());
-        let inputs = shield.prepare_pq_inputs(&coins, &pq_coins).unwrap();
-        inputs.verify_all().unwrap();
+        #[cfg(feature = "std")]
+        {
+            let prepared = crate::transaction::v7::pq_shielded::PreparedPayment::new(
+                shield.clone(),
+                &coins,
+                &pq_coins,
+            )
+            .unwrap();
+            prepared.pq_inputs().unwrap().verify_all().unwrap();
+            assert!(prepared.verify_proofs(Verifier::IronwoodPayment {
+                two: Some(&verifier),
+                five: None
+            }));
+        }
         assert!(!verify(&shield, &[], &[]));
         assert!(!verify(&shield, &coins, &[]));
         assert!(!verify(&shield, &[], &pq_coins));
@@ -1402,7 +1446,7 @@ mod proofs {
         // Another output script, and another outpoint.
         for (tx, coins, pq_coins, byte) in [
             (&pay, &[][..], &[][..], 11),
-            (&shield, &coins[..], &pq_coins[..], 1),
+            (shield.as_ref(), &coins[..], &pq_coins[..], 1),
         ] {
             let mut parts = Envelope::read(&encode(tx)[..]).unwrap().into_parts();
             parts.2[0].data[byte] ^= 1;
