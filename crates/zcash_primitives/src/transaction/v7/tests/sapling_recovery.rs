@@ -4,7 +4,9 @@ use orchard::ClosedPoolStatement;
 use transparent::pq::ParameterSet;
 use zcash_protocol::value::Zatoshis;
 
-use super::super::{BundleData, BundleId, PqParts, PqTxOut, sapling_recovery::Effects};
+use super::super::{
+    BundleData, BundleId, Header, MAX_V7_EXPIRY_HEIGHT, PqParts, PqTxOut, sapling_recovery::Effects,
+};
 use super::ironwood_joinsplit::{Edit, edited, header, sent};
 use crate::transaction::{Authorized, Transaction};
 
@@ -26,7 +28,7 @@ fn destination() -> PqTxOut {
     )
 }
 
-fn withdrawal() -> Transaction {
+pub(super) fn withdrawal() -> Transaction {
     Effects::new(header(), statement(), destination(), FEE)
         .unwrap()
         .authorize(vec![1])
@@ -43,6 +45,12 @@ fn withdrawal_funds_only_the_pq_output_and_fee() {
     assert!(tx.sapling_bundle().is_none());
     assert!(tx.transparent_bundle().is_none());
     assert!(Effects::new(header(), statement(), destination(), Zatoshis::ZERO).is_err());
+    let late = Header {
+        expiry_height: MAX_V7_EXPIRY_HEIGHT + 1,
+        ..header()
+    };
+    let late = Effects::new(late, statement(), destination(), FEE);
+    assert!(late.and_then(|effects| effects.authorize(vec![1])).is_err());
     let zero = PqTxOut::new(Zatoshis::ZERO, ParameterSet::Bonsai, [4; 32]);
     assert!(
         Effects::new(
@@ -102,6 +110,7 @@ fn reject_mixed_bundles_extra_outputs_and_missing_proofs_at_decode() {
                 data: vec![1],
             })
         },
+        |(header, ..)| header.expiry_height = MAX_V7_EXPIRY_HEIGHT + 1,
         |(_, _, _, auth)| auth.clear(),
         |(_, _, _, auth)| auth[0].data.clear(),
         |(_, _, _, auth)| {
