@@ -1,0 +1,8 @@
+     Running tests/key_switch_device.rs (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/tgt-ti-2048/release/deps/key_switch_device-3e1bef4744139195)
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.392248 cpu=0.68 peak_kb=13680 bytes=59702
+RPTIME verify words=8192 data=3692 secs=0.058974 cpu=0.09 ok=true
+RPTIME prove-error words=8192 data=3692 secs=0.013938 error=could not allocate fp64 bridge pads
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.378630 cpu=0.71 peak_kb=94896 bytes=59702
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.504191 cpu=0.85 peak_kb=94896 bytes=59702
+test a_device_build_proves_the_pinned_proof ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.65s

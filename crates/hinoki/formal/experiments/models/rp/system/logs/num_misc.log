@@ -1,0 +1,32 @@
+== position events (uniform distinct positions): level-1 set contains [0,16) / [0,32)
+N=2^13: level-1 rows 8192, 33 queries, contains [0,32): 2^-293.20
+N=2^13: level-1 rows 8192, 33 queries, contains [0,16): 2^-133.61
+N=2^16: level-1 rows 131072, 28 queries, contains [0,16): 2^-202.89
+N=2^17: level-1 rows 262144, 28 queries, contains [0,16): 2^-218.89
+all seven fold challenges Boolean (x_0 in {1}, x_1..x_6 in {0,1}): 2^-890.00
+== TB-type events (t whole blocks on t+1 pads), union-bound term C(B,t) C(SEL,t+1) ((t+1)/CAND)^(128 t)
+B=29 t=7 stock: 2^-7584.0
+B=29 t=7 P_80: 2^-6893.5
+B=29 t=8 stock: 2^-8497.6
+B=29 t=8 P_80: 2^-7708.3
+B=242 t=7 stock: 2^-7561.6
+B=242 t=7 P_80: 2^-6871.1
+B=896 t=7 stock: 2^-7548.3
+B=896 t=7 P_80: 2^-6857.8
+ratio of any event 'E given mixed coordinates fall into a given set of tau selectable pads': (3048/1778)^E = 2^(0.7776 E)
+== Theorem P leading event under the stock candidate list without a reserve (for comparison): C(W,2) 3072/3048^32
+B=29: stock 2^-344.062; P_80 2^-319.956; P_64 2^-325.928
+B=242: stock 2^-337.935; P_80 2^-313.829; P_64 2^-319.801
+B=896: stock 2^-334.157; P_80 2^-310.051; P_64 2^-316.023
+== counting bound of Proposition CAP at N = 2^18 (recovery ladder; view_count 2952, 38 / 28 queries, 2048 final words)
+DEEP values: 82
+rows not identically zero on the reserve [0,1280): at most 798
+B=1000 data<=128000: n-k* = 1922; bound 1792 + 798 = 2590; forced deficit >= 0
+B=1200 data<=153600: n-k* = 2122; bound 1792 + 798 = 2590; forced deficit >= 0
+B=1485 data<=190080: n-k* = 2407; bound 1792 + 798 = 2590; forced deficit >= 0
+B=1563 data<=200064: n-k* = 2485; bound 1792 + 798 = 2590; forced deficit >= 0
+B=1600 data<=204800: n-k* = 2522; bound 1792 + 798 = 2590; forced deficit >= 0
+B=1668 data<=213504: n-k* = 2590; bound 1792 + 798 = 2590; forced deficit >= 0
+B=1669 data<=213632: n-k* = 2591; bound 1792 + 798 = 2590; forced deficit >= 1
+B=1700 data<=217600: n-k* = 2622; bound 1792 + 798 = 2590; forced deficit >= 32
+B=1778 data<=227584: n-k* = 2700; bound 1792 + 798 = 2590; forced deficit >= 110

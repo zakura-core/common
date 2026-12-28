@@ -1,0 +1,12 @@
+policy: mode=x6-run packed_log=17 words=131072 data_words=114581 pads=3072 final_lanes=128 final_words=1024 start=16491 first_block=16384 zero_words=13312 mixed_blocks=896 frame=[d1, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=524288 queries=38 | level1: lanes=8 rows=262144 queries=28 | view_count=1926 (Policy::new guard: view_count <= PAD_WORDS = 3072; data blocks per lane 896 <= hidden pads per lane 3048)
+STRUCT trial=1 variant=honest: structural identities lane=28 deep=5 zero_block=104 (total 137): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 137; k=138 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=114581 pads=3072 q=zero seed=2712408 trial=1 variant=honest proof=60016 view_count=1926 n=1954 a=1816 k=138 rankKV_full=104 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=119.4s
+trial 1 done t=119.6s
+STRUCT trial=2 variant=honest: structural identities lane=28 deep=5 zero_block=104 (total 137): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 137; k=138 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=114581 pads=3072 q=zero seed=2712408 trial=2 variant=honest proof=59536 view_count=1926 n=1954 a=1816 k=138 rankKV_full=104 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=94.1s
+trial 2 done t=94.2s
+STRUCT trial=3 variant=honest: structural identities lane=28 deep=5 zero_block=104 (total 137): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 137; k=138 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^17 data=114581 pads=3072 q=zero seed=2712408 trial=3 variant=honest proof=59632 view_count=1926 n=1954 a=1816 k=138 rankKV_full=104 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=116.3s
+trial 3 done t=116.3s
+EXIT 0

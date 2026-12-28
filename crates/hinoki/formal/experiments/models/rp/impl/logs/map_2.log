@@ -1,0 +1,18 @@
+
+running 1 test
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_two_notes_binds_every_public_input ... RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=62280 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=62280 frame=[d0, 12, 04, 76, 03, 38] secs=5.212193 cpu=5.77 peak_kb=357628 bytes=71296
+RPTIME verify words=65536 data=62280 secs=0.594070 cpu=0.65 ok=true
+RPTIME verify words=65536 data=62280 secs=0.478156 cpu=0.53 ok=true
+RPTIME verify words=65536 data=62280 secs=0.000033 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000017 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000015 cpu=0.01 ok=false
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 20.70s
+

@@ -1,0 +1,58 @@
+### regenerate (lib)
+test recovery::key_switch::authorization::tests::each_extra_gets_its_own_trapdoor ... ok
+test recovery::key_switch::authorization::tests::commitment_matches_independent_vectors ... ok
+test recovery::key_switch::authorization::tests::key_matches_the_pinned_digest ... ok
+test recovery::key_switch::authorization::tests::device_key_matches_the_statement ... ok
+test recovery::key_switch::authorization::tests::proof_binds_the_commitment_and_the_message ... ok
+test recovery::key_switch::authorization::tests::proves_each_vector ... ok
+test recovery::key_switch::authorization::tests::rejects_a_key_that_omits_a_delegated_hash ... ok
+test recovery::key_switch::authorization::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage ... ok
+test recovery::key_switch::authorization::tests::rejects_public_words_out_of_range_or_missing ... ok
+test recovery::key_switch::authorization::tests::trapdoor_derivation_matches_independent_vectors ... ok
+test recovery::key_switch::authorization::tests::rejects_a_witness_that_does_not_open_the_commitment ... ok
+test recovery::key_switch::authorization::tests::verifies_a_device_proof ... ok
+test recovery::key_switch::authorization::tests::rejects_a_commitment_to_bytes_the_circuit_did_not_hash ... ok
+test recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies ... ok
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 325 filtered out; finished in 13.89s
+### regenerate (key_switch_device)
+test a_device_build_proves_the_pinned_proof ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+### verify (lib, no regeneration)
+test bundle::signature_digests::tests::per_signature_digests_fit_only_a_bundle_of_their_size ... ok
+test bundle::signature_digests::tests::a_shared_digest_fits_a_bundle_of_any_size ... ok
+test bundle::signature_digests::tests::tagged_digests_reject_the_other_pool_even_with_the_same_action_count ... ok
+test builder::tests::real_spends_sign_the_digest_for_their_own_position ... ok
+test builder::tests::prepare_rejects_digests_for_another_number_of_actions ... ok
+test recovery::ironwood_join_split::proof::preimages::tests::captures_every_native_digest_in_synthesis_order ... ok
+test circuit::halo2::tests::fixed_circuit_description_is_pinned ... ok
+test circuit::compatibility::verifying_key_fingerprints_are_pinned ... ok
+test recovery::key_switch::authorization::tests::commitment_matches_independent_vectors ... ok
+test recovery::key_switch::authorization::tests::device_key_matches_the_statement ... ok
+test recovery::key_switch::authorization::tests::each_extra_gets_its_own_trapdoor ... ok
+test recovery::key_switch::authorization::tests::key_matches_the_pinned_digest ... ok
+test recovery::key_switch::authorization::tests::proof_binds_the_commitment_and_the_message ... ok
+test recovery::ironwood_join_split::proof::tests::recovery_circuit_and_verifying_key_are_pinned ... ok
+test recovery::key_switch::authorization::tests::proves_each_vector ... ok
+test recovery::key_switch::authorization::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage ... ok
+test recovery::key_switch::authorization::tests::rejects_a_key_that_omits_a_delegated_hash ... ok
+test recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies ... ok
+test recovery::key_switch::authorization::tests::rejects_public_words_out_of_range_or_missing ... ok
+test recovery::key_switch::authorization::tests::trapdoor_derivation_matches_independent_vectors ... ok
+test recovery::key_switch::authorization::tests::verifies_a_device_proof ... ok
+test recovery::key_switch::authorization::tests::rejects_a_witness_that_does_not_open_the_commitment ... ok
+test recovery::key_switch::authorization::tests::rejects_a_commitment_to_bytes_the_circuit_did_not_hash ... ok
+test recovery::key_switch::validity::tests::key_matches_the_pinned_digest ... ok
+test recovery::ironwood_join_split::proof::payment::tests::keys_match_the_pinned_digests ... ok
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 314 filtered out; finished in 33.49s
+### verify (key_switch_device)
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.515847 cpu=0.86 peak_kb=13596 bytes=59926
+RPTIME verify words=8192 data=3692 secs=0.079859 cpu=0.11 ok=true
+RPTIME prove-error words=8192 data=3692 secs=0.020319 error=could not allocate fp64 bridge pads
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.504797 cpu=0.85 peak_kb=94880 bytes=59926
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.537522 cpu=0.90 peak_kb=94880 bytes=59926
+test a_device_build_proves_the_pinned_proof ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.99s
+### files changed against the repository
+Files /home/user/common/crates/orchard/src/circuit_data/circuit_device_proof_digest_ironwood_key_switch_authorization and /tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/orchard/src/circuit_data/circuit_device_proof_digest_ironwood_key_switch_authorization differ
+Files /home/user/common/crates/orchard/src/circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin and /tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/orchard/src/circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin differ
+Files /home/user/common/crates/orchard/src/circuit_data/circuit_proof_test_case_ironwood_recovery.bin and /tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/orchard/src/circuit_data/circuit_proof_test_case_ironwood_recovery.bin differ

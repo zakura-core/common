@@ -1,0 +1,66 @@
+## ks13 q=zero seed=2712501 x5_p13_d3692_pads3072_s2712501_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rp/impl/dump/x5_p13_d3692_pads3072_s2712501_t0_honest.bin: N=2^13 data=3692 q=zero harness rows=1344 harness pad-rank=1294 mixer_ok=1
+# N=2^13 pads 3072 data 3692 start 4500 first_block 4480 (block 35) mixed blocks 29 ; view rows n=1344 k*=50 target rank n-k*=1294 ; Q0=58 of 2^13, Q1=33 of 2^13
+VALIDATE own rows o G against the executing prover's matrix (1344 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^13 data=3692 n=1344 k*=50 | rank_pads(V)=1294 rank_pads(nc)=1281 | rank_M(V)=1294 rank_M(nc)=1281 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^13 data=3692 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 7.9s
+## ks13 q=random seed=2712502 x5_p13_d3692_pads3072_s2712502_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rp/impl/dump/x5_p13_d3692_pads3072_s2712502_t0_honest.bin: N=2^13 data=3692 q=nonzero harness rows=1344 harness pad-rank=1294 mixer_ok=1
+# N=2^13 pads 3072 data 3692 start 4500 first_block 4480 (block 35) mixed blocks 29 ; view rows n=1344 k*=50 target rank n-k*=1294 ; Q0=58 of 2^13, Q1=33 of 2^13
+VALIDATE own rows o G against the executing prover's matrix (1344 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^13 data=3692 n=1344 k*=50 | rank_pads(V)=1294 rank_pads(nc)=1281 | rank_M(V)=1295 rank_M(nc)=1281 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^13 data=3692 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 8.0s
+## js2 q=zero seed=2712503 x5_p16_d30916_pads3072_s2712503_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rp/impl/dump/x5_p16_d30916_pads3072_s2712503_t0_honest.bin: N=2^16 data=30916 q=zero harness rows=1438 harness pad-rank=1158 mixer_ok=1
+# N=2^16 pads 3072 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 ; view rows n=1438 k*=280 target rank n-k*=1158 ; Q0=38 of 2^18, Q1=28 of 2^17
+VALIDATE own rows o G against the executing prover's matrix (1438 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 | rank_M(V)=1158 rank_M(nc)=1145 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 7.3s
+## js2 q=random seed=2712504 x5_p16_d30916_pads3072_s2712504_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rp/impl/dump/x5_p16_d30916_pads3072_s2712504_t0_honest.bin: N=2^16 data=30916 q=nonzero harness rows=1438 harness pad-rank=1158 mixer_ok=1
+# N=2^16 pads 3072 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 ; view rows n=1438 k*=280 target rank n-k*=1158 ; Q0=38 of 2^18, Q1=28 of 2^17
+VALIDATE own rows o G against the executing prover's matrix (1438 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^16 data=30916 n=1438 k*=280 | rank_pads(V)=1158 rank_pads(nc)=1145 | rank_M(V)=1159 rank_M(nc)=1145 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^16 data=30916 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 8.3s
+## orc q=random seed=2712505 x5_p16_d34525_pads3072_s2712505_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rp/impl/dump/x5_p16_d34525_pads3072_s2712505_t0_honest.bin: N=2^16 data=34525 q=nonzero harness rows=1438 harness pad-rank=1186 mixer_ok=1
+# N=2^16 pads 3072 data 34525 start 31011 first_block 30976 (block 242) mixed blocks 270 ; view rows n=1438 k*=252 target rank n-k*=1186 ; Q0=38 of 2^18, Q1=28 of 2^17
+VALIDATE own rows o G against the executing prover's matrix (1438 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^16 data=34525 n=1438 k*=252 | rank_pads(V)=1186 rank_pads(nc)=1173 | rank_M(V)=1187 rank_M(nc)=1173 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^16 data=34525 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 6.3s
+## sap q=zero seed=2712506 x5_p16_d51931_pads3072_s2712506_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rp/impl/dump/x5_p16_d51931_pads3072_s2712506_t0_honest.bin: N=2^16 data=51931 q=zero harness rows=1438 harness pad-rank=1322 mixer_ok=1
+# N=2^16 pads 3072 data 51931 start 13605 first_block 13568 (block 106) mixed blocks 406 ; view rows n=1438 k*=116 target rank n-k*=1322 ; Q0=38 of 2^18, Q1=28 of 2^17
+VALIDATE own rows o G against the executing prover's matrix (1438 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^16 data=51931 n=1438 k*=116 | rank_pads(V)=1322 rank_pads(nc)=1309 | rank_M(V)=1322 rank_M(nc)=1309 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=51931 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 4.1s
+## pay16 q=random seed=2712507 x5_p16_d62280_pads3072_s2712507_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rp/impl/dump/x5_p16_d62280_pads3072_s2712507_t0_honest.bin: N=2^16 data=62280 q=nonzero harness rows=1438 harness pad-rank=1403 mixer_ok=1
+# N=2^16 pads 3072 data 62280 start 3256 first_block 3200 (block 25) mixed blocks 487 ; view rows n=1438 k*=35 target rank n-k*=1403 ; Q0=38 of 2^18, Q1=28 of 2^17
+VALIDATE own rows o G against the executing prover's matrix (1438 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^16 data=62280 n=1438 k*=35 | rank_pads(V)=1403 rank_pads(nc)=1390 | rank_M(V)=1404 rank_M(nc)=1390 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^16 data=62280 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 3.0s
+## k69 q=zero seed=2712508 x5_p17_d69332_pads3072_s2712508_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rp/impl/dump/x5_p17_d69332_pads3072_s2712508_t0_honest.bin: N=2^17 data=69332 q=zero harness rows=1954 harness pad-rank=1462 mixer_ok=1
+# N=2^17 pads 3072 data 69332 start 61740 first_block 61696 (block 482) mixed blocks 542 ; view rows n=1954 k*=492 target rank n-k*=1462 ; Q0=38 of 2^19, Q1=28 of 2^18
+VALIDATE own rows o G against the executing prover's matrix (1954 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^17 data=69332 n=1954 k*=492 | rank_pads(V)=1462 rank_pads(nc)=1449 | rank_M(V)=1462 rank_M(nc)=1449 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^17 data=69332 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 3.4s
+## p100 q=random seed=2712509 x5_p17_d100656_pads3072_s2712509_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rp/impl/dump/x5_p17_d100656_pads3072_s2712509_t0_honest.bin: N=2^17 data=100656 q=nonzero harness rows=1954 harness pad-rank=1707 mixer_ok=1
+# N=2^17 pads 3072 data 100656 start 30416 first_block 30336 (block 237) mixed blocks 787 ; view rows n=1954 k*=247 target rank n-k*=1707 ; Q0=38 of 2^19, Q1=28 of 2^18
+VALIDATE own rows o G against the executing prover's matrix (1954 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^17 data=100656 n=1954 k*=247 | rank_pads(V)=1707 rank_pads(nc)=1694 | rank_M(V)=1708 rank_M(nc)=1694 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^17 data=100656 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 4.1s
+## ksv17 q=random seed=2712510 x5_p17_d114581_pads3072_s2712510_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rp/impl/dump/x5_p17_d114581_pads3072_s2712510_t0_honest.bin: N=2^17 data=114581 q=nonzero harness rows=1954 harness pad-rank=1816 mixer_ok=1
+# N=2^17 pads 3072 data 114581 start 16491 first_block 16384 (block 128) mixed blocks 896 ; view rows n=1954 k*=138 target rank n-k*=1816 ; Q0=38 of 2^19, Q1=28 of 2^18
+VALIDATE own rows o G against the executing prover's matrix (1954 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^17 data=114581 n=1954 k*=138 | rank_pads(V)=1816 rank_pads(nc)=1803 | rank_M(V)=1817 rank_M(nc)=1803 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^17 data=114581 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 5.3s
+## ksv17 q=zero seed=2712511 x5_p17_d114581_pads3072_s2712511_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rp/impl/dump/x5_p17_d114581_pads3072_s2712511_t0_honest.bin: N=2^17 data=114581 q=zero harness rows=1954 harness pad-rank=1816 mixer_ok=1
+# N=2^17 pads 3072 data 114581 start 16491 first_block 16384 (block 128) mixed blocks 896 ; view rows n=1954 k*=138 target rank n-k*=1816 ; Q0=38 of 2^19, Q1=28 of 2^18
+VALIDATE own rows o G against the executing prover's matrix (1954 x 3072 entries): 0 mismatches
+EXACT seed=1 N=2^17 data=114581 n=1954 k*=138 | rank_pads(V)=1816 rank_pads(nc)=1803 | rank_M(V)=1816 rank_M(nc)=1803 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^17 data=114581 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 2.9s

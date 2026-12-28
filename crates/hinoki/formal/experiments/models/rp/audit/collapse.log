@@ -1,0 +1,10 @@
+ c=  7 pads, j= 52 words: most probable single configuration <= 2^-7406.1; union over all configurations <= 2^-7178.9
+ c=  8 pads, j= 53 words: most probable single configuration <= 2^-7242.8; union over all configurations <= 2^-7006.4
+ c= 11 pads, j= 56 words: most probable single configuration <= 2^-7025.9; union over all configurations <= 2^-6766.3
+ c= 15 pads, j= 60 words: most probable single configuration <= 2^-6975.9; union over all configurations <= 2^-6676.7
+ c= 16 pads, j= 61 words: most probable single configuration <= 2^-6980.7; union over all configurations <= 2^-6673.3
+ c= 19 pads, j= 64 words: most probable single configuration <= 2^-7019.6; union over all configurations <= 2^-6689.3
+ c= 20 pads, j= 65 words: most probable single configuration <= 2^-7040.5; union over all configurations <= 2^-6701.3
+ c= 30 pads, j= 75 words: most probable single configuration <= 2^-7333.7; union over all configurations <= 2^-6918.9
+ union over all c (every collapse of c + 45 words onto c pads, hence of more): <= 2^-6672.7
+ note: W(52,7) as 7x7+3 with pad residues in the 8th group: 2^-7485.1 fixed; 7,7,7,7,6,6,6,6 fixed (upper bound): -7406.1

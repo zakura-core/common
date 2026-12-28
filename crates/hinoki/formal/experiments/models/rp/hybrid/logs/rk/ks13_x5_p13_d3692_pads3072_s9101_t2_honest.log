@@ -1,0 +1,9 @@
+dump /tmp/claude-0/s/819529963963/scratchpad/rp/hybrid/dump/ks13/x5_p13_d3692_pads3072_s9101_t2_honest.bin
+  N=2^13 data=3692 pads=3072 start=4500 first_block=4480 final_lanes=128 rows0=8192 rows1=8192 lanes=16/8 header_pins=2 l1_pins=2 folds=5 5 5 5 5 5 5 
+  M mixer: triples=3712 (=128*29) out_of_range=0 dup=0 unmixed=0 pad<reserve(1280) or >=pads=0 same_lane=0 not_injective_in_lane=0 zero_scale=0 | min pad=1280, private pads selected=0, max cluster=8, selectable pads never selected=214  => RULE OK
+  G matching (KS graph: all mixed words, right = pads [1280,3072) = 1792): left=344 (pad words 112) edges=5504 dead words=0 matching=344 deficiency=0
+  challenges=152 positions L0=58 L1=33 ; L0 first: 99 331 390 547 768 1086 1275 1297 
+  R rank(V G) = 1294 (rows 1344, cols 3072); harness pad-rank 1294 : EQUAL ; pivots in private columns: 994
+  P level 0: probes checked=24 of 79 min d=16 hist 16:24 | d<=2: 0 | differs from harness: 0 | private-column structure violations: 0
+  P level 1: probes checked=24 of 79 min d=7 hist 7:24 | d<=2: 0 | differs from harness: 0
+  DONE

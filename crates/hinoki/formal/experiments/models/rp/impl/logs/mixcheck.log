@@ -1,0 +1,3 @@
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError
+x5_p13_d3692_pads3072_s2712601_t0_honest.bin: N=2^13 data=3692 pads=3072 final_lanes=128 first_block=4480 mixed=3712 | selected pads: min index 1281, max index 3071, distinct 1570 of 1792 selectable, pads below 1280 selected: 0, max uses of one pad 9, zero scales 0 | lane rule ok, per-lane injective ok

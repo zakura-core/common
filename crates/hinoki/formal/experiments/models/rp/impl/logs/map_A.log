@@ -1,0 +1,13 @@
+
+running 1 test
+test recovery::key_switch::authorization::tests::proves_each_vector ... RPPOLICY ladder=beep-mask-pallas-compact:4-7~12-11 recursive_k=3 grinding=13 log_packed_len=13 data=3692 => words=8192 frame=[cd, 0d, 04, 54, 03, 47]
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.373568 cpu=0.35 peak_kb=116804 bytes=59830
+RPTIME verify words=8192 data=3692 secs=0.077663 cpu=0.08 ok=true
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.328881 cpu=0.29 peak_kb=116804 bytes=59222
+RPTIME verify words=8192 data=3692 secs=0.098266 cpu=0.07 ok=true
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.339611 cpu=0.30 peak_kb=116804 bytes=58934
+RPTIME verify words=8192 data=3692 secs=0.105846 cpu=0.07 ok=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 1.71s
+

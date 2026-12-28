@@ -1,0 +1,10 @@
+dump /tmp/claude-0/s/819529963963/scratchpad/rp/hybrid/dump/ksv_17/x5_p17_d114581_pads3072_s9401_t3_honest.bin
+  N=2^17 data=114581 pads=3072 start=16491 first_block=16384 final_lanes=128 rows0=524288 rows1=262144 lanes=16/8 header_pins=2 l1_pins=2 folds=6 6 6 6 6 5 5 
+  M mixer: triples=114688 (=128*896) out_of_range=0 dup=0 unmixed=0 pad<reserve(1280) or >=pads=0 same_lane=0 not_injective_in_lane=0 zero_scale=0 | min pad=1280, private pads selected=0, max cluster=83, selectable pads never selected=0  => RULE OK
+  G matching (K_mix = first kappa blocks, right = pads [1280,3072) = 1792): left=1610 (pad words 112) edges=116480 dead words=0 matching=1610 deficiency=0
+  G matching (K_mix = last kappa blocks, right = pads [1280,3072) = 1792): left=1610 (pad words 112) edges=116480 dead words=0 matching=1610 deficiency=0
+  challenges=142 positions L0=38 L1=28 ; L0 first: 37462 72751 73105 91846 114747 129020 129206 160600 
+  R rank(V G) = 1816 (rows 1954, cols 3072); harness pad-rank 1816 : EQUAL ; pivots in private columns: 701
+  P level 0: probes checked=24 of 80 min d=16 hist 16:24 | d<=2: 0 | differs from harness: 0 | private-column structure violations: 0
+  P level 1: probes checked=24 of 80 min d=7 hist 7:24 | d<=2: 0 | differs from harness: 0
+  DONE

@@ -1,0 +1,21 @@
+rw=80 data=3692 NMB=29 kmax=29: log2 p_priv=-319.95618 argmax=(0, 2, 0) log2 lead=-319.95618
+rw=80 data=30916 NMB=242 kmax=128: log2 p_priv=-313.82893 argmax=(0, 2, 0) log2 lead=-313.82893
+rw=80 data=34525 NMB=270 kmax=128: log2 p_priv=-313.51295 argmax=(0, 2, 0) log2 lead=-313.51295
+rw=80 data=51931 NMB=406 kmax=128: log2 p_priv=-312.33568 argmax=(0, 2, 0) log2 lead=-312.33568
+rw=80 data=62280 NMB=487 kmax=128: log2 p_priv=-311.81073 argmax=(0, 2, 0) log2 lead=-311.81073
+rw=80 data=69332 NMB=542 kmax=96: log2 p_priv=-311.50195 argmax=(0, 2, 0) log2 lead=-311.50195
+rw=80 data=100656 NMB=787 kmax=96: log2 p_priv=-310.42570 argmax=(0, 2, 0) log2 lead=-310.42570
+rw=80 data=114581 NMB=896 kmax=96: log2 p_priv=-310.05140 argmax=(0, 2, 0) log2 lead=-310.05140
+rw=64 data=3692 NMB=29 kmax=29: log2 p_priv=-325.92818 argmax=(0, 2, 0) log2 lead=-325.92818
+rw=64 data=30916 NMB=242 kmax=128: log2 p_priv=-319.80093 argmax=(0, 2, 0) log2 lead=-319.80093
+rw=64 data=34525 NMB=270 kmax=128: log2 p_priv=-319.48495 argmax=(0, 2, 0) log2 lead=-319.48495
+rw=64 data=51931 NMB=406 kmax=128: log2 p_priv=-318.30768 argmax=(0, 2, 0) log2 lead=-318.30768
+rw=64 data=62280 NMB=487 kmax=128: log2 p_priv=-317.78272 argmax=(0, 2, 0) log2 lead=-317.78272
+rw=64 data=69332 NMB=542 kmax=96: log2 p_priv=-317.47394 argmax=(0, 2, 0) log2 lead=-317.47394
+rw=64 data=100656 NMB=787 kmax=96: log2 p_priv=-316.39770 argmax=(0, 2, 0) log2 lead=-316.39770
+rw=64 data=114581 NMB=896 kmax=96: log2 p_priv=-316.02340 argmax=(0, 2, 0) log2 lead=-316.02340
+stress NMB=896 kmax=128: log2 p_priv=4828.74292 argmax=(88, 1024, 667)
+stress NMB=896 kmax=896: log2 p_priv=6210.61901 argmax=(22, 1600, 157)
+stress NMB=487 kmax=487: log2 p_priv=4299.94667 argmax=(42, 1616, 121)
+stress NMB=1000 kmax=96: log2 p_priv=3722.21609 argmax=(108, 768, 903)
+EXIT 0

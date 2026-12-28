@@ -1,0 +1,40 @@
+info: HinokiZK/HybridNumbers.lean:339:0: 'HinokiZK.HybridNumbers.gamma_hybrid' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridNumbers.lean:340:0: 'HinokiZK.HybridNumbers.challenge_term' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridNumbers.lean:341:0: 'HinokiZK.HybridNumbers.ED_term' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridNumbers.lean:342:0: 'HinokiZK.HybridNumbers.Q_le' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridNumbers.lean:343:0: 'HinokiZK.HybridNumbers.tier1_total' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridNumbers.lean:344:0: 'HinokiZK.HybridNumbers.p14_certified_exceeds_5824' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridNumbers.lean:345:0: 'HinokiZK.HybridNumbers.exponent_brackets' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridNumbers.lean:346:0: 'HinokiZK.HybridNumbers.tier1_total_2560' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridNumbers.lean:347:0: 'HinokiZK.HybridNumbers.hybrid_total_at_2_100' depends on axioms: [propext, Classical.choice, Quot.sound]
+⚠ [6700/6727] Ran HinokiZK.HybridNumbers:irArts
+⚠ [6701/6727] Replayed HinokiZK.HybridReal
+info: HinokiZK/HybridReal.lean:1070:0: 'HinokiZK.HybridReal.leafHiding_pt_abs' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridReal.lean:1071:0: 'HinokiZK.HybridReal.hybrid_mixed' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridReal.lean:1072:0: 'HinokiZK.HybridReal.hybrid_mixed_position_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridReal.lean:1073:0: 'HinokiZK.HybridReal.hybrid_mixed_position_free' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridReal.lean:1074:0: 'HinokiZK.HybridReal.hybrid_mixed_linear_position_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/HybridReal.lean:1075:0: 'HinokiZK.HybridReal.hybrid_mixed_linear_position_free' depends on axioms: [propext, Classical.choice, Quot.sound]
+⚠ [6702/6727] Ran HinokiZK.HybridReal:irArts
+⚠ [6703/6727] Replayed HinokiZK.ClearView
+⚠ [6704/6727] Ran HinokiZK.ClearView:irArts
+⚠ [6705/6727] Replayed HinokiZK.RuleP
+info: HinokiZK/RuleP.lean:781:0: 'HinokiZK.RuleP.lemma2_transversal' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/RuleP.lean:782:0: 'HinokiZK.RuleP.matching_card_rank_lt_le' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/RuleP.lean:783:0: 'HinokiZK.RuleP.lemmaU' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/RuleP.lean:784:0: 'HinokiZK.RuleP.rowCV_imp_CV' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/RuleP.lean:785:0: 'HinokiZK.RuleP.eps_cv_le' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/RuleP.lean:786:0: 'HinokiZK.RuleP.eps_cv_le_rho' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/RuleP.lean:787:0: 'HinokiZK.RuleP.headline_30916' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: HinokiZK/RuleP.lean:788:0: 'HinokiZK.RuleP.headline_3692' depends on axioms: [propext, Classical.choice, Quot.sound]
+⚠ [6706/6727] Ran HinokiZK.RuleP:irArts
+⚠ [6723/6727] Replayed HinokiZK.PrivateReserve
+warning: HinokiZK/PrivateReserve.lean:839:69: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+warning: HinokiZK/PrivateReserve.lean:910:38: exponent 1792 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+warning: HinokiZK/PrivateReserve.lean:1061:8: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+warning: HinokiZK/PrivateReserve.lean:1157:4: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+⚠ [6724/6727] Ran HinokiZK.PrivateReserve:irArts
+⚠ [6725/6727] Replayed HinokiZK
+⚠ [6726/6727] Ran HinokiZK:irArts
+Build completed successfully (6727 jobs).
+EXIT 0

@@ -1,0 +1,6 @@
+L=4 w=2 SP=8 B=2 kappa=1 npw=1: t>=1: MC 0.00600 bound 0.28367 OK ; t>=2: MC 0.00000 bound 0.00094 OK
+L=4 w=2 SP=8 B=2 kappa=2 npw=0: t>=1: MC 0.00328 bound 0.43572 OK ; t>=2: MC 0.00000 bound 0.00498 OK
+L=4 w=2 SP=12 B=2 kappa=2 npw=2: t>=1: MC 0.01354 bound 0.48659 OK ; t>=2: MC 0.00007 bound 0.00609 OK
+L=8 w=2 SP=16 B=2 kappa=1 npw=2: t>=1: MC 0.01630 bound 1.24719 OK ; t>=2: MC 0.00019 bound 0.01444 OK
+L=4 w=1 SP=8 B=3 kappa=1 npw=2: t>=1: MC 0.99964 bound 37711.74602 OK ; t>=2: MC 0.89272 bound 20755.63716 OK
+L=4 w=2 SP=16 B=3 kappa=2 npw=3: t>=1: MC 0.01455 bound 3.44383 OK ; t>=2: MC 0.00006 bound 0.04763 OK

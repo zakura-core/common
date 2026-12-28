@@ -1,0 +1,7 @@
+recovery::key_switch::authorization::tests::proves_each_vector
+recovery::ironwood_join_split::tests::recovery::a_validator_accepts_only_the_statement_that_a_wallet_proved
+recovery::ironwood_join_split::proof::payment::tests::a_payment_of_two_notes_binds_every_public_input
+recovery::ironwood_join_split::proof::payment::tests::a_payment_of_five_notes_binds_every_public_input
+recovery::key_switch::validity::tests::a_proof_binds_every_public_input
+recovery::sapling_recovery::tests::recovers_sapling_notes_under_a_spending_key
+recovery::orchard_recovery::tests::spends_orchard_notes_of_both_scopes

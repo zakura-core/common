@@ -1,0 +1,10 @@
+FULL seed=2080 pos0=sub:6:58 pos1=rng:16:16 | rank_U(nc)=1279 rank_U(T)=1291 => NOT CERTIFIED
+WORD seed=2080 pos0=sub:6:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+FULL seed=500 pos0=lo:58 pos1=lo:33 | rank_U(nc)=1167 rank_U(T)=1180 => rank_U(T)=rank_U(nc)+13 at this point (non-general set)
+WORD seed=500 pos0=lo:58 pos1=lo:33 wbig=0 | gens=412 dimS=260 codim=164 free(even,odd)=(64,100) lanes=0/25/23/25/18/25/23/25 | targets=7 rank+=7 single=1111111 => W51 certified
+FULL seed=7001 pos0=rng:8:8 pos1=rng:1:1 | rank_U(nc)=1273 rank_U(T)=1286 => rank_U(T)=rank_U(nc)+13 at this point (non-general set)
+WORD seed=7001 pos0=rng:8:8 pos1=rng:1:1 wbig=0 | gens=412 dimS=366 codim=58 free(even,odd)=(25,33) lanes=0/8/8/8/8/8/9/9 | targets=7 rank+=7 single=1111111 => W51 certified
+FULL seed=400012 pos0=mul:2:58 pos1=sub:5:16 | rank_U(nc)=1279 rank_U(T)=1291 => NOT CERTIFIED
+WORD seed=400012 pos0=mul:2:58 pos1=sub:5:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+FULL seed=7002 pos0=sub:7:54 pos1=rng:16:16 | rank_U(nc)=1281 rank_U(T)=1294 => rank_U(T)=rank_U(nc)+13 at this point (non-general set)
+WORD seed=7002 pos0=sub:7:54 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(18,32) lanes=0/8/7/8/4/8/7/8 | targets=7 rank+=7 single=1111111 => W51 certified

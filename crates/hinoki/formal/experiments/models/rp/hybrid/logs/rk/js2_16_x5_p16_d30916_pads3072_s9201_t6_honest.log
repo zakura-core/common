@@ -1,0 +1,11 @@
+dump /tmp/claude-0/s/819529963963/scratchpad/rp/hybrid/dump/js2_16/x5_p16_d30916_pads3072_s9201_t6_honest.bin
+  N=2^16 data=30916 pads=3072 start=34620 first_block=34560 final_lanes=128 rows0=262144 rows1=131072 lanes=16/8 header_pins=2 l1_pins=2 folds=6 6 6 5 5 5 5 
+  M mixer: triples=30976 (=128*242) out_of_range=0 dup=0 unmixed=0 pad<reserve(1280) or >=pads=0 same_lane=0 not_injective_in_lane=0 zero_scale=0 | min pad=1280, private pads selected=0, max cluster=31, selectable pads never selected=0  => RULE OK
+  G matching (KS graph: all mixed words, right = pads [1280,3072) = 1792): left=2048 (pad words 112) edges=32768 dead words=0 matching=1792 deficiency=256
+  G matching (K_mix = first kappa blocks, right = pads [1280,3072) = 1792): left=942 (pad words 112) edges=32768 dead words=0 matching=942 deficiency=0
+  G matching (K_mix = last kappa blocks, right = pads [1280,3072) = 1792): left=942 (pad words 112) edges=32768 dead words=0 matching=942 deficiency=0
+  challenges=138 positions L0=38 L1=28 ; L0 first: 20296 44879 46009 65404 75434 79843 88188 88910 
+  R rank(V G) = 1158 (rows 1438, cols 3072); harness pad-rank 1158 : EQUAL ; pivots in private columns: 700
+  P level 0: probes checked=24 of 80 min d=16 hist 16:24 | d<=2: 0 | differs from harness: 0 | private-column structure violations: 0
+  P level 1: probes checked=24 of 80 min d=7 hist 7:24 | d<=2: 0 | differs from harness: 0
+  DONE

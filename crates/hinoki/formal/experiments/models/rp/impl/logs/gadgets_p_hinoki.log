@@ -1,0 +1,287 @@
+   Compiling either v1.17.0
+   Compiling subtle v2.6.1
+   Compiling cc v1.4.2
+   Compiling chacha20 v0.10.2
+   Compiling ff v0.14.0
+   Compiling rayon v1.12.0
+   Compiling group v0.14.0
+   Compiling rand v0.10.2
+   Compiling itertools v0.10.5
+   Compiling rand v0.8.7
+   Compiling findshlibs v0.10.2
+   Compiling blake3 v1.8.7
+   Compiling criterion-plot v0.5.0
+   Compiling zakura-bls12-381 v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/bls12_381)
+   Compiling proptest v1.6.0
+   Compiling zakura-jubjub v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/jubjub)
+   Compiling maybe-rayon v0.1.1
+   Compiling zakura-pasta-curves v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/pasta_curves)
+   Compiling criterion v0.5.1
+   Compiling pprof v0.15.0
+   Compiling zakura-halo2-proofs v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/halo2_proofs)
+warning: unused import: `IntoParallelIterator`
+  --> crates/halo2_proofs/src/multicore.rs:16:12
+   |
+16 |     iter::{IntoParallelIterator, ParallelIterator},
+   |            ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling zakura-sinsemilla v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/sinsemilla)
+warning: trait `TryFoldAndReduce` is never used
+  --> crates/halo2_proofs/src/multicore.rs:59:11
+   |
+59 | pub trait TryFoldAndReduce<T, E> {
+   |           ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `keys` is never read
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:130:5
+    |
+129 | pub(crate) struct KnownTerms<C: CurveAffine> {
+    |                   ---------- field in this struct
+130 |     keys: Vec<(CanonicalFieldKey<C::Base>, usize)>,
+    |     ^^^^
+    |
+    = note: `KnownTerms` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: associated items `new` and `find` are never used
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:135:19
+    |
+134 | impl<C: CurveAffine> KnownTerms<C> {
+    | ---------------------------------- associated items in this implementation
+135 |     pub(crate) fn new(points: impl IntoIterator<Item = C>) -> Self {
+    |                   ^^^
+...
+154 |     fn find(&self, x: &CanonicalFieldKey<C::Base>) -> Option<usize> {
+    |        ^^^^
+
+warning: methods `add_msm_batch` and `extract_known` are never used
+   --> crates/halo2_proofs/src/poly/commitment/msm.rs:250:19
+    |
+199 | impl<'a, C: CurveAffine> MSM<'a, C> {
+    | ----------------------------------- methods in this implementation
+...
+250 |     pub(crate) fn add_msm_batch(&mut self, other: Self) {
+    |                   ^^^^^^^^^^^^^
+...
+299 |     pub(crate) fn extract_known(&mut self, known: &std::sync::Arc<KnownTerms<C>>) {
+    |                   ^^^^^^^^^^^^^
+
+   Compiling zakura-halo2-poseidon v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/halo2_poseidon)
+warning: `zakura-halo2-proofs` (lib) generated 5 warnings (run `cargo fix --lib -p zakura-halo2-proofs` to apply 1 suggestion)
+   Compiling zakura-hinoki v0.3.0 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/hinoki)
+   Compiling zakura-halo2-gadgets v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/halo2_gadgets)
+    Finished `release` profile [optimized] target(s) in 1m 44s
+     Running unittests src/lib.rs (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/tgt-ti-p/release/deps/halo2_gadgets-17ca71b8e9b02ae0)
+
+running 53 tests
+test utilities::hinoki::binary_arx::tests::naming_a_repeated_form_adds_no_bit ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8 recursive_k=3 grinding=0 log_packed_len=13 data=1331 => words=8192 frame=[cd, 00, 04, 06, 03, 08]
+test utilities::hinoki::blake2b::binary::capture_tests::binding_can_return_the_message_inputs_in_bit_order ... ok
+test utilities::hinoki::blake2b::binary::capture_tests::finds_whole_calls_only ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8 recursive_k=3 grinding=0 log_packed_len=13 data=2367 => words=8192 frame=[cd, 00, 04, 06, 03, 08]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8 recursive_k=3 grinding=0 log_packed_len=13 data=2889 => words=8192 frame=[cd, 00, 04, 06, 03, 08]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8 recursive_k=3 grinding=0 log_packed_len=13 data=1849 => words=8192 frame=[cd, 00, 04, 06, 03, 08]
+test utilities::hinoki::blake2b::binary::capture_tests::keys_require_every_captured_hash_bound ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8 recursive_k=3 grinding=0 log_packed_len=13 data=1331 => words=8192 frame=[cd, 00, 04, 06, 03, 08]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8 recursive_k=3 grinding=0 log_packed_len=13 data=1331 => words=8192 frame=[cd, 00, 04, 06, 03, 08]
+test utilities::hinoki::blake2b::binary::capture_tests::rejects_a_capture_with_a_different_preimage_length ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8 recursive_k=3 grinding=0 log_packed_len=13 data=1331 => words=8192 frame=[cd, 00, 04, 06, 03, 08]
+RPTIME prove-error words=8192 data=1331 secs=0.532912 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8 recursive_k=3 grinding=0 log_packed_len=13 data=1331 => words=8192 frame=[cd, 00, 04, 06, 03, 08]
+RPTIME prove words=8192 data=2367 frame=[cd, 00, 04, 06, 03, 08] secs=0.642144 cpu=2.15 peak_kb=91448 bytes=57130
+RPTIME verify words=8192 data=2367 secs=0.066695 cpu=0.20 ok=true
+RPTIME prove words=8192 data=2889 frame=[cd, 00, 04, 06, 03, 08] secs=0.697577 cpu=2.34 peak_kb=91448 bytes=57022
+RPTIME verify words=8192 data=2889 secs=0.067667 cpu=0.22 ok=true
+RPTIME verify words=8192 data=2889 secs=0.000021 cpu=0.00 ok=false
+RPTIME verify words=8192 data=2889 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=8192 data=2889 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=8192 data=2889 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=8192 data=2889 secs=0.000016 cpu=0.00 ok=false
+test utilities::hinoki::blake2b::binary::capture_tests::finds_and_binds_every_captured_hash ... ok
+test utilities::hinoki::blake2b::binary::capture_tests::rejects_capture_from_a_different_personalization ... ok
+test utilities::hinoki::blake2b::binary::tests::a_full_leaf_reuses_the_second_half_of_the_block ... ok
+RPTIME prove-error words=8192 data=1331 secs=0.450935 error=ring switch failed, as when a binary gate or cell binding does not hold
+test utilities::hinoki::blake2b::binary::capture_tests::a_hash_bound_to_other_cells_rejects_the_honest_witness ... ok
+RPTIME prove words=8192 data=1331 frame=[cd, 00, 04, 06, 03, 08] secs=0.644543 cpu=2.14 peak_kb=91448 bytes=56514
+test utilities::hinoki::blake2b::binary::tests::prefix_rejects_bad_lengths_and_foreign_wires ... ok
+RPTIME verify words=8192 data=1331 secs=0.054818 cpu=0.18 ok=true
+RPTIME prove-error words=8192 data=1331 secs=0.253219 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8 recursive_k=3 grinding=0 log_packed_len=13 data=3924 => words=8192 frame=[cd, 00, 04, 06, 03, 08]
+RPTIME prove-error words=8192 data=2367 secs=0.921195 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=1331 secs=0.751924 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=8192 data=3924 frame=[cd, 00, 04, 06, 03, 08] secs=0.605595 cpu=2.18 peak_kb=100084 bytes=57018
+RPTIME verify words=8192 data=3924 secs=0.143959 cpu=0.54 ok=true
+RPTIME verify words=8192 data=3924 secs=0.000023 cpu=0.00 ok=false
+test utilities::hinoki::blake2b::binary::tests::repeated_blocks_with_derived_inputs_share_one_projection ... ok
+test utilities::hinoki::blake2b::binary::tests::salted_leaf_spans_two_blocks ... ok
+RPTIME prove-error words=8192 data=2367 secs=0.550067 error=ring switch failed, as when a binary gate or cell binding does not hold
+test utilities::hinoki::blake2b::binary::tests::salted_node_matches_blake2s ... ok
+RPTIME prove-error words=8192 data=1331 secs=0.423157 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=2367 secs=0.419960 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=1331 secs=0.412743 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=2367 secs=0.457650 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=1331 secs=0.470927 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=2367 secs=0.467718 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=1331 secs=0.433639 error=ring switch failed, as when a binary gate or cell binding does not hold
+test utilities::hinoki::blake2b::binary::tests::shared_prefix_matches_independent_native_hashes ... ok
+test utilities::hinoki::blake2b::binary::tests::shorter_digest_uses_its_own_parameter_block ... ok
+test utilities::hinoki::blake2b::binary::tests::tree_nodes_require_two_digest_sized_inputs ... ok
+test utilities::hinoki::blake2b::binary::tests::varying_personalization_matches_fixed_bytes ... ok
+RPTIME prove-error words=8192 data=2367 secs=0.448793 error=ring switch failed, as when a binary gate or cell binding does not hold
+test utilities::hinoki::blake2b::tests::capture_mode_hashes_only_under_its_personalization ... ok
+RPTIME prove-error words=8192 data=2367 secs=0.382308 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=1331 secs=1.015270 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=2367 secs=0.501051 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=1331 secs=0.505930 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=1331 secs=0.393520 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=2367 secs=0.869466 error=ring switch failed, as when a binary gate or cell binding does not hold
+test utilities::hinoki::blake2b::tests::encodes_words_as_nibbles_and_packs_them_back ... ok
+RPTIME prove-error words=8192 data=1331 secs=0.489181 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=2367 secs=0.754541 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=8192 data=1331 frame=[cd, 00, 04, 06, 03, 08] secs=0.540821 cpu=1.96 peak_kb=166384 bytes=56290
+RPTIME verify words=8192 data=1331 secs=0.082216 cpu=0.23 ok=true
+RPTIME prove-error words=8192 data=2367 secs=0.606262 error=ring switch failed, as when a binary gate or cell binding does not hold
+test utilities::hinoki::blake2b::binary::tests::personalized_hash_matches_native_for_block_boundaries ... ok
+
+thread 'utilities::hinoki::blake2b::tests::rejects_a_constant_wider_than_its_nibbles' (19930) panicked at crates/halo2_gadgets/src/utilities/hinoki/blake2b.rs:405:9:
+the constant 0x100 does not fit in 2 nibbles
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test utilities::hinoki::blake2b::tests::rejects_a_constant_wider_than_its_nibbles - should panic ... ok
+test utilities::hinoki::blake3::binary::tests::word_additions_match_native_blake3 ... ok
+RPTIME prove-error words=8192 data=1331 secs=0.634777 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=1331 secs=0.406482 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=2367 secs=0.863542 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=8192 data=1331 frame=[cd, 00, 04, 06, 03, 08] secs=0.538113 cpu=2.04 peak_kb=166384 bytes=57090
+RPTIME verify words=8192 data=1331 secs=0.096367 cpu=0.32 ok=true
+RPTIME prove-error words=8192 data=2367 secs=0.854935 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=1331 secs=0.459673 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=1331 secs=0.444718 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=2367 secs=0.606601 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=8192 data=1331 frame=[cd, 00, 04, 06, 03, 08] secs=0.475871 cpu=1.73 peak_kb=256248 bytes=56642
+RPTIME verify words=8192 data=1331 secs=0.051387 cpu=0.19 ok=true
+RPTIME prove-error words=8192 data=2367 secs=0.691991 error=ring switch failed, as when a binary gate or cell binding does not hold
+test utilities::hinoki::blake2b::binary::capture_tests::binds_shared_preimage_cells_and_constant_bytes ... ok
+test utilities::hinoki::blake3::tests::rejects_empty_and_overlong_inputs ... ok
+test utilities::hinoki::chacha20::tests::matches_rfc_8439 ... ok
+
+thread 'utilities::hinoki::edwards::tests::a_curve_without_a_complete_addition_law_is_refused' (19935) panicked at crates/halo2_gadgets/src/utilities/hinoki/edwards.rs:159:9:
+a complete addition law
+test utilities::hinoki::edwards::tests::a_curve_without_a_complete_addition_law_is_refused - should panic ... ok
+
+thread 'utilities::hinoki::edwards::tests::a_window_takes_points_of_the_curve' (19936) panicked at crates/halo2_gadgets/src/utilities/hinoki/edwards.rs:105:13:
+a point of the curve
+test utilities::hinoki::edwards::tests::a_window_takes_points_of_the_curve - should panic ... ok
+RPTIME prove-error words=8192 data=1331 secs=0.406890 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1906 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove-error words=8192 data=1331 secs=0.504458 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=8192 data=1331 frame=[cd, 00, 04, 06, 03, 08] secs=0.621024 cpu=2.35 peak_kb=728084 bytes=56930
+RPTIME prove words=8192 data=1906 frame=[cd, 12, 04, 76, 03, 38] secs=0.638869 cpu=2.41 peak_kb=728084 bytes=51278
+RPTIME verify words=8192 data=1331 secs=0.085194 cpu=0.31 ok=true
+RPTIME verify words=8192 data=1906 secs=0.123197 cpu=0.46 ok=true
+RPTIME prove-error words=8192 data=1906 secs=0.107580 error=masked fp64 bridge failed
+test utilities::hinoki::edwards::tests::hinoki_proves_products ... ok
+RPTIME prove-error words=8192 data=1331 secs=0.447290 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1328 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove-error words=8192 data=1328 secs=0.000137 error=Pallas witness exceeds its packed width
+test utilities::hinoki::edwards::tests::hinoki_rejects_a_selection_of_several_points ... ok
+RPTIME prove-error words=8192 data=1331 secs=0.547514 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1328 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove words=8192 data=1331 frame=[cd, 00, 04, 06, 03, 08] secs=0.628412 cpu=2.40 peak_kb=728084 bytes=56162
+RPTIME verify words=8192 data=1331 secs=0.078189 cpu=0.28 ok=true
+RPTIME prove-error words=8192 data=1331 secs=0.365676 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=8192 data=1328 frame=[cd, 12, 04, 76, 03, 38] secs=0.608175 cpu=2.33 peak_kb=728084 bytes=50138
+RPTIME verify words=8192 data=1328 secs=0.087414 cpu=0.31 ok=true
+RPTIME prove-error words=8192 data=1328 secs=0.082969 error=masked fp64 bridge failed
+RPTIME prove-error words=8192 data=1328 secs=0.132985 error=masked fp64 bridge failed
+RPTIME prove-error words=8192 data=1331 secs=0.577705 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1328 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove words=8192 data=1331 frame=[cd, 00, 04, 06, 03, 08] secs=0.403106 cpu=1.60 peak_kb=731792 bytes=57090
+RPTIME verify words=8192 data=1331 secs=0.161726 cpu=0.61 ok=true
+test utilities::hinoki::blake2b::binary::capture_tests::rejects_a_digest_that_is_not_the_hash_of_the_captured_preimage ... ok
+RPTIME prove words=8192 data=1328 frame=[cd, 12, 04, 76, 03, 38] secs=0.516993 cpu=2.00 peak_kb=1050888 bytes=50650
+RPTIME verify words=8192 data=1328 secs=0.095717 cpu=0.38 ok=true
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=892 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove-error words=8192 data=1328 secs=0.216632 error=masked fp64 bridge failed
+RPTIME prove-error words=8192 data=1328 secs=0.086361 error=masked fp64 bridge failed
+test utilities::hinoki::edwards::tests::hinoki_rejects_a_selection_that_one_equation_refuses ... ok
+RPTIME prove words=8192 data=892 frame=[cd, 12, 04, 76, 03, 38] secs=0.915418 cpu=3.51 peak_kb=1083540 bytes=50726
+RPTIME verify words=8192 data=892 secs=0.093313 cpu=0.37 ok=true
+RPTIME prove-error words=8192 data=892 secs=0.263070 error=masked fp64 bridge failed
+test utilities::hinoki::edwards::tests::products_agree_with_jubjub ... ok
+
+thread 'utilities::hinoki::foreign_field::tests::a_modulus_whose_quotients_do_not_fit_is_refused' (19943) panicked at crates/halo2_gadgets/src/utilities/hinoki/foreign_field.rs:248:9:
+a modulus above 3 2^253
+test utilities::hinoki::foreign_field::tests::a_modulus_whose_quotients_do_not_fit_is_refused - should panic ... ok
+test utilities::hinoki::foreign_field::tests::congruences_hold_for_the_values_of_the_field ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=892 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1373 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove words=8192 data=1373 frame=[cd, 12, 04, 76, 03, 38] secs=0.661249 cpu=2.47 peak_kb=1083540 bytes=51282
+RPTIME prove words=8192 data=892 frame=[cd, 12, 04, 76, 03, 38] secs=0.811703 cpu=3.04 peak_kb=1083540 bytes=51558
+RPTIME verify words=8192 data=1373 secs=0.109317 cpu=0.39 ok=true
+RPTIME verify words=8192 data=892 secs=0.081561 cpu=0.30 ok=true
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1373 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove-error words=8192 data=1373 secs=0.100697 error=masked fp64 bridge failed
+RPTIME prove-error words=8192 data=892 secs=0.152198 error=masked fp64 bridge failed
+test utilities::hinoki::foreign_field::tests::hinoki_proves_congruences ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1361 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove-error words=8192 data=1361 secs=0.000100 error=Pallas witness exceeds its packed width
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_a_carry_of_119_bits ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1357 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove-error words=8192 data=1357 secs=0.000098 error=Pallas witness exceeds its packed width
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1357 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove-error words=8192 data=1357 secs=0.000156 error=Pallas witness exceeds its packed width
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1357 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove-error words=8192 data=1357 secs=0.000160 error=Pallas witness exceeds its packed width
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_a_limb_of_69_bits ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1373 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove-error words=8192 data=1373 secs=0.000112 error=Pallas witness exceeds its packed width
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_a_limb_wider_than_its_column ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=915 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1357 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove-error words=8192 data=1357 secs=0.000108 error=Pallas witness exceeds its packed width
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_a_quotient_of_272_bits ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1357 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove-error words=8192 data=1357 secs=0.000114 error=Pallas witness exceeds its packed width
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_carries_wider_than_their_column ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=846 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove words=8192 data=915 frame=[cd, 12, 04, 76, 03, 38] secs=0.878860 cpu=3.24 peak_kb=1083540 bytes=50966
+RPTIME verify words=8192 data=915 secs=0.120355 cpu=0.41 ok=true
+RPTIME prove-error words=8192 data=915 secs=0.118034 error=masked fp64 bridge failed
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=948 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove words=8192 data=846 frame=[cd, 12, 04, 76, 03, 38] secs=1.300632 cpu=4.80 peak_kb=1083540 bytes=50878
+RPTIME verify words=8192 data=846 secs=0.061904 cpu=0.24 ok=true
+RPTIME prove-error words=8192 data=846 secs=0.108029 error=masked fp64 bridge failed
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=846 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove words=8192 data=948 frame=[cd, 12, 04, 76, 03, 38] secs=0.751435 cpu=2.85 peak_kb=1083540 bytes=51030
+RPTIME verify words=8192 data=948 secs=0.128294 cpu=0.48 ok=true
+RPTIME prove-error words=8192 data=948 secs=0.174957 error=masked fp64 bridge failed
+RPTIME prove words=8192 data=846 frame=[cd, 12, 04, 76, 03, 38] secs=0.884080 cpu=3.38 peak_kb=1083540 bytes=50814
+RPTIME verify words=8192 data=846 secs=0.106116 cpu=0.39 ok=true
+RPTIME prove-error words=8192 data=846 secs=0.135734 error=masked fp64 bridge failed
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=846 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=948 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove words=8192 data=846 frame=[cd, 12, 04, 76, 03, 38] secs=0.948192 cpu=3.53 peak_kb=1083540 bytes=51038
+RPTIME prove words=8192 data=948 frame=[cd, 12, 04, 76, 03, 38] secs=0.902656 cpu=3.35 peak_kb=1083540 bytes=50678
+RPTIME verify words=8192 data=846 secs=0.102447 cpu=0.39 ok=true
+RPTIME verify words=8192 data=948 secs=0.107546 cpu=0.43 ok=true
+RPTIME prove-error words=8192 data=846 secs=0.084000 error=masked fp64 bridge failed
+test utilities::hinoki::foreign_field::tests::hinoki_rejects_what_one_equation_of_the_gate_refuses ... ok
+test utilities::hinoki::hash_to_field::tests::a_domain_separator_has_at_most_255_bytes ... ok
+RPTIME prove-error words=8192 data=948 secs=0.178811 error=masked fp64 bridge failed
+test utilities::hinoki::edwards::tests::hinoki_rejects_a_step_that_one_congruence_refuses ... ok
+test utilities::hinoki::hash_to_field::tests::matches_the_native_integers ... ok
+test utilities::hinoki::reduction::tests::decomposition_bit_must_be_boolean ... ok
+test utilities::hinoki::reduction::tests::integer_equality_requires_zero_final_carry ... ok
+test utilities::hinoki::reduction::tests::modulus_must_span_exactly_four_words ... ok
+test utilities::hinoki::reduction::tests::decomposes_base_values_into_canonical_words ... ok
+test utilities::hinoki::reduction::tests::rejects_wrong_base_word_counts_during_synthesis ... ok
+test utilities::hinoki::reduction::tests::requires_canonical_base_words ... ok
+test utilities::hinoki::reduction::tests::reduces_like_to_base_and_to_scalar ... ok
+test utilities::hinoki::blake3::tests::matches_blake3_through_the_chunk_boundary ... ok
+test utilities::hinoki::blake2b::tests::hashes_like_blake2b ... ok
+
+test result: ok. 53 passed; 0 failed; 0 ignored; 0 measured; 67 filtered out; finished in 47.59s
+

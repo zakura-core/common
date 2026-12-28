@@ -1,0 +1,5 @@
+/tmp/claude-0/s/819529963963/scratchpad/rp/leanhall/lean/G.lean:57:4: warning: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+
+real	1m37.092s
+user	1m10.245s
+sys	0m3.025s

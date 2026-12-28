@@ -1,0 +1,13 @@
+B=242 kappa=84 rw=80: terms=3785979 max k/64=-311.469 low-bucket terms=3785940 ; CERTIFIED (integers only): p_1 < 2^-311
+B=270 kappa=84 rw=80: terms=4485797 max k/64=-310.469 low-bucket terms=4485758 ; CERTIFIED (integers only): p_1 < 2^-310
+B=406 kappa=84 rw=80: terms=8385276 max k/64=-309.469 low-bucket terms=8385237 ; CERTIFIED (integers only): p_1 < 2^-309
+B=487 kappa=84 rw=80: terms=11102075 max k/64=-309.469 low-bucket terms=11102036 ; CERTIFIED (integers only): p_1 < 2^-309
+B=488 kappa=84 rw=80: terms=11137454 max k/64=-309.469 low-bucket terms=11137415 ; CERTIFIED (integers only): p_1 < 2^-309
+B=542 kappa=86 rw=80: terms=13561493 max k/64=-308.469 low-bucket terms=13561454 ; CERTIFIED (integers only): p_1 < 2^-308
+B=787 kappa=86 rw=80: terms=24506398 max k/64=-307.469 low-bucket terms=24506359 ; CERTIFIED (integers only): p_1 < 2^-307
+B=896 kappa=86 rw=80: terms=30261951 max k/64=-307.469 low-bucket terms=30261912 ; CERTIFIED (integers only): p_1 < 2^-307
+B=1000 kappa=86 rw=80: terms=36262249 max k/64=-307.469 low-bucket terms=36262209 ; CERTIFIED (integers only): p_1 < 2^-307
+
+real	0m58.083s
+user	0m32.167s
+sys	0m0.583s

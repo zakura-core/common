@@ -1,0 +1,17 @@
+
+running 1 test
+test recovery::orchard_recovery::tests::spends_orchard_notes_of_both_scopes ... RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=34525 frame=[d0, 12, 04, 76, 03, 38] secs=3.139769 cpu=3.19 peak_kb=642372 bytes=70272
+RPTIME verify words=65536 data=34525 secs=0.415571 cpu=0.31 ok=true
+RPTIME verify words=65536 data=34525 secs=0.000020 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000014 cpu=0.00 ok=false
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 11.28s
+

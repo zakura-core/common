@@ -1,0 +1,77 @@
+== 1. candidate lists
+stock candidates per lane: {3048}
+P_80 candidates per lane: {1778}
+
+== 2. sampler bias: exact max likelihood ratio of the real sampler (u64 mod remaining) against the ideal per-lane injection
+ks-auth   B=  29  stock: max ratio-1 = 2^-41.622, 1-min ratio = 2^-41.529 | P_80: max ratio-1 = 2^-42.367, 1-min ratio = 2^-42.348   (largest remaining 3048 -> 1778)
+js2       B= 242  stock: max ratio-1 = 2^-38.498, 1-min ratio = 2^-38.637 | P_80: max ratio-1 = 2^-39.405, 1-min ratio = 2^-39.368   (largest remaining 3048 -> 1778)
+orchard   B= 270  stock: max ratio-1 = 2^-38.342, 1-min ratio = 2^-38.491 | P_80: max ratio-1 = 2^-39.280, 1-min ratio = 2^-39.202   (largest remaining 3048 -> 1778)
+sapling   B= 406  stock: max ratio-1 = 2^-37.736, 1-min ratio = 2^-37.996 | P_80: max ratio-1 = 2^-38.717, 1-min ratio = 2^-38.709   (largest remaining 3048 -> 1778)
+pay1      B= 487  stock: max ratio-1 = 2^-37.483, 1-min ratio = 2^-37.768 | P_80: max ratio-1 = 2^-38.465, 1-min ratio = 2^-38.511   (largest remaining 3048 -> 1778)
+js5       B= 542  stock: max ratio-1 = 2^-37.337, 1-min ratio = 2^-37.635 | P_80: max ratio-1 = 2^-38.302, 1-min ratio = 2^-38.420   (largest remaining 3048 -> 1778)
+pay2      B= 787  stock: max ratio-1 = 2^-36.864, 1-min ratio = 2^-37.162 | P_80: max ratio-1 = 2^-37.880, 1-min ratio = 2^-38.014   (largest remaining 3048 -> 1778)
+ks-valid  B= 896  stock: max ratio-1 = 2^-36.704, 1-min ratio = 2^-37.008 | P_80: max ratio-1 = 2^-37.735, 1-min ratio = 2^-37.902   (largest remaining 3048 -> 1778)
+per-draw worst case: remaining n: ratio <= 1 + n/2^64; n = 3048: 2^-52.426 ; n = 1778: 2^-53.204
+P_80 at lane capacity B = 1778 (largest data size accepted at N = 2^18): max ratio-1 = 2^-37.303
+
+== 3. pad collisions inside a word / a block (two coordinates of different final lanes on the same pad)
+stock: Pr[two given coordinates of one block share a pad] = 3024/3048^2 = 1/3072.19
+   expected colliding pairs: word (16 coords) 0.03906; block (128 coords) 2.6457
+   expected distinct pads: word 15.9610 of 16; block 125.390 of 128
+   Pr[a word has a repeated pad] <= 0.03906; Pr[a block has a repeated pad] ~ 1 - exp(-2.646) = 0.9290
+P_80: Pr[two given coordinates of one block share a pad] = 1764/1778^2 = 1/1792.11
+   expected colliding pairs: word (16 coords) 0.06696; block (128 coords) 4.5354
+   expected distinct pads: word 15.9332 of 16; block 123.569 of 128
+   Pr[a word has a repeated pad] <= 0.06696; Pr[a block has a repeated pad] ~ 1 - exp(-4.535) = 0.9893
+
+== 4. load of a selectable pad (number of mixed coordinates on it): Binomial(127, B/C); mean; coordinates per selectable pad
+ks-auth   B=  29: stock mean   1.21 (128B/3072 =   1.21), P_80 mean   2.07 (128B/1792 =   2.07); lane fill B/C: stock 0.010, P_80 0.016
+js2       B= 242: stock mean  10.08 (128B/3072 =  10.08), P_80 mean  17.29 (128B/1792 =  17.29); lane fill B/C: stock 0.079, P_80 0.136
+orchard   B= 270: stock mean  11.25 (128B/3072 =  11.25), P_80 mean  19.29 (128B/1792 =  19.29); lane fill B/C: stock 0.089, P_80 0.152
+sapling   B= 406: stock mean  16.92 (128B/3072 =  16.92), P_80 mean  29.00 (128B/1792 =  29.00); lane fill B/C: stock 0.133, P_80 0.228
+pay1      B= 487: stock mean  20.29 (128B/3072 =  20.29), P_80 mean  34.79 (128B/1792 =  34.79); lane fill B/C: stock 0.160, P_80 0.274
+js5       B= 542: stock mean  22.58 (128B/3072 =  22.58), P_80 mean  38.71 (128B/1792 =  38.71); lane fill B/C: stock 0.178, P_80 0.305
+pay2      B= 787: stock mean  32.79 (128B/3072 =  32.79), P_80 mean  56.21 (128B/1792 =  56.21); lane fill B/C: stock 0.258, P_80 0.443
+ks-valid  B= 896: stock mean  37.33 (128B/3072 =  37.33), P_80 mean  64.00 (128B/1792 =  64.00); lane fill B/C: stock 0.294, P_80 0.504
+
+== 5. expected number of distinct selected pads met by the mixed coordinates of one lane of an opened row
+ks-auth   B=  29: level-0 lane (8 B = 232 mixed coords): stock   224.5, P_80   219.3 | level-1 lane (16 B = 464): stock   432.6, P_80   411.7
+js2       B= 242: level-0 lane (8 B = 1936 mixed coords): stock  1478.6, P_80  1230.6 | level-1 lane (16 B = 3872): stock  2245.5, P_80  1616.1
+orchard   B= 270: level-0 lane (8 B = 2160 mixed coords): stock  1600.4, P_80  1306.8 | level-1 lane (16 B = 4320): stock  2367.1, P_80  1660.6
+sapling   B= 406: level-0 lane (8 B = 3248 mixed coords): stock  2083.6, P_80  1562.6 | level-1 lane (16 B = 6496): stock  2754.0, P_80  1762.6
+pay1      B= 487: level-0 lane (8 B = 3896 mixed coords): stock  2299.8, P_80  1650.3 | level-1 lane (16 B = 7792): stock  2877.9, P_80  1780.8
+js5       B= 542: level-0 lane (8 B = 4336 mixed coords): stock  2421.9, P_80  1691.6 | level-1 lane (16 B = 8672): stock  2934.4, P_80  1786.4
+pay2      B= 787: level-0 lane (8 B = 6296 mixed coords): stock  2784.2, P_80  1774.5 | level-1 lane (16 B = 12592): stock  3045.1, P_80  1791.8
+ks-valid  B= 896: level-0 lane (8 B = 7168 mixed coords): stock  2877.4, P_80  1785.0 | level-1 lane (16 B = 14336): stock  3059.7, P_80  1792.0
+
+== 6. matching slack of the requirement systems (groups to match against selectable pads outside the proof's reserve)
+ks-auth  : stock (reserve inside the candidates) groups 344 of 1792 spendable, free 1448; P_80 groups 344 of 1792, free 1448
+js2      : stock (reserve inside the candidates) groups 958 of 2048 spendable, free 1090; P_80 groups 942 of 1792, free 850
+orchard  : stock (reserve inside the candidates) groups 986 of 2048 spendable, free 1062; P_80 groups 970 of 1792, free 822
+sapling  : stock (reserve inside the candidates) groups 1122 of 2048 spendable, free 926; P_80 groups 1106 of 1792, free 686
+pay1     : stock (reserve inside the candidates) groups 1203 of 2048 spendable, free 845; P_80 groups 1187 of 1792, free 605
+js5      : stock (reserve inside the candidates) groups 1272 of 2048 spendable, free 776; P_80 groups 1256 of 1792, free 536
+pay2     : stock (reserve inside the candidates) groups 1517 of 2048 spendable, free 531; P_80 groups 1501 of 1792, free 291
+ks-valid : stock (reserve inside the candidates) groups 1626 of 2048 spendable, free 422; P_80 groups 1610 of 1792, free 182
+
+== 7. malicious interactive verifier, all seven fold challenges 1 (final word of block b = m[128 b + 127])
+ks-auth   B=29: stock: row 0 only 16/3048 (Pr[>=1 word] 0.142); level-0 rows [0,58) 508/3048 (0.995, mean 4.8 words); level-1 rows [0,33) 168/3048 (0.808, mean 1.6); all three 648/3048 (0.9991, mean 6.2) || P_80: row 0 only 0/1778 (Pr[>=1 word] 0.000); level-0 rows [0,58) 0/1778 (0.000, mean 0.0 words); level-1 rows [0,33) 98/1778 (0.809, mean 1.6); all three 98/1778 (0.8094, mean 1.6)
+js2       B=242: stock: row 0 only 16/3048 (Pr[>=1 word] 0.735); level-0 rows [0,38) 508/3048 (1.000, mean 40.3 words); level-1 rows [0,28) 112/3048 (1.000, mean 8.9); all three 592/3048 (1.0000, mean 47.0) || P_80: row 0 only 0/1778 (Pr[>=1 word] 0.000); level-0 rows [0,38) 0/1778 (0.000, mean 0.0 words); level-1 rows [0,28) 42/1778 (0.998, mean 5.7); all three 42/1778 (0.9980, mean 5.7)
+orchard   B=270: stock: row 0 only 16/3048 (Pr[>=1 word] 0.774); level-0 rows [0,38) 508/3048 (1.000, mean 45.0 words); level-1 rows [0,28) 112/3048 (1.000, mean 9.9); all three 592/3048 (1.0000, mean 52.4) || P_80: row 0 only 0/1778 (Pr[>=1 word] 0.000); level-0 rows [0,38) 0/1778 (0.000, mean 0.0 words); level-1 rows [0,28) 42/1778 (0.999, mean 6.4); all three 42/1778 (0.9991, mean 6.4)
+sapling   B=406: stock: row 0 only 16/3048 (Pr[>=1 word] 0.899); level-0 rows [0,38) 508/3048 (1.000, mean 67.7 words); level-1 rows [0,28) 112/3048 (1.000, mean 14.9); all three 592/3048 (1.0000, mean 78.9) || P_80: row 0 only 0/1778 (Pr[>=1 word] 0.000); level-0 rows [0,38) 0/1778 (0.000, mean 0.0 words); level-1 rows [0,28) 42/1778 (1.000, mean 9.6); all three 42/1778 (1.0000, mean 9.6)
+pay1      B=487: stock: row 0 only 16/3048 (Pr[>=1 word] 0.939); level-0 rows [0,38) 508/3048 (1.000, mean 81.2 words); level-1 rows [0,28) 112/3048 (1.000, mean 17.9); all three 592/3048 (1.0000, mean 94.6) || P_80: row 0 only 0/1778 (Pr[>=1 word] 0.000); level-0 rows [0,38) 0/1778 (0.000, mean 0.0 words); level-1 rows [0,28) 42/1778 (1.000, mean 11.5); all three 42/1778 (1.0000, mean 11.5)
+js5       B=542: stock: row 0 only 16/3048 (Pr[>=1 word] 0.957); level-0 rows [0,38) 508/3048 (1.000, mean 90.3 words); level-1 rows [0,28) 112/3048 (1.000, mean 19.9); all three 592/3048 (1.0000, mean 105.3) || P_80: row 0 only 0/1778 (Pr[>=1 word] 0.000); level-0 rows [0,38) 0/1778 (0.000, mean 0.0 words); level-1 rows [0,28) 42/1778 (1.000, mean 12.8); all three 42/1778 (1.0000, mean 12.8)
+pay2      B=787: stock: row 0 only 16/3048 (Pr[>=1 word] 0.992); level-0 rows [0,38) 508/3048 (1.000, mean 131.2 words); level-1 rows [0,28) 112/3048 (1.000, mean 28.9); all three 592/3048 (1.0000, mean 152.9) || P_80: row 0 only 0/1778 (Pr[>=1 word] 0.000); level-0 rows [0,38) 0/1778 (0.000, mean 0.0 words); level-1 rows [0,28) 42/1778 (1.000, mean 18.6); all three 42/1778 (1.0000, mean 18.6)
+ks-valid  B=896: stock: row 0 only 16/3048 (Pr[>=1 word] 0.996); level-0 rows [0,38) 508/3048 (1.000, mean 149.3 words); level-1 rows [0,28) 112/3048 (1.000, mean 32.9); all three 592/3048 (1.0000, mean 174.0) || P_80: row 0 only 0/1778 (Pr[>=1 word] 0.000); level-0 rows [0,38) 0/1778 (0.000, mean 0.0 words); level-1 rows [0,28) 42/1778 (1.000, mean 21.2); all three 42/1778 (1.0000, mean 21.2)
+
+== 8. the failure families of rankstmt.md section 6 under P_80
+SH(b), CAP(b), BOOL(g,b) need mixed coordinates whose pads lie below 16*2^b <= 512 (b <= 5): number of P_80 candidates below 512 = 0 -> probability 0 under P_80
+pads >= 1280 are in the clear from low level-0 rows only if [0,128) is opened: Q0 = 58 / 38 / 38 < 128
+
+== 9. dead words: Pr[a given mixed word has all 16 pads in the proof's reserve]
+stock, R0 (973 pads; at most 966 of 3048 candidates of a lane), N=2^16: (966/3048)^16 = 2^-26.524
+stock, R0 at 2^17 (975): (975/3048)^16 = 2^-26.310
+stock, R0 at 2^13 (1236): (1236/3048)^16 = 2^-20.835
+stock, reserve [0,1024) (1016): (1016/3048)^16 = 2^-25.359
+stock, reserve [0,1280) (1270): (1270/3048)^16 = 2^-20.209
+P_80, any reserve inside [0,1280): 0 exactly (no candidate below 1280)

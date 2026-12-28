@@ -1,0 +1,67 @@
+WORD seed=2000 pos0=sub:7:58 pos1=rng:16:15 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(18,32) lanes=0/8/6/8/6/8/6/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2001 pos0=sub:7:58 pos1=rng:16:15 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(18,32) lanes=0/8/6/8/6/8/6/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2010 pos0=sub:7:58 pos1=rng:16:8 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(21,29) lanes=0/7/7/7/7/7/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2011 pos0=sub:7:58 pos1=rng:16:8 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(21,29) lanes=0/7/7/7/7/7/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2020 pos0=sub:7:40 pos1=rng:16:16 wbig=0 | gens=412 dimS=373 codim=51 free(even,odd)=(22,29) lanes=0/7/7/7/7/7/8/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2021 pos0=sub:7:40 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(21,29) lanes=0/7/7/7/7/7/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2030 pos0=sub:7:20 pos1=rng:16:16 wbig=0 | gens=412 dimS=373 codim=51 free(even,odd)=(22,29) lanes=0/7/7/7/7/7/8/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2031 pos0=sub:7:20 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(21,29) lanes=0/7/7/7/7/7/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2040 pos0=sub:7:8 pos1=rng:16:16 wbig=0 | gens=412 dimS=373 codim=51 free(even,odd)=(22,29) lanes=0/7/7/7/7/7/8/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2041 pos0=sub:7:8 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(21,29) lanes=0/7/7/7/7/7/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2050 pos0=rand pos1=rng:16:16 wbig=0 | gens=412 dimS=371 codim=53 free(even,odd)=(23,30) lanes=0/7/7/7/8/8/8/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2051 pos0=rand pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(21,29) lanes=0/7/7/7/7/7/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2060 pos0=sub:8:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=340 codim=84 free(even,odd)=(35,49) lanes=0/12/12/12/10/12/13/13 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2061 pos0=sub:8:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=345 codim=79 free(even,odd)=(33,46) lanes=0/11/11/11/10/12/12/12 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2070 pos0=sub:9:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=355 codim=69 free(even,odd)=(30,39) lanes=0/9/10/10/10/10/10/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2071 pos0=sub:9:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=353 codim=71 free(even,odd)=(30,41) lanes=0/10/10/10/10/10/10/11 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2080 pos0=sub:6:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+WORD seed=2081 pos0=sub:6:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=371 codim=53 free(even,odd)=(17,36) lanes=0/9/7/9/2/9/8/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+WORD seed=2090 pos0=sub:7:58 pos1=rng:8:8,rng:16:16 wbig=0 | gens=412 dimS=316 codim=108 free(even,odd)=(40,68) lanes=0/17/15/17/10/17/15/17 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2091 pos0=sub:7:58 pos1=rng:8:8,rng:16:16 wbig=0 | gens=412 dimS=316 codim=108 free(even,odd)=(40,68) lanes=0/17/15/17/10/17/15/17 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2100 pos0=sub:7:58 pos1=lo:33 wbig=0 | gens=412 dimS=260 codim=164 free(even,odd)=(64,100) lanes=0/25/23/25/18/25/23/25 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2101 pos0=sub:7:58 pos1=lo:33 wbig=0 | gens=412 dimS=260 codim=164 free(even,odd)=(64,100) lanes=0/25/23/25/18/25/23/25 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2110 pos0=sub:7:58 pos1=rng:32:32 wbig=0 | gens=412 dimS=363 codim=61 free(even,odd)=(25,36) lanes=0/9/9/9/7/9/9/9 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2111 pos0=sub:7:58 pos1=rng:32:32 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(24,33) lanes=0/8/8/8/8/8/8/9 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2120 pos0=sub:8:58 pos1=mul:1:33 wbig=0 | gens=412 dimS=371 codim=53 free(even,odd)=(17,36) lanes=0/9/7/9/3/9/7/9 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2121 pos0=sub:8:58 pos1=mul:1:33 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+WORD seed=2130 pos0=sub:8:58 pos1=mul:1:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+WORD seed=2131 pos0=sub:8:58 pos1=mul:1:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+WORD seed=2140 pos0=sub:7:58 pos1=sub:5:20 wbig=0 | gens=412 dimS=344 codim=80 free(even,odd)=(28,52) lanes=0/13/11/13/6/13/11/13 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2141 pos0=sub:7:58 pos1=sub:5:20 wbig=0 | gens=412 dimS=344 codim=80 free(even,odd)=(28,52) lanes=0/13/11/13/6/13/11/13 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2150 pos0=sub:7:58 pos1=sub:6:33 wbig=0 | gens=412 dimS=347 codim=77 free(even,odd)=(28,49) lanes=0/12/10/12/7/12/11/13 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2151 pos0=sub:7:58 pos1=sub:6:33 wbig=0 | gens=412 dimS=370 codim=54 free(even,odd)=(23,31) lanes=0/7/7/8/8/8/8/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2160 pos0=sub:6:58 pos1=sub:6:33 wbig=0 | gens=412 dimS=344 codim=80 free(even,odd)=(28,52) lanes=0/13/11/13/6/13/11/13 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2161 pos0=sub:6:58 pos1=sub:6:33 wbig=0 | gens=412 dimS=336 codim=88 free(even,odd)=(32,56) lanes=0/14/12/14/8/14/12/14 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2170 pos0=sub:8:58 pos1=sub:6:33 wbig=0 | gens=412 dimS=344 codim=80 free(even,odd)=(28,52) lanes=0/13/11/13/6/13/11/13 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2171 pos0=sub:8:58 pos1=sub:6:33 wbig=0 | gens=412 dimS=365 codim=59 free(even,odd)=(19,40) lanes=0/10/8/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2180 pos0=sub:9:58 pos1=sub:6:33 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(21,29) lanes=0/7/7/7/7/7/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2181 pos0=sub:9:58 pos1=sub:6:33 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(22,30) lanes=0/7/7/7/7/8/8/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2190 pos0=sub:10:58 pos1=sub:6:33 wbig=0 | gens=412 dimS=373 codim=51 free(even,odd)=(22,29) lanes=0/7/7/7/7/7/8/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=2191 pos0=sub:10:58 pos1=sub:6:33 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(21,29) lanes=0/7/7/7/7/7/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3100 pos0=lo:64 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3101 pos0=lo:64 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3102 pos0=lo:64 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3110 pos0=rng:64:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3111 pos0=rng:64:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3112 pos0=rng:64:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3120 pos0=rng:70:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3121 pos0=rng:70:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3122 pos0=rng:70:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3130 pos0=lo:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3131 pos0=lo:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3132 pos0=lo:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=367 codim=57 free(even,odd)=(18,39) lanes=0/9/7/10/3/10/8/10 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3140 pos0=sub:7:58 pos1=rng:16:16,lo:16 wbig=0 | gens=412 dimS=260 codim=164 free(even,odd)=(64,100) lanes=0/25/23/25/18/25/23/25 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3141 pos0=sub:7:58 pos1=rng:16:16,lo:16 wbig=0 | gens=412 dimS=260 codim=164 free(even,odd)=(64,100) lanes=0/25/23/25/18/25/23/25 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3142 pos0=sub:7:58 pos1=rng:16:16,lo:16 wbig=0 | gens=412 dimS=260 codim=164 free(even,odd)=(64,100) lanes=0/25/23/25/18/25/23/25 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3000 pos0=sub:7:57 pos1=rng:16:16 wbig=0 | gens=412 dimS=373 codim=51 free(even,odd)=(16,35) lanes=0/8/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+WORD seed=3001 pos0=sub:7:57 pos1=rng:16:16 wbig=0 | gens=412 dimS=373 codim=51 free(even,odd)=(16,35) lanes=0/8/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+WORD seed=3002 pos0=sub:7:57 pos1=rng:16:16 wbig=0 | gens=412 dimS=373 codim=51 free(even,odd)=(16,35) lanes=0/8/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+WORD seed=3000 pos0=sub:7:56 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(16,34) lanes=0/8/7/8/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+WORD seed=3001 pos0=sub:7:56 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(16,34) lanes=0/8/7/8/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+WORD seed=3002 pos0=sub:7:56 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(16,34) lanes=0/8/7/8/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+WORD seed=3000 pos0=sub:7:54 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(18,32) lanes=0/8/7/8/4/8/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3001 pos0=sub:7:54 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(18,32) lanes=0/8/7/8/4/8/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3002 pos0=sub:7:54 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(18,32) lanes=0/8/7/8/4/8/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3000 pos0=sub:7:50 pos1=rng:16:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(22,30) lanes=0/7/7/7/7/8/8/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3001 pos0=sub:7:50 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(21,29) lanes=0/7/7/7/7/7/7/8 | targets=7 rank+=7 single=1111111 => W51 certified
+WORD seed=3002 pos0=sub:7:50 pos1=rng:16:16 wbig=0 | gens=412 dimS=374 codim=50 free(even,odd)=(21,29) lanes=0/7/7/7/7/7/7/8 | targets=7 rank+=7 single=1111111 => W51 certified

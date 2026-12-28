@@ -1,0 +1,5 @@
+293c293,294
+<         for(int lq=0;lq<8;lq++){ int cnt= lq<ng? f_tt : (lq==7? f_wordn%16 : 0); char*ub=calloc(NBLK,1);
+---
+>         int dist[8]; int hd=0; { char*e=getenv("DIST"); if(e){ hd=sscanf(e,"%d,%d,%d,%d,%d,%d,%d,%d",dist,dist+1,dist+2,dist+3,dist+4,dist+5,dist+6,dist+7)==8; } }
+>         for(int lq=0;lq<8;lq++){ int cnt= hd? dist[lq] : lq<ng? f_tt : (lq==7? f_wordn%16 : 0); char*ub=calloc(NBLK,1);

@@ -1,0 +1,11 @@
+
+running 1 test
+test recovery::sapling_recovery::tests::recovers_sapling_notes_under_a_spending_key ... RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=3.206554 cpu=3.72 peak_kb=1188640 bytes=70918
+RPTIME verify words=65536 data=51931 secs=0.370440 cpu=0.32 ok=true
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=3.739845 cpu=3.83 peak_kb=1188640 bytes=71110
+RPTIME verify words=65536 data=51931 secs=0.612361 cpu=0.45 ok=true
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 12.69s
+

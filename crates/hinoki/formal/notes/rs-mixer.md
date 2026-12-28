@@ -338,13 +338,17 @@ words. Under the ideal law of P_rw,
 | circuit | NMB | kmax | log2 p_priv, rw = 64 | rw = 80 |
 |---|---|---|---|---|
 | 3,692 (2^13) | 29 | 29 (all) | -325.928 | -319.956 |
-| 30,916 (2^16) | 242 | 128 | -319.801 | -313.829 |
-| 34,525 | 270 | 128 | -319.485 | -313.513 |
-| 51,931 | 406 | 128 | -318.308 | -312.336 |
-| 62,280 | 487 | 128 | -317.783 | -311.811 |
-| 69,332 (2^17) | 542 | 96 | -317.474 | -311.502 |
-| 100,656 | 787 | 96 | -316.398 | -310.426 |
+| 30,916 (2^16) | 242 | 128 | -319.801 | -313.828 |
+| 34,525 | 270 | 128 | -319.485 | -313.512 |
+| 51,931 | 406 | 128 | -318.308 | -312.335 |
+| 62,280 | 487 | 128 | -317.783 | -311.810 |
+| 69,332 (2^17) | 542 | 96 | -317.474 | -311.501 |
+| 100,656 | 787 | 96 | -316.398 | -310.425 |
 | 114,581 | 896 | 96 | -316.023 | **-310.051** |
+
+(Column rw = 80: upper bounds, machine-checked as `PrivateReserve.table_*`; six entries were printed
+rounded to nearest, one unit too low in the last digit, and were corrected in the round of `rulep.md`. No
+downstream number used them at that precision. Column rw = 64: rounded to nearest, not re-certified.)
 
 In every case the sum equals its largest term to 3 decimals: (i,j,h) = (0,2,0), "two words with all 32
 coordinates on one pad", C(W,2) SP / CAND^32 (exact rationals in the log). With the real sampler: factor

@@ -1,0 +1,25 @@
+⚠ [6685/6686] Built HinokiZK.PrivateReserve (129s)
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Combinatorics.Hall.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Combinatorics.Enumerative.DoubleCounting` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Data.Fintype.CardEmbedding` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Logic.Equiv.Embedding` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Data.Nat.Choose.Sum` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Data.Nat.Choose.Bounds` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Tactic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean:839:69: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+warning: HinokiZK/PrivateReserve.lean:910:38: exponent 1792 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+warning: HinokiZK/PrivateReserve.lean:1061:8: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+warning: HinokiZK/PrivateReserve.lean:1157:4: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+⚠ [6686/6686] Ran HinokiZK.PrivateReserve:irArts
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Combinatorics.Hall.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Combinatorics.Enumerative.DoubleCounting` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Data.Fintype.CardEmbedding` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Logic.Equiv.Embedding` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Data.Nat.Choose.Sum` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Data.Nat.Choose.Bounds` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: HinokiZK/PrivateReserve.lean: imports `Mathlib.Tactic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+Build completed successfully (6686 jobs).
+
+real	2m17.085s
+user	0m51.856s
+sys	0m3.369s

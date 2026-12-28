@@ -1,0 +1,9 @@
+HinokiZK/PrivateReserve.lean:839:69: warning: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+HinokiZK/PrivateReserve.lean:910:38: warning: exponent 1792 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+HinokiZK/PrivateReserve.lean:1061:8: warning: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+HinokiZK/PrivateReserve.lean:1157:4: warning: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+
+real	0m37.950s
+user	0m41.333s
+sys	0m2.221s
+EXIT 0

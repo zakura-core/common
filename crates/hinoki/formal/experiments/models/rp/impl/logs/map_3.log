@@ -1,0 +1,24 @@
+
+running 1 test
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_five_notes_binds_every_public_input ... RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=17 data=100656 => words=131072 frame=[d1, 12, 04, 76, 03, 38]
+RPTIME prove words=131072 data=100656 frame=[d1, 12, 04, 76, 03, 38] secs=5.425524 cpu=8.53 peak_kb=545948 bytes=82468
+RPTIME verify words=131072 data=100656 secs=0.691326 cpu=0.78 ok=true
+RPTIME verify words=131072 data=100656 secs=0.645972 cpu=0.71 ok=true
+RPTIME verify words=131072 data=100656 secs=0.000032 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000011 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000011 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 22.68s
+

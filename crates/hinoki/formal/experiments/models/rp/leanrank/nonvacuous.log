@@ -1,0 +1,7 @@
+/tmp/claude-0/s/819529963963/scratchpad/rp/leanrank/NonVacuous.lean:11:11: warning: Variable name `θ` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _θ
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+exit 0

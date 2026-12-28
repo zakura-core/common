@@ -1,0 +1,38 @@
+   Compiling hinoki-rank-experiment v0.0.0 (/tmp/claude-0/s/819529963963/scratchpad/rp/system/rank)
+warning: variable does not need to be mutable
+   --> /tmp/claude-0/s/819529963963/scratchpad/rp/system/rank/src/experiment6.rs:522:9
+    |
+522 |     let mut push = |out: &mut Vec<(usize, usize)>, level: usize, p: usize| {
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: type `pcs::commitment::Code` is more private than the item `encode`
+  --> /tmp/claude-0/s/819529963963/scratchpad/rp/system/rank/src/commitment_access.rs:7:1
+   |
+ 7 | pub(crate) fn encode(code: Code, message: &[F]) -> Vec<F> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `encode` is reachable at visibility `pub(crate)`
+   |
+note: but type `pcs::commitment::Code` is only usable at visibility `pub(in crate::pcs)`
+  --> /tmp/claude-0/s/819529963963/scratchpad/rp/system/tgt-p80/release/build/hinoki-rank-experiment/fa9b4b5fe373c9bc/out/h/pcs/commitment.rs:77:1
+   |
+77 | pub(super) struct Code {
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `pcs::commitment::Code` is more private than the item `evaluate_rows`
+  --> /tmp/claude-0/s/819529963963/scratchpad/rp/system/rank/src/commitment_access.rs:25:1
+   |
+25 | pub(crate) fn evaluate_rows(code: Code, message: &[F], positions: &[usize]) -> Vec<F> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `evaluate_rows` is reachable at visibility `pub(crate)`
+   |
+note: but type `pcs::commitment::Code` is only usable at visibility `pub(in crate::pcs)`
+  --> /tmp/claude-0/s/819529963963/scratchpad/rp/system/tgt-p80/release/build/hinoki-rank-experiment/fa9b4b5fe373c9bc/out/h/pcs/commitment.rs:77:1
+   |
+77 | pub(super) struct Code {
+   | ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `hinoki-rank-experiment` (bin "hinoki-rank-experiment") generated 3 warnings (run `cargo fix --bin "hinoki-rank-experiment" -p hinoki-rank-experiment` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 31.93s

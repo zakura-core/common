@@ -1,0 +1,6 @@
+FAIL WORD seed=400012 pos0=mul:2:58 pos1=sub:5:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+FAIL WORD seed=400151 pos0=mul:2:58 pos1=sub:5:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+FAIL WORD seed=400261 pos0=sub:8:58 pos1=mul:1:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+FAIL WORD seed=400943 pos0=sub:7:57 pos1=rng:16:16 wbig=0 | gens=412 dimS=373 codim=51 free(even,odd)=(16,35) lanes=0/8/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+FAIL WORD seed=401354 pos0=sub:6:56 pos1=rng:32:29 wbig=0 | gens=412 dimS=371 codim=53 free(even,odd)=(17,36) lanes=0/8/7/8/2/10/8/10 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+STRUCT-SEARCH instances=1500 not-certified=5

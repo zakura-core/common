@@ -1,0 +1,2 @@
+VFULL seed=934 pos0=sub:7:58 pos1=rng:16:16 | rank_U(nc)=1279 rank_U(V_0)=1292 (difference 13) => rank_U(V_0)=rank_U(nc)+13
+SUMMARY mode=vfull instances=1 not-certified=0

@@ -1,0 +1,16 @@
+build: PAD_WORDS=3072
+XVER prove: 43328 bytes; own verifier accepts: true; frame=[cd, 0d, 04, 54, 03, 47] keydigest_part=15c43dc346e296964719eebbc7d893f8780384cad05ce3575084be73974ccfa2
+circuit=0 prover=p80 verifier=p80: XVER verify: ACCEPT ; proof length accepted by policy: true ; frame=[cd, 0d, 04, 54, 03, 47] keydigest_part=15c43dc346e296964719eebbc7d893f8780384cad05ce3575084be73974ccfa2
+circuit=0 prover=p80 verifier=stock: XVER verify: REJECT ; proof length accepted by policy: true ; frame=[cd, 0d, 04, 54, 03, 47] keydigest_part=15c43dc346e296964719eebbc7d893f8780384cad05ce3575084be73974ccfa2
+build: PAD_WORDS=3072
+XVER prove: 42880 bytes; own verifier accepts: true; frame=[cd, 0d, 04, 54, 03, 47] keydigest_part=15c43dc346e296964719eebbc7d893f8780384cad05ce3575084be73974ccfa2
+circuit=0 prover=stock verifier=p80: XVER verify: REJECT ; proof length accepted by policy: true ; frame=[cd, 0d, 04, 54, 03, 47] keydigest_part=15c43dc346e296964719eebbc7d893f8780384cad05ce3575084be73974ccfa2
+circuit=0 prover=stock verifier=stock: XVER verify: ACCEPT ; proof length accepted by policy: true ; frame=[cd, 0d, 04, 54, 03, 47] keydigest_part=15c43dc346e296964719eebbc7d893f8780384cad05ce3575084be73974ccfa2
+build: PAD_WORDS=3072
+XVER prove: 49488 bytes; own verifier accepts: true; frame=[d0, 12, 04, 76, 03, 38] keydigest_part=b5760ad80207d33cf606ad338b7ab15d757a309988d568f3621bd2ff408fc8c5
+circuit=1 prover=p80 verifier=p80: XVER verify: ACCEPT ; proof length accepted by policy: true ; frame=[d0, 12, 04, 76, 03, 38] keydigest_part=b5760ad80207d33cf606ad338b7ab15d757a309988d568f3621bd2ff408fc8c5
+circuit=1 prover=p80 verifier=stock: XVER verify: REJECT ; proof length accepted by policy: true ; frame=[d0, 12, 04, 76, 03, 38] keydigest_part=b5760ad80207d33cf606ad338b7ab15d757a309988d568f3621bd2ff408fc8c5
+build: PAD_WORDS=3072
+XVER prove: 49616 bytes; own verifier accepts: true; frame=[d0, 12, 04, 76, 03, 38] keydigest_part=b5760ad80207d33cf606ad338b7ab15d757a309988d568f3621bd2ff408fc8c5
+circuit=1 prover=stock verifier=p80: XVER verify: REJECT ; proof length accepted by policy: true ; frame=[d0, 12, 04, 76, 03, 38] keydigest_part=b5760ad80207d33cf606ad338b7ab15d757a309988d568f3621bd2ff408fc8c5
+circuit=1 prover=stock verifier=stock: XVER verify: ACCEPT ; proof length accepted by policy: true ; frame=[d0, 12, 04, 76, 03, 38] keydigest_part=b5760ad80207d33cf606ad338b7ab15d757a309988d568f3621bd2ff408fc8c5

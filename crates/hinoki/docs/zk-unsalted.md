@@ -65,9 +65,23 @@ found:
   $2^{-35.21}$ over the mixer; those position sets have probability
   below $2^{-290}$ for an honest verifier.
 - **With a change of the public mixer rule** (mixed positions never
-  select the first 1,280 pads; not implemented, not compiled, not run)
-  the bound is $2^{-112.58}$ or better for the seven large circuits, on
-  paper, and still not unconditional for $2^{13}$ (§10.4).
+  select the first 1,280 pads; not in the crate) the bound is
+  $2^{-112.58}$ or better for the seven large circuits, on paper with
+  the same inherited lemmas, and there is still no bound for $2^{13}$
+  (§10.4, [rulep](../formal/notes/rulep.md)). A round on this rule
+  established three things. The rule's matching theorem (failure at
+  most $2^{-310}$) and the logical skeleton from a matching to the rank
+  condition are **LEAN**, in abstract form: no machine-checked statement
+  is about Hinoki's code or matrices, and three steps between the Lean
+  files and the code are paper. The rule was written as a diff and run
+  on scratch copies: all eight circuits prove and verify, the
+  measurements resolve no difference in cost, every proof changes and
+  no key digest does. And the lemma
+  that is missing at $2^{13}$ is false for explicit position sets, so
+  for key-switch authorization, the hardware-wallet circuit, the rule
+  gives a bound only per position set satisfying a public predicate
+  ($2^{-113.96}$) and no bound on
+  $`\varepsilon_{\mathrm{CV}}`$.
 - **The cheapest failures of the condition that were found** have
   probability $2^{-405.27}$ ($2^{13}$), about $2^{-476}$ ($2^{16}$) and
   $2^{-479}$ ($2^{17}$) for an honest verifier. Nothing found suggests
@@ -89,6 +103,8 @@ found:
   $`\varepsilon_{\mathrm{CV}} = 0`$ without further theory (§10.8). Not
   in the code. After the failed attempt at a proof this is the
   recommended route to an error of $2^{-100}$ for all eight circuits.
+  With the changed mixer rule it would still be needed for key-switch
+  authorization.
 - At the crate's 2,048 pads the reduction is the same and no rank
   statement was examined.
 
@@ -176,6 +192,12 @@ smallest pad count that serves all eight circuits is 2,944 (a variant of
 the proof evaluated in the consolidation gives 2,816; one script, not
 reviewed).
 
+- Under the changed mixer rule of §10.4 the hybrid's first-tier and
+  second-tier numbers are the same in every printed digit, the matching
+  part of the first tier drops from $2^{-163}$ or more ($2^{-127.2}$ for
+  key-switch authorization) to $2^{-310}$ or less, and nothing was found
+  that gets worse (**PAPER**, one author; first tier recomputed and its
+  chain read by the reviewer of that round, second tier read only; §4.7).
 - The level-1 floor of $2^{-65.70}$ described below does not enter: a
   salted leaf needs no property of its row (**LEAN**
   `Hybrid.hybrid_guess`). The pair clause is not needed for the level-0
@@ -580,7 +602,11 @@ for the protocol as it is.
 | Pair clause of the row condition | level-0 tree: not needed, and holds (**PAPER**, §4.7); level-1 tree and hence the fully unsalted protocol: **OPEN**; not needed with a position-bound leaf hash | §2.7, §4.7, §8.2 |
 | A cryptographic bound on $\beta$ (A5) | **OPEN**; for the stronger two-tier bad event a bound below $2^{-65.70}$ is impossible for the present protocol | §5, §9 |
 | Clear-view zero knowledge (A4) | **OPEN**, also with salts. Reduced to $`\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$ (**PAPER**; linear core **LEAN** `ClearView`); at 3,072 pads $`\varepsilon_{\mathrm{CV}} \le 2^{-17.12}`$ for the four circuits with $2^{16}$ message words and $2^{-16.87}$ for the three with $2^{17}$ (**PAPER**, modulo inherited lemmas; the latter by transfer), no bound for key-switch authorization; $2^{-100}$ not reached for any circuit; no leak found for an honest verifier (**COMPUTED**) | §10 |
-| The same with a changed public mixer rule (not implemented): $2^{-112.58}$ or better for the seven large circuits; not unconditional for $2^{13}$ | **PAPER**, about a protocol that is not in the code | §10.4 |
+| The same with a changed public mixer rule (mixed positions never select the first 1,280 of 3,072 pads; not in the crate), seven large circuits: $`\varepsilon_{\mathrm{CV}} \le 2^{-113.11}`$ to $2^{-114.07}$ ($2^{16}$ message words), $2^{-112.58}$ to $2^{-113.54}$ ($2^{17}$) | **PAPER**, modulo Proposition IND and inherited lemmas (two of them by transfer at $2^{17}$), reviewed; the skeleton of the proof is **LEAN** `RuleP.eps_cv_le` with every fact about Hinoki as a hypothesis; about a protocol that is not in the code | §10.4, [rulep](../formal/notes/rulep.md) |
+| The same, key-switch authorization ($2^{13}$) | **no bound**. $2^{-113.96}$ for every position set that satisfies a public predicate (**PAPER**, conditional; one author, read by the reviewer); the predicate fails on explicit position sets (**MODEL**), each family found of probability at most $2^{-278.49}$; the probability that it fails is not bounded | §10.4 |
+| Matching theorem of the changed rule: under the ideal law every admissible family of pad words, mixed words and blocks has a matching into the selectable pads outside probability $2^{-310}$ ($2^{-311}$ for $2^{16}$ message words, $2^{-319}$ for $2^{13}$) | **LEAN** `PrivateReserve.theoremP_P80_310`, `_311`, `_319`, for an abstract model with 128 final lanes; that the patched code realises the model, the real sampler, and the link to the hypothesis of `RuleP.eps_cv_le` are **PAPER** | §10.4 |
+| The changed rule as code | a diff, not applied; **COMPUTED** on scratch copies: test suite of this crate passes after 5 proof fixtures are regenerated, all eight circuits prove and verify, the selection equals an independent implementation on 27 layout and seed cases; proofs incompatible in both directions, key digests identical; no cost resolved; no run on a device | §10.4, §8.3 |
+| Hybrid with the changed rule: first tier and second tier | the numbers of the hybrid rows above, unchanged; **PAPER**, one author, first tier recomputed by the reviewer, second tier read only | §4.7 |
 | Layers before the opening are simulatable, $`\varepsilon_{\mathrm{pre}} \le n_P \cdot 2^{-260.99}`$ | **PAPER**, one complete reading; **COMPUTED** on 3 of 8 circuits | §10.3 |
 | Interactive protocol against a malicious verifier | **broken** (all fold challenges 1 and level-0 row 0); outside the model; $2^{-890}$ under Fiat–Shamir | §10.1 |
 | Lowmem and device prover paths | not examined (the hybrid's commit path was run in low-memory mode on a scratch copy, nothing else); the key-switch authorization circuit is proved on the device path | §9 |
@@ -1826,6 +1852,41 @@ stated above reserves 16 fewer pads at $2^{17}$ message words and, by one
 evaluation in the consolidation, reaches 2,816 for all seven. At 3,328
 pads or more the payment circuit's first key would move to $2^{17}$
 message words; it has 184 words of headroom at 3,072.
+
+*Under the changed mixer rule.* **PAPER**, one author
+([rp-hybrid](../formal/notes/rp-hybrid.md)); the reviewer of that round
+recomputed the first-tier numbers and read the chain, and read the
+second tier without checking it ([rulep §5](../formal/notes/rulep.md)).
+The rule of §10.4 (3,072 pads, mixed positions never select the first
+1,280) is not needed by the hybrid: the statements above are for the
+mixer as it is. If the rule is adopted, they hold with these changes.
+Every challenge-side step is a statement about a fixed pad selection and
+is used as it stands; only the two matching bounds and the compositions
+on top of them were redone. The first-tier bounds are the eight values
+of the table above, unchanged to three decimals, because each is its
+challenge term; for key-switch authorization the term $2^{-127.17}$ of
+the matching disappears and the proof reserves pad words 0 to 79, which
+is exactly the private region (zero slack). The matching part is at
+most $2^{-310}$ ($2^{-311}$ for $2^{16}$ message words, $2^{-319}$ for
+$2^{13}$), which for the pinned circuits is **LEAN** for an abstract
+model (`PrivateReserve.pPriv_le_310`, `_311`, `_319`; §10.4); for every
+data size with $2^{17}$ message words, up to 1,000 mixed blocks, it is
+$2^{-309.7}$ by a floating-point sum and below $2^{-307}$ by an
+integer-only certificate, one author, not in Lean. The same first-tier
+bound then holds for "$`d_x \le 10`$" for the seven large circuits (the
+mixer as it is: 7) and for "$`d_x \le 8`$" for key-switch authorization
+(the mixer as it is: 1). In the second tier two terms become
+deterministic: for every pad selection of the rule and all scales every
+level-0 row has pad rank 16 and every pair of level-0 rows has pair rank
+16, so $`\delta_0 \le 2^{-2011}`$; the totals of the table above change
+in the sixth decimal or later, and the comparison protocol of the
+relative form is the salted protocol with the same rule. The level-1
+floor is not moved: its cause is positional. On scratch builds with the
+rule, $`d_x = 16`$ on every unopened level-0 row of 65 honest
+transcripts over all eight data sizes and at least 15 under 29 forced
+position sets, and the hybrid diff applies on top of the rule and 18
+proofs verify (**COMPUTED**; no probability content). The second-tier
+transcript sizes were not re-measured under the rule.
 
 *Level 1.* Forced position sets produce view-computable level-1 rows at
 every geometry, and at $2^{13}$ message words with 2,048 pads every
@@ -3586,6 +3647,7 @@ the arithmetic is **LEAN** in
 | **Hybrid, pinned circuits, first tier**, 2,048 pads | no bound | **not proved**, §4.7 |
 | **Hybrid, pinned circuits, first tier, 3,072 pads**: some unopened level-0 row has $`d_x \le 1`$ | $2^{-113.188}$ (pinned Recovery, 30,916 words); $2^{-113.275}$ (OrchardRecovery); $2^{-113.792}$ (SaplingRecovery); $2^{-114.220}$ (payment, first key); $2^{-112.649}$ (IronwoodJoinSplit with 5 inputs, the worst); $2^{-113.274}$ (payment, second key); $2^{-113.673}$ (key-switch validity); $2^{-114.949}$ (key-switch authorization, Theorem KS); each plus $`\varepsilon_{\mathrm{coll}} \le 2^{-215}`$ | **PAPER**, modulo Proposition IND; re-derived by an adversarial reviewer; `PAD_WORDS` = 3,072 is not the crate's constant; stock prover path, §4.7 |
 | The same for $`d_x \le 2`$ | unchanged for the seven Recovery-ladder circuits; $2^{-111.72}$ for key-switch authorization | **PAPER**; the last value computed in the consolidation only, §4.7 |
+| **Hybrid, pinned circuits, first tier, 3,072 pads with the changed mixer rule of §10.4** | the same eight values; the same for $`d_x \le 10`$ (seven circuits) and $`d_x \le 8`$ (key-switch authorization) | **PAPER**, one author, recomputed by the reviewer; matching part **LEAN** in abstract form; the rule is not in the code, §4.7 |
 | Hybrid, pinned circuits, 3,072 pads, second tier relative to the salted protocol, at $Q = 2^{64}$, $2^{100}$, $2^{128}$, position-free leaf | $2^{16}$ message words: $2^{-172.2}$, $2^{-136.2}$, $2^{-108.2}$; $2^{17}$: $2^{-171.2}$, $2^{-135.2}$, $2^{-107.2}$; $2^{13}$: $2^{-176.8}$, $2^{-140.8}$, $2^{-112.8}$; with the fallback $`n_{\mathrm{fin}} \le 2^{20}`$: $2^{-170.5}$, $2^{-170.1}$, $2^{-171.0}$ at $2^{64}$ | **PAPER**, one author, light review; no A4; leaf hop **LEAN** `HybridReal.hybrid_mixed`; integer brackets of the totals **LEAN** `HybridReal.Numbers`, §4.7 |
 | The same, absolute, hash part | $2^{-173.4}$, $2^{-172.4}$, $2^{-177.8}$ at $2^{64}$, plus $`\varepsilon_{\mathrm{int}}`$ | **PAPER**, conditional on A4, §4.7 |
 | Hybrid, pinned circuits, leaf terms outside the bad event, per leaf-hash query and constant | $2^{-238.0}$ and $2^{-223.0}$ ($2^{16}$); $2^{-237.0}$ and $2^{-221.0}$ ($2^{17}$); $2^{-243.0}$ and $2^{-231.0}$ ($2^{13}$); both trees salted: $2^{-237.4}$ and $2^{-219.8}$; $2^{-236.4}$ and $2^{-217.8}$; $2^{-242.0}$ and $2^{-229.0}$ | hop **LEAN** for one public datum; arithmetic by exact script, §4.7 |
@@ -3605,7 +3667,7 @@ the arithmetic is **LEAN** in
 | Pair clause of $\beta$ | level-1 tree: no bound; Schwartz–Zippel part $2^{-83.68}$ if generic pair ranks are $\ge 1$. Level-0 tree: not needed, §4.7 | **OPEN** for level 1 |
 | $\beta$ | no cryptographic bound; sampled class-B rate $\le 0.39\%$ at 95% | **OPEN** / **COMPUTED** |
 | Probability that some unopened row is class S | $\ge 2^{-78.72}$ | **PAPER**, §6.3 |
-| $`\varepsilon_{\mathrm{int}}`$ | no bound | **OPEN** |
+| $`\varepsilon_{\mathrm{int}}`$ | no cryptographic bound for the protocol as it is ($2^{-17.12}$, $2^{-16.87}$ for seven circuits at 3,072 pads, §10); with the changed mixer rule of §10.4, $2^{-112.58}$ or better for the seven large circuits and none for key-switch authorization | **OPEN**; the last figures **PAPER**, about a protocol that is not in the code |
 
 A correction to the consolidated analysis: it quotes $2^{-118.5}$ for
 $746 \cdot 2^{-128}$. The exact value is about $2^{-118.46}$, so $2^{-118.5}$
@@ -3719,6 +3781,23 @@ Each is a hypothesis of the theorem or a fact used in its proof.
    at least 84 or 86 mixed blocks the bound stays below $2^{-111.9}$;
    circuits with $2^{18}$ message words are not covered, and neither is
    key-switch authorization above 4,480 pads.
+10. If the changed mixer rule of §10.4 is adopted, its analysis covers
+    the eight pinned policies and no others. The check that the diff
+    adds to `Policy::new` (no more mixed blocks than a lane has
+    selectable pads, 1,778) is what the mixer needs to run; the proofs
+    need more: the number of level-0 slice vectors (level-0 queries
+    plus 2 plus the DEEP points of the first four folds; 63, 64, 80 for
+    the pinned profiles) times 16 must be at most the reserve of 1,280
+    pads, which holds with no slack for key-switch authorization; the
+    matching needs at most 1,792 groups (112 pad words, 8 words for
+    each of at most 84 or 86 special blocks, one per other mixed
+    block), which fails from about 1,100 mixed blocks on, a size that
+    only circuits with $2^{18}$ message words reach;
+    and a circuit of the Recovery ladder needs at least 84 mixed
+    blocks. The reserve bound and the pad count enter neither the
+    frame nor the key digest: a prover and a verifier on different
+    sides of the change hold identical keys and disagree on every
+    proof (**COMPUTED** on scratch builds).
 
 ### 8.2 Recommendations
 
@@ -3787,7 +3866,9 @@ None of these has been applied or tested.
      then its bound is for the stock path;
    - A4, if an absolute statement is wanted (§10; a prover-side check
      of the rank condition would supply its open part and is the
-     recommended route, §10.8); the relative statement "the
+     recommended route, §10.8; the changed mixer rule of §10.4 would
+     supply it on paper for the seven large circuits and is compatible
+     with the hybrid, §4.7); the relative statement "the
      hybrid is zero knowledge whenever the salted protocol is" needs only
      the first-tier bound;
    - the implementation: a personalisation of its own for the unsalted
@@ -3852,7 +3933,9 @@ None of these has been applied or tested.
    decision on salts: add a prover-side check of the rank condition
    (CV), which removes the unproved term $`\varepsilon_{\mathrm{CV}}`$
    (the attempt to prove it small reached $2^{-17}$ for seven circuits
-   and nothing for the eighth);
+   and nothing for the eighth; the changed mixer rule of §10.8 reaches
+   $2^{-112.58}$ or better on paper for the seven and still nothing for
+   the eighth);
    reject Boolean fold challenges at all seven folds; never run the
    protocol interactively; and do not describe the salted protocol as
    proved zero knowledge.
@@ -3883,6 +3966,28 @@ None of these has been applied or tested.
   fixtures regenerated, 212 pass. `orchard`, recovery subset: 2 stored
   proofs fail, every pinned key-digest test passes, 7 long tests were not
   finished; other crates were not run.
+- **Cost of the changed mixer rule of §10.4**, on top of 3,072 pads
+  (**COMPUTED** on scratch builds,
+  [rp-impl](../formal/notes/rp-impl.md)). Code: two changed lines in the
+  mixer, one in `Policy::new`, one constant with a helper function and
+  a compile-time assertion. Proof bytes, prover and
+  verifier time, peak memory: no difference from the builds with 2,048
+  or 3,072 pads that the measurements resolve (4 to 12 proofs per
+  circuit and build on a shared machine, scatter 5% to 25%; no benchmark
+  harness); the mask step takes 0.7 to 8.5 ms. Tests of this crate: with
+  the 5 proof fixtures regenerated, 212 pass; with fixtures made under
+  the old rule, the 6 tests that verify a stored proof fail and nothing
+  else. `orchard`, recovery subset: 2 stored proofs and the pinned
+  digest of the deterministic device proof must be regenerated; all
+  pinned key digests pass unchanged. These are the same 8 files that
+  3,072 pads alone change. Capacity: the same accepted data sizes as
+  with 3,072 pads up to $2^{17}$ message words; at $2^{18}$ with
+  128-word final blocks at most 227,584 data words in place of 259,072,
+  and the analysis does not cover that size. Against the crate's 2,048
+  pads the largest data size for a given message size is 1,024 words
+  smaller, with or without the rule. The two bare-metal builds of the
+  continuous integration compile; the device code path made a proof in
+  a host build; nothing was run on a device.
 - **Cost.** One more unproved hypothesis, A5, on top of A4. With salts, the
   Merkle layer is hiding for any row contents; without them, hiding depends
   on a rank property of the compact mask that no check enforces, that fails
@@ -3979,13 +4084,18 @@ None of these has been applied or tested.
    3. **Implementation and code review**: `PAD_WORDS` = 3,072, the
       unsalted level-0 leaf, the pad count or a version byte in the
       frame, regenerated fixtures.
-   4. **A4**, for the absolute form (§10.7).
+   4. **A4**, for the absolute form (§10.7). With the changed mixer
+      rule of §10.4 it would be proved on paper for the seven large
+      circuits and not for key-switch authorization.
    5. **Machine checking** of the first tier: Theorems G and KS and what
       they use (the rank-loss lemmas, the coefficient-row structure, the
       fold-through theorem, the lane lemma, the matching union bound),
       Proposition IND, Lemma KP, Theorem PF, the Fiat–Shamir hop and the
       conversion. The matching tails of the seven large circuits are
-      floating-point sums; they have about 50 bits of slack.
+      floating-point sums; they have about 50 bits of slack. For the
+      changed mixer rule of §10.4 the matching bound is machine-checked
+      for an abstract model (`PrivateReserve.lean`); the theorems of
+      the hybrid under that rule are not.
    6. **$2^{17}$ message words**: a second full write-up, a separately
       written model of the row tables (the check of the final audit
       reuses the model for $2^{16}$ on two transcripts), and a full
@@ -4092,7 +4202,11 @@ None of these has been applied or tested.
    $`\varepsilon_{\mathrm{CV}} \le 2^{-17.12}`$ ($2^{16}$ message
    words) and $2^{-16.87}$ ($2^{17}$) at 3,072 pads, and nothing for
    key-switch authorization; what is open is a bound of $2^{-100}$ for
-   every circuit (obstructions in §10.4, list in §10.7). The harness finds no clear-view leak in
+   every circuit (obstructions in §10.4, list in §10.7). A changed
+   mixer rule gives $2^{-112.58}$ or better on paper for the seven
+   large circuits (machine-checked in part, in abstract form; not in
+   the code) and no bound for key-switch authorization, where the
+   missing lemma is false for explicit position sets (§10.4). The harness finds no clear-view leak in
    any sampled honest transcript; with the certificates of §10.4 this is
    evidence for the condition itself, per sampled pad selection and
    position sets, and for nothing beyond the sample.
@@ -4249,7 +4363,14 @@ $2^{-100}$ and did not reach it; its consolidated note is
 `rs-mixer.md`, `rs-cross.md`, `rs-special.md`, `rs-force.md`, review
 `rs-review.md`), and §10.4 to §10.8 state its results. Where it differs
 from `clearview.md` on the rank statement, `rankstmt.md` is the
-corrected version.
+corrected version. A third round took the changed mixer rule of §10.4,
+machine-checked what could be machine-checked, implemented the rule on
+scratch copies and examined its effect on the rest of the system; its
+consolidated note is [rulep](../formal/notes/rulep.md) (line notes
+`rp-leanhall.md`, `rp-leanrank.md`, `rp-impl.md`, `rp-hybrid.md`,
+`rp-system.md`, `rp-ks13.md`, review `rp-review.md`). Where it differs
+from `rankstmt.md` on that rule or on key-switch authorization,
+`rulep.md` is the corrected version.
 
 Model: one proof, honest prover, honest verifier, stock prover path,
 statistical distance against a distinguisher that knows the witness, in
@@ -4514,8 +4635,17 @@ only at their bottom, which rules out counterexamples of that one
 **Key-switch authorization ($2^{13}$). OPEN.** Nothing is proved without
 hypotheses. One lemma of the chain (the 13 fold-coefficient directions
 are independent of the other rows on $U$) has no proof at this geometry:
-its proof needs 108 blocks and there are 53. Under that lemma as a
-hypothesis on the position sets, the bound is $2^{-12.81}$; under it and
+its proof needs 108 blocks and there are 53. A later round found that
+it is false for explicit position sets (20 pairs found by search, each
+with a defect of one dimension; exact ranks at random challenge points,
+**MODEL**, reproduced by the reviewer; [rp-ks13 §5](../formal/notes/rp-ks13.md)).
+Every such pair found has at least 56 of its 58 level-0 positions below
+256, which has probability $2^{-278.49}$ for an honest verifier; the
+failing sets are not classified and the probability that the lemma
+fails is not bounded. On the four failing pairs that were computed the
+rank statement itself still holds: the loss is in the proof, which
+discards terms that carry the missing direction. So the lemma can only
+be a hypothesis on the position sets. Under it, the bound is $2^{-12.81}$; under it and
 a second hypothesis (no element of the row space is supported on fewer
 than 7 mixed words), $2^{-103.21}$ (Theorem 13,
 [rs-geoms §8](../formal/notes/rs-geoms.md)). The second hypothesis is
@@ -4527,19 +4657,140 @@ below $2^{-35.2}$ can hold for every position set, and a proof must use
 the joint law of positions and mixer. There is no analogue at $2^{16}$
 or $2^{17}$.
 
-**With a changed public rule. PAPER**, about a protocol that is not in
-the code. If the mixer never selects the first 1,280 pads for a mixed
-position, no word can have all its pads in the reserve, and for every
-position set and every fixed $q$ the failure probability of (CV) is at
-most $2^{-113.11}$, $2^{-113.19}$, $2^{-113.68}$, $2^{-114.07}$ ($2^{16}$)
-and $2^{-112.58}$, $2^{-113.17}$, $2^{-113.54}$ ($2^{17}$, by transfer)
-([rs-mixer §5](../formal/notes/rs-mixer.md)). For $2^{13}$ the rule
-removes the failures above and the mixer loss, and leaves the missing
-lemma: $2^{-110.90}$ under it. For the pinned Recovery circuit alone, a
-rule that redraws the mixer seed until a matching exists gives
-$2^{-110.50}$ ([rs-cross §6](../formal/notes/rs-cross.md)). Neither rule
-is implemented, compiled or run through the prover, and no other part of
-this document was re-examined under them.
+**With a changed public rule.** About a protocol that is not in the
+code. Source: [rulep](../formal/notes/rulep.md). The rule: `PAD_WORDS`
+= 3,072, and for a mixed position of final lane $\lambda$ the mixer
+selects among the pads in $[1280, 3072)$ that are not congruent to
+$\lambda$ modulo the number of final lanes, in place of those in
+$[0, 3072)$. A pad below 1,280 then masks its own message word and
+occurs nowhere else; 1,792 pads are selectable, 1,778 in each of the 128
+final lanes.
+
+*Theorem.* **PAPER**, modulo Proposition IND and the lemmas inherited
+from [r3k-rederive](../formal/notes/r3k-rederive.md); skeleton **LEAN**.
+For each of the seven circuits with $2^{16}$ or $2^{17}$ message words,
+every pair of position sets and every fixed $q$, in the product
+experiment with the pad selection drawn by the changed rule,
+
+```math
+\Pr[\,\operatorname{rank}(V G) \ne \operatorname{rank}_U(\mathrm{nc}) + 13\,]
+ \;\le\; (c_P + k + 13)\,\rho + (1 + 2^{-36})\,p_{\mathrm{priv}},
+```
+
+and (CV) holds on the complement. Here $`c_P`$ is the degree count of
+the challenge conditions (the constant of Theorem G, §4.7), $k$ is the
+number of view rows minus one (1,437 or 1,953), and
+$`p_{\mathrm{priv}} \le 2^{-311}`$ ($2^{16}$) or $2^{-310}$ ($2^{17}$)
+bounds the probability that the mixer admits no matching:
+
+| Circuit | Data words | $`c_P + k + 13`$ | Bound on $`\varepsilon_{\mathrm{CV}}`$ |
+| --- | --- | --- | --- |
+| IronwoodJoinSplit, 2 inputs (pinned Recovery) | 30,916 | 30,219 | $2^{-113.11}$ |
+| OrchardRecovery | 34,525 | 28,539 | $2^{-113.19}$ |
+| SaplingRecovery | 51,931 | 20,379 | $2^{-113.68}$ |
+| Payment, first key | 62,280 | 15,519 | $2^{-114.07}$ |
+| IronwoodJoinSplit, 5 inputs | 69,332 | 43,759 | $2^{-112.58}$, by transfer |
+| Payment, second key | 100,656 | 29,059 | $2^{-113.17}$, by transfer |
+| Key-switch validity | 114,581 | 22,519 | $2^{-113.54}$, by transfer |
+
+The hypotheses are: the changed protocol with the policy of the circuit,
+one honest proof, an honest verifier, the stock prover path; Proposition
+IND; the row model of the opening and the claim chain; the statement
+that, outside the challenge event, a fixed set of coordinates carries
+the full rank of the scale-free row space (Theorem F of the notes); the
+independence of the 13 fold-coefficient directions (Lemma 5.1) and the
+coefficient step (Proposition C), both written for $2^{16}$ and used at
+$2^{17}$ by a transfer that nobody re-derived line by line; the degree
+counts; and the matching theorem below for the code. The totals were
+recomputed in exact rationals by four readers.
+
+*What is machine-checked.* **LEAN**, no `sorry`, standard axioms only;
+`lake build` re-run by the reviewer and in the consolidation.
+[`PrivateReserve.lean`](../formal/HinokiZK/PrivateReserve.lean): for an
+abstract model (112 selectable pad words, mixed blocks, 128 final lanes,
+for each lane a uniformly random injection of the blocks into at least
+1,778 candidate pads), the fraction of mixers for which some admissible
+family of pad words, mixed words and mixed blocks has no matching into
+the selectable pads is at most an explicit sum (`theoremP`), which is
+at most $2^{-310}$ for up to 896 mixed blocks, $2^{-311}$ for up to 487
+and $2^{-319}$ for up to 29 (`theoremP_P80_310`, `_311`, `_319`); the
+sum equals its largest term, two mixed words with all 32 coordinates on
+one pad, up to $2^{-373}$ ($2^{-400}$ for each of fewer than $2^{27}$
+index triples).
+[`RuleP.lean`](../formal/HinokiZK/RuleP.lean): a matching together with
+the coordinate-set property gives a full-rank transversal, hence at most
+a fraction $k \rho$ of the scale vectors lose rank
+(`lemma2_transversal`, `matching_card_rank_lt_le`); the inequality
+$`\operatorname{rank}(V G) \le \operatorname{rank}_U(\mathrm{nc}) + 13`$,
+and that equality implies (CV) (`lemmaU`, `rowCV_imp_CV`); the union
+bound that composes these from named hypotheses (`eps_cv_le`); and the
+arithmetic of the table (`headline_*`).
+
+*What is not.* No Lean statement mentions Hinoki's encoder, mixer code
+or matrices. Three steps between the two files and the crate are
+**PAPER**, examined by the reviewer of the round
+([rulep §3.2](../formal/notes/rulep.md)): that the patched mixer draws,
+for each final lane, a uniform injection into the 1,778 candidates (the
+Lean file proves only that every selected pad lies in the candidate
+list, and the length of the list); that a mixer outside the bad event
+of the first file supplies the matching hypothesis of the second (the
+files use different types and no lemma connects them); and the factor
+$1 + 2^{-36}$ of the real index sampler. Every algebraic input of the
+chain, the hypotheses listed above, is a paper proof of an earlier
+round. The matching theorem is stated for 128 final lanes and its sum
+is useful only while the number of groups is below the lane capacity:
+the certificate for 896 blocks assumes that at most 96 of them carry
+single words, and the sum is void if 128 may.
+
+*Key-switch authorization ($2^{13}$): no bound.* The rule removes the
+loss through the mixer and the failures described above for that size,
+but the missing lemma does not involve the mixer and is false for
+explicit position sets (previous paragraph on this circuit). What is
+proved (**PAPER**, conditional, one author, read step by step by the
+reviewer; [rp-ks13 §4](../formal/notes/rp-ks13.md)): the lemma for a
+pair of position sets is equivalent to a public, challenge-free
+predicate on $381 \times 424$ word-level matrices; 8 of the 13
+directions are independent for every position set; and for every pair
+of position sets that satisfies the predicate and every fixed $q$ the
+failure probability of (CV) is at most
+$16{,}791\,\rho + 2^{-319.9} = 2^{-113.96}$ ($2^{-110.90}$ by the
+earlier route). The predicate held on 6,000 of 6,000 uniform position
+pairs and on 1,217 of 1,222 structured pairs chosen by the reviewer to
+be far more probable than the failing family (**MODEL**), which says
+nothing at the level of $2^{-100}$. So
+
+```math
+\varepsilon_{\mathrm{CV}} \;\le\; 2^{-113.96} + \Pr_{\text{positions}}[\text{the predicate fails}],
+```
+
+and the second term is **OPEN**.
+
+*The rule as code.* **COMPUTED** on scratch copies
+([rp-impl](../formal/notes/rp-impl.md); diff in
+[`../formal/experiments/models/rp/impl/`](../formal/experiments/models/rp/impl),
+not applied). The patched selection equals an implementation of the
+rule written independently from its specification on 27 layout and seed
+cases (1,463,424 positions; pad and scale; no mismatch). The crate's
+tests pass after 5 proof fixtures are regenerated; all eight circuits
+prove and verify; on 32 transcripts of the patched prover the pad rank
+is the same as with the mixer as it is and the only pad-free
+combinations of view rows are the structural identities and the claim;
+the row model agrees with the patched prover on 11 dumps entry by
+entry. The configurations of "Failures found" below that need pads
+among the first 512 cannot occur. Soundness and completeness are
+unaffected by reading: the opening identity holds for any selection
+function, the verifier's check is defined for every committed message
+and every seed, and the seed is absorbed before the challenges; the
+first 1,280 message words receive weight zero in every opening, which
+is harmless because the opened data does not depend on unselected
+pads. Soundness was not re-proved. Every proof changes and no frame or
+key digest does (§8.1 item 10). The effects on the hybrid are in §4.7,
+the costs in §8.3.
+
+*A second rule.* For the pinned Recovery circuit alone, a rule that
+redraws the mixer seed until a matching exists gives $2^{-110.50}$
+([rs-cross §6](../formal/notes/rs-cross.md)). It is not implemented and
+was not examined further.
 
 **Theorem SZ″. PAPER** ([rs-special §6](../formal/notes/rs-special.md);
 it replaces Theorem SZ′ of the earlier round and needs no general
@@ -4570,7 +4821,20 @@ level-0 rows that put pads in the clear together with a block, or under
 Boolean fold challenges part of a block, whose pads are all among them;
 at $2^{13}$ the shell family of §10.1; and many whole blocks sharing few
 pads (largest term of a union bound: $2^{-7{,}148}$). Their probabilities are in
-§10.1. None contradicts a bound above.
+§10.1. None contradicts a bound above. Under the changed rule the first
+two families cannot occur and the third remains: at $2^{13}$ message
+words, in every forced run, $j$ mixed words whose coordinates all fall
+on $c$ selectable pads lose $\max(0,\, j - 44 - c)$ dimensions (a fit
+to 34 forced shapes with $c$ from 2 to 30, not a theorem), for example
+52 words on 7 pads, 56 on 11, or 8 whole blocks on 19. The probability
+that some $c + 45$ mixed words fall on some $c$ pads, over all $c$, is
+at most $2^{-6{,}672}$ (union bound under the ideal law); the most
+probable single configuration among those run is at most
+$2^{-7{,}019}$. None was found at $2^{16}$ or $2^{17}$ (**MODEL**,
+reviewer of the round on the rule and its final audit, which corrected
+an earlier figure of $2^{-7{,}262}$ that covered one sub-family only).
+These lie inside the event that the matching theorem bounds by
+$2^{-310}$.
 
 ### 10.5 Status
 
@@ -4584,7 +4848,10 @@ pads (largest term of a union bound: $2^{-7{,}148}$). Their probabilities are in
 | Three circuits with $2^{17}$ message words: $`\varepsilon_{\mathrm{CV}} \le 2^{-16.87}`$ | **PAPER**, the same, with two inherited lemmas transferred from $2^{16}$ and not re-derived line by line | §10.4 |
 | Key-switch authorization ($2^{13}$): any bound on $`\varepsilon_{\mathrm{CV}}`$ | **OPEN**; $2^{-12.81}$ under one unproved lemma; no bound below $2^{-35.2}$ can hold for every position set | §10.4 |
 | Seven large circuits with $2^{-110.48}$, $2^{-110.59}$, $2^{-111.27}$, $2^{-111.78}$, $2^{-109.48}$, $2^{-107.86}$, $2^{-106.71}$ | **PAPER**, conditional on positional distance $\ge 7$ (**OPEN**; a statement about fixed field constants) | §10.4 |
-| Changed public mixer rule: $2^{-113.11}$ to $2^{-114.07}$ ($2^{16}$), $2^{-112.58}$ to $2^{-113.54}$ ($2^{17}$, by transfer); $2^{13}$: $2^{-110.90}$ under the unproved lemma | **PAPER**; the rule is not implemented, not compiled, not run | §10.4 |
+| Changed public mixer rule, seven large circuits: $2^{-113.11}$ to $2^{-114.07}$ ($2^{16}$), $2^{-112.58}$ to $2^{-113.54}$ ($2^{17}$, by transfer) | **PAPER**, modulo Proposition IND and inherited lemmas, reviewed; skeleton **LEAN** `RuleP.eps_cv_le` (abstract; every fact about Hinoki is a hypothesis); the rule is not in the crate | §10.4 |
+| Matching theorem of the changed rule: failure at most $2^{-310}$, $2^{-311}$, $2^{-319}$ | **LEAN** `PrivateReserve.theoremP_P80_310`, `_311`, `_319`, abstract model, ideal law; three steps to the code **PAPER** | §10.4 |
+| Changed public mixer rule, key-switch authorization ($2^{13}$) | **no bound**; $2^{-113.96}$ per position set satisfying a public predicate (**PAPER**, conditional); the predicate, and with it the lemma that was missing, fails on explicit position sets (**MODEL**); probability of failure **OPEN** | §10.4 |
+| The changed rule as code: selection equal to an independent implementation (27 cases); tests pass after 5 fixtures are regenerated; eight circuits prove and verify; 32 exact kernel tests without a leak; proofs incompatible, key digests identical | **COMPUTED** on scratch copies; a diff, not applied; no device | §10.4 |
 | Relations among view elements for every position set (Theorem K): upper bound for every challenge value with no Boolean fold challenge; equality for generic challenges at $2^{16}$, $2^{17}$ | **PAPER** (the equality was read by the reviewer, not re-derived; no bound uses it); **MODEL** on 213 instances; equality at $2^{13}$ **OPEN** | §10.4 |
 | Per pad selection and position sets with a rank certificate: $2^{-110.27}$, $2^{-107.19}$, $2^{-106.18}$ for every $q$ (Theorem SZ″) | **PAPER**; certificates **COMPUTED** on 209 and 26 transcripts, **MODEL** on 4,785 samples | §10.4 |
 | Explicit failures of (CV) for an honest verifier: probability $2^{-405.27}$ ($2^{13}$, generic challenges), about $2^{-476}$ ($2^{16}$) and $2^{-479}$ ($2^{17}$) (two Boolean fold challenges) | **PAPER**, **MODEL**; minimality not proved | §10.1, §10.4 |
@@ -4625,10 +4892,16 @@ and not sufficient. **COMPUTED**, **READ**
   by transfer) plus $`\varepsilon_{\mathrm{pre}}`$, which is not a
   cryptographic error. With the open positional hypothesis the
   error would be $2^{-106.71}$ to $2^{-111.78}$; with the changed mixer
-  rule, $2^{-112.58}$ to $2^{-114.07}$.
+  rule, $2^{-112.58}$ to $2^{-114.07}$, on paper with the same inherited
+  lemmas, with the matching theorem and the skeleton of the proof
+  machine-checked in abstract form.
 - **Key-switch authorization:** A4 is not proved with any error. A lemma
   of the proof is missing at that geometry, with or without the changed
-  rule.
+  rule, and is false for explicit position sets; with the rule there is
+  a bound per position set satisfying a public predicate and no bound on
+  the probability that the predicate fails.
+- **The changed rule is not in the crate.** It exists as a diff that was
+  compiled and run on scratch copies and never on a device.
 - **The cheapest failures found** are at $2^{-405}$, $2^{-476}$,
   $2^{-479}$. The gap between $2^{-17}$ and these is a gap of proof, as
   far as anything measured shows.
@@ -4668,9 +4941,14 @@ relative statements of §4.7 do not use A4 and are unaffected.
      probability needs a union bound that nobody carried out;
    - a public rule change or the prover-side check (§10.8).
 
-   For $2^{13}$: the missing lemma on the 13 fold-coefficient
-   directions, and a treatment of the mixer that uses the joint law of
-   positions and mixer seed.
+   For $2^{13}$: the lemma on the 13 fold-coefficient directions is
+   false for explicit position sets, so what is needed is a bound,
+   below $2^{-105}$, on the probability that honest positions violate
+   it (which needs a classification of the failing sets; only a family
+   found by search is known), or a proof that keeps the terms the
+   present one discards; and, under the current rules, a treatment of
+   the mixer that uses the joint law of positions and mixer seed (the
+   changed rule supplies that part).
 2. **A second complete reading of the layers before the opening**, and a
    machine check of the chain-of-pads argument.
 3. **Inherited statements**: Proposition IND for the real transcript
@@ -4685,7 +4963,16 @@ relative statements of §4.7 do not use A4 and are unaffected.
    §10.4 exist only in models, because the harness cannot force the
    mixer or the fold challenges. A certificate procedure for position
    sets not in general position now exists (Theorem SZ″).
-5. **2,048 pads**: nothing of §10.4 was done.
+5. **2,048 pads**: nothing of §10.4 was done. The changed rule does not
+   fit there: a reserve of 1,280 leaves 768 selectable pads, two pinned
+   circuits are refused and the matching cannot exist for five more;
+   2,944 is the smallest multiple of 128 at which one author's matching
+   certificate covers all eight circuits.
+6. **For the changed rule**: the three paper steps between the Lean
+   files and the code; a re-derivation of the two transferred lemmas at
+   $2^{17}$ message words; a second reader for the hybrid's theorems
+   under the rule; the admission conditions and the binding of §8.1
+   item 10; a run on the device.
 
 ### 10.8 Recommendations
 
@@ -4703,6 +4990,10 @@ None of these has been applied or tested.
    rules the proved numbers are $2^{-17}$ for seven circuits and nothing
    for the eighth, the ways to improve them are open mathematics, and
    the rule change of item 2 does not cover key-switch authorization.
+   With that rule a check of the word-level predicate of §10.4 alone
+   (about 2.9 MB in place of 66 MB) would cover the unproved part for
+   that circuit and leave $2^{-115.79}$; this is a design option of one
+   note, not implemented and not reviewed.
    The check restarts with the failure probability of (CV), at most
    $2^{-16.87}$ where proved and never observed. The harness needs
    about 20 seconds to 2 minutes per exact kernel, unoptimised; the
@@ -4711,15 +5002,32 @@ None of these has been applied or tested.
    optimised implementation was measured. The check is not designed
    here.
 2. **Or, in addition, change the mixer rule** so that mixed positions
-   never select the first 1,280 pads (patch in
-   [`../formal/experiments/models/rs/mixer/`](../formal/experiments/models/rs/mixer),
-   not applied). On paper this gives $2^{-112.58}$ or better for the
-   seven large circuits and nothing unconditional for key-switch
-   authorization. It changes the pad map, so every earlier measurement
-   and every statement of this document that counts on the reuse of
-   pads would have to be re-examined, and the rule would have to be
-   bound into the frame or key digest. It is not a substitute for
-   item 1 at $2^{13}$ message words.
+   never select the first 1,280 pads, with `PAD_WORDS` = 3,072 (diff in
+   [`../formal/experiments/models/rp/impl/`](../formal/experiments/models/rp/impl),
+   compiled and run on scratch copies, not applied; the earlier patch
+   in `models/rs/mixer/` is malformed and does not apply). On paper
+   this gives $2^{-112.58}$ or better for the seven large circuits and
+   no bound for key-switch authorization; it is not a substitute for
+   item 1 at $2^{13}$ message words. It is the one route found that
+   moves the seven circuits from $2^{-17}$ to below $2^{-112}$ without
+   new field mathematics, with no change in proof bytes and no
+   difference in time that the measurements resolve (§8.3), and its
+   combinatorial core is machine-checked for an abstract model. The
+   statements of
+   this document that count on the pad map were re-examined under it
+   (§4.7, §8.3, [rulep §5](../formal/notes/rulep.md)): the hybrid's
+   numbers are unchanged, completeness and soundness are unaffected by
+   reading, and the statistics of pad reuse get worse by the factor
+   $3072/1792$, which the matching theorem accounts for. If it is
+   adopted: bind the reserve bound and the pad count into the frame or
+   key digest; document or enforce the conditions of §8.1 item 10 and
+   refuse $2^{18}$ message words with 128-word final blocks until that
+   size is analysed; regenerate the 8 fixture files; run it on the
+   device; have the two transferred lemmas re-derived at $2^{17}$
+   message words. The rule does not remove the malicious-verifier leak
+   of §10.1: the variant with low level-0 rows becomes impossible, a
+   variant with low level-1 rows persists (**COMPUTED**, one line of
+   the round, not re-run by its reviewer); item 3 is still needed.
 3. **Reject Boolean fold challenges at all seven folds**, not only 0 at
    the first. This costs $14 \cdot 2^{-128}$ completeness and removes
    the malicious-verifier family of §10.1. It does not prove (CV).
@@ -4773,8 +5081,11 @@ model's validation against the prover and did not re-derive Proposition
 IND or the inherited lemmas. The matching tails are floating-point sums
 with outward margins, with leading terms in exact rationals. The
 consolidation of that round ([rankstmt](../formal/notes/rankstmt.md))
-re-ran nothing. Nothing of that round is machine-checked, and the rule
-changes of §10.4 exist only as a patch that was not compiled.
+re-ran nothing. Nothing of that round is machine-checked, and at the
+end of that round the rule changes of §10.4 existed only as a patch
+that was not compiled (the later round described below replaced the
+patch, which does not apply, and compiled and ran the first rule on
+scratch copies).
 
 A final audit of that round by a reader who wrote none of it
 ([rankstmt §11](../formal/notes/rankstmt.md), `rs/audit/`) re-derived
@@ -4798,6 +5109,72 @@ document in nine places (list in the note). It did not re-derive
 Proposition IND, Theorem RED, Theorem L or the degree bound of Theorem
 SZ″, did not check the conditional theorems beyond their numbers, and
 did not examine the rule changes beyond their arithmetic.
+
+Sources, diffs and logs of the round on the changed mixer rule are in
+[`../formal/experiments/models/rp/`](../formal/experiments/models/rp)
+(same exclusions; its README lists them), the Lean files are
+[`PrivateReserve.lean`](../formal/HinokiZK/PrivateReserve.lean) and
+[`RuleP.lean`](../formal/HinokiZK/RuleP.lean), and the consolidated note
+is [rulep](../formal/notes/rulep.md). Its reviewer, who wrote none of
+the six line notes, ran `lake build` (6,727 jobs) and re-elaborated the
+two new files from source, audited their axioms (standard only) and
+read every headline statement; wrote an implementation of the rule from
+its specification, with its own hash, and compared it with the patched
+mixer (27 cases, no mismatch); re-ran the crate's tests on a patched
+copy; recomputed with its own code the matching sum, every bound of the
+rule in §10.4 and the first-tier numbers of the hybrid in exact
+rationals; reproduced a failing position pair at $2^{13}$ message words
+and ran 1,222 structured position pairs; and ran forced pad selections
+and 42 honest samples of a model under the rule. It did not re-run the
+`orchard` tests, the timings, the 32 kernel tests on the patched
+prover, the malicious-verifier runs or the runs at 2,048 pads; it read
+the second tier of the hybrid without checking it; and it recompiled
+the authors' row models without writing a second one. The consolidation
+re-ran `lake build` after adding comments to the two Lean files and
+recomputed the bounds, constants and probabilities quoted here with a
+script of its own (`rp/consolidate/check.py`); it re-ran no prover,
+model or test suite. Every run of that round used scratch copies of the
+crate; the rule is not in the repository's sources. Nobody re-derived
+Proposition IND, the two lemmas transferred to $2^{17}$ message words,
+or soundness, and nothing was run on a device.
+
+A final audit of the round on the changed rule by a reader who wrote
+none of it ([rulep §12](../formal/notes/rulep.md), `rp/audit/`) ran
+`lake build` (6,727 jobs), re-elaborated the two new Lean files from
+source, searched them for `sorry`, `admit`, `native_decide` and `axiom`
+(none; the numeric certificates use `decide +kernel`), printed the
+axioms of 46 theorems (standard only) and compared each headline
+statement with what this document says of it; re-derived the
+composition of the theorem of §10.4 for 30,916 and for 69,332 data
+words and of the conditional statement for key-switch authorization
+(events, constants, the step from the matching to the coordinate set,
+the proof of the coordinate-set property), reading the proofs of the
+independence of the 13 directions and of the coefficient step without
+re-deriving them and without re-deriving the row table; recomputed
+with its own script the candidate counts, the layouts, the matching sum
+over its full index set and its leading terms, the eight totals, the
+constants and the position probabilities (exact rationals except the
+full sum; no difference in a printed digit); rebuilt a patched copy of
+the repository from the delivered diff and ran this crate's tests (206
+pass and the 6 tests that verify a stored proof fail with the
+repository's fixtures; 212 pass with the 5 fixtures regenerated by the
+round, which the audit did not regenerate itself); ran 4 fresh $q = 0$
+exact kernel tests on the patched prover (3,692, 30,916 and 69,332 data
+words: pad rank 1,294, 1,158, 1,462, no leak, left kernel equal to the
+structural identities and the claim), compared the row model with one
+fresh dump of the patched prover entry by entry ($2^{13}$; no
+mismatch), and re-ran on fresh seeds, in the model, two configurations
+that leak under the mixer as it is ($2^{13}$ and $2^{16}$): they leak
+there, cannot be instantiated under the rule, and hold when moved to
+the first selectable pads. It ran 13 further forced pad collapses at
+$2^{13}$ and corrected the probability quoted for them in §10.4, and
+corrected this document in six other places (list in the note). It did
+not re-derive Proposition IND, Theorem RED, the row table, or the two
+lemmas at $2^{17}$ message words; it did not examine the hybrid's
+theorems under the rule beyond their first-tier numbers, did not run
+`orchard`, timings or anything on a device, and did not check the
+word-level computations for key-switch authorization beyond their
+constants and probabilities.
 
 ## References
 
@@ -4828,8 +5205,9 @@ did not examine the rule changes beyond their arithmetic.
   `t100-*.md`), the notes on the hybrid (`hybrid.md`, `hyb-*.md`), the
   notes on the pinned circuits at 3,072 pads (`real3072.md`, `r3k-*.md`),
   the notes on clear-view zero knowledge of the salted protocol
-  (`clearview.md`, `cv-*.md`), and the notes on the rank statement of
-  the opening (`rankstmt.md`, `rs-*.md`):
+  (`clearview.md`, `cv-*.md`), the notes on the rank statement of
+  the opening (`rankstmt.md`, `rs-*.md`), and the notes on the changed
+  mixer rule (`rulep.md`, `rp-*.md`):
   [`../formal/notes/`](../formal/notes).
 
 [bcs]: https://eprint.iacr.org/2016/116

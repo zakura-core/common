@@ -1,0 +1,34 @@
+v_100656_131072_128_0.txt model RES=1280: entries 100736 mismatches 0 minpad 1280
+v_100656_131072_128_1.txt model RES=1280: entries 100736 mismatches 0 minpad 1280
+v_100656_131072_128_2.txt model RES=1280: entries 100736 mismatches 0 minpad 1280
+v_114581_131072_128_0.txt model RES=1280: entries 114688 mismatches 0 minpad 1280
+v_114581_131072_128_1.txt model RES=1280: entries 114688 mismatches 0 minpad 1280
+v_114581_131072_128_2.txt model RES=1280: entries 114688 mismatches 0 minpad 1280
+v_30916_65536_128_0.txt model RES=1280: entries 30976 mismatches 0 minpad 1280
+v_30916_65536_128_1.txt model RES=1280: entries 30976 mismatches 0 minpad 1280
+v_30916_65536_128_2.txt model RES=1280: entries 30976 mismatches 0 minpad 1280
+v_34525_65536_128_0.txt model RES=1280: entries 34560 mismatches 0 minpad 1280
+v_34525_65536_128_1.txt model RES=1280: entries 34560 mismatches 0 minpad 1280
+v_34525_65536_128_2.txt model RES=1280: entries 34560 mismatches 0 minpad 1280
+v_3692_8192_128_0.txt model RES=1280: entries 3712 mismatches 0 minpad 1280
+v_3692_8192_128_0.txt model RES=0: entries 3712 mismatches 3697 minpad 1280
+v_3692_8192_128_1.txt model RES=1280: entries 3712 mismatches 0 minpad 1280
+v_3692_8192_128_2.txt model RES=1280: entries 3712 mismatches 0 minpad 1280
+v_4900_8192_256_0.txt model RES=1280: entries 5120 mismatches 0 minpad 1281
+v_4900_8192_256_0.txt model RES=0: entries 5120 mismatches 5089 minpad 1281
+v_4900_8192_256_1.txt model RES=1280: entries 5120 mismatches 0 minpad 1280
+v_4900_8192_256_2.txt model RES=1280: entries 5120 mismatches 0 minpad 1280
+v_51931_65536_128_0.txt model RES=1280: entries 51968 mismatches 0 minpad 1280
+v_51931_65536_128_1.txt model RES=1280: entries 51968 mismatches 0 minpad 1280
+v_51931_65536_128_2.txt model RES=1280: entries 51968 mismatches 0 minpad 1280
+v_62280_65536_128_0.txt model RES=1280: entries 62336 mismatches 0 minpad 1280
+v_62280_65536_128_1.txt model RES=1280: entries 62336 mismatches 0 minpad 1280
+v_62280_65536_128_2.txt model RES=1280: entries 62336 mismatches 0 minpad 1280
+v_69332_131072_128_0.txt model RES=1280: entries 69376 mismatches 0 minpad 1280
+v_69332_131072_128_1.txt model RES=1280: entries 69376 mismatches 0 minpad 1280
+v_69332_131072_128_2.txt model RES=1280: entries 69376 mismatches 0 minpad 1280
+TOTAL mismatches vs rule P_80 model: 0
+
+real	1m45.138s
+user	1m44.676s
+sys	0m0.332s

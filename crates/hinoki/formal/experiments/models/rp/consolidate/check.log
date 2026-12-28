@@ -1,0 +1,32 @@
+leading terms log2:
+  ks-auth  B=  29 -319.95618
+  js2      B= 242 -313.82893
+  orchard  B= 270 -313.51295
+  sapling  B= 406 -312.33568
+  pay1     B= 487 -311.81073
+  js5      B= 542 -311.50195
+  pay2     B= 787 -310.42570
+  ksv      B= 896 -310.05140
+eps_CV = (c_P + k + 13) rho + (1+2^-36) 2^-311 / 2^-310:
+    30916 kb=270 c_P= 28769 sum= 30219 log2=-113.1168   tier1 c_P rho=-113.188
+    34525 kb=242 c_P= 27089 sum= 28539 log2=-113.1994   tier1 c_P rho=-113.275
+    51931 kb=106 c_P= 18929 sum= 20379 log2=-113.6852   tier1 c_P rho=-113.792
+    62280 kb= 25 c_P= 14069 sum= 15519 log2=-114.0783   tier1 c_P rho=-114.220
+    69332 kb=482 c_P= 41793 sum= 43759 log2=-112.5827   tier1 c_P rho=-112.649
+   100656 kb=237 c_P= 27093 sum= 29059 log2=-113.1733   tier1 c_P rho=-113.274
+   114581 kb=128 c_P= 20553 sum= 22519 log2=-113.5411   tier1 c_P rho=-113.673
+N=2^13: -110.9024 (H51 route) -113.9646 (W51 route) -115.7875 (with word-level prover check)
+c_K = 8487 c_K rho = -114.949
+Q_1: -99.48 -98.05 -104.53
+     3692 groups=  344 <= 1792: True; lane fill 29/1778
+    30916 groups=  942 <= 1792: True; lane fill 242/1778
+    34525 groups=  970 <= 1792: True; lane fill 270/1778
+    51931 groups= 1106 <= 1792: True; lane fill 406/1778
+    62280 groups= 1187 <= 1792: True; lane fill 487/1778
+    69332 groups= 1256 <= 1792: True; lane fill 542/1778
+   100656 groups= 1501 <= 1792: True; lane fill 787/1778
+   114581 groups= 1610 <= 1792: True; lane fill 896/1778
+candidates per lane: 1778 1785
+capacity: 2^16-3072 = 62464 room pay1: 184 ; 2^18 lane limit: 227584
+sampler: log2(exp(128*896*1778/2^64)-1) = -36.40 ; 2^13: -41.35
+Pr[>=56 of 58 below 256] = -278.49 ; Pr[>=16 of 33 below 32] = -104.49 ; Pr[>=56 of 58 below 128] = -345.67

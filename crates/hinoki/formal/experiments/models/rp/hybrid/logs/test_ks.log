@@ -1,0 +1,15 @@
+policy: mode=x5-run packed_log=13 words=8192 data_words=3692 pads=3072 final_lanes=128 final_words=64 start=4500 first_block=4480 zero_words=1408 mixed_blocks=29 frame=[cd, 0d, 04, 54, 03, 47]
+level0: lanes=16 rows=8192 queries=58 list=769 | level1: lanes=8 rows=8192 queries=33 list=355 | header_pins=2 fold_samples=[5, 5, 5, 5, 5, 5, 5] level1_pins=2 | view_count=1311 (pad budget 3072)
+trial 0 seed 9101 variant honest: proof=43744B siblings=[377, 239] functionals=1344 pad-rank=1294 kernel-dim=1778 leak-dim=0 | challenges=152 sampled strings=2+243 | commit=0.009s bind=0.000s prove=0.012s verify=0.0022s | t=11.1s
+   L0: unopened=8134 rank-hist=[(16, 8134)] S=0 B=0 undet=0 | nodes=377 (leaf-level 58) hid=377 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [196, 277, 375, 705, 762, 904, 1012, 1131, 1209, 1307, 1350, 1429, 1498, 1527, 1677, 1892, 1920, 1959, 2094, 2472, 2495, 3069, 3368, 3454, 3484, 3512, 3648, 3974, 4048, 4097, 4147, 4211, 4275, 4290, 4484, 4497, 4693, 4771, 4797, 4923, 5091, 5240, 5451, 5539, 5617, 5852, 5908, 5941, 6338, 6703, 6915, 7282, 7330, 7505, 7699, 7821, 8149, 8178]
+   L1: unopened=8159 rank-hist=[(7, 8159)] S=0 B=0 undet=0 | nodes=239 (leaf-level 33) hid=239 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [34, 460, 567, 850, 889, 941, 1012, 1249, 1404, 1504, 1653, 1656, 1810, 2533, 2673, 2815, 2861, 3471, 3834, 3839, 3992, 4070, 4120, 4299, 5048, 6088, 6429, 6618, 6810, 6929, 7298, 7579, 8129]
+STAT N=2^13 data=3692 pads=3072 seed=9101 trial=0 variant=honest proof=43744 view_rows=1344 a=1294 leak=0 commit=0.009 bind=0.000 prove=0.012 verify=0.0022 | L0 unopened=8134 min=16 hist=16:8134 S=0 B=0 undet=0 below14=0 | L1 unopened=8159 min=7 hist=7:8159 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/rp/hybrid/dump/test/x5_p13_d3692_pads3072_s9101_t0_honest.bin (157864584 bytes; probes L0=78 L1=77) t=11.3s
+
+real	0m11.346s
+user	0m13.060s
+sys	0m0.369s

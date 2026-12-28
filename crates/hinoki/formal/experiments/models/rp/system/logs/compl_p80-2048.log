@@ -1,0 +1,13 @@
+build: PAD_WORDS=2048
+COMPL ks-auth: words=8192 active=3692 final_lanes=128 first_block=4480 mixed_blocks=29 seeds_run=3 min_selected_pad=1280 all_checks=true
+COMPL js2: words=65536 active=30916 final_lanes=128 first_block=34560 mixed_blocks=242 seeds_run=3 min_selected_pad=1280 all_checks=true
+COMPL orchard: words=65536 active=34525 final_lanes=128 first_block=30976 mixed_blocks=270 seeds_run=3 min_selected_pad=1280 all_checks=true
+COMPL sapling: words=65536 active=51931 final_lanes=128 first_block=13568 mixed_blocks=406 seeds_run=3 min_selected_pad=1280 all_checks=true
+COMPL pay1: words=65536 active=62280 final_lanes=128 first_block=3200 mixed_blocks=487 seeds_run=3 min_selected_pad=1280 all_checks=true
+COMPL js5: words=131072 active=69332 final_lanes=128 first_block=61696 mixed_blocks=542 seeds_run=3 min_selected_pad=1280 all_checks=true
+COMPL edge-full-8192: words=8192 active=6144 final_lanes=128 first_block=2048 mixed_blocks=48 seeds_run=3 min_selected_pad=1280 all_checks=true
+COMPL edge-lastword: words=8192 active=6017 final_lanes=128 first_block=2048 mixed_blocks=48 seeds_run=3 min_selected_pad=1280 all_checks=true
+COMPL edge-256: words=16384 active=9000 final_lanes=256 first_block=7168 mixed_blocks=36 seeds_run=3 min_selected_pad=1280 all_checks=true
+COMPL edge-256-full: words=16384 active=14336 final_lanes=256 first_block=2048 mixed_blocks=56 seeds_run=3 min_selected_pad=1280 all_checks=true
+COMPL edge-one: words=8192 active=1 final_lanes=128 first_block=8064 mixed_blocks=1 seeds_run=3 min_selected_pad=1282 all_checks=true
+COMPL overall: PASS

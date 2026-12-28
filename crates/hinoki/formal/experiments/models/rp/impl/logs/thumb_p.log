@@ -1,0 +1,7 @@
+### cargo build -p zakura-hinoki -p zakura-halo2-gadgets --target thumbv7em-none-eabihf --no-default-features --features zakura-hinoki/device-prover,zakura-halo2-gadgets/unstable-hinoki
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 36.19s
+exit 0
+### cargo build -p zakura-orchard --no-default-features --features backend-halo2,key-switch-device --target thumbv7em-none-eabihf
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.54s
+exit 0
+done

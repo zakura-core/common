@@ -1,0 +1,74 @@
+dump /tmp/claude-0/s/819529963963/scratchpad/rp/hybrid/dump/ks13/x5_p13_d3692_pads3072_s9101_t0_lo15of16+l1.bin
+  N=2^13 data=3692 pads=3072 start=4500 first_block=4480 final_lanes=128 rows0=8192 rows1=8192 lanes=16/8 header_pins=2 l1_pins=2 folds=5 5 5 5 5 5 5 
+  M mixer: triples=3712 (=128*29) out_of_range=0 dup=0 unmixed=0 pad<reserve(1280) or >=pads=0 same_lane=0 not_injective_in_lane=0 zero_scale=0 | min pad=1280, private pads selected=0, max cluster=8, selectable pads never selected=222  => RULE OK
+  G matching (KS graph: all mixed words, right = pads [1280,3072) = 1792): left=344 (pad words 112) edges=5504 dead words=0 matching=344 deficiency=0
+  challenges=152 positions L0=58 L1=33 ; L0 first: 0 1 2 3 4 5 6 7 
+  R rank(V G) = 1180 (rows 1344, cols 3072); harness pad-rank 1180 : EQUAL ; pivots in private columns: 994
+     L0 probe row 15: d=15 harness=15 class=1
+     L0 probe row 255: d=15 harness=15 class=1
+     L0 probe row 31: d=15 harness=15 class=1
+     L0 probe row 47: d=15 harness=15 class=1
+     L0 probe row 61: d=15 harness=15 class=1
+     L0 probe row 62: d=15 harness=15 class=1
+     L0 probe row 63: d=15 harness=15 class=1
+     L0 probe row 64: d=15 harness=15 class=1
+     L0 probe row 65: d=15 harness=15 class=1
+     L0 probe row 66: d=15 harness=15 class=1
+     L0 probe row 67: d=15 harness=15 class=1
+     L0 probe row 68: d=15 harness=15 class=1
+     L0 probe row 69: d=15 harness=15 class=1
+     L0 probe row 70: d=15 harness=15 class=1
+     L0 probe row 71: d=15 harness=15 class=1
+     L0 probe row 72: d=15 harness=15 class=1
+     L0 probe row 73: d=15 harness=15 class=1
+     L0 probe row 74: d=15 harness=15 class=1
+     L0 probe row 75: d=15 harness=15 class=1
+     L0 probe row 76: d=15 harness=15 class=1
+     L0 probe row 77: d=15 harness=15 class=1
+     L0 probe row 78: d=15 harness=15 class=1
+     L0 probe row 79: d=15 harness=15 class=1
+     L0 probe row 80: d=15 harness=15 class=1
+     L0 probe row 81: d=15 harness=15 class=1
+     L0 probe row 82: d=15 harness=15 class=1
+     L0 probe row 83: d=15 harness=15 class=1
+     L0 probe row 84: d=15 harness=15 class=1
+     L0 probe row 85: d=15 harness=15 class=1
+     L0 probe row 86: d=15 harness=15 class=1
+     L0 probe row 87: d=15 harness=15 class=1
+     L0 probe row 88: d=15 harness=15 class=1
+     L0 probe row 89: d=15 harness=15 class=1
+     L0 probe row 90: d=15 harness=15 class=1
+     L0 probe row 91: d=15 harness=15 class=1
+     L0 probe row 92: d=15 harness=15 class=1
+     L0 probe row 93: d=15 harness=15 class=1
+     L0 probe row 94: d=15 harness=15 class=1
+     L0 probe row 95: d=15 harness=15 class=1
+     L0 probe row 96: d=15 harness=15 class=1
+     L0 probe row 97: d=15 harness=15 class=1
+     L0 probe row 98: d=15 harness=15 class=1
+     L0 probe row 99: d=15 harness=15 class=1
+     L0 probe row 100: d=15 harness=15 class=1
+     L0 probe row 101: d=15 harness=15 class=1
+     L0 probe row 102: d=15 harness=15 class=1
+     L0 probe row 103: d=15 harness=15 class=1
+     L0 probe row 104: d=15 harness=15 class=1
+     L0 probe row 105: d=15 harness=15 class=1
+     L0 probe row 106: d=15 harness=15 class=1
+     L0 probe row 107: d=15 harness=15 class=1
+     L0 probe row 108: d=15 harness=15 class=1
+     L0 probe row 109: d=15 harness=15 class=1
+     L0 probe row 110: d=15 harness=15 class=1
+     L0 probe row 111: d=15 harness=15 class=1
+     L0 probe row 112: d=15 harness=15 class=1
+     L0 probe row 113: d=15 harness=15 class=1
+     L0 probe row 114: d=15 harness=15 class=1
+     L0 probe row 115: d=15 harness=15 class=1
+     L0 probe row 116: d=15 harness=15 class=1
+     L0 probe row 117: d=15 harness=15 class=1
+     L0 probe row 118: d=15 harness=15 class=1
+     L0 probe row 119: d=15 harness=15 class=1
+     L0 probe row 120: d=15 harness=15 class=1
+     L0 probe row 121: d=15 harness=15 class=1
+  P level 0: probes=71 min d=15 hist 15:65 16:6 | d<=2: 0 | differs from harness: 0 | private-column structure violations: 0
+  P level 1: probes=46 min d=7 hist 7:46 | d<=2: 0 | differs from harness: 0
+  DONE

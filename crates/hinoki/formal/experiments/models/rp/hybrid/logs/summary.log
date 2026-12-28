@@ -1,0 +1,73 @@
+== harness (crate's prover under rule P_80; all unopened rows by 17 kernel samples)
+floor13: honest transcripts 1, unopened level-0 rows scanned 8134
+    x1: a=1294 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=7 S=0 B=0
+    forced lo6of8        : a=1292 leak=0 L0 min d=16 hist 16:8134 S=0 B=0 | L1 min d=1 hist 1:2,2:2,4:4,6:8151 S=0 B=0
+    forced lo5of8        : a=1291 leak=0 L0 min d=15 hist 15:1,16:8133 S=0 B=0 | L1 min d=2 hist 2:2,4:2,6:8155 S=0 B=0
+floor16: honest transcripts 1, unopened level-0 rows scanned 262106
+    x1: a=1158 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=7 S=0 B=0
+    forced lo6of8        : a=1158 leak=0 L0 min d=16 hist 16:262106 S=0 B=0 | L1 min d=1 hist 1:2,2:2,7:131040 S=0 B=0
+    forced lo5of8        : a=1158 leak=0 L0 min d=16 hist 16:262106 S=0 B=0 | L1 min d=2 hist 2:2,4:2,7:131040 S=0 B=0
+floor17: honest transcripts 1, unopened level-0 rows scanned 524250
+    x1: a=1816 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=7 S=0 B=0
+    forced lo6of8        : a=1816 leak=0 L0 min d=16 hist 16:524250 S=0 B=0 | L1 min d=1 hist 1:2,2:2,7:262112 S=0 B=0
+    forced lo5of8        : a=1816 leak=0 L0 min d=16 hist 16:524250 S=0 B=0 | L1 min d=2 hist 2:2,4:2,7:262112 S=0 B=0
+js2_16: honest transcripts 10, unopened level-0 rows scanned 2621060
+    x10: a=1158 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=7 S=0 B=0
+    forced low           : a=1092 leak=0 L0 min d=15 hist 15:2010,16:260096 S=0 B=0 | L1 min d=0 hist 0:228,7:130816 S=228 B=0
+    forced alias1        : a=1092 leak=0 L0 min d=15 hist 15:2010,16:260096 S=0 B=0 | L1 min d=0 hist 0:228,7:130816 S=228 B=0
+    forced octet         : a=1154 leak=0 L0 min d=16 hist 16:262106 S=0 B=0 | L1 min d=7 hist 7:131044 S=0 B=0
+    forced coset         : a=1157 leak=0 L0 min d=15 hist 15:7,16:262099 S=0 B=0 | L1 min d=7 hist 7:131044 S=0 B=0
+    forced fibre         : a=1158 leak=0 L0 min d=15 hist 15:5,16:262101 S=0 B=0 | L1 min d=7 hist 7:131044 S=0 B=0
+    forced rnd7of8+l1    : a=1130 leak=0 L0 min d=15 hist 15:2053,16:260053 S=0 B=0 | L1 min d=0 hist 0:228,7:130816 S=228 B=0
+js5_17: honest transcripts 5, unopened level-0 rows scanned 2621250
+    x5: a=1462 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=7 S=0 B=0
+ks13: honest transcripts 21, unopened level-0 rows scanned 170814
+    x19: a=1294 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=7 S=0 B=0
+    x1: a=1294 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=5 S=0 B=0
+    x1: a=1294 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=6 S=0 B=0
+    forced low           : a=1180 leak=0 L0 min d=15 hist 15:198,16:7936 S=0 B=0 | L1 min d=7 hist 7:8159 S=0 B=0
+    forced low0          : a=1287 leak=0 L0 min d=16 hist 16:8134 S=0 B=0 | L1 min d=0 hist 0:4,5:4,7:8151 S=4 B=0
+    forced alias0        : a=1294 leak=0 L0 min d=15 hist 15:8,16:8126 S=0 B=0 | L1 min d=0 hist 0:8,6:8151 S=8 B=0
+    forced alias1        : a=1180 leak=0 L0 min d=15 hist 15:198,16:7936 S=0 B=0 | L1 min d=7 hist 7:8159 S=0 B=0
+    forced octet         : a=1287 leak=0 L0 min d=16 hist 16:8134 S=0 B=0 | L1 min d=7 hist 7:8159 S=0 B=0
+    forced block         : a=1287 leak=0 L0 min d=15 hist 15:16,16:8118 S=0 B=0 | L1 min d=0 hist 0:2,7:8157 S=2 B=0
+    forced coset         : a=1293 leak=0 L0 min d=15 hist 15:7,16:8127 S=0 B=0 | L1 min d=7 hist 7:8159 S=0 B=0
+    forced fibre         : a=1294 leak=0 L0 min d=15 hist 15:8,16:8126 S=0 B=0 | L1 min d=6 hist 6:8159 S=0 B=0
+    forced lo15of16      : a=1290 leak=0 L0 min d=15 hist 15:3,16:8131 S=0 B=0 | L1 min d=0 hist 0:4,2:4,6:8151 S=4 B=0
+    forced rnd15of16     : a=1290 leak=0 L0 min d=15 hist 15:3,16:8131 S=0 B=0 | L1 min d=6 hist 6:8159 S=0 B=0
+    forced lo63of64      : a=1287 leak=0 L0 min d=16 hist 16:8134 S=0 B=0 | L1 min d=0 hist 0:4,5:4,7:8151 S=4 B=0
+    forced rnd7of8+l1    : a=1238 leak=0 L0 min d=15 hist 15:264,16:7870 S=0 B=0 | L1 min d=7 hist 7:8159 S=0 B=0
+    forced lo15of16+l1   : a=1180 leak=0 L0 min d=15 hist 15:198,16:7936 S=0 B=0 | L1 min d=7 hist 7:8159 S=0 B=0
+    forced low           : a=1180 leak=0 L0 min d=15 hist 15:198,16:7936 S=0 B=0 | L1 min d=7 hist 7:8159 S=0 B=0
+    forced low0          : a=1287 leak=0 L0 min d=16 hist 16:8134 S=0 B=0 | L1 min d=0 hist 0:4,5:4,7:8151 S=4 B=0
+    forced alias0        : a=1294 leak=0 L0 min d=15 hist 15:8,16:8126 S=0 B=0 | L1 min d=0 hist 0:8,6:8151 S=8 B=0
+    forced alias1        : a=1180 leak=0 L0 min d=15 hist 15:198,16:7936 S=0 B=0 | L1 min d=7 hist 7:8159 S=0 B=0
+ksv_17: honest transcripts 12, unopened level-0 rows scanned 6291000
+    x12: a=1816 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=7 S=0 B=0
+    forced low           : a=1750 leak=0 L0 min d=15 hist 15:986,16:523264 S=0 B=0 | L1 min d=0 hist 0:100,7:262016 S=100 B=0
+    forced alias1        : a=1750 leak=0 L0 min d=15 hist 15:986,16:523264 S=0 B=0 | L1 min d=0 hist 0:100,7:262016 S=100 B=0
+    forced coset         : a=1815 leak=0 L0 min d=15 hist 15:7,16:524243 S=0 B=0 | L1 min d=7 hist 7:262116 S=0 B=0
+    forced fibre         : a=1816 leak=0 L0 min d=15 hist 15:5,16:524245 S=0 B=0 | L1 min d=7 hist 7:262116 S=0 B=0
+orc_16: honest transcripts 3, unopened level-0 rows scanned 786318
+    x3: a=1186 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=7 S=0 B=0
+pay_16: honest transcripts 5, unopened level-0 rows scanned 1310530
+    x5: a=1403 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=7 S=0 B=0
+pay_17: honest transcripts 4, unopened level-0 rows scanned 2097000
+    x4: a=1707 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=7 S=0 B=0
+sap_16: honest transcripts 2, unopened level-0 rows scanned 524212
+    x2: a=1322 leak=0 L0 min d=16 (hist 16) S=0 B=0 | L1 min d=7 S=0 B=0
+== own rank checker rk.c on the dumps
+('floor13', 'forced') {'dumps': 2, 'rule ok': 2, 'rule violated': 0, 'rank equal harness': 2, 'rank differs': 0, 'proof graphs': 2, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 344, 'L0 probes': 104, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 15, 'L0 d=15': 1, 'L0 d=16': 103, 'L1 probes': 174, 'L1 differs from harness': 0, 'L1 min d': 1, 'max cluster': 8, 'min pad': 1280, 'max private pivots': 994}
+('floor16', 'forced') {'dumps': 2, 'rule ok': 2, 'rule violated': 0, 'rank equal harness': 2, 'rank differs': 0, 'L0 probes': 106, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 16, 'L0 d=16': 106, 'L1 probes': 152, 'L1 differs from harness': 0, 'L1 min d': 1, 'max cluster': 33, 'min pad': 1280, 'max private pivots': 700}
+('floor17', 'forced') {'dumps': 2, 'rule ok': 2, 'rule violated': 0, 'rank equal harness': 2, 'rank differs': 0, 'L0 probes': 106, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 16, 'L0 d=16': 106, 'L1 probes': 152, 'L1 differs from harness': 0, 'L1 min d': 1, 'max cluster': 81, 'min pad': 1280, 'max private pivots': 701}
+('js2_16', 'forced') {'dumps': 6, 'rule ok': 6, 'rule violated': 0, 'rank equal harness': 6, 'rank differs': 0, 'proof graphs': 12, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 942, 'L0 probes': 438, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 15, 'L0 d=15': 214, 'L0 d=16': 224, 'L1 probes': 452, 'L1 differs from harness': 0, 'L1 min d': 0, 'max cluster': 29, 'min pad': 1280, 'max private pivots': 700}
+('js2_16', 'honest') {'dumps': 10, 'rule ok': 10, 'rule violated': 0, 'rank equal harness': 10, 'rank differs': 0, 'proof graphs': 20, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 942, 'L0 probes': 240, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 16, 'L0 d=16': 240, 'L1 probes': 240, 'L1 differs from harness': 0, 'L1 min d': 7, 'max cluster': 34, 'min pad': 1280, 'max private pivots': 700}
+('js5_17', 'honest') {'dumps': 4, 'rule ok': 4, 'rule violated': 0, 'rank equal harness': 4, 'rank differs': 0, 'proof graphs': 8, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 1256, 'L0 probes': 96, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 16, 'L0 d=16': 96, 'L1 probes': 96, 'L1 differs from harness': 0, 'L1 min d': 7, 'max cluster': 58, 'min pad': 1280, 'max private pivots': 701}
+('ks13', 'forced') {'dumps': 13, 'rule ok': 13, 'rule violated': 0, 'rank equal harness': 13, 'rank differs': 0, 'proof graphs': 13, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 344, 'L0 probes': 801, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 15, 'L0 d=15': 306, 'L0 d=16': 495, 'L1 probes': 869, 'L1 differs from harness': 0, 'L1 min d': 0, 'max cluster': 8, 'min pad': 1280, 'max private pivots': 994}
+('ks13', 'honest') {'dumps': 20, 'rule ok': 20, 'rule violated': 0, 'rank equal harness': 20, 'rank differs': 0, 'proof graphs': 20, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 344, 'L0 probes': 535, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 16, 'L0 d=16': 535, 'L1 probes': 532, 'L1 differs from harness': 0, 'L1 min d': 5, 'max cluster': 10, 'min pad': 1280, 'max private pivots': 994}
+('ksv_17', 'forced') {'dumps': 4, 'rule ok': 4, 'rule violated': 0, 'rank equal harness': 4, 'rank differs': 0, 'proof graphs': 8, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 1610, 'L0 probes': 287, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 15, 'L0 d=15': 144, 'L0 d=16': 143, 'L1 probes': 301, 'L1 differs from harness': 0, 'L1 min d': 0, 'max cluster': 81, 'min pad': 1280, 'max private pivots': 701}
+('ksv_17', 'honest') {'dumps': 12, 'rule ok': 12, 'rule violated': 0, 'rank equal harness': 12, 'rank differs': 0, 'proof graphs': 24, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 1610, 'L0 probes': 288, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 16, 'L0 d=16': 288, 'L1 probes': 288, 'L1 differs from harness': 0, 'L1 min d': 7, 'max cluster': 89, 'min pad': 1280, 'max private pivots': 701}
+('orc_16', 'honest') {'dumps': 3, 'rule ok': 3, 'rule violated': 0, 'rank equal harness': 3, 'rank differs': 0, 'proof graphs': 6, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 970, 'L0 probes': 72, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 16, 'L0 d=16': 72, 'L1 probes': 72, 'L1 differs from harness': 0, 'L1 min d': 7, 'max cluster': 35, 'min pad': 1280, 'max private pivots': 700}
+('pay_16', 'honest') {'dumps': 5, 'rule ok': 5, 'rule violated': 0, 'rank equal harness': 5, 'rank differs': 0, 'proof graphs': 10, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 1187, 'L0 probes': 120, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 16, 'L0 d=16': 120, 'L1 probes': 120, 'L1 differs from harness': 0, 'L1 min d': 7, 'max cluster': 56, 'min pad': 1280, 'max private pivots': 700}
+('pay_17', 'honest') {'dumps': 4, 'rule ok': 4, 'rule violated': 0, 'rank equal harness': 4, 'rank differs': 0, 'proof graphs': 8, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 1501, 'L0 probes': 96, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 16, 'L0 d=16': 96, 'L1 probes': 96, 'L1 differs from harness': 0, 'L1 min d': 7, 'max cluster': 78, 'min pad': 1280, 'max private pivots': 701}
+('sap_16', 'honest') {'dumps': 2, 'rule ok': 2, 'rule violated': 0, 'rank equal harness': 2, 'rank differs': 0, 'proof graphs': 4, 'deficient proof graphs': 0, 'dead words': 0, 'max left': 1106, 'L0 probes': 48, 'L0 d<=2': 0, 'L0 differs from harness': 0, 'private-column violations': 0, 'L0 min d': 16, 'L0 d=16': 48, 'L1 probes': 48, 'L1 differs from harness': 0, 'L1 min d': 7, 'max cluster': 46, 'min pad': 1280, 'max private pivots': 700}

@@ -1,0 +1,7 @@
+policy: mode=x6-run packed_log=16 words=65536 data_words=62280 pads=2048 final_lanes=128 final_words=512 start=3256 first_block=3200 zero_words=1152 mixed_blocks=487 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 | level1: lanes=8 rows=131072 queries=28 | view_count=1410 (Policy::new guard: view_count <= PAD_WORDS = 2048; data blocks per lane 487 <= hidden pads per lane 2032)
+   (column subset of 1534 pads lost rank; retry with more)
+STRUCT trial=0 variant=honest: structural identities lane=28 deep=5 zero_block=9 (total 42): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 42; k=43 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^16 data=62280 pads=2048 q=zero seed=28122723 trial=0 variant=honest proof=49424 view_count=1410 n=1438 a=1395 k=43 rankKV_full=9 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=233.5s
+trial 0 done t=233.7s
+EXIT 0

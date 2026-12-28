@@ -1,0 +1,8 @@
+Pr[>=56 of 58 level-0 positions below 256] = 2^-278.49
+Pr[>=16 of 33 level-1 positions below 32] = 2^-104.49
+product 2^-382.98
+Pr[level-1 set contains [16,32)] = 2^-133.61; Pr[>=56 of 58 below 128] = 2^-345.67; product 2^-479.28
+Theorem KS13 16791 rho_F = 2^-113.965
+with the word-level check 4746 rho_F = 2^-115.788
+unsubstituted (A_80) 21926 rho_F = 2^-113.580
+c_W = 12045  D_A = 8453 3318

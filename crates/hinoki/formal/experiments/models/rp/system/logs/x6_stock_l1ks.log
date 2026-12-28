@@ -1,0 +1,28 @@
+policy: mode=x6-run packed_log=13 words=8192 data_words=3692 pads=3072 final_lanes=128 final_words=64 start=4500 first_block=4480 zero_words=1408 mixed_blocks=29 frame=[cd, 0d, 04, 54, 03, 47]
+level0: lanes=16 rows=8192 queries=58 | level1: lanes=8 rows=8192 queries=33 | view_count=1311 (Policy::new guard: view_count <= PAD_WORDS = 3072; data blocks per lane 29 <= hidden pads per lane 3048)
+STRUCT trial=0 variant=honest: structural identities lane=33 deep=5 zero_block=11 (total 49): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 49; k=50 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^13 data=3692 pads=3072 q=zero seed=28122712 trial=0 variant=honest proof=43264 view_count=1311 n=1344 a=1294 k=50 rankKV_full=11 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=12.6s
+   (column subset of 1440 pads lost rank; retry with more)
+STRUCT trial=0 variant=ch:x1: structural identities lane=33 deep=5 zero_block=11 (total 49): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 49; k=50 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^13 data=3692 pads=3072 q=zero seed=28122712 trial=0 variant=ch:x1 proof=43264 view_count=1311 n=1344 a=1294 k=50 rankKV_full=11 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=24.6s
+   positions L0 [2, 206, 223, 433, 476, 492, 525, 599, 721, 783, 874, 875]
+   (column subset of 1440 pads lost rank; retry with more)
+STRUCT trial=0 variant=ch:x1@row0: structural identities lane=33 deep=5 zero_block=11 (total 49): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 49; k=50 so k - rank - 1 = 0 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^13 data=3692 pads=3072 q=zero seed=28122712 trial=0 variant=ch:x1@row0 proof=35200 view_count=1311 n=1344 a=1294 k=50 rankKV_full=11 s=0 sq=0 LEAK=0 prop=true vals=Some(true) claim_rows=0 t=42.9s
+   positions L0 [0, 4100, 4103, 4106, 4109, 4112, 4115, 4118, 4121, 4124, 4127, 4130]
+   (column subset of 1440 pads lost rank; retry with more)
+STRUCT trial=0 variant=ch:x1@low0: structural identities lane=33 deep=5 zero_block=11 (total 49): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 49; k=69 so k - rank - 1 = 19 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^13 data=3692 pads=3072 q=zero seed=28122712 trial=0 variant=ch:x1@low0 proof=32128 view_count=1311 n=1344 a=1275 k=69 rankKV_full=23 s=12 sq=12 LEAK=12 prop=false vals=Some(false) claim_rows=0 t=5.9s
+   positions L0 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+   (column subset of 1440 pads lost rank; retry with more)
+STRUCT trial=0 variant=ch:x1@low1: structural identities lane=33 deep=5 zero_block=11 (total 49): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 49; k=110 so k - rank - 1 = 60 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^13 data=3692 pads=3072 q=zero seed=28122712 trial=0 variant=ch:x1@low1 proof=35840 view_count=1311 n=1344 a=1234 k=110 rankKV_full=68 s=1 sq=1 LEAK=1 prop=false vals=Some(false) claim_rows=0 t=42.2s
+   positions L0 [2, 206, 223, 433, 476, 492, 525, 599, 721, 783, 874, 875]
+   (column subset of 1440 pads lost rank; retry with more)
+STRUCT trial=0 variant=ch:x1@low: structural identities lane=33 deep=5 zero_block=11 (total 49): not in left kernel of VG 0; nonzero on a random vector of F^N (types 1,2) 0; nonzero on a random message of the message space 0; type-3 vectors vanishing on a random vector of F^N 0; rank 49; k=170 so k - rank - 1 = 120 (0 means: left kernel = structural identities + the claim relation)
+STAT N=2^13 data=3692 pads=3072 q=zero seed=28122712 trial=0 variant=ch:x1@low proof=24704 view_count=1311 n=1344 a=1174 k=170 rankKV_full=73 s=6 sq=6 LEAK=6 prop=false vals=Some(false) claim_rows=0 t=3.6s
+   positions L0 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+trial 0 done t=131.8s
+EXIT 0
+build: PAD_WORDS=3072
+L1PRED ks-auth seed=28122712 trial=0: data words m[128b+127] whose pad is in the clear: row0 only 0; level-0 rows [0,58) 6; level-1 rows [0,33) 1; both 6

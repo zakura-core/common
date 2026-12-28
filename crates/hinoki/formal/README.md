@@ -63,6 +63,8 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
 | `HinokiZK/HybridNumbers.lean` | arithmetic of the hybrid and of Theorem L0+ (c) | `notes/target100.md` sections 3, 4 |
 | `HinokiZK/HybridReal.lean` | leaf hop of the hybrid with one coefficient for both leaf families; arithmetic of the pinned geometries at 3,072 pads | `notes/real3072.md` section 4, `notes/r3k-tier2.md` section 9 |
 | `HinokiZK/ClearView.lean` | linear core of the clear-view reduction (A4 of the salted protocol): the condition (CV) is equivalent to equal pad-fibre counts for data vectors with the same claim value (`CV.card_fibre_eq`, `cv_of_card_fibre_eq`, `cv_iff_card_fibre_eq`), and implies the row form (`CV.row_form`). Abstract; it does not prove (CV) or any rank statement for Hinoki's matrices | `notes/cv-reduce.md` section 5; `notes/clearview.md` section 3; status of (CV) itself: `notes/rankstmt.md` |
+| `HinokiZK/PrivateReserve.lean` | the matching theorem of the mixer rule change P_80 ("private reserve": mixed positions never select pads below 1,280; **not in the crate**), for an abstract model under the ideal law: for per-lane uniform injections of the mixed blocks into at least 1,778 candidates, the fraction of mixers for which some admissible family of pad words, mixed words and mixed blocks has no saturating matching is at most `pPriv` (`theoremP`); numerically at most 2^-310 / 2^-311 / 2^-319 (`theoremP_P80_310`, `_311`, `_319`; `table_*` for the eight pinned sizes). Abstract: 128 final lanes; that the patched `Layout::visit` realises the model, the real sampler, and the link to `RuleP.IsSatMatching` are paper | `notes/rulep.md` sections 2, 3; `notes/rp-leanhall.md`; Theorem P of `notes/rs-mixer.md` 5.1 |
+| `HinokiZK/RuleP.lean` | the chain from a matching to the rank statement to (CV), abstract: Lemma 2 with deficiency 0 (`lemma2_transversal`), Lemma 1 (a) with d = 1 (`matching_card_rank_lt_le`), Lemma U (`lemmaU`), row form implies (CV) (`rowCV_imp_CV`), the union-bound composition from named hypotheses (`eps_cv_le`, `eps_cv_le_rho`), the arithmetic of the headline numbers (`headline_*`). Every fact about Hinoki (Theorem F, Lemma 5.1, Proposition C, Theorem P, the degree counts, the product experiment) is a hypothesis; `headline_3692` is arithmetic for a figure that is not a bound (its hypothesis is false on explicit position sets) | `notes/rulep.md` sections 2, 3; `notes/rp-leanrank.md`; Corollaries P16 / P17 of `notes/rs-mixer.md` |
 | `experiments/rank/` | Rust rank harness (not Lean; see its own README) | C1 (computed evidence) |
 | `notes/` | the written analysis: synthesis, attempts, reviews, round-2 notes | |
 
@@ -320,6 +322,37 @@ Computed, not proved:
   in 769 sampled transcripts) comes from `experiments/rank`. These are exact computations on sampled
   instances; they bound the bad-transcript rate only at about 0.39% with 95% confidence.
   `Numbers.lean` takes these values as inputs.
+
+### The mixer rule change P_80 (`PrivateReserve.lean`, `RuleP.lean`)
+
+Added for `notes/rulep.md`. Rule P_80: `PAD_WORDS = 3072` and the candidate list of final lane `lam` in
+`Layout::visit` is `{pad in [1280, 3072) : pad mod final_lanes != lam}`. **The rule is not in the
+crate.**
+
+| Lean name | statement |
+| --- | --- |
+| `PrivateReserve.fyPick_candList_reserve`, `candList_length_P80` | every output of an abstract per-lane partial Fisher-Yates over `(R..P).filter(p % lanes != lane)` satisfies `R <= p < P`, `p % lanes != lane`; for (1280, 3072, 128) each list has 1,778 elements. Range and length only: distinctness and uniformity are not stated |
+| `PrivateReserve.exists_minimal_violator`, `two_mul_card_biUnion_le`, `bad_imp_viol` | Hall (Mathlib): no saturating matching gives a violator `S` with `\|N(S)\| + 1 = \|S\|` whose neighbours all have two neighbours in `S`; the counting inequality `2 tau <= 16 i + E` |
+| `PrivateReserve.lane_exact`, `lane_bound`, `card_into_le` | one lane: exact count for a uniform injection and the bound `(tau/CAND)^m`; product over the lanes |
+| `PrivateReserve.theoremP` | for finite `PW` (selectable pad words), `B` (mixed blocks), candidate sets with at least `CAND` elements per lane, any `kmax`: `#{mixers with Bad} / #{mixers} <= pPriv \|PW\| \|B\| kmax CAND`; a mixer is one injection `B -> cand lam` per lane (128 lanes) |
+| `PrivateReserve.pPriv_le_lead`, `lead_le_pPriv`, `pPriv_le_310`, `pPriv_le_311`, `pPriv_le_319`, `table_*` | for `n = 112`, `CAND = 1778`: `pPriv` is `C(8 NMB, 2) 1792 / 1778^32` up to `113 (8 kmax + 1)(NMB + 1)/2^400`; `<= 2^-310` (`NMB <= 896`, `kmax <= 96`), `2^-311` (`NMB <= 487`, `kmax <= 128`), `2^-319` (`NMB <= 29`); the eight table values of `notes/rulep.md` 2.1 to three decimals as upper bounds (`decide +kernel`) |
+| `PrivateReserve.theoremP_P80_310`, `_311`, `_319` | Theorem P for rule P_80 at the pinned sizes |
+| `RuleP.lemma2_transversal`, `lemma2_minor`, `matching_card_rank_lt_le` | a requirement system with a saturating matching gives a full-rank transversal minor, nonzero of degree `<= r` in the scales; at most `r (\|F\|-1)^(\|sigma\|-1)` nonzero scale vectors give pad rank `< r` |
+| `RuleP.lemmaU`, `lemmaU_rank_le`, `lemmaU_rowCV`, `rowCV_imp_CV` | `rank(V G) + 1 <= rank_U(nc) + \|beta\|`, and equality implies the row form of (CV), which implies `ClearView.CV` |
+| `RuleP.eps_cv_le`, `eps_cv_le_rho` | abstract experiment (arbitrary sub-probability weight on everything but the scales, independent uniform nonzero scales): from the named hypotheses H_F, H_51, H_P, H_C and three probability bounds, `Pr[rank statement or row-(CV) fails] <= p_ch + p_m + k/(\|F\|-1) + p_d` |
+| `RuleP.headline_*`, `headline_constants` | arithmetic: `c rho + p <= 2^(-t/100)` for the eight `(c, t)` given `p <= 2^-311 / 2^-310 / 2^-319` |
+
+What these two files do NOT say:
+
+- **Nothing about Hinoki's code or matrices.** That the patched `Layout::visit` realises a `Mixer`
+  (per-lane uniform injections into 1,778 candidates), the real sampler (`u64 % remaining`), and the
+  step from "not `PrivateReserve.Bad`" to `RuleP.IsSatMatching` (the two files use different types; no
+  lemma connects them) are paper (`notes/rulep.md` 3.2).
+- Theorem F, Lemma 5.1, Proposition C, the degree counts and Proposition IND are hypotheses of
+  `eps_cv_le`. At `N = 2^13` the hypothesis corresponding to Lemma 5.1 is false for explicit position
+  sets (`notes/rp-ks13.md`), so `headline_3692` is arithmetic only.
+- 128 final lanes only; the numeric certificates stop at 896 mixed blocks; rank deficit `d >= 2` and
+  positive matching deficiency are not formalised.
 
 Modelling choices to keep in mind when reading the Lean statements:
 

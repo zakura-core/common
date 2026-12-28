@@ -1,0 +1,735 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling cfg-if v1.0.4
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.47
+   Compiling libc v0.2.189
+   Compiling zeroize v1.9.0
+   Compiling typenum v1.20.1
+   Compiling rand_core v0.10.1
+   Compiling once_cell v1.21.4
+   Compiling crossbeam-utils v0.8.22
+   Compiling hybrid-array v0.4.15
+   Compiling syn v2.0.119
+   Compiling getrandom v0.4.3
+   Compiling crossbeam-epoch v0.9.20
+   Compiling either v1.17.0
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling inout v0.2.2
+   Compiling arrayvec v0.7.8
+   Compiling cipher v0.5.2
+   Compiling radium v0.7.0
+   Compiling zerocopy v0.8.56
+   Compiling cpufeatures v0.3.0
+   Compiling crossbeam-deque v0.8.7
+   Compiling shlex v2.0.1
+   Compiling subtle v2.6.1
+   Compiling find-msvc-tools v0.1.10
+   Compiling rayon-core v1.13.0
+   Compiling tap v1.0.1
+   Compiling wyz v0.5.1
+   Compiling funty v2.0.0
+   Compiling jobserver v0.1.36
+   Compiling autocfg v1.5.1
+   Compiling cc v1.4.2
+   Compiling constant_time_eq v0.4.2
+   Compiling num-traits v0.2.19
+   Compiling bitvec v1.1.1
+   Compiling arrayref v0.3.9
+   Compiling rayon v1.12.0
+   Compiling zerocopy-derive v0.8.56
+   Compiling chacha20 v0.10.2
+   Compiling ff v0.14.0
+   Compiling group v0.14.0
+   Compiling blake2b_simd v1.0.4
+   Compiling syn v3.0.3
+   Compiling serde_core v1.0.229
+   Compiling zakura-pasta-curves v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/pasta_curves)
+   Compiling maybe-rayon v0.1.1
+   Compiling rand v0.10.2
+   Compiling static_assertions v1.1.0
+   Compiling serde v1.0.229
+   Compiling serde_derive v1.0.229
+   Compiling rustix v1.1.4
+   Compiling cmov v0.5.4
+   Compiling getrandom v0.2.17
+   Compiling ctutils v0.4.3
+   Compiling bitflags v2.13.1
+   Compiling regex-syntax v0.8.11
+   Compiling linux-raw-sys v0.12.1
+   Compiling memchr v2.8.3
+   Compiling rand_core v0.6.4
+   Compiling ppv-lite86 v0.2.21
+   Compiling tracing-attributes v0.1.31
+   Compiling tracing-core v0.1.36
+   Compiling pin-project-lite v0.2.17
+   Compiling fastrand v2.5.0
+   Compiling tempfile v3.27.0
+   Compiling tracing v0.1.44
+   Compiling zmij v1.0.23
+   Compiling pkg-config v0.3.33
+   Compiling itoa v1.0.18
+   Compiling zstd-sys v2.2.0+zstd.1.6.0
+   Compiling rand_chacha v0.3.1
+   Compiling zakura-bls12-381 v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/bls12_381)
+   Compiling wait-timeout v0.2.1
+   Compiling fnv v1.0.7
+   Compiling quick-error v1.2.3
+   Compiling getrandom v0.3.4
+   Compiling bit-vec v0.8.0
+   Compiling serde_json v1.0.151
+   Compiling version_check v0.9.5
+   Compiling bit-set v0.8.0
+   Compiling ahash v0.8.12
+   Compiling rusty-fork v0.3.1
+   Compiling zakura-jubjub v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/jubjub)
+   Compiling rand v0.8.7
+   Compiling rand_xorshift v0.3.0
+   Compiling universal-hash v0.6.1
+   Compiling half v2.7.1
+   Compiling num-integer v0.1.46
+   Compiling blake2s_simd v1.0.4
+   Compiling blake3 v1.8.7
+   Compiling clap_lex v1.1.0
+   Compiling object v0.37.3
+   Compiling unarray v0.1.4
+   Compiling hex v0.4.3
+   Compiling plotters-backend v0.3.7
+   Compiling anstyle v1.0.14
+   Compiling ciborium-io v0.2.2
+   Compiling lazy_static v1.5.0
+   Compiling cpp_demangle v0.4.5
+   Compiling uuid v1.24.0
+   Compiling debugid v0.8.0
+   Compiling proptest v1.6.0
+   Compiling ciborium-ll v0.2.2
+   Compiling clap_builder v4.6.6
+   Compiling plotters-svg v0.3.7
+   Compiling zakura-reddsa v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/reddsa)
+   Compiling num-bigint v0.5.1
+   Compiling poly1305 v0.9.1
+   Compiling zakura-halo2-proofs v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/halo2_proofs)
+   Compiling regex-automata v0.4.18
+   Compiling equator-macro v0.4.2
+   Compiling findshlibs v0.10.2
+   Compiling aead v0.6.1
+   Compiling memmap2 v0.9.11
+   Compiling is-terminal v0.4.17
+   Compiling itertools v0.10.5
+   Compiling symbolic-demangle v12.18.3
+   Compiling scopeguard v1.2.0
+   Compiling adler2 v2.0.1
+   Compiling stable_deref_trait v1.2.1
+   Compiling ruzstd v0.8.3
+   Compiling bytemuck v1.25.2
+   Compiling hashbrown v0.17.1
+   Compiling libm v0.2.16
+   Compiling zstd-safe v7.4.2
+   Compiling same-file v1.0.6
+   Compiling rustc-demangle v0.1.28
+   Compiling thiserror v2.0.20
+   Compiling equivalent v1.0.2
+   Compiling cast v0.3.0
+   Compiling gimli v0.32.3
+   Compiling criterion-plot v0.5.0
+   Compiling indexmap v2.14.2
+   Compiling addr2line v0.25.1
+   Compiling walkdir v2.5.0
+   Compiling rgb v0.8.53
+   Compiling zakura-hinoki v0.3.0 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/hinoki)
+   Compiling symbolic-common v12.18.3
+   Compiling miniz_oxide v0.8.9
+   Compiling lock_api v0.4.14
+   Compiling chacha20poly1305 v0.11.0
+   Compiling equator v0.4.2
+   Compiling regex v1.13.1
+   Compiling tinytemplate v1.2.1
+   Compiling plotters v0.3.7
+   Compiling incrementalmerkletree v0.8.2
+   Compiling clap v4.6.6
+   Compiling ciborium v0.2.2
+   Compiling num-format v0.4.4
+   Compiling zakura-sinsemilla v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/sinsemilla)
+   Compiling zakura-halo2-poseidon v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/halo2_poseidon)
+   Compiling quick-xml v0.26.0
+   Compiling digest v0.11.3
+   Compiling thiserror-impl v2.0.20
+   Compiling zcash_spec v0.2.1
+   Compiling anes v0.1.6
+   Compiling pprof v0.15.0
+   Compiling oorandom v11.1.5
+   Compiling memuse v0.2.2
+   Compiling bech32 v0.11.1
+   Compiling str_stack v0.1.1
+   Compiling bitflags v1.3.2
+   Compiling log v0.4.33
+   Compiling inferno v0.11.21
+   Compiling zip32 v0.2.1
+   Compiling nix v0.26.4
+   Compiling criterion v0.5.1
+   Compiling blake2 v0.11.0
+   Compiling zakura-halo2-gadgets v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/halo2_gadgets)
+   Compiling backtrace v0.3.76
+   Compiling aligned-vec v0.6.4
+   Compiling zakura-note-encryption v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/zcash_note_encryption)
+   Compiling spin v0.10.1
+   Compiling zakura-redjubjub v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/redjubjub)
+   Compiling getset v0.1.7
+   Compiling cbc v0.2.1
+   Compiling corez v0.1.1
+   Compiling smallvec v1.15.2
+   Compiling cpubits v0.1.1
+   Compiling aes v0.9.3
+   Compiling zakura-sapling-crypto v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/sapling-crypto)
+   Compiling fpe v0.7.0
+   Compiling zstd v0.13.6
+   Compiling zakura-orchard-legacy v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/orchard-legacy)
+   Compiling zpq-blake2-160 v0.5.0-alpha.1
+   Compiling shardtree v0.6.2
+   Compiling rand_chacha v0.10.0
+   Compiling nonempty v0.11.0
+   Compiling zakura-orchard v8.0.0-alpha.7 (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/ti-p/crates/orchard)
+    Finished `release` profile [optimized] target(s) in 24m 25s
+     Running unittests src/lib.rs (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/tgt-ti-p/release/deps/orchard-7e1e4131d2987541)
+
+running 121 tests
+test recovery::gadget::static_tree::tests::every_path_computes_the_root ... ok
+test recovery::ironwood_join_split::payment::tests::constrains_unsigned_values_and_public_balance ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1819 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+RPTIME prove words=8192 data=1819 frame=[cd, 12, 04, 76, 03, 38] secs=4.955000 cpu=3.34 peak_kb=919728 bytes=51270
+RPTIME verify words=8192 data=1819 secs=0.486297 cpu=0.31 ok=true
+RPTIME verify words=8192 data=1819 secs=0.000024 cpu=0.00 ok=false
+RPTIME verify words=8192 data=1819 secs=0.000016 cpu=0.00 ok=false
+test recovery::ironwood_join_split::payment::tests::proves_balance_with_an_independent_verifier_key ... ok
+
+thread 'recovery::ironwood_join_split::proof::binary::bonsai_lite::a_context_too_long_for_its_length_byte_is_refused' (2638) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/proof/binary/bonsai_lite.rs:197:46:
+a Bonsai context is at most 255 bytes: TryFromIntError(PosOverflow)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::a_context_too_long_for_its_length_byte_is_refused - should panic ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::node_prefix_matches_blake2s_before_and_after_the_budget_runs_out ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::only_the_fixed_digit_sum_passes_the_skipped_chain_check ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::path_pair_preserves_both_children_in_either_direction ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=13 data=1938 => words=8192 frame=[cd, 12, 04, 76, 03, 38]
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::short_nodes_compile_with_aligned_projection ... ok
+test recovery::gadget::keys::tests::rejects_zero_ask ... ok
+test recovery::gadget::keys::tests::matches_legacy_orchard_key_prfs ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::witness::tests::each_chain_appears_once_and_zero_digits_lead_in_order ... ok
+test recovery::ironwood_join_split::proof::binary::tests::membership_matches_native_and_rejects_noncanonical_leaves ... ok
+test recovery::ironwood_join_split::note::tests::matches_the_v3_note_implementation has been running for over 60 seconds
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::signature_binds_the_payment_context has been running for over 60 seconds
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::signature_binds_the_payment_context ... ok
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::signature_binds_the_transaction_key_and_signature has been running for over 60 seconds
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_five_notes_binds_every_public_input has been running for over 60 seconds
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=17 data=100656 => words=131072 frame=[d1, 12, 04, 76, 03, 38]
+test recovery::ironwood_join_split::note::tests::matches_the_v3_note_implementation ... ok
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_two_notes_binds_every_public_input has been running for over 60 seconds
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=62280 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+test recovery::ironwood_join_split::proof::binary::bonsai_lite::signature_binds_the_transaction_key_and_signature ... ok
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_noncanonical_ak ... ok
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_qk_that_does_not_give_the_keys_of_the_inputs ... ok
+RPTIME prove words=131072 data=100656 frame=[d1, 12, 04, 76, 03, 38] secs=32.555240 cpu=27.92 peak_kb=1047000 bytes=83588
+RPTIME prove words=65536 data=62280 frame=[d0, 12, 04, 76, 03, 38] secs=20.269233 cpu=18.42 peak_kb=1047000 bytes=71392
+RPTIME verify words=65536 data=62280 secs=2.112073 cpu=2.12 ok=true
+RPTIME verify words=131072 data=100656 secs=3.150478 cpu=3.15 ok=true
+RPTIME verify words=65536 data=62280 secs=1.899846 cpu=1.89 ok=true
+RPTIME verify words=65536 data=62280 secs=0.000065 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000011 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=62280 secs=0.000012 cpu=0.00 ok=false
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_two_notes_binds_every_public_input ... ok
+RPTIME verify words=131072 data=100656 secs=3.032070 cpu=3.04 ok=true
+RPTIME verify words=131072 data=100656 secs=0.000077 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000019 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=131072 data=100656 secs=0.000012 cpu=0.00 ok=false
+test recovery::ironwood_join_split::proof::payment::tests::a_payment_of_five_notes_binds_every_public_input ... ok
+test recovery::ironwood_join_split::proof::preimages::tests::captures_every_native_digest_in_synthesis_order ... ok
+test recovery::ironwood_join_split::proof::preimages::tests::rejects_each_missing_hash_input ... ok
+test recovery::ironwood_join_split::proof::tests::layout_discovers_every_hash_without_witness_values ... ok
+test recovery::ironwood_join_split::proof::payment::tests::keys_match_the_pinned_digests has been running for over 60 seconds
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=62280 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+test recovery::ironwood_join_split::proof::tests::native_key_generation_rejects_the_circuit ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=62280 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier has been running for over 60 seconds
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+test recovery::ironwood_join_split::proof::tests::recovery_circuit_and_verifying_key_are_pinned ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=62280 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=62280 frame=[d0, 12, 04, 76, 03, 38] secs=8.898339 cpu=16.98 peak_kb=1471260 bytes=70816
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=5.313784 cpu=10.30 peak_kb=1471260 bytes=69476
+RPTIME verify words=65536 data=62280 secs=0.838854 cpu=1.72 ok=true
+test recovery::ironwood_join_split::proof::payment::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier ... ok
+RPTIME verify words=65536 data=30916 secs=0.411918 cpu=0.82 ok=true
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=17 data=100656 => words=131072 frame=[d1, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=30916 secs=6.779508 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::ironwood_join_split::proof::payment::tests::takes_only_a_signature_by_the_key_of_the_addresses has been running for over 60 seconds
+test recovery::ironwood_join_split::proof::tests::rejects_a_key_that_omits_a_delegated_hash ... ok
+RPTIME prove words=65536 data=62280 frame=[d0, 12, 04, 76, 03, 38] secs=10.345602 cpu=21.14 peak_kb=1771136 bytes=71456
+RPTIME prove-error words=65536 data=30916 secs=3.513102 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::ironwood_join_split::proof::payment::tests::keys_match_the_pinned_digests ... ok
+RPTIME verify words=65536 data=62280 secs=1.673879 cpu=4.90 ok=true
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=22834 => words=32768 frame=[cf, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=30916 secs=4.477170 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=65536 data=30916 secs=4.288950 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::ironwood_join_split::proof::tests::rejects_a_key_that_omits_a_membership_binding ... ok
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=5.054937 cpu=13.48 peak_kb=1931328 bytes=69732
+RPTIME prove-error words=65536 data=62280 secs=8.247048 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME verify words=65536 data=30916 secs=0.313796 cpu=0.86 ok=true
+test recovery::ironwood_join_split::proof::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier ... ok
+test recovery::ironwood_join_split::proof::tests::rejects_repeated_membership_cells ... ok
+test recovery::ironwood_join_split::proof::tests::signed_statement_has_exact_lengths_and_bounds ... ok
+RPTIME prove-error words=65536 data=30916 secs=3.902823 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+test recovery::ironwood_join_split::proof::tests::rejects_crossed_membership_paths_even_with_distinct_cells ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=62280 secs=7.178662 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 06, 03, 08]
+RPTIME prove-error words=65536 data=30916 secs=5.441812 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=5.086650 cpu=11.45 peak_kb=1931328 bytes=69636
+RPTIME verify words=65536 data=30916 secs=0.758509 cpu=1.54 ok=true
+RPTIME verify words=65536 data=30916 secs=0.000030 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000035 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+test recovery::ironwood_join_split::testing::recovery_binds_public_inputs ... ok
+RPTIME prove-error words=65536 data=30916 secs=3.927904 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=62280 secs=8.187241 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=65536 data=30916 secs=4.130612 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=17 data=69332 => words=131072 frame=[d1, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 06, 03, 08] secs=5.051907 cpu=12.17 peak_kb=1931328 bytes=70884
+RPTIME prove-error words=65536 data=30916 secs=4.631271 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=65536 data=62280 secs=7.547732 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=65536 data=30916 secs=3.196494 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=4.956309 cpu=13.36 peak_kb=1931328 bytes=70436
+RPTIME verify words=65536 data=30916 secs=0.268728 cpu=0.69 ok=true
+RPTIME verify words=65536 data=30916 secs=0.316642 cpu=0.84 ok=true
+RPTIME verify words=65536 data=30916 secs=0.000020 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.317933 cpu=0.93 ok=false
+test recovery::ironwood_join_split::testing::recovery_binds_the_opening_profile ... ok
+RPTIME prove words=131072 data=69332 frame=[d1, 12, 04, 76, 03, 38] secs=6.881397 cpu=18.78 peak_kb=1931328 bytes=82294
+RPTIME prove-error words=65536 data=30916 secs=3.211145 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME verify words=131072 data=69332 secs=0.835612 cpu=2.40 ok=true
+test recovery::ironwood_join_split::proof::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage has been running for over 60 seconds
+RPTIME prove-error words=65536 data=62280 secs=6.535235 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=30916 secs=5.310857 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::ironwood_join_split::proof::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=62280 secs=4.848351 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=131072 data=69332 secs=6.723138 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME verify words=65536 data=30916 secs=1.297865 cpu=3.63 ok=false
+
+thread 'recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies' (3098) panicked at crates/orchard/src/circuit/halo2/recovery/ironwood_join_split/tests/fixtures.rs:89:5:
+assertion failed: key.verify_instances(&canonical, &proof)
+test recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies ... FAILED
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=131072 data=69332 secs=7.401659 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=65536 data=62280 secs=8.946028 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=4.923832 cpu=14.09 peak_kb=2100780 bytes=69764
+RPTIME verify words=65536 data=30916 secs=0.524192 cpu=1.40 ok=true
+RPTIME verify words=65536 data=30916 secs=0.000021 cpu=0.00 ok=false
+test recovery::ironwood_join_split::tests::makes_notes_from_inputs_without_value ... ok
+RPTIME prove-error words=131072 data=69332 secs=5.843097 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=62280 secs=7.711163 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=131072 data=69332 secs=5.857401 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=4.823748 cpu=14.02 peak_kb=2100780 bytes=69796
+RPTIME verify words=65536 data=30916 secs=0.389440 cpu=1.10 ok=true
+test recovery::ironwood_join_split::tests::recovery::a_note_without_value_needs_no_path ... ok
+test recovery::ironwood_join_split::tests::recovery::a_path_leads_to_the_anchor_only_from_its_own_position ... ok
+test recovery::ironwood_join_split::tests::recovery::a_path_needs_every_sibling_on_the_left ... ok
+RPTIME prove-error words=65536 data=62280 secs=7.402931 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=131072 data=69332 secs=6.506631 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::ironwood_join_split::tests::five_note_joinsplit_checks_every_input ... ok
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=5.389504 cpu=14.36 peak_kb=2100780 bytes=69412
+RPTIME verify words=65536 data=30916 secs=0.696211 cpu=1.91 ok=true
+RPTIME prove-error words=65536 data=62280 secs=6.260158 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=4.871938 cpu=13.17 peak_kb=2100780 bytes=69828
+RPTIME verify words=65536 data=30916 secs=0.511371 cpu=1.29 ok=true
+test recovery::ironwood_join_split::tests::recovery::a_proof_opens_paths_with_and_without_absent_siblings ... ok
+test recovery::ironwood_join_split::tests::recovery::a_repeated_input_consumes_no_output_randomness ... ok
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=4.593911 cpu=10.04 peak_kb=2100780 bytes=69572
+RPTIME prove-error words=65536 data=62280 secs=7.187531 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::ironwood_join_split::proof::payment::tests::takes_only_a_signature_by_the_key_of_the_addresses ... ok
+test recovery::ironwood_join_split::tests::recovery::a_wallet_cannot_build_a_witness_that_would_not_prove ... ok
+test recovery::ironwood_join_split::tests::recovery::debug_output_shows_nothing_secret ... ok
+RPTIME verify words=65536 data=30916 secs=0.338585 cpu=1.00 ok=true
+RPTIME verify words=65536 data=30916 secs=0.000020 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000015 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000011 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000011 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000011 cpu=0.00 ok=false
+test recovery::ironwood_join_split::tests::recovery::a_validator_accepts_only_the_statement_that_a_wallet_proved ... ok
+test recovery::ironwood_join_split::tests::recovery::new_notes_go_to_their_recipients_with_the_nullifiers_of_the_old_ones ... ok
+test recovery::ironwood_join_split::tests::recovery::only_the_total_value_balance_has_to_fit ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=62280 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=17 data=69332 => words=131072 frame=[d1, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=4.993160 cpu=14.56 peak_kb=2227404 bytes=69156
+RPTIME verify words=65536 data=30916 secs=0.320055 cpu=0.92 ok=true
+RPTIME prove words=131072 data=69332 frame=[d1, 12, 04, 76, 03, 38] secs=6.579922 cpu=19.09 peak_kb=2227404 bytes=81878
+RPTIME verify words=131072 data=69332 secs=0.606287 cpu=1.78 ok=true
+RPTIME verify words=131072 data=69332 secs=0.000022 cpu=0.00 ok=false
+test recovery::ironwood_join_split::tests::recovery::five_inputs_recover_three_notes_and_two_new_fillers ... ok
+RPTIME prove words=65536 data=62280 frame=[d0, 12, 04, 76, 03, 38] secs=6.182132 cpu=17.29 peak_kb=2475888 bytes=70976
+RPTIME verify words=65536 data=62280 secs=0.538278 cpu=1.45 ok=true
+test recovery::ironwood_join_split::tests::recovery::a_recovery_and_a_payment_refuse_the_proofs_of_each_other ... ok
+test recovery::ironwood_join_split::tests::joinsplits_inputs_from_both_address_scopes has been running for over 60 seconds
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+test recovery::ironwood_join_split::tests::joinsplits_inputs_from_both_address_scopes ... ok
+RPTIME prove-error words=65536 data=30916 secs=1.299105 error=masked fp64 bridge failed
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=17 data=69332 => words=131072 frame=[d1, 12, 04, 76, 03, 38]
+RPTIME prove-error words=131072 data=69332 secs=3.443750 error=masked fp64 bridge failed
+test recovery::ironwood_join_split::tests::rejects_an_output_rho_that_is_not_the_nullifier_of_its_input ... ok
+test recovery::ironwood_join_split::tests::rejects_each_changed_primary_input ... ok
+test recovery::ironwood_join_split::tests::rejects_a_diversified_base_that_the_note_does_not_encode has been running for over 60 seconds
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=30916 secs=3.613146 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::ironwood_join_split::tests::rejects_the_membership_path_of_another_note ... ok
+test recovery::ironwood_join_split::tests::rejects_an_output_seed_that_does_not_match_its_commitment has been running for over 60 seconds
+test recovery::ironwood_join_split::tests::rejects_an_output_value_that_does_not_match_its_commitment has been running for over 60 seconds
+test recovery::ironwood_join_split::tests::rejects_a_diversified_base_that_the_note_does_not_encode ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=30916 secs=1.767384 error=masked fp64 bridge failed
+test recovery::ironwood_join_split::tests::rejects_wrong_membership_for_a_nonzero_input ... ok
+test recovery::ironwood_join_split::tests::roots::native_path_preserves_recovery_hash_conventions ... ok
+test recovery::ironwood_join_split::tests::roots::paths_require_the_leaf_at_the_requested_position ... ok
+test recovery::ironwood_join_split::tests::roots::root_limbs_are_conditional_on_nonzero_value ... ok
+test recovery::ironwood_join_split::tests::roots::root_limbs_preserve_all_anchor_bits ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=3.865243 cpu=7.53 peak_kb=3472640 bytes=69668
+RPTIME verify words=65536 data=30916 secs=0.482064 cpu=0.71 ok=true
+test recovery::ironwood_join_split::tests::zero_value_input_can_omit_membership ... ok
+test recovery::ironwood_join_split::tree::blake2s_tree_vectors ... ok
+test recovery::ironwood_join_split::tree::trees_of_several_notes_match_frozen_vectors ... ok
+test recovery::ironwood_join_split::witness::tests::a_hardware_wallet_rebuilds_the_public_inputs ... ok
+test recovery::ironwood_join_split::witness::tests::a_rejected_input_uses_no_randomness ... ok
+test recovery::ironwood_join_split::witness::tests::rejects_inputs_that_make_no_witness ... ok
+test recovery::key_switch::authorization::tests::commitment_matches_independent_vectors ... ok
+test recovery::key_switch::authorization::tests::each_extra_gets_its_own_trapdoor ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:4-7~12-11 recursive_k=3 grinding=13 log_packed_len=13 data=3692 => words=8192 frame=[cd, 0d, 04, 54, 03, 47]
+RPPOLICY ladder=beep-mask-pallas-compact:4-7~12-11 recursive_k=3 grinding=14 log_packed_len=13 data=3692 => words=8192 frame=[cd, 0e, 04, 54, 03, 47]
+test recovery::key_switch::authorization::tests::key_matches_the_pinned_digest ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:4-7~12-11 recursive_k=3 grinding=13 log_packed_len=13 data=3692 => words=8192 frame=[cd, 0d, 04, 54, 03, 47]
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.308911 cpu=0.59 peak_kb=3472640 bytes=58902
+RPTIME verify words=8192 data=3692 secs=0.000020 cpu=0.00 ok=false
+RPTIME verify words=8192 data=3692 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=8192 data=3692 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=8192 data=3692 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=8192 data=3692 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=8192 data=3692 secs=0.000012 cpu=0.00 ok=false
+test recovery::key_switch::authorization::tests::proof_binds_the_commitment_and_the_message ... ok
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.430527 cpu=0.75 peak_kb=3472640 bytes=59606
+RPTIME verify words=8192 data=3692 secs=0.069062 cpu=0.12 ok=true
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.546853 cpu=0.82 peak_kb=3472640 bytes=59798
+RPTIME verify words=8192 data=3692 secs=0.068881 cpu=0.12 ok=true
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.286965 cpu=0.52 peak_kb=3472640 bytes=59670
+RPTIME verify words=8192 data=3692 secs=0.130215 cpu=0.26 ok=true
+test recovery::key_switch::authorization::tests::proves_each_vector ... ok
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.799514 cpu=1.62 peak_kb=3472640 bytes=59830
+RPTIME verify words=8192 data=3692 secs=0.125337 cpu=0.18 ok=true
+RPTIME prove-error words=8192 data=3692 secs=0.459782 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.449122 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.407463 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.431472 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.458198 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.588045 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.657643 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.511404 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.798091 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.725629 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.634202 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.452619 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.484828 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.412961 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.254983 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::key_switch::authorization::tests::rejects_a_commitment_to_bytes_the_circuit_did_not_hash ... ok
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.673690 cpu=0.92 peak_kb=3472640 bytes=59798
+RPTIME verify words=8192 data=3692 secs=0.231979 cpu=0.40 ok=true
+RPTIME prove-error words=8192 data=3692 secs=0.848064 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.382201 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.449568 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.621019 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::key_switch::authorization::tests::rejects_a_hash_input_that_differs_from_its_captured_preimage ... ok
+test recovery::key_switch::authorization::tests::rejects_a_key_that_omits_a_delegated_hash ... ok
+RPTIME prove-error words=8192 data=3692 secs=0.802723 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.546107 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove-error words=8192 data=3692 secs=0.513114 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::key_switch::authorization::tests::rejects_a_witness_that_does_not_open_the_commitment ... ok
+test recovery::key_switch::authorization::tests::rejects_public_words_out_of_range_or_missing ... ok
+test recovery::key_switch::authorization::tests::trapdoor_derivation_matches_independent_vectors ... ok
+RPTIME verify words=8192 data=3692 secs=0.208835 cpu=0.32 ok=false
+
+thread 'recovery::key_switch::authorization::tests::verifies_a_device_proof' (3532) panicked at crates/orchard/src/circuit/halo2/recovery/key_switch/authorization/tests.rs:348:5:
+assertion failed: key().verify(&case.commitment, &case.message, &proof)
+test recovery::key_switch::authorization::tests::verifies_a_device_proof ... FAILED
+test recovery::key_switch::hardware_wallet::join_split::tests::a_changed_note_changes_the_public_values ... ok
+test recovery::key_switch::hardware_wallet::join_split::tests::rejects_an_output_that_is_not_its_inputs_ironwood_note ... ok
+test recovery::key_switch::hardware_wallet::join_split::tests::rejects_notes_that_make_no_joinsplit ... ok
+test recovery::key_switch::hardware_wallet::tests::bonsai_viewing_key_matches_an_independent_vector ... ok
+test recovery::key_switch::hardware_wallet::tests::device_secrets_match_independent_vectors ... ok
+test recovery::key_switch::hardware_wallet::tests::each_key_switch_has_its_own_commitment ... ok
+test recovery::ironwood_join_split::tests::rejects_wrong_scope_and_requires_the_same_key_for_both_inputs has been running for over 60 seconds
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=17 data=114581 => words=131072 frame=[d1, 12, 04, 76, 03, 38]
+RPTIME prove words=131072 data=114581 frame=[d1, 12, 04, 76, 03, 38] secs=10.538823 cpu=19.28 peak_kb=3472640 bytes=83536
+RPTIME verify words=131072 data=114581 secs=1.332746 cpu=2.86 ok=true
+RPTIME verify words=131072 data=114581 secs=0.000022 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000015 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000064 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=131072 data=114581 secs=0.000013 cpu=0.00 ok=false
+test recovery::key_switch::validity::tests::a_proof_binds_every_public_input ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=17 data=114581 => words=131072 frame=[d1, 12, 04, 76, 03, 38]
+test recovery::key_switch::validity::tests::key_matches_the_pinned_digest ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:4-7~12-11 recursive_k=3 grinding=13 log_packed_len=13 data=3692 => words=8192 frame=[cd, 0d, 04, 54, 03, 47]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=17 data=114581 => words=131072 frame=[d1, 12, 04, 76, 03, 38]
+RPTIME prove words=131072 data=114581 frame=[d1, 12, 04, 76, 03, 38] secs=10.915933 cpu=18.65 peak_kb=3472640 bytes=83216
+RPTIME prove words=131072 data=114581 frame=[d1, 12, 04, 76, 03, 38] secs=11.264829 cpu=20.37 peak_kb=3472640 bytes=83376
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.908058 cpu=1.48 peak_kb=3472640 bytes=59734
+RPTIME verify words=8192 data=3692 secs=0.116502 cpu=0.22 ok=true
+RPTIME verify words=131072 data=114581 secs=1.175301 cpu=1.97 ok=true
+RPTIME verify words=131072 data=114581 secs=1.437252 cpu=2.46 ok=true
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.623920 cpu=1.14 peak_kb=3472640 bytes=59542
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.744137 cpu=1.27 peak_kb=3472640 bytes=59990
+test recovery::ironwood_join_split::tests::rejects_an_output_seed_that_does_not_match_its_commitment ... ok
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.423885 cpu=0.70 peak_kb=3472640 bytes=60054
+RPTIME verify words=8192 data=3692 secs=0.000050 cpu=0.00 ok=false
+RPTIME verify words=8192 data=3692 secs=0.000015 cpu=0.00 ok=false
+RPTIME verify words=8192 data=3692 secs=0.000014 cpu=0.00 ok=false
+RPTIME prove words=131072 data=114581 frame=[d1, 12, 04, 76, 03, 38] secs=9.431945 cpu=21.27 peak_kb=3472640 bytes=83824
+test recovery::key_switch::validity::tests::rejects_a_noncanonical_ak ... ok
+test recovery::key_switch::validity::tests::one_authorization_covers_every_join_split_of_its_transaction has been running for over 60 seconds
+test recovery::ironwood_join_split::tests::rejects_an_output_value_that_does_not_match_its_commitment ... ok
+RPTIME prove words=131072 data=114581 frame=[d1, 12, 04, 76, 03, 38] secs=8.334969 cpu=20.66 peak_kb=3472640 bytes=83632
+RPTIME verify words=8192 data=3692 secs=0.152267 cpu=0.31 ok=true
+RPTIME verify words=131072 data=114581 secs=1.130580 cpu=2.27 ok=true
+RPTIME verify words=131072 data=114581 secs=0.000024 cpu=0.00 ok=false
+RPTIME verify words=8192 data=3692 secs=0.120349 cpu=0.24 ok=true
+test recovery::key_switch::validity::tests::rejects_a_noncanonical_nk ... ok
+RPTIME verify words=131072 data=114581 secs=1.050955 cpu=2.25 ok=true
+RPTIME verify words=131072 data=114581 secs=0.000025 cpu=0.00 ok=false
+test recovery::key_switch::validity::tests::one_authorization_covers_every_join_split_of_its_transaction ... ok
+test recovery::key_switch::validity::tests::rejects_a_noncanonical_rivk ... ok
+test recovery::key_switch::validity::tests::rejects_each_changed_public_value ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=17 data=114581 => words=131072 frame=[d1, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove words=131072 data=114581 frame=[d1, 12, 04, 76, 03, 38] secs=8.140376 cpu=21.81 peak_kb=3472640 bytes=83504
+RPTIME prove words=65536 data=34525 frame=[d0, 12, 04, 76, 03, 38] secs=5.290308 cpu=13.56 peak_kb=3472640 bytes=70080
+RPTIME verify words=131072 data=114581 secs=1.054474 cpu=2.31 ok=true
+test recovery::key_switch::validity::tests::rejects_a_valid_raw_proof_with_a_repeated_nullifier ... ok
+RPTIME verify words=65536 data=34525 secs=0.604957 cpu=1.25 ok=true
+test recovery::ironwood_join_split::tests::rejects_wrong_scope_and_requires_the_same_key_for_both_inputs ... ok
+test recovery::key_switch::validity::tests::rejects_keys_that_do_not_open_the_commitment ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=34525 frame=[d0, 12, 04, 76, 03, 38] secs=8.196012 cpu=14.73 peak_kb=3472640 bytes=71168
+RPTIME verify words=65536 data=34525 secs=0.665910 cpu=0.95 ok=true
+RPTIME prove-error words=65536 data=34525 secs=6.032790 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::orchard_recovery::tests::a_commitment_cannot_open_to_another_value_than_its_ciphertext ... ok
+RPTIME prove-error words=65536 data=34525 secs=8.075417 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=65536 data=34525 frame=[d0, 12, 04, 76, 03, 38] secs=9.401208 cpu=15.62 peak_kb=3472640 bytes=70336
+RPTIME prove-error words=65536 data=34525 secs=6.354824 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME verify words=65536 data=34525 secs=0.885997 cpu=1.55 ok=true
+RPTIME prove-error words=65536 data=34525 secs=3.052766 error=masked fp64 bridge failed
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=34525 secs=9.418761 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=34525 frame=[d0, 12, 04, 76, 03, 38] secs=8.205217 cpu=11.30 peak_kb=3472640 bytes=70560
+RPTIME prove words=65536 data=34525 frame=[d0, 12, 04, 76, 03, 38] secs=9.956405 cpu=14.41 peak_kb=3472640 bytes=71072
+RPTIME verify words=65536 data=34525 secs=1.531604 cpu=2.44 ok=true
+RPTIME verify words=65536 data=34525 secs=1.768424 cpu=2.79 ok=true
+RPTIME prove-error words=65536 data=34525 secs=2.110338 error=masked fp64 bridge failed
+test recovery::orchard_recovery::tests::a_path_turns_either_way_at_every_level ... ok
+RPTIME prove words=65536 data=34525 frame=[d0, 12, 04, 76, 03, 38] secs=10.557375 cpu=16.70 peak_kb=3472640 bytes=70688
+RPTIME prove-error words=65536 data=34525 secs=7.156038 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME verify words=65536 data=34525 secs=0.988606 cpu=2.01 ok=true
+test recovery::orchard_recovery::tests::a_path_cannot_lie_about_a_sibling ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=34525 secs=1.200598 error=masked fp64 bridge failed
+test recovery::orchard_recovery::tests::only_a_zero_value_input_can_omit_membership ... ok
+test recovery::orchard_recovery::tests::rejects_the_wrong_scope ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=34525 secs=5.887136 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::orchard_recovery::tests::a_leaf_must_hold_the_commitment_the_rho_and_the_ciphertext_of_its_note has been running for over 60 seconds
+RPTIME prove words=65536 data=34525 frame=[d0, 12, 04, 76, 03, 38] secs=6.219887 cpu=14.69 peak_kb=3472640 bytes=70048
+test recovery::orchard_recovery::tests::only_an_input_with_a_value_reveals_its_nullifier ... ok
+test recovery::sapling_recovery::binary::tests::a_coordinate_is_below_the_modulus ... ok
+RPTIME verify words=65536 data=34525 secs=0.868025 cpu=1.74 ok=true
+RPTIME prove-error words=65536 data=34525 secs=1.522892 error=masked fp64 bridge failed
+RPTIME prove words=65536 data=34525 frame=[d0, 12, 04, 76, 03, 38] secs=8.348311 cpu=18.09 peak_kb=3472640 bytes=70912
+RPTIME prove-error words=65536 data=34525 secs=1.662904 error=masked fp64 bridge failed
+test recovery::orchard_recovery::tests::the_balance_is_the_total_of_the_inputs ... ok
+RPTIME verify words=65536 data=34525 secs=0.602810 cpu=1.25 ok=true
+RPTIME verify words=65536 data=34525 secs=0.000022 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000017 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000015 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000015 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000015 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=34525 secs=0.000013 cpu=0.00 ok=false
+test recovery::orchard_recovery::tests::spends_orchard_notes_of_both_scopes ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=34525 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=34525 secs=3.055497 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::orchard_recovery::tests::a_leaf_must_hold_the_commitment_the_rho_and_the_ciphertext_of_its_note ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=51931 secs=5.505848 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::sapling_recovery::tests::a_commitment_cannot_open_to_another_value_than_its_ciphertext ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=51931 secs=5.372810 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::sapling_recovery::tests::a_note_commitment_randomness_field_must_be_a_scalar ... ok
+RPTIME prove-error words=65536 data=51931 secs=5.875888 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=51931 secs=6.525931 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::sapling_recovery::tests::a_note_of_another_key_has_no_proof ... ok
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=5.714037 cpu=11.48 peak_kb=6771564 bytes=70950
+RPTIME verify words=65536 data=51931 secs=0.552422 cpu=1.14 ok=true
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+test recovery::sapling_recovery::tests::a_leaf_must_hold_the_commitment_and_ciphertext_of_its_note has been running for over 60 seconds
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=5.047047 cpu=10.26 peak_kb=6771564 bytes=70790
+RPTIME verify words=65536 data=51931 secs=0.504125 cpu=1.03 ok=true
+RPTIME verify words=65536 data=51931 secs=0.000034 cpu=0.00 ok=false
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=51931 secs=1.643487 error=masked fp64 bridge failed
+test recovery::sapling_recovery::tests::a_spend_authorizing_key_of_zero_has_no_proof ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=51931 secs=6.783201 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=7.899367 cpu=15.90 peak_kb=6771564 bytes=70790
+RPTIME verify words=65536 data=51931 secs=0.547471 cpu=1.10 ok=true
+RPTIME prove-error words=65536 data=51931 secs=4.750113 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::sapling_recovery::tests::an_input_without_a_value_has_no_sapling_nullifier ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove-error words=65536 data=51931 secs=2.240779 error=masked fp64 bridge failed
+test recovery::sapling_recovery::tests::only_a_zero_value_input_can_omit_membership ... ok
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=6.264790 cpu=12.61 peak_kb=6771564 bytes=70598
+RPTIME verify words=65536 data=51931 secs=0.559998 cpu=1.11 ok=true
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=6.092952 cpu=12.71 peak_kb=6771564 bytes=70950
+RPTIME verify words=65536 data=51931 secs=0.470652 cpu=0.97 ok=true
+test recovery::sapling_recovery::tests::recovers_sapling_notes_under_a_spending_key ... ok
+test recovery::sapling_recovery::tests::only_a_pre_quantum_statement_takes_a_key_without_its_derivation has been running for over 60 seconds
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=7.230943 cpu=14.66 peak_kb=6771564 bytes=71014
+RPTIME verify words=65536 data=51931 secs=0.818060 cpu=1.63 ok=true
+RPTIME prove-error words=65536 data=51931 secs=5.427604 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::sapling_recovery::tests::a_leaf_must_hold_the_commitment_and_ciphertext_of_its_note ... ok
+test recovery::sapling_recovery::tests::the_model_derives_what_sapling_derives ... ok
+RPTIME prove-error words=65536 data=51931 secs=1.595640 error=masked fp64 bridge failed
+RPTIME prove-error words=65536 data=51931 secs=1.705122 error=masked fp64 bridge failed
+test recovery::sapling_recovery::tests::the_balance_is_the_total_of_the_inputs ... ok
+RPTIME prove-error words=65536 data=51931 secs=5.163745 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::sapling_recovery::tests::only_a_pre_quantum_statement_takes_a_key_without_its_derivation ... ok
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=16 data=51931 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=7.055475 cpu=14.27 peak_kb=6771564 bytes=70630
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=5.882223 cpu=11.76 peak_kb=6771564 bytes=70566
+RPTIME verify words=65536 data=51931 secs=0.376649 cpu=0.73 ok=true
+RPTIME verify words=65536 data=51931 secs=0.375085 cpu=0.73 ok=true
+test recovery::sapling_recovery::tests::the_verifier_refuses_one_note_in_both_slots ... ok
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=5.565463 cpu=11.01 peak_kb=6771564 bytes=70630
+RPTIME verify words=65536 data=51931 secs=0.282903 cpu=0.55 ok=true
+RPTIME verify words=65536 data=51931 secs=0.000021 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000017 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000014 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000013 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000012 cpu=0.00 ok=false
+RPTIME verify words=65536 data=51931 secs=0.000012 cpu=0.00 ok=false
+test recovery::sapling_recovery::tests::recovers_sapling_notes_under_a_zip_32_child ... ok
+RPTIME prove-error words=65536 data=51931 secs=2.068131 error=ring switch failed, as when a binary gate or cell binding does not hold
+RPTIME prove words=65536 data=51931 frame=[d0, 12, 04, 76, 03, 38] secs=2.367562 cpu=4.13 peak_kb=6771564 bytes=70982
+RPTIME verify words=65536 data=51931 secs=0.242246 cpu=0.31 ok=true
+RPTIME prove-error words=65536 data=51931 secs=1.702045 error=ring switch failed, as when a binary gate or cell binding does not hold
+test recovery::sapling_recovery::tests::the_public_flag_is_the_bit_that_selects_the_key ... ok
+
+failures:
+
+failures:
+    recovery::ironwood_join_split::tests::fixtures::stored_join_split_proof_verifies
+    recovery::key_switch::authorization::tests::verifies_a_device_proof
+
+test result: FAILED. 119 passed; 2 failed; 0 ignored; 0 measured; 213 filtered out; finished in 827.17s
+
+error: test failed, to rerun pass `-p zakura-orchard --lib`

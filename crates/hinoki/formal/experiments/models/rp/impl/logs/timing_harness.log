@@ -1,0 +1,540 @@
+BUILD 2048 rep 1 load 7.52
+TIME N=2^13 data=3692 pads=2048 trial=0 proof=42976 mask=0.0008 commit=0.0183 bind=0.0003 prove=0.0214 verify=0.0058
+TIME N=2^13 data=3692 pads=2048 trial=1 proof=43264 mask=0.0008 commit=0.0189 bind=0.0002 prove=0.0134 verify=0.0057
+TIME N=2^13 data=3692 pads=2048 trial=2 proof=43200 mask=0.0008 commit=0.0114 bind=0.0002 prove=0.0139 verify=0.0058
+TIME N=2^13 data=3692 pads=2048 trial=3 proof=43328 mask=0.0008 commit=0.0113 bind=0.0002 prove=0.0142 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=4 proof=42592 mask=0.0008 commit=0.0116 bind=0.0002 prove=0.0087 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=5 proof=43328 mask=0.0008 commit=0.0072 bind=0.0002 prove=0.0152 verify=0.0057
+TIME N=2^13 data=3692 pads=2048 trial=6 proof=43456 mask=0.0008 commit=0.0076 bind=0.0002 prove=0.0133 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=7 proof=43456 mask=0.0008 commit=0.0077 bind=0.0002 prove=0.0086 verify=0.0057
+BUILD 3072 rep 1 load 7.52
+TIME N=2^13 data=3692 pads=3072 trial=0 proof=43680 mask=0.0010 commit=0.0142 bind=0.0003 prove=0.0137 verify=0.0019
+TIME N=2^13 data=3692 pads=3072 trial=1 proof=43488 mask=0.0050 commit=0.0109 bind=0.0002 prove=0.0100 verify=0.0060
+TIME N=2^13 data=3692 pads=3072 trial=2 proof=43648 mask=0.0050 commit=0.0100 bind=0.0002 prove=0.0096 verify=0.0060
+TIME N=2^13 data=3692 pads=3072 trial=3 proof=43904 mask=0.0010 commit=0.0131 bind=0.0002 prove=0.0078 verify=0.0019
+TIME N=2^13 data=3692 pads=3072 trial=4 proof=43264 mask=0.0051 commit=0.0077 bind=0.0002 prove=0.0192 verify=0.0100
+TIME N=2^13 data=3692 pads=3072 trial=5 proof=43136 mask=0.0010 commit=0.0078 bind=0.0002 prove=0.0157 verify=0.0043
+TIME N=2^13 data=3692 pads=3072 trial=6 proof=43424 mask=0.0010 commit=0.0099 bind=0.0002 prove=0.0093 verify=0.0019
+TIME N=2^13 data=3692 pads=3072 trial=7 proof=43520 mask=0.0050 commit=0.0116 bind=0.0002 prove=0.0170 verify=0.0020
+BUILD p rep 1 load 7.80
+TIME N=2^13 data=3692 pads=3072 trial=0 proof=43200 mask=0.0008 commit=0.0181 bind=0.0003 prove=0.0097 verify=0.0016
+TIME N=2^13 data=3692 pads=3072 trial=1 proof=42976 mask=0.0008 commit=0.0125 bind=0.0003 prove=0.0135 verify=0.0057
+TIME N=2^13 data=3692 pads=3072 trial=2 proof=42624 mask=0.0008 commit=0.0112 bind=0.0002 prove=0.0091 verify=0.0057
+TIME N=2^13 data=3692 pads=3072 trial=3 proof=43616 mask=0.0008 commit=0.0120 bind=0.0002 prove=0.0172 verify=0.0057
+TIME N=2^13 data=3692 pads=3072 trial=4 proof=43808 mask=0.0008 commit=0.0113 bind=0.0002 prove=0.0135 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=5 proof=42752 mask=0.0048 commit=0.0118 bind=0.0002 prove=0.0180 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=6 proof=43328 mask=0.0008 commit=0.0106 bind=0.0002 prove=0.0101 verify=0.0057
+TIME N=2^13 data=3692 pads=3072 trial=7 proof=43680 mask=0.0048 commit=0.0119 bind=0.0002 prove=0.0176 verify=0.0017
+BUILD 2048 rep 1 load 7.80
+TIME N=2^16 data=30916 pads=2048 trial=0 proof=49200 mask=0.0028 commit=0.3301 bind=0.0024 prove=0.1286 verify=0.0087
+TIME N=2^16 data=30916 pads=2048 trial=1 proof=49360 mask=0.0028 commit=0.1892 bind=0.0024 prove=0.1156 verify=0.0128
+TIME N=2^16 data=30916 pads=2048 trial=2 proof=49040 mask=0.0027 commit=0.2077 bind=0.0022 prove=0.1158 verify=0.0129
+TIME N=2^16 data=30916 pads=2048 trial=3 proof=49776 mask=0.0068 commit=0.1986 bind=0.0022 prove=0.1070 verify=0.0088
+TIME N=2^16 data=30916 pads=2048 trial=4 proof=48560 mask=0.0028 commit=0.1984 bind=0.0023 prove=0.1182 verify=0.0127
+TIME N=2^16 data=30916 pads=2048 trial=5 proof=49744 mask=0.0067 commit=0.1944 bind=0.0023 prove=0.1238 verify=0.0086
+TIME N=2^16 data=30916 pads=2048 trial=6 proof=49456 mask=0.0027 commit=0.1940 bind=0.0023 prove=0.1048 verify=0.0087
+TIME N=2^16 data=30916 pads=2048 trial=7 proof=49680 mask=0.0028 commit=0.1967 bind=0.0023 prove=0.1164 verify=0.0086
+BUILD 3072 rep 1 load 7.80
+TIME N=2^16 data=30916 pads=3072 trial=0 proof=48752 mask=0.0071 commit=0.2672 bind=0.0021 prove=0.1033 verify=0.0130
+TIME N=2^16 data=30916 pads=3072 trial=1 proof=49488 mask=0.0030 commit=0.2065 bind=0.0023 prove=0.1770 verify=0.0136
+TIME N=2^16 data=30916 pads=3072 trial=2 proof=49552 mask=0.0123 commit=0.3935 bind=0.0027 prove=0.2270 verify=0.0276
+TIME N=2^16 data=30916 pads=3072 trial=3 proof=49424 mask=0.0030 commit=0.2689 bind=0.0023 prove=0.1308 verify=0.0088
+TIME N=2^16 data=30916 pads=3072 trial=4 proof=49264 mask=0.0030 commit=0.2032 bind=0.0022 prove=0.1219 verify=0.0091
+TIME N=2^16 data=30916 pads=3072 trial=5 proof=48784 mask=0.0031 commit=0.1905 bind=0.0023 prove=0.1585 verify=0.0214
+TIME N=2^16 data=30916 pads=3072 trial=6 proof=49840 mask=0.0030 commit=0.2862 bind=0.0022 prove=0.1198 verify=0.0130
+TIME N=2^16 data=30916 pads=3072 trial=7 proof=49392 mask=0.0030 commit=0.1794 bind=0.0023 prove=0.1143 verify=0.0088
+BUILD p rep 1 load 7.74
+TIME N=2^16 data=30916 pads=3072 trial=0 proof=49264 mask=0.0038 commit=0.2246 bind=0.0023 prove=0.1792 verify=0.0174
+TIME N=2^16 data=30916 pads=3072 trial=1 proof=49296 mask=0.0029 commit=0.2842 bind=0.0027 prove=0.2019 verify=0.0162
+TIME N=2^16 data=30916 pads=3072 trial=2 proof=48912 mask=0.0027 commit=0.2957 bind=0.0022 prove=0.1382 verify=0.0086
+TIME N=2^16 data=30916 pads=3072 trial=3 proof=49456 mask=0.0029 commit=0.1816 bind=0.0022 prove=0.1113 verify=0.0135
+TIME N=2^16 data=30916 pads=3072 trial=4 proof=49136 mask=0.0026 commit=0.1768 bind=0.0023 prove=0.1170 verify=0.0128
+TIME N=2^16 data=30916 pads=3072 trial=5 proof=50000 mask=0.0068 commit=0.2063 bind=0.0023 prove=0.1252 verify=0.0210
+TIME N=2^16 data=30916 pads=3072 trial=6 proof=49200 mask=0.0068 commit=0.2366 bind=0.0024 prove=0.1661 verify=0.0169
+TIME N=2^16 data=30916 pads=3072 trial=7 proof=49968 mask=0.0027 commit=0.2178 bind=0.0025 prove=0.1503 verify=0.0129
+BUILD 2048 rep 1 load 7.60
+TIME N=2^16 data=62280 pads=2048 trial=0 proof=49328 mask=0.0051 commit=0.2803 bind=0.0022 prove=0.1159 verify=0.0154
+TIME N=2^16 data=62280 pads=2048 trial=1 proof=49552 mask=0.0049 commit=0.1761 bind=0.0022 prove=0.1172 verify=0.0148
+TIME N=2^16 data=62280 pads=2048 trial=2 proof=49712 mask=0.0050 commit=0.2282 bind=0.0024 prove=0.1335 verify=0.0151
+TIME N=2^16 data=62280 pads=2048 trial=3 proof=49296 mask=0.0049 commit=0.1901 bind=0.0022 prove=0.1187 verify=0.0107
+TIME N=2^16 data=62280 pads=2048 trial=4 proof=49584 mask=0.0049 commit=0.2108 bind=0.0027 prove=0.0978 verify=0.0108
+TIME N=2^16 data=62280 pads=2048 trial=5 proof=49776 mask=0.0049 commit=0.1728 bind=0.0023 prove=0.1797 verify=0.0197
+TIME N=2^16 data=62280 pads=2048 trial=6 proof=49680 mask=0.0091 commit=0.2505 bind=0.0023 prove=0.1944 verify=0.0193
+TIME N=2^16 data=62280 pads=2048 trial=7 proof=49456 mask=0.0119 commit=0.2277 bind=0.0024 prove=0.1665 verify=0.0320
+BUILD 3072 rep 1 load 7.60
+TIME N=2^16 data=62280 pads=3072 trial=0 proof=49232 mask=0.0147 commit=0.3482 bind=0.0028 prove=0.1792 verify=0.0279
+TIME N=2^16 data=62280 pads=3072 trial=1 proof=49744 mask=0.0071 commit=0.3015 bind=0.0024 prove=0.1269 verify=0.0176
+TIME N=2^16 data=62280 pads=3072 trial=2 proof=49552 mask=0.0054 commit=0.2910 bind=0.0039 prove=0.1528 verify=0.0119
+TIME N=2^16 data=62280 pads=3072 trial=3 proof=49776 mask=0.0083 commit=0.2197 bind=0.0025 prove=0.1177 verify=0.0200
+TIME N=2^16 data=62280 pads=3072 trial=4 proof=49584 mask=0.0119 commit=0.2113 bind=0.0029 prove=0.1506 verify=0.0198
+TIME N=2^16 data=62280 pads=3072 trial=5 proof=49072 mask=0.0095 commit=0.2097 bind=0.0027 prove=0.2227 verify=0.0213
+TIME N=2^16 data=62280 pads=3072 trial=6 proof=49840 mask=0.0093 commit=0.3487 bind=0.0038 prove=0.2204 verify=0.0216
+TIME N=2^16 data=62280 pads=3072 trial=7 proof=49040 mask=0.0074 commit=0.3728 bind=0.0031 prove=0.1889 verify=0.0162
+BUILD p rep 1 load 7.79
+TIME N=2^16 data=62280 pads=3072 trial=0 proof=48880 mask=0.0051 commit=0.2259 bind=0.0032 prove=0.1404 verify=0.0110
+TIME N=2^16 data=62280 pads=3072 trial=1 proof=49680 mask=0.0091 commit=0.2151 bind=0.0023 prove=0.1407 verify=0.0150
+TIME N=2^16 data=62280 pads=3072 trial=2 proof=48528 mask=0.0048 commit=0.1959 bind=0.0023 prove=0.1169 verify=0.0108
+TIME N=2^16 data=62280 pads=3072 trial=3 proof=49488 mask=0.0076 commit=0.1989 bind=0.0024 prove=0.1013 verify=0.0152
+TIME N=2^16 data=62280 pads=3072 trial=4 proof=49584 mask=0.0049 commit=0.2682 bind=0.0023 prove=0.1048 verify=0.0152
+TIME N=2^16 data=62280 pads=3072 trial=5 proof=49392 mask=0.0050 commit=0.1886 bind=0.0023 prove=0.1283 verify=0.0111
+TIME N=2^16 data=62280 pads=3072 trial=6 proof=49040 mask=0.0050 commit=0.2043 bind=0.0023 prove=0.1275 verify=0.0109
+TIME N=2^16 data=62280 pads=3072 trial=7 proof=48880 mask=0.0048 commit=0.1947 bind=0.0024 prove=0.1855 verify=0.0150
+BUILD 2048 rep 1 load 8.05
+TIME N=2^17 data=114581 pads=2048 trial=0 proof=60304 mask=0.0136 commit=0.4562 bind=0.0048 prove=0.3526 verify=0.0462
+TIME N=2^17 data=114581 pads=2048 trial=1 proof=59728 mask=0.0157 commit=0.5699 bind=0.0090 prove=0.3386 verify=0.0409
+TIME N=2^17 data=114581 pads=2048 trial=2 proof=59632 mask=0.0171 commit=0.5713 bind=0.0063 prove=0.3240 verify=0.0422
+TIME N=2^17 data=114581 pads=2048 trial=3 proof=59344 mask=0.0163 commit=0.6375 bind=0.0055 prove=0.2623 verify=0.0333
+TIME N=2^17 data=114581 pads=2048 trial=4 proof=59728 mask=0.0095 commit=0.5603 bind=0.0104 prove=0.2937 verify=0.0294
+TIME N=2^17 data=114581 pads=2048 trial=5 proof=59696 mask=0.0092 commit=0.4309 bind=0.0050 prove=0.3427 verify=0.0377
+TIME N=2^17 data=114581 pads=2048 trial=6 proof=59664 mask=0.0144 commit=0.5005 bind=0.0050 prove=0.3016 verify=0.0401
+TIME N=2^17 data=114581 pads=2048 trial=7 proof=60240 mask=0.0090 commit=0.4166 bind=0.0048 prove=0.2361 verify=0.0283
+BUILD 3072 rep 1 load 8.04
+TIME N=2^17 data=114581 pads=3072 trial=0 proof=59920 mask=0.0137 commit=0.4235 bind=0.0053 prove=0.3102 verify=0.0300
+TIME N=2^17 data=114581 pads=3072 trial=1 proof=59568 mask=0.0092 commit=0.4217 bind=0.0048 prove=0.2227 verify=0.0259
+TIME N=2^17 data=114581 pads=3072 trial=2 proof=59760 mask=0.0092 commit=0.4301 bind=0.0103 prove=0.2699 verify=0.0258
+TIME N=2^17 data=114581 pads=3072 trial=3 proof=59952 mask=0.0133 commit=0.4609 bind=0.0037 prove=0.3126 verify=0.0297
+TIME N=2^17 data=114581 pads=3072 trial=4 proof=60112 mask=0.0091 commit=0.3934 bind=0.0037 prove=0.2480 verify=0.0250
+TIME N=2^17 data=114581 pads=3072 trial=5 proof=59984 mask=0.0092 commit=0.4049 bind=0.0037 prove=0.1976 verify=0.0253
+TIME N=2^17 data=114581 pads=3072 trial=6 proof=59440 mask=0.0092 commit=0.3935 bind=0.0041 prove=0.2445 verify=0.0213
+TIME N=2^17 data=114581 pads=3072 trial=7 proof=59856 mask=0.0134 commit=0.4865 bind=0.0039 prove=0.2450 verify=0.0297
+BUILD p rep 1 load 8.04
+TIME N=2^17 data=114581 pads=3072 trial=0 proof=60016 mask=0.0138 commit=0.4350 bind=0.0048 prove=0.2622 verify=0.0337
+TIME N=2^17 data=114581 pads=3072 trial=1 proof=60176 mask=0.0177 commit=0.5152 bind=0.0049 prove=0.3099 verify=0.0220
+TIME N=2^17 data=114581 pads=3072 trial=2 proof=60112 mask=0.0174 commit=0.5225 bind=0.0084 prove=0.3840 verify=0.0514
+TIME N=2^17 data=114581 pads=3072 trial=3 proof=58864 mask=0.0129 commit=0.4822 bind=0.0052 prove=0.1969 verify=0.0248
+TIME N=2^17 data=114581 pads=3072 trial=4 proof=59728 mask=0.0169 commit=0.4441 bind=0.0054 prove=0.3021 verify=0.0275
+TIME N=2^17 data=114581 pads=3072 trial=5 proof=59824 mask=0.0130 commit=0.4757 bind=0.0060 prove=0.2877 verify=0.0594
+TIME N=2^17 data=114581 pads=3072 trial=6 proof=59280 mask=0.0131 commit=0.6006 bind=0.0088 prove=0.4140 verify=0.0383
+TIME N=2^17 data=114581 pads=3072 trial=7 proof=58896 mask=0.0137 commit=0.4526 bind=0.0139 prove=0.3237 verify=0.0411
+BUILD 2048 rep 2 load 8.03
+TIME N=2^13 data=3692 pads=2048 trial=0 proof=43456 mask=0.0010 commit=0.0133 bind=0.0002 prove=0.0066 verify=0.0058
+TIME N=2^13 data=3692 pads=2048 trial=1 proof=43520 mask=0.0008 commit=0.0149 bind=0.0002 prove=0.0092 verify=0.0058
+TIME N=2^13 data=3692 pads=2048 trial=2 proof=42944 mask=0.0008 commit=0.0114 bind=0.0002 prove=0.0132 verify=0.0018
+TIME N=2^13 data=3692 pads=2048 trial=3 proof=43296 mask=0.0008 commit=0.0075 bind=0.0002 prove=0.0133 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=4 proof=43712 mask=0.0008 commit=0.0113 bind=0.0002 prove=0.0098 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=5 proof=42784 mask=0.0008 commit=0.0074 bind=0.0002 prove=0.0139 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=6 proof=43648 mask=0.0008 commit=0.0076 bind=0.0002 prove=0.0093 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=7 proof=42528 mask=0.0008 commit=0.0074 bind=0.0002 prove=0.0095 verify=0.0017
+BUILD 3072 rep 2 load 8.03
+TIME N=2^13 data=3692 pads=3072 trial=0 proof=42272 mask=0.0051 commit=0.0052 bind=0.0003 prove=0.0118 verify=0.0020
+TIME N=2^13 data=3692 pads=3072 trial=1 proof=43424 mask=0.0052 commit=0.0121 bind=0.0002 prove=0.0156 verify=0.0020
+TIME N=2^13 data=3692 pads=3072 trial=2 proof=43488 mask=0.0051 commit=0.0081 bind=0.0002 prove=0.0158 verify=0.0020
+TIME N=2^13 data=3692 pads=3072 trial=3 proof=42752 mask=0.0051 commit=0.0081 bind=0.0002 prove=0.0153 verify=0.0020
+TIME N=2^13 data=3692 pads=3072 trial=4 proof=43520 mask=0.0011 commit=0.0082 bind=0.0002 prove=0.0102 verify=0.0019
+TIME N=2^13 data=3692 pads=3072 trial=5 proof=43296 mask=0.0011 commit=0.0121 bind=0.0002 prove=0.0161 verify=0.0062
+TIME N=2^13 data=3692 pads=3072 trial=6 proof=43424 mask=0.0011 commit=0.0105 bind=0.0002 prove=0.0149 verify=0.0020
+TIME N=2^13 data=3692 pads=3072 trial=7 proof=43264 mask=0.0010 commit=0.0131 bind=0.0002 prove=0.0107 verify=0.0020
+BUILD p rep 2 load 8.03
+TIME N=2^13 data=3692 pads=3072 trial=0 proof=43328 mask=0.0008 commit=0.0154 bind=0.0002 prove=0.0101 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=1 proof=43136 mask=0.0008 commit=0.0072 bind=0.0002 prove=0.0134 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=2 proof=43776 mask=0.0008 commit=0.0078 bind=0.0002 prove=0.0088 verify=0.0020
+TIME N=2^13 data=3692 pads=3072 trial=3 proof=43520 mask=0.0008 commit=0.0121 bind=0.0002 prove=0.0136 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=4 proof=42944 mask=0.0050 commit=0.0072 bind=0.0002 prove=0.0105 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=5 proof=43136 mask=0.0008 commit=0.0143 bind=0.0002 prove=0.0111 verify=0.0058
+TIME N=2^13 data=3692 pads=3072 trial=6 proof=43904 mask=0.0008 commit=0.0146 bind=0.0002 prove=0.0079 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=7 proof=43200 mask=0.0008 commit=0.0096 bind=0.0003 prove=0.0098 verify=0.0058
+BUILD 2048 rep 2 load 8.03
+TIME N=2^16 data=30916 pads=2048 trial=0 proof=49744 mask=0.0047 commit=0.3133 bind=0.0022 prove=0.2270 verify=0.0322
+TIME N=2^16 data=30916 pads=2048 trial=1 proof=49008 mask=0.0070 commit=0.2428 bind=0.0024 prove=0.1391 verify=0.0170
+TIME N=2^16 data=30916 pads=2048 trial=2 proof=49008 mask=0.0069 commit=0.2226 bind=0.0022 prove=0.1259 verify=0.0088
+TIME N=2^16 data=30916 pads=2048 trial=3 proof=49424 mask=0.0028 commit=0.1819 bind=0.0023 prove=0.1100 verify=0.0087
+TIME N=2^16 data=30916 pads=2048 trial=4 proof=48912 mask=0.0028 commit=0.1856 bind=0.0023 prove=0.1195 verify=0.0095
+TIME N=2^16 data=30916 pads=2048 trial=5 proof=49584 mask=0.0027 commit=0.1749 bind=0.0024 prove=0.1185 verify=0.0127
+TIME N=2^16 data=30916 pads=2048 trial=6 proof=49872 mask=0.0070 commit=0.2320 bind=0.0023 prove=0.1327 verify=0.0168
+TIME N=2^16 data=30916 pads=2048 trial=7 proof=49008 mask=0.0028 commit=0.2341 bind=0.0023 prove=0.1578 verify=0.0181
+BUILD 3072 rep 2 load 7.95
+TIME N=2^16 data=30916 pads=3072 trial=0 proof=48816 mask=0.0071 commit=0.2613 bind=0.0023 prove=0.1748 verify=0.0132
+TIME N=2^16 data=30916 pads=3072 trial=1 proof=49232 mask=0.0070 commit=0.2295 bind=0.0023 prove=0.1646 verify=0.0171
+TIME N=2^16 data=30916 pads=3072 trial=2 proof=49232 mask=0.0070 commit=0.2160 bind=0.0023 prove=0.1605 verify=0.0169
+TIME N=2^16 data=30916 pads=3072 trial=3 proof=49552 mask=0.0071 commit=0.2176 bind=0.0023 prove=0.1750 verify=0.0171
+TIME N=2^16 data=30916 pads=3072 trial=4 proof=49488 mask=0.0045 commit=0.2420 bind=0.0022 prove=0.1507 verify=0.0174
+TIME N=2^16 data=30916 pads=3072 trial=5 proof=49072 mask=0.0072 commit=0.2438 bind=0.0065 prove=0.1638 verify=0.0131
+TIME N=2^16 data=30916 pads=3072 trial=6 proof=49264 mask=0.0031 commit=0.1812 bind=0.0022 prove=0.0991 verify=0.0131
+TIME N=2^16 data=30916 pads=3072 trial=7 proof=49904 mask=0.0031 commit=0.2002 bind=0.0024 prove=0.1166 verify=0.0132
+BUILD p rep 2 load 8.03
+TIME N=2^16 data=30916 pads=3072 trial=0 proof=48848 mask=0.0070 commit=0.2367 bind=0.0022 prove=0.1054 verify=0.0132
+TIME N=2^16 data=30916 pads=3072 trial=1 proof=49776 mask=0.0028 commit=0.1767 bind=0.0024 prove=0.1324 verify=0.0132
+TIME N=2^16 data=30916 pads=3072 trial=2 proof=49232 mask=0.0028 commit=0.2125 bind=0.0023 prove=0.1236 verify=0.0127
+TIME N=2^16 data=30916 pads=3072 trial=3 proof=49392 mask=0.0028 commit=0.1723 bind=0.0023 prove=0.1286 verify=0.0091
+TIME N=2^16 data=30916 pads=3072 trial=4 proof=48880 mask=0.0027 commit=0.1730 bind=0.0022 prove=0.1617 verify=0.0087
+TIME N=2^16 data=30916 pads=3072 trial=5 proof=49520 mask=0.0028 commit=0.1732 bind=0.0024 prove=0.1124 verify=0.0137
+TIME N=2^16 data=30916 pads=3072 trial=6 proof=49136 mask=0.0028 commit=0.1801 bind=0.0026 prove=0.1262 verify=0.0135
+TIME N=2^16 data=30916 pads=3072 trial=7 proof=49072 mask=0.0028 commit=0.2716 bind=0.0026 prove=0.1104 verify=0.0092
+BUILD 2048 rep 2 load 8.03
+TIME N=2^16 data=62280 pads=2048 trial=0 proof=49616 mask=0.0051 commit=0.2543 bind=0.0023 prove=0.1460 verify=0.0150
+TIME N=2^16 data=62280 pads=2048 trial=1 proof=49168 mask=0.0090 commit=0.1968 bind=0.0026 prove=0.0992 verify=0.0152
+TIME N=2^16 data=62280 pads=2048 trial=2 proof=49744 mask=0.0049 commit=0.1905 bind=0.0023 prove=0.1157 verify=0.0152
+TIME N=2^16 data=62280 pads=2048 trial=3 proof=49520 mask=0.0052 commit=0.1814 bind=0.0023 prove=0.1709 verify=0.0198
+TIME N=2^16 data=62280 pads=2048 trial=4 proof=48816 mask=0.0091 commit=0.2444 bind=0.0022 prove=0.1483 verify=0.0233
+TIME N=2^16 data=62280 pads=2048 trial=5 proof=49360 mask=0.0050 commit=0.2331 bind=0.0022 prove=0.1264 verify=0.0151
+TIME N=2^16 data=62280 pads=2048 trial=6 proof=49488 mask=0.0049 commit=0.1820 bind=0.0022 prove=0.1865 verify=0.0195
+TIME N=2^16 data=62280 pads=2048 trial=7 proof=49616 mask=0.0144 commit=0.2722 bind=0.0067 prove=0.2097 verify=0.0311
+BUILD 3072 rep 2 load 7.95
+TIME N=2^16 data=62280 pads=3072 trial=0 proof=48944 mask=0.0054 commit=0.2707 bind=0.0027 prove=0.1921 verify=0.0234
+TIME N=2^16 data=62280 pads=3072 trial=1 proof=49392 mask=0.0094 commit=0.3126 bind=0.0023 prove=0.1785 verify=0.0234
+TIME N=2^16 data=62280 pads=3072 trial=2 proof=49552 mask=0.0134 commit=0.2696 bind=0.0066 prove=0.1563 verify=0.0312
+TIME N=2^16 data=62280 pads=3072 trial=3 proof=48816 mask=0.0097 commit=0.2777 bind=0.0028 prove=0.1879 verify=0.0200
+TIME N=2^16 data=62280 pads=3072 trial=4 proof=49712 mask=0.0094 commit=0.2511 bind=0.0023 prove=0.1737 verify=0.0197
+TIME N=2^16 data=62280 pads=3072 trial=5 proof=49680 mask=0.0054 commit=0.2480 bind=0.0024 prove=0.1438 verify=0.0116
+TIME N=2^16 data=62280 pads=3072 trial=6 proof=49392 mask=0.0053 commit=0.1984 bind=0.0024 prove=0.1196 verify=0.0156
+TIME N=2^16 data=62280 pads=3072 trial=7 proof=49488 mask=0.0093 commit=0.1975 bind=0.0023 prove=0.1199 verify=0.0157
+BUILD p rep 2 load 7.87
+TIME N=2^16 data=62280 pads=3072 trial=0 proof=48560 mask=0.0050 commit=0.2845 bind=0.0024 prove=0.1065 verify=0.0108
+TIME N=2^16 data=62280 pads=3072 trial=1 proof=49744 mask=0.0049 commit=0.2185 bind=0.0070 prove=0.1091 verify=0.0153
+TIME N=2^16 data=62280 pads=3072 trial=2 proof=49872 mask=0.0052 commit=0.2027 bind=0.0023 prove=0.1336 verify=0.0154
+TIME N=2^16 data=62280 pads=3072 trial=3 proof=49232 mask=0.0116 commit=0.2405 bind=0.0032 prove=0.2305 verify=0.0276
+TIME N=2^16 data=62280 pads=3072 trial=4 proof=49328 mask=0.0049 commit=0.2798 bind=0.0029 prove=0.2034 verify=0.0110
+TIME N=2^16 data=62280 pads=3072 trial=5 proof=49520 mask=0.0050 commit=0.1985 bind=0.0022 prove=0.1305 verify=0.0113
+TIME N=2^16 data=62280 pads=3072 trial=6 proof=49392 mask=0.0050 commit=0.2539 bind=0.0023 prove=0.1128 verify=0.0112
+TIME N=2^16 data=62280 pads=3072 trial=7 proof=49552 mask=0.0051 commit=0.2320 bind=0.0022 prove=0.1208 verify=0.0153
+BUILD 2048 rep 2 load 7.87
+TIME N=2^17 data=114581 pads=2048 trial=0 proof=60016 mask=0.0098 commit=0.3866 bind=0.0066 prove=0.2421 verify=0.0314
+TIME N=2^17 data=114581 pads=2048 trial=1 proof=59344 mask=0.0131 commit=0.4154 bind=0.0062 prove=0.2486 verify=0.0311
+TIME N=2^17 data=114581 pads=2048 trial=2 proof=60304 mask=0.0176 commit=0.4601 bind=0.0066 prove=0.3049 verify=0.0485
+TIME N=2^17 data=114581 pads=2048 trial=3 proof=59632 mask=0.0094 commit=0.6720 bind=0.0068 prove=0.3930 verify=0.0377
+TIME N=2^17 data=114581 pads=2048 trial=4 proof=60272 mask=0.0119 commit=0.5643 bind=0.0103 prove=0.2634 verify=0.0299
+TIME N=2^17 data=114581 pads=2048 trial=5 proof=60016 mask=0.0194 commit=0.4594 bind=0.0059 prove=0.3911 verify=0.0555
+TIME N=2^17 data=114581 pads=2048 trial=6 proof=59984 mask=0.0134 commit=0.5087 bind=0.0050 prove=0.4513 verify=0.0425
+TIME N=2^17 data=114581 pads=2048 trial=7 proof=59760 mask=0.0094 commit=0.5654 bind=0.0048 prove=0.2373 verify=0.0295
+BUILD 3072 rep 2 load 7.82
+TIME N=2^17 data=114581 pads=3072 trial=0 proof=60336 mask=0.0137 commit=0.4334 bind=0.0048 prove=0.3183 verify=0.0420
+TIME N=2^17 data=114581 pads=3072 trial=1 proof=60240 mask=0.0137 commit=0.5365 bind=0.0087 prove=0.2310 verify=0.0298
+TIME N=2^17 data=114581 pads=3072 trial=2 proof=59728 mask=0.0095 commit=0.4251 bind=0.0047 prove=0.2500 verify=0.0300
+TIME N=2^17 data=114581 pads=3072 trial=3 proof=59984 mask=0.0137 commit=0.4736 bind=0.0091 prove=0.2433 verify=0.0305
+TIME N=2^17 data=114581 pads=3072 trial=4 proof=59824 mask=0.0094 commit=0.4829 bind=0.0091 prove=0.2866 verify=0.0261
+TIME N=2^17 data=114581 pads=3072 trial=5 proof=60016 mask=0.0135 commit=0.4063 bind=0.0090 prove=0.2635 verify=0.0300
+TIME N=2^17 data=114581 pads=3072 trial=6 proof=60176 mask=0.0139 commit=0.4010 bind=0.0091 prove=0.2170 verify=0.0255
+TIME N=2^17 data=114581 pads=3072 trial=7 proof=59312 mask=0.0093 commit=0.4268 bind=0.0048 prove=0.2580 verify=0.0299
+BUILD p rep 2 load 7.84
+TIME N=2^17 data=114581 pads=3072 trial=0 proof=59088 mask=0.0134 commit=0.3570 bind=0.0048 prove=0.2709 verify=0.0461
+TIME N=2^17 data=114581 pads=3072 trial=1 proof=59408 mask=0.0091 commit=0.4809 bind=0.0088 prove=0.3135 verify=0.0378
+TIME N=2^17 data=114581 pads=3072 trial=2 proof=60016 mask=0.0177 commit=0.4923 bind=0.0089 prove=0.4048 verify=0.0418
+TIME N=2^17 data=114581 pads=3072 trial=3 proof=59792 mask=0.0094 commit=0.5210 bind=0.0080 prove=0.2287 verify=0.0251
+TIME N=2^17 data=114581 pads=3072 trial=4 proof=59408 mask=0.0095 commit=0.3903 bind=0.0090 prove=0.3058 verify=0.0424
+TIME N=2^17 data=114581 pads=3072 trial=5 proof=59568 mask=0.0231 commit=0.4573 bind=0.0167 prove=0.3536 verify=0.0676
+TIME N=2^17 data=114581 pads=3072 trial=6 proof=60048 mask=0.0130 commit=0.4849 bind=0.0095 prove=0.3944 verify=0.0420
+TIME N=2^17 data=114581 pads=3072 trial=7 proof=59568 mask=0.0129 commit=0.6178 bind=0.0049 prove=0.3414 verify=0.0374
+BUILD 2048 rep 3 load 7.63
+TIME N=2^13 data=3692 pads=2048 trial=0 proof=43264 mask=0.0008 commit=0.0093 bind=0.0002 prove=0.0169 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=1 proof=42816 mask=0.0008 commit=0.0158 bind=0.0003 prove=0.0144 verify=0.0018
+TIME N=2^13 data=3692 pads=2048 trial=2 proof=43328 mask=0.0008 commit=0.0068 bind=0.0002 prove=0.0070 verify=0.0058
+TIME N=2^13 data=3692 pads=2048 trial=3 proof=43456 mask=0.0008 commit=0.0045 bind=0.0002 prove=0.0105 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=4 proof=42848 mask=0.0008 commit=0.0068 bind=0.0002 prove=0.0081 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=5 proof=43296 mask=0.0008 commit=0.0043 bind=0.0002 prove=0.0073 verify=0.0018
+TIME N=2^13 data=3692 pads=2048 trial=6 proof=43360 mask=0.0008 commit=0.0145 bind=0.0002 prove=0.0100 verify=0.0018
+TIME N=2^13 data=3692 pads=2048 trial=7 proof=43552 mask=0.0008 commit=0.0075 bind=0.0002 prove=0.0128 verify=0.0018
+BUILD 3072 rep 3 load 7.63
+TIME N=2^13 data=3692 pads=3072 trial=0 proof=43456 mask=0.0010 commit=0.0133 bind=0.0002 prove=0.0139 verify=0.0062
+TIME N=2^13 data=3692 pads=3072 trial=1 proof=42912 mask=0.0011 commit=0.0096 bind=0.0003 prove=0.0141 verify=0.0020
+TIME N=2^13 data=3692 pads=3072 trial=2 proof=42912 mask=0.0010 commit=0.0132 bind=0.0003 prove=0.0106 verify=0.0061
+TIME N=2^13 data=3692 pads=3072 trial=3 proof=42880 mask=0.0011 commit=0.0095 bind=0.0003 prove=0.0142 verify=0.0021
+TIME N=2^13 data=3692 pads=3072 trial=4 proof=43200 mask=0.0011 commit=0.0094 bind=0.0002 prove=0.0132 verify=0.0061
+TIME N=2^13 data=3692 pads=3072 trial=5 proof=43136 mask=0.0011 commit=0.0101 bind=0.0003 prove=0.0132 verify=0.0062
+TIME N=2^13 data=3692 pads=3072 trial=6 proof=43296 mask=0.0011 commit=0.0105 bind=0.0002 prove=0.0094 verify=0.0061
+TIME N=2^13 data=3692 pads=3072 trial=7 proof=43776 mask=0.0011 commit=0.0103 bind=0.0002 prove=0.0123 verify=0.0020
+BUILD p rep 3 load 7.63
+TIME N=2^13 data=3692 pads=3072 trial=0 proof=43328 mask=0.0008 commit=0.0170 bind=0.0002 prove=0.0100 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=1 proof=43136 mask=0.0008 commit=0.0111 bind=0.0002 prove=0.0098 verify=0.0058
+TIME N=2^13 data=3692 pads=3072 trial=2 proof=42880 mask=0.0008 commit=0.0072 bind=0.0003 prove=0.0067 verify=0.0058
+TIME N=2^13 data=3692 pads=3072 trial=3 proof=43616 mask=0.0008 commit=0.0065 bind=0.0003 prove=0.0133 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=4 proof=43360 mask=0.0008 commit=0.0082 bind=0.0002 prove=0.0122 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=5 proof=42592 mask=0.0009 commit=0.0081 bind=0.0002 prove=0.0086 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=6 proof=43040 mask=0.0008 commit=0.0074 bind=0.0002 prove=0.0090 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=7 proof=42784 mask=0.0008 commit=0.0135 bind=0.0002 prove=0.0099 verify=0.0017
+BUILD 2048 rep 3 load 7.63
+TIME N=2^16 data=30916 pads=2048 trial=0 proof=49744 mask=0.0027 commit=0.2797 bind=0.0022 prove=0.1328 verify=0.0090
+TIME N=2^16 data=30916 pads=2048 trial=1 proof=49552 mask=0.0029 commit=0.1703 bind=0.0022 prove=0.1004 verify=0.0088
+TIME N=2^16 data=30916 pads=2048 trial=2 proof=49936 mask=0.0028 commit=0.1913 bind=0.0023 prove=0.1215 verify=0.0087
+TIME N=2^16 data=30916 pads=2048 trial=3 proof=49776 mask=0.0029 commit=0.1882 bind=0.0023 prove=0.1539 verify=0.0092
+TIME N=2^16 data=30916 pads=2048 trial=4 proof=49712 mask=0.0028 commit=0.1882 bind=0.0068 prove=0.1221 verify=0.0089
+TIME N=2^16 data=30916 pads=2048 trial=5 proof=49136 mask=0.0109 commit=0.2358 bind=0.0023 prove=0.1539 verify=0.0170
+TIME N=2^16 data=30916 pads=2048 trial=6 proof=49680 mask=0.0081 commit=0.2438 bind=0.0024 prove=0.2328 verify=0.0212
+TIME N=2^16 data=30916 pads=2048 trial=7 proof=49968 mask=0.0070 commit=0.3004 bind=0.0023 prove=0.1618 verify=0.0211
+BUILD 3072 rep 3 load 7.58
+TIME N=2^16 data=30916 pads=3072 trial=0 proof=49392 mask=0.0031 commit=0.3033 bind=0.0021 prove=0.1166 verify=0.0131
+TIME N=2^16 data=30916 pads=3072 trial=1 proof=49200 mask=0.0031 commit=0.2182 bind=0.0023 prove=0.1217 verify=0.0089
+TIME N=2^16 data=30916 pads=3072 trial=2 proof=49040 mask=0.0031 commit=0.1950 bind=0.0024 prove=0.1182 verify=0.0092
+TIME N=2^16 data=30916 pads=3072 trial=3 proof=49648 mask=0.0031 commit=0.1943 bind=0.0024 prove=0.1103 verify=0.0129
+TIME N=2^16 data=30916 pads=3072 trial=4 proof=49648 mask=0.0031 commit=0.2060 bind=0.0023 prove=0.1422 verify=0.0091
+TIME N=2^16 data=30916 pads=3072 trial=5 proof=49360 mask=0.0031 commit=0.2065 bind=0.0018 prove=0.1484 verify=0.0209
+TIME N=2^16 data=30916 pads=3072 trial=6 proof=49008 mask=0.0031 commit=0.2438 bind=0.0018 prove=0.1185 verify=0.0093
+TIME N=2^16 data=30916 pads=3072 trial=7 proof=48912 mask=0.0033 commit=0.2002 bind=0.0017 prove=0.1719 verify=0.0132
+BUILD p rep 3 load 7.58
+TIME N=2^16 data=30916 pads=3072 trial=0 proof=48752 mask=0.0070 commit=0.2379 bind=0.0024 prove=0.1245 verify=0.0134
+TIME N=2^16 data=30916 pads=3072 trial=1 proof=49808 mask=0.0027 commit=0.2068 bind=0.0024 prove=0.1005 verify=0.0088
+TIME N=2^16 data=30916 pads=3072 trial=2 proof=49264 mask=0.0027 commit=0.1910 bind=0.0024 prove=0.1049 verify=0.0088
+TIME N=2^16 data=30916 pads=3072 trial=3 proof=49712 mask=0.0038 commit=0.2020 bind=0.0024 prove=0.1384 verify=0.0120
+TIME N=2^16 data=30916 pads=3072 trial=4 proof=49680 mask=0.0028 commit=0.3031 bind=0.0023 prove=0.1565 verify=0.0129
+TIME N=2^16 data=30916 pads=3072 trial=5 proof=49424 mask=0.0037 commit=0.2351 bind=0.0031 prove=0.1396 verify=0.0123
+TIME N=2^16 data=30916 pads=3072 trial=6 proof=49552 mask=0.0027 commit=0.2037 bind=0.0022 prove=0.1644 verify=0.0145
+TIME N=2^16 data=30916 pads=3072 trial=7 proof=49232 mask=0.0067 commit=0.2471 bind=0.0023 prove=0.1871 verify=0.0168
+BUILD 2048 rep 3 load 7.86
+TIME N=2^16 data=62280 pads=2048 trial=0 proof=49968 mask=0.0094 commit=0.3115 bind=0.0022 prove=0.1736 verify=0.0202
+TIME N=2^16 data=62280 pads=2048 trial=1 proof=49072 mask=0.0091 commit=0.3028 bind=0.0023 prove=0.2052 verify=0.0273
+TIME N=2^16 data=62280 pads=2048 trial=2 proof=49040 mask=0.0090 commit=0.2549 bind=0.0023 prove=0.1857 verify=0.0231
+TIME N=2^16 data=62280 pads=2048 trial=3 proof=49488 mask=0.0049 commit=0.2378 bind=0.0023 prove=0.1302 verify=0.0152
+TIME N=2^16 data=62280 pads=2048 trial=4 proof=49808 mask=0.0049 commit=0.2001 bind=0.0022 prove=0.1256 verify=0.0108
+TIME N=2^16 data=62280 pads=2048 trial=5 proof=48976 mask=0.0050 commit=0.1929 bind=0.0023 prove=0.1409 verify=0.0112
+TIME N=2^16 data=62280 pads=2048 trial=6 proof=49520 mask=0.0090 commit=0.1899 bind=0.0023 prove=0.1178 verify=0.0231
+TIME N=2^16 data=62280 pads=2048 trial=7 proof=49552 mask=0.0090 commit=0.3099 bind=0.0023 prove=0.2060 verify=0.0191
+BUILD 3072 rep 3 load 8.11
+TIME N=2^16 data=62280 pads=3072 trial=0 proof=49456 mask=0.0053 commit=0.2658 bind=0.0021 prove=0.1197 verify=0.0112
+TIME N=2^16 data=62280 pads=3072 trial=1 proof=48496 mask=0.0052 commit=0.1916 bind=0.0022 prove=0.1134 verify=0.0155
+TIME N=2^16 data=62280 pads=3072 trial=2 proof=49776 mask=0.0052 commit=0.1894 bind=0.0023 prove=0.1102 verify=0.0189
+TIME N=2^16 data=62280 pads=3072 trial=3 proof=49296 mask=0.0092 commit=0.1807 bind=0.0024 prove=0.1389 verify=0.0152
+TIME N=2^16 data=62280 pads=3072 trial=4 proof=49584 mask=0.0092 commit=0.2493 bind=0.0024 prove=0.1038 verify=0.0149
+TIME N=2^16 data=62280 pads=3072 trial=5 proof=49296 mask=0.0053 commit=0.1882 bind=0.0023 prove=0.1251 verify=0.0152
+TIME N=2^16 data=62280 pads=3072 trial=6 proof=49392 mask=0.0053 commit=0.1720 bind=0.0023 prove=0.0972 verify=0.0110
+TIME N=2^16 data=62280 pads=3072 trial=7 proof=50000 mask=0.0053 commit=0.1720 bind=0.0026 prove=0.1148 verify=0.0114
+BUILD p rep 3 load 8.11
+TIME N=2^16 data=62280 pads=3072 trial=0 proof=49648 mask=0.0052 commit=0.2020 bind=0.0022 prove=0.1167 verify=0.0154
+TIME N=2^16 data=62280 pads=3072 trial=1 proof=49328 mask=0.0049 commit=0.1909 bind=0.0024 prove=0.1266 verify=0.0115
+TIME N=2^16 data=62280 pads=3072 trial=2 proof=49872 mask=0.0049 commit=0.1738 bind=0.0023 prove=0.1222 verify=0.0110
+TIME N=2^16 data=62280 pads=3072 trial=3 proof=49648 mask=0.0088 commit=0.2325 bind=0.0024 prove=0.1343 verify=0.0233
+TIME N=2^16 data=62280 pads=3072 trial=4 proof=49712 mask=0.0089 commit=0.2560 bind=0.0024 prove=0.1396 verify=0.0173
+TIME N=2^16 data=62280 pads=3072 trial=5 proof=49360 mask=0.0082 commit=0.2698 bind=0.0023 prove=0.2031 verify=0.0198
+TIME N=2^16 data=62280 pads=3072 trial=6 proof=49648 mask=0.0089 commit=0.2409 bind=0.0025 prove=0.1096 verify=0.0150
+TIME N=2^16 data=62280 pads=3072 trial=7 proof=49584 mask=0.0048 commit=0.1869 bind=0.0022 prove=0.1115 verify=0.0108
+BUILD 2048 rep 3 load 8.26
+TIME N=2^17 data=114581 pads=2048 trial=0 proof=59728 mask=0.0136 commit=0.3854 bind=0.0058 prove=0.2723 verify=0.0459
+TIME N=2^17 data=114581 pads=2048 trial=1 proof=59440 mask=0.0131 commit=0.4503 bind=0.0056 prove=0.2006 verify=0.0252
+TIME N=2^17 data=114581 pads=2048 trial=2 proof=59952 mask=0.0213 commit=0.4854 bind=0.0127 prove=0.3239 verify=0.0425
+TIME N=2^17 data=114581 pads=2048 trial=3 proof=59856 mask=0.0131 commit=0.3597 bind=0.0051 prove=0.2189 verify=0.0251
+TIME N=2^17 data=114581 pads=2048 trial=4 proof=60048 mask=0.0130 commit=0.3597 bind=0.0046 prove=0.2186 verify=0.0255
+TIME N=2^17 data=114581 pads=2048 trial=5 proof=60016 mask=0.0088 commit=0.3664 bind=0.0099 prove=0.2115 verify=0.0252
+TIME N=2^17 data=114581 pads=2048 trial=6 proof=60144 mask=0.0089 commit=0.4532 bind=0.0092 prove=0.4197 verify=0.0378
+TIME N=2^17 data=114581 pads=2048 trial=7 proof=59600 mask=0.0090 commit=0.4553 bind=0.0086 prove=0.3523 verify=0.0375
+BUILD 3072 rep 3 load 8.16
+TIME N=2^17 data=114581 pads=3072 trial=0 proof=59984 mask=0.0096 commit=0.4872 bind=0.0049 prove=0.2379 verify=0.0296
+TIME N=2^17 data=114581 pads=3072 trial=1 proof=59952 mask=0.0129 commit=0.4357 bind=0.0047 prove=0.2013 verify=0.0296
+TIME N=2^17 data=114581 pads=3072 trial=2 proof=59472 mask=0.0131 commit=0.3990 bind=0.0056 prove=0.2329 verify=0.0389
+TIME N=2^17 data=114581 pads=3072 trial=3 proof=60016 mask=0.0131 commit=0.4978 bind=0.0046 prove=0.2344 verify=0.0292
+TIME N=2^17 data=114581 pads=3072 trial=4 proof=59952 mask=0.0090 commit=0.4093 bind=0.0045 prove=0.2521 verify=0.0296
+TIME N=2^17 data=114581 pads=3072 trial=5 proof=59792 mask=0.0144 commit=0.4104 bind=0.0046 prove=0.3206 verify=0.0438
+TIME N=2^17 data=114581 pads=3072 trial=6 proof=59344 mask=0.0087 commit=0.4652 bind=0.0047 prove=0.3192 verify=0.0214
+TIME N=2^17 data=114581 pads=3072 trial=7 proof=60080 mask=0.0090 commit=0.5243 bind=0.0166 prove=0.2598 verify=0.0465
+BUILD p rep 3 load 8.21
+TIME N=2^17 data=114581 pads=3072 trial=0 proof=60144 mask=0.0092 commit=0.4696 bind=0.0046 prove=0.3570 verify=0.0209
+TIME N=2^17 data=114581 pads=3072 trial=1 proof=59696 mask=0.0137 commit=0.4161 bind=0.0050 prove=0.2506 verify=0.0253
+TIME N=2^17 data=114581 pads=3072 trial=2 proof=59344 mask=0.0091 commit=0.4222 bind=0.0050 prove=0.2014 verify=0.0208
+TIME N=2^17 data=114581 pads=3072 trial=3 proof=59952 mask=0.0091 commit=0.4199 bind=0.0051 prove=0.2611 verify=0.0206
+TIME N=2^17 data=114581 pads=3072 trial=4 proof=59600 mask=0.0090 commit=0.4353 bind=0.0090 prove=0.2506 verify=0.0206
+TIME N=2^17 data=114581 pads=3072 trial=5 proof=59952 mask=0.0091 commit=0.4330 bind=0.0055 prove=0.2145 verify=0.0251
+TIME N=2^17 data=114581 pads=3072 trial=6 proof=59760 mask=0.0085 commit=0.4015 bind=0.0055 prove=0.2220 verify=0.0247
+TIME N=2^17 data=114581 pads=3072 trial=7 proof=59600 mask=0.0126 commit=0.4012 bind=0.0094 prove=0.2397 verify=0.0285
+BUILD 2048 rep 4 load 8.52
+TIME N=2^13 data=3692 pads=2048 trial=0 proof=43264 mask=0.0008 commit=0.0058 bind=0.0003 prove=0.0118 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=1 proof=43328 mask=0.0007 commit=0.0090 bind=0.0002 prove=0.0075 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=2 proof=43104 mask=0.0008 commit=0.0057 bind=0.0002 prove=0.0102 verify=0.0057
+TIME N=2^13 data=3692 pads=2048 trial=3 proof=43104 mask=0.0008 commit=0.0071 bind=0.0002 prove=0.0068 verify=0.0055
+TIME N=2^13 data=3692 pads=2048 trial=4 proof=43104 mask=0.0008 commit=0.0070 bind=0.0002 prove=0.0097 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=5 proof=42624 mask=0.0008 commit=0.0109 bind=0.0002 prove=0.0093 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=6 proof=43776 mask=0.0008 commit=0.0079 bind=0.0002 prove=0.0116 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=7 proof=43616 mask=0.0008 commit=0.0098 bind=0.0002 prove=0.0069 verify=0.0017
+BUILD 3072 rep 4 load 8.52
+TIME N=2^13 data=3692 pads=3072 trial=0 proof=43488 mask=0.0010 commit=0.0083 bind=0.0002 prove=0.0086 verify=0.0019
+TIME N=2^13 data=3692 pads=3072 trial=1 proof=42944 mask=0.0010 commit=0.0074 bind=0.0002 prove=0.0093 verify=0.0019
+TIME N=2^13 data=3692 pads=3072 trial=2 proof=42336 mask=0.0011 commit=0.0074 bind=0.0002 prove=0.0095 verify=0.0019
+TIME N=2^13 data=3692 pads=3072 trial=3 proof=43296 mask=0.0010 commit=0.0114 bind=0.0002 prove=0.0092 verify=0.0023
+TIME N=2^13 data=3692 pads=3072 trial=4 proof=43104 mask=0.0010 commit=0.0080 bind=0.0002 prove=0.0096 verify=0.0020
+TIME N=2^13 data=3692 pads=3072 trial=5 proof=43552 mask=0.0010 commit=0.0074 bind=0.0002 prove=0.0092 verify=0.0019
+TIME N=2^13 data=3692 pads=3072 trial=6 proof=43936 mask=0.0010 commit=0.0074 bind=0.0003 prove=0.0097 verify=0.0020
+TIME N=2^13 data=3692 pads=3072 trial=7 proof=42816 mask=0.0010 commit=0.0073 bind=0.0002 prove=0.0088 verify=0.0019
+BUILD p rep 4 load 8.52
+TIME N=2^13 data=3692 pads=3072 trial=0 proof=43392 mask=0.0008 commit=0.0078 bind=0.0002 prove=0.0088 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=1 proof=42848 mask=0.0008 commit=0.0073 bind=0.0002 prove=0.0090 verify=0.0016
+TIME N=2^13 data=3692 pads=3072 trial=2 proof=43168 mask=0.0008 commit=0.0073 bind=0.0002 prove=0.0089 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=3 proof=42144 mask=0.0008 commit=0.0073 bind=0.0002 prove=0.0092 verify=0.0016
+TIME N=2^13 data=3692 pads=3072 trial=4 proof=42816 mask=0.0008 commit=0.0073 bind=0.0002 prove=0.0084 verify=0.0016
+TIME N=2^13 data=3692 pads=3072 trial=5 proof=43584 mask=0.0008 commit=0.0072 bind=0.0002 prove=0.0087 verify=0.0016
+TIME N=2^13 data=3692 pads=3072 trial=6 proof=42528 mask=0.0008 commit=0.0073 bind=0.0002 prove=0.0088 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=7 proof=43520 mask=0.0008 commit=0.0084 bind=0.0002 prove=0.0074 verify=0.0016
+BUILD 2048 rep 4 load 8.52
+TIME N=2^16 data=30916 pads=2048 trial=0 proof=49712 mask=0.0028 commit=0.2255 bind=0.0021 prove=0.1673 verify=0.0127
+TIME N=2^16 data=30916 pads=2048 trial=1 proof=49680 mask=0.0108 commit=0.2613 bind=0.0026 prove=0.1875 verify=0.0086
+TIME N=2^16 data=30916 pads=2048 trial=2 proof=49072 mask=0.0068 commit=0.2494 bind=0.0023 prove=0.2248 verify=0.0128
+TIME N=2^16 data=30916 pads=2048 trial=3 proof=49008 mask=0.0028 commit=0.2855 bind=0.0031 prove=0.1217 verify=0.0113
+TIME N=2^16 data=30916 pads=2048 trial=4 proof=49584 mask=0.0028 commit=0.1614 bind=0.0024 prove=0.1104 verify=0.0090
+TIME N=2^16 data=30916 pads=2048 trial=5 proof=48976 mask=0.0028 commit=0.2897 bind=0.0024 prove=0.0971 verify=0.0127
+TIME N=2^16 data=30916 pads=2048 trial=6 proof=48688 mask=0.0028 commit=0.2120 bind=0.0063 prove=0.1362 verify=0.0086
+TIME N=2^16 data=30916 pads=2048 trial=7 proof=49456 mask=0.0028 commit=0.1834 bind=0.0023 prove=0.1214 verify=0.0128
+BUILD 3072 rep 4 load 8.72
+TIME N=2^16 data=30916 pads=3072 trial=0 proof=49648 mask=0.0030 commit=0.2514 bind=0.0023 prove=0.1273 verify=0.0092
+TIME N=2^16 data=30916 pads=3072 trial=1 proof=49648 mask=0.0031 commit=0.1700 bind=0.0026 prove=0.1093 verify=0.0092
+TIME N=2^16 data=30916 pads=3072 trial=2 proof=49744 mask=0.0030 commit=0.1791 bind=0.0024 prove=0.0981 verify=0.0092
+TIME N=2^16 data=30916 pads=3072 trial=3 proof=50000 mask=0.0031 commit=0.1886 bind=0.0025 prove=0.0994 verify=0.0091
+TIME N=2^16 data=30916 pads=3072 trial=4 proof=49360 mask=0.0030 commit=0.1992 bind=0.0024 prove=0.1215 verify=0.0091
+TIME N=2^16 data=30916 pads=3072 trial=5 proof=49680 mask=0.0071 commit=0.1831 bind=0.0026 prove=0.1400 verify=0.0212
+TIME N=2^16 data=30916 pads=3072 trial=6 proof=49968 mask=0.0071 commit=0.2648 bind=0.0027 prove=0.1476 verify=0.0211
+TIME N=2^16 data=30916 pads=3072 trial=7 proof=49136 mask=0.0030 commit=0.2660 bind=0.0023 prove=0.1233 verify=0.0134
+BUILD p rep 4 load 8.72
+TIME N=2^16 data=30916 pads=3072 trial=0 proof=49232 mask=0.0109 commit=0.2595 bind=0.0023 prove=0.1253 verify=0.0210
+TIME N=2^16 data=30916 pads=3072 trial=1 proof=49648 mask=0.0068 commit=0.2473 bind=0.0023 prove=0.1521 verify=0.0088
+TIME N=2^16 data=30916 pads=3072 trial=2 proof=49040 mask=0.0027 commit=0.1796 bind=0.0017 prove=0.1189 verify=0.0209
+TIME N=2^16 data=30916 pads=3072 trial=3 proof=49328 mask=0.0065 commit=0.2388 bind=0.0018 prove=0.1310 verify=0.0209
+TIME N=2^16 data=30916 pads=3072 trial=4 proof=49040 mask=0.0029 commit=0.2283 bind=0.0018 prove=0.1464 verify=0.0166
+TIME N=2^16 data=30916 pads=3072 trial=5 proof=49808 mask=0.0069 commit=0.2357 bind=0.0017 prove=0.1289 verify=0.0213
+TIME N=2^16 data=30916 pads=3072 trial=6 proof=49744 mask=0.0027 commit=0.2337 bind=0.0016 prove=0.1609 verify=0.0208
+TIME N=2^16 data=30916 pads=3072 trial=7 proof=49584 mask=0.0029 commit=0.2390 bind=0.0020 prove=0.1960 verify=0.0168
+BUILD 2048 rep 4 load 8.58
+TIME N=2^16 data=62280 pads=2048 trial=0 proof=49072 mask=0.0133 commit=0.2526 bind=0.0022 prove=0.1721 verify=0.0233
+TIME N=2^16 data=62280 pads=2048 trial=1 proof=49360 mask=0.0048 commit=0.3080 bind=0.0023 prove=0.2218 verify=0.0191
+TIME N=2^16 data=62280 pads=2048 trial=2 proof=49648 mask=0.0048 commit=0.1752 bind=0.0022 prove=0.1165 verify=0.0151
+TIME N=2^16 data=62280 pads=2048 trial=3 proof=49200 mask=0.0048 commit=0.1801 bind=0.0022 prove=0.1099 verify=0.0191
+TIME N=2^16 data=62280 pads=2048 trial=4 proof=49456 mask=0.0129 commit=0.2291 bind=0.0022 prove=0.1415 verify=0.0233
+TIME N=2^16 data=62280 pads=2048 trial=5 proof=49392 mask=0.0090 commit=0.2520 bind=0.0025 prove=0.1873 verify=0.0234
+TIME N=2^16 data=62280 pads=2048 trial=6 proof=49328 mask=0.0088 commit=0.2982 bind=0.0024 prove=0.1256 verify=0.0106
+TIME N=2^16 data=62280 pads=2048 trial=7 proof=49296 mask=0.0088 commit=0.1970 bind=0.0024 prove=0.1489 verify=0.0149
+BUILD 3072 rep 4 load 8.45
+TIME N=2^16 data=62280 pads=3072 trial=0 proof=49616 mask=0.0058 commit=0.3009 bind=0.0029 prove=0.1846 verify=0.0255
+TIME N=2^16 data=62280 pads=3072 trial=1 proof=49296 mask=0.0051 commit=0.2586 bind=0.0023 prove=0.1224 verify=0.0148
+TIME N=2^16 data=62280 pads=3072 trial=2 proof=49840 mask=0.0093 commit=0.1923 bind=0.0022 prove=0.1222 verify=0.0152
+TIME N=2^16 data=62280 pads=3072 trial=3 proof=49712 mask=0.0053 commit=0.1970 bind=0.0027 prove=0.1227 verify=0.0111
+TIME N=2^16 data=62280 pads=3072 trial=4 proof=49168 mask=0.0093 commit=0.1923 bind=0.0022 prove=0.1094 verify=0.0152
+TIME N=2^16 data=62280 pads=3072 trial=5 proof=48944 mask=0.0053 commit=0.2162 bind=0.0064 prove=0.1735 verify=0.0110
+TIME N=2^16 data=62280 pads=3072 trial=6 proof=49616 mask=0.0052 commit=0.2221 bind=0.0023 prove=0.1401 verify=0.0111
+TIME N=2^16 data=62280 pads=3072 trial=7 proof=48880 mask=0.0053 commit=0.2604 bind=0.0023 prove=0.1227 verify=0.0156
+BUILD p rep 4 load 8.50
+TIME N=2^16 data=62280 pads=3072 trial=0 proof=49808 mask=0.0051 commit=0.2460 bind=0.0022 prove=0.1364 verify=0.0153
+TIME N=2^16 data=62280 pads=3072 trial=1 proof=49008 mask=0.0049 commit=0.2176 bind=0.0023 prove=0.1687 verify=0.0149
+TIME N=2^16 data=62280 pads=3072 trial=2 proof=49328 mask=0.0049 commit=0.2079 bind=0.0022 prove=0.1566 verify=0.0190
+TIME N=2^16 data=62280 pads=3072 trial=3 proof=49648 mask=0.0090 commit=0.2475 bind=0.0023 prove=0.1433 verify=0.0150
+TIME N=2^16 data=62280 pads=3072 trial=4 proof=49936 mask=0.0089 commit=0.1900 bind=0.0063 prove=0.1146 verify=0.0147
+TIME N=2^16 data=62280 pads=3072 trial=5 proof=49232 mask=0.0089 commit=0.1915 bind=0.0023 prove=0.1204 verify=0.0149
+TIME N=2^16 data=62280 pads=3072 trial=6 proof=49072 mask=0.0058 commit=0.1987 bind=0.0022 prove=0.1329 verify=0.0112
+TIME N=2^16 data=62280 pads=3072 trial=7 proof=48944 mask=0.0090 commit=0.1964 bind=0.0022 prove=0.1385 verify=0.0151
+BUILD 2048 rep 4 load 8.50
+TIME N=2^17 data=114581 pads=2048 trial=0 proof=60048 mask=0.0099 commit=0.4424 bind=0.0090 prove=0.3457 verify=0.0363
+TIME N=2^17 data=114581 pads=2048 trial=1 proof=59920 mask=0.0092 commit=0.4598 bind=0.0088 prove=0.2503 verify=0.0409
+TIME N=2^17 data=114581 pads=2048 trial=2 proof=60144 mask=0.0087 commit=0.4271 bind=0.0051 prove=0.1952 verify=0.0251
+TIME N=2^17 data=114581 pads=2048 trial=3 proof=59856 mask=0.0088 commit=0.4017 bind=0.0046 prove=0.3313 verify=0.0290
+TIME N=2^17 data=114581 pads=2048 trial=4 proof=60368 mask=0.0128 commit=0.4146 bind=0.0044 prove=0.2993 verify=0.0489
+TIME N=2^17 data=114581 pads=2048 trial=5 proof=58672 mask=0.0088 commit=0.5365 bind=0.0045 prove=0.2271 verify=0.0248
+TIME N=2^17 data=114581 pads=2048 trial=6 proof=59536 mask=0.0090 commit=0.4274 bind=0.0046 prove=0.2007 verify=0.0247
+TIME N=2^17 data=114581 pads=2048 trial=7 proof=59888 mask=0.0128 commit=0.4040 bind=0.0052 prove=0.2597 verify=0.0295
+BUILD 3072 rep 4 load 8.66
+TIME N=2^17 data=114581 pads=3072 trial=0 proof=59824 mask=0.0177 commit=0.4683 bind=0.0057 prove=0.2569 verify=0.0415
+TIME N=2^17 data=114581 pads=3072 trial=1 proof=59824 mask=0.0092 commit=0.5398 bind=0.0048 prove=0.2373 verify=0.0257
+TIME N=2^17 data=114581 pads=3072 trial=2 proof=59888 mask=0.0133 commit=0.3911 bind=0.0050 prove=0.3475 verify=0.0294
+TIME N=2^17 data=114581 pads=3072 trial=3 proof=60016 mask=0.0090 commit=0.4508 bind=0.0094 prove=0.3010 verify=0.0251
+TIME N=2^17 data=114581 pads=3072 trial=4 proof=60112 mask=0.0092 commit=0.4399 bind=0.0049 prove=0.2415 verify=0.0298
+TIME N=2^17 data=114581 pads=3072 trial=5 proof=59728 mask=0.0175 commit=0.4142 bind=0.0049 prove=0.2565 verify=0.0378
+TIME N=2^17 data=114581 pads=3072 trial=6 proof=60144 mask=0.0130 commit=0.4768 bind=0.0092 prove=0.2639 verify=0.0300
+TIME N=2^17 data=114581 pads=3072 trial=7 proof=59888 mask=0.0089 commit=0.4680 bind=0.0049 prove=0.2416 verify=0.0298
+BUILD p rep 4 load 8.53
+TIME N=2^17 data=114581 pads=3072 trial=0 proof=60176 mask=0.0090 commit=0.4334 bind=0.0052 prove=0.3058 verify=0.0294
+TIME N=2^17 data=114581 pads=3072 trial=1 proof=59952 mask=0.0133 commit=0.3941 bind=0.0063 prove=0.2805 verify=0.0310
+TIME N=2^17 data=114581 pads=3072 trial=2 proof=59632 mask=0.0129 commit=0.4307 bind=0.0101 prove=0.2869 verify=0.0249
+TIME N=2^17 data=114581 pads=3072 trial=3 proof=59664 mask=0.0089 commit=0.3615 bind=0.0047 prove=0.2330 verify=0.0292
+TIME N=2^17 data=114581 pads=3072 trial=4 proof=59472 mask=0.0129 commit=0.3577 bind=0.0046 prove=0.2074 verify=0.0331
+TIME N=2^17 data=114581 pads=3072 trial=5 proof=59728 mask=0.0158 commit=0.4800 bind=0.0087 prove=0.3904 verify=0.0611
+TIME N=2^17 data=114581 pads=3072 trial=6 proof=59984 mask=0.0132 commit=0.5780 bind=0.0088 prove=0.3513 verify=0.0369
+TIME N=2^17 data=114581 pads=3072 trial=7 proof=59888 mask=0.0092 commit=0.5223 bind=0.0087 prove=0.3085 verify=0.0300
+BUILD 2048 rep 5 load 8.40
+TIME N=2^13 data=3692 pads=2048 trial=0 proof=44192 mask=0.0008 commit=0.0100 bind=0.0002 prove=0.0130 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=1 proof=42816 mask=0.0008 commit=0.0109 bind=0.0003 prove=0.0141 verify=0.0058
+TIME N=2^13 data=3692 pads=2048 trial=2 proof=43200 mask=0.0008 commit=0.0086 bind=0.0002 prove=0.0095 verify=0.0058
+TIME N=2^13 data=3692 pads=2048 trial=3 proof=43232 mask=0.0008 commit=0.0111 bind=0.0002 prove=0.0127 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=4 proof=43136 mask=0.0008 commit=0.0086 bind=0.0002 prove=0.0117 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=5 proof=43136 mask=0.0008 commit=0.0072 bind=0.0002 prove=0.0098 verify=0.0058
+TIME N=2^13 data=3692 pads=2048 trial=6 proof=41952 mask=0.0008 commit=0.0073 bind=0.0003 prove=0.0173 verify=0.0017
+TIME N=2^13 data=3692 pads=2048 trial=7 proof=42848 mask=0.0008 commit=0.0072 bind=0.0002 prove=0.0131 verify=0.0018
+BUILD 3072 rep 5 load 8.40
+TIME N=2^13 data=3692 pads=3072 trial=0 proof=43328 mask=0.0010 commit=0.0104 bind=0.0002 prove=0.0100 verify=0.0019
+TIME N=2^13 data=3692 pads=3072 trial=1 proof=43168 mask=0.0010 commit=0.0072 bind=0.0003 prove=0.0116 verify=0.0020
+TIME N=2^13 data=3692 pads=3072 trial=2 proof=42816 mask=0.0010 commit=0.0077 bind=0.0003 prove=0.0138 verify=0.0019
+TIME N=2^13 data=3692 pads=3072 trial=3 proof=43200 mask=0.0011 commit=0.0137 bind=0.0002 prove=0.0137 verify=0.0022
+TIME N=2^13 data=3692 pads=3072 trial=4 proof=43296 mask=0.0014 commit=0.0081 bind=0.0004 prove=0.0195 verify=0.0027
+TIME N=2^13 data=3692 pads=3072 trial=5 proof=43296 mask=0.0012 commit=0.0102 bind=0.0002 prove=0.0172 verify=0.0025
+TIME N=2^13 data=3692 pads=3072 trial=6 proof=43488 mask=0.0014 commit=0.0130 bind=0.0002 prove=0.0147 verify=0.0024
+TIME N=2^13 data=3692 pads=3072 trial=7 proof=42688 mask=0.0013 commit=0.0101 bind=0.0003 prove=0.0131 verify=0.0066
+BUILD p rep 5 load 8.40
+TIME N=2^13 data=3692 pads=3072 trial=0 proof=43104 mask=0.0008 commit=0.0133 bind=0.0002 prove=0.0100 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=1 proof=42752 mask=0.0008 commit=0.0044 bind=0.0002 prove=0.0169 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=2 proof=43648 mask=0.0007 commit=0.0074 bind=0.0002 prove=0.0093 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=3 proof=43520 mask=0.0008 commit=0.0119 bind=0.0002 prove=0.0096 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=4 proof=43328 mask=0.0008 commit=0.0093 bind=0.0002 prove=0.0126 verify=0.0049
+TIME N=2^13 data=3692 pads=3072 trial=5 proof=43488 mask=0.0008 commit=0.0165 bind=0.0003 prove=0.0113 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=6 proof=43072 mask=0.0008 commit=0.0134 bind=0.0003 prove=0.0152 verify=0.0017
+TIME N=2^13 data=3692 pads=3072 trial=7 proof=43136 mask=0.0008 commit=0.0094 bind=0.0002 prove=0.0171 verify=0.0017
+BUILD 2048 rep 5 load 8.40
+TIME N=2^16 data=30916 pads=2048 trial=0 proof=49200 mask=0.0029 commit=0.3076 bind=0.0030 prove=0.1664 verify=0.0170
+TIME N=2^16 data=30916 pads=2048 trial=1 proof=49392 mask=0.0028 commit=0.2944 bind=0.0025 prove=0.1347 verify=0.0155
+TIME N=2^16 data=30916 pads=2048 trial=2 proof=49232 mask=0.0028 commit=0.1897 bind=0.0023 prove=0.1145 verify=0.0091
+TIME N=2^16 data=30916 pads=2048 trial=3 proof=49808 mask=0.0028 commit=0.1848 bind=0.0024 prove=0.0927 verify=0.0087
+TIME N=2^16 data=30916 pads=2048 trial=4 proof=49232 mask=0.0028 commit=0.1823 bind=0.0024 prove=0.0979 verify=0.0088
+TIME N=2^16 data=30916 pads=2048 trial=5 proof=49232 mask=0.0028 commit=0.2050 bind=0.0023 prove=0.1651 verify=0.0128
+TIME N=2^16 data=30916 pads=2048 trial=6 proof=49360 mask=0.0077 commit=0.1914 bind=0.0023 prove=0.1121 verify=0.0169
+TIME N=2^16 data=30916 pads=2048 trial=7 proof=49200 mask=0.0068 commit=0.2613 bind=0.0023 prove=0.1784 verify=0.0169
+BUILD 3072 rep 5 load 8.29
+TIME N=2^16 data=30916 pads=3072 trial=0 proof=49616 mask=0.0030 commit=0.2723 bind=0.0024 prove=0.1234 verify=0.0090
+TIME N=2^16 data=30916 pads=3072 trial=1 proof=49584 mask=0.0031 commit=0.1907 bind=0.0025 prove=0.1085 verify=0.0092
+TIME N=2^16 data=30916 pads=3072 trial=2 proof=49136 mask=0.0031 commit=0.1780 bind=0.0023 prove=0.1316 verify=0.0089
+TIME N=2^16 data=30916 pads=3072 trial=3 proof=50160 mask=0.0031 commit=0.2149 bind=0.0023 prove=0.1043 verify=0.0092
+TIME N=2^16 data=30916 pads=3072 trial=4 proof=49872 mask=0.0035 commit=0.2107 bind=0.0023 prove=0.1068 verify=0.0088
+TIME N=2^16 data=30916 pads=3072 trial=5 proof=49616 mask=0.0055 commit=0.1972 bind=0.0024 prove=0.1235 verify=0.0200
+TIME N=2^16 data=30916 pads=3072 trial=6 proof=49456 mask=0.0030 commit=0.2109 bind=0.0023 prove=0.1414 verify=0.0089
+TIME N=2^16 data=30916 pads=3072 trial=7 proof=49360 mask=0.0031 commit=0.2048 bind=0.0024 prove=0.1132 verify=0.0130
+BUILD p rep 5 load 8.43
+TIME N=2^16 data=30916 pads=3072 trial=0 proof=49392 mask=0.0028 commit=0.2630 bind=0.0024 prove=0.1110 verify=0.0130
+TIME N=2^16 data=30916 pads=3072 trial=1 proof=49872 mask=0.0069 commit=0.2112 bind=0.0023 prove=0.1186 verify=0.0128
+TIME N=2^16 data=30916 pads=3072 trial=2 proof=49616 mask=0.0027 commit=0.1963 bind=0.0023 prove=0.0931 verify=0.0132
+TIME N=2^16 data=30916 pads=3072 trial=3 proof=49648 mask=0.0028 commit=0.1899 bind=0.0024 prove=0.1017 verify=0.0087
+TIME N=2^16 data=30916 pads=3072 trial=4 proof=49104 mask=0.0028 commit=0.1878 bind=0.0044 prove=0.1757 verify=0.0156
+TIME N=2^16 data=30916 pads=3072 trial=5 proof=49136 mask=0.0027 commit=0.2393 bind=0.0022 prove=0.1102 verify=0.0089
+TIME N=2^16 data=30916 pads=3072 trial=6 proof=49744 mask=0.0028 commit=0.1867 bind=0.0023 prove=0.0982 verify=0.0087
+TIME N=2^16 data=30916 pads=3072 trial=7 proof=49456 mask=0.0028 commit=0.1796 bind=0.0025 prove=0.1094 verify=0.0129
+BUILD 2048 rep 5 load 8.43
+TIME N=2^16 data=62280 pads=2048 trial=0 proof=49296 mask=0.0049 commit=0.2283 bind=0.0024 prove=0.1422 verify=0.0110
+TIME N=2^16 data=62280 pads=2048 trial=1 proof=48848 mask=0.0048 commit=0.1700 bind=0.0024 prove=0.1301 verify=0.0110
+TIME N=2^16 data=62280 pads=2048 trial=2 proof=49776 mask=0.0090 commit=0.1678 bind=0.0024 prove=0.1297 verify=0.0190
+TIME N=2^16 data=62280 pads=2048 trial=3 proof=50096 mask=0.0089 commit=0.2046 bind=0.0023 prove=0.1738 verify=0.0355
+TIME N=2^16 data=62280 pads=2048 trial=4 proof=48912 mask=0.0048 commit=0.2623 bind=0.0024 prove=0.1114 verify=0.0109
+TIME N=2^16 data=62280 pads=2048 trial=5 proof=49296 mask=0.0049 commit=0.1603 bind=0.0022 prove=0.1584 verify=0.0233
+TIME N=2^16 data=62280 pads=2048 trial=6 proof=48752 mask=0.0090 commit=0.2819 bind=0.0025 prove=0.1665 verify=0.0234
+TIME N=2^16 data=62280 pads=2048 trial=7 proof=49328 mask=0.0089 commit=0.3329 bind=0.0024 prove=0.1867 verify=0.0230
+BUILD 3072 rep 5 load 8.72
+TIME N=2^16 data=62280 pads=3072 trial=0 proof=49104 mask=0.0094 commit=0.2666 bind=0.0022 prove=0.2186 verify=0.0233
+TIME N=2^16 data=62280 pads=3072 trial=1 proof=49744 mask=0.0093 commit=0.2452 bind=0.0024 prove=0.1225 verify=0.0153
+TIME N=2^16 data=62280 pads=3072 trial=2 proof=49520 mask=0.0051 commit=0.1945 bind=0.0023 prove=0.1178 verify=0.0151
+TIME N=2^16 data=62280 pads=3072 trial=3 proof=49616 mask=0.0052 commit=0.1913 bind=0.0023 prove=0.1122 verify=0.0113
+TIME N=2^16 data=62280 pads=3072 trial=4 proof=49136 mask=0.0051 commit=0.2148 bind=0.0023 prove=0.1220 verify=0.0112
+TIME N=2^16 data=62280 pads=3072 trial=5 proof=49264 mask=0.0052 commit=0.1768 bind=0.0022 prove=0.1152 verify=0.0151
+TIME N=2^16 data=62280 pads=3072 trial=6 proof=49232 mask=0.0052 commit=0.2056 bind=0.0025 prove=0.1600 verify=0.0110
+TIME N=2^16 data=62280 pads=3072 trial=7 proof=49456 mask=0.0092 commit=0.1854 bind=0.0022 prove=0.1240 verify=0.0196
+BUILD p rep 5 load 8.74
+TIME N=2^16 data=62280 pads=3072 trial=0 proof=49232 mask=0.0049 commit=0.2355 bind=0.0021 prove=0.1363 verify=0.0149
+TIME N=2^16 data=62280 pads=3072 trial=1 proof=49520 mask=0.0130 commit=0.1907 bind=0.0065 prove=0.1940 verify=0.0271
+TIME N=2^16 data=62280 pads=3072 trial=2 proof=48976 mask=0.0128 commit=0.3181 bind=0.0024 prove=0.2317 verify=0.0231
+TIME N=2^16 data=62280 pads=3072 trial=3 proof=49808 mask=0.0049 commit=0.2397 bind=0.0022 prove=0.1566 verify=0.0149
+TIME N=2^16 data=62280 pads=3072 trial=4 proof=49712 mask=0.0089 commit=0.2598 bind=0.0023 prove=0.1665 verify=0.0189
+TIME N=2^16 data=62280 pads=3072 trial=5 proof=49712 mask=0.0089 commit=0.2462 bind=0.0023 prove=0.1473 verify=0.0190
+TIME N=2^16 data=62280 pads=3072 trial=6 proof=49456 mask=0.0089 commit=0.2448 bind=0.0022 prove=0.1875 verify=0.0229
+TIME N=2^16 data=62280 pads=3072 trial=7 proof=49520 mask=0.0090 commit=0.2379 bind=0.0022 prove=0.1696 verify=0.0139
+BUILD 2048 rep 5 load 8.92
+TIME N=2^17 data=114581 pads=2048 trial=0 proof=60176 mask=0.0090 commit=0.4182 bind=0.0046 prove=0.2230 verify=0.0211
+TIME N=2^17 data=114581 pads=2048 trial=1 proof=59888 mask=0.0091 commit=0.3691 bind=0.0048 prove=0.1936 verify=0.0248
+TIME N=2^17 data=114581 pads=2048 trial=2 proof=59664 mask=0.0088 commit=0.3903 bind=0.0049 prove=0.2282 verify=0.0250
+TIME N=2^17 data=114581 pads=2048 trial=3 proof=59568 mask=0.0088 commit=0.3778 bind=0.0048 prove=0.1849 verify=0.0253
+TIME N=2^17 data=114581 pads=2048 trial=4 proof=59600 mask=0.0088 commit=0.3460 bind=0.0047 prove=0.2246 verify=0.0244
+TIME N=2^17 data=114581 pads=2048 trial=5 proof=59504 mask=0.0088 commit=0.3646 bind=0.0054 prove=0.2155 verify=0.0249
+TIME N=2^17 data=114581 pads=2048 trial=6 proof=59728 mask=0.0132 commit=0.4088 bind=0.0047 prove=0.2489 verify=0.0292
+TIME N=2^17 data=114581 pads=2048 trial=7 proof=59984 mask=0.0171 commit=0.6102 bind=0.0093 prove=0.3829 verify=0.0372
+BUILD 3072 rep 5 load 8.69
+TIME N=2^17 data=114581 pads=3072 trial=0 proof=59984 mask=0.0097 commit=0.5015 bind=0.0059 prove=0.2572 verify=0.0296
+TIME N=2^17 data=114581 pads=3072 trial=1 proof=59664 mask=0.0092 commit=0.3826 bind=0.0049 prove=0.2733 verify=0.0252
+TIME N=2^17 data=114581 pads=3072 trial=2 proof=60144 mask=0.0132 commit=0.4077 bind=0.0051 prove=0.3235 verify=0.0251
+TIME N=2^17 data=114581 pads=3072 trial=3 proof=60016 mask=0.0092 commit=0.3695 bind=0.0093 prove=0.1951 verify=0.0213
+TIME N=2^17 data=114581 pads=3072 trial=4 proof=60112 mask=0.0091 commit=0.3589 bind=0.0091 prove=0.1982 verify=0.0252
+TIME N=2^17 data=114581 pads=3072 trial=5 proof=59568 mask=0.0090 commit=0.3914 bind=0.0050 prove=0.1854 verify=0.0246
+TIME N=2^17 data=114581 pads=3072 trial=6 proof=59312 mask=0.0096 commit=0.3761 bind=0.0047 prove=0.2225 verify=0.0254
+TIME N=2^17 data=114581 pads=3072 trial=7 proof=60144 mask=0.0091 commit=0.3847 bind=0.0048 prove=0.2730 verify=0.0252
+BUILD p rep 5 load 8.87
+TIME N=2^17 data=114581 pads=3072 trial=0 proof=59792 mask=0.0090 commit=0.3958 bind=0.0096 prove=0.2968 verify=0.0259
+TIME N=2^17 data=114581 pads=3072 trial=1 proof=58960 mask=0.0105 commit=0.4118 bind=0.0052 prove=0.2453 verify=0.0268
+TIME N=2^17 data=114581 pads=3072 trial=2 proof=59856 mask=0.0138 commit=0.3752 bind=0.0060 prove=0.2147 verify=0.0257
+TIME N=2^17 data=114581 pads=3072 trial=3 proof=59760 mask=0.0096 commit=0.4305 bind=0.0098 prove=0.2177 verify=0.0256
+TIME N=2^17 data=114581 pads=3072 trial=4 proof=59536 mask=0.0100 commit=0.4333 bind=0.0097 prove=0.2529 verify=0.0265
+TIME N=2^17 data=114581 pads=3072 trial=5 proof=60080 mask=0.0099 commit=0.4274 bind=0.0094 prove=0.2515 verify=0.0215
+TIME N=2^17 data=114581 pads=3072 trial=6 proof=59888 mask=0.0092 commit=0.4154 bind=0.0058 prove=0.2436 verify=0.0259
+TIME N=2^17 data=114581 pads=3072 trial=7 proof=59120 mask=0.0093 commit=0.4004 bind=0.0088 prove=0.2153 verify=0.0289

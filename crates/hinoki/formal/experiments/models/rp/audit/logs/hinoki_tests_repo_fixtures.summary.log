@@ -1,0 +1,27 @@
+38:   Compiling static_assertions v1.1.0
+207:test pcs::beep::compact_mask::tests::a_lane_refuses_more_words_than_it_has_selectable_pads ... ok
+208:test pcs::beep::compact_mask::tests::buffered_mixer_matches_the_unbuffered_stream ... ok
+210:test pcs::beep::compact_mask::tests::mixes_every_word_of_the_first_occupied_block ... ok
+211:test pcs::beep::compact_mask::tests::reserve_pads_mask_only_their_own_word ... ok
+214:test pcs::beep::compact_mask::tests::reweights_the_opening_and_assigns_distinct_unrevealed_pads ... ok
+222:test pcs::beep::tests::data_must_fit_the_selectable_pads_of_a_lane ... ok
+272:test proof::tests::aligned::aligned_key_digests_and_proof_are_fixed ... FAILED
+280:test proof::tests::binary_circuit::layered_products_verify_the_pinned_proof ... FAILED
+284:test proof::tests::binary_circuit::prepared_verifier_accepts_original_proofs_and_rejects_changed_inputs ... FAILED
+288:test proof::tests::binary_circuit::separated_words_verify_the_pinned_proof ... FAILED
+305:test proof::tests::known_answers::binary_circuit_answers_are_pinned ... FAILED
+308:test proof::tests::known_answers::indexed_lookup_answers_are_pinned ... FAILED
+331:thread 'proof::tests::aligned::aligned_key_digests_and_proof_are_fixed' (32267) panicked at crates/hinoki/src/proof/tests/aligned.rs:410:5:
+332:assertion failed: key.verify(&[&[public]], &proof)
+336:thread 'proof::tests::binary_circuit::layered_products_verify_the_pinned_proof' (32276) panicked at crates/hinoki/src/proof/tests/known_answers.rs:62:5:
+337:assertion failed: key.verify(instance, &proof)
+341:thread 'proof::tests::binary_circuit::prepared_verifier_accepts_original_proofs_and_rejects_changed_inputs' (32280) panicked at crates/hinoki/src/proof/tests/binary_circuit.rs:997:5:
+342:assertion failed: verifier.verify(&[&[Fp::from(77)]], &saved)
+346:thread 'proof::tests::binary_circuit::separated_words_verify_the_pinned_proof' (32284) panicked at crates/hinoki/src/proof/tests/binary_circuit.rs:332:5:
+347:assertion failed: key.verify(&[&[public]], &proof)
+351:thread 'proof::tests::known_answers::binary_circuit_answers_are_pinned' (32334) panicked at crates/hinoki/src/proof/tests/known_answers.rs:62:5:
+352:assertion failed: key.verify(instance, &proof)
+356:thread 'proof::tests::known_answers::indexed_lookup_answers_are_pinned' (32335) panicked at crates/hinoki/src/proof/tests/known_answers.rs:62:5:
+357:assertion failed: key.verify(instance, &proof)
+368:test result: FAILED. 206 passed; 6 failed; 1 ignored; 0 measured; 0 filtered out; finished in 27.35s
+371:EXIT 101

@@ -1,0 +1,24 @@
+policy: mode=x5-run packed_log=16 words=65536 data_words=51931 pads=3072 final_lanes=128 final_words=512 start=13605 first_block=13568 zero_words=10496 mixed_blocks=406 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 3072)
+trial 0 seed 9321 variant honest: proof=49296B siblings=[451, 314] functionals=1438 pad-rank=1322 kernel-dim=1750 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.223s bind=0.002s prove=0.167s verify=0.0100s | t=15.5s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=451 (leaf-level 38) hid=451 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [1783, 4400, 5433, 10948, 25032, 30860, 32997, 37534, 50952, 54129, 62468, 62605, 66053, 72612, 77271, 85312, 113195, 117952, 121179, 140270, 150210, 154800, 155601, 159586, 166205, 167137, 168691, 169380, 177815, 181371, 191359, 198034, 198040, 207788, 221271, 236558, 244418, 261270]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=314 (leaf-level 28) hid=314 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [15400, 18679, 23287, 27835, 30307, 30361, 30491, 43487, 47109, 47605, 48793, 53259, 53590, 59912, 71341, 73970, 76413, 77881, 84589, 92633, 96624, 97759, 101308, 105345, 108630, 118034, 119244, 122552]
+STAT N=2^16 data=51931 pads=3072 seed=9321 trial=0 variant=honest proof=49296 view_rows=1438 a=1322 leak=0 commit=0.223 bind=0.002 prove=0.167 verify=0.0100 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/rp/hybrid/dump/sap_16/x5_p16_d51931_pads3072_s9321_t0_honest.bin (167553096 bytes; probes L0=80 L1=80) t=16.2s
+EXIT 0 trial 0
+policy: mode=x5-run packed_log=16 words=65536 data_words=51931 pads=3072 final_lanes=128 final_words=512 start=13605 first_block=13568 zero_words=10496 mixed_blocks=406 frame=[d0, 12, 04, 76, 03, 38]
+level0: lanes=16 rows=262144 queries=38 list=5736 | level1: lanes=8 rows=131072 queries=28 list=456 | header_pins=2 fold_samples=[6, 6, 6, 5, 5, 5, 5] level1_pins=2 | view_count=1410 (pad budget 3072)
+trial 1 seed 9321 variant honest: proof=49616B siblings=[459, 316] functionals=1438 pad-rank=1322 kernel-dim=1750 leak-dim=0 | challenges=138 sampled strings=2+204 | commit=0.259s bind=0.002s prove=0.113s verify=0.0143s | t=15.0s
+   L0: unopened=262106 rank-hist=[(16, 262106)] S=0 B=0 undet=0 | nodes=459 (leaf-level 38) hid=459 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [15069, 15660, 22532, 29254, 35240, 37619, 41386, 56978, 63340, 70250, 73325, 73669, 95749, 98299, 98624, 108286, 114716, 119313, 152067, 160496, 161799, 163123, 169666, 170768, 186922, 195490, 197452, 199999, 203817, 213106, 217631, 223947, 225707, 231976, 234812, 238158, 247143, 252081]
+   L1: unopened=131044 rank-hist=[(7, 131044)] S=0 B=0 undet=0 | nodes=316 (leaf-level 28) hid=316 pub=0 bad=0 hid-with-B=0
+      rows below the generic rank (first 48; row, rank, class): []
+      positions: [12198, 17305, 18420, 29683, 32623, 37774, 47411, 59215, 59249, 64279, 66772, 68682, 81301, 81630, 81997, 85543, 88435, 97195, 98131, 102089, 106111, 108477, 110400, 112113, 112384, 122221, 122893, 125037]
+STAT N=2^16 data=51931 pads=3072 seed=9321 trial=1 variant=honest proof=49616 view_rows=1438 a=1322 leak=0 commit=0.259 bind=0.002 prove=0.113 verify=0.0143 | L0 unopened=262106 min=16 hist=16:262106 S=0 B=0 undet=0 below14=0 | L1 unopened=131044 min=7 hist=7:131044 S=0 B=0 undet=0
+   wrote /tmp/claude-0/s/819529963963/scratchpad/rp/hybrid/dump/sap_16/x5_p16_d51931_pads3072_s9321_t1_honest.bin (167553096 bytes; probes L0=80 L1=80) t=15.6s
+EXIT 0 trial 1

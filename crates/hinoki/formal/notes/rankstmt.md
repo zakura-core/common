@@ -6,6 +6,12 @@ Where this note and one of those differ, this note is the corrected version; sec
 and every cut. It continues `clearview.md` (the reduction of clear-view zero knowledge to (CV)) and
 replaces its sections 5.2, 5.4, 5.5 and 11 item 1 as the latest state of the rank statement.
 
+Later round (the rule change of section 3.4 machine-checked in part, implemented on scratch copies and
+run; N = 2^13 re-examined): `rulep.md` and `rp-*.md` in this directory. Where they differ from this note
+on rule P_80 or on H51, `rulep.md` is the corrected version; the entries changed here for that reason
+are the key-switch authorization row of the table in section 0, the N = 2^13 item of 3.4, the sentence on
+H51 in 3.5 and the last row of the table in section 8.
+
 Scope. Hinoki as the crate runs it (both Merkle trees salted), BEEP opening over F = GF(2^128), compact
 mask, **`PAD_WORDS` = 3,072 only**. The crate constant is 2,048 (`pcs/beep/compact_mask.rs` l.18); every
 run of this round used scratch models or the scratch 3,072-pad build of the earlier round; nothing under
@@ -41,7 +47,7 @@ Proposition IND (INHERITED).
 | IronwoodJoinSplit<5> | 2^17 | 69,332 | **2^-16.87** (TRANSFER) | 2^-109.48 if d_pos >= 7 | 2^-112.58 (TRANSFER) | 2^-478.84 | **no** |
 | payment, second key | 2^17 | 100,656 | **2^-16.87** (TRANSFER) | 2^-107.86 if d_pos >= 7 | 2^-113.17 (TRANSFER) | 2^-478.30 | **no** |
 | key-switch validity | 2^17 | 114,581 | **2^-16.87** (TRANSFER) | 2^-106.71 if d_pos >= 7 | 2^-113.54 (TRANSFER) | 2^-478.11 | **no** |
-| key-switch authorization | 2^13 | 3,692 | **no bound** | 2^-12.81 under H51; 2^-103.21 under H51 and HW_7 | no unconditional bound; 2^-110.90 under H51 | **2^-405.27**, generic challenges | **no** |
+| key-switch authorization | 2^13 | 3,692 | **no bound** | 2^-12.81 under H51; 2^-103.21 under H51 and HW_7 | **no bound**; per position pair with W51(pos): 2^-113.96 (2^-110.90 by the older route); W51 (equivalent to H51) is false on explicit position sets, every family found has probability at most 2^-278.49; Pr_positions[not W51] unbounded (`rp-ks13.md`, `rulep.md`) | **2^-405.27**, generic challenges | **no** |
 
 Reading of the table.
 * The failure events of the seventh column use two Boolean last fold challenges at N = 2^16 and 2^17
@@ -314,7 +320,8 @@ circuits. Patch: `experiments/models/rs/mixer/private_reserve_rule.diff` (not ap
 * **N = 2^13: no unconditional (CV) bound under the rule.** Corollary P13 (PROVED, mixer part): for T =
   span(nc) and T = span(nc) + span(O_s), Pr[rank(T G) != rank_U(T)] <= 2^-114.7 for every position set;
   in particular no nc-only leak exists and the failures of section 6.1 are impossible. Missing: Lemma 5.1
-  at this geometry (H51 below). Under H51: 2^-110.90 (Theorem 13).
+  at this geometry (H51 below). Per position pair with H51(pos): 2^-110.90 (Theorem 13); 2^-113.96 by
+  Theorem KS13 of `rp-ks13.md`. H51(pos) is false for explicit position sets, so neither is a bound on eps_CV.
 * Not established: that the other parts of the security analysis (tier-1 statements that count on pad
   reuse, Proposition D, the 235 kernel tests) are indifferent to the rule; every earlier measurement is
   about the stock candidate list. The rule P_g table of `rs-mixer.md` 5.5 was not checked by the reviewer.
@@ -352,7 +359,10 @@ the reviewer).** Current rules, position sets satisfying both, every fixed q:
 
 **HW_2 is FALSE for some position sets** (section 6.1), so HW_d is a genuine restriction and the theorem
 gives no bound for the honest distribution of positions without a bound on Pr_positions[not HW_d], which
-nobody has. H51 is OPEN for every position set; H51 failing would not by itself be a (CV) failure.
+nobody has. H51 is certified on every random position set tried and is FALSE on explicit special sets
+(`rp-ks13.md` section 5: defect 1 on 20 position pairs, each family found of honest probability at most
+2^-278.49; correction of the earlier wording "OPEN for every position set"); H51 failing would not by
+itself be a (CV) failure, and on four failing sets rank_U(V_0) = rank_U(nc) + 13 still holds.
 MEASURED: H51 certified for 27 random position sets and one real-prover dump; HW_8 certified for two
 random position sets and HW_7 for a third (exhaustive search over unions of word groups).
 
@@ -512,7 +522,7 @@ Fixed-reserve dead-word floor 2^-15.9671 for the 1,024-pad reserve (section 3.2)
 | IronwoodJoinSplit<5>, 69,332 | no | 2^-16.87 (TRANSFER) | gap 1 or 2 and gap 6; or rule P_80 (2^-112.58, TRANSFER) |
 | payment, second key, 100,656 | no | 2^-16.87 (TRANSFER) | the same; rule P_80: 2^-113.17 |
 | key-switch validity, 114,581 | no | 2^-16.87 (TRANSFER) | the same; rule P_80: 2^-113.54 |
-| key-switch authorization, 3,692 | no | none | gaps 3 and 4; under rule P_80 gap 3 alone (then 2^-110.90) |
+| key-switch authorization, 3,692 | no | none | gaps 3 and 4; under rule P_80 gap 3 alone, which cannot be closed in the form "for every position set" (`rp-ks13.md`): what is needed is a bound on Pr_positions[not W51] or a finer proof device |
 
 **The prover-side rank check** (`clearview.md` section 9: the prover evaluates the public predicate (CV)
 before releasing a proof and restarts on failure; eps_CV = 0 for an honest verifier, no change to the
@@ -656,7 +666,8 @@ corollaries beyond their arithmetic (11.3).
   -110.484 / -110.596 / -111.278 / -111.788 / -109.489 / -107.862 / -106.717; at d = 8 the last two are
   -110.569 / -111.120. Leading terms C(8B, 7)(s/3,048)^112: -121.5528 (B = 242), -106.8235 (B = 896).
 * Theorem P, rw = 80, full sum: -319.956 (29 blocks), -313.829 (242), -311.811 (487), -311.502 (542),
-  -310.051 (896); leading term C(8 NMB, 2) SP/CAND^32 exact: the same to four decimals; rw = 64 leading
+  -310.051 (896) (rounded to nearest; as upper bounds -313.828, -311.810, -311.501, see `rulep.md`);
+  leading term C(8 NMB, 2) SP/CAND^32 exact: the same to four decimals; rw = 64 leading
   terms -325.9282, -319.8009, -316.0234. Corollaries P16 / P17 with c_P = c_E + 4,464 (2^16) and
   41,793 / 27,093 / 20,553 (2^17): -113.117 / -113.199 / -113.685 / -114.078 / -112.583 / -113.173 / -113.541.
 * Theorem 13: p_def[1..8] and the bound row, all 16 entries as printed; 140,249 rho_F = 2^-110.902.

@@ -1,0 +1,27 @@
+final_lanes=128: candidates per lane rule P [1778] (formula 1778), stock [3048]
+final_lanes=256: candidates per lane rule P [1785] (formula 1785), stock [3060]
+eight pinned circuits (final_lanes 128):
+  ks-auth  N=2^13 data=  3692 start=4500 first_block=4480 (>= 3072: True) mixed blocks/lane B=29 <= 1778: True; margin 1749; mixed words 232 ; fraction of a lane's candidates used 0.016 (stock 0.010)
+  JS2      N=2^16 data= 30916 start=34620 first_block=34560 (>= 3072: True) mixed blocks/lane B=242 <= 1778: True; margin 1536; mixed words 1936 ; fraction of a lane's candidates used 0.136 (stock 0.079)
+  OrchRec  N=2^16 data= 34525 start=31011 first_block=30976 (>= 3072: True) mixed blocks/lane B=270 <= 1778: True; margin 1508; mixed words 2160 ; fraction of a lane's candidates used 0.152 (stock 0.089)
+  SapRec   N=2^16 data= 51931 start=13605 first_block=13568 (>= 3072: True) mixed blocks/lane B=406 <= 1778: True; margin 1372; mixed words 3248 ; fraction of a lane's candidates used 0.228 (stock 0.133)
+  pay1     N=2^16 data= 62280 start=3256 first_block=3200 (>= 3072: True) mixed blocks/lane B=487 <= 1778: True; margin 1291; mixed words 3896 ; fraction of a lane's candidates used 0.274 (stock 0.160)
+  JS5      N=2^17 data= 69332 start=61740 first_block=61696 (>= 3072: True) mixed blocks/lane B=542 <= 1778: True; margin 1236; mixed words 4336 ; fraction of a lane's candidates used 0.305 (stock 0.178)
+  pay2     N=2^17 data=100656 start=30416 first_block=30336 (>= 3072: True) mixed blocks/lane B=787 <= 1778: True; margin 991; mixed words 6296 ; fraction of a lane's candidates used 0.443 (stock 0.258)
+  ksv      N=2^17 data=114581 start=16491 first_block=16384 (>= 3072: True) mixed blocks/lane B=896 <= 1778: True; margin 882; mixed words 7168 ; fraction of a lane's candidates used 0.504 (stock 0.294)
+largest data accepted by the lane guard, per (packed_log, final_lanes), and whether it is below the size limit 2^packed_log - 3072:
+  packed_log=12 fl=128: size limit 1024; rule P lane limit 227584 -> binding: False; stock-3072 lane limit 390144 -> binding: False
+  packed_log=12 fl=256: size limit 1024; rule P lane limit 456960 -> binding: False; stock-3072 lane limit 783360 -> binding: False
+  packed_log=13 fl=128: size limit 5120; rule P lane limit 227584 -> binding: False; stock-3072 lane limit 390144 -> binding: False
+  packed_log=13 fl=256: size limit 5120; rule P lane limit 456960 -> binding: False; stock-3072 lane limit 783360 -> binding: False
+  packed_log=14 fl=128: size limit 13312; rule P lane limit 227584 -> binding: False; stock-3072 lane limit 390144 -> binding: False
+  packed_log=14 fl=256: size limit 13312; rule P lane limit 456960 -> binding: False; stock-3072 lane limit 783360 -> binding: False
+  packed_log=15 fl=128: size limit 29696; rule P lane limit 227584 -> binding: False; stock-3072 lane limit 390144 -> binding: False
+  packed_log=15 fl=256: size limit 29696; rule P lane limit 456960 -> binding: False; stock-3072 lane limit 783360 -> binding: False
+  packed_log=16 fl=128: size limit 62464; rule P lane limit 227584 -> binding: False; stock-3072 lane limit 390144 -> binding: False
+  packed_log=16 fl=256: size limit 62464; rule P lane limit 456960 -> binding: False; stock-3072 lane limit 783360 -> binding: False
+  packed_log=17 fl=128: size limit 128000; rule P lane limit 227584 -> binding: False; stock-3072 lane limit 390144 -> binding: False
+  packed_log=17 fl=256: size limit 128000; rule P lane limit 456960 -> binding: False; stock-3072 lane limit 783360 -> binding: False
+  packed_log=18 fl=128: size limit 259072; rule P lane limit 227584 -> binding: True; stock-3072 lane limit 390144 -> binding: False
+  packed_log=18 fl=256: size limit 259072; rule P lane limit 456960 -> binding: False; stock-3072 lane limit 783360 -> binding: False
+repo (2048 pads): lane limit fl=128: 260096  size limit at 2^18: 260096

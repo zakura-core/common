@@ -1,0 +1,13 @@
+Lemma KP stock E|F|^-rho_xy <= 2^-886.634 ; rule P_80: |F|^-16 = 2^-2048
+N=2^16 leaf=position-bound measured: Delta_rel stock/rule at Q=2^64,2^100,2^128: -172.6668/-172.6668 (diff 2.18e-06) ; -136.6668/-136.6668 (diff 2.18e-06) ; -108.6668/-108.6668 (diff 2.18e-06)
+N=2^16 leaf=position-bound fallback: Delta_rel stock/rule at Q=2^64,2^100,2^128: -170.6034/-170.6034 (diff 5.23e-07) ; -134.6034/-134.6034 (diff 5.23e-07) ; -106.6034/-106.6034 (diff 5.23e-07)
+N=2^16 leaf=position-free measured: Delta_rel stock/rule at Q=2^64,2^100,2^128: -172.1846/-172.1846 (diff 1.56e-06) ; -136.1846/-136.1846 (diff 1.56e-06) ; -108.1846/-108.1846 (diff 1.56e-06)
+N=2^16 leaf=position-free fallback: Delta_rel stock/rule at Q=2^64,2^100,2^128: -170.4725/-170.4725 (diff 4.77e-07) ; -134.4725/-134.4725 (diff 4.77e-07) ; -106.4725/-106.4725 (diff 4.77e-07)
+N=2^17 leaf=position-bound measured: Delta_rel stock/rule at Q=2^64,2^100,2^128: -171.6724/-171.6724 (diff 1.10e-06) ; -135.6724/-135.6724 (diff 1.10e-06) ; -107.6724/-107.6724 (diff 1.10e-06)
+N=2^17 leaf=position-bound fallback: Delta_rel stock/rule at Q=2^64,2^100,2^128: -170.2961/-170.2961 (diff 4.22e-07) ; -134.2961/-134.2961 (diff 4.22e-07) ; -106.2961/-106.2961 (diff 4.22e-07)
+N=2^17 leaf=position-free measured: Delta_rel stock/rule at Q=2^64,2^100,2^128: -171.1886/-171.1886 (diff 7.84e-07) ; -135.1886/-135.1886 (diff 7.84e-07) ; -107.1886/-107.1886 (diff 7.84e-07)
+N=2^17 leaf=position-free fallback: Delta_rel stock/rule at Q=2^64,2^100,2^128: -170.0901/-170.0901 (diff 3.66e-07) ; -134.0901/-134.0901 (diff 3.66e-07) ; -106.0901/-106.0901 (diff 3.66e-07)
+N=2^13 leaf=position-bound measured: Delta_rel stock/rule at Q=2^64,2^100,2^128: -177.1415/-177.1415 (diff 4.86e-05) ; -141.1415/-141.1415 (diff 4.86e-05) ; -113.1415/-113.1415 (diff 4.86e-05)
+N=2^13 leaf=position-bound fallback: Delta_rel stock/rule at Q=2^64,2^100,2^128: -170.9776/-170.9776 (diff 6.77e-07) ; -134.9776/-134.9776 (diff 6.77e-07) ; -106.9776/-106.9776 (diff 6.77e-07)
+N=2^13 leaf=position-free measured: Delta_rel stock/rule at Q=2^64,2^100,2^128: -176.7924/-176.7924 (diff 3.81e-05) ; -140.7924/-140.7924 (diff 3.81e-05) ; -112.7924/-112.7924 (diff 3.81e-05)
+N=2^13 leaf=position-free fallback: Delta_rel stock/rule at Q=2^64,2^100,2^128: -170.9721/-170.9721 (diff 6.75e-07) ; -134.9721/-134.9721 (diff 6.75e-07) ; -106.9721/-106.9721 (diff 6.75e-07)

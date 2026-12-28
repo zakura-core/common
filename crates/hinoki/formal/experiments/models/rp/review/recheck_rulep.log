@@ -1,0 +1,13 @@
+'HinokiZK.RuleP.lemma2_transversal' depends on axioms: [propext, Classical.choice, Quot.sound]
+'HinokiZK.RuleP.matching_card_rank_lt_le' depends on axioms: [propext, Classical.choice, Quot.sound]
+'HinokiZK.RuleP.lemmaU' depends on axioms: [propext, Classical.choice, Quot.sound]
+'HinokiZK.RuleP.rowCV_imp_CV' depends on axioms: [propext, Classical.choice, Quot.sound]
+'HinokiZK.RuleP.eps_cv_le' depends on axioms: [propext, Classical.choice, Quot.sound]
+'HinokiZK.RuleP.eps_cv_le_rho' depends on axioms: [propext, Classical.choice, Quot.sound]
+'HinokiZK.RuleP.headline_30916' depends on axioms: [propext, Classical.choice, Quot.sound]
+'HinokiZK.RuleP.headline_3692' depends on axioms: [propext, Classical.choice, Quot.sound]
+
+real	0m3.120s
+user	0m4.975s
+sys	0m0.874s
+EXIT 0

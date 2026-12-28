@@ -1,0 +1,22 @@
+/tmp/claude-0/s/819529963963/scratchpad/rp/leanhall/lean/ALL.lean:790:69: warning: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+/tmp/claude-0/s/819529963963/scratchpad/rp/leanhall/lean/ALL.lean:861:38: warning: exponent 1792 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+/tmp/claude-0/s/819529963963/scratchpad/rp/leanhall/lean/ALL.lean:1012:8: warning: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+/tmp/claude-0/s/819529963963/scratchpad/rp/leanhall/lean/ALL.lean:1108:4: warning: exponent 400 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
+/tmp/claude-0/s/819529963963/scratchpad/rp/leanhall/lean/ALL.lean:1110:84: error: unsolved goals
+NMB kmax k m : ℕ
+A : ℕ := 8 * NMB * (8 * NMB - 1) / 2 * 1792
+hA : A = 8 * NMB * (8 * NMB - 1) / 2 * 1792
+Bn : ℕ := 113 * (8 * kmax + 1) * (NMB + 1)
+h : (A * 2 ^ 400 + Bn * 1778 ^ 32) ^ m * 2 ^ k ≤ (1778 ^ 32 * 2 ^ 400) ^ m
+hBn : Bn = 113 * (8 * kmax + 1) * (NMB + 1)
+hD : 0 < ↑(1778 ^ 32 * 2 ^ 400)
+⊢ (↑(8 * NMB * (8 * NMB - 1) / 2) * 1792 * 2 ^ 400 + 1778 ^ 32 * ↑Bn) / (1778 ^ 32 * 2 ^ 400) =
+    (↑(8 * NMB * (8 * NMB - 1) / 2) * 1792 * 2 ^ 400 +
+        ↑Bn *
+          99498426400639382258625067071424330401870814582991477476638408271728040582901553233572529632228006690816) /
+      (99498426400639382258625067071424330401870814582991477476638408271728040582901553233572529632228006690816 *
+        2 ^ 400)
+
+real	1m44.659s
+user	1m36.288s
+sys	0m4.127s

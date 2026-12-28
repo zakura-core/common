@@ -1,0 +1,49 @@
+== candidates
+ final lanes 128 candidate counts over all lanes: {1778}  formula 1778
+ final lanes 256 candidate counts over all lanes: {1785}  formula 1785
+== layout
+ ks-auth  N=2^13 data=3692 kb=35 B=29 room=1428 guard_ok=True
+ JS2      N=2^16 data=30916 kb=270 B=242 room=31548 guard_ok=True
+ OrchRec  N=2^16 data=34525 kb=242 B=270 room=27939 guard_ok=True
+ SapRec   N=2^16 data=51931 kb=106 B=406 room=10533 guard_ok=True
+ pay1     N=2^16 data=62280 kb=25 B=487 room=184 guard_ok=True
+ JS5      N=2^17 data=69332 kb=482 B=542 room=58668 guard_ok=True
+ pay2     N=2^17 data=100656 kb=237 B=787 room=27344 guard_ok=True
+ ksv      N=2^17 data=114581 kb=128 B=896 room=13419 guard_ok=True
+== p_priv (Lean's pPriv: sum over i<=n, j<=8kmax, h<=NMB), n=112, CAND=1778
+ data=  3692 NMB= 29 kmax= 29 lead(exact)=2^-319.95618 full(float)=2^-319.95618 lead+tail(exact)=2^-319.95618 table<=2^-319.956 exact check: True  groups(F)=729
+ data= 30916 NMB=242 kmax=128 lead(exact)=2^-313.82893 full(float)=2^-313.82893 lead+tail(exact)=2^-313.82893 table<=2^-313.828 exact check: True  groups(F)=942
+ data= 34525 NMB=270 kmax=128 lead(exact)=2^-313.51295 full(float)=2^-313.51295 lead+tail(exact)=2^-313.51295 table<=2^-313.512 exact check: True  groups(F)=970
+ data= 51931 NMB=406 kmax=128 lead(exact)=2^-312.33568 full(float)=2^-312.33568 lead+tail(exact)=2^-312.33568 table<=2^-312.335 exact check: True  groups(F)=1106
+ data= 62280 NMB=487 kmax=128 lead(exact)=2^-311.81073 full(float)=2^-311.81073 lead+tail(exact)=2^-311.81073 table<=2^-311.81 exact check: True  groups(F)=1187
+ data= 69332 NMB=542 kmax= 96 lead(exact)=2^-311.50195 full(float)=2^-311.50195 lead+tail(exact)=2^-311.50195 table<=2^-311.501 exact check: True  groups(F)=1256
+ data=100656 NMB=787 kmax= 96 lead(exact)=2^-310.42570 full(float)=2^-310.42570 lead+tail(exact)=2^-310.42570 table<=2^-310.425 exact check: True  groups(F)=1501
+ data=114581 NMB=896 kmax= 96 lead(exact)=2^-310.05140 full(float)=2^-310.05140 lead+tail(exact)=2^-310.05140 table<=2^-310.051 exact check: True  groups(F)=1610
+ num_896: lead+tail <= 2^-310: True   (2^-310.0514); tail term alone 2^-373.78
+ num_487: lead+tail <= 2^-311: True   (2^-311.8107); tail term alone 2^-374.25
+ num_29: lead+tail <= 2^-319: True   (2^-319.9562); tail term alone 2^-378.69
+ void cases (float): [(896, 128, np.float64(4828.74)), (1000, 96, np.float64(3722.22))]
+== sampler factor
+ B=896: exp(128*B*1778/2^64)-1 = 2^-36.40
+ B=487: exp(128*B*1778/2^64)-1 = 2^-37.28
+ B=29: exp(128*B*1778/2^64)-1 = 2^-41.35
+== c_P and totals (exact rationals)
+ JS2      data=30916 kb=270 c_P=28769 k=1437 c_P+k+13=30219 (doc 30219)  total=2^-113.1168  <=2^-113.11: True   hybrid tier1 c_P*rho=2^-113.188
+ OrchRec  data=34525 kb=242 c_P=27089 k=1437 c_P+k+13=28539 (doc 28539)  total=2^-113.1994  <=2^-113.19: True   hybrid tier1 c_P*rho=2^-113.275
+ SapRec   data=51931 kb=106 c_P=18929 k=1437 c_P+k+13=20379 (doc 20379)  total=2^-113.6852  <=2^-113.68: True   hybrid tier1 c_P*rho=2^-113.792
+ pay1     data=62280 kb=25 c_P=14069 k=1437 c_P+k+13=15519 (doc 15519)  total=2^-114.0783  <=2^-114.07: True   hybrid tier1 c_P*rho=2^-114.220
+ JS5      data=69332 kb=482 c_P=41793 k=1953 c_P+k+13=43759 (doc 43759)  total=2^-112.5827  <=2^-112.58: True   hybrid tier1 c_P*rho=2^-112.649
+ pay2     data=100656 kb=237 c_P=27093 k=1953 c_P+k+13=29059 (doc 29059)  total=2^-113.1733  <=2^-113.17: True   hybrid tier1 c_P*rho=2^-113.274
+ ksv      data=114581 kb=128 c_P=20553 k=1953 c_P+k+13=22519 (doc 22519)  total=2^-113.5411  <=2^-113.54: True   hybrid tier1 c_P*rho=2^-113.673
+ exact: every total^100 <= 2^-(100 t) with the documented t, and not with t + 0.01
+== N = 2^13
+ (A_80)=3318 (unsubstituted 8453); c_W=12045; sum=16791; total=2^-113.9646; older route 140249 rho + ..=2^-110.9024; 7469+132780=140249
+ hybrid c_K=7+79*107+18+9=8487: c_K rho=2^-114.949
+ nu: 2^13 80, 2^16 63, 2^17 64; 16*nu <= 1280: [True, True, True]
+== position probabilities (hypergeometric, exact)
+ >=56 of 58 level-0 below 256: 2^-278.49; >=16 of 33 level-1 below 32: 2^-104.49; product 2^-382.98; >=56 of 58 below 128: 2^-345.67
+== capacity / reuse
+ 1778*128=227584; 2^18-3072=259072; 3072/1792=1.714; load 64.0 vs 37.3; lane fill 0.504 vs 0.294
+ groups <= 1792: B <= 1092 (kappa 84), 1078 (kappa 86); with kmax=96 (Lean certificate) capacity condition 112+8*96+(B-96)-1 < 1778: B < 995
+ 2048 pads, reserve 1280: selectable 768; guard per lane 762; blocks of 100656/114581: 787, 896
+ tails beyond: 2^-400 remark: 113*(8*96+1)*(896+1)/2^400 = 2^-373.8

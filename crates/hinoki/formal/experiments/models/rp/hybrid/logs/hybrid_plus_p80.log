@@ -1,0 +1,26 @@
+kind=hybrid+P80 N=2^13 data=3692 pads=3072 reserve=1280 frame=[ed, 0d, 04, 54, 03, 47] q0=58 q1=33 lanes=16/8 rows=8192/8192
+trial 0: proof 41120 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 616 data words checked, smallest pad index 1280
+trial 1: proof 41632 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 616 data words checked, smallest pad index 1281
+trial 2: proof 41312 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 616 data words checked, smallest pad index 1281
+trial 3: proof 42240 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 616 data words checked, smallest pad index 1282
+kind=hybrid+P80 N=2^16 data=30916 pads=3072 reserve=1280 frame=[f0, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=262144/131072
+trial 0: proof 48592 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 607 data words checked, smallest pad index 1280
+trial 1: proof 48272 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 607 data words checked, smallest pad index 1280
+kind=hybrid+P80 N=2^16 data=34525 pads=3072 reserve=1280 frame=[f0, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=262144/131072
+trial 0: proof 48016 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 606 data words checked, smallest pad index 1281
+trial 1: proof 48336 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 606 data words checked, smallest pad index 1283
+kind=hybrid+P80 N=2^16 data=51931 pads=3072 reserve=1280 frame=[f0, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=262144/131072
+trial 0: proof 48144 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 604 data words checked, smallest pad index 1286
+trial 1: proof 48368 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 604 data words checked, smallest pad index 1286
+kind=hybrid+P80 N=2^16 data=62280 pads=3072 reserve=1280 frame=[f0, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=262144/131072
+trial 0: proof 48528 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 605 data words checked, smallest pad index 1282
+trial 1: proof 48464 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 605 data words checked, smallest pad index 1283
+kind=hybrid+P80 N=2^17 data=69332 pads=3072 reserve=1280 frame=[f1, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=524288/262144
+trial 0: proof 58736 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 603 data words checked, smallest pad index 1281
+trial 1: proof 58576 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 603 data words checked, smallest pad index 1283
+kind=hybrid+P80 N=2^17 data=100656 pads=3072 reserve=1280 frame=[f1, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=524288/262144
+trial 0: proof 58096 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 603 data words checked, smallest pad index 1281
+trial 1: proof 58576 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 603 data words checked, smallest pad index 1285
+kind=hybrid+P80 N=2^17 data=114581 pads=3072 reserve=1280 frame=[f1, 12, 04, 76, 03, 38] q0=38 q1=28 lanes=16/8 rows=524288/262144
+trial 0: proof 58704 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 604 data words checked, smallest pad index 1281
+trial 1: proof 58992 bytes; verified; 62 single-bit corruptions, truncation and extension rejected; 604 data words checked, smallest pad index 1285

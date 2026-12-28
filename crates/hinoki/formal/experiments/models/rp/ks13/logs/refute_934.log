@@ -1,0 +1,46 @@
+WORD seed=934 pos0=sub:7:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+  pos0: 43 1 116 0 19 93 113 57 121 122 92 111 58 87 108 24 95 22 106 82 16 99 44 39 31 65 54 101 34 7 25 40 4 104 119 28 85 6 70 9 126 78 105 89 46 38 11 97 71 29 42 74 18 79 49 8 84 114
+  pos1: 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 1387 7219 5763 6117 1640 5250 6229 95 637 7004 7867 2653 2580 4382 134 4028 4990
+SUMMARY mode=word instances=1 not-certified=1
+ALL56 seed=934: beyond S_w + 7 targets (which added 6): the 5 level-5 O's add 0 more, then the 5 level-6 O's add 0
+WORD seed=934 pos0=sub:7:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+SUMMARY mode=word instances=1 not-certified=1
+TSEL seed=934 tsel=112: 3 targets add 2
+SUMMARY mode=word instances=0 not-certified=0
+TSEL seed=934 tsel=15: 4 targets add 4
+SUMMARY mode=word instances=0 not-certified=0
+ALL56 seed=934: beyond S_w + 7 targets (which added 6): the 5 level-5 O's add 0 more, then the 5 level-6 O's add 0
+WORD seed=934 pos0=sub:7:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+SUMMARY mode=word instances=1 not-certified=1
+TSEL seed=934 tsel=112: 3 targets add 2
+SUMMARY mode=word instances=0 not-certified=0
+TSEL seed=934 tsel=15: 4 targets add 4
+SUMMARY mode=word instances=0 not-certified=0
+ALL56 seed=934: beyond S_w + 7 targets (which added 6): the 5 level-5 O's add 0 more, then the 5 level-6 O's add 0
+WORD seed=934 pos0=sub:7:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+SUMMARY mode=word instances=1 not-certified=1
+TSEL seed=934 tsel=112: 3 targets add 2
+SUMMARY mode=word instances=0 not-certified=0
+TSEL seed=934 tsel=15: 4 targets add 4
+SUMMARY mode=word instances=0 not-certified=0
+ALL56 seed=934: beyond S_w + 7 targets (which added 6): the 5 level-5 O's add 0 more, then the 5 level-6 O's add 0
+WORD seed=934 pos0=sub:7:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+SUMMARY mode=word instances=1 not-certified=1
+TSEL seed=934 tsel=112: 3 targets add 2
+SUMMARY mode=word instances=0 not-certified=0
+TSEL seed=934 tsel=15: 4 targets add 4
+SUMMARY mode=word instances=0 not-certified=0
+ALL56 seed=934: beyond S_w + 7 targets (which added 6): the 5 level-5 O's add 0 more, then the 5 level-6 O's add 0
+WORD seed=934 pos0=sub:7:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+SUMMARY mode=word instances=1 not-certified=1
+TSEL seed=934 tsel=112: 3 targets add 2
+SUMMARY mode=word instances=0 not-certified=0
+TSEL seed=934 tsel=15: 4 targets add 4
+SUMMARY mode=word instances=0 not-certified=0
+ALL56 seed=934: beyond S_w + 7 targets (which added 6): the 5 level-5 O's add 0 more, then the 5 level-6 O's add 0
+WORD seed=934 pos0=sub:7:58 pos1=rng:16:16 wbig=0 | gens=412 dimS=372 codim=52 free(even,odd)=(16,36) lanes=0/9/7/9/2/9/7/9 | targets=7 rank+=6 single=1111111 => W51 FAILS at this point
+SUMMARY mode=word instances=1 not-certified=1
+TSEL seed=934 tsel=112: 3 targets add 2
+SUMMARY mode=word instances=0 not-certified=0
+TSEL seed=934 tsel=15: 4 targets add 4
+SUMMARY mode=word instances=0 not-certified=0

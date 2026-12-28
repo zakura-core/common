@@ -1,0 +1,45 @@
+build: PAD_WORDS=2048
+CAP profile="recovery 6-8~14-10 k3 g18" N=2^10: no data size accepted (holes 0)
+CAP profile="recovery 6-8~14-10 k3 g18" N=2^11: no data size accepted (holes 0)
+CAP profile="recovery 6-8~14-10 k3 g18" N=2^12 final_lanes=128 view_count=908 accepted data: min=1 max=2048 count=2048 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=16
+CAP profile="recovery 6-8~14-10 k3 g18" N=2^13 final_lanes=128 view_count=940 accepted data: min=1 max=6144 count=6144 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=48
+CAP profile="recovery 6-8~14-10 k3 g18" N=2^14 final_lanes=128 view_count=1004 accepted data: min=1 max=14336 count=14336 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=112
+CAP profile="recovery 6-8~14-10 k3 g18" N=2^15 final_lanes=128 view_count=1136 accepted data: min=1 max=30720 count=30720 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=240
+CAP profile="recovery 6-8~14-10 k3 g18" N=2^16 final_lanes=128 view_count=1410 accepted data: min=1 max=63488 count=63488 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=496
+CAP profile="recovery 6-8~14-10 k3 g18" N=2^17 final_lanes=128 view_count=1926 accepted data: min=1 max=97536 count=97536 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=762
+CAP profile="recovery 6-8~14-10 k3 g18" N=2^18: no data size accepted (holes 0)
+CAP profile="ks-auth 4-7~12-11 k3 g13" N=2^10: no data size accepted (holes 0)
+CAP profile="ks-auth 4-7~12-11 k3 g13" N=2^11: no data size accepted (holes 0)
+CAP profile="ks-auth 4-7~12-11 k3 g13" N=2^12 final_lanes=128 view_count=1279 accepted data: min=1 max=2048 count=2048 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=16
+CAP profile="ks-auth 4-7~12-11 k3 g13" N=2^13 final_lanes=128 view_count=1311 accepted data: min=1 max=6144 count=6144 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=48
+CAP profile="ks-auth 4-7~12-11 k3 g13" N=2^14 final_lanes=128 view_count=1382 accepted data: min=1 max=14336 count=14336 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=112
+CAP profile="ks-auth 4-7~12-11 k3 g13" N=2^15 final_lanes=128 view_count=1510 accepted data: min=1 max=30720 count=30720 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=240
+CAP profile="ks-auth 4-7~12-11 k3 g13" N=2^16 final_lanes=128 view_count=1770 accepted data: min=1 max=63488 count=63488 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=496
+CAP profile="ks-auth 4-7~12-11 k3 g13" N=2^17: no data size accepted (holes 0)
+CAP profile="ks-auth 4-7~12-11 k3 g13" N=2^18: no data size accepted (holes 0)
+CAP profile="default 6-8 k3 g18" N=2^10: no data size accepted (holes 0)
+CAP profile="default 6-8 k3 g18" N=2^11: no data size accepted (holes 0)
+CAP profile="default 6-8 k3 g18" N=2^12 final_lanes=128 view_count=954 accepted data: min=1 max=2048 count=2048 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=16
+CAP profile="default 6-8 k3 g18" N=2^13 final_lanes=128 view_count=986 accepted data: min=1 max=6144 count=6144 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=48
+CAP profile="default 6-8 k3 g18" N=2^14 final_lanes=128 view_count=1050 accepted data: min=1 max=14336 count=14336 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=112
+CAP profile="default 6-8 k3 g18" N=2^15 final_lanes=128 view_count=1182 accepted data: min=1 max=30720 count=30720 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=240
+CAP profile="default 6-8 k3 g18" N=2^16 final_lanes=128 view_count=1440 accepted data: min=1 max=63488 count=63488 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=496
+CAP profile="default 6-8 k3 g18" N=2^17 final_lanes=128 view_count=1956 accepted data: min=1 max=97536 count=97536 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=762
+CAP profile="default 6-8 k3 g18" N=2^18: no data size accepted (holes 0)
+CAP profile="default 6-7 k4 g18" N=2^10: no data size accepted (holes 0)
+CAP profile="default 6-7 k4 g18" N=2^11: no data size accepted (holes 0)
+CAP profile="default 6-7 k4 g18" N=2^12 final_lanes=256 view_count=1250 accepted data: min=1 max=2048 count=2048 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=8
+CAP profile="default 6-7 k4 g18" N=2^13 final_lanes=256 view_count=1266 accepted data: min=1 max=6144 count=6144 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=24
+CAP profile="default 6-7 k4 g18" N=2^14 final_lanes=256 view_count=1298 accepted data: min=1 max=14336 count=14336 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=56
+CAP profile="default 6-7 k4 g18" N=2^15 final_lanes=256 view_count=1366 accepted data: min=1 max=30720 count=30720 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=120
+CAP profile="default 6-7 k4 g18" N=2^16 final_lanes=256 view_count=1496 accepted data: min=1 max=63488 count=63488 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=248
+CAP profile="default 6-7 k4 g18" N=2^17 final_lanes=256 view_count=1739 accepted data: min=1 max=129024 count=129024 (contiguous=true) mixer_runs_at_max=Some(true) blocks_at_max=504
+CAP profile="default 6-7 k4 g18" N=2^18: no data size accepted (holes 0)
+PINNED ks-auth data=3692: accepted, N=2^13 first_block=4480 kb=35 B=29 view_count=1311 frame=[cd, 0d, 04, 54, 03, 47] keydigest_part=15c43dc346e296964719eebbc7d893f8780384cad05ce3575084be73974ccfa2
+PINNED js2 data=30916: accepted, N=2^16 first_block=34560 kb=270 B=242 view_count=1410 frame=[d0, 12, 04, 76, 03, 38] keydigest_part=b5760ad80207d33cf606ad338b7ab15d757a309988d568f3621bd2ff408fc8c5
+PINNED orchard data=34525: accepted, N=2^16 first_block=30976 kb=242 B=270 view_count=1410 frame=[d0, 12, 04, 76, 03, 38] keydigest_part=b5760ad80207d33cf606ad338b7ab15d757a309988d568f3621bd2ff408fc8c5
+PINNED sapling data=51931: accepted, N=2^16 first_block=13568 kb=106 B=406 view_count=1410 frame=[d0, 12, 04, 76, 03, 38] keydigest_part=b5760ad80207d33cf606ad338b7ab15d757a309988d568f3621bd2ff408fc8c5
+PINNED pay1 data=62280: accepted, N=2^16 first_block=3200 kb=25 B=487 view_count=1410 frame=[d0, 12, 04, 76, 03, 38] keydigest_part=b5760ad80207d33cf606ad338b7ab15d757a309988d568f3621bd2ff408fc8c5
+PINNED js5 data=69332: accepted, N=2^17 first_block=61696 kb=482 B=542 view_count=1926 frame=[d1, 12, 04, 76, 03, 38] keydigest_part=538678e3c8c73723846d7d154a1a3c19fc818e6bcd40b15a51468cea0d060e65
+PINNED pay2 data=100656: REJECTED by Policy::new
+PINNED ks-valid data=114581: REJECTED by Policy::new

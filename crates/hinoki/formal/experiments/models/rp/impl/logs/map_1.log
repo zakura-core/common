@@ -1,0 +1,46 @@
+
+running 1 test
+test recovery::ironwood_join_split::tests::recovery::a_validator_accepts_only_the_statement_that_a_wallet_proved ... RPPOLICY ladder=beep-mask-pallas-compact:6-8~14-10 recursive_k=3 grinding=18 log_packed_len=15 data=30916 => words=65536 frame=[d0, 12, 04, 76, 03, 38]
+RPTIME prove words=65536 data=30916 frame=[d0, 12, 04, 76, 03, 38] secs=3.113976 cpu=3.17 peak_kb=575208 bytes=70020
+RPTIME verify words=65536 data=30916 secs=0.285745 cpu=0.29 ok=true
+RPTIME verify words=65536 data=30916 secs=0.000026 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000019 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000019 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000022 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000019 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000019 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000018 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000017 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000018 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000017 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000018 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000017 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000017 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000021 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000017 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000067 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000018 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000017 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000017 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+RPTIME verify words=65536 data=30916 secs=0.000016 cpu=0.00 ok=false
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 333 filtered out; finished in 7.43s
+

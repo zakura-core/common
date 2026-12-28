@@ -1,0 +1,48 @@
+142a143,144
+> static int RES=0; // rule P: pads below RES are never selected (res=1280); 0 = stock rule
+> static int CAPBASE=0; // capture target sets are [CAPBASE, CAPBASE+nt)
+146c148
+<   for(int lam=0;lam<128;lam++){ int n=0; for(int p=0;p<PADS;p++) if(p%128!=lam) cand[n++]=p;
+---
+>   for(int lam=0;lam<128;lam++){ int n=0; for(int p=RES;p<PADS;p++) if(p%128!=lam) cand[n++]=p;
+188c190
+<     do{ p=(int)rbelow(R,PADS); if(++tries>1000000) DIE("dead\n"); } while(!in_reserve(p)||p%128==lam||({int u=0; for(int i=0;i<NMB;i++){int j2=FB+lam+128*i; if(j2!=j&&pi_of[j2]==p&&locked[j2]) u=1;} u;}));
+---
+>     do{ p=(int)rbelow(R,PADS); if(++tries>1000000) DIE("dead\n"); } while(!in_reserve(p)||p<RES||p%128==lam||({int u=0; for(int i=0;i<NMB;i++){int j2=FB+lam+128*i; if(j2!=j&&pi_of[j2]==p&&locked[j2]) u=1;} u;}));
+192c194
+<   for(int t=0;t<nt;t++){ int p=T[t]; if(p%128==lam) continue; int u=0; for(int i=0;i<NMB;i++){int j2=FB+lam+128*i; if(j2!=j&&pi_of[j2]==p&&locked[j2]) u=1;} if(!u) ok[no++]=p; }
+---
+>   for(int t=0;t<nt;t++){ int p=T[t]; if(p%128==lam||p<RES) continue; int u=0; for(int i=0;i<NMB;i++){int j2=FB+lam+128*i; if(j2!=j&&pi_of[j2]==p&&locked[j2]) u=1;} if(!u) ok[no++]=p; }
+194c196
+< static int check_mixer(void){ for(int lam=0;lam<128;lam++){ static char used[PADS]; memset(used,0,PADS); for(int i=0;i<NMB;i++){ int j=FB+lam+128*i; int p=pi_of[j]; if(p<0||p>=PADS||p%128==lam||used[p]) return 0; used[p]=1; } } return 1; }
+---
+> static int check_mixer(void){ for(int lam=0;lam<128;lam++){ static char used[PADS]; memset(used,0,PADS); for(int i=0;i<NMB;i++){ int j=FB+lam+128*i; int p=pi_of[j]; if(p<RES||p>=PADS||p%128==lam||used[p]) return 0; used[p]=1; } } return 1; }
+259c261
+<     else if(IS("capb")) f_capb=v; else if(IS("capn")) f_capn=v; else if(IS("capblocks")) f_capblocks=v; else if(IS("capset")) f_capset=v; else if(IS("capoff")) f_capoff=v;
+---
+>     else if(IS("capb")) f_capb=v; else if(IS("capn")) f_capn=v; else if(IS("capblocks")) f_capblocks=v; else if(IS("capset")) f_capset=v; else if(IS("capoff")) f_capoff=v; else if(IS("res")) RES=v; else if(IS("capbase")) CAPBASE=v;
+273c275,276
+<       if(f_dead||f_deadsame){ int k=f_dead?f_dead:f_deadsame; int a0=8*KB+8*(int)rbelow(&R,NMB); char*fw=calloc(NW,1);
+---
+>       if((f_dead||f_deadsame)&&RES>=1008){ printf("  forced: dead=%d IMPOSSIBLE under res=%d: every pad of the reserve R0 (pad words below 63) is below res and is never selected\n",f_dead?f_dead:f_deadsame,RES); forced=1; }
+>       else if(f_dead||f_deadsame){ int k=f_dead?f_dead:f_deadsame; int a0=8*KB+8*(int)rbelow(&R,NMB); char*fw=calloc(NW,1);
+276c279
+<         int nt=f_capset>0?f_capset:16<<f_capb; int *T=malloc(nt*sizeof(int)); for(int t=0;t<nt;t++) T[t]=t; int k0=KB+(int)rbelow(&R,NMB-f_capblocks+1); int okc=1;
+---
+>         int nt=f_capset>0?f_capset:16<<f_capb; int *T=malloc(nt*sizeof(int)); for(int t=0;t<nt;t++) T[t]=CAPBASE+t; int k0=KB+(int)rbelow(&R,NMB-f_capblocks+1); int okc=1;
+278,280c281,283
+<         free(T); forced=1; dl+=sprintf(desc+dl," capture: %d block(s) from %d, %d lanes each, pads forced into [0,%d) ok=%d",f_capblocks,k0,f_capn,nt,okc); }
+<       if(f_wordcap>=0){ int nt=16<<f_wordcap; int *T=malloc(nt*sizeof(int)); for(int t=0;t<nt;t++) T[t]=t; int a=f_wordblock>=0? 8*f_wordblock+(f_wordlq>=0?f_wordlq:3) : f_wordlq>=0? 8*(KB+(int)rbelow(&R,NMB))+f_wordlq : 8*KB+(int)rbelow(&R,8*NMB); int okc=1; for(int l=0;l<f_wordn;l++) okc&=force_into(16*a+l,T,nt,&R); free(T); forced=1;
+<         dl+=sprintf(desc+dl," wordcapture: word %d (block %d lane' %d), %d coords into [0,%d) ok=%d",a,a>>3,a&7,f_wordn,nt,okc); }
+---
+>         free(T); forced=1; dl+=sprintf(desc+dl," capture: %d block(s) from %d, %d lanes each, pads forced into [%d,%d) ok=%d%s",f_capblocks,k0,f_capn,CAPBASE,CAPBASE+nt,okc,okc?"":" (NOT INSTANTIABLE: a target pad set was empty for some coordinate)"); }
+>       if(f_wordcap>=0){ int nt=16<<f_wordcap; int *T=malloc(nt*sizeof(int)); for(int t=0;t<nt;t++) T[t]=CAPBASE+t; int a=f_wordblock>=0? 8*f_wordblock+(f_wordlq>=0?f_wordlq:3) : f_wordlq>=0? 8*(KB+(int)rbelow(&R,NMB))+f_wordlq : 8*KB+(int)rbelow(&R,8*NMB); int okc=1; for(int l=0;l<f_wordn;l++) okc&=force_into(16*a+l,T,nt,&R); free(T); forced=1;
+>         dl+=sprintf(desc+dl," wordcapture: word %d (block %d lane' %d), %d coords into [%d,%d) ok=%d%s",a,a>>3,a&7,f_wordn,CAPBASE,CAPBASE+nt,okc,okc?"":" (NOT INSTANTIABLE)"); }
+282c285
+<         int *T=malloc(f_tt*sizeof(int)); int nt=0; while(nt<f_tt){ int p=f_tclear>=0? (int)rbelow(&R,16<<f_tclear) : 192*16>3072?0:(int)rbelow(&R,PADS); int d=0; for(int t=0;t<nt;t++) if(T[t]==p) d=1; if(!d) T[nt++]=p; }
+---
+>         int *T=malloc(f_tt*sizeof(int)); int nt=0; while(nt<f_tt){ int p=f_tclear>=0? (int)rbelow(&R,16<<f_tclear) : 192*16>3072?0:RES+(int)rbelow(&R,PADS-RES); int d=0; for(int t=0;t<nt;t++) if(T[t]==p) d=1; if(!d) T[nt++]=p; }
+289c292
+<         while(nt<f_blkt){ int res=rperm[nt%128]; int lim=f_tclear>=0? (16<<f_tclear) : PADS; int p=128*(int)rbelow(&R,(lim+127)/128)+res; if(p>=lim) continue; int d=0; for(int t=0;t<nt;t++) if(T[t]==p) d=1; if(!d) T[nt++]=p; } // residues mod 128 balanced
+---
+>         while(nt<f_blkt){ int res=rperm[nt%128]; int lim=f_tclear>=0? (16<<f_tclear) : PADS; int p=128*(int)rbelow(&R,(lim+127)/128)+res; if(p>=lim||(f_tclear<0&&p<RES)) continue; int d=0; for(int t=0;t<nt;t++) if(T[t]==p) d=1; if(!d) T[nt++]=p; } // residues mod 128 balanced

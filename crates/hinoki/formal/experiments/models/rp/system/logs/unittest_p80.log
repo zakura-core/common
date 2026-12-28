@@ -1,0 +1,75 @@
+   Compiling hinoki-rank-experiment v0.0.0 (/tmp/claude-0/s/819529963963/scratchpad/rp/system/rank)
+warning: variable does not need to be mutable
+   --> /tmp/claude-0/s/819529963963/scratchpad/rp/system/rank/src/experiment6.rs:522:9
+    |
+522 |     let mut push = |out: &mut Vec<(usize, usize)>, level: usize, p: usize| {
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: type `pcs::commitment::Code` is more private than the item `encode`
+  --> /tmp/claude-0/s/819529963963/scratchpad/rp/system/rank/src/commitment_access.rs:7:1
+   |
+ 7 | pub(crate) fn encode(code: Code, message: &[F]) -> Vec<F> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `encode` is reachable at visibility `pub(crate)`
+   |
+note: but type `pcs::commitment::Code` is only usable at visibility `pub(in crate::pcs)`
+  --> /tmp/claude-0/s/819529963963/scratchpad/rp/system/tgt-test-p80/release/build/hinoki-rank-experiment/fa9b4b5fe373c9bc/out/h/pcs/commitment.rs:77:1
+   |
+77 | pub(super) struct Code {
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `pcs::commitment::Code` is more private than the item `evaluate_rows`
+  --> /tmp/claude-0/s/819529963963/scratchpad/rp/system/rank/src/commitment_access.rs:25:1
+   |
+25 | pub(crate) fn evaluate_rows(code: Code, message: &[F], positions: &[usize]) -> Vec<F> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `evaluate_rows` is reachable at visibility `pub(crate)`
+   |
+note: but type `pcs::commitment::Code` is only usable at visibility `pub(in crate::pcs)`
+  --> /tmp/claude-0/s/819529963963/scratchpad/rp/system/tgt-test-p80/release/build/hinoki-rank-experiment/fa9b4b5fe373c9bc/out/h/pcs/commitment.rs:77:1
+   |
+77 | pub(super) struct Code {
+   | ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `hinoki-rank-experiment` (bin "hinoki-rank-experiment" test) generated 3 warnings (run `cargo fix --bin "hinoki-rank-experiment" -p hinoki-rank-experiment --tests` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 20.91s
+     Running unittests src/main.rs (/tmp/claude-0/s/819529963963/scratchpad/rp/system/tgt-test-p80/release/build/hinoki-rank-experiment/8b64485a78fc12f3/out/hinoki_rank_experiment-8b64485a78fc12f3)
+
+running 16 tests
+test pcs::beep::compact_mask::tests::buffered_mixer_matches_the_unbuffered_stream ... FAILED
+test pcs::beep::compact_mask::tests::mixes_every_word_of_the_first_occupied_block ... ok
+test pcs::beep::tests::batch_weights_refuses_a_longer_row - should panic ... ok
+test pcs::beep::tests::compact_recovery_geometry_matches_the_size_model ... ok
+test pcs::beep::compact_mask::tests::reweights_the_opening_and_assigns_distinct_unrevealed_pads ... ok
+test pcs::beep::tests::distinct_query_bound_handles_exact_thresholds_and_exhaustion ... ok
+test pcs::beep::tests::default_threshold_and_query_count_are_exact ... ok
+test pcs::beep::tests::factored_batch_matches_full_interleaved_rows ... ok
+test pcs::beep::tests::query_bound_refuses_a_domain_that_is_not_a_power_of_two - should panic ... ok
+test pcs::beep::tests::final_rows_reconstruct_the_same_transcript ... ok
+test pcs::beep::tests::query_bound_refuses_full_agreement - should panic ... ok
+test pcs::beep::tests::smaller_compact_profile_counts_distinct_queries_and_mask_views ... ok
+test transcript::blake2s_avx2::tests::all_eight_avx2_lanes_match_library_across_nonce_carries ... ok
+test pcs::beep::tests::verify_rejects_malformed_claims_and_proofs_without_panicking ... ok
+test transcript::blake2s_avx2::tests::sumcheck_avx2_matches_scalar_first_nonce ... ok
+test transcript::blake2s_avx2::tests::avx2_and_parallel_search_return_exact_first_valid_nonce ... ok
+
+failures:
+
+---- pcs::beep::compact_mask::tests::buffered_mixer_matches_the_unbuffered_stream stdout ----
+
+thread 'pcs::beep::compact_mask::tests::buffered_mixer_matches_the_unbuffered_stream' (14379) panicked at /tmp/claude-0/s/819529963963/scratchpad/rp/system/tgt-test-p80/release/build/hinoki-rank-experiment/fa9b4b5fe373c9bc/out/h/pcs/beep/compact_mask.rs:158:17:
+assertion `left == right` failed: word 3200
+  left: Some((3200, 2270, F128(271893105679808019354766722511639889957)))
+ right: Some((3200, 990, F128(271893105679808019354766722511639889957)))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    pcs::beep::compact_mask::tests::buffered_mixer_matches_the_unbuffered_stream
+
+test result: FAILED. 15 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+
+error: test failed, to rerun pass `--bin hinoki-rank-experiment`

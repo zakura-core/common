@@ -1,0 +1,27 @@
+dump /tmp/claude-0/s/819529963963/scratchpad/rp/hybrid/dump/ks13/x5_p13_d3692_pads3072_s9101_t0_block.bin
+  N=2^13 data=3692 pads=3072 start=4500 first_block=4480 final_lanes=128 rows0=8192 rows1=8192 lanes=16/8 header_pins=2 l1_pins=2 folds=5 5 5 5 5 5 5 
+  M mixer: triples=3712 (=128*29) out_of_range=0 dup=0 unmixed=0 pad<reserve(1280) or >=pads=0 same_lane=0 not_injective_in_lane=0 zero_scale=0 | min pad=1280, private pads selected=0, max cluster=8, selectable pads never selected=222  => RULE OK
+  G matching (KS graph: all mixed words, right = pads [1280,3072) = 1792): left=344 (pad words 112) edges=5504 dead words=0 matching=344 deficiency=0
+  challenges=152 positions L0=58 L1=33 ; L0 first: 6912 6913 6914 6915 6916 6917 6918 6919 
+  R rank(V G) = 1287 (rows 1344, cols 3072); harness pad-rank 1287 : EQUAL ; pivots in private columns: 994
+     L0 probe row 0: d=15 harness=15 class=1
+     L0 probe row 1: d=15 harness=15 class=1
+     L0 probe row 2: d=15 harness=15 class=1
+     L0 probe row 3: d=15 harness=15 class=1
+     L0 probe row 4: d=15 harness=15 class=1
+     L0 probe row 5: d=15 harness=15 class=1
+     L0 probe row 6: d=15 harness=15 class=1
+     L0 probe row 7: d=15 harness=15 class=1
+     L0 probe row 8: d=15 harness=15 class=1
+     L0 probe row 9: d=15 harness=15 class=1
+     L0 probe row 10: d=15 harness=15 class=1
+     L0 probe row 11: d=15 harness=15 class=1
+     L0 probe row 12: d=15 harness=15 class=1
+     L0 probe row 13: d=15 harness=15 class=1
+     L0 probe row 14: d=15 harness=15 class=1
+     L0 probe row 15: d=15 harness=15 class=1
+  P level 0: probes=44 min d=15 hist 15:16 16:28 | d<=2: 0 | differs from harness: 0 | private-column structure violations: 0
+     L1 probe row 0: d=0 harness=0 class=2
+     L1 probe row 1: d=0 harness=0 class=2
+  P level 1: probes=61 min d=0 hist 0:2 7:59 | d<=2: 2 | differs from harness: 0
+  DONE

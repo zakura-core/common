@@ -1,0 +1,97 @@
+dump /tmp/claude-0/s/819529963963/scratchpad/rp/hybrid/dump/floor13/x5_p13_d3692_pads3072_s9601_t0_lo5of8.bin
+  N=2^13 data=3692 pads=3072 start=4500 first_block=4480 final_lanes=128 rows0=8192 rows1=8192 lanes=16/8 header_pins=2 l1_pins=2 folds=5 5 5 5 5 5 5 
+  M mixer: triples=3712 (=128*29) out_of_range=0 dup=0 unmixed=0 pad<reserve(1280) or >=pads=0 same_lane=0 not_injective_in_lane=0 zero_scale=0 | min pad=1280, private pads selected=0, max cluster=8, selectable pads never selected=210  => RULE OK
+  G matching (KS graph: all mixed words, right = pads [1280,3072) = 1792): left=344 (pad words 112) edges=5504 dead words=0 matching=344 deficiency=0
+  challenges=152 positions L0=58 L1=33 ; L0 first: 0 1 2 3 4 8 9 10 
+  R rank(V G) = 1291 (rows 1344, cols 3072); harness pad-rank 1291 : EQUAL ; pivots in private columns: 994
+     L0 probe row 91: d=15 harness=15 class=1
+  P level 0: probes=53 min d=15 hist 15:1 16:52 | d<=2: 0 | differs from harness: 0 | private-column structure violations: 0
+     L1 probe row 0: d=2 harness=2 class=1
+     L1 probe row 1: d=2 harness=2 class=1
+     L1 probe row 2: d=4 harness=4 class=1
+     L1 probe row 3: d=4 harness=4 class=1
+     L1 probe row 4: d=6 harness=6 class=1
+     L1 probe row 5: d=6 harness=6 class=1
+     L1 probe row 6: d=6 harness=6 class=1
+     L1 probe row 7: d=6 harness=6 class=1
+     L1 probe row 8: d=6 harness=6 class=1
+     L1 probe row 9: d=6 harness=6 class=1
+     L1 probe row 10: d=6 harness=6 class=1
+     L1 probe row 11: d=6 harness=6 class=1
+     L1 probe row 12: d=6 harness=6 class=1
+     L1 probe row 13: d=6 harness=6 class=1
+     L1 probe row 14: d=6 harness=6 class=1
+     L1 probe row 15: d=6 harness=6 class=1
+     L1 probe row 540: d=6 harness=6 class=1
+     L1 probe row 557: d=6 harness=6 class=1
+     L1 probe row 1320: d=6 harness=6 class=1
+     L1 probe row 1337: d=6 harness=6 class=1
+     L1 probe row 1642: d=6 harness=6 class=1
+     L1 probe row 1659: d=6 harness=6 class=1
+     L1 probe row 1677: d=6 harness=6 class=1
+     L1 probe row 1692: d=6 harness=6 class=1
+     L1 probe row 1824: d=6 harness=6 class=1
+     L1 probe row 1841: d=6 harness=6 class=1
+     L1 probe row 2096: d=6 harness=6 class=1
+     L1 probe row 2113: d=6 harness=6 class=1
+     L1 probe row 2220: d=6 harness=6 class=1
+     L1 probe row 2237: d=6 harness=6 class=1
+     L1 probe row 2334: d=6 harness=6 class=1
+     L1 probe row 2351: d=6 harness=6 class=1
+     L1 probe row 8191: d=6 harness=6 class=1
+     L1 probe row 4096: d=6 harness=6 class=1
+     L1 probe row 255: d=6 harness=6 class=1
+     L1 probe row 256: d=6 harness=6 class=1
+     L1 probe row 2047: d=6 harness=6 class=1
+     L1 probe row 2048: d=6 harness=6 class=1
+     L1 probe row 4095: d=6 harness=6 class=1
+     L1 probe row 16: d=6 harness=6 class=1
+     L1 probe row 17: d=6 harness=6 class=1
+     L1 probe row 18: d=6 harness=6 class=1
+     L1 probe row 19: d=6 harness=6 class=1
+     L1 probe row 20: d=6 harness=6 class=1
+     L1 probe row 21: d=6 harness=6 class=1
+     L1 probe row 22: d=6 harness=6 class=1
+     L1 probe row 23: d=6 harness=6 class=1
+     L1 probe row 24: d=6 harness=6 class=1
+     L1 probe row 25: d=6 harness=6 class=1
+     L1 probe row 26: d=6 harness=6 class=1
+     L1 probe row 27: d=6 harness=6 class=1
+     L1 probe row 28: d=6 harness=6 class=1
+     L1 probe row 29: d=6 harness=6 class=1
+     L1 probe row 30: d=6 harness=6 class=1
+     L1 probe row 31: d=6 harness=6 class=1
+     L1 probe row 32: d=6 harness=6 class=1
+     L1 probe row 33: d=6 harness=6 class=1
+     L1 probe row 34: d=6 harness=6 class=1
+     L1 probe row 35: d=6 harness=6 class=1
+     L1 probe row 36: d=6 harness=6 class=1
+     L1 probe row 37: d=6 harness=6 class=1
+     L1 probe row 38: d=6 harness=6 class=1
+     L1 probe row 39: d=6 harness=6 class=1
+     L1 probe row 40: d=6 harness=6 class=1
+     L1 probe row 41: d=6 harness=6 class=1
+     L1 probe row 42: d=6 harness=6 class=1
+     L1 probe row 43: d=6 harness=6 class=1
+     L1 probe row 44: d=6 harness=6 class=1
+     L1 probe row 45: d=6 harness=6 class=1
+     L1 probe row 46: d=6 harness=6 class=1
+     L1 probe row 47: d=6 harness=6 class=1
+     L1 probe row 48: d=6 harness=6 class=1
+     L1 probe row 49: d=6 harness=6 class=1
+     L1 probe row 50: d=6 harness=6 class=1
+     L1 probe row 51: d=6 harness=6 class=1
+     L1 probe row 52: d=6 harness=6 class=1
+     L1 probe row 53: d=6 harness=6 class=1
+     L1 probe row 54: d=6 harness=6 class=1
+     L1 probe row 55: d=6 harness=6 class=1
+     L1 probe row 56: d=6 harness=6 class=1
+     L1 probe row 57: d=6 harness=6 class=1
+     L1 probe row 58: d=6 harness=6 class=1
+     L1 probe row 59: d=6 harness=6 class=1
+     L1 probe row 60: d=6 harness=6 class=1
+     L1 probe row 61: d=6 harness=6 class=1
+     L1 probe row 62: d=6 harness=6 class=1
+     L1 probe row 63: d=6 harness=6 class=1
+  P level 1: probes=87 min d=2 hist 2:2 4:2 6:83 | d<=2: 2 | differs from harness: 0
+  DONE

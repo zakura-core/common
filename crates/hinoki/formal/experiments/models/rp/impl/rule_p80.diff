@@ -1,0 +1,218 @@
+diff -ruN a/crates/hinoki/src/pcs/beep/compact_mask.rs b/crates/hinoki/src/pcs/beep/compact_mask.rs
+--- a/crates/hinoki/src/pcs/beep/compact_mask.rs
++++ b/crates/hinoki/src/pcs/beep/compact_mask.rs
+@@ -9,13 +9,31 @@
+ //! combination of each block, and the row at the zero point opens the first
+ //! pad of every lane. A data word alone in its block would rest on a single
+ //! pad, so the words below the first data word in its block are mixed too.
++//!
++//! The mixer selects no pad of the private reserve at the front of the
++//! message. Each of those pads masks only the word that holds it.
+ 
+ use super::{F, Seed, random_fields};
+ use alloc::{vec, vec::Vec};
+ #[cfg(feature = "std")]
+ use std::io::{BufReader, Read};
+ 
+-pub(super) const PAD_WORDS: usize = 2048;
++pub(super) const PAD_WORDS: usize = 3072;
++
++/// The private reserve: the mixer never selects a pad below this index, so
++/// each of those pads masks only the message word that holds it. Prover and
++/// verifier must use the same value, since it fixes the pad of every mixed
++/// word. It is a whole number of final-fold blocks for either block length.
++pub(super) const RESERVE_WORDS: usize = 1280;
++
++const _: () = assert!(RESERVE_WORDS.is_multiple_of(256) && RESERVE_WORDS < PAD_WORDS);
++
++/// The number of pads the mixer can select in any one final lane: the pads
++/// outside the reserve, less those the lane itself holds.
++pub(super) const fn selectable_pads_per_lane(final_lanes: usize) -> usize {
++    let selectable = PAD_WORDS - RESERVE_WORDS;
++    selectable - selectable.div_ceil(final_lanes)
++}
+ 
+ /// Reads the XOF without a buffer in builds without `std`, for the same bytes.
+ #[cfg(not(feature = "std"))]
+@@ -42,7 +60,8 @@
+ }
+ 
+ impl Layout {
+-    /// Select distinct pads within each lane and exclude pads in that lane.
++    /// Select distinct pads within each lane and exclude pads in that lane
++    /// and pads in the private reserve.
+     /// Mixing starts at the block boundary at or below the first data word.
+     fn visit(&self, seed: &Seed, mut mix: impl FnMut(usize, usize, F)) -> Option<()> {
+         let start = self.words.checked_sub(self.active)?;
+@@ -55,10 +74,10 @@
+         // Read the same byte stream in large chunks so the XOF can fill multiple
+         // blocks at once. Keep any unused bytes across lanes and scale retries.
+         let mut stream = BufReader::new(crate::suite::expand(&hash));
+-        let mut available = Vec::with_capacity(PAD_WORDS);
++        let mut available = Vec::with_capacity(PAD_WORDS - RESERVE_WORDS);
+         for lane in 0..self.final_lanes {
+             available.clear();
+-            available.extend((0..PAD_WORDS).filter(|i| i % self.final_lanes != lane));
++            available.extend((RESERVE_WORDS..PAD_WORDS).filter(|i| i % self.final_lanes != lane));
+             let first = first_block + lane;
+             for (i, pos) in (first..self.words).step_by(self.final_lanes).enumerate() {
+                 let remaining = available.len().checked_sub(i).filter(|&n| n > 0)?;
+@@ -121,7 +140,7 @@
+     #[test]
+     fn buffered_mixer_matches_the_unbuffered_stream() {
+         let layout = Layout {
+-            active: 5761,
++            active: 4865,
+             words: 8192,
+             final_lanes: 128,
+         };
+@@ -139,9 +158,10 @@
+         let mut visits = visits.into_iter();
+         let first_block = (layout.words - layout.active) / layout.final_lanes;
+         for lane in 0..layout.final_lanes {
+-            let mut pads: Vec<_> = (0..PAD_WORDS)
++            let mut pads: Vec<_> = (RESERVE_WORDS..PAD_WORDS)
+                 .filter(|i| i % layout.final_lanes != lane)
+                 .collect();
++            assert_eq!(pads.len(), selectable_pads_per_lane(layout.final_lanes));
+             for (i, block) in (first_block..layout.words / layout.final_lanes).enumerate() {
+                 let pos = block * layout.final_lanes + lane;
+                 let mut index = [0; 8];
+@@ -161,7 +181,7 @@
+     #[test]
+     fn reweights_the_opening_and_assigns_distinct_unrevealed_pads() {
+         let layout = Layout {
+-            active: 5500,
++            active: 4900,
+             words: 8192,
+             final_lanes: 256,
+         };
+@@ -171,6 +191,7 @@
+             .visit(&seed, |pos, pad, scale| {
+                 let lane = pos % layout.final_lanes;
+                 assert_ne!(pad % layout.final_lanes, lane);
++                assert!((RESERVE_WORDS..PAD_WORDS).contains(&pad));
+                 assert_ne!(scale, F::ZERO);
+                 assert!(!core::mem::replace(&mut seen[lane][pad], true));
+             })
+@@ -190,7 +211,7 @@
+     fn mixes_every_word_of_the_first_occupied_block() {
+         // The first data word is the last word of its block.
+         let layout = Layout {
+-            active: 5761,
++            active: 4865,
+             words: 8192,
+             final_lanes: 128,
+         };
+@@ -234,4 +255,40 @@
+         );
+         assert_eq!(dot(&physical, &message), dot(&weights, &values));
+     }
++
++    #[test]
++    fn reserve_pads_mask_only_their_own_word() {
++        // The data fills the message up to the pads.
++        let layout = Layout {
++            active: (1 << 13) - PAD_WORDS,
++            words: 1 << 13,
++            final_lanes: 128,
++        };
++        let seed = [3; 32];
++        let weights = vec![F::ONE; layout.active];
++        let physical = layout.extend_weights(&weights, &seed).unwrap();
++        assert!(physical[..RESERVE_WORDS].iter().all(|&w| w == F::ZERO));
++        let mut uses = vec![0usize; PAD_WORDS];
++        layout.visit(&seed, |_, pad, _| uses[pad] += 1).unwrap();
++        assert!(uses[..RESERVE_WORDS].iter().all(|&n| n == 0));
++        assert_eq!(uses.iter().sum::<usize>(), layout.active);
++    }
++
++    #[test]
++    fn a_lane_refuses_more_words_than_it_has_selectable_pads() {
++        // A lane of 128 has 1,778 selectable pads and a lane of 256 has 1,785.
++        assert_eq!(selectable_pads_per_lane(128), 1778);
++        assert_eq!(selectable_pads_per_lane(256), 1785);
++        let visits = |blocks: usize| {
++            let layout = Layout {
++                active: blocks * 128,
++                words: 1 << 18,
++                final_lanes: 128,
++            };
++            let mut count = 0usize;
++            layout.visit(&[9; 32], |_, _, _| count += 1).map(|()| count)
++        };
++        assert_eq!(visits(1778), Some(1778 * 128));
++        assert_eq!(visits(1779), None);
++    }
+ }
+diff -ruN a/crates/hinoki/src/pcs/beep/mod.rs b/crates/hinoki/src/pcs/beep/mod.rs
+--- a/crates/hinoki/src/pcs/beep/mod.rs
++++ b/crates/hinoki/src/pcs/beep/mod.rs
+@@ -126,8 +126,9 @@
+             return None;
+         }
+         let layout = policy.mask_layout();
+-        let hidden_pads_per_lane =
+-            compact_mask::PAD_WORDS - compact_mask::PAD_WORDS.div_ceil(layout.final_lanes);
++        // Each final lane draws one distinct pad per mixed block from the
++        // pads outside the private reserve and outside the lane.
++        let hidden_pads_per_lane = compact_mask::selectable_pads_per_lane(layout.final_lanes);
+         if data_words.div_ceil(layout.final_lanes) > hidden_pads_per_lane
+             || policy.view_count() > compact_mask::PAD_WORDS
+         {
+@@ -1160,8 +1161,8 @@
+ 
+     #[test]
+     fn smaller_compact_profile_counts_distinct_queries_and_mask_views() {
+-        let default = Policy::new(15, [6, 8], 18, 3, 30_000, None).unwrap();
+-        let smaller = Policy::new(15, [6, 8], 18, 3, 30_100, Some([14, 10])).unwrap();
++        let default = Policy::new(15, [6, 8], 18, 3, 29_000, None).unwrap();
++        let smaller = Policy::new(15, [6, 8], 18, 3, 29_100, Some([14, 10])).unwrap();
+         assert_eq!(default.frame(), [0xcf, 18, 4, 6, 3, 8]);
+         assert_eq!(smaller.frame(), [0xcf, 18, 4, 0x76, 3, 0x38]);
+         assert_eq!(smaller.packed_words(), default.packed_words());
+@@ -1195,7 +1196,23 @@
+             [6, 6, 5, 5]
+         );
+         assert_eq!([10, 9, 8].map(|log| second.fold_samples(log)), [5, 5, 5]);
+-        assert!(Policy::new(15, [6, 8], 18, 3, 30_000, Some([15, 10])).is_none());
++        assert!(Policy::new(15, [6, 8], 18, 3, 29_000, Some([15, 10])).is_none());
++    }
++
++    #[test]
++    fn data_must_fit_the_selectable_pads_of_a_lane() {
++        // Blocks of 128 words have 1,778 selectable pads per lane, so at most
++        // 1,778 data blocks. Blocks of 256 words always fit.
++        let limit = 1778 * 128;
++        for slack in [None, Some([14, 10])] {
++            assert!(Policy::new(18, [6, 8], 18, 3, limit, slack).is_some());
++            assert!(Policy::new(18, [6, 8], 18, 3, limit + 1, slack).is_none());
++            let most = (1 << 18) - compact_mask::PAD_WORDS;
++            assert!(Policy::new(18, [6, 8], 18, 4, most, slack).is_some());
++        }
++        let policy = Policy::new(18, [6, 8], 18, 3, limit, None).unwrap();
++        let words = vec![F::ONE; limit];
++        assert!(policy.prepare_message(&words).is_some());
+     }
+ 
+     #[test]
+diff -ruN a/crates/hinoki/src/proof/tests/binary_circuit.rs b/crates/hinoki/src/proof/tests/binary_circuit.rs
+--- a/crates/hinoki/src/proof/tests/binary_circuit.rs
++++ b/crates/hinoki/src/proof/tests/binary_circuit.rs
+@@ -1131,13 +1131,13 @@
+         )
+     };
+     // Sizing every column for the arithmetic opening rejected even the first of these.
+-    for bits in [1_710_337, 1_725_824] {
++    for bits in [1_579_265, 1_594_752] {
+         let key = compile(bits).unwrap();
+         assert_eq!(key.opening_columns(), (1, 32));
+         assert_eq!(key.packed_words(), 1 << 14);
+     }
+-    // The next bit exceeds the compact policy's actual mask budget.
+-    assert_eq!(compile(1_725_825).unwrap_err(), "invalid BEEP parameters");
++    // The next bit moves to 2^15 words, whose view fits the budget of 3,072 pads.
++    assert_eq!(compile(1_594_753).unwrap().packed_words(), 1 << 15);
+ }
+ 
+ #[test]

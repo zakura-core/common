@@ -1,0 +1,4 @@
+     Running tests/key_switch_device.rs (/tmp/claude-0/s/819529963963/scratchpad/rp/impl/tgt-ti-3072/release/deps/key_switch_device-3e1bef4744139195)
+RPTIME prove words=8192 data=3692 frame=[cd, 0d, 04, 54, 03, 47] secs=0.367938 cpu=0.64 peak_kb=13548 bytes=59606
+test a_device_build_proves_the_pinned_proof ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
