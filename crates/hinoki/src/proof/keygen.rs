@@ -128,20 +128,24 @@ impl KeygenOptions {
         // are made from when the circuit is whole, beside what is left of
         // the field side and beside binding the circuit to it, which reads
         // the circuit and changes nothing of it.
+        //
+        // On one processor nothing is made beside anything. The key is
+        // then built in the order it was before: the binary circuit, the
+        // field side, and the schedule and the digest when the two are
+        // bound, in memory that the field side has freed by then.
+        let one = std::thread::available_parallelism().is_ok_and(|n| n.get() == 1);
         let (whole, part) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
         let bound = crate::multicore::scope(|scope| {
             let (whole, part) = (&whole, &part);
             let binary = || {
                 let binary: &BinaryCircuit = whole.get_or_init(binary).as_ref()?;
-                scope.spawn(move |_| {
-                    part.get_or_init(|| BinaryPart::new(binary));
-                });
+                if !one {
+                    scope.spawn(move |_| {
+                        part.get_or_init(|| BinaryPart::new(binary));
+                    });
+                }
                 Ok::<_, &String>(binary)
             };
-            // The field side goes on the thread that waits for both, which
-            // then binds them at once. Were it the binary circuit's, the
-            // thread would take up what was just given to the scope, and the
-            // field side would wait for that.
             let field = || {
                 let data = assembled()?;
                 // A failure here is found again below, after the errors that
@@ -150,11 +154,10 @@ impl KeygenOptions {
                     FieldSide::compile(&data, instance_shape.clone(), bindings, Some(self)).ok();
                 Ok::<_, String>((data, field))
             };
-            // On one processor the binary circuit goes first, as it did:
-            // the field side would gain nothing by starting before it, and
-            // would share the processor with the threads that the binary
-            // circuit waits for.
-            let one = std::thread::available_parallelism().is_ok_and(|n| n.get() == 1);
+            // The field side goes on the thread that waits for both, which
+            // then binds them at once. Were it the binary circuit's, the
+            // thread would take up what was just given to the scope, and the
+            // field side would wait for that.
             let (field, binary) = if one {
                 let (binary, field) = crate::multicore::join(binary, field);
                 (field, binary)
@@ -174,9 +177,10 @@ impl KeygenOptions {
             Ok::<_, String>((relation, data))
         });
         let (mut relation, data) = bound?;
-        let (Some(Ok(binary)), part) = (whole.into_inner(), part.into_inner()) else {
+        let Some(Ok(binary)) = whole.into_inner() else {
             unreachable!("a relation was bound to a binary circuit");
         };
+        let part = part.into_inner();
         relation.binary = binary;
         // As in `compile`, free the assembled circuit before the digest.
         // Nothing waits for that: it is freed as the key is made.
