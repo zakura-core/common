@@ -107,6 +107,9 @@ pub enum Error {
     Branch,
     /// A payload does not decode, or has bytes left over.
     Encoding(io::Error),
+    /// An output could not be encrypted.
+    #[cfg(feature = "recovery-transaction")]
+    Encryption(orchard::builder::BuildError),
     /// Unexpected maps or bundle identifiers.
     Bundles,
     /// No JoinSplit, or one of a size that this kind of transaction does not have.
@@ -126,6 +129,8 @@ impl fmt::Display for Error {
         match self {
             Error::Branch => f.write_str("the NU9 branch is required"),
             Error::Encoding(error) => write!(f, "invalid bundle payload: {error}"),
+            #[cfg(feature = "recovery-transaction")]
+            Error::Encryption(error) => write!(f, "output encryption failed: {error}"),
             Error::Bundles => f.write_str("unexpected bundles"),
             Error::Size => f.write_str("unsupported JoinSplit size"),
             Error::DuplicateNullifier => f.write_str("repeated nullifier"),
@@ -163,6 +168,38 @@ pub struct JoinSplit {
     pub value_balance: ZatBalance,
     /// The encrypted outputs. Output `i` takes nullifier `i` as its `rho`.
     pub outputs: Vec<JoinSplitOutput>,
+}
+
+/// A JoinSplit and its ordered output payloads, kept together until bundle construction.
+#[derive(Debug)]
+pub struct EncryptedJoinSplit {
+    joinsplit: JoinSplit,
+    payloads: Vec<OpaquePayload>,
+}
+
+impl EncryptedJoinSplit {
+    /// Collect externally encrypted outputs with one payload per output in the
+    /// same order, including padding. Checks dimensions and count only. The
+    /// caller must preserve the association created during encryption.
+    pub fn new(joinsplit: JoinSplit, payloads: Vec<OpaquePayload>) -> Result<Self, Error> {
+        if joinsplit.shape().is_none() || joinsplit.outputs.len() != payloads.len() {
+            return Err(Error::Size);
+        }
+        Ok(Self {
+            joinsplit,
+            payloads,
+        })
+    }
+
+    /// The public inputs and encrypted outputs of this JoinSplit.
+    pub fn joinsplit(&self) -> &JoinSplit {
+        &self.joinsplit
+    }
+
+    /// The payloads in output order.
+    pub fn payloads(&self) -> &[OpaquePayload] {
+        &self.payloads
+    }
 }
 
 /// What a proof for notes of the closed Orchard pool spends.
@@ -706,15 +743,20 @@ impl OrchardKeySwitch {
 }
 
 impl Effects {
-    /// Checks the effects of a transaction. `payloads` has one entry for each output, in the
-    /// order of `joinsplits` and their outputs. Rejects effects too large for a v7 bundle.
+    /// Checks the transaction effects and the size of each encoded bundle.
+    /// Each JoinSplit contributes its payloads in output order.
     pub fn new(
         header: Header,
         fee: Zatoshis,
         kind: Kind,
-        joinsplits: Vec<JoinSplit>,
-        payloads: Vec<OpaquePayload>,
+        encrypted: Vec<EncryptedJoinSplit>,
     ) -> Result<Self, Error> {
+        let mut joinsplits = Vec::with_capacity(encrypted.len());
+        let mut payloads = Vec::new();
+        for item in encrypted {
+            joinsplits.push(item.joinsplit);
+            payloads.extend(item.payloads);
+        }
         let (commitment, orchard) = match kind {
             Kind::Payment => (None, Vec::new()),
             Kind::KeySwitch {
