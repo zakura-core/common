@@ -6,7 +6,7 @@ use super::super::{
     evaluation::{self, Bits},
     word_additions::Addition,
 };
-use super::{Block, Plan};
+use super::{Block, Plan, transpose, witness_batches::LANES};
 use crate::transcript::{BufferedHasher, ChunkedSection};
 use std::{collections::HashMap, sync::Arc};
 
@@ -541,6 +541,11 @@ fn constant_and_registers<T: Copy + Into<u32>>(
     (constant, registers)
 }
 
+enum WitnessJob<'a> {
+    Block(usize),
+    Batch(&'a [usize]),
+}
+
 /// A program to make: the block to make it from, the block's word additions
 /// over its own bits, the slots outside it that they read, and whether
 /// they write only slots of the block.
@@ -552,6 +557,7 @@ impl Plan {
     /// additions are `additions`.
     pub(in crate::circuit::binary_circuit) fn prepare_evaluation(&self, additions: &[Addition]) {
         self.words(additions);
+        self.witness_batches(additions);
     }
 
     /// The blocks, those with a program, those of them with a word
@@ -959,6 +965,104 @@ impl Plan {
         operands
     }
 
+    #[inline]
+    fn witness_import(&self, owner: usize, register: usize, bits: &Bits, derived: &[bool]) -> bool {
+        let block = &self.blocks[owner];
+        match register.checked_sub(1 + block.slots.len()) {
+            None => bits.get(block.slots.start + register - 1),
+            Some(index) => derived[block.derived.start + index],
+        }
+    }
+
+    /// Evaluate one shape over several independent blocks. Each local
+    /// register is a word, with the value of one block in each lane.
+    fn evaluate_packed_batch(
+        &self,
+        batch: &[usize],
+        bits: &mut Bits,
+        derived: &[bool],
+        operands: &mut Operands,
+        work: &mut Vec<u64>,
+    ) {
+        let block = &self.blocks[batch[0]];
+        let slots = block.slots.len();
+        let base = 1 + slots;
+        let side = batch.len().next_power_of_two();
+        let mut rows = [0; LANES];
+        work.resize(block.work_len(), 0);
+        work[0] = u64::MAX;
+
+        // The global witness stores slots by block, so transpose the
+        // input and output slots between blocks and register lanes.
+        for (i, registers) in work[1..base].chunks_mut(side).enumerate() {
+            let start = i * side;
+            for (row, &block) in rows.iter_mut().zip(batch) {
+                *row = bits.window(self.blocks[block].slots.start + start, registers.len());
+            }
+            rows[batch.len()..side].fill(0);
+            transpose(&mut rows[..side]);
+            registers.copy_from_slice(&rows[..registers.len()]);
+        }
+
+        let mut products = [(0, 0); LANES];
+        let mut temporaries = [(0, 0); LANES];
+        for (lane, &i) in batch.iter().enumerate() {
+            let position = self.position(i);
+            products[lane] = (position.product + position.lane, position.width);
+            temporaries[lane] = (
+                self.products + position.hidden + position.lane,
+                position.width,
+            );
+        }
+        let imports = &mut work[block.imports_start()..];
+        imports.fill(0);
+        for (lane, &i) in batch.iter().enumerate() {
+            for (output, &(owner, register)) in imports.iter_mut().zip(&self.blocks[i].imports) {
+                let bit = self.witness_import(owner, register, bits, derived);
+                *output |= u64::from(bit) << lane;
+            }
+        }
+
+        let mut register = base;
+        with_steps!(block.shape, |steps| for step in steps {
+            let (output, form, factors, addresses) = match step {
+                Step::Derived { form, factors } => {
+                    let output = register;
+                    register += 1;
+                    (output, form, factors, &mut temporaries)
+                }
+                Step::Gate {
+                    output,
+                    form,
+                    factors,
+                } => (output as usize, form, factors, &mut products),
+            };
+            let mut value = xor(form, work);
+            if let Some(factors) = factors {
+                let [left, right] = factors.map(|form| xor(form, work));
+                for (lane, (address, stride)) in addresses[..batch.len()].iter_mut().enumerate() {
+                    operands.set(*address, [left >> lane & 1 != 0, right >> lane & 1 != 0]);
+                    *address += *stride;
+                }
+                value ^= left & right;
+            }
+            work[output] = value;
+        });
+
+        let lanes = u64::MAX >> (LANES - side);
+        for (i, registers) in work[1..base].chunks(side).enumerate() {
+            let start = i * side;
+            for (row, &value) in rows.iter_mut().zip(registers) {
+                *row = value & lanes;
+            }
+            rows[registers.len()..side].fill(0);
+            transpose(&mut rows[..side]);
+            for (&row, &block) in rows.iter().zip(batch) {
+                bits.write(self.blocks[block].slots.start + start, registers.len(), row);
+            }
+        }
+    }
+
     /// Evaluate the blocks, a word at a time where `words` has the block's
     /// shape and a step at a time elsewhere.
     fn evaluate_blocks(
@@ -972,7 +1076,35 @@ impl Plan {
         let mut additions = circuit.additions.iter().peekable();
         let mut work = Vec::new();
         let mut packed = Bits::new(0);
-        for (i, block) in self.blocks.iter().enumerate() {
+        let mut lane_work = Vec::new();
+        // Debug builds also run with no programs, as a scalar reference.
+        let batches = (!words.is_empty())
+            .then(|| self.witness_batches(&circuit.additions))
+            .flatten();
+        let first = batches.map_or(self.blocks.len(), |schedule| schedule.first);
+        let suffix = batches.into_iter().flat_map(|schedule| schedule.batches());
+        let jobs = (0..first)
+            .map(WitnessJob::Block)
+            .chain(suffix.map(|batch| match batch {
+                &[i] => WitnessJob::Block(i),
+                _ => WitnessJob::Batch(batch),
+            }));
+        for job in jobs {
+            let i = match job {
+                WitnessJob::Block(i) => i,
+                WitnessJob::Batch(batch) => {
+                    debug_assert!(additions.peek().is_none());
+                    self.evaluate_packed_batch(
+                        batch,
+                        bits,
+                        &derived,
+                        &mut operands,
+                        &mut lane_work,
+                    );
+                    continue;
+                }
+            };
+            let block = &self.blocks[i];
             let at = self.position(i);
             if let Some(words) = words.get(i).and_then(Option::as_ref) {
                 // The program runs the block's word additions.
@@ -984,11 +1116,7 @@ impl Plan {
                 packed.reserve(settled + block.derived.len());
                 packed.copy(0, bits, block.slots.start, slots);
                 for (import, &(owner, register)) in block.imports.iter().enumerate() {
-                    let owner = &self.blocks[owner];
-                    let value = match register.checked_sub(1 + owner.slots.len()) {
-                        None => bits.get(owner.slots.start + register - 1),
-                        Some(index) => derived[owner.derived.start + index],
-                    };
+                    let value = self.witness_import(owner, register, bits, &derived);
                     packed.set(slots + words.imports[import] as usize, value);
                 }
                 for (index, &slot) in words.outside.iter().enumerate() {
@@ -1016,13 +1144,12 @@ impl Plan {
             work.push(true);
             work.resize(block.imports_start(), false);
             bits.store_over_zeros(block.slots.start, &mut work[1..1 + block.slots.len()]);
-            work.extend(block.imports.iter().map(|&(owner, register)| {
-                let owner = &self.blocks[owner];
-                match register.checked_sub(1 + owner.slots.len()) {
-                    None => bits.get(owner.slots.start + register - 1),
-                    Some(index) => derived[owner.derived.start + index],
-                }
-            }));
+            work.extend(
+                block
+                    .imports
+                    .iter()
+                    .map(|&(owner, register)| self.witness_import(owner, register, bits, &derived)),
+            );
 
             let mut gate = block.gate;
             let mut product = at.product + at.lane;
@@ -1137,6 +1264,7 @@ impl Plan {
     /// Free what only evaluation and the digest read.
     pub(in crate::circuit::binary_circuit) fn discard_shapes(&mut self) {
         self.words = Default::default();
+        self.witness_batches = Default::default();
         let empty = Arc::<Shape>::default();
         for block in &mut self.blocks {
             block.shape = empty.clone();
@@ -1167,14 +1295,74 @@ fn add_between_steps(
 
 /// The value of a form over the block's registers.
 #[inline]
-fn xor<T: Copy + Into<u32>>(form: &[T], work: &[bool]) -> bool {
-    form.iter()
-        .fold(false, |sum, &register| sum ^ work[register.into() as usize])
+fn xor<T: Copy + Into<u32>, V: Copy + Default + core::ops::BitXor<Output = V>>(
+    form: &[T],
+    work: &[V],
+) -> V {
+    form.iter().fold(V::default(), |sum, &register| {
+        sum ^ work[register.into() as usize]
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_batches_preserve_witness_and_product_order() {
+        for chains in [17, 35, 67] {
+            let mut builder = BinaryCircuitBuilder::new().require_aligned_projection();
+            let a: [_; 32] = core::array::from_fn(|_| builder.input().unwrap());
+            let b: [_; 32] = core::array::from_fn(|_| builder.input().unwrap());
+            let [seed, ..] = builder.add_words(&[&a, &b]).unwrap();
+            let mut outputs = Vec::new();
+            for _ in 0..chains {
+                let mut value = seed.clone();
+                // Each chain has two dependent copies of the same block.
+                // Batches must bring together nonconsecutive blocks.
+                for _ in 0..2 {
+                    builder.projection_boundary();
+                    for _ in 0..65 {
+                        let a = builder.input().unwrap();
+                        let b = builder.input().unwrap();
+                        let temporary = builder.transient(a.clone(), [value.clone(), b]).unwrap();
+                        value = builder.assign(value, Some([a, temporary])).unwrap();
+                    }
+                }
+                outputs.push(value);
+            }
+            builder.projection_boundary();
+            for value in outputs {
+                builder.assign(value, None).unwrap();
+            }
+            let circuit = builder.build().unwrap();
+            let plan = circuit.projection.as_ref().unwrap();
+            let batches = plan.witness_batches(&circuit.additions).unwrap();
+            assert!(batches.first > 0);
+            assert!(batches.batches().any(
+                |batch| batch.len() >= 8 && batch.windows(2).any(|pair| pair[1] > pair[0] + 1)
+            ));
+
+            let mut state = 0x1234_5678_89ab_cdefu64;
+            for _ in 0..4 {
+                let inputs: Vec<_> = (0..circuit.input_count())
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        state & 1 != 0
+                    })
+                    .collect();
+                let mut actual = circuit.input_bits(&inputs).unwrap();
+                let mut expected = actual.clone();
+                let expected_operands = plan.evaluate_blocks(&circuit, &mut expected, &[]);
+                let actual_operands =
+                    plan.evaluate_blocks(&circuit, &mut actual, plan.words(&circuit.additions));
+                assert_eq!(actual.unpack(circuit.bits), expected.unpack(circuit.bits));
+                assert_eq!(actual_operands, expected_operands);
+            }
+        }
+    }
 
     /// The digest reads the words of a shape least significant byte first,
     /// whether or not they are read where they are stored.

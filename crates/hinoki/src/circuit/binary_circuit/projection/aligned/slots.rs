@@ -1,5 +1,6 @@
 //! Put the repeated, binary-only slots first. All remaining slots retain
 //! their relative order, including every arithmetic word-addition interval.
+use super::super::transpose;
 use super::{Components, F, Plan, ProductSum, Table, Template, Templates, Weights};
 use crate::circuit::binary_circuit::{Bits, NO_ALIGNED_GROUP};
 use crate::multicore::{TheBestReduce, prelude::*};
@@ -205,27 +206,6 @@ impl SlotOrder {
 
 /// The most lanes moved at once: the bits of a word.
 const SQUARE: usize = u64::BITS as usize;
-
-/// Transpose a square matrix of bits with a row in the low bits of each
-/// word: a power of two of rows, at most a word's bits. Swaps the
-/// off-diagonal blocks of every square of twice the size, from the halves
-/// of the matrix down to single bits.
-fn transpose(rows: &mut [u64]) {
-    let side = rows.len();
-    debug_assert!(side.is_power_of_two() && side <= SQUARE);
-    let mut half = side / 2;
-    // The low `half` bits of every `2 * half`.
-    let mut mask = u64::MAX >> (SQUARE - side) >> half;
-    while half != 0 {
-        for low in (0..side).filter(|row| row & half == 0) {
-            let swap = (rows[low] >> half ^ rows[low + half]) & mask;
-            rows[low + half] ^= swap;
-            rows[low] ^= swap << half;
-        }
-        half /= 2;
-        mask ^= mask << half;
-    }
-}
 
 pub(in crate::circuit::binary_circuit::projection) struct Shared {
     #[cfg(test)]
