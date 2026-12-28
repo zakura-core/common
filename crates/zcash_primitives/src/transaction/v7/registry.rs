@@ -86,7 +86,9 @@ impl BundleId {
     pub const IRONWOOD: Self = Self::v0(BundleType::IRONWOOD);
     /// Sapling withdrawal to one PQ transparent output.
     pub const SAPLING_RECOVERY: Self = Self::new(BundleType::SAPLING, BundleVariant::V1);
-    /// Retired Orchard withdrawal, retained for historical envelope digests.
+    /// Retired Orchard withdrawal. Its statement and proof bytes still have digests, but
+    /// archived transactions also carried the removed JoinSplit layout, so their
+    /// transaction IDs can no longer be computed.
     pub const ORCHARD_RECOVERY: Self = Self::new(BundleType::ORCHARD, BundleVariant::V1);
     /// The Orchard notes that a key switch spends. The variant is provisional.
     pub const ORCHARD_KEY_SWITCH: Self = Self::new(BundleType::ORCHARD, BundleVariant::V4);
