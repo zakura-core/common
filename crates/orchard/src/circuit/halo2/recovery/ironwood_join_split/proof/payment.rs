@@ -36,7 +36,8 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
 
 /// The blocks of a payment's membership paths and signature check that are
 /// built once and copied: the list that [`binary::announce`] takes. A test
-/// keeps it the list of the blocks that the circuit builds.
+/// keeps it the list of the blocks that the circuit builds, in the order
+/// that [`binary::block_list`] gives them.
 ///
 /// A key's build is as long as the longest chain of work in it, which on
 /// some machines is the signature check: one thread that builds each kind
@@ -157,7 +158,8 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         #[cfg(feature = "multicore")]
         {
             let list = if grouped == 0 { BLOCKS } else { GROUPED_BLOCKS };
-            Self::compile_ahead_grouping(&PrebuiltBlocks::new(), list, grouped)
+            let blocks = PrebuiltBlocks::new();
+            Self::compile_ahead_grouping([&blocks, &blocks], list, grouped)
         }
         #[cfg(not(feature = "multicore"))]
         Self::compile_with(
@@ -167,16 +169,19 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         )
     }
 
-    /// [`Self::compile`], with the blocks of `list` built ahead in `blocks`.
+    /// [`Self::compile`], with the blocks of `list` built ahead in the first
+    /// of `blocks`. The membership paths and the hashes copy the first, and
+    /// the signature check the second, which a build gives the same blocks.
+    /// A test gives each a record of its own, to see what each builds.
     #[cfg(feature = "multicore")]
-    fn compile_ahead(blocks: &PrebuiltBlocks, list: &[u8]) -> Result<Self, String> {
+    fn compile_ahead(blocks: [&PrebuiltBlocks; 2], list: &[u8]) -> Result<Self, String> {
         Self::compile_ahead_grouping(blocks, list, const { grouped_hashes(N) })
     }
 
     /// [`Self::compile_ahead`], with the last `grouped` hashes built first.
     #[cfg(feature = "multicore")]
     fn compile_ahead_grouping(
-        blocks: &PrebuiltBlocks,
+        [blocks, check]: [&PrebuiltBlocks; 2],
         list: &[u8],
         grouped: usize,
     ) -> Result<Self, String> {
@@ -195,7 +200,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         };
         // A circuit that groups hashes spends fewer word additions on
         // them, and has some left when it comes to the signature check.
-        let signature = Early::new(|| binary::signature(part_builder(blocks), grouped != 0));
+        let signature = Early::new(|| binary::signature(part_builder(check), grouped != 0));
         // The membership paths are the first part of the binary circuit, and
         // their gates do not depend on where the field circuit puts its
         // cells. Another worker builds them from the start. Only the binary
@@ -613,16 +618,21 @@ mod tests {
     /// The lists of blocks to build ahead are the lists of the blocks that a
     /// payment's binary circuit builds: [`BLOCKS`] for a payment that groups
     /// no note hash, and [`GROUPED_BLOCKS`] for one that does. A list that
-    /// is not costs time and changes no key. To write the lists anew, run
-    /// this with `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
+    /// is not costs time and changes no key. So does one with its blocks in
+    /// another order, which is why the order is checked too. To write the
+    /// lists anew, run this with `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF`
+    /// set.
     #[cfg(feature = "multicore")]
     #[test]
     fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
         fn check<const N: usize>(name: &str, pinned: &[u8]) {
-            let record = PrebuiltBlocks::recording();
-            let key = BonsaiJoinSplitKey::<N>::compile_ahead(&record, &[]).unwrap();
+            // A record for each of the two builders, since which of them is
+            // first to build a block differs from one run to the next.
+            let records = [PrebuiltBlocks::recording(), PrebuiltBlocks::recording()];
+            let [rest, check] = &records;
+            let key = BonsaiJoinSplitKey::<N>::compile_ahead([rest, check], &[]).unwrap();
             assert_eq!(key.key.key_digest(), pinned_digest(N));
-            let list = binary::block_list(&record);
+            let list = binary::block_list([rest, check]);
             if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
                 let path = std::format!(
                     "{}/src/circuit_data/binary_blocks_ironwood_payment{name}",
@@ -631,13 +641,14 @@ mod tests {
                 fs::write(path, &list).expect("write the list of blocks");
             } else {
                 assert!(
-                    binary::listed(&list) == binary::listed(pinned),
-                    "the binary circuit builds other blocks than the list names: write it anew"
+                    list == pinned,
+                    "the binary circuit builds other blocks than the list names, or in another \
+                     order: write it anew"
                 );
             }
             // Built ahead, each is copied, and none is left to build.
             let ahead = PrebuiltBlocks::recording();
-            let key = BonsaiJoinSplitKey::<N>::compile_ahead(&ahead, &list).unwrap();
+            let key = BonsaiJoinSplitKey::<N>::compile_ahead([&ahead, &ahead], &list).unwrap();
             assert_eq!(key.key.key_digest(), pinned_digest(N));
             assert_eq!(ahead.unused(), 0);
             assert!(ahead.built().is_empty());
