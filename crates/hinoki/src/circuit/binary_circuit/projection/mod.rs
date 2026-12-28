@@ -15,6 +15,7 @@ mod schedule;
 pub(super) use aligned::parallel::Tail;
 pub(crate) use aligned::slots::SlotOrder;
 pub(super) use compile::{Compiler, locate, locate_near};
+pub use compile::{is_off_the_pool, off_the_pool};
 pub(crate) use execute::ProjectedSlots;
 
 use std::{

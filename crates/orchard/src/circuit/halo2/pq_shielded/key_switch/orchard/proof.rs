@@ -11,7 +11,15 @@ use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::keys::FullViewingKey;
 use crate::{Proof, hardware_wallet::commitment_preimage};
-use hinoki::{CircuitLayout, HinokiKey, HinokiProof, InstanceShape, InstanceValue, KeygenOptions};
+#[cfg(feature = "multicore")]
+use hinoki::PrebuiltBlocks;
+use hinoki::{
+    BinaryCircuitBuilder, CircuitLayout, HinokiKey, HinokiProof, InstanceShape, InstanceValue,
+    KeygenOptions,
+};
+
+#[cfg(feature = "multicore")]
+use super::super::super::{ahead::Ahead, orchard_recovery::binary::announce};
 
 use super::super::super::{
     ironwood_joinsplit::{
@@ -19,7 +27,7 @@ use super::super::super::{
         proof::{PROFILE, distinct_nullifiers, instance_refs, preimages, shape_columns},
     },
     orchard_recovery::{
-        binary::{Cells, bindings, compile, witness_input},
+        binary::{Cells, bindings, compile_in, witness_input},
         proof::bound_cells,
     },
 };
@@ -33,6 +41,16 @@ const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/orchard-key-switch/native-pallas/v1";
 /// Word additions cost more bits, and [`NOTES`] inputs would not fit the commitment with
 /// them.
 pub(super) const WORD_ADDITIONS: usize = 0;
+
+/// The blocks of the binary circuit that are built once and copied: the
+/// list that [`announce`] takes. A test keeps it the list of the blocks
+/// that the circuit builds, in the order it comes to them.
+///
+/// The circuit is that of the Orchard recovery key with gates in place of
+/// its word additions, so its blocks are others and it has a list of its own.
+#[cfg(feature = "multicore")]
+pub(super) const BLOCKS: &[u8] =
+    include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_key_switch_orchard");
 
 /// Pins what [`super::super::statement::KEY_DIGEST`] pins, for the statement that spends
 /// Orchard notes.
@@ -74,6 +92,34 @@ impl KeySwitchOrchardKey {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
+        #[cfg(feature = "multicore")]
+        {
+            Self::compile_ahead(&PrebuiltBlocks::new(), BLOCKS)
+        }
+        #[cfg(not(feature = "multicore"))]
+        Self::compile_with(BinaryCircuitBuilder::new)
+    }
+
+    /// [`Self::compile`], with the blocks of `list` built ahead in `blocks`
+    /// on threads of their own, from before the field circuit is
+    /// synthesized. The binary circuit starts when the whole list is read:
+    /// a block that it came to before would not be one that it waits for.
+    /// The threads that it waits for need no worker of the pool.
+    #[cfg(feature = "multicore")]
+    pub(super) fn compile_ahead(blocks: &PrebuiltBlocks, list: &[u8]) -> Result<Self, String> {
+        let ahead = Ahead::default();
+        std::thread::scope(|scope| {
+            ahead.build_on(scope, |announced| announce(blocks, list, announced));
+            Self::compile_with(|| {
+                ahead.wait();
+                BinaryCircuitBuilder::new().with_prebuilt_blocks(blocks)
+            })
+        })
+    }
+
+    /// [`Self::compile`], with the binary circuit built in what `builder`
+    /// gives when the circuit is begun.
+    fn compile_with(builder: impl FnOnce() -> BinaryCircuitBuilder + Send) -> Result<Self, String> {
         let (cells, hashes, synthesized) = Self::bound_cells()?;
         // The anchor is the only digest, and what each input reveals is a field element.
         let mut columns = shape_columns(1, NOTES, 0, BALANCE_ROW + 1);
@@ -88,7 +134,7 @@ impl KeySwitchOrchardKey {
             InstanceShape::new(columns),
             &bindings,
             || {
-                let binary = compile(&cells, &hashes, WORD_ADDITIONS)?;
+                let binary = compile_in(builder(), &cells, &hashes, WORD_ADDITIONS)?;
                 input_bits = Some(binary.input_count());
                 Ok(binary)
             },

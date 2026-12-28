@@ -1,5 +1,7 @@
 //! Checks of the SaplingRecovery circuit and of its proof.
 
+use std::sync::OnceLock;
+
 use jubjub::Fr;
 use sapling::keys::{ExpandedSpendingKey, FullViewingKey, NullifierDerivingKey, SaplingIvk};
 use zip32::ChildIndex;
@@ -59,13 +61,70 @@ fn the_binary_circuit_binds_the_cells_named_in_advance() {
 
 /// A witness does not change the key. Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to
 /// write a new digest.
+/// The key is built where the binary circuit builds its own blocks, in a
+/// small pool, and every build gives the same key
+/// ([`built_in_a_small_pool`]).
+#[cfg(feature = "multicore")]
+#[test]
+fn a_key_whose_circuit_builds_its_own_blocks_is_built() {
+    use hinoki::PrebuiltBlocks;
+
+    use super::super::ahead::built_in_a_small_pool;
+
+    let key = || {
+        let circuit = fixture(FIXTURE_INPUTS).0.without_witnesses();
+        SaplingRecoveryKey::compile_ahead(&PrebuiltBlocks::new(), &[], &circuit)
+    };
+    let digests = built_in_a_small_pool(4, move || key().unwrap().key.key_digest());
+    assert!(digests.iter().all(|digest| *digest == digests[0]));
+}
+
+/// The list of blocks to build ahead is the list of the blocks that the
+/// binary circuit builds, in the order it comes to them, and the key is the
+/// same with them built ahead. A list that is not costs time and changes no
+/// key. To write it anew, run this with
+/// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
+#[cfg(feature = "multicore")]
+#[test]
+fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
+    use hinoki::PrebuiltBlocks;
+
+    use super::proof::BLOCKS;
+
+    let circuit = fixture(FIXTURE_INPUTS).0.without_witnesses();
+    let record = PrebuiltBlocks::recording();
+    let digest = SaplingRecoveryKey::compile_ahead(&record, &[], &circuit)
+        .unwrap()
+        .key
+        .key_digest();
+    let list = super::binary::block_list(&record);
+    if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+        let path = "src/circuit_data/binary_blocks_sapling_recovery";
+        std::fs::write(path, &list).expect("write the list of blocks");
+    } else {
+        assert!(
+            list == BLOCKS,
+            "the binary circuit builds other blocks than the list names, or in another order: \
+             write it anew"
+        );
+    }
+    // Built ahead, each is copied, and none is left to build.
+    let ahead = PrebuiltBlocks::recording();
+    let key = SaplingRecoveryKey::compile_ahead(&ahead, &list, &circuit).unwrap();
+    assert_eq!(key.key.key_digest(), digest);
+    assert_eq!(ahead.unused(), 0);
+    assert!(ahead.built().is_empty());
+}
+
 #[test]
 fn key_matches_the_pinned_digest() {
     let (circuit, _) = fixture(FIXTURE_INPUTS);
-    let compile =
-        |circuit: &SaplingRecovery| SaplingRecoveryKey::from_circuit(circuit).unwrap().key;
-    let digest = compile(&circuit.without_witnesses()).key_digest();
-    assert_eq!(compile(&circuit).key_digest(), digest);
+    let digest = recovery_key().key.key_digest();
+    let witnessed_digest = SaplingRecoveryKey::from_circuit(&circuit)
+        .unwrap()
+        .key
+        .key_digest();
+    assert_eq!(witnessed_digest, digest);
     if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
         let path = "src/circuit_data/circuit_description_ironwood_sapling_recovery";
         std::fs::write(path, digest).expect("write the key digest");
@@ -74,14 +133,17 @@ fn key_matches_the_pinned_digest() {
     assert_eq!(digest, KEY_DIGEST);
 }
 
-/// Whether Hinoki proves the witness under a key of its own, and the proof verifies.
-fn proves(circuit: &SaplingRecovery, instance: &Instance) -> bool {
-    let key = SaplingRecoveryKey::from_circuit(circuit).unwrap();
-    proves_with(&key, circuit, instance)
+fn recovery_key() -> &'static SaplingRecoveryKey {
+    static KEY: OnceLock<SaplingRecoveryKey> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let circuit = fixture(FIXTURE_INPUTS).0.without_witnesses();
+        SaplingRecoveryKey::from_circuit(&circuit).unwrap()
+    })
 }
 
-/// Whether Hinoki proves the witness under `key`, and the proof verifies.
-fn proves_with(key: &SaplingRecoveryKey, circuit: &SaplingRecovery, instance: &Instance) -> bool {
+/// Whether Hinoki proves the witness, and the proof verifies.
+fn proves(circuit: &SaplingRecovery, instance: &Instance) -> bool {
+    let key = recovery_key();
     key.prove(circuit, instance)
         .is_ok_and(|proof| key.decode_and_verify(&instance.to_halo2_instance(), &proof.to_bytes()))
 }
@@ -158,7 +220,7 @@ fn recovers_sapling_notes_under_a_zip_32_child() {
     )
     .unwrap()
     .assert_satisfied();
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
     let public = instance.to_halo2_instance();
     assert!(key.decode_and_verify(&public, &proof));
@@ -187,7 +249,7 @@ fn the_verifier_refuses_one_note_in_both_slots() {
         |[first, second]| *second = first.clone(),
     );
     assert_eq!(instance.nullifiers[0], instance.nullifiers[1]);
-    let key = SaplingRecoveryKey::from_circuit(&circuit.without_witnesses()).unwrap();
+    let key = recovery_key();
     let public = instance.to_halo2_instance();
     let columns = instance_refs(&public);
     let bits = key.witness_bits(&circuit).unwrap();
@@ -204,15 +266,15 @@ fn the_verifier_refuses_one_note_in_both_slots() {
 #[test]
 fn recovers_sapling_notes_under_a_spending_key() {
     let (circuit, instance) = fixture_with(spending_key_keys(), FIXTURE_INPUTS, |_| {}, |_| {});
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
-    assert!(proves_with(&key, &circuit, &instance));
+    let key = recovery_key();
+    assert!(proves(&circuit, &instance));
 
     // A spending key adds nothing of a parent's to the hash: with a parent's `ask` of
     // one in the witness, after the flag, the selector and the spending key, the key is
     // the same.
     let mut bits = key.witness_bits(&circuit).unwrap();
     bits[2 + KEY_BYTES * 8] = true;
-    assert!(proves_with_bits(&key, &circuit, &instance, &bits));
+    assert!(proves_with_bits(key, &circuit, &instance, &bits));
 }
 
 #[cfg(feature = "test-rigidity")]
@@ -237,7 +299,7 @@ fn only_a_pre_quantum_statement_takes_a_key_without_its_derivation() {
     keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
     let (mut circuit, mut instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
     assert!(instance.pre_quantum);
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
     assert!(key.decode_and_verify(&instance.to_halo2_instance(), &proof));
 
@@ -249,7 +311,7 @@ fn only_a_pre_quantum_statement_takes_a_key_without_its_derivation() {
     assert!(!pallas_accepts(&circuit, &instance));
     circuit.pre_quantum = Value::known(false);
     assert!(pallas_accepts(&circuit, &instance));
-    assert!(!proves_with(&key, &circuit, &instance));
+    assert!(!proves(&circuit, &instance));
 }
 
 #[test]
@@ -279,24 +341,24 @@ fn the_public_flag_is_the_bit_that_selects_the_key() {
     let mut keys = child_keys();
     keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
     let (mut circuit, mut instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
-    assert!(proves_with(&key, &circuit, &instance));
+    let key = recovery_key();
+    assert!(proves(&circuit, &instance));
     instance.pre_quantum = false;
     circuit.pre_quantum = Value::known(false);
     assert!(pallas_accepts(&circuit, &instance));
     let mut bits = key.witness_bits(&circuit).unwrap();
     bits[0] = true;
-    assert!(!proves_with_bits(&key, &circuit, &instance, &bits));
+    assert!(!proves_with_bits(key, &circuit, &instance, &bits));
 
     // Then a derived key with the flag.
     let (mut circuit, mut instance) = fixture(FIXTURE_INPUTS);
-    assert!(proves_with(&key, &circuit, &instance));
+    assert!(proves(&circuit, &instance));
     instance.pre_quantum = true;
     circuit.pre_quantum = Value::known(true);
     assert!(pallas_accepts(&circuit, &instance));
     let mut bits = key.witness_bits(&circuit).unwrap();
     bits[0] = false;
-    assert!(!proves_with_bits(&key, &circuit, &instance, &bits));
+    assert!(!proves_with_bits(key, &circuit, &instance, &bits));
 }
 
 #[test]
@@ -315,15 +377,10 @@ fn a_note_of_another_key_has_no_proof() {
 #[test]
 fn the_balance_is_the_total_of_the_inputs() {
     let (circuit, mut instance) = fixture(FIXTURE_INPUTS);
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
     let total = FIXTURE_INPUTS.iter().sum::<u64>() as i64;
     for (balance, accepted) in [(total, true), (total + 1, false), (total - 1, false)] {
         instance.sapling_balance = ValueSum::from_raw(balance);
-        assert_eq!(
-            proves_with(&key, &circuit, &instance),
-            accepted,
-            "{balance}"
-        );
+        assert_eq!(proves(&circuit, &instance), accepted, "{balance}");
     }
 }
 
@@ -356,8 +413,7 @@ fn an_input_without_a_value_has_no_sapling_nullifier() {
         |_| {},
         |inputs| inputs[1].path.siblings[1].as_mut().unwrap()[0] ^= 1,
     );
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
-    assert!(proves_with(&key, &circuit, &instance));
+    assert!(proves(&circuit, &instance));
 
     // Under `PRF^nfSapling`, its nullifier would be the one that Sapling gives the note
     // under the other key. The prover claims that one.
@@ -369,7 +425,7 @@ fn an_input_without_a_value_has_no_sapling_nullifier() {
     instance.nullifiers[1] = sapling;
     circuit.inputs[1] = Value::known((input, opened));
     assert!(pallas_accepts(&circuit, &instance));
-    assert!(!proves_with(&key, &circuit, &instance));
+    assert!(!proves(&circuit, &instance));
 }
 
 #[test]

@@ -160,6 +160,18 @@ impl Wires {
 }
 
 #[cfg(feature = "std")]
+impl Wires {
+    /// One wire.
+    #[inline]
+    fn one(wire: Wire) -> Self {
+        Self::Inline {
+            len: 1,
+            wires: [wire, Wire::Witness(0), Wire::Witness(0), Wire::Witness(0)],
+        }
+    }
+}
+
+#[cfg(feature = "std")]
 impl Default for Wires {
     fn default() -> Self {
         Self::Inline {
@@ -327,6 +339,77 @@ impl BinaryWire {
         self.value.wires.is_empty().then_some(self.value.constant)
     }
 
+    /// Make this the form of `constant` and `wires`, where it is kept.
+    fn set(&mut self, constant: bool, wires: &[Wire], owner: Option<Owner>) {
+        self.value.constant = constant;
+        self.owner = owner;
+        if wires.len() <= Wires::INLINE {
+            let mut inline = [Wire::Witness(0); Wires::INLINE];
+            inline[..wires.len()].copy_from_slice(wires);
+            self.value.wires = Wires::Inline {
+                len: wires.len() as u8,
+                wires: inline,
+            };
+        } else {
+            self.value.wires = Wires::Heap(wires.to_vec());
+        }
+    }
+
+    /// Write the XOR of this expression and `rhs` to `sum`: what
+    /// [`Self::xor`] returns, made where it is kept. A word of some
+    /// kilobytes is made faster this way than from wires that are returned
+    /// and moved one by one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the two belong to different builders.
+    pub fn xor_into(&self, rhs: &Self, sum: &mut Self) -> Result<(), &'static str> {
+        if let (Some(left), Some(right)) = (self.owner, rhs.owner)
+            && left != right
+        {
+            return Err("binary wire belongs to another builder");
+        }
+        sum.owner = self.owner.or(rhs.owner);
+        sum.value.constant = self.value.constant ^ rhs.value.constant;
+        if let (
+            Wires::Inline { len, wires },
+            Wires::Inline {
+                len: more,
+                wires: others,
+            },
+        ) = (&self.value.wires, &rhs.value.wires)
+        {
+            // The wires of this one, and then each of the other as
+            // `AffineBuilder::xor` adds it, while they fit in place.
+            sum.value.wires = Wires::Inline {
+                len: *len,
+                wires: *wires,
+            };
+            if let Wires::Inline { len, wires } = &mut sum.value.wires {
+                let mut count = usize::from(*len);
+                let mut fits = true;
+                for &wire in &others[..usize::from(*more)] {
+                    if let Some(index) = wires[..count].iter().position(|&other| other == wire) {
+                        wires[index] = wires[count - 1];
+                        count -= 1;
+                    } else if count < Wires::INLINE {
+                        wires[count] = wire;
+                        count += 1;
+                    } else {
+                        fits = false;
+                        break;
+                    }
+                }
+                if fits {
+                    *len = count as u8;
+                    return Ok(());
+                }
+            }
+        }
+        sum.value.wires = self.value.clone().xor(&rhs.value).wires;
+        Ok(())
+    }
+
     /// XOR two affine expressions without allocating a gate.
     pub fn xor(self, rhs: &Self) -> Result<Self, &'static str> {
         if let (Some(left), Some(right)) = (self.owner, rhs.owner)
@@ -401,6 +484,35 @@ impl Operands {
     pub(crate) fn get(&self, i: usize) -> [bool; 2] {
         let pair = self.words[i / Self::PAIRS] >> (2 * (i % Self::PAIRS));
         [pair & 1 != 0, pair & 2 != 0]
+    }
+
+    /// Pack the left bits of a contiguous range in product order.
+    /// The unused high bits of the final byte are zero.
+    pub(crate) fn left_bits(&self, range: Range<usize>) -> Vec<u8> {
+        assert!(range.start <= range.end && range.end <= self.len);
+        const BITS_PER_BYTE: usize = u8::BITS as usize;
+        let mut bytes = Vec::with_capacity(range.len().div_ceil(BITS_PER_BYTE));
+        let shift = 2 * (range.start % Self::PAIRS);
+        let first = range.start / Self::PAIRS;
+        let end = range.end;
+        for (i, start) in range.step_by(Self::PAIRS).enumerate() {
+            let mut word = self.words[first + i] >> shift;
+            if shift != 0 {
+                let next = self.words.get(first + i + 1).copied().unwrap_or(0);
+                word |= next << (u64::BITS as usize - shift);
+            }
+            // Drop the right bits and move the left bits together in order.
+            word &= 0x5555_5555_5555_5555;
+            word = (word | (word >> 1)) & 0x3333_3333_3333_3333;
+            word = (word | (word >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
+            word = (word | (word >> 4)) & 0x00ff_00ff_00ff_00ff;
+            word = (word | (word >> 8)) & 0x0000_ffff_0000_ffff;
+            let left = (word | (word >> 16)) as u32;
+            let width = (end - start).min(Self::PAIRS);
+            let left = left & (u32::MAX >> (Self::PAIRS - width));
+            bytes.extend_from_slice(&left.to_le_bytes()[..width.div_ceil(BITS_PER_BYTE)]);
+        }
+        bytes
     }
 
     /// Set a pair that is still zero.
@@ -1283,6 +1395,61 @@ impl RecentForm {
     };
 }
 
+/// A form that was stored, as its offsets and where they are kept.
+#[cfg(feature = "std")]
+#[derive(Clone, Copy, Debug)]
+struct LastForm {
+    count: u8,
+    span: Option<Span>,
+    offsets: [PackedWireOffset; LastForm::WIRES],
+}
+
+#[cfg(feature = "std")]
+impl LastForm {
+    const WIRES: usize = 16;
+    const NONE: Self = Self {
+        count: 0,
+        span: None,
+        offsets: [PackedWireOffset(0); Self::WIRES],
+    };
+}
+
+/// XOR the form of `wires` into the form of `into`, as
+/// [`AffineBuilder::xor`] does: a wire that both have is removed, with the
+/// last wire moved into its place, and any other is added at the end.
+#[cfg(feature = "std")]
+#[inline]
+fn xor_wires(into: &mut Vec<Wire>, wires: &[Wire]) {
+    for &wire in wires {
+        if let Some(index) = into.iter().position(|&other| other == wire) {
+            into.swap_remove(index);
+        } else {
+            into.push(wire);
+        }
+    }
+}
+
+/// A form that a sum keeps between its bits.
+#[cfg(feature = "std")]
+#[derive(Debug, Default)]
+struct Carry {
+    constant: bool,
+    wires: Vec<Wire>,
+    owner: Option<Owner>,
+}
+
+/// The carry of three bits, as [`BinaryCircuitBuilder::carry_of`] made it.
+#[cfg(feature = "std")]
+#[derive(Clone, Copy, Debug)]
+enum CarryOf {
+    /// A constant.
+    Constant(bool),
+    /// The bit at this index of the three.
+    Bit(usize),
+    /// The slot of a gate.
+    Slot(u32),
+}
+
 /// Constructs a binary circuit while checking every wire's origin and range.
 #[cfg(feature = "std")]
 #[derive(Debug, Default)]
@@ -1798,6 +1965,543 @@ impl BinaryCircuitBuilder {
         })
     }
 
+    /// Store a form given as its constant and its wires in their order: what
+    /// [`Self::store_affine`] stores for it.
+    fn store_wires(&mut self, constant: bool, wires: &[Wire]) -> Result<Affine, &'static str> {
+        if wires.is_empty() {
+            return Ok(Affine {
+                span: Span::new(0..0, constant, &mut self.circuit.wide_spans)?,
+                bases: [0; 2],
+            });
+        }
+        if let Some(stored) = self.store_packed_wires(constant, wires)? {
+            return Ok(stored);
+        }
+        self.store_affine(AffineBuilder {
+            constant,
+            wires: wires.iter().copied().collect(),
+        })
+    }
+
+    /// [`Self::store_wires`] for a form that is likely the form `last` at
+    /// other bases: the one that was stored in its place a step before.
+    /// Such a form is the stored one, and is found without its fingerprint.
+    fn store_wires_like(
+        &mut self,
+        constant: bool,
+        wires: &[Wire],
+        last: &mut LastForm,
+    ) -> Result<Affine, &'static str> {
+        let count = wires.len();
+        if count == 0 || count > LastForm::WIRES {
+            return self.store_wires(constant, wires);
+        }
+        let mut bases = [u32::MAX; 2];
+        for &wire in wires {
+            match wire {
+                Wire::Witness(index) => bases[0] = bases[0].min(index),
+                Wire::Derived(index) => bases[1] = bases[1].min(index),
+            }
+        }
+        let mut offsets = [PackedWireOffset(0); LastForm::WIRES];
+        for (slot, &wire) in offsets.iter_mut().zip(wires) {
+            let offset = match wire {
+                Wire::Witness(index) => Wire::Witness(index - bases[0]),
+                Wire::Derived(index) => Wire::Derived(index - bases[1]),
+            };
+            let Some(offset) = PackedWireOffset::pack(offset) else {
+                return self.store_wires(constant, wires);
+            };
+            *slot = offset;
+        }
+        if let Some(span) = last.span
+            && usize::from(last.count) == count
+            && last.offsets[..count] == offsets[..count]
+        {
+            // Storing these offsets again finds the span that storing them
+            // before returned.
+            return Ok(Affine {
+                span: span.with_constant(constant),
+                bases,
+            });
+        }
+        let stored = self.store_wires(constant, wires)?;
+        *last = LastForm {
+            count: count as u8,
+            span: Some(stored.span),
+            offsets,
+        };
+        Ok(stored)
+    }
+
+    /// Whether a form of these wires reads a temporary product.
+    fn reads_temporary(&self, wires: &[Wire]) -> bool {
+        wires.iter().any(|wire| match *wire {
+            Wire::Witness(_) => false,
+            Wire::Derived(index) => self.is_marked(index),
+        })
+    }
+
+    /// The sum of the words `a` and `b`, of as many bits as `sum`, whose
+    /// carries are by turns a temporary product and a gate. A bit of the
+    /// sum that is a form of two wires or more is kept as [`Self::derive`]
+    /// keeps it.
+    ///
+    /// It adds what these calls add for each bit `i`, the lowest first,
+    /// with a carry that is zero at first:
+    ///
+    /// ```text
+    /// parity = xor(a[i], b[i])
+    /// sum[i] = derive(xor(parity, carry))
+    /// carry  = transient(a[i], [parity, xor(a[i], carry)])   for an even i
+    /// carry  = assign(a[i], Some([parity, xor(a[i], carry)])) for an odd i
+    /// ```
+    ///
+    /// The last bit has no carry. With constant folding, a bit whose carry
+    /// and whose bit of `b` are both the constant zero is the bit of `a`.
+    /// The forms are made a word at a time here, with no wire copied for
+    /// each step and each bit checked once, and the circuit is the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for words of other lengths, foreign wires or a
+    /// full builder.
+    #[cfg(any(test, feature = "unstable-temporary-products"))]
+    pub fn add_with_temporary_carries(
+        &mut self,
+        a: &[BinaryWire],
+        b: &[BinaryWire],
+        sum: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        if a.len() != sum.len() || b.len() != sum.len() {
+            return Err("a sum has as many bits as its words");
+        }
+        fn add(into: &mut Vec<Wire>, wires: &[Wire]) {
+            // As `AffineBuilder::xor` does.
+            for &wire in wires {
+                if let Some(index) = into.iter().position(|&other| other == wire) {
+                    into.swap_remove(index);
+                } else {
+                    into.push(wire);
+                }
+            }
+        }
+        let bits = sum.len();
+        // The carry is a constant or one wire.
+        let (mut carry_constant, mut carry) = (false, None::<Wire>);
+        let mut parity: Vec<Wire> = Vec::new();
+        let mut with_carry: Vec<Wire> = Vec::new();
+        let mut total: Vec<Wire> = Vec::new();
+        let mut linear: Vec<Wire> = Vec::new();
+        // The forms of a bit are mostly those of the bit two before it, at
+        // other bases: the carry is by turns a derived wire and a slot.
+        const LINEAR: usize = 0;
+        const PARITY: usize = 1;
+        const WITH_CARRY: usize = 2;
+        const TOTAL: usize = 3;
+        let mut last = [[LastForm::NONE; 4]; 2];
+        for i in 0..bits {
+            let last = &mut last[i % 2];
+            let (left, right) = (&a[i], &b[i]);
+            if self.fold_constants
+                && carry.is_none()
+                && !carry_constant
+                && right.constant_value() == Some(false)
+            {
+                sum[i] = left.clone();
+                continue;
+            }
+            self.validate(left)?;
+            self.validate(right)?;
+            let (left_constant, left_wires) = (left.value.constant, left.value.wires.as_slice());
+            let carried = carry.as_slice();
+            // parity = a[i] + b[i]
+            parity.clear();
+            parity.extend_from_slice(left_wires);
+            add(&mut parity, right.value.wires.as_slice());
+            let parity_constant = left_constant ^ right.value.constant;
+            // The bit of the sum, with the carry into this bit.
+            total.clear();
+            total.extend_from_slice(&parity);
+            add(&mut total, carried);
+            let total_constant = parity_constant ^ carry_constant;
+            let owner = left.owner.or(right.owner).or(carry.map(|_| self.owner));
+            if i + 1 < bits {
+                with_carry.clear();
+                with_carry.extend_from_slice(left_wires);
+                add(&mut with_carry, carried);
+                let with_carry_constant = left_constant ^ carry_constant;
+                if i % 2 == 0 {
+                    let index: u32 =
+                        (self.derived_count().try_into()).map_err(|_| "too many derivations")?;
+                    self.nested |= self.reads_temporary(left_wires)
+                        || self.reads_temporary(&parity)
+                        || self.reads_temporary(&with_carry);
+                    self.mark_nonlinear(index);
+                    self.open_temporary = true;
+                    let value =
+                        self.store_wires_like(left_constant, left_wires, &mut last[LINEAR])?;
+                    let factors = [
+                        self.store_wires_like(parity_constant, &parity, &mut last[PARITY])?,
+                        self.store_wires_like(
+                            with_carry_constant,
+                            &with_carry,
+                            &mut last[WITH_CARRY],
+                        )?,
+                    ];
+                    self.circuit.hidden.push(TemporaryProduct {
+                        derived_index: self.circuit.derived.len() as u32,
+                        factors,
+                    });
+                    self.circuit.derived.push(value);
+                    self.log_step(repeated_parts::TRANSIENT);
+                    (carry_constant, carry) = (false, Some(Wire::Derived(index)));
+                } else {
+                    // As `assign` does with a factor that is a constant.
+                    linear.clear();
+                    linear.extend_from_slice(left_wires);
+                    let mut linear_constant = left_constant;
+                    let mut product = true;
+                    if parity.is_empty() {
+                        if parity_constant {
+                            add(&mut linear, &with_carry);
+                            linear_constant ^= with_carry_constant;
+                        }
+                        product = false;
+                    } else if with_carry.is_empty() {
+                        if with_carry_constant {
+                            add(&mut linear, &parity);
+                            linear_constant ^= parity_constant;
+                        }
+                        product = false;
+                    }
+                    let stored =
+                        self.store_wires_like(linear_constant, &linear, &mut last[LINEAR])?;
+                    let factors = if product {
+                        Some([
+                            self.store_wires_like(parity_constant, &parity, &mut last[PARITY])?,
+                            self.store_wires_like(
+                                with_carry_constant,
+                                &with_carry,
+                                &mut last[WITH_CARRY],
+                            )?,
+                        ])
+                    } else {
+                        None
+                    };
+                    let output = self.slot()?;
+                    self.push_gate(
+                        Gate {
+                            output,
+                            linear: stored,
+                        },
+                        factors,
+                    );
+                    self.log_step(repeated_parts::GATE);
+                    (carry_constant, carry) = (false, Some(Wire::Witness(output)));
+                }
+            }
+            // As `derive` does.
+            // The bit is written where it goes, field by field: a wire that
+            // is made elsewhere and moved is read back while it is written.
+            let bit = &mut sum[i];
+            if total.len() <= 1 {
+                bit.value.constant = total_constant;
+                bit.value.wires = match total.first() {
+                    Some(&wire) => Wires::one(wire),
+                    None => Wires::default(),
+                };
+                bit.owner = owner;
+            } else {
+                let index: u32 =
+                    (self.derived_count().try_into()).map_err(|_| "too many binary derivations")?;
+                if self.reads_temporary(&total) {
+                    self.mark_nonlinear(index);
+                }
+                let affine = self.store_wires_like(total_constant, &total, &mut last[TOTAL])?;
+                self.circuit.derived.push(affine);
+                self.log_step(repeated_parts::DERIVE);
+                bit.value.constant = false;
+                bit.value.wires = Wires::one(Wire::Derived(index));
+                bit.owner = Some(self.owner);
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep the form of `constant` and `wires` as one wire in `bit`, as
+    /// [`Self::derive`] keeps it. A form of one wire or none stays a form.
+    fn derive_into(
+        &mut self,
+        constant: bool,
+        wires: &[Wire],
+        owner: Option<Owner>,
+        last: &mut LastForm,
+        bit: &mut BinaryWire,
+    ) -> Result<(), &'static str> {
+        if wires.len() <= 1 {
+            bit.set(constant, wires, owner);
+            return Ok(());
+        }
+        let index: u32 =
+            (self.derived_count().try_into()).map_err(|_| "too many binary derivations")?;
+        if self.reads_temporary(wires) {
+            self.mark_nonlinear(index);
+        }
+        let affine = self.store_wires_like(constant, wires, last)?;
+        self.circuit.derived.push(affine);
+        self.log_step(repeated_parts::DERIVE);
+        bit.set(false, &[Wire::Derived(index)], Some(self.owner));
+        Ok(())
+    }
+
+    /// Keep each of `wires` that is a form of two wires or more as one
+    /// wire, in place: what [`Self::derive`] returns for each, the first
+    /// one first. The forms of a word are mostly one form at other wires,
+    /// and such a form is stored without its fingerprint.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for foreign wires or a full builder.
+    pub fn derive_each(&mut self, wires: &mut [BinaryWire]) -> Result<(), &'static str> {
+        let mut last = LastForm::NONE;
+        let mut form = Vec::new();
+        for bit in wires {
+            self.validate(bit)?;
+            if bit.value.wires.len() <= 1 {
+                continue;
+            }
+            form.clear();
+            form.extend_from_slice(bit.value.wires.as_slice());
+            self.derive_into(bit.value.constant, &form, bit.owner, &mut last, bit)?;
+        }
+        Ok(())
+    }
+
+    /// The carry of the bits `x`, `y` and `z`, each a constant and wires,
+    /// which is their majority. With constant folding, the carry of two
+    /// constants and a bit is the constant if the two are equal, and the
+    /// bit otherwise. Any other carry is the gate
+    ///
+    /// ```text
+    /// assign(x, Some([xor(x, y), xor(x, z)]))
+    /// ```
+    ///
+    /// since `(x + y)(x + z) + x` is the majority in characteristic two.
+    /// `last` holds the forms of the gate before this one of the sum, and
+    /// `forms` is room for its three.
+    fn carry_of(
+        &mut self,
+        [x, y, z]: [(bool, &[Wire]); 3],
+        last: &mut [LastForm; 3],
+        forms: &mut [Vec<Wire>; 3],
+    ) -> Result<CarryOf, &'static str> {
+        if self.fold_constants {
+            let fixed = |one: bool, other: bool, bit: usize| {
+                if one == other {
+                    CarryOf::Constant(one)
+                } else {
+                    CarryOf::Bit(bit)
+                }
+            };
+            match (x.1.is_empty(), y.1.is_empty(), z.1.is_empty()) {
+                (true, true, _) => return Ok(fixed(x.0, y.0, 2)),
+                (true, _, true) => return Ok(fixed(x.0, z.0, 1)),
+                (_, true, true) => return Ok(fixed(y.0, z.0, 0)),
+                _ => {}
+            }
+        }
+        let [linear, left, right] = forms;
+        left.clear();
+        left.extend_from_slice(x.1);
+        xor_wires(left, y.1);
+        let left_constant = x.0 ^ y.0;
+        right.clear();
+        right.extend_from_slice(x.1);
+        xor_wires(right, z.1);
+        let right_constant = x.0 ^ z.0;
+        // As `assign` does with a factor that is a constant.
+        linear.clear();
+        linear.extend_from_slice(x.1);
+        let mut linear_constant = x.0;
+        let mut product = true;
+        if left.is_empty() {
+            if left_constant {
+                xor_wires(linear, right);
+                linear_constant ^= right_constant;
+            }
+            product = false;
+        } else if right.is_empty() {
+            if right_constant {
+                xor_wires(linear, left);
+                linear_constant ^= left_constant;
+            }
+            product = false;
+        }
+        let [last_linear, last_left, last_right] = last;
+        let stored = self.store_wires_like(linear_constant, linear, last_linear)?;
+        let factors = if product {
+            Some([
+                self.store_wires_like(left_constant, left, last_left)?,
+                self.store_wires_like(right_constant, right, last_right)?,
+            ])
+        } else {
+            None
+        };
+        let output = self.slot()?;
+        self.push_gate(
+            Gate {
+                output,
+                linear: stored,
+            },
+            factors,
+        );
+        self.log_step(repeated_parts::GATE);
+        Ok(CarryOf::Slot(output))
+    }
+
+    /// The sum of the words `a` and `b`, of as many bits as `sum`, with a
+    /// gate for each carry. A bit of the sum that is a form of two wires or
+    /// more is kept as [`Self::derive`] keeps it.
+    ///
+    /// It adds what these calls add for each bit `i`, the lowest first,
+    /// with a carry that is zero at first:
+    ///
+    /// ```text
+    /// bit    = xor(xor(a[i], b[i]), carry)
+    /// carry  = assign(carry, Some([xor(carry, a[i]), xor(carry, b[i])]))
+    /// sum[i] = derive(bit)
+    /// ```
+    ///
+    /// The last bit has no carry. With constant folding, the carry of two
+    /// constants and a bit is the constant if the two are equal and the bit
+    /// otherwise, and adds no gate. The forms are made a word at a time
+    /// here, with no wire copied for each step and each bit checked once,
+    /// and the circuit is the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for words of other lengths, foreign wires or a
+    /// full builder.
+    pub fn add_with_carries(
+        &mut self,
+        a: &[BinaryWire],
+        b: &[BinaryWire],
+        sum: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        if a.len() != sum.len() || b.len() != sum.len() {
+            return Err("a sum has as many bits as its words");
+        }
+        let bits = sum.len();
+        let mut carry = Carry::default();
+        let mut total: Vec<Wire> = Vec::new();
+        let mut forms: [Vec<Wire>; 3] = Default::default();
+        // The forms of a bit are mostly those of the bit before it, at
+        // other wires.
+        let mut last = [LastForm::NONE; 3];
+        let mut last_total = LastForm::NONE;
+        for i in 0..bits {
+            let (left, right) = (&a[i], &b[i]);
+            self.validate(left)?;
+            self.validate(right)?;
+            let (left_constant, left_wires) = (left.value.constant, left.value.wires.as_slice());
+            let (right_constant, right_wires) =
+                (right.value.constant, right.value.wires.as_slice());
+            // The bit of the sum, with the carry into this bit.
+            total.clear();
+            total.extend_from_slice(left_wires);
+            xor_wires(&mut total, right_wires);
+            xor_wires(&mut total, &carry.wires);
+            let total_constant = left_constant ^ right_constant ^ carry.constant;
+            let owner = left.owner.or(right.owner).or(carry.owner);
+            if i + 1 < bits {
+                let of = [
+                    (carry.constant, carry.wires.as_slice()),
+                    (left_constant, left_wires),
+                    (right_constant, right_wires),
+                ];
+                match self.carry_of(of, &mut last, &mut forms)? {
+                    CarryOf::Constant(constant) => {
+                        carry.constant = constant;
+                        carry.wires.clear();
+                        carry.owner = None;
+                    }
+                    // The carry stays.
+                    CarryOf::Bit(0) => {}
+                    CarryOf::Bit(bit) => {
+                        let bit = if bit == 1 { left } else { right };
+                        carry.constant = bit.value.constant;
+                        carry.wires.clear();
+                        carry.wires.extend_from_slice(bit.value.wires.as_slice());
+                        carry.owner = bit.owner;
+                    }
+                    CarryOf::Slot(output) => {
+                        carry.constant = false;
+                        carry.wires.clear();
+                        carry.wires.push(Wire::Witness(output));
+                        carry.owner = Some(self.owner);
+                    }
+                }
+            }
+            self.derive_into(total_constant, &total, owner, &mut last_total, &mut sum[i])?;
+        }
+        Ok(())
+    }
+
+    /// The carries of the sum of the words `a`, `b` and `c`, each moved to
+    /// the bit it is added to: `carries[0]` is zero, and `carries[i]` is
+    /// the majority of the bits `i - 1` of the three. The sum of the three
+    /// words is the sum of this word and their XOR.
+    ///
+    /// It adds what this call adds for each bit `i` but the last, the
+    /// lowest first:
+    ///
+    /// ```text
+    /// carries[i + 1] = assign(a[i], Some([xor(a[i], b[i]), xor(a[i], c[i])]))
+    /// ```
+    ///
+    /// With constant folding, the carry of two constants and a bit is the
+    /// constant if the two are equal and the bit otherwise, and adds no
+    /// gate. The forms are made a word at a time here, and the circuit is
+    /// the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for words of other lengths, foreign wires or a
+    /// full builder.
+    pub fn carries_of_three(
+        &mut self,
+        a: &[BinaryWire],
+        b: &[BinaryWire],
+        c: &[BinaryWire],
+        carries: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        let bits = carries.len();
+        if a.len() != bits || b.len() != bits || c.len() != bits {
+            return Err("a sum has as many bits as its words");
+        }
+        let mut forms: [Vec<Wire>; 3] = Default::default();
+        let mut last = [LastForm::NONE; 3];
+        if let Some(first) = carries.first_mut() {
+            *first = BinaryWire::default();
+        }
+        for i in 1..bits {
+            let of = [&a[i - 1], &b[i - 1], &c[i - 1]];
+            for bit in of {
+                self.validate(bit)?;
+            }
+            let forms_of = of.map(|bit| (bit.value.constant, bit.value.wires.as_slice()));
+            match self.carry_of(forms_of, &mut last, &mut forms)? {
+                CarryOf::Constant(constant) => carries[i] = BinaryWire::constant(constant),
+                CarryOf::Bit(bit) => carries[i].clone_from(of[bit]),
+                CarryOf::Slot(output) => {
+                    carries[i].set(false, &[Wire::Witness(output)], Some(self.owner));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Allocate a gate computing the AND of two bits or affine expressions.
     pub fn and(
         &mut self,
@@ -2300,6 +3004,467 @@ pub(crate) mod stored {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sum that is written where it is kept is the sum that is returned:
+    /// of constants, of forms that share wires, and of forms too long to be
+    /// kept in place.
+    #[test]
+    fn left_operand_bits_match_individual_reads_across_words() {
+        let pairs = 2 * Operands::PAIRS + 7;
+        let operands: Operands = (0..pairs)
+            .map(|i| [i.count_ones().is_multiple_of(3), i.is_multiple_of(3)])
+            .collect();
+        for start in 0..=pairs {
+            for end in start..=pairs {
+                let expected: Vec<_> = (start..end)
+                    .step_by(8)
+                    .map(|first| {
+                        (first..end).take(8).fold(0, |byte, i| {
+                            byte | (u8::from(operands.get(i)[0]) << (i - first))
+                        })
+                    })
+                    .collect();
+                assert_eq!(operands.left_bits(start..end), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_sum_made_in_place_is_the_sum_that_is_returned() {
+        let mut g = BinaryCircuitBuilder::new();
+        let pool: Vec<BinaryWire> = (0..12).map(|_| g.input().unwrap()).collect();
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let mut form = |wires: u64| {
+            (0..wires).fold(BinaryWire::constant(next(2) == 1), |form, _| {
+                form.xor(&pool[next(12) as usize]).unwrap()
+            })
+        };
+        for case in 0..4000 {
+            let (left, right) = (form(case % 7), form(case / 7 % 9));
+            let returned = left.clone().xor(&right).unwrap();
+            // Whatever was there before is replaced.
+            let mut made = form(case % 6);
+            left.xor_into(&right, &mut made).unwrap();
+            assert_eq!(made.value, returned.value, "case {case}");
+            assert_eq!(made.owner, returned.owner, "case {case}");
+        }
+        let other = BinaryCircuitBuilder::new().input().unwrap();
+        let mut sum = BinaryWire::default();
+        assert!(pool[0].xor_into(&other, &mut sum).is_err());
+    }
+
+    /// The steps that [`BinaryCircuitBuilder::add_with_temporary_carries`]
+    /// stands for, one call for each.
+    fn add_with_temporary_carries_by_steps(
+        g: &mut BinaryCircuitBuilder,
+        a: &[BinaryWire],
+        b: &[BinaryWire],
+    ) -> Vec<BinaryWire> {
+        let mut carry = BinaryWire::default();
+        (0..a.len())
+            .map(|i| {
+                if g.folds_constants()
+                    && carry.constant_value() == Some(false)
+                    && b[i].constant_value() == Some(false)
+                {
+                    return a[i].clone();
+                }
+                let parity = g.xor(&a[i], &b[i]).unwrap();
+                let sum = g.xor(&parity, &carry).unwrap();
+                if i + 1 < a.len() {
+                    let factors = [parity, g.xor(&a[i], &carry).unwrap()];
+                    carry = if i % 2 == 0 {
+                        g.transient(a[i].clone(), factors).unwrap()
+                    } else {
+                        g.assign(a[i].clone(), Some(factors)).unwrap()
+                    };
+                }
+                g.derive(sum).unwrap()
+            })
+            .collect()
+    }
+
+    /// A word-sized sum is the circuit that its steps build, whatever its
+    /// operands are: constants, slots, forms of many wires that share some,
+    /// forms that cancel, and wires that depend on temporary products.
+    #[test]
+    fn a_sum_with_temporary_carries_is_the_circuit_of_its_steps() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for case in 0..400 {
+            let fold = case % 2 == 0;
+            let width = [8usize, 32, 64][case % 3];
+            let picks: Vec<u64> = (0..4096).map(|_| next(1 << 32)).collect();
+            let build = |by_steps: bool| {
+                let mut at = 0;
+                let mut pick = |below: u64| {
+                    at += 1;
+                    picks[at % picks.len()] % below
+                };
+                let mut g = BinaryCircuitBuilder::new();
+                if fold {
+                    g = g.with_constant_folding();
+                }
+                let pool: Vec<BinaryWire> = (0..24).map(|_| g.input().unwrap()).collect();
+                // A word of bits of every kind.
+                let word = |g: &mut BinaryCircuitBuilder, pick: &mut dyn FnMut(u64) -> u64| {
+                    (0..width)
+                        .map(|_| match pick(10) {
+                            0 => BinaryWire::constant(false),
+                            1 => BinaryWire::constant(true),
+                            2 | 3 => pool[pick(24) as usize].clone(),
+                            4 => pool[pick(24) as usize]
+                                .clone()
+                                .xor(&BinaryWire::constant(true))
+                                .unwrap(),
+                            5 => {
+                                let form = (0..2 + pick(3))
+                                    .fold(BinaryWire::default(), |form, _| {
+                                        form.xor(&pool[pick(24) as usize]).unwrap()
+                                    });
+                                g.derive(form).unwrap()
+                            }
+                            6 => {
+                                let (x, y) = (pick(24) as usize, pick(24) as usize);
+                                g.transient(pool[x].clone(), [pool[y].clone(), pool[x].clone()])
+                                    .unwrap()
+                            }
+                            _ => (0..1 + pick(48)).fold(BinaryWire::default(), |form, _| {
+                                form.xor(&pool[pick(24) as usize]).unwrap()
+                            }),
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let mut a = word(&mut g, &mut pick);
+                let mut forms = Vec::new();
+                for _ in 0..3 {
+                    let b = word(&mut g, &mut pick);
+                    a = if by_steps {
+                        add_with_temporary_carries_by_steps(&mut g, &a, &b)
+                    } else {
+                        let mut sum = vec![BinaryWire::default(); width];
+                        g.add_with_temporary_carries(&a, &b, &mut sum).unwrap();
+                        sum
+                    };
+                    forms.extend(a.iter().map(|bit| (bit.value.clone(), bit.owner.is_some())));
+                    // Mix the sum with itself, so that later operands are forms.
+                    a = (0..width)
+                        .map(|i| a[i].clone().xor(&a[(i + 5) % width]).unwrap())
+                        .collect();
+                }
+                // A gate after the last temporary product.
+                for bit in a {
+                    g.assign(bit, None).unwrap();
+                }
+                let (nested, bits) = (g.nested, g.bit_count());
+                let circuit = g.build().unwrap();
+                let mut state = blake2s_simd::State::new();
+                circuit.absorb(&mut state);
+                (
+                    state.finalize(),
+                    forms,
+                    nested,
+                    bits,
+                    circuit.wire_offsets.len(),
+                )
+            };
+            assert!(build(true) == build(false), "case {case}");
+        }
+    }
+
+    /// The gate or the folded bit that [`BinaryCircuitBuilder::carry_of`]
+    /// stands for.
+    fn carry_by_steps(
+        g: &mut BinaryCircuitBuilder,
+        a: &BinaryWire,
+        b: &BinaryWire,
+        c: &BinaryWire,
+    ) -> BinaryWire {
+        if g.folds_constants() {
+            let fixed = |x, y, remaining: &BinaryWire| {
+                if x == y {
+                    BinaryWire::constant(x)
+                } else {
+                    remaining.clone()
+                }
+            };
+            match (a.constant_value(), b.constant_value(), c.constant_value()) {
+                (Some(x), Some(y), _) => return fixed(x, y, c),
+                (Some(x), _, Some(y)) => return fixed(x, y, b),
+                (_, Some(x), Some(y)) => return fixed(x, y, a),
+                _ => {}
+            }
+        }
+        let factors = [a.clone().xor(b).unwrap(), a.clone().xor(c).unwrap()];
+        g.assign(a.clone(), Some(factors)).unwrap()
+    }
+
+    /// The steps that [`BinaryCircuitBuilder::add_with_carries`] stands
+    /// for, one call for each.
+    fn add_with_carries_by_steps(
+        g: &mut BinaryCircuitBuilder,
+        a: &[BinaryWire],
+        b: &[BinaryWire],
+    ) -> Vec<BinaryWire> {
+        let mut carry = BinaryWire::default();
+        (0..a.len())
+            .map(|i| {
+                let sum = a[i].clone().xor(&b[i]).unwrap().xor(&carry).unwrap();
+                if i + 1 < a.len() {
+                    carry = carry_by_steps(g, &carry, &a[i], &b[i]);
+                }
+                g.derive(sum).unwrap()
+            })
+            .collect()
+    }
+
+    /// A word of bits of every kind: constants, slots, inverted slots,
+    /// derived wires, temporary products, and forms of many wires that
+    /// share some and cancel some. `pick(n)` is a number below `n`.
+    fn mixed_word(
+        g: &mut BinaryCircuitBuilder,
+        pool: &[BinaryWire],
+        width: usize,
+        pick: &mut dyn FnMut(u64) -> u64,
+    ) -> Vec<BinaryWire> {
+        let any = |pick: &mut dyn FnMut(u64) -> u64| pool[pick(pool.len() as u64) as usize].clone();
+        (0..width)
+            .map(|_| match pick(12) {
+                0 | 1 => BinaryWire::constant(false),
+                2 => BinaryWire::constant(true),
+                3..=5 => any(&mut *pick),
+                6 => any(&mut *pick).xor(&BinaryWire::constant(true)).unwrap(),
+                7 => {
+                    let form = (0..2 + pick(3)).fold(BinaryWire::default(), |form, _| {
+                        form.xor(&any(&mut *pick)).unwrap()
+                    });
+                    g.derive(form).unwrap()
+                }
+                8 => {
+                    let (x, y) = (any(&mut *pick), any(&mut *pick));
+                    g.transient(x.clone(), [y, x]).unwrap()
+                }
+                9 => any(&mut *pick).xor(&any(&mut *pick)).unwrap(),
+                _ => (0..1 + pick(40)).fold(BinaryWire::constant(pick(2) == 1), |form, _| {
+                    form.xor(&any(&mut *pick)).unwrap()
+                }),
+            })
+            .collect()
+    }
+
+    /// The sums of words with a gate for each carry, the carries of three
+    /// words, and the bits of a word kept as wires are the circuit that
+    /// their steps build, whatever the words are.
+    #[test]
+    fn sums_with_carries_are_the_circuit_of_their_steps() {
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for case in 0..600 {
+            let fold = case % 2 == 0;
+            let width = [1usize, 8, 32, 64][case % 4];
+            let picks: Vec<u64> = (0..8192).map(|_| next(1 << 32)).collect();
+            let build = |by_steps: bool| {
+                let mut at = 0;
+                let mut pick = |below: u64| {
+                    at += 1;
+                    picks[at % picks.len()] % below
+                };
+                let mut g = BinaryCircuitBuilder::new();
+                if fold {
+                    g = g.with_constant_folding();
+                }
+                let pool: Vec<BinaryWire> = (0..24).map(|_| g.input().unwrap()).collect();
+                let mut forms = Vec::new();
+                let mut a = mixed_word(&mut g, &pool, width, &mut pick);
+                for round in 0..4 {
+                    let mut b = mixed_word(&mut g, &pool, width, &mut pick);
+                    let c = mixed_word(&mut g, &pool, width, &mut pick);
+                    // Name a word as the wires of its bits.
+                    if by_steps {
+                        for bit in &mut b {
+                            *bit = g.derive(core::mem::take(bit)).unwrap();
+                        }
+                    } else {
+                        g.derive_each(&mut b).unwrap();
+                    }
+                    forms.extend(b.iter().map(|bit| (bit.value.clone(), bit.owner.is_some())));
+                    // A sum of two words, with the sum itself in a later round.
+                    let two = if round % 2 == 0 { &b } else { &a };
+                    let sum = if by_steps {
+                        add_with_carries_by_steps(&mut g, &a, two)
+                    } else {
+                        let mut sum = vec![BinaryWire::default(); width];
+                        g.add_with_carries(&a, two, &mut sum).unwrap();
+                        sum
+                    };
+                    forms.extend(
+                        sum.iter()
+                            .map(|bit| (bit.value.clone(), bit.owner.is_some())),
+                    );
+                    // The carries of three words, and the sum of the three.
+                    let carries = if by_steps {
+                        (0..width)
+                            .map(|i| match i {
+                                0 => BinaryWire::default(),
+                                _ => carry_by_steps(&mut g, &sum[i - 1], &b[i - 1], &c[i - 1]),
+                            })
+                            .collect()
+                    } else {
+                        let mut carries = vec![BinaryWire::constant(true); width];
+                        g.carries_of_three(&sum, &b, &c, &mut carries).unwrap();
+                        carries
+                    };
+                    forms.extend(
+                        carries
+                            .iter()
+                            .map(|bit| (bit.value.clone(), bit.owner.is_some())),
+                    );
+                    let parity: Vec<BinaryWire> = (0..width)
+                        .map(|i| sum[i].clone().xor(&b[i]).unwrap().xor(&c[i]).unwrap())
+                        .collect();
+                    a = if by_steps {
+                        add_with_carries_by_steps(&mut g, &parity, &carries)
+                    } else {
+                        let mut sum = vec![BinaryWire::default(); width];
+                        g.add_with_carries(&parity, &carries, &mut sum).unwrap();
+                        sum
+                    };
+                    forms.extend(a.iter().map(|bit| (bit.value.clone(), bit.owner.is_some())));
+                    // Mix the sum with itself, so that later operands are forms.
+                    a = (0..width)
+                        .map(|i| a[i].clone().xor(&a[(i + 5) % width]).unwrap())
+                        .collect();
+                }
+                // A gate after the last temporary product.
+                for bit in a {
+                    g.assign(bit, None).unwrap();
+                }
+                let (nested, bits) = (g.nested, g.bit_count());
+                let circuit = g.build().unwrap();
+                let mut state = blake2s_simd::State::new();
+                circuit.absorb(&mut state);
+                (
+                    state.finalize(),
+                    forms,
+                    nested,
+                    bits,
+                    circuit.wire_offsets.len(),
+                )
+            };
+            assert!(build(true) == build(false), "case {case}");
+        }
+        // Words of other lengths and wires of another builder are refused.
+        let mut g = BinaryCircuitBuilder::new();
+        let word: Vec<BinaryWire> = (0..4).map(|_| g.input().unwrap()).collect();
+        let other = vec![BinaryCircuitBuilder::new().input().unwrap(); 4];
+        let mut sum = vec![BinaryWire::default(); 4];
+        assert!(g.add_with_carries(&word[..3], &word, &mut sum).is_err());
+        assert!(g.add_with_carries(&word, &other, &mut sum).is_err());
+        assert!(
+            g.carries_of_three(&word, &word, &word[..3], &mut sum)
+                .is_err()
+        );
+        assert!(g.carries_of_three(&word, &other, &word, &mut sum).is_err());
+        assert!(g.derive_each(&mut other.clone()).is_err());
+    }
+
+    /// A word whose bits are committed as the operands of a word addition
+    /// in one call is the word whose bits are committed one by one, and a
+    /// word addition commits its operands as committing each ahead of it
+    /// does.
+    #[test]
+    fn word_operands_committed_as_a_word_are_those_committed_one_by_one() {
+        fn build<const N: usize>(picks: &[u64], fold: bool, by_steps: bool) -> impl PartialEq {
+            let mut at = 0;
+            let mut pick = |below: u64| {
+                at += 1;
+                picks[at % picks.len()] % below
+            };
+            let mut g = BinaryCircuitBuilder::new();
+            if fold {
+                g = g.with_constant_folding();
+            }
+            let pool: Vec<BinaryWire> = (0..24).map(|_| g.input().unwrap()).collect();
+            let mut word = |g: &mut BinaryCircuitBuilder| -> [BinaryWire; N] {
+                let bits = mixed_word(g, &pool, N, &mut pick);
+                core::array::from_fn(|i| bits[i].clone())
+            };
+            let mut forms = Vec::new();
+            let mut a = word(&mut g);
+            for round in 0..3 {
+                let (mut b, c) = (word(&mut g), word(&mut g));
+                if by_steps {
+                    for bit in &mut b {
+                        *bit = g.commit_word_operand(core::mem::take(bit)).unwrap();
+                    }
+                } else {
+                    g.commit_word_operands(&mut b).unwrap();
+                }
+                forms.extend(b.iter().map(|bit| (bit.value.clone(), bit.owner.is_some())));
+                let words = if round % 2 == 0 {
+                    vec![&a, &b, &c]
+                } else {
+                    vec![&a, &c]
+                };
+                if by_steps {
+                    for bit in words.iter().copied().flatten() {
+                        g.commit_word_operand(bit.clone()).unwrap();
+                    }
+                }
+                let sum = g.add_words(&words).unwrap();
+                forms.extend(
+                    sum.iter()
+                        .map(|bit| (bit.value.clone(), bit.owner.is_some())),
+                );
+                // Mix the sum with a word, so that later operands are forms.
+                a = core::array::from_fn(|i| sum[i].clone().xor(&b[(i + 5) % N]).unwrap());
+            }
+            // A gate after the last temporary product.
+            for bit in a {
+                g.assign(bit, None).unwrap();
+            }
+            let bits = g.bit_count();
+            let circuit = g.build().unwrap();
+            let mut state = blake2s_simd::State::new();
+            circuit.absorb(&mut state);
+            (state.finalize(), forms, bits, circuit.wire_offsets.len())
+        }
+        let mut seed = 0xA076_1D64_78BD_642Fu64;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for case in 0..300 {
+            let fold = case % 2 == 0;
+            let picks: Vec<u64> = (0..8192).map(|_| next(1 << 32)).collect();
+            if case % 4 < 2 {
+                assert!(build::<32>(&picks, fold, true) == build::<32>(&picks, fold, false));
+            } else {
+                assert!(build::<64>(&picks, fold, true) == build::<64>(&picks, fold, false));
+            }
+        }
+        let mut g = BinaryCircuitBuilder::new();
+        let mut other = vec![BinaryCircuitBuilder::new().input().unwrap(); 4];
+        assert!(g.commit_word_operands(&mut other).is_err());
+    }
 
     #[test]
     fn a_form_keeps_its_wires_in_order_past_the_inline_limit() {

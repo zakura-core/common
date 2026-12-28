@@ -981,6 +981,8 @@ impl Layout {
                 .ok_or("layout too large")?
         ];
         let mut gates = Vec::new();
+        // The rows of each advice column whose cells are in a cycle.
+        let mut copied: Vec<Vec<u32>> = vec![Vec::new(); data.num_advice_columns()];
         // The cells of one cycle.
         let mut advice = Vec::new();
         let mut public = Vec::new();
@@ -1032,6 +1034,9 @@ impl Layout {
                     None => Atom::Cell(*public.first().or_else(|| advice.first()).unwrap()),
                 };
                 aliases.set(&advice, head);
+                for &cell in &advice {
+                    copied[cell as usize / rows].push((cell as usize % rows) as u32);
+                }
                 for &cell in &public {
                     let value = Atom::Cell(cell);
                     if value != head {
@@ -1056,7 +1061,22 @@ impl Layout {
             if column >= data.num_advice_columns() || !(1..Fp::NUM_BITS as usize).contains(&width) {
                 return Err(INCONSISTENT_QUERIES);
             }
-            for row in 0..rows {
+            // A cell that is in no cycle stands for itself, and nearly all
+            // of a column are such. So the column is narrowed as a whole,
+            // and then the cells of cycles are given back what they had
+            // and looked up, in the order of the rows.
+            let copied = &mut copied[column];
+            copied.sort_unstable();
+            let own = &mut widths[column * rows..][..rows];
+            let kept: Vec<u8> = copied.iter().map(|&row| own[row as usize]).collect();
+            for own in own.iter_mut() {
+                *own = (*own).min(width as u8);
+            }
+            for (&row, kept) in copied.iter().zip(kept) {
+                own[row as usize] = kept;
+            }
+            for &row in copied.iter() {
+                let row = row as usize;
                 match aliases.get(column * rows + row) {
                     Atom::Cell(cell) if usize::from(widths[cell as usize]) > width => {
                         widths[cell as usize] = width as u8;
@@ -1285,12 +1305,13 @@ impl Layout {
             })
             .collect();
         // Which kind of row a row is depends on a fixed leaf only through
-        // its value, and most fixed columns have few values, mostly in
-        // runs. So the values of such a column that a gate reads are
+        // its value. So the values of each column that a gate reads are
         // numbered once, zero as zero, and a row is asked for a number in
-        // place of a value. A column of a table has a value for each row,
-        // and numbering those would cost more than it saves, so a column
-        // with more than a few values is left without numbers.
+        // place of a value. Most fixed columns have few values, mostly in
+        // runs, and the first few of a column are looked for among
+        // themselves. A column of the windows of a fixed base has
+        // thousands, each read by several gates, and a column with more
+        // than a few has a table of them.
         const NUMBERED: usize = 64;
         let mut numbered = vec![false; data.fixed.len()];
         for leaf in kinds.iter().flat_map(|(leaves, _)| leaves) {
@@ -1298,6 +1319,11 @@ impl Layout {
                 numbered[query.column_index()] = true;
             }
         }
+        type Numbers = std::collections::HashMap<
+            <Fp as PrimeField>::Repr,
+            u32,
+            crate::circuit::binary_circuit::FormBuild,
+        >;
         let numbers: Vec<Vec<u32>> = (0..data.fixed.len())
             .into_par_iter()
             .map(|column| {
@@ -1305,26 +1331,35 @@ impl Layout {
                     return Vec::new();
                 }
                 let mut known: Vec<Fp> = Vec::new();
+                // The numbers of the values, once there are more than a few.
+                let mut many = Numbers::default();
                 let mut last = (Fp::ZERO, 0);
-                let numbers: Option<Vec<u32>> = (data.fixed[column].iter())
+                (data.fixed[column].iter())
                     .map(|&value| {
                         if value != last.0 {
                             let number = if value == Fp::ZERO {
                                 0
+                            } else if !many.is_empty() {
+                                let next = many.len() as u32 + 1;
+                                *many.entry(value.to_repr()).or_insert(next)
                             } else if let Some(at) = known.iter().position(|&v| v == value) {
                                 at as u32 + 1
                             } else if known.len() < NUMBERED {
                                 known.push(value);
                                 known.len() as u32
                             } else {
-                                return None;
+                                many.extend(
+                                    (known.iter().zip(1..)).map(|(v, at)| (v.to_repr(), at)),
+                                );
+                                let next = many.len() as u32 + 1;
+                                many.insert(value.to_repr(), next);
+                                next
                             };
                             last = (value, number);
                         }
-                        Some(last.1)
+                        last.1
                     })
-                    .collect();
-                numbers.unwrap_or_default()
+                    .collect()
             })
             .collect();
         // Not a cell.

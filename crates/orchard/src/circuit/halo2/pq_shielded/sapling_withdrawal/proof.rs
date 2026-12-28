@@ -10,7 +10,14 @@ use crate::backend::halo2_proofs::{
     plonk::{Circuit, ConstraintSystem},
 };
 use crate::backend::pasta_curves::pallas::Base as Fp;
-use hinoki::{CircuitLayout, HinokiKey, HinokiProof, KeygenOptions};
+#[cfg(feature = "multicore")]
+use hinoki::PrebuiltBlocks;
+use hinoki::{BinaryCircuitBuilder, CircuitLayout, HinokiKey, HinokiProof, KeygenOptions};
+
+#[cfg(feature = "multicore")]
+use super::super::ahead::Ahead;
+#[cfg(feature = "multicore")]
+use super::binary::announce;
 
 use super::super::{
     gadget::NOTES,
@@ -24,7 +31,7 @@ use super::super::{
 use super::{
     CONDITIONS_REGION, COORDINATE_REGION, FIXED_DIGITS_REGION, Instance, NULLIFIER_REGION,
     PRE_QUANTUM_REGION, SaplingRecovery, VARIABLE_DIGITS_REGION, WORDS_REGION,
-    binary::{Cells, bindings, compile, witness_input, witness_keys},
+    binary::{Cells, bindings, compile_in, witness_input, witness_keys},
 };
 
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/sapling-recovery/native-pallas/v1";
@@ -33,6 +40,16 @@ const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/sapling-recovery/native-pallas/v1";
 /// domain and its opening profile.
 pub(super) const KEY_DIGEST: &[u8] =
     include_bytes!("../../../../circuit_data/circuit_description_ironwood_sapling_recovery");
+
+/// The blocks of the binary circuit that are built once and copied: the
+/// list that [`announce`] takes. A test keeps it the list of the blocks
+/// that the circuit builds, in the order it comes to them.
+///
+/// With the list the kinds of block are built beside the synthesis of the
+/// field circuit, from the start, and the binary circuit copies them all.
+#[cfg(feature = "multicore")]
+pub(super) const BLOCKS: &[u8] =
+    include_bytes!("../../../../circuit_data/binary_blocks_sapling_recovery");
 
 /// The compiled SaplingRecovery relation.
 ///
@@ -61,6 +78,41 @@ impl SaplingRecoveryKey {
     /// Compiles the relation without checking the pinned digest. The circuit needs no
     /// witness.
     pub(super) fn from_circuit(circuit: &SaplingRecovery) -> Result<Self, String> {
+        #[cfg(feature = "multicore")]
+        {
+            Self::compile_ahead(&PrebuiltBlocks::new(), BLOCKS, circuit)
+        }
+        #[cfg(not(feature = "multicore"))]
+        Self::compile_with(circuit, BinaryCircuitBuilder::new)
+    }
+
+    /// [`Self::from_circuit`], with the blocks of `list` built ahead in
+    /// `blocks` on threads of their own, from before the field circuit is
+    /// synthesized. The binary circuit starts when the whole list is read:
+    /// a block that it came to before would not be one that it waits for.
+    /// The threads that it waits for need no worker of the pool.
+    #[cfg(feature = "multicore")]
+    pub(super) fn compile_ahead(
+        blocks: &PrebuiltBlocks,
+        list: &[u8],
+        circuit: &SaplingRecovery,
+    ) -> Result<Self, String> {
+        let ahead = Ahead::default();
+        std::thread::scope(|scope| {
+            ahead.build_on(scope, |announced| announce(blocks, list, announced));
+            Self::compile_with(circuit, || {
+                ahead.wait();
+                BinaryCircuitBuilder::new().with_prebuilt_blocks(blocks)
+            })
+        })
+    }
+
+    /// [`Self::from_circuit`], with the binary circuit built in what
+    /// `builder` gives when the circuit is begun.
+    fn compile_with(
+        circuit: &SaplingRecovery,
+        builder: impl FnOnce() -> BinaryCircuitBuilder + Send,
+    ) -> Result<Self, String> {
         let (cells, hashes, synthesized) = Self::bound_cells(circuit)?;
         // Compile the field circuit for these bindings while the binary
         // circuit is built.
@@ -73,7 +125,7 @@ impl SaplingRecoveryKey {
             shape(1 + NOTES, 0, 1, BALANCE_ROW + 1),
             &bindings,
             || {
-                let binary = compile(&cells, &hashes)?;
+                let binary = compile_in(builder(), &cells, &hashes)?;
                 input_bits = Some(binary.input_count());
                 Ok(binary)
             },

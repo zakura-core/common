@@ -947,6 +947,8 @@ fn path_pair_preserves_both_children_in_either_direction() {
 fn signature_binds_the_transaction_key_and_signature() {
     use zpq_blake2_144::{self as lite, KeyMode, SigningKey, params};
 
+    use super::super::super::keygen_test_guard;
+
     assert_eq!(TREES, params::FORS_TREES);
     assert_eq!(GRIND_BITS, params::GRIND_BITS);
     assert_eq!(FORS_HEIGHT, params::FORS_HEIGHT);
@@ -972,6 +974,7 @@ fn signature_binds_the_transaction_key_and_signature() {
         }
     }
 
+    let guard = keygen_test_guard();
     let mut g = Builder::new()
         .with_constant_folding()
         .require_aligned_projection();
@@ -983,6 +986,7 @@ fn signature_binds_the_transaction_key_and_signature() {
     let invalid = signature(&mut g, CONTEXT, tx, pk, sig);
     let slot = g.wire_index(&invalid).unwrap();
     let circuit = g.build().unwrap();
+    drop(guard);
 
     for (record, (mode, public_key, tx_digest, signature)) in records.iter().enumerate() {
         let check = |case: &str,
@@ -1047,6 +1051,9 @@ fn signature_binds_the_payment_context() {
     use crate::hardware_wallet::CONTEXT as PAYMENT;
     use zpq_blake2_144::{KeyMode, SigningKey};
 
+    use super::super::super::keygen_test_guard;
+
+    let guard = keygen_test_guard();
     let mut g = Builder::new()
         .with_constant_folding()
         .require_aligned_projection();
@@ -1058,6 +1065,7 @@ fn signature_binds_the_payment_context() {
     let invalid = signature(&mut g, PAYMENT, tx, pk, sig);
     let slot = g.wire_index(&invalid).unwrap();
     let circuit = g.build().unwrap();
+    drop(guard);
 
     let digest: [u8; SIGHASH_BYTES] = from_fn(|i| i as u8);
     let key = SigningKey::from_seed(KeyMode::Regular, &mut [1; 36], [2; BYTES]);

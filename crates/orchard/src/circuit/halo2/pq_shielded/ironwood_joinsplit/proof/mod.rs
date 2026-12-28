@@ -375,11 +375,11 @@ pub(crate) fn shape_columns(
 
 #[cfg(test)]
 mod tests {
-    use super::super::row_log;
     use super::super::testing::{
         FIXTURE_INPUTS, NOTES, fixture_with_output_rho, join_split_fixture,
     };
     use super::super::tests::recovery_key;
+    use super::super::{keygen_test_guard, row_log};
     use super::*;
     use crate::backend::ff::{Field, PrimeField};
     use crate::backend::halo2_proofs::{
@@ -398,6 +398,7 @@ mod tests {
     fn a_key_whose_parts_build_their_own_blocks_is_built() {
         use super::super::super::ahead::built_in_a_small_pool;
 
+        let _guard = keygen_test_guard();
         let key = || {
             let circuit = IronwoodJoinSplit::<2, true>::unknown();
             RecoveryKey::<2>::compile_ahead(&PrebuiltBlocks::new(), &[], &circuit, PROFILE)
@@ -414,6 +415,7 @@ mod tests {
     #[cfg(feature = "multicore")]
     #[test]
     fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
+        let _guard = keygen_test_guard();
         fn check<const N: usize>(name: &str) {
             let circuit = IronwoodJoinSplit::<N, true>::unknown();
             let compile = |blocks: &PrebuiltBlocks, list: &[u8]| {
@@ -450,6 +452,7 @@ mod tests {
     // If the binary circuit bound others, that work would be done twice.
     #[test]
     fn the_binary_circuit_binds_the_cells_named_in_advance() {
+        let _guard = keygen_test_guard();
         let circuit = IronwoodJoinSplit::<2, true>::unknown();
         let layout = layout::Layout::from_circuit(&circuit).unwrap();
         let mut expected = binary::bindings(&layout.leaves, &layout.roots, &layout.hashes, None);
@@ -481,6 +484,7 @@ mod tests {
         ];
         let (circuit, _) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>().without_witnesses();
+        let _guard = keygen_test_guard();
         let key = RecoveryKey::compile_for_test(&circuit, PROFILE).unwrap();
         let verifier = key.key.into_verifier();
         assert_eq!(verifier.circuit_digest(), CIRCUIT_DIGEST);
@@ -556,6 +560,7 @@ mod tests {
 
     #[test]
     fn rejects_crossed_membership_paths_even_with_distinct_cells() {
+        let _guard = keygen_test_guard();
         let circuit = join_split_fixture()
             .0
             .with_blake2b::<true>()
@@ -570,6 +575,7 @@ mod tests {
 
     #[test]
     fn rejects_a_key_that_omits_a_membership_binding() {
+        let _guard = keygen_test_guard();
         let circuit = join_split_fixture()
             .0
             .with_blake2b::<true>()
@@ -619,6 +625,7 @@ mod tests {
         // The Pallas layout checks BLAKE2b in its gates, but membership remains
         // with the binary circuit, which the native backend does not have.
         let (circuit, _) = join_split_fixture();
+        let _guard = keygen_test_guard();
         let params = Params::<vesta::Affine>::new(row_log(NOTES, NOTES));
         assert!(matches!(
             keygen_vk(&params, &circuit),
@@ -628,6 +635,7 @@ mod tests {
 
     #[test]
     fn rejects_a_key_that_omits_a_delegated_hash() {
+        let _guard = keygen_test_guard();
         let (circuit, _) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>();
         let layout = layout::Layout::from_circuit(&circuit).unwrap();
