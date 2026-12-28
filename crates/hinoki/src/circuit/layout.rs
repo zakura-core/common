@@ -744,7 +744,13 @@ pub(crate) fn discharged_by_width(mask: u16) -> bool {
 
 /// A copy cycle can resolve an advice cell to another cell or to a fixed value.
 /// Store the fixed values once per cycle so every advice cell only needs an index.
+///
+/// Most cells are in no cycle and resolve to themselves. Such a cell has a
+/// zero entry, so the table starts as memory that nothing has written.
 pub(super) struct CopyAliases {
+    /// Zero for a cell that resolves to itself. Otherwise one more than
+    /// the cell it resolves to, or than [`Self::CONSTANT_TAG`] and the
+    /// index of its constant.
     entries: Vec<u64>,
     constants: Vec<Fp>,
 }
@@ -754,7 +760,7 @@ impl CopyAliases {
 
     fn new(advice_len: usize) -> Self {
         Self {
-            entries: (0..advice_len as u64).collect(),
+            entries: vec![0; advice_len],
             constants: Vec::new(),
         }
     }
@@ -772,12 +778,14 @@ impl CopyAliases {
             }
         };
         for &cell in members {
-            self.entries[cell as usize] = entry;
+            self.entries[cell as usize] = entry + 1;
         }
     }
 
     fn get(&self, index: usize) -> Atom {
-        let entry = self.entries[index];
+        let Some(entry) = self.entries[index].checked_sub(1) else {
+            return Atom::Cell(index as Cell);
+        };
         if entry < Self::CONSTANT_TAG {
             Atom::Cell(entry as Cell)
         } else {
@@ -790,7 +798,7 @@ impl CopyAliases {
         self.entries
             .iter()
             .enumerate()
-            .filter(|&(cell, &entry)| cell as u64 != entry)
+            .filter(|&(cell, &entry)| entry != 0 && cell as u64 != entry - 1)
             .map(|(cell, _)| (cell as Cell, self.get(cell)))
             .collect()
     }
@@ -918,6 +926,9 @@ impl Layout {
                 .ok_or("layout too large")?
         ];
         let mut gates = Vec::new();
+        // The cells of one cycle.
+        let mut advice = Vec::new();
+        let mut public = Vec::new();
         for (column, mapping) in perm.iter().enumerate() {
             for (row, &target) in mapping.iter().enumerate() {
                 let start = (column, row);
@@ -925,8 +936,8 @@ impl Layout {
                     continue;
                 }
                 let mut current = start;
-                let mut advice = Vec::new();
-                let mut public = Vec::new();
+                advice.clear();
+                public.clear();
                 let mut constant = None;
                 loop {
                     let (column, row) = current;
@@ -964,7 +975,7 @@ impl Layout {
                     None => Atom::Cell(*public.first().or_else(|| advice.first()).unwrap()),
                 };
                 aliases.set(&advice, head);
-                for cell in public {
+                for &cell in &public {
                     let value = Atom::Cell(cell);
                     if value != head {
                         // Keep the public equality even when subsequent queries
