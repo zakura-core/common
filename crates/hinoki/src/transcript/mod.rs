@@ -151,6 +151,9 @@ impl Blake2sTranscript {
 pub(crate) struct BufferedHasher<'a> {
     hash: Option<&'a mut blake2s_simd::State>,
     pending: Vec<u8>,
+    // What a recording was given whole, in order, each after the bytes
+    // that were written before it. `pending` follows the last.
+    pieces: Vec<Vec<u8>>,
 }
 
 impl<'a> BufferedHasher<'a> {
@@ -160,6 +163,7 @@ impl<'a> BufferedHasher<'a> {
         Self {
             hash: Some(hash),
             pending: Vec::with_capacity(Self::FLUSH_BYTES + 64),
+            pieces: Vec::new(),
         }
     }
 
@@ -168,13 +172,42 @@ impl<'a> BufferedHasher<'a> {
         BufferedHasher {
             hash: None,
             pending: Vec::new(),
+            pieces: Vec::new(),
         }
     }
 
     /// The bytes written to a recording writer.
-    pub(crate) fn into_bytes(mut self) -> Vec<u8> {
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        let mut pieces = self.into_pieces();
+        match pieces.len() {
+            0 => Vec::new(),
+            1 => pieces.swap_remove(0),
+            _ => pieces.concat(),
+        }
+    }
+
+    /// The bytes written to a recording writer, as pieces that follow one
+    /// another. Where one ends says nothing of the bytes.
+    pub(crate) fn into_pieces(mut self) -> Vec<Vec<u8>> {
         assert!(self.hash.is_none(), "only a recording keeps its bytes");
-        core::mem::take(&mut self.pending)
+        let mut pieces = core::mem::take(&mut self.pieces);
+        if !self.pending.is_empty() {
+            pieces.push(core::mem::take(&mut self.pending));
+        }
+        pieces
+    }
+
+    /// [`Self::update`] with bytes that the writer may keep. A recording
+    /// keeps them as they are, where `update` would copy them.
+    pub(crate) fn update_owned(&mut self, bytes: Vec<u8>) -> &mut Self {
+        if self.hash.is_some() {
+            return self.update(&bytes);
+        }
+        if !self.pending.is_empty() {
+            self.pieces.push(core::mem::take(&mut self.pending));
+        }
+        self.pieces.push(bytes);
+        self
     }
 
     #[inline]
@@ -462,6 +495,36 @@ mod tests {
         }
         // Builds with and without `multicore` have to agree on the value.
         assert_eq!(section(b"hinoki", &[2])[..8], PINNED);
+    }
+
+    /// A writer may keep what it is given whole. What it holds is then the
+    /// bytes it would hold had each been copied, for a recording and for a
+    /// hasher alike.
+    #[test]
+    fn bytes_given_whole_are_the_bytes_written() {
+        let pieces: [&[u8]; 6] = [b"", b"hinoki", b"", &[7; 300], b"key", b""];
+        let all = pieces.concat();
+        // Every choice of which pieces are given whole.
+        for whole in 0..1u32 << pieces.len() {
+            let write = |h: &mut BufferedHasher<'_>| {
+                for (i, piece) in pieces.iter().enumerate() {
+                    if whole >> i & 1 != 0 {
+                        h.update_owned(piece.to_vec());
+                    } else {
+                        h.update(piece);
+                    }
+                }
+            };
+            let mut recording = BufferedHasher::recording();
+            write(&mut recording);
+            assert_eq!(recording.into_bytes(), all);
+            let mut recording = BufferedHasher::recording();
+            write(&mut recording);
+            assert_eq!(recording.into_pieces().concat(), all);
+            let mut state = blake2s_simd::State::new();
+            write(&mut BufferedHasher::new(&mut state));
+            assert_eq!(state.finalize(), blake2s_simd::blake2s(&all));
+        }
     }
 
     #[test]

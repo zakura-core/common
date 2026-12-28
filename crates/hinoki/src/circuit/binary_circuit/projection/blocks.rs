@@ -825,7 +825,7 @@ impl Plan {
                 }
                 out
             }) {
-                hash.update(&bytes);
+                hash.update_owned(bytes);
             }
         }
     }
