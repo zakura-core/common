@@ -50,6 +50,31 @@ fn weighted_bit_sum<F: Field>(products: &[BitProduct], weights: &[F], values: &[
         .sum()
 }
 
+/// Lookup selections can require more rounds than the product groups.
+/// Build the first `len` entries of `eq_table(point)` in the same order.
+fn product_weights(point: &[Fp], len: usize) -> Vec<Fp> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let (low, high) = point.split_at(arity(len));
+    let mut weights = vec![Fp::ZERO; len];
+    // Every retained index has zeroes in the high bits.
+    weights[0] = high.iter().fold(Fp::ONE, |w, &x| w * (Fp::ONE - x));
+    for (i, &x) in low.iter().enumerate() {
+        let half = 1 << i;
+        let (left, right) = weights[..len.min(2 * half)].split_at_mut(half);
+        for (a, b) in left.iter_mut().zip(right.iter_mut()) {
+            *b = *a * x;
+            *a -= *b;
+        }
+        // In the last round some left entries have no retained right sibling.
+        for a in &mut left[right.len()..] {
+            *a *= Fp::ONE - x;
+        }
+    }
+    weights
+}
+
 struct ProverTables {
     gates: Vec<Vec<Vec<Fp>>>,
     selections: Vec<lookup_selection::Prover>,
@@ -246,7 +271,13 @@ impl Layout {
         batch: &mut Batch,
         mut project: impl FnMut(usize, Fp),
     ) {
-        let eq = eq_table(point);
+        let len = self
+            .groups
+            .iter()
+            .map(|group| group.terms + group.bit_groups)
+            .max()
+            .unwrap_or(0);
+        let eq = product_weights(point, len);
         let mut next = 0;
         let mut power = Fp::ONE;
         for group in &self.groups {
@@ -345,6 +376,18 @@ fn eval_round(claim: Fp, coefficients: &[Fp], at: Fp) -> Fp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn product_weights_match_every_prefix() {
+        let point = [2, 3, 5, 7, 11, 13, 17].map(Fp::from);
+        for n in 0..=point.len() {
+            let point = &point[..n];
+            let full = eq_table(point);
+            for len in 0..=full.len() {
+                assert_eq!(product_weights(point, len), full[..len]);
+            }
+        }
+    }
 
     #[test]
     fn factored_round_matches_evaluation_on_the_padded_cube() {
