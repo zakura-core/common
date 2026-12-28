@@ -1,4 +1,4 @@
-//! The recovery reader requires explicit opt-in and rejects retired formats.
+//! The PQ shielded reader requires explicit opt-in and rejects retired formats.
 use super::super::{BundleId, DigestError, Envelope, MapKind};
 use super::ironwood_joinsplit::{payment, signed_key_switch};
 use crate::transaction::Transaction;
@@ -23,7 +23,7 @@ fn invalid_payload<T>(result: Result<T, DigestError>, expected: BundleId, locati
 }
 
 #[test]
-fn envelope_digests_reject_malformed_recovery_effects() {
+fn envelope_digests_reject_malformed_pq_shielded_effects() {
     for tx in [payment(), signed_key_switch()] {
         let (header, deltas, effects, auth) = envelope(&tx).into_parts();
         for (index, effect) in effects.iter().enumerate() {
@@ -48,7 +48,7 @@ fn envelope_digests_reject_malformed_recovery_effects() {
 }
 
 #[test]
-fn missing_recovery_proofs_leave_their_effects_out_of_the_authorizing_commitment() {
+fn missing_pq_shielded_proofs_leave_their_effects_out_of_the_authorizing_commitment() {
     for tx in [payment(), signed_key_switch()] {
         let (header, deltas, effects, auth) = envelope(&tx).into_parts();
         for (index, effect) in effects.iter().enumerate() {
@@ -56,7 +56,7 @@ fn missing_recovery_proofs_leave_their_effects_out_of_the_authorizing_commitment
             proofs.remove(index);
             let incomplete =
                 Envelope::new(header, deltas.clone(), effects.clone(), proofs.clone()).unwrap();
-            assert!(Transaction::from_v7_envelope_with_recovery(incomplete.clone()).is_err());
+            assert!(Transaction::from_v7_envelope_with_pq_shielded(incomplete.clone()).is_err());
             assert_eq!(incomplete.txid(|_| None).unwrap(), tx.txid());
 
             let mut malformed = effects.clone();
@@ -76,7 +76,7 @@ fn missing_recovery_proofs_leave_their_effects_out_of_the_authorizing_commitment
 }
 
 #[test]
-fn empty_recovery_proofs_only_invalidate_the_authorizing_commitment() {
+fn empty_pq_shielded_proofs_only_invalidate_the_authorizing_commitment() {
     for tx in [payment(), signed_key_switch()] {
         let (header, deltas, effects, auth) = envelope(&tx).into_parts();
         for (index, proof) in auth.iter().enumerate() {
@@ -85,7 +85,7 @@ fn empty_recovery_proofs_only_invalidate_the_authorizing_commitment() {
             let envelope =
                 Envelope::new(header, deltas.clone(), effects.clone(), malformed).unwrap();
             assert_eq!(envelope.txid(|_| None).unwrap(), tx.txid());
-            assert!(Transaction::from_v7_envelope_with_recovery(envelope.clone()).is_err());
+            assert!(Transaction::from_v7_envelope_with_pq_shielded(envelope.clone()).is_err());
             invalid_payload(
                 envelope.auth_digest(|_| panic!("registered proof")),
                 proof.bundle,
@@ -96,20 +96,20 @@ fn empty_recovery_proofs_only_invalidate_the_authorizing_commitment() {
 }
 
 #[test]
-fn recovery_delta_without_an_effect_is_not_an_ordinary_transaction() {
+fn pq_shielded_delta_without_an_effect_is_not_an_ordinary_transaction() {
     let (header, deltas, _, _) =
         Envelope::read(include_bytes!("signed/sapling-recovery.bin").as_slice())
             .unwrap()
             .into_parts();
     for bundle in [
-        BundleId::SAPLING_RECOVERY,
+        BundleId::SAPLING_WITHDRAWAL,
         BundleId::ORCHARD_KEY_SWITCH,
         BundleId::IRONWOOD_JOINSPLIT,
     ] {
         let mut delta = deltas[0];
         delta.bundle = bundle;
         let envelope = Envelope::new(header, alloc::vec![delta], Vec::new(), Vec::new()).unwrap();
-        assert!(Transaction::from_v7_envelope_with_recovery(envelope.clone()).is_err());
+        assert!(Transaction::from_v7_envelope_with_pq_shielded(envelope.clone()).is_err());
         let mut bytes = Vec::new();
         envelope.write(&mut bytes).unwrap();
         assert_requires_opt_in(&bytes, BranchId::Nu9);
@@ -152,21 +152,22 @@ fn retired_transactions_cannot_be_hashed_as_payments_or_key_switches() {
             invalid_bundle,
             MapKind::EffectBundles,
         );
-        assert!(Transaction::from_v7_envelope_with_recovery(envelope).is_err());
+        assert!(Transaction::from_v7_envelope_with_pq_shielded(envelope).is_err());
         assert_requires_opt_in(bytes, BranchId::Nu9);
     }
     let inline = Envelope::read(include_bytes!("inline/orchard-recovery.bin").as_slice()).unwrap();
-    assert!(Transaction::from_v7_envelope_with_recovery(inline).is_err());
+    assert!(Transaction::from_v7_envelope_with_pq_shielded(inline).is_err());
 }
 
-// The ordinary reader and the recovery reader must agree on a standard bundle on NU9.
+// The ordinary reader and the PQ shielded reader must agree on a standard bundle on NU9.
 #[test]
 fn base_ironwood_stays_available_on_nu9() {
     let mut bytes = hex::decode(super::vectors::TEST_VECTORS[0].tx).unwrap();
     bytes[8..12].copy_from_slice(&u32::from(BranchId::Nu9).to_le_bytes());
     for tx in [
         Transaction::read(&bytes[..], BranchId::Nu9).unwrap(),
-        Transaction::from_v7_envelope_with_recovery(Envelope::read(&bytes[..]).unwrap()).unwrap(),
+        Transaction::from_v7_envelope_with_pq_shielded(Envelope::read(&bytes[..]).unwrap())
+            .unwrap(),
     ] {
         tx.check_v7_transaction_rules().unwrap();
         assert!(tx.ironwood_joinsplits().is_none());
@@ -189,15 +190,16 @@ fn assert_requires_opt_in(bytes: &[u8], branch: BranchId) {
     let error = Transaction::read(bytes, branch).unwrap_err();
     assert_eq!(
         alloc::format!("{error}"),
-        "recovery requires explicit opt-in"
+        "PQ shielded bundles require explicit opt-in"
     );
 }
 #[test]
-fn ordinary_v7_uses_the_same_reader_with_recovery_enabled() {
+fn ordinary_v7_uses_the_same_reader_with_pq_shielded_enabled() {
     for v in super::vectors::TEST_VECTORS {
         let bytes = hex::decode(v.tx).unwrap();
-        let tx = Transaction::from_v7_envelope_with_recovery(Envelope::read(&bytes[..]).unwrap())
-            .unwrap();
+        let tx =
+            Transaction::from_v7_envelope_with_pq_shielded(Envelope::read(&bytes[..]).unwrap())
+                .unwrap();
         assert!(tx.ironwood_joinsplits().is_none());
         assert!(tx.ironwood_opaque_payloads().next().is_none());
         assert_eq!(hex::encode(tx.txid().as_ref()), v.txid);
@@ -205,25 +207,26 @@ fn ordinary_v7_uses_the_same_reader_with_recovery_enabled() {
     }
 }
 
-/// Keys for one kind of recovery transaction accept no other kind and no ordinary one.
+/// Keys for one kind of PQ shielded transaction accept no other kind and no ordinary one.
 #[cfg(feature = "recovery-verification")]
 #[test]
 fn payment_keys_accept_only_payments() {
-    use super::super::ironwood_joinsplit::RecoveryVerifier;
+    use super::super::pq_shielded::Verifier;
 
-    let keys = || RecoveryVerifier::BonsaiPayment {
+    let keys = || Verifier::BonsaiPayment {
         two: None,
         five: None,
     };
     // The key switch and the withdrawal carry no payment at all.
-    assert!(!signed_key_switch().verify_recovery(keys()));
-    assert!(!super::sapling_recovery::withdrawal().verify_recovery(keys()));
+    assert!(!signed_key_switch().verify_pq_shielded(keys()));
+    assert!(!super::sapling_withdrawal::withdrawal().verify_pq_shielded(keys()));
     // A payment needs the key for the size of each of its JoinSplits.
-    assert!(!payment().verify_recovery(keys()));
+    assert!(!payment().verify_pq_shielded(keys()));
     for v in super::vectors::TEST_VECTORS {
         let bytes = hex::decode(v.tx).unwrap();
-        let tx = Transaction::from_v7_envelope_with_recovery(Envelope::read(&bytes[..]).unwrap())
-            .unwrap();
-        assert!(!tx.verify_recovery(keys()));
+        let tx =
+            Transaction::from_v7_envelope_with_pq_shielded(Envelope::read(&bytes[..]).unwrap())
+                .unwrap();
+        assert!(!tx.verify_pq_shielded(keys()));
     }
 }

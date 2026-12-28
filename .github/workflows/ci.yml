@@ -1775,12 +1775,12 @@ jobs:
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked
           --no-default-features --features recovery-verification
-          --test recovery_verification
+          --test pq_shielded_verification
       - name: Prove and verify a key switch, a payment and a Sapling withdrawal
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked --lib
           --features recovery-transaction
-          -- ironwood_joinsplit::proofs sapling_recovery::proofs
+          -- ironwood_joinsplit::proofs sapling_withdrawal::proofs
       - name: Check node construction without wallet derivation
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib

@@ -221,14 +221,14 @@ fn check_shared_spend(
     inputs: &[PqTxIn<impl bundle::Authorization<ScriptSig = Script>>],
     coins: &[PqTxOut],
 ) -> Result<(), SharedPqError> {
-    super::v7::pq::check_shared_layout(
+    super::v7::pq_transparent::check_shared_layout(
         branch,
         legacy_inputs,
         inputs
             .iter()
             .map(|input| (input.sequence(), Some(input.script_sig().0.0.len()))),
     )?;
-    super::v7::pq::check_shared_coins(coins)
+    super::v7::pq_transparent::check_shared_coins(coins)
 }
 
 impl<A: Authorization> TransactionData<A> {

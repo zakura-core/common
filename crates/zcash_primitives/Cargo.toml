@@ -119,7 +119,7 @@ harness = false
 required-features = ["circuits", "wallet"]
 
 [[test]]
-name = "recovery_verification"
+name = "pq_shielded_verification"
 required-features = ["recovery-verification"]
 
 [[test]]

@@ -85,17 +85,17 @@ impl BundleId {
     /// Ironwood, variant 0.
     pub const IRONWOOD: Self = Self::v0(BundleType::IRONWOOD);
     /// Sapling withdrawal to one PQ transparent output.
-    pub const SAPLING_RECOVERY: Self = Self::new(BundleType::SAPLING, BundleVariant::V1);
+    pub const SAPLING_WITHDRAWAL: Self = Self::new(BundleType::SAPLING, BundleVariant::V1);
     /// The Orchard notes that a key switch spends. The variant is provisional.
     pub const ORCHARD_KEY_SWITCH: Self = Self::new(BundleType::ORCHARD, BundleVariant::V1);
     /// The Ironwood JoinSplits of a key switch or a Bonsai payment. The variant is provisional.
     pub const IRONWOOD_JOINSPLIT: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V1);
 
-    /// Whether this bundle requires explicit recovery support.
-    pub const fn is_recovery(self) -> bool {
+    /// Whether this bundle requires explicit PQ shielded support.
+    pub const fn is_pq_shielded(self) -> bool {
         matches!(
             self,
-            Self::SAPLING_RECOVERY | Self::ORCHARD_KEY_SWITCH | Self::IRONWOOD_JOINSPLIT
+            Self::SAPLING_WITHDRAWAL | Self::ORCHARD_KEY_SWITCH | Self::IRONWOOD_JOINSPLIT
         )
     }
 
@@ -137,7 +137,7 @@ impl BundleId {
             | Self::SAPLING
             | Self::ORCHARD
             | Self::IRONWOOD
-            | Self::SAPLING_RECOVERY
+            | Self::SAPLING_WITHDRAWAL
             | Self::ORCHARD_KEY_SWITCH
             | Self::IRONWOOD_JOINSPLIT => Some(ALL),
             Self::COINBASE => Some(Registration {

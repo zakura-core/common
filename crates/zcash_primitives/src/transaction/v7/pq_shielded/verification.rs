@@ -1,13 +1,13 @@
-use super::Recovery;
-use crate::transaction::{Transaction, v7::sapling_recovery::sighash};
+use super::Operation;
+use crate::transaction::{Transaction, v7::sapling_withdrawal::sighash};
 use orchard::circuit::{
     KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, SaplingRecoveryKey,
     ironwood_joinsplit::BonsaiJoinSplitVerifier,
 };
 
-/// Keys for the complete set of proofs carried by a recovery transaction.
+/// Keys for the complete set of proofs carried by a PQ shielded transaction.
 #[non_exhaustive]
-pub enum RecoveryVerifier<'a> {
+pub enum Verifier<'a> {
     /// One Sapling proof paying a PQ transparent output.
     SaplingWithdrawal {
         /// Checks ownership and the amount withdrawn from Sapling.
@@ -36,6 +36,11 @@ pub enum RecoveryVerifier<'a> {
 }
 
 impl Transaction {
+    /// Node compatibility entry point for [Self::verify_pq_shielded].
+    pub fn verify_recovery(&self, keys: Verifier<'_>) -> bool {
+        self.verify_pq_shielded(keys)
+    }
+
     /// Verify all proofs against the same transaction. A Sapling withdrawal must also
     /// name the frozen root that `keys` carries.
     ///
@@ -45,11 +50,11 @@ impl Transaction {
     /// no nullifier is spent. Both Sapling nullifiers of a withdrawal, a filler's
     /// included, belong in the Sapling nullifier set. Read them from
     /// `sapling_withdrawal`, since `sapling_bundle` returns nothing for a withdrawal.
-    pub fn verify_recovery(&self, keys: RecoveryVerifier<'_>) -> bool {
-        match (self.recovery(), keys) {
+    pub fn verify_pq_shielded(&self, keys: Verifier<'_>) -> bool {
+        match (self.pq_shielded(), keys) {
             (
-                Some(Recovery::SaplingWithdrawal { withdrawal, .. }),
-                RecoveryVerifier::SaplingWithdrawal {
+                Some(Operation::SaplingWithdrawal { withdrawal, .. }),
+                Verifier::SaplingWithdrawal {
                     sapling,
                     frozen_root,
                 },
@@ -59,13 +64,12 @@ impl Transaction {
                     && sapling.verify(statement, sighash(self.txid()), withdrawal.proof())
             }
             (
-                Some(Recovery::KeySwitch { ironwood, orchard }),
-                keys @ RecoveryVerifier::KeySwitch { .. },
+                Some(Operation::KeySwitch { ironwood, orchard }),
+                keys @ Verifier::KeySwitch { .. },
             ) => ironwood.verify(orchard, self.txid(), keys),
-            (
-                Some(Recovery::BonsaiPayment { ironwood }),
-                keys @ RecoveryVerifier::BonsaiPayment { .. },
-            ) => ironwood.verify(None, self.txid(), keys),
+            (Some(Operation::Payment { ironwood }), keys @ Verifier::BonsaiPayment { .. }) => {
+                ironwood.verify(None, self.txid(), keys)
+            }
             _ => false,
         }
     }

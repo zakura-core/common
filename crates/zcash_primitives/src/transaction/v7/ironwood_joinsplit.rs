@@ -1,7 +1,7 @@
 //! Experimental wire format for the transactions of a wallet with a Bonsai key: the key
 //! switch, which moves its old notes to addresses that commit to the key, and the payments
 //! that the key then signs. Both are ordinary [`Transaction`]s with their own Ironwood and
-//! Orchard bundles, which [`Transaction::from_v7_envelope_with_recovery`] reads. No network
+//! Orchard bundles, which [`Transaction::from_v7_envelope_with_pq_shielded`] reads. No network
 //! accepts them.
 //!
 //! Reading checks structure only. Enable `recovery-verification` to verify the
@@ -54,7 +54,8 @@ pub use build::EncryptedWitness;
 #[cfg(feature = "recovery-verification")]
 mod verify;
 #[cfg(feature = "recovery-verification")]
-pub use super::recovery::RecoveryVerifier;
+/// Verifier import used by existing nodes.
+pub use super::pq_shielded::Verifier as RecoveryVerifier;
 
 /// Supported input and output counts for one Ironwood JoinSplit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -890,7 +891,7 @@ pub(super) fn read(envelope: &Envelope) -> Result<Transaction, Error> {
 
 impl<A: crate::transaction::Authorization> TransactionData<A> {
     /// The JoinSplits of a key switch or a Bonsai payment. Verify them with
-    /// [`Transaction::verify_recovery`].
+    /// [`Transaction::verify_pq_shielded`].
     pub fn ironwood_joinsplits(&self) -> Option<&IronwoodJoinSplits> {
         match &self.ironwood_bundle {
             Some(IronwoodBundle::JoinSplit(bundle)) => Some(bundle),
@@ -921,8 +922,8 @@ pub fn minimum_fee(joinsplits: &[usize], orchard_spends: usize) -> Option<Zatosh
 fn fee_inputs(
     joinsplits: &[usize],
     orchard_spends: usize,
-) -> Option<super::recovery::RecoveryFeeInputs> {
-    super::recovery::RecoveryFeeInputs::from_shapes(
+) -> Option<super::pq_shielded::FeeInputs> {
+    super::pq_shielded::FeeInputs::from_shapes(
         joinsplits.iter().copied().map(JoinSplitShape::from_inputs),
         orchard_spends,
     )
