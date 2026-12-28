@@ -1,0 +1,612 @@
+# Hinoki protocol flow
+
+The prover and verifier agree on a compiled key and the public instance.
+The prover uses the witness recipe to pack the advice cells and any
+binary trace. The verifier can discard the recipe with
+`HinokiKey::into_verifier` without changing either digest.
+
+As in the [protocol overview (PDF)](../Hinoki.pdf), $p$ is the Pallas base field
+modulus. The bit sumcheck uses $\mathbb{F}_{q^2}$ with $q = 2^{64} - 59$.
+GKR, binary gates, ring switching and BEEP use $B=\mathbb{F}_{2^{128}}$.
+
+## Interactive protocol flow diagram
+
+```mermaid
+sequenceDiagram
+    participant P as Prover
+    participant V as Verifier
+    Note over P,V: Compiled relation key and public instance
+    P->>V: Witness Merkle root, compact mixer seed, and binding evaluations
+    P->>V: Masked Pallas gate and lookup checks
+    P->>V: Masked bridge column sums and fp64 bit sumcheck
+    P->>V: Masked integer row folds and Pallas bridge quotient
+    Note over P,V: Sample three fingerprint primes
+    P->>V: Masked fingerprint and fp64 congruence quotients, then GKR
+    opt Circuit has a binary trace
+        P->>V: Masked binary gate sumcheck
+        opt Circuit uses temporary products
+            P->>V: Product layers from deepest to shallowest
+        end
+        Note over P,V: Batch the binary and GKR claims
+    end
+    P->>V: Masked binary opening sumcheck
+    P->>V: 128 trace-zero values from trace packing
+    Note over P,V: Sample trace-packing batch weights
+    P->>V: Blinded seed combination
+    Note over P,V: Sample a challenge and batch into one packed inner-product claim
+    P->>V: Four BEEP folds, second root and binding evaluations
+    P->>V: First-tree rows and Merkle siblings
+    P->>V: Three or four more folds and the final message prefix
+    Note over P,V: Verifier restores zeros and checks the final inner product
+    P->>V: Partial second-tree rows, Merkle siblings and salts
+    Note over P,V: Verifier reconstructs omitted lanes and checks the second root
+```
+
+Both parties derive challenges from the transcript with Fiat–Shamir. Each
+arrow groups the proof messages for that step.
+
+BitZ PCS (ePrint 2026/2141) · BEEP (ePrint 2026/2930) · GKR (2008)
+
+<details>
+<summary>Witness commitment</summary>
+
+The prover packs 128 bits per word.
+It keeps the words through the last arithmetic pad, then appends the masks
+for GKR, the optional binary circuit, the opening sumcheck and trace packing.
+This gives the data vector $M$ of length `data_words`. The count excludes the
+compact mask's 3,072 pad anchors, block padding and zero suffix.
+
+The prover applies the compact mask, encodes $\widetilde M$ in 16 lanes
+and commits to the rows with an unsalted BLAKE2s-256 Merkle tree. The
+verifier absorbs the instance, root $R_0$, public mixer seed and two binding
+evaluations before deriving circuit challenges. BEEP authenticates those
+evaluations in the final opening.
+
+A slot's bits encode an integer that the Pallas equations read modulo $p$.
+When the binary circuit reads a full-width cell, the relation also enforces
+its canonical 255-bit encoding.
+
+### Instance, proof layout, and circuit transcript
+
+The instance must match the key's column count, column lengths and value
+bounds. A cell accepts any Pallas element, an unsigned integer of at most
+$n$ bits or a signed integer in $[-2^{n-1}, 2^{n-1})$. Negatives use field
+negation. A zero-bit bound admits only zero. Columns must fit the usable
+rows. The circuit reads missing rows as zero, but adding or dropping
+trailing zeros changes the instance length and fails verification.
+
+The Pallas base field modulus $p$ satisfies $2^{254} < p < 2^{255}$.
+The signed encoding is therefore injective for $n \le 254$. At $n = 255$,
+the signed bound admits every field element. For example, $-2^{254}$ and
+$p - 2^{254}$ are both in range and encode to the same field element.
+
+A proof is the concatenation of the following parts. All integers are
+little-endian.
+
+| Part | Bytes |
+| --- | --- |
+| Merkle root | 32 |
+| Mixer seed | 32 |
+| Two binding evaluations | 2 × 16 |
+| Proof-of-work nonce | 8 |
+| Pallas stream | 4-byte length, then the stream |
+| fp64 bit sumcheck | 25 × 8, then 40 for each round |
+| BitZ reduction stream | 4-byte length, then the stream |
+| Opening stream | 4-byte length, then the stream |
+
+Decoding rejects trailing bytes, incorrect Pallas or reduction stream
+lengths and non-canonical fp64 coefficients. The opening stream contains
+the optional binary gate reduction, the binary opening sumcheck, trace
+packing and BEEP. For a given key, only the number of Merkle siblings affects
+the proof length. Decoding checks the key's multiproof bounds. Verification
+derives the exact paths from the transcript and consumes each stream in full.
+Section 9 of the overview reports payment proof sizes.
+
+### Hash domains and byte streams
+
+Transcripts, key digests, work checks and the compact mixer start with
+unkeyed BLAKE2s-256 personalized with `HinokiS1`. Hash the domain label's
+byte length as an 8-byte little-endian integer, then the label.
+
+[Codeword Merkle hashes](../../src/pcs/commitment.rs) set the personalization
+directly and hash only the payload. Roots and siblings carry all 32 bytes.
+
+| Node | Personalization | Payload |
+| --- | --- | --- |
+| First-tree leaf | `HinokiL1` | Complete row in lane order, 16 little-endian bytes per field element |
+| Second-tree leaf | `HinokiA1` | 32-byte salt followed by the complete row in the same encoding |
+| Parent in either tree | `HinokiN1` | Left digest followed by right digest, one 64-byte block |
+
+The [relation digest](../../src/proof/keygen.rs), `circuit_digest()`, uses
+`zcash/halo2-bitz/native-pallas-key/v1`. It hashes these fields in order.
+
+1. `Pallas relation in chunks v1` and a chunked section for the sizes, slots,
+   coefficient table, equations, products and public cells.
+2. `BitZ instance shape v1`, the column count and, for each column, its length
+   and cell descriptors. Counts and lengths take 8 bytes. The two-byte
+   descriptors are `[0, 0]` for field elements, `[1, n]` for unsigned values
+   and `[2, n]` for signed values.
+3. When there are binary bits, `binary circuit placement v2`, the 8-byte start
+   bit, the chunked binary circuit and a one-byte placement flag. A flag of
+   one adds a chunked description of the separated layout.
+4. When present, `batched Pallas bit products v1` and its entries, then
+   `shared Pallas point selection v2` and its entries. Each list has an
+   8-byte count and is omitted with its tag if empty.
+
+For each [chunked section](../../src/transcript/mod.rs), hash consecutive
+65,536-byte chunks with unkeyed BLAKE2s-256 personalized with `HinokiKC`.
+Use the remaining bytes for a short last chunk. Feed `0x01` and the digest
+of each chunk to the outer hash, then `0x00` and the section's total byte
+length as 8 little-endian bytes.
+
+To pin a verifier, use the [full key digest](../../src/proof/mod.rs), `key_digest()`.
+Under `zcash/halo2-hinoki/key/v2`, hash the application domain's byte length
+as 8 little-endian bytes, the application domain, the 32-byte relation
+digest, the base-two logarithms of the row count and total witness grid
+size in bits (one byte each), then the six-byte opening frame and
+`data_words` (8 bytes). Append the target and field width (8 bytes each),
+the default Johnson slack log (4 bytes), binding sample count (8 bytes),
+both effective slack logs (one byte each) and the sumcheck work threshold
+(4 bytes). Concatenate the fields directly in little-endian order.
+
+All BLAKE2Xs streams use unknown output length (`0xffff`), even for a
+short read. To expand a BLAKE2s digest,
+use its 32 bytes as the entire message of an unkeyed BLAKE2Xs stream.
+
+The prover also uses three keyed BLAKE2Xs streams. Each takes a 32-byte
+seed as the key and the literal label bytes as the entire message.
+
+| Purpose | Message | Seed | Output order |
+| --- | --- | --- | --- |
+| Row salts | `Hinoki/S1/row-salts` | Fresh random seed for the second tree | Row $i$ reads 32 bytes at offset $32i$ |
+| Field masks | `Hinoki/S1/field-masks` | Fresh random seed per batch | 16 bytes per field element |
+| Binary weights | `Hinoki/S1/binary-weights` | Transcript sample | 16 bytes per bound bit |
+
+The verifier reproduces the binary weights from the transcript. The prover
+reveals the salts for the opened rows and keeps the salt and mask seeds private.
+
+### Transcript operations
+
+1. To absorb a message, hash `0x00`, the message length in bytes as an 8-byte
+   little-endian integer, then the message. Each tag, hash, integer, nonce,
+   and field element is a separate message unless stated otherwise.
+2. To sample $n$ bytes, hash the byte `0x01` and $n$ as an 8-byte
+   little-endian integer. Take a digest of the current state and read the
+   first $n$ bytes of its expansion. Hash those bytes directly back into
+   the running state without an absorption header.
+
+To check an implementation of the [hash suite](../../src/suite.rs),
+start a fresh circuit transcript and absorb the integers 0 through 512,
+each as a separate 16-byte little-endian message. The first 16 sampled
+bytes, read as a little-endian integer, must equal
+`0x25fec0470a92680735a130244b04c994`. The [transcript test](../../src/transcript/mod.rs)
+checks this value and the next three challenges.
+
+The circuit transcript supplies one 32-byte context to both the BitZ
+reduction and the ring switch. The ring switch also absorbs the complete
+reduction stream and supplies a fresh 32-byte context to BEEP.
+
+The circuit transcript uses `Halo2 BitZ circuit proof v1` and absorbs these
+messages in order.
+
+1. the key's application domain,
+2. the 32-byte relation digest,
+3. the base-two logarithm of the witness grid's row count, as 8 bytes,
+4. for each instance column, its length as 8 bytes and then each cell as a
+   canonical 32-byte Pallas element, one message per cell,
+5. the Merkle root,
+6. the six-byte opening frame,
+7. the tag `masked binary reduction v1`,
+8. the mixer seed, then the two binding evaluations as one message,
+9. the tag `Halo2 BitZ masked Akita bridge v1`.
+
+The proof's nonce must then pass the 10-bit work check of the next section,
+before the first circuit challenge.
+
+The six-byte opening frame is
+`[0xe0 | packed_log, query_work, 4, rate0, recursive_k, rate1]`.
+`packed_log` is the base-two logarithm of the masked domain size in words.
+The two fold logarithms are 4 and `recursive_k`. Each rate byte holds the
+inverse-rate logarithm in its low nibble. Its high nibble is zero by default
+or $a - 7$ for an explicit Johnson slack of $2^{-a}$.
+
+The two binding points come from a separate transcript with the domain
+`Halo2 BEEP witness binding v1`. It absorbs the root, the opening frame,
+`data_words` as 8 bytes and the mixer seed, then samples two elements of
+$\mathbb{F}_{2^{128}}$.
+
+[Commitment](../../src/pcs/commitment.rs) · [Witness binding](../../src/pcs/beep/mod.rs) · [Transcript](../../src/transcript/mod.rs) · [Proof encoding](../../src/proof/proof_encoding.rs) · [Instance shape](../../src/instance.rs)
+
+</details>
+
+<details>
+<summary>Pallas gates, lookups, and the bit sumcheck</summary>
+
+The verifier batches the Pallas equations with equality weights derived from
+the transcript. Masked gate sumcheck reduces the products to a claim about
+a weighted sum of witness slots.
+
+`lookup_with_key` declares which positions identify a tuple. Hinoki checks
+the entire tuple. After deduplicating rows it recognizes two indexed tables.
+
+| Tuple | Key positions | Required rows |
+| --- | --- | --- |
+| `(index, x, y)` | `[0]` | One per index from 0 through 1,023 |
+| `(enabled, index, x, y)` | `[0, 1]` | One enabled row per index and one all-zero disabled row |
+
+For these tables the compiler splits the index into groups of three, three
+and four bits, starting with the low bits. It commits to subset products
+within each group. Queries with the same tuple set and key positions share
+the selection coefficients for both output coordinates.
+
+A complete $k$-bit range table or a gate with the same roots can constrain
+a cell by its slot width alone. A public cell still gets a slot and an
+instance equation. The complete four-bit XOR table uses bit equations for
+the result and its high bit. Other lookups use one selector bit per table
+row for every query. This includes the two indexed formats above when the
+circuit omits the key declaration.
+
+The bridge collects products
+of 20-bit digits of the Pallas weights and slot values by powers of
+$2^{20}$. The prover XORs the sums with committed pads. The verifier batches
+them in $\mathbb{F}_{q^2}$ and replays the masked fp64 bit sumcheck. The
+opening checks the resulting evaluation and the Pallas recomposition.
+
+### Pallas and fp64 messages
+
+After the header nonce, the circuit transcript supplies the coordinates
+that batch the Pallas equations. Both sides absorb
+`masked Pallas circuit reduction v2`. The prover sends the masked linear
+term. In a round of degree $d$ it sends the masked constant and coefficients
+of degrees 2 through $d$. The running claim determines the linear coefficient.
+
+At the terminal point the prover sends the masked factors and two masked
+operands per multiplication. With fewer than four terminal multiplications,
+each product gets its own sacrifice check. Otherwise a single sumcheck after
+the projection challenge checks all the triples and ends with one sacrifice.
+Each sacrifice sends two differences after the challenge $\tau$.
+
+- A Pallas message is a canonical 32-byte encoding. The verifier rejects any
+  other encoding and absorbs each message as it reads it.
+- A Pallas challenge reduces 64 sampled bytes modulo the field order.
+- A work check samples a 32-byte seed from the transcript. Under the BLAKE2s
+  domain `zcash/halo2-blake2s-bitz/work/v1`, hash the seed followed by the
+  8-byte little-endian nonce. The first four digest bytes, read as a
+  little-endian integer, must be below $2^{22}$ for 10 bits of work.
+  The transcript then absorbs the nonce.
+- A work check precedes the challenge of each gate sumcheck round, the
+  projection challenge, and the final challenge that batches the mask checks.
+  The sacrifice challenges and the challenges of the batched product check
+  have none.
+- The verifier rejects a sacrifice challenge $\tau = 0$.
+
+The prover sends 25 masked bridge sums of 8 bytes each. The verifier rejects
+any masked sum at least $2^b$, where $b \le 63$ is the key's column width.
+It absorbs each sum separately and samples 25 batching weights without a
+work check.
+
+In the [fp64 extension](../../src/fp64_field.rs), $u^2 = 2$. Encode $a + b u$
+as two 8-byte integers, $a$ first. Both must be below $q$. For a challenge,
+sample 16 bytes at a time until both coordinates are in range. Each bit
+address coordinate gives one sumcheck round. The prover sends the masked
+constant and quadratic coefficients, then an 8-byte nonce for the same
+10-bit work check.
+
+After the last round the verifier samples a 32-byte context from the circuit
+transcript. The BitZ reduction and ring switch transcripts absorb it.
+
+[Key generation](../../src/proof/keygen.rs) · [Prover](../../src/proof/prover.rs) · [Verifier](../../src/proof/verifier.rs) · [Lookup key declaration](../../../halo2_proofs/src/plonk/circuit.rs) · [Table validation](../../src/circuit/relation/mod.rs) · [Factored lookup checks](../../src/circuit/relation/split_lookup.rs) · [fp64 bit sumcheck](../../src/proof/reductions/fp64_bit_sumcheck.rs) · [Masked Pallas reduction](../../src/proof/reductions/masked_pallas.rs) · [Work check](../../src/proof/reductions/sumcheck.rs)
+
+</details>
+
+<details>
+<summary>BitZ integer folds, fingerprints, and GKR</summary>
+
+The fp64 opening uses
+the first $r$ coordinates of the bit sumcheck point for the $2^r$ rows.
+The remaining coordinates give column weights, scaled by the terminal
+weight. The prover lifts the two coordinates of each row weight to integers.
+Only arithmetic columns contribute fold sums, one per coordinate.
+
+For one column and coordinate, write the fold as $s = \sum_i d_i b_i$.
+With $g$ a generator of $B^\times$, the product tree has leaves
+$1+(g^{d_i}-1)b_i$ and root $g^s$. A zero bit contributes $1$ and a one bit contributes
+$g^{d_i}$. The fold bound keeps $s$ below the multiplicative group order
+$2^{128}-1$.
+
+The prover announces the row fold sums XORed with their pads.
+The bridge column sums from before the bit sumcheck also have to recompose
+the Pallas claim, including its mask corrections. The prover binds a masked
+quotient for the multiple of the Pallas modulus in the lifted integer
+equation. This fixes the integer residual before both sides derive three
+distinct 64-bit primes from the transcript. Each prime gives a fingerprint
+of the same equality. Two further congruences check the fp64 terminal claim by
+recombining the row folds with the column weights and mask corrections, one
+congruence per base-field coordinate.
+
+GKR batches the row-fold products and the auxiliary products for these
+congruences. Its leaf factors are affine in the witness and pad bits.
+The verifier carries their weighted sum and the product and sacrifice
+checks on the committed masks into the shared opening.
+
+### BitZ reduction stream
+
+The reduction stream has its own transcript, with the domain
+`Halo2 BitZ Akita reduction v1`. It absorbs the 32-byte context, the Merkle
+root, the mixer seed, the binding evaluations, the two-byte grid frame, and
+the six-byte opening frame. The grid frame holds the base-two logarithms of
+the row and column counts. If the relation has shared point selections
+from indexed lookups, absorb `compact opening work v1`. Always absorb
+`masked binary reduction v1` and `masked GKR products v1`, in that order.
+
+- An element of $\mathbb{F}_{2^{128}}$ is 16 bytes, and every 16-byte string
+  is valid. A challenge is 16 sampled bytes.
+- A masked row fold takes $\lceil (64 + r) / 8 \rceil$ bytes for $2^r$ rows.
+  The verifier rejects a value of $2^{64 + r}$ or more. Each masked quotient
+  is 3 bytes. The transcript absorbs every message as it is read.
+- Each prime candidate is 8 sampled bytes with the top and bottom bits set.
+  The transcript keeps a candidate that is prime and differs from the
+  earlier primes, and absorbs it. The primes have no work check.
+- An empty challenge block consumes no bytes. A block of $k > 0$ challenges
+  requires $\lceil \log_2(3k) \rceil$ bits of work.
+  Under the BLAKE2s domain `Halo2 BitZ opening proof of work v1`, hash the
+  transcript's current 32-byte digest, the bit count as 4 bytes, and the
+  nonce as 8 bytes, in that order. Both integers are little-endian. The
+  first eight digest bytes, read as a little-endian integer, must have at
+  least that many leading zero bits. The transcript then absorbs the
+  nonce as 8 bytes.
+- BitZ and ring switch nonces occupy 2 bytes on the wire for keys with
+  shared point selections and 8 bytes otherwise. Both forms enter the
+  transcript as 8 bytes. The circuit and BEEP always use 8-byte nonces.
+
+The prover sends the masked folds for the first coordinate across all
+arithmetic columns, then those for the second. It sends the masked Pallas
+bridge quotient before sampling the primes, then the three prime quotients
+and the two fp64 quotients.
+
+For a grid of $2^r$ rows and $2^c$ columns, GKR samples a root block of
+$c + 2$ challenges. One layer joins the two branches of product trees and
+$r$ layers descend to the leaves. Each sumcheck round sends two masked
+fields and samples one scalar. At each layer the prover sends two masked
+children, samples $\tau$, sends two sacrifice differences and samples the
+scalar that joins the children. The verifier rejects $\tau = 0$. One final
+block batches four mask checks per layer.
+
+[BitZ bridge](../../src/pcs/bitz/mod.rs) · [Prime fingerprints](../../src/pcs/bitz/prime_fingerprints.rs) · [GKR](../../src/pcs/gkr/mod.rs) · [Challenge blocks](../../src/pcs/mod.rs)
+
+</details>
+
+<details>
+<summary>Binary gate sumcheck</summary>
+
+This stage runs after GKR if the compiled circuit has any binary bits.
+Otherwise the GKR claim goes directly to the opening sumcheck.
+
+The application specifies the gates and cell bindings
+at key generation. The prover supplies the private binary inputs. In a
+separated layout, the opening checks the bindings against canonical Pallas
+encodings. Binary-only columns share the commitment but skip the arithmetic
+row folds.
+
+The ordinary product layer reduces the gates to a claim on their operands.
+With `unstable-temporary-products`, a circuit can use intermediate products
+without allocating committed bits for their outputs. The sumcheck then
+reduces one more layer per dependency depth, deepest first.
+
+### Binary gate messages
+
+The ring switch transcript absorbs `masked binary gate sumcheck v1`
+immediately after its header and the BitZ reduction stream.
+For $g > 1$ gates, a block of $\lceil\log_2 g\rceil$ challenges batches
+them. The following steps repeat for each product layer.
+
+1. Send a masked starting value, the linear term for the ordinary layer.
+2. For $n > 1$ products, run $\lceil\log_2 n\rceil$ rounds. Each sends
+   masked constant and quadratic coefficients and samples one scalar.
+3. Send two masked operands, sample a sacrifice challenge $\tau$ and reject
+   zero. Send two differences and sample one more scalar to combine the
+   operands with the running claim.
+
+One challenge block batches four mask checks **per layer**. The block
+includes the ordinary layer and every temporary layer.
+
+For separated bindings, absorb `Halo2 BitZ binary cell bindings v1` and
+sample a 32-byte seed for the binary weights stream. Read one 16-byte
+weight per bit in binding order, starting at bit zero of each binding.
+Finally absorb the arithmetic target and the binary target and sample one
+scalar to combine the claims. Neither the seed nor that scalar needs work.
+
+[Binary circuit](../../src/circuit/binary_circuit/mod.rs) · [Separated layout](../../src/circuit/relation/separated_binary.rs) · [Binary sumcheck](../../src/proof/reductions/binary_sumcheck.rs)
+
+</details>
+
+<details>
+<summary>Masked ring switch and trace packing</summary>
+
+| Prover | Verifier |
+| --- | --- |
+| Runs the masked binary opening sumcheck on the GKR claim combined with any binary circuit claim. Computes tensor slices locally and sends 128 masked trace-zero elements, then a blinded combination of the seeds. | Replays the sumcheck and checks all 128 traces. Samples the seed weights and a final batching challenge. The resulting inner product covers the data words, including the sumcheck masks, trace seeds and two blinding words. |
+
+### Ring switch messages
+
+The opening stream has the third transcript, with the domain
+`Halo2 BitZ ring switch v1`. It absorbs the same header as the reduction
+transcript, then the whole reduction stream as one message. It uses the same
+challenge blocks, work check, and nonce width.
+
+After the optional binary gate reduction, the opening sumcheck
+runs once per bit address coordinate. Each round sends the masked constant
+and quadratic coefficients and samples one scalar. At the terminal point
+$z$ the verifier scales the bit weights by the terminal weight and the
+inherited mask weights by the product of the point's coordinates. It
+appends the opening sumcheck's mask weights.
+
+The prover sends 128 field elements. The verifier checks each trace is zero
+before sampling a block of 128 challenges. The prover sends the blinded
+seed combination, then the verifier samples one more scalar. This gives
+the packed claim $\sum_i q_i M_i = t$ over $B$.
+
+A final 32-byte sample from this transcript gives BEEP its context.
+The rest of the opening stream is the BEEP proof.
+
+### Soundness of the batch
+
+The opening sumcheck derives the missing coefficient of each round from
+the running claim. The verifier checks the work nonces and the traces
+locally. BEEP authenticates the resulting packed claim.
+
+For a fixed committed message, a false claim at the end of the sumcheck
+gives a false packed claim, except with probability $2^{-128}$ in each of
+the two rounds of trace packing. This is Theorem 4.3 of the bit packing
+paper. Hinoki commits to all 128 seeds and adds the sumcheck masks as one
+more linear term, and neither changes the argument.
+
+Write $s_k$ for the committed seeds, $r$ and $b$ for the two blinding words,
+and $Z_k$ for the value that the prover would send for bit $k$ without the
+seed mask $s_k^2 + s_k$. If the claimed evaluation is wrong, some $Z_k$ has
+trace one. The value $U_k$ that the prover sends has trace zero, or the
+verifier rejects, and $s_k^2 + s_k$ always has trace zero. So
+$E_k = U_k + Z_k + s_k^2 + s_k$ has trace one for that $k$ and is nonzero.
+Every $E_k$ is fixed before the batch weights $\delta_k$ are sampled.
+
+Let $A$ be the blinded combination that the prover sends, let
+$D = A + r + \sum_k \delta_k s_k$, and let $\eta$ be the last challenge. The
+packed claim holds exactly when
+$\eta D = \sum_k \delta_k^2 E_k + r^2 + b + D^2$. If $D \neq 0$, a single
+value of $\eta$ satisfies it. If $D = 0$, it reads
+$\sum_k \delta_k^2 E_k = r^2 + b$. Squaring permutes the field, so the
+weights $\delta_k^2$ are uniform and this holds with probability $2^{-128}$.
+The commitment does not have to enforce $b = r^2$.
+
+The argument takes the committed message as fixed. Tying that message to the
+Merkle root through the binding evaluations and BEEP belongs to the composed
+argument, which remains open.
+
+[Ring switch](../../src/pcs/ring_switch/mod.rs) · [Trace packing](../../src/pcs/ring_switch/trace_packing.rs) · [Shared opening](../../src/pcs/mod.rs)
+
+Frigo and shelat, *Sumcheck bit packing* (ePrint 2026/2770).
+
+</details>
+
+<details>
+<summary>BEEP opening</summary>
+
+The prover folds the masked message
+$\widetilde M$. Both parties extend the weights $q_i$ to cancel the mixer's
+pad contributions, leaving $t$ unchanged. The prover maintains dense
+weights. The verifier records the folds and batching weights and computes
+the final weights for the terminal inner product.
+
+### BEEP messages
+
+The fourth transcript uses `Halo2 BEEP opening v1`. Absorb the first root,
+opening frame, `data_words` as 8 bytes, mixer seed, binding evaluations and
+the 32-byte context from the ring switch. Absorb each extended weight as a
+separate message, then the target.
+
+1. Check the batch nonce and sample three weights for the packed claim and
+   the two initial binding evaluations.
+2. For each fold, sample the DEEP points. Send two evaluations per point,
+   then the constant and quadratic coefficients of the round polynomial.
+   Check the fold nonce and sample $x$. Reject zero on the very first fold.
+   Fold the message pairs at $x$. Check the batch nonce and combine the
+   new claim with the interpolated evaluations using fresh weights.
+3. After four folds, send the second root, sample its binding points and send
+   their evaluations. Check the first query nonce, sample positions in the
+   first tree and authenticate the complete 16-word rows. Check a batch
+   nonce and batch the current claim, new evaluations and folded rows, in
+   that order.
+4. Repeat step 2 for `recursive_k` folds. Send the occupied prefix of the
+   final message. Restore the zero suffix and check the terminal inner
+   product. Check the second query nonce, sample positions in the second
+   tree and authenticate the rows using the final message.
+
+The first fold evaluates the interleaved lanes. Later folds use the ordinary
+additive FFT basis. All BEEP work checks use the BitZ rule with 8-byte
+nonces. At a level with $b$ positions outside the agreement threshold and
+list bound $L$, fold work is $\lceil\log_2(b+1+2L)\rceil$ bits and batch
+work is $\lceil\log_2 L\rceil$ bits. The batch after the first queries uses
+the second level's list bound. Both query nonces use `query_grinding`.
+
+For each query, take the low bits of a sampled binary-field element. Repeat
+until the requested number of distinct positions is reached and sort them.
+The proof gives the rows in that order, then the 32-byte siblings. Only the
+second tree adds a 32-byte salt per row, after all siblings. Each second-tree
+row omits the first lane with a nonzero fold weight. The verifier recovers
+it from the final polynomial and absorbs the **complete** row.
+
+The multiproof gives each sibling outside the queried paths, from the leaves
+up and in increasing position order within a level. The verifier uses the
+[Merkle hash domains](#hash-domains-and-byte-streams) above and rejects any
+missing siblings or trailing bytes.
+
+[BEEP opening](../../src/pcs/beep/mod.rs) · [Merkle multiproofs](../../src/pcs/commitment.rs)
+
+</details>
+
+<details>
+<summary>Zero-knowledge masking</summary>
+
+The Pallas and fp64 sumcheck messages use additive masks. Committed bit pads
+mask bridge sums, row folds, and quotients. Committed multiplication triples
+check masked Pallas products. Checks from GKR, the binary sumchecks, and trace
+packing enter the shared packed opening with their mask corrections.
+
+### Compact mask
+
+For a second fold factor $s$, each final word covers a block of $16s$ words.
+Let $L=16s$, either 128 or 256. The message starts with 3,072 random pad
+words. Round `data_words` up to a multiple of $L$ and place the data at
+the **end** of those blocks. The mixer covers
+every word in the blocks, including any leading zero fillers. The suffix
+after the last block stays zero.
+
+Hash the public mixer seed under `Halo2 BEEP compact mixer v1` and expand it
+with unkeyed BLAKE2Xs. Use one continuous stream across all lanes.
+
+1. Visit lanes $0$ through $L-1$. For each lane start with the pad indices
+   in ascending order, excluding indices in that lane modulo $L$.
+2. Visit the lane's words in increasing order. Read 8 little-endian bytes
+   and reduce modulo the number of remaining indices. Select that offset
+   in the unused list and swap it to the front of the unused portion.
+   Advance the front past the selected index.
+3. Read a 16-byte scale, drawing again if zero. Add the selected pad times
+   this scale to the word. The verifier adds the matching scaled weight
+   at the pad's position to preserve the inner product.
+
+Pads can recur across lanes. Key generation checks the supply in each lane
+and requires the disclosure count plus 16 to fit within 3,072 words.
+The 16-word allowance is for one closed row of the unsalted first tree.
+The count includes binding and DEEP evaluations, fold coefficients, the
+transmitted row values and the final prefix. A joint hiding argument also
+has to account for closed rows whose hashes appear in the multiproofs.
+
+### Error budget
+
+The implementation sets a 128-bit per-round target. Its work model counts
+a $w$-bit nonce check as a cost of about $2^w$ hashes per new attempt. This
+cost leaves the statistical error of a single attempt unchanged. The model
+does not give an end-to-end bound for all rounds together.
+
+The [BEEP policy](../../src/pcs/beep/mod.rs) derives the number of queries at
+each level with integer arithmetic. Let $w$ be `query_grinding`.
+
+| Opening profile | Dimension used for the threshold | Query count |
+| --- | --- | --- |
+| Explicit `~a-b` | Occupied prefix per lane, with slacks $2^{-a}$ and $2^{-b}$ | `distinct_queries` with budget $128 + 1 - w$ at each level |
+| No suffix | Full lane, with slack $2^{-8}$ | `independent_queries` with budget $128 - w$, plus one query |
+
+Both paths sample distinct rows. For explicit slacks the occupied prefix
+includes the pad anchors and every complete masked block. It shrinks by the
+fold factor at each level. Section 8 of the overview
+lists the query counts for the pinned application keys.
+
+BEEP Theorem 4.6 motivates the folding and code-switching
+parameters. The implementation also uses initial binding evaluations,
+interleaved first-fold evaluations, distinct queries, a direct final-message
+check and proof of work. A composed argument must account for those choices
+and link the earlier reductions to the same committed message.
+
+[Compact BEEP mask](../../src/pcs/beep/compact_mask.rs) · [GKR masks](../../src/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](../../src/pcs/ring_switch/trace_packing.rs) · [Pallas masks](../../src/proof/reductions/masked_pallas.rs)
+
+</details>

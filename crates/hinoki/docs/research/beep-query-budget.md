@@ -190,5 +190,5 @@ p50/p95, query grinding, and verification on the same fixtures. Test
 occupied-length boundaries, wrong profiles, altered nonces, malformed
 proofs, cross-profile rejection, and the Recovery and device key pins.
 
-See the [protocol error budget](../piop.md#error-budget) and
+See the [protocol error budget](piop.md#error-budget) and
 [issue #1155](https://github.com/zakura-core/common/issues/1155).
