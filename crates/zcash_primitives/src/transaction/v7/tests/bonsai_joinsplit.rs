@@ -21,7 +21,7 @@ use super::super::{
 };
 use crate::transaction::Transaction;
 
-fn header() -> Header {
+pub(super) fn header() -> Header {
     Header {
         consensus_branch_id: BranchId::Nu9.into(),
         expiry_height: 123,
@@ -119,7 +119,7 @@ fn encode(tx: &Transaction) -> Vec<u8> {
 
 /// `tx` as a node reads it, which must be the same transaction. Only the reader that opts in
 /// to recovery reads it, and only on NU9.
-fn sent(tx: &Transaction) -> Transaction {
+pub(super) fn sent(tx: &Transaction) -> Transaction {
     let mut bytes = encode(tx);
     let envelope = Envelope::read(&bytes[..]).unwrap();
     assert_eq!(envelope.txid(|_| None).unwrap(), tx.txid());
@@ -150,10 +150,10 @@ type Parts = (
     Vec<BundleData>,
     Vec<BundleData>,
 );
-type Edit = fn(&mut Parts);
+pub(super) type Edit = fn(&mut Parts);
 
 /// The envelope of `tx` after a change that the envelope's own rules still allow.
-fn edited(tx: &Transaction, edit: Edit) -> Envelope {
+pub(super) fn edited(tx: &Transaction, edit: Edit) -> Envelope {
     let mut parts = Envelope::read(&encode(tx)[..]).unwrap().into_parts();
     edit(&mut parts);
     let (header, deltas, effects, auth) = parts;
@@ -194,7 +194,7 @@ fn independent_vectors() {
         assert_eq!(hex::encode(auth.as_bytes()), auth_digest);
         #[cfg(feature = "recovery-verification")]
         assert_eq!(
-            hex::encode(crate::transaction::sighash_v7::joinsplit_digest(
+            hex::encode(crate::transaction::sighash_v7::recovery_digest(
                 BundleId::BONSAI_JOINSPLIT,
                 id
             )),
@@ -632,85 +632,5 @@ mod proofs {
         assert!(verify(Some(&two), Some(&five)));
         assert!(!verify(Some(&two), None));
         assert!(!verify(None, Some(&five)));
-    }
-}
-
-#[cfg(feature = "recovery-transaction")]
-mod sapling;
-
-#[test]
-fn sapling_requires_one_two_input_payment_and_a_net_deposit() {
-    let statement = orchard::ClosedPoolStatement {
-        root: [1; 32],
-        nullifiers: [[2; 32], [3; 32]],
-        balance: 1000,
-    };
-    let kind = Kind::SaplingWithdrawal(statement);
-    let deposit = || joinsplit(1, 2, 2, -200);
-    let build = || effects(kind.clone(), vec![deposit()]).unwrap();
-    let authorization = || Authorization {
-        anchor: [7; 32],
-        proofs: vec![proof(&[1])],
-        key_switch: None,
-    };
-    assert!(matches!(
-        effects(kind.clone(), vec![joinsplit(1, 5, 5, -200)]),
-        Err(Error::Size)
-    ));
-    assert!(matches!(
-        effects(
-            kind.clone(),
-            vec![joinsplit(1, 2, 2, -100), joinsplit(3, 2, 2, -100)]
-        ),
-        Err(Error::Size)
-    ));
-    assert!(matches!(
-        effects(kind.clone(), vec![joinsplit(1, 2, 2, -199)]),
-        Err(Error::Balance)
-    ));
-    let all_fee = Kind::SaplingWithdrawal(orchard::ClosedPoolStatement {
-        balance: 800,
-        ..statement
-    });
-    assert!(matches!(
-        effects(all_fee, vec![joinsplit(1, 2, 2, 0)]),
-        Err(Error::Balance)
-    ));
-    assert!(matches!(
-        Effects::new(
-            header(),
-            Zatoshis::ZERO,
-            kind.clone(),
-            vec![joinsplit(1, 2, 2, -1000)],
-            payloads(2)
-        ),
-        Err(Error::Balance)
-    ));
-    assert!(matches!(
-        build().authorize(authorization()),
-        Err(Error::Proofs)
-    ));
-    assert!(matches!(
-        build().authorize_with_sapling(authorization(), vec![]),
-        Err(Error::Proofs)
-    ));
-    let tx = sent(
-        &build()
-            .authorize_with_sapling(authorization(), vec![1])
-            .unwrap(),
-    );
-    for change in [
-        (|(_, _, _, auth)| {
-            auth.remove(0);
-        }) as Edit,
-        |(_, _, _, auth)| auth[0].data.clear(),
-        |(_, _, effects, _)| effects[0].data.push(1),
-        |(_, _, effects, _)| effects[0].data.copy_within(32..64, 64),
-        |(_, deltas, ..)| deltas[0].value = core::num::NonZeroI64::new(999).unwrap(),
-        |(_, deltas, ..)| {
-            deltas.remove(1);
-        },
-    ] {
-        assert!(Transaction::from_v7_envelope_with_recovery(edited(&tx, change)).is_err());
     }
 }

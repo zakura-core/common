@@ -51,6 +51,13 @@ impl Transaction {
     /// separately require Regtest activation at the candidate height and check
     /// the branch, anchors, spent nullifiers and proofs before admission.
     pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
+        if envelope
+            .effect_bundles()
+            .iter()
+            .any(|b| b.bundle == BundleId::SAPLING_RECOVERY)
+        {
+            return super::sapling_recovery::read(envelope);
+        }
         if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::BONSAI_JOINSPLIT) {
             return Ok(super::bonsai_joinsplit::read(&envelope)?);
         }
@@ -363,7 +370,7 @@ fn missing_auth(bundle_type: BundleType) -> io::Error {
     )
 }
 
-fn invalid(message: &'static str) -> io::Error {
+pub(super) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 

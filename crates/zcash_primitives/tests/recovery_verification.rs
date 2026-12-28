@@ -1,83 +1,93 @@
 //! Exercise the node's public verifier without constructing a wallet or proving a spend.
-use orchard::circuit::{SaplingRecoveryKey, ironwood_joinsplit::BonsaiJoinSplitKey};
+use orchard::circuit::SaplingRecoveryKey;
 use zcash_primitives::transaction::{
     Transaction,
-    v7::{Envelope, bonsai_joinsplit::RecoveryVerifier},
+    v7::{Envelope, PqTxOut, bonsai_joinsplit::RecoveryVerifier, sapling_recovery::Effects},
 };
+use zcash_protocol::value::Zatoshis;
 
 #[test]
 fn verify_signed_sapling_withdrawal() {
-    // The funded 2×2 withdrawal before re-anchoring. The ZIP 248 Python
-    // wire reader and hashlib independently computed all three digests.
-    let bytes = include_bytes!("../src/transaction/v7/tests/signed/sapling-bonsai.bin");
+    // Independent ZIP 248 Python calculations pin the effects, proof and signing domain.
+    let bytes = include_bytes!("../src/transaction/v7/tests/signed/sapling-pq.bin");
     let envelope = Envelope::read(&bytes[..]).unwrap();
     let read = Transaction::from_v7_envelope_with_recovery;
     let tx = read(envelope.clone()).unwrap();
     tx.check_v7_transaction_rules().unwrap();
     assert_eq!(
         hex::encode(tx.txid().as_ref()),
-        "13fa1b279ec35debd0abb18c48846afaeba0b836be9f8d80af975c3ebc4d6c98"
+        "b2478877d360bed05d4e27715a1775cde81ae18593b697acb3fa3645085f70de"
     );
     assert_eq!(
         hex::encode(tx.auth_commitment().as_bytes()),
-        "fa1a6b789c1538120e1f9780ab1ef41aa67d1af87cb086fb0225784b1c176b5a"
+        "2b3a37215b51ba65ddcc98950e2f00fc27a358e1f34013f82adf0fa4cb6517cc"
     );
     let sapling = SaplingRecoveryKey::compile().unwrap();
-    let two = BonsaiJoinSplitKey::<2>::new().unwrap().into_verifier();
     let withdrawal = tx.sapling_withdrawal().unwrap();
-    let root = withdrawal.statement().root;
-    let verify_at = |tx: &Transaction, frozen_root| {
-        tx.verify_recovery(RecoveryVerifier::SaplingWithdrawal {
-            sapling: &sapling,
-            two: &two,
-            frozen_root,
-        })
-    };
-    let verify = |tx: &Transaction| verify_at(tx, root);
-    assert!(verify(&tx));
-
-    // The proofs hold for the tree that their maker built. A node whose frozen root
-    // differs must refuse them.
-    for byte in [0, 31] {
-        let mut other = root;
-        other[byte] ^= 1;
-        assert!(!verify_at(&tx, other));
-    }
-    let sighash = hex::decode("953704e31728f5591f3cbf451bfbe45138bab89a1b1def629122ec01b2ca57a8")
+    let statement = withdrawal.statement();
+    let root = hex::decode("97f5175ad26a24e0a847be53efd2abe3feff78db2fa74950ed296dfd384b281b")
         .unwrap()
         .try_into()
         .unwrap();
-    assert!(sapling.verify(withdrawal.statement(), sighash, withdrawal.proof()));
-    assert!(!tx.verify_recovery(RecoveryVerifier::BonsaiPayment {
-        two: Some(&two),
-        five: None,
-    }));
-
-    // Only the Sapling root is in the effects. Changing either root with
-    // the original proofs must fail, even when the transaction ID is unchanged
-    // and even for a node that expects the changed Sapling root.
-    let (header, deltas, mut effects, auth) = envelope.into_parts();
-    let changed = |effects, auth| {
-        read(Envelope::new(header, deltas.clone(), effects, auth).unwrap()).unwrap()
+    let verify_at = |tx: &Transaction, frozen_root| {
+        tx.verify_recovery(RecoveryVerifier::SaplingWithdrawal {
+            sapling: &sapling,
+            frozen_root,
+        })
     };
-    let mut moved = auth.clone();
-    moved[1].data[0] ^= 1;
-    let stale = changed(effects.clone(), moved);
-    assert_eq!(tx.txid(), stale.txid());
-    assert_ne!(tx.auth_commitment(), stale.auth_commitment());
-    assert!(!verify(&stale));
-    for index in 0..auth.len() {
-        let mut corrupted = auth.clone();
-        *corrupted[index].data.last_mut().unwrap() ^= 1;
-        assert!(!verify(&changed(effects.clone(), corrupted)));
+    assert!(verify_at(&tx, root));
+    assert!(!verify_at(&tx, [0; 32]));
+    assert!(!tx.verify_recovery(RecoveryVerifier::BonsaiPayment {
+        two: None,
+        five: None
+    }));
+    assert_eq!(statement.balance, 200_000);
+    let output = tx.pq_parts().unwrap().outputs()[0];
+    let fee = Zatoshis::const_from_u64(10_000);
+    let header = *envelope.header();
+    let effects = Effects::new(header, statement, output, fee).unwrap();
+    assert_eq!(
+        hex::encode(effects.sighash()),
+        "f7d36a3c24ea85d5276cabe987f9d37f088741c1da15227131e75d1feda62d93"
+    );
+
+    // Keep each transaction balanced and well-formed. Even a node that accepts
+    // the changed root must reject the original proof against the new effects.
+    let redirect = PqTxOut::new(output.value(), output.parameters(), [9; 32]);
+    let reduced = PqTxOut::new(
+        Zatoshis::const_from_u64(189_999),
+        output.parameters(),
+        *output.commitment(),
+    );
+    let mut later = header;
+    later.expiry_height += 1;
+    let mut moved = statement;
+    moved.root[0] ^= 1;
+    let mut changed = statement;
+    changed.nullifiers[1][0] ^= 1;
+    for modified in [
+        Effects::new(header, statement, redirect, fee),
+        Effects::new(header, statement, reduced, Zatoshis::const_from_u64(10_001)),
+        Effects::new(later, statement, output, fee),
+        Effects::new(header, moved, output, fee),
+        Effects::new(header, changed, output, fee),
+    ] {
+        let other = modified
+            .unwrap()
+            .authorize(withdrawal.proof().to_vec())
+            .unwrap();
+        other.check_v7_transaction_rules().unwrap();
+        assert_ne!(tx.txid(), other.txid());
+        let named_root = other.sapling_withdrawal().unwrap().statement().root;
+        assert!(!verify_at(&other, named_root));
     }
-    effects[0].data[0] ^= 1;
-    let changed_root = changed(effects, auth);
-    assert_ne!(tx.txid(), changed_root.txid());
-    assert!(!verify(&changed_root));
-    let named = changed_root.sapling_withdrawal().unwrap().statement().root;
-    assert_ne!(named, root);
-    assert!(!verify_at(&changed_root, named));
+
+    let mut corrupted = withdrawal.proof().to_vec();
+    *corrupted.last_mut().unwrap() ^= 1;
+    let other = effects.authorize(corrupted).unwrap();
+    assert_eq!(tx.txid(), other.txid());
+    assert_ne!(tx.auth_commitment(), other.auth_commitment());
+    assert!(!verify_at(&other, root));
 }
 
 #[test]
