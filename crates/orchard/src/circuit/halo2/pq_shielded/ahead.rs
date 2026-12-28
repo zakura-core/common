@@ -183,9 +183,19 @@ impl Ahead {
 /// other work of the pool meanwhile. That can be the work that asks for
 /// this value: it then waits, on the worker that is making the value, for
 /// that worker to go on, which it never does.
+///
+/// Two things keep that from happening, and from going unseen if it does:
+///
+/// * The value is made [off the pool](hinoki::off_the_pool), so no binary
+///   circuit builder that makes it shares work out, whatever was asked of
+///   the builder.
+/// * [`Self::take`] panics, where it would wait for ever, if the thread
+///   that asks is the one that is making the value. That is only possible
+///   if what makes the value used the pool in a way of its own.
 pub(crate) struct Early<T, F> {
     make: std::sync::Mutex<Option<F>>,
-    made: std::sync::Mutex<Option<T>>,
+    /// The value, and the thread that makes or made it.
+    made: std::sync::Mutex<(Option<T>, Option<std::thread::ThreadId>)>,
     done: std::sync::Condvar,
 }
 
@@ -193,17 +203,27 @@ impl<T, F: FnOnce() -> T> Early<T, F> {
     pub(crate) fn new(make: F) -> Self {
         Self {
             make: std::sync::Mutex::new(Some(make)),
-            made: std::sync::Mutex::new(None),
+            made: std::sync::Mutex::new((None, None)),
             done: std::sync::Condvar::new(),
         }
     }
 
     /// Make the value, unless a thread has started to.
     pub(crate) fn run(&self) {
-        let make = self.make.lock().expect("no panic with the lock").take();
+        let make = {
+            let mut make = self.make.lock().expect("no panic with the lock");
+            let make = make.take();
+            if make.is_some() {
+                // Said before the lock goes, so that whoever finds the
+                // function gone finds who has it.
+                self.made.lock().expect("no panic with the lock").1 =
+                    Some(std::thread::current().id());
+            }
+            make
+        };
         if let Some(make) = make {
-            let value = make();
-            *self.made.lock().expect("no panic with the lock") = Some(value);
+            let value = hinoki::off_the_pool(make);
+            self.made.lock().expect("no panic with the lock").0 = Some(value);
             self.done.notify_all();
         }
     }
@@ -211,12 +231,26 @@ impl<T, F: FnOnce() -> T> Early<T, F> {
     /// The value. The thread that makes it waits for no worker of the pool,
     /// only for threads that need none themselves, so waiting for it here
     /// ends.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this thread is the one that is making the value: it took
+    /// up this work while it waited for the thread pool, and the value
+    /// would never be made.
     pub(crate) fn take(&self) -> T {
         self.run();
         let mut made = self.made.lock().expect("no panic with the lock");
         loop {
-            if let Some(value) = made.take() {
+            if let Some(value) = made.0.take() {
                 return value;
+            }
+            if made.1 == Some(std::thread::current().id()) {
+                // Not with the lock: the value is still made and kept.
+                drop(made);
+                panic!(
+                    "a part of a binary circuit is waited for by the thread that is making it: \
+                     what makes it used the thread pool, and has to keep off it"
+                );
             }
             made = self.done.wait(made).expect("no panic with the lock");
         }
@@ -258,4 +292,213 @@ pub(crate) fn built_in_a_small_pool<T: Send + 'static>(
                 .unwrap_or_else(|_| panic!("build {build} of a key never ended"))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{boxed::Box, string::String, sync::Arc};
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        sync::{Condvar, Mutex, mpsc},
+        thread::{ThreadId, current},
+        time::Duration,
+    };
+
+    use super::Early;
+
+    /// Something that happens once, and can be waited for.
+    #[derive(Default)]
+    struct Event(Mutex<bool>, Condvar);
+
+    impl Event {
+        fn happen(&self) {
+            *self.0.lock().unwrap() = true;
+            self.1.notify_all();
+        }
+
+        /// Wait for it, and no longer than a test may take.
+        fn wait(&self) {
+            let happened = self.0.lock().unwrap();
+            let (happened, _) = (self.1)
+                .wait_timeout_while(happened, Duration::from_secs(60), |happened| !*happened)
+                .unwrap();
+            assert!(*happened, "the test is not in the order it forces");
+        }
+    }
+
+    /// A value that is waited for as [`Early`] once waited: what makes it
+    /// may use the pool, and whoever asks waits whatever thread it is on.
+    /// It gives up after `patience`, where the wait would not end.
+    struct Unguarded {
+        make: Mutex<Option<Make>>,
+        made: Mutex<Option<u32>>,
+        done: Condvar,
+        patience: Duration,
+    }
+
+    impl Unguarded {
+        fn run(&self) {
+            let make = self.make.lock().unwrap().take().expect("it is made once");
+            let value = make();
+            *self.made.lock().unwrap() = Some(value);
+            self.done.notify_all();
+        }
+
+        fn take(&self) -> Option<u32> {
+            let made = self.made.lock().unwrap();
+            let (mut made, _) = (self.done)
+                .wait_timeout_while(made, self.patience, |made| made.is_none())
+                .unwrap();
+            made.take()
+        }
+    }
+
+    /// What makes the value in [`asked_while_made`]. It uses the pool.
+    type Make = Box<dyn FnOnce() -> u32 + Send + Sync>;
+    /// What runs the making of the value, and what asks for the value.
+    type Parts<R> = (
+        Box<dyn Fn() + Send + Sync>,
+        Box<dyn Fn() -> R + Send + Sync>,
+    );
+
+    /// Bring about, in order and every time, what left a key build waiting
+    /// for itself: a worker of the pool that is making a value waits for
+    /// the pool, and takes up the work that asks for that value.
+    ///
+    /// `value` is given what makes the value, and returns what runs that
+    /// and what asks for the value. Returns what the asking returned, and
+    /// whether it ran on the thread that was making the value.
+    fn asked_while_made<R: Send + 'static>(
+        value: impl FnOnce(Make) -> Parts<R> + Send + 'static,
+    ) -> (R, bool) {
+        let (done, result) = mpsc::channel();
+        // A thread of its own, to give up on here if it never ends.
+        std::thread::spawn(move || {
+            let pool = maybe_rayon::ThreadPoolBuilder::new()
+                .num_threads(3)
+                .build()
+                .expect("a pool of three workers");
+            // The second half of the maker's work was taken by another
+            // worker; the value was asked for; the asking is over.
+            let events = Arc::new([Event::default(), Event::default(), Event::default()]);
+            let maker = Arc::new(Mutex::new(None::<ThreadId>));
+            let make: Make = {
+                let (events, maker) = (events.clone(), maker.clone());
+                Box::new(move || {
+                    let [taken, asked, _] = &*events;
+                    *maker.lock().unwrap() = Some(current().id());
+                    maybe_rayon::join(
+                        // Until the third worker has the other half.
+                        || taken.wait(),
+                        // The other half lasts until the value was asked
+                        // for. The maker waits for it, and takes up what
+                        // work there is.
+                        || {
+                            taken.happen();
+                            asked.wait();
+                        },
+                    );
+                    7
+                })
+            };
+            let (run, ask) = value(make);
+            let [taken, asked, over] = &*events;
+            let answer = pool.install(|| {
+                let mut answer = None;
+                maybe_rayon::scope(|scope| {
+                    // This worker does not take the work back: it waits
+                    // below without looking for any. So another makes the
+                    // value.
+                    scope.spawn(|_| run());
+                    taken.wait();
+                    // The only work to take up is the second closure here,
+                    // and the only worker without work is the maker.
+                    maybe_rayon::join(
+                        || over.wait(),
+                        || {
+                            let on_maker = *maker.lock().unwrap() == Some(current().id());
+                            let asked_for = ask();
+                            answer = Some((asked_for, on_maker));
+                            asked.happen();
+                            over.happen();
+                        },
+                    );
+                });
+                answer.expect("the value was asked for")
+            });
+            let _ = done.send(answer);
+        });
+        result
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the test ends")
+    }
+
+    /// The fault itself, as it was: whoever asks waits on the thread that
+    /// is making the value, and the value is not made while it waits.
+    #[test]
+    fn a_wait_on_the_thread_that_makes_the_value_does_not_end() {
+        let value = Arc::new(Unguarded {
+            make: Mutex::new(None),
+            made: Mutex::new(None),
+            done: Condvar::new(),
+            patience: Duration::from_millis(500),
+        });
+        let (made, asked, kept) = (value.clone(), value.clone(), value.clone());
+        let (answer, on_maker) = asked_while_made(move |make| {
+            *kept.make.lock().unwrap() = Some(make);
+            (Box::new(move || made.run()), Box::new(move || asked.take()))
+        });
+        assert!(on_maker);
+        // It gave up. Without the patience it would wait for ever.
+        assert_eq!(answer, None);
+        // The value is made once the asking is over.
+        assert_eq!(value.take(), Some(7));
+    }
+
+    /// An [`Early`] that is asked for on the thread that is making it says
+    /// so in place of waiting. Only a value whose making uses the pool in
+    /// a way of its own, as here, can come to this: the builders of a
+    /// binary circuit are kept off the pool while it is made.
+    #[test]
+    fn an_early_value_asked_for_by_its_maker_is_refused_and_not_waited_for() {
+        let kept = Arc::new(Mutex::new(None));
+        let early = kept.clone();
+        let (answer, on_maker) = asked_while_made(move |make| {
+            let early = Arc::new(Early::new(make));
+            *kept.lock().unwrap() = Some(early.clone());
+            let asked = early.clone();
+            (
+                Box::new(move || early.run()),
+                Box::new(move || catch_unwind(AssertUnwindSafe(|| asked.take()))),
+            )
+        });
+        assert!(on_maker);
+        let refused = answer.expect_err("the maker cannot wait for itself");
+        let said = refused.downcast_ref::<String>().map(String::as_str);
+        let said = said.or(refused.downcast_ref::<&str>().copied()).unwrap();
+        assert!(
+            said.contains("waited for by the thread that is making it"),
+            "{said}"
+        );
+        // The value is made all the same, for whoever asks next.
+        let early = early.lock().unwrap().take().unwrap();
+        assert_eq!(early.take(), 7);
+    }
+
+    /// What makes an [`Early`] value is kept off the pool, on a thread of
+    /// its own and on a worker of the pool, and only while it is made.
+    #[test]
+    fn an_early_value_is_made_off_the_pool() {
+        assert!(!hinoki::is_off_the_pool());
+        let early = Early::new(hinoki::is_off_the_pool);
+        assert!(early.take());
+        assert!(!hinoki::is_off_the_pool());
+        let pool = maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("a pool of two workers");
+        let early = Early::new(hinoki::is_off_the_pool);
+        let (taken, ()) = pool.install(|| maybe_rayon::join(|| early.take(), || early.run()));
+        assert!(taken && !pool.install(hinoki::is_off_the_pool));
+    }
 }
