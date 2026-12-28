@@ -60,7 +60,7 @@ impl Transaction {
                     )
             });
         }
-        self.bonsai_joinsplits()
+        self.ironwood_joinsplits()
             .is_some_and(|bundle| bundle.verify(self.orchard_key_switch(), self.txid(), keys))
     }
 }

@@ -2,7 +2,7 @@
 use orchard::circuit::SaplingRecoveryKey;
 use zcash_primitives::transaction::{
     Transaction,
-    v7::{Envelope, PqTxOut, bonsai_joinsplit::RecoveryVerifier, sapling_recovery::Effects},
+    v7::{Envelope, PqTxOut, ironwood_joinsplit::RecoveryVerifier, sapling_recovery::Effects},
 };
 use zcash_protocol::value::Zatoshis;
 

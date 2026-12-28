@@ -48,9 +48,9 @@ pub struct BundleVariant(u32);
 impl BundleVariant {
     /// Variant 0, registered for each bundle type in v7.
     pub const V0: Self = Self(0);
-    /// Sapling withdrawals, historical Orchard withdrawals and historical Ironwood JoinSplits.
+    /// Sapling withdrawals, historical Orchard withdrawals and Ironwood JoinSplits.
     pub const V1: Self = Self(1);
-    /// Key switches and Bonsai payments.
+    /// The Orchard spends of a key switch.
     pub const V4: Self = Self(4);
 
     /// Constructs a bundle variant from its identifier.
@@ -88,13 +88,10 @@ impl BundleId {
     pub const SAPLING_RECOVERY: Self = Self::new(BundleType::SAPLING, BundleVariant::V1);
     /// Retired Orchard withdrawal, retained for historical envelope digests.
     pub const ORCHARD_RECOVERY: Self = Self::new(BundleType::ORCHARD, BundleVariant::V1);
-    /// Retired Ironwood JoinSplit, retained for historical envelope digests.
-    pub const IRONWOOD_JOINSPLIT: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V1);
-
     /// The Orchard notes that a key switch spends. The variant is provisional.
     pub const ORCHARD_KEY_SWITCH: Self = Self::new(BundleType::ORCHARD, BundleVariant::V4);
     /// The Ironwood JoinSplits of a key switch or a Bonsai payment. The variant is provisional.
-    pub const BONSAI_JOINSPLIT: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V4);
+    pub const IRONWOOD_JOINSPLIT: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V1);
 
     /// Whether this bundle requires explicit recovery support.
     pub const fn is_recovery(self) -> bool {
@@ -102,9 +99,8 @@ impl BundleId {
             self,
             Self::SAPLING_RECOVERY
                 | Self::ORCHARD_RECOVERY
-                | Self::IRONWOOD_JOINSPLIT
                 | Self::ORCHARD_KEY_SWITCH
-                | Self::BONSAI_JOINSPLIT
+                | Self::IRONWOOD_JOINSPLIT
         )
     }
 
@@ -148,9 +144,8 @@ impl BundleId {
             | Self::IRONWOOD
             | Self::SAPLING_RECOVERY
             | Self::ORCHARD_RECOVERY
-            | Self::IRONWOOD_JOINSPLIT
             | Self::ORCHARD_KEY_SWITCH
-            | Self::BONSAI_JOINSPLIT => Some(ALL),
+            | Self::IRONWOOD_JOINSPLIT => Some(ALL),
             Self::COINBASE => Some(Registration {
                 authorizing: false,
                 ..ALL

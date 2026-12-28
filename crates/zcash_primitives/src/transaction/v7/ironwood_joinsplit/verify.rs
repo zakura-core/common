@@ -8,15 +8,15 @@ use orchard::circuit::{
 };
 use zcash_protocol::TxId;
 
-use super::{BonsaiJoinSplits, Effects, JoinSplit, OrchardKeySwitch};
+use super::{Effects, IronwoodJoinSplits, JoinSplit, OrchardKeySwitch};
 use crate::transaction::{
     sighash_v7::recovery_digest,
-    v7::{BundleId, bonsai_joinsplit::RecoveryVerifier},
+    v7::{BundleId, ironwood_joinsplit::RecoveryVerifier},
 };
 
 /// The digest that every proof and signature of the transaction covers.
 fn sighash(txid: TxId) -> [u8; 32] {
-    recovery_digest(BundleId::BONSAI_JOINSPLIT, txid)
+    recovery_digest(BundleId::IRONWOOD_JOINSPLIT, txid)
 }
 
 impl Effects {
@@ -44,7 +44,7 @@ impl JoinSplit {
     }
 }
 
-impl BonsaiJoinSplits {
+impl IronwoodJoinSplits {
     /// Whether every proof of the transaction holds, with keys for what it does. `orchard` is
     /// its Orchard bundle, which these proofs authorize.
     pub(in crate::transaction::v7) fn verify(
