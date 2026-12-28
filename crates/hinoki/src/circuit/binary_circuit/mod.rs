@@ -1406,7 +1406,8 @@ struct LastForm {
 
 #[cfg(feature = "std")]
 impl LastForm {
-    const WIRES: usize = 16;
+    // The forms of a sum whose operands were never named are this long.
+    const WIRES: usize = 64;
     const NONE: Self = Self {
         count: 0,
         span: None,
@@ -2086,6 +2087,20 @@ impl BinaryCircuitBuilder {
                 }
             }
         }
+        /// [`add`] of `wires` to a list that held `first` and has since
+        /// gained only wires of `wires`. The wires of a form differ from
+        /// each other, so one of `wires` is in the list only if it is in
+        /// `first`, which is the shorter search: an operand that is one wire
+        /// meets a form of many, and the list grows to that many.
+        fn add_to(into: &mut Vec<Wire>, first: &[Wire], wires: &[Wire]) {
+            for &wire in wires {
+                if first.contains(&wire) {
+                    add(into, &[wire]);
+                } else {
+                    into.push(wire);
+                }
+            }
+        }
         let bits = sum.len();
         // The carry is a constant or one wire.
         let (mut carry_constant, mut carry) = (false, None::<Wire>);
@@ -2118,18 +2133,22 @@ impl BinaryCircuitBuilder {
             // parity = a[i] + b[i]
             parity.clear();
             parity.extend_from_slice(left_wires);
-            add(&mut parity, right.value.wires.as_slice());
+            add_to(&mut parity, left_wires, right.value.wires.as_slice());
             let parity_constant = left_constant ^ right.value.constant;
             // The bit of the sum, with the carry into this bit.
             total.clear();
             total.extend_from_slice(&parity);
-            add(&mut total, carried);
+            // The carry was made in this call, after every wire of the
+            // operands, so no form of theirs has it.
+            debug_assert!(carried.iter().all(|carry| !parity.contains(carry)));
+            total.extend_from_slice(carried);
             let total_constant = parity_constant ^ carry_constant;
             let owner = left.owner.or(right.owner).or(carry.map(|_| self.owner));
             if i + 1 < bits {
                 with_carry.clear();
                 with_carry.extend_from_slice(left_wires);
-                add(&mut with_carry, carried);
+                debug_assert!(carried.iter().all(|carry| !left_wires.contains(carry)));
+                with_carry.extend_from_slice(carried);
                 let with_carry_constant = left_constant ^ carry_constant;
                 if i % 2 == 0 {
                     let index: u32 =
@@ -3105,6 +3124,9 @@ mod tests {
         for case in 0..400 {
             let fold = case % 2 == 0;
             let width = [8usize, 32, 64][case % 3];
+            // Every fourth circuit has forms of more wires than the kernel
+            // keeps of the form it stored last.
+            let wires: u64 = if case % 4 == 3 { 96 } else { 24 };
             let picks: Vec<u64> = (0..4096).map(|_| next(1 << 32)).collect();
             let build = |by_steps: bool| {
                 let mut at = 0;
@@ -3116,32 +3138,32 @@ mod tests {
                 if fold {
                     g = g.with_constant_folding();
                 }
-                let pool: Vec<BinaryWire> = (0..24).map(|_| g.input().unwrap()).collect();
+                let pool: Vec<BinaryWire> = (0..wires).map(|_| g.input().unwrap()).collect();
                 // A word of bits of every kind.
                 let word = |g: &mut BinaryCircuitBuilder, pick: &mut dyn FnMut(u64) -> u64| {
                     (0..width)
                         .map(|_| match pick(10) {
                             0 => BinaryWire::constant(false),
                             1 => BinaryWire::constant(true),
-                            2 | 3 => pool[pick(24) as usize].clone(),
-                            4 => pool[pick(24) as usize]
+                            2 | 3 => pool[pick(wires) as usize].clone(),
+                            4 => pool[pick(wires) as usize]
                                 .clone()
                                 .xor(&BinaryWire::constant(true))
                                 .unwrap(),
                             5 => {
                                 let form = (0..2 + pick(3))
                                     .fold(BinaryWire::default(), |form, _| {
-                                        form.xor(&pool[pick(24) as usize]).unwrap()
+                                        form.xor(&pool[pick(wires) as usize]).unwrap()
                                     });
                                 g.derive(form).unwrap()
                             }
                             6 => {
-                                let (x, y) = (pick(24) as usize, pick(24) as usize);
+                                let (x, y) = (pick(wires) as usize, pick(wires) as usize);
                                 g.transient(pool[x].clone(), [pool[y].clone(), pool[x].clone()])
                                     .unwrap()
                             }
-                            _ => (0..1 + pick(48)).fold(BinaryWire::default(), |form, _| {
-                                form.xor(&pool[pick(24) as usize]).unwrap()
+                            _ => (0..1 + pick(2 * wires)).fold(BinaryWire::default(), |form, _| {
+                                form.xor(&pool[pick(wires) as usize]).unwrap()
                             }),
                         })
                         .collect::<Vec<_>>()
