@@ -486,6 +486,35 @@ impl Operands {
         [pair & 1 != 0, pair & 2 != 0]
     }
 
+    /// Pack the left bits of a contiguous range in product order.
+    /// The unused high bits of the final byte are zero.
+    pub(crate) fn left_bits(&self, range: Range<usize>) -> Vec<u8> {
+        assert!(range.start <= range.end && range.end <= self.len);
+        const BITS_PER_BYTE: usize = u8::BITS as usize;
+        let mut bytes = Vec::with_capacity(range.len().div_ceil(BITS_PER_BYTE));
+        let shift = 2 * (range.start % Self::PAIRS);
+        let first = range.start / Self::PAIRS;
+        let end = range.end;
+        for (i, start) in range.step_by(Self::PAIRS).enumerate() {
+            let mut word = self.words[first + i] >> shift;
+            if shift != 0 {
+                let next = self.words.get(first + i + 1).copied().unwrap_or(0);
+                word |= next << (u64::BITS as usize - shift);
+            }
+            // Drop the right bits and move the left bits together in order.
+            word &= 0x5555_5555_5555_5555;
+            word = (word | (word >> 1)) & 0x3333_3333_3333_3333;
+            word = (word | (word >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
+            word = (word | (word >> 4)) & 0x00ff_00ff_00ff_00ff;
+            word = (word | (word >> 8)) & 0x0000_ffff_0000_ffff;
+            let left = (word | (word >> 16)) as u32;
+            let width = (end - start).min(Self::PAIRS);
+            let left = left & (u32::MAX >> (Self::PAIRS - width));
+            bytes.extend_from_slice(&left.to_le_bytes()[..width.div_ceil(BITS_PER_BYTE)]);
+        }
+        bytes
+    }
+
     /// Set a pair that is still zero.
     #[inline]
     fn set(&mut self, i: usize, [left, right]: [bool; 2]) {
@@ -2979,6 +3008,27 @@ mod tests {
     /// A sum that is written where it is kept is the sum that is returned:
     /// of constants, of forms that share wires, and of forms too long to be
     /// kept in place.
+    #[test]
+    fn left_operand_bits_match_individual_reads_across_words() {
+        let pairs = 2 * Operands::PAIRS + 7;
+        let operands: Operands = (0..pairs)
+            .map(|i| [i.count_ones().is_multiple_of(3), i.is_multiple_of(3)])
+            .collect();
+        for start in 0..=pairs {
+            for end in start..=pairs {
+                let expected: Vec<_> = (start..end)
+                    .step_by(8)
+                    .map(|first| {
+                        (first..end).take(8).fold(0, |byte, i| {
+                            byte | (u8::from(operands.get(i)[0]) << (i - first))
+                        })
+                    })
+                    .collect();
+                assert_eq!(operands.left_bits(start..end), expected);
+            }
+        }
+    }
+
     #[test]
     fn a_sum_made_in_place_is_the_sum_that_is_returned() {
         let mut g = BinaryCircuitBuilder::new();
