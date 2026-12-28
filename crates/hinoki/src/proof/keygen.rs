@@ -133,17 +133,38 @@ impl KeygenOptions {
         });
         let binary = binary?;
         let (data, field) = field?;
-        let relation = Relation::compile_with_field(
+        // The binary circuit is whole from here, and what a key needs of
+        // it alone is made while it is bound to the field side.
+        let (relation, binary) = Relation::compile_beside(
             &data,
             instance_shape,
             binary,
             Some(self),
             Some(rows),
             field,
+            BinaryPart::new,
         )?;
         // As in `compile`, free the assembled circuit before the digest.
-        drop(data);
-        HinokiKey::from_relation(relation, domain, profile)
+        // Nothing waits for that: it is freed as the key is made.
+        let key = || HinokiKey::from_relation_with(relation, domain, profile, Some(binary));
+        crate::multicore::join(move || drop(data), key).1
+    }
+}
+
+/// What a key needs of its binary circuit alone, made before the circuit is
+/// in a relation.
+struct BinaryPart {
+    /// [`BinaryCircuit::prepare_evaluation`] of the circuit.
+    prepared: Result<(), &'static str>,
+    /// What [`relation_digest`] absorbs for the circuit, if it has a bit.
+    section: Option<Vec<u8>>,
+}
+
+impl BinaryPart {
+    fn new(binary: &BinaryCircuit) -> Self {
+        let section = || (binary.bits != 0).then(|| binary_section(binary));
+        let (prepared, section) = crate::multicore::join(|| binary.prepare_evaluation(), section);
+        Self { prepared, section }
     }
 }
 
@@ -177,35 +198,59 @@ impl HinokiKey {
         domain: &'static [u8],
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
-        let shape = Self::witness_shape(relation.bits, profile)?;
-        let pallas = masked_pallas::Layout::new(&relation);
-        let (bits, opening) = fp64_bit_sumcheck::Layout::with_opening(&relation, shape, pallas)?;
-        let shape = opening.shape;
-        let binary_arity =
-            (relation.binary.bits != 0).then(|| arity(relation.binary.product_count()));
-        let mut binary_masks = BinaryMasks::new(opening, binary_arity);
-        for count in relation.binary.temporary_levels() {
-            if binary_arity.is_none() {
-                return Err("temporary products require binary slots".into());
+        Self::from_relation_with(relation, domain, profile, None)
+    }
+
+    /// [`Self::from_relation`], with what `binary` holds of the binary
+    /// circuit of `relation`, if it was made already.
+    fn from_relation_with(
+        relation: Relation,
+        domain: &'static [u8],
+        profile: OpeningProfile<'_>,
+        binary: Option<BinaryPart>,
+    ) -> Result<Self, String> {
+        // Where the proof's parts go depends on the relation's sizes alone,
+        // and the digest on none of that. So both are made at a time. An
+        // error of the first is the one reported, as when it came first.
+        let layouts = || {
+            let shape = Self::witness_shape(relation.bits, profile)?;
+            let pallas = masked_pallas::Layout::new(&relation);
+            let (bits, opening) =
+                fp64_bit_sumcheck::Layout::with_opening(&relation, shape, pallas)?;
+            let shape = opening.shape;
+            let binary_arity =
+                (relation.binary.bits != 0).then(|| arity(relation.binary.product_count()));
+            let mut binary_masks = BinaryMasks::new(opening, binary_arity);
+            for count in relation.binary.temporary_levels() {
+                if binary_arity.is_none() {
+                    return Err(String::from("temporary products require binary slots"));
+                }
+                binary_masks.extend_circuit(arity(count));
             }
-            binary_masks.extend_circuit(arity(count));
-        }
-        // A compact opening stores each work nonce in sixteen bits. Refuse a
-        // nesting depth whose batched checks would often need a longer one.
-        if relation.compact_opening_work() && !binary_masks.fits_compact_work() {
-            return Err("temporary products nest too deeply for compact opening work".into());
-        }
-        let beep = Self::opening_policy(profile, shape, binary_masks.committed_words())?;
-        if profile.final_log != 0 && beep.final_log() != profile.final_log {
-            return Err("invalid BEEP final message length".into());
-        }
+            // A compact opening stores each work nonce in sixteen bits. Refuse a
+            // nesting depth whose batched checks would often need a longer one.
+            if relation.compact_opening_work() && !binary_masks.fits_compact_work() {
+                return Err("temporary products nest too deeply for compact opening work".into());
+            }
+            let beep = Self::opening_policy(profile, shape, binary_masks.committed_words())?;
+            if profile.final_log != 0 && beep.final_log() != profile.final_log {
+                return Err("invalid BEEP final message length".into());
+            }
+            Ok((shape, pallas, bits, opening, binary_masks, beep))
+        };
         // Proving evaluates the binary circuit from a schedule that depends
         // on the circuit alone. Make it here, beside the digest, so that the
-        // first proof does not.
-        let (digest, prepared) = crate::multicore::join(
-            || relation_digest(&relation),
-            || relation.binary.prepare_evaluation(),
-        );
+        // first proof does not. A key that was given the circuit apart has
+        // the schedule, and what the digest absorbs for the circuit.
+        let digest = || match binary {
+            Some(binary) => (relation_digest(&relation, binary.section), binary.prepared),
+            None => crate::multicore::join(
+                || relation_digest(&relation, None),
+                || relation.binary.prepare_evaluation(),
+            ),
+        };
+        let (layouts, (digest, prepared)) = crate::multicore::join(layouts, digest);
+        let (shape, pallas, bits, opening, binary_masks, beep) = layouts?;
         prepared?;
         let advice_selection =
             AdviceSelection::new(relation.rows, relation.advice_len, relation.advice_cells());
@@ -280,8 +325,30 @@ fn debug_error(error: impl std::fmt::Debug) -> String {
     format!("{error:?}")
 }
 
-fn relation_digest(relation: &Relation) -> [u8; 32] {
+/// What [`relation_digest`] absorbs for a section that `write` writes: the
+/// digests of its chunks and its length.
+fn chunked_section(write: &(dyn Fn(&mut crate::transcript::BufferedHasher<'_>) + Sync)) -> Vec<u8> {
     use crate::transcript::{BufferedHasher, ChunkedSection};
+    let mut written = BufferedHasher::recording();
+    write(&mut written);
+    let written = written.into_bytes();
+    let mut digests = BufferedHasher::recording();
+    let mut chunks = ChunkedSection::new(&mut digests);
+    chunks.update(&[written]);
+    chunks.finish();
+    digests.into_bytes()
+}
+
+/// What [`relation_digest`] absorbs for the binary circuit of a relation.
+/// It reads the circuit alone.
+fn binary_section(binary: &BinaryCircuit) -> Vec<u8> {
+    chunked_section(&|h| binary.absorb_into(h))
+}
+
+/// The digest of a relation. `binary` is [`binary_section`] of its binary
+/// circuit, if that was made already.
+fn relation_digest(relation: &Relation, binary: Option<Vec<u8>>) -> [u8; 32] {
+    use crate::transcript::BufferedHasher;
     let mut hasher = crate::suite::domain("zcash/halo2-bitz/native-pallas-key/v1");
     let mut h = BufferedHasher::new(&mut hasher);
     // The field equations, the binary circuit and where its slots go are
@@ -293,28 +360,18 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
     // one worker. A section says where it ends, so what follows one is
     // read in one way. Most of the binary circuit is hashed in chunks as it
     // is written, and what is written out is far shorter than the circuit.
-    let section = |write: &(dyn Fn(&mut BufferedHasher<'_>) + Sync)| {
-        let mut written = BufferedHasher::recording();
-        write(&mut written);
-        let written = written.into_bytes();
-        let mut digests = BufferedHasher::recording();
-        let mut chunks = ChunkedSection::new(&mut digests);
-        chunks.update(&[written]);
-        chunks.finish();
-        digests.into_bytes()
-    };
     let binary = || {
         (relation.binary.bits != 0).then(|| {
             crate::multicore::join(
-                || section(&|h| relation.binary.absorb_into(h)),
+                || binary.unwrap_or_else(|| binary_section(&relation.binary)),
                 || {
                     let placement = relation.separated_binary.as_ref();
-                    placement.map(|placement| section(&|h| placement.absorb(h)))
+                    placement.map(|placement| chunked_section(&|h| placement.absorb(h)))
                 },
             )
         })
     };
-    let fields = || section(&|h| relation_fields(relation, h));
+    let fields = || chunked_section(&|h| relation_fields(relation, h));
     let (binary, fields) = crate::multicore::join(binary, fields);
     h.update(b"Pallas relation in chunks v1");
     h.update(&fields);
