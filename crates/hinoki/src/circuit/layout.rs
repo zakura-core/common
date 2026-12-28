@@ -1310,116 +1310,111 @@ impl Layout {
             Ok(())
         };
         const BLOCK: usize = 256;
-        let blocks: Vec<Result<Kept, &'static str>> = (0..rows.div_ceil(BLOCK))
-            .into_par_iter()
-            .map(|block| {
-                let mut kept = Kept::default();
-                // The leaves of a gate on a row that are cells, and what
-                // says which kind of row it is.
-                let mut cells: Vec<Cell> = Vec::new();
-                let mut key: Vec<u8> = Vec::new();
-                // A gate is mostly of one kind on the rows that follow each
-                // other. So the kind of the last row of each gate is kept
-                // here with what said so, and the kinds of the gate are
-                // asked only when a row says otherwise.
-                let mut last: Vec<Option<(Vec<u8>, Kind)>> = kinds.iter().map(|_| None).collect();
-                for row in block * BLOCK..rows.min((block + 1) * BLOCK) {
-                    for (id, gate) in data.gate_polynomials().enumerate() {
-                        if guards[id].is_some_and(|column| column[row] == Fp::ZERO) {
-                            continue;
-                        }
-                        let (leaves, known) = &kinds[id];
-                        cells.clear();
-                        key.clear();
-                        for leaf in leaves {
-                            if let Expression::Fixed(query) = leaf
-                                && let numbers = &numbers[query.column_index()]
-                                && !numbers.is_empty()
-                            {
-                                let at = rotated(row, query.rotation().0);
-                                match numbers[at] {
-                                    0 => key.push(0),
-                                    number => {
-                                        key.push(3);
-                                        key.extend_from_slice(&number.to_le_bytes());
-                                    }
-                                }
-                                cells.push(CONSTANT);
+        let gate_blocks = || -> Vec<Result<Kept, &'static str>> {
+            (0..rows.div_ceil(BLOCK))
+                .into_par_iter()
+                .map(|block| {
+                    let mut kept = Kept::default();
+                    // The leaves of a gate on a row that are cells, and what
+                    // says which kind of row it is.
+                    let mut cells: Vec<Cell> = Vec::new();
+                    let mut key: Vec<u8> = Vec::new();
+                    // A gate is mostly of one kind on the rows that follow each
+                    // other. So the kind of the last row of each gate is kept
+                    // here with what said so, and the kinds of the gate are
+                    // asked only when a row says otherwise.
+                    let mut last: Vec<Option<(Vec<u8>, Kind)>> =
+                        kinds.iter().map(|_| None).collect();
+                    for row in block * BLOCK..rows.min((block + 1) * BLOCK) {
+                        for (id, gate) in data.gate_polynomials().enumerate() {
+                            if guards[id].is_some_and(|column| column[row] == Fp::ZERO) {
                                 continue;
                             }
-                            match atom_at(leaf, row) {
-                                Atom::Const(value) => {
-                                    if value == Fp::ZERO {
-                                        key.push(0);
-                                    } else {
-                                        key.push(1);
-                                        key.extend_from_slice(value.to_repr().as_ref());
+                            let (leaves, known) = &kinds[id];
+                            cells.clear();
+                            key.clear();
+                            for leaf in leaves {
+                                if let Expression::Fixed(query) = leaf
+                                    && let numbers = &numbers[query.column_index()]
+                                    && !numbers.is_empty()
+                                {
+                                    let at = rotated(row, query.rotation().0);
+                                    match numbers[at] {
+                                        0 => key.push(0),
+                                        number => {
+                                            key.push(3);
+                                            key.extend_from_slice(&number.to_le_bytes());
+                                        }
                                     }
                                     cells.push(CONSTANT);
+                                    continue;
                                 }
-                                Atom::Cell(cell) => {
-                                    // The first leaf that is this cell.
-                                    let first = cells.iter().position(|&other| other == cell);
-                                    let first = first.unwrap_or(cells.len()) as u16;
-                                    key.push(2);
-                                    key.extend_from_slice(&first.to_le_bytes());
-                                    cells.push(cell);
+                                match atom_at(leaf, row) {
+                                    Atom::Const(value) => {
+                                        if value == Fp::ZERO {
+                                            key.push(0);
+                                        } else {
+                                            key.push(1);
+                                            key.extend_from_slice(value.to_repr().as_ref());
+                                        }
+                                        cells.push(CONSTANT);
+                                    }
+                                    Atom::Cell(cell) => {
+                                        // The first leaf that is this cell.
+                                        let first = cells.iter().position(|&other| other == cell);
+                                        let first = first.unwrap_or(cells.len()) as u16;
+                                        key.push(2);
+                                        key.extend_from_slice(&first.to_le_bytes());
+                                        cells.push(cell);
+                                    }
                                 }
                             }
-                        }
-                        let last = &mut last[id];
-                        if let Some((_, kind)) = (last.as_ref()).filter(|(known, _)| *known == key)
-                        {
-                            keep(kind, id, &cells, &mut kept)?;
-                            continue;
-                        }
-                        let kind = known
-                            .read()
-                            .expect("no panic with the lock")
-                            .get(&key[..])
-                            .cloned();
-                        let kind = kind.unwrap_or_else(|| {
-                            let expression = specialize(gate, row);
-                            let kind = match expression.constant_value() {
-                                Some(c) if c == Fp::ZERO => Kind::Zero,
-                                Some(_) => Kind::Fails,
-                                None => {
-                                    let (shape, distinct) = Shape::of(expression);
-                                    let leaf = |cell: &Cell| {
-                                        let leaf = cells.iter().position(|other| other == cell);
-                                        leaf.expect("a cell of a gate is a leaf of it") as u16
-                                    };
-                                    Kind::Shape(
-                                        Arc::new(shape),
-                                        distinct.iter().map(leaf).collect(),
-                                    )
-                                }
-                            };
-                            let mut known = known.write().expect("no panic with the lock");
-                            known.entry(key.clone()).or_insert(kind).clone()
-                        });
-                        keep(&kind, id, &cells, &mut kept)?;
-                        match last {
-                            Some((known, of)) => {
-                                known.clone_from(&key);
-                                *of = kind;
+                            let last = &mut last[id];
+                            if let Some((_, kind)) =
+                                (last.as_ref()).filter(|(known, _)| *known == key)
+                            {
+                                keep(kind, id, &cells, &mut kept)?;
+                                continue;
                             }
-                            None => *last = Some((key.clone(), kind)),
+                            let kind = known
+                                .read()
+                                .expect("no panic with the lock")
+                                .get(&key[..])
+                                .cloned();
+                            let kind = kind.unwrap_or_else(|| {
+                                let expression = specialize(gate, row);
+                                let kind = match expression.constant_value() {
+                                    Some(c) if c == Fp::ZERO => Kind::Zero,
+                                    Some(_) => Kind::Fails,
+                                    None => {
+                                        let (shape, distinct) = Shape::of(expression);
+                                        let leaf = |cell: &Cell| {
+                                            let leaf = cells.iter().position(|other| other == cell);
+                                            leaf.expect("a cell of a gate is a leaf of it") as u16
+                                        };
+                                        Kind::Shape(
+                                            Arc::new(shape),
+                                            distinct.iter().map(leaf).collect(),
+                                        )
+                                    }
+                                };
+                                let mut known = known.write().expect("no panic with the lock");
+                                known.entry(key.clone()).or_insert(kind).clone()
+                            });
+                            keep(&kind, id, &cells, &mut kept)?;
+                            match last {
+                                Some((known, of)) => {
+                                    known.clone_from(&key);
+                                    *of = kind;
+                                }
+                                None => *last = Some((key.clone(), kind)),
+                            }
                         }
                     }
-                }
-                Ok(kept)
-            })
-            .collect();
-        // One allocation for all of them, in place of one that grows.
-        let kept = |block: &Result<Kept, _>| block.as_ref().map_or(0, |kept| kept.0.len());
-        gates.reserve_exact(blocks.iter().map(kept).sum());
-        let mut discharged = Vec::new();
-        for block in blocks {
-            let (kept, narrow) = block?;
-            gates.extend(kept);
-            discharged.push(narrow);
-        }
+                    Ok(kept)
+                })
+                .collect()
+        };
         // A lookup's table and inputs depend on the lookup alone, and a
         // circuit has a couple of dozen, most of them short. So they are
         // read on all workers, each with its rows on all workers too, and
@@ -1504,72 +1499,87 @@ impl Layout {
             table.dedup();
             Some(Ok(table))
         };
-        let tables: Vec<_> = (0..data.lookups().len())
-            .into_par_iter()
-            .map(read_table)
-            .collect();
-        let read = |index: usize| -> Result<(Table, Vec<Vec<Expr>>), &'static str> {
-            let lookup = &data.lookups()[index];
-            let table = tables[table_of[index]]
-                .as_ref()
-                .expect("the first lookup in a table reads it");
-            let table = table.as_ref().map_err(|&error| error)?;
-            // An input that begins with a fixed column is zero on the rows
-            // where the column is zero, as a gate is. On a row where every
-            // input is, the row is all zeros, which is in the table or not
-            // whatever the row.
-            let input_guards: Option<Vec<&[Fp]>> = (lookup.input_expressions.iter())
-                .map(|expr| guard(expr).map(|column| &data.fixed[column][..]))
-                .collect();
-            let zeros = vec![Fp::ZERO.to_repr(); lookup.input_expressions.len()];
-            let zeros_in_table = table.binary_search(&zeros).is_ok();
-            // Each row is checked where it is specialized. A row of
-            // constants has to be in the table and is then dropped, and any
-            // other row is kept. The first error in the order of the rows is
-            // the one reported.
-            let input_rows: Vec<Result<Option<Vec<Expr>>, &'static str>> = (0..active)
+        let read_lookups = || {
+            let tables: Vec<_> = (0..data.lookups().len())
                 .into_par_iter()
-                .map(|row| {
-                    if let Some(guards) = &input_guards
-                        && guards.iter().all(|column| column[row] == Fp::ZERO)
-                    {
-                        return if zeros_in_table {
-                            Ok(None)
-                        } else {
-                            Err("constant lookup fails")
-                        };
-                    }
-                    let values = lookup
-                        .input_expressions
-                        .iter()
-                        .map(|expr| specialize(expr, row))
-                        .collect::<Vec<_>>();
-                    let constants = values
-                        .iter()
-                        .map(|expr| expr.constant_value().map(|value| value.to_repr()))
-                        .collect::<Option<Vec<_>>>();
-                    if let Some(constants) = constants {
-                        if table.binary_search(&constants).is_err() {
-                            return Err("constant lookup fails");
-                        }
-                        return Ok(None);
-                    }
-                    for value in &values {
-                        check_advice(value, "lookup queries blinded advice")?;
-                    }
-                    Ok(Some(values))
-                })
+                .map(read_table)
                 .collect();
-            let mut inputs = Vec::new();
-            for values in input_rows {
-                inputs.extend(values?);
-            }
-            Ok((table.clone(), inputs))
+            let read = |index: usize| -> Result<(Table, Vec<Vec<Expr>>), &'static str> {
+                let lookup = &data.lookups()[index];
+                let table = tables[table_of[index]]
+                    .as_ref()
+                    .expect("the first lookup in a table reads it");
+                let table = table.as_ref().map_err(|&error| error)?;
+                // An input that begins with a fixed column is zero on the rows
+                // where the column is zero, as a gate is. On a row where every
+                // input is, the row is all zeros, which is in the table or not
+                // whatever the row.
+                let input_guards: Option<Vec<&[Fp]>> = (lookup.input_expressions.iter())
+                    .map(|expr| guard(expr).map(|column| &data.fixed[column][..]))
+                    .collect();
+                let zeros = vec![Fp::ZERO.to_repr(); lookup.input_expressions.len()];
+                let zeros_in_table = table.binary_search(&zeros).is_ok();
+                // Each row is checked where it is specialized. A row of
+                // constants has to be in the table and is then dropped, and any
+                // other row is kept. The first error in the order of the rows is
+                // the one reported.
+                let input_rows: Vec<Result<Option<Vec<Expr>>, &'static str>> = (0..active)
+                    .into_par_iter()
+                    .map(|row| {
+                        if let Some(guards) = &input_guards
+                            && guards.iter().all(|column| column[row] == Fp::ZERO)
+                        {
+                            return if zeros_in_table {
+                                Ok(None)
+                            } else {
+                                Err("constant lookup fails")
+                            };
+                        }
+                        let values = lookup
+                            .input_expressions
+                            .iter()
+                            .map(|expr| specialize(expr, row))
+                            .collect::<Vec<_>>();
+                        let constants = values
+                            .iter()
+                            .map(|expr| expr.constant_value().map(|value| value.to_repr()))
+                            .collect::<Option<Vec<_>>>();
+                        if let Some(constants) = constants {
+                            if table.binary_search(&constants).is_err() {
+                                return Err("constant lookup fails");
+                            }
+                            return Ok(None);
+                        }
+                        for value in &values {
+                            check_advice(value, "lookup queries blinded advice")?;
+                        }
+                        Ok(Some(values))
+                    })
+                    .collect();
+                let mut inputs = Vec::new();
+                for values in input_rows {
+                    inputs.extend(values?);
+                }
+                Ok((table.clone(), inputs))
+            };
+            let read: Vec<_> = (0..data.lookups().len())
+                .into_par_iter()
+                .map(read)
+                .collect();
+            read
         };
-        let read: Vec<_> = (0..data.lookups().len())
-            .into_par_iter()
-            .map(read)
-            .collect();
+        // The gates and the lookups are read apart, so they are read at the
+        // same time. An error of a gate comes before one of a lookup.
+        let (blocks, read) = crate::multicore::join(gate_blocks, read_lookups);
+        // One allocation for all of them, in place of one that grows.
+        let kept = |block: &Result<Kept, _>| block.as_ref().map_or(0, |kept| kept.0.len());
+        gates.reserve_exact(blocks.iter().map(kept).sum());
+        let mut discharged = Vec::new();
+        for block in blocks {
+            let (kept, narrow) = block?;
+            gates.extend(kept);
+            discharged.push(narrow);
+        }
         let mut groups = BTreeMap::new();
         for (lookup, read) in data.lookups().iter().zip(read) {
             let (table, inputs) = read?;
