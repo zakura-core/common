@@ -2217,14 +2217,28 @@ mod tests {
                     last = Some(a);
                 }
             }
-            // Reading the final temporary across a boundary keeps its block
-            // out of the group.
+            // Ordinary blocks, including the aligned group below, send
+            // weights back through an affine form to the final temporary.
             builder.projection_boundary();
-            builder.assign(last.unwrap(), None).unwrap();
+            let last = last.unwrap();
+            let through = builder.derive(last.clone().xor(&y).unwrap()).unwrap();
+            builder.assign(last, None).unwrap();
+            for _ in 0..8 {
+                builder.projection_boundary();
+                let mut state = y.clone();
+                for _ in &flags {
+                    state = builder
+                        .assign(through.clone(), Some([state, y.clone()]))
+                        .unwrap();
+                }
+            }
+            // This block only sends weights to witness slots.
+            builder.projection_boundary();
+            builder.assign(y, None).unwrap();
             let c = builder.build().unwrap();
             assert_eq!(
                 c.aligned_projection().unwrap().grouped_blocks,
-                if seed % 2 == 0 { 8 } else { 16 }
+                if seed % 2 == 0 { 16 } else { 24 }
             );
             let plan = c.projection.as_ref().unwrap();
             let eta = match seed % 3 {
