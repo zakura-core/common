@@ -114,10 +114,12 @@ hardware-wallet = []
 # backend. The Bonsai Lite tests use temporary products. The recovery circuits
 # themselves use the ordinary layout.
 recovery-circuit = ["closed-pool-recovery", "test-dependencies"]
-closed-pool-verification = ["recovery-proofs", "dep:jubjub", "dep:sapling"]
+closed-pool-verification = ["pq-shielded-proofs", "dep:jubjub", "dep:sapling"]
 closed-pool-recovery = ["closed-pool-verification", "circuit", "sapling/wallet", "dep:zip32"]
 # Transactions need the proof implementation without the generated benchmark fixtures.
-recovery-proofs = ["backend-halo2", "verifier", "dep:blake2s_simd", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki-temporary-products"]
+pq-shielded-proofs = ["backend-halo2", "verifier", "dep:blake2s_simd", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki-temporary-products"]
+# Existing consumers still select this feature name.
+recovery-proofs = ["pq-shielded-proofs"]
 # The key switch authorization prover a hardware wallet runs without `std`, with the
 # key it proves from. See `hardware_wallet::device`.
 key-switch-device = ["backend-halo2", "dep:hinoki", "dep:ruzstd", "hardware-wallet", "hinoki/device-prover", "orchard-legacy/device-prover"]

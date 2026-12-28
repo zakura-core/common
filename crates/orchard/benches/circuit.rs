@@ -65,9 +65,9 @@ criterion_group! {
 fn main() {
     #[cfg(feature = "recovery-circuit")]
     for (flag, run) in [
-        ("--recovery", recovery::ironwood as fn()),
-        ("--orchard-recovery", recovery::orchard),
-        ("--sapling-recovery", recovery::sapling),
+        ("--recovery", pq_shielded::ironwood as fn()),
+        ("--orchard-recovery", pq_shielded::orchard),
+        ("--sapling-recovery", pq_shielded::sapling),
     ] {
         if std::env::args_os().skip(1).any(|arg| arg == flag) {
             return run();
@@ -79,7 +79,7 @@ fn main() {
 }
 
 #[cfg(feature = "recovery-circuit")]
-mod recovery {
+mod pq_shielded {
     use std::{
         env::{self, VarError},
         time::{Instant, SystemTime, UNIX_EPOCH},

@@ -232,8 +232,8 @@ where
     /// included.
     ///
     /// Returns [`SighashError::UnexpectedActionPayload`] if an action carries a payload,
-    /// [`SighashError::SignerVersionMismatch`] for earlier versions and recovery bundles other
-    /// than those of a Bonsai payment, which can have transparent inputs, and
+    /// [`SighashError::SignerVersionMismatch`] for earlier versions and PQ shielded bundles
+    /// other than those of a Bonsai payment, which can have transparent inputs, and
     /// [`SighashError::SpentOutputMismatch`] if the transparent authorizing context does
     /// not describe one spent output per legacy input or `pq_spent_outputs` does not have
     /// one coin per PQ input.
@@ -673,10 +673,10 @@ impl V7ShieldedSighashes {
     }
 }
 
-/// Variant 0 digest for a recovery bundle with empty context, in a transaction whose
+/// Variant 0 digest for a PQ shielded bundle with empty context, in a transaction whose
 /// transparent inputs spend `spent`.
-#[cfg(feature = "recovery-verification")]
-pub(super) fn recovery_digest(
+#[cfg(feature = "pq-shielded-verification")]
+pub(super) fn pq_shielded_digest(
     bundle: BundleId,
     txid: zcash_protocol::TxId,
     spent: &SpentOutputs,

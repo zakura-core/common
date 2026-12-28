@@ -1254,12 +1254,12 @@ impl PqBuilder {
         branch: BranchId,
         legacy_inputs: usize,
     ) -> Result<(), v7::SharedPqError> {
-        v7::pq::check_shared_layout(
+        v7::pq_transparent::check_shared_layout(
             branch,
             legacy_inputs,
             self.inputs.iter().map(|_| (u32::MAX, None)),
         )?;
-        v7::pq::check_shared_coins(self.inputs.iter().map(|input| &input.coin))
+        v7::pq_transparent::check_shared_coins(self.inputs.iter().map(|input| &input.coin))
     }
 }
 
