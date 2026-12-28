@@ -677,10 +677,17 @@ pub(super) fn pq_shielded_digest(
     txid: zcash_protocol::TxId,
     spent: &SpentOutputs,
 ) -> [u8; 32] {
-    let prefix = SighashV0Prefix::new(
-        txid.as_ref(),
-        spent,
-        &SpentOutputs::pq_spent_outputs_digest(&spent.pq),
-    );
-    *digest32(&prefix.digest(bundle, &[]))
+    *digest32(&spent.shielded_prefix(txid).digest(bundle, &[]))
+}
+
+#[cfg(any(feature = "std", feature = "pq-shielded-verification"))]
+impl SpentOutputs {
+    /// The prefix shared by the JoinSplit proof and individual PQ signatures.
+    pub(super) fn shielded_prefix(&self, txid: zcash_protocol::TxId) -> SighashV0Prefix {
+        SighashV0Prefix::new(
+            txid.as_ref(),
+            self,
+            &Self::pq_spent_outputs_digest(&self.pq),
+        )
+    }
 }
