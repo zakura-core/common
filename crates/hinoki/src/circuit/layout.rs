@@ -730,6 +730,12 @@ impl Layout {
     }
 }
 
+/// Whether a fixed column is zero on a row. A column is given up to its last
+/// row that is not zero, or further.
+fn zero_at(column: &[Fp], row: usize) -> bool {
+    column.get(row).is_none_or(|&value| value == Fp::ZERO)
+}
+
 /// The gates that a block of rows keeps, and the cell of each gate that the
 /// width of its cell stands for, with the numbers that the gate allows.
 type Kept = (Vec<(usize, Gate)>, Vec<(Cell, u16)>);
@@ -963,7 +969,7 @@ impl Layout {
                         Any::Fixed => data.fixed.len(),
                     }
             })
-            || data.fixed.iter().any(|column| column.len() != rows)
+            || data.fixed.iter().any(|column| column.len() > rows)
         {
             return Err("invalid copy layout");
         }
@@ -1005,7 +1011,7 @@ impl Layout {
                         Any::Advice if missing_binding(index, row) => return Err(MISSING_BINDING),
                         Any::Advice => Atom::Cell((index * rows + row) as Cell),
                         Any::Instance => public_cell(index, row, &widths),
-                        Any::Fixed => Atom::Const(data.fixed[index][row]),
+                        Any::Fixed => Atom::Const(data.fixed_cell(index, row)),
                     };
                     match atom {
                         Atom::Cell(cell) if kind == Any::Advice => advice.push(cell),
@@ -1103,7 +1109,7 @@ impl Layout {
                 Expression::Constant(value) => Atom::Const(*value),
                 Expression::Selector(_) => unreachable!("compressed selectors"),
                 Expression::Fixed(query) => {
-                    Atom::Const(data.fixed[query.column_index()][at(query.rotation().0)])
+                    Atom::Const(data.fixed_cell(query.column_index(), at(query.rotation().0)))
                 }
                 Expression::Advice(query) => {
                     aliases.get(query.column_index() * rows + at(query.rotation().0))
@@ -1162,7 +1168,7 @@ impl Layout {
                 Expression::Constant(value) => Some(*value),
                 Expression::Selector(_) => unreachable!("compressed selectors"),
                 Expression::Fixed(query) => {
-                    Some(data.fixed[query.column_index()][at(query.rotation().0)])
+                    Some(data.fixed_cell(query.column_index(), at(query.rotation().0)))
                 }
                 Expression::Advice(query) => {
                     constant(aliases.get(query.column_index() * rows + at(query.rotation().0)))
@@ -1391,7 +1397,10 @@ impl Layout {
                     let on: Vec<[u64; BLOCK / 64]> = (guard_columns.iter())
                         .map(|column| {
                             let mut on = [0; BLOCK / 64];
-                            for (at, value) in column[block.clone()].iter().enumerate() {
+                            // The rows after the last of a column are zero.
+                            let end = block.end.min(column.len());
+                            let given = column.get(block.start..end).unwrap_or(&[]);
+                            for (at, value) in given.iter().enumerate() {
                                 on[at / 64] |= u64::from(*value != Fp::ZERO) << (at % 64);
                             }
                             on
@@ -1430,7 +1439,8 @@ impl Layout {
                                     && !numbers.is_empty()
                                 {
                                     let at = rotated(row, query.rotation().0);
-                                    match numbers[at] {
+                                    // The rows after the last of a column are zero.
+                                    match numbers.get(at).copied().unwrap_or(0) {
                                         0 => key.push(0),
                                         number => {
                                             key.push(3);
@@ -1617,7 +1627,7 @@ impl Layout {
                     .into_par_iter()
                     .map(|row| {
                         if let Some(guards) = &input_guards
-                            && guards.iter().all(|column| column[row] == Fp::ZERO)
+                            && guards.iter().all(|column| zero_at(column, row))
                         {
                             return if zeros_in_table {
                                 Ok(None)

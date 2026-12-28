@@ -5,7 +5,7 @@ use corez::io::{self, Read, Write};
 
 use zcash_protocol::encoding::{Array, CompactSize};
 
-use super::pq::PqSighashVariant;
+use super::pq_transparent::PqSighashVariant;
 
 /// The field encoding of a `sighashInfo` that selects sighash variant 0, which has no
 /// associated data: `sizeSighashInfo = 1` followed by `sighashVariant = 0`.

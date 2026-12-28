@@ -143,10 +143,9 @@ impl Envelope {
     /// effecting encoding. A wallet that does not understand such a bundle obtains its
     /// digest from elsewhere, as described in ZIP 248's "Implications for Wallets".
     ///
-    /// For variant 1 recovery effects, this checks only the payload length and, for
-    /// JoinSplits, the pair count. It hashes the bytes without decoding individual fields.
-    ///
-    /// Variant 0 payloads, and the variant 4 payloads of key switches and Bonsai payments, must be consumed exactly and pass the typed field checks:
+    /// Sapling withdrawals only require a fixed-length statement.
+    /// Standard bundles, Orchard key switches and Ironwood JoinSplits must be consumed
+    /// exactly and pass the typed field checks:
     ///
     /// - a transparent, Sapling, Orchard or Ironwood bundle is not empty;
     /// - the legacy and the PQ input lists each have at most
@@ -198,13 +197,11 @@ impl Envelope {
     /// one byte of `sighashInfo`, hashed as encoded regardless of the sighash variant.
     /// Orchard and Ironwood proofs are hashed at any length.
     ///
-    /// For variant 1, each supplied recovery proof must be nonempty and is hashed as is.
-    /// For variant 4, there must be a nonempty proof for each statement of the effect.
+    /// Sapling withdrawal proofs must be nonempty and are hashed as supplied.
+    /// Key switches and payments need a nonempty proof for each statement.
     ///
     /// Effects without an authorization entry are skipped. To check that all required
-    /// proofs are present, use [`Transaction::parse`](super::ironwood_joinsplit::Transaction::parse)
-    /// for an Ironwood payment or [`Transfer::parse`](super::ironwood_joinsplit::closed::Transfer::parse)
-    /// for a Sapling withdrawal. Verify the proofs separately.
+    /// proofs are present, use the typed PQ shielded reader. Verify proofs separately.
     pub fn auth_digest(
         &self,
         opaque_auth_digest: impl Fn(BundleId) -> Option<[u8; 32]>,

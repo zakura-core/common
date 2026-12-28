@@ -16,7 +16,7 @@ pub mod composition;
 #[cfg(feature = "backend-halo2")]
 use halo2 as selected;
 
-#[cfg(feature = "recovery-proofs")]
+#[cfg(feature = "pq-shielded-proofs")]
 pub(crate) use halo2::gadget::{
     AddInstruction,
     add_chip::{AddChip, AddConfig},
@@ -26,46 +26,41 @@ pub(crate) use halo2::gadget::{
 pub use crate::Proof;
 /// Ironwood JoinSplit proofs for 2x2 and 5x5 payments.
 ///
-/// The input and output counts include padding. Choose the verifier by how
-/// the spend is authorized, since both authorization methods use both sizes.
-#[cfg(feature = "recovery-proofs")]
+/// Both payment sizes include padding and require a Bonsai signature.
+#[cfg(feature = "pq-shielded-proofs")]
 pub mod ironwood_joinsplit {
     /// A Bonsai signature authorizes the payment.
-    pub use crate::recovery::{BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier};
-    pub use crate::recovery::{JoinSplitInstance, JoinSplitWitness};
-    /// The proof demonstrates knowledge of the spending key.
-    pub use crate::recovery::{
-        SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
-        SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness,
-        SpendingKeyJoinSplitWitnessError,
+    pub use crate::pq_shielded::{
+        BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier,
     };
+    pub use crate::pq_shielded::{JoinSplitInstance, JoinSplitWitness};
 }
 #[cfg(feature = "closed-pool-recovery")]
-pub use crate::recovery::{ClosedPoolPath, OrchardRecoveryWitness, SaplingRecoveryWitness};
+pub use crate::pq_shielded::{ClosedPoolPath, OrchardRecoveryWitness, SaplingRecoveryWitness};
 #[cfg(feature = "closed-pool-verification")]
-pub use crate::recovery::{ClosedPoolStatement, OrchardRecoveryKey, SaplingRecoveryKey};
+pub use crate::pq_shielded::{ClosedPoolStatement, OrchardRecoveryKey, SaplingRecoveryKey};
 /// The experimental key switch ZKPs: authorization, which a hardware wallet makes, and
 /// validity, which the wallet with its viewing keys makes.
-#[cfg(feature = "recovery-proofs")]
-pub use crate::recovery::{
+#[cfg(feature = "pq-shielded-proofs")]
+pub use crate::pq_shielded::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
     KeySwitchValidityKey,
 };
 /// The experimental ZKP with which a key switch spends old Orchard notes, and the rehashed
 /// tree of the closed Orchard pool that they are in.
-#[cfg(feature = "recovery-proofs")]
-pub use crate::recovery::{
+#[cfg(feature = "pq-shielded-proofs")]
+pub use crate::pq_shielded::{
     KeySwitchOrchardInstance, KeySwitchOrchardKey, KeySwitchOrchardWitness, OrchardRecoveryPath,
     OrchardRecoveryTree,
 };
 /// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
-#[cfg(feature = "recovery-proofs")]
-pub use crate::recovery::{
+#[cfg(feature = "pq-shielded-proofs")]
+pub use crate::pq_shielded::{
     LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryPath, RecoveryTree,
 };
 /// Checked fixtures for benchmarking the experimental recovery provers.
 #[cfg(feature = "recovery-circuit")]
-pub use crate::recovery::{
+pub use crate::pq_shielded::{
     OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture, SaplingRecoveryBenchmarkFixture,
 };
 #[cfg(feature = "prover")]

@@ -1,341 +1,372 @@
-//! NU9 Ironwood JoinSplits. Parsing checks structure only.
-//! Enable `recovery-verification` to verify proofs without wallet dependencies
-//! (disable default features), or `recovery-transaction` to construct them too.
-//! Nodes must separately enforce anchor eligibility, spent nullifiers and fee policy.
+//! Ironwood JoinSplits for key switches and payments.
 //!
-//! Effects encode the number of pairs as one byte, a 32-byte recovery root,
-//! then all pair records in proof order and a trailing array of fixed-size
-//! payloads in that same order, including padding. Each input nullifier is also the rho of the
-//! output at that index. The authorizing payload is the raw proof, bounded by
-//! the envelope's CompactSize limit. The enclosing block limit also applies.
+//! A key switch moves old notes to addresses that commit to a Bonsai key.
+//! It can include [Orchard spends](super::orchard_key_switch). A payment
+//! spends Ironwood notes using a Bonsai signature checked inside its proofs.
+//! Both use the [PQ shielded reader](crate::transaction::Transaction::from_v7_envelope_with_pq_shielded).
 //!
-//! The earlier prototype stored each payload inside its record, with the same
-//! total length. Such bytes still pass the structural checks here, and decode
-//! to the wrong nullifiers, commitments and payloads. Only proof verification
-//! rejects them, so do not act on parsed fields before verifying the proof.
+//! Reading checks structure only. Enable `pq-shielded-verification` to verify the
+//! proofs, or `pq-shielded-transaction` to build a transaction too. A node must
+//! separately check activation, both anchors, spent nullifiers and fee policy.
+//!
+//! The effects of the Ironwood bundle are its JoinSplits, a tag byte, the key commitment of
+//! a key switch, and then the payload of every output. Those of the Orchard bundle, which
+//! only a key switch has, are the closed pool's notes that it spends. Anchors are authorizing
+//! data, so a wallet can pick them after its hardware wallet has approved the transaction.
+//!
+//! A payment can also have ZIP 248's transparent bundle, with the encoding, signatures and
+//! rules it has in any v7 transaction. It holds legacy and post-quantum inputs and outputs.
+//! A payment to a transparent address or a vault takes value from its JoinSplits, and one
+//! that shields coins can leave every JoinSplit input unused. The JoinSplit proofs commit to
+//! the coins that the transparent inputs spend, as every v7 signature does.
 
-use alloc::{vec, vec::Vec};
-use core::num::NonZeroI64;
-use orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN;
-use zcash_protocol::{TxId, consensus::BranchId, value::Zatoshis};
-
-use super::{
-    BundleData, BundleId, BundleType, Envelope, EnvelopeError, Header, MAX_V7_EXPIRY_HEIGHT,
-    ValuePoolDelta,
+pub use super::orchard_key_switch::{OrchardKeySwitch, OrchardSpend};
+pub use super::pq_shielded::transaction::{
+    Authorization, Effects, JoinSplitKind, KeySwitchAuthorization, UnsignedTransparent,
 };
+use super::{
+    IronwoodBundle,
+    pq_shielded::encoding::{distinct, total},
+};
+use crate::transaction::TransactionData;
+pub use JoinSplitKind as Kind;
+use alloc::vec::Vec;
+use core::fmt;
+use corez::io;
+use orchard::{
+    Proof,
+    bundle::opaque_payloads::OpaquePayload,
+    note::{Nullifier, Rho},
+    note_encryption::JoinSplitOutput,
+};
+use zcash_protocol::value::{ZatBalance, Zatoshis};
 
-/// Sapling withdrawals into Ironwood. Orchard spends require a key switch.
-pub mod closed;
+#[cfg(feature = "pq-shielded-transaction")]
+mod build;
+mod encoding;
+#[cfg(feature = "pq-shielded-transaction")]
+pub use build::EncryptedWitness;
+#[cfg(feature = "pq-shielded-verification")]
+mod verify;
+#[cfg(feature = "pq-shielded-verification")]
+/// Verifier import used by existing nodes.
+pub use super::pq_shielded::Verifier as RecoveryVerifier;
 
-/// Identifier of a spending-key JoinSplit.
-pub const IRONWOOD_JOINSPLIT: BundleId = BundleId::IRONWOOD_JOINSPLIT;
-
-/// One input and its associated encrypted output, including padding.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Pair {
-    /// Input nullifier.
-    pub nullifier: [u8; 32],
-    /// Extracted output commitment.
-    pub cmx: [u8; 32],
-    /// Ephemeral public key.
-    pub epk: [u8; 32],
-    /// Encrypted note.
-    pub enc_ciphertext: [u8; 580],
-    /// Encrypted outgoing plaintext.
-    pub out_ciphertext: [u8; 80],
-    /// Fixed-size opaque payload.
-    pub payload: [u8; OPAQUE_PAYLOAD_LEN],
+/// Supported input and output counts for one Ironwood JoinSplit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinSplitShape {
+    /// Ten legacy inputs and two new outputs.
+    KeySwitch10x2,
+    /// Two inputs and two outputs.
+    Payment2x2,
+    /// Five inputs and five outputs.
+    Payment5x5,
 }
 
-impl Pair {
-    const LEN: usize = 32 * 3 + 580 + 80;
-    fn encode_record(&self, data: &mut Vec<u8>) {
-        data.extend_from_slice(&self.nullifier);
-        data.extend_from_slice(&self.cmx);
-        data.extend_from_slice(&self.epk);
-        data.extend_from_slice(&self.enc_ciphertext);
-        data.extend_from_slice(&self.out_ciphertext);
-    }
-
-    fn decode(mut data: &[u8], payload: &[u8; OPAQUE_PAYLOAD_LEN]) -> Result<Self, Error> {
-        fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N], Error> {
-            let (field, rest) = data.split_first_chunk::<N>().ok_or(Error::Shape)?;
-            *data = rest;
-            Ok(*field)
+impl JoinSplitShape {
+    /// The input and output counts, including padding.
+    pub const fn dimensions(self) -> (usize, usize) {
+        match self {
+            Self::KeySwitch10x2 => (10, 2),
+            Self::Payment2x2 => (2, 2),
+            Self::Payment5x5 => (5, 5),
         }
-        Ok(Self {
-            nullifier: take(&mut data)?,
-            cmx: take(&mut data)?,
-            epk: take(&mut data)?,
-            enc_ciphertext: take(&mut data)?,
-            out_ciphertext: take(&mut data)?,
-            payload: *payload,
-        })
+    }
+
+    // Each supported shape currently has a distinct input count.
+    fn from_inputs(inputs: usize) -> Option<Self> {
+        [Self::KeySwitch10x2, Self::Payment2x2, Self::Payment5x5]
+            .into_iter()
+            .find(|shape| shape.dimensions().0 == inputs)
+    }
+
+    /// Identifies a supported pair of counts.
+    pub fn from_dimensions(inputs: usize, outputs: usize) -> Option<Self> {
+        Self::from_inputs(inputs).filter(|shape| shape.dimensions().1 == outputs)
     }
 }
 
-/// The count frames both arrays. Check it before slicing untrusted effects.
-pub(super) struct Layout<'a> {
-    pub(super) header: &'a [u8],
-    pub(super) records: &'a [[u8; Pair::LEN]],
-    pub(super) payloads: &'a [[u8; OPAQUE_PAYLOAD_LEN]],
-}
-
-impl<'a> Layout<'a> {
-    pub(super) fn parse(data: &'a [u8]) -> Option<Self> {
-        let n = usize::from(*data.first()?);
-        if !matches!(n, 2 | 5) || data.len() != 33 + n * (Pair::LEN + OPAQUE_PAYLOAD_LEN) {
-            return None;
-        }
-        let (header, body) = data.split_at(33);
-        let (records, payloads) = body.split_at(n * Pair::LEN);
-        Some(Self {
-            header,
-            records: records.as_chunks().0,
-            payloads: payloads.as_chunks().0,
-        })
-    }
-
-    fn pairs(self) -> impl ExactSizeIterator<Item = Pair> + 'a {
-        self.records
-            .iter()
-            .zip(self.payloads)
-            .map(|(record, payload)| {
-                Pair::decode(record, payload).expect("fixed-width JoinSplit record")
-            })
-    }
-}
-
-/// Invalid recovery transaction structure.
+/// Why a transaction is malformed.
+///
+/// Match it with a wildcard arm. It has a variant that exists only with the
+/// `pq-shielded-transaction` feature, which another crate in the same build can turn on.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
-    /// The generic v7 rules failed.
-    Envelope(EnvelopeError),
-    /// The typed recovery format requires NU9.
+    /// The transaction is not in the NU9 branch.
     Branch,
+    /// A payload does not decode, or has bytes left over.
+    Encoding(io::Error),
+    /// An output could not be encrypted.
+    #[cfg(feature = "pq-shielded-transaction")]
+    Encryption(orchard::builder::BuildError),
     /// Unexpected maps or bundle identifiers.
     Bundles,
-    /// Unsupported pair count or inconsistent lengths.
-    Shape,
-    /// Input nullifiers must be unique, including fillers.
-    DuplicateInput,
-    /// The pool balances and fee do not describe a valid payment or withdrawal.
+    /// No JoinSplit, or one of a size that this kind of transaction does not have.
+    Size,
+    /// A nullifier is repeated within its pool. This includes those of unused inputs.
+    DuplicateNullifier,
+    /// The value that leaves the pools is not the fee.
     Balance,
-    /// Expiry exceeds the non-coinbase limit.
+    /// Expiry exceeds the limit.
     Expiry,
-    /// The authorizing payload is empty.
-    MissingProof,
+    /// There is not exactly one nonempty proof for each statement.
+    Proofs,
+    /// There is not exactly one spent coin and one script for each transparent input.
+    TransparentInputs,
 }
 
-fn check_branch(header: &Header) -> Result<(), Error> {
-    if header.consensus_branch_id != u32::from(BranchId::Nu9) {
-        return Err(Error::Branch);
-    }
-    Ok(())
-}
-
-/// Checked effects available before proving.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Effects(Envelope);
-
-fn ironwood_joinsplit_txid(envelope: &Envelope) -> TxId {
-    envelope.txid(|_| None).expect("checked recovery effects")
-}
-
-impl Effects {
-    /// Build NU9 effects. The fee is the only value leaving Ironwood. Zero deltas are omitted.
-    pub fn new(
-        header: Header,
-        fee: Zatoshis,
-        anchor: [u8; 32],
-        pairs: &[Pair],
-    ) -> Result<Self, Error> {
-        check_branch(&header)?;
-        if header.expiry_height > MAX_V7_EXPIRY_HEIGHT {
-            return Err(Error::Expiry);
-        }
-        if !matches!(pairs.len(), 2 | 5) {
-            return Err(Error::Shape);
-        }
-        let mut data = Vec::with_capacity(33 + pairs.len() * (Pair::LEN + OPAQUE_PAYLOAD_LEN));
-        data.push(pairs.len() as u8);
-        data.extend_from_slice(&anchor);
-        for (i, pair) in pairs.iter().enumerate() {
-            if pairs[..i].iter().any(|p| p.nullifier == pair.nullifier) {
-                return Err(Error::DuplicateInput);
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Branch => f.write_str("the NU9 branch is required"),
+            Error::Encoding(error) => write!(f, "invalid bundle payload: {error}"),
+            #[cfg(feature = "pq-shielded-transaction")]
+            Error::Encryption(error) => write!(f, "output encryption failed: {error}"),
+            Error::Bundles => f.write_str("unexpected bundles"),
+            Error::Size => f.write_str("unsupported JoinSplit size"),
+            Error::DuplicateNullifier => f.write_str("repeated nullifier"),
+            Error::Balance => f.write_str("the value balances do not pay the fee"),
+            Error::Expiry => f.write_str("expiry height out of range"),
+            Error::Proofs => f.write_str("missing or extra proofs"),
+            Error::TransparentInputs => {
+                f.write_str("missing or extra coins or scripts of transparent inputs")
             }
-            pair.encode_record(&mut data);
         }
-        for pair in pairs {
-            data.extend_from_slice(&pair.payload);
-        }
-        let deltas = match NonZeroI64::new(i64::from_le_bytes(fee.to_i64_le_bytes())) {
-            None => vec![],
-            Some(value) => vec![
-                ValuePoolDelta {
-                    bundle: IRONWOOD_JOINSPLIT,
-                    value,
-                },
-                ValuePoolDelta {
-                    bundle: BundleId::FEE,
-                    value: -value,
-                },
-            ],
-        };
-        Envelope::new(
-            header,
-            deltas,
-            vec![BundleData {
-                bundle: IRONWOOD_JOINSPLIT,
-                data,
-            }],
-            vec![],
-        )
-        .map(Self)
-        .map_err(Error::Envelope)
-    }
-
-    /// Commits to the complete encrypted outputs independently of the proof.
-    pub fn txid(&self) -> TxId {
-        ironwood_joinsplit_txid(&self.0)
-    }
-
-    /// Attach the proof without changing the transaction identifier.
-    pub fn with_proof(self, proof: Vec<u8>) -> Result<Transaction, Error> {
-        if proof.is_empty() {
-            return Err(Error::MissingProof);
-        }
-        let (header, deltas, effects, _) = self.0.into_parts();
-        Envelope::new(
-            header,
-            deltas,
-            effects,
-            vec![BundleData {
-                bundle: IRONWOOD_JOINSPLIT,
-                data: proof,
-            }],
-        )
-        .map(Transaction)
-        .map_err(Error::Envelope)
     }
 }
 
-mod bundles;
-pub(super) use bundles::valid_effect_length;
-pub use bundles::{JoinSplit, RecoveryBundles, Withdrawal};
+impl core::error::Error for Error {}
 
-/// A structurally valid Ironwood JoinSplit envelope. The proof is still unverified.
-pub struct Transaction(Envelope);
-
-impl TryFrom<Transaction> for crate::transaction::Transaction {
-    type Error = corez::io::Error;
-    fn try_from(value: Transaction) -> Result<Self, Self::Error> {
-        Self::from_v7_envelope_with_recovery(value.0)
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Error::Encoding(error)
     }
 }
 
-impl Transaction {
-    /// Parses a standalone NU9 Ironwood JoinSplit transaction, rejecting any other bundles.
-    pub fn parse(envelope: Envelope) -> Result<Self, Error> {
-        if envelope.effect_bundles().len() != 1 {
-            return Err(Error::Bundles);
+impl From<Error> for io::Error {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Encoding(error) => error,
+            error => io::Error::new(io::ErrorKind::InvalidData, error),
         }
-        RecoveryBundles::parse(&envelope)?;
-        Ok(Self(envelope))
+    }
+}
+
+/// What a JoinSplit spends and makes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinSplit {
+    /// The nullifier of each input, unused ones included.
+    pub nullifiers: Vec<Nullifier>,
+    /// The value of the inputs minus the value of the outputs. It is negative if the outputs
+    /// take value from the Orchard pool.
+    pub value_balance: ZatBalance,
+    /// The encrypted outputs. Output `i` takes nullifier `i` as its `rho`.
+    pub outputs: Vec<JoinSplitOutput>,
+}
+
+/// A JoinSplit and its ordered output payloads, kept together until bundle construction.
+#[derive(Debug)]
+pub struct EncryptedJoinSplit {
+    joinsplit: JoinSplit,
+    payloads: Vec<OpaquePayload>,
+}
+
+impl EncryptedJoinSplit {
+    /// Collect externally encrypted outputs with one payload per output in the
+    /// same order, including padding. Checks dimensions and count only. The
+    /// caller must preserve the association created during encryption.
+    pub fn new(joinsplit: JoinSplit, payloads: Vec<OpaquePayload>) -> Result<Self, Error> {
+        if joinsplit.shape().is_none() || joinsplit.outputs.len() != payloads.len() {
+            return Err(Error::Size);
+        }
+        Ok(Self {
+            joinsplit,
+            payloads,
+        })
     }
 
-    /// Canonical envelope for serialization.
-    pub fn envelope(&self) -> &Envelope {
-        &self.0
+    /// The public inputs and encrypted outputs of this JoinSplit.
+    pub fn joinsplit(&self) -> &JoinSplit {
+        &self.joinsplit
     }
 
-    /// Pairs in commitment tree order.
-    pub fn pairs(&self) -> impl ExactSizeIterator<Item = Pair> + '_ {
-        let data = &self
-            .0
-            .effect_bundle(BundleType::IRONWOOD)
-            .expect("validated Ironwood effect")
-            .data;
-        Layout::parse(data).expect("checked JoinSplit").pairs()
+    /// The payloads in output order.
+    pub fn payloads(&self) -> &[OpaquePayload] {
+        &self.payloads
+    }
+}
+
+/// An Ironwood output with its note randomness and corresponding opaque payload.
+/// The nullifier that supplies `rho` is local to this output's JoinSplit.
+#[derive(Clone, Copy)]
+pub struct OutputRef<'a> {
+    /// The note commitment and ciphertexts.
+    pub output: &'a JoinSplitOutput,
+    /// The input nullifier at the same position, interpreted as note randomness.
+    pub rho: Rho,
+    /// The trailing payload at this output's position in the bundle.
+    pub payload: &'a OpaquePayload,
+}
+
+/// The Ironwood bundle of a key switch or a Bonsai payment. Its proofs are unverified.
+#[derive(Clone, Debug)]
+pub struct IronwoodJoinSplits {
+    joinsplits: Vec<JoinSplit>,
+    commitment: Option<[u8; 64]>,
+    payloads: Vec<OpaquePayload>,
+    pub(in crate::transaction) balance: ZatBalance,
+    anchor: [u8; 32],
+    proofs: Vec<Proof>,
+    authorization: Option<Vec<u8>>,
+}
+
+impl JoinSplit {
+    /// The proof shape, or `None` for an unsupported pair of counts before construction.
+    pub fn shape(&self) -> Option<JoinSplitShape> {
+        JoinSplitShape::from_dimensions(self.nullifiers.len(), self.outputs.len())
+    }
+}
+impl IronwoodJoinSplits {
+    pub(super) fn from_encrypted(
+        encrypted: Vec<EncryptedJoinSplit>,
+        commitment: Option<[u8; 64]>,
+    ) -> Result<Self, Error> {
+        let mut joinsplits = Vec::with_capacity(encrypted.len());
+        let mut payloads = Vec::new();
+        for item in encrypted {
+            joinsplits.push(item.joinsplit);
+            payloads.extend(item.payloads);
+        }
+        Self::new(joinsplits, commitment, payloads)
     }
 
-    /// Recovery root claimed by this transaction.
+    /// Checks the bundle's effects, for a key switch if it has a `commitment`.
+    fn new(
+        joinsplits: Vec<JoinSplit>,
+        commitment: Option<[u8; 64]>,
+        payloads: Vec<OpaquePayload>,
+    ) -> Result<Self, Error> {
+        let outputs: usize = joinsplits.iter().map(|js| js.outputs.len()).sum();
+        if joinsplits.is_empty()
+            || !joinsplits.iter().all(|js| {
+                js.shape().is_some_and(|shape| {
+                    (shape == JoinSplitShape::KeySwitch10x2) == commitment.is_some()
+                })
+            })
+            || payloads.len() != outputs
+        {
+            return Err(Error::Size);
+        }
+        if !distinct(joinsplits.iter().flat_map(|js| &js.nullifiers)) {
+            return Err(Error::DuplicateNullifier);
+        }
+        Ok(Self {
+            balance: total(joinsplits.iter().map(|js| js.value_balance))?,
+            joinsplits,
+            commitment,
+            payloads,
+            anchor: [0; 32],
+            proofs: Vec::new(),
+            authorization: None,
+        })
+    }
+
+    /// The JoinSplits, whose outputs enter the note commitment tree in this order.
+    pub fn joinsplits(&self) -> &[JoinSplit] {
+        &self.joinsplits
+    }
+
+    /// All spent nullifiers in wire order, including unused inputs.
+    pub fn nullifiers(&self) -> impl Iterator<Item = &Nullifier> {
+        self.joinsplits.iter().flat_map(|js| &js.nullifiers)
+    }
+
+    /// Every output in wire order, including padding. The input index restarts
+    /// at each JoinSplit, while payloads are ordered across the whole bundle.
+    pub fn outputs(&self) -> impl Iterator<Item = OutputRef<'_>> {
+        // Construction checks each shape and the total payload count.
+        self.joinsplits
+            .iter()
+            .flat_map(|js| js.outputs.iter().zip(&js.nullifiers))
+            .zip(&self.payloads)
+            .map(|((output, nf), payload)| OutputRef {
+                output,
+                rho: Rho::from_nf_old(*nf),
+                payload,
+            })
+    }
+
+    /// The payload of every output, in the same order.
+    pub fn payloads(&self) -> &[OpaquePayload] {
+        &self.payloads
+    }
+
+    /// The commitment to the wallet's keys that every proof of a key switch opens. A payment
+    /// has none.
+    pub fn commitment(&self) -> Option<&[u8; 64]> {
+        self.commitment.as_ref()
+    }
+
+    /// The root of the Ironwood recovery tree that every JoinSplit spends from.
     pub fn anchor(&self) -> [u8; 32] {
-        self.0
-            .effect_bundle(BundleType::IRONWOOD)
-            .expect("validated Ironwood effect")
-            .data[1..33]
-            .try_into()
-            .expect("checked anchor")
+        self.anchor
     }
 
-    /// Proof bytes to verify against the decoded statement.
-    pub fn proof(&self) -> &[u8] {
-        &self
-            .0
-            .auth_bundle(BundleType::IRONWOOD)
-            .expect("validated Ironwood proof")
-            .data
-    }
-
-    /// Identifier of the transaction effects.
-    pub fn txid(&self) -> TxId {
-        ironwood_joinsplit_txid(&self.0)
-    }
-
-    /// Authorizing data commitment, including the proof.
-    pub fn auth_digest(&self) -> [u8; 32] {
-        self.0
-            .auth_digest(|_| None)
-            .expect("checked recovery proofs")
-            .as_bytes()
-            .try_into()
-            .expect("32-byte digest")
-    }
-}
-
-#[cfg(feature = "recovery-transaction")]
-mod authorization;
-#[cfg(feature = "recovery-verification")]
-mod verification;
-#[cfg(feature = "recovery-transaction")]
-pub use authorization::ProvingError;
-#[cfg(feature = "recovery-verification")]
-pub use verification::RecoveryVerifier;
-
-/// Regtest relay policy for the standalone variant with one 1,600-byte
-/// payload per pair. The proof encoding varies with prover randomness. Quote
-/// before proving and charge padding, payment and change at the same rate.
-///
-/// Ten local proof runs per shape produced roughly 74–75 and 94–96 kB
-/// transactions. Round up to 80 and 100 kB at 500 bytes per action. These
-/// are policy weights, not consensus size caps. Recalibrate if the proof or
-/// payload format changes.
-pub const fn logical_actions(pairs: usize) -> Option<u32> {
-    match pairs {
-        2 => Some(160),
-        5 => Some(200),
-        _ => None,
-    }
-}
-
-/// Minimum relay fee quoted before selecting notes or generating a proof.
-/// Other transaction formats continue to use their existing fee rules.
-pub fn minimum_fee(pairs: usize) -> Option<Zatoshis> {
-    logical_actions(pairs).map(|actions| Zatoshis::const_from_u64(400 * u64::from(actions)))
-}
-
-#[cfg(test)]
-mod fees {
-    use super::*;
-
-    #[test]
-    fn only_supported_shapes_have_a_quote() {
-        for (pairs, fee) in [(2, 64_000), (5, 80_000)] {
-            assert_eq!(minimum_fee(pairs), Some(Zatoshis::const_from_u64(fee)));
+    /// Attaches the proofs, if none is missing or empty.
+    pub(super) fn authorize(
+        &mut self,
+        anchor: [u8; 32],
+        proofs: Vec<Proof>,
+        authorization: Option<Vec<u8>>,
+    ) -> Result<(), Error> {
+        if proofs.len() != self.joinsplits.len()
+            || proofs.iter().any(|proof| proof.as_ref().is_empty())
+            || authorization.is_some() != self.commitment.is_some()
+            || authorization.as_ref().is_some_and(Vec::is_empty)
+        {
+            return Err(Error::Proofs);
         }
-        for pairs in [0, 1, 3, 4, 6, usize::MAX] {
-            assert_eq!(minimum_fee(pairs), None);
+        self.anchor = anchor;
+        self.proofs = proofs;
+        self.authorization = authorization;
+        Ok(())
+    }
+}
+impl<A: crate::transaction::Authorization> TransactionData<A> {
+    /// The JoinSplits of a key switch or a Bonsai payment. Verify them with
+    /// `Transaction::verify_pq_shielded`.
+    pub fn ironwood_joinsplits(&self) -> Option<&IronwoodJoinSplits> {
+        match &self.ironwood_bundle {
+            Some(IronwoodBundle::JoinSplit(bundle)) => Some(bundle),
+            _ => None,
         }
     }
+
+    /// Whether this is a payment that a Bonsai key signed, the only kind of transaction with
+    /// JoinSplits that can also have a transparent bundle.
+    pub(in crate::transaction) fn is_bonsai_payment(&self) -> bool {
+        (self.ironwood_joinsplits()).is_some_and(|bundle| bundle.commitment.is_none())
+    }
+}
+/// Regtest relay actions for the input count of each JoinSplit and the number
+/// of Orchard spend proofs. Returns `None` for incompatible counts or overflow.
+pub fn logical_actions(joinsplits: &[usize], orchard_spends: usize) -> Option<u32> {
+    fee_inputs(joinsplits, orchard_spends)?.logical_actions()
+}
+
+/// Regtest quote for JoinSplits and Orchard spends alone. For a mixed payment,
+/// use [UnsignedTransparent::payment_fee_inputs] to include the coins as well.
+pub fn minimum_fee(joinsplits: &[usize], orchard_spends: usize) -> Option<Zatoshis> {
+    fee_inputs(joinsplits, orchard_spends)?.minimum_fee()
+}
+
+fn fee_inputs(
+    joinsplits: &[usize],
+    orchard_spends: usize,
+) -> Option<super::pq_shielded::FeeInputs> {
+    super::pq_shielded::FeeInputs::from_shapes(
+        joinsplits.iter().copied().map(JoinSplitShape::from_inputs),
+        orchard_spends,
+    )
 }

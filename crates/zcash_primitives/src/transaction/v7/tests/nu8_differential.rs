@@ -75,7 +75,7 @@ fn check_transaction(tx: &Transaction, v: &Vector) {
     let name = v.name;
     assert_eq!(tx.consensus_branch_id(), BranchId::Nu8, "{name}");
     assert_eq!(tx.is_coinbase(), v.fee.is_none(), "{name}");
-    assert!(tx.recovery_bundles().is_none(), "{name}");
+    assert!(tx.ironwood_joinsplits().is_none(), "{name}");
     let mut bytes = Vec::new();
     tx.write(&mut bytes).unwrap();
     assert_eq!(bytes, v.bytes, "{name}");
@@ -131,7 +131,7 @@ fn nu8_readers_match_zakura() {
                 v.name
             );
             check_transaction(
-                &Transaction::from_v7_envelope_with_recovery(envelope).unwrap(),
+                &Transaction::from_v7_envelope_with_pq_shielded(envelope).unwrap(),
                 v,
             );
         }
@@ -139,7 +139,7 @@ fn nu8_readers_match_zakura() {
 }
 
 /// A missing authorization can leave a readable envelope. Neither typed
-/// reader may turn it back into a payment, even with recovery enabled.
+/// reader may turn it back into a payment, even with PQ shielded enabled.
 #[test]
 fn nu8_readers_require_the_same_authorizations() {
     for v in VECTORS
@@ -157,7 +157,7 @@ fn nu8_readers_require_the_same_authorizations() {
             v.name
         );
         assert!(
-            Transaction::from_v7_envelope_with_recovery(envelope).is_err(),
+            Transaction::from_v7_envelope_with_pq_shielded(envelope).is_err(),
             "{}",
             v.name
         );

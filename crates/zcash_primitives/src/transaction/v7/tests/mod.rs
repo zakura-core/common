@@ -1,4 +1,3 @@
-mod bonsai_joinsplit;
 #[cfg(all(feature = "circuits", feature = "wallet"))]
 mod builder;
 mod envelope;
@@ -11,9 +10,10 @@ pub(crate) mod opaque_payload_vectors;
 mod opaque_payloads;
 mod output_total;
 mod pq_input_script_size;
+mod pq_shielded;
 mod pq_vectors;
-mod recovery;
 mod repeated_prevouts;
+mod sapling_withdrawal;
 mod spent_pq_digest;
 mod transaction;
 pub(crate) mod vectors;

@@ -1,11 +1,13 @@
 name: Maintenance
 
-# Expensive and dependency-drift checks stay off the pull-request critical
-# path. API documentation is built by ci.yml's docs-build job.
+# Run dependency-drift checks nightly and on demand. A change to this
+# workflow also runs the sweep when it lands.
 on:
   push:
     branches:
       - main
+    paths:
+      - .github/workflows/maintenance.yml
   schedule:
     - cron: "0 8 * * *"
   workflow_dispatch:

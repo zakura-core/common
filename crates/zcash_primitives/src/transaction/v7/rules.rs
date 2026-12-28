@@ -35,8 +35,8 @@ use crate::transaction::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BundleRuleError {
-    /// A mapping added an ordinary bundle to a recovery transaction.
-    MixedRecovery,
+    /// A PQ shielded transaction contains an incompatible bundle or destination.
+    MixedPqShielded,
     /// Only v7 can encode PQ inputs and outputs.
     PqBeforeV7,
     /// The transaction version is unavailable in this consensus branch.
@@ -65,7 +65,9 @@ pub enum BundleRuleError {
 impl fmt::Display for BundleRuleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MixedRecovery => f.write_str("recovery cannot include ordinary bundles"),
+            Self::MixedPqShielded => {
+                f.write_str("invalid combination of PQ shielded bundles and outputs")
+            }
             Self::PqBeforeV7 => f.write_str("PQ inputs and outputs require a v7 transaction"),
             Self::ExpiryHeightOutOfRange => f.write_str("v7 expiry height is out of range"),
             Self::MixedSaplingAnchors => f.write_str("v7 Sapling spends must share an anchor"),
@@ -136,15 +138,31 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         }
         return Ok(());
     };
-    // Recovery slots can only enter through the checked NU9 reader.
+    // Only the checked NU9 constructors create PQ shielded bundles.
     // Authorization mapping can still add ordinary bundles to vacant slots.
+    if tx.sapling_withdrawal().is_some() {
+        // Mapping can replace the destination or populate a vacant bundle slot.
+        let valid_output = tx.pq_parts().is_some_and(|pq| {
+            pq.inputs().is_empty()
+                && matches!(pq.outputs(), [out] if out.value() != Zatoshis::ZERO
+                    && fields.value_deltas.transparent == -ZatBalance::from(out.value()))
+        });
+        if !valid_output
+            || tx.transparent_bundle().is_some()
+            || tx.orchard_bundle.is_some()
+            || tx.ironwood_bundle.is_some()
+            || fields.coinbase_bundle.is_some()
+        {
+            return Err(BundleRuleError::MixedPqShielded);
+        }
+    }
     if tx.has_joinsplit()
         && (tx.sapling_bundle().is_some()
             || tx.orchard_bundle().is_some()
-            || transparent::has_effects(tx)
+            || (transparent::has_effects(tx) && !tx.is_bonsai_payment())
             || fields.coinbase_bundle.is_some())
     {
-        return Err(BundleRuleError::MixedRecovery);
+        return Err(BundleRuleError::MixedPqShielded);
     }
     if !tx.version.valid_in_branch(tx.branch.rules()) {
         return Err(BundleRuleError::UnsupportedBranch(tx.branch.rules()));
@@ -208,8 +226,10 @@ fn spent_pool<A: Authorization>(tx: &TransactionData<A>) -> Option<BundleType> {
         (BundleType::TRANSPARENT, transparent::has_auth(tx)),
         (
             BundleType::SAPLING,
-            tx.sapling_bundle()
-                .is_some_and(|b| !b.shielded_spends().is_empty()),
+            tx.sapling_withdrawal().is_some()
+                || tx
+                    .sapling_bundle()
+                    .is_some_and(|b| !b.shielded_spends().is_empty()),
         ),
         (BundleType::ORCHARD, orchard_spends(tx.orchard_bundle())),
         (BundleType::IRONWOOD, orchard_spends(tx.ironwood_bundle())),
@@ -520,7 +540,7 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         .as_ref()
         .is_some_and(|parts| parts.sighash_variant() == super::PqSighashVariant::Shared)
     {
-        super::pq::check_shared_layout(
+        super::pq_transparent::check_shared_layout(
             tx.branch.rules(),
             transparent_inputs.len(),
             pq_inputs.iter().map(|input| {

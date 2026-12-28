@@ -6,10 +6,9 @@
 //! levels of the transaction identifier and authorizing data commitment that combine
 //! per-bundle digests.
 //!
-//! [Envelope::recovery_bundles] checks standalone payments and closed-pool
-//! withdrawals without copying the payloads. The typed reader
-//! [super::Transaction::from_v7_envelope_with_recovery] accepts both on NU9, and the
-//! transactions of [bonsai_joinsplit] too. Ordinary reads still reject recovery.
+//! [super::Transaction::from_v7_envelope_with_pq_shielded] accepts key switches,
+//! Bonsai payments and Sapling withdrawals to PQ transparent outputs on NU9.
+//! Ordinary reads still reject PQ shielded bundles.
 //!
 //! The typed layer represents the bundles ZIP 248 registers in a
 //! [`TransactionData`](super::TransactionData): the coinbase bundle and the value pool
@@ -41,15 +40,17 @@ pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = 499_999_999;
 /// [`TransactionData::check_v7_transaction_rules`]: super::TransactionData::check_v7_transaction_rules
 pub const MAX_V7_INPUT_COUNT: usize = 1 << 16;
 
-pub mod bonsai_joinsplit;
 mod coinbase;
 pub(crate) mod digest;
 mod envelope;
 mod fields;
 pub mod ironwood_joinsplit;
-pub(crate) mod pq;
+pub mod orchard_key_switch;
+pub mod pq_shielded;
+pub(crate) mod pq_transparent;
 mod registry;
 mod rules;
+pub mod sapling_withdrawal;
 pub(crate) mod sighash_info;
 pub(crate) mod transaction;
 pub(crate) mod transparent;
@@ -62,11 +63,11 @@ pub use coinbase::{
 pub use digest::DigestError;
 pub(crate) use envelope::write_bundle_id;
 pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePoolDelta};
-pub(super) use fields::{IronwoodBundle, OrchardBundle, SaplingBundle, WithdrawalSource};
+pub(super) use fields::{IronwoodBundle, OrchardBundle, SaplingBundle, orchard_id, sapling_id};
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
-pub use ironwood_joinsplit::{JoinSplit, RecoveryBundles, Withdrawal};
-pub use pq::{
+
+pub use pq_transparent::{
     PQ_FORMAT_0, PqParts, PqSighashVariant, PqTxIn, PqTxOut, SharedPqError, pq_outpoint,
     pq_output_index, pq_parameters,
 };
@@ -74,6 +75,7 @@ pub use registry::{BundleId, BundleType, BundleVariant, Registration};
 pub use rules::{BundleRuleError, TransactionRuleError};
 pub(crate) use rules::{check_bundle_local_rules, check_transaction_local_rules, conform};
 pub use sighash_info::SIGHASH_INFO_V0;
+pub use transparent::TransparentView;
 
 /// A v7 bundle whose signatures each sign their own digest: the Sapling, Orchard, or
 /// Ironwood bundle.

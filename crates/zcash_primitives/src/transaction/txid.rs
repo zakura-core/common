@@ -461,29 +461,19 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         })
     }
 
-    fn digest_recovery(
+    fn digest_sapling_withdrawal(
         &self,
-        bundles: v7::RecoveryBundles<'_>,
-    ) -> (
-        Self::SaplingDigest,
-        Self::OrchardDigest,
-        Self::IronwoodDigest,
-    ) {
-        let hash = v7::bundle_digests::recovery_effects_hash;
-        (
-            bundles.withdrawal().map(|w| hash(w.effects())),
-            None,
-            Some(
-                v7::bundle_digests::joinsplit_hash(bundles.joinsplit().effects())
-                    .expect("checked JoinSplit"),
-            ),
-        )
+        w: &v7::sapling_withdrawal::SaplingWithdrawal,
+    ) -> Self::SaplingDigest {
+        Some(v7::bundle_digests::sapling_withdrawal_effects_hash(
+            w.effects(),
+        ))
     }
 
-    fn digest_bonsai(
+    fn digest_ironwood_joinsplits(
         &self,
-        orchard: Option<&v7::bonsai_joinsplit::OrchardKeySwitch>,
-        joinsplits: &v7::bonsai_joinsplit::BonsaiJoinSplits,
+        orchard: Option<&v7::orchard_key_switch::OrchardKeySwitch>,
+        joinsplits: &v7::ironwood_joinsplit::IronwoodJoinSplits,
     ) -> (Self::OrchardDigest, Self::IronwoodDigest) {
         (
             orchard.map(|bundle| bundle.effects_digest()),
@@ -500,13 +490,13 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         ironwood_bundle: Option<v7::BundleId>,
     ) -> Self::V7Digest {
         V7TxIdDigests {
-            withdrawal: v7::WithdrawalSource::from_deltas(value_pool_deltas),
+            sapling_bundle: v7::sapling_id(value_pool_deltas),
             ironwood_bundle,
             value_pool_deltas_digest: v7::digest::value_pool_deltas_digest(value_pool_deltas),
             coinbase_digest: coinbase_bundle.map(v7::CoinbaseBundle::effects_digest),
             pq_effects_digest: pq
                 .filter(|parts| !parts.is_empty())
-                .map(|parts| v7::pq::parts_effects_digest(Some(parts))),
+                .map(|parts| v7::pq_transparent::parts_effects_digest(Some(parts))),
             transparent_lock_time,
         }
     }
@@ -681,7 +671,6 @@ pub(crate) fn v7_bundle_effects_digests(
 ) -> Option<Vec<(v7::BundleId, [u8; 32])>> {
     let v7_digests = digests.v7_digests.as_ref()?;
     let ironwood = v7_digests.ironwood_bundle.unwrap_or(v7::BundleId::IRONWOOD);
-    let (sapling, orchard) = v7::WithdrawalSource::bundle_ids(v7_digests.withdrawal, ironwood);
     Some(present_bundles([
         (
             v7::BundleId::TRANSPARENT,
@@ -692,8 +681,8 @@ pub(crate) fn v7_bundle_effects_digests(
             ),
         ),
         (v7::BundleId::COINBASE, v7_digests.coinbase_digest),
-        (sapling, digests.sapling_digest),
-        (orchard, digests.orchard_digest),
+        (v7_digests.sapling_bundle, digests.sapling_digest),
+        (v7::orchard_id(ironwood), digests.orchard_digest),
         (ironwood, digests.ironwood_digest),
     ]))
 }
@@ -707,13 +696,12 @@ pub(super) fn v7_bundle_auth_digests(
     orchard: Option<Blake2bHash>,
     ironwood: Option<Blake2bHash>,
     ironwood_bundle: v7::BundleId,
-    withdrawal: Option<v7::WithdrawalSource>,
+    sapling_bundle: v7::BundleId,
 ) -> Vec<(v7::BundleId, [u8; 32])> {
-    let (sapling_id, orchard_id) = v7::WithdrawalSource::bundle_ids(withdrawal, ironwood_bundle);
     present_bundles([
         (v7::BundleId::TRANSPARENT, transparent),
-        (sapling_id, sapling),
-        (orchard_id, orchard),
+        (sapling_bundle, sapling),
+        (v7::orchard_id(ironwood_bundle), orchard),
         (ironwood_bundle, ironwood),
     ])
 }
@@ -731,7 +719,7 @@ pub(crate) fn v7_transparent_auth_digest(
     }
     Some(v7::transparent::finish_auth_digest(
         legacy.unwrap_or_else(|| v7::transparent::legacy_auth_state([])),
-        &pq_auth_digest.unwrap_or_else(|| v7::pq::parts_auth_digest(None)),
+        &pq_auth_digest.unwrap_or_else(|| v7::pq_transparent::parts_auth_digest(None)),
     ))
 }
 
@@ -756,7 +744,7 @@ pub(crate) fn bytes32(digest: &Blake2bHash) -> [u8; 32] {
 /// [`BlockTxCommitmentDigester`] takes from the parts only v7 transactions have.
 #[derive(Clone, Debug)]
 pub struct V7AuthDigests {
-    withdrawal: Option<v7::WithdrawalSource>,
+    sapling_bundle: v7::BundleId,
     /// The digest of the post-quantum inputs' authorizing data, present exactly when the
     /// transparent bundle has a post-quantum input.
     pq_auth_digest: Option<Blake2bHash>,
@@ -899,26 +887,17 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         })
     }
 
-    fn digest_recovery(
+    fn digest_sapling_withdrawal(
         &self,
-        bundles: v7::RecoveryBundles<'_>,
-    ) -> (
-        Self::SaplingDigest,
-        Self::OrchardDigest,
-        Self::IronwoodDigest,
-    ) {
-        let hash = v7::bundle_digests::recovery_auth_hash;
-        (
-            bundles.withdrawal().map(|w| hash(w.proof())),
-            None,
-            Some(hash(bundles.joinsplit().proof())),
-        )
+        w: &v7::sapling_withdrawal::SaplingWithdrawal,
+    ) -> Self::SaplingDigest {
+        Some(v7::bundle_digests::sapling_withdrawal_auth_hash(w.proof()))
     }
 
-    fn digest_bonsai(
+    fn digest_ironwood_joinsplits(
         &self,
-        orchard: Option<&v7::bonsai_joinsplit::OrchardKeySwitch>,
-        joinsplits: &v7::bonsai_joinsplit::BonsaiJoinSplits,
+        orchard: Option<&v7::orchard_key_switch::OrchardKeySwitch>,
+        joinsplits: &v7::ironwood_joinsplit::IronwoodJoinSplits,
     ) -> (Self::OrchardDigest, Self::IronwoodDigest) {
         (
             orchard.map(|bundle| bundle.auth_digest()),
@@ -937,10 +916,10 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         // The coinbase bundle has no authorizing data, and the deltas and lock time are
         // effects. Only the PQ inputs have authorizing data.
         V7AuthDigests {
-            withdrawal: v7::WithdrawalSource::from_deltas(value_pool_deltas),
+            sapling_bundle: v7::sapling_id(value_pool_deltas),
             pq_auth_digest: pq
                 .filter(|parts| !parts.inputs().is_empty())
-                .map(|parts| v7::pq::parts_auth_digest(Some(parts))),
+                .map(|parts| v7::pq_transparent::parts_auth_digest(Some(parts))),
             ironwood_bundle: ironwood_bundle.unwrap_or(v7::BundleId::IRONWOOD),
         }
     }
@@ -966,7 +945,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
                     orchard_digest,
                     ironwood_digest,
                     v7_digests.ironwood_bundle,
-                    v7_digests.withdrawal,
+                    v7_digests.sapling_bundle,
                 )),
             );
         }

@@ -33,10 +33,7 @@ use zcash_protocol::{
 use super::{
     coinbase::CoinbaseBundle,
     envelope::{BundleData, Envelope, Header},
-    fields::{
-        IronwoodBundle, JoinSplitData, SaplingBundle, ShieldedBalances, V7Fields, ValueDeltas,
-        WithdrawalData, value_pool_deltas,
-    },
+    fields::{ShieldedBalances, V7Fields, ValueDeltas, value_pool_deltas},
     registry::{BundleId, BundleType, Registration},
     rules::BundleRuleError,
     transparent,
@@ -47,62 +44,29 @@ use crate::transaction::{
 };
 
 impl Transaction {
+    /// Node compatibility entry point for [Self::from_v7_envelope_with_pq_shielded].
+    pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
+        Self::from_v7_envelope_with_pq_shielded(envelope)
+    }
+
     /// Decode a complete V7 envelope, explicitly including experimental NU9
-    /// recovery. The ordinary [Self::read] path continues to reject recovery.
+    /// PQ shielded bundles. [Self::read] rejects these bundles.
     ///
     /// This checks structure, not proofs or network activation. A node must
     /// separately require Regtest activation at the candidate height and check
     /// the branch, anchors, spent nullifiers and proofs before admission.
-    pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
-        if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::BONSAI_JOINSPLIT) {
-            return Ok(super::bonsai_joinsplit::read(&envelope)?);
+    pub fn from_v7_envelope_with_pq_shielded(envelope: Envelope) -> io::Result<Self> {
+        if envelope
+            .effect_bundles()
+            .iter()
+            .any(|b| b.bundle == BundleId::SAPLING_WITHDRAWAL)
+        {
+            return super::sapling_withdrawal::read(envelope);
         }
-        let (withdrawal, balance) = match envelope.recovery_bundles() {
-            Ok(None) => return from_envelope(envelope, None)?.freeze(),
-            Err(_) => return Err(invalid("invalid NU9 recovery bundles")),
-            Ok(Some(checked)) => checked.into_metadata(),
-        };
-        let mut fields = V7Fields::default();
-        fields.value_deltas.fee = ZatBalance::from_i64(envelope.value_pool_delta(BundleType::FEE))
-            .map_err(|_| invalid("recovery fee out of range"))?;
-        let (header, _, mut effects, mut auth) = envelope.into_parts();
-        // The checked maps end in the JoinSplit. A withdrawal, when present,
-        // occupies the preceding entry in both maps.
-        let mut pop_proof = || {
-            auth.pop()
-                .map(|a| a.data)
-                .ok_or_else(|| invalid("missing proof"))
-        };
-        let ironwood_bundle = Some(IronwoodBundle::JoinSplit(JoinSplitData {
-            effects: effects
-                .pop()
-                .ok_or_else(|| invalid("missing JoinSplit"))?
-                .data,
-            proof: pop_proof()?,
-            balance,
-        }));
-        let sapling_bundle = match withdrawal {
-            Some(w) => Some(SaplingBundle::Withdrawal(WithdrawalData {
-                fields: w.fields,
-                balance: w.balance,
-                proof: pop_proof()?,
-            })),
-            None => None,
-        };
-        TransactionData {
-            version: TxVersion::V7,
-            branch: BranchId::Nu9.into(),
-            lock_time: 0,
-            expiry_height: header.expiry_height.into(),
-            transparent_bundle: None,
-            sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle: None,
-            ironwood_bundle,
-            v7: Some(fields),
-            pq: None,
+        if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::IRONWOOD_JOINSPLIT) {
+            return Ok(super::pq_shielded::transaction::read_joinsplit(&envelope)?);
         }
-        .freeze()
+        from_envelope(envelope, None)?.freeze()
     }
 }
 
@@ -174,25 +138,10 @@ fn from_envelope(
     // The legacy and post-quantum transparent inputs and outputs share one payload.
     // ZIP 248 takes the lock time to be 0 when the bundle has no inputs, and so encodes
     // none.
-    let mut lock_time = 0;
-    let transparent_parts = effect(BundleType::TRANSPARENT)
-        .map(|effect| {
-            let effects = effect.decode(|r| transparent::Effects::read(r))?;
-            lock_time = effects.lock_time();
-            let input_auth = match (effects.has_inputs(), auth(BundleType::TRANSPARENT)) {
-                (true, Some(auth)) => auth.decode(|r| effects.read_auth(r))?,
-                (false, None) => effects.read_auth(&[][..])?,
-                (true, None) => return Err(missing_auth(BundleType::TRANSPARENT)),
-                (false, Some(_)) => {
-                    return Err(invalid(
-                        "a v7 transparent bundle without inputs has no authorizing data",
-                    ));
-                }
-            };
-            effects.into_parts(input_auth)
-        })
-        .transpose()?;
-    let (transparent_bundle, pq) = transparent_parts.map_or((None, None), |p| (p.bundle, p.pq));
+    let (transparent::Parts { bundle, pq }, lock_time) = effect(BundleType::TRANSPARENT)
+        .map(|effect| transparent_bundle(effect, auth(BundleType::TRANSPARENT)))
+        .transpose()?
+        .unwrap_or_default();
 
     let coinbase_bundle = effect(BundleType::COINBASE)
         .map(|effect| effect.decode(CoinbaseBundle::read))
@@ -228,7 +177,7 @@ fn from_envelope(
         branch,
         lock_time,
         BlockHeight::from_u32(header.expiry_height),
-        transparent_bundle,
+        bundle,
         sapling_bundle,
         orchard_bundle,
         ironwood_bundle,
@@ -239,6 +188,27 @@ fn from_envelope(
         pq,
     )
     .map_err(rule_violation)
+}
+
+/// Decodes the transparent bundle, which has authorizing data exactly when it has inputs, and
+/// its lock time.
+pub(super) fn transparent_bundle(
+    effect: &BundleData,
+    auth: Option<&BundleData>,
+) -> io::Result<(transparent::Parts, u32)> {
+    let effects = effect.decode(|r| transparent::Effects::read(r))?;
+    let lock_time = effects.lock_time();
+    let input_auth = match (effects.has_inputs(), auth) {
+        (true, Some(auth)) => auth.decode(|r| effects.read_auth(r))?,
+        (false, None) => effects.read_auth(&[][..])?,
+        (true, None) => return Err(missing_auth(BundleType::TRANSPARENT)),
+        (false, Some(_)) => {
+            return Err(invalid(
+                "a v7 transparent bundle without inputs has no authorizing data",
+            ));
+        }
+    };
+    Ok((effects.into_parts(input_auth)?, lock_time))
 }
 
 /// Decodes a Sapling, Orchard, or Ironwood bundle, which has both effecting and
@@ -344,30 +314,24 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         }
     }
 
-    if let Some(recovery) = tx.recovery_bundles() {
-        let mut append = |bundle, effect: &[u8], proof: &[u8]| {
-            effects.push(BundleData {
-                bundle,
-                data: effect.to_vec(),
-            });
-            auths.push(BundleData {
-                bundle,
-                data: proof.to_vec(),
-            });
-        };
-        if let Some(w) = recovery.withdrawal() {
-            append(w.bundle(), w.effects(), w.proof());
-        }
-        let j = recovery.joinsplit();
-        append(BundleId::IRONWOOD_JOINSPLIT, j.effects(), j.proof());
+    if let Some(w) = tx.sapling_withdrawal() {
+        let bundle = BundleId::SAPLING_WITHDRAWAL;
+        effects.push(BundleData {
+            bundle,
+            data: w.effects().to_vec(),
+        });
+        auths.push(BundleData {
+            bundle,
+            data: w.proof().to_vec(),
+        });
     }
     if let Some(bundle) = tx.orchard_key_switch() {
         let id = BundleId::ORCHARD_KEY_SWITCH;
         effects.push(payload(id, |w| bundle.write_effects(w))?);
         auths.push(payload(id, |w| bundle.write_auth(w))?);
     }
-    if let Some(bundle) = tx.bonsai_joinsplits() {
-        let id = BundleId::BONSAI_JOINSPLIT;
+    if let Some(bundle) = tx.ironwood_joinsplits() {
+        let id = BundleId::IRONWOOD_JOINSPLIT;
         effects.push(payload(id, |w| bundle.write_effects(w))?);
         auths.push(payload(id, |w| bundle.write_auth(w))?);
     }
@@ -398,8 +362,8 @@ fn check_registered(
     bundle: BundleId,
     permitted: impl FnOnce(&Registration) -> bool,
 ) -> io::Result<()> {
-    if bundle.is_recovery() {
-        return Err(invalid("recovery requires explicit opt-in"));
+    if bundle.is_pq_shielded() {
+        return Err(invalid("PQ shielded bundles require explicit opt-in"));
     }
     match bundle.registration() {
         Some(registration) if permitted(&registration) => Ok(()),
@@ -417,7 +381,7 @@ fn missing_auth(bundle_type: BundleType) -> io::Error {
     )
 }
 
-fn invalid(message: &'static str) -> io::Error {
+pub(super) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
