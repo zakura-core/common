@@ -16,6 +16,11 @@ use crate::{
 
 mod compress_selectors;
 
+/// A constraint system whose selectors are compressed, the values of the
+/// fixed columns that took their place, and for each selector the index of
+/// its column, how many selectors share the column and its number among them.
+type WithSelectorColumns<T, F> = (T, Vec<Vec<F>>, Vec<(usize, usize, usize)>);
+
 #[cfg(feature = "unstable-circuit-fixtures")]
 mod fixture;
 #[cfg(feature = "unstable-circuit-fixtures")]
@@ -1584,7 +1589,7 @@ impl<F: Field> ConstraintSystem<F> {
     pub(crate) fn compress_selectors(
         self,
         selectors: Vec<Vec<bool>>,
-    ) -> (Self, Vec<Vec<F>>, Vec<(usize, usize, usize)>) {
+    ) -> WithSelectorColumns<Self, F> {
         self.compress_selectors_into(selectors, true)
     }
 
@@ -1594,7 +1599,7 @@ impl<F: Field> ConstraintSystem<F> {
     pub(crate) fn compress_selectors_to_last_row(
         self,
         selectors: Vec<Vec<bool>>,
-    ) -> (Self, Vec<Vec<F>>, Vec<(usize, usize, usize)>) {
+    ) -> WithSelectorColumns<Self, F> {
         self.compress_selectors_into(selectors, false)
     }
 
@@ -1602,7 +1607,7 @@ impl<F: Field> ConstraintSystem<F> {
         mut self,
         selectors: Vec<Vec<bool>>,
         whole_columns: bool,
-    ) -> (Self, Vec<Vec<F>>, Vec<(usize, usize, usize)>) {
+    ) -> WithSelectorColumns<Self, F> {
         // The number of provided selector assignments must be the number we
         // counted for this constraint system.
         assert_eq!(selectors.len(), self.num_selectors);
