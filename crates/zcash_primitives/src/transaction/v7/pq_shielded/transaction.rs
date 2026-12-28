@@ -31,11 +31,11 @@ use zcash_protocol::{
 /// What the Ironwood JoinSplits authorize.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JoinSplitKind {
-    /// Spends notes at addresses that commit to a Bonsai key, with a signature that the
-    /// proofs check and do not reveal.
+    /// Spends notes with their spending key, or with a signature by the Bonsai key that their
+    /// addresses commit to. The proofs check it and do not reveal which it is.
     Payment,
-    /// Moves a wallet's old notes to such addresses, authorized by a proof that whoever
-    /// holds its spending key approved the transaction.
+    /// Moves a wallet's old notes to addresses that commit to a Bonsai key, authorized by a
+    /// proof that whoever holds its spending key approved the transaction.
     KeySwitch {
         /// The commitment to the wallet's keys that every proof opens.
         commitment: [u8; 64],

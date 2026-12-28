@@ -1,8 +1,9 @@
 //! Ironwood JoinSplit proofs for payments from [ZIP 2005] notes.
 //!
-//! A payment checks a Bonsai signature over the transaction digest and a range of its
-//! inputs. Each input address commits to the signing key. A key switch moves up to ten
-//! legacy notes into two outputs under a separate authorization proof.
+//! A payment checks either the spending key of its inputs, or a Bonsai signature over the
+//! transaction digest and a range of its inputs by the key that each input address commits
+//! to. It doesn't show which. A key switch moves up to ten legacy notes into two outputs
+//! under a separate authorization proof.
 //!
 //! Both share these checks:
 //!
@@ -33,7 +34,7 @@
 //!   over the BLAKE2b chip. The key switch authorization circuit uses them too;
 //! - `note` encodes the fields of a note and derives its ZIP 2005 randomness;
 //! - `tree` is the rehashed tree, outside the circuit;
-//! - `bonsai_payment` binds the signature check to the payment.
+//! - `bonsai_payment` holds the payment, and binds its signature check.
 //!
 //! The pinned fixtures are under `src/circuit_data`. The fixed bases, the Sinsemilla
 //! domains, the note and key types, `AddChip` and `assign_free_advice` come from the
