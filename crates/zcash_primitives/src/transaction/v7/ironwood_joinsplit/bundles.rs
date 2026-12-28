@@ -1,16 +1,13 @@
 use super::{
     BundleData, BundleId, BundleType, Envelope, Error, IRONWOOD_JOINSPLIT, MAX_V7_EXPIRY_HEIGHT,
-    Pair,
-    closed::{ORCHARD, SAPLING},
+    Pair, closed::SAPLING,
 };
-use crate::transaction::v7::WithdrawalSource;
 use orchard::ClosedPoolStatement;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
 
-/// The two inputs and amount withdrawn from a closed pool.
+/// The two inputs and amount withdrawn from Sapling.
 #[derive(Clone, Copy)]
 pub struct Withdrawal<'a> {
-    source: WithdrawalSource,
     fields: &'a [[u8; 32]; 3],
     proof: &'a [u8],
     balance: ZatBalance,
@@ -18,18 +15,14 @@ pub struct Withdrawal<'a> {
 
 /// Fixed-size fields retained when moving the wire buffers into typed slots.
 pub(in crate::transaction::v7) struct WithdrawalFields {
-    pub(in crate::transaction::v7) source: WithdrawalSource,
     pub(in crate::transaction::v7) fields: [[u8; 32]; 3],
     pub(in crate::transaction::v7) balance: ZatBalance,
 }
 
 impl<'a> Withdrawal<'a> {
-    /// Sapling or Orchard recovery.
+    /// The identifier for Sapling recovery.
     pub fn bundle(&self) -> BundleId {
-        self.source.id()
-    }
-    pub(in crate::transaction) fn source(&self) -> WithdrawalSource {
-        self.source
+        SAPLING
     }
     /// Root, nullifiers and withdrawal amount.
     pub fn statement(&self) -> ClosedPoolStatement {
@@ -118,7 +111,7 @@ impl Envelope {
 }
 
 impl<'a> RecoveryBundles<'a> {
-    /// Closed pool inputs, absent for a standalone payment.
+    /// Sapling inputs, absent for a standalone payment.
     pub fn withdrawal(&self) -> Option<Withdrawal<'a>> {
         self.withdrawal
     }
@@ -134,7 +127,6 @@ impl<'a> RecoveryBundles<'a> {
     ) -> (Option<WithdrawalFields>, ZatBalance) {
         (
             self.withdrawal.map(|w| WithdrawalFields {
-                source: w.source,
                 fields: *w.fields,
                 balance: w.balance,
             }),
@@ -159,12 +151,13 @@ impl<'a> RecoveryBundles<'a> {
 
                 (None, effects, auth)
             }
-            ([source, effects], [proof, auth]) if effects.bundle == IRONWOOD_JOINSPLIT => {
-                let pool = WithdrawalSource::from_id(source.bundle).ok_or(Error::Bundles)?;
+            ([source, effects], [proof, auth])
+                if source.bundle == SAPLING && effects.bundle == IRONWOOD_JOINSPLIT =>
+            {
                 if proof.data.is_empty() {
                     return Err(Error::MissingProof);
                 }
-                let withdrawal = withdrawal(envelope, pool, source, &proof.data)?;
+                let withdrawal = withdrawal(envelope, source, &proof.data)?;
                 (Some(withdrawal), effects, auth)
             }
             _ => return Err(Error::Bundles),
@@ -201,7 +194,7 @@ impl<'a> RecoveryBundles<'a> {
 
 pub(in crate::transaction::v7) fn valid_effect_length(effect: &BundleData) -> bool {
     match effect.bundle {
-        SAPLING | ORCHARD => effect.data.len() == 96,
+        SAPLING | BundleId::ORCHARD_RECOVERY => effect.data.len() == 96,
         IRONWOOD_JOINSPLIT => super::Layout::parse(&effect.data).is_some(),
         _ => false,
     }
@@ -209,7 +202,6 @@ pub(in crate::transaction::v7) fn valid_effect_length(effect: &BundleData) -> bo
 
 fn withdrawal<'a>(
     envelope: &Envelope,
-    pool: WithdrawalSource,
     source: &'a BundleData,
     proof: &'a [u8],
 ) -> Result<Withdrawal<'a>, Error> {
@@ -239,7 +231,6 @@ fn withdrawal<'a>(
         return Err(Error::DuplicateInput);
     }
     Ok(Withdrawal {
-        source: pool,
         fields,
         proof,
         balance: ZatBalance::from_i64(balance).map_err(|_| Error::Balance)?,
@@ -247,9 +238,8 @@ fn withdrawal<'a>(
 }
 
 impl super::super::fields::WithdrawalData {
-    fn view(&self, source: WithdrawalSource) -> Withdrawal<'_> {
+    fn view(&self) -> Withdrawal<'_> {
         Withdrawal {
-            source,
             fields: &self.fields,
             proof: &self.proof,
             balance: self.balance,
@@ -261,13 +251,12 @@ impl<A: crate::transaction::Authorization> crate::transaction::TransactionData<A
     /// The selected recovery variants. Ordinary shielded accessors only
     /// return standard bundles. Proof verification is a separate step.
     pub fn recovery_bundles(&self) -> Option<RecoveryBundles<'_>> {
-        use crate::transaction::v7::{IronwoodBundle, OrchardBundle, SaplingBundle};
+        use crate::transaction::v7::{IronwoodBundle, SaplingBundle};
         let IronwoodBundle::JoinSplit(output) = self.ironwood_bundle.as_ref()? else {
             return None;
         };
-        let withdrawal = match (&self.sapling_bundle, &self.orchard_bundle) {
-            (Some(SaplingBundle::Withdrawal(w)), _) => Some(w.view(WithdrawalSource::Sapling)),
-            (_, Some(OrchardBundle::Withdrawal(w))) => Some(w.view(WithdrawalSource::Orchard)),
+        let withdrawal = match &self.sapling_bundle {
+            Some(SaplingBundle::Withdrawal(w)) => Some(w.view()),
             _ => None,
         };
         Some(RecoveryBundles {

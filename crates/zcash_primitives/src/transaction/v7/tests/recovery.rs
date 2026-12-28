@@ -23,7 +23,7 @@ fn invalid_payload<T>(result: Result<T, DigestError>, expected: BundleId, locati
 
 #[test]
 fn envelope_digests_reject_malformed_recovery_effects() {
-    for fixture in SIGNED {
+    for fixture in all_signed() {
         let (header, deltas, effects, auth) = Envelope::read(fixture.bytes).unwrap().into_parts();
         for (index, effect) in effects.iter().enumerate() {
             for length in [effect.data.len() - 1, effect.data.len() + 1] {
@@ -48,7 +48,7 @@ fn envelope_digests_reject_malformed_recovery_effects() {
 
 #[test]
 fn missing_recovery_proofs_leave_their_effects_out_of_the_authorizing_commitment() {
-    for fixture in SIGNED {
+    for fixture in all_signed() {
         let (header, deltas, effects, auth) = Envelope::read(fixture.bytes).unwrap().into_parts();
         for (index, effect) in effects.iter().enumerate() {
             let mut proofs = auth.clone();
@@ -79,7 +79,7 @@ fn missing_recovery_proofs_leave_their_effects_out_of_the_authorizing_commitment
 
 #[test]
 fn empty_recovery_proofs_only_invalidate_the_authorizing_commitment() {
-    for fixture in SIGNED {
+    for fixture in all_signed() {
         let (header, deltas, effects, auth) = Envelope::read(fixture.bytes).unwrap().into_parts();
         for (index, proof) in auth.iter().enumerate() {
             let mut malformed = auth.clone();
@@ -90,10 +90,15 @@ fn empty_recovery_proofs_only_invalidate_the_authorizing_commitment() {
                 hex::encode(envelope.txid(|_| None).unwrap().as_ref()),
                 fixture.id
             );
-            assert!(matches!(
-                envelope.recovery_bundles(),
-                Err(Error::MissingProof)
-            ));
+            if fixture.source == Some(BundleId::ORCHARD_RECOVERY) {
+                // The retired bundle combination is rejected before reading either proof.
+                assert!(matches!(envelope.recovery_bundles(), Err(Error::Bundles)));
+            } else {
+                assert!(matches!(
+                    envelope.recovery_bundles(),
+                    Err(Error::MissingProof)
+                ));
+            }
             invalid_payload(
                 envelope.auth_digest(|_| panic!("registered proof")),
                 proof.bundle,
@@ -108,7 +113,7 @@ fn recovery_delta_without_an_effect_is_not_an_ordinary_transaction() {
     let (header, deltas, _, _) = Envelope::read(SIGNED[2].bytes).unwrap().into_parts();
     for bundle in [
         closed::SAPLING,
-        closed::ORCHARD,
+        BundleId::ORCHARD_RECOVERY,
         BundleId::IRONWOOD_JOINSPLIT,
     ] {
         let mut delta = deltas[0];
@@ -123,7 +128,7 @@ fn recovery_delta_without_an_effect_is_not_an_ordinary_transaction() {
 
 #[test]
 fn recovery_parsers_require_nu9() {
-    for fixture in SIGNED {
+    for fixture in all_signed() {
         let original = Envelope::read(fixture.bytes).unwrap();
         let (mut header, deltas, effects, auth) = original.clone().into_parts();
         for branch in [
@@ -193,17 +198,56 @@ const SIGNED: &[Fixture] = &[
         #[cfg(feature = "recovery-verification")]
         signature: "b67b4d0ba93893d2eab8bd61b5485acf6e31ba059fe7cc43582a921279858756",
     },
-    Fixture {
-        bytes: include_bytes!("signed/orchard-recovery.bin"),
-        source: Some(closed::ORCHARD),
-        pairs: 2,
-        fee: 128_000,
-        id: "7197c3f9672695294789dc5d10ebf9ebd488e949d3ddeb3e68093a1df0f73b9e",
-        auth: "a1cacf602ed32f3129d9b0175a2714bbfd582248c91407a7ddab0a336bd5fa60",
-        #[cfg(feature = "recovery-verification")]
-        signature: "9e539626b40f746a2fd6cdfeb2b23ac48812c38bb31097006a40f7704e30fd8e",
-    },
 ];
+
+const RETIRED_ORCHARD: Fixture = Fixture {
+    bytes: include_bytes!("signed/orchard-recovery.bin"),
+    source: Some(BundleId::ORCHARD_RECOVERY),
+    pairs: 2,
+    fee: 128_000,
+    id: "7197c3f9672695294789dc5d10ebf9ebd488e949d3ddeb3e68093a1df0f73b9e",
+    auth: "a1cacf602ed32f3129d9b0175a2714bbfd582248c91407a7ddab0a336bd5fa60",
+    #[cfg(feature = "recovery-verification")]
+    signature: "9e539626b40f746a2fd6cdfeb2b23ac48812c38bb31097006a40f7704e30fd8e",
+};
+
+fn all_signed() -> impl Iterator<Item = &'static Fixture> {
+    SIGNED.iter().chain([&RETIRED_ORCHARD])
+}
+
+#[test]
+fn standalone_orchard_withdrawal_is_superseded_by_key_switches() {
+    // Keep the original bytes and commitments as a record of the retired format.
+    let f = &RETIRED_ORCHARD;
+    let envelope = Envelope::read(f.bytes).unwrap();
+    let mut encoded = Vec::new();
+    envelope.write(&mut encoded).unwrap();
+    assert_eq!(encoded, f.bytes);
+    let id = envelope.txid(|_| None).unwrap();
+    assert_eq!(hex::encode(id.as_ref()), f.id);
+    assert_eq!(
+        hex::encode(envelope.auth_digest(|_| None).unwrap().as_bytes()),
+        f.auth
+    );
+    #[cfg(feature = "recovery-verification")]
+    assert_eq!(
+        hex::encode(crate::transaction::sighash_v7::ironwood_joinsplit_digest(
+            id
+        )),
+        f.signature
+    );
+
+    assert!(matches!(envelope.recovery_bundles(), Err(Error::Bundles)));
+    assert!(matches!(
+        Transfer::parse(envelope.clone()),
+        Err(Error::Bundles)
+    ));
+    assert!(Payment::parse(envelope.clone()).is_err());
+    assert!(Transaction::from_v7_envelope_with_recovery(envelope).is_err());
+    let inline = Envelope::read(include_bytes!("inline/orchard-recovery.bin").as_slice()).unwrap();
+    assert!(Transaction::from_v7_envelope_with_recovery(inline).is_err());
+    assert!(Transaction::read(f.bytes, BranchId::Nu9).is_err());
+}
 
 #[test]
 fn signed_wire_vectors() {
@@ -331,7 +375,7 @@ fn recovery_maps_select_exactly_one_variant_per_pool() {
     assert!(Envelope::new(h, d.clone(), e.clone(), proofs).is_err());
 
     // These maps have valid framing but cannot describe a withdrawal.
-    let orchard = Envelope::read(SIGNED[3].bytes).unwrap();
+    let orchard = Envelope::read(RETIRED_ORCHARD.bytes).unwrap();
     let mut both = e.clone();
     both.insert(1, orchard.effect_bundles()[0].clone());
     let mut both_proofs = a.clone();
@@ -365,7 +409,7 @@ fn recovery_maps_select_exactly_one_variant_per_pool() {
 fn joinsplit_payloads_are_mandatory_trailing_effects() {
     use orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN;
 
-    for fixture in SIGNED {
+    for fixture in all_signed() {
         let original = Envelope::read(fixture.bytes).unwrap();
         let id = original.txid(|_| None).unwrap();
         let (header, deltas, mut effects, auth) = original.into_parts();
@@ -395,38 +439,23 @@ fn joinsplit_payloads_are_mandatory_trailing_effects() {
 fn signed_recovery_proofs_verify_with_variant_one() {
     use super::super::ironwood_joinsplit::RecoveryVerifier;
     use closed::Verifier;
-    use orchard::circuit::{
-        OrchardRecoveryKey, SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey,
-    };
+    use orchard::circuit::{SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey};
 
     let two = SpendingKeyJoinSplitKey::<2>::new().unwrap();
     let five = SpendingKeyJoinSplitKey::<5>::new().unwrap();
     let sapling = SaplingRecoveryKey::compile().unwrap();
-    let orchard = OrchardRecoveryKey::compile().unwrap();
     let sapling_key = || Verifier::Sapling(&sapling);
-    let orchard_key = || Verifier::Orchard(&orchard);
     for f in SIGNED {
         let envelope = Envelope::read(f.bytes).unwrap();
         let tx = typed(envelope.clone());
         match f.source {
             Some(closed::SAPLING) => {
                 assert!(tx.verify_recovery(RecoveryVerifier::Withdrawal(sapling_key(), &two)));
-                assert!(!tx.verify_recovery(RecoveryVerifier::Withdrawal(orchard_key(), &two)));
                 assert!(!tx.verify_recovery(RecoveryVerifier::Two(&two)));
                 assert!(
                     Transfer::parse(envelope)
                         .unwrap()
                         .verify(sapling_key(), &two)
-                );
-            }
-            Some(closed::ORCHARD) => {
-                assert!(tx.verify_recovery(RecoveryVerifier::Withdrawal(orchard_key(), &two)));
-                assert!(!tx.verify_recovery(RecoveryVerifier::Withdrawal(sapling_key(), &two)));
-                assert!(!tx.verify_recovery(RecoveryVerifier::Two(&two)));
-                assert!(
-                    Transfer::parse(envelope)
-                        .unwrap()
-                        .verify(orchard_key(), &two)
                 );
             }
             None if f.pairs == 2 => {
@@ -446,11 +475,9 @@ fn signed_recovery_proofs_verify_with_variant_one() {
         include_bytes!("inline/ironwood-joinsplit-2x2.bin").as_slice(),
         include_bytes!("inline/ironwood-joinsplit-5x5.bin").as_slice(),
         include_bytes!("inline/sapling-recovery.bin").as_slice(),
-        include_bytes!("inline/orchard-recovery.bin").as_slice(),
     ]) {
         let key = || match f.source {
             Some(closed::SAPLING) => RecoveryVerifier::Withdrawal(sapling_key(), &two),
-            Some(closed::ORCHARD) => RecoveryVerifier::Withdrawal(orchard_key(), &two),
             None if f.pairs == 2 => RecoveryVerifier::Two(&two),
             None if f.pairs == 5 => RecoveryVerifier::Five(&five),
             _ => panic!("unsupported recovery fixture"),
@@ -477,7 +504,7 @@ fn signed_recovery_proofs_verify_with_variant_one() {
 #[cfg(feature = "recovery-verification")]
 mod proof_binding {
     use super::{
-        Envelope, Payment, SIGNED, Transfer,
+        Envelope, Payment, SIGNED, Transfer, all_signed,
         closed::{self, Verifier},
     };
     use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
@@ -518,22 +545,19 @@ mod proof_binding {
     /// its number of pairs, or as a withdrawal under the key of its closed pool.
     #[test]
     fn signed_transactions_verify_only_as_what_they_are() {
-        const WAYS: [&str; 4] = [
+        const WAYS: [&str; 3] = [
             "a two-pair payment",
             "a five-pair payment",
             "a Sapling withdrawal",
-            "an Orchard withdrawal",
         ];
         let two = SpendingKeyJoinSplitKey::<2>::new().unwrap();
         let five = SpendingKeyJoinSplitKey::<5>::new().unwrap();
         let sapling = SaplingRecoveryKey::compile().unwrap();
-        let orchard = OrchardRecoveryKey::compile().unwrap();
         for fixture in SIGNED {
             let own = match (fixture.source, fixture.pairs) {
                 (None, 2) => 0,
                 (None, 5) => 1,
                 (Some(closed::SAPLING), _) => 2,
-                (Some(closed::ORCHARD), _) => 3,
                 _ => panic!("unsupported recovery fixture"),
             };
             let read = || Envelope::read(fixture.bytes).unwrap();
@@ -542,8 +566,6 @@ mod proof_binding {
                 Payment::parse(read()).is_ok_and(|payment| payment.verify(&five)),
                 Transfer::parse(read())
                     .is_ok_and(|transfer| transfer.verify(Verifier::Sapling(&sapling), &two)),
-                Transfer::parse(read())
-                    .is_ok_and(|transfer| transfer.verify(Verifier::Orchard(&orchard), &two)),
             ];
             for (way, accepted) in accepted.into_iter().enumerate() {
                 assert_eq!(
@@ -581,11 +603,14 @@ mod proof_binding {
         ];
         let sapling = SaplingRecoveryKey::compile().unwrap();
         let orchard = OrchardRecoveryKey::compile().unwrap();
-        for fixture in SIGNED.iter().filter(|fixture| fixture.source.is_some()) {
-            let transfer = Transfer::parse(Envelope::read(fixture.bytes).unwrap()).unwrap();
-            let from_sapling = transfer.pool() == closed::SAPLING;
+        // Check both circuits directly. The archived Orchard proof is still a
+        // valid circuit fixture even though it cannot authorize a transaction.
+        for fixture in all_signed().filter(|fixture| fixture.source.is_some()) {
+            let envelope = Envelope::read(fixture.bytes).unwrap();
+            let source = fixture.source.unwrap();
+            let from_sapling = source == closed::SAPLING;
             let pool = if from_sapling { "Sapling" } else { "Orchard" };
-            let proof = transfer.envelope().auth_bundles()[0].data.as_slice();
+            let proof = envelope.auth_bundles()[0].data.as_slice();
             let verifies = |(statement, digest): (ClosedPoolStatement, [u8; 32])| {
                 if from_sapling {
                     sapling.verify(statement, digest, proof)
@@ -593,8 +618,18 @@ mod proof_binding {
                     orchard.verify(statement, digest, proof)
                 }
             };
-            let signed = transfer.source();
-            let digest = ironwood_joinsplit_digest(transfer.txid());
+            let fields: &[[u8; 32]; 3] = envelope.effect_bundles()[0]
+                .data
+                .as_chunks::<32>()
+                .0
+                .try_into()
+                .unwrap();
+            let signed = ClosedPoolStatement {
+                root: fields[0],
+                nullifiers: [fields[1], fields[2]],
+                balance: envelope.value_pool_delta(source.bundle_type),
+            };
+            let digest = ironwood_joinsplit_digest(envelope.txid(|_| None).unwrap());
             assert!(verifies((signed, digest)), "{pool}: the signed statement");
 
             // The signed statement and digest with one of the four values replaced.
@@ -662,7 +697,7 @@ mod proof_binding {
 fn recovery_uses_variant_one_in_every_map() {
     use super::super::BundleVariant;
 
-    for fixture in SIGNED {
+    for fixture in all_signed() {
         let (header, mut deltas, mut effects, mut proofs) =
             Envelope::read(fixture.bytes).unwrap().into_parts();
         for id in deltas
@@ -761,7 +796,7 @@ fn recovery_registration_does_not_enable_ordinary_decoding() {
             None
         );
     }
-    for f in SIGNED {
+    for f in all_signed() {
         for branch in [BranchId::Nu8, BranchId::Nu9] {
             let mut bytes = f.bytes.to_vec();
             bytes[8..12].copy_from_slice(&u32::from(branch).to_le_bytes());
@@ -771,7 +806,7 @@ fn recovery_registration_does_not_enable_ordinary_decoding() {
 }
 
 #[test]
-fn withdrawal_amounts_and_inputs_are_checked_for_both_pools() {
+fn sapling_withdrawal_amounts_and_inputs_are_checked() {
     use core::num::NonZeroI64;
     use zcash_protocol::value::MAX_BALANCE;
 
@@ -981,7 +1016,7 @@ fn typed_effects_commit_to_the_selected_source_and_destination_in_order() {
         let expected = f.source.into_iter().chain([BundleId::IRONWOOD_JOINSPLIT]);
         assert!(digests.iter().map(|(id, _)| *id).eq(expected));
         let source = parts.v7_digests.unwrap().withdrawal;
-        assert_eq!(source.map(|pool| pool.id()), f.source);
+        assert_eq!(source.map(|_| BundleId::SAPLING_RECOVERY), f.source);
     }
 }
 

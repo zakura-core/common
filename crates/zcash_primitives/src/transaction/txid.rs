@@ -470,10 +470,9 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         Self::IronwoodDigest,
     ) {
         let hash = v7::bundle_digests::recovery_effects_hash;
-        let (sapling, orchard) = withdrawal_digests(bundles, |w| hash(w.effects()));
         (
-            sapling,
-            orchard,
+            bundles.withdrawal().map(|w| hash(w.effects())),
+            None,
             Some(
                 v7::bundle_digests::joinsplit_hash(bundles.joinsplit().effects())
                     .expect("checked JoinSplit"),
@@ -673,20 +672,6 @@ pub(crate) fn to_hash_v7(
         digests.v7_digests.as_ref()?.value_pool_deltas_digest,
         v7::digest::effects_bundles_digest(v7_bundle_effects_digests(digests)?),
     ))
-}
-
-/// Route a commitment to exactly the source pool that supplied its bytes.
-fn withdrawal_digests<T>(
-    bundles: v7::RecoveryBundles<'_>,
-    digest: impl FnOnce(v7::Withdrawal<'_>) -> T,
-) -> (Option<T>, Option<T>) {
-    let Some(w) = bundles.withdrawal() else {
-        return (None, None);
-    };
-    match w.source() {
-        v7::WithdrawalSource::Sapling => (Some(digest(w)), None),
-        v7::WithdrawalSource::Orchard => (None, Some(digest(w))),
-    }
 }
 
 /// Returns the `bundle_effects_digest` of each bundle in `mEffectBundles` of a v7
@@ -923,8 +908,11 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         Self::IronwoodDigest,
     ) {
         let hash = v7::bundle_digests::recovery_auth_hash;
-        let (sapling, orchard) = withdrawal_digests(bundles, |w| hash(w.proof()));
-        (sapling, orchard, Some(hash(bundles.joinsplit().proof())))
+        (
+            bundles.withdrawal().map(|w| hash(w.proof())),
+            None,
+            Some(hash(bundles.joinsplit().proof())),
+        )
     }
 
     fn digest_bonsai(

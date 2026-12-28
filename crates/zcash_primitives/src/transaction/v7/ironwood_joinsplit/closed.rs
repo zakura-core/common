@@ -1,4 +1,4 @@
-//! Sapling or Orchard withdrawal into two Ironwood outputs.
+//! Sapling withdrawal into two Ironwood outputs. Orchard spends require a key switch.
 //! After parsing, use `Transfer::verify` with `recovery-verification` to
 //! verify both proofs against the same transaction.
 #[cfg(any(test, feature = "recovery-transaction"))]
@@ -8,9 +8,7 @@ use super::{BundleId, Envelope, Error, Pair, Transaction};
 use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
 use orchard::ClosedPoolStatement;
 #[cfg(feature = "recovery-verification")]
-use orchard::circuit::{
-    OrchardRecoveryKey, SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey,
-};
+use orchard::circuit::{SaplingRecoveryKey, ironwood_joinsplit::SpendingKeyJoinSplitKey};
 use zcash_protocol::TxId;
 #[cfg(any(test, feature = "recovery-transaction"))]
 use zcash_protocol::value::Zatoshis;
@@ -21,18 +19,13 @@ use {
     },
     alloc::vec,
     core::num::NonZeroI64,
-    orchard::circuit::{
-        OrchardRecoveryWitness, SaplingRecoveryWitness,
-        ironwood_joinsplit::SpendingKeyJoinSplitWitness,
-    },
+    orchard::circuit::{SaplingRecoveryWitness, ironwood_joinsplit::SpendingKeyJoinSplitWitness},
     rand_core::CryptoRng,
     zcash_protocol::memo::MemoBytes,
 };
 
 /// Sapling withdrawal.
 pub const SAPLING: BundleId = BundleId::SAPLING_RECOVERY;
-/// Orchard withdrawal.
-pub const ORCHARD: BundleId = BundleId::ORCHARD_RECOVERY;
 
 /// A checked transaction shape. The caller must still verify both proofs
 /// and check both anchors and all nullifiers against the parent chain.
@@ -41,13 +34,11 @@ pub struct Transfer {
     source: ClosedPoolStatement,
 }
 
-/// Choose the verifying key for the pool named in the envelope.
+/// Verifying key for the Sapling withdrawal.
 #[cfg(feature = "recovery-verification")]
 pub enum Verifier<'a> {
     /// A ZIP 32 Sapling account.
     Sapling(&'a SaplingRecoveryKey),
-    /// An Orchard account.
-    Orchard(&'a OrchardRecoveryKey),
 }
 
 /// Private wallet input and the corresponding compiled key.
@@ -55,8 +46,6 @@ pub enum Verifier<'a> {
 pub enum Source<'a> {
     /// A ZIP 32 Sapling account.
     Sapling(&'a SaplingRecoveryKey, &'a SaplingRecoveryWitness),
-    /// An Orchard account.
-    Orchard(&'a OrchardRecoveryKey, &'a OrchardRecoveryWitness),
 }
 
 impl TryFrom<Transfer> for crate::transaction::Transaction {
@@ -67,7 +56,7 @@ impl TryFrom<Transfer> for crate::transaction::Transaction {
 }
 
 impl Transfer {
-    /// Decode precisely one source, one two-pair Ironwood bundle and a fee on NU9.
+    /// Decode a Sapling withdrawal, one two-pair Ironwood bundle and a fee on NU9.
     pub fn parse(envelope: Envelope) -> Result<Self, Error> {
         if envelope.effect_bundles().len() != 2 {
             return Err(Error::Bundles);
@@ -127,10 +116,8 @@ impl Transfer {
         fee: Zatoshis,
         rng: &mut impl CryptoRng,
     ) -> Result<Self, ProvingError> {
-        let (bundle, effects) = match &source {
-            Source::Sapling(_, w) => (SAPLING, w.effects()),
-            Source::Orchard(_, w) => (ORCHARD, w.effects()),
-        };
+        let Source::Sapling(sapling, withdrawal) = source;
+        let effects = withdrawal.effects();
         let stmt = witness.statement();
         let fee = i64::from_le_bytes(fee.to_i64_le_bytes());
         if fee <= 0
@@ -149,7 +136,7 @@ impl Transfer {
         outputs.insert(
             0,
             BundleData {
-                bundle,
+                bundle: SAPLING,
                 data: [effects.root, a, b].concat(),
             },
         );
@@ -158,18 +145,16 @@ impl Transfer {
             value: NonZeroI64::new(n).expect("checked nonzero transfer amounts"),
         };
         let deltas = vec![
-            delta(bundle, effects.balance),
+            delta(SAPLING, effects.balance),
             delta(IRONWOOD_JOINSPLIT, stmt.value_balance),
             delta(BundleId::FEE, -fee),
         ];
         let unsigned = Envelope::new(header, deltas, outputs, vec![])
             .map_err(|e| ProvingError::Format(Error::Envelope(e)))?;
         let hash = ironwood_joinsplit_digest(super::ironwood_joinsplit_txid(&unsigned));
-        let data = match source {
-            Source::Sapling(k, w) => k.prove(w, hash),
-            Source::Orchard(k, w) => k.prove(w, hash),
-        }
-        .map_err(ProvingError::Proof)?;
+        let data = sapling
+            .prove(withdrawal, hash)
+            .map_err(ProvingError::Proof)?;
         let output = key.prove(&witness, &hash).map_err(ProvingError::Proof)?;
         let (header, deltas, outputs, _) = unsigned.into_parts();
         let envelope = Envelope::new(
@@ -177,7 +162,10 @@ impl Transfer {
             deltas,
             outputs,
             vec![
-                BundleData { bundle, data },
+                BundleData {
+                    bundle: SAPLING,
+                    data,
+                },
                 BundleData {
                     bundle: IRONWOOD_JOINSPLIT,
                     data: output.into_bytes(),
@@ -202,7 +190,7 @@ mod tests {
         },
         keys::{Diversifier, FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
         note::{ExtractedNoteCommitment, NoteVersion, RandomSeed, Rho},
-        note_encryption::{IronwoodDomain, JoinSplitOutput, OrchardDomain, OrchardNoteEncryption},
+        note_encryption::{IronwoodDomain, JoinSplitOutput},
         value::NoteValue,
     };
     use rand::{SeedableRng, rngs::StdRng};
@@ -332,54 +320,17 @@ mod tests {
         let sk = SpendingKey::from_bytes([7; 32]).unwrap();
         let fvk = FullViewingKey::from(&sk);
         let address = fvk.address(Diversifier::from_bytes([0; 11]), Scope::External);
-        let notes = [1, 2].map(|i| {
-            let rho = Rho::from_bytes(&[i; 32]).unwrap();
-            Note::from_parts(
-                address,
-                NoteValue::from_raw(100_000),
-                rho,
-                RandomSeed::from_bytes([9; 32], &rho).unwrap(),
-                NoteVersion::V2,
-            )
-            .unwrap()
-        });
-        let (root, path) = paths(notes.map(|note| {
-            let enc = OrchardNoteEncryption::new(None, note, [0; 512]);
-            let epk = OrchardDomain::epk_bytes(enc.epk()).0;
-            let ct = enc.encrypt_note_plaintext()[..52].try_into().unwrap();
-            (
-                Leaf::orchard(
-                    &ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
-                    &note.rho().to_bytes(),
-                    &epk,
-                    &ct,
-                ),
-                epk,
-                ct,
-            )
-        }));
-        let orchard = OrchardRecoveryWitness::new(
-            sk,
-            root,
-            core::array::from_fn(|i| (notes[i], Scope::External, path[i])),
-        )
-        .unwrap();
         let sap = SaplingRecoveryKey::compile().unwrap();
-        let orc = OrchardRecoveryKey::compile().unwrap();
         let iw = SpendingKeyJoinSplitKey::new().unwrap();
         let recipient = SpendingKey::from_bytes([8; 32]).unwrap();
         let receiver = FullViewingKey::from(&recipient);
         let destination = receiver.address(Diversifier::from_bytes([0; 11]), Scope::External);
         let ivk = PreparedIncomingViewingKey::new(&receiver.to_ivk(Scope::External));
-        let rejected = |transfer: &Transfer| {
-            !transfer.verify(Verifier::Sapling(&sap), &iw)
-                && !transfer.verify(Verifier::Orchard(&orc), &iw)
-        };
+        let verifier = || Verifier::Sapling(&sap);
         let mut envelopes = Vec::new();
-        for source in [
-            Source::Sapling(&sap, &sapling),
-            Source::Orchard(&orc, &orchard),
-        ] {
+        // Make two distinct payments for the same withdrawal to test proof binding.
+        for _ in 0..2 {
+            let source = Source::Sapling(&sap, &sapling);
             let mut inputs =
                 core::array::from_fn(|_| SpendingKeyJoinSplitInput::dummy(&fvk, &mut rng));
             let (anchor, amount) = if include_ironwood {
@@ -438,13 +389,6 @@ mod tests {
                 recovered.push(note);
                 assert_eq!(memo, MemoBytes::empty().into_bytes());
             }
-            let verifier = || {
-                if tx.pool() == SAPLING {
-                    Verifier::Sapling(&sap)
-                } else {
-                    Verifier::Orchard(&orc)
-                }
-            };
             assert!(decoded.verify(verifier(), &iw));
             use super::super::RecoveryVerifier;
             super::super::verification::check_typed_proof(&bytes, || {
@@ -496,19 +440,6 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{part} no longer parses: {error:?}"));
                 assert!(!tampered.verify(verifier(), &iw), "{part}");
             }
-            // The other pool's key, and the other pool's name with either key.
-            let (other, renamed) = if tx.pool() == SAPLING {
-                (Verifier::Orchard(&orc), ORCHARD)
-            } else {
-                (Verifier::Sapling(&sap), SAPLING)
-            };
-            assert!(!decoded.verify(other, &iw));
-            let renamed = changed(&envelope, |_, deltas, effects, proofs| {
-                deltas[0].bundle = renamed;
-                effects[0].bundle = renamed;
-                proofs[0].bundle = renamed;
-            });
-            assert!(rejected(&Transfer::parse(renamed).unwrap()));
             envelopes.push(envelope.clone());
             let (h, d, mut e, a) = envelope.into_parts();
             e[1].data[150] ^= 1;
@@ -522,7 +453,7 @@ mod tests {
                 effects[1] = envelopes[outputs].effect_bundles()[1].clone();
                 proofs[1] = envelopes[outputs].auth_bundles()[1].clone();
             });
-            assert!(rejected(&Transfer::parse(spliced).unwrap()));
+            assert!(!Transfer::parse(spliced).unwrap().verify(verifier(), &iw));
         }
     }
 }
@@ -627,11 +558,11 @@ mod parsing {
     }
 
     #[test]
-    fn parsing_accepts_one_closed_pool_and_two_ironwood_pairs() {
+    fn only_sapling_can_fund_a_two_pair_withdrawal() {
         let sapling = transfer(2);
         assert!(Transfer::parse(sapling.clone()).is_ok_and(|parsed| parsed.pool() == SAPLING));
-        let orchard = changed(&sapling, relabel(ORCHARD, 0));
-        assert!(Transfer::parse(orchard).is_ok_and(|parsed| parsed.pool() == ORCHARD));
+        let orchard = changed(&sapling, relabel(BundleId::ORCHARD_RECOVERY, 0));
+        assert!(matches!(Transfer::parse(orchard), Err(Error::Bundles)));
     }
 
     #[test]
