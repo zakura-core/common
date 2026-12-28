@@ -290,7 +290,9 @@ impl<'c, const N: usize> Payment<'c, N> {
         }
         let public = &instance[SIGHASH_COLUMN];
         let mut sighash = [0; SIGHASH_BYTES];
-        for (word, field) in (sighash.chunks_exact_mut(SIGHASH_WORD_BYTES)).zip(public) {
+        for (word, field) in
+            (sighash.as_chunks_mut::<SIGHASH_WORD_BYTES>().0.iter_mut()).zip(public)
+        {
             word.copy_from_slice(&field.to_repr()[..SIGHASH_WORD_BYTES]);
         }
         let first = public[SIGHASH_WORDS].to_repr();
