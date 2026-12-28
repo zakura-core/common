@@ -1,5 +1,7 @@
 //! Non-libFuzzer smoke and regression replay test for the Hinoki verifier fuzz targets.
 
+use ff::Field;
+use pasta_curves::pallas::Base as Fp;
 use zakura_hinoki_fuzz::{fixtures, fuzz_decode_and_verify, fuzz_mutated_valid_proof};
 
 #[test]
@@ -11,6 +13,46 @@ fn replay_edge_cases_and_mutations() {
     max_len_prefix[104..108].copy_from_slice(&u32::MAX.to_le_bytes());
 
     for fixture_byte in 0u8..3u8 {
+        let idx = fixture_byte as usize;
+        let fixture = &all[idx];
+
+        // Confirm valid proof reaches verification and succeeds on its own key & instance.
+        let decoded = fixture
+            .verifier
+            .decode_proof(&fixture.valid_proof)
+            .expect("valid proof must decode");
+        assert!(
+            fixture.verifier.verify(&fixture.instance_refs(), &decoded),
+            "valid proof must verify for {}",
+            fixture.name
+        );
+
+        // Genuinely different public inputs must be rejected.
+        if let Some(first_col) = fixture.instance.first() {
+            let mut wrong_col = first_col.clone();
+            wrong_col[0] += Fp::ONE;
+            assert!(
+                !fixture.verifier.verify(&[wrong_col.as_slice()], &decoded),
+                "wrong public input accepted for {}",
+                fixture.name
+            );
+        }
+
+        // Cross-key verification must reject (either decode failure or verify == false).
+        for (other_idx, other) in all.iter().enumerate() {
+            if other_idx == idx {
+                continue;
+            }
+            if let Some(other_proof) = other.verifier.decode_proof(&fixture.valid_proof) {
+                assert!(
+                    !other.verifier.verify(&other.instance_refs(), &other_proof),
+                    "proof for {} accepted by key {}",
+                    fixture.name,
+                    other.name
+                );
+            }
+        }
+
         fuzz_decode_and_verify(&[fixture_byte]);
         fuzz_decode_and_verify(&[fixture_byte, 0, 1, 2, 3]);
         let mut payload = vec![fixture_byte];

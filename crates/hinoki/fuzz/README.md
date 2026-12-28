@@ -22,8 +22,8 @@ and requires a nightly toolchain and `cargo-fuzz`:
 ```sh
 cd crates/hinoki
 cargo +nightly fuzz build -O
-cargo +nightly fuzz run -O hinoki_decode_verify fuzz/corpus/hinoki_decode_verify -- -rss_limit_mb=2048 -timeout=10
-cargo +nightly fuzz run -O hinoki_mutated_proof fuzz/corpus/hinoki_mutated_proof -- -rss_limit_mb=2048 -timeout=10
+cargo +nightly fuzz run -O hinoki_decode_verify fuzz/corpus/hinoki_decode_verify fuzz/seeds/hinoki_decode_verify -- -rss_limit_mb=2048 -timeout=10
+cargo +nightly fuzz run -O hinoki_mutated_proof fuzz/corpus/hinoki_mutated_proof fuzz/seeds/hinoki_mutated_proof -- -rss_limit_mb=2048 -timeout=10
 ```
 
 To replay the non-libFuzzer regression test on stable Rust:

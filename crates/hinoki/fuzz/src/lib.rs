@@ -382,7 +382,7 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    fn instance_refs(&self) -> Vec<&[Fp]> {
+    pub fn instance_refs(&self) -> Vec<&[Fp]> {
         self.instance.iter().map(Vec::as_slice).collect()
     }
 }
@@ -476,13 +476,13 @@ pub fn fixtures() -> &'static [Fixture; 3] {
 
 /// Fuzz target 1: feed arbitrary mutated bytes to `decode_proof` and `verify`.
 ///
-/// Byte 0 selects fixture (`b % 3`) and instance mutation mode (`(b >> 2) % 5`).
+/// Byte 0 selects fixture (`(b & 3) % 3`) and instance mutation mode (`(b >> 2) % 5`).
 /// Remaining bytes are passed directly to `HinokiVerifier::decode_proof` and, if
-/// decoding succeeds, to `HinokiVerifier::verify` (plus cross-key rejection).
+/// decoding succeeds, to `HinokiVerifier::verify` (plus cross-key check).
 pub fn fuzz_decode_and_verify(data: &[u8]) {
     let all = fixtures();
     let (&selector, raw) = data.split_first().unwrap_or((&0, &[]));
-    let idx = usize::from(selector) % all.len();
+    let idx = usize::from(selector & 3) % all.len();
     let instance_mode = usize::from(selector >> 2) % 5;
     let fixture = &all[idx];
 
