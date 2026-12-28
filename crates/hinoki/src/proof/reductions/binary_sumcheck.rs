@@ -2217,14 +2217,37 @@ mod tests {
                     last = Some(a);
                 }
             }
-            // Reading the final temporary across a boundary keeps its block
-            // out of the group.
+            // Some lanes of an ordinary group reach the final temporary
+            // through an affine form in another block. The group's first
+            // lane imports a derived value that depends only on slots.
             builder.projection_boundary();
-            builder.assign(last.unwrap(), None).unwrap();
+            let last = last.unwrap();
+            let through = builder.derive(last.clone().xor(&y).unwrap()).unwrap();
+            builder.assign(last, None).unwrap();
+            builder.projection_boundary();
+            let independent = builder.derive(x.clone().xor(&y).unwrap()).unwrap();
+            builder.assign(independent.clone(), None).unwrap();
+            for lane in 0..8 {
+                builder.projection_boundary();
+                let input = if lane % 2 == 0 {
+                    &independent
+                } else {
+                    &through
+                };
+                let mut state = y.clone();
+                for _ in &flags {
+                    state = builder
+                        .assign(input.clone(), Some([state, y.clone()]))
+                        .unwrap();
+                }
+            }
+            // This block only sends weights to witness slots.
+            builder.projection_boundary();
+            builder.assign(y, None).unwrap();
             let c = builder.build().unwrap();
             assert_eq!(
                 c.aligned_projection().unwrap().grouped_blocks,
-                if seed % 2 == 0 { 8 } else { 16 }
+                if seed % 2 == 0 { 16 } else { 24 }
             );
             let plan = c.projection.as_ref().unwrap();
             let eta = match seed % 3 {
