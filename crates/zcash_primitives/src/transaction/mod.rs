@@ -663,8 +663,8 @@ impl<A: Authorization> TransactionData<A> {
     pub fn ironwood_opaque_payloads(&self) -> impl Iterator<Item = &[u8]> {
         self.ironwood_joinsplits()
             .into_iter()
-            .flat_map(|b| b.payloads())
-            .map(|p| p.as_bytes())
+            .flat_map(|b| b.outputs())
+            .map(|item| item.payload.as_bytes())
     }
 
     fn has_action_payloads(&self) -> bool {
