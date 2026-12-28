@@ -1582,8 +1582,26 @@ impl<F: Field> ConstraintSystem<F> {
     ///
     /// Do not call this twice. Yes, this should be a builder pattern instead.
     pub(crate) fn compress_selectors(
+        self,
+        selectors: Vec<Vec<bool>>,
+    ) -> (Self, Vec<Vec<F>>, Vec<(usize, usize, usize)>) {
+        self.compress_selectors_into(selectors, true)
+    }
+
+    /// [`Self::compress_selectors`], with each new fixed column given up to
+    /// the last row that one of its selectors is enabled on. The rows after
+    /// that are zero.
+    pub(crate) fn compress_selectors_to_last_row(
+        self,
+        selectors: Vec<Vec<bool>>,
+    ) -> (Self, Vec<Vec<F>>, Vec<(usize, usize, usize)>) {
+        self.compress_selectors_into(selectors, false)
+    }
+
+    fn compress_selectors_into(
         mut self,
         selectors: Vec<Vec<bool>>,
+        whole_columns: bool,
     ) -> (Self, Vec<Vec<F>>, Vec<(usize, usize, usize)>) {
         // The number of provided selector assignments must be the number we
         // counted for this constraint system.
@@ -1619,6 +1637,7 @@ impl<F: Field> ConstraintSystem<F> {
                 )
                 .collect(),
             max_degree,
+            whole_columns,
             || {
                 let column = self.fixed_column();
                 new_columns.push(column);

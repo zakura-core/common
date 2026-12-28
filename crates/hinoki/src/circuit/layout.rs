@@ -730,8 +730,19 @@ impl Layout {
     }
 }
 
+/// Whether a fixed column is zero on a row. A column is given up to its last
+/// row that is not zero, or further.
+fn zero_at(column: &[Fp], row: usize) -> bool {
+    column.get(row).is_none_or(|&value| value == Fp::ZERO)
+}
+
 /// A copy cycle can resolve an advice cell to another cell or to a fixed value.
 /// Store the fixed values once per cycle so every advice cell only needs an index.
+///
+/// An entry is zero for a cell that stands for itself, as nearly all do, and
+/// one more than what the cell resolves to otherwise. So the entries are
+/// asked for as memory that is zero already, and only those that are set or
+/// looked at are ever touched.
 pub(super) struct CopyAliases {
     entries: Vec<u64>,
     constants: Vec<Fp>,
@@ -742,7 +753,7 @@ impl CopyAliases {
 
     fn new(advice_len: usize) -> Self {
         Self {
-            entries: (0..advice_len as u64).collect(),
+            entries: vec![0; advice_len],
             constants: Vec::new(),
         }
     }
@@ -760,12 +771,14 @@ impl CopyAliases {
             }
         };
         for &cell in members {
-            self.entries[cell as usize] = entry;
+            self.entries[cell as usize] = entry + 1;
         }
     }
 
     fn get(&self, index: usize) -> Atom {
-        let entry = self.entries[index];
+        let Some(entry) = self.entries[index].checked_sub(1) else {
+            return Atom::Cell(index as Cell);
+        };
         if entry < Self::CONSTANT_TAG {
             Atom::Cell(entry as Cell)
         } else {
@@ -778,7 +791,7 @@ impl CopyAliases {
         self.entries
             .iter()
             .enumerate()
-            .filter(|&(cell, &entry)| cell as u64 != entry)
+            .filter(|&(cell, &entry)| entry != 0 && cell as u64 != entry - 1)
             .map(|(cell, _)| (cell as Cell, self.get(cell)))
             .collect()
     }
@@ -894,7 +907,7 @@ impl Layout {
                         Any::Fixed => data.fixed.len(),
                     }
             })
-            || data.fixed.iter().any(|column| column.len() != rows)
+            || data.fixed.iter().any(|column| column.len() > rows)
         {
             return Err("invalid copy layout");
         }
@@ -933,7 +946,7 @@ impl Layout {
                         Any::Advice if missing_binding(index, row) => return Err(MISSING_BINDING),
                         Any::Advice => Atom::Cell((index * rows + row) as Cell),
                         Any::Instance => public_cell(index, row, &widths),
-                        Any::Fixed => Atom::Const(data.fixed[index][row]),
+                        Any::Fixed => Atom::Const(data.fixed_cell(index, row)),
                     };
                     match atom {
                         Atom::Cell(cell) if kind == Any::Advice => advice.push(cell),
@@ -1031,7 +1044,7 @@ impl Layout {
                 Expression::Constant(value) => Atom::Const(*value),
                 Expression::Selector(_) => unreachable!("compressed selectors"),
                 Expression::Fixed(query) => {
-                    Atom::Const(data.fixed[query.column_index()][at(query.rotation().0)])
+                    Atom::Const(data.fixed_cell(query.column_index(), at(query.rotation().0)))
                 }
                 Expression::Advice(query) => {
                     aliases.get(query.column_index() * rows + at(query.rotation().0))
@@ -1090,7 +1103,7 @@ impl Layout {
                 Expression::Constant(value) => Some(*value),
                 Expression::Selector(_) => unreachable!("compressed selectors"),
                 Expression::Fixed(query) => {
-                    Some(data.fixed[query.column_index()][at(query.rotation().0)])
+                    Some(data.fixed_cell(query.column_index(), at(query.rotation().0)))
                 }
                 Expression::Advice(query) => {
                     constant(aliases.get(query.column_index() * rows + at(query.rotation().0)))
@@ -1287,7 +1300,7 @@ impl Layout {
                 let mut last: Vec<Option<(Vec<u8>, Kind)>> = kinds.iter().map(|_| None).collect();
                 for row in block * BLOCK..rows.min((block + 1) * BLOCK) {
                     for (id, gate) in data.gate_polynomials().enumerate() {
-                        if guards[id].is_some_and(|column| column[row] == Fp::ZERO) {
+                        if guards[id].is_some_and(|column| zero_at(column, row)) {
                             continue;
                         }
                         let (leaves, known) = &kinds[id];
@@ -1299,7 +1312,8 @@ impl Layout {
                                 && !numbers.is_empty()
                             {
                                 let at = rotated(row, query.rotation().0);
-                                match numbers[at] {
+                                // The rows after the last of a column are zero.
+                                match numbers.get(at).copied().unwrap_or(0) {
                                     0 => key.push(0),
                                     number => {
                                         key.push(3);
@@ -1490,7 +1504,7 @@ impl Layout {
                 .into_par_iter()
                 .map(|row| {
                     if let Some(guards) = &input_guards
-                        && guards.iter().all(|column| column[row] == Fp::ZERO)
+                        && guards.iter().all(|column| zero_at(column, row))
                     {
                         return if zeros_in_table {
                             Ok(None)

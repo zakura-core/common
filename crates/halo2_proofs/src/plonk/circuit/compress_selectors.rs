@@ -64,10 +64,17 @@ fn enabled_span(activations: &[bool]) -> core::ops::Range<usize> {
 /// `SelectorAssignment` that the caller can use to perform the necessary
 /// substitutions to the constraint system.
 ///
+/// With `whole_columns` a column has a row for each row of the selectors.
+/// Without, it ends with the last row that one of its selectors is enabled
+/// on, and the rows after that are zero: a selector is enabled on few of the
+/// rows of a circuit, and a caller that can do without the zeros is spared
+/// writing them.
+///
 /// This function is completely deterministic.
 pub fn process<F: Field, E>(
     mut selectors: Vec<SelectorDescription>,
     max_degree: usize,
+    whole_columns: bool,
     mut allocate_fixed_column: E,
 ) -> (Vec<Vec<F>>, Vec<SelectorAssignment<F>>)
 where
@@ -93,8 +100,12 @@ where
             // gate constraint.
             let expression = allocate_fixed_column();
 
-            let combination_assignment = selector
-                .activations
+            let end = if whole_columns {
+                n
+            } else {
+                enabled_span(&selector.activations).end
+            };
+            let combination_assignment = selector.activations[..end]
                 .iter()
                 .map(|b| if *b { F::ONE } else { F::ZERO })
                 .collect::<Vec<_>>();
@@ -210,7 +221,13 @@ where
         }
 
         // Now, compute the selector and combination assignments.
-        let mut combination_assignment = vec![F::ZERO; n];
+        let end = if whole_columns {
+            n
+        } else {
+            let ends = combination_added.iter().map(|&index| spans[index].end);
+            ends.max().unwrap_or(0)
+        };
+        let mut combination_assignment = vec![F::ZERO; end];
         let combination_len = combination.len();
         let combination_index = combination_assignments.len();
         let query = allocate_fixed_column();
@@ -340,7 +357,7 @@ mod tests {
         };
         let combinations = |selectors: Vec<SelectorDescription>| {
             let mut columns = 0;
-            let (_, assignments) = process::<Fp, _>(selectors, 8, || {
+            let (_, assignments) = process::<Fp, _>(selectors, 8, true, || {
                 columns += 1;
                 Expression::Fixed(FixedQuery {
                     index: columns - 1,
@@ -394,7 +411,7 @@ mod tests {
         fn test_selector_combination((selectors, max_degree) in arb_instance(10, 10, 15)) {
             let mut query = 0;
             let (combination_assignments, selector_assignments) =
-                process::<Fp, _>(selectors.clone(), max_degree, || {
+                process::<Fp, _>(selectors.clone(), max_degree, true, || {
                     let tmp = Expression::Fixed(FixedQuery {
                         index: query,
                         column_index: query,
