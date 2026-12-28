@@ -2747,6 +2747,9 @@ mod tests {
         for case in 0..400 {
             let fold = case % 2 == 0;
             let width = [8usize, 32, 64][case % 3];
+            // Every fourth circuit has forms of more wires than the kernel
+            // keeps of the form it stored last.
+            let wires: u64 = if case % 4 == 3 { 96 } else { 24 };
             let picks: Vec<u64> = (0..4096).map(|_| next(1 << 32)).collect();
             let build = |by_steps: bool| {
                 let mut at = 0;
@@ -2758,32 +2761,32 @@ mod tests {
                 if fold {
                     g = g.with_constant_folding();
                 }
-                let pool: Vec<BinaryWire> = (0..24).map(|_| g.input().unwrap()).collect();
+                let pool: Vec<BinaryWire> = (0..wires).map(|_| g.input().unwrap()).collect();
                 // A word of bits of every kind.
                 let word = |g: &mut BinaryCircuitBuilder, pick: &mut dyn FnMut(u64) -> u64| {
                     (0..width)
                         .map(|_| match pick(10) {
                             0 => BinaryWire::constant(false),
                             1 => BinaryWire::constant(true),
-                            2 | 3 => pool[pick(24) as usize].clone(),
-                            4 => pool[pick(24) as usize]
+                            2 | 3 => pool[pick(wires) as usize].clone(),
+                            4 => pool[pick(wires) as usize]
                                 .clone()
                                 .xor(&BinaryWire::constant(true))
                                 .unwrap(),
                             5 => {
                                 let form = (0..2 + pick(3))
                                     .fold(BinaryWire::default(), |form, _| {
-                                        form.xor(&pool[pick(24) as usize]).unwrap()
+                                        form.xor(&pool[pick(wires) as usize]).unwrap()
                                     });
                                 g.derive(form).unwrap()
                             }
                             6 => {
-                                let (x, y) = (pick(24) as usize, pick(24) as usize);
+                                let (x, y) = (pick(wires) as usize, pick(wires) as usize);
                                 g.transient(pool[x].clone(), [pool[y].clone(), pool[x].clone()])
                                     .unwrap()
                             }
-                            _ => (0..1 + pick(48)).fold(BinaryWire::default(), |form, _| {
-                                form.xor(&pool[pick(24) as usize]).unwrap()
+                            _ => (0..1 + pick(2 * wires)).fold(BinaryWire::default(), |form, _| {
+                                form.xor(&pool[pick(wires) as usize]).unwrap()
                             }),
                         })
                         .collect::<Vec<_>>()
