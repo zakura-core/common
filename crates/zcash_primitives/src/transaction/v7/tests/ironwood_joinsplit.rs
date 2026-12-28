@@ -342,6 +342,63 @@ fn transparent_bundles() {
     assert!(matches!(read_joinsplit(&envelope), Err(Error::Bundles)));
 }
 
+/// JoinSplits whose value cancels out appear in no output, so a vault signer's policy sees
+/// them only as shielded activity.
+#[cfg(feature = "pczt")]
+#[test]
+fn a_vault_signer_sees_joinsplits_as_shielded_activity() {
+    use super::transaction::Verifying;
+    use crate::transaction::pq::pczt;
+    use zcash_protocol::ShieldedPool;
+
+    let coin = PqTxOut::new(Zatoshis::const_from_u64(800), ParameterSet::Bonsai, [2; 32]);
+    let input = PqTxIn::from_parts(OutPoint::new([7; 32], 2), Script::default(), 6);
+    let pq = PqParts::<SpentOutputs>::from_parts(vec![input], vec![]);
+    let bundle = UnsignedTransparent::new(None, Some(pq), &[coin]).unwrap();
+    let encrypted = vec![EncryptedJoinSplit::new(joinsplit(1, 2, 2, 0), payloads(2)).unwrap()];
+    let authorization = Authorization {
+        anchor: [7; 32],
+        proofs: vec![proof(&[1, 2, 3])],
+        key_switch: None,
+    };
+    let tx = Effects::with_transparent(header(), coin.value(), encrypted, bundle)
+        .unwrap()
+        .authorize_with_transparent(authorization, vec![Script::default()])
+        .unwrap()
+        .into_data()
+        .map_bundles::<Verifying>(
+            |_| None,
+            |_| None,
+            |_| None,
+            |pq| pq.map(|pq| pq.map_script_sigs(|script| script)),
+        );
+
+    let input = pczt::Input::parse(
+        [7; 32],
+        2,
+        Some(6),
+        None,
+        None,
+        None,
+        coin.value().into_u64(),
+        coin.format(),
+        coin.scheme(),
+        *coin.commitment(),
+        None,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut section = pczt::Bundle::parse(vec![input], vec![]).unwrap();
+    let signer = section
+        .prepare_signing::<_, core::convert::Infallible>(&tx)
+        .unwrap();
+    let summary = signer.payment_summary();
+    assert!(summary.outputs().is_empty());
+    assert_eq!(summary.shielded_activity(), &[ShieldedPool::Ironwood]);
+}
+
 #[test]
 fn payment_quotes_round_all_inputs_together_and_count_both_proof_sizes() {
     let bundle = transparent(Some(&coins([2; 32])), 0);
