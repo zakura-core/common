@@ -1247,6 +1247,15 @@ impl FieldSide {
     }
 }
 
+/// Bit `i` of what a binary wire is bound to: a cell, or the constant that it holds.
+#[cfg(feature = "test-check")]
+fn bound_bit(bits: &BoundBits, packed: &Packed, i: usize) -> bool {
+    match bits {
+        BoundBits::Cell(slot) => i < slot.width() && packed.bit(slot.bit() + i),
+        BoundBits::Constant(value) => value[i / 8] >> (i % 8) & 1 != 0,
+    }
+}
+
 impl Relation {
     #[cfg(feature = "std")]
     fn finish_compile(mut c: Compiler) -> Result<Self, &'static str> {
@@ -1461,14 +1470,11 @@ impl Relation {
     ) -> Result<(), String> {
         self.check_equations(witness, instance)?;
         let (packed, _, _) = witness;
-        for placement in &self.separated_binary {
+        if let Some(placement) = &self.separated_binary {
             for (index, binding) in placement.bindings.iter().enumerate() {
                 let holds = (0..binding.width).all(|i| {
-                    let bound = match &binding.bits {
-                        BoundBits::Cell(slot) => i < slot.width() && packed.bit(slot.bit() + i),
-                        BoundBits::Constant(value) => value[i / 8] >> (i % 8) & 1 != 0,
-                    };
-                    packed.bit(placement.address(binding.start + i)) == bound
+                    packed.bit(placement.address(binding.start + i))
+                        == bound_bit(&binding.bits, packed, i)
                 });
                 if !holds {
                     return Err(format!("binding {index} of a cell does not hold"));
@@ -1513,12 +1519,9 @@ impl Relation {
         }
         let mut inputs = inputs.to_vec();
         for binding in &placement.bindings {
-            let BoundBits::Cell(slot) = &binding.bits else {
-                continue;
-            };
             for i in 0..binding.width {
                 if let Some(input) = wires[binding.start + i] {
-                    inputs[input] = i < slot.width() && packed.bit(slot.bit() + i);
+                    inputs[input] = bound_bit(&binding.bits, packed, i);
                 }
             }
         }

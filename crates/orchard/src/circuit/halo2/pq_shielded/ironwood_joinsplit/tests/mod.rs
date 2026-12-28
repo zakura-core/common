@@ -28,6 +28,8 @@ use super::{
     },
 };
 
+#[cfg(feature = "test-rigidity")]
+pub(crate) mod claim;
 mod fixtures;
 mod roots;
 pub(crate) mod wallet;
