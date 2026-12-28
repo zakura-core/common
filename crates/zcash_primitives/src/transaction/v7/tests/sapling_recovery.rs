@@ -42,8 +42,8 @@ fn withdrawal_funds_only_the_pq_output_and_fee() {
         Some(super::super::recovery::Recovery::SaplingWithdrawal { withdrawal, output })
         if withdrawal.statement() == statement() && *output == destination()));
     let quote = tx.recovery().unwrap().fee_inputs().unwrap();
-    assert_eq!(quote.logical_actions(), Some(2));
-    assert_eq!(quote.minimum_fee().map(u64::from), Some(800));
+    assert_eq!(quote.logical_actions(), Some(140));
+    assert_eq!(quote.minimum_fee().map(u64::from), Some(56_000));
     assert_eq!(tx.sapling_withdrawal().unwrap().statement(), statement());
     assert_eq!(tx.pq_parts().unwrap().outputs(), &[destination()]);
     assert!(tx.pq_parts().unwrap().inputs().is_empty());

@@ -58,8 +58,8 @@ impl RecoveryFeeInputs {
     pub fn logical_actions(self) -> Option<u32> {
         let weighted = |count: usize, weight| u32::try_from(count).ok()?.checked_mul(weight);
         match self {
-            // Zakura counts the 42-byte output as two 34-byte actions, with no proof surcharge.
-            Self::SaplingWithdrawal => Some(2),
+            // Zakura budgets 140 actions for the full withdrawal, including its proof.
+            Self::SaplingWithdrawal => Some(140),
             Self::KeySwitch { joinsplits: 0, .. } | Self::BonsaiPayment { two: 0, five: 0 } => None,
             Self::KeySwitch {
                 joinsplits,
