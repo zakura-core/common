@@ -1709,9 +1709,7 @@ impl Compiler {
     /// bit products that it sorts, and the slots, which it does not read.
     /// A caller that has the three apart can order the products, sort the
     /// bit products and move the slots at a time.
-    fn products_and_slots(
-        &mut self,
-    ) -> (products::Products<'_>, &mut [BitProduct], &mut [Slot]) {
+    fn products_and_slots(&mut self) -> (products::Products<'_>, &mut [BitProduct], &mut [Slot]) {
         let relation = &mut self.relation;
         let products = products::Products {
             degrees: &self.product_degrees,
