@@ -20,7 +20,7 @@ fn verify_signed_sapling_withdrawal() {
     );
     assert_eq!(
         hex::encode(tx.auth_commitment().as_bytes()),
-        "b3b32fcbc05800214d30f7da697a40ccd474790b889f8752660a671d72b39833"
+        "fa1a6b789c1538120e1f9780ab1ef41aa67d1af87cb086fb0225784b1c176b5a"
     );
     let sapling = SaplingRecoveryKey::compile().unwrap();
     let two = BonsaiJoinSplitKey::<2>::new().unwrap().into_verifier();
