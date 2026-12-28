@@ -8,57 +8,19 @@ use super::{
     BLOCK_WORDS, COUNTER_WORD, CompressionLayout, DIGEST_WORDS, State, Word, compress,
     constant_word, hash_blocks, initial_state, initial_state_s,
 };
-use core::cell::RefCell;
 use hinoki::{BinaryCircuitBuilder, BinaryWire};
 
-/// The committed slots that hold the literal bits of the terminal blocks of one
-/// prefix: one slot for each place in the block or the counter and each value.
-///
-/// A literal is part of the circuit, so which blocks share a slot depends on the
-/// circuit alone. A wire that is not a literal never comes here, whatever value
-/// it takes in a witness.
-#[derive(Debug, Default)]
-pub(super) struct Literals(RefCell<Vec<Option<BinaryWire>>>);
-
-impl Literals {
-    /// The slot of the literal `value` at `place`. The first call for a place and
-    /// a value commits the slot with a gate that fixes it to the value. Later
-    /// calls return the same slot.
-    fn slot(
-        &self,
-        circuit: &mut BinaryCircuitBuilder,
-        place: usize,
-        value: bool,
-    ) -> Result<BinaryWire, &'static str> {
-        let mut slots = self.0.borrow_mut();
-        let index = 2 * place + usize::from(value);
-        if slots.len() <= index {
-            slots.resize(index + 1, None);
-        }
-        // A slot of another builder is no slot of this one.
-        if let Some(slot) = &slots[index]
-            && circuit.wire_index(slot).is_ok()
-        {
-            return Ok(slot.clone());
-        }
-        let slot = circuit.assign(BinaryWire::constant(value), None)?;
-        slots[index] = Some(slot.clone());
-        Ok(slot)
-    }
-}
-
 #[derive(Clone, Copy)]
-pub(super) enum Block<'a> {
+pub(super) enum Block {
     Full,
     Terminal {
         minimum_words: usize,
         output_bits: usize,
         fixed_zero_byte: fn(usize) -> bool,
-        literals: &'a Literals,
     },
 }
 
-impl Block<'_> {
+impl Block {
     pub(super) fn prepare<const W: usize>(
         self,
         circuit: &mut BinaryCircuitBuilder,
@@ -76,26 +38,16 @@ impl Block<'_> {
             Self::Full => BLOCK_WORDS,
         };
         let words = input_bits.div_ceil(W).max(minimum);
-        // The terminal blocks of a prefix share the slot of a literal bit. The
-        // places of the counter bits follow those of the block.
-        let literals = match self {
-            Self::Terminal { literals, .. } => Some(literals),
-            Self::Full => None,
-        };
-        let counter_places = BLOCK_WORDS * W;
         for (i, bit) in block[..words].iter_mut().flatten().enumerate() {
-            let literal = bit.constant_value();
             if let Self::Terminal {
                 fixed_zero_byte, ..
             } = self
                 && fixed_zero_byte(i / 8)
-                && literal == Some(false)
+                && bit.constant_value() == Some(false)
             {
                 continue;
             }
-            if let (Some(literals), Some(value)) = (literals, literal) {
-                *bit = literals.slot(circuit, i, value)?;
-            } else if circuit.wire_index(bit).is_err() {
+            if circuit.wire_index(bit).is_err() {
                 *bit = circuit.assign(core::mem::take(bit), None)?;
             }
         }
@@ -105,13 +57,8 @@ impl Block<'_> {
             if i == 6 && matches!(self, Self::Terminal { .. }) {
                 continue;
             }
-            for (place, bit) in state[DIGEST_WORDS + i][..word].iter_mut().enumerate() {
-                *bit = match (literals, bit.constant_value()) {
-                    (Some(literals), Some(value)) if i == COUNTER_WORD => {
-                        literals.slot(circuit, counter_places + place, value)?
-                    }
-                    _ => circuit.assign(core::mem::take(bit), None)?,
-                };
+            for bit in &mut state[DIGEST_WORDS + i][..word] {
+                *bit = circuit.assign(core::mem::take(bit), None)?;
             }
         }
         for (word, input) in h.iter_mut().zip(state) {
@@ -135,7 +82,7 @@ impl Block<'_> {
     }
 }
 
-const FULL: CompressionLayout<'static> = CompressionLayout::Temporary(Block::Full);
+const FULL: CompressionLayout = CompressionLayout::Temporary(Block::Full);
 
 /// Hash a byte-aligned message with personalized BLAKE2b-512.
 /// Returns an error for partial bytes, foreign wires or a full builder.
@@ -169,7 +116,7 @@ pub fn hash_256s(
 
 /// Chaining state after one non-final, zero-padded block of ordinary message data.
 #[derive(Debug)]
-pub struct Prefix<const W: usize>(State<W>, Literals);
+pub struct Prefix<const W: usize>(State<W>);
 
 impl<const W: usize> Prefix<W> {
     fn new(
@@ -185,7 +132,7 @@ impl<const W: usize> Prefix<W> {
         }
         // Count the zero padding as part of the message.
         compress(circuit, &mut h, data, BLOCK_WORDS * W / 8, false, FULL)?;
-        Ok(Self(h, Literals::default()))
+        Ok(Self(h))
     }
 }
 
@@ -237,11 +184,6 @@ impl Prefix<32> {
     /// predicate marks byte positions where literal zero bits may stay constants.
     /// Choose both from the public circuit shape, independently of the witness.
     ///
-    /// The blocks that finish one prefix share a committed slot for every other
-    /// literal bit that they have in the same place with the same value, and for
-    /// the low bits of the byte count. A block commits a slot of its own for each
-    /// bit that is not a literal.
-    ///
     /// Rejects invalid lengths, foreign wires and builder errors.
     pub fn finish(
         &self,
@@ -263,7 +205,6 @@ impl Prefix<32> {
             minimum_words,
             output_bits,
             fixed_zero_byte,
-            literals: &self.1,
         });
         let h = hash_blocks(circuit, self.0.clone(), BLOCK_WORDS * 4, suffix, layout)?;
         Ok(h.into_iter().flatten().take(output_bits).collect())
@@ -356,175 +297,6 @@ mod tests {
                 .map(|&i| bits[i])
                 .eq(message_bits(&expected).chain(message_bits(native.as_bytes())))
         );
-    }
-
-    /// A byte of a suffix: a literal of the circuit, an input, or the sum of two
-    /// inputs, which is a wire without a slot.
-    #[derive(Clone, Copy)]
-    enum Byte {
-        Literal(u8),
-        Input(u8),
-        Sum(u8),
-    }
-    use Byte::{Input, Literal, Sum};
-
-    /// The first bytes and the padding of these suffixes may stay literal zeros.
-    fn fixed_zero(byte: usize) -> bool {
-        matches!(byte, 0..=6) || byte >= 58
-    }
-
-    /// A 22-byte address, as the one that starts a Bonsai Lite node.
-    fn address(layer: Byte, kind: Byte, level: u8) -> Vec<Byte> {
-        let mut bytes = vec![layer];
-        bytes.extend([Literal(0); 6]);
-        bytes.extend((0..7).map(|byte| Input(0x30 + byte)));
-        bytes.push(kind);
-        // An input can hold a zero where other bytes are literal zeros.
-        bytes.extend([Literal(0), Literal(0), Input(0)]);
-        bytes.extend([Literal(0), Literal(0), Literal(0), Literal(level)]);
-        bytes
-    }
-
-    #[test]
-    fn terminal_blocks_share_literal_slots_and_match_blake2s() {
-        use std::collections::{HashMap, HashSet};
-
-        const SEED_BYTES: usize = 18;
-        const BLOCK: usize = BLOCK_WORDS * 4;
-        // The prefix, the address, the bytes of nodes that follow it, and the
-        // words of the block to mix.
-        let calls = [
-            (0, address(Literal(0), Literal(2), 1), 18, 10),
-            // The same literals again, then other values in the same places.
-            (0, address(Literal(0), Literal(2), 1), 18, 10),
-            (0, address(Literal(0), Literal(3), 2), 18, 10),
-            // A sum that is zero where the calls before had a literal.
-            (0, address(Literal(0), Sum(0), 1), 18, 10),
-            (0, address(Literal(0), Sum(2), 1), 18, 10),
-            // A literal that is not zero in a byte that may stay a constant.
-            (0, address(Literal(1), Literal(2), 1), 18, 10),
-            (0, address(Literal(1), Literal(2), 3), 18, 10),
-            // Another length, which has another byte count.
-            (0, address(Literal(0), Literal(2), 1), 36, 15),
-            (0, address(Literal(0), Literal(4), 2), 36, 15),
-            // One node in the layout of two, with literal padding after it.
-            (0, address(Literal(0), Literal(2), 1), 18, 15),
-            (0, address(Literal(0), Literal(3), 1), 18, 15),
-            // Another prefix shares nothing with the first.
-            (1, address(Literal(0), Literal(2), 1), 18, 10),
-            (1, address(Literal(0), Literal(2), 1), 36, 15),
-            (0, address(Literal(0), Literal(2), 1), 18, 10),
-        ];
-
-        let mut circuit = BinaryCircuitBuilder::new().with_constant_folding();
-        let mut inputs = Vec::new();
-        let mut input = |circuit: &mut BinaryCircuitBuilder, byte: u8| -> Vec<BinaryWire> {
-            inputs.extend(message_bits(&[byte]));
-            (0..8).map(|_| circuit.input().unwrap()).collect()
-        };
-        let seeds = [[0x11; SEED_BYTES], [0x22; SEED_BYTES]];
-        let prefixes = seeds.map(|seed| {
-            let wires: Vec<_> = seed
-                .iter()
-                .flat_map(|&byte| input(&mut circuit, byte))
-                .collect();
-            Prefix::blake2s(&mut circuit, &wires).unwrap()
-        });
-
-        // Which slots a call should add: one for each literal that its prefix
-        // has not had in that place with that value, and one for each sum.
-        let mut seen = HashSet::new();
-        // The slots of the rest of a call, by the shape of its block.
-        let mut rest = HashMap::new();
-        let mut added = Vec::new();
-        let mut digests = Vec::new();
-        for (call, (prefix, address, nodes, words)) in calls.iter().enumerate() {
-            let mut suffix = Vec::new();
-            let mut wires = Vec::new();
-            // Each bit of the block: a literal value, or whether it has a slot.
-            let mut bits = Vec::new();
-            let payload = (0..*nodes).map(|byte| Input((call * 37 + byte) as u8));
-            for byte in address.iter().copied().chain(payload) {
-                match byte {
-                    Literal(value) => {
-                        suffix.push(value);
-                        bits.extend(message_bits(&[value]).map(Ok));
-                        wires.extend(message_bits(&[value]).map(BinaryWire::constant));
-                    }
-                    Input(value) => {
-                        suffix.push(value);
-                        bits.extend([Err(true); 8]);
-                        wires.extend(input(&mut circuit, value));
-                    }
-                    Sum(value) => {
-                        suffix.push(value);
-                        bits.extend([Err(false); 8]);
-                        let left = input(&mut circuit, 0x5a);
-                        let right = input(&mut circuit, 0x5a ^ value);
-                        wires.extend(
-                            left.into_iter()
-                                .zip(&right)
-                                .map(|(left, right)| left.xor(right).unwrap()),
-                        );
-                    }
-                }
-            }
-            bits.resize(words * 32, Ok(false));
-            let mut new = 0;
-            let mut shape = vec![*words];
-            for (place, bit) in bits.iter().enumerate() {
-                match *bit {
-                    Ok(false) if fixed_zero(place / 8) => shape.push(place),
-                    Ok(value) => new += usize::from(seen.insert((*prefix, place, value))),
-                    Err(slot) => new += usize::from(!slot),
-                }
-            }
-            let count = (BLOCK + suffix.len()) as u16;
-            for (place, value) in message_bits(&count.to_le_bytes()).enumerate() {
-                new += usize::from(seen.insert((*prefix, BLOCK * 8 + place, value)));
-            }
-
-            let before = circuit.bit_count();
-            let digest = prefixes[*prefix]
-                .finish(&mut circuit, &wires, SEED_BYTES, *words, fixed_zero)
-                .unwrap();
-            let slots = circuit.bit_count() - before;
-            assert_eq!(
-                *rest.entry(shape).or_insert(slots - new),
-                slots - new,
-                "call {call}"
-            );
-            added.push(new);
-
-            let mut message = seeds[*prefix].to_vec();
-            message.resize(BLOCK, 0);
-            message.extend(suffix);
-            let native = blake2s_simd::blake2s(&message);
-            let slots: Vec<_> = digest
-                .iter()
-                .map(|wire| circuit.wire_index(wire).unwrap())
-                .collect();
-            digests.push((slots, native.as_bytes()[..SEED_BYTES].to_vec()));
-        }
-        // The second call adds no slot for a literal. The first call of the
-        // other prefix adds as many as the first call of all.
-        assert!(added[0] > 16);
-        assert_eq!(added[1], 0);
-        assert_eq!(added[2], 3);
-        assert_eq!(added[3], 8);
-        assert_eq!(added[11], added[0]);
-        assert_eq!(added[13], 0);
-
-        let witness = circuit.build().unwrap().evaluate(&inputs).unwrap();
-        for (call, (slots, native)) in digests.iter().enumerate() {
-            assert!(
-                slots
-                    .iter()
-                    .map(|&slot| witness[slot])
-                    .eq(message_bits(native)),
-                "call {call}"
-            );
-        }
     }
 
     #[test]
