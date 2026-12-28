@@ -1,4 +1,4 @@
-use crate::transaction::{Transaction, sighash_v7::recovery_digest, v7::BundleId};
+use crate::transaction::Transaction;
 use orchard::circuit::{
     KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, SaplingRecoveryKey,
     ironwood_joinsplit::BonsaiJoinSplitVerifier,
@@ -50,15 +50,9 @@ impl Transaction {
             frozen_root,
         } = keys
         {
-            return self.sapling_withdrawal().is_some_and(|w| {
-                let statement = w.statement();
-                statement.root == frozen_root
-                    && sapling.verify(
-                        statement,
-                        recovery_digest(BundleId::SAPLING_RECOVERY, self.txid()),
-                        w.proof(),
-                    )
-            });
+            return self
+                .sapling_withdrawal()
+                .is_some_and(|w| w.verify(self.txid(), sapling, frozen_root));
         }
         self.bonsai_joinsplits()
             .is_some_and(|bundle| bundle.verify(self.orchard_key_switch(), self.txid(), keys))

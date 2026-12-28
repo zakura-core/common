@@ -11,7 +11,7 @@ use zcash_protocol::TxId;
 use super::{BonsaiJoinSplits, Effects, JoinSplit, OrchardKeySwitch};
 use crate::transaction::{
     sighash_v7::recovery_digest,
-    v7::{BundleId, bonsai_joinsplit::RecoveryVerifier},
+    v7::{BundleId, recovery::RecoveryVerifier},
 };
 
 /// The digest that every proof and signature of the transaction covers.

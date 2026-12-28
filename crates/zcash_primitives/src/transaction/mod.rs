@@ -749,25 +749,33 @@ impl<A: Authorization> TransactionData<A> {
         ))
     }
 
-    fn ironwood_id(&self) -> Option<v7::BundleId> {
-        self.ironwood_bundle.as_ref().map(|bundle| match bundle {
-            v7::IronwoodBundle::Bonsai(_) => v7::BundleId::BONSAI_JOINSPLIT,
-            v7::IronwoodBundle::Standard(_) => v7::BundleId::IRONWOOD,
-        })
-    }
-
     fn shielded_balances(&self) -> v7::ShieldedBalances {
+        use v7::{BundleId, IronwoodBundle, OrchardBundle, SaplingBundle};
+        let ids = v7::ShieldedBundleIds {
+            sapling: self.sapling_bundle.as_ref().map(|bundle| match bundle {
+                SaplingBundle::Standard(_) => BundleId::SAPLING,
+                SaplingBundle::Withdrawal(_) => BundleId::SAPLING_RECOVERY,
+            }),
+            orchard: self.orchard_bundle.as_ref().map(|bundle| match bundle {
+                OrchardBundle::Standard(_) => BundleId::ORCHARD,
+                OrchardBundle::KeySwitch(_) => BundleId::ORCHARD_KEY_SWITCH,
+            }),
+            ironwood: self.ironwood_bundle.as_ref().map(|bundle| match bundle {
+                IronwoodBundle::Standard(_) => BundleId::IRONWOOD,
+                IronwoodBundle::Bonsai(_) => BundleId::BONSAI_JOINSPLIT,
+            }),
+        };
         v7::ShieldedBalances {
-            sapling_bundle: if self.sapling_withdrawal().is_some() {
-                v7::BundleId::SAPLING_RECOVERY
-            } else {
-                v7::BundleId::SAPLING
-            },
+            ids,
             sapling: self.sapling_value_balance(),
             orchard: self.orchard_value_balance(),
             ironwood: self.ironwood_value_balance(),
-            ironwood_bundle: self.ironwood_id().unwrap_or(v7::BundleId::IRONWOOD),
         }
+    }
+
+    /// Compute the identifier from the digest tree, including before proofs are attached.
+    fn txid_v5_or_later(&self) -> TxId {
+        to_txid(self.version, self.branch, &self.digest(TxIdDigester))
     }
 
     /// Returns the total fees paid by the transaction, given a function that can be used to
@@ -833,12 +841,13 @@ impl<A: Authorization> TransactionData<A> {
     /// digest their value pool delta map and coinbase bundle.
     pub fn digest<D: TransactionDigest<A>>(&self, digester: D) -> D::Digest {
         let v7_digests = self.v7.as_ref().map(|fields| {
+            let shielded = self.shielded_balances();
             digester.digest_v7(
-                &v7::value_pool_deltas(&fields.value_deltas, &self.shielded_balances()),
+                &v7::value_pool_deltas(&fields.value_deltas, &shielded),
                 fields.coinbase_bundle.as_ref(),
                 v7::transparent::has_auth(self).then_some(self.lock_time),
                 self.pq.as_ref(),
-                self.ironwood_id(),
+                shielded.ids,
             )
         });
         let sapling = match self.sapling_withdrawal() {
@@ -1124,7 +1133,7 @@ impl Transaction {
 
     /// Computes the identifier of a v5 or later transaction from its digest tree.
     fn from_data_v5(data: TransactionData<Authorized>) -> Self {
-        let txid = to_txid(data.version, data.branch, &data.digest(TxIdDigester));
+        let txid = data.txid_v5_or_later();
 
         Transaction { txid, data }
     }
@@ -1572,7 +1581,6 @@ pub struct TxDigests<A> {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct V7TxIdDigests<A> {
-    sapling_bundle: v7::BundleId,
     /// T.2 `value_pool_deltas_digest`.
     pub value_pool_deltas_digest: A,
     /// T.3.1 `coinbase_effects_digest`, present exactly for a coinbase transaction.
@@ -1585,9 +1593,8 @@ pub struct V7TxIdDigests<A> {
     /// The lock time that the transparent bundle's `transparent_effects_digest` ends
     /// with, present exactly when the bundle has a legacy or post-quantum input.
     pub transparent_lock_time: Option<u32>,
-    /// The identifier of the Ironwood bundle, which names its variant in the effecting
-    /// bundle map, present exactly when the transaction has one.
-    pub ironwood_bundle: Option<v7::BundleId>,
+    /// The variants in the shielded effecting entries, even when their balances are zero.
+    pub shielded_bundles: v7::ShieldedBundleIds,
 }
 
 pub trait TransactionDigest<A: Authorization> {
@@ -1658,16 +1665,15 @@ pub trait TransactionDigest<A: Authorization> {
     /// Computes the digest of the parts only version 7 transactions have: the value pool
     /// delta map in encoding order, the coinbase bundle, the lock time the transparent
     /// bundle encodes, which is `Some` exactly when it has a legacy or post-quantum input,
-    /// the transparent bundle's post-quantum inputs and outputs, and the identifier of
-    /// the Ironwood bundle, which is `Some` exactly when there is one and names its
-    /// variant. It is called only for version 7 transactions.
+    /// the transparent bundle's post-quantum inputs and outputs, and the shielded
+    /// bundle identifiers. It is called only for version 7 transactions.
     fn digest_v7(
         &self,
         value_pool_deltas: &[v7::ValuePoolDelta],
         coinbase_bundle: Option<&v7::CoinbaseBundle>,
         transparent_lock_time: Option<u32>,
         pq: Option<&v7::PqParts<A::TransparentAuth>>,
-        ironwood_bundle: Option<v7::BundleId>,
+        shielded_bundles: v7::ShieldedBundleIds,
     ) -> Self::V7Digest;
 
     /// Combines the digests. `v7_digests` is `Some` exactly for version 7 transactions.

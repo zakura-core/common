@@ -65,9 +65,7 @@ pub enum BundleRuleError {
 impl fmt::Display for BundleRuleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MixedRecovery => {
-                f.write_str("invalid combination of recovery bundles and outputs")
-            }
+            Self::MixedRecovery => f.write_str("recovery cannot include ordinary bundles"),
             Self::PqBeforeV7 => f.write_str("PQ inputs and outputs require a v7 transaction"),
             Self::ExpiryHeightOutOfRange => f.write_str("v7 expiry height is out of range"),
             Self::MixedSaplingAnchors => f.write_str("v7 Sapling spends must share an anchor"),

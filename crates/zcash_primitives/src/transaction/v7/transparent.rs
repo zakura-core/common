@@ -38,7 +38,7 @@ use ::transparent::{
 };
 use zcash_protocol::encoding::{Array, CompactSize, Vector};
 
-use super::pq::{self, PqParts};
+use super::pq::{self, PqParts, PqTxOut};
 use super::{
     MAX_V7_INPUT_COUNT,
     digest::{TRANSPARENT_PERSONALIZATION, hasher},
@@ -113,6 +113,19 @@ pub(crate) struct Effects {
     outputs: Vec<TxOut>,
     pq: pq::Effects,
     lock_time: Option<u32>,
+}
+
+/// Read only the fixed single-output shape. Reject other counts before
+/// allocating or decoding any list of inputs or outputs.
+pub(super) fn read_single_pq_output(r: &mut &[u8]) -> io::Result<PqTxOut> {
+    // The four CompactSize counts in wire order: legacy inputs and outputs,
+    // then PQ inputs and outputs. No inputs means no lock time or signatures.
+    let mut counts = [0; 4];
+    r.read_exact(&mut counts)?;
+    if counts != [0, 0, 0, 1] {
+        return Err(invalid("expected only one PQ transparent output"));
+    }
+    PqTxOut::read(r)
 }
 
 impl Effects {

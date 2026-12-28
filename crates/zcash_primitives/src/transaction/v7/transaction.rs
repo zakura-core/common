@@ -39,31 +39,9 @@ use super::{
     transparent,
 };
 use crate::transaction::{
-    Authorized, Transaction, TransactionData, TxVersion,
+    Authorized, TransactionData, TxVersion,
     components::{orchard as orchard_serialization, sapling as sapling_serialization},
 };
-
-impl Transaction {
-    /// Decode a complete V7 envelope, explicitly including experimental NU9
-    /// recovery. The ordinary [Self::read] path continues to reject recovery.
-    ///
-    /// This checks structure, not proofs or network activation. A node must
-    /// separately require Regtest activation at the candidate height and check
-    /// the branch, anchors, spent nullifiers and proofs before admission.
-    pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
-        if envelope
-            .effect_bundles()
-            .iter()
-            .any(|b| b.bundle == BundleId::SAPLING_RECOVERY)
-        {
-            return super::sapling_recovery::read(envelope);
-        }
-        if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::BONSAI_JOINSPLIT) {
-            return Ok(super::bonsai_joinsplit::read(&envelope)?);
-        }
-        from_envelope(envelope, None)?.freeze()
-    }
-}
 
 /// Reads a v7 transaction whose `header` and `nVersionGroupId` fields have already been
 /// read.
@@ -79,7 +57,7 @@ pub(crate) fn write<W: Write>(tx: &TransactionData<Authorized>, writer: W) -> io
     to_envelope(tx)?.write(writer)
 }
 
-fn from_envelope(
+pub(super) fn from_envelope(
     envelope: Envelope,
     expected: Option<crate::transaction::TransactionBranch>,
 ) -> io::Result<TransactionData<Authorized>> {
@@ -289,7 +267,7 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
     }
     for (id, bundle) in [
         (BundleId::ORCHARD, tx.orchard_bundle()),
-        (shielded.ironwood_bundle, tx.ironwood_bundle()),
+        (BundleId::IRONWOOD, tx.ironwood_bundle()),
     ] {
         // Decoding derives the bundle version from the pool and branch, and every
         // transaction's bundles have that version, so the bundle round-trips.

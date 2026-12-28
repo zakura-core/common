@@ -2,7 +2,7 @@
 use orchard::circuit::SaplingRecoveryKey;
 use zcash_primitives::transaction::{
     Transaction,
-    v7::{Envelope, PqTxOut, bonsai_joinsplit::RecoveryVerifier, sapling_recovery::Effects},
+    v7::{Envelope, PqTxOut, recovery::RecoveryVerifier, sapling_recovery::Effects},
 };
 use zcash_protocol::value::Zatoshis;
 
@@ -13,6 +13,9 @@ fn verify_signed_sapling_withdrawal() {
     let envelope = Envelope::read(&bytes[..]).unwrap();
     let read = Transaction::from_v7_envelope_with_recovery;
     let tx = read(envelope.clone()).unwrap();
+    let mut encoded = Vec::new();
+    tx.write(&mut encoded).unwrap();
+    assert_eq!(encoded.as_slice(), bytes);
     tx.check_v7_transaction_rules().unwrap();
     assert_eq!(
         hex::encode(tx.txid().as_ref()),

@@ -63,48 +63,35 @@ pub struct V7Fields {
     pub coinbase_bundle: Option<CoinbaseBundle>,
 }
 
-/// A Sapling withdrawal always has a positive delta. Ordinary Sapling may omit it.
-pub(in crate::transaction) fn sapling_id(deltas: &[ValuePoolDelta]) -> BundleId {
-    if deltas
-        .iter()
-        .any(|d| d.bundle == BundleId::SAPLING_RECOVERY)
-    {
-        BundleId::SAPLING_RECOVERY
-    } else {
-        BundleId::SAPLING
-    }
-}
-
-/// Only a key switch can spend Orchard alongside Bonsai JoinSplits. It may have
-/// zero Orchard balance, so the delta alone cannot identify this variant.
-pub(in crate::transaction) fn orchard_id(ironwood: BundleId) -> BundleId {
-    if ironwood == BundleId::BONSAI_JOINSPLIT {
-        BundleId::ORCHARD_KEY_SWITCH
-    } else {
-        BundleId::ORCHARD
-    }
+/// The active shielded bundles, including those with a zero balance and no
+/// value pool delta. Both digest maps use these exact variants.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShieldedBundleIds {
+    /// Ordinary Sapling or a Sapling withdrawal.
+    pub sapling: Option<BundleId>,
+    /// Ordinary Orchard or the Orchard spends of a key switch.
+    pub orchard: Option<BundleId>,
+    /// Ordinary Ironwood or Bonsai JoinSplits.
+    pub ironwood: Option<BundleId>,
 }
 
 /// The value balances of a v7 transaction's shielded bundles, which are their entries
 /// in `mValuePoolDeltas`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShieldedBalances {
-    pub(crate) sapling_bundle: BundleId,
+    pub(crate) ids: ShieldedBundleIds,
     pub(crate) sapling: ZatBalance,
     pub(crate) orchard: ZatBalance,
     pub(crate) ironwood: ZatBalance,
-    /// The identifier of the Ironwood bundle, whose variant its delta entry carries.
-    pub(crate) ironwood_bundle: BundleId,
 }
 
 impl Default for ShieldedBalances {
     fn default() -> Self {
         Self {
-            sapling_bundle: BundleId::SAPLING,
+            ids: ShieldedBundleIds::default(),
             sapling: ZatBalance::zero(),
             orchard: ZatBalance::zero(),
             ironwood: ZatBalance::zero(),
-            ironwood_bundle: BundleId::IRONWOOD,
         }
     }
 }
@@ -115,17 +102,20 @@ pub(crate) fn value_pool_deltas(
     shielded: &ShieldedBalances,
 ) -> Vec<ValuePoolDelta> {
     [
-        (BundleId::TRANSPARENT, value_deltas.transparent),
-        (BundleId::COINBASE, value_deltas.coinbase),
-        (shielded.sapling_bundle, shielded.sapling),
-        (orchard_id(shielded.ironwood_bundle), shielded.orchard),
-        (shielded.ironwood_bundle, shielded.ironwood),
-        (BundleId::FEE, value_deltas.fee),
-        (BundleId::NSM, value_deltas.nsm),
+        (Some(BundleId::TRANSPARENT), value_deltas.transparent),
+        (Some(BundleId::COINBASE), value_deltas.coinbase),
+        (shielded.ids.sapling, shielded.sapling),
+        (shielded.ids.orchard, shielded.orchard),
+        (shielded.ids.ironwood, shielded.ironwood),
+        (Some(BundleId::FEE), value_deltas.fee),
+        (Some(BundleId::NSM), value_deltas.nsm),
     ]
     .into_iter()
     .filter_map(|(bundle, value)| {
-        NonZeroI64::new(i64::from(value)).map(|value| ValuePoolDelta { bundle, value })
+        Some(ValuePoolDelta {
+            bundle: bundle?,
+            value: NonZeroI64::new(i64::from(value))?,
+        })
     })
     .collect()
 }

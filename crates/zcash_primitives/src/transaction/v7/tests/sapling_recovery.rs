@@ -4,8 +4,8 @@ use orchard::ClosedPoolStatement;
 use transparent::pq::ParameterSet;
 use zcash_protocol::value::Zatoshis;
 
+use super::super::recovery::tests::{Edit, edited, header, sent};
 use super::super::{BundleData, BundleId, PqParts, PqTxOut, sapling_recovery::Effects};
-use super::bonsai_joinsplit::{Edit, edited, header, sent};
 use crate::transaction::{Authorized, Transaction};
 
 const FEE: Zatoshis = Zatoshis::const_from_u64(10_000);
@@ -127,7 +127,7 @@ fn reject_mixed_bundles_extra_outputs_and_missing_proofs_at_decode() {
 #[cfg(feature = "recovery-transaction")]
 mod proofs {
     use super::*;
-    use crate::transaction::v7::bonsai_joinsplit::RecoveryVerifier;
+    use crate::transaction::v7::recovery::RecoveryVerifier;
     use orchard::circuit::{ClosedPoolPath, SaplingRecoveryKey, SaplingRecoveryWitness};
     use rand::{SeedableRng, rngs::StdRng};
     use sapling::{

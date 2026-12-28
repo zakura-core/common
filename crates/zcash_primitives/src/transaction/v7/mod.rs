@@ -47,6 +47,7 @@ mod envelope;
 mod fields;
 mod ironwood_joinsplit;
 pub(crate) mod pq;
+pub mod recovery;
 mod registry;
 mod rules;
 pub mod sapling_recovery;
@@ -62,9 +63,9 @@ pub use coinbase::{
 pub use digest::DigestError;
 pub(crate) use envelope::write_bundle_id;
 pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePoolDelta};
-pub(super) use fields::{IronwoodBundle, OrchardBundle, SaplingBundle, orchard_id, sapling_id};
+pub(super) use fields::{IronwoodBundle, OrchardBundle, SaplingBundle};
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
-pub use fields::{V7Fields, ValueDeltas};
+pub use fields::{ShieldedBundleIds, V7Fields, ValueDeltas};
 
 pub use pq::{
     PQ_FORMAT_0, PqParts, PqSighashVariant, PqTxIn, PqTxOut, SharedPqError, pq_outpoint,

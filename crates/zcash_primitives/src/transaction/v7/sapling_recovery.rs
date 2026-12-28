@@ -4,27 +4,39 @@
 //! transaction effects, including the public output and fee. There is no Ironwood
 //! anchor to refresh. The recipient authorizes a later spend of the output.
 
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 use corez::io::{self, Read};
 use orchard::ClosedPoolStatement;
 use zcash_protocol::{
     TxId,
-    consensus::BranchId,
     encoding::MAX_COMPACT_SIZE,
     value::{ZatBalance, Zatoshis},
 };
 
 pub use super::fields::SaplingWithdrawal;
 use super::{
-    BundleId, BundleType, Envelope, Header, PqParts, PqTxOut, SaplingBundle, V7Fields,
-    transaction::invalid,
+    BundleId, BundleType, Envelope, Header, PqTxOut, SaplingBundle, recovery, transaction::invalid,
+    transparent,
 };
-use crate::transaction::{
-    Authorization, Authorized, Transaction, TransactionData,
-    txid::{TxIdDigester, to_txid},
-};
+use crate::transaction::{Authorization, Authorized, Transaction, TransactionData};
+
+#[cfg(feature = "recovery-verification")]
+fn sighash(txid: TxId) -> [u8; 32] {
+    crate::transaction::sighash_v7::recovery_digest(BundleId::SAPLING_RECOVERY, txid)
+}
 
 impl SaplingWithdrawal {
+    #[cfg(feature = "recovery-verification")]
+    pub(super) fn verify(
+        &self,
+        txid: TxId,
+        key: &orchard::circuit::SaplingRecoveryKey,
+        frozen_root: [u8; 32],
+    ) -> bool {
+        let statement = self.statement();
+        statement.root == frozen_root && key.verify(statement, sighash(txid), self.proof())
+    }
+
     /// Frozen root, spent nullifiers and the amount leaving Sapling.
     pub fn statement(&self) -> ClosedPoolStatement {
         let [root, a, b] = self.fields;
@@ -69,9 +81,7 @@ impl Effects {
         output: PqTxOut,
         fee: Zatoshis,
     ) -> io::Result<Self> {
-        if header.consensus_branch_id != u32::from(BranchId::Nu9) {
-            return Err(invalid("a Sapling withdrawal requires NU9"));
-        }
+        let mut data = recovery::transaction_data(header, fee, Some(output))?;
         let [a, b] = statement.nullifiers;
         if a == b {
             return Err(invalid("duplicate Sapling nullifier"));
@@ -84,21 +94,6 @@ impl Effects {
         {
             return Err(invalid("Sapling must fund one positive output and the fee"));
         }
-        let mut fields = V7Fields::default();
-        fields.value_deltas.transparent = -ZatBalance::from(output.value());
-        fields.value_deltas.fee = -ZatBalance::from(fee);
-        let mut data = TransactionData::from_parts_v7_with_pq(
-            BranchId::Nu9,
-            0,
-            header.expiry_height.into(),
-            None,
-            None,
-            None,
-            None,
-            fields,
-            Some(PqParts::from_parts(vec![], vec![output])),
-        )
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         data.sapling_bundle = Some(SaplingBundle::Withdrawal(SaplingWithdrawal {
             fields: [statement.root, a, b],
             balance,
@@ -109,13 +104,13 @@ impl Effects {
 
     /// The transaction identifier, independent of the proof.
     pub fn txid(&self) -> TxId {
-        to_txid(self.0.version, self.0.branch, &self.0.digest(TxIdDigester))
+        self.0.txid_v5_or_later()
     }
 
     /// The ZIP 248 variant 0 digest to supply to the Sapling prover.
     #[cfg(feature = "recovery-verification")]
     pub fn sighash(&self) -> [u8; 32] {
-        crate::transaction::sighash_v7::recovery_digest(BundleId::SAPLING_RECOVERY, self.txid())
+        sighash(self.txid())
     }
 
     /// Attach the proof. The node still verifies it against its frozen root.
@@ -133,11 +128,7 @@ impl Effects {
 
 pub(super) fn read(envelope: Envelope) -> io::Result<Transaction> {
     let balance = envelope.value_pool_delta(BundleType::SAPLING);
-    let fee = envelope
-        .value_pool_delta(BundleType::FEE)
-        .checked_neg()
-        .and_then(|fee| Zatoshis::from_nonnegative_i64(fee).ok())
-        .ok_or_else(|| invalid("invalid Sapling withdrawal fee"))?;
+    let fee = recovery::fee(&envelope)?;
     let (header, deltas, effects, mut auths) = envelope.into_parts();
     let ([transparent, sapling], [auth]) = (effects.as_slice(), auths.as_mut_slice()) else {
         return Err(invalid(
@@ -150,16 +141,7 @@ pub(super) fn read(envelope: Envelope) -> io::Result<Transaction> {
     {
         return Err(invalid("unexpected bundle in Sapling withdrawal"));
     }
-    let output = transparent.decode(|r| {
-        // The four CompactSize counts in wire order: legacy inputs and outputs,
-        // then PQ inputs and outputs. No inputs means no lock time or signatures.
-        let mut counts = [0; 4];
-        r.read_exact(&mut counts)?;
-        if counts != [0, 0, 0, 1] {
-            return Err(invalid("expected only one PQ transparent output"));
-        }
-        PqTxOut::read(r)
-    })?;
+    let output = transparent.decode(transparent::read_single_pq_output)?;
     let statement = sapling.decode(|r| {
         let mut root = [0; 32];
         let mut nullifiers = [[0; 32]; 2];
@@ -172,8 +154,6 @@ pub(super) fn read(envelope: Envelope) -> io::Result<Transaction> {
         })
     })?;
     let withdrawal = Effects::new(header, statement, output, fee)?;
-    if withdrawal.0.value_pool_deltas().as_deref() != Some(deltas.as_slice()) {
-        return Err(invalid("unexpected Sapling withdrawal value pool deltas"));
-    }
+    recovery::check_deltas(&withdrawal.0, &deltas)?;
     withdrawal.authorize(core::mem::take(&mut auth.data))
 }

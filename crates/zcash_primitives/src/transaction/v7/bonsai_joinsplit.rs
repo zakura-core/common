@@ -14,7 +14,6 @@
 //! data, so a wallet can pick them after its hardware wallet has approved the transaction.
 
 use alloc::{collections::BTreeSet, vec::Vec};
-use core::fmt;
 
 use blake2b_simd::Hash as Blake2bHash;
 use corez::io::{self, Read, Write};
@@ -30,31 +29,23 @@ use orchard::{
 use zcash_note_encryption::{COMPACT_NOTE_SIZE, EphemeralKeyBytes};
 use zcash_protocol::{
     TxId,
-    consensus::BranchId,
     encoding::{CompactSize, MAX_COMPACT_SIZE, Vector},
     value::{ZatBalance, Zatoshis},
 };
 
 use super::{
-    BundleData, BundleId, BundleType, Envelope, Header, IronwoodBundle, MAX_V7_EXPIRY_HEIGHT,
-    OrchardBundle, V7Fields, digest::hasher,
+    BundleData, BundleId, Envelope, Header, IronwoodBundle, OrchardBundle, digest::hasher, recovery,
 };
 use crate::{
     encoding::StateWrite,
-    transaction::{
-        Authorized, Transaction, TransactionData, TxVersion,
-        txid::{TxIdDigester, to_txid},
-    },
+    transaction::{Authorized, Transaction, TransactionData},
 };
 
 #[cfg(feature = "recovery-transaction")]
 mod build;
 #[cfg(feature = "recovery-verification")]
-mod verification;
-#[cfg(feature = "recovery-verification")]
 mod verify;
-#[cfg(feature = "recovery-verification")]
-pub use verification::RecoveryVerifier;
+pub use super::recovery::Error;
 
 /// How many notes a key switch JoinSplit spends and makes.
 const KEY_SWITCH_SIZE: (usize, usize) = (10, 2);
@@ -67,59 +58,6 @@ const MEMO_SIZE: usize = 512;
 const PAYMENT_TAG: u8 = 1;
 /// The byte that marks a key switch.
 const KEY_SWITCH_TAG: u8 = 3;
-
-/// Why a transaction is malformed.
-#[derive(Debug)]
-pub enum Error {
-    /// The transaction is not in the NU9 branch.
-    Branch,
-    /// A payload does not decode, or has bytes left over.
-    Encoding(io::Error),
-    /// Unexpected maps or bundle identifiers.
-    Bundles,
-    /// No JoinSplit, or one of a size that this kind of transaction does not have.
-    Size,
-    /// A nullifier is repeated within its pool. This includes those of unused inputs.
-    DuplicateNullifier,
-    /// The value that leaves the pools is not the fee.
-    Balance,
-    /// Expiry exceeds the limit.
-    Expiry,
-    /// There is not exactly one nonempty proof for each statement.
-    Proofs,
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Branch => f.write_str("the NU9 branch is required"),
-            Error::Encoding(error) => write!(f, "invalid bundle payload: {error}"),
-            Error::Bundles => f.write_str("unexpected bundles"),
-            Error::Size => f.write_str("unsupported JoinSplit size"),
-            Error::DuplicateNullifier => f.write_str("repeated nullifier"),
-            Error::Balance => f.write_str("the value balances do not pay the fee"),
-            Error::Expiry => f.write_str("expiry height out of range"),
-            Error::Proofs => f.write_str("missing or extra proofs"),
-        }
-    }
-}
-
-impl core::error::Error for Error {}
-
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        Error::Encoding(error)
-    }
-}
-
-impl From<Error> for io::Error {
-    fn from(error: Error) -> Self {
-        match error {
-            Error::Encoding(error) => error,
-            error => io::Error::new(io::ErrorKind::InvalidData, error),
-        }
-    }
-}
 
 /// What a JoinSplit spends and makes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -684,12 +622,7 @@ impl Effects {
         orchard: Option<OrchardKeySwitch>,
         joinsplits: BonsaiJoinSplits,
     ) -> Result<Self, Error> {
-        if header.consensus_branch_id != u32::from(BranchId::Nu9) {
-            return Err(Error::Branch);
-        }
-        if header.expiry_height > MAX_V7_EXPIRY_HEIGHT {
-            return Err(Error::Expiry);
-        }
+        let mut data = recovery::transaction_data(header, fee, None)?;
         // Only a key switch spends Orchard notes.
         if orchard.is_some() && joinsplits.commitment.is_none() {
             return Err(Error::Bundles);
@@ -701,26 +634,14 @@ impl Effects {
         if total(balances.into_iter().flatten())? != fee.into() {
             return Err(Error::Balance);
         }
-        let mut fields = V7Fields::default();
-        fields.value_deltas.fee = -ZatBalance::from(fee);
-        Ok(Self(TransactionData {
-            version: TxVersion::V7,
-            branch: BranchId::Nu9.into(),
-            lock_time: 0,
-            expiry_height: header.expiry_height.into(),
-            transparent_bundle: None,
-            sprout_bundle: None,
-            sapling_bundle: None,
-            orchard_bundle: orchard.map(OrchardBundle::KeySwitch),
-            ironwood_bundle: Some(IronwoodBundle::Bonsai(alloc::boxed::Box::new(joinsplits))),
-            v7: Some(fields),
-            pq: None,
-        }))
+        data.orchard_bundle = orchard.map(OrchardBundle::KeySwitch);
+        data.ironwood_bundle = Some(IronwoodBundle::Bonsai(alloc::boxed::Box::new(joinsplits)));
+        Ok(Self(data))
     }
 
     /// The transaction identifier, which the proofs do not change.
     pub fn txid(&self) -> TxId {
-        to_txid(self.0.version, self.0.branch, &self.0.digest(TxIdDigester))
+        self.0.txid_v5_or_later()
     }
 
     /// Attaches the proofs, checking their number and each bundle's encoded size.
@@ -777,14 +698,9 @@ pub(super) fn read(envelope: &Envelope) -> Result<Transaction, Error> {
     let mut joinsplits = joinsplits.decode(BonsaiJoinSplits::read_effects)?;
     joinsplits_auth.decode(|reader| joinsplits.read_auth(reader))?;
 
-    let fee = envelope.value_pool_delta(BundleType::FEE).checked_neg();
-    let fee = fee
-        .and_then(|fee| Zatoshis::from_nonnegative_i64(fee).ok())
-        .ok_or(Error::Balance)?;
+    let fee = recovery::fee(envelope)?;
     let Effects(data) = Effects::from_bundles(*envelope.header(), fee, orchard, joinsplits)?;
-    if data.value_pool_deltas().as_deref() != Some(envelope.value_pool_deltas()) {
-        return Err(Error::Balance);
-    }
+    recovery::check_deltas(&data, envelope.value_pool_deltas())?;
     Ok(data.freeze()?)
 }
 
