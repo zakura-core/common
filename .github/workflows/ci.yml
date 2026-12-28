@@ -940,11 +940,11 @@ jobs:
           # single-threaded jobs also run the `device-prover` tests.
           - threads: multicore
             name_suffix: ""
-            features: batch,multicore,unstable-hinoki,device-key
+            features: halo2_proofs/batch,multicore,device-key
             gadget_features: unstable-hinoki,hinoki/multicore
           - threads: single
             name_suffix: " without multicore"
-            features: batch,unstable-hinoki,device-key,device-prover
+            features: halo2_proofs/batch,device-key,device-prover
             gadget_features: unstable-hinoki-temporary-products
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -959,12 +959,16 @@ jobs:
         shell: bash
         env:
           FEATURES: ${{ matrix.features }}
+          TEST_HALO2: ${{ needs.changes.outputs.halo2 }}
         run: |
-          cargo +stable test --verbose --release \
-            -p zakura-hinoki \
-            -p zakura-halo2-proofs \
-            --no-default-features \
-            --features "$FEATURES"
+          packages=(-p zakura-hinoki)
+          # Hinoki depends on Halo 2. Run Halo 2's own test targets when that
+          # crate or its dependencies also changed.
+          if [[ "$TEST_HALO2" == true ]]; then
+            packages+=(-p zakura-halo2-proofs)
+          fi
+          cargo +stable test --verbose --release --no-default-features \
+            "${packages[@]}" --features "$FEATURES"
       - name: Check serial Hinoki with a multicore Halo 2 dependency
         if: matrix.os == 'ubuntu-latest' && matrix.threads == 'multicore'
         run: >-
