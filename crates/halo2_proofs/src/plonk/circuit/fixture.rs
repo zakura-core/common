@@ -302,6 +302,7 @@ end {}
                 )
                 .collect(),
             max_degree,
+            true,
             || {
                 let column = cs.fixed_column();
                 new_columns.push(column);
