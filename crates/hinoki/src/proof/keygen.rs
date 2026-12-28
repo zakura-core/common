@@ -132,7 +132,7 @@ impl KeygenOptions {
         let bound = crate::multicore::scope(|scope| {
             let (whole, part) = (&whole, &part);
             let binary = || {
-                let binary: &BinaryCircuit = whole.get_or_init(|| binary()).as_ref()?;
+                let binary: &BinaryCircuit = whole.get_or_init(binary).as_ref()?;
                 scope.spawn(move |_| {
                     part.get_or_init(|| BinaryPart::new(binary));
                 });
