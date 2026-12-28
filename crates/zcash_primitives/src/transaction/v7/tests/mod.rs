@@ -1,4 +1,3 @@
-mod bonsai_joinsplit;
 #[cfg(all(feature = "circuits", feature = "wallet"))]
 mod builder;
 mod envelope;

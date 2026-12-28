@@ -1778,7 +1778,7 @@ jobs:
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked --lib
           --features recovery-transaction
-          -- bonsai_joinsplit::proofs sapling_recovery::proofs
+          -- ironwood_joinsplit::proofs sapling_recovery::proofs
       - name: Check node construction without wallet derivation
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib

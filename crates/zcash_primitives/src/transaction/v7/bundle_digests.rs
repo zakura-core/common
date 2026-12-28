@@ -11,12 +11,9 @@
 //! flags that the bundle version of the branch would not permit, and it checks no
 //! bundle-local rule that relates bundles to each other.
 //!
-//! Key switches and Bonsai payments (variant 4) use the decoders and digest functions of
-//! the typed bundles too, so they need every proof that their effects call for.
-//!
-//! For recovery (variant 1), the transaction ID commits to withdrawal bytes and
-//! four separate groups of JoinSplit fields. The authorization digest checks only
-//! paired effects and hashes each supplied proof, which must be nonempty.
+//! Ironwood JoinSplits and Orchard key switches use the typed decoders and digest
+//! functions. Historical Sapling and Orchard withdrawals commit to fixed-length
+//! statements and nonempty proof bytes.
 //!
 //! [`Envelope`]: super::Envelope
 //! [`Envelope::txid`]: super::Envelope::txid
@@ -30,10 +27,9 @@ use blake2b_simd::Hash as Blake2bHash;
 use orchard::ValuePool;
 
 use super::{
-    bonsai_joinsplit::{BonsaiJoinSplits, OrchardKeySwitch},
     coinbase,
     envelope::{BundleData, MapKind},
-    ironwood_joinsplit,
+    ironwood_joinsplit::{IronwoodJoinSplits, OrchardKeySwitch},
     registry::BundleId,
     transparent,
 };
@@ -76,10 +72,12 @@ pub(super) fn effects_digest(effect: &BundleData) -> Option<Result<[u8; 32], Inv
         BundleId::ORCHARD_KEY_SWITCH => decode(effect, MapKind::EffectBundles, |r| {
             OrchardKeySwitch::read_effects(r).map(|effects| effects.effects_digest())
         }),
-        BundleId::BONSAI_JOINSPLIT => decode(effect, MapKind::EffectBundles, |r| {
-            BonsaiJoinSplits::read_effects(r).map(|effects| effects.effects_digest())
+        BundleId::IRONWOOD_JOINSPLIT => decode(effect, MapKind::EffectBundles, |r| {
+            IronwoodJoinSplits::read_effects(r).map(|effects| effects.effects_digest())
         }),
-        id if id.is_recovery() => recovery_digest(effect, MapKind::EffectBundles),
+        BundleId::SAPLING_RECOVERY | BundleId::ORCHARD_RECOVERY => {
+            recovery_digest(effect, MapKind::EffectBundles)
+        }
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
@@ -123,35 +121,38 @@ pub(super) fn auth_digest(
             decode(auth, MapKind::AuthBundles, |r| bundle.read_auth(r))
                 .map(|()| bundle.auth_digest())
         }),
-        BundleId::BONSAI_JOINSPLIT => decode(
+        BundleId::IRONWOOD_JOINSPLIT => decode(
             effect,
             MapKind::EffectBundles,
-            BonsaiJoinSplits::read_effects,
+            IronwoodJoinSplits::read_effects,
         )
         .and_then(|mut bundle| {
             decode(auth, MapKind::AuthBundles, |r| bundle.read_auth(r))
                 .map(|()| bundle.auth_digest())
         }),
-        id if id.is_recovery() && !ironwood_joinsplit::valid_effect_length(effect) => {
+        BundleId::SAPLING_RECOVERY | BundleId::ORCHARD_RECOVERY
+            if effect.data.len() != WITHDRAWAL_LEN =>
+        {
             Err(InvalidPayload {
                 map: MapKind::EffectBundles,
                 error: io::Error::new(io::ErrorKind::InvalidData, "invalid recovery effect length"),
             })
         }
-        id if id.is_recovery() => recovery_digest(auth, MapKind::AuthBundles),
+        BundleId::SAPLING_RECOVERY | BundleId::ORCHARD_RECOVERY => {
+            recovery_digest(auth, MapKind::AuthBundles)
+        }
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
 }
 
+// A historical withdrawal contains a root and two nullifiers.
+const WITHDRAWAL_LEN: usize = 3 * 32;
+
 fn recovery_digest(bundle: &BundleData, map: MapKind) -> Result<Blake2bHash, InvalidPayload> {
     match map {
-        MapKind::EffectBundles if ironwood_joinsplit::valid_effect_length(bundle) => {
-            if bundle.bundle == BundleId::IRONWOOD_JOINSPLIT {
-                Ok(joinsplit_hash(&bundle.data).expect("checked JoinSplit length"))
-            } else {
-                Ok(recovery_effects_hash(&bundle.data))
-            }
+        MapKind::EffectBundles if bundle.data.len() == WITHDRAWAL_LEN => {
+            Ok(recovery_effects_hash(&bundle.data))
         }
         MapKind::AuthBundles if !bundle.data.is_empty() => Ok(recovery_auth_hash(&bundle.data)),
         _ => Err(InvalidPayload {
@@ -162,62 +163,6 @@ fn recovery_digest(bundle: &BundleData, map: MapKind) -> Result<Blake2bHash, Inv
             ),
         }),
     }
-}
-
-/// ZIP 244-style separation for JoinSplits. Each group runs over every pair
-/// in proof order. Unlike an Action, a JoinSplit has neither cv nor rk.
-/// A scanner can authenticate compact fields with the other three hashes.
-/// The outer hash binds the count and recovery root once, before the groups.
-pub(in crate::transaction) fn joinsplit_hash(data: &[u8]) -> Option<Blake2bHash> {
-    let layout = ironwood_joinsplit::Layout::parse(data)?;
-    let groups = joinsplit_groups(&layout);
-    let mut root = joinsplit_hasher(b"ZTxIdIWJoinSplit");
-    root.update(layout.header);
-    for digest in groups {
-        root.update(digest.as_bytes());
-    }
-    Some(root.finalize())
-}
-
-fn joinsplit_hasher(domain: &[u8; 16]) -> blake2b_simd::State {
-    blake2b_simd::Params::new()
-        .hash_length(32)
-        .personal(domain)
-        .to_state()
-}
-
-pub(super) fn joinsplit_groups(layout: &ironwood_joinsplit::Layout<'_>) -> [Blake2bHash; 4] {
-    use orchard::bundle::{
-        commitments::{hash_ironwood_opaque_payload, hash_opaque_payload_hashes},
-        opaque_payloads::OpaquePayload,
-    };
-    let mut compact = joinsplit_hasher(b"ZTxIdIWJSCompact");
-    let mut memos = joinsplit_hasher(b"ZTxIdIWJSMemos__");
-    let mut remaining = joinsplit_hasher(b"ZTxIdIWJSNonComp");
-    for record in layout.records {
-        // nullifier, cmx, ephemeral key and the 52-byte scanning prefix
-        let (scan, rest) = record.split_at(3 * 32 + 52);
-        let (memo, ciphertexts) = rest.split_at(512);
-        compact.update(scan);
-        memos.update(memo);
-        remaining.update(ciphertexts);
-    }
-    let leaves: alloc::vec::Vec<_> = layout
-        .payloads
-        .iter()
-        .map(|bytes| {
-            let payload = OpaquePayload::from_bytes(bytes.to_vec()).expect("fixed-width payload");
-            hash_ironwood_opaque_payload(&payload)
-        })
-        .collect();
-    let payloads = hash_opaque_payload_hashes(&leaves, layout.records.len())
-        .expect("one payload per checked pair");
-    [
-        compact.finalize(),
-        memos.finalize(),
-        remaining.finalize(),
-        payloads,
-    ]
 }
 
 pub(in crate::transaction) fn recovery_effects_hash(data: &[u8]) -> Blake2bHash {
