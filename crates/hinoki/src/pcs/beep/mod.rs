@@ -1917,10 +1917,11 @@ mod tests {
         assert!(schedule(193_280).is_none());
 
         // The Recovery profile is tightest on a full domain of 2^17 words.
-        // The key switch validity key occupies 114,688 of them.
+        // The key switch's Orchard key occupies 125,201 of them, and no other
+        // key discloses more.
         let recovery = |data_words| Policy::new(17, [6, 8], 18, 3, data_words, Some([14, 10]));
         assert_eq!(headroom(recovery(128_000).unwrap()), 1146);
-        assert_eq!(headroom(recovery(114_688).unwrap()), 1266);
+        assert_eq!(headroom(recovery(125_201).unwrap()), 1183);
         let authorization = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
         assert_eq!(headroom(authorization), 1843);
     }
