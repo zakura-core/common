@@ -38,7 +38,7 @@ use ::transparent::{
 };
 use zcash_protocol::encoding::{Array, CompactSize, Vector};
 
-use super::pq::{self, PqParts};
+use super::pq_transparent::{self as pq, PqParts};
 use super::{
     MAX_V7_INPUT_COUNT,
     digest::{TRANSPARENT_PERSONALIZATION, hasher},
@@ -48,6 +48,44 @@ use crate::{
     encoding::{ReadBytesExt, StateWrite, WriteBytesExt},
     transaction::{Authorization, Authorized, TransactionData, TransparentDigests, txid},
 };
+
+/// Borrowed effects and authorizations of a signed v7 transparent bundle.
+/// Each list is in wire order. A missing list is empty, including for a
+/// transaction with no transparent bundle.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct TransparentView<'a> {
+    /// Lock time for both kinds of input, zero without inputs.
+    pub lock_time: u32,
+    /// Legacy spends, including their unlocking scripts.
+    pub inputs: &'a [TxIn<transparent::Authorized>],
+    /// Legacy outputs, numbered from zero.
+    pub outputs: &'a [TxOut],
+    /// PQ spends, including their unlocking scripts.
+    pub pq_inputs: &'a [pq::PqTxIn<transparent::Authorized>],
+    /// Authorization variant, individual when there are no PQ inputs.
+    pub pq_sighash_variant: pq::PqSighashVariant,
+    /// PQ outputs, numbered after the legacy outputs.
+    pub pq_outputs: &'a [pq::PqTxOut],
+}
+
+impl crate::transaction::Transaction {
+    /// Read all signed transparent fields together without decoding or copying them.
+    /// Returns `None` for versions before v7.
+    pub fn v7_transparent(&self) -> Option<TransparentView<'_>> {
+        self.v7_fields()?;
+        let legacy = self.transparent_bundle();
+        let pq = self.pq_parts();
+        Some(TransparentView {
+            lock_time: self.lock_time(),
+            inputs: legacy.map_or(&[], |b| &b.vin),
+            outputs: legacy.map_or(&[], |b| &b.vout),
+            pq_inputs: pq.map_or(&[], PqParts::inputs),
+            pq_sighash_variant: pq.map_or_else(Default::default, PqParts::sighash_variant),
+            pq_outputs: pq.map_or(&[], PqParts::outputs),
+        })
+    }
+}
 
 /// The v7 transparent authorizing digest covers sighash information and the PQ auth digest.
 const TRANSPARENT_AUTH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthTransH_v7";
@@ -209,6 +247,7 @@ impl Effects {
 }
 
 /// The typed parts that a transparent payload decodes into.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Parts {
     /// The legacy inputs and outputs, if there are any.
     pub(crate) bundle: Option<transparent::Bundle<transparent::Authorized>>,

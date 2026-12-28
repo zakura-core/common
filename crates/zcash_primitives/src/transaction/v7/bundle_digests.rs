@@ -29,7 +29,8 @@ use orchard::ValuePool;
 use super::{
     coinbase,
     envelope::{BundleData, MapKind},
-    ironwood_joinsplit::{IronwoodJoinSplits, OrchardKeySwitch},
+    ironwood_joinsplit::IronwoodJoinSplits,
+    orchard_key_switch::OrchardKeySwitch,
     registry::BundleId,
     transparent,
 };
@@ -75,7 +76,7 @@ pub(super) fn effects_digest(effect: &BundleData) -> Option<Result<[u8; 32], Inv
         BundleId::IRONWOOD_JOINSPLIT => decode(effect, MapKind::EffectBundles, |r| {
             IronwoodJoinSplits::read_effects(r).map(|effects| effects.effects_digest())
         }),
-        BundleId::SAPLING_RECOVERY => recovery_digest(effect, MapKind::EffectBundles),
+        BundleId::SAPLING_WITHDRAWAL => sapling_withdrawal_digest(effect, MapKind::EffectBundles),
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
@@ -128,11 +129,16 @@ pub(super) fn auth_digest(
             decode(auth, MapKind::AuthBundles, |r| bundle.read_auth(r))
                 .map(|()| bundle.auth_digest())
         }),
-        BundleId::SAPLING_RECOVERY if effect.data.len() != WITHDRAWAL_LEN => Err(InvalidPayload {
-            map: MapKind::EffectBundles,
-            error: io::Error::new(io::ErrorKind::InvalidData, "invalid recovery effect length"),
-        }),
-        BundleId::SAPLING_RECOVERY => recovery_digest(auth, MapKind::AuthBundles),
+        BundleId::SAPLING_WITHDRAWAL if effect.data.len() != WITHDRAWAL_LEN => {
+            Err(InvalidPayload {
+                map: MapKind::EffectBundles,
+                error: io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid Sapling withdrawal effect length",
+                ),
+            })
+        }
+        BundleId::SAPLING_WITHDRAWAL => sapling_withdrawal_digest(auth, MapKind::AuthBundles),
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
@@ -141,29 +147,34 @@ pub(super) fn auth_digest(
 // A Sapling withdrawal contains a root and two nullifiers.
 const WITHDRAWAL_LEN: usize = 3 * 32;
 
-fn recovery_digest(bundle: &BundleData, map: MapKind) -> Result<Blake2bHash, InvalidPayload> {
+fn sapling_withdrawal_digest(
+    bundle: &BundleData,
+    map: MapKind,
+) -> Result<Blake2bHash, InvalidPayload> {
     match map {
         MapKind::EffectBundles if bundle.data.len() == WITHDRAWAL_LEN => {
-            Ok(recovery_effects_hash(&bundle.data))
+            Ok(sapling_withdrawal_effects_hash(&bundle.data))
         }
-        MapKind::AuthBundles if !bundle.data.is_empty() => Ok(recovery_auth_hash(&bundle.data)),
+        MapKind::AuthBundles if !bundle.data.is_empty() => {
+            Ok(sapling_withdrawal_auth_hash(&bundle.data))
+        }
         _ => Err(InvalidPayload {
             map,
             error: io::Error::new(
                 io::ErrorKind::InvalidData,
-                "invalid recovery payload length",
+                "invalid Sapling withdrawal payload length",
             ),
         }),
     }
 }
 
-pub(in crate::transaction) fn recovery_effects_hash(data: &[u8]) -> Blake2bHash {
-    recovery_hash(b"ZTxIdIWRecovery_", data)
+pub(in crate::transaction) fn sapling_withdrawal_effects_hash(data: &[u8]) -> Blake2bHash {
+    sapling_withdrawal_hash(b"ZTxIdIWRecovery_", data)
 }
-pub(in crate::transaction) fn recovery_auth_hash(data: &[u8]) -> Blake2bHash {
-    recovery_hash(b"ZAuthIWRecovery_", data)
+pub(in crate::transaction) fn sapling_withdrawal_auth_hash(data: &[u8]) -> Blake2bHash {
+    sapling_withdrawal_hash(b"ZAuthIWRecovery_", data)
 }
-fn recovery_hash(domain: &[u8; 16], data: &[u8]) -> Blake2bHash {
+fn sapling_withdrawal_hash(domain: &[u8; 16], data: &[u8]) -> Blake2bHash {
     blake2b_simd::Params::new()
         .hash_length(32)
         .personal(domain)

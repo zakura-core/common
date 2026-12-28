@@ -6,10 +6,8 @@ use core::num::NonZeroI64;
 use zcash_protocol::value::ZatBalance;
 
 use super::{
-    coinbase::CoinbaseBundle,
-    envelope::ValuePoolDelta,
-    ironwood_joinsplit::{IronwoodJoinSplits, OrchardKeySwitch},
-    registry::BundleId,
+    coinbase::CoinbaseBundle, envelope::ValuePoolDelta, ironwood_joinsplit::IronwoodJoinSplits,
+    orchard_key_switch::OrchardKeySwitch, registry::BundleId,
 };
 
 /// The `mValuePoolDeltas` entries of a v7 transaction other than the Sapling, Orchard
@@ -67,9 +65,9 @@ pub struct V7Fields {
 pub(in crate::transaction) fn sapling_id(deltas: &[ValuePoolDelta]) -> BundleId {
     if deltas
         .iter()
-        .any(|d| d.bundle == BundleId::SAPLING_RECOVERY)
+        .any(|d| d.bundle == BundleId::SAPLING_WITHDRAWAL)
     {
-        BundleId::SAPLING_RECOVERY
+        BundleId::SAPLING_WITHDRAWAL
     } else {
         BundleId::SAPLING
     }
@@ -140,7 +138,7 @@ pub struct SaplingWithdrawal {
 }
 
 // Only a standard bundle changes authorization state. Mapping must still
-// call the closure for a vacant slot, but never replace a signed recovery.
+// call the closure for a vacant slot, but never replace a signed PQ shielded bundle.
 macro_rules! pool_bundle {
     ($name:ident, $($variant:ident($data:ty)),+) => {
         #[derive(Clone, Debug)]

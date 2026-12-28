@@ -44,22 +44,27 @@ use crate::transaction::{
 };
 
 impl Transaction {
+    /// Node compatibility entry point for [Self::from_v7_envelope_with_pq_shielded].
+    pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
+        Self::from_v7_envelope_with_pq_shielded(envelope)
+    }
+
     /// Decode a complete V7 envelope, explicitly including experimental NU9
-    /// recovery. The ordinary [Self::read] path continues to reject recovery.
+    /// PQ shielded bundles. [Self::read] rejects these bundles.
     ///
     /// This checks structure, not proofs or network activation. A node must
     /// separately require Regtest activation at the candidate height and check
     /// the branch, anchors, spent nullifiers and proofs before admission.
-    pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
+    pub fn from_v7_envelope_with_pq_shielded(envelope: Envelope) -> io::Result<Self> {
         if envelope
             .effect_bundles()
             .iter()
-            .any(|b| b.bundle == BundleId::SAPLING_RECOVERY)
+            .any(|b| b.bundle == BundleId::SAPLING_WITHDRAWAL)
         {
-            return super::sapling_recovery::read(envelope);
+            return super::sapling_withdrawal::read(envelope);
         }
         if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::IRONWOOD_JOINSPLIT) {
-            return Ok(super::ironwood_joinsplit::read(&envelope)?);
+            return Ok(super::pq_shielded::transaction::read_joinsplit(&envelope)?);
         }
         from_envelope(envelope, None)?.freeze()
     }
@@ -133,25 +138,10 @@ fn from_envelope(
     // The legacy and post-quantum transparent inputs and outputs share one payload.
     // ZIP 248 takes the lock time to be 0 when the bundle has no inputs, and so encodes
     // none.
-    let mut lock_time = 0;
-    let transparent_parts = effect(BundleType::TRANSPARENT)
-        .map(|effect| {
-            let effects = effect.decode(|r| transparent::Effects::read(r))?;
-            lock_time = effects.lock_time();
-            let input_auth = match (effects.has_inputs(), auth(BundleType::TRANSPARENT)) {
-                (true, Some(auth)) => auth.decode(|r| effects.read_auth(r))?,
-                (false, None) => effects.read_auth(&[][..])?,
-                (true, None) => return Err(missing_auth(BundleType::TRANSPARENT)),
-                (false, Some(_)) => {
-                    return Err(invalid(
-                        "a v7 transparent bundle without inputs has no authorizing data",
-                    ));
-                }
-            };
-            effects.into_parts(input_auth)
-        })
-        .transpose()?;
-    let (transparent_bundle, pq) = transparent_parts.map_or((None, None), |p| (p.bundle, p.pq));
+    let (transparent::Parts { bundle, pq }, lock_time) = effect(BundleType::TRANSPARENT)
+        .map(|effect| transparent_bundle(effect, auth(BundleType::TRANSPARENT)))
+        .transpose()?
+        .unwrap_or_default();
 
     let coinbase_bundle = effect(BundleType::COINBASE)
         .map(|effect| effect.decode(CoinbaseBundle::read))
@@ -187,7 +177,7 @@ fn from_envelope(
         branch,
         lock_time,
         BlockHeight::from_u32(header.expiry_height),
-        transparent_bundle,
+        bundle,
         sapling_bundle,
         orchard_bundle,
         ironwood_bundle,
@@ -198,6 +188,27 @@ fn from_envelope(
         pq,
     )
     .map_err(rule_violation)
+}
+
+/// Decodes the transparent bundle, which has authorizing data exactly when it has inputs, and
+/// its lock time.
+pub(super) fn transparent_bundle(
+    effect: &BundleData,
+    auth: Option<&BundleData>,
+) -> io::Result<(transparent::Parts, u32)> {
+    let effects = effect.decode(|r| transparent::Effects::read(r))?;
+    let lock_time = effects.lock_time();
+    let input_auth = match (effects.has_inputs(), auth) {
+        (true, Some(auth)) => auth.decode(|r| effects.read_auth(r))?,
+        (false, None) => effects.read_auth(&[][..])?,
+        (true, None) => return Err(missing_auth(BundleType::TRANSPARENT)),
+        (false, Some(_)) => {
+            return Err(invalid(
+                "a v7 transparent bundle without inputs has no authorizing data",
+            ));
+        }
+    };
+    Ok((effects.into_parts(input_auth)?, lock_time))
 }
 
 /// Decodes a Sapling, Orchard, or Ironwood bundle, which has both effecting and
@@ -304,7 +315,7 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
     }
 
     if let Some(w) = tx.sapling_withdrawal() {
-        let bundle = BundleId::SAPLING_RECOVERY;
+        let bundle = BundleId::SAPLING_WITHDRAWAL;
         effects.push(BundleData {
             bundle,
             data: w.effects().to_vec(),
@@ -351,8 +362,8 @@ fn check_registered(
     bundle: BundleId,
     permitted: impl FnOnce(&Registration) -> bool,
 ) -> io::Result<()> {
-    if bundle.is_recovery() {
-        return Err(invalid("recovery requires explicit opt-in"));
+    if bundle.is_pq_shielded() {
+        return Err(invalid("PQ shielded bundles require explicit opt-in"));
     }
     match bundle.registration() {
         Some(registration) if permitted(&registration) => Ok(()),
