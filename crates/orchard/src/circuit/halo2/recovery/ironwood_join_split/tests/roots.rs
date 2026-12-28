@@ -10,13 +10,17 @@ use crate::backend::halo2_proofs::{
 };
 use proptest::prelude::*;
 
-use crate::{NoteVersion, note::testing::arb_note, value::NoteValue};
+use crate::{
+    NoteVersion,
+    note::{ExtractedNoteCommitment, Rho, testing::arb_note},
+    value::NoteValue,
+};
 
 use super::super::{
     FIELD_BYTES, Fp, RootConfig, assign_free_advice,
     tree::{
-        DEPTH, DIGEST_BYTES, Digest, LEAF_LAYER, LegacyLeaf, PERSONALIZATION, ROOT_LIMB_BYTES,
-        ROOT_LIMBS, RecoveryAnchor, RecoveryPath, RecoveryTree,
+        DEPTH, DIGEST_BYTES, Digest, LEAF_LAYER, LegacyLeaf, MissingLeftSibling, PERSONALIZATION,
+        ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryAnchor, RecoveryPath, RecoveryTree,
     },
 };
 
@@ -170,6 +174,47 @@ proptest! {
             MockProver::run(ROOT_TEST_ROW_LOG, &circuit, vec![changed.to_vec()])
                 .unwrap().assert_satisfied();
             circuit.value = 1;
+        }
+    }
+}
+
+/// The leaves of a tree of three notes.
+fn three_leaves() -> [LegacyLeaf; 3] {
+    [3, 4, 5].map(|byte| {
+        let commitment = ExtractedNoteCommitment::from_bytes(&[byte; 32]).unwrap();
+        LegacyLeaf::from_parts(commitment, Rho::from_bytes(&[2; 32]).unwrap())
+    })
+}
+
+/// At every level a left child may lack its sibling and a right child may not.
+#[test]
+fn a_path_needs_every_sibling_on_the_left() {
+    let leaf = three_leaves()[0];
+    for level in 0..DEPTH {
+        let mut siblings = [Some([9; DIGEST_BYTES]); DEPTH];
+        siblings[level] = None;
+        let on_the_right = 1 << level;
+        assert_eq!(
+            RecoveryPath::new(on_the_right, leaf, siblings).unwrap_err(),
+            MissingLeftSibling
+        );
+        assert!(RecoveryPath::new(!on_the_right, leaf, siblings).is_ok());
+    }
+}
+
+/// A wallet that builds a path from siblings names the position itself. The siblings of
+/// a leaf lead to the anchor from that leaf's position and from no other.
+#[test]
+fn a_path_leads_to_the_anchor_only_from_its_own_position() {
+    let leaves = three_leaves();
+    let tree = RecoveryTree::build(leaves).unwrap();
+    for (index, leaf) in (0u32..).zip(leaves) {
+        let siblings = tree.path(index, leaf).unwrap().siblings;
+        // Every position in the tree, and the same place in the tree's other half.
+        for position in [0, 1, 2, 3, index | 1 << 31] {
+            let path = RecoveryPath::new(position, leaf, siblings);
+            let leads_to_anchor = path.is_ok_and(|path| path.root() == tree.anchor());
+            assert_eq!(leads_to_anchor, position == index);
         }
     }
 }

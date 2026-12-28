@@ -226,6 +226,52 @@ fn typed_round_trips() {
     }
 }
 
+/// Bundle mapping can put an ordinary Sapling or Orchard bundle beside a payment. Every
+/// occupied slot is still digested, and the mixture cannot become a transaction.
+#[test]
+fn mapped_bundles_are_digested_but_cannot_be_frozen_with_a_payment() {
+    use crate::transaction::txid::{BlockTxCommitmentDigester, TxIdDigester};
+
+    let bytes = hex::decode(super::vectors::TEST_VECTORS[0].tx).unwrap();
+    let ordinary =
+        Transaction::from_v7_envelope_with_recovery(Envelope::read(&bytes[..]).unwrap()).unwrap();
+    let standard = ordinary.digest(TxIdDigester);
+    assert!(standard.sapling_digest.is_some() && standard.orchard_digest.is_some());
+
+    let payment = payment();
+    let alone = payment.digest(TxIdDigester);
+    for sapling in [true, false] {
+        let mixed = payment
+            .clone()
+            .into_data()
+            .map_bundles::<crate::transaction::Authorized>(
+                |_| None,
+                |_| ordinary.sapling_bundle().filter(|_| sapling).cloned(),
+                |_| ordinary.orchard_bundle().filter(|_| !sapling).cloned(),
+                |_| None,
+            );
+        let parts = mixed.digest(TxIdDigester);
+        assert_eq!(
+            parts.sapling_digest,
+            standard.sapling_digest.filter(|_| sapling)
+        );
+        assert_eq!(
+            parts.orchard_digest,
+            standard.orchard_digest.filter(|_| !sapling)
+        );
+        assert_eq!(parts.ironwood_digest, alone.ironwood_digest);
+        assert_ne!(
+            mixed.digest(BlockTxCommitmentDigester),
+            payment.auth_commitment()
+        );
+        let error = mixed.freeze().unwrap_err();
+        assert_eq!(
+            alloc::format!("{error}"),
+            "recovery cannot include ordinary bundles"
+        );
+    }
+}
+
 #[test]
 fn fees() {
     let fee = |joinsplits: &[usize], orchard| minimum_fee(joinsplits, orchard).map(u64::from);
