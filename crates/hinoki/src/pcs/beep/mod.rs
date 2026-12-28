@@ -143,6 +143,15 @@ impl Policy {
         1 << self.packed_log
     }
 
+    pub(crate) fn query_counts(&self) -> [usize; 2] {
+        let mut log = self.packed_log;
+        core::array::from_fn(|level| {
+            let params = self.params(level, log);
+            log -= params.lanes_log;
+            self.security(&params, level).queries
+        })
+    }
+
     fn view_count(&self) -> usize {
         let mut log = self.packed_log;
         let mut views = BINDING_SAMPLES;

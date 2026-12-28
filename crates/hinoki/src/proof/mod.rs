@@ -180,6 +180,11 @@ impl HinokiKey {
         self.beep.packed_words()
     }
 
+    /// Number of BEEP queries at each level, in opening order.
+    pub fn beep_query_counts(&self) -> [usize; 2] {
+        self.beep.query_counts()
+    }
+
     /// Arithmetic opening columns and the total columns in the commitment grid.
     pub fn opening_columns(&self) -> (usize, usize) {
         (self.opening.active_columns(), self.shape.columns())
