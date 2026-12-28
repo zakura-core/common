@@ -1,7 +1,10 @@
 //! Verify every proof against the same transaction effects.
 use super::closed::{self, Verifier};
 use super::{JoinSplit, RecoveryBundles, Transaction};
-use crate::transaction::sighash_v7::ironwood_joinsplit_digest;
+use crate::transaction::{
+    sighash_v7::{SpentOutputs, ironwood_joinsplit_digest, joinsplit_digest},
+    v7::{BundleId, PqTxOut},
+};
 use alloc::vec::Vec;
 use orchard::{
     circuit::{
@@ -12,6 +15,7 @@ use orchard::{
     },
     note::{ExtractedNoteCommitment, Nullifier},
 };
+use transparent::bundle::TxOut;
 use zcash_protocol::TxId;
 
 impl RecoveryBundles<'_> {
@@ -68,9 +72,36 @@ impl crate::transaction::Transaction {
     /// The caller must separately check Regtest activation and chain state: that each anchor
     /// is a root of its pool's recovery tree, the final one for a closed pool, and that no
     /// nullifier is spent.
+    ///
+    /// Returns false for a payment with transparent inputs. Use
+    /// [`Self::verify_recovery_with_coins`] for it.
     pub fn verify_recovery(&self, keys: RecoveryVerifier<'_>) -> bool {
+        self.verify_recovery_with_coins(keys, &[], &[])
+    }
+
+    /// Verify the proofs as [`Self::verify_recovery`] does, for a transaction that can have
+    /// transparent inputs. The caller looks up the coins that they spend, and supplies those
+    /// of the legacy inputs and those of the post-quantum inputs in input order. Returns
+    /// false if either list does not have one coin for each input.
+    ///
+    /// This does not verify the inputs' scripts, or that the transparent value pool delta is
+    /// the value of these coins less that of the outputs. The caller checks both, as in any
+    /// other v7 transaction.
+    pub fn verify_recovery_with_coins(
+        &self,
+        keys: RecoveryVerifier<'_>,
+        transparent_coins: &[TxOut],
+        pq_coins: &[PqTxOut],
+    ) -> bool {
+        let inputs = self.transparent_bundle().map_or(0, |b| b.vin.len());
+        let pq_inputs = self.pq_parts().map_or(0, |pq| pq.inputs().len());
+        let Ok(spent) = SpentOutputs::from_previous(inputs, transparent_coins, pq_inputs, pq_coins)
+        else {
+            return false;
+        };
         if let Some(joinsplits) = self.bonsai_joinsplits() {
-            return joinsplits.verify(self.orchard_key_switch(), self.txid(), keys);
+            let sighash = joinsplit_digest(BundleId::BONSAI_JOINSPLIT, self.txid(), &spent);
+            return joinsplits.verify(self.orchard_key_switch(), sighash, keys);
         }
         self.recovery_bundles()
             .is_some_and(|bundles| bundles.verify(self.txid(), keys))

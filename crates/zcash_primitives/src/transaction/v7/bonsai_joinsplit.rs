@@ -12,6 +12,12 @@
 //! a key switch, and then the payload of every output. Those of the Orchard bundle, which
 //! only a key switch has, are the closed pool's notes that it spends. Anchors are authorizing
 //! data, so a wallet can pick them after its hardware wallet has approved the transaction.
+//!
+//! A payment can also have ZIP 248's transparent bundle, with the encoding, signatures and
+//! rules it has in any v7 transaction. It holds legacy and post-quantum inputs and outputs.
+//! A payment to a transparent address or a vault takes value from its JoinSplits, and one
+//! that shields coins can leave every JoinSplit input unused. The JoinSplit proofs commit to
+//! the coins that the transparent inputs spend, as every v7 signature does.
 
 use alloc::{collections::BTreeSet, vec::Vec};
 use core::fmt;
@@ -27,6 +33,11 @@ use orchard::{
     note::{ExtractedNoteCommitment, Nullifier},
     note_encryption::JoinSplitOutput,
 };
+use transparent::{
+    address::Script,
+    bundle::{self as legacy, TxIn, TxOut},
+    sighash::TransparentAuthorizingContext,
+};
 use zcash_note_encryption::{COMPACT_NOTE_SIZE, EphemeralKeyBytes};
 use zcash_protocol::{
     TxId,
@@ -37,12 +48,15 @@ use zcash_protocol::{
 
 use super::{
     BundleData, BundleId, BundleType, Envelope, Header, IronwoodBundle, MAX_V7_EXPIRY_HEIGHT,
-    OrchardBundle, V7Fields, digest::hasher,
+    OrchardBundle, PqParts, PqTxOut, V7Fields, digest::hasher, transaction::transparent_bundle,
+    transparent::Parts,
 };
 use crate::{
     encoding::StateWrite,
     transaction::{
         Authorized, Transaction, TransactionData, TxVersion,
+        sighash::{SighashError, V7SignatureHashes},
+        sighash_v7::SpentOutputs,
         txid::{TxIdDigester, to_txid},
     },
 };
@@ -83,6 +97,8 @@ pub enum Error {
     Expiry,
     /// There is not exactly one nonempty proof for each statement.
     Proofs,
+    /// There is not exactly one spent coin and one script for each transparent input.
+    TransparentInputs,
 }
 
 impl fmt::Display for Error {
@@ -96,6 +112,9 @@ impl fmt::Display for Error {
             Error::Balance => f.write_str("the value balances do not pay the fee"),
             Error::Expiry => f.write_str("expiry height out of range"),
             Error::Proofs => f.write_str("missing or extra proofs"),
+            Error::TransparentInputs => {
+                f.write_str("missing or extra coins or scripts of transparent inputs")
+            }
         }
     }
 }
@@ -155,9 +174,68 @@ pub enum Kind {
 }
 
 /// A transaction without its proofs, which don't change its identifier.
-// The bundles inside have no proofs yet, so only `authorize` lets the data out.
+// The bundles inside have no proofs or scripts yet, so only `authorize` lets the data out.
 #[derive(Clone, Debug)]
-pub struct Effects(TransactionData<Authorized>);
+pub struct Effects {
+    data: TransactionData<Authorized>,
+    /// What the transparent inputs spend.
+    spent: SpentOutputs,
+}
+
+/// The transparent bundle of a payment before its inputs are signed, with the coins that
+/// they spend. The lock time is 0.
+#[derive(Clone, Debug)]
+pub struct UnsignedTransparent {
+    /// Its inputs have empty scripts.
+    parts: Parts,
+    spent: SpentOutputs,
+    /// The value of the coins it spends less that of its outputs.
+    delta: ZatBalance,
+}
+
+impl UnsignedTransparent {
+    /// Takes the legacy inputs and outputs, whose authorization has the coins that the inputs
+    /// spend, and the post-quantum ones, whose inputs spend `pq_coins` in order.
+    pub fn new<A: TransparentAuthorizingContext>(
+        bundle: Option<legacy::Bundle<A>>,
+        pq: Option<PqParts<A>>,
+        pq_coins: &[PqTxOut],
+    ) -> Result<Self, Error> {
+        let pq_inputs = pq.as_ref().map_or(0, |pq| pq.inputs().len());
+        let spent = match &bundle {
+            Some(bundle) => SpentOutputs::from_context(
+                bundle.vin.len(),
+                &bundle.authorization,
+                pq_inputs,
+                pq_coins,
+            ),
+            None => SpentOutputs::from_previous(0, &[], pq_inputs, pq_coins),
+        }
+        .map_err(|_| Error::TransparentInputs)?;
+        let created = (bundle.iter())
+            .flat_map(|bundle| bundle.vout.iter().map(TxOut::value))
+            .chain((pq.iter()).flat_map(|pq| pq.outputs().iter().map(PqTxOut::value)))
+            .map(|value| -ZatBalance::from(value));
+        let delta = total(spent.values().map(ZatBalance::from).chain(created))?;
+        let bundle = bundle.map(|bundle| legacy::Bundle {
+            vin: (bundle.vin.iter())
+                .map(|input| {
+                    TxIn::from_parts(input.prevout().clone(), Script::default(), input.sequence())
+                })
+                .collect(),
+            vout: bundle.vout,
+            authorization: legacy::Authorized,
+        });
+        Ok(Self {
+            parts: Parts {
+                bundle,
+                pq: pq.map(|pq| pq.map_script_sigs(|_| Script::default())),
+            },
+            spent,
+            delta,
+        })
+    }
+}
 
 /// The proofs of a transaction, and the anchors that they are for.
 #[derive(Clone, Debug)]
@@ -655,6 +733,38 @@ impl Effects {
         joinsplits: Vec<JoinSplit>,
         payloads: Vec<OpaquePayload>,
     ) -> Result<Self, Error> {
+        Self::build(header, fee, kind, joinsplits, payloads, None)
+    }
+
+    /// Checks the effects of a payment with a transparent bundle, as [`Self::new`] does
+    /// without one. Sign its inputs over [`Self::signature_hashes`].
+    pub fn with_transparent(
+        header: Header,
+        fee: Zatoshis,
+        joinsplits: Vec<JoinSplit>,
+        payloads: Vec<OpaquePayload>,
+        transparent: UnsignedTransparent,
+    ) -> Result<Self, Error> {
+        let transparent = Some(transparent);
+        Self::build(
+            header,
+            fee,
+            Kind::Payment,
+            joinsplits,
+            payloads,
+            transparent,
+        )
+    }
+
+    /// Checks the effects of either.
+    fn build(
+        header: Header,
+        fee: Zatoshis,
+        kind: Kind,
+        joinsplits: Vec<JoinSplit>,
+        payloads: Vec<OpaquePayload>,
+        transparent: Option<UnsignedTransparent>,
+    ) -> Result<Self, Error> {
         let (commitment, orchard) = match kind {
             Kind::Payment => (None, Vec::new()),
             Kind::KeySwitch {
@@ -670,68 +780,63 @@ impl Effects {
         if let Some(bundle) = &orchard {
             bundle.write_effects(PayloadBudget::new())?;
         }
-        Self::from_bundles(header, fee, orchard, joinsplits)
+        let (transparent, spent) = match transparent {
+            None => (None, SpentOutputs::default()),
+            Some(UnsignedTransparent {
+                parts,
+                spent,
+                delta,
+            }) => (Some((parts, 0, delta)), spent),
+        };
+        let data = from_bundles(header, fee, transparent, orchard, joinsplits)?;
+        Ok(Self { data, spent })
     }
 
-    /// Checks what relates the bundles to each other and to the rest of the transaction.
-    fn from_bundles(
-        header: Header,
-        fee: Zatoshis,
-        orchard: Option<OrchardKeySwitch>,
-        joinsplits: BonsaiJoinSplits,
-    ) -> Result<Self, Error> {
-        if header.consensus_branch_id != u32::from(BranchId::Nu9) {
-            return Err(Error::Branch);
-        }
-        if header.expiry_height > MAX_V7_EXPIRY_HEIGHT {
-            return Err(Error::Expiry);
-        }
-        // Only a key switch spends Orchard notes.
-        if orchard.is_some() && joinsplits.commitment.is_none() {
-            return Err(Error::Bundles);
-        }
-        let balances = [
-            Some(joinsplits.balance),
-            orchard.as_ref().map(|orchard| orchard.balance),
-        ];
-        if total(balances.into_iter().flatten())? != fee.into() {
-            return Err(Error::Balance);
-        }
-        let mut fields = V7Fields::default();
-        fields.value_deltas.fee = -ZatBalance::from(fee);
-        Ok(Self(TransactionData {
-            version: TxVersion::V7,
-            branch: BranchId::Nu9.into(),
-            lock_time: 0,
-            expiry_height: header.expiry_height.into(),
-            transparent_bundle: None,
-            sprout_bundle: None,
-            sapling_bundle: None,
-            orchard_bundle: orchard.map(OrchardBundle::KeySwitch),
-            ironwood_bundle: Some(IronwoodBundle::Bonsai(joinsplits)),
-            v7: Some(fields),
-            pq: None,
-        }))
-    }
-
-    /// The transaction identifier, which the proofs do not change.
+    /// The transaction identifier, which the proofs and scripts do not change.
     pub fn txid(&self) -> TxId {
-        to_txid(self.0.version, self.0.branch, &self.0.digest(TxIdDigester))
+        let data = &self.data;
+        to_txid(data.version, data.branch, &data.digest(TxIdDigester))
+    }
+
+    /// What the signatures of the transparent inputs cover.
+    pub fn signature_hashes(&self) -> Result<V7SignatureHashes<'_, Authorized>, SighashError> {
+        let txid_parts = self.data.digest(TxIdDigester);
+        V7SignatureHashes::with_spent_outputs(&self.data, &txid_parts, self.spent.clone())
     }
 
     /// Attaches the proofs, checking their number and each bundle's encoded size.
     /// The proofs remain unverified.
-    pub fn authorize(mut self, authorization: Authorization) -> Result<Transaction, Error> {
+    pub fn authorize(self, authorization: Authorization) -> Result<Transaction, Error> {
+        self.authorize_with_transparent(authorization, Vec::new())
+    }
+
+    /// Attaches the proofs, as [`Self::authorize`] does, and the `scriptSig` of each legacy
+    /// input and then of each post-quantum one. The scripts remain unverified too.
+    pub fn authorize_with_transparent(
+        mut self,
+        authorization: Authorization,
+        script_sigs: Vec<Script>,
+    ) -> Result<Transaction, Error> {
+        if script_sigs.len() != self.spent.values().count() {
+            return Err(Error::TransparentInputs);
+        }
+        let mut script_sigs = script_sigs.into_iter();
+        let mut next = || script_sigs.next().expect("there is one for each input");
+        for input in (self.data.transparent_bundle.iter_mut()).flat_map(|bundle| &mut bundle.vin) {
+            *input = TxIn::from_parts(input.prevout().clone(), next(), input.sequence());
+        }
+        self.data.pq = (self.data.pq.take()).map(|pq| pq.map_script_sigs(|_| next()));
+
         let (proof, orchard) = match authorization.key_switch {
             None => (None, None),
             Some(key_switch) => (Some(key_switch.proof), key_switch.orchard),
         };
-        let Some(IronwoodBundle::Bonsai(joinsplits)) = &mut self.0.ironwood_bundle else {
+        let Some(IronwoodBundle::Bonsai(joinsplits)) = &mut self.data.ironwood_bundle else {
             return Err(Error::Bundles);
         };
         joinsplits.authorize(authorization.anchor, authorization.proofs, proof)?;
         joinsplits.write_auth(PayloadBudget::new())?;
-        match (&mut self.0.orchard_bundle, orchard) {
+        match (&mut self.data.orchard_bundle, orchard) {
             (None, None) => {}
             (Some(OrchardBundle::KeySwitch(spends)), Some((anchor, proofs))) => {
                 spends.authorize(anchor, proofs)?;
@@ -739,19 +844,84 @@ impl Effects {
             }
             _ => return Err(Error::Proofs),
         }
-        Ok(self.0.freeze()?)
+        Ok(self.data.freeze()?)
     }
 }
 
-/// The Orchard bundle, if any, and the JoinSplit bundle of a map that has no others.
-fn split_bundles(map: &[BundleData]) -> Result<(Option<&BundleData>, &BundleData), Error> {
+/// Checks what relates the bundles to each other and to the rest of the transaction.
+/// `transparent` comes with the lock time and the value that leaves it.
+fn from_bundles(
+    header: Header,
+    fee: Zatoshis,
+    transparent: Option<(Parts, u32, ZatBalance)>,
+    orchard: Option<OrchardKeySwitch>,
+    joinsplits: BonsaiJoinSplits,
+) -> Result<TransactionData<Authorized>, Error> {
+    if header.consensus_branch_id != u32::from(BranchId::Nu9) {
+        return Err(Error::Branch);
+    }
+    if header.expiry_height > MAX_V7_EXPIRY_HEIGHT {
+        return Err(Error::Expiry);
+    }
+    // Only a key switch spends Orchard notes.
+    if orchard.is_some() && joinsplits.commitment.is_none() {
+        return Err(Error::Bundles);
+    }
+    // A key switch moves only a wallet's old notes.
+    if transparent.is_some() && joinsplits.commitment.is_some() {
+        return Err(Error::Bundles);
+    }
+    let balances = [
+        transparent.as_ref().map(|(_, _, delta)| *delta),
+        Some(joinsplits.balance),
+        orchard.as_ref().map(|orchard| orchard.balance),
+    ];
+    if total(balances.into_iter().flatten())? != fee.into() {
+        return Err(Error::Balance);
+    }
+    let mut fields = V7Fields::default();
+    fields.value_deltas.fee = -ZatBalance::from(fee);
+    let (Parts { bundle, pq }, lock_time, delta) =
+        transparent.unwrap_or((Parts::default(), 0, ZatBalance::zero()));
+    fields.value_deltas.transparent = delta;
+    Ok(TransactionData {
+        version: TxVersion::V7,
+        branch: BranchId::Nu9.into(),
+        lock_time,
+        expiry_height: header.expiry_height.into(),
+        transparent_bundle: bundle,
+        sprout_bundle: None,
+        sapling_bundle: None,
+        orchard_bundle: orchard.map(OrchardBundle::KeySwitch),
+        ironwood_bundle: Some(IronwoodBundle::Bonsai(joinsplits)),
+        v7: Some(fields),
+        pq,
+    })
+}
+
+/// The transparent and Orchard bundles, if any, and the JoinSplit bundle of a map that has no
+/// others.
+type Bundles<'a> = (
+    Option<&'a BundleData>,
+    Option<&'a BundleData>,
+    &'a BundleData,
+);
+
+/// Splits a map into these bundles.
+fn split_bundles(map: &[BundleData]) -> Result<Bundles<'_>, Error> {
+    let (transparent, map) = match map {
+        [first, rest @ ..] if first.bundle == BundleId::TRANSPARENT => (Some(first), rest),
+        _ => (None, map),
+    };
     match map {
-        [joinsplits] if joinsplits.bundle == BundleId::BONSAI_JOINSPLIT => Ok((None, joinsplits)),
+        [joinsplits] if joinsplits.bundle == BundleId::BONSAI_JOINSPLIT => {
+            Ok((transparent, None, joinsplits))
+        }
         [orchard, joinsplits]
             if orchard.bundle == BundleId::ORCHARD_KEY_SWITCH
                 && joinsplits.bundle == BundleId::BONSAI_JOINSPLIT =>
         {
-            Ok((Some(orchard), joinsplits))
+            Ok((transparent, Some(orchard), joinsplits))
         }
         _ => Err(Error::Bundles),
     }
@@ -759,8 +929,18 @@ fn split_bundles(map: &[BundleData]) -> Result<(Option<&BundleData>, &BundleData
 
 /// Reads a transaction that has these bundles and no others.
 pub(super) fn read(envelope: &Envelope) -> Result<Transaction, Error> {
-    let (orchard, joinsplits) = split_bundles(envelope.effect_bundles())?;
-    let (orchard_auth, joinsplits_auth) = split_bundles(envelope.auth_bundles())?;
+    let (transparent, orchard, joinsplits) = split_bundles(envelope.effect_bundles())?;
+    let (transparent_auth, orchard_auth, joinsplits_auth) = split_bundles(envelope.auth_bundles())?;
+    let transparent = match (transparent, transparent_auth) {
+        (None, None) => None,
+        (Some(effects), auth) => {
+            let (parts, lock_time) = transparent_bundle(effects, auth)?;
+            let delta = envelope.value_pool_delta(BundleType::TRANSPARENT);
+            let delta = ZatBalance::from_i64(delta).map_err(|_| Error::Balance)?;
+            Some((parts, lock_time, delta))
+        }
+        (None, Some(_)) => return Err(Error::Bundles),
+    };
     let orchard = match (orchard, orchard_auth) {
         (None, None) => None,
         (Some(effects), Some(auth)) => {
@@ -777,7 +957,7 @@ pub(super) fn read(envelope: &Envelope) -> Result<Transaction, Error> {
     let fee = fee
         .and_then(|fee| Zatoshis::from_nonnegative_i64(fee).ok())
         .ok_or(Error::Balance)?;
-    let Effects(data) = Effects::from_bundles(*envelope.header(), fee, orchard, joinsplits)?;
+    let data = from_bundles(*envelope.header(), fee, transparent, orchard, joinsplits)?;
     if data.value_pool_deltas().as_deref() != Some(envelope.value_pool_deltas()) {
         return Err(Error::Balance);
     }
@@ -794,6 +974,12 @@ impl<A: crate::transaction::Authorization> TransactionData<A> {
         }
     }
 
+    /// Whether this is a payment that a Bonsai key signed, the only kind of transaction with
+    /// JoinSplits that can also have a transparent bundle.
+    pub(in crate::transaction) fn is_bonsai_payment(&self) -> bool {
+        (self.bonsai_joinsplits()).is_some_and(|bundle| bundle.commitment.is_none())
+    }
+
     /// The Orchard notes that a key switch spends, if any.
     pub fn orchard_key_switch(&self) -> Option<&OrchardKeySwitch> {
         match &self.orchard_bundle {
@@ -805,8 +991,8 @@ impl<A: crate::transaction::Authorization> TransactionData<A> {
 
 /// Regtest relay policy, like [`super::ironwood_joinsplit::logical_actions`]: 500 bytes
 /// of the transaction per action, rounded up from measured proofs. `joinsplits` has the
-/// number of inputs of each JoinSplit, 10 in a key switch. Returns `None` for sizes that no
-/// transaction has together.
+/// number of inputs of each JoinSplit, 10 in a key switch. A transparent bundle adds its own
+/// ZIP 317 actions. Returns `None` for sizes that no transaction has together.
 ///
 /// Six local runs gave proofs of 56 kB for a key switch's authorization, 81 kB for each of
 /// its JoinSplits, 83 kB for each Orchard spend, and 71 and 78 kB for a 2x2 and a 5x5

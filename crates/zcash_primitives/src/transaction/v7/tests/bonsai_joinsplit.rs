@@ -6,18 +6,26 @@ use orchard::{
     note::{ExtractedNoteCommitment, Nullifier},
     note_encryption::JoinSplitOutput,
 };
+use transparent::{
+    address::Script,
+    bundle::{Bundle, OutPoint, TxIn, TxOut},
+    pq::ParameterSet,
+};
 use zcash_note_encryption::EphemeralKeyBytes;
 use zcash_protocol::{
     consensus::BranchId,
     value::{ZatBalance, Zatoshis},
 };
 
-use super::super::{
-    BundleData, BundleId, Envelope, Header, ValuePoolDelta,
-    bonsai_joinsplit::{
-        Authorization, Effects, Error, JoinSplit, KeySwitchAuthorization, Kind, OrchardSpend,
-        minimum_fee, read,
+use super::{
+    super::{
+        BundleData, BundleId, Envelope, Header, PqParts, PqTxIn, PqTxOut, ValuePoolDelta,
+        bonsai_joinsplit::{
+            Authorization, Effects, Error, JoinSplit, KeySwitchAuthorization, Kind, OrchardSpend,
+            UnsignedTransparent, minimum_fee, read,
+        },
     },
+    transaction::SpentOutputs,
 };
 use crate::transaction::Transaction;
 
@@ -75,6 +83,48 @@ pub(super) fn payment() -> Transaction {
             key_switch: None,
         })
         .unwrap()
+}
+
+fn script(byte: u8) -> Script {
+    Script(zcash_script::script::Code(vec![byte]))
+}
+
+/// A legacy coin worth 1000 and a post-quantum one worth 2000, with the key hash
+/// `commitment`.
+fn coins(commitment: [u8; 32]) -> (TxOut, PqTxOut) {
+    let value = Zatoshis::const_from_u64;
+    (
+        TxOut::new(value(1000), script(0x51)),
+        PqTxOut::new(value(2000), ParameterSet::Bonsai, commitment),
+    )
+}
+
+/// A bundle that spends both `coins`, if there are any, and pays `paid` to a new coin of each
+/// kind, unless it is 0.
+fn transparent(coins: Option<&(TxOut, PqTxOut)>, paid: u64) -> UnsignedTransparent {
+    let paid = Zatoshis::const_from_u64(paid);
+    let pays = usize::from(paid != Zatoshis::ZERO);
+    let bundle = Bundle {
+        vin: (coins.iter())
+            .map(|_| TxIn::from_parts(OutPoint::new([7; 32], 1), Script::default(), 5))
+            .collect(),
+        vout: vec![TxOut::new(paid, script(0x52)); pays],
+        authorization: SpentOutputs {
+            reads: Default::default(),
+            amounts: coins.iter().map(|(coin, _)| coin.value()).collect(),
+            script_pubkeys: (coins.iter())
+                .map(|(coin, _)| coin.script_pubkey().clone())
+                .collect(),
+        },
+    };
+    let pq = PqParts::from_parts(
+        (coins.iter())
+            .map(|_| PqTxIn::from_parts(OutPoint::new([7; 32], 2), Script::default(), 6))
+            .collect(),
+        vec![PqTxOut::new(paid, ParameterSet::Bonsai, [3; 32]); pays],
+    );
+    let pq_coins: Vec<_> = coins.iter().map(|(_, coin)| *coin).collect();
+    UnsignedTransparent::new(Some(bundle), Some(pq), &pq_coins).unwrap()
 }
 
 fn orchard_spend(value: u64) -> OrchardSpend {
@@ -196,12 +246,102 @@ fn independent_vectors() {
         assert_eq!(
             hex::encode(crate::transaction::sighash_v7::joinsplit_digest(
                 BundleId::BONSAI_JOINSPLIT,
-                id
+                id,
+                &Default::default(),
             )),
             sighash
         );
         let _ = sighash;
     }
+}
+
+/// A payment can spend transparent coins, make them, or both.
+#[test]
+fn transparent_bundles() {
+    let coins = coins([2; 32]);
+    let proofs = || Authorization {
+        anchor: [7; 32],
+        proofs: vec![proof(&[1, 2, 3])],
+        key_switch: None,
+    };
+    let pay = |value_balance, transparent| {
+        let joinsplits = vec![joinsplit(1, 2, 2, value_balance)];
+        let fee = Zatoshis::const_from_u64(800);
+        Effects::with_transparent(header(), fee, joinsplits, payloads(2), transparent)
+    };
+    let scripts = [script(0x61), script(0x62)];
+    for (coins, paid, value_balance) in [
+        (Some(&coins), 0, 800 - 3000),
+        (None, 500, 800 + 1000),
+        (Some(&coins), 500, 800 - 3000 + 1000),
+    ] {
+        let effects = pay(value_balance, transparent(coins, paid)).unwrap();
+        let id = effects.txid();
+        let scripts = scripts[..2 * usize::from(coins.is_some())].to_vec();
+        let tx = effects
+            .clone()
+            .authorize_with_transparent(proofs(), scripts.clone())
+            .unwrap();
+        let tx = sent(&tx);
+        assert_eq!(tx.txid(), id);
+        let delta = tx.v7_fields().unwrap().value_deltas.transparent;
+        assert_eq!(i64::from(delta), 800 - value_balance);
+        let (bundle, pq) = (tx.transparent_bundle(), tx.pq_parts().unwrap());
+        let read: Vec<_> = (bundle.iter())
+            .flat_map(|bundle| bundle.vin.iter().map(TxIn::script_sig))
+            .chain(pq.inputs().iter().map(PqTxIn::script_sig))
+            .cloned()
+            .collect();
+        assert_eq!(read, scripts);
+
+        // Each input has one script.
+        let extra = [scripts, vec![script(0x63)]].concat();
+        let error = effects.authorize_with_transparent(proofs(), extra);
+        assert!(matches!(error, Err(Error::TransparentInputs)));
+    }
+
+    // The value must add up, and only a payment can have the bundle.
+    let error = pay(800, transparent(None, 500));
+    assert!(matches!(error, Err(Error::Balance)));
+    let paid = pay(1800, transparent(None, 500))
+        .unwrap()
+        .authorize(proofs())
+        .unwrap();
+    let (_, paid_deltas, paid_effects, _) =
+        Envelope::read(&encode(&paid)[..]).unwrap().into_parts();
+    let (header, mut deltas, mut effects, auth) = Envelope::read(&encode(&signed_key_switch())[..])
+        .unwrap()
+        .into_parts();
+    deltas.insert(0, paid_deltas[0]);
+    effects.insert(0, paid_effects[0].clone());
+    let envelope = Envelope::new(header, deltas, effects, auth).unwrap();
+    assert!(matches!(read(&envelope), Err(Error::Bundles)));
+}
+
+/// The identifier and the digest under the proofs, hashed separately with Python's
+/// hashlib.blake2b.
+#[cfg(feature = "recovery-verification")]
+#[test]
+fn proofs_commit_to_the_spent_coins() {
+    let fee = Zatoshis::const_from_u64(800);
+    let effects = |commitment| {
+        let joinsplits = vec![joinsplit(1, 2, 2, -1200)];
+        let transparent = transparent(Some(&coins(commitment)), 500);
+        Effects::with_transparent(header(), fee, joinsplits, payloads(2), transparent).unwrap()
+    };
+    let vault = effects([2; 32]);
+    assert_eq!(
+        hex::encode(vault.txid().as_ref()),
+        "2057742c8316968d643600a80dfdf63675c924ad4f225830afe814f4781d0b31"
+    );
+    assert_eq!(
+        hex::encode(vault.sighash()),
+        "f04775c8cf6144ddc753229f2f9b37bf96ff8e193bc539f060c5a95ec83d3594"
+    );
+    // The identifier has the outpoint of the coin that an input spends, not the coin.
+    let other = effects([3; 32]);
+    assert_eq!(other.txid(), vault.txid());
+    assert_ne!(other.sighash(), vault.sighash());
 }
 
 #[test]
@@ -567,6 +707,112 @@ mod proofs {
         assert!(!payment.verify_recovery(RecoveryVerifier::Two(&key)));
         assert!(!verify_payment(&other, Some(&verifier)));
         assert!(!verify(&other));
+    }
+
+    /// Coins become a note without spending any other, and the note then pays both kinds of
+    /// transparent address.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "proof generation requires --release")]
+    fn shield_coins_and_pay_transparent_addresses() {
+        use crate::transaction::pq::{single_key_script_sig, transparent_sighash};
+        use transparent::pq::{
+            bonsai as vault,
+            output::{PqOutput, SIGNING_CONTEXT},
+            single_key,
+        };
+
+        let mut rng = StdRng::seed_from_u64(3);
+        let sk = SpendingKey::from_bytes([9; 32]).unwrap();
+        let mut secrets = DeviceSecrets::derive(&sk);
+        let signer = SigningKey::from_seed(
+            KeyMode::Regular,
+            &mut secrets.bonsai_secret,
+            secrets.bonsai_public_seed,
+        );
+        let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &signer.public_key()).unwrap();
+        let key = BonsaiJoinSplitKey::<2>::new().unwrap();
+        // Sends what `inputs` and the transparent bundle leave over to a note of `value`.
+        let prove = |inputs: [_; 2], tree: &RecoveryTree, value, transparent, rng: &mut StdRng| {
+            let outputs = [value, 0].map(|value| (address(&fvk), NoteValue::from_raw(value)));
+            let anchor = tree.anchor();
+            let witness =
+                JoinSplitWitness::<2>::new(fvk.clone(), anchor, inputs, outputs, &mut *rng)
+                    .unwrap();
+            let (joinsplit, payloads) =
+                JoinSplit::encrypt(&witness, [(None, [0; 512]); 2], rng).unwrap();
+            let fee = Zatoshis::const_from_u64(800);
+            let effects =
+                Effects::with_transparent(header(), fee, vec![joinsplit], payloads, transparent)
+                    .unwrap();
+            let sighash = effects.sighash();
+            let signature = BonsaiAuthorization {
+                public_key: signer.public_key(),
+                signature: signer.sign(&sighash, BONSAI_V2.context).unwrap(),
+            };
+            let authorization = Authorization {
+                anchor: anchor.to_bytes(),
+                proofs: vec![key.prove(&signature, &witness, sighash).unwrap()],
+                key_switch: None,
+            };
+            (effects, authorization, witness.output_notes()[0])
+        };
+
+        let vault_key =
+            vault::SigningKey::from_seed(vault::KeyMode::Regular, &[3; vault::SEED_BYTES]);
+        let body = single_key::body(ParameterSet::Bonsai, &vault_key.public_key()).unwrap();
+        let output = PqOutput::committing_to(ParameterSet::Bonsai, &body).unwrap();
+        let coins = coins(*output.commitment());
+        let inputs = [(); 2].map(|_| JoinSplitWitness::<2>::dummy_input(&fvk, &mut rng));
+        let tree = RecoveryTree::build([LegacyLeaf::from(&inputs[0].0)]).unwrap();
+        let bundle = transparent(Some(&coins), 0);
+        let (effects, authorization, note) = prove(inputs, &tree, 2200, bundle, &mut rng);
+        let digests = effects.signature_hashes().unwrap();
+        let digest = digests.pq_signature_hash(0).unwrap();
+        let signature = vault_key.sign(digest.as_ref(), SIGNING_CONTEXT).unwrap();
+        let scripts = vec![script(0x51), single_key_script_sig(&signature, &body.0)];
+        let shield = effects.authorize_with_transparent(authorization, scripts);
+        let shield = sent(&shield.unwrap());
+
+        let leaf = LegacyLeaf::from(&note);
+        let tree = RecoveryTree::build([leaf]).unwrap();
+        let inputs = [
+            (note, tree.path(0, leaf).unwrap()),
+            JoinSplitWitness::<2>::dummy_input(&fvk, &mut rng),
+        ];
+        let (effects, authorization, _) =
+            prove(inputs, &tree, 400, transparent(None, 500), &mut rng);
+        let pay = sent(&effects.authorize(authorization).unwrap());
+
+        let verifier = key.into_verifier();
+        let verify = |tx: &Transaction, coins: &[TxOut], pq_coins: &[PqTxOut]| {
+            let keys = RecoveryVerifier::BonsaiPayment {
+                two: Some(&verifier),
+                five: None,
+            };
+            tx.verify_recovery_with_coins(keys, coins, pq_coins)
+        };
+        assert!(verify(&pay, &[], &[]));
+
+        // A verifier gets the signers' digests from the coins that it looks up.
+        let (coins, pq_coins) = ([coins.0], [coins.1]);
+        assert!(verify(&shield, &coins, &pq_coins));
+        assert!(transparent_sighash(&shield, 0, &coins, &pq_coins).is_some());
+        let inputs = shield.prepare_pq_inputs(&coins, &pq_coins).unwrap();
+        inputs.verify_all().unwrap();
+        assert!(!verify(&shield, &[], &[]));
+        let other = [TxOut::new(coins[0].value(), script(0x53))];
+        assert!(!verify(&shield, &other, &pq_coins));
+        // Another output script, and another outpoint.
+        for (tx, coins, pq_coins, byte) in [
+            (&pay, &[][..], &[][..], 11),
+            (&shield, &coins[..], &pq_coins[..], 1),
+        ] {
+            let mut parts = Envelope::read(&encode(tx)[..]).unwrap().into_parts();
+            parts.2[0].data[byte] ^= 1;
+            let changed = Envelope::new(parts.0, parts.1, parts.2, parts.3).unwrap();
+            let changed = Transaction::from_v7_envelope_with_recovery(changed).unwrap();
+            assert!(!verify(&changed, coins, pq_coins));
+        }
     }
 
     #[test]
