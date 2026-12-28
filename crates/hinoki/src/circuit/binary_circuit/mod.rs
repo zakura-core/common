@@ -464,7 +464,11 @@ pub(crate) struct Operands {
 }
 
 impl Operands {
-    const PAIRS: usize = u64::BITS as usize / 2;
+    /// The number of products stored in a word.
+    pub(crate) const PAIRS: usize = u64::BITS as usize / 2;
+
+    /// The bits in a word that hold a product's left operand.
+    pub(crate) const LEFT_MASK: u64 = 0x5555_5555_5555_5555;
 
     /// `len` pairs of zeros, for [`Self::set`].
     fn zeros(len: usize) -> Self {
@@ -486,23 +490,31 @@ impl Operands {
         [pair & 1 != 0, pair & 2 != 0]
     }
 
+    /// One packed word starting at product `start`, including any products
+    /// after a caller's subrange.
+    #[inline]
+    pub(crate) fn word_at(&self, start: usize) -> u64 {
+        let first = start / Self::PAIRS;
+        let shift = 2 * (start % Self::PAIRS);
+        let mut word = self.words[first] >> shift;
+        if shift != 0 {
+            let next = self.words.get(first + 1).copied().unwrap_or(0);
+            word |= next << (u64::BITS as usize - shift);
+        }
+        word
+    }
+
     /// Pack the left bits of a contiguous range in product order.
     /// The unused high bits of the final byte are zero.
     pub(crate) fn left_bits(&self, range: Range<usize>) -> Vec<u8> {
         assert!(range.start <= range.end && range.end <= self.len);
         const BITS_PER_BYTE: usize = u8::BITS as usize;
         let mut bytes = Vec::with_capacity(range.len().div_ceil(BITS_PER_BYTE));
-        let shift = 2 * (range.start % Self::PAIRS);
-        let first = range.start / Self::PAIRS;
         let end = range.end;
-        for (i, start) in range.step_by(Self::PAIRS).enumerate() {
-            let mut word = self.words[first + i] >> shift;
-            if shift != 0 {
-                let next = self.words.get(first + i + 1).copied().unwrap_or(0);
-                word |= next << (u64::BITS as usize - shift);
-            }
+        for start in range.step_by(Self::PAIRS) {
+            let mut word = self.word_at(start);
             // Drop the right bits and move the left bits together in order.
-            word &= 0x5555_5555_5555_5555;
+            word &= Self::LEFT_MASK;
             word = (word | (word >> 1)) & 0x3333_3333_3333_3333;
             word = (word | (word >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
             word = (word | (word >> 4)) & 0x00ff_00ff_00ff_00ff;
