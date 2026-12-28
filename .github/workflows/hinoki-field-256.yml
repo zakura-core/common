@@ -8,6 +8,7 @@ on:
       - Cargo.lock
       - Cargo.toml
       - crates/hinoki/**
+      - '!crates/hinoki/docs/**'
   schedule:
     - cron: '19 5 * * 2'
   workflow_dispatch:
