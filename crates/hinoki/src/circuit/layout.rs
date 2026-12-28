@@ -760,7 +760,7 @@ impl CopyAliases {
 
     fn new(advice_len: usize) -> Self {
         Self {
-            entries: vec![0; advice_len],
+            entries: alloc::vec![0; advice_len],
             constants: Vec::new(),
         }
     }
