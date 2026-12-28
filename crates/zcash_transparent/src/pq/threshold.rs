@@ -372,6 +372,8 @@ fn push_len(len: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use alloc::collections::BTreeMap;
     use alloc::vec;
     use std::sync::OnceLock;
