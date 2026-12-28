@@ -5,6 +5,7 @@ use super::{
     Block, Boundary, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan, RIGHT_FEEDBACK, RUN,
     blocks::{Shape, gate_header, gate_header_parts, push_step},
 };
+use core::hash::BuildHasher;
 use std::{collections::HashMap, sync::Arc};
 
 // A change to one gate need not duplicate the whole program.
@@ -78,7 +79,6 @@ type Pool = HashMap<u64, Arc<[u32]>, FormBuild>;
 
 /// Move `code` into the pool's one copy of its value, leaving it empty.
 fn intern(pool: &mut Pool, code: &mut Vec<u32>) -> Arc<[u32]> {
-    use core::hash::BuildHasher;
     let mut key = pool.hasher().hash_one(code.as_slice());
     let page = loop {
         match pool.get(&key) {
@@ -99,7 +99,6 @@ fn intern(pool: &mut Pool, code: &mut Vec<u32>) -> Arc<[u32]> {
 /// the pool had none. So a page that comes from another compiler is kept
 /// once, not copied.
 fn share(pool: &mut Pool, page: &Arc<[u32]>) -> Arc<[u32]> {
-    use core::hash::BuildHasher;
     let mut key = pool.hasher().hash_one(&**page);
     loop {
         match pool.get(&key) {
@@ -140,9 +139,13 @@ fn compact(gate: &[u32]) -> Option<[u32; 4]> {
 // The sum may instead be on the right. Keep the order of the factors
 // because their weights differ. Always match the entire XOR, constants
 // included. The two high bits mark a shared sum and its side.
+//
+// `find` gives the register of the sum that has the terms it is given. The
+// terms it is asked for depend on the gate alone, and on whether the first
+// of them was found.
 fn shared_sum(
     gate: &[u32],
-    sums: &HashMap<&[u32], u32, FormBuild>,
+    mut find: impl FnMut(&[u32]) -> Option<u32>,
     lookup: &mut Vec<u32>,
 ) -> Option<[u32; 4]> {
     let &[out, header, a, len, ref rest @ ..] = gate else {
@@ -159,7 +162,7 @@ fn shared_sum(
             lookup.push(c);
             // A sum built as rest + c + a also represents (a + rest) + c.
             // Try the original order first and keep a leading constant fixed.
-            if let Some(&sum) = sums.get(lookup.as_slice()) {
+            if let Some(sum) = find(lookup.as_slice()) {
                 return (sum & PRODUCT == 0).then_some([out | PRODUCT, a | PRODUCT, sum, c]);
             }
             let start = usize::from(left.first() == Some(&0));
@@ -186,8 +189,47 @@ fn shared_sum(
         }
         _ => return None,
     };
-    let sum = *sums.get(terms)?;
+    let sum = find(terms)?;
     (sum & PRODUCT == 0).then_some([out | PRODUCT, a | PRODUCT, sum | side, carry])
+}
+
+/// The sums that some gate asks for, as a bit for each of their hashes. A
+/// sum that no gate asks for has such a bit now and then, and is kept for
+/// nothing.
+struct Wanted(Box<[u64; Self::WORDS]>);
+
+impl Wanted {
+    /// Enough bits to tell most sums apart in a block of a hundred thousand
+    /// gates, and few enough to stay near at hand.
+    const WORDS: usize = 1 << 11;
+
+    fn place(hash: u64) -> (usize, u64) {
+        // The high bits of a product are its best.
+        let bit = (hash >> (u64::BITS - 17)) as usize;
+        (bit / 64, 1 << (bit % 64))
+    }
+
+    fn insert(&mut self, hash: u64) {
+        let (word, bit) = Self::place(hash);
+        self.0[word] |= bit;
+    }
+
+    fn contains(&self, hash: u64) -> bool {
+        let (word, bit) = Self::place(hash);
+        self.0[word] & bit != 0
+    }
+}
+
+impl Default for Wanted {
+    fn default() -> Self {
+        Self(Box::new([0; Self::WORDS]))
+    }
+}
+
+/// A bit for the length of a sum's terms, to tell most of the sums that no
+/// gate asks for without reading them. The long ones share a bit.
+fn length_bit(len: usize) -> u64 {
+    1 << len.min(63)
 }
 
 // Reuse a previous definition whose interior matches the current XOR.
@@ -588,9 +630,14 @@ impl Compiler {
         let mut temporary_factor_words = 0;
         if !c.hidden.is_empty() {
             let mut hidden = c.hidden.iter().rev().peekable();
-            for (i, f) in c.derived.iter().enumerate().rev() {
+            for i in (0..c.derived.len()).rev() {
                 let product = hidden.next_if(|product| product.derived_index as usize == i);
-                form(&mut extra, f, if product.is_some() { PRODUCT } else { 0 })?;
+                // The form as `raw` has it, where every wire that it
+                // imports got its register, under a header with the flag.
+                let words = ranges[i].clone();
+                let flag = if product.is_some() { PRODUCT } else { 0 };
+                extra.push(raw[words.start - 1] | flag);
+                extra.extend_from_slice(&raw[words]);
                 if let Some(product) = product {
                     let start = extra.len();
                     for f in &product.factors {
@@ -662,17 +709,46 @@ impl Compiler {
         } else {
             // A new shape. Its pages read each gate as an output and the
             // forms as `form` writes them.
+            let hidden_len = c.hidden.len();
             let mut gates = Vec::with_capacity(schedule.len());
-            for [start, factors, end] in steps {
+            // Where the gates of each page start in `gates`, and where the
+            // last page ends.
+            let mut starts = Vec::with_capacity(c.gates.len() / PAGE + 2);
+            // The sums that a gate may share, by a hash of their terms and
+            // by their length. Few gates ask for one, and a block defines
+            // many sums, so only the sums that may be asked for are kept
+            // below. A block with temporary products keeps none.
+            let hasher = FormBuild::default();
+            let mut wanted = Wanted::default();
+            let mut lengths = 0u64;
+            let mut asked = 0;
+            let mut lookup = Vec::new();
+            for (i, [start, factors, end]) in steps.into_iter().enumerate() {
                 let [start, factors, end] = [start, factors, end].map(|at| at as usize);
                 let (len, product) = gate_header_parts(schedule[start]);
+                let at = gates.len();
+                if i % PAGE == 0 {
+                    starts.push(at);
+                }
                 gates.push(schedule[start + 1]);
                 gates.push(len | if product { PRODUCT } else { 0 });
                 gates.extend_from_slice(&schedule[start + 2..factors]);
                 gates.extend_from_slice(&schedule[factors..end]);
+                let gate = &gates[at..];
+                debug_assert_eq!(gate_len(gate), gate.len());
+                // `shared_sum` takes only a gate with this header.
+                if hidden_len == 0 && gate[1] == PRODUCT | 1 && compact(gate).is_none() {
+                    let ask = |terms: &[u32]| {
+                        wanted.insert(hasher.hash_one(terms));
+                        asked += 1;
+                        lengths |= length_bit(terms.len());
+                        None
+                    };
+                    shared_sum(gate, ask, &mut lookup);
+                }
             }
+            starts.push(gates.len());
             drop(schedule);
-            let hidden_len = c.hidden.len();
             let layered = intern(layered_pool, &mut extra);
             // The layered instructions hold the definitions of a block with
             // temporary products.
@@ -680,30 +756,26 @@ impl Compiler {
                 ranges.clear();
             }
             let mut sums = HashMap::<_, _, FormBuild>::default();
-            sums.reserve(ranges.len());
+            sums.reserve(ranges.len().min(asked));
             let mut shared = HashMap::<_, _, FormBuild>::default();
+            // `shorten` reads the shared terms only for a form this long.
+            let shortens = ranges.iter().any(|range| range.len() >= 7);
             for (i, range) in ranges.iter().enumerate() {
                 let terms = &raw[range.clone()];
                 let register = u32::try_from(base + i).ok()?;
-                sums.insert(terms, register);
-                if terms.len() >= 5 {
+                // A later sum with the same terms takes the place of an
+                // earlier one, as it would if every sum were kept.
+                if lengths & length_bit(terms.len()) != 0 && wanted.contains(hasher.hash_one(terms))
+                {
+                    sums.insert(terms, register);
+                }
+                if shortens && terms.len() >= 5 {
                     let start = 1 + usize::from(terms[0] == 0);
                     shared
                         .entry(&terms[start..terms.len() - 1])
                         .or_insert((register, terms));
                 }
             }
-            // Where the gates of each page start in `gates`, and where the
-            // last page ends.
-            let mut starts = Vec::with_capacity(c.gates.len() / PAGE + 2);
-            let mut at = 0;
-            for i in 0..c.gates.len() {
-                if i % PAGE == 0 {
-                    starts.push(at);
-                }
-                at += gate_len(&gates[at..]);
-            }
-            starts.push(at);
             // A page reads the sums and its own gates, so the pages of a
             // large block can be compiled at once.
             let page = |i: usize| {
@@ -715,7 +787,9 @@ impl Compiler {
                     let (gate, after) = rest.split_at(gate_len(rest));
                     rest = after;
                     let last = previous.take();
-                    let short = compact(gate).or_else(|| shared_sum(gate, &sums, &mut lookup));
+                    let short = compact(gate).or_else(|| {
+                        shared_sum(gate, |terms| sums.get(terms).copied(), &mut lookup)
+                    });
                     if let Some(short) = short {
                         previous = append_short(&mut code, last, short);
                     } else {
