@@ -401,6 +401,30 @@ mod tests {
     use pasta_curves::Fp;
 
     use super::Assigned;
+
+    #[cfg(feature = "unstable-hinoki")]
+    #[test]
+    fn batch_evaluation_preserves_order_and_zero_denominators() {
+        let columns = vec![
+            vec![
+                Assigned::Zero,
+                Assigned::Rational(Fp::from(6), Fp::from(2)),
+                Assigned::Rational(Fp::from(5), Fp::ZERO),
+            ],
+            vec![
+                Assigned::Trivial(Fp::from(7)),
+                Assigned::Rational(Fp::from(9), Fp::from(3)),
+            ],
+        ];
+        assert_eq!(
+            super::evaluate_columns(columns),
+            [
+                vec![Fp::ZERO, Fp::from(3), Fp::ZERO],
+                vec![Fp::from(7), Fp::from(3)]
+            ]
+        );
+    }
+
     // We use (numerator, denominator) in the comments below to denote a rational.
     #[test]
     fn add_trivial_to_inv0_rational() {

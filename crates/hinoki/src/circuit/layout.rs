@@ -884,8 +884,8 @@ impl Layout {
         };
         let mut aliases = CopyAliases::new(advice_len);
         let copy_columns = data.copy_columns();
-        if perm.len() != copy_columns.len()
-            || perm.iter().any(|mapping| mapping.len() != rows)
+        if perm.columns() != copy_columns.len()
+            || perm.rows() != rows
             || copy_columns.iter().any(|&(kind, index)| {
                 index
                     >= match kind {
@@ -906,10 +906,12 @@ impl Layout {
                 .ok_or("layout too large")?
         ];
         let mut gates = Vec::new();
-        for (column, mapping) in perm.iter().enumerate() {
-            for (row, &target) in mapping.iter().enumerate() {
-                let start = (column, row);
-                if target == start || seen[column * rows + row] {
+        // A cell that no copy names is alone in its cycle, so only the
+        // others are looked at, in the order of the cells.
+        {
+            for start in perm.named() {
+                let (column, row) = start;
+                if perm.next(column, row) == start || seen[column * rows + row] {
                     continue;
                 }
                 let mut current = start;
@@ -942,7 +944,7 @@ impl Layout {
                             }
                         }
                     }
-                    current = perm[column][row];
+                    current = perm.next(column, row);
                     if current == start {
                         break;
                     }
