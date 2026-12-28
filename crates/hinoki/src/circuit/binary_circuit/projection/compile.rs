@@ -36,38 +36,21 @@ fn gate_len(code: &[u32]) -> usize {
     len
 }
 
-/// The pages of `batch` in order, compiled on the pool when there is one
-/// and the batch is worth sharing out.
+/// The pages of `batch` in order, compiled on the pool by one of its
+/// workers if the batch is worth sharing out.
 fn compile_pages(
     batch: core::ops::Range<usize>,
     page: &(impl Fn(usize) -> Vec<u32> + Sync),
 ) -> Vec<Vec<u32>> {
+    // A thread outside the pool does not use it. It would wait for a
+    // worker, and a caller that builds a part of a circuit on a thread of
+    // its own may have the workers waiting for that part. Such a thread
+    // builds one block of several that are built at once, and its pages
+    // take less time than threads of their own would take to start.
     #[cfg(feature = "multicore")]
-    if batch.len() >= 16 {
-        if maybe_rayon::current_thread_index().is_some() {
-            use crate::multicore::prelude::*;
-            return batch.into_par_iter().map(page).collect();
-        }
-        // A thread outside the pool does not use it. It would wait for a
-        // worker, and a caller that builds a part of a circuit on a thread
-        // of its own may have the workers waiting for that part. A large
-        // block is worth a few threads for as long as its pages take.
-        const THREADS: usize = 4;
-        let each = batch.len().div_ceil(THREADS).max(16);
-        let pieces: Vec<_> = (batch.start..batch.end)
-            .step_by(each)
-            .map(|start| start..batch.end.min(start + each))
-            .collect();
-        if pieces.len() > 1 {
-            return std::thread::scope(|scope| {
-                let threads: Vec<_> = (pieces.into_iter())
-                    .map(|piece| scope.spawn(move || piece.map(page).collect::<Vec<_>>()))
-                    .collect();
-                (threads.into_iter())
-                    .flat_map(|thread| thread.join().expect("a page compiles without a panic"))
-                    .collect()
-            });
-        }
+    if batch.len() >= 16 && maybe_rayon::current_thread_index().is_some() {
+        use crate::multicore::prelude::*;
+        return batch.into_par_iter().map(page).collect();
     }
     batch.map(page).collect()
 }
