@@ -58,7 +58,10 @@
 //!   three commitments that it defines: the hash equal to `[r] R`, the hash equal
 //!   to its negative, and `[r] R` the identity. They have no witness. A note's
 //!   `rcm` is a hash of the whole note, and `rivk` and the message of `CommitIvk`
-//!   both come from `sk`, so nobody can choose a message that meets one.
+//!   both come from `sk`, so nobody can choose a message that meets one. A key
+//!   switch validity proof takes those keys as witnesses, so one could choose
+//!   them to meet a case and have no proof. The authorization proof that it is
+//!   verified with derives the same keys from `sk`.
 //! - Every other addition is complete.
 //!
 //! A note also enters as the preimage of its `rcm`, which the BLAKE2b and reduction

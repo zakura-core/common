@@ -44,8 +44,10 @@
 //! - The notes under `sinsemilla_commit` are those that Orchard's own circuit accepted. A
 //!   hash that is undefined has no witness. Nor has a commitment whose hash is its
 //!   blinding point or the negative of it, or whose blinding point is the identity.
-//!   Orchard's circuit accepted those three. Meeting one needs a discrete logarithm
-//!   relation, which nobody could find while the pool took notes.
+//!   Orchard's circuit accepted those three. Meeting one of the first two needs a
+//!   discrete logarithm relation, which nobody could find while the pool took notes.
+//!   The third needs an `rcm` of zero, and this statement derives `rcm` by hashing
+//!   `rseed` and `rho`.
 //!
 //! The rest of what [`super`] leaves open applies here too.
 //!
