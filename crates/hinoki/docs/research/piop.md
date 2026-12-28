@@ -108,7 +108,7 @@ For codeword Merkle hashes use unkeyed BLAKE2s-256. Set the eight-byte
 personalization field directly as specified below. Hash only the payload,
 without a label or length prefix. Roots and siblings carry the full digest.
 
-To pin a verifier, use the [full key digest](../src/proof/mod.rs).
+To pin a verifier, use the [full key digest](../../src/proof/mod.rs).
 Under `zcash/halo2-hinoki/key/v2`, hash the application domain's byte length
 as 8 little-endian bytes, the application domain, the 32-byte relation
 digest, the base-two logarithms of the row count and total witness grid
@@ -145,11 +145,11 @@ reveals the salts for the opened rows and keeps the salt and mask seeds private.
    first $n$ bytes of its expansion. Hash those bytes directly back into
    the running state without an absorption header.
 
-To check an implementation of the [hash suite](../src/suite.rs),
+To check an implementation of the [hash suite](../../src/suite.rs),
 start a fresh circuit transcript and absorb the integers 0 through 512,
 each as a separate 16-byte little-endian message. The first 16 sampled
 bytes, read as a little-endian integer, must equal
-`0x25fec0470a92680735a130244b04c994`. The [transcript test](../src/transcript/mod.rs)
+`0x25fec0470a92680735a130244b04c994`. The [transcript test](../../src/transcript/mod.rs)
 checks this value and the next three challenges.
 
 Hinoki chains four transcripts: the circuit transcript, the BitZ reduction
@@ -184,7 +184,7 @@ The two binding points come from a separate transcript with the domain
 number of occupied message words as 8 bytes, and the mixer seed, then samples
 two elements of $\mathbb{F}_{2^{128}}$.
 
-[Commitment](../src/pcs/commitment.rs) · [Witness binding](../src/pcs/beep/mod.rs) · [Transcript](../src/transcript/mod.rs) · [Proof encoding](../src/proof/proof_encoding.rs) · [Instance shape](../src/instance.rs)
+[Commitment](../../src/pcs/commitment.rs) · [Witness binding](../../src/pcs/beep/mod.rs) · [Transcript](../../src/transcript/mod.rs) · [Proof encoding](../../src/proof/proof_encoding.rs) · [Instance shape](../../src/instance.rs)
 
 </details>
 
@@ -269,7 +269,7 @@ nonce with the same 10-bit work check.
 After the last round the verifier samples a 32-byte context from the circuit
 transcript. The BitZ reduction and ring switch transcripts absorb it.
 
-[Key generation](../src/proof/keygen.rs) · [Prover](../src/proof/prover.rs) · [Verifier](../src/proof/verifier.rs) · [Lookup key declaration](../../halo2_proofs/src/plonk/circuit.rs) · [Table validation](../src/circuit/relation/mod.rs) · [Factored lookup checks](../src/circuit/relation/split_lookup.rs) · [fp64 bit sumcheck](../src/proof/reductions/fp64_bit_sumcheck.rs) · [Masked Pallas reduction](../src/proof/reductions/masked_pallas.rs) · [Work check](../src/proof/reductions/sumcheck.rs)
+[Key generation](../../src/proof/keygen.rs) · [Prover](../../src/proof/prover.rs) · [Verifier](../../src/proof/verifier.rs) · [Lookup key declaration](../../../halo2_proofs/src/plonk/circuit.rs) · [Table validation](../../src/circuit/relation/mod.rs) · [Factored lookup checks](../../src/circuit/relation/split_lookup.rs) · [fp64 bit sumcheck](../../src/proof/reductions/fp64_bit_sumcheck.rs) · [Masked Pallas reduction](../../src/proof/reductions/masked_pallas.rs) · [Work check](../../src/proof/reductions/sumcheck.rs)
 
 </details>
 
@@ -316,7 +316,7 @@ binary claim with the arithmetic claim, the transcript absorbs the arithmetic
 target and the binary target, then samples one scalar. Neither step has a
 work check.
 
-[Binary circuit](../src/circuit/binary_circuit/mod.rs) · [Separated layout](../src/circuit/relation/separated_binary.rs) · [Binary sumcheck](../src/proof/reductions/binary_sumcheck.rs)
+[Binary circuit](../../src/circuit/binary_circuit/mod.rs) · [Separated layout](../../src/circuit/relation/separated_binary.rs) · [Binary sumcheck](../../src/proof/reductions/binary_sumcheck.rs)
 
 </details>
 
@@ -393,7 +393,7 @@ that joins the children. The verifier rejects $\tau = 0$. A final block
 batches the four mask checks of every layer. The verifier rejects a stream
 with bytes left over.
 
-[BitZ bridge](../src/pcs/bitz/mod.rs) · [Prime fingerprints](../src/pcs/bitz/prime_fingerprints.rs) · [GKR](../src/pcs/gkr/mod.rs) · [Challenge blocks](../src/pcs/mod.rs)
+[BitZ bridge](../../src/pcs/bitz/mod.rs) · [Prime fingerprints](../../src/pcs/bitz/prime_fingerprints.rs) · [GKR](../../src/pcs/gkr/mod.rs) · [Challenge blocks](../../src/pcs/mod.rs)
 
 </details>
 
@@ -457,7 +457,7 @@ The argument takes the committed message as fixed. Tying that message to the
 Merkle root through the binding evaluations and BEEP belongs to the composed
 argument, which remains open.
 
-[Ring switch](../src/pcs/ring_switch/mod.rs) · [Trace packing implementation](../src/pcs/ring_switch/trace_packing.rs) · [Sumcheck bit packing paper](https://opencryptology.org/2026/2770) · [Shared opening](../src/pcs/mod.rs)
+[Ring switch](../../src/pcs/ring_switch/mod.rs) · [Trace packing implementation](../../src/pcs/ring_switch/trace_packing.rs) · [Sumcheck bit packing paper](https://opencryptology.org/2026/2770) · [Shared opening](../../src/pcs/mod.rs)
 
 </details>
 
@@ -515,7 +515,7 @@ target.
   any other number of siblings.
 - The verifier rejects a proof with bytes left over.
 
-[BEEP opening](../src/pcs/beep/mod.rs) · [Merkle multiproofs](../src/pcs/commitment.rs)
+[BEEP opening](../../src/pcs/beep/mod.rs) · [Merkle multiproofs](../../src/pcs/commitment.rs)
 
 </details>
 
@@ -600,7 +600,7 @@ level, at $2^{-111.1}$, and the two query rounds, at $2^{-111.4}$ and
 $2^{-111.8}$. The DEEP and binding samples have no work and stay below
 $2^{-192}$. These figures cover BEEP alone. The reductions before it add
 their own rounds.
-The [Bonsai payment query-budget study](research/beep-query-budget.md) models the
+The [Bonsai payment query-budget study](beep-query-budget.md) models the
 sampling subtotal for the wide-fold payment profiles.
 
 Theorem 4.6 covers the rounds of folding and of switching to a new code,
@@ -617,6 +617,6 @@ needs a bound of its own:
   instead of switching to another code,
 - all proof of work.
 
-[BEEP parameters](../src/pcs/beep/mod.rs) · [BEEP Theorem 4.6](https://opencryptology.org/2026/2930/versions/20261128T184421Z.pdf#page=23) · [Compact BEEP mask](../src/pcs/beep/compact_mask.rs) · [GKR masks](../src/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](../src/pcs/ring_switch/trace_packing.rs) · [Pallas masks](../src/proof/reductions/masked_pallas.rs)
+[BEEP parameters](../../src/pcs/beep/mod.rs) · [BEEP Theorem 4.6](https://opencryptology.org/2026/2930/versions/20261128T184421Z.pdf#page=23) · [Compact BEEP mask](../../src/pcs/beep/compact_mask.rs) · [GKR masks](../../src/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](../../src/pcs/ring_switch/trace_packing.rs) · [Pallas masks](../../src/proof/reductions/masked_pallas.rs)
 
 </details>

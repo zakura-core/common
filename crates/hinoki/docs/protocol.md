@@ -20,7 +20,7 @@ $`\mathbb{F}_{q^2}`$, and the packed witness is committed and opened over $B$.
 | **Switch to packed words** | The binary hash claim joins the GKR claim. A binary sumcheck and ring switching give $\sum_i q_i M_i = t$ over $B$. |
 | **Authenticate** | BEEP checks the packed claim against the witness root. |
 
-[Interactive protocol flow diagram](piop.md#interactive-protocol-flow-diagram)
+[Interactive protocol flow diagram](research/piop.md#interactive-protocol-flow-diagram)
 
 ## 2. Key generation and witness synthesis
 
@@ -75,7 +75,7 @@ The prover interleaves the message into $L$ lanes. Each lane holds a polynomial
 in the additive FFT basis, which the encoder evaluates on the expanded domain.
 At rate $\rho$, a message of $N$ words yields $\frac{N}{\rho}$ field symbols in
 $\frac{N}{\rho L}$ rows. BLAKE2s-256 hashes each row into a Merkle leaf
-and the prover sends the root $R_0$. The [Merkle hash domains](piop.md#hash-domains-and-byte-streams)
+and the prover sends the root $R_0$. The [Merkle hash domains](research/piop.md#hash-domains-and-byte-streams)
 use native personalization so two child digests fit in one BLAKE2s block.
 
 The root and opening profile, including the compact mixer seed, determine two
@@ -387,7 +387,7 @@ the residual fits in 280 bits and at most four such primes divide it. A
 composed analysis still needs to establish round-by-round soundness,
 end-to-end classical security in the random-oracle model, and zero knowledge.
 
-[Error budget](piop.md#error-budget) · [Halo 2 PR 1021](https://github.com/zcash/halo2/pull/1021) · [BEEP Theorem 4.6][beep-thm-4-6]
+[Error budget](research/piop.md#error-budget) · [Halo 2 PR 1021](https://github.com/zcash/halo2/pull/1021) · [BEEP Theorem 4.6][beep-thm-4-6]
 
 ## References
 
