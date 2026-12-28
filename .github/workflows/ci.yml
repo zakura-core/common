@@ -45,6 +45,7 @@ jobs:
       librustzcash: ${{ steps.filter.outputs.librustzcash }}
       hinoki: ${{ steps.filter.outputs.hinoki }}
       rust_checks: ${{ steps.filter.outputs.rust_checks }}
+      rust_check_groups: ${{ steps.filter.outputs.rust_check_groups }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -247,19 +248,23 @@ jobs:
             librustzcash=true
           fi
 
+          rust_check_groups=()
+          if [[ "$equihash" == true ]]; then
+            rust_check_groups+=(equihash)
+          fi
+          if [[ "$halo2" == true || "$hinoki" == true || "$orchard" == true ||
+                "$pasta_curves" == true || "$sinsemilla" == true ]]; then
+            rust_check_groups+=("halo2 and Orchard")
+          fi
+          if [[ "$reddsa" == true || "$redjubjub" == true ||
+                "$sapling_crypto" == true || "$librustzcash" == true ]]; then
+            rust_check_groups+=("Sapling and librustzcash")
+          fi
           rust_checks=false
-          if [[ "$equihash" == true ||
-            "$halo2" == true ||
-            "$orchard" == true ||
-            "$pasta_curves" == true ||
-            "$reddsa" == true ||
-            "$redjubjub" == true ||
-            "$sapling_crypto" == true ||
-            "$sinsemilla" == true ||
-            "$librustzcash" == true ||
-            "$hinoki" == true ]]; then
+          if (( ${#rust_check_groups[@]} > 0 )); then
             rust_checks=true
           fi
+          rust_check_matrix=$(jq -cn '$ARGS.positional' --args -- "${rust_check_groups[@]}")
 
           {
             echo "equihash=$equihash"
@@ -273,6 +278,7 @@ jobs:
             echo "librustzcash=$librustzcash"
             echo "hinoki=$hinoki"
             echo "rust_checks=$rust_checks"
+            echo "rust_check_groups=$rust_check_matrix"
           } >> "$GITHUB_OUTPUT"
 
   rust-checks:
@@ -284,9 +290,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Groups run as parallel jobs, balanced by their check time. Each
-        # step below names its group.
-        group: [equihash, halo2 and Orchard, Sapling and librustzcash]
+        group: ${{ fromJSON(needs.changes.outputs.rust_check_groups) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -300,6 +304,9 @@ jobs:
         with:
           key: checks-${{ matrix.group }}
       - name: Install build dependencies
+        if: >-
+          matrix.group == 'halo2 and Orchard' &&
+          (needs.changes.outputs.halo2 == 'true' || needs.changes.outputs.orchard == 'true')
         run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev
       # One package per invocation: a grouped invocation lets Cargo unify
       # features across the group, masking a package that cannot build
