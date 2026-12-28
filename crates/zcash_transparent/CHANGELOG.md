@@ -10,6 +10,13 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.9] - 2026-12-27
+
+### Changed
+
+- PQ transparent signatures use standard Bonsai 0.5.0-alpha.2. Existing keys
+  and signatures remain valid ([#1188](https://github.com/zakura-core/common/pull/1188)).
+
 ## [8.0.0-alpha.2] - 2026-12-19
 
 ### Added

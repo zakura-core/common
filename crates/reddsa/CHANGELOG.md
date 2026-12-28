@@ -10,6 +10,16 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.9] - 2026-12-27
+
+### Removed
+
+- Removed the experimental `pallas-sensei` feature and the Sensei Pallas
+  arithmetic it selected for RedPallas. The backend was experimental and
+  unsupported, so removing it is not treated as a breaking change. Builds that
+  use the default features or select `pallas-pasta` explicitly are unaffected
+  ([#1180](https://github.com/zakura-core/common/pull/1180)).
+
 ## [5.4.0] - 2026-11-10
 
 ### Added

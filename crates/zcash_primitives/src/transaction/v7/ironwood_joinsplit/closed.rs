@@ -276,11 +276,11 @@ mod tests {
             effects[1].data[33 + 96 + 580] ^= 1
         }),
         ("opaque payload", |_, _, effects, _| {
-            effects[1].data[33 + 96 + 580 + 80] ^= 1
+            effects[1].data[33 + 2 * Pair::LEN] ^= 1
         }),
         ("order of the pairs", |_, _, effects, _| {
             let (first, second) = effects[1].data[33..].split_at_mut(Pair::LEN);
-            first.swap_with_slice(second);
+            first.swap_with_slice(&mut second[..Pair::LEN]);
         }),
         ("closed pool proof", |_, _, _, proofs| {
             proofs[0].data[100] ^= 1

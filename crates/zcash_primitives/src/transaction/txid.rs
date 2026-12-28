@@ -471,7 +471,25 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
     ) {
         let hash = v7::bundle_digests::recovery_effects_hash;
         let (sapling, orchard) = withdrawal_digests(bundles, |w| hash(w.effects()));
-        (sapling, orchard, Some(hash(bundles.joinsplit().effects())))
+        (
+            sapling,
+            orchard,
+            Some(
+                v7::bundle_digests::joinsplit_hash(bundles.joinsplit().effects())
+                    .expect("checked JoinSplit"),
+            ),
+        )
+    }
+
+    fn digest_bonsai(
+        &self,
+        orchard: Option<&v7::bonsai_joinsplit::OrchardKeySwitch>,
+        joinsplits: &v7::bonsai_joinsplit::BonsaiJoinSplits,
+    ) -> (Self::OrchardDigest, Self::IronwoodDigest) {
+        (
+            orchard.map(|bundle| bundle.effects_digest()),
+            Some(joinsplits.effects_digest()),
+        )
     }
 
     fn digest_v7(
@@ -678,7 +696,7 @@ pub(crate) fn v7_bundle_effects_digests(
 ) -> Option<Vec<(v7::BundleId, [u8; 32])>> {
     let v7_digests = digests.v7_digests.as_ref()?;
     let ironwood = v7_digests.ironwood_bundle.unwrap_or(v7::BundleId::IRONWOOD);
-    let (sapling, orchard) = v7::WithdrawalSource::bundle_ids(v7_digests.withdrawal);
+    let (sapling, orchard) = v7::WithdrawalSource::bundle_ids(v7_digests.withdrawal, ironwood);
     Some(present_bundles([
         (
             v7::BundleId::TRANSPARENT,
@@ -706,7 +724,7 @@ pub(super) fn v7_bundle_auth_digests(
     ironwood_bundle: v7::BundleId,
     withdrawal: Option<v7::WithdrawalSource>,
 ) -> Vec<(v7::BundleId, [u8; 32])> {
-    let (sapling_id, orchard_id) = v7::WithdrawalSource::bundle_ids(withdrawal);
+    let (sapling_id, orchard_id) = v7::WithdrawalSource::bundle_ids(withdrawal, ironwood_bundle);
     present_bundles([
         (v7::BundleId::TRANSPARENT, transparent),
         (sapling_id, sapling),
@@ -907,6 +925,17 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         let hash = v7::bundle_digests::recovery_auth_hash;
         let (sapling, orchard) = withdrawal_digests(bundles, |w| hash(w.proof()));
         (sapling, orchard, Some(hash(bundles.joinsplit().proof())))
+    }
+
+    fn digest_bonsai(
+        &self,
+        orchard: Option<&v7::bonsai_joinsplit::OrchardKeySwitch>,
+        joinsplits: &v7::bonsai_joinsplit::BonsaiJoinSplits,
+    ) -> (Self::OrchardDigest, Self::IronwoodDigest) {
+        (
+            orchard.map(|bundle| bundle.auth_digest()),
+            Some(joinsplits.auth_digest()),
+        )
     }
 
     fn digest_v7(

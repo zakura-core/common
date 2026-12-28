@@ -344,7 +344,7 @@ enum CompressionLayout<'a> {
     Chained,
     Aligned,
     #[cfg(feature = "unstable-hinoki-temporary-products")]
-    Temporary(temporary::Block),
+    Temporary(temporary::Block<'a>),
 }
 
 fn hash_blocks<const W: usize>(

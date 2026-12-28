@@ -54,6 +54,9 @@ impl Transaction {
     /// separately require Regtest activation at the candidate height and check
     /// the branch, anchors, spent nullifiers and proofs before admission.
     pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
+        if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::BONSAI_JOINSPLIT) {
+            return Ok(super::bonsai_joinsplit::read(&envelope)?);
+        }
         let (withdrawal, balance) = match envelope.recovery_bundles() {
             Ok(None) => return from_envelope(envelope, None)?.freeze(),
             Err(_) => return Err(invalid("invalid NU9 recovery bundles")),
@@ -367,6 +370,16 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         }
         let j = recovery.joinsplit();
         append(BundleId::IRONWOOD_JOINSPLIT, j.effects(), j.proof());
+    }
+    if let Some(bundle) = tx.orchard_key_switch() {
+        let id = BundleId::ORCHARD_KEY_SWITCH;
+        effects.push(payload(id, |w| bundle.write_effects(w))?);
+        auths.push(payload(id, |w| bundle.write_auth(w))?);
+    }
+    if let Some(bundle) = tx.bonsai_joinsplits() {
+        let id = BundleId::BONSAI_JOINSPLIT;
+        effects.push(payload(id, |w| bundle.write_effects(w))?);
+        auths.push(payload(id, |w| bundle.write_auth(w))?);
     }
     Envelope::new(
         Header {
