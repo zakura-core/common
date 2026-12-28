@@ -1,13 +1,12 @@
 //! Static circuit assembly that does not prepare univariate polynomials: fixed
 //! columns, selectors and copy cycles. Native key generation keeps its own assembly.
 
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 use ff::Field;
 
 use super::super::{
     Assigned, Error,
-    assigned::evaluate_columns,
     circuit::{
         Advice, Any, Assignment, Circuit, Column, ConstraintSystem, Expression, Fixed,
         FloorPlanner, Instance, Selector,
@@ -23,8 +22,12 @@ pub struct Assembly<F: Field> {
     // Each fixed column up to its last assigned row. The rows after that are
     // zero, and a column that is never assigned stays empty: a circuit has
     // many fixed columns of `2^k` rows, and most are assigned on few of them.
-    pub(super) fixed: Vec<Vec<Assigned<F>>>,
-    pub(super) permutation: permutation::keygen::Assembly,
+    // A cell holds its value. One assigned a fraction holds zero.
+    pub(super) fixed: Vec<Vec<F>>,
+    // The fixed cells that hold a fraction, by column and row, each with its
+    // numerator and denominator. Fixed columns seldom hold one.
+    fractions: BTreeMap<(usize, usize), (F, F)>,
+    pub(super) permutation: permutation::keygen::CopyCycles,
     pub(super) selectors: Vec<Vec<bool>>,
     // A range of available rows for assignment and copies.
     pub(super) usable_rows: Range<usize>,
@@ -37,7 +40,7 @@ pub struct Assembly<F: Field> {
 #[derive(Debug)]
 pub struct Assembled<F: Field> {
     cs: ConstraintSystem<F>,
-    permutation: permutation::keygen::Mapping,
+    permutation: permutation::keygen::CopyCycles,
     /// The values of the fixed columns, with the compressed selectors last.
     pub fixed: Vec<Vec<F>>,
     /// The rows available for assignments and copies.
@@ -98,10 +101,10 @@ impl<F: Field> Assembled<F> {
             .collect()
     }
 
-    /// Returns the next cell in the copy cycle of each cell. A cell is a position in
+    /// Returns the copy cycles. A cell of them is a position in
     /// [`Self::copy_columns`] and a row.
-    pub fn copy_cycles(&self) -> &[Vec<(usize, usize)>] {
-        &self.permutation.0
+    pub fn copy_cycles(&self) -> &permutation::keygen::CopyCycles {
+        &self.permutation
     }
 
     /// Returns the polynomials of all gates, in order.
@@ -153,8 +156,11 @@ impl<F: Field> Assembly<F> {
         Ok(Self {
             k,
             fixed: vec![Vec::new(); cs.num_fixed_columns],
-            permutation: permutation::keygen::Assembly::new(rows, &cs.permutation),
-            selectors: vec![vec![false; rows]; cs.num_selectors],
+            fractions: BTreeMap::new(),
+            permutation: permutation::keygen::CopyCycles::new(rows, &cs.permutation)?,
+            // Each asked for by itself, so that the allocator hands out rows
+            // that are false already and nothing is written to them here.
+            selectors: (0..cs.num_selectors).map(|_| vec![false; rows]).collect(),
             usable_rows: 0..rows - (cs.blinding_factors() + 1),
             binary_bound: cs.binary_bound_advice.keys().copied().collect(),
             binary_bound_cells: Vec::new(),
@@ -168,33 +174,31 @@ impl<F: Field> Assembly<F> {
     pub fn finish(self, cs: ConstraintSystem<F>) -> Assembled<F> {
         let rows = 1usize << self.k;
         // Free what only merging copies needed before allocating the selector columns.
-        let permutation = self.permutation.into_mapping();
-        // The rows after the last assigned one are zero. Evaluation reuses
-        // the larger allocation of the unevaluated column.
-        let extend = |mut column: Vec<F>| {
-            column.resize(rows, F::ZERO);
-            column.shrink_to_fit();
-            column
-        };
+        let permutation = self.permutation.finish();
+        let mut fixed = self.fixed;
         // A fraction needs its denominator inverted, which is done for all
-        // the columns at once. Fixed columns seldom hold one, and without
-        // one each column is its own work: nothing else runs beside the
-        // synthesis, so the workers are free to take a column each.
-        let fractions = (self.fixed.iter().flatten()).any(|value| value.denominator().is_some());
-        let mut fixed: Vec<Vec<F>> = if fractions {
-            evaluate_columns(self.fixed)
-                .into_iter()
-                .map(extend)
-                .collect()
-        } else {
+        // of them at once. A zero denominator gives zero.
+        if !self.fractions.is_empty() {
+            use ff::BatchInvert;
+            let mut denominators: Vec<F> = (self.fractions.values())
+                .map(|&(_, denominator)| denominator)
+                .collect();
+            denominators.iter_mut().batch_invert();
+            for ((&(column, row), &(numerator, _)), inverse) in
+                self.fractions.iter().zip(denominators)
+            {
+                fixed[column][row] = numerator * inverse;
+            }
+        }
+        // The rows after the last assigned one are zero. Each column is its
+        // own work, and its rows are written for the first time here.
+        let mut fixed: Vec<Vec<F>> = {
             use crate::multicore::{IntoParallelIterator, ParallelIterator};
-            (self.fixed.into_par_iter())
-                .map(|column| {
-                    let whole = |value| match value {
-                        Assigned::Trivial(value) => value,
-                        _ => F::ZERO,
-                    };
-                    extend(column.into_iter().map(whole).collect())
+            (fixed.into_par_iter())
+                .map(|mut column| {
+                    column.resize(rows, F::ZERO);
+                    column.shrink_to_fit();
+                    column
                 })
                 .collect()
         };
@@ -300,13 +304,26 @@ impl<F: Field> Assignment<F> for Assembly<F> {
         let value = to().into_field().assign()?;
         if col.len() <= row {
             // A column grows a row at a time, so ask for all its rows at
-            // once. The rows that are never assigned are never written.
+            // once. The rows that are never assigned are never written
+            // before the column is finished, which then has room for them.
             if col.capacity() <= row {
-                col.reserve_exact(self.usable_rows.end - col.len());
+                col.reserve_exact((1 << self.k) - col.len());
             }
-            col.resize(row + 1, Assigned::Zero);
+            col.resize(row + 1, F::ZERO);
         }
-        col[row] = value;
+        let cell = (column.index(), row);
+        col[row] = match value {
+            Assigned::Zero => F::ZERO,
+            Assigned::Trivial(value) => value,
+            Assigned::Rational(numerator, denominator) => {
+                self.fractions.insert(cell, (numerator, denominator));
+                return Ok(());
+            }
+        };
+        // The cell may have held a fraction before.
+        if !self.fractions.is_empty() {
+            self.fractions.remove(&cell);
+        }
 
         Ok(())
     }
@@ -341,10 +358,15 @@ impl<F: Field> Assignment<F> for Assembly<F> {
             .get_mut(column.index())
             .ok_or(Error::BoundsFailure)?;
 
-        let filler = to.assign()?;
+        // One value for all the rows, so a fraction is worked out here.
+        let filler = to.assign()?.evaluate();
         col.truncate(from_row);
-        col.resize(from_row, Assigned::Zero);
+        col.resize(from_row, F::ZERO);
         col.resize(self.usable_rows.end, filler);
+        if !self.fractions.is_empty() {
+            let column = column.index();
+            (self.fractions).retain(|&(other, row), _| other != column || row < from_row);
+        }
 
         Ok(())
     }
@@ -367,25 +389,84 @@ mod tests {
     use super::*;
     use pasta_curves::Fp;
 
+    use crate::plonk::ConstraintSystem;
+
+    /// What `finish` leaves in the first rows of the only fixed column. With
+    /// `rest`, the rows after them are zero.
+    fn column(
+        assign: impl FnOnce(&mut Assembly<Fp>, Column<Fixed>),
+        rows: usize,
+        rest: bool,
+    ) -> Vec<Fp> {
+        let mut cs = ConstraintSystem::<Fp>::default();
+        let column = cs.fixed_column();
+        let mut assembly = Assembly::new(4, &cs).unwrap();
+        assign(&mut assembly, column);
+        let done = assembly.finish(cs);
+        assert_eq!(done.fixed[0].len(), 16);
+        let zero = done.fixed[0][rows..].iter().all(|value| *value == Fp::ZERO);
+        assert!(zero || !rest);
+        done.fixed[0][..rows].to_vec()
+    }
+
+    fn put(assembly: &mut Assembly<Fp>, column: Column<Fixed>, row: usize, value: Assigned<Fp>) {
+        (assembly.assign_fixed(|| "", column, row, || Value::known(value))).unwrap();
+    }
+
     #[test]
-    fn batch_evaluation_preserves_order_and_zero_denominators() {
-        let columns = vec![
-            vec![
-                Assigned::Zero,
-                Assigned::Rational(Fp::from(6), Fp::from(2)),
-                Assigned::Rational(Fp::from(5), Fp::ZERO),
-            ],
-            vec![
-                Assigned::Trivial(Fp::from(7)),
-                Assigned::Rational(Fp::from(9), Fp::from(3)),
-            ],
-        ];
-        assert_eq!(
-            evaluate_columns(columns),
-            [
-                vec![Fp::ZERO, Fp::from(3), Fp::ZERO],
-                vec![Fp::from(7), Fp::from(3)]
-            ]
+    fn fixed_fractions_are_evaluated_in_place_and_zero_denominators_give_zero() {
+        let fraction = |numerator, denominator: u64| {
+            Assigned::Rational(Fp::from(numerator), Fp::from(denominator))
+        };
+        let values = column(
+            |assembly, column| {
+                put(assembly, column, 1, fraction(6, 2));
+                put(assembly, column, 2, fraction(5, 0));
+                put(assembly, column, 4, Assigned::Trivial(Fp::from(7)));
+                put(assembly, column, 5, fraction(9, 3));
+            },
+            6,
+            true,
         );
+        let expected = [0, 3, 0, 0, 7, 3].map(Fp::from);
+        assert_eq!(values, expected);
+    }
+
+    /// The last value assigned to a cell is the one it holds, whether the
+    /// earlier one or the later one is the fraction.
+    #[test]
+    fn a_fixed_cell_holds_what_it_was_assigned_last() {
+        let half_of_eight = Assigned::Rational(Fp::from(8), Fp::from(2));
+        let values = column(
+            |assembly, column| {
+                put(assembly, column, 0, half_of_eight);
+                put(assembly, column, 0, Assigned::Trivial(Fp::from(5)));
+                put(assembly, column, 1, Assigned::Trivial(Fp::from(5)));
+                put(assembly, column, 1, half_of_eight);
+                put(assembly, column, 2, half_of_eight);
+                put(assembly, column, 2, Assigned::Zero);
+            },
+            3,
+            true,
+        );
+        assert_eq!(values, [5, 4, 0].map(Fp::from));
+    }
+
+    /// A fill replaces the rows from its first one, fractions among them,
+    /// and may itself be a fraction.
+    #[test]
+    fn a_fill_replaces_the_fractions_of_its_rows() {
+        let third_of_nine = Assigned::Rational(Fp::from(9), Fp::from(3));
+        let values = column(
+            |assembly, column| {
+                put(assembly, column, 0, third_of_nine);
+                put(assembly, column, 3, third_of_nine);
+                let filler = Value::known(Assigned::Rational(Fp::from(8), Fp::from(4)));
+                assembly.fill_from_row(column, 2, filler).unwrap();
+            },
+            5,
+            false,
+        );
+        assert_eq!(values, [3, 0, 2, 2, 2].map(Fp::from));
     }
 }

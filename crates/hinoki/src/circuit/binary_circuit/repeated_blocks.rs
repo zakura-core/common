@@ -1046,6 +1046,44 @@ mod tests {
         }
     }
 
+    /// The marks of a part are moved by words. Marking each wire gives
+    /// the same marks, and the same room for them.
+    #[test]
+    fn marks_moved_by_words_are_the_marks_of_each_wire() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..400 {
+            let words = (next() % 5) as usize;
+            // Sparse, dense and empty words, with or without a zero tail.
+            let marks: Vec<u64> = (0..words)
+                .map(|_| match next() % 4 {
+                    0 => 0,
+                    1 => next() & next() & next(),
+                    2 => u64::MAX,
+                    _ => next(),
+                })
+                .collect();
+            let first = (next() % 300) as u32;
+            let before: Vec<u64> = (0..next() % 4).map(|_| next()).collect();
+            let mut by_wire = BinaryCircuitBuilder::new();
+            by_wire.nonlinear = before.clone();
+            for (word, bits) in marks.iter().enumerate() {
+                for bit in (0..64).filter(|bit| bits >> bit & 1 != 0) {
+                    by_wire.mark_nonlinear(first + word as u32 * 64 + bit);
+                }
+            }
+            let mut by_word = BinaryCircuitBuilder::new();
+            by_word.nonlinear = before;
+            by_word.mark_nonlinear_from(first, &marks);
+            assert_eq!(by_word.nonlinear, by_wire.nonlinear, "case {case}");
+        }
+    }
+
     #[test]
     fn a_part_is_appended_only_at_a_boundary_and_without_word_additions() {
         let mut first = BinaryCircuitBuilder::new();

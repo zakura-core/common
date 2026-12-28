@@ -63,52 +63,13 @@ pub struct V7Fields {
     pub coinbase_bundle: Option<CoinbaseBundle>,
 }
 
-/// A withdrawal names its own source pool. Ordinary payments and standalone
-/// JoinSplits have no withdrawal. Only present bundles enter the digest maps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::transaction) enum WithdrawalSource {
-    Sapling,
-    Orchard,
-}
-
-impl WithdrawalSource {
-    pub(in crate::transaction) fn id(self) -> BundleId {
-        match self {
-            Self::Sapling => BundleId::SAPLING_RECOVERY,
-            Self::Orchard => BundleId::ORCHARD_RECOVERY,
-        }
-    }
-
-    pub(in crate::transaction) fn from_id(id: BundleId) -> Option<Self> {
-        match id {
-            BundleId::SAPLING_RECOVERY => Some(Self::Sapling),
-            BundleId::ORCHARD_RECOVERY => Some(Self::Orchard),
-            _ => None,
-        }
-    }
-
-    // The digest trait receives the typed deltas. Every withdrawal must
-    // contribute a strictly positive delta, even when other entries are
-    // omitted. Never infer a source from the destination's format.
-    pub(in crate::transaction) fn from_deltas(deltas: &[ValuePoolDelta]) -> Option<Self> {
-        deltas.iter().find_map(|delta| Self::from_id(delta.bundle))
-    }
-
-    /// The identifiers of the Sapling and Orchard bundles beside this Ironwood bundle.
-    pub(in crate::transaction) fn bundle_ids(
-        source: Option<Self>,
-        ironwood: BundleId,
-    ) -> (BundleId, BundleId) {
-        match source {
-            Some(Self::Sapling) => (BundleId::SAPLING_RECOVERY, BundleId::ORCHARD),
-            Some(Self::Orchard) => (BundleId::SAPLING, BundleId::ORCHARD_RECOVERY),
-            // A key switch's Orchard spends can be worth nothing, so they may have no delta
-            // to name them. No other Orchard bundle can be beside its JoinSplits.
-            None if ironwood == BundleId::BONSAI_JOINSPLIT => {
-                (BundleId::SAPLING, BundleId::ORCHARD_KEY_SWITCH)
-            }
-            None => (BundleId::SAPLING, BundleId::ORCHARD),
-        }
+/// A key switch may have zero Orchard balance and omit the Orchard delta.
+/// Only a key switch can have an Orchard bundle beside Bonsai JoinSplits.
+pub(in crate::transaction) fn bundle_ids(ironwood: BundleId) -> (BundleId, BundleId) {
+    if ironwood == BundleId::BONSAI_JOINSPLIT {
+        (BundleId::SAPLING, BundleId::ORCHARD_KEY_SWITCH)
+    } else {
+        (BundleId::SAPLING, BundleId::ORCHARD)
     }
 }
 
@@ -116,7 +77,6 @@ impl WithdrawalSource {
 /// in `mValuePoolDeltas`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShieldedBalances {
-    pub(in crate::transaction) withdrawal: Option<WithdrawalSource>,
     pub(crate) sapling: ZatBalance,
     pub(crate) orchard: ZatBalance,
     pub(crate) ironwood: ZatBalance,
@@ -127,7 +87,6 @@ pub(crate) struct ShieldedBalances {
 impl Default for ShieldedBalances {
     fn default() -> Self {
         Self {
-            withdrawal: None,
             sapling: ZatBalance::zero(),
             orchard: ZatBalance::zero(),
             ironwood: ZatBalance::zero(),
@@ -141,8 +100,7 @@ pub(crate) fn value_pool_deltas(
     value_deltas: &ValueDeltas,
     shielded: &ShieldedBalances,
 ) -> Vec<ValuePoolDelta> {
-    let (sapling, orchard) =
-        WithdrawalSource::bundle_ids(shielded.withdrawal, shielded.ironwood_bundle);
+    let (sapling, orchard) = bundle_ids(shielded.ironwood_bundle);
     [
         (BundleId::TRANSPARENT, value_deltas.transparent),
         (BundleId::COINBASE, value_deltas.coinbase),
@@ -159,38 +117,21 @@ pub(crate) fn value_pool_deltas(
     .collect()
 }
 
-/// The root and two nullifiers in wire order. The borrowed view can expose
-/// these as a contiguous byte slice without keeping a second encoding.
-#[derive(Clone, Debug)]
-pub(in crate::transaction) struct WithdrawalData {
-    pub(super) fields: [[u8; 32]; 3],
-    pub(super) proof: Vec<u8>,
-    pub(in crate::transaction) balance: ZatBalance,
-}
-
-/// The complete JoinSplit encoding retains encrypted outputs and padding order.
-#[derive(Clone, Debug)]
-pub(in crate::transaction) struct JoinSplitData {
-    pub(super) effects: Vec<u8>,
-    pub(super) proof: Vec<u8>,
-    pub(in crate::transaction) balance: ZatBalance,
-}
-
 // Only a standard bundle changes authorization state. Mapping must still
 // call the closure for a vacant slot, but never replace a signed recovery.
 macro_rules! pool_bundle {
-    ($name:ident, $($variant:ident($data:ty)),+) => {
+    ($name:ident $(, $variant:ident($data:ty))*) => {
         #[derive(Clone, Debug)]
         pub(in crate::transaction) enum $name<B> {
             Standard(B),
-            $($variant($data),)+
+            $($variant($data),)*
         }
 
         impl<B> $name<B> {
             pub(in crate::transaction) fn standard(&self) -> Option<&B> {
                 match self {
                     Self::Standard(bundle) => Some(bundle),
-                    $(Self::$variant(_) => None,)+
+                    $(Self::$variant(_) => None,)*
                 }
             }
 
@@ -198,7 +139,7 @@ macro_rules! pool_bundle {
             pub(in crate::transaction) fn into_standard(self) -> Option<B> {
                 match self {
                     Self::Standard(bundle) => Some(bundle),
-                    $(Self::$variant(_) => None,)+
+                    $(Self::$variant(_) => None,)*
                 }
             }
 
@@ -217,7 +158,7 @@ macro_rules! pool_bundle {
                 f: impl FnOnce(Option<B>) -> Result<Option<C>, E>,
             ) -> Result<Option<$name<C>>, E> {
                 match slot {
-                    $(Some(Self::$variant(data)) => Ok(Some($name::$variant(data))),)+
+                    $(Some(Self::$variant(data)) => Ok(Some($name::$variant(data))),)*
                     Some(Self::Standard(b)) => f(Some(b)).map(|b| b.map($name::Standard)),
                     None => f(None).map(|b| b.map($name::Standard)),
                 }
@@ -226,14 +167,6 @@ macro_rules! pool_bundle {
     };
 }
 
-pool_bundle!(SaplingBundle, Withdrawal(WithdrawalData));
-pool_bundle!(
-    OrchardBundle,
-    Withdrawal(WithdrawalData),
-    KeySwitch(OrchardKeySwitch)
-);
-pool_bundle!(
-    IronwoodBundle,
-    JoinSplit(JoinSplitData),
-    Bonsai(BonsaiJoinSplits)
-);
+pool_bundle!(SaplingBundle);
+pool_bundle!(OrchardBundle, KeySwitch(OrchardKeySwitch));
+pool_bundle!(IronwoodBundle, Bonsai(alloc::boxed::Box<BonsaiJoinSplits>));

@@ -745,12 +745,6 @@ jobs:
           -p zakura-orchard
           --features recovery-circuit,test-rigidity,test-device-key
           --test join_split
-      - name: Check that unsupported recovery sizes fail to compile
-        run: >-
-          cargo +stable test --verbose --release
-          -p zakura-orchard
-          --features recovery-circuit,test-rigidity,test-device-key
-          --doc SpendingKeyJoinSplitWitness
       # A hardware wallet builds `key-switch-device` alone, for a target that the no_std
       # job compiles and no job can run. The two steps below pin one proof: the first
       # verifies it as a phone does, and the second makes it in the device's feature
@@ -1738,6 +1732,11 @@ jobs:
             echo "recovery-verification enabled ML-KEM, a wallet feature or the Orchard prover"
             exit 1
           fi
+      - name: Reject retired JoinSplits without wallet features
+        run: >-
+          cargo +1.97.0 test --release -p zakura-primitives --locked
+          --no-default-features --features recovery-verification
+          --test recovery_verification
       - name: Prove and verify a key switch and a payment
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked --lib

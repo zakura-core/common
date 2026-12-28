@@ -398,14 +398,13 @@ impl SeparatedBinary {
         #[cfg(not(feature = "std"))]
         hasher.update(&[0]);
         {
-            let blocks: Vec<u8> = (self.addresses.blocks.iter())
-                .flat_map(|block| {
-                    let [binary, word] = block.starts;
-                    (block.word_additions.to_le_bytes().into_iter())
-                        .chain(binary.to_le_bytes())
-                        .chain(word.to_le_bytes())
-                })
-                .collect();
+            let mut blocks = Vec::with_capacity(16 * self.addresses.blocks.len());
+            for block in &self.addresses.blocks {
+                let [binary, word] = block.starts;
+                blocks.extend_from_slice(&block.word_additions.to_le_bytes());
+                blocks.extend_from_slice(&binary.to_le_bytes());
+                blocks.extend_from_slice(&word.to_le_bytes());
+            }
             let mut section = crate::transcript::ChunkedSection::new(hasher);
             section.update(&[blocks]);
             section.finish();

@@ -19,16 +19,194 @@ use crate::{
         commitment::{Blind, Params},
     },
 };
-/// Copy cycles after synthesis, without the scratch space used to merge them.
+/// For each kind of column, where the column with each index is among the
+/// columns of the permutation, plus one. Zero for a column that is not there.
+type Positions = [Vec<u32>; 3];
+
+fn positions(p: &Argument) -> Positions {
+    let mut positions: Positions = Default::default();
+    // The first of equal columns, as a search from the front finds it.
+    for (position, column) in p.columns.iter().enumerate().rev() {
+        let positions = &mut positions[kind(column)];
+        if positions.len() <= column.index() {
+            positions.resize(column.index() + 1, 0);
+        }
+        positions[column.index()] = position as u32 + 1;
+    }
+    positions
+}
+
+fn kind(column: &Column<Any>) -> usize {
+    match column.column_type() {
+        Any::Advice => 0,
+        Any::Fixed => 1,
+        Any::Instance => 2,
+    }
+}
+
+/// Where `column` is among the columns of the permutation.
+fn position(positions: &Positions, column: &Column<Any>) -> Option<usize> {
+    let position = *positions[kind(column)].get(column.index())?;
+    (position != 0).then(|| position as usize - 1)
+}
+
+/// The copy cycles of a circuit, kept for the cells that a copy names.
+///
+/// A circuit copies few of its cells, and [`Assembly`] writes three tables
+/// of every cell before the first copy. This keeps a number for each cell,
+/// zero until a copy names the cell, and what [`Assembly`] keeps for a cell
+/// only for the cells that have a number. The cycles are the ones that
+/// [`Assembly`] makes of the same copies, each in the same order.
+///
+/// A cell is a position among the columns of the permutation and a row.
 #[cfg(feature = "unstable-hinoki")]
 #[derive(Debug)]
-pub(crate) struct Mapping(pub(crate) Vec<Vec<(usize, usize)>>);
+pub struct CopyCycles {
+    positions: Positions,
+    columns: usize,
+    rows: usize,
+    // For each cell, by column and then row, its number plus one, or zero
+    // for a cell that no copy has named.
+    numbers: Vec<u32>,
+    // A bit for each cell that has a number, to list them in order.
+    named: Vec<u64>,
+    // For each number, the cell.
+    cells: Vec<usize>,
+    // The next cell of the cycle, the one that stands for the cycle, and
+    // the size of the cycle that the cell stands for, each as a number.
+    next: Vec<u32>,
+    head: Vec<u32>,
+    size: Vec<u32>,
+}
+
+#[cfg(feature = "unstable-hinoki")]
+impl CopyCycles {
+    pub(crate) fn new(rows: usize, p: &Argument) -> Result<Self, Error> {
+        let columns = p.columns.len();
+        let cells = columns.checked_mul(rows).ok_or(Error::BoundsFailure)?;
+        Ok(Self {
+            positions: positions(p),
+            columns,
+            rows,
+            // All zero, so the allocator hands the rows out untouched.
+            numbers: vec![0; cells],
+            named: vec![0; cells.div_ceil(u64::BITS as usize)],
+            cells: Vec::new(),
+            next: Vec::new(),
+            head: Vec::new(),
+            size: Vec::new(),
+        })
+    }
+
+    /// The number of `cell`, which gets the next one if it has none.
+    fn number(&mut self, cell: usize) -> Result<u32, Error> {
+        if let Some(number) = self.numbers[cell].checked_sub(1) {
+            return Ok(number);
+        }
+        // Before any copy, a cell is alone in its cycle and stands for it.
+        let number = u32::try_from(self.cells.len()).map_err(|_| Error::BoundsFailure)?;
+        self.numbers[cell] = number.checked_add(1).ok_or(Error::BoundsFailure)?;
+        self.named[cell / u64::BITS as usize] |= 1 << (cell % u64::BITS as usize);
+        self.cells.push(cell);
+        self.next.push(number);
+        self.head.push(number);
+        self.size.push(1);
+        Ok(number)
+    }
+
+    pub(crate) fn copy(
+        &mut self,
+        left_column: Column<Any>,
+        left_row: usize,
+        right_column: Column<Any>,
+        right_row: usize,
+    ) -> Result<(), Error> {
+        let left_column = position(&self.positions, &left_column)
+            .ok_or(Error::ColumnNotInPermutation(left_column))?;
+        let right_column = position(&self.positions, &right_column)
+            .ok_or(Error::ColumnNotInPermutation(right_column))?;
+        if left_row >= self.rows || right_row >= self.rows {
+            return Err(Error::BoundsFailure);
+        }
+        let left = self.number(left_column * self.rows + left_row)?;
+        let right = self.number(right_column * self.rows + right_row)?;
+
+        // The same steps as `Assembly::copy`, on numbers in place of cells.
+        let mut left_cycle = self.head[left as usize];
+        let mut right_cycle = self.head[right as usize];
+        if left_cycle == right_cycle {
+            return Ok(());
+        }
+        if self.size[left_cycle as usize] < self.size[right_cycle as usize] {
+            core::mem::swap(&mut left_cycle, &mut right_cycle);
+        }
+        self.size[left_cycle as usize] += self.size[right_cycle as usize];
+        let mut i = right_cycle;
+        loop {
+            self.head[i as usize] = left_cycle;
+            i = self.next[i as usize];
+            if i == right_cycle {
+                break;
+            }
+        }
+        self.next.swap(left as usize, right as usize);
+        Ok(())
+    }
+
+    /// Drop what only merging cycles needed.
+    pub(crate) fn finish(mut self) -> Self {
+        self.head = Vec::new();
+        self.size = Vec::new();
+        self
+    }
+
+    /// The number of columns of the permutation.
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+
+    /// The number of rows of each column.
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// The cell after the one at `row` of `column` in its copy cycle. A
+    /// cell that no copy names is alone in its cycle.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cell is not one of the permutation.
+    pub fn next(&self, column: usize, row: usize) -> (usize, usize) {
+        assert!(column < self.columns && row < self.rows);
+        match self.numbers[column * self.rows + row].checked_sub(1) {
+            None => (column, row),
+            Some(number) => {
+                let cell = self.cells[self.next[number as usize] as usize];
+                (cell / self.rows, cell % self.rows)
+            }
+        }
+    }
+
+    /// The cells that a copy names, by column and then row. Every cell
+    /// whose cycle has another cell is one of them.
+    pub fn named(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let rows = self.rows;
+        (self.named.iter().enumerate()).flat_map(move |(word, &bits)| {
+            let mut bits = bits;
+            core::iter::from_fn(move || {
+                (bits != 0).then(|| {
+                    let cell = word * u64::BITS as usize + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    (cell / rows, cell % rows)
+                })
+            })
+        })
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Assembly {
-    // For each kind of column, where the column with each index is in
-    // `columns`, plus one. Zero for a column that is not there.
-    positions: [Vec<u32>; 3],
+    positions: Positions,
     pub(crate) mapping: Vec<Vec<(usize, usize)>>,
     aux: Vec<Vec<(usize, usize)>>,
     sizes: Vec<Vec<usize>>,
@@ -47,35 +225,17 @@ impl Assembly {
         // Before any equality constraints are applied, every cell in the permutation is
         // in a 1-cycle; therefore mapping and aux are identical, because every cell is
         // its own distinguished element.
-        let mut positions: [Vec<u32>; 3] = Default::default();
-        // The first of equal columns, as a search from the front finds it.
-        for (position, column) in p.columns.iter().enumerate().rev() {
-            let positions = &mut positions[Self::kind(column)];
-            if positions.len() <= column.index() {
-                positions.resize(column.index() + 1, 0);
-            }
-            positions[column.index()] = position as u32 + 1;
-        }
         Assembly {
-            positions,
+            positions: positions(p),
             mapping: columns.clone(),
             aux: columns,
             sizes: vec![vec![1usize; n]; p.columns.len()],
         }
     }
 
-    fn kind(column: &Column<Any>) -> usize {
-        match column.column_type() {
-            Any::Advice => 0,
-            Any::Fixed => 1,
-            Any::Instance => 2,
-        }
-    }
-
     /// Where `column` is among the columns of the permutation.
     fn position(&self, column: &Column<Any>) -> Option<usize> {
-        let position = *self.positions[Self::kind(column)].get(column.index())?;
-        (position != 0).then(|| position as usize - 1)
+        position(&self.positions, column)
     }
 
     pub(crate) fn copy(
@@ -129,11 +289,6 @@ impl Assembly {
         self.mapping[right_column][right_row] = tmp;
 
         Ok(())
-    }
-
-    #[cfg(feature = "unstable-hinoki")]
-    pub(crate) fn into_mapping(self) -> Mapping {
-        Mapping(self.mapping)
     }
 
     pub(crate) fn build_vk<C: CurveAffine>(
@@ -367,4 +522,81 @@ fn prepare_difference_commitments<C: CurveAffine>(
             Some(PreparedDifferenceCommitment { suffix_rows, bases })
         })
         .collect()
+}
+
+#[cfg(all(test, feature = "unstable-hinoki"))]
+mod tests {
+    use super::*;
+    use crate::plonk::ConstraintSystem;
+    use pasta_curves::Fp;
+
+    /// The cycles that are kept for the copied cells are the ones that the
+    /// tables of every cell hold, cell for cell, and the cells that they
+    /// list are every cell that a copy named, in order.
+    #[test]
+    fn the_cycles_of_the_copied_cells_are_those_of_the_tables() {
+        const ROWS: usize = 64;
+        let mut cs = ConstraintSystem::<Fp>::default();
+        let advice = [(); 3].map(|()| cs.advice_column());
+        let columns: Vec<Column<Any>> = (advice.into_iter().map(Column::<Any>::from))
+            .chain([cs.fixed_column().into(), cs.instance_column().into()])
+            .collect();
+        for &column in &columns {
+            cs.enable_equality(column);
+        }
+        let argument = &cs.permutation;
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for copies in [0, 1, 40, 400, 4000] {
+            let mut tables = Assembly::new(ROWS, argument);
+            let mut cycles = CopyCycles::new(ROWS, argument).unwrap();
+            let mut named = vec![false; columns.len() * ROWS];
+            for _ in 0..copies {
+                // Few rows, so that cycles grow long and merge often.
+                let [left, right] = [(); 2].map(|()| (next(columns.len()), next(ROWS / 4)));
+                // Now and then a cell is copied to itself.
+                let right = if next(16) == 0 { left } else { right };
+                (tables.copy(columns[left.0], left.1, columns[right.0], right.1)).unwrap();
+                (cycles.copy(columns[left.0], left.1, columns[right.0], right.1)).unwrap();
+                for (column, row) in [left, right] {
+                    named[column * ROWS + row] = true;
+                }
+            }
+            let cycles = cycles.finish();
+            assert_eq!((cycles.columns(), cycles.rows()), (columns.len(), ROWS));
+            for (column, mapping) in tables.mapping.iter().enumerate() {
+                for (row, &target) in mapping.iter().enumerate() {
+                    assert_eq!(cycles.next(column, row), target);
+                }
+            }
+            let expected: Vec<_> = (0..named.len())
+                .filter(|&cell| named[cell])
+                .map(|cell| (cell / ROWS, cell % ROWS))
+                .collect();
+            assert_eq!(cycles.named().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    fn a_copy_outside_the_permutation_is_refused() {
+        let mut cs = ConstraintSystem::<Fp>::default();
+        let inside: Column<Any> = cs.advice_column().into();
+        let outside: Column<Any> = cs.advice_column().into();
+        cs.enable_equality(inside);
+        let mut cycles = CopyCycles::new(8, &cs.permutation).unwrap();
+        assert!(cycles.copy(inside, 0, inside, 7).is_ok());
+        assert!(matches!(
+            cycles.copy(inside, 0, inside, 8),
+            Err(Error::BoundsFailure)
+        ));
+        assert!(matches!(
+            cycles.copy(inside, 0, outside, 0),
+            Err(Error::ColumnNotInPermutation(_))
+        ));
+    }
 }

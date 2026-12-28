@@ -202,9 +202,7 @@ impl Envelope {
     /// For variant 4, there must be a nonempty proof for each statement of the effect.
     ///
     /// Effects without an authorization entry are skipped. To check that all required
-    /// proofs are present, use [`Transaction::parse`](super::ironwood_joinsplit::Transaction::parse)
-    /// for an Ironwood payment or [`Transfer::parse`](super::ironwood_joinsplit::closed::Transfer::parse)
-    /// for a Sapling or Orchard withdrawal. Verify the proofs separately.
+    /// proofs are present, use the typed recovery reader. Verify proofs separately.
     pub fn auth_digest(
         &self,
         opaque_auth_digest: impl Fn(BundleId) -> Option<[u8; 32]>,

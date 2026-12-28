@@ -75,7 +75,7 @@ fn check_transaction(tx: &Transaction, v: &Vector) {
     let name = v.name;
     assert_eq!(tx.consensus_branch_id(), BranchId::Nu8, "{name}");
     assert_eq!(tx.is_coinbase(), v.fee.is_none(), "{name}");
-    assert!(tx.recovery_bundles().is_none(), "{name}");
+    assert!(tx.bonsai_joinsplits().is_none(), "{name}");
     let mut bytes = Vec::new();
     tx.write(&mut bytes).unwrap();
     assert_eq!(bytes, v.bytes, "{name}");

@@ -18,9 +18,7 @@ pub use ironwood_join_split::RecoveryBenchmarkFixture;
 pub use ironwood_join_split::{
     BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier,
     Instance as JoinSplitInstance, JoinSplitWitness, LegacyLeaf, MissingLeftSibling,
-    RecoveryAnchor, RecoveryPath, RecoveryTree, SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey,
-    SpendingKeyJoinSplitProof, SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness,
-    SpendingKeyJoinSplitWitnessError,
+    RecoveryAnchor, RecoveryPath, RecoveryTree,
 };
 #[cfg(feature = "recovery-proofs")]
 pub use key_switch::authorization::{

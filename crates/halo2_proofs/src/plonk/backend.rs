@@ -20,6 +20,8 @@ use crate::poly::Rotation;
 
 #[cfg(feature = "std")]
 pub use super::keygen::assembly::{Assembled, Assembly, assemble};
+#[cfg(feature = "std")]
+pub use super::permutation::keygen::CopyCycles;
 pub use super::{
     lookup::Argument as LookupArgument,
     witness::{AdviceSelection, synthesize_selected_advice},
