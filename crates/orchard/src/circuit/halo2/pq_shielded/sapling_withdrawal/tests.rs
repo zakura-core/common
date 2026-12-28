@@ -1,5 +1,7 @@
 //! Checks of the SaplingRecovery circuit and of its proof.
 
+use std::sync::OnceLock;
+
 use jubjub::Fr;
 use sapling::keys::{ExpandedSpendingKey, FullViewingKey, NullifierDerivingKey, SaplingIvk};
 use zip32::ChildIndex;
@@ -91,7 +93,10 @@ fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
 
     let circuit = fixture(FIXTURE_INPUTS).0.without_witnesses();
     let record = PrebuiltBlocks::recording();
-    let alone = SaplingRecoveryKey::compile_ahead(&record, &[], &circuit).unwrap();
+    let digest = SaplingRecoveryKey::compile_ahead(&record, &[], &circuit)
+        .unwrap()
+        .key
+        .key_digest();
     let list = super::binary::block_list(&record);
     if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
         let path = "src/circuit_data/binary_blocks_sapling_recovery";
@@ -106,7 +111,7 @@ fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
     // Built ahead, each is copied, and none is left to build.
     let ahead = PrebuiltBlocks::recording();
     let key = SaplingRecoveryKey::compile_ahead(&ahead, &list, &circuit).unwrap();
-    assert_eq!(key.key.key_digest(), alone.key.key_digest());
+    assert_eq!(key.key.key_digest(), digest);
     assert_eq!(ahead.unused(), 0);
     assert!(ahead.built().is_empty());
 }
@@ -114,10 +119,12 @@ fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
 #[test]
 fn key_matches_the_pinned_digest() {
     let (circuit, _) = fixture(FIXTURE_INPUTS);
-    let compile =
-        |circuit: &SaplingRecovery| SaplingRecoveryKey::from_circuit(circuit).unwrap().key;
-    let digest = compile(&circuit.without_witnesses()).key_digest();
-    assert_eq!(compile(&circuit).key_digest(), digest);
+    let digest = recovery_key().key.key_digest();
+    let witnessed_digest = SaplingRecoveryKey::from_circuit(&circuit)
+        .unwrap()
+        .key
+        .key_digest();
+    assert_eq!(witnessed_digest, digest);
     if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
         let path = "src/circuit_data/circuit_description_ironwood_sapling_recovery";
         std::fs::write(path, digest).expect("write the key digest");
@@ -126,14 +133,17 @@ fn key_matches_the_pinned_digest() {
     assert_eq!(digest, KEY_DIGEST);
 }
 
-/// Whether Hinoki proves the witness under a key of its own, and the proof verifies.
-fn proves(circuit: &SaplingRecovery, instance: &Instance) -> bool {
-    let key = SaplingRecoveryKey::from_circuit(circuit).unwrap();
-    proves_with(&key, circuit, instance)
+fn recovery_key() -> &'static SaplingRecoveryKey {
+    static KEY: OnceLock<SaplingRecoveryKey> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let circuit = fixture(FIXTURE_INPUTS).0.without_witnesses();
+        SaplingRecoveryKey::from_circuit(&circuit).unwrap()
+    })
 }
 
-/// Whether Hinoki proves the witness under `key`, and the proof verifies.
-fn proves_with(key: &SaplingRecoveryKey, circuit: &SaplingRecovery, instance: &Instance) -> bool {
+/// Whether Hinoki proves the witness, and the proof verifies.
+fn proves(circuit: &SaplingRecovery, instance: &Instance) -> bool {
+    let key = recovery_key();
     key.prove(circuit, instance)
         .is_ok_and(|proof| key.decode_and_verify(&instance.to_halo2_instance(), &proof.to_bytes()))
 }
@@ -210,7 +220,7 @@ fn recovers_sapling_notes_under_a_zip_32_child() {
     )
     .unwrap()
     .assert_satisfied();
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
     let public = instance.to_halo2_instance();
     assert!(key.decode_and_verify(&public, &proof));
@@ -239,7 +249,7 @@ fn the_verifier_refuses_one_note_in_both_slots() {
         |[first, second]| *second = first.clone(),
     );
     assert_eq!(instance.nullifiers[0], instance.nullifiers[1]);
-    let key = SaplingRecoveryKey::from_circuit(&circuit.without_witnesses()).unwrap();
+    let key = recovery_key();
     let public = instance.to_halo2_instance();
     let columns = instance_refs(&public);
     let limit = instance.pre_quantum_spend_limit;
@@ -257,15 +267,15 @@ fn the_verifier_refuses_one_note_in_both_slots() {
 #[test]
 fn recovers_sapling_notes_under_a_spending_key() {
     let (circuit, instance) = fixture_with(spending_key_keys(), FIXTURE_INPUTS, |_| {}, |_| {});
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
-    assert!(proves_with(&key, &circuit, &instance));
+    let key = recovery_key();
+    assert!(proves(&circuit, &instance));
 
     // A spending key adds nothing of a parent's to the hash: with a parent's `ask` of
     // one in the witness, after the two selectors and the spending key, the key is the
     // same.
     let mut bits = key.witness_bits(&circuit, FIXTURE_LIMIT).unwrap();
     bits[2 + KEY_BYTES * 8] = true;
-    assert!(proves_with_bits(&key, &circuit, &instance, &bits));
+    assert!(proves_with_bits(key, &circuit, &instance, &bits));
 }
 
 #[cfg(feature = "test-rigidity")]
@@ -292,7 +302,7 @@ fn a_key_without_its_derivation_is_held_to_the_limit() {
     let mut keys = child_keys();
     keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
     let (circuit, mut instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     let largest = i64::MAX as u64;
     for (limit, accepted) in [
         (TOTAL, true),
@@ -304,7 +314,7 @@ fn a_key_without_its_derivation_is_held_to_the_limit() {
         instance.pre_quantum_spend_limit = limit;
         // The Pallas relation passes the limit on and does not compare it.
         assert!(pallas_accepts(&circuit, &instance));
-        assert_eq!(proves_with(&key, &circuit, &instance), accepted, "{limit}");
+        assert_eq!(proves(&circuit, &instance), accepted, "{limit}");
     }
 
     // One zatoshi over the limit, the prover cannot claim that the key was derived, with
@@ -314,14 +324,14 @@ fn a_key_without_its_derivation_is_held_to_the_limit() {
     derived[0] = false;
     let other_limit = key.witness_bits(&circuit, TOTAL).unwrap();
     for bits in [derived, other_limit] {
-        assert!(!proves_with_bits(&key, &circuit, &instance, &bits));
+        assert!(!proves_with_bits(key, &circuit, &instance, &bits));
     }
 }
 
 #[test]
 fn a_derived_key_takes_more_than_the_limit_and_its_proof_binds_it() {
     let (circuit, mut instance) = fixture(FIXTURE_INPUTS);
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     instance.pre_quantum_spend_limit = 0;
     let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
     assert!(key.decode_and_verify(&instance.to_halo2_instance(), &proof));
@@ -367,15 +377,10 @@ fn a_note_of_another_key_has_no_proof() {
 #[test]
 fn the_balance_is_the_total_of_the_inputs() {
     let (circuit, mut instance) = fixture(FIXTURE_INPUTS);
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
     let total = FIXTURE_INPUTS.iter().sum::<u64>() as i64;
     for (balance, accepted) in [(total, true), (total + 1, false), (total - 1, false)] {
         instance.sapling_balance = ValueSum::from_raw(balance);
-        assert_eq!(
-            proves_with(&key, &circuit, &instance),
-            accepted,
-            "{balance}"
-        );
+        assert_eq!(proves(&circuit, &instance), accepted, "{balance}");
     }
 }
 
@@ -408,8 +413,7 @@ fn an_input_without_a_value_has_no_sapling_nullifier() {
         |_| {},
         |inputs| inputs[1].path.siblings[1].as_mut().unwrap()[0] ^= 1,
     );
-    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
-    assert!(proves_with(&key, &circuit, &instance));
+    assert!(proves(&circuit, &instance));
 
     // Under `PRF^nfSapling`, its nullifier would be the one that Sapling gives the note
     // under the other key. The prover claims that one.
@@ -421,7 +425,7 @@ fn an_input_without_a_value_has_no_sapling_nullifier() {
     instance.nullifiers[1] = sapling;
     circuit.inputs[1] = Value::known((input, opened));
     assert!(pallas_accepts(&circuit, &instance));
-    assert!(!proves_with(&key, &circuit, &instance));
+    assert!(!proves(&circuit, &instance));
 }
 
 #[test]

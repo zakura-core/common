@@ -53,8 +53,7 @@ struct Region {
     /// The selectors that have been enabled in this region. All other selectors are by
     /// construction not enabled.
     enabled_selectors: HashMap<Selector, Vec<usize>>,
-    /// The cells assigned in this region. We store this as a `Vec` so that if any cells
-    /// are double-assigned, they will be visibly darker.
+    /// Assigned cells, sorted when synthesis exits the region.
     cells: Vec<(Column<Any>, usize)>,
 }
 
@@ -331,7 +330,10 @@ impl<F: Field> Assignment<F> for MockProver<F> {
     }
 
     fn exit_region(&mut self) {
-        self.regions.push(self.current_region.take().unwrap());
+        let mut region = self.current_region.take().unwrap();
+        // Avoid scanning all assignments for each cell queried by a selector.
+        region.cells.sort_unstable();
+        self.regions.push(region);
     }
 
     fn enable_selector<A, AR>(&mut self, _: A, selector: &Selector, row: usize) -> Result<(), Error>
@@ -624,7 +626,7 @@ impl<F: Field + Ord> MockProver<F> {
                                     }
                                     _ => {
                                         // Check that it was assigned!
-                                        if r.cells.contains(&(cell.column, cell_row)) {
+                                        if r.cells.binary_search(&(cell.column, cell_row)).is_ok() {
                                             None
                                         } else {
                                             Some(VerifyFailure::CellNotAssigned {

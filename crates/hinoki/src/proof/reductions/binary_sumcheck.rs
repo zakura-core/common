@@ -59,7 +59,7 @@ pub(crate) fn masked_circuit<'a>(
         let split = weights.split;
         ProductSource {
             len: products,
-            operands: |i: usize| operands.get(i),
+            operands: ContiguousOperands { operands, start: 0 },
             low: &weights.lo[..],
             high: &weights.hi[..],
             index: move |i: usize| {
@@ -181,7 +181,10 @@ fn project_layers<'a>(
             .zip(hidden.as_deref())
             .map(|(operands, weights)| ProductSource {
                 len: weights.len(),
-                operands: move |i: usize| operands.get(products + i),
+                operands: ContiguousOperands {
+                    operands,
+                    start: products,
+                },
                 low: weights,
                 high: &rescale[..],
                 index: |i: usize| (i, 0),
@@ -295,11 +298,7 @@ fn reduce_layer(
     depth: usize,
     count: usize,
     source: Option<
-        ProductSource<
-            '_,
-            impl Fn(usize) -> [bool; 2] + Sync,
-            impl Fn(usize) -> (usize, usize) + Sync,
-        >,
+        ProductSource<'_, impl ProductOperands, impl Fn(usize) -> (usize, usize) + Sync>,
     >,
 ) -> Option<LayerChallenge> {
     let initial = source.as_ref().map(ProductSource::first_round);
@@ -399,6 +398,42 @@ impl GateWeights {
     }
 }
 
+trait ProductOperands: Sync {
+    fn pair(&self, index: usize) -> [bool; 2];
+
+    fn left_bits(&self, len: usize) -> Vec<u8> {
+        (0..len)
+            .step_by(u8::BITS as usize)
+            .map(|first| {
+                (first..len).take(u8::BITS as usize).fold(0, |byte, i| {
+                    byte | (u8::from(self.pair(i)[0]) << (i - first))
+                })
+            })
+            .collect()
+    }
+}
+
+impl<T: Fn(usize) -> [bool; 2] + Sync> ProductOperands for T {
+    fn pair(&self, index: usize) -> [bool; 2] {
+        self(index)
+    }
+}
+
+struct ContiguousOperands<'a> {
+    operands: &'a Operands,
+    start: usize,
+}
+
+impl ProductOperands for ContiguousOperands<'_> {
+    fn pair(&self, index: usize) -> [bool; 2] {
+        self.operands.get(self.start + index)
+    }
+
+    fn left_bits(&self, len: usize) -> Vec<u8> {
+        self.operands.left_bits(self.start..self.start + len)
+    }
+}
+
 /// The first sumcheck round can read Boolean operands directly. Allocate the
 /// field tables only once those Boolean pairs have been bound.
 ///
@@ -413,9 +448,7 @@ struct ProductSource<'a, O, I> {
     index: I,
 }
 
-impl<O: Fn(usize) -> [bool; 2] + Sync, I: Fn(usize) -> (usize, usize) + Sync>
-    ProductSource<'_, O, I>
-{
+impl<O: ProductOperands, I: Fn(usize) -> (usize, usize) + Sync> ProductSource<'_, O, I> {
     /// Pairs of products that one task of a pass reads.
     const PAIRS_PER_TASK: usize = 1 << 12;
 
@@ -436,7 +469,7 @@ impl<O: Fn(usize) -> [bool; 2] + Sync, I: Fn(usize) -> (usize, usize) + Sync>
         let mut left = [false; 2];
         let mut right = [None; 2];
         for (lane, i) in (2 * pair..self.len).take(2).enumerate() {
-            let operand = (self.operands)(i);
+            let operand = self.operands.pair(i);
             left[lane] = operand[0];
             if operand[1] {
                 right[lane] = Some((self.index)(i));
@@ -552,17 +585,10 @@ impl ProductTables {
 
     fn new<O, I>(source: &ProductSource<'_, O, I>, at: Gf) -> Self
     where
-        O: Fn(usize) -> [bool; 2] + Sync,
+        O: ProductOperands,
         I: Fn(usize) -> (usize, usize) + Sync,
     {
-        let left_bits = (0..source.len)
-            .step_by(8)
-            .map(|first| {
-                (first..source.len).take(8).fold(0, |byte, i| {
-                    byte | (u8::from((source.operands)(i)[0]) << (i - first))
-                })
-            })
-            .collect();
+        let left_bits = source.operands.left_bits(source.len);
         let right = source.bound_right(at);
         Self {
             left_bits,
@@ -2217,14 +2243,37 @@ mod tests {
                     last = Some(a);
                 }
             }
-            // Reading the final temporary across a boundary keeps its block
-            // out of the group.
+            // Some lanes of an ordinary group reach the final temporary
+            // through an affine form in another block. The group's first
+            // lane imports a derived value that depends only on slots.
             builder.projection_boundary();
-            builder.assign(last.unwrap(), None).unwrap();
+            let last = last.unwrap();
+            let through = builder.derive(last.clone().xor(&y).unwrap()).unwrap();
+            builder.assign(last, None).unwrap();
+            builder.projection_boundary();
+            let independent = builder.derive(x.clone().xor(&y).unwrap()).unwrap();
+            builder.assign(independent.clone(), None).unwrap();
+            for lane in 0..8 {
+                builder.projection_boundary();
+                let input = if lane % 2 == 0 {
+                    &independent
+                } else {
+                    &through
+                };
+                let mut state = y.clone();
+                for _ in &flags {
+                    state = builder
+                        .assign(input.clone(), Some([state, y.clone()]))
+                        .unwrap();
+                }
+            }
+            // This block only sends weights to witness slots.
+            builder.projection_boundary();
+            builder.assign(y, None).unwrap();
             let c = builder.build().unwrap();
             assert_eq!(
                 c.aligned_projection().unwrap().grouped_blocks,
-                if seed % 2 == 0 { 8 } else { 16 }
+                if seed % 2 == 0 { 16 } else { 24 }
             );
             let plan = c.projection.as_ref().unwrap();
             let eta = match seed % 3 {
