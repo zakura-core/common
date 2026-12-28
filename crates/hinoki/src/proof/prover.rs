@@ -133,7 +133,49 @@ impl HinokiKey {
         self.prove_witness(instance, witness)
     }
 
+    /// Check the witness that [`Self::prove_circuit_with_binary`] would commit to, without
+    /// making a proof.
+    ///
+    /// A mock prover checks the field circuit alone. This checks the compiled relation, so
+    /// it also refuses a witness whose cells differ from the binary wires they are bound to.
+    /// It takes the prover's own path to the witness, and refuses what makes that path fail.
+    /// What a proof adds is the soundness of the argument, which this says nothing about.
+    #[cfg(feature = "test-check")]
+    pub fn check_circuit_with_binary<C: Circuit<Fp>>(
+        &self,
+        circuit: &C,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+    ) -> Result<(), String> {
+        let selection = &self.advice_selection;
+        let advice = self.circuit_advice(circuit, instance, selection)?;
+        let advice =
+            |cell: usize| advice[selection.rank(cell).expect("a selected advice cell")];
+        let witness = self
+            .relation
+            .witness_from_advice(instance, inputs, advice)?;
+        self.relation.check_witness(&witness, instance)
+    }
+
     fn prove_witness(
+        &self,
+        instance: &[&[Fp]],
+        witness: Witness,
+    ) -> Result<HinokiProof, String> {
+        // Every proof that a test makes also tests the check that stands in for proofs.
+        #[cfg(feature = "test-check")]
+        {
+            let checked = self.relation.check_witness(&witness, instance);
+            let proved = self.prove_assembled(instance, witness);
+            let agree = checked.is_ok() == proved.is_ok();
+            assert!(agree, "check: {checked:?}, proof: {:?}", proved.map(|_| ()));
+            proved
+        }
+        #[cfg(not(feature = "test-check"))]
+        self.prove_assembled(instance, witness)
+    }
+
+    fn prove_assembled(
         &self,
         instance: &[&[Fp]],
         (mut witness, values, operands): Witness,
