@@ -7,7 +7,7 @@
 //! the device itself, without `std`.
 
 use alloc::vec::Vec;
-use core::fmt;
+use core::{fmt, ops::Range};
 
 use zeroize::Zeroize;
 
@@ -88,6 +88,8 @@ pub(crate) const SIGNATURE_BYTES: usize = (NODE
     / 8;
 /// The signing context of a payment. Not assigned yet.
 pub(crate) const CONTEXT: &[u8] = b"Zcash Ironwood spend";
+/// The byte length of [`payment_message`].
+pub const PAYMENT_MESSAGE_BYTES: usize = 32 + 2 * size_of::<u16>();
 /// The BLAKE2b personalization that derives `qk` from a Bonsai Lite public key, in
 /// [`bonsai_qk`]. Not assigned yet.
 pub(crate) const BONSAI_QK_PERSONALIZATION: &[u8; 16] = b"ZcashBonsaiLt_qk";
@@ -274,6 +276,24 @@ pub fn bonsai_viewing_key(
     FullViewingKey::from_bytes(&keys)
 }
 
+/// The message that a Bonsai key signs for a payment, under the context of [`BONSAI_V2`]:
+/// the transaction's `SigHash`, and then the start and the end of `inputs` in little-endian
+/// order.
+///
+/// `inputs` are positions among the inputs of all the transaction's Ironwood JoinSplits, in
+/// order. The signature authorizes those inputs and no others. A signer that has checked
+/// every JoinSplit can sign the whole range. One that shares the transaction with another
+/// wallet must sign only the inputs of the JoinSplits that it checked.
+pub fn payment_message(sighash: &[u8; 32], inputs: &Range<u16>) -> [u8; PAYMENT_MESSAGE_BYTES] {
+    let mut message = [0; PAYMENT_MESSAGE_BYTES];
+    let (digest, range) = message.split_at_mut(sighash.len());
+    digest.copy_from_slice(sighash);
+    let (start, end) = range.split_at_mut(size_of::<u16>());
+    start.copy_from_slice(&inputs.start.to_le_bytes());
+    end.copy_from_slice(&inputs.end.to_le_bytes());
+    message
+}
+
 /// The quantum intermediate key `qk` for a Bonsai key: the first 32 bytes of its hash
 /// under [`BONSAI_QK_PERSONALIZATION`].
 pub(crate) fn bonsai_qk(public_key: &[u8; PUBLIC_KEY_BYTES]) -> [u8; KEY_BYTES] {
@@ -408,6 +428,14 @@ mod tests {
         let changed = bonsai_viewing_key(&fvk, &public_key).unwrap().to_bytes();
         assert_eq!(changed[..64], fvk.to_bytes()[..64]);
         assert_eq!(changed[64..], BONSAI_RIVK);
+    }
+
+    /// A device that signs without this crate has to lay out the same bytes.
+    #[test]
+    fn payment_message_is_the_digest_then_the_range() {
+        let message = payment_message(&[7; 32], &(0x0102..0x0304));
+        assert_eq!(message[..32], [7; 32]);
+        assert_eq!(message[32..], [0x02, 0x01, 0x04, 0x03]);
     }
 
     /// The phone and the device derive the same commitment for a key switch, and another

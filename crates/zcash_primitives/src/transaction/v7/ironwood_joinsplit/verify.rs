@@ -42,7 +42,8 @@ impl IronwoodJoinSplits {
         !self.joinsplits.is_empty() && self.proofs.len() == self.joinsplits.len()
     }
 
-    /// Check each payment over `sighash` with the key for its JoinSplit size.
+    /// Check each payment over `sighash` with the key for its JoinSplit size, at the position
+    /// of its first input. The signature in the proof authorizes a range of those positions.
     pub(in crate::transaction::v7) fn verify_payment(
         &self,
         sighash: [u8; 32],
@@ -52,20 +53,27 @@ impl IronwoodJoinSplits {
         if !self.has_all_proofs() || self.commitment.is_some() || self.authorization.is_some() {
             return false;
         }
+        let mut inputs = 0;
         (self.joinsplits.iter())
             .zip(&self.proofs)
-            .all(|(joinsplit, proof)| match joinsplit.shape() {
-                Some(JoinSplitShape::Payment2x2) => two.is_some_and(|key| {
-                    joinsplit
-                        .instance(self.anchor, sighash)
-                        .is_some_and(|instance| key.verify(&instance, proof))
-                }),
-                Some(JoinSplitShape::Payment5x5) => five.is_some_and(|key| {
-                    joinsplit
-                        .instance(self.anchor, sighash)
-                        .is_some_and(|instance| key.verify(&instance, proof))
-                }),
-                Some(JoinSplitShape::KeySwitch10x2) | None => false,
+            .all(|(joinsplit, proof)| {
+                let Ok(first_input) = u16::try_from(inputs) else {
+                    return false;
+                };
+                inputs += joinsplit.nullifiers.len();
+                match joinsplit.shape() {
+                    Some(JoinSplitShape::Payment2x2) => two.is_some_and(|key| {
+                        joinsplit
+                            .instance(self.anchor, sighash)
+                            .is_some_and(|instance| key.verify(&instance, first_input, proof))
+                    }),
+                    Some(JoinSplitShape::Payment5x5) => five.is_some_and(|key| {
+                        joinsplit
+                            .instance(self.anchor, sighash)
+                            .is_some_and(|instance| key.verify(&instance, first_input, proof))
+                    }),
+                    Some(JoinSplitShape::KeySwitch10x2) | None => false,
+                }
             })
     }
 

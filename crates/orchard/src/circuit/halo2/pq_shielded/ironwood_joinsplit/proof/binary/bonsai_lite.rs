@@ -6,6 +6,7 @@
 
 pub(in super::super) mod witness;
 
+#[cfg(test)]
 use super::super::super::SIGHASH_BYTES;
 
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::temporary::{self, Prefix};
@@ -745,8 +746,7 @@ const FORS_BYTES: usize = TREES * (FORS_HEIGHT + 1) * BYTES;
 /// returning a bit set when it fails. The chain values of `sig` come in the order that
 /// [`witness::pack`] puts them.
 ///
-/// Panics unless `tx` is a digest of [`SIGHASH_BYTES`] bytes and `context` has at most
-/// 255 bytes, which is all that Bonsai's signer takes.
+/// Panics if `context` has more than 255 bytes, which is all that Bonsai's signer takes.
 pub(in super::super) fn signature(
     g: &mut Builder,
     context: &[u8],
@@ -754,9 +754,6 @@ pub(in super::super) fn signature(
     pk: &[Wire],
     sig: &[Wire],
 ) -> Wire {
-    // The gates would hash a `tx` of any length, but `witness::pack` takes only a digest.
-    // A `pk` or `sig` of the wrong length already fails below.
-    assert_eq!(tx.len(), SIGHASH_BYTES * 8);
     let heights = HEIGHTS;
     let (seed, root) = pk.split_at(NODE);
     let (r, rest) = sig.split_at(NODE);

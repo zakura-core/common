@@ -39,8 +39,9 @@ impl<const N: usize, const M: usize> JoinSplitNotes<N, M> {
     /// rebuilds them under its own `fvk`. They are the ones that a JoinSplit of the
     /// transaction spends and creates only if it has their nullifiers, commitments and
     /// value balance, and its ciphertexts encrypt [`Self::outputs`]. The device must
-    /// check that for every JoinSplit, and that no nullifier repeats in the
-    /// transaction.
+    /// check that for every JoinSplit whose inputs it signs for, as
+    /// [`payment_message`](super::payment_message) describes, and that no nullifier
+    /// repeats in the transaction.
     ///
     /// No proof is made or checked here. A JoinSplit with those values spends and
     /// creates these notes if its proof is valid, which a node checks and the device
@@ -48,7 +49,8 @@ impl<const N: usize, const M: usize> JoinSplitNotes<N, M> {
     /// moves nothing.
     ///
     /// This covers nothing else in the transaction. The device must also account for
-    /// the total value balance as the fee, check every other field, and compute the
+    /// the total value balance of those JoinSplits, which is the fee if the transaction
+    /// has no other inputs or outputs, check every other field, and compute the
     /// `SigHash` itself. It can't tell whether an input is on the chain. The JoinSplit's
     /// proof shows that for inputs with value, and the others may be padding.
     pub fn new(

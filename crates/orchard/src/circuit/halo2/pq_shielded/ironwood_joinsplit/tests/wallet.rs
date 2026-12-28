@@ -1,6 +1,7 @@
 //! A wallet whose notes the tests spend through the public interface.
 
 use alloc::{string::String, vec::Vec};
+use core::ops::Range;
 
 use rand::{SeedableRng, rngs::StdRng};
 use zpq_blake2_144::{KeyMode, SigningKey};
@@ -10,7 +11,7 @@ use super::super::{
 };
 use crate::{
     NoteVersion,
-    hardware_wallet::{CONTEXT, DeviceSecrets, bonsai_viewing_key},
+    hardware_wallet::{CONTEXT, DeviceSecrets, bonsai_viewing_key, payment_message},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Note, Nullifier, Rho},
     value::NoteValue,
@@ -24,8 +25,9 @@ const VALUES: [u64; 12] = [9, 5, 8, 3, 7, 2, 6, 4, 11, 1, 12, 10];
 /// The signed net value that every witness here leaves.
 pub const FEE: u64 = 1;
 
-/// The signature over [`SIGHASH`] of the Bonsai key that the device of `sk` derives.
-pub fn bonsai_authorization(sk: &SpendingKey) -> BonsaiAuthorization {
+/// The signature over [`SIGHASH`] and `inputs` of the Bonsai key that the device of `sk`
+/// derives.
+pub fn bonsai_authorization(sk: &SpendingKey, inputs: Range<u16>) -> BonsaiAuthorization {
     let mut secrets = DeviceSecrets::derive(sk);
     let key = SigningKey::from_seed(
         KeyMode::Regular,
@@ -34,7 +36,10 @@ pub fn bonsai_authorization(sk: &SpendingKey) -> BonsaiAuthorization {
     );
     BonsaiAuthorization {
         public_key: key.public_key(),
-        signature: key.sign(&SIGHASH, CONTEXT).unwrap(),
+        signature: key
+            .sign(&payment_message(&SIGHASH, &inputs), CONTEXT)
+            .unwrap(),
+        inputs,
     }
 }
 
@@ -59,7 +64,7 @@ impl Wallet {
     pub fn with_bonsai_key() -> (Self, BonsaiAuthorization) {
         let mut rng = StdRng::seed_from_u64(1);
         let sk = SpendingKey::random(&mut rng);
-        let authorization = bonsai_authorization(&sk);
+        let authorization = bonsai_authorization(&sk, 0..5);
         let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &authorization.public_key);
         (Self::with_viewing_key(sk, fvk.unwrap(), rng), authorization)
     }
