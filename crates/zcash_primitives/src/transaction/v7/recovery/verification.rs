@@ -1,3 +1,4 @@
+use super::Recovery;
 use crate::transaction::{Transaction, v7::sapling_recovery::sighash};
 use orchard::circuit::{
     KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, SaplingRecoveryKey,
@@ -45,18 +46,27 @@ impl Transaction {
     /// included, belong in the Sapling nullifier set. Read them from
     /// `sapling_withdrawal`, since `sapling_bundle` returns nothing for a withdrawal.
     pub fn verify_recovery(&self, keys: RecoveryVerifier<'_>) -> bool {
-        if let RecoveryVerifier::SaplingWithdrawal {
-            sapling,
-            frozen_root,
-        } = keys
-        {
-            return self.sapling_withdrawal().is_some_and(|w| {
-                let statement = w.statement();
+        match (self.recovery(), keys) {
+            (
+                Some(Recovery::SaplingWithdrawal { withdrawal, .. }),
+                RecoveryVerifier::SaplingWithdrawal {
+                    sapling,
+                    frozen_root,
+                },
+            ) => {
+                let statement = withdrawal.statement();
                 statement.root == frozen_root
-                    && sapling.verify(statement, sighash(self.txid()), w.proof())
-            });
+                    && sapling.verify(statement, sighash(self.txid()), withdrawal.proof())
+            }
+            (
+                Some(Recovery::KeySwitch { ironwood, orchard }),
+                keys @ RecoveryVerifier::KeySwitch { .. },
+            ) => ironwood.verify(orchard, self.txid(), keys),
+            (
+                Some(Recovery::BonsaiPayment { ironwood }),
+                keys @ RecoveryVerifier::BonsaiPayment { .. },
+            ) => ironwood.verify(None, self.txid(), keys),
+            _ => false,
         }
-        self.ironwood_joinsplits()
-            .is_some_and(|bundle| bundle.verify(self.orchard_key_switch(), self.txid(), keys))
     }
 }

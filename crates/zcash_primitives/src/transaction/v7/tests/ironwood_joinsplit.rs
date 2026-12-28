@@ -19,6 +19,7 @@ use super::super::{
         Authorization, Effects, Error, JoinSplit, KeySwitchAuthorization, Kind, OrchardSpend,
         minimum_fee, read,
     },
+    recovery::Recovery,
 };
 use crate::transaction::Transaction;
 
@@ -314,6 +315,42 @@ fn payload_order_is_bound_even_when_compact_fields_are_unchanged() {
 }
 
 #[test]
+fn recovery_distinguishes_switches_without_orchard_from_payments() {
+    let ordinary = Envelope::read(&include_bytes!("nu8/ironwood.bin")[..]).unwrap();
+    assert!(
+        Transaction::from_v7_envelope_with_recovery(ordinary)
+            .unwrap()
+            .recovery()
+            .is_none()
+    );
+    assert!(matches!(
+        sent(&payment()).recovery(),
+        Some(Recovery::BonsaiPayment { .. })
+    ));
+    let switch = effects(
+        Kind::KeySwitch {
+            commitment: [9; 64],
+            orchard: vec![],
+        },
+        vec![joinsplit(1, 10, 2, 800)],
+    )
+    .unwrap()
+    .authorize(Authorization {
+        anchor: [7; 32],
+        proofs: vec![proof(&[1])],
+        key_switch: Some(KeySwitchAuthorization {
+            proof: vec![2],
+            orchard: None,
+        }),
+    })
+    .unwrap();
+    assert!(matches!(
+        sent(&switch).recovery(),
+        Some(Recovery::KeySwitch { orchard: None, .. })
+    ));
+}
+
+#[test]
 fn typed_round_trips() {
     let payment = sent(&payment());
     let joinsplits = payment.ironwood_joinsplits().unwrap();
@@ -333,6 +370,13 @@ fn typed_round_trips() {
             tx.ironwood_joinsplits().unwrap().commitment(),
             Some(&[9; 64])
         );
+        assert!(matches!(
+            tx.recovery(),
+            Some(Recovery::KeySwitch {
+                orchard: Some(_),
+                ..
+            })
+        ));
         let spends = tx.orchard_key_switch().unwrap().spends();
         assert_eq!(spends, [orchard_spend(value.into())]);
     }

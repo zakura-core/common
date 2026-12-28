@@ -52,11 +52,9 @@ mod build;
 #[cfg(feature = "recovery-transaction")]
 pub use build::EncryptedWitness;
 #[cfg(feature = "recovery-verification")]
-mod verification;
-#[cfg(feature = "recovery-verification")]
 mod verify;
 #[cfg(feature = "recovery-verification")]
-pub use verification::RecoveryVerifier;
+pub use super::recovery::RecoveryVerifier;
 
 /// How many notes a key switch JoinSplit spends and makes.
 const KEY_SWITCH_SIZE: (usize, usize) = (10, 2);
