@@ -46,10 +46,13 @@ pub(crate) fn xor_rotated_right<const N: usize>(
     b: &Word<N>,
     amount: usize,
 ) -> Result<Word<N>, &'static str> {
-    try_word(|i| {
+    // Each bit is made in the word, where it stays.
+    let mut word: Word<N> = array::from_fn(|_| BinaryWire::default());
+    for (i, bit) in word.iter_mut().enumerate() {
         let source = (i + amount) % N;
-        a[source].clone().xor(&b[source])
-    })
+        a[source].xor_into(&b[source], bit)?;
+    }
+    Ok(word)
 }
 
 fn is_zero<const N: usize>(word: &Word<N>) -> bool {
@@ -253,26 +256,9 @@ fn add_temporary<const N: usize>(
     a: &Word<N>,
     b: &Word<N>,
 ) -> Result<Word<N>, &'static str> {
-    let mut carry = BinaryWire::default();
-    try_word(|i| {
-        if circuit.folds_constants()
-            && carry.constant_value() == Some(false)
-            && b[i].constant_value() == Some(false)
-        {
-            return Ok(a[i].clone());
-        }
-        let parity = circuit.xor(&a[i], &b[i])?;
-        let sum = circuit.xor(&parity, &carry)?;
-        if i + 1 < N {
-            let factors = [parity, circuit.xor(&a[i], &carry)?];
-            carry = if i % 2 == 0 {
-                circuit.transient(a[i].clone(), factors)?
-            } else {
-                circuit.assign(a[i].clone(), Some(factors))?
-            };
-        }
-        circuit.derive(sum)
-    })
+    let mut sum = array::from_fn(|_| BinaryWire::default());
+    circuit.add_with_temporary_carries(a, b, &mut sum)?;
+    Ok(sum)
 }
 
 /// Name each bit of `word`, an addend the caller keeps XORing, as one wire.
