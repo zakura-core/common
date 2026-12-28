@@ -1,5 +1,7 @@
 //! Checks of the OrchardRecovery circuit and of its proof.
 
+use std::sync::OnceLock;
+
 use crate::backend::ff::Field;
 #[cfg(feature = "test-rigidity")]
 use crate::backend::halo2_gadgets::utilities::hinoki::rigidity;
@@ -50,8 +52,17 @@ fn without_value(note: &Note) -> Note {
     .unwrap()
 }
 
+fn recovery_key() -> &'static OrchardRecoveryKey {
+    static KEY: OnceLock<OrchardRecoveryKey> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let circuit = fixture(FIXTURE_INPUTS).0.without_witnesses();
+        OrchardRecoveryKey::from_circuit(&circuit).unwrap()
+    })
+}
+
 /// Whether Hinoki proves the witness, and the proof verifies.
-fn proves(key: &OrchardRecoveryKey, circuit: &OrchardRecovery, instance: &Instance) -> bool {
+fn proves(circuit: &OrchardRecovery, instance: &Instance) -> bool {
+    let key = recovery_key();
     key.prove(circuit, instance)
         .is_ok_and(|proof| key.decode_and_verify(&instance.to_halo2_instance(), &proof.to_bytes()))
 }
@@ -66,8 +77,7 @@ fn spends_orchard_notes_of_both_scopes() {
     )
     .unwrap()
     .assert_satisfied();
-    // A verifier compiles the key without any witness.
-    let key = OrchardRecoveryKey::from_circuit(&circuit.without_witnesses()).unwrap();
+    let key = recovery_key();
     let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
     let public = instance.to_halo2_instance();
     assert!(key.decode_and_verify(&public, &proof));
@@ -121,7 +131,10 @@ fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
     let (circuit, _) = fixture(FIXTURE_INPUTS);
     let circuit = circuit.without_witnesses();
     let record = PrebuiltBlocks::recording();
-    let alone = OrchardRecoveryKey::compile_ahead(&record, &[], &circuit).unwrap();
+    let digest = OrchardRecoveryKey::compile_ahead(&record, &[], &circuit)
+        .unwrap()
+        .key
+        .key_digest();
     let list = super::binary::block_list(&record);
     if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
         let path = "src/circuit_data/binary_blocks_orchard_recovery";
@@ -136,7 +149,7 @@ fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
     // Built ahead, each is copied, and none is left to build.
     let ahead = PrebuiltBlocks::recording();
     let key = OrchardRecoveryKey::compile_ahead(&ahead, &list, &circuit).unwrap();
-    assert_eq!(key.key.key_digest(), alone.key.key_digest());
+    assert_eq!(key.key.key_digest(), digest);
     assert_eq!(ahead.unused(), 0);
     assert!(ahead.built().is_empty());
 }
@@ -159,11 +172,10 @@ fn the_binary_circuit_binds_the_cells_named_in_advance() {
 #[test]
 fn the_balance_is_the_total_of_the_inputs() {
     let (circuit, mut instance) = fixture(FIXTURE_INPUTS);
-    let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
     let total = FIXTURE_INPUTS.iter().sum::<u64>() as i64;
     for (balance, accepted) in [(total, true), (total + 1, false), (total - 1, false)] {
         instance.orchard_balance = ValueSum::from_raw(balance);
-        assert_eq!(proves(&key, &circuit, &instance), accepted, "{balance}");
+        assert_eq!(proves(&circuit, &instance), accepted, "{balance}");
     }
 }
 
@@ -171,10 +183,9 @@ fn the_balance_is_the_total_of_the_inputs() {
 fn only_a_zero_value_input_can_omit_membership() {
     for (values, accepted) in [([9, 0], true), ([9, 1], false)] {
         let (mut circuit, instance) = fixture(values);
-        let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
         // The leaf has no sibling, so only the turn above it can change.
         circuit.inputs[1].path.as_mut().unwrap().position ^= 1 << 1;
-        assert_eq!(proves(&key, &circuit, &instance), accepted, "{values:?}");
+        assert_eq!(proves(&circuit, &instance), accepted, "{values:?}");
     }
 }
 
@@ -242,7 +253,6 @@ fn the_bit_of_an_input_without_a_value_follows_its_value() {
 fn a_path_turns_either_way_at_every_level() {
     // The second input has no value, so only the first one needs a path to the anchor.
     let (mut circuit, mut instance) = fixture([9, 0]);
-    let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
     let path = circuit.inputs[0].path.as_mut().unwrap();
     let levels = path.siblings.len();
     for (sibling, byte) in path.siblings.iter_mut().zip(0u8..) {
@@ -256,11 +266,11 @@ fn a_path_turns_either_way_at_every_level() {
         let path = circuit.inputs[0].path.as_mut().unwrap();
         path.position = position;
         instance.anchor.root = path.root(Pool::Orchard).unwrap();
-        assert!(proves(&key, &circuit, &instance), "{position:#x}");
+        assert!(proves(&circuit, &instance), "{position:#x}");
 
         // The anchor does not allow another turn at the top.
         circuit.inputs[0].path.as_mut().unwrap().position ^= 1 << (levels - 1);
-        assert!(!proves(&key, &circuit, &instance), "{position:#x}");
+        assert!(!proves(&circuit, &instance), "{position:#x}");
     }
 }
 
@@ -269,7 +279,7 @@ fn a_path_turns_either_way_at_every_level() {
 #[test]
 fn a_path_cannot_lie_about_a_sibling() {
     let (circuit, instance) = fixture([9, 0]);
-    let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     let path = circuit.inputs[0].path.as_ref().unwrap();
     assert_eq!(path.position, 1);
     assert!(path.siblings[1].is_some() && path.siblings[2].is_none());
@@ -312,8 +322,7 @@ fn a_leaf_must_hold_the_commitment_the_rho_and_the_ciphertext_of_its_note() {
         let path = circuit.inputs[0].path.as_ref().unwrap();
         assert_eq!(path.root(Pool::Orchard), Some(instance.anchor.root));
         assert!(pallas_accepts(&circuit, &instance));
-        let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
-        assert!(!proves(&key, &circuit, &instance), "change {index}");
+        assert!(!proves(&circuit, &instance), "change {index}");
     }
 }
 
@@ -343,7 +352,7 @@ fn a_commitment_cannot_open_to_another_value_than_its_ciphertext() {
 
         // Decrypt the true note in the binary relation, and keep the claimed fields that
         // both relations share. The path computes the public anchor for either value.
-        let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
+        let key = recovery_key();
         let mut bits = key.witness_bits(&circuit).unwrap();
         let true_bits = key.witness_bits(&sent).unwrap();
         let shared = FIELDS * CANONICAL_BITS;

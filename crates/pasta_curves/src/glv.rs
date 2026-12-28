@@ -3697,14 +3697,14 @@ fn try_batch_mul_same_scalar_effective<C: GlvParams>(k: &Decomposed<C>, output: 
         return false;
     }
     let live = |p: &&C| !bool::from(p.is_identity());
-    if output.iter().filter(live).count() < BATCH_AFFINE_MIN_POINTS {
+    let live_count = output.iter().filter(live).count();
+    if live_count < BATCH_AFFINE_MIN_POINTS {
         return false;
     }
-    let tables: Vec<EffectiveTable<C>> = output
-        .iter()
-        .filter(live)
-        .map(EffectiveTable::new)
-        .collect();
+    // Filtering hides the exact length from the iterator. Use the count
+    // above so collecting these large tables needs no reallocations.
+    let mut tables = Vec::with_capacity(live_count);
+    tables.extend(output.iter().filter(live).map(EffectiveTable::new));
     let refs: Vec<&EffectiveTable<C>> = tables.iter().collect();
     let mut products = effective_batch_affine_ladder(&refs, k).into_iter();
     for lane in output.iter_mut() {
