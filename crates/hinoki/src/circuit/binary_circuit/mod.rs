@@ -1639,6 +1639,29 @@ impl BinaryCircuitBuilder {
         self.nonlinear[word] |= 1 << (index % 64);
     }
 
+    /// [`Self::mark_nonlinear`] for `first + i` of each bit `i` of `marks`.
+    /// A part has a mark for most of its derived wires or for none, so its
+    /// marks are moved a word at a time.
+    fn mark_nonlinear_from(&mut self, first: u32, marks: &[u64]) {
+        // As marking each wire does, make room up to the last mark only.
+        let Some(last) = marks.iter().rposition(|&word| word != 0) else {
+            return;
+        };
+        let marks = &marks[..=last];
+        let (word, shift) = (first as usize / 64, first % 64);
+        let high = shift != 0 && marks[last] >> (64 - shift) != 0;
+        let end = word + marks.len() + usize::from(high);
+        if self.nonlinear.len() < end {
+            self.nonlinear.resize(end, 0);
+        }
+        for (i, &bits) in marks.iter().enumerate() {
+            self.nonlinear[word + i] |= bits << shift;
+            if shift != 0 && bits >> (64 - shift) != 0 {
+                self.nonlinear[word + i + 1] |= bits >> (64 - shift);
+            }
+        }
+    }
+
     /// Append a gate, scheduling the derived wires that precede it.
     fn push_gate(&mut self, gate: Gate, factors: Option<[Affine; 2]>) {
         // Each gate allocates a slot, so the gate index also fits u32, and
@@ -1975,12 +1998,7 @@ impl BinaryCircuitBuilder {
         for binding in &mut part.bindings {
             binding.start += end.bits;
         }
-        let nonlinear = core::mem::take(&mut other.nonlinear);
-        for (word, bits) in nonlinear.into_iter().enumerate() {
-            for bit in (0..64).filter(|bit| bits >> bit & 1 != 0) {
-                self.mark_nonlinear(derived + word as u32 * 64 + bit);
-            }
-        }
+        self.mark_nonlinear_from(derived, &other.nonlinear);
         let circuit = &mut self.circuit;
         circuit.gates = core::mem::take(&mut part.gates);
         circuit.products = core::mem::take(&mut part.products);
