@@ -21,9 +21,9 @@ pub enum Verifier<'a> {
         /// for whatever tree its maker built, so a withdrawal that names another root fails.
         frozen_root: [u8; 32],
     },
-    /// A payment that a Bonsai key signed. It needs the key of each size that its JoinSplits
-    /// have, and fails without it.
-    BonsaiPayment {
+    /// An Ironwood payment signed with a Bonsai key. Verification requires a key for
+    /// each JoinSplit size in the payment.
+    IronwoodPayment {
         /// For JoinSplits with two inputs.
         two: Option<&'a BonsaiJoinSplitVerifier<2>>,
         /// For JoinSplits with five inputs.
@@ -103,7 +103,10 @@ impl Transaction {
                 validity,
                 orchard_key,
             ),
-            (Some(Operation::Payment { ironwood, .. }), Verifier::BonsaiPayment { two, five }) => {
+            (
+                Some(Operation::Payment { ironwood, .. }),
+                Verifier::IronwoodPayment { two, five },
+            ) => {
                 self.orchard_key_switch().is_none()
                     && ironwood.verify_payment(joinsplit_sighash, two, five)
             }

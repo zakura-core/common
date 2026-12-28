@@ -1258,7 +1258,7 @@ mod proofs {
         let payment = sent(&payment.unwrap());
         let verifier = key.into_verifier();
         let verify_payment = |tx: &Transaction, two| {
-            tx.verify_pq_shielded(Verifier::BonsaiPayment { two, five: None })
+            tx.verify_pq_shielded(Verifier::IronwoodPayment { two, five: None })
         };
         assert!(verify_payment(&payment, Some(&verifier)));
         assert!(!verify_payment(&payment, None));
@@ -1373,7 +1373,7 @@ mod proofs {
 
         let verifier = key.into_verifier();
         let verify = |tx: &Transaction, coins: &[TxOut], pq_coins: &[PqTxOut]| {
-            let keys = Verifier::BonsaiPayment {
+            let keys = Verifier::IronwoodPayment {
                 two: Some(&verifier),
                 five: None,
             };
@@ -1475,7 +1475,7 @@ mod proofs {
         let tx = sent(&payment);
         let two = two_key.into_verifier();
         let five = five_key.into_verifier();
-        let verify = |two, five| tx.verify_pq_shielded(Verifier::BonsaiPayment { two, five });
+        let verify = |two, five| tx.verify_pq_shielded(Verifier::IronwoodPayment { two, five });
         assert!(verify(Some(&two), Some(&five)));
         assert!(!verify(Some(&two), None));
         assert!(!verify(None, Some(&five)));
