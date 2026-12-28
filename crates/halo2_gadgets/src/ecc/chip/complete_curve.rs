@@ -464,13 +464,30 @@ impl CompleteCurveConfig {
         )
     }
 
-    /// Blind a Sinsemilla hash with `[randomness] r`, by a complete addition.
+    /// Blind a Sinsemilla hash with `[randomness] r`, by an incomplete addition
+    /// of two nonidentity points with distinct x-coordinates.
     ///
-    /// The distinct-x checks in [`Self::sinsemilla_hash`] apply only to the
-    /// hash steps. [SinsemillaCommit] uses the group sum here, including
-    /// doubling, cancellation and a zero blinding scalar.
+    /// This is narrower than [SinsemillaCommit], which adds by the group law.
+    /// A commitment has no satisfying witness when the hash equals
+    /// `[randomness] r` or its negative, or when `[randomness] r` is the
+    /// identity. The post-quantum statements exclude those commitments, as the
+    /// [IronwoodJoinSplit statement] does, so that every addition of a
+    /// commitment is checked the same way. The commitment is never the identity.
+    ///
+    /// The checks reuse the gates of [`Self::sinsemilla_hash`], so they add no
+    /// gate to the constraint system. The identity is the only point whose
+    /// x-coordinate is zero, so a nonzero x-coordinate shows that a point is not
+    /// the identity. The product of four differences is nonzero:
+    ///
+    /// | Row | `x_p`     | `x_qr`    | Shows                         |
+    /// |-----|-----------|-----------|-------------------------------|
+    /// | 0   | `hash.x`  | `blind.x` | the operands differ in x      |
+    /// | 1   | 0         | `sum.x`   | the sum is not the identity   |
+    /// | 2   | `hash.x`  | 0         | the hash is not the identity  |
+    /// | 3   | `blind.x` | 0         | the blind is not the identity |
     ///
     /// [SinsemillaCommit]: https://zips.z.cash/protocol/protocol.pdf#concretesinsemillacommit
+    /// [IronwoodJoinSplit statement]: https://zcash.github.io/pqzcash/interim-pq-protocol/shielded/ironwood-joinsplit.html#elliptic-curve-operations
     pub fn blind(
         &self,
         mut layouter: impl Layouter<pallas::Base>,
@@ -479,10 +496,74 @@ impl CompleteCurveConfig {
         randomness: &[CheckedBit],
     ) -> Result<EccPoint, Error> {
         let blind = self.multiply(layouter.namespace(|| "Sinsemilla blinding"), r, randomness)?;
-        self.add(
-            layouter.namespace(|| "blind Sinsemilla commitment"),
-            hash,
-            &blind,
+        layouter.assign_region(
+            || "blind Sinsemilla commitment",
+            |mut region| {
+                // The rows below check what these types claim.
+                let hash =
+                    NonIdentityEccPoint::from_coordinates_unchecked(hash.x.clone(), hash.y.clone());
+                let blind = NonIdentityEccPoint::from_coordinates_unchecked(
+                    blind.x.clone(),
+                    blind.y.clone(),
+                );
+                let zero = Value::known(Assigned::from(pallas::Base::ZERO));
+                region.assign_advice_from_constant(
+                    || "initial product",
+                    self.difference_product,
+                    0,
+                    pallas::Base::ONE,
+                )?;
+
+                self.sinsemilla_step.enable(&mut region, 0)?;
+                let sum = self
+                    .add_incomplete
+                    .assign_region(&hash, &blind, 0, &mut region)?;
+                region.assign_advice_from_constant(
+                    || "identity x",
+                    self.add_incomplete.x_p,
+                    1,
+                    pallas::Base::ZERO,
+                )?;
+                let mut product =
+                    (hash.x.value_field() - blind.x.value_field()) * (zero - sum.x.value_field());
+                region.assign_advice(
+                    || "product of x-coordinate differences",
+                    self.difference_product,
+                    2,
+                    || product,
+                )?;
+
+                self.sinsemilla_step.enable(&mut region, 2)?;
+                for (row, operand) in [(2, &hash), (3, &blind)] {
+                    operand.x.copy_advice(
+                        || "operand x",
+                        &mut region,
+                        self.add_incomplete.x_p,
+                        row,
+                    )?;
+                    region.assign_advice_from_constant(
+                        || "identity x",
+                        self.add_incomplete.x_qr,
+                        row,
+                        pallas::Base::ZERO,
+                    )?;
+                    product = product * operand.x.value_field();
+                }
+                region.assign_advice(
+                    || "product of x-coordinate differences",
+                    self.difference_product,
+                    4,
+                    || product,
+                )?;
+                self.sinsemilla_end.enable(&mut region, 4)?;
+                region.assign_advice(
+                    || "inverse of the product",
+                    self.difference_product_inverse,
+                    4,
+                    || product.map(|product| product.invert()),
+                )?;
+                Ok(sum.into())
+            },
         )
     }
 
@@ -897,11 +978,10 @@ mod tests {
     }
 
     #[test]
-    fn accepts_zero_scalars_and_identity_base() {
+    fn accepts_a_zero_multiplier_and_an_identity_base() {
         let message = vec![false; MESSAGE_BITS];
         let domain = CommitDomain::new(DOMAIN);
         for (rcm, base, multiplier) in [
-            (pallas::Scalar::ZERO, pallas::Point::generator(), scalar(2)),
             (scalar(1), pallas::Point::generator(), pallas::Scalar::ZERO),
             (scalar(1), pallas::Point::identity(), scalar(2)),
         ] {
@@ -1295,11 +1375,13 @@ mod tests {
     }
 
     #[test]
-    fn sinsemilla_blinding_constrains_doubling_and_cancellation() {
+    fn sinsemilla_blinding_rejects_doubling_and_cancellation() {
         let domain = HashDomain::new(DOMAIN);
         let hash = domain.hash_to_point([false; K].into_iter()).unwrap();
         // Choose a synthetic blinding base to force equal x-coordinates in
-        // the final addition. The hash itself uses the usual domain.
+        // the final addition. The hash itself uses the usual domain. The
+        // specification defines both commitments, as the double of the hash
+        // and as the identity.
         for r in [hash, -hash] {
             let circuit = ZeroMessageCircuit {
                 q: domain.Q().to_affine(),
@@ -1308,20 +1390,143 @@ mod tests {
             };
             let [x, y] = coordinates((hash + r).to_affine());
             let public = [x, y, pallas::Base::ZERO, pallas::Base::ONE];
-            MockProver::run(ROW_LOG, &circuit, vec![public.to_vec()])
-                .unwrap()
-                .assert_satisfied();
+            assert!(matches!(
+                MockProver::run(ROW_LOG, &circuit, vec![public.to_vec()]),
+                Err(Error::Synthesis)
+            ));
+        }
 
-            for coordinate in 0..2 {
-                let mut wrong = public;
-                wrong[coordinate] += pallas::Base::ONE;
-                assert!(
-                    MockProver::run(ROW_LOG, &circuit, vec![wrong.to_vec()])
-                        .unwrap()
-                        .verify()
-                        .is_err()
-                );
-            }
+        // Any other blinding base gives the specification's commitment.
+        let r = hash + hash;
+        let circuit = ZeroMessageCircuit {
+            q: domain.Q().to_affine(),
+            message_bits: K,
+            blinding_base: Some(r.to_affine()),
+        };
+        let [x, y] = coordinates((hash + r).to_affine());
+        let public = [x, y, pallas::Base::ZERO, pallas::Base::ONE];
+        MockProver::run(ROW_LOG, &circuit, vec![public.to_vec()])
+            .unwrap()
+            .assert_satisfied();
+        for coordinate in 0..2 {
+            let mut wrong = public;
+            wrong[coordinate] += pallas::Base::ONE;
+            assert!(
+                MockProver::run(ROW_LOG, &circuit, vec![wrong.to_vec()])
+                    .unwrap()
+                    .verify()
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn sinsemilla_blinding_rejects_zero_randomness() {
+        // The blinding point is then the identity, which the incomplete
+        // addition cannot take. The specification's commitment is the hash.
+        let circuit = CurveCircuit {
+            message: vec![false; MESSAGE_BITS],
+            randomness: bits(pallas::Scalar::ZERO, SCALAR_BITS),
+            base: pallas::Point::generator().to_affine(),
+            scalar: bits(scalar(2), SCALAR_BITS),
+            expose_outputs: false,
+        };
+        assert!(matches!(
+            MockProver::run(ROW_LOG, &circuit, vec![vec![]]),
+            Err(Error::Synthesis)
+        ));
+    }
+
+    /// Lay out the rows of the blinding addition with operands that the
+    /// native addition helper refuses, and the sum that the group law gives.
+    #[derive(Clone, Copy)]
+    struct BlindingRowsCircuit {
+        hash: [pallas::Base; 2],
+        blind: [pallas::Base; 2],
+        sum: [pallas::Base; 2],
+    }
+
+    impl Circuit<pallas::Base> for BlindingRowsCircuit {
+        type Config = <ZeroMessageCircuit as Circuit<pallas::Base>>::Config;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            *self
+        }
+
+        fn configure(meta: &mut ConstraintSystem<pallas::Base>) -> Self::Config {
+            ZeroMessageCircuit::configure(meta)
+        }
+
+        fn synthesize(
+            &self,
+            (curve, _, _): Self::Config,
+            mut layouter: impl Layouter<pallas::Base>,
+        ) -> Result<(), Error> {
+            curve.load(&mut layouter)?;
+            layouter.assign_region(
+                || "blinding rows",
+                |mut region| {
+                    let add = &curve.add_incomplete;
+                    let mut assign = |column, row, value: pallas::Base| {
+                        region
+                            .assign_advice(|| "cell", column, row, || Value::known(value))
+                            .map(|_| ())
+                    };
+                    let zero = pallas::Base::ZERO;
+                    let rows = [
+                        [self.hash[0], self.hash[1], self.blind[0], self.blind[1]],
+                        [zero, zero, self.sum[0], self.sum[1]],
+                        [self.hash[0], zero, zero, zero],
+                        [self.blind[0], zero, zero, zero],
+                    ];
+                    let mut products = vec![pallas::Base::ONE];
+                    for (row, cells) in rows.into_iter().enumerate() {
+                        for (column, value) in [add.x_p, add.y_p, add.x_qr, add.y_qr]
+                            .into_iter()
+                            .zip(cells)
+                        {
+                            assign(column, row, value)?;
+                        }
+                        products.push(products[row] * (cells[0] - cells[2]));
+                    }
+                    for row in [0, 2, 4] {
+                        assign(curve.difference_product, row, products[row])?;
+                    }
+                    let inverse = products[4].invert().unwrap_or(zero);
+                    assign(curve.difference_product_inverse, 4, inverse)?;
+                    // The difference checks that `blind` enables, on the same rows.
+                    // The addition's own gate is off, so only they can reject.
+                    curve.sinsemilla_step.enable(&mut region, 0)?;
+                    curve.sinsemilla_step.enable(&mut region, 2)?;
+                    curve.sinsemilla_end.enable(&mut region, 4)
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn sinsemilla_blinding_constraints_reject_exceptional_operands() {
+        let point = |seed| (pallas::Point::generator() * scalar(seed)).to_affine();
+        let (hash, blind) = (point(1), point(2));
+        let sum = |a: pallas::Affine, b: pallas::Affine| coordinates((a + b).to_affine());
+        let identity = pallas::Affine::identity();
+        for (hash, blind, accepted) in [
+            (hash, blind, true),
+            // Doubling and cancellation.
+            (hash, hash, false),
+            (hash, -hash, false),
+            // An identity operand.
+            (hash, identity, false),
+            (identity, blind, false),
+        ] {
+            let circuit = BlindingRowsCircuit {
+                hash: coordinates(hash),
+                blind: coordinates(blind),
+                sum: sum(hash, blind),
+            };
+            let prover = MockProver::run(ROW_LOG, &circuit, vec![vec![]]).unwrap();
+            assert_eq!(prover.verify().is_ok(), accepted);
         }
     }
 

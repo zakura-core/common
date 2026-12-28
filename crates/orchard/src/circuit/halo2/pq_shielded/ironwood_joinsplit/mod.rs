@@ -52,11 +52,14 @@
 //!   in each window but the last, which adds completely.
 //! - `[ivk] g_d` uses the variable-base multiplication of the Action circuit, whose
 //!   incomplete additions the range of the scalar keeps from exceptional cases.
-//! - Every other addition is complete. In particular, [SinsemillaCommit] adds
-//!   `[r] R` to the hash by the group law, as in native Orchard. This covers
-//!   doubling and cancellation without a discrete-log assumption. The
-//!   [JoinSplit cost model] assumes a distinct-x check here too, which would
-//!   exclude these defined commitments.
+//! - A commitment adds `[r] R` to its hash by an incomplete addition of two
+//!   nonidentity points with distinct x-coordinates, as the [JoinSplit statement]
+//!   has it. [SinsemillaCommit] adds by the group law there, so this excludes
+//!   three commitments that it defines: the hash equal to `[r] R`, the hash equal
+//!   to its negative, and `[r] R` the identity. They have no witness. A note's
+//!   `rcm` is a hash of the whole note, and `rivk` and the message of `CommitIvk`
+//!   both come from `sk`, so nobody can choose a message that meets one.
+//! - Every other addition is complete.
 //!
 //! A note also enters as the preimage of its `rcm`, which the BLAKE2b and reduction
 //! chips constrain. The Hinoki proof checks BLAKE2b in the same binary trace as
@@ -92,7 +95,7 @@
 //! ```
 //!
 //! [IronwoodJoinSplit]: https://zcash.github.io/pqzcash/interim-pq-protocol/shielded/ironwood-joinsplit.html
-//! [JoinSplit cost model]: https://zcash.github.io/pqzcash/interim-pq-protocol/shielded/ironwood-joinsplit.html#elliptic-curve-operations
+//! [JoinSplit statement]: https://zcash.github.io/pqzcash/interim-pq-protocol/shielded/ironwood-joinsplit.html#elliptic-curve-operations
 //! [SinsemillaCommit]: https://zips.z.cash/protocol/protocol.pdf#concretesinsemillacommit
 //! [ZIP 2005]: https://zips.z.cash/zip-2005
 //! [`KeySwitchValidityKey`]: super::key_switch::validity::KeySwitchValidityKey
