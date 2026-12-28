@@ -1,6 +1,7 @@
 //! Wallet and verifier entry points for Sapling recovery.
 use super::super::ClosedPoolStatement;
 use super::{Instance, RecoveryAnchor, ValueSum, proof};
+use crate::PreQuantumSpendLimit;
 use alloc::string::String;
 #[cfg(feature = "closed-pool-recovery")]
 use {
@@ -240,7 +241,7 @@ fn input_note(note: &Note, nk: &NullifierDerivingKey, path: StaticPath) -> Input
 
 fn instance(
     e: ClosedPoolStatement,
-    pre_quantum_spend_limit: u64,
+    pre_quantum_spend_limit: PreQuantumSpendLimit,
     sighash: [u8; 32],
 ) -> Option<Instance> {
     if !e.valid() {
@@ -250,7 +251,7 @@ fn instance(
     Some(Instance {
         anchor: RecoveryAnchor { root: e.root },
         nullifiers: e.nullifiers,
-        pre_quantum_spend_limit,
+        pre_quantum_spend_limit: pre_quantum_spend_limit.zatoshis(),
         sighash,
         sapling_balance: ValueSum::from_raw(e.balance),
     })
@@ -271,20 +272,20 @@ impl SaplingRecoveryKey {
     #[cfg(feature = "closed-pool-recovery")]
     /// Prove the funded notes against the final transaction digest.
     ///
-    /// `pre_quantum_spend_limit` is the limit in zatoshis that consensus sets for the
+    /// `pre_quantum_spend_limit` is the limit that consensus sets for the
     /// transaction, and the proof verifies under no other. An exported key without its
     /// parent can take at most that much out of the pool, and gets an error for more.
     pub fn prove(
         &self,
         witness: &SaplingRecoveryWitness,
-        pre_quantum_spend_limit: u64,
+        pre_quantum_spend_limit: PreQuantumSpendLimit,
         sighash: [u8; 32],
     ) -> Result<Vec<u8>, String> {
         let public = instance(witness.effects, pre_quantum_spend_limit, sighash)
             .ok_or("invalid recovery effects")?;
         let authority = known(witness.circuit.authority.as_ref())?;
         if matches!(authority, SpendAuthority::Underived(_))
-            && witness.effects.balance.unsigned_abs() > pre_quantum_spend_limit
+            && witness.effects.balance.unsigned_abs() > pre_quantum_spend_limit.zatoshis()
         {
             return Err("a key without its parent is over the pre-quantum spend limit".into());
         }
@@ -294,14 +295,13 @@ impl SaplingRecoveryKey {
     }
     /// Verify using only public transaction data and the limit that consensus sets.
     ///
-    /// `pre_quantum_spend_limit` is in zatoshis and below 2^63. Up to that balance, the
-    /// proof shows a spend authorizing key but not that it was derived, so whoever can find
-    /// discrete logarithms and has a full viewing key can make one. At zero, every
-    /// withdrawal has to derive its key.
+    /// Up to a balance of `pre_quantum_spend_limit`, the proof shows a spend authorizing key
+    /// but not that it was derived, so whoever can find discrete logarithms and has a full
+    /// viewing key can make one.
     pub fn verify(
         &self,
         effects: ClosedPoolStatement,
-        pre_quantum_spend_limit: u64,
+        pre_quantum_spend_limit: PreQuantumSpendLimit,
         sighash: [u8; 32],
         bytes: &[u8],
     ) -> bool {

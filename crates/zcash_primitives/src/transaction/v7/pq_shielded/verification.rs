@@ -1,10 +1,12 @@
 use super::Operation;
 use crate::transaction::Transaction;
-use orchard::circuit::{
-    KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, SaplingRecoveryKey,
-    ironwood_joinsplit::BonsaiJoinSplitVerifier,
+use orchard::{
+    PreQuantumSpendLimit,
+    circuit::{
+        KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, SaplingRecoveryKey,
+        ironwood_joinsplit::BonsaiJoinSplitVerifier,
+    },
 };
-use zcash_protocol::value::Zatoshis;
 
 /// Keys for the complete set of proofs carried by a PQ shielded transaction.
 #[non_exhaustive]
@@ -16,13 +18,10 @@ pub enum Verifier<'a> {
         /// The final root of the network's Sapling recovery tree. The Sapling proof holds
         /// for whatever tree its maker built, so a withdrawal that names another root fails.
         frozen_root: [u8; 32],
-        /// The most that consensus lets a withdrawal take out of Sapling with a spending
-        /// key that its proof does not derive, such as one exported without the wallet's
-        /// seed. At zero, every withdrawal has to derive its key.
-        ///
-        /// The transaction does not carry the limit, and its proof holds for the one that
-        /// its maker used, so a withdrawal made under another limit fails.
-        pre_quantum_spend_limit: Zatoshis,
+        /// The limit that consensus sets for the withdrawal. The transaction does not carry
+        /// it, and its proof holds for the one that its maker used, so a withdrawal made
+        /// under another limit fails.
+        pre_quantum_spend_limit: PreQuantumSpendLimit,
     },
     /// A payment that a Bonsai key signed. It needs the key of each size that its JoinSplits
     /// have, and fails without it.

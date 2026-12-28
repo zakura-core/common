@@ -1,5 +1,5 @@
 //! Exercise the node's public verifier without constructing a wallet or proving a spend.
-use orchard::circuit::SaplingRecoveryKey;
+use orchard::{PreQuantumSpendLimit, circuit::SaplingRecoveryKey};
 use zcash_primitives::transaction::{
     Transaction,
     v7::{Envelope, PqTxOut, pq_shielded::Verifier, sapling_withdrawal::Effects},
@@ -30,7 +30,7 @@ fn verify_signed_sapling_withdrawal() {
         .try_into()
         .unwrap();
     // Half of what the withdrawal takes, so its proof derives the spending key.
-    let limit = Zatoshis::const_from_u64(100_000);
+    let limit = PreQuantumSpendLimit::from_zatoshis(100_000).unwrap();
     let verify_under = |tx: &Transaction, frozen_root, pre_quantum_spend_limit| {
         tx.verify_pq_shielded(Verifier::SaplingWithdrawal {
             sapling: &sapling,
@@ -41,7 +41,8 @@ fn verify_signed_sapling_withdrawal() {
     let verify_at = |tx: &Transaction, frozen_root| verify_under(tx, frozen_root, limit);
     assert!(verify_at(&tx, root));
     for other in [0, 99_999, 200_000] {
-        assert!(!verify_under(&tx, root, Zatoshis::const_from_u64(other)));
+        let other = PreQuantumSpendLimit::from_zatoshis(other).unwrap();
+        assert!(!verify_under(&tx, root, other));
     }
     // The node still uses the original reader, import and method together.
     use zcash_primitives::transaction::v7::ironwood_joinsplit::RecoveryVerifier;

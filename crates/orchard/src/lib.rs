@@ -62,7 +62,7 @@ compile_error!("select an Orchard backend: backend-halo2");
 
 mod action;
 mod closed_pool;
-pub use closed_pool::ClosedPoolStatement;
+pub use closed_pool::{ClosedPoolStatement, PreQuantumSpendLimit};
 mod address;
 mod backend;
 pub mod builder;

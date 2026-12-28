@@ -74,12 +74,16 @@ impl SaplingWithdrawal {
         txid: TxId,
         sapling: &orchard::circuit::SaplingRecoveryKey,
         frozen_root: [u8; 32],
-        pre_quantum_spend_limit: Zatoshis,
+        pre_quantum_spend_limit: orchard::PreQuantumSpendLimit,
     ) -> bool {
         let statement = self.statement();
-        let limit = pre_quantum_spend_limit.into();
         statement.root == frozen_root
-            && sapling.verify(statement, limit, sighash(txid), self.proof())
+            && sapling.verify(
+                statement,
+                pre_quantum_spend_limit,
+                sighash(txid),
+                self.proof(),
+            )
     }
 }
 

@@ -144,7 +144,10 @@ fn reject_mixed_bundles_extra_outputs_and_missing_proofs_at_decode() {
 mod proofs {
     use super::*;
     use crate::transaction::v7::pq_shielded::Verifier;
-    use orchard::circuit::{ClosedPoolPath, SaplingRecoveryKey, SaplingRecoveryWitness};
+    use orchard::{
+        PreQuantumSpendLimit,
+        circuit::{ClosedPoolPath, SaplingRecoveryKey, SaplingRecoveryWitness},
+    };
     use rand::{SeedableRng, rngs::StdRng};
     use sapling::{
         Rseed,
@@ -176,8 +179,13 @@ mod proofs {
         )
     }
 
-    /// The value of each note, and the pre-quantum spend limit.
+    /// The value of each note.
     const NOTE: u64 = 100_000;
+
+    /// The public type of a limit of `zatoshis`.
+    fn limit(zatoshis: u64) -> PreQuantumSpendLimit {
+        PreQuantumSpendLimit::from_zatoshis(zatoshis).unwrap()
+    }
 
     /// Two notes under their account's parent, or a single one under the account's own key.
     fn witness(rng: &mut StdRng, single: bool) -> SaplingRecoveryWitness {
@@ -209,7 +217,8 @@ mod proofs {
     fn recover_one_or_two_notes_into_a_pq_transparent_output() {
         let sapling = SaplingRecoveryKey::compile().unwrap();
         let mut rng = StdRng::seed_from_u64(43);
-        for single in [false, true] {
+        // The largest limit is above every amount of money.
+        for (single, public) in [(false, NOTE), (true, NOTE), (true, i64::MAX as u64)] {
             let witness = witness(&mut rng, single);
             let statement = witness.effects();
             let key = bonsai::SigningKey::from_seed(
@@ -225,18 +234,20 @@ mod proofs {
             let output = PqTxOut::new(value, ParameterSet::Bonsai, commitment);
             let effects = Effects::new(header(), statement, output, FEE).unwrap();
             let txid = effects.txid();
-            let proof = sapling.prove(&witness, NOTE, effects.sighash()).unwrap();
+            let proof = sapling
+                .prove(&witness, limit(public), effects.sighash())
+                .unwrap();
             let tx = sent(&effects.authorize(proof).unwrap());
             assert_eq!(tx.txid(), txid);
             assert_eq!(tx.sapling_withdrawal().unwrap().statement(), statement);
             assert_eq!(tx.pq_parts().unwrap().outputs(), &[output]);
-            for (limit, accepted) in [(NOTE, true), (NOTE - 1, false), (NOTE + 1, false)] {
+            for other in [public, 0, NOTE - 1, NOTE + 1] {
                 let keys = Verifier::SaplingWithdrawal {
                     sapling: &sapling,
                     frozen_root: statement.root,
-                    pre_quantum_spend_limit: Zatoshis::const_from_u64(limit),
+                    pre_quantum_spend_limit: limit(other),
                 };
-                assert_eq!(tx.verify_pq_shielded(keys), accepted, "{limit}");
+                assert_eq!(tx.verify_pq_shielded(keys), other == public, "{other}");
             }
         }
     }
