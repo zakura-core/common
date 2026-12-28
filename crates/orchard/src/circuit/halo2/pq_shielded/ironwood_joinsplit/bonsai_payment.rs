@@ -10,14 +10,17 @@
 //!   `q_P`;
 //! - `rivk_ext` is a hash of `ak`, `nk` and `qk`, where `qk` is a hash of a Bonsai public key
 //!   `pk`, as in [`bonsai_viewing_key`](crate::hardware_wallet::bonsai_viewing_key);
-//! - a Bonsai signature over `SigHash` verifies under `pk`.
+//! - a Bonsai signature over `SigHash` and a range of input positions verifies under `pk`,
+//!   and the range has every input of the statement.
 //!
 //! The address of each input commits to `rivk_ext`, `ak` and `nk` through its incoming
-//! viewing key, and so to `pk`. Its public inputs are the JoinSplit's. The signature and
-//! `pk` stay private, since either would link a wallet's payments.
+//! viewing key, and so to `pk`. Its public inputs are the JoinSplit's and the position of its
+//! first input among the transaction's. The signature, its range and `pk` stay private, since
+//! any of them could link a wallet's payments.
 //!
-//! The binary circuit hashes `pk` and checks the signature ([`super::proof`]). This module
-//! binds `qk`, `SigHash` and the result to cells.
+//! The binary circuit hashes `pk`, and checks the signature and its range
+//! ([`super::proof`]). This module binds `qk`, `SigHash`, the position and the result to
+//! cells.
 
 use crate::backend::ff::Field;
 use crate::backend::halo2_gadgets::utilities::hinoki::reduction::le_words;
@@ -33,10 +36,14 @@ use super::{
 use crate::{hardware_wallet::QK_RIVK_DOMAIN, keys::FullViewingKey};
 
 /// Region of the cells that the binary circuit binds: the words of `qk`, the public words
-/// of `SigHash`, and a zero for whether the signature fails.
+/// of `SigHash`, the public position of the first input, and a zero for whether the
+/// signature or its range fails.
 pub(super) const REGION: &str = "Bonsai signature check";
 /// The number of cells of [`REGION`].
-pub(super) const CELLS: usize = FIELD_WORDS + SIGHASH_WORDS + 1;
+pub(super) const CELLS: usize = FIELD_WORDS + SIGHASH_WORDS + 2;
+/// The row of the position of the first input, below the words of `SigHash` in their
+/// column.
+const FIRST_INPUT_ROW: usize = SIGHASH_WORDS;
 
 /// The payment circuit with `N` inputs and `N` outputs, with its private inputs.
 pub(super) struct BonsaiPayment<const N: usize> {
@@ -105,13 +112,13 @@ impl<const N: usize> Circuit<Fp> for BonsaiPayment<N> {
                 for (row, word) in qk.iter().enumerate() {
                     word.copy_advice(|| "qk word", &mut region, config.membership, row)?;
                 }
-                for word in 0..SIGHASH_WORDS {
+                for row in 0..=FIRST_INPUT_ROW {
                     region.assign_advice_from_instance(
-                        || "SigHash word",
+                        || "SigHash word or first input",
                         config.sighash,
-                        word,
+                        row,
                         config.membership,
-                        FIELD_WORDS + word,
+                        FIELD_WORDS + row,
                     )?;
                 }
                 region.assign_advice_from_constant(

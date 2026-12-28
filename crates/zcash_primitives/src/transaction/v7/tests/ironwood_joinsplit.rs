@@ -755,7 +755,7 @@ mod proofs {
             RecoveryTree,
             ironwood_joinsplit::{BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitWitness},
         },
-        hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
+        hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key, payment_message},
         keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
         note::{NoteVersion, RandomSeed, Rho},
         note_encryption::{CompactAction, OrchardDomain, OrchardNoteEncryption},
@@ -971,12 +971,14 @@ mod proofs {
         let (joinsplit, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
         let effects = Effects::new(header(), fee, JoinSplitKind::Payment, vec![joinsplit]).unwrap();
         let sighash = effects.sighash();
+        let message = payment_message(&sighash, &(0..2));
         let signature = BonsaiAuthorization {
             public_key: signer.public_key(),
-            signature: signer.sign(&sighash, BONSAI_V2.context).unwrap(),
+            inputs: 0..2,
+            signature: signer.sign(&message, BONSAI_V2.context).unwrap(),
         };
         let key = BonsaiJoinSplitKey::<2>::new().unwrap();
-        let proof = key.prove(&signature, &witness, sighash).unwrap();
+        let proof = key.prove(&signature, &witness, sighash, 0).unwrap();
         let payment = effects.authorize(Authorization {
             anchor: anchor.to_bytes(),
             proofs: vec![proof],
@@ -1057,9 +1059,11 @@ mod proofs {
         )
         .unwrap();
         let sighash = effects.sighash();
+        let message = payment_message(&sighash, &(0..7));
         let signature = BonsaiAuthorization {
             public_key: signer.public_key(),
-            signature: signer.sign(&sighash, BONSAI_V2.context).unwrap(),
+            inputs: 0..7,
+            signature: signer.sign(&message, BONSAI_V2.context).unwrap(),
         };
         let two_key = BonsaiJoinSplitKey::<2>::new().unwrap();
         let five_key = BonsaiJoinSplitKey::<5>::new().unwrap();
@@ -1067,8 +1071,8 @@ mod proofs {
             .authorize(Authorization {
                 anchor: anchor.to_bytes(),
                 proofs: vec![
-                    two_key.prove(&signature, &two, sighash).unwrap(),
-                    five_key.prove(&signature, &five, sighash).unwrap(),
+                    two_key.prove(&signature, &two, sighash, 0).unwrap(),
+                    five_key.prove(&signature, &five, sighash, 2).unwrap(),
                 ],
                 key_switch: None,
             })

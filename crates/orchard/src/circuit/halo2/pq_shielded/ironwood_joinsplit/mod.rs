@@ -1,8 +1,8 @@
 //! Ironwood JoinSplit proofs for payments from [ZIP 2005] notes.
 //!
-//! A payment checks a Bonsai signature over the transaction digest. Each input
-//! address commits to the signing key. A key switch moves up to ten legacy notes
-//! into two outputs under a separate authorization proof.
+//! A payment checks a Bonsai signature over the transaction digest and a range of its
+//! inputs. Each input address commits to the signing key. A key switch moves up to ten
+//! legacy notes into two outputs under a separate authorization proof.
 //!
 //! Both share these checks:
 //!

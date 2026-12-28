@@ -27,7 +27,7 @@ use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 use super::super::{
     gadget::{
         static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
-        wires::{BYTE_BITS, Word, constants, inputs, words},
+        wires::{BYTE_BITS, Word, add, constants, inputs, words},
     },
     ironwood_joinsplit::{FIELD_BYTES, WORD_BITS, tree::ROOT_LIMB_BYTES},
 };
@@ -220,23 +220,6 @@ fn at_most(
         };
     }
     Ok(at_most)
-}
-
-/// The sum of two integers of as many bits, with one more bit for its carry.
-fn add(
-    circuit: &mut BinaryCircuitBuilder,
-    left: &[BinaryWire],
-    right: &[BinaryWire],
-) -> Result<Vec<BinaryWire>, &'static str> {
-    let mut carry = BinaryWire::constant(false);
-    let mut sum = Vec::with_capacity(left.len() + 1);
-    for (left, right) in left.iter().zip(right) {
-        sum.push(circuit.derive(left.clone().xor(right)?.xor(&carry)?)?);
-        let majority = circuit.and(&left.clone().xor(&carry)?, &right.clone().xor(&carry)?)?;
-        carry = circuit.derive(majority.xor(&carry)?)?;
-    }
-    sum.push(carry);
-    Ok(sum)
 }
 
 /// The sum, modulo the order of Jubjub's subgroup, of two scalars below it.
