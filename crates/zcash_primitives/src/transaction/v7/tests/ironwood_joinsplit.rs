@@ -1341,7 +1341,14 @@ mod proofs {
         let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &signer.public_key()).unwrap();
         let key = BonsaiJoinSplitKey::<2>::new().unwrap();
         // Sends what `inputs` and the transparent bundle leave over to a note of `value`.
-        let prove = |inputs: [_; 2], tree: &RecoveryTree, value, transparent, rng: &mut StdRng| {
+        // With `signed_coins`, the proof signs those coins in place of the ones the bundle
+        // was made from, which no wallet does.
+        let prove = |inputs: [_; 2],
+                     tree: &RecoveryTree,
+                     value,
+                     transparent,
+                     signed_coins: Option<crate::transaction::sighash_v7::SpentOutputs>,
+                     rng: &mut StdRng| {
             let outputs = [value, 0].map(|value| (address(&fvk), NoteValue::from_raw(value)));
             let anchor = tree.anchor();
             let witness =
@@ -1350,8 +1357,11 @@ mod proofs {
             let (joinsplit, witness) =
                 JoinSplit::encrypt(witness, [(None, [0; 512]); 2], rng).unwrap();
             let fee = Zatoshis::const_from_u64(800);
-            let effects =
+            let mut effects =
                 Effects::with_transparent(header(), fee, vec![joinsplit], transparent).unwrap();
+            if let Some(coins) = signed_coins {
+                effects.spent = coins;
+            }
             let sighash = effects.sighash();
             let signature = BonsaiAuthorization {
                 public_key: signer.public_key(),
@@ -1384,7 +1394,8 @@ mod proofs {
                 )],
             )
             .unwrap();
-        let (effects, authorization, note) = prove(inputs, &tree, 2200, bundle, &mut rng);
+        let (effects, authorization, note) = prove(inputs, &tree, 2200, bundle, None, &mut rng);
+        let signed_coins = effects.spent.clone();
         let digests = effects.signature_hashes().unwrap();
         let digest = digests.pq_signature_hash(0).unwrap();
         let signature = vault_key.sign(digest.as_ref(), SIGNING_CONTEXT).unwrap();
@@ -1400,8 +1411,30 @@ mod proofs {
             JoinSplitWitness::<2>::dummy_input(&fvk, &mut rng),
         ];
         let (effects, authorization, _) =
-            prove(inputs, &tree, 400, transparent(None, 500), &mut rng);
+            prove(inputs, &tree, 400, transparent(None, 500), None, &mut rng);
         let pay = sent(&effects.authorize(authorization).unwrap());
+
+        // The proof signs the coins and the transparent delta as separate values. This
+        // signer states a delta for a legacy coin worth 9000 more than the one it spends,
+        // and signs the real coins, so the note it makes holds 9000 that no coin paid.
+        let stated = (
+            TxOut::new(Zatoshis::const_from_u64(10_000), script(0x51)),
+            coins.1,
+        );
+        let inputs = [(); 2].map(|_| JoinSplitWitness::<2>::dummy_input(&fvk, &mut rng));
+        let tree = RecoveryTree::build([LegacyLeaf::from(&inputs[0].0)]).unwrap();
+        let bundle = transparent(Some(&stated), 0);
+        let (effects, authorization, _) = prove(
+            inputs,
+            &tree,
+            11_200,
+            bundle,
+            Some(signed_coins.clone()),
+            &mut rng,
+        );
+        let scripts = vec![script(0x51), script(0x51)];
+        let inflated = effects.authorize_with_transparent(authorization, scripts);
+        let inflated = sent(&inflated.unwrap());
 
         let verifier = key.into_verifier();
         let verify = |tx: &Transaction, coins: &[TxOut], pq_coins: &[PqTxOut]| {
@@ -1431,6 +1464,15 @@ mod proofs {
                 five: None
             }));
         }
+        // Its proof holds for the coins it spends, but they do not fund the delta it states.
+        let digest = crate::transaction::sighash_v7::pq_shielded_digest(
+            BundleId::IRONWOOD_JOINSPLIT,
+            inflated.txid(),
+            &signed_coins,
+        );
+        let joinsplits = inflated.ironwood_joinsplits().unwrap();
+        assert!(joinsplits.verify_payment(digest, Some(&verifier), None));
+        assert!(!verify(&inflated, &coins, &pq_coins));
         assert!(!verify(&shield, &[], &[]));
         assert!(!verify(&shield, &coins, &[]));
         assert!(!verify(&shield, &[], &pq_coins));
