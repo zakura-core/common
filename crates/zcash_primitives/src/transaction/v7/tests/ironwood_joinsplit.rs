@@ -721,54 +721,62 @@ mod proofs {
         let new = bonsai_viewing_key(&old, &signer.public_key()).unwrap();
         let fee = Zatoshis::const_from_u64(800);
 
-        // The key switch moves an Ironwood note and an Orchard note.
-        let ironwood = note(&old, 1000, 2, NoteVersion::V3);
-        let leaf = LegacyLeaf::from(&ironwood);
-        let tree = RecoveryTree::build([leaf]).unwrap();
-        let inputs = core::array::from_fn(|i| match i {
-            0 => (ironwood, tree.path(0, leaf).unwrap()),
-            _ => JoinSplitWitness::<10, 2>::dummy_input(&old, &mut rng),
-        });
-        let outputs = [5200, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
-        let anchor = tree.anchor();
-        let witness =
-            JoinSplitWitness::<10, 2>::new(old.clone(), anchor, inputs, outputs, &mut rng).unwrap();
+        let auth_key = KeySwitchAuthKey::new().unwrap();
+        let validity_key = KeySwitchValidityKey::new().unwrap();
+        let orchard_key = KeySwitchOrchardKey::new().unwrap();
+        let ovk = new.to_ovk(Scope::Internal);
+        let memos = [(Some(&ovk), [0; 512]); 2];
+
         let closed = [action(note(&old, 5000, 3, NoteVersion::V2))];
         let closed = OrchardRecoveryTree::build(&closed).unwrap();
         let paths = [closed.path(0).unwrap()];
         let orchard =
             KeySwitchOrchardWitness::new(old.clone(), closed.anchor(), &paths, &mut rng).unwrap();
 
-        let ovk = new.to_ovk(Scope::Internal);
-        let memos = [(Some(&ovk), [0; 512]); 2];
-        let (joinsplit, payloads, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
-        let extra = KeyCommitmentExtra::for_key_switch(&witness.nullifiers()[0]);
-        let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
-        let kind = Kind::KeySwitch {
-            commitment: KeyCommitment::derive(&old, &extra, &trapdoor).to_bytes(),
-            orchard: vec![OrchardSpend::new(&orchard).unwrap()],
+        // Both switches move 6000 into a 5200 note and an 800 fee.
+        let mut switch = |ironwood: Note, orchard: Option<&KeySwitchOrchardWitness>| {
+            let leaf = LegacyLeaf::from(&ironwood);
+            let tree = RecoveryTree::build([leaf]).unwrap();
+            let inputs = core::array::from_fn(|i| match i {
+                0 => (ironwood, tree.path(0, leaf).unwrap()),
+                _ => JoinSplitWitness::<10, 2>::dummy_input(&old, &mut rng),
+            });
+            let outputs = [5200, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
+            let anchor = tree.anchor();
+            let witness =
+                JoinSplitWitness::<10, 2>::new(old.clone(), anchor, inputs, outputs, &mut rng)
+                    .unwrap();
+            let (joinsplit, payloads, witness) =
+                JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
+            let extra = KeyCommitmentExtra::for_key_switch(&witness.nullifiers()[0]);
+            let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
+            let kind = Kind::KeySwitch {
+                commitment: KeyCommitment::derive(&old, &extra, &trapdoor).to_bytes(),
+                orchard: orchard
+                    .into_iter()
+                    .map(|w| OrchardSpend::new(w).unwrap())
+                    .collect(),
+            };
+            let effects = Effects::new(header(), fee, kind, vec![joinsplit], payloads).unwrap();
+            let sighash = effects.sighash();
+            let approval = auth_key.prove(&sk, &extra, &trapdoor, &sighash).unwrap();
+            let validity = validity_key
+                .prove(&witness, &extra, &trapdoor, sighash)
+                .unwrap();
+            let authorization = Authorization {
+                anchor: anchor.to_bytes(),
+                proofs: vec![validity],
+                key_switch: Some(KeySwitchAuthorization {
+                    proof: approval.as_bytes().to_vec(),
+                    orchard: orchard.map(|w| {
+                        let recovery = orchard_key.prove(w, &extra, &trapdoor, sighash).unwrap();
+                        (closed.anchor().to_bytes(), vec![recovery])
+                    }),
+                }),
+            };
+            let tx = sent(&effects.authorize(authorization).unwrap());
+            (tx, *witness.output_notes())
         };
-        let effects = Effects::new(header(), fee, kind, vec![joinsplit], payloads).unwrap();
-        let sighash = effects.sighash();
-        let auth_key = KeySwitchAuthKey::new().unwrap();
-        let validity_key = KeySwitchValidityKey::new().unwrap();
-        let orchard_key = KeySwitchOrchardKey::new().unwrap();
-        let approval = auth_key.prove(&sk, &extra, &trapdoor, &sighash).unwrap();
-        let validity = validity_key
-            .prove(&witness, &extra, &trapdoor, sighash)
-            .unwrap();
-        let recovery = orchard_key
-            .prove(&orchard, &extra, &trapdoor, sighash)
-            .unwrap();
-        let authorization = Authorization {
-            anchor: anchor.to_bytes(),
-            proofs: vec![validity],
-            key_switch: Some(KeySwitchAuthorization {
-                proof: approval.as_bytes().to_vec(),
-                orchard: Some((closed.anchor().to_bytes(), vec![recovery])),
-            }),
-        };
-        let tx = sent(&effects.authorize(authorization).unwrap());
         let verify = |tx: &Transaction| {
             tx.verify_recovery(RecoveryVerifier::KeySwitch {
                 authorization: &auth_key,
@@ -776,6 +784,17 @@ mod proofs {
                 orchard: &orchard_key,
             })
         };
+        let (ironwood_only, _) = switch(note(&old, 6000, 4, NoteVersion::V3), None);
+        assert!(matches!(
+            ironwood_only.recovery(),
+            Some(Recovery::KeySwitch { orchard: None, .. })
+        ));
+        assert!(verify(&ironwood_only));
+        let changed = edited(&ironwood_only, |(header, ..)| header.expiry_height += 1);
+        let changed = Transaction::from_v7_envelope_with_recovery(changed).unwrap();
+        assert!(!verify(&changed));
+
+        let (tx, notes) = switch(note(&old, 1000, 2, NoteVersion::V3), Some(&orchard));
         assert!(verify(&tx));
 
         // Every proof is for these effects and these anchors.
@@ -806,7 +825,6 @@ mod proofs {
             LegacyLeaf::from_parts(*joinsplit.outputs[i].cmx(), rho)
         });
         let tree = RecoveryTree::build(leaves).unwrap();
-        let notes = *witness.output_notes();
         let inputs = [0, 1].map(|i| (notes[i], tree.path(i as u32, leaves[i]).unwrap()));
         let outputs = [4400, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
         let anchor = tree.anchor();
@@ -851,6 +869,7 @@ mod proofs {
         // No kind passes for another, including a payment that a spending key authorizes.
         assert!(!verify(&payment));
         assert!(!verify_payment(&tx, Some(&verifier)));
+        assert!(!verify_payment(&ironwood_only, Some(&verifier)));
         let bytes = include_bytes!("signed/ironwood-joinsplit-2x2.bin");
         let other = Envelope::read(&bytes[..]).unwrap();
         assert!(Transaction::from_v7_envelope_with_recovery(other).is_err());
