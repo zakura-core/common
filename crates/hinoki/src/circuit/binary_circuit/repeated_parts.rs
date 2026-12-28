@@ -8,6 +8,14 @@
 //! wire of the first step's inputs replaced by the wire in its place, and
 //! each wire that the first step made by the one made in its place.
 //!
+//! A block's instructions name each wire by where it lies in the block, so
+//! the steps of a part are the same words wherever it is repeated, but for
+//! where its own wires start and for its inputs. A part that is repeated
+//! keeps those words, its [`Template`], and the block is compiled from them.
+//! The tables of the block then get room for what the part added and no
+//! more, until something reads them, see
+//! [`BinaryCircuitBuilder::fill_parts`].
+//!
 //! A repeated part ends no block and starts none, unlike
 //! [`BinaryCircuitBuilder::repeated_block`]. The circuit is the one that
 //! running the part's function every time builds.
@@ -16,8 +24,11 @@ use alloc::vec::Vec;
 use std::collections::HashMap;
 
 use super::{
-    Affine, AffineBuilder, BinaryCircuitBuilder, BinaryWire, FormBuild, Gate, PackedWireOffset,
-    TemporaryProduct, Wire, Wires, projection::Boundary, repeated_blocks::BlockBody, span::Span,
+    Affine, AffineBuilder, BinaryCircuit, BinaryCircuitBuilder, BinaryWire, FormBuild, Gate,
+    PackedWireOffset, TemporaryProduct, Wire, Wires,
+    projection::{Boundary, step_header},
+    repeated_blocks::BlockBody,
+    span::Span,
 };
 
 /// A wire of a part, relative to where the part starts.
@@ -146,6 +157,217 @@ pub(super) struct Part {
     marks: Vec<u64>,
 }
 
+/// The steps of a part as the schedule of a block has them, for a part with
+/// no temporary product.
+///
+/// A block's schedule names each wire by a register: a slot or a derived
+/// wire of the block by where it lies in the block, and any other wire by
+/// the order in which the block first reads it. So the steps of a part are
+/// the same words wherever the part is repeated, but for where the part's
+/// own wires start and for the registers of its inputs.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(in crate::circuit::binary_circuit) struct Template {
+    /// The words of the steps in the order of the steps. The high half of a
+    /// word says what the low half is: the word itself, a slot or a derived
+    /// wire of the part counted from the part's first, or an input.
+    pub(in crate::circuit::binary_circuit) words: Vec<u64>,
+    /// Where the step of each gate starts and ends in `words`.
+    pub(in crate::circuit::binary_circuit) gates: Vec<[u32; 2]>,
+    /// Where the step of each derived wire starts and ends in `words`.
+    pub(in crate::circuit::binary_circuit) derived: Vec<[u32; 2]>,
+    /// The inputs that the steps of the derived wires read, in the order of
+    /// their first use there.
+    pub(in crate::circuit::binary_circuit) derived_inputs: Vec<u32>,
+    /// The other inputs that the gates read, in the order of their first
+    /// use.
+    pub(in crate::circuit::binary_circuit) gate_inputs: Vec<u32>,
+    /// A word with the bits of the length of every form of the derived
+    /// wires, and one for the forms of the gates.
+    pub(in crate::circuit::binary_circuit) lengths: [u32; 2],
+    /// The gates that have a product, counted from the part's first.
+    pub(in crate::circuit::binary_circuit) products: Vec<u32>,
+    /// How many words the steps of the gates have.
+    pub(in crate::circuit::binary_circuit) gate_words: usize,
+}
+
+impl Template {
+    /// The kinds of a word, in its high half.
+    pub(in crate::circuit::binary_circuit) const SLOT: u64 = 1;
+    pub(in crate::circuit::binary_circuit) const DERIVED: u64 = 2;
+    pub(in crate::circuit::binary_circuit) const INPUT: u64 = 3;
+
+    fn word(local: Local) -> u64 {
+        match local {
+            Local::Slot(slot) => Self::SLOT << 32 | u64::from(slot),
+            Local::Derived(index) => Self::DERIVED << 32 | u64::from(index),
+            Local::Input(index) => Self::INPUT << 32 | u64::from(index),
+        }
+    }
+
+    /// The steps of `part`, whose stored forms `circuit` holds. `None` for
+    /// a part with a temporary product, or with a form too long for the
+    /// first word of a step.
+    fn of(part: &Part, circuit: &BinaryCircuit) -> Option<Self> {
+        if part.added[2] != 0 {
+            return None;
+        }
+        let mut words = Vec::new();
+        // A form as a schedule writes it: its length, register zero if it
+        // has the constant, and its wires in their order. Returns the
+        // length.
+        let form = |words: &mut Vec<u64>, form: &Form| -> Option<u32> {
+            let start = words.len();
+            let constant = match *form {
+                Form::Constant(constant) => constant,
+                Form::Moved { span, .. } | Form::Single { span, .. } => span.constant(),
+                Form::Mixed { constant, .. } => constant,
+            };
+            words.push(0);
+            if constant {
+                words.push(0);
+            }
+            match *form {
+                Form::Constant(_) => {}
+                // The stored form at bases that are counted from the part's
+                // first wires names its wires from there too.
+                Form::Moved { span, bases } => {
+                    words.extend(circuit.wires(&Affine { span, bases }).map(|wire| {
+                        Self::word(match wire {
+                            Wire::Witness(slot) => Local::Slot(slot),
+                            Wire::Derived(index) => Local::Derived(index),
+                        })
+                    }));
+                }
+                Form::Single { span, first } => {
+                    for wire in circuit.wires(&Affine {
+                        span,
+                        bases: [0; 2],
+                    }) {
+                        let kind = usize::from(matches!(wire, Wire::Derived(_)));
+                        words.push(Self::word(first[kind]?));
+                    }
+                }
+                Form::Mixed {
+                    wires: (first, count),
+                    ..
+                } => {
+                    let locals = &part.wires[first as usize..][..count as usize];
+                    words.extend(locals.iter().map(|&local| Self::word(local)));
+                }
+            }
+            let len = u32::try_from(words.len() - start - 1).ok()?;
+            words[start] = u64::from(len);
+            Some(len)
+        };
+        let mut steps = Self::default();
+        let mut output = 0;
+        for step in &part.steps {
+            let start = u32::try_from(words.len()).ok()?;
+            match step {
+                // A header with the length of the form, then the form.
+                Step::Derive(linear) => {
+                    let len = form(&mut words, linear)?;
+                    words[start as usize] = u64::from(step_header(len, true, false)?);
+                    steps.lengths[0] |= len;
+                    steps
+                        .derived
+                        .push([start, u32::try_from(words.len()).ok()?]);
+                }
+                Step::Transient(..) => return None,
+                // A header with the length of the form, the output, the
+                // form without its length, and the factors each with its
+                // length. The form puts its length where the output goes.
+                Step::Gate(linear, factors) => {
+                    words.push(0);
+                    let len = form(&mut words, linear)?;
+                    let header = step_header(len, false, factors.is_some())?;
+                    words[start as usize] = u64::from(header);
+                    words[start as usize + 1] = Self::word(Local::Slot(output));
+                    steps.lengths[1] |= len;
+                    for factor in factors.iter().flatten() {
+                        steps.lengths[1] |= form(&mut words, factor)?;
+                    }
+                    let end = u32::try_from(words.len()).ok()?;
+                    steps.gates.push([start, end]);
+                    steps.gate_words += (end - start) as usize;
+                    if factors.is_some() {
+                        steps.products.push(output);
+                    }
+                    output = output.checked_add(1)?;
+                }
+            }
+        }
+        // Which inputs the steps read first, the derived wires' steps
+        // before the gates', as a block gives its imports registers.
+        let mut read = Vec::new();
+        let Self {
+            gates,
+            derived,
+            derived_inputs,
+            gate_inputs,
+            ..
+        } = &mut steps;
+        for (steps, inputs) in [(&*derived, derived_inputs), (&*gates, gate_inputs)] {
+            for &[start, end] in steps {
+                for &word in &words[start as usize..end as usize] {
+                    let index = word as u32;
+                    if word >> 32 != Self::INPUT {
+                        continue;
+                    }
+                    if read.len() <= index as usize {
+                        read.resize(index as usize + 1, false);
+                    }
+                    if !read[index as usize] {
+                        read[index as usize] = true;
+                        inputs.push(index);
+                    }
+                }
+            }
+        }
+        steps.words = words;
+        Some(steps)
+    }
+}
+
+/// A part that was repeated in the block that is being built: which part,
+/// where the tables of the block hold what it added, the first slot and
+/// derived wire that it made, and where [`Replays::wires`] holds its inputs.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::circuit::binary_circuit) struct Instance {
+    part: u32,
+    pub(in crate::circuit::binary_circuit) gate: u32,
+    pub(in crate::circuit::binary_circuit) derived: u32,
+    /// Where the table of the factors holds those of the part.
+    product: u32,
+    pub(in crate::circuit::binary_circuit) bases: [u32; 2],
+    pub(in crate::circuit::binary_circuit) wires: (u32, u32),
+    /// Whether the tables have no more than room for what the part added.
+    /// Then the steps of the part are all that says what it added, until
+    /// [`BinaryCircuitBuilder::fill_parts`] writes the tables.
+    pub(in crate::circuit::binary_circuit) unwritten: bool,
+}
+
+/// The parts that were repeated in the block that is being built, in their
+/// order. A block is compiled from the steps of these parts and from the
+/// tables for everything else, and is the block that the tables alone give
+/// once they are written.
+#[derive(Debug, Default)]
+pub(in crate::circuit::binary_circuit) struct Replays {
+    pub(in crate::circuit::binary_circuit) instances: Vec<Instance>,
+    pub(in crate::circuit::binary_circuit) wires: Vec<Wire>,
+}
+
+impl Replays {
+    /// The input wires that a builder whose blocks may never end keeps at
+    /// most.
+    const UNBOUNDED: usize = 1 << 18;
+
+    pub(in crate::circuit::binary_circuit) fn clear(&mut self) {
+        self.instances.clear();
+        self.wires.clear();
+    }
+}
+
 /// The form that was stored last for one kind of mixed form of a part: its
 /// offsets, with zeros after them, and where the builder keeps them.
 #[derive(Clone, Copy, Debug)]
@@ -165,6 +387,12 @@ impl Alike {
 struct Repeated {
     part: Part,
     alike: Vec<Alike>,
+    /// The steps as a schedule has them, once the part has been repeated
+    /// twice: nothing inside if the part has a temporary product or a form
+    /// too long for a step.
+    template: Option<Option<Template>>,
+    /// Whether the part has been repeated.
+    repeated: bool,
 }
 
 /// What [`BinaryCircuitBuilder::repeated_part`] does with a part that it
@@ -292,12 +520,36 @@ pub(super) struct Parts {
 }
 
 impl Parts {
+    /// The steps of the part of `instance`.
+    pub(in crate::circuit::binary_circuit) fn template(&self, instance: &Instance) -> &Template {
+        let repeated = &self.built[instance.part as usize];
+        (repeated.template.as_ref().and_then(Option::as_ref))
+            .expect("a part with an instance has its steps")
+    }
+
     /// Forget every part. The forms of a part are kept in the tables of the
     /// builder that built it.
     pub(super) fn clear(&mut self) {
         self.known.clear();
         self.built.clear();
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Whether a part that is repeated on this thread writes the tables,
+    /// as it does where the tables are read.
+    pub(super) static WRITTEN_PARTS: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
+}
+
+/// Whether every repeated part is to write the tables. Only a test asks
+/// for that.
+fn written_parts() -> bool {
+    #[cfg(test)]
+    return WRITTEN_PARTS.get();
+    #[cfg(not(test))]
+    false
 }
 
 /// The tags of [`Step`] in the log of a part that is being built.
@@ -381,7 +633,7 @@ impl BinaryCircuitBuilder {
                 let index = index as usize;
                 let mut repeated = core::mem::take(&mut self.parts.built[index]);
                 let wires = core::mem::take(&mut self.parts.wires);
-                let result = self.repeat_part_on(&mut repeated, &wires, outputs);
+                let result = self.repeat_part_on(index, &mut repeated, &wires, outputs);
                 self.parts.wires = wires;
                 self.parts.built[index] = repeated;
                 result
@@ -695,17 +947,36 @@ impl BinaryCircuitBuilder {
             ],
             marks,
         };
-        Some(Repeated { part, alike })
+        Some(Repeated {
+            part,
+            alike,
+            template: None,
+            repeated: false,
+        })
     }
 
     /// Add the part of `repeated` on the wires `inputs`.
     fn repeat_part_on(
         &mut self,
+        index: usize,
         repeated: &mut Repeated,
         inputs: &[Wire],
         outputs: &mut [BinaryWire],
     ) -> Result<(), &'static str> {
-        let Repeated { part, alike } = repeated;
+        let Repeated {
+            part,
+            alike,
+            template,
+            repeated,
+        } = repeated;
+        // A part that is repeated twice is mostly repeated many times, and
+        // one that is repeated once has no use for its steps.
+        if *repeated && template.is_none() {
+            *template = Some(Template::of(part, &self.circuit));
+        }
+        *repeated = true;
+        let template = template.as_ref().and_then(Option::as_ref);
+        let tables = [self.circuit.gates.len(), self.circuit.derived.len()];
         if outputs.len() != part.outputs.len() {
             return Err("a part returns as many wires as the one it repeats");
         }
@@ -723,6 +994,59 @@ impl BinaryCircuitBuilder {
                 .map_err(|_| "too many binary derivations")?;
         }
         self.mark_nonlinear_from(bases[1], &part.marks);
+        // A part with a template leaves its steps to the template, and the
+        // tables get room for them. A part that is being built reads the
+        // tables of what it added, so inside one the tables are written.
+        // A builder that has ended no block may never end one, and keeps
+        // the inputs of few parts.
+        let replays = &mut self.replays;
+        let instance = match template {
+            Some(_) if self.bounded || replays.wires.len() + inputs.len() <= Replays::UNBOUNDED => {
+                let table = |len: usize| u32::try_from(len).ok();
+                (|| {
+                    Some(Instance {
+                        part: table(index)?,
+                        gate: table(tables[0])?,
+                        derived: table(tables[1])?,
+                        product: table(self.circuit.products.len())?,
+                        bases,
+                        wires: (table(replays.wires.len())?, table(inputs.len())?),
+                        unwritten: self.part_log.is_none() && !written_parts(),
+                    })
+                })()
+            }
+            _ => None,
+        };
+        if let (Some(instance), Some(template)) = (instance, template)
+            && instance.unwritten
+        {
+            replays.wires.extend_from_slice(inputs);
+            replays.instances.push(instance);
+            let circuit = &mut self.circuit;
+            let empty = Affine {
+                span: Span::empty(false),
+                bases: [0; 2],
+            };
+            let gate = Gate {
+                output: 0,
+                linear: empty.clone(),
+            };
+            circuit.gates.resize(tables[0] + gates, gate);
+            circuit.derived.resize(tables[1] + derived, empty.clone());
+            // A gate of the part has an index, as its slot has.
+            (circuit.products).extend(template.products.iter().map(|gate| instance.gate + gate));
+            let factors = circuit.product_factors.len() + products;
+            circuit
+                .product_factors
+                .resize(factors, [empty.clone(), empty]);
+            circuit.bits += gates;
+            if gates != 0 {
+                self.open_temporary = false;
+            }
+            self.nested |= part.nested;
+            self.part_outputs(part, bases, inputs, outputs);
+            return Ok(());
+        }
         let circuit = &mut self.circuit;
         circuit.gates.reserve(gates);
         circuit.derived.reserve(derived);
@@ -769,6 +1093,23 @@ impl BinaryCircuitBuilder {
             log.extend(part.steps.iter().map(Step::tag));
         }
         self.nested |= part.nested;
+        if let Some(instance) = instance {
+            self.replays.wires.extend_from_slice(inputs);
+            self.replays.instances.push(instance);
+        }
+        self.part_outputs(part, bases, inputs, outputs);
+        Ok(())
+    }
+
+    /// Write the wires that `part` returns at `bases` on `inputs`.
+    fn part_outputs(
+        &self,
+        part: &Part,
+        bases: [u32; 2],
+        inputs: &[Wire],
+        outputs: &mut [BinaryWire],
+    ) {
+        let locals = part.wires.as_slice();
         let owner = self.owner;
         let wire = |local: Local| local.wire(bases, inputs);
         for (output, &(constant, first, count)) in outputs.iter_mut().zip(&part.outputs) {
@@ -789,6 +1130,114 @@ impl BinaryCircuitBuilder {
                 value: AffineBuilder { constant, wires },
                 owner: (!locals.is_empty()).then_some(owner),
             };
+        }
+    }
+
+    /// Whether a part was repeated in the current block whose steps the
+    /// tables do not hold yet.
+    pub(super) fn has_unwritten_parts(&self) -> bool {
+        (self.replays.instances.iter()).any(|instance| instance.unwritten)
+    }
+
+    /// Write to the tables what every part added that left them unwritten,
+    /// so that they hold the block as they do without such a part. What
+    /// reads the tables of the current block, other than
+    /// [`projection::Compiler::push`](super::projection::Compiler::push)
+    /// with the parts, calls this first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a form does not fit the wire tables.
+    pub(super) fn fill_parts(&mut self) -> Result<(), &'static str> {
+        if !self.has_unwritten_parts() {
+            return Ok(());
+        }
+        let mut replays = core::mem::take(&mut self.replays);
+        let result = self.fill_parts_of(&mut replays);
+        self.replays = replays;
+        result
+    }
+
+    fn fill_parts_of(&mut self, replays: &mut Replays) -> Result<(), &'static str> {
+        // The steps of the derived wires as `push_gate` notes them: for a
+        // gate after a new derived wire, the gate and the last such wire.
+        // A gate of a part noted none, and a gate after a part noted one
+        // that a gate of the part may have noted already.
+        let noted = core::mem::take(&mut self.circuit.derivation_steps);
+        let mut noted = noted.into_iter().peekable();
+        let mut steps = Vec::<(u32, u32)>::new();
+        fn note(steps: &mut Vec<(u32, u32)>, gate: u32, last: u32) {
+            if steps.last().is_none_or(|&(_, previous)| previous != last) {
+                steps.push((gate, last));
+            }
+        }
+        for instance in &mut replays.instances {
+            if !instance.unwritten {
+                continue;
+            }
+            while let Some((gate, last)) = noted.next_if(|&(gate, _)| gate < instance.gate) {
+                note(&mut steps, gate, last);
+            }
+            let (first, count) = instance.wires;
+            let inputs = &replays.wires[first as usize..][..count as usize];
+            let index = instance.part as usize;
+            let mut repeated = core::mem::take(&mut self.parts.built[index]);
+            let result = self.fill_part(&mut repeated, instance, inputs, &mut steps);
+            self.parts.built[index] = repeated;
+            result?;
+            instance.unwritten = false;
+        }
+        for (gate, last) in noted {
+            note(&mut steps, gate, last);
+        }
+        self.circuit.derivation_steps = steps;
+        Ok(())
+    }
+
+    /// Write what the part of `instance` added to the room that the tables
+    /// have for it, and note the steps of its derived wires in `steps`.
+    fn fill_part(
+        &mut self,
+        repeated: &mut Repeated,
+        instance: &Instance,
+        inputs: &[Wire],
+        steps: &mut Vec<(u32, u32)>,
+    ) -> Result<(), &'static str> {
+        let Repeated { part, alike, .. } = repeated;
+        let bases = instance.bases;
+        let locals = part.wires.as_slice();
+        let [mut gate, mut derived, mut product] =
+            [instance.gate, instance.derived, instance.product].map(|at| at as usize);
+        let mut output = bases[0];
+        for step in &part.steps {
+            match step {
+                Step::Derive(form) => {
+                    let affine = self.repeated_form(form, locals, alike, bases, inputs)?;
+                    self.circuit.derived[derived] = affine;
+                    derived += 1;
+                }
+                Step::Transient(..) => unreachable!("a part with a template has no temporary"),
+                Step::Gate(linear, factors) => {
+                    let linear = self.repeated_form(linear, locals, alike, bases, inputs)?;
+                    if let Some([left, right]) = factors {
+                        let factors = [
+                            self.repeated_form(left, locals, alike, bases, inputs)?,
+                            self.repeated_form(right, locals, alike, bases, inputs)?,
+                        ];
+                        self.circuit.product_factors[product] = factors;
+                        product += 1;
+                    }
+                    if let Some(last) = derived.checked_sub(1) {
+                        let (gate, last) = (gate as u32, last as u32);
+                        if steps.last().is_none_or(|&(_, previous)| previous != last) {
+                            steps.push((gate, last));
+                        }
+                    }
+                    self.circuit.gates[gate] = Gate { output, linear };
+                    gate += 1;
+                    output = output.wrapping_add(1);
+                }
+            }
         }
         Ok(())
     }
@@ -1002,6 +1451,12 @@ mod tests {
     /// kinds: inputs, constants, words with a repeated wire, sums, and the
     /// outputs of earlier parts, with a boundary now and then.
     fn chain(mode: Mode) -> (BinaryCircuit, usize) {
+        chain_of(mode, true)
+    }
+
+    /// [`chain`], with temporary sums or without. A circuit without a
+    /// temporary product keeps its blocks.
+    fn chain_of(mode: Mode, temporaries: bool) -> (BinaryCircuit, usize) {
         let mut g = BinaryCircuitBuilder::new().with_constant_folding();
         g.parts.mode = mode;
         let word = |g: &mut BinaryCircuitBuilder| -> Vec<BinaryWire> {
@@ -1026,7 +1481,7 @@ mod tests {
             let mut out = vec![BinaryWire::default(); WIDTH];
             let inputs = [&words[a][..], &words[b][..]];
             let (parameters, body): (&[usize], BlockBody) = match next(4) {
-                0 => (&[], temporary),
+                0 if temporaries => (&[], temporary),
                 1 => (&[1], ripple),
                 _ => (&[0], ripple),
             };
@@ -1086,6 +1541,126 @@ mod tests {
             repeated.evaluate(&inputs).unwrap(),
             built.evaluate(&inputs).unwrap()
         );
+    }
+
+    /// A circuit built with the tables of its repeated parts written or
+    /// not, and compiled from the steps of the parts or from the tables.
+    fn chain_by(temporaries: bool, written: bool, without: bool) -> BinaryCircuit {
+        use crate::circuit::binary_circuit::projection::WITHOUT_PARTS;
+        WRITTEN_PARTS.set(written);
+        WITHOUT_PARTS.set(without);
+        let (circuit, _) = chain_of(Mode::Repeat, temporaries);
+        WRITTEN_PARTS.set(false);
+        WITHOUT_PARTS.set(false);
+        circuit
+    }
+
+    /// The blocks of a circuit, with their shapes, imports and pages. None
+    /// for a circuit that was given its tables back.
+    fn blocks(circuit: &BinaryCircuit) -> Option<std::string::String> {
+        let plan = circuit.projection.as_ref()?;
+        Some(plan.blocks_as_text())
+    }
+
+    /// A part that is repeated leaves its steps to its template, and the
+    /// block is compiled from those. The tables are written where they are
+    /// read. Every way gives the blocks that building each part gives.
+    #[test]
+    fn a_block_is_the_same_from_the_steps_of_its_parts_and_from_its_tables() {
+        for temporaries in [false, true] {
+            let (built, _) = chain_of(Mode::Off, temporaries);
+            assert_eq!(blocks(&built).is_some(), !temporaries);
+            let inputs: Vec<bool> = (0..built.input_count()).map(|i| i % 3 == 1).collect();
+            let bits = built.evaluate(&inputs).unwrap();
+            for (written, without) in [(false, false), (true, false), (false, true), (true, true)] {
+                let repeated = chain_by(temporaries, written, without);
+                assert_eq!(digest(&repeated), digest(&built), "{written} {without}");
+                assert!(blocks(&repeated) == blocks(&built), "{written} {without}");
+                assert_eq!(repeated.evaluate(&inputs).unwrap(), bits);
+            }
+        }
+    }
+
+    /// Ripples on the outputs of the ripples before them, after a block
+    /// has ended. `end` is called before the circuit is built.
+    fn ripples(end: impl FnOnce(&mut BinaryCircuitBuilder)) -> BinaryCircuitBuilder {
+        let mut g = BinaryCircuitBuilder::new().with_constant_folding();
+        g.parts.mode = Mode::Repeat;
+        let a: Vec<_> = (0..WIDTH).map(|_| g.input().unwrap()).collect();
+        let mut b: Vec<_> = (0..WIDTH).map(|_| g.input().unwrap()).collect();
+        g.projection_boundary();
+        for round in 0..24 {
+            let mut out = vec![BinaryWire::default(); WIDTH];
+            g.repeated_part(&[round % 2], &[&a, &b], &mut out, ripple)
+                .unwrap();
+            b = out.into_iter().map(|bit| g.derive(bit).unwrap()).collect();
+            if round % 4 == 1 {
+                // A gate between two parts, after derived wires.
+                b[0] = g.assign(b[0].clone(), None).unwrap();
+            }
+        }
+        end(&mut g);
+        g
+    }
+
+    /// The tables hold what a part added once they are filled: the forms,
+    /// and the steps of the derived wires as each gate notes them.
+    #[test]
+    fn filled_tables_are_the_tables_that_repeating_a_part_writes() {
+        let tables = |g: &BinaryCircuitBuilder| {
+            let c = &g.circuit;
+            let form = |f: &Affine| (f.constant(), c.wires(f).collect::<Vec<_>>());
+            (
+                c.gates
+                    .iter()
+                    .map(|gate| (gate.output, form(&gate.linear)))
+                    .collect::<Vec<_>>(),
+                c.derived.iter().map(form).collect::<Vec<_>>(),
+                c.products.clone(),
+                c.product_factors
+                    .iter()
+                    .map(|[left, right]| [form(left), form(right)])
+                    .collect::<Vec<_>>(),
+                c.derivation_steps.clone(),
+                c.bits,
+            )
+        };
+        WRITTEN_PARTS.set(true);
+        let written = ripples(|g| assert!(!g.has_unwritten_parts()));
+        WRITTEN_PARTS.set(false);
+        let filled = ripples(|g| {
+            assert!(g.has_unwritten_parts());
+            g.fill_parts().unwrap();
+            assert!(!g.has_unwritten_parts());
+        });
+        assert_eq!(tables(&filled), tables(&written));
+        assert!(!written.circuit.derivation_steps.is_empty());
+        let unfilled = ripples(|_| ());
+        assert_eq!(
+            digest(&unfilled.build().unwrap()),
+            digest(&written.build().unwrap())
+        );
+    }
+
+    /// A builder that is appended has its tables read.
+    #[test]
+    fn an_appended_builder_brings_the_parts_that_it_repeated() {
+        let appended = |written: bool| {
+            WRITTEN_PARTS.set(written);
+            let mut whole = BinaryCircuitBuilder::new().with_constant_folding();
+            let first = whole.input().unwrap();
+            whole.assign(first, None).unwrap();
+            whole.projection_boundary();
+            let other = ripples(|g| assert_eq!(g.has_unwritten_parts(), !written));
+            WRITTEN_PARTS.set(false);
+            whole.append(other).unwrap();
+            let circuit = whole.build().unwrap();
+            (
+                digest(&circuit),
+                blocks(&circuit).expect("a circuit of blocks"),
+            )
+        };
+        assert_eq!(appended(false), appended(true));
     }
 
     /// Wires get the indices of their first use, in a table that grows and

@@ -134,7 +134,11 @@ macro_rules! with_steps {
 /// The first word of a step: the length of its form, whether it is the
 /// step of a derived wire and not of a gate, and whether it has factors.
 /// `None` if the length does not fit beside the flags.
-pub(super) fn step_header(len: u32, derived: bool, product: bool) -> Option<u32> {
+pub(in crate::circuit::binary_circuit) fn step_header(
+    len: u32,
+    derived: bool,
+    product: bool,
+) -> Option<u32> {
     let derived = if derived { DERIVED } else { 0 };
     let product = if product { PRODUCT } else { 0 };
     (len < 1 << (u32::BITS - FLAGS)).then_some(len << FLAGS | derived | product)
