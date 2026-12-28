@@ -12,8 +12,8 @@
 //! bundle-local rule that relates bundles to each other.
 //!
 //! Ironwood JoinSplits and Orchard key switches use the typed decoders and digest
-//! functions. Historical Sapling and Orchard withdrawals commit to fixed-length
-//! statements and nonempty proof bytes.
+//! functions. Sapling withdrawals commit to a fixed-length statement and a
+//! nonempty proof.
 //!
 //! [`Envelope`]: super::Envelope
 //! [`Envelope::txid`]: super::Envelope::txid
@@ -75,9 +75,7 @@ pub(super) fn effects_digest(effect: &BundleData) -> Option<Result<[u8; 32], Inv
         BundleId::IRONWOOD_JOINSPLIT => decode(effect, MapKind::EffectBundles, |r| {
             IronwoodJoinSplits::read_effects(r).map(|effects| effects.effects_digest())
         }),
-        BundleId::SAPLING_RECOVERY | BundleId::ORCHARD_RECOVERY => {
-            recovery_digest(effect, MapKind::EffectBundles)
-        }
+        BundleId::SAPLING_RECOVERY => recovery_digest(effect, MapKind::EffectBundles),
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
@@ -130,23 +128,17 @@ pub(super) fn auth_digest(
             decode(auth, MapKind::AuthBundles, |r| bundle.read_auth(r))
                 .map(|()| bundle.auth_digest())
         }),
-        BundleId::SAPLING_RECOVERY | BundleId::ORCHARD_RECOVERY
-            if effect.data.len() != WITHDRAWAL_LEN =>
-        {
-            Err(InvalidPayload {
-                map: MapKind::EffectBundles,
-                error: io::Error::new(io::ErrorKind::InvalidData, "invalid recovery effect length"),
-            })
-        }
-        BundleId::SAPLING_RECOVERY | BundleId::ORCHARD_RECOVERY => {
-            recovery_digest(auth, MapKind::AuthBundles)
-        }
+        BundleId::SAPLING_RECOVERY if effect.data.len() != WITHDRAWAL_LEN => Err(InvalidPayload {
+            map: MapKind::EffectBundles,
+            error: io::Error::new(io::ErrorKind::InvalidData, "invalid recovery effect length"),
+        }),
+        BundleId::SAPLING_RECOVERY => recovery_digest(auth, MapKind::AuthBundles),
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
 }
 
-// A historical withdrawal contains a root and two nullifiers.
+// A Sapling withdrawal contains a root and two nullifiers.
 const WITHDRAWAL_LEN: usize = 3 * 32;
 
 fn recovery_digest(bundle: &BundleData, map: MapKind) -> Result<Blake2bHash, InvalidPayload> {
