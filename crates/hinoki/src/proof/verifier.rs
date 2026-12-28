@@ -54,13 +54,14 @@ impl HinokiVerifier {
 
 impl HinokiKey {
     #[cfg(feature = "std")]
-    /// Release witness generation data after compiling and pinning the key.
+    /// Release the witness program and bit sumcheck chunk index after pinning the key.
     ///
     /// A circuit held as blocks keeps only their compiled plan, which
     /// evaluates every challenge. Other circuits retain the gates used by
     /// forward evaluation.
     pub fn into_verifier(mut self) -> HinokiVerifier {
         self.relation.discard_witness_program();
+        self.bits.discard_chunk_index();
         self.advice_selection =
             super::AdviceSelection::new(self.relation.rows, 0, core::iter::empty());
         HinokiVerifier(self)

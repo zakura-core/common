@@ -132,6 +132,11 @@ impl Layout {
         Ok((Self::new(limb_counts, chunks, column_bits)?, opening))
     }
 
+    #[cfg(feature = "std")]
+    pub(in crate::proof) fn discard_chunk_index(&mut self) {
+        self.chunks.discard_chunk_index();
+    }
+
     fn limbs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.limb_counts
             .iter()

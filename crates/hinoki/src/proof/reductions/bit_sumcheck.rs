@@ -126,6 +126,14 @@ impl BitChunks {
         self.words.iter().copied().map(Interval::word)
     }
 
+    // The verifier reads the intervals in slot order. Only the prover visits
+    // them by chunk.
+    #[cfg(feature = "std")]
+    pub(super) fn discard_chunk_index(&mut self) {
+        self.order = Vec::new();
+        self.offsets = Vec::new();
+    }
+
     fn first_round<S: PackedField>(&self, coefficients: &[S], witness: &Packed) -> [S; 2] {
         const EVEN: u64 = 0x5555_5555_5555_5555;
         let swapped = Packed {
@@ -578,6 +586,27 @@ fn scale<S: PackedField>(value: S, factor: i128) -> S {
 mod tests {
     use super::super::sumcheck::{dot_round, fold};
     use super::*;
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn discarding_the_chunk_index_keeps_slot_order() {
+        let slots = [(CHUNK_BITS, 1), (CHUNK_BITS - 1, 2), (0, 1)];
+        let words = slots.map(|(bit, width)| Interval::new(WordShape { bit, width }).unwrap());
+        let mut chunks = BitChunks::from_intervals(words.into(), CHUNK_BITS + 1, CHUNK_LOG + 1);
+        assert_eq!(chunks.order.len(), slots.len());
+        assert_eq!(chunks.offsets.len(), 2);
+
+        chunks.discard_chunk_index();
+
+        assert_eq!(chunks.order.capacity(), 0);
+        assert_eq!(chunks.offsets.capacity(), 0);
+        assert!(
+            chunks
+                .intervals()
+                .map(|word| (word.bit, word.width))
+                .eq(slots)
+        );
+    }
 
     /// The order is the one a stable sort by first bit gives, whether or
     /// not a first bit has a high half.
