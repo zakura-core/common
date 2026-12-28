@@ -175,9 +175,9 @@ impl Vector {
     /// Use [`Self::read_bytes`] for streams whose remaining length is unknown.
     pub fn read_bytes_from_slice(reader: &mut &[u8]) -> io::Result<Vec<u8>> {
         let count = CompactSize::read_t(&mut *reader)?;
-        let (bytes, rest) = reader
-            .split_at_checked(count)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "truncated byte vector"))?;
+        let (bytes, rest) = reader.split_at_checked(count).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer")
+        })?;
         *reader = rest;
         Ok(bytes.to_vec())
     }
