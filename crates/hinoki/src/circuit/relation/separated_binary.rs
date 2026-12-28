@@ -483,7 +483,7 @@ impl Compiler {
         let order = || {
             crate::multicore::join(
                 || products.order(),
-                || super::order_bit_products(bit_products),
+                || super::products::order_bit_products(bit_products),
             );
         };
         let place = || Self::place_slots(slots, binary, unplaced, rows);

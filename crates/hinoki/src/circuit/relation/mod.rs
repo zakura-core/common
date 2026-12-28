@@ -1,5 +1,7 @@
 //! Lift the Halo2 layout to equations over Pallas itself.
 
+#[cfg(feature = "std")]
+mod products;
 mod separated_binary;
 mod split_lookup;
 
@@ -42,77 +44,6 @@ pub(crate) type Span = Range<u32>;
 
 fn span(range: &Span) -> Range<usize> {
     range.start as usize..range.end as usize
-}
-
-/// The products of a relation that is being compiled, and what names them.
-#[cfg(feature = "std")]
-struct Products<'a> {
-    /// The degree of each product.
-    degrees: &'a [u32],
-    factored: bool,
-    products: &'a mut Vec<Product>,
-    factor_bounds: &'a mut Vec<u32>,
-    groups: &'a mut Vec<ProductGroup>,
-    witness: &'a mut Vec<WitnessProduct>,
-}
-
-#[cfg(feature = "std")]
-impl Products<'_> {
-    /// Sort the products by degree for the factored gate sumcheck, and
-    /// group them and their factor bounds by it. The witness polynomials
-    /// name products by index, so they follow.
-    fn order(self) {
-        let degrees = self.degrees;
-        let mut order: Vec<_> = (0..offset(degrees.len())).collect();
-        if self.factored {
-            order.sort_by_key(|&product| degrees[product as usize]);
-        }
-        // Where each product's bounds are while the products are in the
-        // order the gates emitted them.
-        let starts: Vec<_> = degrees
-            .iter()
-            .scan(0, |next, degree| {
-                let start = *next;
-                *next += degree + 1;
-                Some(start)
-            })
-            .collect();
-        let mut products = Vec::with_capacity(order.len());
-        let mut bounds = Vec::with_capacity(self.factor_bounds.len());
-        let mut moved = vec![WitnessProduct::default(); order.len()];
-        for (to, &from) in (0..).zip(&order) {
-            let degree = degrees[from as usize];
-            let at = WitnessProduct {
-                product: to,
-                bounds: offset(bounds.len()),
-                degree,
-            };
-            match self.groups.last_mut() {
-                Some(group) if group.degree == degree => group.products.end = to + 1,
-                _ => self.groups.push(ProductGroup {
-                    degree,
-                    products: to..to + 1,
-                    bounds: at.bounds,
-                }),
-            }
-            let start = starts[from as usize] as usize;
-            bounds.extend_from_slice(&self.factor_bounds[start..=start + degree as usize]);
-            products.push(self.products[from as usize]);
-            moved[from as usize] = at;
-        }
-        *self.products = products;
-        *self.factor_bounds = bounds;
-        self.groups.shrink_to_fit();
-        for product in self.witness {
-            *product = moved[product.product as usize];
-        }
-    }
-}
-
-/// Sort the bit products by their shared right factor.
-#[cfg(feature = "std")]
-fn order_bit_products(bit_products: &mut [BitProduct]) {
-    bit_products.sort_unstable_by_key(|p| (p.right, p.equation));
 }
 
 fn offset(len: usize) -> u32 {
@@ -1053,6 +984,26 @@ impl Relation {
     }
 }
 
+/// Free the compiled shapes, one on each worker.
+///
+/// Each compiled shape keeps the shape of the layout that it was compiled
+/// from, and once the gates are gone nothing else does. So freeing the
+/// compiled shapes frees the expression of every shape, a tree of boxes
+/// each, which takes milliseconds on the thread that goes on to bind the
+/// binary circuit. The shapes have nothing in common.
+///
+/// This is apart from the compiler's loop, and never inlined into it: the
+/// loop is the longest stretch of a key on one processor, where this does
+/// not run.
+#[cfg(all(feature = "std", feature = "multicore"))]
+#[inline(never)]
+fn free_on_all_workers(shapes: CompiledShapes) {
+    use crate::multicore::prelude::*;
+    let shapes = shapes.into_inner().expect("no panic with the lock");
+    let shapes: Vec<_> = shapes.into_iter().collect();
+    shapes.into_par_iter().for_each(drop);
+}
+
 /// The part of a relation that the field circuit decides, together with the
 /// cells that the binary circuit binds and the width of each binding. It
 /// reads nothing else of the binary circuit, so it can be compiled while
@@ -1281,18 +1232,9 @@ impl FieldSide {
             c.lookup(lookup, table)?;
         }
         c.bind_packed_public()?;
-        // Each compiled shape keeps the shape of the layout that it was
-        // compiled from, and by now nothing else does: the gates are gone.
-        // So freeing the compiled shapes frees the expression of every
-        // shape, a tree of boxes each, which takes milliseconds on the
-        // thread that goes on to bind the binary circuit. The shapes have
-        // nothing in common, so the workers free one each.
         #[cfg(feature = "multicore")]
         if ahead {
-            use crate::multicore::prelude::*;
-            let shapes = shapes.into_inner().expect("no panic with the lock");
-            let shapes: Vec<_> = shapes.into_iter().collect();
-            shapes.into_par_iter().for_each(drop);
+            free_on_all_workers(shapes);
         }
         let mut widths = widths.to_vec();
         widths.sort_unstable();
@@ -1760,16 +1702,18 @@ impl Compiler {
     fn order_products(&mut self) {
         let (products, bit_products, _) = self.products_and_slots();
         products.order();
-        order_bit_products(bit_products);
+        products::order_bit_products(bit_products);
     }
 
     /// What [`Self::order_products`] reads and writes of the products, the
     /// bit products that it sorts, and the slots, which it does not read.
     /// A caller that has the three apart can order the products, sort the
     /// bit products and move the slots at a time.
-    fn products_and_slots(&mut self) -> (Products<'_>, &mut [BitProduct], &mut [Slot]) {
+    fn products_and_slots(
+        &mut self,
+    ) -> (products::Products<'_>, &mut [BitProduct], &mut [Slot]) {
         let relation = &mut self.relation;
-        let products = Products {
+        let products = products::Products {
             degrees: &self.product_degrees,
             factored: relation.factored,
             products: &mut relation.products,
