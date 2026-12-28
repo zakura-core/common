@@ -157,8 +157,7 @@ pub(super) struct Part {
     marks: Vec<u64>,
 }
 
-/// The steps of a part as the schedule of a block has them, for a part with
-/// no temporary product.
+/// The steps of a part as the schedule of a block has them.
 ///
 /// A block's schedule names each wire by a register: a slot or a derived
 /// wire of the block by where it lies in the block, and any other wire by
@@ -173,16 +172,27 @@ pub(in crate::circuit::binary_circuit) struct Template {
     pub(in crate::circuit::binary_circuit) words: Vec<u64>,
     /// Where the step of each gate starts and ends in `words`.
     pub(in crate::circuit::binary_circuit) gates: Vec<[u32; 2]>,
-    /// Where the step of each derived wire starts and ends in `words`.
+    /// Where the step of each derived wire starts in `words`, and where its
+    /// form ends. The factors of a temporary product follow its form.
     pub(in crate::circuit::binary_circuit) derived: Vec<[u32; 2]>,
-    /// The inputs that the steps of the derived wires read, in the order of
+    /// The derived wires that are temporary products, counted from the
+    /// part's first, and where the factors of each start and end in
+    /// `words`.
+    pub(in crate::circuit::binary_circuit) temporaries: Vec<[u32; 3]>,
+    /// The inputs that the forms of the derived wires read, in the order of
     /// their first use there.
     pub(in crate::circuit::binary_circuit) derived_inputs: Vec<u32>,
+    /// The other inputs that the factors of the temporary products read,
+    /// in the order of their first use from the last product to the first.
+    pub(in crate::circuit::binary_circuit) factor_inputs: Vec<u32>,
     /// The other inputs that the gates read, in the order of their first
     /// use.
     pub(in crate::circuit::binary_circuit) gate_inputs: Vec<u32>,
+    /// Whether the last temporary product of the part has a gate after it,
+    /// if the part has a gate or a temporary product.
+    closed: Option<bool>,
     /// A word with the bits of the length of every form of the derived
-    /// wires, and one for the forms of the gates.
+    /// wires and of their factors, and one for the forms of the gates.
     pub(in crate::circuit::binary_circuit) lengths: [u32; 2],
     /// The gates that have a product, counted from the part's first.
     pub(in crate::circuit::binary_circuit) products: Vec<u32>,
@@ -205,12 +215,8 @@ impl Template {
     }
 
     /// The steps of `part`, whose stored forms `circuit` holds. `None` for
-    /// a part with a temporary product, or with a form too long for the
-    /// first word of a step.
+    /// a part with a form too long for the first word of a step.
     fn of(part: &Part, circuit: &BinaryCircuit) -> Option<Self> {
-        if part.added[2] != 0 {
-            return None;
-        }
         let mut words = Vec::new();
         // A form as a schedule writes it: its length, register zero if it
         // has the constant, and its wires in their order. Returns the
@@ -273,7 +279,23 @@ impl Template {
                         .derived
                         .push([start, u32::try_from(words.len()).ok()?]);
                 }
-                Step::Transient(..) => return None,
+                // The step of a derived wire that says it has factors, then
+                // the factors each with its length.
+                Step::Transient(linear, factors) => {
+                    let len = form(&mut words, linear)?;
+                    words[start as usize] = u64::from(step_header(len, true, true)?);
+                    steps.lengths[0] |= len;
+                    let wire = u32::try_from(steps.derived.len()).ok()?;
+                    let from = u32::try_from(words.len()).ok()?;
+                    steps.derived.push([start, from]);
+                    for factor in factors {
+                        steps.lengths[0] |= form(&mut words, factor)?;
+                    }
+                    steps
+                        .temporaries
+                        .push([wire, from, u32::try_from(words.len()).ok()?]);
+                    steps.closed = Some(false);
+                }
                 // A header with the length of the form, the output, the
                 // form without its length, and the factors each with its
                 // length. The form puts its length where the output goes.
@@ -293,21 +315,33 @@ impl Template {
                     if factors.is_some() {
                         steps.products.push(output);
                     }
+                    steps.closed = Some(true);
                     output = output.checked_add(1)?;
                 }
             }
         }
-        // Which inputs the steps read first, the derived wires' steps
-        // before the gates', as a block gives its imports registers.
+        // Which inputs the steps read first, as a block gives its imports
+        // registers: the forms of the derived wires, then the factors of
+        // the temporary products from the last to the first, then the
+        // gates.
         let mut read = Vec::new();
         let Self {
             gates,
             derived,
+            temporaries,
             derived_inputs,
+            factor_inputs,
             gate_inputs,
             ..
         } = &mut steps;
-        for (steps, inputs) in [(&*derived, derived_inputs), (&*gates, gate_inputs)] {
+        let factors: Vec<[u32; 2]> = (temporaries.iter().rev())
+            .map(|&[_, start, end]| [start, end])
+            .collect();
+        for (steps, inputs) in [
+            (&*derived, derived_inputs),
+            (&factors, factor_inputs),
+            (&*gates, gate_inputs),
+        ] {
             for &[start, end] in steps {
                 for &word in &words[start as usize..end as usize] {
                     let index = word as u32;
@@ -339,6 +373,8 @@ pub(in crate::circuit::binary_circuit) struct Instance {
     pub(in crate::circuit::binary_circuit) derived: u32,
     /// Where the table of the factors holds those of the part.
     product: u32,
+    /// Where the table of the temporary products holds those of the part.
+    hidden: u32,
     pub(in crate::circuit::binary_circuit) bases: [u32; 2],
     pub(in crate::circuit::binary_circuit) wires: (u32, u32),
     /// Whether the tables have no more than room for what the part added.
@@ -384,8 +420,7 @@ struct Repeated {
     part: Part,
     alike: Vec<Alike>,
     /// The steps as a schedule has them, once the part has been repeated
-    /// twice: nothing inside if the part has a temporary product or a form
-    /// too long for a step.
+    /// twice: nothing inside if the part has a form too long for a step.
     template: Option<Option<Template>>,
     /// Whether the part has been repeated.
     repeated: bool,
@@ -1005,6 +1040,7 @@ impl BinaryCircuitBuilder {
                         gate: table(tables[0])?,
                         derived: table(tables[1])?,
                         product: table(self.circuit.products.len())?,
+                        hidden: table(self.circuit.hidden.len())?,
                         bases,
                         wires: (table(replays.wires.len())?, table(inputs.len())?),
                         unwritten: self.part_log.is_none() && !written_parts(),
@@ -1034,10 +1070,17 @@ impl BinaryCircuitBuilder {
             let factors = circuit.product_factors.len() + products;
             circuit
                 .product_factors
-                .resize(factors, [empty.clone(), empty]);
+                .resize(factors, [empty.clone(), empty.clone()]);
+            // A temporary product of the part has the index of its wire.
+            (circuit.hidden).extend(template.temporaries.iter().map(|&[wire, ..]| {
+                TemporaryProduct {
+                    derived_index: instance.derived + wire,
+                    factors: [empty.clone(), empty.clone()],
+                }
+            }));
             circuit.bits += gates;
-            if gates != 0 {
-                self.open_temporary = false;
+            if let Some(closed) = template.closed {
+                self.open_temporary = !closed;
             }
             self.nested |= part.nested;
             self.part_outputs(part, bases, inputs, outputs);
@@ -1202,8 +1245,13 @@ impl BinaryCircuitBuilder {
         let Repeated { part, alike, .. } = repeated;
         let bases = instance.bases;
         let locals = part.wires.as_slice();
-        let [mut gate, mut derived, mut product] =
-            [instance.gate, instance.derived, instance.product].map(|at| at as usize);
+        let [mut gate, mut derived, mut product, mut hidden] = [
+            instance.gate,
+            instance.derived,
+            instance.product,
+            instance.hidden,
+        ]
+        .map(|at| at as usize);
         let mut output = bases[0];
         for step in &part.steps {
             match step {
@@ -1212,7 +1260,20 @@ impl BinaryCircuitBuilder {
                     self.circuit.derived[derived] = affine;
                     derived += 1;
                 }
-                Step::Transient(..) => unreachable!("a part with a template has no temporary"),
+                Step::Transient(linear, [left, right]) => {
+                    let value = self.repeated_form(linear, locals, alike, bases, inputs)?;
+                    let factors = [
+                        self.repeated_form(left, locals, alike, bases, inputs)?,
+                        self.repeated_form(right, locals, alike, bases, inputs)?,
+                    ];
+                    self.circuit.hidden[hidden] = TemporaryProduct {
+                        derived_index: derived as u32,
+                        factors,
+                    };
+                    hidden += 1;
+                    self.circuit.derived[derived] = value;
+                    derived += 1;
+                }
                 Step::Gate(linear, factors) => {
                     let linear = self.repeated_form(linear, locals, alike, bases, inputs)?;
                     if let Some([left, right]) = factors {
