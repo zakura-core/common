@@ -156,11 +156,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // append when it gets there.
         #[cfg(feature = "multicore")]
         {
-            let list = if grouped == 0 {
-                BLOCKS
-            } else {
-                GROUPED_BLOCKS
-            };
+            let list = if grouped == 0 { BLOCKS } else { GROUPED_BLOCKS };
             Self::compile_ahead_grouping(&PrebuiltBlocks::new(), list, grouped)
         }
         #[cfg(not(feature = "multicore"))]
@@ -431,30 +427,34 @@ mod tests {
     // binary circuit bound others, that work would be done twice.
     #[test]
     fn the_binary_circuit_binds_the_cells_named_in_advance() {
-        const N: usize = 2;
-        let circuit = BonsaiPayment::<N>::unknown();
-        let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
-        let lengths = preimages::payment_lengths(N);
-        let k = const { payment_row_log(N) };
-        let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths)).unwrap();
-        let signature_cells = layout.signature.as_slice().try_into().unwrap();
-        let (leaves, roots, hashes) = (layout.leaves, layout.roots, &layout.hashes);
-        let mut expected = binary::bindings(&leaves, &roots, hashes, Some(signature_cells));
-        let builder = BinaryCircuitBuilder::new().with_constant_folding();
-        let (compiled, _) = binary::compile(
-            builder,
-            leaves,
-            roots,
-            hashes,
-            grouped_hashes(N),
-            PRF_WORD_BUDGET,
-            Some(signature_cells),
-        )
-        .unwrap();
-        let mut bound: Vec<_> = compiled.bindings().collect();
-        expected.sort_unstable();
-        bound.sort_unstable();
-        assert_eq!(bound, expected);
+        fn check<const N: usize>() {
+            let circuit = BonsaiPayment::<N>::unknown();
+            let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
+            let lengths = preimages::payment_lengths(N);
+            let k = const { payment_row_log(N) };
+            let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths)).unwrap();
+            let signature_cells = layout.signature.as_slice().try_into().unwrap();
+            let (leaves, roots, hashes) = (layout.leaves, layout.roots, &layout.hashes);
+            let mut expected = binary::bindings(&leaves, &roots, hashes, Some(signature_cells));
+            let builder = BinaryCircuitBuilder::new().with_constant_folding();
+            let (compiled, _) = binary::compile(
+                builder,
+                leaves,
+                roots,
+                hashes,
+                grouped_hashes(N),
+                PRF_WORD_BUDGET,
+                Some(signature_cells),
+            )
+            .unwrap();
+            let mut bound: Vec<_> = compiled.bindings().collect();
+            expected.sort_unstable();
+            bound.sort_unstable();
+            assert_eq!(bound, expected);
+        }
+        check::<2>();
+        // With 5 notes the circuit builds 16 of the hashes first, in groups.
+        check::<5>();
     }
 
     /// The binary circuit of a payment of `N` notes that builds its last `grouped`
@@ -500,8 +500,11 @@ mod tests {
 
     /// The circuit builds the hashes of 5 notes in another order than the protocol makes
     /// them in. Each must still be the hash of its own preimage, bound to its own cells.
+    ///
+    /// This tests the prover only. Given a wrong preimage it stops at the binary claim, so
+    /// no bad proof reaches the verifier here.
     #[test]
-    fn a_payment_of_five_notes_checks_each_hash_against_its_own_preimage() {
+    fn proving_five_notes_fails_with_the_wrong_preimage_of_any_hash() {
         const N: usize = 5;
         let (mut wallet, authorization) = Wallet::with_bonsai_key();
         let witness: JoinSplitWitness<N> = wallet.witness();
@@ -511,18 +514,18 @@ mod tests {
         let signature = signature::witness(&authorization, &SIGHASH);
         let columns = witness.instance(SIGHASH).to_halo2_instance();
         let key = BonsaiJoinSplitKey::<N>::new().unwrap();
-        let accepts = |preimages: &[Vec<u8>]| {
-            key.prove_circuit(&circuit, preimages, &signature, &columns)
-                .is_ok_and(|proof| key.key.verify(&instance_refs(&columns), &proof))
-        };
-        assert!(accepts(&preimages));
+        let prove =
+            |preimages: &[Vec<u8>]| key.prove_circuit(&circuit, preimages, &signature, &columns);
+        let honest = prove(&preimages).unwrap();
+        assert!(key.key.verify(&instance_refs(&columns), &honest));
+        let refusal = |preimages: &[Vec<u8>]| prove(preimages).map(|_| ()).unwrap_err();
         let calls = preimages.len();
         assert_eq!(calls, preimages::payment_lengths(N).len());
         for call in 0..calls {
             let mut changed = preimages.clone();
             let middle = changed[call].len() / 2;
             changed[call][middle] ^= 1;
-            assert!(!accepts(&changed), "call {call}");
+            assert_eq!(refusal(&changed), BINARY_CLAIM_FAILS, "call {call}");
         }
         // Calls of one kind have the same length and the same gates, so only the cells
         // that each is bound to tell them apart. The first of a kind in the group is
@@ -539,7 +542,11 @@ mod tests {
             assert_ne!(preimages[one], preimages[other]);
             let mut exchanged = preimages.clone();
             exchanged.swap(one, other);
-            assert!(!accepts(&exchanged), "calls {one} and {other}");
+            assert_eq!(
+                refusal(&exchanged),
+                BINARY_CLAIM_FAILS,
+                "calls {one} and {other}"
+            );
         }
     }
 
