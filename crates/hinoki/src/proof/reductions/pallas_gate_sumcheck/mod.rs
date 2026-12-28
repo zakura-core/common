@@ -15,7 +15,7 @@ use super::{
     masked_pallas::{Affine, Exchange},
     sumcheck::{arity, dot_round, eq_table, fold},
 };
-use crate::circuit::relation::{BitProduct, Relation, SELECTION_LOG, linear_value};
+use crate::circuit::relation::{BitProduct, Relation, SELECTION_LOG};
 
 struct Group {
     // The relation's product run, unless the group holds bit products alone.
@@ -193,10 +193,12 @@ impl Layout {
                     .collect();
                 let run = group.run.map(|run| relation.product_run(run));
                 for (term, forms) in run.iter().flat_map(|run| run.iter()) {
-                    let weight = batch.equations[term.equation as usize]
-                        * relation.coefficient(term.coefficient);
+                    let weight = relation.scaled_coefficient(
+                        term.coefficient,
+                        batch.equations[term.equation as usize],
+                    );
                     for (i, (form, table)) in forms.zip(&mut factors).enumerate() {
-                        let value = linear_value(relation.terms(&form), witness);
+                        let value = relation.evaluate_form(&form, witness);
                         table.push(if i + 1 == group.degree {
                             value * weight
                         } else {
