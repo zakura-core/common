@@ -228,6 +228,26 @@ impl JoinSplit {
     }
 }
 impl IronwoodJoinSplits {
+    pub(super) fn heap_bytes(&self) -> usize {
+        use super::pq_shielded::{proof_bytes, vec_bytes};
+        // TransactionData boxes the Ironwood bundle.
+        core::mem::size_of::<Self>()
+            + vec_bytes(&self.joinsplits)
+            + self
+                .joinsplits
+                .iter()
+                .map(|js| vec_bytes(&js.nullifiers) + vec_bytes(&js.outputs))
+                .sum::<usize>()
+            + vec_bytes(&self.payloads)
+            + self
+                .payloads
+                .iter()
+                .map(OpaquePayload::heap_bytes)
+                .sum::<usize>()
+            + proof_bytes(&self.proofs)
+            + self.authorization.as_ref().map_or(0, Vec::capacity)
+    }
+
     pub(super) fn from_encrypted(
         encrypted: Vec<EncryptedJoinSplit>,
         commitment: Option<[u8; 64]>,

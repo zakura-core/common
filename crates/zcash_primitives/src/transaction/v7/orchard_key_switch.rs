@@ -74,6 +74,11 @@ impl OrchardSpend {
 }
 
 impl OrchardKeySwitch {
+    pub(super) fn heap_bytes(&self) -> usize {
+        use super::pq_shielded::{proof_bytes, vec_bytes};
+        vec_bytes(&self.spends) + proof_bytes(&self.proofs)
+    }
+
     /// Checks the bundle's effects.
     pub(super) fn new(spends: Vec<OrchardSpend>) -> Result<Self, Error> {
         // The bundle is left out if there are none.
@@ -119,7 +124,8 @@ impl OrchardKeySwitch {
 
     /// Reads the bundle without its proofs.
     pub(super) fn read_effects(reader: &mut &[u8]) -> io::Result<Self> {
-        let spends = Vector::read(reader, |r| OrchardSpend::read(r))?;
+        let mut spends = Vector::read(reader, |r| OrchardSpend::read(r))?;
+        spends.shrink_to_fit();
         Ok(Self::new(spends)?)
     }
 

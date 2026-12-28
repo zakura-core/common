@@ -72,9 +72,12 @@ pub(in crate::transaction::v7) fn read_proofs(
     reader: &mut &[u8],
     count: usize,
 ) -> io::Result<Vec<Proof>> {
-    (0..count)
-        .map(|_| Vector::read_bytes(&mut *reader).map(Proof::new))
-        .collect()
+    // Each proof corresponds to an already decoded spend or JoinSplit.
+    let mut proofs = Vec::with_capacity(count);
+    for _ in 0..count {
+        proofs.push(Proof::new(Vector::read_bytes_from_slice(reader)?));
+    }
+    Ok(proofs)
 }
 
 /// Writes the authorizing data of either bundle.

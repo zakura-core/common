@@ -205,5 +205,6 @@ pub(super) fn read(envelope: Envelope) -> io::Result<Transaction> {
     if withdrawal.0.value_pool_deltas().as_deref() != Some(deltas.as_slice()) {
         return Err(invalid("unexpected Sapling withdrawal value pool deltas"));
     }
+    auth.data.shrink_to_fit();
     withdrawal.authorize(core::mem::take(&mut auth.data))
 }

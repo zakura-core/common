@@ -475,6 +475,19 @@ impl<A: transparent::Authorization> PartialEq for PqParts<A> {
     }
 }
 
+impl PqParts<transparent::Authorized> {
+    pub(super) fn heap_bytes(&self) -> usize {
+        use super::pq_shielded::{script_bytes, vec_bytes};
+        vec_bytes(&self.inputs)
+            + vec_bytes(&self.outputs)
+            + self
+                .inputs
+                .iter()
+                .map(|input| script_bytes(input.script_sig()))
+                .sum::<usize>()
+    }
+}
+
 impl<A: transparent::Authorization> PqParts<A> {
     /// Constructs the PQ inputs and outputs, with individual authorization. A v7
     /// transaction drops them when there are neither inputs nor outputs, since the
@@ -640,7 +653,7 @@ impl Effects {
 }
 
 /// Reads the authorizing data of `count` PQ inputs.
-pub(crate) fn read_auth<R: Read>(reader: R, count: usize) -> io::Result<Vec<InputAuth>> {
+pub(crate) fn read_auth(reader: &mut &[u8], count: usize) -> io::Result<Vec<InputAuth>> {
     Array::read(reader, count, |r| InputAuth::read(r))
 }
 

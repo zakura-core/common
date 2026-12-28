@@ -39,6 +39,10 @@ pub(super) fn withdrawal() -> Transaction {
 #[test]
 fn withdrawal_funds_only_the_pq_output_and_fee() {
     let tx = sent(&withdrawal());
+    assert_eq!(
+        tx.pq_shielded_heap_bytes(),
+        Some(core::mem::size_of::<PqTxOut>() + 1)
+    );
     assert!(matches!(tx.pq_shielded(),
         Some(super::super::pq_shielded::Operation::SaplingWithdrawal { withdrawal, output })
         if withdrawal.statement() == statement() && *output == destination()));

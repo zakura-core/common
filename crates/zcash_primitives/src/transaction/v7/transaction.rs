@@ -196,11 +196,11 @@ pub(super) fn transparent_bundle(
     effect: &BundleData,
     auth: Option<&BundleData>,
 ) -> io::Result<(transparent::Parts, u32)> {
-    let effects = effect.decode(|r| transparent::Effects::read(r))?;
+    let effects = effect.decode(transparent::Effects::read)?;
     let lock_time = effects.lock_time();
     let input_auth = match (effects.has_inputs(), auth) {
         (true, Some(auth)) => auth.decode(|r| effects.read_auth(r))?,
-        (false, None) => effects.read_auth(&[][..])?,
+        (false, None) => effects.read_auth(&mut &[][..])?,
         (true, None) => return Err(missing_auth(BundleType::TRANSPARENT)),
         (false, Some(_)) => {
             return Err(invalid(

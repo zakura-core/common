@@ -55,22 +55,26 @@ impl JoinSplit {
         let inputs = CompactSize::read_t(&mut *reader)?;
         let outputs = CompactSize::read_t(&mut *reader)?;
         JoinSplitShape::from_dimensions(inputs, outputs).ok_or(Error::Size)?;
+        // The shape check limits both counts to supported dimensions.
+        let mut nullifiers = Vec::with_capacity(inputs);
+        for _ in 0..inputs {
+            nullifiers.push(read_nullifier(reader)?);
+        }
+        let value_balance = read_balance(reader)?;
+        let mut decoded = Vec::with_capacity(outputs);
+        for _ in 0..outputs {
+            let cmx = ExtractedNoteCommitment::from_bytes(&array(reader)?);
+            decoded.push(JoinSplitOutput::from_parts(
+                Option::from(cmx).ok_or_else(|| invalid("note commitment"))?,
+                EphemeralKeyBytes(array(reader)?),
+                array(reader)?,
+                array(reader)?,
+            ));
+        }
         Ok(Self {
-            nullifiers: (0..inputs)
-                .map(|_| read_nullifier(reader))
-                .collect::<io::Result<_>>()?,
-            value_balance: read_balance(reader)?,
-            outputs: (0..outputs)
-                .map(|_| {
-                    let cmx = ExtractedNoteCommitment::from_bytes(&array(reader)?);
-                    Ok(JoinSplitOutput::from_parts(
-                        Option::from(cmx).ok_or_else(|| invalid("note commitment"))?,
-                        EphemeralKeyBytes(array(reader)?),
-                        array(reader)?,
-                        array(reader)?,
-                    ))
-                })
-                .collect::<io::Result<_>>()?,
+            nullifiers,
+            value_balance,
+            outputs: decoded,
         })
     }
 }
@@ -79,9 +83,11 @@ impl IronwoodJoinSplits {
     /// Reads the bundle without its proofs.
     pub(in crate::transaction::v7) fn read_effects(reader: &mut &[u8]) -> io::Result<Self> {
         let count: usize = CompactSize::read_t(&mut *reader)?;
-        let joinsplits = (0..count)
+        // Never reserve from the untrusted count before reading the entries.
+        let mut joinsplits = (0..count)
             .map(|_| JoinSplit::read(reader))
-            .collect::<io::Result<_>>()?;
+            .collect::<io::Result<Vec<_>>>()?;
+        joinsplits.shrink_to_fit();
         let commitment = match array(reader)? {
             [PAYMENT_TAG] => None,
             [KEY_SWITCH_TAG] => Some(array(reader)?),
@@ -128,7 +134,7 @@ impl IronwoodJoinSplits {
         let anchor = array(reader)?;
         let proofs = read_proofs(reader, self.joinsplits.len())?;
         let authorization = (self.commitment.is_some())
-            .then(|| Vector::read_bytes(reader))
+            .then(|| Vector::read_bytes_from_slice(reader))
             .transpose()?;
         Ok(self.authorize(anchor, proofs, authorization)?)
     }
