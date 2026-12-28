@@ -1833,6 +1833,19 @@ mod query_tests {
         poly::Rotation,
     };
 
+    /// A gate that the layout does not keep has to be one that the
+    /// compiler would write nothing for.
+    #[test]
+    fn a_width_stands_only_for_a_power_of_two_of_the_first_numbers() {
+        for bits in 1..=4 {
+            assert!(discharged_by_width(u16::MAX >> (16 - (1 << bits))));
+        }
+        // One number, three numbers, and two that are not the first two.
+        for mask in [0b1, 0b111, 0b110, 0b1011, 0] {
+            assert!(!discharged_by_width(mask));
+        }
+    }
+
     #[test]
     fn compilation_rejects_inconsistent_queries() {
         let mut cs = ConstraintSystem::default();
