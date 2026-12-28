@@ -9,10 +9,7 @@ use orchard::circuit::{
 use zcash_protocol::TxId;
 
 use super::{Effects, IronwoodJoinSplits, JoinSplit, JoinSplitShape, OrchardKeySwitch};
-use crate::transaction::{
-    sighash_v7::pq_shielded_digest,
-    v7::{BundleId, pq_shielded::Verifier},
-};
+use crate::transaction::{sighash_v7::pq_shielded_digest, v7::BundleId};
 
 /// The digest that every proof and signature of the transaction covers.
 fn sighash(txid: TxId) -> [u8; 32] {
@@ -45,52 +42,22 @@ impl JoinSplit {
 }
 
 impl IronwoodJoinSplits {
-    /// Whether every proof of the transaction holds, with keys for what it does. `orchard` is
-    /// its Orchard bundle, which these proofs authorize.
-    pub(in crate::transaction::v7) fn verify(
-        &self,
-        orchard: Option<&OrchardKeySwitch>,
-        txid: TxId,
-        keys: Verifier<'_>,
-    ) -> bool {
-        // Reading and authorizing a bundle give each statement a proof. Refuse any other
-        // bundle here too, since pairing them below would skip a statement without one.
-        if self.proofs.len() != self.joinsplits.len()
-            || orchard.is_some_and(|bundle| bundle.proofs().len() != bundle.spends().len())
-        {
-            return false;
-        }
-        let sighash = sighash(txid);
-        match (&self.commitment, &self.authorization, keys) {
-            (None, None, Verifier::BonsaiPayment { two, five }) => {
-                orchard.is_none() && self.verify_payment(sighash, two, five)
-            }
-            (
-                Some(commitment),
-                Some(authorization),
-                Verifier::KeySwitch {
-                    authorization: authorization_key,
-                    validity,
-                    orchard: orchard_key,
-                },
-            ) => self.verify_key_switch(
-                orchard,
-                &KeyCommitment::from_bytes(*commitment),
-                authorization,
-                sighash,
-                (authorization_key, validity, orchard_key),
-            ),
-            _ => false,
-        }
+    // A zip of unequal lists would silently leave a statement or proof unchecked.
+    fn has_all_proofs(&self) -> bool {
+        !self.joinsplits.is_empty() && self.proofs.len() == self.joinsplits.len()
     }
 
-    /// Whether the proofs of a payment hold.
-    fn verify_payment(
+    /// Check each payment with the key for its JoinSplit size.
+    pub(in crate::transaction::v7) fn verify_payment(
         &self,
-        sighash: [u8; 32],
+        txid: TxId,
         two: Option<&BonsaiJoinSplitVerifier<2>>,
         five: Option<&BonsaiJoinSplitVerifier<5>>,
     ) -> bool {
+        if !self.has_all_proofs() || self.commitment.is_some() || self.authorization.is_some() {
+            return false;
+        }
+        let sighash = sighash(txid);
         (self.joinsplits.iter())
             .zip(&self.proofs)
             .all(|(joinsplit, proof)| match joinsplit.shape() {
@@ -109,18 +76,24 @@ impl IronwoodJoinSplits {
     }
 
     /// Whether the proofs of a key switch hold, for one commitment to its keys.
-    fn verify_key_switch(
+    pub(in crate::transaction::v7) fn verify_key_switch(
         &self,
+        txid: TxId,
         orchard: Option<&OrchardKeySwitch>,
-        commitment: &KeyCommitment,
-        authorization: &[u8],
-        sighash: [u8; 32],
-        (authorization_key, validity_key, orchard_key): (
-            &KeySwitchAuthKey,
-            &KeySwitchValidityKey,
-            &KeySwitchOrchardKey,
-        ),
+        authorization_key: &KeySwitchAuthKey,
+        validity_key: &KeySwitchValidityKey,
+        orchard_key: &KeySwitchOrchardKey,
     ) -> bool {
+        let (Some(commitment), Some(authorization)) = (&self.commitment, &self.authorization)
+        else {
+            return false;
+        };
+        if !self.has_all_proofs()
+            || orchard.is_some_and(|bundle| bundle.proofs().len() != bundle.spends().len())
+        {
+            return false;
+        }
+        let sighash = sighash(txid);
         let joinsplits: Option<Vec<_>> = (self.joinsplits.iter())
             .map(|joinsplit| joinsplit.instance(self.anchor, sighash))
             .collect();
@@ -143,7 +116,7 @@ impl IronwoodJoinSplits {
         validity_key.verify(
             authorization_key,
             orchard_key,
-            commitment,
+            &KeyCommitment::from_bytes(*commitment),
             authorization,
             &joinsplits.iter().zip(&self.proofs).collect::<Vec<_>>(),
             &spends.iter().zip(spend_proofs).collect::<Vec<_>>(),

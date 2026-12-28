@@ -724,18 +724,14 @@ fn malformed_effects_have_no_digest() {
 #[cfg(feature = "recovery-verification")]
 #[test]
 fn a_bundle_without_its_proofs_does_not_verify() {
-    use super::super::{ironwood_joinsplit::IronwoodJoinSplits, pq_shielded::Verifier};
+    use super::super::ironwood_joinsplit::IronwoodJoinSplits;
 
     let tx = payment();
     let mut effects = vec![];
     let bundle = tx.ironwood_joinsplits().unwrap();
     bundle.write_effects(&mut effects).unwrap();
     let unproved = IronwoodJoinSplits::read_effects(&mut &effects[..]).unwrap();
-    let keys = Verifier::BonsaiPayment {
-        two: None,
-        five: None,
-    };
-    assert!(!unproved.verify(None, tx.txid(), keys));
+    assert!(!unproved.verify_payment(tx.txid(), None, None));
 }
 
 #[cfg(feature = "recovery-transaction")]

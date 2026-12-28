@@ -1,5 +1,5 @@
 use super::Operation;
-use crate::transaction::{Transaction, v7::sapling_withdrawal::sighash};
+use crate::transaction::Transaction;
 use orchard::circuit::{
     KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, SaplingRecoveryKey,
     ironwood_joinsplit::BonsaiJoinSplitVerifier,
@@ -58,17 +58,24 @@ impl Transaction {
                     sapling,
                     frozen_root,
                 },
-            ) => {
-                let statement = withdrawal.statement();
-                statement.root == frozen_root
-                    && sapling.verify(statement, sighash(self.txid()), withdrawal.proof())
-            }
+            ) => withdrawal.verify(self.txid(), sapling, frozen_root),
             (
                 Some(Operation::KeySwitch { ironwood, orchard }),
-                keys @ Verifier::KeySwitch { .. },
-            ) => ironwood.verify(orchard, self.txid(), keys),
-            (Some(Operation::Payment { ironwood }), keys @ Verifier::BonsaiPayment { .. }) => {
-                ironwood.verify(None, self.txid(), keys)
+                Verifier::KeySwitch {
+                    authorization,
+                    validity,
+                    orchard: orchard_key,
+                },
+            ) => ironwood.verify_key_switch(
+                self.txid(),
+                orchard,
+                authorization,
+                validity,
+                orchard_key,
+            ),
+            (Some(Operation::Payment { ironwood }), Verifier::BonsaiPayment { two, five }) => {
+                self.orchard_key_switch().is_none()
+                    && ironwood.verify_payment(self.txid(), two, five)
             }
             _ => false,
         }

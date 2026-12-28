@@ -61,8 +61,22 @@ impl<A: Authorization> TransactionData<A> {
 /// transaction identifier covers. The wallet proves against it and the node verifies
 /// against it, so both take it from here.
 #[cfg(feature = "recovery-verification")]
-pub(super) fn sighash(txid: TxId) -> [u8; 32] {
+fn sighash(txid: TxId) -> [u8; 32] {
     crate::transaction::sighash_v7::pq_shielded_digest(BundleId::SAPLING_WITHDRAWAL, txid)
+}
+
+#[cfg(feature = "recovery-verification")]
+impl SaplingWithdrawal {
+    /// Check the withdrawal against the network's independently supplied final root.
+    pub(super) fn verify(
+        &self,
+        txid: TxId,
+        sapling: &orchard::circuit::SaplingRecoveryKey,
+        frozen_root: [u8; 32],
+    ) -> bool {
+        let statement = self.statement();
+        statement.root == frozen_root && sapling.verify(statement, sighash(txid), self.proof())
+    }
 }
 
 /// A withdrawal ready for its Sapling proof.
