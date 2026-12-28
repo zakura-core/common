@@ -296,6 +296,17 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         }
     }
 
+    if let Some(w) = tx.sapling_withdrawal() {
+        let bundle = BundleId::SAPLING_RECOVERY;
+        effects.push(BundleData {
+            bundle,
+            data: w.effects().to_vec(),
+        });
+        auths.push(BundleData {
+            bundle,
+            data: w.proof().to_vec(),
+        });
+    }
     if let Some(bundle) = tx.orchard_key_switch() {
         let id = BundleId::ORCHARD_KEY_SWITCH;
         effects.push(payload(id, |w| bundle.write_effects(w))?);

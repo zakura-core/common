@@ -1,12 +1,19 @@
-use crate::transaction::Transaction;
+use crate::transaction::{Transaction, sighash_v7::joinsplit_digest, v7::BundleId};
 use orchard::circuit::{
-    KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey,
+    KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, SaplingRecoveryKey,
     ironwood_joinsplit::BonsaiJoinSplitVerifier,
 };
 
 /// Keys for the complete set of proofs carried by a recovery transaction.
 #[non_exhaustive]
 pub enum RecoveryVerifier<'a> {
+    /// One Sapling proof paired with exactly one two-input Bonsai payment.
+    SaplingWithdrawal {
+        /// Checks ownership and the amount withdrawn from Sapling.
+        sapling: &'a SaplingRecoveryKey,
+        /// Checks the deposit and any funded Ironwood inputs.
+        two: &'a BonsaiJoinSplitVerifier<2>,
+    },
     /// A payment that a Bonsai key signed. It needs the key of each size that its JoinSplits
     /// have, and fails without it.
     BonsaiPayment {
@@ -27,16 +34,27 @@ pub enum RecoveryVerifier<'a> {
 }
 
 impl Transaction {
-    /// Verify all proofs against the same transaction.
-    ///
-    /// The caller checks the rest against chain state: activation, expiry, fee policy,
-    /// that the Ironwood anchor is a root of the Ironwood recovery tree, that a key
-    /// switch's Orchard anchor is the final root of the Orchard recovery tree, and that
-    /// no nullifier is spent.
+    /// Verify all proofs against the same transaction. The caller checks activation,
+    /// expiry, fee policy, anchor eligibility and spent nullifiers against chain state.
     pub fn verify_recovery(&self, keys: RecoveryVerifier<'_>) -> bool {
         let Some(bundle) = self.bonsai_joinsplits() else {
             return false;
         };
-        bundle.verify(self.orchard_key_switch(), self.txid(), keys)
+        let id = self.txid();
+        let payment = match (self.sapling_withdrawal(), keys) {
+            (Some(withdrawal), RecoveryVerifier::SaplingWithdrawal { sapling, two }) => {
+                let digest = joinsplit_digest(BundleId::BONSAI_JOINSPLIT, id);
+                if !sapling.verify(withdrawal.statement(), digest, withdrawal.proof()) {
+                    return false;
+                }
+                RecoveryVerifier::BonsaiPayment {
+                    two: Some(two),
+                    five: None,
+                }
+            }
+            (Some(_), _) | (None, RecoveryVerifier::SaplingWithdrawal { .. }) => return false,
+            (None, keys) => keys,
+        };
+        bundle.verify(self.orchard_key_switch(), id, payment)
     }
 }

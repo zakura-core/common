@@ -634,3 +634,83 @@ mod proofs {
         assert!(!verify(None, Some(&five)));
     }
 }
+
+#[cfg(feature = "recovery-transaction")]
+mod sapling;
+
+#[test]
+fn sapling_requires_one_two_input_payment_and_a_net_deposit() {
+    let statement = orchard::ClosedPoolStatement {
+        root: [1; 32],
+        nullifiers: [[2; 32], [3; 32]],
+        balance: 1000,
+    };
+    let kind = Kind::SaplingWithdrawal(statement);
+    let deposit = || joinsplit(1, 2, 2, -200);
+    let build = || effects(kind.clone(), vec![deposit()]).unwrap();
+    let authorization = || Authorization {
+        anchor: [7; 32],
+        proofs: vec![proof(&[1])],
+        key_switch: None,
+    };
+    assert!(matches!(
+        effects(kind.clone(), vec![joinsplit(1, 5, 5, -200)]),
+        Err(Error::Size)
+    ));
+    assert!(matches!(
+        effects(
+            kind.clone(),
+            vec![joinsplit(1, 2, 2, -100), joinsplit(3, 2, 2, -100)]
+        ),
+        Err(Error::Size)
+    ));
+    assert!(matches!(
+        effects(kind.clone(), vec![joinsplit(1, 2, 2, -199)]),
+        Err(Error::Balance)
+    ));
+    let all_fee = Kind::SaplingWithdrawal(orchard::ClosedPoolStatement {
+        balance: 800,
+        ..statement
+    });
+    assert!(matches!(
+        effects(all_fee, vec![joinsplit(1, 2, 2, 0)]),
+        Err(Error::Balance)
+    ));
+    assert!(matches!(
+        Effects::new(
+            header(),
+            Zatoshis::ZERO,
+            kind.clone(),
+            vec![joinsplit(1, 2, 2, -1000)],
+            payloads(2)
+        ),
+        Err(Error::Balance)
+    ));
+    assert!(matches!(
+        build().authorize(authorization()),
+        Err(Error::Proofs)
+    ));
+    assert!(matches!(
+        build().authorize_with_sapling(authorization(), vec![]),
+        Err(Error::Proofs)
+    ));
+    let tx = sent(
+        &build()
+            .authorize_with_sapling(authorization(), vec![1])
+            .unwrap(),
+    );
+    for change in [
+        (|(_, _, _, auth)| {
+            auth.remove(0);
+        }) as Edit,
+        |(_, _, _, auth)| auth[0].data.clear(),
+        |(_, _, effects, _)| effects[0].data.push(1),
+        |(_, _, effects, _)| effects[0].data.copy_within(32..64, 64),
+        |(_, deltas, ..)| deltas[0].value = core::num::NonZeroI64::new(999).unwrap(),
+        |(_, deltas, ..)| {
+            deltas.remove(1);
+        },
+    ] {
+        assert!(Transaction::from_v7_envelope_with_recovery(edited(&tx, change)).is_err());
+    }
+}

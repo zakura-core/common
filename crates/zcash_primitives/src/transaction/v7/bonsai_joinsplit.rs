@@ -1,8 +1,6 @@
-//! Experimental wire format for the transactions of a wallet with a Bonsai key: the key
-//! switch, which moves its old notes to addresses that commit to the key, and the payments
-//! that the key then signs. Both are ordinary [`Transaction`]s with their own Ironwood and
-//! Orchard bundles, which [`Transaction::from_v7_envelope_with_recovery`] reads. No network
-//! accepts them.
+//! NU9 key switches, Bonsai payments and Sapling withdrawals.
+//! A withdrawal funds one two-input payment. Both proofs cover the same digest.
+//! Only a key switch can include old Orchard notes.
 //!
 //! Reading checks structure only. Enable `recovery-verification` to verify the
 //! proofs, or `recovery-transaction` to build a transaction too. A node must
@@ -10,8 +8,8 @@
 //!
 //! The effects of the Ironwood bundle are its JoinSplits, a tag byte, the key commitment of
 //! a key switch, and then the payload of every output. Those of the Orchard bundle, which
-//! only a key switch has, are the closed pool's notes that it spends. Anchors are authorizing
-//! data, so a wallet can pick them after its hardware wallet has approved the transaction.
+//! only a key switch has, are the closed pool's notes that it spends. The Ironwood and Orchard anchors are authorizing data.
+//! A Sapling withdrawal commits to the frozen Sapling root in its effects.
 
 use alloc::{collections::BTreeSet, vec::Vec};
 use core::fmt;
@@ -36,8 +34,8 @@ use zcash_protocol::{
 };
 
 use super::{
-    BundleData, BundleId, BundleType, Envelope, Header, IronwoodBundle, MAX_V7_EXPIRY_HEIGHT,
-    OrchardBundle, V7Fields, digest::hasher,
+    BundleId, BundleType, Envelope, Header, IronwoodBundle, MAX_V7_EXPIRY_HEIGHT, OrchardBundle,
+    V7Fields, digest::hasher,
 };
 use crate::{
     encoding::StateWrite,
@@ -53,8 +51,46 @@ mod build;
 mod verification;
 #[cfg(feature = "recovery-verification")]
 mod verify;
+use super::SaplingBundle;
+pub use super::fields::SaplingWithdrawal;
+use orchard::ClosedPoolStatement;
 #[cfg(feature = "recovery-verification")]
 pub use verification::RecoveryVerifier;
+
+impl SaplingWithdrawal {
+    fn new(statement: ClosedPoolStatement, proof: Vec<u8>) -> Result<Self, Error> {
+        let [a, b] = statement.nullifiers;
+        if a == b {
+            return Err(Error::DuplicateNullifier);
+        }
+        if statement.balance <= 0 {
+            return Err(Error::Balance);
+        }
+        let balance = ZatBalance::from_i64(statement.balance).map_err(|_| Error::Balance)?;
+        Ok(Self {
+            fields: [statement.root, a, b],
+            balance,
+            proof,
+        })
+    }
+    /// Frozen root, spent nullifiers and the amount leaving Sapling.
+    pub fn statement(&self) -> ClosedPoolStatement {
+        let [root, a, b] = self.fields;
+        ClosedPoolStatement {
+            root,
+            nullifiers: [a, b],
+            balance: self.balance.into(),
+        }
+    }
+    /// Encoded root and nullifiers in transaction order.
+    pub fn effects(&self) -> &[u8] {
+        self.fields.as_flattened()
+    }
+    /// Proof bytes, unchecked until the caller verifies the transaction.
+    pub fn proof(&self) -> &[u8] {
+        &self.proof
+    }
+}
 
 /// How many notes a key switch JoinSplit spends and makes.
 const KEY_SWITCH_SIZE: (usize, usize) = (10, 2);
@@ -148,6 +184,8 @@ pub enum Kind {
     /// Spends notes at addresses that commit to a Bonsai key, with a signature that the
     /// proofs check and do not reveal.
     Payment,
+    /// Withdraw from Sapling into a single two-input Bonsai JoinSplit.
+    SaplingWithdrawal(ClosedPoolStatement),
     /// Moves a wallet's old notes to such addresses, authorized by a proof that whoever
     /// holds its spending key approved the transaction.
     KeySwitch {
@@ -659,12 +697,17 @@ impl Effects {
         joinsplits: Vec<JoinSplit>,
         payloads: Vec<OpaquePayload>,
     ) -> Result<Self, Error> {
-        let (commitment, orchard) = match kind {
-            Kind::Payment => (None, Vec::new()),
+        let (sapling, commitment, orchard) = match kind {
+            Kind::Payment => (None, None, Vec::new()),
+            Kind::SaplingWithdrawal(statement) => (
+                Some(SaplingWithdrawal::new(statement, Vec::new())?),
+                None,
+                Vec::new(),
+            ),
             Kind::KeySwitch {
                 commitment,
                 orchard,
-            } => (Some(commitment), orchard),
+            } => (None, Some(commitment), orchard),
         };
         let joinsplits = BonsaiJoinSplits::new(joinsplits, commitment, payloads)?;
         let orchard = (!orchard.is_empty())
@@ -674,13 +717,14 @@ impl Effects {
         if let Some(bundle) = &orchard {
             bundle.write_effects(PayloadBudget::new())?;
         }
-        Self::from_bundles(header, fee, orchard, joinsplits)
+        Self::from_bundles(header, fee, sapling, orchard, joinsplits)
     }
 
     /// Checks what relates the bundles to each other and to the rest of the transaction.
     fn from_bundles(
         header: Header,
         fee: Zatoshis,
+        sapling: Option<SaplingWithdrawal>,
         orchard: Option<OrchardKeySwitch>,
         joinsplits: BonsaiJoinSplits,
     ) -> Result<Self, Error> {
@@ -694,7 +738,20 @@ impl Effects {
         if orchard.is_some() && joinsplits.commitment.is_none() {
             return Err(Error::Bundles);
         }
+        if sapling.is_some() {
+            if orchard.is_some() || joinsplits.commitment.is_some() {
+                return Err(Error::Bundles);
+            }
+            if !matches!(joinsplits.joinsplits.as_slice(),[one] if one.size()==(2,2)) {
+                return Err(Error::Size);
+            }
+            // An existing Ironwood note may contribute, but the net flow must be into Ironwood.
+            if fee == Zatoshis::ZERO || i64::from(joinsplits.balance) >= 0 {
+                return Err(Error::Balance);
+            }
+        }
         let balances = [
+            sapling.as_ref().map(|s| s.balance),
             Some(joinsplits.balance),
             orchard.as_ref().map(|orchard| orchard.balance),
         ];
@@ -710,7 +767,7 @@ impl Effects {
             expiry_height: header.expiry_height.into(),
             transparent_bundle: None,
             sprout_bundle: None,
-            sapling_bundle: None,
+            sapling_bundle: sapling.map(SaplingBundle::Withdrawal),
             orchard_bundle: orchard.map(OrchardBundle::KeySwitch),
             ironwood_bundle: Some(IronwoodBundle::Bonsai(alloc::boxed::Box::new(joinsplits))),
             v7: Some(fields),
@@ -725,7 +782,32 @@ impl Effects {
 
     /// Attaches the proofs, checking their number and each bundle's encoded size.
     /// The proofs remain unverified.
-    pub fn authorize(mut self, authorization: Authorization) -> Result<Transaction, Error> {
+    pub fn authorize(self, authorization: Authorization) -> Result<Transaction, Error> {
+        self.attach(authorization, None)
+    }
+
+    /// Attach the Sapling proof and the single Bonsai proof, both made over the same transaction digest.
+    pub fn authorize_with_sapling(
+        self,
+        authorization: Authorization,
+        proof: Vec<u8>,
+    ) -> Result<Transaction, Error> {
+        self.attach(authorization, Some(proof))
+    }
+
+    fn attach(
+        mut self,
+        authorization: Authorization,
+        sapling: Option<Vec<u8>>,
+    ) -> Result<Transaction, Error> {
+        match (&mut self.0.sapling_bundle, sapling) {
+            (None, None) => {}
+            (Some(SaplingBundle::Withdrawal(w)), Some(proof)) if !proof.is_empty() => {
+                PayloadBudget::new().write_all(&proof)?;
+                w.proof = proof;
+            }
+            _ => return Err(Error::Proofs),
+        }
         let (proof, orchard) = match authorization.key_switch {
             None => (None, None),
             Some(key_switch) => (Some(key_switch.proof), key_switch.orchard),
@@ -747,32 +829,48 @@ impl Effects {
     }
 }
 
-/// The Orchard bundle, if any, and the JoinSplit bundle of a map that has no others.
-fn split_bundles(map: &[BundleData]) -> Result<(Option<&BundleData>, &BundleData), Error> {
-    match map {
-        [joinsplits] if joinsplits.bundle == BundleId::BONSAI_JOINSPLIT => Ok((None, joinsplits)),
-        [orchard, joinsplits]
-            if orchard.bundle == BundleId::ORCHARD_KEY_SWITCH
-                && joinsplits.bundle == BundleId::BONSAI_JOINSPLIT =>
-        {
-            Ok((Some(orchard), joinsplits))
-        }
-        _ => Err(Error::Bundles),
-    }
-}
-
-/// Reads a transaction that has these bundles and no others.
+/// Only the same ordered bundle IDs in both maps can form a complete transaction.
 pub(super) fn read(envelope: &Envelope) -> Result<Transaction, Error> {
-    let (orchard, joinsplits) = split_bundles(envelope.effect_bundles())?;
-    let (orchard_auth, joinsplits_auth) = split_bundles(envelope.auth_bundles())?;
-    let orchard = match (orchard, orchard_auth) {
-        (None, None) => None,
-        (Some(effects), Some(auth)) => {
-            let mut orchard = effects.decode(OrchardKeySwitch::read_effects)?;
-            auth.decode(|reader| orchard.read_auth(reader))?;
-            Some(orchard)
+    let effects = envelope.effect_bundles();
+    let auth = envelope.auth_bundles();
+    if !effects
+        .iter()
+        .map(|b| b.bundle)
+        .eq(auth.iter().map(|b| b.bundle))
+    {
+        return Err(Error::Proofs);
+    }
+    let Some((joinsplits, source)) = effects.split_last() else {
+        return Err(Error::Bundles);
+    };
+    if joinsplits.bundle != BundleId::BONSAI_JOINSPLIT {
+        return Err(Error::Bundles);
+    }
+    let joinsplits_auth = auth.last().ok_or(Error::Proofs)?;
+    let (sapling, orchard) = match source {
+        [] => (None, None),
+        [bundle] if bundle.bundle == BundleId::ORCHARD_KEY_SWITCH => {
+            let mut orchard = bundle.decode(OrchardKeySwitch::read_effects)?;
+            auth[0].decode(|r| orchard.read_auth(r))?;
+            (None, Some(orchard))
         }
-        _ => return Err(Error::Proofs),
+        [bundle] if bundle.bundle == BundleId::SAPLING_RECOVERY => {
+            if auth[0].data.is_empty() {
+                return Err(Error::Proofs);
+            }
+            let statement = bundle.decode(|r| {
+                Ok(ClosedPoolStatement {
+                    root: array(r)?,
+                    nullifiers: [array(r)?, array(r)?],
+                    balance: envelope.value_pool_delta(BundleType::SAPLING),
+                })
+            })?;
+            (
+                Some(SaplingWithdrawal::new(statement, auth[0].data.clone())?),
+                None,
+            )
+        }
+        _ => return Err(Error::Bundles),
     };
     let mut joinsplits = joinsplits.decode(BonsaiJoinSplits::read_effects)?;
     joinsplits_auth.decode(|reader| joinsplits.read_auth(reader))?;
@@ -781,7 +879,8 @@ pub(super) fn read(envelope: &Envelope) -> Result<Transaction, Error> {
     let fee = fee
         .and_then(|fee| Zatoshis::from_nonnegative_i64(fee).ok())
         .ok_or(Error::Balance)?;
-    let Effects(data) = Effects::from_bundles(*envelope.header(), fee, orchard, joinsplits)?;
+    let Effects(data) =
+        Effects::from_bundles(*envelope.header(), fee, sapling, orchard, joinsplits)?;
     if data.value_pool_deltas().as_deref() != Some(envelope.value_pool_deltas()) {
         return Err(Error::Balance);
     }
@@ -794,6 +893,14 @@ impl<A: crate::transaction::Authorization> TransactionData<A> {
     pub fn bonsai_joinsplits(&self) -> Option<&BonsaiJoinSplits> {
         match &self.ironwood_bundle {
             Some(IronwoodBundle::Bonsai(bundle)) => Some(bundle),
+            _ => None,
+        }
+    }
+
+    /// The Sapling withdrawal that funds a Bonsai payment, if present.
+    pub fn sapling_withdrawal(&self) -> Option<&SaplingWithdrawal> {
+        match &self.sapling_bundle {
+            Some(SaplingBundle::Withdrawal(w)) => Some(w),
             _ => None,
         }
     }
@@ -814,7 +921,7 @@ impl<A: crate::transaction::Authorization> TransactionData<A> {
 ///
 /// Six local runs gave proofs of 56 kB for a key switch's authorization, 81 kB for each of
 /// its JoinSplits, 83 kB for each Orchard spend, and 71 and 78 kB for a 2x2 and a 5x5
-/// payment. Recalibrate if the proof
+/// payment. These weights exclude Sapling withdrawal proofs. Recalibrate if the proof
 /// or payload format changes.
 pub fn logical_actions(joinsplits: &[usize], orchard_spends: usize) -> Option<u32> {
     let key_switch = joinsplits.first()? == &KEY_SWITCH_SIZE.0;
