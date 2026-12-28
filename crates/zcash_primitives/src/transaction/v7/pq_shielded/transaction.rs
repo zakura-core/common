@@ -65,6 +65,12 @@ pub struct UnsignedTransparent {
 }
 
 impl UnsignedTransparent {
+    /// Value spent less value created across legacy and PQ coins, before fees.
+    /// A positive balance funds the payment. A negative one must be covered by the notes.
+    pub fn value_balance(&self) -> ZatBalance {
+        self.delta
+    }
+
     /// Takes the legacy inputs and outputs, whose authorization has the coins that the inputs
     /// spend, and the post-quantum ones, whose inputs spend `pq_coins` in order.
     pub fn new<A: TransparentAuthorizingContext>(
@@ -326,7 +332,16 @@ pub(in crate::transaction::v7) fn read_joinsplit(
     let transparent = match (transparent, transparent_auth) {
         (None, None) => None,
         (Some(effects), auth) => {
-            let (parts, lock_time) = transparent_bundle(effects, auth)?;
+            let (mut parts, lock_time) = transparent_bundle(effects, auth)?;
+            // Nodes retain this payment beside their own index of its coins.
+            // Keep the lists proportional to their lengths, including short outputs.
+            if let Some(bundle) = &mut parts.bundle {
+                bundle.vin.shrink_to_fit();
+                bundle.vout.shrink_to_fit();
+            }
+            if let Some(pq) = &mut parts.pq {
+                pq.shrink_to_fit();
+            }
             let delta = envelope.value_pool_delta(BundleType::TRANSPARENT);
             let delta = ZatBalance::from_i64(delta).map_err(|_| Error::Balance)?;
             Some((parts, lock_time, delta))
