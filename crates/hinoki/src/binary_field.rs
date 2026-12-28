@@ -4,28 +4,28 @@
 use alloc::{vec, vec::Vec};
 use core::ops::{Add, AddAssign, Mul, MulAssign, Sub};
 
-#[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
 use crate::binary_field_x86 as x86;
 
 #[inline(always)]
 pub(crate) const fn opt_f_enabled() -> bool {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     {
         use_opt_pclmul128()
     }
-    #[cfg(not(all(target_arch = "x86_64", feature = "experimental-field")))]
+    #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
     {
         false
     }
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
 #[inline(always)]
 const fn use_opt_pclmul128() -> bool {
     cfg!(target_feature = "pclmulqdq")
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
 #[inline(always)]
 const fn use_opt_vpclmul256() -> bool {
     // The 256-bit kernels also call 128-bit helpers for tails and reduction.
@@ -82,7 +82,7 @@ impl F128 {
     #[inline(always)]
     #[allow(unsafe_code)]
     pub(crate) fn square(self) -> Self {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             return Self(unsafe { x86::square_128(self.0) });
@@ -98,7 +98,7 @@ impl F128 {
     #[allow(unsafe_code)]
     pub(crate) fn inverse(self) -> Self {
         assert_ne!(self, Self::ZERO);
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             return Self(unsafe { x86::inverse_128(self.0) });
@@ -146,7 +146,7 @@ impl Mul for F128 {
     #[inline(always)]
     #[allow(unsafe_code)]
     fn mul(self, rhs: Self) -> Self {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             return Self(unsafe { x86::mul_128(self.0, rhs.0) });
@@ -261,12 +261,12 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
 #[inline(always)]
 #[allow(unsafe_code)]
 pub(crate) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -> [F128; N] {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if N >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::independent_products_256::<N>(a, b) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::independent_products_128::<N>(a, b) };
@@ -340,7 +340,7 @@ impl ProductSum {
     #[allow(unsafe_code)]
     pub(crate) fn add_pairs(&mut self, a: &[F128], b: &[F128]) {
         assert_eq!(a.len(), b.len());
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
         if a.len() >= 2 && use_opt_vpclmul256() {
             // SAFETY: `use_opt_vpclmul256()` requires all three target features.
             unsafe {
@@ -348,7 +348,7 @@ impl ProductSum {
             }
             return;
         }
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             unsafe {
@@ -373,7 +373,7 @@ impl ProductSum {
     #[inline(always)]
     #[allow(unsafe_code)]
     pub(crate) fn add(&mut self, left: F128, right: F128) {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             unsafe {
@@ -389,7 +389,7 @@ impl ProductSum {
     #[inline]
     #[allow(unsafe_code)]
     pub(crate) fn sum(self) -> F128 {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             return F128(unsafe { x86::reduce_karatsuba_128(self.0) });
@@ -398,7 +398,7 @@ impl ProductSum {
     }
 
     #[inline(always)]
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     pub(crate) fn raw_mut(&mut self) -> &mut [u128; 3] {
         &mut self.0
     }
@@ -582,7 +582,7 @@ pub(crate) fn equality_table(point: &[F128]) -> Vec<F128> {
 pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
     assert_eq!(a.len(), b.len());
     assert_eq!(a.len(), out.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if a.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -590,7 +590,7 @@ pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -607,7 +607,7 @@ pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
 #[allow(unsafe_code)]
 pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
     assert_eq!(a.len(), b.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if a.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -615,7 +615,7 @@ pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -632,7 +632,7 @@ pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
 #[allow(unsafe_code)]
 pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
     assert_eq!(src.len(), dst.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if src.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -640,7 +640,7 @@ pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -657,7 +657,7 @@ pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
 #[allow(unsafe_code)]
 pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
     assert_eq!(src.len(), dst.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if src.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -665,7 +665,7 @@ pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -681,7 +681,7 @@ pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
 #[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if data.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -689,7 +689,7 @@ pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -706,7 +706,7 @@ pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
 #[allow(unsafe_code)]
 pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128) {
     assert_eq!(lo.len(), hi.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if lo.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -714,7 +714,7 @@ pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128)
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -734,7 +734,7 @@ pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128)
 pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], scalar: F128) {
     assert_eq!(lo.len(), hi.len());
     assert_eq!(lo.len(), out.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if lo.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -742,7 +742,7 @@ pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], sc
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -758,7 +758,7 @@ pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], sc
 #[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if values.len() >= 4 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -766,7 +766,7 @@ pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -783,7 +783,7 @@ pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
 #[allow(unsafe_code)]
 pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
     assert_eq!(lo.len(), hi.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if lo.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -791,7 +791,7 @@ pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -807,12 +807,12 @@ pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
 #[allow(unsafe_code)]
 pub(crate) fn sumcheck_dot_round(a: &[F128], b: &[F128]) -> [F128; 2] {
     assert_eq!(a.len(), b.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if a.len() >= 4 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::sumcheck_dot_round_256(a, b) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::sumcheck_dot_round_128(a, b) };
@@ -836,12 +836,12 @@ pub(crate) fn fold_sumcheck_dot_round(
     at: F128,
 ) -> [F128; 2] {
     assert_eq!(left.len(), right.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if left.len() >= 8 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::fold_sumcheck_dot_round_256(left, right, at) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::fold_sumcheck_dot_round_128(left, right, at) };
@@ -892,12 +892,12 @@ pub(crate) fn fold_sumcheck_dot_round(
 
 #[allow(unsafe_code)]
 pub(crate) fn dot_interleaved_pairs(pairs: &[[F128; 2]], weights: &[F128]) -> [F128; 2] {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if pairs.len() >= 2 && weights.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::dot_interleaved_pairs_256(pairs, weights) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::dot_interleaved_pairs_128(pairs, weights) };
@@ -915,7 +915,7 @@ pub(crate) fn dot_interleaved_pairs(pairs: &[[F128; 2]], weights: &[F128]) -> [F
 pub(crate) fn batch_weights_kernel(weights: &mut [F128], gamma: &[F128], rows: &[Vec<F128>]) {
     assert_eq!(gamma.len(), rows.len() + 1);
     assert!(rows.iter().all(|row| row.len() == weights.len()));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if weights.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -923,7 +923,7 @@ pub(crate) fn batch_weights_kernel(weights: &mut [F128], gamma: &[F128], rows: &
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -956,7 +956,7 @@ pub(crate) fn batch_interleaved_kernel(
             .iter()
             .all(|(outer, powers)| outer.len() >= weights.len() / lanes && powers.len() >= lanes)
     );
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if lanes >= 2 && lanes.is_multiple_of(2) && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -964,7 +964,7 @@ pub(crate) fn batch_interleaved_kernel(
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -998,12 +998,12 @@ pub(crate) fn gkr_eval_block(
             .into_iter()
             .all(|len| len >= low.len())
     );
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if low.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::gkr_eval_block_256(low, a0, a1, b0, b1, send_one) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::gkr_eval_block_128(low, a0, a1, b0, b1, send_one) };
@@ -1051,14 +1051,14 @@ pub(crate) fn gkr_fold_round_block(
         .into_iter()
         .all(|len| len >= low.len())
     );
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if low.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe {
             x86::gkr_fold_round_block_256(low, a0, a1, b0, b1, a2, a3, b2, b3, challenge, send_one)
         };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe {
@@ -1099,7 +1099,7 @@ pub(crate) fn evaluate_coset_kernel(
         assert!(values.len().is_multiple_of(width));
         assert!(table.len() >= values.len() / width);
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1107,7 +1107,7 @@ pub(crate) fn evaluate_coset_kernel(
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1162,7 +1162,7 @@ pub(crate) fn evaluate_rows_kernel(
     assert_eq!(output.len(), lanes);
     assert!(lanes > 0);
     assert_eq!(Some(coefficients.len()), weights.len().checked_mul(lanes));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if lanes >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1170,7 +1170,7 @@ pub(crate) fn evaluate_rows_kernel(
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1196,7 +1196,7 @@ pub(crate) fn word_images_batch(rows: &[Vec<F128>; 6], exponents: &[u64], out: &
     assert!(rows[..5].iter().all(|row| row.len() >= 1 << 11));
     assert!(rows[5].len() >= 1 << 9);
     assert_eq!(exponents.len(), out.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if exponents.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1204,7 +1204,7 @@ pub(crate) fn word_images_batch(rows: &[Vec<F128>; 6], exponents: &[u64], out: &
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1234,12 +1234,12 @@ pub(crate) fn ring_switch_packed_round(
 ) -> [F128; 2] {
     assert!(matches!(width, 1 | 2 | 4 | 8));
     assert!(words.len() <= weights.len() / (64 / width));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::ring_switch_packed_round_256(words, weights, lookup, width) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::ring_switch_packed_round_128(words, weights, lookup, width) };
@@ -1273,14 +1273,14 @@ pub(crate) fn ring_switch_bind_and_packed_round(
 ) -> [F128; 2] {
     assert!(matches!(width, 1 | 2 | 4 | 8));
     assert!(words.len() <= weights.len() / (2 * (u64::BITS as usize / width)));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe {
             x86::ring_switch_bind_and_packed_round_256(words, weights, x, lookup, width)
         };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe {
@@ -1308,7 +1308,7 @@ pub(crate) fn gkr_cross_sums_2fold(
     right_sums: &[F128; 8],
     intersections: &[[F128; 8]; 8],
 ) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1329,7 +1329,7 @@ pub(crate) fn gkr_cross_sums_2fold(
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1374,7 +1374,7 @@ pub(crate) fn eval_blocks_product_strip(
     assert_eq!(p_w.len(), g_w.len());
     assert_eq!(p_w.len(), left_v.len());
     assert_eq!(p_w.len(), right_v.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if p_w.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1389,7 +1389,7 @@ pub(crate) fn eval_blocks_product_strip(
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1417,12 +1417,12 @@ pub(crate) fn triple_products_4(
     l_lo: [F128; 4],
     l_hi: F128,
 ) -> ([F128; 4], [F128; 4], [F128; 4]) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::triple_products_4_256(g_lo, g_hi, l_lo, l_hi) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::triple_products_4_128(g_lo, g_hi, l_lo, l_hi) };
@@ -1780,10 +1780,20 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     #[test]
     #[allow(unsafe_code)]
     fn x86_backends_match_portable_reference() {
+        assert_eq!(opt_f_enabled(), cfg!(target_feature = "pclmulqdq"));
+        assert_eq!(
+            use_opt_vpclmul256(),
+            cfg!(all(
+                target_feature = "pclmulqdq",
+                target_feature = "avx2",
+                target_feature = "vpclmulqdq"
+            ))
+        );
+
         let mut state = 0xdead_beef_cafe_babe_0123_4567_89ab_cdefu128;
         let mut next = || {
             state = state

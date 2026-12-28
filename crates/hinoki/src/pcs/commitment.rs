@@ -27,7 +27,7 @@ mod batch {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "merkle-batches"))]
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
 mod batch {
     use blake2s_simd::{PERSONALBYTES, Params, many};
 
@@ -35,7 +35,9 @@ mod batch {
     pub(super) const BATCH_SIZE: usize = 8;
 
     pub(super) fn enabled() -> bool {
-        many::degree() == BATCH_SIZE
+        // Only the legacy opt-in on generic builds needs runtime detection.
+        cfg!(target_feature = "avx2")
+            || (cfg!(feature = "merkle-batches") && many::degree() == BATCH_SIZE)
     }
 
     pub(super) fn hash_padded<const PADDED: usize>(
@@ -786,7 +788,7 @@ fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut
             target_feature = "neon",
             target_endian = "little"
         ),
-        all(target_arch = "x86_64", feature = "merkle-batches")
+        all(target_arch = "x86_64", feature = "std")
     ))]
     if leaves.len() >= batch::BATCH_SIZE && batch::enabled() {
         match lanes {
@@ -816,7 +818,7 @@ fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut
         target_feature = "neon",
         target_endian = "little"
     ),
-    all(target_arch = "x86_64", feature = "merkle-batches")
+    all(target_arch = "x86_64", feature = "std")
 ))]
 const fn padded_leaf_bytes(lanes: usize) -> usize {
     (size_of::<Seed>() + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
@@ -828,7 +830,7 @@ const fn padded_leaf_bytes(lanes: usize) -> usize {
         target_feature = "neon",
         target_endian = "little"
     ),
-    all(target_arch = "x86_64", feature = "merkle-batches")
+    all(target_arch = "x86_64", feature = "std")
 ))]
 fn hash_salted_leaves_batched<const LANES: usize, const PADDED: usize>(
     codeword: &[F],
@@ -876,7 +878,7 @@ fn hash_parents(children: &[Hash]) -> Vec<Hash> {
             target_feature = "neon",
             target_endian = "little"
         ),
-        all(target_arch = "x86_64", feature = "merkle-batches")
+        all(target_arch = "x86_64", feature = "std")
     ))]
     if children.len() >= 2 * batch::BATCH_SIZE && batch::enabled() {
         use blake2s_simd::BLOCKBYTES;
@@ -1229,6 +1231,16 @@ mod tests {
                 112, 149, 244, 49, 108, 187, 37, 56, 11, 69, 169, 223, 88, 81
             ]
         );
+    }
+
+    #[cfg(all(
+        target_arch = "x86_64",
+        feature = "std",
+        not(feature = "merkle-batches")
+    ))]
+    #[test]
+    fn merkle_batches_follow_the_build_target() {
+        assert_eq!(batch::enabled(), cfg!(target_feature = "avx2"));
     }
 
     #[test]

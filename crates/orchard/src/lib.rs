@@ -30,6 +30,18 @@
 //! build still synthesizes the circuit shape to derive its verifying key.
 //! Choose them to limit what a crate can do, not to shrink its build.
 //!
+//! ## CPU targets for Recovery proofs
+//!
+//! Wallets can enable `closed-pool-recovery` without selecting Hinoki features.
+//! Hinoki uses the instructions the build target guarantees, even with
+//! `multicore` disabled. Apple ARM64 targets already include NEON and PMULL.
+//!
+//! For an x86-64 release, keep the generic target to support older CPUs.
+//! If every supported CPU provides AVX2 and PCLMULQDQ, the release builder
+//! can set `-C target-feature=+avx2,+pclmulqdq` to enable batched hashing
+//! and field arithmetic. Pasta selects assembly when the target also
+//! guarantees BMI2 and ADX, unless the wallet enables `portable`.
+//!
 //! ## ZIP 32 addresses
 //!
 //! The default-enabled `zip32-addresses` feature provides indexed address
