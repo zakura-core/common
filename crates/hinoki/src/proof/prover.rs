@@ -149,25 +149,47 @@ impl HinokiKey {
     ) -> Result<(), String> {
         let selection = &self.advice_selection;
         let advice = self.circuit_advice(circuit, instance, selection)?;
-        let advice =
-            |cell: usize| advice[selection.rank(cell).expect("a selected advice cell")];
+        let advice = |cell: usize| advice[selection.rank(cell).expect("a selected advice cell")];
         let witness = self
             .relation
             .witness_from_advice(instance, inputs, advice)?;
         self.relation.check_witness(&witness, instance)
     }
 
-    fn prove_witness(
+    /// [`Self::check_circuit_with_binary`] for a prover who lies in a cell of the field
+    /// circuit and then gives the binary circuit whatever inputs agree with it.
+    ///
+    /// Every input that is bound to a cell takes the bit of that cell, whatever `inputs`
+    /// says. The others keep theirs. So a refusal means that a constraint refuses the lie,
+    /// and not that two parts of the witness disagree by accident.
+    #[cfg(feature = "test-check")]
+    pub fn check_circuit_following_cells<C: Circuit<Fp>>(
         &self,
+        circuit: &C,
         instance: &[&[Fp]],
-        witness: Witness,
-    ) -> Result<HinokiProof, String> {
+        inputs: &[bool],
+    ) -> Result<(), String> {
+        let selection = &self.advice_selection;
+        let advice = self.circuit_advice(circuit, instance, selection)?;
+        let advice = |cell: usize| advice[selection.rank(cell).expect("a selected advice cell")];
+        let relation = &self.relation;
+        let witness = relation.witness_from_advice(instance, inputs, advice)?;
+        // The equations do not read the inputs, so most lies end here.
+        relation.check_equations(&witness, instance)?;
+        let inputs = relation.inputs_from_cells(&witness, inputs)?;
+        let witness = relation.witness_from_advice(instance, &inputs, advice)?;
+        relation.check_witness(&witness, instance)
+    }
+
+    fn prove_witness(&self, instance: &[&[Fp]], witness: Witness) -> Result<HinokiProof, String> {
         // Every proof that a test makes also tests the check that stands in for proofs.
         #[cfg(feature = "test-check")]
         {
             let checked = self.relation.check_witness(&witness, instance);
+            // A device can also fail for want of memory or randomness.
+            let device = crate::lowmem::active();
             let proved = self.prove_assembled(instance, witness);
-            let agree = checked.is_ok() == proved.is_ok();
+            let agree = checked.is_ok() == proved.is_ok() || (device && proved.is_err());
             assert!(agree, "check: {checked:?}, proof: {:?}", proved.map(|_| ()));
             proved
         }

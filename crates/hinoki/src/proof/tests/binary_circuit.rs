@@ -308,6 +308,43 @@ fn separated_word_key() -> HinokiKey {
     .unwrap()
 }
 
+/// The check without a proof refuses a witness that breaks the field circuit, and one
+/// whose cells differ from the binary wires that they are bound to.
+#[cfg(feature = "test-check")]
+#[test]
+fn a_check_without_a_proof_covers_both_circuits_and_their_bindings() {
+    let key = separated_word_key();
+    let (cells, public, inputs) = valid_words();
+    let check = |cells: &Words, public: &[Fp], inputs: &[bool]| {
+        key.check_circuit_with_binary(cells, &[public], inputs)
+    };
+    assert_eq!(check(&cells, &public, &inputs), Ok(()));
+    // The field circuit alone: its public input is not its output.
+    assert!(check(&cells, &[public[0] + Fp::ONE], &inputs).is_err());
+    // A cell that differs from an input of the gates, and one from their output.
+    let operand = Words {
+        x: cells.x ^ 0x10,
+        ..cells.clone()
+    };
+    assert!(check(&operand, &public, &inputs).is_err());
+    let output = Words {
+        z: cells.z ^ 1,
+        ..cells.clone()
+    };
+    assert!(check(&output, &[Fp::from(u64::from(output.z))], &inputs).is_err());
+    // Another encoding of a full-width cell.
+    let small = Words {
+        w: Fp::from(5),
+        ..cells
+    };
+    let canonical = word_inputs(small.x, small.y, small.w.to_repr());
+    assert_eq!(check(&small, &public, &canonical), Ok(()));
+    let alias = word_inputs(small.x, small.y, modulus_alias(5));
+    assert!(check(&small, &public, &alias).is_err());
+    // Too few inputs.
+    assert!(check(&small, &public, &canonical[1..]).is_err());
+}
+
 // Keep the proof for the first word witness fixed
 // so a matching change to the prover and verifier cannot hide format drift.
 #[test]

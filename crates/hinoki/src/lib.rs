@@ -64,6 +64,8 @@ pub use circuit::binary_circuit::{
     repeated_blocks::{BlockBody, PrebuiltBlock, PrebuiltBlocks},
 };
 pub use circuit::layout::CellAddress;
+#[cfg(feature = "test-check")]
+pub use circuit::synthesis::AdviceTrace;
 #[cfg(feature = "std")]
 pub use circuit::synthesis::{CircuitLayout, advice_column_index};
 pub use instance::{InstanceShape, InstanceValue};

@@ -1447,11 +1447,40 @@ impl Relation {
     }
 
     /// Check a witness that [`Self::witness_from_advice`] assembled, reading each value
-    /// from the bits that a proof would commit to. The gates of the binary circuit hold in
-    /// it already, because the assembly evaluates them, so what is left are the equations of
-    /// the field side, among them those that bind its cells to binary wires.
+    /// from the bits that a proof would commit to.
+    ///
+    /// The gates of the binary circuit hold in it already, because the assembly evaluates
+    /// them. What is left are the equations of the field side, and the bindings of its
+    /// cells to binary wires. Those are equations too, unless the relation places the
+    /// binary witness apart. Then the opening checks them, one bit at a time.
     #[cfg(feature = "test-check")]
     pub(crate) fn check_witness(
+        &self,
+        witness: &Witness,
+        instance: &[&[Fp]],
+    ) -> Result<(), String> {
+        self.check_equations(witness, instance)?;
+        let (packed, _, _) = witness;
+        for placement in &self.separated_binary {
+            for (index, binding) in placement.bindings.iter().enumerate() {
+                let holds = (0..binding.width).all(|i| {
+                    let bound = match &binding.bits {
+                        BoundBits::Cell(slot) => i < slot.width() && packed.bit(slot.bit() + i),
+                        BoundBits::Constant(value) => value[i / 8] >> (i % 8) & 1 != 0,
+                    };
+                    packed.bit(placement.address(binding.start + i)) == bound
+                });
+                if !holds {
+                    return Err(format!("binding {index} of a cell does not hold"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the equations of the relation alone.
+    #[cfg(feature = "test-check")]
+    pub(crate) fn check_equations(
         &self,
         (packed, _, _): &Witness,
         instance: &[&[Fp]],
@@ -1466,6 +1495,34 @@ impl Relation {
                 rest.len()
             )),
         }
+    }
+
+    /// The inputs of the binary circuit, each that is bound to a cell with the bit of that
+    /// cell in `witness`.
+    #[cfg(feature = "test-check")]
+    pub(crate) fn inputs_from_cells(
+        &self,
+        (packed, _, _): &Witness,
+        inputs: &[bool],
+    ) -> Result<Vec<bool>, String> {
+        let placement = (self.separated_binary.as_ref())
+            .ok_or("only a separated binary witness has a list of bindings")?;
+        let mut wires = vec![None; self.binary.bit_count()];
+        for (input, &wire) in self.binary.inputs.iter().enumerate() {
+            wires[wire as usize] = Some(input);
+        }
+        let mut inputs = inputs.to_vec();
+        for binding in &placement.bindings {
+            let BoundBits::Cell(slot) = &binding.bits else {
+                continue;
+            };
+            for i in 0..binding.width {
+                if let Some(input) = wires[binding.start + i] {
+                    inputs[input] = i < slot.width() && packed.bit(slot.bit() + i);
+                }
+            }
+        }
+        Ok(inputs)
     }
 
     #[cfg(test)]
