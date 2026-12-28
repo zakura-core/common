@@ -57,12 +57,26 @@ impl<A: Authorization> TransactionData<A> {
     }
 }
 
+/// The ZIP 248 variant 0 digest that the Sapling proof of the withdrawal with this
+/// transaction identifier covers. The wallet proves against it and the node verifies
+/// against it, so both take it from here.
+#[cfg(feature = "recovery-verification")]
+pub(super) fn sighash(txid: TxId) -> [u8; 32] {
+    crate::transaction::sighash_v7::recovery_digest(BundleId::SAPLING_RECOVERY, txid)
+}
+
 /// A withdrawal ready for its Sapling proof.
 pub struct Effects(TransactionData<Authorized>);
 
 impl Effects {
-    /// Withdraw the full balance less the fee. A recovering wallet should check
-    /// that it controls the destination script before proving the withdrawal.
+    /// Withdraw the full balance to `output`, less the fee. A recovering wallet should
+    /// check that it controls the destination script before proving the withdrawal.
+    ///
+    /// Fails unless the output and the fee are both positive and together equal the
+    /// balance of `statement`. A withdrawal therefore always pays a fee, and never
+    /// gives its whole balance to miners.
+    /// [`Transaction::from_v7_envelope_with_recovery`] decodes through this check, so
+    /// it refuses a withdrawal that breaks either rule.
     pub fn new(
         header: Header,
         statement: ClosedPoolStatement,
@@ -115,7 +129,7 @@ impl Effects {
     /// The ZIP 248 variant 0 digest to supply to the Sapling prover.
     #[cfg(feature = "recovery-verification")]
     pub fn sighash(&self) -> [u8; 32] {
-        crate::transaction::sighash_v7::recovery_digest(BundleId::SAPLING_RECOVERY, self.txid())
+        sighash(self.txid())
     }
 
     /// Attach the proof. The node still verifies it against its frozen root.

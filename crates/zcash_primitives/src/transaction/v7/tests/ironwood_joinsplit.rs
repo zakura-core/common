@@ -179,10 +179,10 @@ fn independent_vectors() {
         ),
         (
             signed_key_switch(),
-            "9f63ee4817b7e864317e9d4af76c1d50f70e0c825573b2c07d7dd76bb005ef67",
-            "613b416fe6603e81d30d4e1d6267fdb210536f9d99087ddbde5578ae521fb0c1",
-            "41c5679263be5c70c625d735da408c287425c9c2d855cafe9ffb6db1ec80a0d2",
-            "4cfb4b7201f828442e50ecea6a8abedc5e5c49a4650145d7136bebbdca8c2246",
+            "af2689f55a3fc6d4270f3bbcefdc2a9c613299a686399fa22a20ee0630c60b5f",
+            "816365cf64a888f5a55f6484d1b18a74aa438050222d0815230a84221ea3b286",
+            "6135546a9b672e478ca1b7763ddad5c138748cbfc92ecb58b19b7c887fd043d9",
+            "a5420f440b7b074464b5f7935da350c6d6af26c1d87a8716124116bc35e8352e",
         ),
     ] {
         let mut encoded = encode(&tx);
@@ -206,24 +206,58 @@ fn independent_vectors() {
 }
 
 #[test]
-fn payments_and_switches_share_one_ironwood_variant() {
-    let current = BundleId::new(BundleType::IRONWOOD, BundleVariant::V1);
-    let retired = BundleId::new(BundleType::IRONWOOD, BundleVariant::V4);
-    assert_eq!(BundleId::IRONWOOD_JOINSPLIT, current);
-    assert!(retired.registration().is_none());
-
-    for tx in [payment(), signed_key_switch()] {
-        let (header, mut deltas, mut effects, mut auth) =
-            Envelope::read(encode(&tx).as_slice()).unwrap().into_parts();
+fn payments_and_key_switches_use_variant_one() {
+    // Replace one identifier in all three maps without changing the payloads.
+    fn retire(envelope: Envelope, pool: BundleType) -> Envelope {
+        let current = BundleId::new(pool, BundleVariant::V1);
+        let retired = BundleId::new(pool, BundleVariant::V4);
+        assert!(retired.registration().is_none());
+        let (header, mut deltas, mut effects, mut auth) = envelope.into_parts();
         for map in [&mut effects, &mut auth] {
-            let entry = map.last_mut().unwrap();
-            assert_eq!(entry.bundle, current);
+            let entry = map.iter_mut().find(|b| b.bundle == current).unwrap();
             entry.bundle = retired;
         }
         let delta = deltas.iter_mut().find(|d| d.bundle == current).unwrap();
         delta.bundle = retired;
-        let old = Envelope::new(header, deltas, effects, auth).unwrap();
-        assert!(Transaction::from_v7_envelope_with_recovery(old).is_err());
+        Envelope::new(header, deltas, effects, auth).unwrap()
+    }
+
+    for (tx, pool, previous, error) in [
+        (
+            payment(),
+            BundleType::IRONWOOD,
+            "8ef6af751e5743ceff8de593d079442fd77c3b4b5d7a2dbbd4b0b03139a4bb76",
+            "the v7 bundle is not registered",
+        ),
+        (
+            signed_key_switch(),
+            BundleType::ORCHARD,
+            "9f63ee4817b7e864317e9d4af76c1d50f70e0c825573b2c07d7dd76bb005ef67",
+            "unexpected bundles",
+        ),
+        (
+            signed_key_switch(),
+            BundleType::IRONWOOD,
+            "04afcb1d2c803ec10f4a181eef6ad1f0dedbee2f31d4e238ad3ef12b597dbcb9",
+            "recovery requires explicit opt-in",
+        ),
+    ] {
+        let mut bytes = encode(&tx);
+        let retired = retire(Envelope::read(&bytes[..]).unwrap(), pool);
+        let rejected = Transaction::from_v7_envelope_with_recovery(retired);
+        assert_eq!(alloc::format!("{}", rejected.unwrap_err()), error);
+
+        // Reproduce the historical wire hashes on the branch used by independent_vectors.
+        // When Ironwood still used variant four, Orchard did too.
+        bytes[8..12].copy_from_slice(&0x11223344u32.to_le_bytes());
+        let mut historical = retire(Envelope::read(&bytes[..]).unwrap(), pool);
+        if pool == BundleType::IRONWOOD && tx.orchard_key_switch().is_some() {
+            historical = retire(historical, BundleType::ORCHARD);
+        }
+        let mut old = vec![];
+        historical.write(&mut old).unwrap();
+        assert_eq!(old.len(), bytes.len());
+        assert_eq!(hash(&old).to_hex().as_str(), previous);
     }
 }
 

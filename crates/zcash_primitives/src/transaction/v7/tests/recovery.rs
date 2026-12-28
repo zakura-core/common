@@ -103,7 +103,7 @@ fn recovery_delta_without_an_effect_is_not_an_ordinary_transaction() {
             .into_parts();
     for bundle in [
         BundleId::SAPLING_RECOVERY,
-        BundleId::ORCHARD_RECOVERY,
+        BundleId::ORCHARD_KEY_SWITCH,
         BundleId::IRONWOOD_JOINSPLIT,
     ] {
         let mut delta = deltas[0];
@@ -117,12 +117,26 @@ fn recovery_delta_without_an_effect_is_not_an_ordinary_transaction() {
 }
 
 #[test]
-fn retired_joinsplits_cannot_be_hashed_as_current_payments() {
-    for bytes in [
-        include_bytes!("signed/ironwood-joinsplit-2x2.bin").as_slice(),
-        include_bytes!("signed/ironwood-joinsplit-5x5.bin").as_slice(),
-        include_bytes!("signed/sapling-recovery.bin").as_slice(),
-        include_bytes!("signed/orchard-recovery.bin").as_slice(),
+fn retired_transactions_cannot_be_hashed_as_payments_or_key_switches() {
+    let ironwood = BundleId::IRONWOOD_JOINSPLIT;
+    for (bytes, invalid_bundle) in [
+        (
+            include_bytes!("signed/ironwood-joinsplit-2x2.bin").as_slice(),
+            ironwood,
+        ),
+        (
+            include_bytes!("signed/ironwood-joinsplit-5x5.bin").as_slice(),
+            ironwood,
+        ),
+        (
+            include_bytes!("signed/sapling-recovery.bin").as_slice(),
+            ironwood,
+        ),
+        // The retired Orchard statement must fail before reaching the Ironwood bundle.
+        (
+            include_bytes!("signed/orchard-recovery.bin").as_slice(),
+            BundleId::ORCHARD_KEY_SWITCH,
+        ),
     ] {
         let envelope = Envelope::read(bytes).unwrap();
         let mut encoded = Vec::new();
@@ -130,12 +144,12 @@ fn retired_joinsplits_cannot_be_hashed_as_current_payments() {
         assert_eq!(encoded, bytes);
         invalid_payload(
             envelope.txid(|_| None),
-            BundleId::IRONWOOD_JOINSPLIT,
+            invalid_bundle,
             MapKind::EffectBundles,
         );
         invalid_payload(
             envelope.auth_digest(|_| None),
-            BundleId::IRONWOOD_JOINSPLIT,
+            invalid_bundle,
             MapKind::EffectBundles,
         );
         assert!(Transaction::from_v7_envelope_with_recovery(envelope).is_err());

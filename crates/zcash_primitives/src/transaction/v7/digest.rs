@@ -143,7 +143,7 @@ impl Envelope {
     /// effecting encoding. A wallet that does not understand such a bundle obtains its
     /// digest from elsewhere, as described in ZIP 248's "Implications for Wallets".
     ///
-    /// Historical Sapling and Orchard withdrawals only require a fixed-length statement.
+    /// Sapling withdrawals only require a fixed-length statement.
     /// Standard bundles, Orchard key switches and Ironwood JoinSplits must be consumed
     /// exactly and pass the typed field checks:
     ///
@@ -197,7 +197,7 @@ impl Envelope {
     /// one byte of `sighashInfo`, hashed as encoded regardless of the sighash variant.
     /// Orchard and Ironwood proofs are hashed at any length.
     ///
-    /// Historical withdrawal proofs must be nonempty and are hashed as supplied.
+    /// Sapling withdrawal proofs must be nonempty and are hashed as supplied.
     /// Key switches and payments need a nonempty proof for each statement.
     ///
     /// Effects without an authorization entry are skipped. To check that all required
