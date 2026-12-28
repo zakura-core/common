@@ -131,7 +131,8 @@ pub(super) enum SpendAuthority {
         /// The index of the child, whose hardened bit is set.
         index: u32,
     },
-    /// The key itself, from no secret. Only a pre-quantum statement takes it.
+    /// The key itself, from no secret. Only a statement within the pre-quantum spend limit
+    /// takes it.
     Underived(Fr),
 }
 

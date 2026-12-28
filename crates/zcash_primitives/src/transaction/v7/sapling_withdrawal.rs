@@ -67,15 +67,19 @@ fn sighash(txid: TxId) -> [u8; 32] {
 
 #[cfg(feature = "pq-shielded-verification")]
 impl SaplingWithdrawal {
-    /// Check the withdrawal against the network's independently supplied final root.
+    /// Check the withdrawal against the network's independently supplied final root and
+    /// pre-quantum spend limit.
     pub(super) fn verify(
         &self,
         txid: TxId,
         sapling: &orchard::circuit::SaplingRecoveryKey,
         frozen_root: [u8; 32],
+        pre_quantum_spend_limit: Zatoshis,
     ) -> bool {
         let statement = self.statement();
-        statement.root == frozen_root && sapling.verify(statement, sighash(txid), self.proof())
+        let limit = pre_quantum_spend_limit.into();
+        statement.root == frozen_root
+            && sapling.verify(statement, limit, sighash(txid), self.proof())
     }
 }
 

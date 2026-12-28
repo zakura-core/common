@@ -31,6 +31,8 @@ use super::native::{AFTER_ZIP_212, BEFORE_ZIP_212, DIVERSIFIER_BYTES, InputNote,
 use super::{Instance, SaplingRecovery, proof::SaplingRecoveryKey};
 
 pub(super) const FIXTURE_INPUTS: [u64; NOTES] = [9, 5];
+/// The pre-quantum spend limit of the fixture, under the total of its inputs.
+pub(super) const FIXTURE_LIMIT: u64 = 13;
 /// The index of the child whose notes the fixture recovers.
 const CHILD: u32 = 5;
 const HARDENED: u32 = 1 << 31;
@@ -180,7 +182,7 @@ pub(super) fn fixture_with(
     let instance = Instance {
         anchor: RecoveryAnchor { root: tree.root() },
         nullifiers,
-        pre_quantum: matches!(keys.authority, SpendAuthority::Underived(_)),
+        pre_quantum_spend_limit: FIXTURE_LIMIT,
         sighash: [0x5a; SIGHASH_BYTES],
         sapling_balance: ValueSum::from_raw(balance),
     };
@@ -334,16 +336,16 @@ fn wallet_recovers_a_single_funded_note() {
     assert_eq!(effects.nullifiers[0], nullifier);
 
     let key = SaplingRecoveryKey::compile().unwrap();
-    let proof = key.prove(&witness, [7; 32]).unwrap();
-    assert!(key.verify(effects, [7; 32], &proof));
-    assert!(!key.verify(effects, [8; 32], &proof));
+    let proof = key.prove(&witness, 0, [7; 32]).unwrap();
+    assert!(key.verify(effects, 0, [7; 32], &proof));
+    assert!(!key.verify(effects, 0, [8; 32], &proof));
     // The filler adds nothing to the withdrawal, and what it reveals is bound too.
     let mut changed = effects;
     changed.balance += 1;
-    assert!(!key.verify(changed, [7; 32], &proof));
+    assert!(!key.verify(changed, 0, [7; 32], &proof));
     changed = effects;
     changed.nullifiers[1][0] ^= 1;
-    assert!(!key.verify(changed, [7; 32], &proof));
+    assert!(!key.verify(changed, 0, [7; 32], &proof));
 
     // Another witness for the same note has another filler, so the two transfers do not
     // publish the same value in its place.
@@ -368,11 +370,44 @@ fn wallet_proof_binds_funded_notes_and_transaction() {
     let effects = witness.effects();
     assert_eq!(effects.balance, 14);
     let key = SaplingRecoveryKey::compile().unwrap();
-    let proof = key.prove(&witness, [7; 32]).unwrap();
+    let proof = key.prove(&witness, FIXTURE_LIMIT, [7; 32]).unwrap();
     assert_proof_binds(effects, [7; 32], |effects, sighash| {
-        key.verify(effects, sighash, &proof)
+        key.verify(effects, FIXTURE_LIMIT, sighash, &proof)
     });
     let mut changed = effects;
     changed.nullifiers[1] = effects.nullifiers[0];
-    assert!(!key.verify(changed, [7; 32], &proof));
+    assert!(!key.verify(changed, FIXTURE_LIMIT, [7; 32], &proof));
+}
+
+#[test]
+fn wallet_recovers_with_an_exported_key_up_to_the_limit() {
+    use crate::circuit::{SaplingRecoveryKey, SaplingRecoveryWitness};
+    let (root, inputs) = wallet_inputs(FIXTURE_INPUTS);
+    let exported = |account| {
+        let key = parent().derive_child(ChildIndex::hardened(account));
+        ExtendedSpendingKey::from_bytes(&key.to_bytes()).unwrap()
+    };
+    let new =
+        |account| SaplingRecoveryWitness::new_exported(&exported(account), root, inputs.clone());
+    assert!(new(CHILD + 1).is_none());
+    let both = new(CHILD).unwrap();
+    let derived = SaplingRecoveryWitness::new(&parent(), CHILD, root, inputs.clone()).unwrap();
+    assert_eq!(both.effects(), derived.effects());
+    let rng = StdRng::seed_from_u64(1);
+    let single =
+        SaplingRecoveryWitness::single_exported(&exported(CHILD), root, inputs[0].clone(), rng);
+
+    let key = SaplingRecoveryKey::compile().unwrap();
+    for witness in [both, single.unwrap()] {
+        let effects = witness.effects();
+        let limit = effects.balance as u64;
+        let refused = key.prove(&witness, limit - 1, [7; 32]).unwrap_err();
+        assert!(refused.contains("over the pre-quantum spend limit"));
+        assert!(key.prove(&witness, 1 << 63, [7; 32]).is_err());
+        let proof = key.prove(&witness, limit, [7; 32]).unwrap();
+        assert!(key.verify(effects, limit, [7; 32], &proof));
+        for other in [0, limit - 1, limit + 1, 1 << 63] {
+            assert!(!key.verify(effects, other, [7; 32], &proof));
+        }
+    }
 }

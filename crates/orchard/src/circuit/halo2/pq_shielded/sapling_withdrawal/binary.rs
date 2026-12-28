@@ -26,10 +26,11 @@ use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
     gadget::{
+        NOTES,
         static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
         wires::{BYTE_BITS, Word, constants, inputs, words},
     },
-    ironwood_joinsplit::{FIELD_BYTES, WORD_BITS, tree::ROOT_LIMB_BYTES},
+    ironwood_joinsplit::{FIELD_BYTES, WORD_BITS, proof::LIMIT_BITS, tree::ROOT_LIMB_BYTES},
 };
 use super::native::{
     AFTER_ZIP_212, ASK_DOMAIN, BEFORE_ZIP_212, DIVERSIFIER_BYTES, DUMMY_NF_PERSONALIZATION,
@@ -52,7 +53,7 @@ pub(super) struct Cells {
     pub(super) words: Vec<CellAddress>,
     pub(super) nullifiers: Vec<CellAddress>,
     pub(super) roots: Vec<CellAddress>,
-    pub(super) pre_quantum: CellAddress,
+    pub(super) limit: CellAddress,
     pub(super) conditions: CellAddress,
 }
 
@@ -94,10 +95,12 @@ pub(super) fn compile(
         roots: cells.roots.iter(),
         conditions: Vec::new(),
     };
-    let ak = relation.derive_ak(cells.pre_quantum)?;
+    let (underived, ak) = relation.derive_ak()?;
+    let mut values = Vec::with_capacity(NOTES);
     while relation.coordinates.len() != 0 {
-        relation.open(&ak)?;
+        values.push(relation.open(&ak)?);
     }
+    relation.limit_underived(cells.limit, &underived, &values)?;
     let unbound = relation.variable_digits.len()
         + relation.fixed_digits.len()
         + relation.words.len()
@@ -125,7 +128,7 @@ pub(super) fn compile(
 
 /// The cells that [`compile`] binds, each with the width of its binding.
 pub(super) fn bindings(cells: &Cells, captured: &[CapturedHash]) -> Vec<(CellAddress, usize)> {
-    let mut bound = vec![(cells.pre_quantum, 1), (cells.conditions, 1)];
+    let mut bound = vec![(cells.limit, LIMIT_BITS), (cells.conditions, 1)];
     for coordinate in &cells.coordinates {
         bound.extend(coordinate.iter().copied().zip(LIMB_WIDTHS));
     }
@@ -325,12 +328,11 @@ impl Relation<'_> {
         Ok(scalar[..SCALAR_BITS].to_vec())
     }
 
-    /// Derive `ask` in one of two ways, or take any `ask` if the bit that this binds to
-    /// `pre_quantum` is set. Return the encoding of `ak`.
-    fn derive_ak(&mut self, pre_quantum: CellAddress) -> Result<Vec<BinaryWire>, &'static str> {
+    /// Derive `ask` in one of two ways, or take any `ask` if the prover sets the bit that
+    /// this returns, which [`Self::limit_underived`] restricts. Return the encoding of `ak`
+    /// after it.
+    fn derive_ak(&mut self) -> Result<(BinaryWire, Vec<BinaryWire>), &'static str> {
         let underived = self.circuit.input()?;
-        self.circuit
-            .bind(pre_quantum, slice::from_ref(&underived))?;
         let from_spending_key = self.circuit.input()?;
         let sk = self.inputs(KEY_BITS)?;
         let [ask, nsk, ovk, dk, chain_code] = [(); 5].map(|()| self.inputs(KEY_BITS));
@@ -371,15 +373,38 @@ impl Relation<'_> {
             .map(|bit| circuit.and(bit, &zip32))
             .collect::<Result<Vec<_>, _>>()?;
         let derived = add_scalars(circuit, &reduced, &addend)?;
-        // Nothing else depends on the parent's key in a pre-quantum statement, so its `ask`
+        // Nothing else depends on the parent's key if `ask` is not derived, so its `ask`
         // holds the one that the prover has.
         let ask = select(circuit, &underived, &ask[..SCALAR_BITS], &derived)?;
         self.digits(FIXED_WINDOW, &ask)?;
-        self.point()
+        Ok((underived, self.point()?))
     }
 
-    /// Open the note of one input under the key that `ak` encodes.
-    fn open(&mut self, ak: &[BinaryWire]) -> Result<(), &'static str> {
+    /// Refuse an `ask` that is not derived unless the values of the inputs, whose total the
+    /// Pallas relation makes the balance, total at most the limit in the cell `limit`.
+    fn limit_underived(
+        &mut self,
+        limit: CellAddress,
+        underived: &BinaryWire,
+        values: &[Vec<BinaryWire>],
+    ) -> Result<(), &'static str> {
+        let [first, second] = values else {
+            return Err("the limit is on the total of two inputs");
+        };
+        let bits = self.inputs(LIMIT_BITS)?;
+        self.circuit.bind(limit, &bits)?;
+        let total = add(&mut self.circuit, first, second)?;
+        // The total is over the limit when its sum with the limit's complement carries.
+        let mut complement = bits.iter().map(not).collect::<Result<Vec<_>, _>>()?;
+        complement.resize(total.len(), BinaryWire::constant(true));
+        let sum = add(&mut self.circuit, &total, &complement)?;
+        let refused = self.circuit.and(underived, &sum[total.len()])?;
+        self.conditions.push(not(&refused)?);
+        Ok(())
+    }
+
+    /// Open the note of one input under the key that `ak` encodes, and return its value.
+    fn open(&mut self, ak: &[BinaryWire]) -> Result<Vec<BinaryWire>, &'static str> {
         let nk = self.point()?;
         let message = [ak, &nk].concat();
         let ivk = hash_256s(&mut self.circuit, CRH_IVK_PERSONALIZATION, &message)?.concat();
@@ -467,7 +492,7 @@ impl Relation<'_> {
         for limb in nullifier.chunks(ROOT_LIMB_BYTES * BYTE_BITS) {
             self.circuit.bind(next(&mut self.nullifiers)?, limb)?;
         }
-        Ok(())
+        Ok(value)
     }
 }
 
@@ -484,7 +509,7 @@ fn point_bits(point: &AffinePoint) -> impl Iterator<Item = bool> {
 
 /// Encode the witness of the key derivation in the order that [`Relation::derive_ak`]
 /// allocates it.
-pub(super) fn witness_keys(pre_quantum: bool, authority: &SpendAuthority) -> Vec<bool> {
+pub(super) fn witness_keys(authority: &SpendAuthority) -> Vec<bool> {
     let mut parts = [[0; KEY_BYTES]; 6];
     let mut index = 0;
     match authority {
@@ -502,14 +527,21 @@ pub(super) fn witness_keys(pre_quantum: bool, authority: &SpendAuthority) -> Vec
         }
         SpendAuthority::Underived(ask) => parts[1] = ask.to_repr(),
     }
-    let from_spending_key = matches!(authority, SpendAuthority::SpendingKey(_));
-    let mut bits = vec![pre_quantum, from_spending_key];
+    let mut bits = vec![
+        matches!(authority, SpendAuthority::Underived(_)),
+        matches!(authority, SpendAuthority::SpendingKey(_)),
+    ];
     bits.extend(message_bits(parts.as_flattened()));
     bits.extend(message_bits(&index.to_le_bytes()).take(INDEX_BITS));
     let (hash, _) = authority.ask();
     bits.extend(message_bits(&Fr::from_bytes_wide(&hash).to_repr()));
     bits.extend(point_bits(&authority.ak()));
     bits
+}
+
+/// Encode the limit as [`Relation::limit_underived`] allocates it.
+pub(super) fn witness_limit(limit: u64) -> impl Iterator<Item = bool> {
+    (0..LIMIT_BITS).map(move |bit| limit >> bit & 1 != 0)
 }
 
 /// Encode the witness of one input in the order that [`Relation::open`] allocates it.
@@ -540,13 +572,13 @@ pub(super) fn witness_input(input: &InputNote, opened: &Opened) -> Vec<bool> {
 mod tests {
     use super::*;
 
-    /// Whether the conditions of a relation that takes one coordinate hold for the bits of
-    /// `integer`.
-    fn is_coordinate(integer: [u8; FIELD_BYTES]) -> bool {
-        let cells = [[(0, 0), (0, 1), (0, 2), (0, 3)]];
+    /// Whether the one condition that `build` adds to a relation holds for the inputs
+    /// `bits`.
+    fn holds(build: impl FnOnce(&mut Relation<'_>), bits: &[bool]) -> bool {
+        let coordinates = [[(0, 0), (0, 1), (0, 2), (0, 3)]];
         let mut relation = Relation {
             circuit: BinaryCircuitBuilder::new(),
-            coordinates: cells.iter(),
+            coordinates: coordinates.iter(),
             variable_digits: [].iter(),
             fixed_digits: [].iter(),
             words: [].iter(),
@@ -554,19 +586,65 @@ mod tests {
             roots: [].iter(),
             conditions: Vec::new(),
         };
-        relation.coordinate().unwrap();
+        build(&mut relation);
         let Relation {
             mut circuit,
             conditions,
             ..
         } = relation;
-        let [canonical] = &conditions[..] else {
-            panic!("a coordinate has one condition");
+        let [condition] = &conditions[..] else {
+            panic!("the relation has one condition");
         };
-        let canonical = circuit.assign(canonical.clone(), None).unwrap();
-        let slot = circuit.wire_index(&canonical).unwrap();
+        let condition = circuit.assign(condition.clone(), None).unwrap();
+        let slot = circuit.wire_index(&condition).unwrap();
+        circuit.build().unwrap().evaluate(bits).unwrap()[slot]
+    }
+
+    /// Whether the relation takes the bits of `integer` as a coordinate.
+    fn is_coordinate(integer: [u8; FIELD_BYTES]) -> bool {
         let bits: Vec<_> = message_bits(&integer).take(VALUE_BITS).collect();
-        circuit.build().unwrap().evaluate(&bits).unwrap()[slot]
+        let build = |relation: &mut Relation<'_>| {
+            relation.coordinate().unwrap();
+        };
+        holds(build, &bits)
+    }
+
+    /// Whether the relation takes inputs of `values` under `limit`, from a key that is
+    /// `underived` or not.
+    fn is_authorized(underived: bool, values: [u64; NOTES], limit: u64) -> bool {
+        let mut bits = vec![underived];
+        for value in values {
+            bits.extend(message_bits(&value.to_le_bytes()));
+        }
+        bits.extend(witness_limit(limit));
+        let build = |relation: &mut Relation<'_>| {
+            let underived = relation.circuit.input().unwrap();
+            let values = [(); NOTES].map(|()| relation.inputs(u64::BITS as usize).unwrap());
+            relation
+                .limit_underived((1, 0), &underived, &values)
+                .unwrap();
+        };
+        holds(build, &bits)
+    }
+
+    #[test]
+    fn only_an_underived_key_is_held_to_the_limit() {
+        let largest = i64::MAX as u64;
+        for (values, limit, within) in [
+            ([0, 0], 0, true),
+            ([1, 0], 0, false),
+            ([0, 1], 0, false),
+            ([9, 5], 14, true),
+            ([9, 5], 13, false),
+            ([largest, 0], largest, true),
+            ([largest, 1], largest, false),
+            // The total has one more bit than a value.
+            ([u64::MAX, 1], largest, false),
+            ([u64::MAX; NOTES], largest, false),
+        ] {
+            assert_eq!(is_authorized(true, values, limit), within, "{values:?}");
+            assert!(is_authorized(false, values, limit), "{values:?}");
+        }
     }
 
     #[test]

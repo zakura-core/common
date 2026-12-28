@@ -176,13 +176,17 @@ mod proofs {
         )
     }
 
+    /// The value of each note, and the pre-quantum spend limit.
+    const NOTE: u64 = 100_000;
+
+    /// Two notes under their account's parent, or a single one under the account's own key.
     fn witness(rng: &mut StdRng, single: bool) -> SaplingRecoveryWitness {
         let parent = ExtendedSpendingKey::master(&[9; 32]);
         let child = parent.derive_child(zip32::ChildIndex::hardened(1));
         let notes = [1, 2].map(|i| {
             sapling::Note::from_parts(
                 child.default_address().1,
-                sapling::value::NoteValue::from_raw(100_000),
+                sapling::value::NoteValue::from_raw(NOTE),
                 Rseed::AfterZip212([i; 32]),
             )
         });
@@ -194,7 +198,7 @@ mod proofs {
         }));
         let inputs = core::array::from_fn(|i| (notes[i].clone(), zip32::Scope::External, path[i]));
         if single {
-            SaplingRecoveryWitness::single(&parent, 1, root, inputs[0].clone(), rng).unwrap()
+            SaplingRecoveryWitness::single_exported(&child, root, inputs[0].clone(), rng).unwrap()
         } else {
             SaplingRecoveryWitness::new(&parent, 1, root, inputs).unwrap()
         }
@@ -221,15 +225,19 @@ mod proofs {
             let output = PqTxOut::new(value, ParameterSet::Bonsai, commitment);
             let effects = Effects::new(header(), statement, output, FEE).unwrap();
             let txid = effects.txid();
-            let proof = sapling.prove(&witness, effects.sighash()).unwrap();
+            let proof = sapling.prove(&witness, NOTE, effects.sighash()).unwrap();
             let tx = sent(&effects.authorize(proof).unwrap());
             assert_eq!(tx.txid(), txid);
             assert_eq!(tx.sapling_withdrawal().unwrap().statement(), statement);
             assert_eq!(tx.pq_parts().unwrap().outputs(), &[output]);
-            assert!(tx.verify_pq_shielded(Verifier::SaplingWithdrawal {
-                sapling: &sapling,
-                frozen_root: statement.root,
-            }));
+            for (limit, accepted) in [(NOTE, true), (NOTE - 1, false), (NOTE + 1, false)] {
+                let keys = Verifier::SaplingWithdrawal {
+                    sapling: &sapling,
+                    frozen_root: statement.root,
+                    pre_quantum_spend_limit: Zatoshis::const_from_u64(limit),
+                };
+                assert_eq!(tx.verify_pq_shielded(keys), accepted, "{limit}");
+            }
         }
     }
 }

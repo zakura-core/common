@@ -20,7 +20,7 @@ fn verify_signed_sapling_withdrawal() {
     );
     assert_eq!(
         hex::encode(tx.auth_commitment().as_bytes()),
-        "0d6da0bf72e86f6bee69e7326ef820a8c925823a76f5d04b5db3b435cb8bc1de"
+        "0d9b6b05f45c14a3eb317ffe54123abaaf6262de9f64e3ecd2dc13baf4ef447f"
     );
     let sapling = SaplingRecoveryKey::compile().unwrap();
     let withdrawal = tx.sapling_withdrawal().unwrap();
@@ -29,13 +29,20 @@ fn verify_signed_sapling_withdrawal() {
         .unwrap()
         .try_into()
         .unwrap();
-    let verify_at = |tx: &Transaction, frozen_root| {
+    // Half of what the withdrawal takes, so its proof derives the spending key.
+    let limit = Zatoshis::const_from_u64(100_000);
+    let verify_under = |tx: &Transaction, frozen_root, pre_quantum_spend_limit| {
         tx.verify_pq_shielded(Verifier::SaplingWithdrawal {
             sapling: &sapling,
             frozen_root,
+            pre_quantum_spend_limit,
         })
     };
+    let verify_at = |tx: &Transaction, frozen_root| verify_under(tx, frozen_root, limit);
     assert!(verify_at(&tx, root));
+    for other in [0, 99_999, 200_000] {
+        assert!(!verify_under(&tx, root, Zatoshis::const_from_u64(other)));
+    }
     // The node still uses the original reader, import and method together.
     use zcash_primitives::transaction::v7::ironwood_joinsplit::RecoveryVerifier;
     let node_tx = Transaction::from_v7_envelope_with_recovery(envelope.clone()).unwrap();
@@ -43,6 +50,7 @@ fn verify_signed_sapling_withdrawal() {
         node_tx.verify_recovery(RecoveryVerifier::SaplingWithdrawal {
             sapling: &sapling,
             frozen_root: root,
+            pre_quantum_spend_limit: limit,
         })
     );
     assert!(!verify_at(&tx, [0; 32]));

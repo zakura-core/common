@@ -22,9 +22,9 @@ use super::super::{
     },
 };
 use super::{
-    CONDITIONS_REGION, COORDINATE_REGION, FIXED_DIGITS_REGION, Instance, NULLIFIER_REGION,
-    PRE_QUANTUM_REGION, SaplingRecovery, VARIABLE_DIGITS_REGION, WORDS_REGION,
-    binary::{Cells, bindings, compile, witness_input, witness_keys},
+    CONDITIONS_REGION, COORDINATE_REGION, FIXED_DIGITS_REGION, Instance, LIMIT_REGION,
+    NULLIFIER_REGION, SaplingRecovery, VARIABLE_DIGITS_REGION, WORDS_REGION,
+    binary::{Cells, bindings, compile, witness_input, witness_keys, witness_limit},
 };
 
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/sapling-recovery/native-pallas/v1";
@@ -47,7 +47,6 @@ impl SaplingRecoveryKey {
     /// digest, so a prover and a verifier agree on the relation and its opening profile.
     pub(super) fn new() -> Result<Self, String> {
         let blank = SaplingRecovery {
-            pre_quantum: Value::unknown(),
             authority: Value::unknown(),
             inputs: core::array::from_fn(|_| Value::unknown()),
         };
@@ -69,7 +68,7 @@ impl SaplingRecoveryKey {
         let key = KeygenOptions::default().compile_synthesized(
             synthesized,
             TRANSCRIPT_DOMAIN,
-            // The anchor and each nullifier are digests, and the flag follows them.
+            // The anchor and each nullifier are digests, and the limit follows them.
             shape(1 + NOTES, 0, 1, BALANCE_ROW + 1),
             &bindings,
             || {
@@ -97,7 +96,7 @@ impl SaplingRecoveryKey {
         // binds them.
         let [mut coordinates, mut variable_digits, mut fixed_digits] = [(); 3].map(|()| Vec::new());
         let [mut words, mut nullifiers, mut roots] = [(); 3].map(|()| Vec::new());
-        let [mut pre_quantum, mut conditions] = [None; 2];
+        let [mut limit, mut conditions] = [None; 2];
         let synthesized =
             CircuitLayout::from_circuit(row_log(NOTES, NOTES), circuit, |region, name, cell| {
                 match name {
@@ -107,7 +106,7 @@ impl SaplingRecoveryKey {
                     WORDS_REGION => words.push(cell),
                     NULLIFIER_REGION => nullifiers.push(cell),
                     ROOT_REGION => roots.push(cell),
-                    PRE_QUANTUM_REGION => pre_quantum = Some(cell),
+                    LIMIT_REGION => limit = Some(cell),
                     CONDITIONS_REGION => conditions = Some(cell),
                     _ => {}
                 }
@@ -124,7 +123,7 @@ impl SaplingRecoveryKey {
             words,
             nullifiers,
             roots,
-            pre_quantum: pre_quantum.ok_or("missing the cell of the pre-quantum flag")?,
+            limit: limit.ok_or("missing the cell of the pre-quantum spend limit")?,
             conditions: conditions.ok_or("missing the cell of the conditions")?,
         };
         Ok((cells, hashes.finish()?, synthesized))
@@ -142,21 +141,25 @@ impl SaplingRecoveryKey {
         if !self.accepts_instance(&instances) {
             return Err("invalid recovery public inputs".into());
         }
-        let bits = self.witness_bits(circuit)?;
+        let bits = self.witness_bits(circuit, instance.pre_quantum_spend_limit)?;
         self.key
             .prove_circuit_with_binary(circuit, &instances, &bits)
     }
 
-    /// Encode the witness of the binary relation.
-    pub(super) fn witness_bits(&self, circuit: &SaplingRecovery) -> Result<Vec<bool>, String> {
-        let pre_quantum = preimages::known(circuit.pre_quantum)?;
+    /// Encode the witness of the binary relation, under the public `limit`.
+    pub(super) fn witness_bits(
+        &self,
+        circuit: &SaplingRecovery,
+        limit: u64,
+    ) -> Result<Vec<bool>, String> {
         let authority = preimages::known(circuit.authority.as_ref())?;
         let mut bits = Vec::with_capacity(self.input_bits);
-        bits.extend(witness_keys(pre_quantum, authority));
+        bits.extend(witness_keys(authority));
         for input in &circuit.inputs {
             let (input, opened) = preimages::known(input.as_ref())?;
             bits.extend(witness_input(input, opened));
         }
+        bits.extend(witness_limit(limit));
         if bits.len() != self.input_bits {
             return Err("recovery binary input length mismatch".into());
         }
