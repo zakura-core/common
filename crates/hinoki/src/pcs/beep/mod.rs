@@ -2318,6 +2318,40 @@ mod tests {
         let (mut message, mixer_seed) = policy.prepare_message(&words).unwrap();
         assert!(message[end..].iter().all(|&w| w == F::ZERO));
 
+        // Positive control: with a clean zero tail and no level-1 injection,
+        // `cheating_prove` must produce a proof that `verify` accepts.
+        let (clean_message, clean_seed) = policy.prepare_message(&words).unwrap();
+        let clean_oracle = commit(policy.initial_params(), &clean_message).unwrap();
+        let clean_root = clean_oracle.root();
+        let clean_binding = policy.bind(clean_root, &clean_message, clean_seed);
+        let clean_ext = layout.extend_weights(&weights, &clean_seed).unwrap();
+        let clean_target = dot(&clean_ext, &clean_message);
+        let clean_proof = cheating_prove(
+            &policy,
+            PackedClaim {
+                root: clean_root,
+                binding: &clean_binding,
+                context: [9; 32],
+                weights: weights.clone(),
+                target: clean_target,
+            },
+            &clean_message,
+            &clean_oracle,
+            false,
+        );
+        assert!(policy.accepts_proof_len(clean_proof.len()));
+        assert!(verify(
+            &policy,
+            PackedClaim {
+                root: clean_root,
+                binding: &clean_binding,
+                context: [9; 32],
+                weights: weights.clone(),
+                target: clean_target,
+            },
+            &clean_proof
+        ));
+
         // Attack 1: place nonzero values in the Level-0 padded tail and commit C_0.
         let extended = layout.extend_weights(&weights, &mixer_seed).unwrap();
         let honest_target = dot(&extended, &message);
@@ -2364,12 +2398,6 @@ mod tests {
         ));
 
         // Attack 2: honest C_0, inject nonzero tail into Level-1 message before C_1.
-        let (clean_message, clean_seed) = policy.prepare_message(&words).unwrap();
-        let clean_oracle = commit(policy.initial_params(), &clean_message).unwrap();
-        let clean_root = clean_oracle.root();
-        let clean_binding = policy.bind(clean_root, &clean_message, clean_seed);
-        let clean_ext = layout.extend_weights(&weights, &clean_seed).unwrap();
-        let clean_target = dot(&clean_ext, &clean_message);
         let forged_l1 = cheating_prove(
             &policy,
             PackedClaim {
@@ -2399,6 +2427,9 @@ mod tests {
 
     #[test]
     fn zero_tail_boundary_policies_are_consistent() {
+        let mut exercised = alloc::collections::BTreeSet::new();
+        let mut exercised_caps = alloc::collections::BTreeSet::new();
+        let mut total_policies = 0usize;
         for second_fold_log in [3, 4] {
             let final_lanes = 1 << (FIRST_FOLD_LOG + second_fold_log);
             for packed_log in [12, 13, 15] {
@@ -2420,6 +2451,11 @@ mod tests {
                         ) else {
                             continue;
                         };
+                        exercised.insert((second_fold_log, packed_log));
+                        if data_words == cap {
+                            exercised_caps.insert((second_fold_log, packed_log));
+                        }
+                        total_policies += 1;
                         let layout = policy.mask_layout();
                         let end = layout.message_end();
                         assert!(end <= policy.packed_words());
@@ -2443,6 +2479,14 @@ mod tests {
                 }
             }
         }
+        // Pin coverage so a Policy::new regression cannot silently drop valid shapes.
+        let expected: alloc::collections::BTreeSet<_> = [3, 4]
+            .into_iter()
+            .flat_map(|fold| [12, 13, 15].into_iter().map(move |packed| (fold, packed)))
+            .collect();
+        assert_eq!(exercised, expected);
+        assert_eq!(exercised_caps, expected);
+        assert_eq!(total_policies, 144);
     }
 
     #[test]
