@@ -21,8 +21,8 @@ pub enum Verifier<'a> {
         /// for whatever tree its maker built, so a withdrawal that names another root fails.
         frozen_root: [u8; 32],
     },
-    /// An Ironwood payment signed with a Bonsai key. Verification requires a key for
-    /// each JoinSplit size in the payment.
+    /// An Ironwood payment, authorized by a spending key or a Bonsai signature. Verification
+    /// requires a key for each JoinSplit size in the payment.
     IronwoodPayment {
         /// For JoinSplits with two inputs.
         two: Option<&'a BonsaiJoinSplitVerifier<2>>,

@@ -1,8 +1,9 @@
 //! Ironwood JoinSplit proofs for payments from [ZIP 2005] notes.
 //!
-//! A payment checks a Bonsai signature over the transaction digest. Each input
-//! address commits to the signing key. A key switch moves up to ten legacy notes
-//! into two outputs under a separate authorization proof.
+//! A payment checks either the spending key of its inputs, or a Bonsai signature over the
+//! transaction digest and a range of its inputs by the key that each input address commits
+//! to. It doesn't show which. A key switch moves up to ten legacy notes into two outputs
+//! under a separate authorization proof.
 //!
 //! Both share these checks:
 //!
@@ -16,8 +17,9 @@
 //! - exposes the signed sum of input note values minus output note values, over
 //!   the integers.
 //!
-//! The original spending-key relation remains an internal reference for circuit
-//! tests and benchmarks. Wallets and validators use the Bonsai and key switch APIs.
+//! The original relation, which takes only a spending key, remains an internal reference
+//! for circuit tests and benchmarks. Wallets and validators use the payment and key switch
+//! APIs.
 //!
 //! # Relation to the Action circuit
 //!
@@ -33,7 +35,7 @@
 //!   over the BLAKE2b chip. The key switch authorization circuit uses them too;
 //! - `note` encodes the fields of a note and derives its ZIP 2005 randomness;
 //! - `tree` is the rehashed tree, outside the circuit;
-//! - `bonsai_payment` binds the signature check to the payment.
+//! - `bonsai_payment` holds the payment, and binds its signature check.
 //!
 //! The pinned fixtures are under `src/circuit_data`. The fixed bases, the Sinsemilla
 //! domains, the note and key types, `AddChip` and `assign_free_advice` come from the
@@ -64,8 +66,8 @@
 //!
 //! # What the model leaves open
 //!
-//! - It covers the keys that derive `rivk` from `sk`. The `qsk` branch of ZIP 2005 is
-//!   not constrained.
+//! - A payment covers the keys that derive `rivk` from `sk` or from a Bonsai key. The `qsk`
+//!   branch of ZIP 2005 is not constrained.
 //! - ZIP 2005 leaves the hash of the rehashed tree open. This model uses BLAKE2s-256.
 //! - The proof binds `SigHash` through the transcript. A transaction validator
 //!   must supply the expected digest and check that the anchor is accepted.

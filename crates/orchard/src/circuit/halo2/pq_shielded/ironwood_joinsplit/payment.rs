@@ -86,12 +86,13 @@ impl Config {
         left: &Cell,
         right: &Cell,
     ) -> Result<Cell, Error> {
-        CondSwapChip::construct(self.swap.clone()).mux(
-            &mut layouter,
-            choice.clone(),
-            left.clone(),
-            right.clone(),
-        )
+        self.mux_chip()
+            .mux(&mut layouter, choice.clone(), left.clone(), right.clone())
+    }
+
+    /// The chip of [`Self::mux`].
+    pub(super) fn mux_chip(&self) -> CondSwapChip<Fp> {
+        CondSwapChip::construct(self.swap.clone())
     }
 
     /// Copy the leaf fields to the cells that the binary membership circuit binds.

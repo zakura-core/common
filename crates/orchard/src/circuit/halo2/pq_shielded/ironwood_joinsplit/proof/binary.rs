@@ -153,7 +153,7 @@ pub(crate) fn block_list([rest, check]: [&PrebuiltBlocks; 2]) -> Vec<u8> {
 /// addition that it was not offered here.
 pub(crate) struct Signature(BinaryCircuitBuilder);
 
-/// Build the [`Signature`] in `circuit`.
+/// Build the [`Signature`] of a statement with `notes` inputs in `circuit`.
 ///
 /// `additions` says whether the circuit it is appended to will have word
 /// additions of three operands left when it comes to the check, as it has
@@ -162,11 +162,12 @@ pub(crate) struct Signature(BinaryCircuitBuilder);
 pub(crate) fn signature(
     circuit: BinaryCircuitBuilder,
     additions: bool,
+    notes: u16,
 ) -> Result<Signature, &'static str> {
     let mut circuit = configured(circuit).with_word_additions(0, usize::from(additions));
     // Cell `i` of the check, until [`compile_after`] names it.
     let cells: [CellAddress; bonsai_payment::CELLS] = array::from_fn(|i| (usize::MAX - 1, i));
-    signature::add(&mut circuit, &cells)?;
+    signature::add(&mut circuit, &cells, notes)?;
     Ok(Signature(circuit))
 }
 
@@ -294,7 +295,7 @@ pub(crate) fn compile_after<const N: usize>(
             None => false,
         };
         if !appended {
-            signature::add(&mut builder.circuit, cells)?;
+            signature::add(&mut builder.circuit, cells, N as u16)?;
         }
     }
     let circuit = builder.circuit.build()?;

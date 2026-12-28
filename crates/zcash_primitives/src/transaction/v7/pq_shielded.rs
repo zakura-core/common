@@ -37,7 +37,7 @@ pub enum Operation<'a> {
         /// Additional spends from Orchard, when present.
         orchard: Option<&'a OrchardKeySwitch>,
     },
-    /// Spend Ironwood notes with a Bonsai signature checked inside the proofs.
+    /// Spend Ironwood notes with a spending key or a Bonsai signature, which the proofs check.
     Payment {
         /// The JoinSplits authorized by the payment.
         ironwood: &'a IronwoodJoinSplits,

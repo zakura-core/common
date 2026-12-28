@@ -1,26 +1,32 @@
-//! The payment ZKP, which every wallet makes to spend notes at an address that commits to
-//! its Bonsai key.
+//! The payment ZKP, which every wallet makes to spend Ironwood notes.
 //!
 //! # Statement
 //!
-//! It is the IronwoodJoinSplit statement with one change. The prover doesn't show an `sk`
-//! that derives `ak`, `nk` and `rivk_ext`. Instead:
+//! It is the IronwoodJoinSplit statement with a second way to authorize it. `ak` and `nk` are
+//! witnesses, and the circuit checks that each encodes an integer below `q_P`. A private bit
+//! chooses between two derivations:
 //!
-//! - `ak` and `nk` are witnesses, and the circuit checks that each encodes an integer below
-//!   `q_P`;
-//! - `rivk_ext` is a hash of `ak`, `nk` and `qk`, where `qk` is a hash of a Bonsai public key
-//!   `pk`, as in [`bonsai_viewing_key`](crate::hardware_wallet::bonsai_viewing_key);
-//! - a Bonsai signature over `SigHash` verifies under `pk`.
+//! - From `sk`, which derives `ak`, `nk` and `rivk_ext`. Knowing it authorizes the payment.
+//! - From a Bonsai public key `pk`. `rivk_ext` is a hash of `ak`, `nk` and `qk`, where `qk` is
+//!   a hash of `pk`, as in
+//!   [`bonsai_viewing_key`](crate::hardware_wallet::bonsai_viewing_key). A Bonsai signature
+//!   over `SigHash` and a range of input positions verifies under `pk`, and the range has
+//!   every input of the statement.
 //!
 //! The address of each input commits to `rivk_ext`, `ak` and `nk` through its incoming
-//! viewing key, and so to `pk`. Its public inputs are the JoinSplit's. The signature and
-//! `pk` stay private, since either would link a wallet's payments.
+//! viewing key. The two derivations hash different messages to `rivk_ext`, so an address can
+//! be spent only by the one it was made with. The public inputs are the JoinSplit's and the
+//! position of its first input among the transaction's. The choice, the signature, its range
+//! and `pk` stay private, since any of them could link a wallet's payments.
 //!
-//! The binary circuit hashes `pk` and checks the signature ([`super::proof`]). This module
-//! binds `qk`, `SigHash` and the result to cells.
+//! The circuit computes both derivations, whichever the bit chooses, and the prover fills the
+//! other one with constants. The binary circuit hashes `pk`, and checks the signature and its
+//! range ([`super::proof`]). This module binds `qk`, `SigHash`, the position, the choice and
+//! the result to cells.
 
 use crate::backend::ff::Field;
-use crate::backend::halo2_gadgets::utilities::hinoki::reduction::le_words;
+use crate::backend::halo2_gadgets::utilities::hinoki::reduction::{CanonicalWords, le_words};
+use crate::backend::halo2_gadgets::utilities::hinoki::rigidity::Witness;
 use crate::backend::halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
     plonk::{Circuit, ConstraintSystem, Error},
@@ -28,18 +34,27 @@ use crate::backend::halo2_proofs::{
 
 use super::{
     Config, FIELD_BYTES, FIELD_WORDS, Fp, InputNote, KEY_BYTES, KeyWords, OutputNote,
-    SIGHASH_WORDS, join_split, key_bytes, keys::rivk_limbs, viewing_keys,
+    SIGHASH_WORDS, join_split, key_bytes,
+    keys::{legacy_key_limbs, rivk_limbs, spend_validating_key_x},
+    viewing_keys,
 };
 use crate::{hardware_wallet::QK_RIVK_DOMAIN, keys::FullViewingKey};
 
 /// Region of the cells that the binary circuit binds: the words of `qk`, the public words
-/// of `SigHash`, and a zero for whether the signature fails.
+/// of `SigHash`, the public position of the first input, whether `sk` authorizes the payment,
+/// and a zero for whether it needs a signature or a range that fails.
 pub(super) const REGION: &str = "Bonsai signature check";
 /// The number of cells of [`REGION`].
-pub(super) const CELLS: usize = FIELD_WORDS + SIGHASH_WORDS + 1;
+pub(super) const CELLS: usize = FIELD_WORDS + SIGHASH_WORDS + 3;
+/// The row of the position of the first input, below the words of `SigHash` in their
+/// column.
+const FIRST_INPUT_ROW: usize = SIGHASH_WORDS;
 
 /// The payment circuit with `N` inputs and `N` outputs, with its private inputs.
 pub(super) struct BonsaiPayment<const N: usize> {
+    /// Whether the keys derive from `sk`, which then authorizes the payment.
+    pub(super) by_sk: Value<bool>,
+    sk: Value<[u8; KEY_BYTES]>,
     pub(super) ak: Value<[u8; FIELD_BYTES]>,
     nk: Value<[u8; FIELD_BYTES]>,
     pub(super) qk: Value<[u8; KEY_BYTES]>,
@@ -48,14 +63,19 @@ pub(super) struct BonsaiPayment<const N: usize> {
 }
 
 impl<const N: usize> BonsaiPayment<N> {
-    /// The witness for notes under `fvk`, whose `rivk_ext` derives from `qk`.
+    /// The witness for notes under `fvk`, which derives from `sk` if `by_sk` is set, and
+    /// whose `rivk_ext` derives from `qk` otherwise.
     pub(super) fn new(
         fvk: &FullViewingKey,
+        by_sk: bool,
+        sk: [u8; KEY_BYTES],
         qk: [u8; KEY_BYTES],
         (inputs, outputs): ([InputNote; N], [OutputNote; N]),
     ) -> Self {
         let [ak, nk, _] = key_bytes(fvk);
         Self {
+            by_sk: Value::known(by_sk),
+            sk: Value::known(sk),
             ak: Value::known(ak),
             nk: Value::known(nk),
             qk: Value::known(qk),
@@ -67,6 +87,8 @@ impl<const N: usize> BonsaiPayment<N> {
     /// The circuit without witnesses, which compiles to the same key.
     pub(super) fn unknown() -> Self {
         Self {
+            by_sk: Value::unknown(),
+            sk: Value::unknown(),
             ak: Value::unknown(),
             nk: Value::unknown(),
             qk: Value::unknown(),
@@ -99,42 +121,77 @@ impl<const N: usize> Circuit<Fp> for BonsaiPayment<N> {
         let ak = reduction.require_canonical_words(layouter.namespace(|| "canonical ak"), ak)?;
         let nk = reduction.require_canonical_words(layouter.namespace(|| "canonical nk"), nk)?;
 
-        layouter.assign_region(
+        let by_sk = layouter.assign_region(
             || REGION,
             |mut region| {
                 for (row, word) in qk.iter().enumerate() {
                     word.copy_advice(|| "qk word", &mut region, config.membership, row)?;
                 }
-                for word in 0..SIGHASH_WORDS {
+                for row in 0..=FIRST_INPUT_ROW {
                     region.assign_advice_from_instance(
-                        || "SigHash word",
+                        || "SigHash word or first input",
                         config.sighash,
-                        word,
+                        row,
                         config.membership,
-                        FIELD_WORDS + word,
+                        FIELD_WORDS + row,
                     )?;
                 }
                 region.assign_advice_from_constant(
-                    || "signature accepted",
+                    || "authorized",
                     config.membership,
                     CELLS - 1,
                     Fp::ZERO,
+                )?;
+                region.witness(
+                    || "authorized by sk",
+                    config.membership,
+                    CELLS - 2,
+                    || self.by_sk.map(|by_sk| Fp::from(u64::from(by_sk))),
                 )
             },
         )?;
 
-        let rivk = rivk_limbs(
-            // The lane that derives the keys from `sk` in the spending-key statement.
-            &config.input_hashes[0],
+        // The keys that `sk` derives, and the `rivk_ext` that `qk` derives.
+        let [hash, randomness_hash] = [&config.input_hashes[0], &config.input_hashes[1]];
+        let from_sk = legacy_key_limbs(
+            hash,
+            randomness_hash,
             reduction,
-            layouter.namespace(|| "rivk_ext"),
+            layouter.namespace(|| "keys from sk"),
+            self.sk,
+        )?;
+        let from_qk = rivk_limbs(
+            hash,
+            reduction,
+            layouter.namespace(|| "rivk_ext from qk"),
             QK_RIVK_DOMAIN,
             &qk,
             &ak,
             &nk,
         )?;
+        let rivk = CanonicalWords::select(
+            &config.payment.mux_chip(),
+            layouter.namespace(|| "select rivk_ext"),
+            &by_sk,
+            &from_qk,
+            &from_sk.external_rivk,
+        )?;
+        let ak_from_sk =
+            spend_validating_key_x(&config.curve, reduction, &mut layouter, &from_sk.ask)?;
+        let nk_from_sk =
+            reduction.base_from_words(layouter.namespace(|| "nk from sk"), &from_sk.nk)?;
+
         let keys = KeyWords { ak, nk, rivk };
+        let ak = reduction.base_from_words(layouter.namespace(|| "ak"), &keys.ak)?;
         let (nk, ivks) = viewing_keys(&config, layouter.namespace(|| "viewing keys"), &keys)?;
+        for (key, from_sk) in [(&ak, &ak_from_sk), (&nk, &nk_from_sk)] {
+            let expected =
+                (config.payment).mux(layouter.namespace(|| "key from sk"), &by_sk, key, from_sk)?;
+            layouter.assign_region(
+                || "key equals the one from sk",
+                |mut region| region.constrain_equal(key.cell(), expected.cell()),
+            )?;
+        }
         join_split(
             &config,
             layouter.namespace(|| "JoinSplit"),

@@ -1,14 +1,14 @@
 //! The compiled payment statement and its proofs.
 
 use alloc::{string::String, vec::Vec};
-use core::fmt;
+use core::{fmt, ops::Range};
 
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
 #[cfg(any(test, not(feature = "multicore")))]
 use hinoki::BinaryCircuitBuilder;
 #[cfg(feature = "multicore")]
 use hinoki::PrebuiltBlocks;
-use hinoki::{HinokiKey, HinokiProof, HinokiVerifier, KeygenOptions};
+use hinoki::{HinokiKey, HinokiProof, HinokiVerifier, InstanceShape, InstanceValue, KeygenOptions};
 
 #[cfg(feature = "multicore")]
 use super::super::super::ahead::{Ahead, Early, part_builder};
@@ -17,13 +17,17 @@ use super::{
     super::{
         Fp, Instance, JoinSplitWitness, SIGHASH_BYTES, bonsai_payment::BonsaiPayment, row_log,
     },
-    PRF_WORD_BUDGET, WIDE_FOLD_PROFILE, binary, distinct_nullifiers, instance_refs, instance_shape,
+    BALANCE_ROW, PRF_WORD_BUDGET, ROOT_LIMBS, SIGHASH_COLUMN, WIDE_FOLD_PROFILE, binary,
+    distinct_nullifiers, instance_refs,
     layout::Layout,
-    paths, preimages, signature,
+    paths, preimages, primary_len, shape_columns, signature,
 };
 use crate::{
     Proof,
-    hardware_wallet::{PUBLIC_KEY_BYTES, SIGNATURE_BYTES, bonsai_qk, bonsai_viewing_key},
+    hardware_wallet::{
+        KEY_BYTES, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, bonsai_qk, bonsai_viewing_key,
+    },
+    keys::{FullViewingKey, SpendingKey},
 };
 
 /// Separates this statement's transcripts from the other JoinSplit statements'. Not
@@ -85,21 +89,55 @@ const fn grouped_hashes(notes: usize) -> usize {
     }
 }
 
-/// What authorizes a payment: a Bonsai signature, and the key that made it. Keep both
-/// private, since either links the wallet's payments.
+/// The public inputs of a payment: those of its JoinSplit, and the position of its first
+/// input below `SigHash`.
+fn public_inputs<const N: usize>(instance: &Instance<N>, first_input: u16) -> Vec<Vec<Fp>> {
+    let mut columns = instance.to_halo2_instance();
+    columns[SIGHASH_COLUMN].push(Fp::from(u64::from(first_input)));
+    columns
+}
+
+/// The shape of [`public_inputs`] for `notes` inputs and outputs.
+fn public_shape(notes: usize) -> InstanceShape {
+    let fields = primary_len(notes, notes) - ROOT_LIMBS;
+    let mut columns = shape_columns(1, fields, 0, BALANCE_ROW + 1);
+    columns[SIGHASH_COLUMN].push(InstanceValue::Unsigned(u16::BITS as u8));
+    InstanceShape::new(columns)
+}
+
+/// What authorizes a payment without its spending key: a Bonsai signature, the inputs it
+/// covers, and the key that made it. Keep them private, since any of them can link the
+/// wallet's payments.
 #[derive(Clone)]
 pub struct BonsaiAuthorization {
     /// The Bonsai public key that the addresses of the spent notes commit to.
     pub public_key: [u8; PUBLIC_KEY_BYTES],
-    /// The signature of that key over the transaction's `SigHash`, under the profile and
-    /// context of [`BONSAI_V2`](crate::hardware_wallet::BONSAI_V2). One signature
-    /// authorizes every JoinSplit of the transaction.
+    /// The positions of the inputs that the signature authorizes, among the inputs of all
+    /// the transaction's Ironwood JoinSplits in order.
+    pub inputs: Range<u16>,
+    /// The signature of that key over the
+    /// [`payment_message`](crate::hardware_wallet::payment_message) of the transaction's
+    /// `SigHash` and `inputs`, under the profile and context of
+    /// [`BONSAI_V2`](crate::hardware_wallet::BONSAI_V2). One signature authorizes every
+    /// JoinSplit whose inputs are all in the range.
     pub signature: [u8; SIGNATURE_BYTES],
 }
 
+/// Fills the signature check of a payment that a spending key authorizes. The check fails,
+/// which the circuit allows there.
+const NO_SIGNATURE: BonsaiAuthorization = BonsaiAuthorization {
+    public_key: [0; PUBLIC_KEY_BYTES],
+    inputs: 0..0,
+    signature: [0; SIGNATURE_BYTES],
+};
+
+/// Fills the derivation from `sk` of a payment that a signature authorizes. Its keys may
+/// differ from the payment's, but its `ask` has to be nonzero, and is.
+const NO_SPENDING_KEY: [u8; KEY_BYTES] = [0; KEY_BYTES];
+
 impl fmt::Debug for BonsaiAuthorization {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Deliberately redacted: both fields link the wallet's payments.
+        // Deliberately redacted: the fields link the wallet's payments.
         f.debug_struct("BonsaiAuthorization")
             .finish_non_exhaustive()
     }
@@ -108,9 +146,10 @@ impl fmt::Debug for BonsaiAuthorization {
 /// The compiled payment statement with `N` inputs and `N` outputs, shared by provers and
 /// verifiers. `N` is 2 or 5. Another size fails to compile.
 ///
-/// It proves an IronwoodJoinSplit whose inputs are at addresses that commit to a Bonsai
-/// key, and that this key signed the transaction. It shows neither the key nor the
-/// signature.
+/// It proves an IronwoodJoinSplit whose prover knows the spending key of its inputs, or
+/// whose inputs are at addresses that commit to a Bonsai key that signed the transaction and
+/// the positions of these inputs in it. It shows neither which of the two holds, nor the keys
+/// or the signature.
 ///
 /// Experimental: the hash that ties an address to the key and the transcript domain are
 /// placeholders until assigned, and Hinoki's complete soundness and zero-knowledge
@@ -192,7 +231,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // them, and has some left when it comes to the signature check.
         let signature = Early::new(|| {
             ahead.wait();
-            binary::signature(part_builder(check), grouped != 0)
+            binary::signature(part_builder(check), grouped != 0, N as u16)
         });
         // The membership paths are the first part of the binary circuit, and
         // their gates do not depend on where the field circuit puts its
@@ -243,7 +282,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         let key = KeygenOptions::default().compile_synthesized(
             layout.synthesized,
             TRANSCRIPT_DOMAIN,
-            instance_shape(N),
+            public_shape(N),
             &bindings,
             || {
                 let (binary, made) = binary::compile_after(
@@ -265,26 +304,60 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         Ok(Self { key, recipe })
     }
 
-    /// Proves the JoinSplit of `witness` in a transaction with digest `sighash`.
+    /// Proves the JoinSplit of `witness` in a transaction with digest `sighash`, where its
+    /// first input has position `first_input`: the number of inputs of the transaction's
+    /// Ironwood JoinSplits before this one.
     ///
     /// Fails if the viewing key of `witness` doesn't commit to the key of `authorization`,
-    /// or if the signature isn't over `sighash`.
+    /// or if the signature isn't over `sighash` and a range with all its inputs.
     pub fn prove(
         &self,
         authorization: &BonsaiAuthorization,
         witness: &JoinSplitWitness<N>,
         sighash: [u8; SIGHASH_BYTES],
+        first_input: u16,
     ) -> Result<Proof, String> {
         let fvk = witness.viewing_key();
         if bonsai_viewing_key(fvk, &authorization.public_key).as_ref() != Some(fvk) {
             return Err("the inputs' addresses do not commit to the signing key".into());
         }
+        self.prove_authorized(None, authorization, witness, sighash, first_input)
+    }
+
+    /// [`Self::prove`] for inputs at the addresses that the spending key `sk` derives, which
+    /// need no signature. The proof doesn't show which of the two authorized it.
+    ///
+    /// Fails if the viewing key of `witness` isn't that of `sk`.
+    pub fn prove_with_spending_key(
+        &self,
+        sk: &SpendingKey,
+        witness: &JoinSplitWitness<N>,
+        sighash: [u8; SIGHASH_BYTES],
+        first_input: u16,
+    ) -> Result<Proof, String> {
+        if FullViewingKey::from(sk) != *witness.viewing_key() {
+            return Err("the inputs' addresses do not derive from the spending key".into());
+        }
+        self.prove_authorized(Some(sk), &NO_SIGNATURE, witness, sighash, first_input)
+    }
+
+    /// Proves a payment that `sk` authorizes if it is given, and `authorization` otherwise.
+    fn prove_authorized(
+        &self,
+        sk: Option<&SpendingKey>,
+        authorization: &BonsaiAuthorization,
+        witness: &JoinSplitWitness<N>,
+        sighash: [u8; SIGHASH_BYTES],
+        first_input: u16,
+    ) -> Result<Proof, String> {
+        let by_sk = sk.is_some();
+        let sk = sk.map_or(NO_SPENDING_KEY, |sk| *sk.to_bytes());
         let qk = bonsai_qk(&authorization.public_key);
         self.prove_circuit(
-            &BonsaiPayment::new(fvk, qk, witness.notes()),
-            &preimages::capture_payment(witness, &qk)?,
-            &signature::witness(authorization, &sighash),
-            &witness.instance(sighash).to_halo2_instance(),
+            &BonsaiPayment::new(witness.viewing_key(), by_sk, sk, qk, witness.notes()),
+            &preimages::capture_payment(witness, &sk, &qk)?,
+            &signature::witness(authorization, by_sk, &sighash, first_input),
+            &public_inputs(&witness.instance(sighash), first_input),
         )
         .map(|proof| Proof::new(proof.to_bytes()))
     }
@@ -315,10 +388,11 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         BonsaiJoinSplitVerifier(self.key.into_verifier())
     }
 
-    /// Returns whether `proof` proves `instance`, like [`BonsaiJoinSplitVerifier::verify`] but
-    /// slower. A wallet can check its own proof with it.
-    pub fn verify(&self, instance: &Instance<N>, proof: &Proof) -> bool {
-        let columns = instance.to_halo2_instance();
+    /// Returns whether `proof` proves `instance` at `first_input`, like
+    /// [`BonsaiJoinSplitVerifier::verify`] but slower. A wallet can check its own proof with
+    /// it.
+    pub fn verify(&self, instance: &Instance<N>, first_input: u16, proof: &Proof) -> bool {
+        let columns = public_inputs(instance, first_input);
         let instances = instance_refs(&columns);
         self.accepts(&instances)
             && HinokiProof::from_bytes(&self.key, proof.as_ref())
@@ -335,14 +409,16 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
 pub struct BonsaiJoinSplitVerifier<const N: usize>(HinokiVerifier);
 
 impl<const N: usize> BonsaiJoinSplitVerifier<N> {
-    /// Returns whether `proof` proves `instance`. It rejects an instance that repeats a
-    /// nullifier.
+    /// Returns whether `proof` proves `instance` with its first input at position
+    /// `first_input`, as in [`BonsaiJoinSplitKey::prove`]. It rejects an instance that
+    /// repeats a nullifier.
     ///
     /// The caller must check that the anchor is a root of the tree, that `sighash` is the
-    /// digest of the transaction, that the transaction's value balances add up, and that no
+    /// digest of the transaction, that `first_input` is the position of this JoinSplit's
+    /// first input in it, that the transaction's value balances add up, and that no
     /// nullifier repeats across the transaction or the chain.
-    pub fn verify(&self, instance: &Instance<N>, proof: &Proof) -> bool {
-        let columns = instance.to_halo2_instance();
+    pub fn verify(&self, instance: &Instance<N>, first_input: u16, proof: &Proof) -> bool {
+        let columns = public_inputs(instance, first_input);
         let instances = instance_refs(&columns);
         distinct_nullifiers::<N>(&instances)
             && self.0.accepts_instance(&instances)
@@ -371,7 +447,6 @@ mod tests {
             halo2_proofs::{circuit::Value, dev::MockProver},
         },
         hardware_wallet::QK_RIVK_DOMAIN,
-        keys::{FullViewingKey, SpendingKey},
         note::{Nullifier, PRF_EXPAND_PERSONALIZATION},
         pq_shielded::ironwood_joinsplit::tests::wallet::{SIGHASH, Wallet, bonsai_authorization},
         spec::to_scalar,
@@ -466,10 +541,11 @@ mod tests {
         let (mut wallet, authorization) = Wallet::with_bonsai_key();
         let witness: JoinSplitWitness<N> = wallet.witness();
         let qk = bonsai_qk(&authorization.public_key);
-        let circuit = BonsaiPayment::new(witness.viewing_key(), qk, witness.notes());
-        let preimages = preimages::capture_payment(&witness, &qk).unwrap();
-        let signature = signature::witness(&authorization, &SIGHASH);
-        let columns = witness.instance(SIGHASH).to_halo2_instance();
+        let sk = NO_SPENDING_KEY;
+        let circuit = BonsaiPayment::new(witness.viewing_key(), false, sk, qk, witness.notes());
+        let preimages = preimages::capture_payment(&witness, &sk, &qk).unwrap();
+        let signature = signature::witness(&authorization, false, &SIGHASH, 0);
+        let columns = public_inputs(&witness.instance(SIGHASH), 0);
         let key = five_note_key();
         let prove =
             |preimages: &[Vec<u8>]| key.prove_circuit(&circuit, preimages, &signature, &columns);
@@ -521,12 +597,12 @@ mod tests {
             BonsaiJoinSplitKey::<N>::compile_grouping(0).unwrap()
         };
         assert_ne!(grouped.key.key_digest(), plain.key.key_digest());
-        let by_grouped = grouped.prove(&authorization, &witness, SIGHASH).unwrap();
-        let by_plain = plain.prove(&authorization, &witness, SIGHASH).unwrap();
-        assert!(grouped.verify(&instance, &by_grouped));
-        assert!(plain.verify(&instance, &by_plain));
-        assert!(!grouped.verify(&instance, &by_plain));
-        assert!(!plain.verify(&instance, &by_grouped));
+        let by_grouped = grouped.prove(&authorization, &witness, SIGHASH, 0).unwrap();
+        let by_plain = plain.prove(&authorization, &witness, SIGHASH, 0).unwrap();
+        assert!(grouped.verify(&instance, 0, &by_grouped));
+        assert!(plain.verify(&instance, 0, &by_plain));
+        assert!(!grouped.verify(&instance, 0, &by_plain));
+        assert!(!plain.verify(&instance, 0, &by_grouped));
     }
 
     /// Each key matches its pinned digest and keeps its opening domain. A payment of
@@ -555,7 +631,7 @@ mod tests {
             assert_eq!(key.packed_words(), packed_words);
         }
         check::<2>("ironwood_payment", 1 << 16, [37, 28]);
-        check::<5>("ironwood_payment_5", 1 << 17, [35, 27]);
+        check::<5>("ironwood_payment_5", 1 << 17, [36, 27]);
     }
 
     /// The signature check is built on a thread of its own, and the worker
@@ -693,8 +769,8 @@ mod tests {
         authorization: &BonsaiAuthorization,
         witness: &JoinSplitWitness<N>,
     ) -> Proof {
-        let proof = key.prove(authorization, witness, SIGHASH).unwrap();
-        assert!(key.verify(&witness.instance(SIGHASH), &proof));
+        let proof = key.prove(authorization, witness, SIGHASH, 0).unwrap();
+        assert!(key.verify(&witness.instance(SIGHASH), 0, &proof));
         proof
     }
 
@@ -706,7 +782,7 @@ mod tests {
         verifier: &BonsaiJoinSplitVerifier<N>,
     ) {
         let instance = witness.instance(SIGHASH);
-        assert!(verifier.verify(&instance, proof));
+        assert!(verifier.verify(&instance, 0, proof));
 
         let other: JoinSplitWitness<N> = wallet.witness();
         let other = other.instance(SIGHASH);
@@ -725,11 +801,12 @@ mod tests {
             change(&|changed| changed.commitments[index] = other.commitments[index]);
         }
         for (index, changed) in changes.iter().enumerate() {
-            assert!(!verifier.verify(changed, proof), "change {index}");
+            assert!(!verifier.verify(changed, 0, proof), "change {index}");
         }
+        assert!(!verifier.verify(&instance, 1, proof));
         let mut bytes = proof.as_ref().to_vec();
         bytes.pop();
-        assert!(!verifier.verify(&instance, &Proof::new(bytes)));
+        assert!(!verifier.verify(&instance, 0, &Proof::new(bytes)));
     }
 
     #[test]
@@ -770,10 +847,10 @@ mod tests {
                 // Sample zero is a warm-up. Print it on the same stream as
                 // HALO2_BITZ_OPENING_TIMINGS so the phases can be matched.
                 let start = Instant::now();
-                let proof = key.prove(&authorization, &witness, SIGHASH).unwrap();
+                let proof = key.prove(&authorization, &witness, SIGHASH, 0).unwrap();
                 let proving = start.elapsed();
                 let start = Instant::now();
-                assert!(key.verify(&instance, &proof));
+                assert!(key.verify(&instance, 0, &proof));
                 let verifying = start.elapsed();
                 std::eprintln!(
                     "bonsai_payment notes={N} sample={sample} bytes={} prove_ms={:.3} verify_ms={:.3}",
@@ -805,11 +882,26 @@ mod tests {
         }
 
         fn spending(witness: JoinSplitWitness<2>, authorization: BonsaiAuthorization) -> Self {
+            Self::authorized(witness, None, authorization)
+        }
+
+        /// A payment that claims the authority of `sk`.
+        fn by_sk(witness: JoinSplitWitness<2>, sk: &SpendingKey) -> Self {
+            Self::authorized(witness, Some(*sk.to_bytes()), NO_SIGNATURE)
+        }
+
+        fn authorized(
+            witness: JoinSplitWitness<2>,
+            sk: Option<[u8; KEY_BYTES]>,
+            authorization: BonsaiAuthorization,
+        ) -> Self {
+            let by_sk = sk.is_some();
+            let sk = sk.unwrap_or(NO_SPENDING_KEY);
             let qk = bonsai_qk(&authorization.public_key);
             Self {
-                circuit: BonsaiPayment::new(witness.viewing_key(), qk, witness.notes()),
-                preimages: preimages::capture_payment(&witness, &qk).unwrap(),
-                columns: witness.instance(SIGHASH).to_halo2_instance(),
+                circuit: BonsaiPayment::new(witness.viewing_key(), by_sk, sk, qk, witness.notes()),
+                preimages: preimages::capture_payment(&witness, &sk, &qk).unwrap(),
+                columns: public_inputs(&witness.instance(SIGHASH), 0),
                 witness,
                 authorization,
             }
@@ -843,11 +935,11 @@ mod tests {
         let inputs = core::array::from_fn(|_| wallet.input(0));
         let witness = wallet.spend(inputs, 1).unwrap();
         let key = two_note_key();
-        assert!(key.prove(&authorization, &witness, SIGHASH).is_err());
+        assert!(key.prove(&authorization, &witness, SIGHASH, 0).is_err());
 
         let honest = Honest::spending(witness, authorization);
         let instances = instance_refs(&honest.columns);
-        let signature = signature::witness(&honest.authorization, &SIGHASH);
+        let signature = signature::witness(&honest.authorization, false, &SIGHASH, 0);
         let paths = paths(&honest.circuit.inputs).unwrap();
         let inputs = (key.recipe).witness_inputs(&paths, &honest.preimages, &signature);
         let raw = key
@@ -857,15 +949,16 @@ mod tests {
         assert!(key.key.verify(&instances, &raw));
         let raw = Proof::new(raw.to_bytes());
         let instance = honest.witness.instance(SIGHASH);
-        assert!(!key.verify(&instance, &raw));
-        assert!(!two_note_verifier().verify(&instance, &raw));
+        assert!(!key.verify(&instance, 0, &raw));
+        assert!(!two_note_verifier().verify(&instance, 0, &raw));
     }
 
     #[test]
     fn takes_only_a_signature_by_the_key_of_the_addresses() {
         let honest = Honest::new();
         let key = two_note_key();
-        let witness = |authorization: &_, sighash| signature::witness(authorization, &sighash);
+        let witness =
+            |authorization: &_, sighash| signature::witness(authorization, false, &sighash, 0);
         let proved = honest.proves(key, &witness(&honest.authorization, SIGHASH));
         assert_eq!(proved, Ok(true));
         // Each payment below has a witness that the field circuit takes, so only the binary
@@ -874,8 +967,8 @@ mod tests {
             |payment: &Honest, signature: &[bool]| payment.proves(key, signature).unwrap_err();
 
         // Someone who knows the viewing key signs with a key of their own.
-        let thief = bonsai_authorization(&SpendingKey::from_bytes([7; 32]).unwrap());
-        assert!(key.prove(&thief, &honest.witness, SIGHASH).is_err());
+        let thief = bonsai_authorization(&SpendingKey::from_bytes([7; 32]).unwrap(), 0..5);
+        assert!(key.prove(&thief, &honest.witness, SIGHASH, 0).is_err());
         assert_eq!(
             refusal(&honest, &witness(&thief, SIGHASH)),
             BINARY_CLAIM_FAILS
@@ -887,11 +980,14 @@ mod tests {
             let mut sighash = SIGHASH;
             sighash[word * SIGHASH_WORD_BYTES] ^= 1;
             let other = Honest {
-                columns: honest.witness.instance(sighash).to_halo2_instance(),
+                columns: public_inputs(&honest.witness.instance(sighash), 0),
                 ..Honest::new()
             };
             let authorization = &honest.authorization;
-            assert!(key.prove(authorization, &honest.witness, sighash).is_err());
+            assert!(
+                key.prove(authorization, &honest.witness, sighash, 0)
+                    .is_err()
+            );
             for checked in [SIGHASH, sighash] {
                 let error = refusal(&other, &witness(authorization, checked));
                 assert_eq!(error, BINARY_CLAIM_FAILS);
@@ -911,27 +1007,156 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_spending_key_pays_without_a_signature() {
+        fn check<const N: usize>(key: &BonsaiJoinSplitKey<N>) {
+            let mut wallet = Wallet::new();
+            let witness = wallet.witness();
+            let proof = key.prove_with_spending_key(&wallet.sk, &witness, SIGHASH, 3);
+            let proof = proof.unwrap();
+            assert!(key.verify(&witness.instance(SIGHASH), 3, &proof));
+            assert!(!key.verify(&witness.instance(SIGHASH), 4, &proof));
+            assert!(!key.verify(&witness.instance([0; SIGHASH_BYTES]), 3, &proof));
+        }
+        check(two_note_key());
+        check(five_note_key());
+    }
+
+    /// Every key of the inputs has to derive from the spending key. So the `sk` that a
+    /// wallet's Bonsai key also derives from can't pay from an address of that key.
+    #[test]
+    fn a_spending_key_pays_only_from_its_own_addresses() {
+        let key = two_note_key();
+        let no_signature = signature::witness(&NO_SIGNATURE, true, &SIGHASH, 0);
+        let wallet = Wallet::new();
+        let pays = |fvk: FullViewingKey| {
+            let mut wallet = Wallet::with_viewing_key(wallet.sk, fvk, StdRng::seed_from_u64(2));
+            let honest = Honest::by_sk(wallet.witness(), &wallet.sk);
+            let proved = honest.proves(key, &no_signature) == Ok(true);
+            assert_eq!(honest.mock().verify().is_ok(), proved);
+            proved
+        };
+        assert!(pays(wallet.fvk.clone()));
+        assert!(!pays(Wallet::with_bonsai_key().0.fvk));
+
+        // Another wallet's `ak`, `nk` or `rivk_ext`.
+        let other = FullViewingKey::from(&SpendingKey::from_bytes([7; 32]).unwrap()).to_bytes();
+        for part in 0..3 {
+            let mut keys = wallet.fvk.to_bytes();
+            let part = part * KEY_BYTES..(part + 1) * KEY_BYTES;
+            keys[part.clone()].copy_from_slice(&other[part.clone()]);
+            assert!(
+                !pays(FullViewingKey::from_bytes(&keys).unwrap()),
+                "{part:?}"
+            );
+        }
+    }
+
+    /// The choice is one bit that the field circuit and the signature gates share. Without
+    /// the spending key or a valid signature, neither value of it gives a proof.
+    #[test]
+    fn refuses_a_payment_with_neither_authorization() {
+        let key = two_note_key();
+        let mut honest = Honest::new();
+        honest.authorization.signature[0] ^= 1;
+        let refusal = |honest: &Honest, by_sk| {
+            let signature = signature::witness(&honest.authorization, by_sk, &SIGHASH, 0);
+            honest.proves(key, &signature)
+        };
+        assert_eq!(refusal(&honest, false), Err(BINARY_CLAIM_FAILS.into()));
+        // Only the gates hear that a spending key authorizes it, and then both do.
+        assert_eq!(refusal(&honest, true), Err(BINARY_CLAIM_FAILS.into()));
+        honest.circuit.by_sk = Value::known(true);
+        assert_ne!(refusal(&honest, true), Ok(true));
+        assert!(honest.mock().verify().is_err());
+
+        // The spending key derives these inputs, but the gates hear that a signature does.
+        let mut wallet = Wallet::new();
+        let honest = Honest::by_sk(wallet.witness(), &wallet.sk);
+        assert_eq!(refusal(&honest, true), Ok(true));
+        assert_eq!(refusal(&honest, false), Err(BINARY_CLAIM_FAILS.into()));
+    }
+
+    /// Two wallets that share a transaction each sign for their own inputs.
+    #[test]
+    fn a_signature_authorizes_only_the_inputs_in_its_range() {
+        let (wallet, _) = Wallet::with_bonsai_key();
+        let mut honest = Honest::new();
+        let instance = honest.witness.instance(SIGHASH);
+        let mut proves = |inputs: Range<u16>, first: u16| {
+            honest.authorization = bonsai_authorization(&wallet.sk, inputs);
+            honest.columns = public_inputs(&instance, first);
+            let signature = signature::witness(&honest.authorization, false, &SIGHASH, first);
+            honest.proves(two_note_key(), &signature)
+        };
+        for (inputs, first) in [(3..6, 3), (3..6, 4), (65_533..65_535, 65_533)] {
+            assert_eq!(
+                proves(inputs.clone(), first),
+                Ok(true),
+                "{inputs:?} {first}"
+            );
+        }
+        for (inputs, first) in [
+            // One input before the range, and one after it.
+            (3..6, 2),
+            (3..6, 5),
+            // The end of the statement's inputs doesn't wrap to zero.
+            (0..65_535, 65_534),
+            (0..65_535, 65_535),
+            // Ranges with no input.
+            (3..3, 3),
+            (Range { start: 6, end: 3 }, 4),
+        ] {
+            let refusal = proves(inputs.clone(), first).unwrap_err();
+            assert_eq!(refusal, BINARY_CLAIM_FAILS, "{inputs:?} {first}");
+        }
+
+        // The gates check the public position, so a payment at 2 can't pass as one at 3.
+        honest.authorization = bonsai_authorization(&wallet.sk, 3..6);
+        honest.columns = public_inputs(&instance, 2);
+        let signature = signature::witness(&honest.authorization, false, &SIGHASH, 3);
+        assert!(honest.proves(two_note_key(), &signature).is_err());
+    }
+
     /// This key is the only one built with private advice inlining, which rewrites the
-    /// field gates. Replace one assignment of each kind on the way from `qk`, `ak` and `nk`
-    /// to `rivk_ext`, and require that the key refuses the payment.
+    /// field gates. Replace the choice, and one assignment of each kind on the way from `qk`,
+    /// `ak` and `nk` to `rivk_ext` and from `sk` to `ask`. Require that the key refuses the
+    /// payment that relies on it.
     ///
     /// The cells that accumulate the nibbles of a word are left out. The key substitutes
     /// most of them out of its gates, so replacing one of those changes nothing that it reads.
     #[cfg(feature = "test-rigidity")]
     #[test]
-    fn refuses_a_replaced_value_on_the_way_to_rivk_ext() {
+    fn refuses_a_replaced_value_on_the_way_to_the_keys() {
         // The nibbles of the four words of `qk` come first in the hash that gives
         // `rivk_ext`, then those of `ak` and of `nk`.
         const WORD_NIBBLES: usize = 16;
         const KEY_NIBBLES: usize = 4 * WORD_NIBBLES;
+        // The three digests that `sk` gives, and their reductions, come before that hash's. A
+        // digest has 8 words, and a reduction has a quotient of 5 and a remainder of 4.
+        const AFTER_SK: usize = 3;
 
-        let honest = Honest::new();
         let key = two_note_key();
-        let signature = signature::witness(&honest.authorization, &SIGHASH);
-        assert_eq!(honest.proves(key, &signature), Ok(true));
-
-        let (_, sites) = rigidity::sites(|| honest.mock());
-        for (site, nth) in [
+        let refuses = |honest: Honest, by_sk, replaced: &[(&str, usize)]| {
+            let signature = signature::witness(&honest.authorization, by_sk, &SIGHASH, 0);
+            assert_eq!(honest.proves(key, &signature), Ok(true));
+            let (_, sites) = rigidity::sites(|| honest.mock());
+            for &(site, nth) in replaced {
+                let assignment = sites
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, name)| name.as_str() == site)
+                    .nth(nth)
+                    .map(|(index, _)| index)
+                    .expect("the site is assigned");
+                let (proved, lie) =
+                    rigidity::lie(assignment, || honest.proves(key, &signature) == Ok(true));
+                assert!(lie.is_some(), "{site} {nth} was not replaced");
+                assert!(!proved, "{site} {nth}");
+            }
+        };
+        let signed = [
+            ("authorized by sk", 0),
             // The witnessed keys, a bit of their range checks, and the check that `ak` is
             // below the modulus.
             ("ak", 0),
@@ -945,22 +1170,21 @@ mod tests {
             ("encoded nibble", KEY_NIBBLES),
             ("encoded nibble", 2 * KEY_NIBBLES),
             // The digest, and its reduction to `rivk_ext`.
+            ("binary BLAKE2b digest word", AFTER_SK * 8),
+            ("quotient limb", AFTER_SK * 5),
+            ("remainder limb", AFTER_SK * 4),
+        ];
+        refuses(Honest::new(), false, &signed);
+
+        let mut wallet = Wallet::new();
+        let by_sk = [
+            ("authorized by sk", 0),
+            ("preimage nibble", 0),
             ("binary BLAKE2b digest word", 0),
             ("quotient limb", 0),
             ("remainder limb", 0),
-        ] {
-            let assignment = sites
-                .iter()
-                .enumerate()
-                .filter(|(_, name)| name.as_str() == site)
-                .nth(nth)
-                .map(|(index, _)| index)
-                .expect("the site is assigned");
-            let (proved, lie) =
-                rigidity::lie(assignment, || honest.proves(key, &signature) == Ok(true));
-            assert!(lie.is_some(), "{site} {nth} was not replaced");
-            assert!(!proved, "{site} {nth}");
-        }
+        ];
+        refuses(Honest::by_sk(wallet.witness(), &wallet.sk), true, &by_sk);
     }
 
     #[test]

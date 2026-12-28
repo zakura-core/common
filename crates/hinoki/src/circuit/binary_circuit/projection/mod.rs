@@ -1,4 +1,4 @@
-//! Optional reverse evaluation of the binary projection.
+//! Block-based evaluation of the binary circuit and its projection.
 //!
 //! Each block numbers its constant, witness slots, derived forms and imports
 //! in that order. Only the builder can create block boundaries. Every import
@@ -10,6 +10,7 @@ mod blocks;
 mod compile;
 mod execute;
 mod schedule;
+mod witness_batches;
 
 #[cfg(feature = "parallel-projection")]
 pub(super) use aligned::parallel::Tail;
@@ -61,6 +62,7 @@ pub(crate) struct Plan {
     incoming: OnceLock<Vec<Incoming>>,
     // Each block's shape as a program that evaluates it a word at a time.
     words: OnceLock<Vec<Option<Arc<blocks::Words>>>>,
+    witness_batches: OnceLock<Option<witness_batches::Schedule>>,
 }
 
 const MAX_BATCH: usize = 8;
@@ -99,10 +101,9 @@ pub(super) struct Block {
 type Program = Arc<[Arc<[u32]>]>;
 
 impl Plan {
-    // Both evaluators run blocks in reverse, so a weight sent to a block
-    // that is not earlier would arrive after that block has finished and be
-    // lost. The compiler only creates backward imports; refuse any other
-    // plan once here, while the circuit is built, instead of on each proof.
+    // In reverse projection, a weight sent to a block that is not earlier
+    // would arrive after that block has finished. The compiler only creates
+    // backward imports. Check this once, while the circuit is built.
     fn new(blocks: Vec<Block>, end: Boundary) -> Self {
         for (source, block) in blocks.iter().enumerate() {
             for &(owner, _) in &block.imports {
@@ -124,6 +125,7 @@ impl Plan {
             schedules: Default::default(),
             incoming: Default::default(),
             words: Default::default(),
+            witness_batches: Default::default(),
         }
     }
 }
@@ -144,6 +146,28 @@ const LEFT_SUM: u32 = 0;
 const LEFT_FEEDBACK: u32 = 1;
 const RIGHT_FEEDBACK: u32 = 2;
 const COMPACT_FEEDBACK: u32 = 3;
+
+/// Transpose a square matrix of bits with a row in the low bits of each
+/// word: a power of two of rows, at most a word's bits. Swaps the
+/// off-diagonal blocks of every square of twice the size, from the halves
+/// of the matrix down to single bits.
+fn transpose(rows: &mut [u64]) {
+    const WORD_BITS: usize = u64::BITS as usize;
+    let side = rows.len();
+    debug_assert!(side.is_power_of_two() && side <= WORD_BITS);
+    let mut half = side / 2;
+    // The low `half` bits of every `2 * half`.
+    let mut mask = u64::MAX >> (WORD_BITS - side) >> half;
+    while half != 0 {
+        for low in (0..side).filter(|row| row & half == 0) {
+            let swap = (rows[low] >> half ^ rows[low + half]) & mask;
+            rows[low + half] ^= swap;
+            rows[low] ^= swap << half;
+        }
+        half /= 2;
+        mask ^= mask << half;
+    }
+}
 
 #[cfg(test)]
 mod tests {
