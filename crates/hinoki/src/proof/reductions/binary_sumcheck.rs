@@ -361,7 +361,7 @@ fn grouped_claim<'a>(
     let inverse = scale.inverse();
     target += constant * inverse;
     if let Some(b) = &bindings {
-        target += b.apply(|_, _| {});
+        target += b.constant();
     }
     let binary = BinaryWeights {
         projection: BinaryProjection::Prepared { slots, inverse },
@@ -1363,6 +1363,29 @@ impl<'a> BindingWeights<'a> {
         Self { placement, seed }
     }
 
+    /// Only constant bindings contribute to the public target. A later pass
+    /// reads all the weights again to project the witness terms.
+    fn constant(&self) -> Gf {
+        let mut sum = Gf::ZERO;
+        let mut weights = crate::suite::weights(&self.seed);
+        let mut offset = 0u64;
+        for binding in &self.placement.bindings {
+            if let BoundBits::Constant(value) = &binding.bits {
+                weights.set_position(offset);
+                for i in 0..binding.width {
+                    let mut bytes = [0; 16];
+                    weights.fill(&mut bytes);
+                    if value[i / 8] >> (i % 8) & 1 != 0 {
+                        sum += Gf::from_bytes(bytes);
+                    }
+                }
+            }
+            // The stream assigns one field element per bit, including cell bits.
+            offset += binding.width as u64 * 16;
+        }
+        sum
+    }
+
     /// Add the witness terms of the bitwise equalities and return their public
     /// constant contribution to the target.
     fn apply(&self, mut add_bit: impl FnMut(usize, Gf)) -> Gf {
@@ -1792,7 +1815,7 @@ fn project<'a>(
         let (binary, constant) = evaluation.deferred(start, bindings);
         target += constant;
         if let Some(bindings) = &binary.layout.bindings {
-            target += bindings.apply(|_, _| {});
+            target += bindings.constant();
         }
         return Some(SumClaimGf::deferred(binary, target));
     }
@@ -1807,7 +1830,7 @@ fn project<'a>(
             eta,
         };
         target += evaluation.constant();
-        target += bindings.apply(|_, _| {});
+        target += bindings.constant();
         return Some(SumClaimGf::streamed(
             StreamedProjection {
                 evaluation,
@@ -2912,12 +2935,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn separated_bindings_reject_mismatched_bits() {
-        use crate::{
-            InstanceShape,
-            circuit::relation::{Packed, Relation},
-        };
+    fn binding_data() -> halo2_proofs::plonk::backend::Assembled<pasta_curves::pallas::Base> {
         use halo2_proofs::plonk::{Assignment, ConstraintSystem, backend::Assembly};
         use pasta_curves::pallas::Base as Fp;
 
@@ -2937,8 +2955,50 @@ mod tests {
             )
             .unwrap();
         assembly.copy(advice.into(), 1, fixed.into(), 1).unwrap();
-        let data = assembly.finish(cs);
+        assembly.finish(cs)
+    }
 
+    #[test]
+    fn constant_matches_full_binding_pass() {
+        use crate::{InstanceShape, circuit::relation::Relation};
+
+        let data = binding_data();
+        for bindings in [
+            &[(0, 17)][..],
+            &[(1, 3)],
+            &[(0, 127), (1, 5), (0, 13), (1, 8)],
+        ] {
+            let mut builder = BinaryCircuitBuilder::new();
+            for &(row, width) in bindings {
+                let bits: Vec<_> = (0..width).map(|_| builder.input().unwrap()).collect();
+                builder.bind((0, row), &bits).unwrap();
+            }
+            let relation = Relation::compile_binary(
+                &data,
+                InstanceShape::unbounded([]),
+                builder.build().unwrap(),
+                false,
+                Some(256),
+            )
+            .unwrap();
+            let placement = relation.separated_binary.as_ref().unwrap();
+            let weights = BindingWeights {
+                placement,
+                seed: [7; 32],
+            };
+            assert_eq!(weights.constant(), weights.apply(|_, _| {}));
+        }
+    }
+
+    #[test]
+    fn separated_bindings_reject_mismatched_bits() {
+        use crate::{
+            InstanceShape,
+            circuit::relation::{Packed, Relation},
+        };
+        use pasta_curves::pallas::Base as Fp;
+
+        let data = binding_data();
         // No gates, so the projected claim holds only the bit equalities. The
         // narrower second binding gives the cell a four-bit slot, and the
         // first binding zero-extends it to a byte.
