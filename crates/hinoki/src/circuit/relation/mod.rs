@@ -285,7 +285,7 @@ impl FactoredProduct<LinearForm, Fp> {
     }
 }
 
-pub(crate) fn linear_value(terms: impl IntoIterator<Item = (Var, Fp)>, values: &[Fp]) -> Fp {
+fn linear_value(terms: impl IntoIterator<Item = (Var, Fp)>, values: &[Fp]) -> Fp {
     terms.into_iter().fold(Fp::ZERO, |sum, (var, weight)| {
         sum + weight * values[var as usize]
     })
@@ -1303,6 +1303,16 @@ impl Relation {
         }
     }
 
+    /// Evaluate a stored form using the coefficient indices to handle zero,
+    /// one and minus one without field multiplication.
+    pub(crate) fn evaluate_form(&self, range: &Span, values: &[Fp]) -> Fp {
+        self.terms[span(range)]
+            .iter()
+            .fold(Fp::ZERO, |sum, &(var, coefficient)| {
+                sum + self.scaled_coefficient(coefficient, values[var as usize])
+            })
+    }
+
     pub(crate) fn add_scaled_terms(&self, words: &mut [Fp], range: &Span, weight: Fp) {
         for &(slot, coefficient) in &self.terms[span(range)] {
             let word = &mut words[slot as usize];
@@ -1315,7 +1325,7 @@ impl Relation {
         }
     }
 
-    pub(crate) fn terms(&self, range: &Span) -> impl ExactSizeIterator<Item = (Var, Fp)> + '_ {
+    fn terms(&self, range: &Span) -> impl ExactSizeIterator<Item = (Var, Fp)> + '_ {
         self.terms[span(range)]
             .iter()
             .map(|&(var, coefficient)| (var, self.coefficient(coefficient)))
