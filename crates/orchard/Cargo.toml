@@ -91,7 +91,7 @@ multicore = ["hinoki?/multicore", "orchard-legacy?/multicore", "dep:maybe-rayon"
 orbits = ["orchard-legacy?/orbits"]
 # Disable automatic x86-64 assembly selection in the proving dependencies.
 portable = ["orchard-legacy?/portable"]
-std = ["corez/std", "orchard-legacy?/std"]
+std = ["corez/std", "hinoki?/std", "orchard-legacy?/std"]
 test-dependencies = ["wallet", "orchard-legacy?/test-dependencies", "proptest", "rand/std", "rand/std_rng"]
 # Enables witness replacement in the Recovery circuit tests.
 test-rigidity = ["orchard-legacy?/test-rigidity"]

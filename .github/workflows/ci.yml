@@ -938,6 +938,14 @@ jobs:
             -p zakura-halo2-proofs \
             --no-default-features \
             --features "$FEATURES"
+      # Build only the consumer so dev dependencies and workspace defaults
+      # cannot enable Hinoki features on its behalf.
+      - name: Check the serial Orchard wallet build
+        if: matrix.threads == 'single'
+        shell: bash
+        run: |
+          cargo +stable check --locked --lib -p zakura-orchard \
+            --no-default-features --features closed-pool-recovery
       - name: Check serial Hinoki with a multicore Halo 2 dependency
         if: matrix.os == 'ubuntu-latest' && matrix.threads == 'multicore'
         run: >-
@@ -978,27 +986,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: x86-64 without pclmulqdq
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            rustflags: -C target-feature=-pclmulqdq
-          - name: x86-64 with pclmulqdq
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            rustflags: -C target-feature=+pclmulqdq
-          - name: x86-64 portable experimental field
+          - name: x86-64 portable field
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             rustflags: -C target-feature=-pclmulqdq,-avx2,-vpclmulqdq
-            features: --features experimental-field
             test_all_features: true
-          - name: x86-64 128-bit experimental field
+          - name: x86-64 128-bit field
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             rustflags: -C target-feature=+pclmulqdq,-avx2,-vpclmulqdq
-            features: --features experimental-field
             test_all_features: true
-          - name: x86-64 256-bit experimental field (compile only)
+          - name: x86-64 256-bit field (compile only)
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             rustflags: -C target-feature=+pclmulqdq,+avx2,+vpclmulqdq
@@ -1042,7 +1040,7 @@ jobs:
           -p zakura-hinoki
           --target ${{ matrix.target }}
           ${{ matrix.features }}
-      - name: Test BLAKE2Xs batches
+      - name: Test automatic Merkle and BLAKE2Xs batches
         if: matrix.name == 'Merkle batches'
         env:
           RUSTFLAGS: -C target-feature=+avx2
@@ -1052,7 +1050,7 @@ jobs:
             echo "::warning::Runner lacks AVX2. Compile the batch tests without running them."
             args+=(--no-run)
           fi
-          cargo +1.97.0 test --release -p zakura-hinoki --features xof-batches \
+          cargo +1.97.0 test --locked --release -p zakura-hinoki \
             --target x86_64-unknown-linux-gnu "${args[@]}"
       - name: Execute all-feature tests
         if: matrix.test_all_features
@@ -1061,6 +1059,14 @@ jobs:
         run: >-
           cargo +1.97.0 test --locked --release --all-features
           -p zakura-hinoki --target ${{ matrix.target }}
+      - name: Check the accelerated Orchard wallet build
+        if: matrix.compile_only
+        env:
+          RUSTFLAGS: -C target-feature=+pclmulqdq,+avx2,+vpclmulqdq,+bmi2,+adx
+        run: >-
+          cargo +1.97.0 check --locked --lib -p zakura-orchard
+          --target x86_64-unknown-linux-gnu
+          --no-default-features --features closed-pool-recovery
       # Execution is a separate check in hinoki-field-256.yml.
       - name: Compile the 256-bit test binaries
         if: matrix.compile_only
@@ -1068,7 +1074,7 @@ jobs:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
           cargo +1.97.0 test --locked --release --no-run -p zakura-hinoki \
-            --features experimental-field --target x86_64-unknown-linux-gnu
+            --target x86_64-unknown-linux-gnu
           cargo +1.97.0 test --locked --release --no-run -p zakura-hinoki \
             --all-features --target x86_64-unknown-linux-gnu
 
