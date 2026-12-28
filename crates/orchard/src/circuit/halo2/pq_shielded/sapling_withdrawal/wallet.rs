@@ -67,10 +67,10 @@ impl SaplingRecoveryWitness {
     /// needs the parent.
     pub fn new_exported(
         key: &ExtendedSpendingKey,
-        root: [u8; 32],
+        root: RecoveryAnchor,
         inputs: [(Note, Scope, ClosedPoolPath); 2],
     ) -> Option<Self> {
-        Self::pair(exported_keys(key)?, root, inputs)
+        Self::pair(exported_keys(key)?, root.to_bytes(), inputs)
     }
     /// Prepare the two notes of [`Self::new`] under `authority`, with its viewing key.
     fn pair(
@@ -103,11 +103,11 @@ impl SaplingRecoveryWitness {
     /// [`Self::new_exported`] describes.
     pub fn single_exported(
         key: &ExtendedSpendingKey,
-        root: [u8; 32],
+        root: RecoveryAnchor,
         input: (Note, Scope, ClosedPoolPath),
         rng: impl CryptoRng,
     ) -> Option<Self> {
-        Self::padded(exported_keys(key)?, root, input, rng)
+        Self::padded(exported_keys(key)?, root.to_bytes(), input, rng)
     }
     /// Prepare the note of [`Self::single`] and its filler under `authority`, with its
     /// viewing key.

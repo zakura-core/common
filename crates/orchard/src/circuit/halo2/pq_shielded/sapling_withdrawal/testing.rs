@@ -403,15 +403,16 @@ fn wallet_recovers_with_an_exported_key_up_to_the_limit() {
         let key = parent().derive_child(ChildIndex::hardened(account));
         ExtendedSpendingKey::from_bytes(&key.to_bytes()).unwrap()
     };
+    let anchor = RecoveryAnchor::from_bytes(root);
     let new =
-        |account| SaplingRecoveryWitness::new_exported(&exported(account), root, inputs.clone());
+        |account| SaplingRecoveryWitness::new_exported(&exported(account), anchor, inputs.clone());
     assert!(new(CHILD + 1).is_none());
     let both = new(CHILD).unwrap();
     let derived = SaplingRecoveryWitness::new(&parent(), CHILD, root, inputs.clone()).unwrap();
     assert_eq!(both.effects(), derived.effects());
     let rng = StdRng::seed_from_u64(1);
     let single =
-        SaplingRecoveryWitness::single_exported(&exported(CHILD), root, inputs[0].clone(), rng);
+        SaplingRecoveryWitness::single_exported(&exported(CHILD), anchor, inputs[0].clone(), rng);
 
     let key = SaplingRecoveryKey::compile().unwrap();
     for witness in [both, single.unwrap()] {

@@ -146,7 +146,7 @@ mod proofs {
     use crate::transaction::v7::pq_shielded::Verifier;
     use orchard::{
         PreQuantumSpendLimit,
-        circuit::{ClosedPoolPath, SaplingRecoveryKey, SaplingRecoveryWitness},
+        circuit::{ClosedPoolPath, RecoveryAnchor, SaplingRecoveryKey, SaplingRecoveryWitness},
     };
     use rand::{SeedableRng, rngs::StdRng};
     use sapling::{
@@ -206,7 +206,8 @@ mod proofs {
         }));
         let inputs = core::array::from_fn(|i| (notes[i].clone(), zip32::Scope::External, path[i]));
         if single {
-            SaplingRecoveryWitness::single_exported(&child, root, inputs[0].clone(), rng).unwrap()
+            let anchor = RecoveryAnchor::from_bytes(root);
+            SaplingRecoveryWitness::single_exported(&child, anchor, inputs[0].clone(), rng).unwrap()
         } else {
             SaplingRecoveryWitness::new(&parent, 1, root, inputs).unwrap()
         }
