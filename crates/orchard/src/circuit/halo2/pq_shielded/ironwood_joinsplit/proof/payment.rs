@@ -699,43 +699,44 @@ mod tests {
         assert_eq!(key.key_digest(), pinned_digest(2));
     }
 
-    /// Keys that are built at once in a small pool are all built. The parts
-    /// that a binary circuit waits for are made by workers of the pool, and
-    /// a worker that waits for the pool takes up other work: with few
-    /// workers that is soon the work which waits for its own part. So a
-    /// part keeps off the pool. If one did not, a build here would wait for
-    /// ever, which this reports in place of doing so.
+    /// A key is built whichever worker takes up which of its work. The
+    /// binary circuit waits for parts that workers of the pool make, and a
+    /// worker that waits for the pool takes up other work meanwhile. If a
+    /// part did not keep off the pool, the worker that makes it could take
+    /// up the work that waits for it, and then wait for itself for ever.
+    ///
+    /// That needs a part with blocks of many pages, which one that copies
+    /// its blocks does not have, and a worker with nothing else to take up.
+    /// So the key is built with no block made ahead, alone, in a pool of
+    /// three. One build in about twenty went wrong so before parts kept
+    /// off the pool, and a build that never ends is reported here in place
+    /// of being waited for.
     #[cfg(feature = "multicore")]
     #[test]
-    fn keys_built_at_once_in_a_small_pool_are_all_built() {
+    fn a_key_whose_parts_build_their_own_blocks_is_built() {
         use std::{sync::mpsc, time::Duration};
 
-        const BUILDS: usize = 6;
-        for workers in [2, 3, 4] {
-            let (built, all) = mpsc::channel();
-            // A thread of its own, to give up on here if it never ends.
-            std::thread::spawn(move || {
-                let pool = maybe_rayon::ThreadPoolBuilder::new()
-                    .num_threads(workers)
-                    .build()
-                    .expect("a small pool");
-                let digests: Vec<_> = std::thread::scope(|scope| {
-                    let build = || {
-                        pool.install(|| BonsaiJoinSplitKey::<2>::compile().unwrap().key)
-                            .key_digest()
-                    };
-                    let builds: Vec<_> = (0..BUILDS).map(|_| scope.spawn(build)).collect();
-                    (builds.into_iter())
-                        .map(|build| build.join().expect("a key build"))
-                        .collect()
-                });
+        const BUILDS: usize = 48;
+        let (built, all) = mpsc::channel();
+        // A thread of its own, to give up on here if it never ends.
+        std::thread::spawn(move || {
+            let pool = maybe_rayon::ThreadPoolBuilder::new()
+                .num_threads(3)
+                .build()
+                .expect("a pool of three workers");
+            for _ in 0..BUILDS {
+                let blocks = PrebuiltBlocks::new();
+                let key = || BonsaiJoinSplitKey::<2>::compile_ahead([&blocks; 2], &[]);
+                let digest = pool.install(key).unwrap().key.key_digest();
                 // Nobody listens if the wait below has given up.
-                let _ = built.send(digests);
-            });
-            let digests = all
-                .recv_timeout(Duration::from_secs(300))
-                .unwrap_or_else(|_| panic!("a key build in a pool of {workers} never ended"));
-            assert_eq!(digests, [pinned_digest(2); BUILDS]);
+                let _ = built.send(digest);
+            }
+        });
+        for build in 0..BUILDS {
+            let digest = all
+                .recv_timeout(Duration::from_secs(120))
+                .unwrap_or_else(|_| panic!("build {build} of a key never ended"));
+            assert_eq!(digest, pinned_digest(2));
         }
     }
 
