@@ -65,11 +65,13 @@ impl Transaction {
     /// Verify the proofs as [`Self::verify_pq_shielded`] does, for a transaction that can have
     /// transparent inputs. The caller looks up the coins that they spend, and supplies those
     /// of the legacy inputs and those of the post-quantum inputs in input order. Returns
-    /// false if either list does not have one coin for each input.
+    /// false if either list does not have one coin for each input, or if the transparent
+    /// value pool delta is not the value of these coins less that of the outputs. The
+    /// proofs sign the delta and the coins as separate values, so without this a signer
+    /// could state a delta that its coins do not fund, and its notes would hold the rest.
     ///
-    /// This does not verify the inputs' scripts, or that the transparent value pool delta is
-    /// the value of these coins less that of the outputs. The caller checks both, as in any
-    /// other v7 transaction.
+    /// This does not verify the inputs' scripts. The caller checks them, as in any other
+    /// v7 transaction.
     pub fn verify_pq_shielded_with_coins(
         &self,
         keys: Verifier<'_>,
@@ -79,6 +81,12 @@ impl Transaction {
         let Ok(spent) = SpentOutputs::from_previous(self, transparent_coins, pq_coins) else {
             return false;
         };
+        if self
+            .check_transparent_delta(transparent_coins, pq_coins)
+            .is_err()
+        {
+            return false;
+        }
         let joinsplit_sighash =
             pq_shielded_digest(BundleId::IRONWOOD_JOINSPLIT, self.txid(), &spent);
         self.verify_pq_shielded_digest(keys, joinsplit_sighash)
