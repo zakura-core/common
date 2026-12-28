@@ -6,7 +6,6 @@ use orchard::circuit::{
     KeySwitchValidityKey, RecoveryAnchor,
     ironwood_joinsplit::{BonsaiJoinSplitVerifier, JoinSplitInstance},
 };
-use zcash_protocol::TxId;
 
 use super::{BonsaiJoinSplits, Effects, JoinSplit, OrchardKeySwitch};
 use crate::transaction::{
@@ -14,15 +13,11 @@ use crate::transaction::{
     v7::{BundleId, bonsai_joinsplit::RecoveryVerifier},
 };
 
-/// The digest that every proof and signature of the transaction covers.
-fn sighash(txid: TxId) -> [u8; 32] {
-    joinsplit_digest(BundleId::BONSAI_JOINSPLIT, txid)
-}
-
 impl Effects {
-    /// The digest that every proof and signature of the transaction covers.
+    /// The digest that every proof covers, and with it the signature of the Bonsai or the
+    /// spending key. It commits to the coins that the transparent inputs spend.
     pub fn sighash(&self) -> [u8; 32] {
-        sighash(self.txid())
+        joinsplit_digest(BundleId::BONSAI_JOINSPLIT, self.txid(), &self.spent)
     }
 }
 
@@ -45,15 +40,14 @@ impl JoinSplit {
 }
 
 impl BonsaiJoinSplits {
-    /// Whether every proof of the transaction holds, with keys for what it does. `orchard` is
-    /// its Orchard bundle, which these proofs authorize.
+    /// Whether every proof of the transaction holds over `sighash`, with keys for what it
+    /// does. `orchard` is its Orchard bundle, which these proofs authorize.
     pub(in crate::transaction::v7) fn verify(
         &self,
         orchard: Option<&OrchardKeySwitch>,
-        txid: TxId,
+        sighash: [u8; 32],
         keys: RecoveryVerifier<'_>,
     ) -> bool {
-        let sighash = sighash(txid);
         match (&self.commitment, &self.authorization, keys) {
             (None, None, RecoveryVerifier::BonsaiPayment { two, five }) => {
                 orchard.is_none() && self.verify_payment(sighash, two, five)

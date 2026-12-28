@@ -54,8 +54,11 @@ fn independent_ironwood_joinsplit_signature_digests() {
         ),
     ] {
         let id = Envelope::read(bytes).unwrap().txid(|_| None).unwrap();
-        let digest =
-            crate::transaction::sighash_v7::joinsplit_digest(BundleId::IRONWOOD_JOINSPLIT, id);
+        let digest = crate::transaction::sighash_v7::joinsplit_digest(
+            BundleId::IRONWOOD_JOINSPLIT,
+            id,
+            &Default::default(),
+        );
         assert_eq!(hex::encode(digest), expected);
     }
 }

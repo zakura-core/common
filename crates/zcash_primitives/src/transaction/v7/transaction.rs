@@ -126,25 +126,10 @@ fn from_envelope(
     // The legacy and post-quantum transparent inputs and outputs share one payload.
     // ZIP 248 takes the lock time to be 0 when the bundle has no inputs, and so encodes
     // none.
-    let mut lock_time = 0;
-    let transparent_parts = effect(BundleType::TRANSPARENT)
-        .map(|effect| {
-            let effects = effect.decode(|r| transparent::Effects::read(r))?;
-            lock_time = effects.lock_time();
-            let input_auth = match (effects.has_inputs(), auth(BundleType::TRANSPARENT)) {
-                (true, Some(auth)) => auth.decode(|r| effects.read_auth(r))?,
-                (false, None) => effects.read_auth(&[][..])?,
-                (true, None) => return Err(missing_auth(BundleType::TRANSPARENT)),
-                (false, Some(_)) => {
-                    return Err(invalid(
-                        "a v7 transparent bundle without inputs has no authorizing data",
-                    ));
-                }
-            };
-            effects.into_parts(input_auth)
-        })
-        .transpose()?;
-    let (transparent_bundle, pq) = transparent_parts.map_or((None, None), |p| (p.bundle, p.pq));
+    let (transparent::Parts { bundle, pq }, lock_time) = effect(BundleType::TRANSPARENT)
+        .map(|effect| transparent_bundle(effect, auth(BundleType::TRANSPARENT)))
+        .transpose()?
+        .unwrap_or_default();
 
     let coinbase_bundle = effect(BundleType::COINBASE)
         .map(|effect| effect.decode(CoinbaseBundle::read))
@@ -180,7 +165,7 @@ fn from_envelope(
         branch,
         lock_time,
         BlockHeight::from_u32(header.expiry_height),
-        transparent_bundle,
+        bundle,
         sapling_bundle,
         orchard_bundle,
         ironwood_bundle,
@@ -191,6 +176,27 @@ fn from_envelope(
         pq,
     )
     .map_err(rule_violation)
+}
+
+/// Decodes the transparent bundle, which has authorizing data exactly when it has inputs, and
+/// its lock time.
+pub(super) fn transparent_bundle(
+    effect: &BundleData,
+    auth: Option<&BundleData>,
+) -> io::Result<(transparent::Parts, u32)> {
+    let effects = effect.decode(|r| transparent::Effects::read(r))?;
+    let lock_time = effects.lock_time();
+    let input_auth = match (effects.has_inputs(), auth) {
+        (true, Some(auth)) => auth.decode(|r| effects.read_auth(r))?,
+        (false, None) => effects.read_auth(&[][..])?,
+        (true, None) => return Err(missing_auth(BundleType::TRANSPARENT)),
+        (false, Some(_)) => {
+            return Err(invalid(
+                "a v7 transparent bundle without inputs has no authorizing data",
+            ));
+        }
+    };
+    Ok((effects.into_parts(input_auth)?, lock_time))
 }
 
 /// Decodes a Sapling, Orchard, or Ironwood bundle, which has both effecting and

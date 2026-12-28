@@ -506,7 +506,7 @@ fn verifier_sighashes<'a, A: Authorization>(
 
 /// Builds a single-key PQ `scriptSig` by pushing the raw signature and then the committed script.
 #[cfg(any(feature = "circuits", feature = "pczt"))]
-pub(crate) fn single_key_script_sig(signature: &[u8], body: &[u8]) -> Script {
+pub fn single_key_script_sig(signature: &[u8], body: &[u8]) -> Script {
     let mut script_sig = Vec::with_capacity(signature.len() + body.len() + 8);
     push(&mut script_sig, signature);
     push(&mut script_sig, body);

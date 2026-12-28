@@ -10,6 +10,7 @@ use corez::io::Write;
 
 use ::transparent::{
     address::Script,
+    bundle::TxOut,
     sighash::{SighashType, TransparentAuthorizingContext},
 };
 use zcash_protocol::{encoding::Array, value::Zatoshis};
@@ -231,7 +232,8 @@ where
     /// included.
     ///
     /// Returns [`SighashError::UnexpectedActionPayload`] if an action carries a payload,
-    /// [`SighashError::SignerVersionMismatch`] for earlier versions and recovery bundles, and
+    /// [`SighashError::SignerVersionMismatch`] for earlier versions and recovery bundles other
+    /// than those of a Bonsai payment, which can have transparent inputs, and
     /// [`SighashError::SpentOutputMismatch`] if the transparent authorizing context does
     /// not describe one spent output per legacy input or `pq_spent_outputs` does not have
     /// one coin per PQ input.
@@ -264,7 +266,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         txid_parts: &TxDigests<Blake2bHash>,
         spent: SpentOutputs,
     ) -> Result<Self, SighashError> {
-        if tx.has_joinsplit() {
+        if tx.has_joinsplit() && !tx.is_bonsai_payment() {
             return Err(SighashError::SignerVersionMismatch);
         }
         let commitments = SighashCommitments::new(tx, txid_parts, &spent.pq)?;
@@ -423,7 +425,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
 /// The outputs that a transaction's transparent inputs spend, in input order: the
 /// amounts and script public keys of the coins its legacy inputs spend, and the PQ coins
 /// its PQ inputs spend.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct SpentOutputs {
     amounts: Vec<Zatoshis>,
     script_pubkeys: Vec<Script>,
@@ -465,6 +467,30 @@ impl SpentOutputs {
             pq_count,
             pq,
         )
+    }
+
+    /// The coins that `count` legacy inputs and `pq_count` PQ inputs spend, as a verifier
+    /// looks them up, or [`SighashError::SpentOutputMismatch`] if there is not one for each.
+    pub(crate) fn from_previous(
+        count: usize,
+        transparent: &[TxOut],
+        pq_count: usize,
+        pq: &[PqTxOut],
+    ) -> Result<Self, SighashError> {
+        Self::checked(
+            transparent.iter().map(TxOut::value).collect(),
+            (transparent.iter())
+                .map(|coin| coin.script_pubkey().clone())
+                .collect(),
+            count,
+            pq_count,
+            pq,
+        )
+    }
+
+    /// The value of every coin.
+    pub(crate) fn values(&self) -> impl Iterator<Item = Zatoshis> {
+        (self.amounts.iter().copied()).chain(self.pq.iter().map(PqTxOut::value))
     }
 
     fn checked(
@@ -647,14 +673,17 @@ impl V7ShieldedSighashes {
     }
 }
 
-/// What the proofs of the JoinSplits in `bundle` sign, in a transaction without transparent
-/// inputs.
+/// What the proofs of the JoinSplits in `bundle` sign, in a transaction whose transparent
+/// inputs spend `spent`.
 #[cfg(feature = "recovery-verification")]
-pub(super) fn joinsplit_digest(bundle: BundleId, txid: zcash_protocol::TxId) -> [u8; 32] {
-    let spent = SpentOutputs::default();
+pub(super) fn joinsplit_digest(
+    bundle: BundleId,
+    txid: zcash_protocol::TxId,
+    spent: &SpentOutputs,
+) -> [u8; 32] {
     let prefix = SighashV0Prefix::new(
         txid.as_ref(),
-        &spent,
+        spent,
         &SpentOutputs::pq_spent_outputs_digest(&spent.pq),
     );
     *digest32(&prefix.digest(bundle, &[]))

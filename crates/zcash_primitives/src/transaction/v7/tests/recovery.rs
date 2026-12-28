@@ -192,7 +192,8 @@ fn signed_wire_vectors() {
         assert_eq!(
             hex::encode(crate::transaction::sighash_v7::joinsplit_digest(
                 BundleId::IRONWOOD_JOINSPLIT,
-                id
+                id,
+                &Default::default(),
             )),
             f.signature
         );
@@ -338,6 +339,7 @@ mod proof_binding {
             let digest = joinsplit_digest(
                 BundleId::IRONWOOD_JOINSPLIT,
                 envelope.txid(|_| None).unwrap(),
+                &Default::default(),
             );
             assert!(verifies((signed, digest)), "{pool}: the signed statement");
 

@@ -141,7 +141,7 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
     if tx.has_joinsplit()
         && (tx.sapling_bundle().is_some()
             || tx.orchard_bundle().is_some()
-            || transparent::has_effects(tx)
+            || (transparent::has_effects(tx) && !tx.is_bonsai_payment())
             || fields.coinbase_bundle.is_some())
     {
         return Err(BundleRuleError::MixedRecovery);
