@@ -45,11 +45,11 @@
 #define AARCH64_VALID_CALL_TARGET
 #endif
 
-.globl C_SYMBOL(pasta_curves_from_mont_pasta)
-PRIVATE_SYMBOL(pasta_curves_from_mont_pasta)
+.globl C_SYMBOL(pasta_curves_hw_demo_from_mont_pasta)
+PRIVATE_SYMBOL(pasta_curves_hw_demo_from_mont_pasta)
 
 .align 5
-C_SYMBOL(pasta_curves_from_mont_pasta):
+C_SYMBOL(pasta_curves_hw_demo_from_mont_pasta):
     // `paciasp` is also a BTI-compatible call landing pad.
     .long 3573752639        // `paciasp`: sign LR with the entry stack pointer.
     stp x29,x30,[sp,#-16]! // Allocate frame; save frame pointer and signed LR.
@@ -176,8 +176,8 @@ L$pasta_curves_mul_by_1_mont_pasta:
 
     ret                     // Return to from_mont through x30.
 
-.globl C_SYMBOL(pasta_curves_sqr_n_mul_mont_pasta)
-PRIVATE_SYMBOL(pasta_curves_sqr_n_mul_mont_pasta)
+.globl C_SYMBOL(pasta_curves_hw_demo_sqr_n_mul_mont_pasta)
+PRIVATE_SYMBOL(pasta_curves_hw_demo_sqr_n_mul_mont_pasta)
 
 // Squares the input `count` times (count must be at least 1), then multiplies
 // by `rhs`, keeping the accumulator in registers throughout. Intermediate
@@ -192,7 +192,7 @@ PRIVATE_SYMBOL(pasta_curves_sqr_n_mul_mont_pasta)
 // wrap; callers must pass at least 1.
 
 .align 5
-C_SYMBOL(pasta_curves_sqr_n_mul_mont_pasta):
+C_SYMBOL(pasta_curves_hw_demo_sqr_n_mul_mont_pasta):
     AARCH64_VALID_CALL_TARGET // `bti c` for ELF indirect-call targets.
     stp x29,x30,[sp,#-80]! // Allocate frame; save frame pointer and LR.
     add x29,sp,#0           // Set the frame pointer to the new stack top.
@@ -545,8 +545,8 @@ L$pasta_curves_sqr_n_canonicalize:
     ldr x29,[sp],#80        // Restore frame pointer and release the frame.
     ret                     // Return; x30 still holds the caller's address.
 
-.globl C_SYMBOL(pasta_curves_sqr_n_mont_pasta)
-PRIVATE_SYMBOL(pasta_curves_sqr_n_mont_pasta)
+.globl C_SYMBOL(pasta_curves_hw_demo_sqr_n_mont_pasta)
+PRIVATE_SYMBOL(pasta_curves_hw_demo_sqr_n_mont_pasta)
 
 // Squares the input `count` times (count must be at least 1), retaining the
 // lazy accumulator in registers across the entire chain and canonicalizing
@@ -554,7 +554,7 @@ PRIVATE_SYMBOL(pasta_curves_sqr_n_mont_pasta)
 // square-and-multiply path remains instruction-for-instruction unchanged.
 
 .align 5
-C_SYMBOL(pasta_curves_sqr_n_mont_pasta):
+C_SYMBOL(pasta_curves_hw_demo_sqr_n_mont_pasta):
     AARCH64_VALID_CALL_TARGET // `bti c` for ELF indirect-call targets.
     stp x29,x30,[sp,#-80]! // Allocate frame; save frame pointer and LR.
     add x29,sp,#0           // Set the frame pointer to the new stack top.
