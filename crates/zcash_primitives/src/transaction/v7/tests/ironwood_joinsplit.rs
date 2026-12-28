@@ -764,7 +764,10 @@ mod proofs {
     use rand::{SeedableRng, rngs::StdRng};
     use zcash_note_encryption::Domain;
 
-    use super::{super::super::pq_shielded::Verifier, *};
+    use super::{
+        super::super::{orchard_key_switch::OrchardKeySwitch, pq_shielded::Verifier},
+        *,
+    };
 
     fn address(fvk: &FullViewingKey) -> Address {
         fvk.address(Diversifier::from_bytes([1; 11]), Scope::External)
@@ -933,6 +936,25 @@ mod proofs {
             let changed = Transaction::from_v7_envelope_with_pq_shielded(changed).unwrap();
             assert!(!verify(&changed));
         }
+
+        // Each Orchard spend needs its own proof. The other proofs hold without them, so
+        // only the count keeps spends that nothing proves from passing.
+        let ironwood = tx.ironwood_joinsplits().unwrap();
+        let orchard_bundle = tx.orchard_key_switch().unwrap();
+        let verify_with = |orchard: &OrchardKeySwitch| {
+            ironwood.verify_key_switch(
+                tx.txid(),
+                Some(orchard),
+                &auth_key,
+                &validity_key,
+                &orchard_key,
+            )
+        };
+        let mut spends = vec![];
+        orchard_bundle.write_effects(&mut spends).unwrap();
+        let unproved = OrchardKeySwitch::read_effects(&mut &spends[..]).unwrap();
+        assert!(verify_with(orchard_bundle));
+        assert!(!verify_with(&unproved));
 
         // A node adds the outputs of the key switch to its tree, and the payment spends them.
         let mut outputs = tx.ironwood_joinsplits().unwrap().outputs();
