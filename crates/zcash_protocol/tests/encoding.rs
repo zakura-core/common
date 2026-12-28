@@ -351,8 +351,8 @@ fn bounded_and_stream_readers_agree_on_byte_vectors() {
     fn compare(input: &[u8]) {
         let mut stream = input;
         let mut slice = input;
-        let expected = Vector::read_bytes(&mut stream).map_err(|error| error.kind());
-        let actual = Vector::read_bytes_from_slice(&mut slice).map_err(|error| error.kind());
+        let expected = outcome(Vector::read_bytes(&mut stream));
+        let actual = outcome(Vector::read_bytes_from_slice(&mut slice));
         let prefix = &input[..input.len().min(9)];
         assert_eq!(actual, expected, "prefix {prefix:?}, {} bytes", input.len());
         // On truncation the stream may already have consumed part of the payload.
