@@ -267,7 +267,7 @@ fn mapped_bundles_are_digested_but_cannot_be_frozen_with_a_payment() {
         let error = mixed.freeze().unwrap_err();
         assert_eq!(
             alloc::format!("{error}"),
-            "recovery cannot include ordinary bundles"
+            "invalid combination of recovery bundles and outputs"
         );
     }
 }
