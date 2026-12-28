@@ -165,7 +165,8 @@ impl Prover {
     }
 }
 
-fn fold_in_place(values: &mut Vec<Fp>, at: Fp) {
+/// Gives the values of `sumcheck::fold` and keeps the allocation.
+pub(super) fn fold_in_place(values: &mut Vec<Fp>, at: Fp) {
     let keep = values.len().div_ceil(2);
     for i in 0..keep {
         let a = values[2 * i];
