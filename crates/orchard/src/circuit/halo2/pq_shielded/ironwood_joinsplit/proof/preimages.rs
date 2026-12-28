@@ -73,10 +73,10 @@ pub(crate) fn validity_lengths() -> Vec<usize> {
 }
 
 /// The call lengths of a payment of `notes` inputs and outputs: the JoinSplit's, with one
-/// call that derives `rivk_ext` from `qk` in place of the calls on `sk`.
+/// call that derives `rivk_ext` from `qk` after the calls on `sk`.
 pub(super) fn payment_lengths(notes: usize) -> Vec<usize> {
-    let mut lengths = lengths(notes, notes).split_off(SPENDING_KEY_CALLS - 1);
-    lengths[0] = INTERNAL_PREIMAGE_BYTES;
+    let mut lengths = lengths(notes, notes);
+    lengths.insert(SPENDING_KEY_CALLS, INTERNAL_PREIMAGE_BYTES);
     lengths
 }
 
@@ -114,15 +114,19 @@ pub(crate) fn capture_validity(
     Ok(preimages)
 }
 
-/// Encode the hash inputs of a payment by a wallet whose Bonsai key gives `qk`, in the
-/// order of its synthesis.
+/// Encode the hash inputs of a payment that `sk` or the Bonsai key of `qk` authorizes, in
+/// the order of its synthesis. The circuit hashes both.
 pub(super) fn capture_payment<const N: usize>(
     witness: &JoinSplitWitness<N>,
+    sk: &[u8; KEY_BYTES],
     qk: &[u8; KEY_BYTES],
 ) -> Result<Vec<Vec<u8>>, &'static str> {
     let (inputs, outputs) = witness.notes();
     let [ak, nk, _] = key_bytes(witness.viewing_key());
     let mut preimages = vec![
+        prf(sk, ASK_DOMAIN, &[]),
+        prf(sk, NK_DOMAIN, &[]),
+        prf(sk, LEGACY_RIVK_DOMAIN, &[]),
         prf(qk, QK_RIVK_DOMAIN, &[&ak, &nk]),
         internal_rivk(witness.viewing_key()),
     ];

@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use core::{borrow::Borrow, marker::PhantomData};
 
 use super::rigidity::{self, Witness};
+use crate::utilities::cond_swap::{CondSwapChip, CondSwapInstructions};
 use bitvec::view::BitViewSized;
 use ff::{Field, FieldBits, PrimeField, PrimeFieldBits};
 use halo2_proofs::{
@@ -79,6 +80,27 @@ impl<F> CanonicalWords<F> {
             words,
             field: PhantomData,
         }
+    }
+
+    /// Select `left` when the bit `choice` is clear and `right` when it is set. One bit
+    /// selects every limb, so the result is one of the two canonical integers.
+    pub fn select(
+        chip: &CondSwapChip<pallas::Base>,
+        mut layouter: impl Layouter<pallas::Base>,
+        choice: &AssignedCell<pallas::Base, pallas::Base>,
+        left: &Self,
+        right: &Self,
+    ) -> Result<Self, Error> {
+        let mut words = left.words.clone();
+        for (word, right) in words.iter_mut().zip(&right.words) {
+            word.0 = chip.mux(
+                &mut layouter,
+                choice.clone(),
+                word.0.clone(),
+                right.0.clone(),
+            )?;
+        }
+        Ok(Self::new(words))
     }
 }
 

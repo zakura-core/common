@@ -2,7 +2,8 @@
 //!
 //! They hash a private Bonsai public key `pk` to `qk`, and check a private signature of `pk`
 //! over `SigHash` and a private range, which has to have every input of the statement. The
-//! field circuit gets `qk`, and requires that the signature and the range pass.
+//! field circuit gets `qk`, and requires that the signature and the range pass unless `sk`
+//! authorizes the payment.
 
 use alloc::vec::Vec;
 
@@ -45,7 +46,7 @@ pub(super) fn bindings(cells: &[CellAddress; CELLS]) -> impl Iterator<Item = (Ce
             SIGHASH_WORD_BYTES * BYTE_BITS,
             sighash,
         ))
-        .chain([POSITION_BYTES * BYTE_BITS, 1]);
+        .chain([POSITION_BYTES * BYTE_BITS, 1, 1]);
     cells.iter().copied().zip(widths)
 }
 
@@ -96,6 +97,8 @@ pub(super) fn add(
     bind(circuit, &sighash, SIGHASH_WORD_BYTES * BYTE_BITS)?;
     let first = input_bytes(circuit, POSITION_BYTES)?;
     bind(circuit, &first, POSITION_BYTES * BYTE_BITS)?;
+    let by_sk = circuit.input()?;
+    bind(circuit, core::slice::from_ref(&by_sk), 1)?;
 
     // The signed range has to have the positions `first..first + notes`.
     let range = input_bytes(circuit, 2 * POSITION_BYTES)?;
@@ -114,7 +117,10 @@ pub(super) fn add(
         let differ = circuit.xor(&rejected, &outside)?;
         rejected = circuit.assign(differ, Some([rejected, outside]))?;
     }
-    bind(circuit, &[rejected], 1)?;
+    // A payment that `sk` authorizes needs no signature.
+    let needed = by_sk.xor(&BinaryWire::constant(true))?;
+    let unauthorized = circuit.and(&rejected, &needed)?;
+    bind(circuit, &[unauthorized], 1)?;
     match cells.next() {
         Some(_) => Err("unbound cell of the signature check"),
         None => Ok(()),
@@ -122,9 +128,11 @@ pub(super) fn add(
 }
 
 /// Encode the inputs of [`add`] for a signature over the public `sighash`, in a statement
-/// whose first input is input `first` of the transaction.
+/// whose first input is input `first` of the transaction. If `by_sk` is set, `sk` authorizes
+/// it and the signature may fail.
 pub(super) fn witness(
     authorization: &BonsaiAuthorization,
+    by_sk: bool,
     sighash: &[u8; SIGHASH_BYTES],
     first: u16,
 ) -> Vec<bool> {
@@ -137,6 +145,7 @@ pub(super) fn witness(
     message_bits(public_key)
         .chain(message_bits(sighash))
         .chain(message_bits(&first.to_le_bytes()))
+        .chain([by_sk])
         .chain(message_bits(&message[SIGHASH_BYTES..]))
         .chain(message_bits(&pack(
             CONTEXT, &message, public_key, signature,

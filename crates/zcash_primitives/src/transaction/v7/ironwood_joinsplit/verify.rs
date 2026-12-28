@@ -43,7 +43,7 @@ impl IronwoodJoinSplits {
     }
 
     /// Check each payment over `sighash` with the key for its JoinSplit size, at the position
-    /// of its first input. The signature in the proof authorizes a range of those positions.
+    /// of its first input. A signature in the proof authorizes a range of those positions.
     pub(in crate::transaction::v7) fn verify_payment(
         &self,
         sighash: [u8; 32],
