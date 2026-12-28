@@ -184,44 +184,33 @@ pub fn test_lagrange_coeffs<C: CurveAffine>(base: C, num_windows: usize) {
     }
 
     let lagrange_coeffs = compute_lagrange_coeffs(base, num_windows);
+    let radix = C::Scalar::from(H as u64);
+    let last = num_windows - 1;
 
-    // Check first 84 windows, i.e. `k_0, k_1, ..., k_83`
-    for (idx, coeffs) in lagrange_coeffs[0..(num_windows - 1)].iter().enumerate() {
-        // Test each three-bit chunk in this window.
-        for bits in 0..(H as u8) {
-            {
-                // Interpolate the x-coordinate using this window's coefficients
-                let interpolated_x = evaluate::<C>(bits, coeffs);
+    for (index, coeffs) in lagrange_coeffs[..last].iter().enumerate() {
+        let scale = radix.pow([index as u64, 0, 0, 0]);
+        for bits in 0..H as u8 {
+            let interpolated_x = evaluate::<C>(bits, coeffs);
 
-                // Compute the actual x-coordinate of the multiple [(k+2)*(8^w)]B.
-                let point = base
-                    * C::Scalar::from(bits as u64 + 2)
-                    * C::Scalar::from(H as u64).pow([idx as u64, 0, 0, 0]);
-                let x = *point.to_affine().coordinates().unwrap().x();
-
-                // Check that the interpolated x-coordinate matches the actual one.
-                assert_eq!(x, interpolated_x);
-            }
+            // Compute [(k + 2) * (8^w)]B directly from its scalar.
+            let scalar = C::Scalar::from(bits as u64 + 2) * scale;
+            let point = base * scalar;
+            let x = *point.to_affine().coordinates().unwrap().x();
+            assert_eq!(x, interpolated_x);
         }
     }
 
-    // Check last window.
-    for bits in 0..(H as u8) {
-        // Interpolate the x-coordinate using the last window's coefficients
-        let interpolated_x = evaluate::<C>(bits, &lagrange_coeffs[num_windows - 1]);
+    // The last window subtracts the offset from every scalar.
+    let scale = radix.pow([last as u64, 0, 0, 0]);
+    let offset = (0..last).fold(C::Scalar::ZERO, |acc, index| {
+        acc + C::Scalar::from(2).pow([FIXED_BASE_WINDOW_SIZE as u64 * index as u64 + 1, 0, 0, 0])
+    });
+    for bits in 0..H as u8 {
+        let interpolated_x = evaluate::<C>(bits, &lagrange_coeffs[last]);
 
-        // Compute the actual x-coordinate of the multiple [k * (8^84) - offset]B,
-        // where offset = \sum_{j = 0}^{83} 2^{3j+1}
-        let offset = (0..(num_windows - 1)).fold(C::Scalar::ZERO, |acc, w| {
-            acc + C::Scalar::from(2).pow([FIXED_BASE_WINDOW_SIZE as u64 * w as u64 + 1, 0, 0, 0])
-        });
-        let scalar = C::Scalar::from(bits as u64)
-            * C::Scalar::from(H as u64).pow([(num_windows - 1) as u64, 0, 0, 0])
-            - offset;
+        let scalar = C::Scalar::from(bits as u64) * scale - offset;
         let point = base * scalar;
         let x = *point.to_affine().coordinates().unwrap().x();
-
-        // Check that the interpolated x-coordinate matches the actual one.
         assert_eq!(x, interpolated_x);
     }
 }

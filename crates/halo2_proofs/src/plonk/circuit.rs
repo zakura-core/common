@@ -370,6 +370,22 @@ pub trait Assignment<F: Field> {
     /// [`Layouter::assign_region`]: crate::circuit::Layouter#method.assign_region
     fn exit_region(&mut self);
 
+    /// Whether this assignment never asks for the value of an advice cell,
+    /// nor for an annotation of anything but a region or a namespace.
+    ///
+    /// A floor planner runs the assignment of a region once to find the
+    /// shape of the region, and again to assign its cells. For an
+    /// assignment that returns `true` here, a planner may run it once: it
+    /// writes down what the region asks for while it finds the shape, and
+    /// passes that on afterwards in the same order, with `Value::unknown()`
+    /// for each advice cell and an empty annotation. Key generation, which
+    /// only places the cells, is such an assignment.
+    ///
+    /// The default is `false`.
+    fn skips_advice(&self) -> bool {
+        false
+    }
+
     /// Enables a selector at the given row.
     fn enable_selector<A, AR>(
         &mut self,

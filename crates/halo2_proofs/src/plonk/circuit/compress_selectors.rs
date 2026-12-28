@@ -89,12 +89,19 @@ where
     let n = selectors[0].activations.len();
     assert!(selectors.iter().all(|a| a.activations.len() == n));
 
-    let mut combination_assignments = vec![];
+    // What each new column is made of. The column of a selector by itself
+    // has a row for each of these rows of the selector. The column of a
+    // combination has this many rows, and for each of its selectors the
+    // value that the column has where the selector is enabled. The columns
+    // are written last, beside each other: they are most of what this
+    // function writes, and none depends on another.
+    let mut combinations: Vec<Vec<bool>> = vec![];
+    let mut combined: Vec<(usize, Vec<(usize, F)>)> = vec![];
     let mut selector_assignments = vec![];
 
     // All provided selectors of degree 0 are assumed to be either concrete
     // selectors or do not appear in a gate. Let's address these first.
-    selectors.retain(|selector| {
+    selectors.retain_mut(|selector| {
         if selector.max_degree == 0 {
             // This is a complex selector, or a selector that does not appear in any
             // gate constraint.
@@ -105,12 +112,10 @@ where
             } else {
                 enabled_span(&selector.activations).end
             };
-            let combination_assignment = selector.activations[..end]
-                .iter()
-                .map(|b| if *b { F::ONE } else { F::ZERO })
-                .collect::<Vec<_>>();
-            let combination_index = combination_assignments.len();
-            combination_assignments.push(combination_assignment);
+            let combination_index = combinations.len();
+            let mut activations = core::mem::take(&mut selector.activations);
+            activations.truncate(end);
+            combinations.push(activations);
             selector_assignments.push(SelectorAssignment {
                 selector: selector.selector,
                 combination_index,
@@ -227,15 +232,15 @@ where
             let ends = combination_added.iter().map(|&index| spans[index].end);
             ends.max().unwrap_or(0)
         };
-        let mut combination_assignment = vec![F::ZERO; end];
+        let mut of = Vec::with_capacity(combination.len());
         let combination_len = combination.len();
-        let combination_index = combination_assignments.len();
+        let combination_index = combinations.len() + combined.len();
         let query = allocate_fixed_column();
 
         let mut assigned_root = F::ONE;
         let mut assigned_root_index = 1;
-        let combined = combination.into_iter().zip(&combination_added);
-        selector_assignments.extend(combined.map(|(selector, &index)| {
+        let members = combination.into_iter().zip(&combination_added);
+        selector_assignments.extend(members.map(|(selector, &index)| {
             // Compute the expression for substitution. This produces an expression of the
             // form
             //     q * Prod[i = 1..=combination_len, i != assigned_root](i - q)
@@ -252,18 +257,8 @@ where
                 root += F::ONE;
             }
 
-            // Update the combination assignment
-            let span = spans[index].clone();
-            for (combination, selector) in combination_assignment[span.clone()]
-                .iter_mut()
-                .zip(selector.activations[span].iter())
-            {
-                // This will not overwrite another selector's activations because
-                // we have ensured that selectors are disjoint.
-                if *selector {
-                    *combination = assigned_root;
-                }
-            }
+            // The column has this root where the selector is enabled.
+            of.push((index, assigned_root));
 
             assigned_root += F::ONE;
 
@@ -277,8 +272,53 @@ where
             assigned_root_index += 1;
             assignment
         }));
-        combination_assignments.push(combination_assignment);
+        combined.push((end, of));
     }
+
+    // The column of a selector by itself, then the column of each combination.
+    let alone = |activations: &Vec<bool>| -> Vec<F> {
+        (activations.iter())
+            .map(|b| if *b { F::ONE } else { F::ZERO })
+            .collect()
+    };
+    let together = |(end, of): &(usize, Vec<(usize, F)>)| -> Vec<F> {
+        let mut column = vec![F::ZERO; *end];
+        for &(index, root) in of {
+            let span = spans[index].clone();
+            let activations = &selectors[index].activations[span.clone()];
+            for (cell, enabled) in column[span].iter_mut().zip(activations) {
+                // This will not overwrite another selector's activations because
+                // we have ensured that selectors are disjoint.
+                if *enabled {
+                    *cell = root;
+                }
+            }
+        }
+        column
+    };
+    #[cfg(feature = "multicore")]
+    let combination_assignments: Vec<Vec<F>> = {
+        use crate::multicore::{IntoParallelIterator, ParallelIterator};
+        let (alone, together): (Vec<_>, Vec<_>) = crate::multicore::join(
+            || {
+                (0..combinations.len())
+                    .into_par_iter()
+                    .map(|i| alone(&combinations[i]))
+                    .collect()
+            },
+            || {
+                (0..combined.len())
+                    .into_par_iter()
+                    .map(|i| together(&combined[i]))
+                    .collect()
+            },
+        );
+        alone.into_iter().chain(together).collect()
+    };
+    #[cfg(not(feature = "multicore"))]
+    let combination_assignments: Vec<Vec<F>> = (combinations.iter().map(alone))
+        .chain(combined.iter().map(together))
+        .collect();
 
     (combination_assignments, selector_assignments)
 }

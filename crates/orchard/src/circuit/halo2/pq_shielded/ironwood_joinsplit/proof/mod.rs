@@ -2,10 +2,14 @@
 
 use alloc::{string::String, vec, vec::Vec};
 
-use hinoki::{
-    BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue, KeygenOptions,
-    OpeningProfile,
-};
+#[cfg(any(test, not(feature = "multicore")))]
+use hinoki::BinaryCircuitBuilder;
+#[cfg(feature = "multicore")]
+use hinoki::PrebuiltBlocks;
+use hinoki::{HinokiKey, HinokiProof, InstanceShape, InstanceValue, KeygenOptions, OpeningProfile};
+
+#[cfg(feature = "multicore")]
+use super::super::ahead::{Ahead, Early, part_builder};
 
 use super::{
     BALANCE_COLUMN, BALANCE_ROW, Fp, INSTANCE_COLUMNS, InputNote, Instance, IronwoodJoinSplit,
@@ -31,6 +35,19 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
     match notes {
         2 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery"),
         5 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery_5"),
+        _ => panic!("a JoinSplit has 2 or 5 inputs and outputs"),
+    }
+}
+/// The blocks of a Recovery key's binary circuit that are built once and
+/// copied, for a JoinSplit of `notes` inputs and outputs: the list that
+/// [`binary::announce`] takes. A test keeps each the list of the blocks
+/// that the circuit builds, in the order that [`binary::block_list`] gives
+/// them.
+#[cfg(feature = "multicore")]
+const fn blocks(notes: usize) -> &'static [u8] {
+    match notes {
+        2 => include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_recovery"),
+        5 => include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_recovery_5"),
         _ => panic!("a JoinSplit has 2 or 5 inputs and outputs"),
     }
 }
@@ -73,15 +90,72 @@ impl<const N: usize> RecoveryKey<N> {
     /// Only the layout with both membership and PRFexpand in the binary circuit
     /// has a pinned Recovery key.
     pub(super) fn from_circuit(circuit: &IronwoodJoinSplit<N, true>) -> Result<Self, String> {
-        Self::from_layout(layout::Layout::from_circuit(circuit)?)
+        Self::compile_circuit(circuit, PROFILE)?.pinned()
     }
 
+    #[cfg(test)]
     fn from_layout(layout: layout::Layout<N>) -> Result<Self, String> {
-        let key = Self::compile_layout(layout, PROFILE)?;
-        if key.key_digest() != pinned_digest(N) {
+        Self::compile_layout(layout, PROFILE, Self::paths)?.pinned()
+    }
+
+    /// The key, if it is the pinned one.
+    fn pinned(self) -> Result<Self, String> {
+        if self.key_digest() != pinned_digest(N) {
             return Err("compiled Recovery key differs from the pinned digest".into());
         }
-        Ok(key)
+        Ok(self)
+    }
+
+    /// The membership paths, built where they are asked for.
+    #[cfg(any(test, not(feature = "multicore")))]
+    fn paths() -> Result<binary::Paths, &'static str> {
+        binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding())
+    }
+
+    /// Compile `circuit` without enforcing the pinned digest.
+    fn compile_circuit(
+        circuit: &IronwoodJoinSplit<N, true>,
+        profile: OpeningProfile<'_>,
+    ) -> Result<Self, String> {
+        #[cfg(feature = "multicore")]
+        {
+            Self::compile_ahead(
+                &PrebuiltBlocks::new(),
+                const { blocks(N) },
+                circuit,
+                profile,
+            )
+        }
+        #[cfg(not(feature = "multicore"))]
+        Self::compile_layout(layout::Layout::from_circuit(circuit)?, profile, Self::paths)
+    }
+
+    /// [`Self::compile_circuit`], with the blocks of `list` built ahead in
+    /// `blocks` on threads of their own, and the membership paths made
+    /// beside the synthesis of the field circuit. Only the binary circuit
+    /// waits for the paths, in an [`Early`].
+    #[cfg(feature = "multicore")]
+    fn compile_ahead(
+        blocks: &PrebuiltBlocks,
+        list: &[u8],
+        circuit: &IronwoodJoinSplit<N, true>,
+        profile: OpeningProfile<'_>,
+    ) -> Result<Self, String> {
+        let ahead = Ahead::default();
+        // A part starts when the whole list is read: a block that it came
+        // to before would not be one that it waits for.
+        let paths = Early::new(|| {
+            ahead.wait();
+            binary::paths::<N>(part_builder(blocks))
+        });
+        std::thread::scope(|scope| {
+            ahead.build_on(scope, |announced| binary::announce(blocks, list, announced));
+            let key = || {
+                let layout = layout::Layout::from_circuit(circuit)?;
+                Self::compile_layout(layout, profile, || paths.take())
+            };
+            maybe_rayon::join(key, || paths.run()).0
+        })
     }
 
     /// Compile without enforcing the pinned digest so tests can inspect the result.
@@ -90,13 +164,15 @@ impl<const N: usize> RecoveryKey<N> {
         circuit: &IronwoodJoinSplit<N, true>,
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
-        Self::compile_layout(layout::Layout::from_circuit(circuit)?, profile)
+        Self::compile_circuit(circuit, profile)
     }
 
-    /// Compile the circuit that `layout` was found in.
+    /// Compile the circuit that `layout` was found in, asking `paths` for
+    /// the membership paths when the binary circuit is built.
     fn compile_layout(
         layout: layout::Layout<N>,
         profile: OpeningProfile<'_>,
+        paths: impl FnOnce() -> Result<binary::Paths, &'static str> + Send,
     ) -> Result<Self, String> {
         // The binary circuit takes most of the time. The field circuit needs
         // only its bindings, so compile that side while it is built.
@@ -108,8 +184,9 @@ impl<const N: usize> RecoveryKey<N> {
             instance_shape(N),
             &bindings,
             || {
-                let (binary, made) = binary::compile(
-                    BinaryCircuitBuilder::new().with_constant_folding(),
+                let (binary, made) = binary::compile_after(
+                    paths()?,
+                    || None,
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
@@ -312,6 +389,62 @@ mod tests {
     use crate::backend::pasta_curves::vesta;
     use crate::value::{NoteValue, ValueSum};
     use hinoki::{BinaryCircuit, CellAddress};
+
+    /// A key is built where its parts build their own blocks, which is
+    /// where a part that entered the pool could wait for itself
+    /// ([`built_in_a_small_pool`]).
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn a_key_whose_parts_build_their_own_blocks_is_built() {
+        use super::super::super::ahead::built_in_a_small_pool;
+
+        let key = || {
+            let circuit = IronwoodJoinSplit::<2, true>::unknown();
+            RecoveryKey::<2>::compile_ahead(&PrebuiltBlocks::new(), &[], &circuit, PROFILE)
+        };
+        for digest in built_in_a_small_pool(8, move || key().unwrap().key_digest()) {
+            assert_eq!(digest, pinned_digest(2));
+        }
+    }
+
+    /// [`blocks`] gives the list of the blocks that the binary circuit of
+    /// each Recovery key builds, in the order it comes to them. A list that
+    /// is not costs time and changes no key. To write the lists anew, run
+    /// this with `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
+        fn check<const N: usize>(name: &str) {
+            let circuit = IronwoodJoinSplit::<N, true>::unknown();
+            let compile = |blocks: &PrebuiltBlocks, list: &[u8]| {
+                let key = RecoveryKey::<N>::compile_ahead(blocks, list, &circuit, PROFILE);
+                assert_eq!(key.unwrap().key_digest(), pinned_digest(N));
+            };
+            let record = PrebuiltBlocks::recording();
+            compile(&record, &[]);
+            let list = binary::block_list([&record, &PrebuiltBlocks::new()]);
+            if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+                let path = std::format!(
+                    "{}/src/circuit_data/binary_blocks_ironwood_recovery{name}",
+                    env!("CARGO_MANIFEST_DIR")
+                );
+                std::fs::write(path, &list).expect("write the list of blocks");
+            } else {
+                assert!(
+                    list == blocks(N),
+                    "the binary circuit builds other blocks than the list names, or in another \
+                     order: write it anew"
+                );
+            }
+            // Built ahead, each is copied, and none is left to build.
+            let ahead = PrebuiltBlocks::recording();
+            compile(&ahead, &list);
+            assert_eq!(ahead.unused(), 0);
+            assert!(ahead.built().is_empty());
+        }
+        check::<2>("");
+        check::<5>("_5");
+    }
 
     // `compile_layout` compiles the field circuit early for these bindings.
     // If the binary circuit bound others, that work would be done twice.
