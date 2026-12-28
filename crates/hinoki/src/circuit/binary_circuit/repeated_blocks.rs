@@ -5,7 +5,7 @@
 //! place. A circuit of many hashes therefore builds few distinct blocks.
 
 use super::{
-    AffineBuilder, BinaryCircuitBuilder, BinaryWire, FormBuild, Wire,
+    AffineBuilder, BinaryCircuitBuilder, BinaryWire, FormBuild, Wire, Wires,
     projection::{Block, Boundary, locate, locate_near},
     word_additions::{Addition, Bit},
 };
@@ -398,8 +398,11 @@ pub(super) struct Template {
     range: [Boundary; 2],
     /// The input wire that each import of the block reads.
     imports: Vec<usize>,
-    /// The constant and wires of each output.
-    outputs: Vec<(bool, Vec<Local>)>,
+    /// The constant of each output, and where `output_wires` ends its wires:
+    /// they start where those of the output before it end.
+    outputs: Vec<(bool, u32)>,
+    /// The wires of the outputs, one output after another.
+    output_wires: Vec<Local>,
     /// The derived wires that depend on a temporary product: a bit for
     /// each derived wire of the block, from its first.
     nonlinear: Vec<u64>,
@@ -793,6 +796,14 @@ impl BinaryCircuitBuilder {
             return None;
         }
         let additions = additions.to_vec();
+        let mut output_wires = Vec::new();
+        let mut output_ends = Vec::with_capacity(outputs.len());
+        for BinaryWire { value, .. } in outputs {
+            for wire in value.wires.iter() {
+                output_wires.push(local(wire)?);
+            }
+            output_ends.push((value.constant, u32::try_from(output_wires.len()).ok()?));
+        }
         let inside = |wire: &Wire| match *wire {
             Wire::Witness(slot) => slot as usize >= start.bits,
             Wire::Derived(index) => index as usize >= start.derived,
@@ -820,13 +831,8 @@ impl BinaryCircuitBuilder {
                 .iter()
                 .map(|place| places.get(place).copied())
                 .collect::<Option<_>>()?,
-            outputs: outputs
-                .iter()
-                .map(|BinaryWire { value, .. }| {
-                    let wires = value.wires.iter().map(local).collect::<Option<_>>()?;
-                    Some((value.constant, wires))
-                })
-                .collect::<Option<_>>()?,
+            outputs: output_ends,
+            output_wires,
             // The builder checked that each derived index fits.
             nonlinear: {
                 let mut marks = vec![0u64; (end.derived - start.derived).div_ceil(64)];
@@ -926,20 +932,24 @@ impl BinaryCircuitBuilder {
         self.nested |= template.nested;
         self.open_temporary = template.open_temporary;
         let [slot, derived] = [start.bits as u32, start.derived as u32];
-        for (output, (constant, wires)) in outputs.iter_mut().zip(&template.outputs) {
+        let here = |wire: &Local| match *wire {
+            Local::Slot(index) => Wire::Witness(slot + index),
+            Local::Derived(index) => Wire::Derived(derived + index),
+            Local::Input(index) => inputs[index],
+        };
+        let mut first = 0;
+        for (output, &(constant, end)) in outputs.iter_mut().zip(&template.outputs) {
+            let wires = &template.output_wires[first..end as usize];
+            first = end as usize;
+            // Most outputs are one wire.
+            let (wires, owner) = match wires {
+                [] => (Wires::default(), None),
+                [wire] => (Wires::one(here(wire)), Some(self.owner)),
+                wires => (wires.iter().map(here).collect(), Some(self.owner)),
+            };
             *output = BinaryWire {
-                value: AffineBuilder {
-                    constant: *constant,
-                    wires: wires
-                        .iter()
-                        .map(|wire| match *wire {
-                            Local::Slot(index) => Wire::Witness(slot + index),
-                            Local::Derived(index) => Wire::Derived(derived + index),
-                            Local::Input(index) => inputs[index],
-                        })
-                        .collect(),
-                },
-                owner: (!wires.is_empty()).then_some(self.owner),
+                value: AffineBuilder { constant, wires },
+                owner,
             };
         }
         self.mark_nonlinear_from(derived, &template.nonlinear);
@@ -1068,6 +1078,86 @@ mod tests {
                 1, 1, 2, 3, 3, 4, 5, 5, 6, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 12
             ]
         );
+        assert_eq!(digest(&copied), digest(&built));
+        for seed in [0u32, 0x00ff_ffff, 0x005a_c3e1, 0x0093_7b2d] {
+            let inputs: Vec<_> = (0..3 * WIDTH).map(|i| seed >> i & 1 != 0).collect();
+            assert_eq!(
+                copied.evaluate_with_operands(&inputs).unwrap(),
+                built.evaluate_with_operands(&inputs).unwrap()
+            );
+        }
+    }
+
+    /// A block whose outputs are a constant, an input as it came, a slot,
+    /// a derived wire, and sums of more and more wires: three more for each
+    /// bit of the inputs, a slot of the block, a derived wire and an input.
+    fn lengths(
+        circuit: &mut BinaryCircuitBuilder,
+        _: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        let [a, b] = [inputs[0], inputs[1]];
+        let mut sum = BinaryWire::constant(true);
+        let mut sums = Vec::new();
+        for (a, b) in a.iter().zip(b) {
+            let gate = circuit.and(a, b)?;
+            let derived = circuit.derive(circuit.xor(a, b)?)?;
+            sum = circuit.xor(&circuit.xor(&sum, &gate)?, &derived)?;
+            sum = circuit.xor(&sum, a)?;
+            sums.push(sum.clone());
+        }
+        let first = [
+            BinaryWire::constant(true),
+            a[0].clone(),
+            circuit.and(&a[0], &b[1])?,
+            circuit.derive(circuit.xor(&a[1], &b[0])?)?,
+        ];
+        for (output, wire) in outputs.iter_mut().zip(first.into_iter().chain(sums)) {
+            *output = wire;
+        }
+        Ok(())
+    }
+
+    /// The outputs of a copy are the wires that the block built again
+    /// would return, whatever their number: none, one that the list keeps
+    /// in place, or many.
+    #[test]
+    fn outputs_of_every_length_are_copied_as_they_were_built() {
+        let build = |copy: bool| {
+            let mut g = BinaryCircuitBuilder::new();
+            let [x, y, z]: [Vec<_>; 3] =
+                core::array::from_fn(|_| (0..WIDTH).map(|_| g.input().unwrap()).collect());
+            g.projection_boundary();
+            let mut all = Vec::new();
+            let mut forms = Vec::new();
+            for (a, b) in [(&x, &y), (&y, &z), (&z, &x), (&x, &y)] {
+                let mut outputs = vec![BinaryWire::default(); 4 + WIDTH];
+                if copy {
+                    g.repeated_block(&[], &[a, b], &mut outputs, lengths)
+                        .unwrap();
+                } else {
+                    lengths(&mut g, &[], &[a, b], &mut outputs).unwrap();
+                    g.projection_boundary();
+                }
+                for output in &outputs {
+                    g.validate(output).unwrap();
+                    forms.push((output.value.clone(), output.owner.is_some()));
+                }
+                all.extend(outputs);
+            }
+            assert_eq!(g.templates.len(), usize::from(copy));
+            // The longest output has three wires for each bit of an input.
+            let longest = forms.iter().map(|(form, _)| form.wires.len()).max();
+            assert_eq!(longest, Some(3 * WIDTH));
+            for wire in all {
+                g.assign(wire, None).unwrap();
+            }
+            (g.build().unwrap(), forms)
+        };
+        let (built, built_forms) = build(false);
+        let (copied, copied_forms) = build(true);
+        assert_eq!(copied_forms, built_forms);
         assert_eq!(digest(&copied), digest(&built));
         for seed in [0u32, 0x00ff_ffff, 0x005a_c3e1, 0x0093_7b2d] {
             let inputs: Vec<_> = (0..3 * WIDTH).map(|i| seed >> i & 1 != 0).collect();
