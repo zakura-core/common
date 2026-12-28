@@ -248,7 +248,7 @@ impl super::FeeRule for FeeRule {
     ) -> Result<Zatoshis, Self::Error> {
         let mut shared_pq_input_sizes = shared_pq_input_sizes.into_iter().peekable();
         if shared_pq_input_sizes.peek().is_some()
-            && !crate::transaction::v7::pq::shares_pq_authorization(
+            && !crate::transaction::v7::pq_transparent::shares_pq_authorization(
                 consensus::BranchId::for_height(params, target_height),
             )
         {

@@ -44,22 +44,27 @@ use crate::transaction::{
 };
 
 impl Transaction {
+    /// Node compatibility entry point for [Self::from_v7_envelope_with_pq_shielded].
+    pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
+        Self::from_v7_envelope_with_pq_shielded(envelope)
+    }
+
     /// Decode a complete V7 envelope, explicitly including experimental NU9
-    /// recovery. The ordinary [Self::read] path continues to reject recovery.
+    /// PQ shielded bundles. [Self::read] rejects these bundles.
     ///
     /// This checks structure, not proofs or network activation. A node must
     /// separately require Regtest activation at the candidate height and check
     /// the branch, anchors, spent nullifiers and proofs before admission.
-    pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
+    pub fn from_v7_envelope_with_pq_shielded(envelope: Envelope) -> io::Result<Self> {
         if envelope
             .effect_bundles()
             .iter()
-            .any(|b| b.bundle == BundleId::SAPLING_RECOVERY)
+            .any(|b| b.bundle == BundleId::SAPLING_WITHDRAWAL)
         {
-            return super::sapling_recovery::read(envelope);
+            return super::sapling_withdrawal::read(envelope);
         }
         if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::IRONWOOD_JOINSPLIT) {
-            return Ok(super::ironwood_joinsplit::read(&envelope)?);
+            return Ok(super::pq_shielded::transaction::read_joinsplit(&envelope)?);
         }
         from_envelope(envelope, None)?.freeze()
     }
@@ -304,7 +309,7 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
     }
 
     if let Some(w) = tx.sapling_withdrawal() {
-        let bundle = BundleId::SAPLING_RECOVERY;
+        let bundle = BundleId::SAPLING_WITHDRAWAL;
         effects.push(BundleData {
             bundle,
             data: w.effects().to_vec(),
@@ -351,8 +356,8 @@ fn check_registered(
     bundle: BundleId,
     permitted: impl FnOnce(&Registration) -> bool,
 ) -> io::Result<()> {
-    if bundle.is_recovery() {
-        return Err(invalid("recovery requires explicit opt-in"));
+    if bundle.is_pq_shielded() {
+        return Err(invalid("PQ shielded bundles require explicit opt-in"));
     }
     match bundle.registration() {
         Some(registration) if permitted(&registration) => Ok(()),

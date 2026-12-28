@@ -38,7 +38,7 @@ use ::transparent::{
 };
 use zcash_protocol::encoding::{Array, CompactSize, Vector};
 
-use super::pq::{self, PqParts};
+use super::pq_transparent::{self as pq, PqParts};
 use super::{
     MAX_V7_INPUT_COUNT,
     digest::{TRANSPARENT_PERSONALIZATION, hasher},

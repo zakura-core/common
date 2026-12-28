@@ -231,7 +231,7 @@ where
     /// included.
     ///
     /// Returns [`SighashError::UnexpectedActionPayload`] if an action carries a payload,
-    /// [`SighashError::SignerVersionMismatch`] for earlier versions and recovery bundles, and
+    /// [`SighashError::SignerVersionMismatch`] for earlier versions and PQ shielded bundles, and
     /// [`SighashError::SpentOutputMismatch`] if the transparent authorizing context does
     /// not describe one spent output per legacy input or `pq_spent_outputs` does not have
     /// one coin per PQ input.
@@ -647,9 +647,9 @@ impl V7ShieldedSighashes {
     }
 }
 
-/// Variant 0 digest for a recovery bundle with empty context and no transparent inputs.
-#[cfg(feature = "recovery-verification")]
-pub(super) fn recovery_digest(bundle: BundleId, txid: zcash_protocol::TxId) -> [u8; 32] {
+/// Variant 0 digest for a PQ shielded bundle with empty context and no transparent inputs.
+#[cfg(feature = "pq-shielded-verification")]
+pub(super) fn pq_shielded_digest(bundle: BundleId, txid: zcash_protocol::TxId) -> [u8; 32] {
     let spent = SpentOutputs::default();
     let prefix = SighashV0Prefix::new(
         txid.as_ref(),
