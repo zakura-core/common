@@ -8,8 +8,22 @@
 //!
 //! The effects of the Ironwood bundle are its JoinSplits, a tag byte, the key commitment of
 //! a key switch, and then the payload of every output. Those of the Orchard bundle, which
-//! only a key switch has, are the closed pool's notes that it spends. The Ironwood and Orchard anchors are authorizing data.
-//! A Sapling withdrawal commits to the frozen Sapling root in its effects.
+//! only a key switch has, are the closed pool's notes that it spends.
+//!
+//! # Re-anchoring
+//!
+//! The [pqzcash draft] includes every anchor in the shared signature hash. We follow
+//! [ZIP 248] for Ironwood and Orchard and put their anchors in authorizing data.
+//! The frozen Sapling root stays in the effects, so both proofs commit to it.
+//!
+//! A wallet can update a funded input's path to a later eligible Ironwood root and
+//! make a fresh JoinSplit proof with the original Bonsai signature and Sapling proof.
+//! This changes the authorization commitment while preserving the transaction ID and
+//! signature hash. The JoinSplit proof binds its own root. The node must still check
+//! that root against the chain.
+//!
+//! [pqzcash draft]: https://github.com/zcash/pqzcash/blob/53ca9360dda067e762ae4fdb73692cdda8c97bc2/ragu-pcs/interim-shielded.md#L55-L60
+//! [ZIP 248]: https://zips.z.cash/zip-0248
 
 use alloc::{collections::BTreeSet, vec::Vec};
 use core::fmt;

@@ -1,7 +1,7 @@
 //! End-to-end Sapling withdrawals through the public wallet and node paths.
 use super::super::super::bonsai_joinsplit::RecoveryVerifier;
 use super::{Authorization, Effects, JoinSplit, Kind, Transaction, Zatoshis, edited, header, sent};
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 use bonsai_reference::{KeyMode, SigningKey};
 
 use orchard::{
@@ -65,7 +65,7 @@ fn withdrawal(rng: &mut StdRng) -> SaplingRecoveryWitness {
 }
 
 const FEE: i64 = 128_000;
-fn prove(funded: bool, sap: &SaplingRecoveryKey, key: &BonsaiJoinSplitKey<2>) -> Transaction {
+fn prove(funded: bool, sap: &SaplingRecoveryKey, key: &BonsaiJoinSplitKey<2>) -> Vec<Transaction> {
     let mut rng = StdRng::seed_from_u64(43 + u64::from(funded));
     let source = withdrawal(&mut rng);
     let statement = source.effects();
@@ -95,8 +95,17 @@ fn prove(funded: bool, sap: &SaplingRecoveryKey, key: &BonsaiJoinSplitKey<2>) ->
     }
     let amount = if funded { 82_000 } else { 72_000 };
     let outputs = [amount, 0].map(|value| (address, NoteValue::from_raw(value)));
-    let witness =
-        JoinSplitWitness::<2>::new(fvk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
+    // Replay only the output randomness when rebuilding the same notes at a later root.
+    let output_seed = rand::Rng::next_u64(&mut rng);
+    let output_rng = || StdRng::seed_from_u64(output_seed);
+    let witness = JoinSplitWitness::<2>::new(
+        fvk.clone(),
+        tree.anchor(),
+        inputs.clone(),
+        outputs,
+        output_rng(),
+    )
+    .unwrap();
     assert_eq!(statement.balance, 200_000);
     assert_eq!(witness.value_balance(), -72_000);
     assert_eq!(statement.balance + witness.value_balance(), FEE);
@@ -115,25 +124,50 @@ fn prove(funded: bool, sap: &SaplingRecoveryKey, key: &BonsaiJoinSplitKey<2>) ->
         public_key: signer.public_key(),
         signature: signer.sign(&hash, BONSAI_V2.context).unwrap(),
     };
-    let proof = key.prove(&auth, &witness, hash).unwrap();
-    let tx = effects
-        .authorize_with_sapling(
-            Authorization {
-                anchor: tree.anchor().to_bytes(),
-                proofs: vec![proof],
-                key_switch: None,
-            },
-            sapling,
-        )
-        .unwrap();
-    let tx = sent(&tx);
-    assert_eq!(tx.sapling_withdrawal().unwrap().statement(), statement);
-    tx
+    let authorize = |tree: &RecoveryTree, witness: &JoinSplitWitness<2>| {
+        let proof = key.prove(&auth, witness, hash).unwrap();
+        let tx = effects
+            .clone()
+            .authorize_with_sapling(
+                Authorization {
+                    anchor: tree.anchor().to_bytes(),
+                    proofs: vec![proof],
+                    key_switch: None,
+                },
+                sapling.clone(),
+            )
+            .unwrap();
+        sent(&tx)
+    };
+    let original = authorize(&tree, &witness);
+    assert_eq!(
+        original.sapling_withdrawal().unwrap().statement(),
+        statement
+    );
+    if !funded {
+        return vec![original];
+    }
+
+    // A later block adds a note. Update the funded input's path and prove
+    // again with the original Bonsai signature, Sapling proof and ciphertexts.
+    let (extra, _) = JoinSplitWitness::<2>::dummy_input(&fvk, &mut rng);
+    let later = RecoveryTree::build([leaf, LegacyLeaf::from(&extra)]).unwrap();
+    inputs[0].1 = later.path(0, leaf).unwrap();
+    let updated =
+        JoinSplitWitness::<2>::new(fvk, later.anchor(), inputs, outputs, output_rng()).unwrap();
+    let moved = authorize(&later, &updated);
+    assert_ne!(
+        original.bonsai_joinsplits().unwrap().anchor(),
+        moved.bonsai_joinsplits().unwrap().anchor()
+    );
+    assert_eq!(original.txid(), moved.txid());
+    assert_ne!(original.auth_commitment(), moved.auth_commitment());
+    vec![original, moved]
 }
 
 #[test]
 #[cfg_attr(debug_assertions, ignore = "requires release proof generation")]
-fn sapling_with_bonsai_two_by_two() {
+fn sapling_with_bonsai_two_by_two_and_ironwood_reanchoring() {
     let sap = SaplingRecoveryKey::compile().unwrap();
     let key = BonsaiJoinSplitKey::<2>::new().unwrap();
     let cases = [false, true].map(|funded| prove(funded, &sap, &key));
@@ -144,7 +178,7 @@ fn sapling_with_bonsai_two_by_two() {
             two: &verifier,
         })
     };
-    for tx in cases {
+    for tx in cases.into_iter().flatten() {
         assert!(verify(&tx));
         assert!(!tx.verify_recovery(RecoveryVerifier::BonsaiPayment {
             two: Some(&verifier),
