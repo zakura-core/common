@@ -187,6 +187,7 @@ impl KeySwitchOrchardKey {
         }
         self.key
             .prove_circuit_with_binary(circuit, &instances, bits)
+            .map_err(String::from)
     }
 
     /// Encode the witness of the binary relation.

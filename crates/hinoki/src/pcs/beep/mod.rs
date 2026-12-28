@@ -2180,7 +2180,7 @@ mod tests {
         let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
         let weights: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
         let (message, mixer_seed) = policy.prepare_message(&words).unwrap();
-        let oracle = commit(policy.initial_params(), &message).unwrap();
+        let oracle = policy.initial_params().commit(&message, None);
         let root = oracle.root();
         let binding = policy.bind(root, &message, mixer_seed);
         let extended = policy
