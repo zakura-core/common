@@ -50,6 +50,41 @@ fn weighted_bit_sum<F: Field>(products: &[BitProduct], weights: &[F], values: &[
         .sum()
 }
 
+/// Every group indexes the equality weights from zero, so the largest group
+/// bounds each read.
+fn product_terms(groups: &[Group]) -> usize {
+    groups
+        .iter()
+        .map(|group| group.terms + group.bit_groups)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Lookup selections can require more rounds than the product groups.
+/// Build the first `len` entries of `eq_table(point)` in the same order.
+fn product_weights(point: &[Fp], len: usize) -> Vec<Fp> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let (low, high) = point.split_at(arity(len));
+    let mut weights = vec![Fp::ZERO; len];
+    // Every retained index has zeroes in the high bits.
+    weights[0] = high.iter().fold(Fp::ONE, |w, &x| w * (Fp::ONE - x));
+    for (i, &x) in low.iter().enumerate() {
+        let half = 1 << i;
+        let (left, right) = weights[..len.min(2 * half)].split_at_mut(half);
+        for (a, b) in left.iter_mut().zip(right.iter_mut()) {
+            *b = *a * x;
+            *a -= *b;
+        }
+        // In the last round some left entries have no retained right sibling.
+        for a in &mut left[right.len()..] {
+            *a *= Fp::ONE - x;
+        }
+    }
+    weights
+}
+
 struct ProverTables {
     gates: Vec<Vec<Vec<Fp>>>,
     selections: Vec<lookup_selection::Prover>,
@@ -125,13 +160,7 @@ impl Layout {
         }
         let selections = relation.selections.len();
         let degree = groups.iter().map(|g| g.degree).max().unwrap_or(2);
-        let rounds = arity(
-            groups
-                .iter()
-                .map(|g| g.terms + g.bit_groups)
-                .max()
-                .unwrap_or(1),
-        );
+        let rounds = arity(product_terms(&groups));
         let selection_rounds = relation
             .selections
             .iter()
@@ -252,7 +281,7 @@ impl Layout {
         batch: &mut Batch,
         mut project: impl FnMut(usize, Fp),
     ) {
-        let eq = eq_table(point);
+        let eq = product_weights(point, product_terms(&self.groups));
         let mut next = 0;
         let mut power = Fp::ONE;
         for group in &self.groups {
@@ -264,7 +293,11 @@ impl Layout {
                 next += 1;
             }
             let run = group.run.map(|run| relation.product_run(run));
-            for ((term, forms), &w) in run.iter().flat_map(|run| run.iter()).zip(&eq) {
+            // `zip` drops the terms a short table cannot weight. Slicing
+            // makes that case panic.
+            let (run_weights, bit_weights) =
+                eq[..group.terms + group.bit_groups].split_at(group.terms);
+            for ((term, forms), &w) in run.iter().flat_map(|run| run.iter()).zip(run_weights) {
                 let last = relation.scaled_coefficient(
                     term.coefficient,
                     w * batch.equations[term.equation as usize],
@@ -275,9 +308,7 @@ impl Layout {
                 }
             }
             if group.bit_groups != 0 {
-                let remaining_weights = eq.iter().skip(group.terms);
-                for (bits, &w) in bit_product_groups(&relation.bit_products).zip(remaining_weights)
-                {
+                for (bits, &w) in bit_product_groups(&relation.bit_products).zip(bit_weights) {
                     batch.words[bits[0].right as usize] += weights[0] * w;
                     let w = weights[1] * w;
                     for product in bits {
@@ -351,6 +382,18 @@ fn eval_round(claim: Fp, coefficients: &[Fp], at: Fp) -> Fp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn product_weights_match_every_prefix() {
+        let point = [2, 3, 5, 7, 11, 13, 17].map(Fp::from);
+        for n in 0..=point.len() {
+            let point = &point[..n];
+            let full = eq_table(point);
+            for len in 0..=full.len() {
+                assert_eq!(product_weights(point, len), full[..len]);
+            }
+        }
+    }
 
     #[test]
     fn factored_round_matches_evaluation_on_the_padded_cube() {
