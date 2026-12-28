@@ -183,13 +183,21 @@ pub(crate) fn listed(mut list: &[u8]) -> Vec<&[u8]> {
 ///
 /// It reads no wire of the parts before it, and is most of the circuit. A
 /// caller can build it on another thread and pass it to [`compile_after`],
-/// which appends it if the parts before it leave it no word addition to
-/// take, as it had none here.
+/// which appends it if the parts before it leave it no kind of word
+/// addition that it was not offered here.
 pub(crate) struct Signature(BinaryCircuitBuilder);
 
 /// Build the [`Signature`] in `circuit`.
-pub(crate) fn signature(circuit: BinaryCircuitBuilder) -> Result<Signature, &'static str> {
-    let mut circuit = configured(circuit);
+///
+/// `additions` says whether the circuit it is appended to will have word
+/// additions of three operands left when it comes to the check, as it has
+/// when it groups hashes. The check takes none either way, but it has to
+/// be offered what the circuit would offer it: see [`compile_after`].
+pub(crate) fn signature(
+    circuit: BinaryCircuitBuilder,
+    additions: bool,
+) -> Result<Signature, &'static str> {
+    let mut circuit = configured(circuit).with_word_additions(0, usize::from(additions));
     // Cell `i` of the check, until [`compile_after`] names it.
     let cells: [CellAddress; bonsai_payment::CELLS] = array::from_fn(|i| (usize::MAX - 1, i));
     signature::add(&mut circuit, &cells)?;
@@ -296,11 +304,19 @@ pub(crate) fn compile_after<const N: usize>(
         hash_bytes.push(hash.message_bytes());
     }
     if let Some(cells) = signature_cells {
-        // The signature was built with no word addition to take. It is the
-        // part that would be built here if this circuit has none left for
-        // it either. Otherwise, or if the builder cannot take it, build it.
-        let spent = builder.circuit.word_additions_left() == [0, 0];
-        let appended = match signature().filter(|_| spent) {
+        // The signature was built apart and holds no word addition, which
+        // `append` checks. So each addition it asked for was refused, and
+        // it asked only for a kind that it was offered none of. It is the
+        // part that would be built here if this circuit has none of that
+        // kind left either: if it has none left of each kind that the part
+        // was offered none of. Otherwise, or if the builder cannot take
+        // it, build it.
+        let left = builder.circuit.word_additions_left();
+        let same = |Signature(part): &Signature| {
+            let offered = part.word_additions_left();
+            (0..2).all(|kind| offered[kind] != 0 || left[kind] == 0)
+        };
+        let appended = match signature().filter(same) {
             Some(Signature(mut part)) => {
                 let named: Vec<CellAddress> = part.bound_cells().map(|(_, i)| cells[i]).collect();
                 part.set_bound_cells(&named)?;

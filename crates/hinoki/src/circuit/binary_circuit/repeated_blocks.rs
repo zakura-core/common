@@ -215,7 +215,7 @@ impl PrebuiltBlock {
     fn template(&mut self) -> Option<Arc<Template>> {
         let g = &mut self.builder;
         let (&budgets, form) = self.form.split_last()?;
-        let &[outputs, fold, parameters, ref rest @ ..] = form else {
+        let &[outputs, fold, leading, parameters, ref rest @ ..] = form else {
             return None;
         };
         let new = g.circuit.bits == 0 && !g.bounded && g.word_addition_budgets == [0; 2];
@@ -230,21 +230,36 @@ impl PrebuiltBlock {
         let (parameters, mut rest) = rest.split_at_checked(parameters)?;
         // The distinct wires, in the order of their first use, and each
         // input bit as its constant and the indices of its wires.
+        // An input that the block begins with has the kind `LEADING` and
+        // its place among those inputs in place of a kind.
         let mut kinds: Vec<usize> = Vec::new();
-        let mut inputs: Vec<Vec<(bool, &[usize])>> = Vec::new();
+        let mut inputs: Vec<Vec<(bool, Vec<usize>)>> = Vec::new();
         while let Some((&bits, mut after)) = rest.split_first() {
             let mut input = Vec::with_capacity(bits.min(after.len()));
             for _ in 0..bits {
-                let (&head, wires) = after.split_first()?;
-                let (wires, next) = wires.split_at_checked(head >> 1)?;
-                for &wire in wires {
+                let (&head, mut next) = after.split_first()?;
+                let mut indices = Vec::with_capacity((head >> 1).min(next.len()));
+                for _ in 0..head >> 1 {
+                    let (&wire, rest) = next.split_first()?;
+                    next = rest;
+                    let mut kind = wire & 3;
+                    if kind == LEADING {
+                        let (&place, rest) = next.split_first()?;
+                        next = rest;
+                        if place >= leading {
+                            return None;
+                        }
+                        kind = 4 + place;
+                    }
                     match (wire >> 2).cmp(&kinds.len()) {
+                        core::cmp::Ordering::Less if kinds[wire >> 2] != kind => return None,
                         core::cmp::Ordering::Less => {}
-                        core::cmp::Ordering::Equal => kinds.push(wire & 3),
+                        core::cmp::Ordering::Equal => kinds.push(kind),
                         core::cmp::Ordering::Greater => return None,
                     }
+                    indices.push(wire >> 2);
                 }
-                input.push((head & 1 != 0, wires));
+                input.push((head & 1 != 0, indices));
                 after = next;
             }
             inputs.push(input);
@@ -252,7 +267,12 @@ impl PrebuiltBlock {
         }
         let mut other = None;
         let mut wires = Vec::with_capacity(kinds.len());
-        for kind in kinds {
+        for &kind in &kinds {
+            if kind >= 4 {
+                // Named below, once the block before this one has ended.
+                wires.push(Wire::Witness(u32::MAX));
+                continue;
+            }
             let fresh = g.input().ok()?;
             let wire = if kind & 2 == 0 {
                 fresh
@@ -276,15 +296,26 @@ impl PrebuiltBlock {
             // A block has a gate.
             g.assign(other, None).ok()?;
         }
-        g.end_block().ok()?;
+        if g.circuit.bits != 0 {
+            g.end_block().ok()?;
+        }
+        let first = u32::try_from(g.circuit.bits).ok()?;
+        for _ in 0..leading {
+            g.input().ok()?;
+        }
+        for (wire, &kind) in wires.iter_mut().zip(&kinds) {
+            if kind >= 4 {
+                *wire = Wire::Witness(first + u32::try_from(kind - 4).ok()?);
+            }
+        }
         let owner = g.owner;
         let inputs: Vec<Vec<BinaryWire>> = (inputs.iter())
             .map(|input| {
                 (input.iter())
-                    .map(|&(constant, indices)| BinaryWire {
+                    .map(|(constant, indices)| BinaryWire {
                         value: AffineBuilder {
-                            constant,
-                            wires: indices.iter().map(|&wire| wires[wire >> 2]).collect(),
+                            constant: *constant,
+                            wires: indices.iter().map(|&wire| wires[wire]).collect(),
                         },
                         owner: (!indices.is_empty()).then_some(owner),
                     })
@@ -309,6 +340,11 @@ impl Drop for PrebuiltBlock {
         self.settle(None);
     }
 }
+
+/// In a block's key, the kind of a wire that is an input of the circuit
+/// which the block begins with. A slot from before the block is 0, a derived
+/// wire 2, and one that depends on a temporary product 3.
+const LEADING: usize = 1;
 
 /// A wire of a block, relative to where the block starts.
 #[derive(Clone, Copy, Debug)]
@@ -481,9 +517,13 @@ impl BinaryCircuitBuilder {
     /// that block instead. The circuit is the same as if `body` ran every
     /// time, and so are its digest and proofs.
     ///
-    /// `body` runs every time if there were gates or inputs since the last
-    /// boundary. It also does if it adds inputs or bindings, adds no gate,
-    /// ends a block itself, or uses the last word addition of a budget.
+    /// The block may begin with inputs of the circuit: those made since
+    /// the last boundary, if nothing else was. They are part of the block,
+    /// and a copy is made where as many inputs are in the same places.
+    ///
+    /// `body` runs every time if there were gates since the last boundary.
+    /// It also does if it adds inputs or bindings, adds no gate, ends a
+    /// block itself, or uses the last word addition of a budget.
     ///
     /// A block can spend word additions and commit word operands. An operand
     /// shares its slot with every earlier operand of the same form, so such
@@ -506,16 +546,23 @@ impl BinaryCircuitBuilder {
             self.validate(wire)?;
         }
         let start = self.blocks.end;
-        let open = self.circuit.bits != start.bits
+        // The block may begin with inputs of the circuit, and with nothing
+        // else: every slot since the boundary is then one of the last inputs.
+        let leading = self.circuit.bits - start.bits;
+        let all_inputs = leading == 0
+            || (self.circuit.inputs.len().checked_sub(leading))
+                .is_some_and(|first| self.circuit.inputs[first] as usize == start.bits);
+        let open = !all_inputs
             || !self.circuit.gates.is_empty()
-            || !self.circuit.derived.is_empty();
+            || !self.circuit.derived.is_empty()
+            || !self.circuit.hidden.is_empty();
         if open {
             body(self, parameters, inputs, outputs)?;
             self.projection_boundary();
             return Ok(());
         }
         let budgets = self.word_addition_budgets;
-        let (mut key, used) = self.block_key(parameters, inputs, outputs.len(), body);
+        let (mut key, used) = self.block_key(parameters, inputs, outputs.len(), body, leading);
         // A block asks for word additions, and gets one where a budget has
         // some left. With none left it builds gates in their place.
         key.push(usize::from(budgets[0] != 0) | usize::from(budgets[1] != 0) << 1);
@@ -627,14 +674,17 @@ impl BinaryCircuitBuilder {
         inputs: &[&[BinaryWire]],
         outputs: usize,
         body: BlockBody,
+        leading: usize,
     ) -> (Vec<usize>, Inputs) {
         let mut key = vec![
             body as usize,
             outputs,
             usize::from(self.fold_constants),
+            leading,
             parameters.len(),
         ];
         key.extend(parameters);
+        let first = self.blocks.end.bits;
         let mut used = Inputs::default();
         // Most inputs are single wires, each seen once.
         let bits: usize = inputs.iter().map(|input| input.len()).sum();
@@ -650,11 +700,18 @@ impl BinaryCircuitBuilder {
                         used.wires.push(wire);
                         used.wires.len() - 1
                     });
-                    let (derived, nonlinear) = match wire {
-                        Wire::Witness(_) => (false, false),
-                        Wire::Derived(index) => (true, self.is_marked(index)),
+                    let kind = match wire {
+                        // An input that the block begins with is told by
+                        // its place among them, which follows.
+                        Wire::Witness(slot) if slot as usize >= first => {
+                            key.push(index << 2 | LEADING);
+                            key.push(slot as usize - first);
+                            continue;
+                        }
+                        Wire::Witness(_) => 0,
+                        Wire::Derived(index) => 2 | usize::from(self.is_marked(index)),
                     };
-                    key.push(index << 2 | usize::from(derived) << 1 | usize::from(nonlinear));
+                    key.push(index << 2 | kind);
                 }
             }
         }
@@ -1202,6 +1259,129 @@ mod tests {
         assert_eq!(built_same, built_alone);
         assert_eq!(ahead.unused(), 3);
         assert_eq!(digest(&same), digest(&alone));
+    }
+
+    static BUILT_LEADING: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    fn counted_leading(
+        circuit: &mut BinaryCircuitBuilder,
+        parameters: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        BUILT_LEADING.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        add(circuit, parameters, inputs, outputs)
+    }
+
+    /// Blocks that each begin with inputs of the circuit: a word that the
+    /// block adds, and some that it does not read. Returns the circuit, how
+    /// many inputs it has, and how many of the blocks `copy` left to build.
+    fn leading_chain(mut g: BinaryCircuitBuilder, copy: bool) -> (BinaryCircuit, usize, usize) {
+        let before = BUILT_LEADING.load(core::sync::atomic::Ordering::Relaxed);
+        let x: Vec<_> = (0..WIDTH).map(|_| g.input().unwrap()).collect();
+        g.projection_boundary();
+        let mut all = Vec::new();
+        // The inputs that the block does not read, whether it reads its
+        // word backwards, and whether it adds the output of the last block.
+        let blocks = [
+            (3, false, false),
+            (3, false, true),
+            (3, false, false),
+            (3, true, false),
+            (5, false, false),
+            (3, false, false),
+            (3, true, false),
+            (0, false, false),
+            (3, false, true),
+        ];
+        let mut last = x.clone();
+        for temporary in [0, 1] {
+            for (unread, backwards, chained) in blocks {
+                let mut word: Vec<_> = (0..WIDTH).map(|_| g.input().unwrap()).collect();
+                for _ in 0..unread {
+                    all.push(g.input().unwrap());
+                }
+                if backwards {
+                    word.reverse();
+                }
+                let other = if chained { &last } else { &x };
+                let mut outputs = vec![BinaryWire::default(); WIDTH];
+                if copy {
+                    g.repeated_block(&[temporary], &[&word, other], &mut outputs, counted_leading)
+                        .unwrap();
+                } else {
+                    counted_leading(&mut g, &[temporary], &[&word, other], &mut outputs).unwrap();
+                    g.projection_boundary();
+                }
+                all.extend(outputs.clone());
+                last = outputs;
+            }
+        }
+        for wire in all {
+            g.assign(wire, None).unwrap();
+        }
+        let built = BUILT_LEADING.load(core::sync::atomic::Ordering::Relaxed) - before;
+        let circuit = g.build().unwrap();
+        let inputs = circuit.input_count();
+        (circuit, inputs, built)
+    }
+
+    #[test]
+    fn blocks_that_begin_with_inputs_are_copied_and_built_ahead() {
+        // The tests run beside each other, and only this one counts here.
+        let new = BinaryCircuitBuilder::new;
+        let (built, inputs, all) = leading_chain(new(), false);
+        assert_eq!(all, 18);
+        let record = PrebuiltBlocks::recording();
+        let (copied, _, some) = leading_chain(new().with_prebuilt_blocks(&record), true);
+        // Of each nine, the third and sixth are the first again, the
+        // seventh is the fourth and the ninth is the second.
+        assert_eq!(some, 10);
+        assert_eq!(digest(&copied), digest(&built));
+        let forms = record.built();
+        assert_eq!(forms.len(), 10);
+
+        let ahead = PrebuiltBlocks::new();
+        let jobs: Vec<_> = (forms.iter())
+            .map(|(body, form)| ahead.announce(new(), *body, form).unwrap())
+            .collect();
+        for job in jobs {
+            job.build();
+        }
+        let (waited, _, none) = leading_chain(new().with_prebuilt_blocks(&ahead), true);
+        assert_eq!(none, 0);
+        assert_eq!(ahead.unused(), 0);
+        assert_eq!(digest(&waited), digest(&built));
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..4 {
+            let bits: Vec<_> = (0..inputs)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    seed & 1 != 0
+                })
+                .collect();
+            let expected = built.evaluate_with_operands(&bits).unwrap();
+            assert_eq!(copied.evaluate_with_operands(&bits).unwrap(), expected);
+            assert_eq!(waited.evaluate_with_operands(&bits).unwrap(), expected);
+        }
+    }
+
+    /// Inputs and then a gate are not only inputs, and the block is built.
+    #[test]
+    fn a_block_that_begins_with_a_gate_is_built_every_time() {
+        let mut g = BinaryCircuitBuilder::new();
+        let x: Vec<_> = (0..WIDTH).map(|_| g.input().unwrap()).collect();
+        g.projection_boundary();
+        for _ in 0..3 {
+            let word: Vec<_> = (0..WIDTH).map(|_| g.input().unwrap()).collect();
+            g.and(&word[0], &word[1]).unwrap();
+            let mut outputs = vec![BinaryWire::default(); WIDTH];
+            g.repeated_block(&[0], &[&word, &x], &mut outputs, add)
+                .unwrap();
+        }
+        assert!(g.templates.is_empty());
     }
 
     const WORD: usize = 32;
