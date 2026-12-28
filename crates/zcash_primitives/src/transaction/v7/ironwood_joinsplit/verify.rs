@@ -7,17 +7,17 @@ use orchard::circuit::{
     ironwood_joinsplit::{BonsaiJoinSplitVerifier, JoinSplitInstance},
 };
 
-use super::{BonsaiJoinSplits, Effects, JoinSplit, OrchardKeySwitch};
+use super::{Effects, IronwoodJoinSplits, JoinSplit, OrchardKeySwitch};
 use crate::transaction::{
-    sighash_v7::joinsplit_digest,
-    v7::{BundleId, bonsai_joinsplit::RecoveryVerifier},
+    sighash_v7::recovery_digest,
+    v7::{BundleId, ironwood_joinsplit::RecoveryVerifier},
 };
 
 impl Effects {
     /// The digest that every proof covers, and with it the signature of the Bonsai or the
     /// spending key. It commits to the coins that the transparent inputs spend.
     pub fn sighash(&self) -> [u8; 32] {
-        joinsplit_digest(BundleId::BONSAI_JOINSPLIT, self.txid(), &self.spent)
+        recovery_digest(BundleId::IRONWOOD_JOINSPLIT, self.txid(), &self.spent)
     }
 }
 
@@ -39,7 +39,7 @@ impl JoinSplit {
     }
 }
 
-impl BonsaiJoinSplits {
+impl IronwoodJoinSplits {
     /// Whether every proof of the transaction holds over `sighash`, with keys for what it
     /// does. `orchard` is its Orchard bundle, which these proofs authorize.
     pub(in crate::transaction::v7) fn verify(

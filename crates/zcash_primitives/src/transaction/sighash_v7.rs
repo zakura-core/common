@@ -673,10 +673,10 @@ impl V7ShieldedSighashes {
     }
 }
 
-/// What the proofs of the JoinSplits in `bundle` sign, in a transaction whose transparent
-/// inputs spend `spent`.
+/// Variant 0 digest for a recovery bundle with empty context, in a transaction whose
+/// transparent inputs spend `spent`.
 #[cfg(feature = "recovery-verification")]
-pub(super) fn joinsplit_digest(
+pub(super) fn recovery_digest(
     bundle: BundleId,
     txid: zcash_protocol::TxId,
     spent: &SpentOutputs,

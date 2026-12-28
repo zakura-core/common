@@ -163,6 +163,9 @@ opt-level = 3
 [profile.test.package.zakura-halo2-gadgets]
 opt-level = 3
 
+[profile.test.package.zakura-hinoki]
+opt-level = 3
+
 # Orchard instantiates the recovery gadgets. In unoptimized tests their
 # temporary arrays overflow a Rayon worker's stack during key setup.
 [profile.test.package.zakura-orchard]

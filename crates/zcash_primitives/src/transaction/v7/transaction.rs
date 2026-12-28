@@ -51,8 +51,15 @@ impl Transaction {
     /// separately require Regtest activation at the candidate height and check
     /// the branch, anchors, spent nullifiers and proofs before admission.
     pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
-        if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::BONSAI_JOINSPLIT) {
-            return Ok(super::bonsai_joinsplit::read(&envelope)?);
+        if envelope
+            .effect_bundles()
+            .iter()
+            .any(|b| b.bundle == BundleId::SAPLING_RECOVERY)
+        {
+            return super::sapling_recovery::read(envelope);
+        }
+        if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::IRONWOOD_JOINSPLIT) {
+            return Ok(super::ironwood_joinsplit::read(&envelope)?);
         }
         from_envelope(envelope, None)?.freeze()
     }
@@ -302,13 +309,24 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         }
     }
 
+    if let Some(w) = tx.sapling_withdrawal() {
+        let bundle = BundleId::SAPLING_RECOVERY;
+        effects.push(BundleData {
+            bundle,
+            data: w.effects().to_vec(),
+        });
+        auths.push(BundleData {
+            bundle,
+            data: w.proof().to_vec(),
+        });
+    }
     if let Some(bundle) = tx.orchard_key_switch() {
         let id = BundleId::ORCHARD_KEY_SWITCH;
         effects.push(payload(id, |w| bundle.write_effects(w))?);
         auths.push(payload(id, |w| bundle.write_auth(w))?);
     }
-    if let Some(bundle) = tx.bonsai_joinsplits() {
-        let id = BundleId::BONSAI_JOINSPLIT;
+    if let Some(bundle) = tx.ironwood_joinsplits() {
+        let id = BundleId::IRONWOOD_JOINSPLIT;
         effects.push(payload(id, |w| bundle.write_effects(w))?);
         auths.push(payload(id, |w| bundle.write_auth(w))?);
     }
@@ -358,7 +376,7 @@ fn missing_auth(bundle_type: BundleType) -> io::Error {
     )
 }
 
-fn invalid(message: &'static str) -> io::Error {
+pub(super) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
