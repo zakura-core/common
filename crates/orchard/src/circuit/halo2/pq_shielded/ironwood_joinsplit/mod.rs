@@ -152,6 +152,16 @@ pub use witness::JoinSplitWitness;
 #[cfg(test)]
 pub(super) mod tests;
 
+/// Keeps independent test key builds from growing large buffers together.
+/// Each build can still use its usual worker pool.
+#[cfg(test)]
+fn keygen_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    use std::sync::{Mutex, PoisonError};
+
+    static KEYGEN: Mutex<()> = Mutex::new(());
+    KEYGEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub(super) type Cell = AssignedCell<Fp, Fp>;
 
 /// The byte length of the canonical encoding of a Pallas field element.

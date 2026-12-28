@@ -360,7 +360,7 @@ mod tests {
     use rand::{SeedableRng, rngs::StdRng};
 
     use super::{
-        super::super::{SIGHASH_WORD_BYTES, SIGHASH_WORDS, Scalar},
+        super::super::{SIGHASH_WORD_BYTES, SIGHASH_WORDS, Scalar, keygen_test_guard},
         *,
     };
     #[cfg(feature = "test-rigidity")]
@@ -382,6 +382,7 @@ mod tests {
     // binary circuit bound others, that work would be done twice.
     #[test]
     fn the_binary_circuit_binds_the_cells_named_in_advance() {
+        let _guard = keygen_test_guard();
         fn check<const N: usize>() {
             let circuit = BonsaiPayment::<N>::unknown();
             let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
@@ -440,6 +441,7 @@ mod tests {
     /// without the groups.
     #[test]
     fn a_payment_of_five_notes_groups_its_note_hashes() {
+        let _guard = keygen_test_guard();
         let plain = binary_circuit::<5>(0).aligned_projection().unwrap();
         let grouped = binary_circuit::<5>(grouped_hashes(5))
             .aligned_projection()
@@ -468,7 +470,7 @@ mod tests {
         let preimages = preimages::capture_payment(&witness, &qk).unwrap();
         let signature = signature::witness(&authorization, &SIGHASH);
         let columns = witness.instance(SIGHASH).to_halo2_instance();
-        let key = BonsaiJoinSplitKey::<N>::new().unwrap();
+        let key = five_note_key();
         let prove =
             |preimages: &[Vec<u8>]| key.prove_circuit(&circuit, preimages, &signature, &columns);
         let honest = prove(&preimages).unwrap();
@@ -513,8 +515,11 @@ mod tests {
         let (mut wallet, authorization) = Wallet::with_bonsai_key();
         let witness: JoinSplitWitness<N> = wallet.witness();
         let instance = witness.instance(SIGHASH);
-        let grouped = BonsaiJoinSplitKey::<N>::new().unwrap();
-        let plain = BonsaiJoinSplitKey::<N>::compile_grouping(0).unwrap();
+        let grouped = five_note_key();
+        let plain = {
+            let _guard = keygen_test_guard();
+            BonsaiJoinSplitKey::<N>::compile_grouping(0).unwrap()
+        };
         assert_ne!(grouped.key.key_digest(), plain.key.key_digest());
         let by_grouped = grouped.prove(&authorization, &witness, SIGHASH).unwrap();
         let by_plain = plain.prove(&authorization, &witness, SIGHASH).unwrap();
@@ -530,6 +535,7 @@ mod tests {
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write new digests.
     #[test]
     fn keys_match_the_pinned_digests() {
+        let _guard = keygen_test_guard();
         fn check<const N: usize>(name: &str, packed_words: usize, queries: [usize; 2]) {
             let key = BonsaiJoinSplitKey::<N>::compile().unwrap().key;
             // The occupied words can cross a query threshold without changing the
@@ -558,6 +564,7 @@ mod tests {
     #[cfg(feature = "multicore")]
     #[test]
     fn a_key_is_built_in_a_pool_of_one_worker() {
+        let _guard = keygen_test_guard();
         let pool = maybe_rayon::ThreadPoolBuilder::new()
             .num_threads(1)
             .build()
@@ -585,6 +592,7 @@ mod tests {
     fn a_key_whose_parts_build_their_own_blocks_is_built() {
         use std::{sync::mpsc, time::Duration};
 
+        let _guard = keygen_test_guard();
         const BUILDS: usize = 8;
         let (built, all) = mpsc::channel();
         // A thread of its own, to give up on here if it never ends.
@@ -619,6 +627,7 @@ mod tests {
     #[cfg(feature = "multicore")]
     #[test]
     fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
+        let _guard = keygen_test_guard();
         fn check<const N: usize>(name: &str, pinned: &[u8]) {
             // A record for each of the two builders, since which of them is
             // first to build a block differs from one run to the next.
@@ -626,6 +635,7 @@ mod tests {
             let [rest, check] = &records;
             let key = BonsaiJoinSplitKey::<N>::compile_ahead([rest, check], &[]).unwrap();
             assert_eq!(key.key.key_digest(), pinned_digest(N));
+            drop(key);
             let list = binary::block_list([rest, check]);
             if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
                 let path = std::format!(
@@ -654,14 +664,28 @@ mod tests {
 
     fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {
         static KEY: OnceLock<BonsaiJoinSplitKey<2>> = OnceLock::new();
-        KEY.get_or_init(|| BonsaiJoinSplitKey::new().unwrap())
+        KEY.get_or_init(|| {
+            let _guard = keygen_test_guard();
+            BonsaiJoinSplitKey::new().unwrap()
+        })
+    }
+
+    fn five_note_key() -> &'static BonsaiJoinSplitKey<5> {
+        static KEY: OnceLock<BonsaiJoinSplitKey<5>> = OnceLock::new();
+        KEY.get_or_init(|| {
+            let _guard = keygen_test_guard();
+            BonsaiJoinSplitKey::new().unwrap()
+        })
     }
 
     // Conversion consumes the proving key. Share a separate verifier so that
     // tests can still exercise both verification paths.
     fn two_note_verifier() -> &'static BonsaiJoinSplitVerifier<2> {
         static VERIFIER: OnceLock<BonsaiJoinSplitVerifier<2>> = OnceLock::new();
-        VERIFIER.get_or_init(|| BonsaiJoinSplitKey::new().unwrap().into_verifier())
+        VERIFIER.get_or_init(|| {
+            let _guard = keygen_test_guard();
+            BonsaiJoinSplitKey::new().unwrap().into_verifier()
+        })
     }
 
     fn prove_payment<const N: usize>(
@@ -720,7 +744,10 @@ mod tests {
     fn a_payment_of_five_notes_binds_every_public_input() {
         let (mut wallet, authorization) = Wallet::with_bonsai_key();
         let witness = wallet.witness();
-        let key = BonsaiJoinSplitKey::<5>::new().unwrap();
+        let key = {
+            let _guard = keygen_test_guard();
+            BonsaiJoinSplitKey::<5>::new().unwrap()
+        };
         let proof = prove_payment(&key, &authorization, &witness);
         binds_every_public_input(&mut wallet, &witness, &proof, &key.into_verifier());
     }
