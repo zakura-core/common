@@ -101,6 +101,7 @@ impl KeySwitchValidityKey {
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
+                    0,
                     PRF_WORD_BUDGET,
                     None,
                 )?;

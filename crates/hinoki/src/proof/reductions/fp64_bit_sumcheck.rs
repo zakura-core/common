@@ -132,6 +132,11 @@ impl Layout {
         Ok((Self::new(limb_counts, chunks, column_bits)?, opening))
     }
 
+    #[cfg(feature = "std")]
+    pub(in crate::proof) fn discard_chunk_index(&mut self) {
+        self.chunks.discard_chunk_index();
+    }
+
     fn limbs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.limb_counts
             .iter()
@@ -176,7 +181,7 @@ impl Layout {
         masks: &[[Fq2; 2]],
         transcript: &mut Blake2sTranscript,
     ) -> Option<(Proof, Terminal)> {
-        let digit_table: Vec<_> = pallas_weights.iter().copied().map(digits).collect();
+        let digit_table: Vec<_> = pallas_weights.iter().map(digits).collect();
         let clear = self.column_sums(&digit_table, witness);
         let mask = (1 << self.column_bits) - 1;
         let columns = core::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
@@ -232,7 +237,7 @@ impl Layout {
         let mut rows = vec![Fq2::ZERO; high.len()];
         let mut words = self.chunks.intervals();
         for (slot, &count) in self.limb_counts.iter().enumerate() {
-            let digits = digits(weights[slot]);
+            let digits = digits(&weights[slot]);
             for digit in 0..usize::from(count) {
                 let word = words.next().expect("one interval per limb");
                 let weight = limb_weight(&digits, &coordinates, digit);
@@ -325,7 +330,7 @@ impl Proof {
     }
 }
 
-fn digits(value: Fp) -> [u32; LIMBS] {
+fn digits(value: &Fp) -> [u32; LIMBS] {
     let repr = value.to_repr();
     core::array::from_fn(|limb| {
         let bit = limb * LIMB_BITS;
@@ -335,6 +340,17 @@ fn digits(value: Fp) -> [u32; LIMBS] {
         }));
         (word >> (bit % 8)) & LIMB_MASK as u32
     })
+}
+
+#[test]
+fn digits_cover_every_pallas_bit() {
+    let mut value = Fp::from(1);
+    for bit in 0..Fp::NUM_BITS as usize {
+        let mut expected = [0; LIMBS];
+        expected[bit / LIMB_BITS] = 1 << (bit % LIMB_BITS);
+        assert_eq!(digits(&value), expected);
+        value = value.double();
+    }
 }
 
 #[test]
@@ -351,7 +367,7 @@ fn streamed_limb_weights_match_individual_bits_across_row_boundaries() {
         for (slot, digit, bit, width) in
             [(0, 0, 0, 20), (0, 1, 20, 20), (1, 0, 41, 17), (2, 0, 60, 1)]
         {
-            let weight = digits(weights[slot])
+            let weight = digits(&weights[slot])
                 .into_iter()
                 .enumerate()
                 .fold(Fq2::ZERO, |sum, (i, d)| {

@@ -45,6 +45,14 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
 #[cfg(feature = "multicore")]
 const BLOCKS: &[u8] = include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_payment");
 
+/// [`BLOCKS`] for a payment that groups note hashes. The compressions of
+/// those hashes have gates where the others have word additions, and the
+/// hashes after them take the additions in another order, so its kinds of
+/// block are not those of a payment that groups none.
+#[cfg(feature = "multicore")]
+const GROUPED_BLOCKS: &[u8] =
+    include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_payment_grouped");
+
 /// How many threads build [`BLOCKS`]. Two build them as soon as the
 /// circuit can copy them, on the machines this was measured on, and more
 /// take the pool's cores for no shorter a build.
@@ -64,6 +72,22 @@ const fn payment_row_log(notes: usize) -> u32 {
     match notes {
         2 => 13,
         _ => row_log(notes, notes),
+    }
+}
+
+/// How many of the last PRFexpand calls of a payment of `notes` inputs and outputs the
+/// binary circuit builds first, so that they share projections
+/// ([`binary::compile`]).
+///
+/// Blocks share a projection in groups of at least eight. Each note has one `psi` call
+/// and one `rcm` call, and the calls of one kind have the same blocks. So 5 notes take
+/// the calls of the last 4 inputs and of their outputs, which are 8 of each kind. The
+/// calls before them check their additions as words, which a group cannot hold. With
+/// 2 notes there are 4 calls of each kind, too few for a group.
+const fn grouped_hashes(notes: usize) -> usize {
+    match notes {
+        5 => 16,
+        _ => 0,
     }
 }
 
@@ -121,21 +145,41 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
+        Self::compile_grouping(const { grouped_hashes(N) })
+    }
+
+    /// Compiles the statement with the last `grouped` hashes built first.
+    fn compile_grouping(grouped: usize) -> Result<Self, String> {
         // The signature check is the last part of the binary circuit and
         // most of it, and it reads nothing of the parts before it. Build it
         // on another worker from the start, for the binary circuit to
         // append when it gets there.
         #[cfg(feature = "multicore")]
         {
-            Self::compile_ahead(&PrebuiltBlocks::new(), BLOCKS)
+            let list = if grouped == 0 { BLOCKS } else { GROUPED_BLOCKS };
+            Self::compile_ahead_grouping(&PrebuiltBlocks::new(), list, grouped)
         }
         #[cfg(not(feature = "multicore"))]
-        Self::compile_with(BinaryCircuitBuilder::new().with_constant_folding(), || None)
+        Self::compile_with(
+            || binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding()),
+            || None,
+            grouped,
+        )
     }
 
     /// [`Self::compile`], with the blocks of `list` built ahead in `blocks`.
     #[cfg(feature = "multicore")]
     fn compile_ahead(blocks: &PrebuiltBlocks, list: &[u8]) -> Result<Self, String> {
+        Self::compile_ahead_grouping(blocks, list, const { grouped_hashes(N) })
+    }
+
+    /// [`Self::compile_ahead`], with the last `grouped` hashes built first.
+    #[cfg(feature = "multicore")]
+    fn compile_ahead_grouping(
+        blocks: &PrebuiltBlocks,
+        list: &[u8],
+        grouped: usize,
+    ) -> Result<Self, String> {
         // The kinds of block that the binary circuit copies are built on
         // threads of their own, from now. The circuit waits for one that
         // it comes to first.
@@ -150,6 +194,12 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             }
         };
         let signature = Early::new(|| binary::signature(part_builder(blocks)));
+        // The membership paths are the first part of the binary circuit, and
+        // their gates do not depend on where the field circuit puts its
+        // cells. Another worker builds them from the start. Only the binary
+        // circuit waits for them: they can take longer than the field
+        // circuit takes to be synthesized, and its field side goes on then.
+        let paths = Early::new(|| binary::paths::<N>(part_builder(blocks)));
         // A thread of its own starts at once. The pool takes up a
         // task when one of its workers next looks for work, which for
         // this one was a tenth of a second into the build.
@@ -158,33 +208,25 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
                 scope.spawn(build_ahead);
             }
             scope.spawn(|| signature.run());
-            Self::compile_with(part_builder(blocks), || signature.take().ok())
+            let key = || Self::compile_with(|| paths.take(), || signature.take().ok(), grouped);
+            maybe_rayon::join(key, || paths.run()).0
         })
     }
 
-    /// [`Self::compile`], asking `signature` for the signature check when
-    /// the binary circuit has come to it.
+    /// [`Self::compile`], asking `paths` for the membership paths when the
+    /// binary circuit is built, and `signature` for the signature check
+    /// when the binary circuit has come to it.
     fn compile_with(
-        paths: BinaryCircuitBuilder,
+        paths: impl FnOnce() -> Result<binary::Paths, &'static str> + Send,
         signature: impl FnOnce() -> Option<binary::Signature> + Send,
+        grouped: usize,
     ) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
         let k = const { payment_row_log(N) };
-        // The membership paths are the first part of the binary circuit, and
-        // their gates do not depend on where the field circuit puts its
-        // cells. Build them while the field circuit is synthesized, which
-        // nothing else can run beside.
         // Inlining fits a payment of 2 notes in a commitment of half the size.
-        let paths = || binary::paths::<N>(paths);
-        let discover = || Layout::<N>::discover(k, &circuit, &config, Some(&lengths));
-        #[cfg(feature = "multicore")]
-        let (layout, paths) = maybe_rayon::join(discover, paths);
-        #[cfg(not(feature = "multicore"))]
-        let (layout, paths) = (discover(), paths());
-        let layout = layout?;
-        let paths = paths?;
+        let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths))?;
         let signature_cells = (layout.signature.as_slice())
             .try_into()
             .map_err(|_| "expected every cell of the signature check")?;
@@ -204,11 +246,12 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             &bindings,
             || {
                 let (binary, made) = binary::compile_after(
-                    paths,
+                    paths()?,
                     signature,
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
+                    grouped,
                     PRF_WORD_BUDGET,
                     Some(signature_cells),
                 )?;
@@ -381,29 +424,146 @@ mod tests {
     // binary circuit bound others, that work would be done twice.
     #[test]
     fn the_binary_circuit_binds_the_cells_named_in_advance() {
-        const N: usize = 2;
+        fn check<const N: usize>() {
+            let circuit = BonsaiPayment::<N>::unknown();
+            let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
+            let lengths = preimages::payment_lengths(N);
+            let k = const { payment_row_log(N) };
+            let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths)).unwrap();
+            let signature_cells = layout.signature.as_slice().try_into().unwrap();
+            let (leaves, roots, hashes) = (layout.leaves, layout.roots, &layout.hashes);
+            let mut expected = binary::bindings(&leaves, &roots, hashes, Some(signature_cells));
+            let builder = BinaryCircuitBuilder::new().with_constant_folding();
+            let (compiled, _) = binary::compile(
+                builder,
+                leaves,
+                roots,
+                hashes,
+                grouped_hashes(N),
+                PRF_WORD_BUDGET,
+                Some(signature_cells),
+            )
+            .unwrap();
+            let mut bound: Vec<_> = compiled.bindings().collect();
+            expected.sort_unstable();
+            bound.sort_unstable();
+            assert_eq!(bound, expected);
+        }
+        check::<2>();
+        // With 5 notes the circuit builds 16 of the hashes first, in groups.
+        check::<5>();
+    }
+
+    /// The binary circuit of a payment of `N` notes that builds its last `grouped`
+    /// hashes first.
+    fn binary_circuit<const N: usize>(grouped: usize) -> hinoki::BinaryCircuit {
         let circuit = BonsaiPayment::<N>::unknown();
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
         let k = const { payment_row_log(N) };
         let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths)).unwrap();
         let signature_cells = layout.signature.as_slice().try_into().unwrap();
-        let (leaves, roots, hashes) = (layout.leaves, layout.roots, &layout.hashes);
-        let mut expected = binary::bindings(&leaves, &roots, hashes, Some(signature_cells));
         let builder = BinaryCircuitBuilder::new().with_constant_folding();
-        let (compiled, _) = binary::compile(
+        binary::compile(
             builder,
-            leaves,
-            roots,
-            hashes,
+            layout.leaves,
+            layout.roots,
+            &layout.hashes,
+            grouped,
             PRF_WORD_BUDGET,
             Some(signature_cells),
         )
-        .unwrap();
-        let mut bound: Vec<_> = compiled.bindings().collect();
-        expected.sort_unstable();
-        bound.sort_unstable();
-        assert_eq!(bound, expected);
+        .unwrap()
+        .0
+    }
+
+    /// A later change to the blocks of a hash, to the word additions or to the order of
+    /// the calls can leave fewer than eight equal blocks. The key would still build,
+    /// without the groups.
+    #[test]
+    fn a_payment_of_five_notes_groups_its_note_hashes() {
+        let plain = binary_circuit::<5>(0).aligned_projection().unwrap();
+        let grouped = binary_circuit::<5>(grouped_hashes(5))
+            .aligned_projection()
+            .unwrap();
+        // `psi` is one compression and `rcm` is two. Eight calls of each make a group
+        // of each compression.
+        assert_eq!(grouped.groups, plain.groups + 3);
+        assert_eq!(grouped.grouped_blocks, plain.grouped_blocks + 3 * 8);
+        // The groups hold the inputs of the calls, which no other group does.
+        assert!(grouped.grouped_slots > plain.grouped_slots);
+        assert_eq!(grouped_hashes(2), 0);
+    }
+
+    /// The circuit builds the hashes of 5 notes in another order than the protocol makes
+    /// them in. Each must still be the hash of its own preimage, bound to its own cells.
+    ///
+    /// This tests the prover only. Given a wrong preimage it stops at the binary claim, so
+    /// no bad proof reaches the verifier here.
+    #[test]
+    fn proving_five_notes_fails_with_the_wrong_preimage_of_any_hash() {
+        const N: usize = 5;
+        let (mut wallet, authorization) = Wallet::with_bonsai_key();
+        let witness: JoinSplitWitness<N> = wallet.witness();
+        let qk = bonsai_qk(&authorization.public_key);
+        let circuit = BonsaiPayment::new(witness.viewing_key(), qk, witness.notes());
+        let preimages = preimages::capture_payment(&witness, &qk).unwrap();
+        let signature = signature::witness(&authorization, &SIGHASH);
+        let columns = witness.instance(SIGHASH).to_halo2_instance();
+        let key = BonsaiJoinSplitKey::<N>::new().unwrap();
+        let prove =
+            |preimages: &[Vec<u8>]| key.prove_circuit(&circuit, preimages, &signature, &columns);
+        let honest = prove(&preimages).unwrap();
+        assert!(key.key.verify(&instance_refs(&columns), &honest));
+        let refusal = |preimages: &[Vec<u8>]| prove(preimages).map(|_| ()).unwrap_err();
+        let calls = preimages.len();
+        assert_eq!(calls, preimages::payment_lengths(N).len());
+        for call in 0..calls {
+            let mut changed = preimages.clone();
+            let middle = changed[call].len() / 2;
+            changed[call][middle] ^= 1;
+            assert_eq!(refusal(&changed), BINARY_CLAIM_FAILS, "call {call}");
+        }
+        // Calls of one kind have the same length and the same gates, so only the cells
+        // that each is bound to tell them apart. The first of a kind in the group is
+        // `first` and `first + 1`. Exchange preimages inside the group, and between the
+        // group and the calls before it.
+        let first = calls - grouped_hashes(N);
+        for (one, other) in [
+            (first, first + 2),
+            (first + 1, calls - 1),
+            (first - 2, first),
+            (first - 1, first + 1),
+        ] {
+            assert_eq!(preimages[one].len(), preimages[other].len());
+            assert_ne!(preimages[one], preimages[other]);
+            let mut exchanged = preimages.clone();
+            exchanged.swap(one, other);
+            assert_eq!(
+                refusal(&exchanged),
+                BINARY_CLAIM_FAILS,
+                "calls {one} and {other}"
+            );
+        }
+    }
+
+    /// The order of the hashes is part of the key. A key that builds them in the order
+    /// of the protocol checks the same statement and takes none of the proofs.
+    #[test]
+    fn keys_that_order_the_hashes_differently_refuse_the_proofs_of_each_other() {
+        const N: usize = 5;
+        let (mut wallet, authorization) = Wallet::with_bonsai_key();
+        let witness: JoinSplitWitness<N> = wallet.witness();
+        let instance = witness.instance(SIGHASH);
+        let grouped = BonsaiJoinSplitKey::<N>::new().unwrap();
+        let plain = BonsaiJoinSplitKey::<N>::compile_grouping(0).unwrap();
+        assert_ne!(grouped.key.key_digest(), plain.key.key_digest());
+        let by_grouped = grouped.prove(&authorization, &witness, SIGHASH).unwrap();
+        let by_plain = plain.prove(&authorization, &witness, SIGHASH).unwrap();
+        assert!(grouped.verify(&instance, &by_grouped));
+        assert!(plain.verify(&instance, &by_plain));
+        assert!(!grouped.verify(&instance, &by_plain));
+        assert!(!plain.verify(&instance, &by_grouped));
     }
 
     /// Each key matches its pinned digest and keeps its opening domain. A payment of
@@ -448,42 +608,41 @@ mod tests {
         assert_eq!(key.key_digest(), pinned_digest(2));
     }
 
-    /// The list of blocks to build ahead is the list of the blocks that a
-    /// payment's binary circuit builds. A list that is not costs time and
-    /// changes no key. To write the list anew, run this with
-    /// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
+    /// The lists of blocks to build ahead are the lists of the blocks that a
+    /// payment's binary circuit builds: [`BLOCKS`] for a payment that groups
+    /// no note hash, and [`GROUPED_BLOCKS`] for one that does. A list that
+    /// is not costs time and changes no key. To write the lists anew, run
+    /// this with `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
     #[cfg(feature = "multicore")]
     #[test]
     fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
-        let record = PrebuiltBlocks::recording();
-        let key = BonsaiJoinSplitKey::<5>::compile_ahead(&record, &[]).unwrap();
-        assert_eq!(key.key.key_digest(), pinned_digest(5));
-        let list = binary::block_list(&record);
-        if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
-            let path = concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/circuit_data/binary_blocks_ironwood_payment"
-            );
-            fs::write(path, &list).expect("write the list of blocks");
-        } else {
-            assert!(
-                binary::listed(&list) == binary::listed(BLOCKS),
-                "the binary circuit builds other blocks than the list names: write it anew"
-            );
+        fn check<const N: usize>(name: &str, pinned: &[u8]) {
+            let record = PrebuiltBlocks::recording();
+            let key = BonsaiJoinSplitKey::<N>::compile_ahead(&record, &[]).unwrap();
+            assert_eq!(key.key.key_digest(), pinned_digest(N));
+            let list = binary::block_list(&record);
+            if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+                let path = std::format!(
+                    "{}/src/circuit_data/binary_blocks_ironwood_payment{name}",
+                    env!("CARGO_MANIFEST_DIR")
+                );
+                fs::write(path, &list).expect("write the list of blocks");
+            } else {
+                assert!(
+                    binary::listed(&list) == binary::listed(pinned),
+                    "the binary circuit builds other blocks than the list names: write it anew"
+                );
+            }
+            // Built ahead, each is copied, and none is left to build.
+            let ahead = PrebuiltBlocks::recording();
+            let key = BonsaiJoinSplitKey::<N>::compile_ahead(&ahead, &list).unwrap();
+            assert_eq!(key.key.key_digest(), pinned_digest(N));
+            assert_eq!(ahead.unused(), 0);
+            assert!(ahead.built().is_empty());
         }
-
-        // Built ahead, each is copied, and none is left to build. A payment
-        // of 2 notes has the same kinds of block.
-        let ahead = PrebuiltBlocks::recording();
-        let key = BonsaiJoinSplitKey::<5>::compile_ahead(&ahead, &list).unwrap();
-        assert_eq!(key.key.key_digest(), pinned_digest(5));
-        assert_eq!(ahead.unused(), 0);
-        assert!(ahead.built().is_empty());
-        let ahead = PrebuiltBlocks::recording();
-        let key = BonsaiJoinSplitKey::<2>::compile_ahead(&ahead, &list).unwrap();
-        assert_eq!(key.key.key_digest(), pinned_digest(2));
-        assert_eq!(ahead.unused(), 0);
-        assert!(ahead.built().is_empty());
+        const { assert!(grouped_hashes(2) == 0 && grouped_hashes(5) != 0) };
+        check::<2>("", BLOCKS);
+        check::<5>("_grouped", GROUPED_BLOCKS);
     }
 
     fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {

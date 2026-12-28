@@ -82,12 +82,23 @@ impl Plan {
         // A shared block must have no incoming derived contributions.
         // Writes to its final witness slots can still arrive independently.
         let mut candidates = HashMap::<_, Vec<usize>>::new();
-        let incoming = self.incoming();
+        // Whether a block has one is all that is asked here, and a circuit
+        // has an import for most of its gates. So this does not make the
+        // list of what each block receives, which aligned execution has no
+        // use for.
+        let mut receives_derived = vec![false; self.blocks.len()];
+        for block in &self.blocks {
+            for &(owner, register) in &block.imports {
+                if !self.is_slot(owner, register) {
+                    receives_derived[owner] = true;
+                }
+            }
+        }
         for (i, b) in self.blocks.iter().enumerate() {
             let end = self.blocks.get(i + 1);
             let ng = end.map_or(gates, |b| b.gate) - b.gate;
             let np = end.map_or(products, |b| b.product) - b.product;
-            if ng < 64 || np < 64 || !incoming[i].derived.is_empty() {
+            if ng < 64 || np < 64 || receives_derived[i] {
                 continue;
             }
             // Program identity determines equality, never the order of blocks.
@@ -160,9 +171,6 @@ impl Plan {
             }
         }
         assert_eq!((gate, product), (gates, products));
-        // Aligned execution routes imports directly. The reverse index is
-        // needed only to determine eligibility and can be rebuilt on demand.
-        self.incoming.take();
         self.alignment = Some(Layout {
             positions,
             groups,

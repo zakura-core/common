@@ -204,7 +204,7 @@ impl Envelope {
     /// Effects without an authorization entry are skipped. To check that all required
     /// proofs are present, use [`Transaction::parse`](super::ironwood_joinsplit::Transaction::parse)
     /// for an Ironwood payment or [`Transfer::parse`](super::ironwood_joinsplit::closed::Transfer::parse)
-    /// for a Sapling or Orchard withdrawal. Verify the proofs separately.
+    /// for a Sapling withdrawal. Verify the proofs separately.
     pub fn auth_digest(
         &self,
         opaque_auth_digest: impl Fn(BundleId) -> Option<[u8; 32]>,

@@ -1368,11 +1368,21 @@ impl<'a> BindingWeights<'a> {
     fn apply(&self, mut add_bit: impl FnMut(usize, Gf)) -> Gf {
         let mut constant = Gf::ZERO;
         let mut weights = crate::suite::weights(&self.seed);
+        // Sixteen weights fill eight BLAKE2Xs blocks. Keep the batch across
+        // binding boundaries and request only the weights left in the last batch.
+        let mut batch = [[0; 16]; 16];
+        let mut next = batch.len();
+        let mut remaining: u64 = self.placement.bindings.iter().map(|b| b.width as u64).sum();
         for binding in &self.placement.bindings {
             for i in 0..binding.width {
-                let mut weight = [0; 16];
-                weights.fill(&mut weight);
-                let weight = Gf::from_bytes(weight);
+                if next == batch.len() {
+                    let count = remaining.min(batch.len() as u64);
+                    weights.fill(batch[..count as usize].as_flattened_mut());
+                    remaining -= count;
+                    next = 0;
+                }
+                let weight = Gf::from_bytes(batch[next]);
+                next += 1;
                 add_bit(self.placement.address(binding.start + i), weight);
                 match &binding.bits {
                     BoundBits::Cell(slot) if i < slot.width() => add_bit(slot.bit() + i, weight),
@@ -1843,6 +1853,55 @@ mod tests {
     use super::super::sumcheck::dot_round;
     use super::*;
     use crate::{AlignedProjection, BinaryCircuitBuilder};
+
+    #[test]
+    fn binding_updates_match_individual_weight_reads() {
+        use crate::{InstanceShape, circuit::relation::Relation};
+        use halo2_proofs::plonk::{ConstraintSystem, backend::Assembly};
+        use pasta_curves::pallas::Base as Fp;
+
+        let mut cs = ConstraintSystem::<Fp>::default();
+        cs.advice_column();
+        let data = Assembly::new(4, &cs).unwrap().finish(cs);
+        for count in [15, 16, 17, 33] {
+            let mut builder = BinaryCircuitBuilder::new();
+            let bits: Vec<_> = (0..count).map(|_| builder.input().unwrap()).collect();
+            builder.bind((0, 0), &bits[..7]).unwrap();
+            builder.bind((0, 0), &bits[7..]).unwrap();
+            let relation = Relation::compile_binary(
+                &data,
+                InstanceShape::unbounded([]),
+                builder.build().unwrap(),
+                false,
+                Some(128),
+            )
+            .unwrap();
+            let placement = relation.separated_binary.as_ref().unwrap();
+            let BoundBits::Cell(cell) = &placement.bindings[0].bits else {
+                panic!("expected a cell")
+            };
+            let weights = BindingWeights {
+                placement,
+                seed: [7; 32],
+            };
+            let mut actual = vec![];
+            assert_eq!(weights.apply(|bit, w| actual.push((bit, w))), Gf::ZERO);
+
+            let mut stream = crate::suite::weights(&weights.seed);
+            let mut expected = vec![];
+            for bit in 0..count {
+                let mut bytes = [0; 16];
+                stream.fill(&mut bytes);
+                let weight = Gf::from_bytes(bytes);
+                expected.push((placement.address(bit), weight));
+                let i = if bit < 7 { bit } else { bit - 7 };
+                if i < 7 {
+                    expected.push((cell.bit() + i, weight));
+                }
+            }
+            assert_eq!(actual, expected);
+        }
+    }
 
     // Each pass over a product source must give the sums and the bound table
     // of the weights taken one product at a time, whatever rows the products
@@ -2512,6 +2571,105 @@ mod tests {
                     );
                     assert_eq!(packed.shared_value(&rows, &cols, |i| order.index(i)), total);
                 });
+            }
+        }
+    }
+
+    /// Nine equal blocks of 65 products that each start from two inputs of
+    /// their own and import nothing, and a last block that reads one slot
+    /// of each.
+    fn blocks_with_inputs() -> BinaryCircuit {
+        use crate::BinaryWire;
+        let mut b = BinaryCircuitBuilder::new().with_aligned_projection();
+        let mut outputs = Vec::new();
+        for _ in 0..9 {
+            let mut x = b.input().unwrap();
+            let y = b.input().unwrap();
+            for _ in 0..65 {
+                let left = b
+                    .derive(x.clone().xor(&BinaryWire::constant(true)).unwrap())
+                    .unwrap();
+                x = b.assign(x, Some([left, y.clone()])).unwrap();
+            }
+            outputs.push(x);
+            b.projection_boundary();
+        }
+        let mut sum = BinaryWire::constant(false);
+        for output in &outputs {
+            sum = sum.xor(output).unwrap();
+        }
+        b.assign(sum, None).unwrap();
+        b.build().unwrap()
+    }
+
+    #[test]
+    fn interleaved_projection_matches_for_a_group_of_blocks_that_hold_inputs() {
+        // Eight of the nine blocks make the smallest group. The ninth has
+        // the same program and stays on its own.
+        let circuit = blocks_with_inputs();
+        let layout = circuit.aligned_projection().unwrap();
+        assert_eq!((layout.groups, layout.grouped_blocks), (1, 8));
+        let plan = circuit.projection.as_ref().unwrap();
+        let [g, l, _] = plan.permutations();
+        let rows = eq_table(&[Gf::from_bits(17); 6]);
+        let cols = eq_table(&[Gf::from_bits(11); 5]);
+        let base = rows.len();
+        let order = plan.slot_order(rows.len(), base, |_| true).unwrap();
+        // The group holds the inputs of its blocks, and they are packed.
+        let inputs: Vec<_> = circuit.inputs.iter().map(|&slot| slot as usize).collect();
+        assert_eq!(inputs.len(), 18);
+        let packed_inputs = inputs
+            .iter()
+            .filter(|&&slot| order.index(slot) < order.prefix)
+            .count();
+        assert_eq!(packed_inputs, 16);
+        for eta in [Gf::ZERO, Gf::ONE, Gf::from_bits(41)] {
+            for boolean in [true, false] {
+                let table = |n, seed: u128, scale| {
+                    let point: Vec<_> = (0..arity(n))
+                        .map(|i| {
+                            let x = seed + i as u128 * 31;
+                            Gf::from_bits(if boolean { x & 1 } else { x })
+                        })
+                        .collect();
+                    let mut weights = GateWeights::factored(&point);
+                    for w in &mut weights.hi {
+                        *w *= scale;
+                    }
+                    weights
+                };
+                let gates = table(g.len(), 5, Gf::ONE);
+                let products = table(l.len(), 12, eta);
+                // Every gate and product on its own, without the groups.
+                let (expected, constant) =
+                    plan.project(|i| gates.at(g[i] as usize), |i| products.at(l[i] as usize));
+                let dense = expected.ordered().flatten().copied().collect::<Vec<_>>();
+                if !boolean && eta != Gf::ZERO {
+                    // The comparison below is of weights that the inputs
+                    // have. With a zero `eta` no product reads its factors.
+                    assert!(inputs.iter().all(|&slot| dense[slot] != Gf::ZERO));
+                }
+                let (actual, value) = plan
+                    .aligned_project((&gates.lo, &gates.hi), (&products.lo, &products.hi), None)
+                    .unwrap();
+                assert_eq!(value, constant);
+                assert!(actual.ordered().flatten().eq(dense.iter()));
+                let (compact, offset) = plan
+                    .aligned_project(
+                        (&gates.lo, &gates.hi),
+                        (&products.lo, &products.hi),
+                        Some(&order),
+                    )
+                    .unwrap();
+                assert_eq!(offset, constant);
+                let packed = order.reorder(&dense);
+                assert!(compact.ordered().flatten().eq(&packed[order.prefix..]));
+                let address = |slot| rows.len() + order.index(slot);
+                let mut total = Gf::ZERO;
+                for (i, &x) in packed[..order.prefix].iter().enumerate() {
+                    total += x * rows[i % rows.len()] * cols[1 + i / rows.len()];
+                }
+                assert_eq!(compact.shared_value(&rows, &cols, address), total);
             }
         }
     }

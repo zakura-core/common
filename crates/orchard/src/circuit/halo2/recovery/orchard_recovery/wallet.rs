@@ -1,4 +1,4 @@
-//! Wallet and verifier entry points for Orchard recovery.
+//! Standalone OrchardRecovery proofs, superseded by Orchard key switches.
 use super::super::ClosedPoolStatement;
 use super::Nullifier;
 use super::{InputNote, Instance, OrchardRecovery, RecoveryAnchor, Value, ValueSum, proof};
@@ -24,7 +24,8 @@ use {
 };
 
 #[cfg(feature = "closed-pool-recovery")]
-/// One or two funded Orchard notes and their private spending authority.
+/// Witness for the superseded standalone OrchardRecovery circuit.
+/// Use `KeySwitchOrchardWitness` for Orchard spends in NU9 transactions.
 pub struct OrchardRecoveryWitness {
     circuit: OrchardRecovery,
     effects: ClosedPoolStatement,
@@ -165,7 +166,9 @@ fn instance(e: ClosedPoolStatement, sighash: [u8; 32]) -> Option<Instance> {
         orchard_balance: ValueSum::from_raw(e.balance),
     })
 }
-/// Reusable Orchard proving and verifying key.
+/// Proving and verifying key for the superseded standalone OrchardRecovery circuit.
+/// Its proofs no longer authorize NU9 transactions. Use `KeySwitchOrchardKey`
+/// with the key switch authorization and validity proofs instead.
 pub struct OrchardRecoveryKey(proof::OrchardRecoveryKey);
 impl core::fmt::Debug for OrchardRecoveryKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
