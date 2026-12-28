@@ -388,6 +388,8 @@ pub(super) struct Template {
     /// The block as its builder's compiler made it. Only its shape and
     /// programs are read: where it is and what it reads are the copy's own.
     prototype: Block,
+    /// The hash of each page of that block, for a compiler that takes it.
+    prototype_hashes: Vec<u64>,
     /// Where the block starts and ends.
     range: [Boundary; 2],
     /// The input wire that each import of the block reads.
@@ -792,6 +794,7 @@ impl BinaryCircuitBuilder {
             operands: log.committed,
             spent,
             prototype: blocks[block].clone(),
+            prototype_hashes: self.blocks.page_hashes(&blocks[block]),
             range: [start, end],
             imports: blocks[block]
                 .imports
@@ -891,7 +894,12 @@ impl BinaryCircuitBuilder {
         if let Some(&block) = self.local_blocks.get(&known) {
             self.blocks.copy(block, end, imports);
         } else {
-            let block = self.blocks.adopt(&template.prototype, end, imports);
+            let block = self.blocks.adopt(
+                &template.prototype,
+                &template.prototype_hashes,
+                end,
+                imports,
+            );
             self.local_blocks.insert(known, block);
         }
         self.circuit.bits = end.bits;

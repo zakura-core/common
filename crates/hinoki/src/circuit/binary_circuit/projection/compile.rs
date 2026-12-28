@@ -60,9 +60,18 @@ fn compile_pages(
 /// with one hash take the keys that follow it.
 type Pool = HashMap<u64, Arc<[u32]>, FormBuild>;
 
+/// The hash of each page that a compiler holds, by where the page is. A
+/// page that goes to another compiler is not read again for its hash.
+type Hashes = HashMap<usize, u64, FormBuild>;
+
+fn place(page: &Arc<[u32]>) -> usize {
+    page.as_ptr() as usize
+}
+
 /// Move `code` into the pool's one copy of its value, leaving it empty.
-fn intern(pool: &mut Pool, code: &mut Vec<u32>) -> Arc<[u32]> {
-    let mut key = pool.hasher().hash_one(code.as_slice());
+fn intern(pool: &mut Pool, hashes: &mut Hashes, code: &mut Vec<u32>) -> Arc<[u32]> {
+    let hash = pool.hasher().hash_one(code.as_slice());
+    let mut key = hash;
     let page = loop {
         match pool.get(&key) {
             Some(page) if **page == **code => break page.clone(),
@@ -70,6 +79,7 @@ fn intern(pool: &mut Pool, code: &mut Vec<u32>) -> Arc<[u32]> {
             None => {
                 let page: Arc<[u32]> = code.as_slice().into();
                 pool.insert(key, page.clone());
+                hashes.insert(place(&page), hash);
                 break page;
             }
         }
@@ -80,15 +90,19 @@ fn intern(pool: &mut Pool, code: &mut Vec<u32>) -> Arc<[u32]> {
 
 /// The pool's one copy of the value of `page`, which is `page` itself if
 /// the pool had none. So a page that comes from another compiler is kept
-/// once, not copied.
-fn share(pool: &mut Pool, page: &Arc<[u32]>) -> Arc<[u32]> {
-    let mut key = pool.hasher().hash_one(&**page);
+/// once, not copied. `hash` is the hash of the page, if the compiler it
+/// comes from had it.
+fn share(pool: &mut Pool, hashes: &mut Hashes, page: &Arc<[u32]>, hash: Option<u64>) -> Arc<[u32]> {
+    debug_assert!(hash.is_none_or(|hash| hash == pool.hasher().hash_one(&**page)));
+    let hash = hash.unwrap_or_else(|| pool.hasher().hash_one(&**page));
+    let mut key = hash;
     loop {
         match pool.get(&key) {
             Some(known) if **known == **page => return known.clone(),
             Some(_) => key = key.wrapping_add(1),
             None => {
                 pool.insert(key, page.clone());
+                hashes.insert(place(page), hash);
                 return page.clone();
             }
         }
@@ -380,6 +394,13 @@ pub(in crate::circuit::binary_circuit) fn locate_near(
     locate(blocks, wire)
 }
 
+/// What [`Compiler::append`] reads of the compiler it is given.
+struct Other {
+    hashes: Hashes,
+    blocks: Vec<Block>,
+    end: Boundary,
+}
+
 /// Turns each finished block of a circuit into a [`Block`], keeping one copy
 /// of the blocks that repeat.
 #[derive(Debug, Default)]
@@ -387,6 +408,8 @@ pub(in crate::circuit::binary_circuit) struct Compiler {
     shapes: HashMap<Arc<Shape>, Compiled, FormBuild>,
     layered_pool: Pool,
     pool: Pool,
+    /// The hashes of the pages of both pools.
+    hashes: Hashes,
     programs: Programs,
     blocks: Vec<Block>,
     pub(in crate::circuit::binary_circuit) end: Boundary,
@@ -430,9 +453,13 @@ impl Compiler {
     /// if this compiler has the shape, the copy takes that shape and its
     /// programs, and the pages of a new shape go through this compiler's
     /// pools.
+    ///
+    /// `hashes` is [`Self::page_hashes`] of the block, from the compiler
+    /// that made it, or nothing.
     pub(in crate::circuit::binary_circuit) fn adopt(
         &mut self,
         block: &Block,
+        hashes: &[u64],
         end: Boundary,
         imports: Vec<(usize, usize)>,
     ) -> usize {
@@ -440,10 +467,18 @@ impl Compiler {
         let (shape, compiled) = if let Some((shape, compiled)) = found {
             (shape.clone(), compiled.clone())
         } else {
-            let layered = share(&mut self.layered_pool, &block.layered);
+            let pages = 1 + block.gates.len() + block.definitions.len();
+            let mut hashes = (hashes.len() == pages).then(|| hashes.iter().copied());
+            let mut hash = || hashes.as_mut().and_then(Iterator::next);
+            let layered = share(
+                &mut self.layered_pool,
+                &mut self.hashes,
+                &block.layered,
+                hash(),
+            );
             let mut pages = |program: &super::Program| -> Vec<Arc<[u32]>> {
                 (program.iter())
-                    .map(|page| share(&mut self.pool, page))
+                    .map(|page| share(&mut self.pool, &mut self.hashes, page, hash()))
                     .collect()
             };
             let gates = pages(&block.gates);
@@ -483,6 +518,11 @@ impl Compiler {
     /// programs, and the pages of a new shape go through this compiler's
     /// pools.
     pub(in crate::circuit::binary_circuit) fn append(&mut self, other: Self) {
+        let other = Other {
+            hashes: other.hashes,
+            blocks: other.blocks,
+            end: other.end,
+        };
         let from = self.end;
         let first = self.blocks.len();
         let hidden = self.hidden_end();
@@ -491,10 +531,16 @@ impl Compiler {
             let (shape, compiled) = if let Some((shape, compiled)) = found {
                 (shape.clone(), compiled.clone())
             } else {
-                let layered = share(&mut self.layered_pool, &block.layered);
+                let hash = |page: &Arc<[u32]>| other.hashes.get(&place(page)).copied();
+                let layered = share(
+                    &mut self.layered_pool,
+                    &mut self.hashes,
+                    &block.layered,
+                    hash(&block.layered),
+                );
                 let mut pages = |program: &super::Program| -> Vec<Arc<[u32]>> {
                     (program.iter())
-                        .map(|page| share(&mut self.pool, page))
+                        .map(|page| share(&mut self.pool, &mut self.hashes, page, hash(page)))
                         .collect()
                 };
                 let gates = pages(&block.gates);
@@ -532,6 +578,18 @@ impl Compiler {
         };
     }
 
+    /// The hash of each page of `block`, a block of this compiler, in the
+    /// order that [`Self::adopt`] reads them. Empty if one is not known.
+    pub(in crate::circuit::binary_circuit) fn page_hashes(&self, block: &Block) -> Vec<u64> {
+        let pages = core::iter::once(&block.layered)
+            .chain(block.gates.iter())
+            .chain(block.definitions.iter());
+        let hashes: Option<Vec<u64>> = pages
+            .map(|page| self.hashes.get(&place(page)).copied())
+            .collect();
+        hashes.unwrap_or_default()
+    }
+
     /// The number of temporary products in the blocks pushed so far.
     fn hidden_end(&self) -> usize {
         let last = self.blocks.last();
@@ -557,6 +615,7 @@ impl Compiler {
             shapes,
             layered_pool,
             pool,
+            hashes,
             programs,
             blocks,
             end,
@@ -736,7 +795,7 @@ impl Compiler {
             }
             starts.push(gates.len());
             drop(schedule);
-            let layered = intern(layered_pool, &mut extra);
+            let layered = intern(layered_pool, hashes, &mut extra);
             // The layered instructions hold the definitions of a block with
             // temporary products.
             if hidden_len != 0 {
@@ -792,7 +851,7 @@ impl Compiler {
             for first in (0..count).step_by(BATCH) {
                 let batch = first..count.min(first + BATCH);
                 for mut code in compile_pages(batch, &page) {
-                    pages.push(intern(pool, &mut code));
+                    pages.push(intern(pool, hashes, &mut code));
                 }
             }
             let mut code = Vec::new();
@@ -807,7 +866,7 @@ impl Compiler {
                     encode_runs(&page, end, &mut code);
                     page.clear();
                     end = register as usize;
-                    definitions.push(intern(pool, &mut code));
+                    definitions.push(intern(pool, hashes, &mut code));
                 }
             }
             let compiled = Compiled {
