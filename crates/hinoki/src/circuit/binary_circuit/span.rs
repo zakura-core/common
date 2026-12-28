@@ -35,6 +35,14 @@ impl Span {
         Ok(Self(NonZeroU32::new(packed | flag).unwrap()))
     }
 
+    /// The span of a form without wires, which [`Self::new`] gives for an
+    /// empty range.
+    #[cfg(feature = "std")]
+    pub(super) fn empty(constant: bool) -> Self {
+        let flag = if constant { Self::CONSTANT } else { 0 };
+        Self(NonZeroU32::MIN | flag)
+    }
+
     pub(super) fn constant(self) -> bool {
         self.0.get() & Self::CONSTANT != 0
     }
@@ -73,6 +81,12 @@ mod tests {
             let span = Span::new(range.clone(), constant, &mut wide).unwrap();
             assert_eq!(span.range(&wide), range);
             assert_eq!(span.constant(), constant);
+        }
+        assert_eq!(wide.len(), 2);
+        #[cfg(feature = "std")]
+        for constant in [false, true] {
+            let empty = Span::new(0..0, constant, &mut wide).unwrap();
+            assert_eq!(Span::empty(constant), empty);
         }
         assert_eq!(wide.len(), 2);
         assert_eq!(core::mem::size_of::<Option<Span>>(), 4);
