@@ -52,14 +52,14 @@ impl RecoveryFeeInputs {
 
     /// Returns the Regtest action count, or `None` for an empty operation or overflow.
     ///
-    /// JoinSplit weights budget 500 bytes per action. Measured proof sizes were
-    /// 56 kB for authorization, 81 kB per switch, 83 kB per Orchard spend and
-    /// 71/78 kB for payments. Recalibrate if proofs or payloads change.
+    /// Weights budget 500 bytes per action. Measured proof sizes were 56 kB for
+    /// authorization, 81 kB per switch, 83 kB per Orchard spend and 71/78 kB for
+    /// payments. A signed Sapling withdrawal is 69 kB. Recalibrate if proofs or
+    /// payloads change.
     pub fn logical_actions(self) -> Option<u32> {
         let weighted = |count: usize, weight| u32::try_from(count).ok()?.checked_mul(weight);
         match self {
-            // Zakura counts the 42-byte output as two 34-byte actions, with no proof surcharge.
-            Self::SaplingWithdrawal => Some(2),
+            Self::SaplingWithdrawal => Some(140),
             Self::KeySwitch { joinsplits: 0, .. } | Self::BonsaiPayment { two: 0, five: 0 } => None,
             Self::KeySwitch {
                 joinsplits,
