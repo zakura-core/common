@@ -203,7 +203,7 @@ fn independent_vectors() {
         assert_eq!(hex::encode(id.as_ref()), txid);
         let auth = envelope.auth_digest(|_| None).unwrap();
         assert_eq!(hex::encode(auth.as_bytes()), auth_digest);
-        #[cfg(feature = "recovery-verification")]
+        #[cfg(feature = "pq-shielded-verification")]
         assert_eq!(
             hex::encode(crate::transaction::sighash_v7::pq_shielded_digest(
                 BundleId::IRONWOOD_JOINSPLIT,
@@ -721,7 +721,7 @@ fn malformed_effects_have_no_digest() {
 /// Real proofs of both kinds, checked from the encoded transactions alone.
 /// Reading and authorizing a bundle give each statement a proof. The verifier refuses a
 /// bundle that lacks them, where it once had no statement left to check and accepted it.
-#[cfg(feature = "recovery-verification")]
+#[cfg(feature = "pq-shielded-verification")]
 #[test]
 fn a_bundle_without_its_proofs_does_not_verify() {
     use super::super::ironwood_joinsplit::IronwoodJoinSplits;
@@ -734,7 +734,7 @@ fn a_bundle_without_its_proofs_does_not_verify() {
     assert!(!unproved.verify_payment(tx.txid(), None, None));
 }
 
-#[cfg(feature = "recovery-transaction")]
+#[cfg(feature = "pq-shielded-transaction")]
 mod proofs {
     use bonsai_reference::{KeyMode, SigningKey};
     use orchard::{

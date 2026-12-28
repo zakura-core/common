@@ -11,7 +11,7 @@ use crate::transaction::TransactionData;
 use alloc::vec::Vec;
 use blake2b_simd::Hash as Blake2bHash;
 use corez::io::{self, Write};
-#[cfg(feature = "recovery-transaction")]
+#[cfg(feature = "pq-shielded-transaction")]
 use orchard::circuit::KeySwitchOrchardWitness;
 use orchard::{Proof, note::Nullifier};
 use zcash_protocol::{
@@ -40,7 +40,7 @@ pub struct OrchardKeySwitch {
     proofs: Vec<Proof>,
 }
 
-#[cfg(feature = "recovery-transaction")]
+#[cfg(feature = "pq-shielded-transaction")]
 impl OrchardSpend {
     /// What the proof of `witness` spends.
     pub fn new(witness: &KeySwitchOrchardWitness) -> Result<Self, Error> {
@@ -101,7 +101,7 @@ impl OrchardKeySwitch {
         self.anchor
     }
 
-    #[cfg(feature = "recovery-verification")]
+    #[cfg(feature = "pq-shielded-verification")]
     pub(super) fn proofs(&self) -> &[Proof] {
         &self.proofs
     }

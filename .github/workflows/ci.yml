@@ -748,7 +748,7 @@ jobs:
   # minutes in a debug build. They are feature-gated out of `cargo test` and run here in
   # release mode, where they take a few minutes.
   orchard-recovery-test:
-    name: orchard / Recovery circuit tests
+    name: orchard / PQ shielded circuit tests
     needs: changes
     if: needs.changes.outputs.orchard == 'true' || needs.changes.outputs.hinoki == 'true'
     runs-on: ubuntu-latest
@@ -771,7 +771,7 @@ jobs:
           cargo +stable test --verbose --release
           -p zakura-orchard
           --features recovery-circuit,test-rigidity,test-device-key
-          --lib recovery::
+          --lib pq_shielded::
       - name: Exercise the public JoinSplit interface
         run: >-
           cargo +stable test --verbose --release
@@ -1750,8 +1750,8 @@ jobs:
   librustzcash-configurations:
     name: librustzcash subset / Configuration checks
     needs: changes
-    # Hinoki makes and checks the recovery proofs that this job verifies and proves, so
-    # a change to Hinoki alone runs it too, as it runs the Orchard recovery tests.
+    # Hinoki makes and checks the PQ shielded proofs that this job verifies and proves, so
+    # a change to Hinoki alone runs it too, as it runs the Orchard PQ shielded tests.
     if: needs.changes.outputs.librustzcash == 'true' || needs.changes.outputs.hinoki == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -1762,24 +1762,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
         with:
           components: clippy
-      - name: Check recovery verification dependencies
+      - name: Check PQ shielded verification dependencies
         run: |
-          cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features recovery-verification
-          cargo +1.97.0 tree -p zakura-primitives --locked --no-default-features --features recovery-verification \
-            --edges normal --prefix none --format '{p} {f}' > "$RUNNER_TEMP/recovery-deps"
-          if grep -E '^libcrux-ml-kem |^zakura-[^ ]+ .*[, ]wallet(,|$)|^zakura-orchard .*[, ]prover(,|$)' "$RUNNER_TEMP/recovery-deps"; then
-            echo "recovery-verification enabled ML-KEM, a wallet feature or the Orchard prover"
+          cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features pq-shielded-verification
+          cargo +1.97.0 tree -p zakura-primitives --locked --no-default-features --features pq-shielded-verification \
+            --edges normal --prefix none --format '{p} {f}' > "$RUNNER_TEMP/pq-shielded-deps"
+          if grep -E '^libcrux-ml-kem |^zakura-[^ ]+ .*[, ]wallet(,|$)|^zakura-orchard .*[, ]prover(,|$)' "$RUNNER_TEMP/pq-shielded-deps"; then
+            echo "pq-shielded-verification enabled ML-KEM, a wallet feature or the Orchard prover"
             exit 1
           fi
       - name: Verify a signed Sapling withdrawal without wallet features
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked
-          --no-default-features --features recovery-verification
+          --no-default-features --features pq-shielded-verification
           --test pq_shielded_verification
       - name: Prove and verify a key switch, a payment and a Sapling withdrawal
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked --lib
-          --features recovery-transaction
+          --features pq-shielded-transaction
           -- ironwood_joinsplit::proofs sapling_withdrawal::proofs
       - name: Check node construction without wallet derivation
         run: >-

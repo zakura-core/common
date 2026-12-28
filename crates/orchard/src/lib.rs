@@ -72,7 +72,7 @@ pub mod circuit;
 #[cfg_attr(feature = "backend-halo2", path = "backend/halo2/constants.rs")]
 mod constants;
 #[cfg(feature = "hardware-wallet")]
-pub use recovery::key_switch::hardware_wallet;
+pub use pq_shielded::key_switch::hardware_wallet;
 pub mod keys;
 pub mod note;
 pub mod note_encryption;
@@ -80,10 +80,10 @@ mod once;
 #[cfg(feature = "wallet")]
 pub mod pczt;
 pub mod primitives;
-// Load the recovery modules independently of `circuit` for the wallet-only build.
+// Load the PQ shielded modules independently of `circuit` for the wallet-only build.
 #[cfg(feature = "hardware-wallet")]
-#[path = "circuit/halo2/recovery/mod.rs"]
-mod recovery;
+#[path = "circuit/halo2/pq_shielded/mod.rs"]
+mod pq_shielded;
 #[cfg(test)]
 mod rng_compat;
 #[cfg_attr(feature = "backend-halo2", path = "backend/halo2/spec.rs")]

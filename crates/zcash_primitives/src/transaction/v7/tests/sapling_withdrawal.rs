@@ -140,7 +140,7 @@ fn reject_mixed_bundles_extra_outputs_and_missing_proofs_at_decode() {
     }
 }
 
-#[cfg(feature = "recovery-transaction")]
+#[cfg(feature = "pq-shielded-transaction")]
 mod proofs {
     use super::*;
     use crate::transaction::v7::pq_shielded::Verifier;
