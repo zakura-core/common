@@ -36,6 +36,9 @@ fn withdrawal() -> Transaction {
 #[test]
 fn withdrawal_funds_only_the_pq_output_and_fee() {
     let tx = sent(&withdrawal());
+    assert!(matches!(tx.recovery(),
+        Some(super::super::recovery::Recovery::SaplingWithdrawal { withdrawal, output })
+        if withdrawal.statement() == statement() && *output == destination()));
     assert_eq!(tx.sapling_withdrawal().unwrap().statement(), statement());
     assert_eq!(tx.pq_parts().unwrap().outputs(), &[destination()]);
     assert!(tx.pq_parts().unwrap().inputs().is_empty());
