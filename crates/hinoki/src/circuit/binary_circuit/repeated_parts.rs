@@ -107,6 +107,7 @@ impl Parts {
 pub(super) const DERIVE: u8 = 0;
 pub(super) const TRANSIENT: u8 = 1;
 pub(super) const GATE: u8 = 2;
+pub(super) const BOUNDARY: u8 = 3;
 
 /// Where a part starts, and what it must leave as it was.
 struct Start {
@@ -376,7 +377,7 @@ impl BinaryCircuitBuilder {
                     temporary += 1;
                     Step::Transient(form(&circuit.derived[wire - 1])?, pair(factors)?)
                 }
-                _ => {
+                GATE => {
                     let Gate { output, linear } = &circuit.gates[gate];
                     if *output as usize != start.bits + (gate - gates) {
                         return None;
@@ -390,6 +391,8 @@ impl BinaryCircuitBuilder {
                     gate += 1;
                     Step::Gate(form(linear)?, factors)
                 }
+                BOUNDARY => return None,
+                _ => unreachable!("a part log contains only recorded step tags"),
             });
         }
         if product != end.tables[3] {
@@ -738,6 +741,28 @@ mod tests {
             g.build().unwrap()
         };
         assert_eq!(digest(&circuit(Mode::Repeat)), digest(&circuit(Mode::Off)));
+    }
+
+    #[test]
+    fn a_part_that_ends_a_block_is_built_every_time() {
+        let circuit = |mode| {
+            let mut g = BinaryCircuitBuilder::new().with_block_digest();
+            g.parts.mode = mode;
+            let boundary: BlockBody = |g, _, _, _| {
+                g.projection_boundary();
+                Ok(())
+            };
+
+            g.repeated_part(&[], &[], &mut [], boundary).unwrap();
+            let input = g.input().unwrap();
+            let output = g.assign(input, None).unwrap();
+            g.repeated_part(&[], &[], &mut [], boundary).unwrap();
+            g.assign(output, None).unwrap();
+            g.build().unwrap()
+        };
+        let expected = digest(&circuit(Mode::Off));
+        assert_eq!(digest(&circuit(Mode::Repeat)), expected);
+        assert_eq!(digest(&circuit(Mode::Check)), expected);
     }
 
     /// A sum of two words of 32 bits, by a word addition if there is one.

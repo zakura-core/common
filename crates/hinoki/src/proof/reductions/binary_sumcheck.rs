@@ -3189,7 +3189,7 @@ mod tests {
             .flat_map(|(value, width)| (0..width).map(move |i| (value >> i) & 1 != 0))
             .collect();
         let (mut packed, _, _) = relation
-            .witness_from_advice(&[], &inputs, |_| Fp::from(0b1011))
+            .witness_from_advice(&[], &inputs, |_| Some(Fp::from(0b1011)))
             .unwrap();
         let shape = Shape::new(7, 3).unwrap();
         packed.words.resize((1 << shape.log_bits()) / 64, 0);

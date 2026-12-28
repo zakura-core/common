@@ -49,7 +49,7 @@ impl HinokiKey {
         stage("fp64 synthesis");
         let selection = &self.advice_selection;
         self.prove_with_advice(instance, inputs, move |cell| {
-            advice[selection.rank(cell).expect("selected advice cell")]
+            selection.rank(cell).map(|rank| advice[rank])
         })
     }
 
@@ -59,7 +59,7 @@ impl HinokiKey {
         &self,
         instance: &[&[Fp]],
         inputs: &[bool],
-        advice: impl Fn(usize) -> Fp,
+        advice: impl Fn(usize) -> Option<Fp>,
     ) -> Result<HinokiProof, String> {
         #[cfg(debug_assertions)]
         self.relation.check_copy_advice(instance, &advice)?;

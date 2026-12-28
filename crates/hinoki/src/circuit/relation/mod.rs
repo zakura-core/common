@@ -1354,16 +1354,21 @@ impl Relation {
     pub(crate) fn check_copy_advice(
         &self,
         instance: &[&[Fp]],
-        advice: impl Fn(usize) -> Fp,
+        advice: impl Fn(usize) -> Option<Fp>,
     ) -> Result<(), String> {
+        // Advice from a reloaded device key includes only witness-program reads.
+        // Copy diagnostics can compare the values available from synthesis.
         for &(cell, head) in &self.copy_checks {
-            let expected = match head {
-                Atom::Const(value) => value,
-                Atom::Cell(head) if (head as usize) < self.advice_len => advice(head as usize),
-                Atom::Cell(head) => self.public_cell(instance, head),
-            };
             let cell = cell as usize;
-            if advice(cell) != expected {
+            let Some(actual) = advice(cell) else {
+                continue;
+            };
+            let expected = match head {
+                Atom::Const(value) => Some(value),
+                Atom::Cell(head) if (head as usize) < self.advice_len => advice(head as usize),
+                Atom::Cell(head) => Some(self.public_cell(instance, head)),
+            };
+            if expected.is_some_and(|expected| actual != expected) {
                 return Err(format!(
                     "inconsistent copy-constrained advice at column {}, row {}",
                     cell / self.rows,
@@ -1390,7 +1395,7 @@ impl Relation {
             return Err("wrong advice columns");
         }
         self.witness_from_advice(instance, inputs, |index| {
-            advice[index / self.rows][index % self.rows]
+            Some(advice[index / self.rows][index % self.rows])
         })
     }
 
@@ -1433,7 +1438,7 @@ impl Relation {
         &self,
         instance: &[&[Fp]],
         inputs: &[bool],
-        advice: impl Fn(usize) -> Fp,
+        advice: impl Fn(usize) -> Option<Fp>,
     ) -> Result<Witness, &'static str> {
         if !self.accepts_instance(instance) {
             return Err("wrong instance columns");
@@ -1459,16 +1464,16 @@ impl Relation {
         let cell_value = |cell: Cell| {
             let index = cell as usize;
             if index < self.advice_len {
-                advice(index)
+                advice(index).ok_or("missing advice cell required by the witness")
             } else {
-                self.public_cell(instance, cell)
+                Ok(self.public_cell(instance, cell))
             }
         };
         // The slot the next step sets.
         let mut var = 0;
         for step in &self.steps {
             let value = match step.step() {
-                Step::Read(cell) => cell_value(cell),
+                Step::Read(cell) => cell_value(cell)?,
                 Step::Evaluate(poly) => {
                     self.solve(&self.witness_polys[poly as usize], var as Var, &values)
                 }
@@ -2760,7 +2765,7 @@ mod tests {
                     let column = [Fp::from(2), Fp::from(y)];
                     let instance = [&column[..]];
                     let (packed, _, _) = relation
-                        .witness_from_advice(&instance, &[], |_| Fp::from(a))
+                        .witness_from_advice(&instance, &[], |_| Some(Fp::from(a)))
                         .unwrap();
                     packed_satisfied(&relation, &packed, &instance)
                 };
@@ -2998,7 +3003,7 @@ mod tests {
             let relation = &compiler.relation;
             let accepts = |row: [Fp; 4]| {
                 relation
-                    .witness_from_advice(&[], &[], |cell| row[cell / data.rows])
+                    .witness_from_advice(&[], &[], |cell| Some(row[cell / data.rows]))
                     .is_ok_and(|(_, values, _)| satisfied(relation, &values, &[]))
             };
             let index = usize::from(matches!(kind, LookupKind::Tagged));
@@ -3143,7 +3148,7 @@ mod tests {
             )
             .unwrap();
             let (mut packed, values, _) = relation
-                .witness_from_advice(&[], &bits, |_| Fp::ZERO)
+                .witness_from_advice(&[], &bits, |_| Some(Fp::ZERO))
                 .unwrap();
 
             let carry = if let Some(placement) = &relation.separated_binary {
@@ -3192,7 +3197,7 @@ mod tests {
             let column = [value];
             let instance = [&column[..]];
             let accepts = relation
-                .witness_from_advice(&instance, &[], |_| Fp::ZERO)
+                .witness_from_advice(&instance, &[], |_| Some(Fp::ZERO))
                 .is_ok_and(|(_, values, _)| satisfied(&relation, &values, &instance));
             assert_eq!(accepts, value == Fp::ZERO);
         }
@@ -3310,7 +3315,7 @@ mod tests {
         let valid = [Fp::ZERO, Fp::ZERO];
         let invalid = [Fp::ONE, Fp::ZERO];
         let (_, values, _) = relation
-            .witness_from_advice(&[&valid], &[], |_| Fp::ZERO)
+            .witness_from_advice(&[&valid], &[], |_| Some(Fp::ZERO))
             .unwrap();
         assert!(satisfied(&relation, &values, &[&valid]));
         assert!(relation.accepts_instance(&[&invalid]));
@@ -3366,13 +3371,9 @@ mod tests {
         assert!(relation.product_runs().all(|run| run.degree <= 8));
         let witness = |value, index| {
             relation
-                .witness_from_advice(
-                    &[],
-                    &[],
-                    |cell| {
-                        if cell < data.rows { value } else { index }
-                    },
-                )
+                .witness_from_advice(&[], &[], |cell| {
+                    Some(if cell < data.rows { value } else { index })
+                })
                 .unwrap()
                 .1
         };
@@ -3799,7 +3800,7 @@ mod tests {
             let instance = [Fp::from(value)];
             assert!(relation.accepts_instance(&[&instance]));
             relation
-                .witness_from_advice(&[&instance], &[], |_| Fp::ZERO)
+                .witness_from_advice(&[&instance], &[], |_| Some(Fp::ZERO))
                 .is_ok_and(|(_, values, _)| satisfied(&relation, &values, &[&instance]))
         };
         assert!(accepts(15));

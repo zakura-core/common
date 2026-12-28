@@ -594,6 +594,50 @@ fn device_key_proves_as_the_stock_key() {
     );
 }
 
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+#[test]
+fn device_proofs_accept_reloaded_advice_and_report_missing_witness_cells() {
+    let circuit = Cells([true, false, true]);
+    let instance: &[&[Fp]] = &[&[Fp::ONE]];
+    let key = |binary| {
+        HinokiKey::from_circuit_with_separated_binary(
+            4,
+            &circuit,
+            b"device advice selection",
+            InstanceShape::unbounded([1]),
+            binary,
+            OpeningProfile {
+                ladder: "beep-mask-pallas-compact:6-8",
+                row_log: Some(16),
+                recursive_k: 3,
+                query_grinding: 0,
+                final_log: 0,
+            },
+        )
+        .unwrap()
+    };
+    let stock = key(BinaryCircuit::default());
+    let device = key(BinaryCircuit::default()).into_device();
+    let reloaded = DeviceKey::from_bytes(&device.to_bytes(), device.domain()).unwrap();
+    assert_eq!(device.key_digest(), reloaded.key_digest());
+    let proof = with_fixed_randomness(FIXED_RANDOMNESS_KEY, || {
+        let advice = reloaded.synthesize(&circuit, instance).unwrap();
+        device.prove_with_device(advice, instance, &[], TEST_DEVICE)
+    })
+    .unwrap();
+    assert!(stock.verify(instance, &proof));
+
+    let mut builder = BinaryCircuitBuilder::new();
+    let bit = builder.input().unwrap();
+    builder.bind((0, 0), &[bit]).unwrap();
+    let bound = key(builder.build().unwrap()).into_device();
+    let advice = reloaded.synthesize(&circuit, instance).unwrap();
+    let error = bound
+        .prove_with_device(advice, instance, &[true], TEST_DEVICE)
+        .unwrap_err();
+    assert_eq!(error, "missing advice cell required by the witness");
+}
+
 // A device's generator is a device proof's only randomness: without entropy
 // the proof fails, and with it the stock verifier accepts the proof.
 #[cfg(all(feature = "device-key", feature = "device-prover"))]
