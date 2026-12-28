@@ -1,5 +1,9 @@
 use super::Operation;
-use crate::transaction::Transaction;
+use crate::transaction::{
+    Transaction,
+    sighash_v7::{SpentOutputs, pq_shielded_digest},
+    v7::{BundleId, PqTxOut},
+};
 use orchard::{
     PreQuantumSpendLimit,
     circuit::{
@@ -7,6 +11,7 @@ use orchard::{
         ironwood_joinsplit::BonsaiJoinSplitVerifier,
     },
 };
+use transparent::bundle::TxOut;
 
 /// Keys for the complete set of proofs carried by a PQ shielded transaction.
 #[non_exhaustive]
@@ -57,7 +62,32 @@ impl Transaction {
     /// no nullifier is spent. Both Sapling nullifiers of a withdrawal, a filler's
     /// included, belong in the Sapling nullifier set. Read them from
     /// `sapling_withdrawal`, since `sapling_bundle` returns nothing for a withdrawal.
+    ///
+    /// Returns false for a payment with transparent inputs. Use
+    /// [`Self::verify_pq_shielded_with_coins`] for it.
     pub fn verify_pq_shielded(&self, keys: Verifier<'_>) -> bool {
+        self.verify_pq_shielded_with_coins(keys, &[], &[])
+    }
+
+    /// Verify the proofs as [`Self::verify_pq_shielded`] does, for a transaction that can have
+    /// transparent inputs. The caller looks up the coins that they spend, and supplies those
+    /// of the legacy inputs and those of the post-quantum inputs in input order. Returns
+    /// false if either list does not have one coin for each input.
+    ///
+    /// This does not verify the inputs' scripts, or that the transparent value pool delta is
+    /// the value of these coins less that of the outputs. The caller checks both, as in any
+    /// other v7 transaction.
+    pub fn verify_pq_shielded_with_coins(
+        &self,
+        keys: Verifier<'_>,
+        transparent_coins: &[TxOut],
+        pq_coins: &[PqTxOut],
+    ) -> bool {
+        let Ok(spent) = SpentOutputs::from_previous(self, transparent_coins, pq_coins) else {
+            return false;
+        };
+        let joinsplit_sighash =
+            pq_shielded_digest(BundleId::IRONWOOD_JOINSPLIT, self.txid(), &spent);
         match (self.pq_shielded(), keys) {
             (
                 Some(Operation::SaplingWithdrawal { withdrawal, .. }),
@@ -75,15 +105,15 @@ impl Transaction {
                     orchard: orchard_key,
                 },
             ) => ironwood.verify_key_switch(
-                self.txid(),
+                joinsplit_sighash,
                 orchard,
                 authorization,
                 validity,
                 orchard_key,
             ),
-            (Some(Operation::Payment { ironwood }), Verifier::BonsaiPayment { two, five }) => {
+            (Some(Operation::Payment { ironwood, .. }), Verifier::BonsaiPayment { two, five }) => {
                 self.orchard_key_switch().is_none()
-                    && ironwood.verify_payment(self.txid(), two, five)
+                    && ironwood.verify_payment(joinsplit_sighash, two, five)
             }
             _ => false,
         }

@@ -209,6 +209,7 @@ impl Effects {
 }
 
 /// The typed parts that a transparent payload decodes into.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Parts {
     /// The legacy inputs and outputs, if there are any.
     pub(crate) bundle: Option<transparent::Bundle<transparent::Authorized>>,
