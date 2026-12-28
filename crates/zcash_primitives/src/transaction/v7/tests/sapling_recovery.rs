@@ -5,7 +5,7 @@ use transparent::pq::ParameterSet;
 use zcash_protocol::value::Zatoshis;
 
 use super::super::{BundleData, BundleId, PqParts, PqTxOut, sapling_recovery::Effects};
-use super::bonsai_joinsplit::{Edit, edited, header, sent};
+use super::ironwood_joinsplit::{Edit, edited, header, sent};
 use crate::transaction::{Authorized, Transaction};
 
 const FEE: Zatoshis = Zatoshis::const_from_u64(10_000);
@@ -39,7 +39,7 @@ fn withdrawal_funds_only_the_pq_output_and_fee() {
     assert_eq!(tx.sapling_withdrawal().unwrap().statement(), statement());
     assert_eq!(tx.pq_parts().unwrap().outputs(), &[destination()]);
     assert!(tx.pq_parts().unwrap().inputs().is_empty());
-    assert!(tx.bonsai_joinsplits().is_none());
+    assert!(tx.ironwood_joinsplits().is_none());
     assert!(tx.sapling_bundle().is_none());
     assert!(tx.transparent_bundle().is_none());
     assert!(Effects::new(header(), statement(), destination(), Zatoshis::ZERO).is_err());
@@ -92,7 +92,7 @@ fn reject_mixed_bundles_extra_outputs_and_missing_proofs_at_decode() {
         |(_, _, effects, _)| effects[1].data.push(0),
         |(_, _, effects, _)| {
             effects.push(BundleData {
-                bundle: BundleId::BONSAI_JOINSPLIT,
+                bundle: BundleId::IRONWOOD_JOINSPLIT,
                 data: vec![1],
             })
         },
@@ -127,7 +127,7 @@ fn reject_mixed_bundles_extra_outputs_and_missing_proofs_at_decode() {
 #[cfg(feature = "recovery-transaction")]
 mod proofs {
     use super::*;
-    use crate::transaction::v7::bonsai_joinsplit::RecoveryVerifier;
+    use crate::transaction::v7::ironwood_joinsplit::RecoveryVerifier;
     use orchard::circuit::{ClosedPoolPath, SaplingRecoveryKey, SaplingRecoveryWitness};
     use rand::{SeedableRng, rngs::StdRng};
     use sapling::{
