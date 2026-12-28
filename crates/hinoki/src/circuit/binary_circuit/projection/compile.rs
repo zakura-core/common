@@ -360,7 +360,11 @@ pub(in crate::circuit::binary_circuit) fn locate(blocks: &[Block], wire: Wire) -
 }
 
 /// [`locate`], trying block `near` first.
-fn locate_near(blocks: &[Block], wire: Wire, near: usize) -> (usize, usize) {
+pub(in crate::circuit::binary_circuit) fn locate_near(
+    blocks: &[Block],
+    wire: Wire,
+    near: usize,
+) -> (usize, usize) {
     if let Some(block) = blocks.get(near) {
         match wire {
             Wire::Witness(i) if block.slots.contains(&(i as usize)) => {
