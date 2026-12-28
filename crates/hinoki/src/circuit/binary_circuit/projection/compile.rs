@@ -36,8 +36,44 @@ fn gate_len(code: &[u32]) -> usize {
     len
 }
 
+std::thread_local! {
+    /// How many [`off_the_pool`] calls this thread is inside.
+    static OFF_THE_POOL: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Run `work` with every binary circuit builder on this thread kept off the
+/// thread pool, whatever was asked of the builder itself. The circuits are
+/// the same.
+///
+/// Wrap in this whatever makes a value that another thread waits for with
+/// a lock or a condition variable. A pool worker that waits for the pool
+/// takes up other work of the pool until its own is done. If that is the
+/// work which waits for the value, it waits on the very worker that is
+/// making the value, and neither ends. Work that keeps off the pool never
+/// takes up other work.
+///
+/// This covers what a builder does. It cannot stop `work` from using the
+/// pool in a way of its own.
+pub fn off_the_pool<R>(work: impl FnOnce() -> R) -> R {
+    struct Inside;
+    impl Drop for Inside {
+        fn drop(&mut self) {
+            OFF_THE_POOL.with(|depth| depth.set(depth.get() - 1));
+        }
+    }
+    OFF_THE_POOL.with(|depth| depth.set(depth.get() + 1));
+    let _inside = Inside;
+    work()
+}
+
+/// Whether this thread is inside [`off_the_pool`].
+pub fn is_off_the_pool() -> bool {
+    OFF_THE_POOL.with(|depth| depth.get() != 0)
+}
+
 /// The pages of `batch` in order, compiled on the pool by one of its
-/// workers if the batch is worth sharing out and `shared` allows it.
+/// workers if the batch is worth sharing out, `shared` allows it and the
+/// thread is not inside [`off_the_pool`].
 fn compile_pages(
     batch: core::ops::Range<usize>,
     page: &(impl Fn(usize) -> Vec<u32> + Sync),
@@ -56,7 +92,11 @@ fn compile_pages(
     #[cfg(not(feature = "multicore"))]
     let _ = shared;
     #[cfg(feature = "multicore")]
-    if shared && batch.len() >= 16 && maybe_rayon::current_thread_index().is_some() {
+    if shared
+        && batch.len() >= 16
+        && !is_off_the_pool()
+        && maybe_rayon::current_thread_index().is_some()
+    {
         use crate::multicore::prelude::*;
         return batch.into_par_iter().map(page).collect();
     }
@@ -956,6 +996,55 @@ mod tests {
         // The pool does take pages that are shared out.
         let (seen, _) = threads(true);
         assert!(seen.len() > 1);
+    }
+
+    /// Inside [`off_the_pool`] the pages are compiled by the thread that
+    /// asks, also where the builder would share them out, and the pool
+    /// takes them again afterwards, also after a panic inside.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn pages_are_not_shared_out_inside_off_the_pool() {
+        use std::{
+            collections::HashSet,
+            panic::{AssertUnwindSafe, catch_unwind},
+            sync::Mutex,
+            thread::{ThreadId, current, sleep},
+            time::Duration,
+        };
+
+        const PAGES: usize = 64;
+        let pool = maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .expect("a pool of four workers");
+        // The threads that compile the shared pages of one batch, with the
+        // thread that asked for them.
+        let threads = || {
+            let seen = Mutex::new(HashSet::<ThreadId>::new());
+            let page = |i: usize| {
+                seen.lock().unwrap().insert(current().id());
+                // Long enough for a worker without work to take a page.
+                sleep(Duration::from_millis(1));
+                alloc::vec![i as u32]
+            };
+            compile_pages(0..PAGES, &page, true);
+            (seen.into_inner().unwrap(), current().id())
+        };
+        pool.install(|| {
+            assert!(!is_off_the_pool());
+            let (seen, asked) = off_the_pool(|| off_the_pool(threads));
+            assert_eq!(seen, HashSet::from([asked]));
+            assert!(!is_off_the_pool());
+            let panicked = catch_unwind(AssertUnwindSafe(|| {
+                off_the_pool(|| {
+                    assert!(is_off_the_pool());
+                    panic!("inside");
+                })
+            }));
+            assert!(panicked.is_err() && !is_off_the_pool());
+            let (seen, _) = threads();
+            assert!(seen.len() > 1);
+        });
     }
 
     #[test]

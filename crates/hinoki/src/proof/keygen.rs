@@ -138,10 +138,15 @@ impl KeygenOptions {
         let bound = crate::multicore::scope(|scope| {
             let (whole, part) = (&whole, &part);
             let binary = || {
-                let binary: &BinaryCircuit = whole.get_or_init(binary).as_ref()?;
+                // Each cell is set here and nowhere else, with what was made
+                // before it is taken: the making uses the pool, and nothing
+                // that uses the pool runs inside a cell that waits.
+                let made = binary();
+                let binary: &BinaryCircuit = whole.get_or_init(|| made).as_ref()?;
                 if !one {
                     scope.spawn(move |_| {
-                        part.get_or_init(|| BinaryPart::new(binary));
+                        let made = BinaryPart::new(binary);
+                        part.get_or_init(|| made);
                     });
                 }
                 Ok::<_, &String>(binary)
