@@ -6,7 +6,7 @@
 
 use super::{
     AffineBuilder, BinaryCircuitBuilder, BinaryWire, FormBuild, Wire,
-    projection::{Block, Boundary, locate},
+    projection::{Block, Boundary, locate, locate_near},
     word_additions::{Addition, Bit},
 };
 use std::{
@@ -388,14 +388,17 @@ pub(super) struct Template {
     /// The block as its builder's compiler made it. Only its shape and
     /// programs are read: where it is and what it reads are the copy's own.
     prototype: Block,
+    /// The hash of each page of that block, for a compiler that takes it.
+    prototype_hashes: Vec<u64>,
     /// Where the block starts and ends.
     range: [Boundary; 2],
     /// The input wire that each import of the block reads.
     imports: Vec<usize>,
     /// The constant and wires of each output.
     outputs: Vec<(bool, Vec<Local>)>,
-    /// The derived wires that depend on a temporary product.
-    nonlinear: Vec<u32>,
+    /// The derived wires that depend on a temporary product: a bit for
+    /// each derived wire of the block, from its first.
+    nonlinear: Vec<u64>,
     nested: bool,
     open_temporary: bool,
     /// The index of each wire of the inputs among the distinct ones.
@@ -666,6 +669,21 @@ impl BinaryCircuitBuilder {
         self
     }
 
+    /// Build on the calling thread alone, and never on the workers of the
+    /// thread pool. The circuit is the same.
+    ///
+    /// Ask this of a builder whose result another thread waits for with a
+    /// lock or a condition variable. A pool worker that waits for the pool
+    /// takes up other work of the pool until its own is done. If that is
+    /// the work which waits for this builder's result, it waits on the
+    /// very worker that it runs on, and neither ends. A builder that keeps
+    /// off the pool never takes up other work, so what it builds is done
+    /// whatever the pool does.
+    pub fn off_the_pool(mut self) -> Self {
+        self.blocks.off_the_pool = true;
+        self
+    }
+
     /// Everything that the gates of a block depend on, and the wires that
     /// the key refers to by their index.
     fn block_key(
@@ -791,6 +809,7 @@ impl BinaryCircuitBuilder {
             operands: log.committed,
             spent,
             prototype: blocks[block].clone(),
+            prototype_hashes: self.blocks.page_hashes(&blocks[block]),
             range: [start, end],
             imports: blocks[block]
                 .imports
@@ -805,10 +824,16 @@ impl BinaryCircuitBuilder {
                 })
                 .collect::<Option<_>>()?,
             // The builder checked that each derived index fits.
-            nonlinear: (start.derived as u32..end.derived as u32)
-                .filter(|&index| self.is_marked(index))
-                .map(|index| index - start.derived as u32)
-                .collect(),
+            nonlinear: {
+                let mut marks = vec![0u64; (end.derived - start.derived).div_ceil(64)];
+                for index in start.derived..end.derived {
+                    if self.is_marked(index as u32) {
+                        let local = index - start.derived;
+                        marks[local / 64] |= 1 << (local % 64);
+                    }
+                }
+                marks
+            },
             nested,
             open_temporary: self.open_temporary,
             inputs: inputs.indices,
@@ -866,10 +891,16 @@ impl BinaryCircuitBuilder {
             return Ok(false);
         }
         let blocks = self.blocks.blocks();
+        // An import is mostly of the block that the one before it is of.
+        let mut near = usize::MAX;
         let imports = template
             .imports
             .iter()
-            .map(|&input| locate(blocks, inputs[input]))
+            .map(|&input| {
+                let place = locate_near(blocks, inputs[input], near);
+                near = place.0;
+                place
+            })
             .collect();
         // The block is in this builder's compiler if this builder built it
         // or has copied it before. The first copy of another builder's
@@ -878,7 +909,12 @@ impl BinaryCircuitBuilder {
         if let Some(&block) = self.local_blocks.get(&known) {
             self.blocks.copy(block, end, imports);
         } else {
-            let block = self.blocks.adopt(&template.prototype, end, imports);
+            let block = self.blocks.adopt(
+                &template.prototype,
+                &template.prototype_hashes,
+                end,
+                imports,
+            );
             self.local_blocks.insert(known, block);
         }
         self.circuit.bits = end.bits;
@@ -902,9 +938,7 @@ impl BinaryCircuitBuilder {
                 owner: (!wires.is_empty()).then_some(self.owner),
             };
         }
-        for index in &template.nonlinear {
-            self.mark_nonlinear(derived + index);
-        }
+        self.mark_nonlinear_from(derived, &template.nonlinear);
         self.word_operand_uses += template.operands.len();
         self.word_operands.extend(operands);
         if !template.inside.is_empty() {
@@ -1072,6 +1106,23 @@ mod tests {
                 g.assign(wire, None).unwrap();
             }
         }
+    }
+
+    /// Keeping off the pool changes where a circuit is built and nothing
+    /// of the circuit, alone or as a part that is appended.
+    #[test]
+    fn a_builder_off_the_pool_gives_the_same_circuit() {
+        let mut whole = BinaryCircuitBuilder::new();
+        part(&mut whole, 4, false);
+        part(&mut whole, 8, false);
+        let whole = whole.build().unwrap();
+
+        let mut first = BinaryCircuitBuilder::new().off_the_pool();
+        part(&mut first, 4, false);
+        let mut second = BinaryCircuitBuilder::new().off_the_pool();
+        part(&mut second, 8, false);
+        first.append(second).unwrap();
+        assert_eq!(digest(&first.build().unwrap()), digest(&whole));
     }
 
     #[test]

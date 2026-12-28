@@ -10,6 +10,8 @@ use super::Compiler;
 #[cfg(test)]
 use super::word_from_bits;
 use super::{Atom, Fp, Packed, PrimeField, Slot, Value, WordShape};
+#[cfg(feature = "std")]
+use crate::BinaryCircuit;
 
 const ARITHMETIC: usize = 0;
 const BOUND_CELL: usize = 1;
@@ -429,18 +431,33 @@ impl SeparatedBinary {
 
 #[cfg(feature = "std")]
 impl Compiler {
+    /// [`Self::bind_separated_binary_of`] the binary circuit that the
+    /// relation has.
+    #[cfg(test)]
     pub(super) fn bind_separated_binary(
         &mut self,
+        bindings: Vec<(usize, usize, Atom)>,
+        rows: usize,
+    ) -> Result<(), &'static str> {
+        let binary = core::mem::take(&mut self.relation.binary);
+        let bound = self.bind_separated_binary_of(&binary, bindings, rows);
+        self.relation.binary = binary;
+        bound
+    }
+
+    /// Bind `binary`, which the relation is given afterwards, to the field
+    /// side, with its slots apart from the arithmetic ones. Nothing of the
+    /// circuit is changed.
+    pub(super) fn bind_separated_binary_of(
+        &mut self,
+        binary: &BinaryCircuit,
         bindings: Vec<(usize, usize, Atom)>,
         rows: usize,
     ) -> Result<(), &'static str> {
         let mut resolved = Vec::with_capacity(bindings.len());
         let mut canonical = BTreeSet::new();
         for (start, width, atom) in bindings {
-            if start
-                .checked_add(width)
-                .is_none_or(|end| end > self.relation.binary.bits)
-            {
+            if start.checked_add(width).is_none_or(|end| end > binary.bits) {
                 return Err("invalid binary binding interval");
             }
             let value = self.read(atom)?;
@@ -459,10 +476,10 @@ impl Compiler {
 
         let offset = self.relation.bits;
         let bits = offset
-            .checked_add(self.relation.binary.bits)
+            .checked_add(binary.bits)
             .ok_or("binary witness too large")?;
         self.relation.bits = bits;
-        self.bind_word_additions(offset)?;
+        self.bind_word_additions(&binary.additions, offset)?;
 
         // Keep each word-addition interval contiguous. Binding cells occupy
         // the end of the original arithmetic region so the binary projection
@@ -498,7 +515,7 @@ impl Compiler {
             .ok_or("binary witness too large")?;
         // Binary-only slots are addressed from `arithmetic_bits`, and the
         // grouped slots come first among them.
-        let order = match self.relation.binary.projection.as_deref() {
+        let order = match binary.projection.as_deref() {
             Some(plan) => plan.slot_order(rows, arithmetic_bits, |range| {
                 classes.all(offset + range.start..offset + range.end, BINARY_ONLY)
             }),
@@ -506,7 +523,7 @@ impl Compiler {
         };
         let order = match order {
             Ok(order) => Some(order),
-            Err(reason) if self.relation.binary.requires_alignment() => return Err(reason),
+            Err(reason) if binary.requires_alignment() => return Err(reason),
             // Ordinary packing keeps every slot in construction order.
             Err(_) => None,
         };
@@ -548,10 +565,12 @@ impl Compiler {
             );
         }
         // Each class numbers its bits in order from where the class starts.
+        // Where a slot goes depends on the slot alone, and a relation has
+        // many, so they are moved on all workers.
         let starts = [0, projection_start, binary_start, arithmetic_bits];
-        for slot in &mut self.relation.slots {
+        let moved = |slot: &mut Slot| {
             if slot.width() == 0 {
-                continue;
+                return Ok(());
             }
             let bits = slot.bit()..slot.bit() + slot.width();
             let start = classes.address(bits.start, starts);
@@ -566,6 +585,13 @@ impl Compiler {
                 return Err("binary split would break a packed slot");
             }
             *slot = Slot::new(start, slot.width());
+            Ok(())
+        };
+        {
+            use crate::multicore::prelude::*;
+            const PIECE: usize = 1 << 12;
+            let pieces: Vec<&mut [Slot]> = self.relation.slots.chunks_mut(PIECE).collect();
+            (pieces.into_par_iter()).try_for_each(|piece| piece.iter_mut().try_for_each(moved))?;
         }
         // Cached bit views are keyed by their addresses before the move.
         self.views.clear();
