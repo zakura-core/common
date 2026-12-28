@@ -2059,12 +2059,14 @@ impl BinaryCircuitBuilder {
             total.extend_from_slice(&parity);
             // The carry was made in this call, after every wire of the
             // operands, so no form of theirs has it.
+            debug_assert!(carried.iter().all(|carry| !parity.contains(carry)));
             total.extend_from_slice(carried);
             let total_constant = parity_constant ^ carry_constant;
             let owner = left.owner.or(right.owner).or(carry.map(|_| self.owner));
             if i + 1 < bits {
                 with_carry.clear();
                 with_carry.extend_from_slice(left_wires);
+                debug_assert!(carried.iter().all(|carry| !left_wires.contains(carry)));
                 with_carry.extend_from_slice(carried);
                 let with_carry_constant = left_constant ^ carry_constant;
                 if i % 2 == 0 {
