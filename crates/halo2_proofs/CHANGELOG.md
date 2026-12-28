@@ -10,6 +10,27 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.10] - 2026-12-28
+
+### Added
+
+- Added `plonk::backend::Assembled::fixed_cell`, which the unstable Hinoki
+  backend reads: the value of a fixed column on any row
+  ([#1248](https://github.com/zakura-core/common/pull/1248)).
+
+### Changed
+
+- Changed `plonk::backend::Assembled::copy_cycles`, which the unstable Hinoki
+  backend reads, to return the new `plonk::backend::CopyCycles`. It keeps the
+  copy cycles only for the cells that a copy names, so synthesizing a circuit
+  for a Hinoki key takes less memory and time
+  ([#1239](https://github.com/zakura-core/common/pull/1239)).
+- Changed `plonk::backend::Assembled::fixed`, which the unstable Hinoki backend
+  reads, to hold a fixed column only up to its last row that was assigned or
+  that a selector is enabled on. Every row after that is zero. Synthesizing a
+  circuit for a Hinoki key takes less memory and time
+  ([#1248](https://github.com/zakura-core/common/pull/1248)).
+
 ## [8.0.0-alpha.6] - 2026-12-25
 
 ### Changed

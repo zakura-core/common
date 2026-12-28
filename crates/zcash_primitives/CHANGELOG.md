@@ -10,6 +10,41 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.10] - 2026-12-28
+
+### Added
+
+- Withdraw Sapling notes into one PQ transparent output with a recovery proof
+  checked against the frozen Sapling root supplied by the node
+  ([#1247](https://github.com/zakura-core/common/pull/1247)).
+
+### Changed
+
+- Key switches and Bonsai payments now share the experimental Ironwood
+  JoinSplit identifier `(4, 1)` and the `ironwood_joinsplit` API. Wallets
+  must rebuild and sign pending transactions that used `(4, 4)`. The retired
+  spending-key format is no longer hashable as a registered bundle
+  ([#1265](https://github.com/zakura-core/common/pull/1265)).
+- `TransactionDigest` has a new required method, `digest_sapling_withdrawal`,
+  which digests a Sapling withdrawal to a PQ transparent output. Implementations
+  outside this crate must add it ([#1269](https://github.com/zakura-core/common/pull/1269)).
+- The experimental Orchard key switch (`BundleId::ORCHARD_KEY_SWITCH`) now
+  uses `(3, 1)`. Wallets must rebuild and sign pending key switches that used
+  `(3, 4)`. The retired Orchard withdrawal identifier `BundleId::ORCHARD_RECOVERY`
+  was removed ([#1270](https://github.com/zakura-core/common/pull/1270)).
+
+### Removed
+
+- NU9 transactions can no longer withdraw Orchard notes with a standalone
+  OrchardRecovery proof. Use an Orchard key switch instead. Archived withdrawals
+  still round-trip as envelopes, but the current transaction ID and authorization
+  digest functions reject their Orchard payloads
+  ([#1254](https://github.com/zakura-core/common/pull/1254)).
+- Retired standalone spending-key JoinSplits and the Sapling withdrawals that
+  used them. Archived envelopes remain readable, but the current digest
+  functions reject their retired JoinSplit layout
+  ([#1256](https://github.com/zakura-core/common/pull/1256)).
+
 ## [8.0.0-alpha.9] - 2026-12-27
 
 ### Added
