@@ -212,9 +212,10 @@ fn payments_and_switches_share_one_ironwood_variant() {
     assert_eq!(BundleId::IRONWOOD_JOINSPLIT, current);
     assert!(retired.registration().is_none());
 
-    for tx in [payment(), signed_key_switch()] {
+    // The same transaction with the retired identifier in all three maps.
+    let with_retired_id = |bytes: &[u8]| {
         let (header, mut deltas, mut effects, mut auth) =
-            Envelope::read(encode(&tx).as_slice()).unwrap().into_parts();
+            Envelope::read(bytes).unwrap().into_parts();
         for map in [&mut effects, &mut auth] {
             let entry = map.last_mut().unwrap();
             assert_eq!(entry.bundle, current);
@@ -222,8 +223,35 @@ fn payments_and_switches_share_one_ironwood_variant() {
         }
         let delta = deltas.iter_mut().find(|d| d.bundle == current).unwrap();
         delta.bundle = retired;
-        let old = Envelope::new(header, deltas, effects, auth).unwrap();
-        assert!(Transaction::from_v7_envelope_with_recovery(old).is_err());
+        Envelope::new(header, deltas, effects, auth).unwrap()
+    };
+
+    // `previous` is the wire hash that `independent_vectors` had for the retired
+    // identifier, so the identifier is the only difference between the two encodings.
+    // The ordinary reader refuses the payment at its unregistered JoinSplits, and the
+    // key switch at its Orchard spends, which only the recovery reader accepts.
+    for (tx, previous, error) in [
+        (
+            payment(),
+            "8ef6af751e5743ceff8de593d079442fd77c3b4b5d7a2dbbd4b0b03139a4bb76",
+            "the v7 bundle is not registered",
+        ),
+        (
+            signed_key_switch(),
+            "04afcb1d2c803ec10f4a181eef6ad1f0dedbee2f31d4e238ad3ef12b597dbcb9",
+            "recovery requires explicit opt-in",
+        ),
+    ] {
+        let mut bytes = encode(&tx);
+        let rejected = Transaction::from_v7_envelope_with_recovery(with_retired_id(&bytes));
+        assert_eq!(alloc::format!("{}", rejected.unwrap_err()), error);
+
+        // The branch that `independent_vectors` hashes its encodings under.
+        bytes[8..12].copy_from_slice(&0x11223344u32.to_le_bytes());
+        let mut old = vec![];
+        with_retired_id(&bytes).write(&mut old).unwrap();
+        assert_eq!(old.len(), bytes.len());
+        assert_eq!(hash(&old).to_hex().as_str(), previous);
     }
 }
 
