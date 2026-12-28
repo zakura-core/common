@@ -1,8 +1,4 @@
 //! Signature types for the Orchard protocol.
-//!
-//! With `pallas-sensei`, Pallas operations use Sensei/Udon variable-time
-//! arithmetic. Secret-key operations have the timing assumptions documented
-//! by that implementation’s RedPallas module.
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
@@ -15,8 +11,6 @@ use group::GroupEncoding as _;
 use group::{Group as _, ff::PrimeField as _};
 #[cfg(feature = "pallas-pasta")]
 use pasta_curves::{glv::Table, pallas};
-#[cfg(feature = "pallas-sensei")]
-use sensei::primitives::pallas;
 
 use crate::{SigType, private};
 
@@ -237,14 +231,7 @@ impl VartimeMultiscalarMul for pallas::Point {
         I::Item: Borrow<Self::Scalar>,
         J: IntoIterator<Item = Option<pallas::Point>>,
     {
-        #[cfg(feature = "pallas-pasta")]
-        {
-            pasta_multiscalar_mul(scalars, points)
-        }
-        #[cfg(not(feature = "pallas-pasta"))]
-        {
-            wnaf_multiscalar_mul(scalars, points)
-        }
+        pasta_multiscalar_mul(scalars, points)
     }
 }
 
@@ -279,9 +266,9 @@ where
     ))
 }
 
-/// Interleaved width-5 wNAF over projective lookup tables (the Sensei
-/// backend's MSM, and the reference for the pasta path's tests).
-#[cfg(all(feature = "alloc", any(test, not(feature = "pallas-pasta"))))]
+/// Interleaved width-5 wNAF over projective lookup tables (the reference for
+/// the pasta path's tests).
+#[cfg(all(feature = "alloc", test))]
 #[allow(non_snake_case)]
 fn wnaf_multiscalar_mul<I, J>(scalars: I, points: J) -> Option<pallas::Point>
 where

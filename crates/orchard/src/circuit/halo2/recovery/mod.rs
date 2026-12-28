@@ -5,7 +5,9 @@ mod gadget;
 #[cfg(feature = "recovery-proofs")]
 mod ironwood_join_split;
 pub(super) mod key_switch;
-#[cfg(feature = "closed-pool-verification")]
+// The key switch proves Orchard notes with this statement's circuit.
+#[cfg(feature = "recovery-proofs")]
+#[cfg_attr(not(feature = "closed-pool-verification"), allow(dead_code))]
 mod orchard_recovery;
 #[cfg(feature = "closed-pool-verification")]
 mod sapling_recovery;
@@ -16,13 +18,16 @@ pub use ironwood_join_split::RecoveryBenchmarkFixture;
 pub use ironwood_join_split::{
     BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier,
     Instance as JoinSplitInstance, JoinSplitWitness, LegacyLeaf, MissingLeftSibling,
-    RecoveryAnchor, RecoveryPath, RecoveryTree, SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey,
-    SpendingKeyJoinSplitProof, SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness,
-    SpendingKeyJoinSplitWitnessError,
+    RecoveryAnchor, RecoveryPath, RecoveryTree,
 };
 #[cfg(feature = "recovery-proofs")]
 pub use key_switch::authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
+};
+#[cfg(feature = "recovery-proofs")]
+pub use key_switch::orchard_recovery::{
+    Instance as KeySwitchOrchardInstance, KeySwitchOrchardKey, KeySwitchOrchardWitness,
+    OrchardRecoveryPath, OrchardRecoveryTree,
 };
 #[cfg(feature = "recovery-proofs")]
 pub use key_switch::validity::KeySwitchValidityKey;

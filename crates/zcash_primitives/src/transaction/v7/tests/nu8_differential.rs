@@ -75,6 +75,7 @@ fn check_transaction(tx: &Transaction, v: &Vector) {
     let name = v.name;
     assert_eq!(tx.consensus_branch_id(), BranchId::Nu8, "{name}");
     assert_eq!(tx.is_coinbase(), v.fee.is_none(), "{name}");
+    assert!(tx.bonsai_joinsplits().is_none(), "{name}");
     let mut bytes = Vec::new();
     tx.write(&mut bytes).unwrap();
     assert_eq!(bytes, v.bytes, "{name}");
@@ -129,13 +130,18 @@ fn nu8_readers_match_zakura() {
                 "{}",
                 v.name
             );
+            check_transaction(
+                &Transaction::from_v7_envelope_with_recovery(envelope).unwrap(),
+                v,
+            );
         }
     }
 }
 
-/// Missing authorization must fail even when the envelope remains readable.
+/// A missing authorization can leave a readable envelope. Neither typed
+/// reader may turn it back into a payment, even with recovery enabled.
 #[test]
-fn nu8_requires_authorizations() {
+fn nu8_readers_require_the_same_authorizations() {
     for v in VECTORS
         .iter()
         .filter(|v| !v.deltas.is_empty() && v.fee.is_some())
@@ -147,6 +153,11 @@ fn nu8_requires_authorizations() {
         envelope.write(&mut bytes).unwrap();
         assert!(
             Transaction::read(&bytes[..], BranchId::Nu8).is_err(),
+            "{}",
+            v.name
+        );
+        assert!(
+            Transaction::from_v7_envelope_with_recovery(envelope).is_err(),
             "{}",
             v.name
         );

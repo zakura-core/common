@@ -38,6 +38,16 @@ pub struct SelectorAssignment<F> {
     pub(super) assigned_root: usize,
 }
 
+/// The rows from the first that a selector is enabled on to the last, and no
+/// rows for a selector that is enabled on none.
+fn enabled_span(activations: &[bool]) -> core::ops::Range<usize> {
+    let Some(first) = activations.iter().position(|&enabled| enabled) else {
+        return 0..0;
+    };
+    let last = activations.iter().rposition(|&enabled| enabled);
+    first..last.map_or(first, |last| last + 1)
+}
+
 /// This function takes a vector that defines each selector as well as a closure
 /// used to allocate new fixed columns, and returns the assignment of each
 /// combination as well as details about each selector assignment.
@@ -110,9 +120,11 @@ where
     // row. This matrix is symmetric and the diagonal entries are false, so we
     // only need to store the lower triangular entries.
     //
-    // Every pair of selectors is compared over every row, so the rows are
-    // read eight at a time, and each selector is compared with the ones
-    // before it on its own worker.
+    // Every pair of selectors is compared, but only over the rows between
+    // the first and the last that both are enabled on: a selector is
+    // enabled on the rows of its gates, which are few of the rows of a
+    // circuit. Those rows are read eight at a time, and each selector is
+    // compared with the ones before it on its own worker.
     fn conflict(left: &[bool], right: &[bool]) -> bool {
         let word = |bits: &[bool; 8]| u64::from_ne_bytes(bits.map(u8::from));
         let (left, left_rest) = left.as_chunks::<8>();
@@ -120,11 +132,17 @@ where
         (left.iter().zip(right)).any(|(l, r)| word(l) & word(r) != 0)
             || (left_rest.iter().zip(right_rest)).any(|(l, r)| l & r)
     }
+    let spans: Vec<_> = (selectors.iter())
+        .map(|selector| enabled_span(&selector.activations))
+        .collect();
     // Row `i` says which of the selectors before selector `i` it conflicts with.
     let exclusions = |i: usize| -> Vec<bool> {
         let rows = &selectors[i].activations;
-        (selectors[..i].iter())
-            .map(|other| conflict(rows, &other.activations))
+        (selectors[..i].iter().zip(&spans))
+            .map(|(other, span)| {
+                let both = span.start.max(spans[i].start)..span.end.min(spans[i].end);
+                both.start < both.end && conflict(&rows[both.clone()], &other.activations[both])
+            })
             .collect()
     };
     #[cfg(feature = "std")]
@@ -199,7 +217,8 @@ where
 
         let mut assigned_root = F::ONE;
         let mut assigned_root_index = 1;
-        selector_assignments.extend(combination.into_iter().map(|selector| {
+        let combined = combination.into_iter().zip(&combination_added);
+        selector_assignments.extend(combined.map(|(selector, &index)| {
             // Compute the expression for substitution. This produces an expression of the
             // form
             //     q * Prod[i = 1..=combination_len, i != assigned_root](i - q)
@@ -217,9 +236,10 @@ where
             }
 
             // Update the combination assignment
-            for (combination, selector) in combination_assignment
+            let span = spans[index].clone();
+            for (combination, selector) in combination_assignment[span.clone()]
                 .iter_mut()
-                .zip(selector.activations.iter())
+                .zip(selector.activations[span].iter())
             {
                 // This will not overwrite another selector's activations because
                 // we have ensured that selectors are disjoint.
@@ -291,6 +311,81 @@ mod tests {
         {
             (list, degree)
         }
+    }
+
+    #[test]
+    fn a_span_runs_from_the_first_enabled_row_to_the_last() {
+        let rows = |enabled: &[usize]| {
+            (0..20)
+                .map(|row| enabled.contains(&row))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(enabled_span(&rows(&[])), 0..0);
+        assert_eq!(enabled_span(&rows(&[7])), 7..8);
+        assert_eq!(enabled_span(&rows(&[0, 19])), 0..20);
+        assert_eq!(enabled_span(&rows(&[3, 5, 11])), 3..12);
+    }
+
+    /// Selectors conflict by the rows they share, wherever those are in
+    /// the rows that each is enabled between.
+    #[test]
+    fn selectors_are_combined_unless_they_share_a_row() {
+        // More rows than the eight that are read at a time, and not a
+        // multiple of eight.
+        let rows = 45;
+        let selector = |selector: usize, enabled: &[usize]| SelectorDescription {
+            selector,
+            activations: (0..rows).map(|row| enabled.contains(&row)).collect(),
+            max_degree: 1,
+        };
+        let combinations = |selectors: Vec<SelectorDescription>| {
+            let mut columns = 0;
+            let (_, assignments) = process::<Fp, _>(selectors, 8, || {
+                columns += 1;
+                Expression::Fixed(FixedQuery {
+                    index: columns - 1,
+                    column_index: columns - 1,
+                    rotation: Rotation::cur(),
+                })
+            });
+            let mut combinations = vec![0; assignments.len()];
+            for assignment in assignments {
+                combinations[assignment.selector] = assignment.combination_index;
+            }
+            combinations
+        };
+        // One enabled between the rows of the other, with no row of both.
+        assert_eq!(
+            combinations(vec![selector(0, &[2, 40]), selector(1, &[9, 17])]),
+            [0, 0]
+        );
+        // After the other, and enabled on no row at all.
+        assert_eq!(
+            combinations(vec![selector(0, &[2, 3]), selector(1, &[30, 44])]),
+            [0, 0]
+        );
+        assert_eq!(
+            combinations(vec![selector(0, &[2, 3]), selector(1, &[])]),
+            [0, 0]
+        );
+        // A shared row: the last of one and the first of the other, the
+        // last row of all, and one in the middle of both.
+        let sharing: [[&[usize]; 2]; 3] = [
+            [&[5, 20], &[20, 31]],
+            [&[3, 44], &[44]],
+            [&[1, 20, 44], &[9, 20, 30]],
+        ];
+        for [first, second] in sharing {
+            let pair = vec![selector(0, first), selector(1, second)];
+            assert_eq!(combinations(pair), [0, 1], "{first:?} and {second:?}");
+        }
+        // The third joins the first: it shares a row with the second only.
+        let three = vec![
+            selector(0, &[4, 12]),
+            selector(1, &[12, 13]),
+            selector(2, &[13, 41]),
+        ];
+        assert_eq!(combinations(three), [0, 1, 0]);
     }
 
     proptest! {

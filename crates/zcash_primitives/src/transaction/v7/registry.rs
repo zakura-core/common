@@ -2,8 +2,6 @@
 
 use core::fmt;
 
-use zcash_protocol::consensus::BranchId;
-
 /// A ZIP 248 `bundleType`: the protocol or value pool that a bundle operates on.
 ///
 /// Encoded as a `compactSize`, so every value fits in a `u32`.
@@ -50,12 +48,10 @@ pub struct BundleVariant(u32);
 impl BundleVariant {
     /// Variant 0, registered for each bundle type in v7.
     pub const V0: Self = Self(0);
-    /// Variant 2 of the Ironwood bundle type: the Ironwood bundle with opaque payloads
-    /// ([`BundleId::IRONWOOD_OPAQUE_PAYLOADS`]).
-    ///
-    /// The number is a prototype placeholder pending its assignment in ZIP 248's
-    /// registry; variant 1 is provisionally ZIP 231's.
-    pub const V2: Self = Self(2);
+    /// Historical Sapling and Orchard withdrawals and Ironwood JoinSplits.
+    pub const V1: Self = Self(1);
+    /// Key switches and Bonsai payments.
+    pub const V4: Self = Self(4);
 
     /// Constructs a bundle variant from its identifier.
     pub const fn new(id: u32) -> Self {
@@ -88,14 +84,30 @@ impl BundleId {
     pub const ORCHARD: Self = Self::v0(BundleType::ORCHARD);
     /// Ironwood, variant 0.
     pub const IRONWOOD: Self = Self::v0(BundleType::IRONWOOD);
-    /// Ironwood, variant 2. The flags are followed by one 1,600-byte opaque payload
-    /// per Action in Action order, with no length prefix. Consensus commits to the
-    /// bytes without interpreting them. All other fields and the authorizing data
-    /// match [`BundleId::IRONWOOD`]. This variant is active from NU9.
-    ///
-    /// The variant number is a prototype placeholder pending its assignment in ZIP
-    /// 248's registry.
-    pub const IRONWOOD_OPAQUE_PAYLOADS: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V2);
+    /// Retired Sapling withdrawal, retained for historical envelope digests.
+    pub const SAPLING_RECOVERY: Self = Self::new(BundleType::SAPLING, BundleVariant::V1);
+    /// Retired Orchard withdrawal, retained for historical envelope digests.
+    pub const ORCHARD_RECOVERY: Self = Self::new(BundleType::ORCHARD, BundleVariant::V1);
+    /// Retired Ironwood JoinSplit, retained for historical envelope digests.
+    pub const IRONWOOD_JOINSPLIT: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V1);
+
+    /// The Orchard notes that a key switch spends. The variant is provisional.
+    pub const ORCHARD_KEY_SWITCH: Self = Self::new(BundleType::ORCHARD, BundleVariant::V4);
+    /// The Ironwood JoinSplits of a key switch or a Bonsai payment. The variant is provisional.
+    pub const BONSAI_JOINSPLIT: Self = Self::new(BundleType::IRONWOOD, BundleVariant::V4);
+
+    /// Whether this bundle requires explicit recovery support.
+    pub const fn is_recovery(self) -> bool {
+        matches!(
+            self,
+            Self::SAPLING_RECOVERY
+                | Self::ORCHARD_RECOVERY
+                | Self::IRONWOOD_JOINSPLIT
+                | Self::ORCHARD_KEY_SWITCH
+                | Self::BONSAI_JOINSPLIT
+        )
+    }
+
     /// Transaction fee, variant 0.
     pub const FEE: Self = Self::v0(BundleType::FEE);
     /// ZIP 233 NSM field, variant 0.
@@ -134,53 +146,17 @@ impl BundleId {
             | Self::SAPLING
             | Self::ORCHARD
             | Self::IRONWOOD
-            | Self::IRONWOOD_OPAQUE_PAYLOADS => Some(ALL),
+            | Self::SAPLING_RECOVERY
+            | Self::ORCHARD_RECOVERY
+            | Self::IRONWOOD_JOINSPLIT
+            | Self::ORCHARD_KEY_SWITCH
+            | Self::BONSAI_JOINSPLIT => Some(ALL),
             Self::COINBASE => Some(Registration {
                 authorizing: false,
                 ..ALL
             }),
             Self::FEE | Self::NSM => Some(DELTA_ONLY),
             _ => None,
-        }
-    }
-
-    /// Returns whether this pair may appear in a v7 transaction of the consensus
-    /// branch `branch`, if it is registered.
-    ///
-    /// Every variant 0 pair is active wherever v7 transactions are valid.
-    /// [`BundleId::IRONWOOD_OPAQUE_PAYLOADS`] is active from NU9.
-    pub fn is_active_in(self, branch: BranchId) -> bool {
-        if self != Self::IRONWOOD_OPAQUE_PAYLOADS {
-            return true;
-        }
-        // Each new branch decides whether it keeps the opaque payload variant.
-        match branch {
-            BranchId::Sprout
-            | BranchId::Overwinter
-            | BranchId::Sapling
-            | BranchId::Blossom
-            | BranchId::Heartwood
-            | BranchId::Canopy
-            | BranchId::Nu5
-            | BranchId::Nu6
-            | BranchId::Nu6_1
-            | BranchId::Nu6_2
-            | BranchId::Nu6_3
-            | BranchId::Nu7
-            | BranchId::Nu8 => false,
-            BranchId::Nu9 => true,
-        }
-    }
-
-    /// Returns the identifier of an Ironwood bundle: [`BundleId::IRONWOOD_OPAQUE_PAYLOADS`] if
-    /// it carries opaque payloads, and [`BundleId::IRONWOOD`] otherwise.
-    pub fn of_ironwood_bundle<A: orchard::bundle::Authorization, V>(
-        bundle: &orchard::Bundle<A, V>,
-    ) -> Self {
-        if bundle.opaque_payloads().is_some() {
-            Self::IRONWOOD_OPAQUE_PAYLOADS
-        } else {
-            Self::IRONWOOD
         }
     }
 }
@@ -234,40 +210,14 @@ mod tests {
             None
         );
         assert_eq!(
-            BundleId::new(BundleType::SAPLING, BundleVariant::new(1)).registration(),
+            BundleId::new(BundleType::SAPLING, BundleVariant::new(3)).registration(),
             None
         );
     }
 
-    /// The Ironwood opaque payload variant is registered in every map, as variant 0 of the
-    /// Ironwood type is, and no other Ironwood variant is.
     #[test]
-    fn ironwood_opaque_payloads_are_registered_and_its_neighbours_are_not() {
-        assert_eq!(
-            BundleId::IRONWOOD_OPAQUE_PAYLOADS,
-            BundleId::new(BundleType::IRONWOOD, BundleVariant::V2)
-        );
-        assert_eq!(
-            BundleId::IRONWOOD_OPAQUE_PAYLOADS.registration(),
-            BundleId::IRONWOOD.registration()
-        );
-        for unregistered in [1, 3] {
-            assert_eq!(
-                BundleId::new(BundleType::IRONWOOD, BundleVariant::new(unregistered))
-                    .registration(),
-                None,
-                "Ironwood variant {unregistered}"
-            );
-        }
-    }
-
-    #[test]
-    fn ironwood_opaque_payloads_are_active_from_nu9() {
-        use zcash_protocol::consensus::BranchId;
-
-        assert!(!BundleId::IRONWOOD_OPAQUE_PAYLOADS.is_active_in(BranchId::Nu8));
-        assert!(BundleId::IRONWOOD_OPAQUE_PAYLOADS.is_active_in(BranchId::Nu9));
-        assert!(BundleId::IRONWOOD.is_active_in(BranchId::Nu8));
-        assert!(BundleId::IRONWOOD.is_active_in(BranchId::Nu9));
+    fn retired_ironwood_actions_are_unregistered() {
+        let retired = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(2));
+        assert_eq!(retired.registration(), None);
     }
 }

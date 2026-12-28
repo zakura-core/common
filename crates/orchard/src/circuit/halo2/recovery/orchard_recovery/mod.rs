@@ -1,5 +1,9 @@
-//! A model of the OrchardRecovery statement, which spends the notes of the closed
-//! Orchard pool.
+//! Standalone OrchardRecovery circuit, superseded by Orchard key switches.
+//!
+//! NU9 transactions spend closed Orchard notes through the key switch mechanism.
+//! Its Orchard proof opens a shared key commitment and requires a separate
+//! authorization proof. This standalone circuit takes the spending key as a
+//! private input and remains available for reference and tests.
 //!
 //! An Orchard note has no `rcm` that binds its fields, so its commitment alone does not
 //! say which note it is once discrete logarithms are easy to find. This statement gets the
@@ -18,8 +22,7 @@
 //!
 //! The derivation of the keys is that of the [IronwoodJoinSplit] statement. The statement
 //! makes no note. Its public balance is the value that leaves the Orchard pool.
-//! The accompanying [IronwoodJoinSplit] deposits that value less the fee.
-//! Its inputs may have zero value or contribute existing Ironwood funds to the outputs.
+//! In the retired transaction format an [IronwoodJoinSplit] deposited that value less the fee.
 //!
 //! # Division between the relations
 //!
@@ -83,12 +86,13 @@ use super::{
     },
 };
 
-mod binary;
-mod proof;
+pub(super) mod binary;
+pub(super) mod proof;
 #[cfg(feature = "recovery-circuit")]
 mod testing;
 #[cfg(all(test, feature = "recovery-circuit"))]
 mod tests;
+#[cfg(feature = "closed-pool-verification")]
 pub(super) mod wallet;
 
 #[cfg(feature = "recovery-circuit")]
@@ -202,39 +206,86 @@ impl ZeroConfig {
     }
 }
 
-/// Configuration of the OrchardRecovery circuit.
+/// Configuration of a circuit that spends Orchard notes. `M` is the number of BLAKE2b lanes
+/// that it has past the two for the keys.
 #[derive(Clone)]
-struct Config {
-    shared: SharedConfig<NOTES>,
+pub(super) struct Config<const M: usize = NOTES> {
+    pub(super) shared: SharedConfig<NOTES, M>,
     swu: SimplifiedSwuConfig,
     words: BoundWordsConfig,
     zero: ZeroConfig,
 }
 
-/// The private inputs for one Orchard note.
-struct InputNote {
-    note: Value<Note>,
-    /// The ephemeral key that the note was sent with.
-    epk: Value<pallas::Affine>,
-    /// The scope of the incoming viewing key that the address of the note is under.
-    scope: Value<Scope>,
-    /// The path from the leaf of the note to the anchor of the pool's tree.
-    path: Option<StaticPath>,
+impl<const M: usize> Config<M> {
+    /// Configure the shared chips and those that open an [`InputNote`].
+    pub(super) fn configure(meta: &mut ConstraintSystem<Fp>) -> Self {
+        let shared = SharedConfig::configure::<true>(meta);
+        let [swu @ .., _] = shared.advices;
+        let swu = SimplifiedSwuConfig::configure(meta, swu);
+        let [value, inverse, is_zero, ..] = shared.advices;
+        Self {
+            shared,
+            swu,
+            words: BoundWordsConfig::configure(meta),
+            zero: ZeroConfig::configure(meta, [value, inverse, is_zero]),
+        }
+    }
 }
 
-/// The OrchardRecovery circuit, with its private inputs.
+/// The private inputs for one Orchard note.
+pub(super) struct InputNote {
+    pub(super) note: Value<Note>,
+    /// The ephemeral key that the note was sent with.
+    pub(super) epk: Value<pallas::Affine>,
+    /// The scope of the incoming viewing key that the address of the note is under.
+    pub(super) scope: Value<Scope>,
+    /// The path from the leaf of the note to the anchor of the pool's tree.
+    pub(super) path: Option<StaticPath>,
+}
+
+/// The standalone OrchardRecovery circuit, superseded by the key switch mechanism.
 struct OrchardRecovery {
     /// The spending key that every input is under.
     sk: Value<SpendingKey>,
     inputs: [InputNote; NOTES],
 }
 
+impl<const M: usize> Config<M> {
+    /// Open every input under the keys, and constrain the public nullifiers and balance.
+    pub(super) fn spend(
+        &self,
+        mut layouter: impl Layouter<Fp>,
+        inputs: &[InputNote],
+        nk: &Cell,
+        ivks: &[Cell; 2],
+    ) -> Result<(), Error> {
+        let shared = &self.shared;
+        let mut values = Vec::with_capacity(inputs.len());
+        for (index, input) in inputs.iter().enumerate() {
+            let (nullifier, value) = input.open(
+                self,
+                layouter.namespace(|| format!("input {index}")),
+                nk,
+                ivks,
+            )?;
+            layouter.constrain_instance(nullifier.cell(), shared.primary, NULLIFIER_ROW + index)?;
+            values.push(value);
+        }
+        shared.payment.balance.enforce(
+            layouter.namespace(|| "Orchard balance"),
+            &values,
+            &[],
+            BALANCE_ROW,
+        )
+    }
+}
+
 impl InputNote {
     /// Open the note under one of the shared incoming viewing keys, and return what it
     /// reveals as its nullifier, and its value.
-    fn open(
+    fn open<const M: usize>(
         &self,
-        config: &Config,
+        config: &Config<M>,
         mut layouter: impl Layouter<Fp>,
         nk: &Cell,
         ivks: &[Cell; 2],
@@ -380,16 +431,7 @@ impl Circuit<Fp> for OrchardRecovery {
     }
 
     fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
-        let shared = SharedConfig::configure::<true>(meta);
-        let [swu @ .., _] = shared.advices;
-        let swu = SimplifiedSwuConfig::configure(meta, swu);
-        let [value, inverse, is_zero, ..] = shared.advices;
-        Config {
-            shared,
-            swu,
-            words: BoundWordsConfig::configure(meta),
-            zero: ZeroConfig::configure(meta, [value, inverse, is_zero]),
-        }
+        Config::configure(meta)
     }
 
     fn synthesize(
@@ -404,23 +446,7 @@ impl Circuit<Fp> for OrchardRecovery {
         let keys = derive_keys(shared, layouter.namespace(|| "shared keys"), sk)?;
         let (nk, ivks) = viewing_keys(shared, layouter.namespace(|| "viewing keys"), &keys)?;
 
-        let mut values = Vec::with_capacity(NOTES);
-        for (index, input) in self.inputs.iter().enumerate() {
-            let (nullifier, value) = input.open(
-                &config,
-                layouter.namespace(|| format!("input {index}")),
-                &nk,
-                &ivks,
-            )?;
-            layouter.constrain_instance(nullifier.cell(), shared.primary, NULLIFIER_ROW + index)?;
-            values.push(value);
-        }
-        shared.payment.balance.enforce(
-            layouter.namespace(|| "Orchard balance"),
-            &values,
-            &[],
-            BALANCE_ROW,
-        )
+        config.spend(layouter, &self.inputs, &nk, &ivks)
     }
 }
 

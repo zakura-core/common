@@ -22,6 +22,8 @@ pub(crate) use evaluation::Bits;
 pub(crate) mod projection;
 #[cfg(feature = "std")]
 pub(crate) mod repeated_blocks;
+#[cfg(feature = "std")]
+mod repeated_parts;
 mod span;
 pub(crate) mod word_additions;
 use span::Span;
@@ -1256,6 +1258,31 @@ impl core::hash::Hasher for FormHasher {
 
 pub(crate) type FormBuild = core::hash::BuildHasherDefault<FormHasher>;
 
+/// A short form that the builder stored, with the offsets themselves, so
+/// that finding it again reads nothing else.
+#[cfg(feature = "std")]
+#[derive(Clone, Copy, Debug)]
+struct RecentForm {
+    fingerprint: u64,
+    span: Option<Span>,
+    count: u8,
+    offsets: [PackedWireOffset; RecentForm::WIRES],
+}
+
+#[cfg(feature = "std")]
+impl RecentForm {
+    // Most forms have this many wires or fewer.
+    const WIRES: usize = 4;
+    // A power of two. The table is 32 KiB.
+    const ENTRIES: usize = 1 << 10;
+    const NONE: Self = Self {
+        fingerprint: 0,
+        span: None,
+        count: 0,
+        offsets: [PackedWireOffset(0); Self::WIRES],
+    };
+}
+
 /// Constructs a binary circuit while checking every wire's origin and range.
 #[cfg(feature = "std")]
 #[derive(Debug, Default)]
@@ -1263,12 +1290,23 @@ pub struct BinaryCircuitBuilder {
     circuit: BinaryCircuit,
     owner: Owner,
     shared_forms: HashMap<u64, Span, FormBuild>,
+    // The forms stored last, by the low bits of their fingerprints. Nearly
+    // every form is one of these, and this table is small enough to stay in
+    // the nearest cache while `shared_forms` and the wires it points to are
+    // megabytes. Empty until the first form.
+    recent_forms: Vec<RecentForm>,
     // The blocks before the last boundary. The circuit's tables hold only
     // what came after it, and index their own entries. Wires keep the
     // positions they have in the whole circuit.
     blocks: projection::Compiler,
     // The blocks that `repeated_block` can copy.
     templates: repeated_blocks::Templates,
+    // The block of each template in `templates` that this builder's
+    // compiler holds, by the template's address: the one this builder
+    // built, or its first copy of another builder's.
+    local_blocks: HashMap<usize, usize, FormBuild>,
+    // The blocks that are built ahead of this builder, if it was given any.
+    prebuilt: Option<repeated_blocks::PrebuiltBlocks>,
     // Whether there was a boundary.
     bounded: bool,
     // Whether no gate follows the last temporary product.
@@ -1291,6 +1329,11 @@ pub struct BinaryCircuitBuilder {
     // The word operands that the block being built commits, while
     // `repeated_block` builds one that it may copy later.
     operand_log: Option<repeated_blocks::OperandLog>,
+    // The parts that `repeated_part` can repeat.
+    parts: repeated_parts::Parts,
+    // The derived wires, temporary products and gates that the part being
+    // built adds, in their order, while `repeated_part` builds one.
+    part_log: Option<Vec<u8>>,
 }
 
 #[cfg(feature = "std")]
@@ -1393,14 +1436,29 @@ impl BinaryCircuitBuilder {
     /// serves the fingerprint, the comparison with a stored form and the
     /// stored form itself. `None` for any other form.
     fn store_packed(&mut self, expression: &AffineBuilder) -> Result<Option<Affine>, &'static str> {
+        self.store_packed_wires(expression.constant, expression.wires.as_slice())
+    }
+
+    /// [`Self::store_packed`] for a form given as its constant and wires.
+    pub(super) fn store_packed_wires(
+        &mut self,
+        constant: bool,
+        wires: &[Wire],
+    ) -> Result<Option<Affine>, &'static str> {
         use core::hash::Hasher;
         const SHORT: usize = 32;
-        let count = expression.wires.len();
+        let count = wires.len();
         if count > SHORT {
             return Ok(None);
         }
+        if count == 0 {
+            return Ok(Some(Affine {
+                span: Span::new(0..0, constant, &mut self.circuit.wide_spans)?,
+                bases: [0; 2],
+            }));
+        }
         let mut bases = [u32::MAX; 2];
-        for &wire in expression.wires.iter() {
+        for &wire in wires.iter() {
             match wire {
                 Wire::Witness(index) => bases[0] = bases[0].min(index),
                 Wire::Derived(index) => bases[1] = bases[1].min(index),
@@ -1409,7 +1467,7 @@ impl BinaryCircuitBuilder {
         let mut packed = [PackedWireOffset(0); SHORT];
         let mut hasher = FormHasher::default();
         hasher.write_usize(count);
-        for (slot, &wire) in packed.iter_mut().zip(expression.wires.iter()) {
+        for (slot, &wire) in packed.iter_mut().zip(wires.iter()) {
             let offset = match wire {
                 Wire::Witness(index) => Wire::Witness(index - bases[0]),
                 Wire::Derived(index) => Wire::Derived(index - bases[1]),
@@ -1423,6 +1481,25 @@ impl BinaryCircuitBuilder {
         let packed = &packed[..count];
         // A fingerprint finds a candidate, and the offsets decide.
         let fingerprint = hasher.finish();
+        // A form stored a moment ago is the usual case.
+        let recent = (count <= RecentForm::WIRES)
+            .then_some(fingerprint as usize & (RecentForm::ENTRIES - 1));
+        if let Some(at) = recent {
+            if self.recent_forms.is_empty() {
+                self.recent_forms = vec![RecentForm::NONE; RecentForm::ENTRIES];
+            }
+            let form = &self.recent_forms[at];
+            if let Some(span) = form.span
+                && form.fingerprint == fingerprint
+                && usize::from(form.count) == count
+                && form.offsets[..count] == *packed
+            {
+                return Ok(Some(Affine {
+                    span: span.with_constant(constant),
+                    bases,
+                }));
+            }
+        }
         let existing = self.shared_forms.get(&fingerprint).copied().filter(|span| {
             self.circuit.wire_offsets[span.range(&self.circuit.wide_spans)] == *packed
         });
@@ -1436,8 +1513,18 @@ impl BinaryCircuitBuilder {
                 span
             }
         };
+        if let Some(at) = recent {
+            let mut offsets = [PackedWireOffset(0); RecentForm::WIRES];
+            offsets[..count].copy_from_slice(packed);
+            self.recent_forms[at] = RecentForm {
+                fingerprint,
+                span: Some(span),
+                count: count as u8,
+                offsets,
+            };
+        }
         Ok(Some(Affine {
-            span: span.with_constant(expression.constant),
+            span: span.with_constant(constant),
             bases,
         }))
     }
@@ -1559,6 +1646,29 @@ impl BinaryCircuitBuilder {
         self.nonlinear[word] |= 1 << (index % 64);
     }
 
+    /// [`Self::mark_nonlinear`] for `first + i` of each bit `i` of `marks`.
+    /// A part has a mark for most of its derived wires or for none, so its
+    /// marks are moved a word at a time.
+    fn mark_nonlinear_from(&mut self, first: u32, marks: &[u64]) {
+        // As marking each wire does, make room up to the last mark only.
+        let Some(last) = marks.iter().rposition(|&word| word != 0) else {
+            return;
+        };
+        let marks = &marks[..=last];
+        let (word, shift) = (first as usize / 64, first % 64);
+        let high = shift != 0 && marks[last] >> (64 - shift) != 0;
+        let end = word + marks.len() + usize::from(high);
+        if self.nonlinear.len() < end {
+            self.nonlinear.resize(end, 0);
+        }
+        for (i, &bits) in marks.iter().enumerate() {
+            self.nonlinear[word + i] |= bits << shift;
+            if shift != 0 && bits >> (64 - shift) != 0 {
+                self.nonlinear[word + i + 1] |= bits >> (64 - shift);
+            }
+        }
+    }
+
     /// Append a gate, scheduling the derived wires that precede it.
     fn push_gate(&mut self, gate: Gate, factors: Option<[Affine; 2]>) {
         // Each gate allocates a slot, so the gate index also fits u32, and
@@ -1635,6 +1745,7 @@ impl BinaryCircuitBuilder {
         }
         let affine = self.store_affine(wire.value)?;
         self.circuit.derived.push(affine);
+        self.log_step(repeated_parts::DERIVE);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(index)),
             owner: Some(self.owner),
@@ -1680,6 +1791,7 @@ impl BinaryCircuitBuilder {
             factors,
         });
         self.circuit.derived.push(value);
+        self.log_step(repeated_parts::TRANSIENT);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(idx)),
             owner: Some(self.owner),
@@ -1732,6 +1844,7 @@ impl BinaryCircuitBuilder {
             .transpose()?;
         let output = self.slot()?;
         self.push_gate(Gate { output, linear }, product);
+        self.log_step(repeated_parts::GATE);
         Ok(self.wire(output))
     }
 
@@ -1801,6 +1914,128 @@ impl BinaryCircuitBuilder {
         for (binding, &cell) in self.circuit.bindings.iter_mut().zip(cells) {
             binding.cell = cell;
         }
+        Ok(())
+    }
+
+    /// The word additions of two and of three operands that the circuit can
+    /// still take, as [`Self::with_word_additions`] set them and the
+    /// additions since have left them.
+    pub fn word_additions_left(&self) -> [usize; 2] {
+        self.word_addition_budgets
+    }
+
+    /// The cell of every binding made so far, in the order they were made.
+    pub fn bound_cells(&self) -> impl Iterator<Item = CellAddress> + '_ {
+        self.circuit.bindings.iter().map(|binding| binding.cell)
+    }
+
+    /// Append `other` as the part of the circuit that follows this one.
+    ///
+    /// The circuit is the one that results from building the gates of
+    /// `other` here, after what this builder holds, provided that:
+    ///
+    /// * this builder is at a [`Self::projection_boundary`], with no input
+    ///   or gate after it;
+    /// * `other` was made with the options of this builder, reads no wire of
+    ///   this builder, and has no word addition or word operand;
+    /// * this builder would have refused it the same word additions, which
+    ///   the caller knows from [`Self::word_additions_left`].
+    ///
+    /// Such a part can be built on another thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and changes nothing, if the first two conditions do
+    /// not hold or the circuit would be too large.
+    pub fn append(&mut self, mut other: Self) -> Result<(), &'static str> {
+        let end = self.blocks.end;
+        if self.circuit.bits != end.bits
+            || !self.circuit.gates.is_empty()
+            || !self.circuit.derived.is_empty()
+            || self.open_temporary
+            || self.operand_log.is_some()
+        {
+            return Err("a part is appended at a projection boundary");
+        }
+        if (self.alignment != other.alignment)
+            || [
+                self.fold_constants,
+                self.block_digest,
+                self.compression_blocks,
+            ] != [
+                other.fold_constants,
+                other.block_digest,
+                other.compression_blocks,
+            ]
+        {
+            return Err("a part is built with the options of the circuit");
+        }
+        if !other.circuit.additions.is_empty()
+            || !other.word_operands.is_empty()
+            || other.operand_log.is_some()
+        {
+            return Err("an appended part has no word additions");
+        }
+        let fits = |a: usize, b: usize| {
+            a.checked_add(b)
+                .is_some_and(|sum| u32::try_from(sum).is_ok())
+        };
+        if !fits(end.bits, other.circuit.bits) || !fits(end.derived, other.derived_count()) {
+            return Err("too many binary slots or derivations");
+        }
+        let [slot, derived] = [end.bits as u32, end.derived as u32];
+        // A form names its wires from the first of each kind, and has no
+        // first of a kind that it has no wire of.
+        let moved = |form: &mut Affine| {
+            for (base, by) in form.bases.iter_mut().zip([slot, derived]) {
+                if *base != u32::MAX {
+                    *base += by;
+                }
+            }
+        };
+        // The tables of `other` hold its last, open block. They index their
+        // own entries, and name wires by their place in the whole circuit.
+        let part = &mut other.circuit;
+        for gate in &mut part.gates {
+            gate.output += slot;
+            moved(&mut gate.linear);
+        }
+        part.product_factors.iter_mut().flatten().for_each(moved);
+        part.derived.iter_mut().for_each(moved);
+        for product in &mut part.hidden {
+            product.factors.iter_mut().for_each(moved);
+        }
+        for binding in &mut part.bindings {
+            binding.start += end.bits;
+        }
+        self.mark_nonlinear_from(derived, &other.nonlinear);
+        let circuit = &mut self.circuit;
+        circuit.gates = core::mem::take(&mut part.gates);
+        circuit.products = core::mem::take(&mut part.products);
+        circuit.product_factors = core::mem::take(&mut part.product_factors);
+        circuit.derived = core::mem::take(&mut part.derived);
+        circuit.hidden = core::mem::take(&mut part.hidden);
+        circuit.derivation_steps = core::mem::take(&mut part.derivation_steps);
+        // The forms of those tables are in the wire tables of `other`. This
+        // builder had none left to keep: its own tables were empty.
+        circuit.wire_offsets = core::mem::take(&mut part.wire_offsets);
+        circuit.wide_wire_offsets = core::mem::take(&mut part.wide_wire_offsets);
+        circuit.wide_spans = core::mem::take(&mut part.wide_spans);
+        self.shared_forms = core::mem::take(&mut other.shared_forms);
+        // The forms stored lately were in this builder's own wire tables.
+        self.recent_forms = core::mem::take(&mut other.recent_forms);
+        // And so were the forms of the parts that it could repeat.
+        self.parts.clear();
+        circuit.bits = end.bits + part.bits;
+        circuit
+            .inputs
+            .extend(part.inputs.iter().map(|input| input + slot));
+        circuit.bindings.append(&mut part.bindings);
+        self.blocks.append(core::mem::take(&mut other.blocks));
+        self.bounded |= other.bounded;
+        self.nested |= other.nested;
+        self.open_temporary = other.open_temporary;
+        self.word_operand_uses += other.word_operand_uses;
         Ok(())
     }
 

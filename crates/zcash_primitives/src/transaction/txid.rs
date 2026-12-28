@@ -461,6 +461,17 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         })
     }
 
+    fn digest_bonsai(
+        &self,
+        orchard: Option<&v7::bonsai_joinsplit::OrchardKeySwitch>,
+        joinsplits: &v7::bonsai_joinsplit::BonsaiJoinSplits,
+    ) -> (Self::OrchardDigest, Self::IronwoodDigest) {
+        (
+            orchard.map(|bundle| bundle.effects_digest()),
+            Some(joinsplits.effects_digest()),
+        )
+    }
+
     fn digest_v7(
         &self,
         value_pool_deltas: &[v7::ValuePoolDelta],
@@ -649,6 +660,8 @@ pub(crate) fn v7_bundle_effects_digests(
     digests: &TxDigests<Blake2bHash>,
 ) -> Option<Vec<(v7::BundleId, [u8; 32])>> {
     let v7_digests = digests.v7_digests.as_ref()?;
+    let ironwood = v7_digests.ironwood_bundle.unwrap_or(v7::BundleId::IRONWOOD);
+    let (sapling, orchard) = v7::bundle_ids(ironwood);
     Some(present_bundles([
         (
             v7::BundleId::TRANSPARENT,
@@ -659,29 +672,27 @@ pub(crate) fn v7_bundle_effects_digests(
             ),
         ),
         (v7::BundleId::COINBASE, v7_digests.coinbase_digest),
-        (v7::BundleId::SAPLING, digests.sapling_digest),
-        (v7::BundleId::ORCHARD, digests.orchard_digest),
-        (
-            v7_digests.ironwood_bundle.unwrap_or(v7::BundleId::IRONWOOD),
-            digests.ironwood_digest,
-        ),
+        (sapling, digests.sapling_digest),
+        (orchard, digests.orchard_digest),
+        (ironwood, digests.ironwood_digest),
     ]))
 }
 
 /// Returns the `bundle_auth_digest` of each bundle in `mAuthBundles` of a v7 transaction,
 /// in encoding order, from the bundle digests of [`BlockTxCommitmentDigester`].
 /// `ironwood_bundle` is the identifier of the Ironwood bundle, which names its variant.
-pub(crate) fn v7_bundle_auth_digests(
+pub(super) fn v7_bundle_auth_digests(
     transparent: Option<Blake2bHash>,
     sapling: Option<Blake2bHash>,
     orchard: Option<Blake2bHash>,
     ironwood: Option<Blake2bHash>,
     ironwood_bundle: v7::BundleId,
 ) -> Vec<(v7::BundleId, [u8; 32])> {
+    let (sapling_id, orchard_id) = v7::bundle_ids(ironwood_bundle);
     present_bundles([
         (v7::BundleId::TRANSPARENT, transparent),
-        (v7::BundleId::SAPLING, sapling),
-        (v7::BundleId::ORCHARD, orchard),
+        (sapling_id, sapling),
+        (orchard_id, orchard),
         (ironwood_bundle, ironwood),
     ])
 }
@@ -864,6 +875,17 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
                 .expect("Ironwood bundle flags must be representable")
                 .0
         })
+    }
+
+    fn digest_bonsai(
+        &self,
+        orchard: Option<&v7::bonsai_joinsplit::OrchardKeySwitch>,
+        joinsplits: &v7::bonsai_joinsplit::BonsaiJoinSplits,
+    ) -> (Self::OrchardDigest, Self::IronwoodDigest) {
+        (
+            orchard.map(|bundle| bundle.auth_digest()),
+            Some(joinsplits.auth_digest()),
+        )
     }
 
     fn digest_v7(

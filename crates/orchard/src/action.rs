@@ -368,20 +368,6 @@ impl Action<()> {
                 })
                 .collect()
         }
-        #[cfg(not(feature = "backend-halo2"))]
-        {
-            encodings
-                .into_iter()
-                .map(|e| {
-                    let cv_net = Option::from(ValueCommitment::from_bytes(&e.cv_net))
-                        .ok_or(ActionDecodeError::InvalidCvNet)?;
-                    let rk = redpallas::VerificationKey::try_from(e.rk)
-                        .map_err(|_| ActionDecodeError::InvalidRk)?;
-                    Action::from_parts(e.nf, rk, e.cmx, e.encrypted_note, cv_net, ())
-                        .map_err(ActionDecodeError::Parts)
-                })
-                .collect()
-        }
     }
 }
 

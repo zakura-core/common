@@ -14,10 +14,12 @@ use zeroize::Zeroize;
 #[cfg(feature = "key-switch-device")]
 pub mod device;
 mod join_split;
+mod orchard_recovery;
 
 pub use join_split::JoinSplitNotes;
 #[cfg(feature = "recovery-proofs")]
 pub(crate) use join_split::{InputError, JoinSplitInputs};
+pub use orchard_recovery::OrchardRecoveryNotes;
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
@@ -32,6 +34,9 @@ use crate::{
 pub const KEY_SWITCH_INPUTS: usize = 10;
 /// The outputs of each JoinSplit in a key switch.
 pub const KEY_SWITCH_OUTPUTS: usize = 2;
+/// The inputs of each OrchardRecovery proof in a key switch. A wallet with fewer old Orchard
+/// notes fills the rest with zero-value ones, and one with none makes no such proof.
+pub const KEY_SWITCH_ORCHARD_INPUTS: usize = 10;
 /// The byte length of an Orchard spending key.
 pub(crate) const KEY_BYTES: usize = 32;
 /// The `PRF^expand` domain `D` of the key commitment. Not yet assigned in the
@@ -61,11 +66,11 @@ pub const BONSAI_PUBLIC_SEED_BYTES: usize = NODE / u8::BITS as usize;
 /// Bits of a W375 node: an 18-byte public seed, root, chain value or path sibling.
 const NODE: usize = 8 * 18;
 /// FORS openings, each a secret and a path of this height.
-const FORS_TREES: usize = 18;
+pub(crate) const FORS_TREES: usize = 17;
 /// See [`FORS_TREES`].
-const FORS_HEIGHT: usize = 10;
+pub(crate) const FORS_HEIGHT: usize = 10;
 /// Hypertree layer heights, bottom first.
-const HEIGHTS: [usize; 2] = [9, 11];
+pub(crate) const HEIGHTS: [usize; 2] = [9, 12];
 /// The height of the whole hypertree.
 const TOTAL_HEIGHT: usize = HEIGHTS[0] + HEIGHTS[1];
 /// One base-2 chain per bit of a node.
@@ -343,9 +348,9 @@ pub struct BonsaiProfile {
     pub context: &'static [u8],
 }
 
-/// The v2 profile of `zpq-blake2-160` (W375).
+/// Bonsai Lite with 17 FORS trees and an 8,954-byte signature.
 pub const BONSAI_V2: BonsaiProfile = BonsaiProfile {
-    name: "zpq-blake2-160 v2 (W375)",
+    name: "zpq-blake2-144 (Bonsai Lite)",
     public_key_bytes: PUBLIC_KEY_BYTES,
     signature_bytes: SIGNATURE_BYTES,
     context: CONTEXT,

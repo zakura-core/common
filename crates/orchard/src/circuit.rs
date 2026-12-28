@@ -1,5 +1,5 @@
 //! Orchard proof statements, protocol versions, and opaque proving and verifying keys.
-//! Select the implementation with `backend-halo2` or `backend-sensei`.
+//! The `backend-halo2` feature provides the implementation.
 //!
 //! Circuit synthesis is private. Use the builder or PCZT APIs to produce proofs.
 //!
@@ -8,8 +8,6 @@
 //! ```
 #[cfg(feature = "backend-halo2")]
 mod halo2;
-#[cfg(feature = "backend-sensei")]
-mod sensei;
 
 /// Halo2-specific components for constructing circuits that reuse Orchard relations.
 #[cfg(feature = "circuit-composition")]
@@ -17,8 +15,6 @@ pub mod composition;
 
 #[cfg(feature = "backend-halo2")]
 use halo2 as selected;
-#[cfg(feature = "backend-sensei")]
-use sensei as selected;
 
 #[cfg(feature = "recovery-proofs")]
 pub(crate) use halo2::gadget::{
@@ -30,19 +26,12 @@ pub(crate) use halo2::gadget::{
 pub use crate::Proof;
 /// Ironwood JoinSplit proofs for 2x2 and 5x5 payments.
 ///
-/// The input and output counts include padding. Choose the verifier by how
-/// the spend is authorized, since both authorization methods use both sizes.
+/// Both payment sizes include padding and require a Bonsai signature.
 #[cfg(feature = "recovery-proofs")]
 pub mod ironwood_joinsplit {
     /// A Bonsai signature authorizes the payment.
     pub use crate::recovery::{BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier};
     pub use crate::recovery::{JoinSplitInstance, JoinSplitWitness};
-    /// The proof demonstrates knowledge of the spending key.
-    pub use crate::recovery::{
-        SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
-        SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness,
-        SpendingKeyJoinSplitWitnessError,
-    };
 }
 #[cfg(feature = "closed-pool-recovery")]
 pub use crate::recovery::{ClosedPoolPath, OrchardRecoveryWitness, SaplingRecoveryWitness};
@@ -54,6 +43,13 @@ pub use crate::recovery::{ClosedPoolStatement, OrchardRecoveryKey, SaplingRecove
 pub use crate::recovery::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
     KeySwitchValidityKey,
+};
+/// The experimental ZKP with which a key switch spends old Orchard notes, and the rehashed
+/// tree of the closed Orchard pool that they are in.
+#[cfg(feature = "recovery-proofs")]
+pub use crate::recovery::{
+    KeySwitchOrchardInstance, KeySwitchOrchardKey, KeySwitchOrchardWitness, OrchardRecoveryPath,
+    OrchardRecoveryTree,
 };
 /// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
 #[cfg(feature = "recovery-proofs")]
@@ -131,15 +127,6 @@ impl OrchardCircuitVersion {
                 false
             }
             OrchardCircuitVersion::PostNu6_3 => true,
-        }
-    }
-
-    #[cfg(feature = "backend-sensei")]
-    pub(crate) fn native(self) -> ::sensei::CircuitVersion {
-        match self {
-            Self::InsecurePreNu6_2 => ::sensei::CircuitVersion::InsecurePreNu6_2,
-            Self::FixedPostNu6_2 => ::sensei::CircuitVersion::FixedPostNu6_2,
-            Self::PostNu6_3 => ::sensei::CircuitVersion::PostNu6_3,
         }
     }
 }

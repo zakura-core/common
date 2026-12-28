@@ -1,15 +1,13 @@
-//! Exercise a key switch and both forms of Ironwood JoinSplit authorization through the public API.
+//! Exercise a key switch and a Bonsai payment through the public API.
 
-use bonsai_reference::lite::{KeyMode, SigningKey};
 use orchard::{
     Note, NoteVersion,
     circuit::{
-        KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchValidityKey, LegacyLeaf,
-        MissingLeftSibling, RecoveryAnchor, RecoveryPath, RecoveryTree,
+        KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchOrchardKey,
+        KeySwitchValidityKey, LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryPath,
+        RecoveryTree,
         ironwood_joinsplit::{
             BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitInstance, JoinSplitWitness,
-            SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
-            SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness,
         },
     },
     hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
@@ -18,6 +16,7 @@ use orchard::{
     value::NoteValue,
 };
 use rand::{SeedableRng, rngs::StdRng};
+use zpq_blake2_144::{KeyMode, SigningKey};
 
 #[test]
 fn a_switched_note_pays_with_a_signature() {
@@ -63,9 +62,11 @@ fn a_switched_note_pays_with_a_signature() {
     let proof = key.prove(&switch, &extra, &trapdoor, sighash).unwrap();
     assert!(key.verify(
         &authorization_key,
+        &KeySwitchOrchardKey::new().unwrap(),
         &commitment,
-        &authorization,
+        authorization.as_bytes(),
         &[(&switch.instance(sighash), &proof)],
+        &[],
     ));
 
     // The payment spends that note with a signature.
@@ -97,63 +98,6 @@ fn a_switched_note_pays_with_a_signature() {
     );
     assert_eq!(payment.value_balance(), 1);
     assert!(key.into_verifier().verify(&instance, &proof));
-}
-
-#[test]
-fn a_spending_key_authorizes_a_payment() {
-    let mut rng = StdRng::seed_from_u64(2);
-    let sk = SpendingKey::from_bytes([7; 32]).unwrap();
-    let fvk = FullViewingKey::from(&sk);
-    let address = fvk.address(Diversifier::from_bytes([1; 11]), Scope::External);
-
-    // The tree holds the note at position 1.
-    let notes = [2, 3].map(|byte| {
-        let rho = Rho::from_bytes(&[byte; 32]).unwrap();
-        let rseed = RandomSeed::from_bytes([byte; 32], &rho).unwrap();
-        Note::from_parts(
-            address,
-            NoteValue::from_raw(10),
-            rho,
-            rseed,
-            NoteVersion::V3,
-        )
-        .unwrap()
-    });
-    let leaves = notes.each_ref().map(LegacyLeaf::from);
-    let tree = RecoveryTree::build(leaves).unwrap();
-    let path = tree.path(1, leaves[1]).unwrap();
-    assert_eq!(path.root(), tree.anchor());
-
-    let inputs = [
-        SpendingKeyJoinSplitInput::new(notes[1], path),
-        SpendingKeyJoinSplitInput::dummy(&fvk, &mut rng),
-    ];
-    let outputs = [9, 0].map(|value| (address, NoteValue::from_raw(value)));
-    let witness =
-        SpendingKeyJoinSplitWitness::new(sk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
-    let sighash = [6; 32];
-    let key = SpendingKeyJoinSplitKey::<2>::new().unwrap();
-    let proof = key.prove(&witness, &sighash).unwrap();
-
-    // A validator reads these fields from the transaction.
-    let statement = SpendingKeyJoinSplitStatement {
-        anchor: RecoveryAnchor::from_bytes(tree.anchor().to_bytes()),
-        nullifiers: witness.statement().nullifiers,
-        commitments: witness.statement().commitments,
-        value_balance: 1,
-    };
-    let proof = SpendingKeyJoinSplitProof::from_bytes(proof.as_bytes().to_vec());
-    assert!(key.verify(&statement, &sighash, &proof));
-
-    // It adds the outputs to the tree from those fields alone. The wallet finds them there.
-    let new_leaves: [_; 2] = core::array::from_fn(|index| {
-        let rho = Rho::from_bytes(&statement.nullifiers[index].to_bytes()).unwrap();
-        LegacyLeaf::from_parts(statement.commitments[index], rho)
-    });
-    assert_eq!(
-        new_leaves,
-        witness.outputs().each_ref().map(LegacyLeaf::from)
-    );
 }
 
 /// A wallet that follows the chain without the whole tree has only the siblings.

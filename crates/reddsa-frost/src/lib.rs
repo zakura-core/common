@@ -14,9 +14,7 @@ extern crate std;
 mod rng_compat;
 
 pub mod redjubjub;
-#[cfg(all(feature = "pallas-pasta", feature = "pallas-sensei"))]
-compile_error!("select at most one Pallas backend: pallas-pasta or pallas-sensei");
-#[cfg(any(feature = "pallas-pasta", feature = "pallas-sensei"))]
+#[cfg(feature = "pallas-pasta")]
 pub mod redpallas;
 
 // Obtain the protocol generator through RedDSA's existing public key API.

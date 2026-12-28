@@ -5,7 +5,12 @@ use core::num::NonZeroI64;
 
 use zcash_protocol::value::ZatBalance;
 
-use super::{coinbase::CoinbaseBundle, envelope::ValuePoolDelta, registry::BundleId};
+use super::{
+    bonsai_joinsplit::{BonsaiJoinSplits, OrchardKeySwitch},
+    coinbase::CoinbaseBundle,
+    envelope::ValuePoolDelta,
+    registry::BundleId,
+};
 
 /// The `mValuePoolDeltas` entries of a v7 transaction other than the Sapling, Orchard
 /// and Ironwood balancing values.
@@ -58,6 +63,16 @@ pub struct V7Fields {
     pub coinbase_bundle: Option<CoinbaseBundle>,
 }
 
+/// A key switch may have zero Orchard balance and omit the Orchard delta.
+/// Only a key switch can have an Orchard bundle beside Bonsai JoinSplits.
+pub(in crate::transaction) fn bundle_ids(ironwood: BundleId) -> (BundleId, BundleId) {
+    if ironwood == BundleId::BONSAI_JOINSPLIT {
+        (BundleId::SAPLING, BundleId::ORCHARD_KEY_SWITCH)
+    } else {
+        (BundleId::SAPLING, BundleId::ORCHARD)
+    }
+}
+
 /// The value balances of a v7 transaction's shielded bundles, which are their entries
 /// in `mValuePoolDeltas`.
 #[derive(Clone, Copy, Debug)]
@@ -85,11 +100,12 @@ pub(crate) fn value_pool_deltas(
     value_deltas: &ValueDeltas,
     shielded: &ShieldedBalances,
 ) -> Vec<ValuePoolDelta> {
+    let (sapling, orchard) = bundle_ids(shielded.ironwood_bundle);
     [
         (BundleId::TRANSPARENT, value_deltas.transparent),
         (BundleId::COINBASE, value_deltas.coinbase),
-        (BundleId::SAPLING, shielded.sapling),
-        (BundleId::ORCHARD, shielded.orchard),
+        (sapling, shielded.sapling),
+        (orchard, shielded.orchard),
         (shielded.ironwood_bundle, shielded.ironwood),
         (BundleId::FEE, value_deltas.fee),
         (BundleId::NSM, value_deltas.nsm),
@@ -100,3 +116,57 @@ pub(crate) fn value_pool_deltas(
     })
     .collect()
 }
+
+// Only a standard bundle changes authorization state. Mapping must still
+// call the closure for a vacant slot, but never replace a signed recovery.
+macro_rules! pool_bundle {
+    ($name:ident $(, $variant:ident($data:ty))*) => {
+        #[derive(Clone, Debug)]
+        pub(in crate::transaction) enum $name<B> {
+            Standard(B),
+            $($variant($data),)*
+        }
+
+        impl<B> $name<B> {
+            pub(in crate::transaction) fn standard(&self) -> Option<&B> {
+                match self {
+                    Self::Standard(bundle) => Some(bundle),
+                    $(Self::$variant(_) => None,)*
+                }
+            }
+
+            #[cfg(any(feature = "circuits", test))]
+            pub(in crate::transaction) fn into_standard(self) -> Option<B> {
+                match self {
+                    Self::Standard(bundle) => Some(bundle),
+                    $(Self::$variant(_) => None,)*
+                }
+            }
+
+            pub(in crate::transaction) fn map_standard<C>(
+                slot: Option<Self>,
+                f: impl FnOnce(Option<B>) -> Option<C>,
+            ) -> Option<$name<C>> {
+                match Self::try_map_standard(slot, |b| Ok::<_, core::convert::Infallible>(f(b))) {
+                    Ok(mapped) => mapped,
+                    Err(never) => match never {},
+                }
+            }
+
+            pub(in crate::transaction) fn try_map_standard<C, E>(
+                slot: Option<Self>,
+                f: impl FnOnce(Option<B>) -> Result<Option<C>, E>,
+            ) -> Result<Option<$name<C>>, E> {
+                match slot {
+                    $(Some(Self::$variant(data)) => Ok(Some($name::$variant(data))),)*
+                    Some(Self::Standard(b)) => f(Some(b)).map(|b| b.map($name::Standard)),
+                    None => f(None).map(|b| b.map($name::Standard)),
+                }
+            }
+        }
+    };
+}
+
+pool_bundle!(SaplingBundle);
+pool_bundle!(OrchardBundle, KeySwitch(OrchardKeySwitch));
+pool_bundle!(IronwoodBundle, Bonsai(alloc::boxed::Box<BonsaiJoinSplits>));

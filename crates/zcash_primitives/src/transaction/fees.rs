@@ -17,7 +17,7 @@ pub mod zip317;
 pub struct IronwoodFeeInputs {
     /// Number of Actions, including padding.
     pub action_count: usize,
-    /// Whether the transaction uses Ironwood variant 2.
+    /// Whether to include the payload surcharge for historical Ironwood actions.
     pub has_opaque_payloads: bool,
 }
 

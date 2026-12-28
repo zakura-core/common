@@ -49,6 +49,43 @@ impl Interval {
     }
 }
 
+/// The indices of `words` in the order of their first bits. Words with the
+/// same first bit keep the order of their indices.
+///
+/// A first bit is an address of [`MAX_WITNESS_LOG`] bits, so the words are
+/// placed by one half of it and then by the other, which is a few passes
+/// over them where a comparison sort makes about twenty.
+fn order_by_bit(words: &[Interval]) -> Vec<u32> {
+    const DIGIT_BITS: usize = MAX_WITNESS_LOG.div_ceil(2);
+    const DIGITS: usize = 1 << DIGIT_BITS;
+    let mut order: Vec<u32> = (0..words.len() as u32).collect();
+    let last = words.iter().map(|word| word.bit()).max().unwrap_or(0);
+    let mut placed = vec![0; order.len()];
+    for shift in [0, DIGIT_BITS] {
+        // The low half orders the words when no first bit has a high half.
+        if shift != 0 && last >> shift == 0 {
+            break;
+        }
+        let digit = |index: u32| (words[index as usize].bit() >> shift) & (DIGITS - 1);
+        // Where the words of each digit begin, after those of the digits
+        // below it.
+        let mut starts = vec![0u32; DIGITS + 1];
+        for &index in &order {
+            starts[digit(index) + 1] += 1;
+        }
+        for digit in 1..starts.len() {
+            starts[digit] += starts[digit - 1];
+        }
+        for &index in &order {
+            let start = &mut starts[digit(index)];
+            placed[*start as usize] = index;
+            *start += 1;
+        }
+        core::mem::swap(&mut order, &mut placed);
+    }
+    order
+}
+
 /// Run the early rounds over packed words, then materialize the smaller
 /// folded tables in independent chunks.
 #[cfg_attr(
@@ -66,11 +103,7 @@ impl BitChunks {
     pub(super) fn from_intervals(mut words: Vec<Interval>, bits: usize, log: usize) -> Self {
         let live = bits.max(1 + (1 << (log - 1)));
         words.shrink_to_fit();
-        let mut order: Vec<_> = (0..words.len() as u32).collect();
-        #[cfg(feature = "multicore")]
-        order.par_sort_unstable_by_key(|&i| words[i as usize].bit());
-        #[cfg(not(feature = "multicore"))]
-        order.sort_unstable_by_key(|&i| words[i as usize].bit());
+        let order = order_by_bit(&words);
         let offsets = (0..live.div_ceil(CHUNK_BITS))
             .map(|chunk| {
                 let start = chunk * CHUNK_BITS;
@@ -91,6 +124,14 @@ impl BitChunks {
 
     pub(super) fn intervals(&self) -> impl ExactSizeIterator<Item = WordShape> + '_ {
         self.words.iter().copied().map(Interval::word)
+    }
+
+    // The verifier reads the intervals in slot order. Only the prover visits
+    // them by chunk.
+    #[cfg(feature = "std")]
+    pub(super) fn discard_chunk_index(&mut self) {
+        self.order = Vec::new();
+        self.offsets = Vec::new();
     }
 
     fn first_round<S: PackedField>(&self, coefficients: &[S], witness: &Packed) -> [S; 2] {
@@ -545,6 +586,46 @@ fn scale<S: PackedField>(value: S, factor: i128) -> S {
 mod tests {
     use super::super::sumcheck::{dot_round, fold};
     use super::*;
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn discarding_the_chunk_index_keeps_slot_order() {
+        let slots = [(CHUNK_BITS, 1), (CHUNK_BITS - 1, 2), (0, 1)];
+        let words = slots.map(|(bit, width)| Interval::new(WordShape { bit, width }).unwrap());
+        let mut chunks = BitChunks::from_intervals(words.into(), CHUNK_BITS + 1, CHUNK_LOG + 1);
+        assert_eq!(chunks.order.len(), slots.len());
+        assert_eq!(chunks.offsets.len(), 2);
+
+        chunks.discard_chunk_index();
+
+        assert_eq!(chunks.order.capacity(), 0);
+        assert_eq!(chunks.offsets.capacity(), 0);
+        assert!(
+            chunks
+                .intervals()
+                .map(|word| (word.bit, word.width))
+                .eq(slots)
+        );
+    }
+
+    /// The order is the one a stable sort by first bit gives, whether or
+    /// not a first bit has a high half.
+    #[test]
+    fn words_are_ordered_by_first_bit_and_then_by_index() {
+        let word = |bit: usize| Interval::new(WordShape { bit, width: 1 }).unwrap();
+        let top = Interval::ADDRESS_MASK as usize;
+        for limit in [1, 100, 1 << 13, (1 << 13) + 1, top + 1] {
+            // Many more words than distinct first bits for a small limit.
+            let words: Vec<_> = (0..5000usize)
+                .map(|i| word(i.wrapping_mul(0x9e37_79b9).rotate_left(7) % limit))
+                .chain([word(limit - 1), word(0), word(limit - 1)])
+                .collect();
+            let mut expected: Vec<u32> = (0..words.len() as u32).collect();
+            expected.sort_by_key(|&i| words[i as usize].bit());
+            assert_eq!(order_by_bit(&words), expected, "first bits below {limit}");
+        }
+        assert!(order_by_bit(&[]).is_empty());
+    }
 
     #[test]
     fn packed_rounds_match_dense_rounds() {

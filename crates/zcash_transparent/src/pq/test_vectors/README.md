@@ -4,7 +4,7 @@ These files contain public test material, never wallet secrets.
 
 They are the `fixture-key-message-130` case of the Bonsai repository's
 [`vectors/kat.json`](https://github.com/valargroup/bonsai/blob/e0878f97e41119da7b04e2f9074dc2242fa29c50/vectors/kat.json),
-at the `zpq-blake2-160` 0.4.0-rc.3 release this crate depends on. That file's SHA-256 is
+at the `zpq-blake2-160` 0.4.0-rc.3 release. That file's SHA-256 is
 `fa06fb28292d49c3011a534a690dcce866311c1bcc60281a1870cebc550a0dbb`.
 
 - `bonsai_ledger.seed` is 60 bytes: the case's 40-byte `secret` and 20-byte `pk_seed`, in that

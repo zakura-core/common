@@ -6,10 +6,13 @@
 
 use super::{
     AffineBuilder, BinaryCircuitBuilder, BinaryWire, FormBuild, Wire,
-    projection::{Boundary, locate},
+    projection::{Block, Boundary, locate},
     word_additions::{Addition, Bit},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Condvar, Mutex},
+};
 
 /// The gates of a block, given its parameters and inputs. A function pointer
 /// cannot capture anything else that the gates would depend on.
@@ -22,6 +25,290 @@ pub type BlockBody = fn(
 
 /// The blocks built so far, by everything that their gates depend on.
 pub(super) type Templates = HashMap<Vec<usize>, Arc<Template>, FormBuild>;
+
+/// Blocks that are built ahead of the builders that copy them.
+///
+/// A circuit builds its blocks in order, on one thread, and most of that
+/// time goes to the first block of each kind: every later one is a copy.
+/// What a block's gates depend on is its key, so a block can be built from
+/// its key alone, in a builder of its own, before the circuit comes to it.
+/// [`Self::announce`] takes the key of a block and returns the work of
+/// building it, for a thread of the caller's. A builder that was given the
+/// blocks with [`BinaryCircuitBuilder::with_prebuilt_blocks`] copies an
+/// announced block where it would have built it, and waits for one that is
+/// still being built.
+///
+/// A copy is made under the conditions of any copy, and is the block that
+/// building it there would give. So the circuit is the same with these
+/// blocks, without them, and with blocks that it never comes to: those cost
+/// their work and nothing else.
+#[derive(Clone, Debug, Default)]
+pub struct PrebuiltBlocks(Arc<Ahead>);
+
+#[derive(Debug, Default)]
+struct Ahead {
+    /// The announced blocks, by the key of a builder and its options.
+    blocks: Mutex<HashMap<Vec<usize>, Prebuilt, FormBuild>>,
+    /// Told when a block is built or given up.
+    changed: Condvar,
+    /// The blocks that builders built themselves, if they are recorded.
+    built: Option<Mutex<Built>>,
+}
+
+/// The function and the form of each block that was built.
+type Built = Vec<(BlockBody, Vec<u8>)>;
+
+#[derive(Debug)]
+enum Prebuilt {
+    Pending,
+    /// The block, and whether a builder has copied it.
+    Ready(Arc<Template>, bool),
+    /// The block was not built, or cannot be copied.
+    Absent,
+}
+
+/// An announced block that is not built yet. Dropping it gives the block
+/// up, and a builder that waits for it builds its own.
+#[derive(Debug)]
+pub struct PrebuiltBlock {
+    blocks: PrebuiltBlocks,
+    builder: BinaryCircuitBuilder,
+    body: BlockBody,
+    /// The key of the block in a builder, without the function.
+    form: Vec<usize>,
+    /// The key in `blocks`, until the block is built.
+    announced: Option<Vec<usize>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    // A panic with the lock held leaves the table as it was: it is changed
+    // by single insertions.
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Append `number`, seven bits to a byte from the lowest.
+fn write_number(bytes: &mut Vec<u8>, mut number: usize) {
+    while number >= 0x80 {
+        bytes.push(number as u8 | 0x80);
+        number >>= 7;
+    }
+    bytes.push(number as u8);
+}
+
+/// The numbers that [`write_number`] wrote, or `None` if these are not.
+fn read_numbers(bytes: &[u8]) -> Option<Vec<usize>> {
+    let mut numbers = Vec::new();
+    let (mut number, mut shift) = (0usize, 0u32);
+    for &byte in bytes {
+        number |= usize::from(byte & 0x7f).checked_shl(shift)?;
+        if byte & 0x80 == 0 {
+            numbers.push(number);
+            (number, shift) = (0, 0);
+        } else {
+            shift += 7;
+        }
+    }
+    (shift == 0).then_some(numbers)
+}
+
+impl PrebuiltBlocks {
+    /// No blocks. A builder that is given these copies none.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// No blocks, and a record of each block that a builder given these
+    /// builds and can copy: what [`Self::built`] returns.
+    pub fn recording() -> Self {
+        Self(Arc::new(Ahead {
+            built: Some(Mutex::default()),
+            ..Ahead::default()
+        }))
+    }
+
+    /// The function and the form of each block that a builder given these
+    /// built and can copy, in the order they were built. A form
+    /// is what [`Self::announce`] takes. It is the same on every platform.
+    pub fn built(&self) -> Built {
+        (self.0.built.as_ref()).map_or_else(Vec::new, |built| locked(built).clone())
+    }
+
+    /// How many announced blocks no builder has copied.
+    pub fn unused(&self) -> usize {
+        (locked(&self.0.blocks).values())
+            .filter(|block| !matches!(block, Prebuilt::Ready(_, true)))
+            .count()
+    }
+
+    /// Announce the block that `body` builds for `form`, one of
+    /// [`Self::built`], in a builder with the options of `builder`, which
+    /// has to be new. From now on a builder with those options that comes
+    /// to the block waits for it. Returns `None` if `form` is not a form or
+    /// the block was announced before.
+    pub fn announce(
+        &self,
+        builder: BinaryCircuitBuilder,
+        body: BlockBody,
+        form: &[u8],
+    ) -> Option<PrebuiltBlock> {
+        let form = read_numbers(form)?;
+        let mut key = Vec::with_capacity(form.len() + 2);
+        key.push(body as usize);
+        key.extend_from_slice(&form);
+        key.push(builder.options());
+        let mut blocks = locked(&self.0.blocks);
+        if blocks.contains_key(&key) {
+            return None;
+        }
+        blocks.insert(key.clone(), Prebuilt::Pending);
+        Some(PrebuiltBlock {
+            blocks: self.clone(),
+            builder,
+            body,
+            form,
+            announced: Some(key),
+        })
+    }
+
+    /// The announced block of `key`, once it is built. `None` if there is
+    /// none or it was given up.
+    fn wait(&self, key: &[usize]) -> Option<Arc<Template>> {
+        let mut blocks = locked(&self.0.blocks);
+        loop {
+            match blocks.get_mut(key)? {
+                Prebuilt::Pending => {}
+                Prebuilt::Ready(template, used) => {
+                    *used = true;
+                    return Some(template.clone());
+                }
+                Prebuilt::Absent => return None,
+            }
+            blocks = (self.0.changed.wait(blocks)).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+}
+
+impl PrebuiltBlock {
+    /// Build the block, for the builders that wait for it and those that
+    /// come to it later. If it cannot be built or copied they build their
+    /// own.
+    pub fn build(mut self) {
+        let template = self.template();
+        self.settle(template);
+    }
+
+    fn settle(&mut self, template: Option<Arc<Template>>) {
+        if let Some(key) = self.announced.take() {
+            let block = template.map_or(Prebuilt::Absent, |template| {
+                Prebuilt::Ready(template, false)
+            });
+            locked(&self.blocks.0.blocks).insert(key, block);
+            self.blocks.0.changed.notify_all();
+        }
+    }
+
+    /// Build the block in a builder of its own, on inputs that have the
+    /// forms of the key: other wires, each a slot or a derived wire as the
+    /// key says, in the same places.
+    fn template(&mut self) -> Option<Arc<Template>> {
+        let g = &mut self.builder;
+        let (&budgets, form) = self.form.split_last()?;
+        let &[outputs, fold, parameters, ref rest @ ..] = form else {
+            return None;
+        };
+        let new = g.circuit.bits == 0 && !g.bounded && g.word_addition_budgets == [0; 2];
+        if budgets > 3 || !new || fold != usize::from(g.fold_constants) {
+            return None;
+        }
+        // The key says of each kind of word addition whether the block
+        // could take any. Here it can take as many as it asks for. A copy
+        // is made only where the circuit has as many left as this spends,
+        // and there the block that is built is given them all too.
+        g.word_addition_budgets = [budgets & 1, budgets >> 1].map(|some| some * (usize::MAX / 2));
+        let (parameters, mut rest) = rest.split_at_checked(parameters)?;
+        // The distinct wires, in the order of their first use, and each
+        // input bit as its constant and the indices of its wires.
+        let mut kinds: Vec<usize> = Vec::new();
+        let mut inputs: Vec<Vec<(bool, &[usize])>> = Vec::new();
+        while let Some((&bits, mut after)) = rest.split_first() {
+            let mut input = Vec::with_capacity(bits.min(after.len()));
+            for _ in 0..bits {
+                let (&head, wires) = after.split_first()?;
+                let (wires, next) = wires.split_at_checked(head >> 1)?;
+                for &wire in wires {
+                    match (wire >> 2).cmp(&kinds.len()) {
+                        core::cmp::Ordering::Less => {}
+                        core::cmp::Ordering::Equal => kinds.push(wire & 3),
+                        core::cmp::Ordering::Greater => return None,
+                    }
+                }
+                input.push((head & 1 != 0, wires));
+                after = next;
+            }
+            inputs.push(input);
+            rest = after;
+        }
+        let mut other = None;
+        let mut wires = Vec::with_capacity(kinds.len());
+        for kind in kinds {
+            let fresh = g.input().ok()?;
+            let wire = if kind & 2 == 0 {
+                fresh
+            } else {
+                // A derived wire is a form of two wires or more.
+                let other = match &other {
+                    Some(other) => other,
+                    None => other.insert(g.input().ok()?),
+                };
+                let derived = g.derive(g.xor(&fresh, other).ok()?).ok()?;
+                if kind & 1 != 0
+                    && let Some(&Wire::Derived(index)) = derived.value.wires.first()
+                {
+                    g.mark_nonlinear(index);
+                }
+                derived
+            };
+            wires.push(*wire.value.wires.first()?);
+        }
+        if let Some(other) = other {
+            // A block has a gate.
+            g.assign(other, None).ok()?;
+        }
+        g.end_block().ok()?;
+        let owner = g.owner;
+        let inputs: Vec<Vec<BinaryWire>> = (inputs.iter())
+            .map(|input| {
+                (input.iter())
+                    .map(|&(constant, indices)| BinaryWire {
+                        value: AffineBuilder {
+                            constant,
+                            wires: indices.iter().map(|&wire| wires[wire >> 2]).collect(),
+                        },
+                        owner: (!indices.is_empty()).then_some(owner),
+                    })
+                    .collect()
+            })
+            .collect();
+        let inputs: Vec<&[BinaryWire]> = inputs.iter().map(Vec::as_slice).collect();
+        let mut results = vec![BinaryWire::default(); outputs];
+        g.repeated_block(parameters, &inputs, &mut results, self.body)
+            .ok()?;
+        // The builder made the block's key from these inputs. It is the
+        // announced one if they have the forms that were asked for.
+        let mut key = Vec::with_capacity(self.form.len() + 1);
+        key.push(self.body as usize);
+        key.extend_from_slice(&self.form);
+        g.templates.get(&key).cloned()
+    }
+}
+
+impl Drop for PrebuiltBlock {
+    fn drop(&mut self) {
+        self.settle(None);
+    }
+}
 
 /// A wire of a block, relative to where the block starts.
 #[derive(Clone, Copy, Debug)]
@@ -62,7 +349,9 @@ impl OperandLog {
 /// A block that was built, and how to copy it.
 #[derive(Debug)]
 pub(super) struct Template {
-    block: usize,
+    /// The block as its builder's compiler made it. Only its shape and
+    /// programs are read: where it is and what it reads are the copy's own.
+    prototype: Block,
     /// Where the block starts and ends.
     range: [Boundary; 2],
     /// The input wire that each import of the block reads.
@@ -230,7 +519,21 @@ impl BinaryCircuitBuilder {
         // A block asks for word additions, and gets one where a budget has
         // some left. With none left it builds gates in their place.
         key.push(usize::from(budgets[0] != 0) | usize::from(budgets[1] != 0) << 1);
-        if let Some(template) = self.templates.get(&key).cloned() {
+        let mut template = self.templates.get(&key).cloned();
+        // A block that was announced is copied as one of this builder's own
+        // is, once it is built.
+        if template.is_none()
+            && let Some(prebuilt) = &self.prebuilt
+        {
+            key.push(self.options());
+            let found = prebuilt.wait(&key);
+            key.pop();
+            if let Some(found) = found {
+                self.templates.insert(key.clone(), found.clone());
+                template = Some(found);
+            }
+        }
+        if let Some(template) = template {
             if self.copy_block(&template, &used.wires, outputs)? {
                 return Ok(());
             }
@@ -285,9 +588,35 @@ impl BinaryCircuitBuilder {
                 spent,
             )
         {
-            self.templates.insert(key, Arc::new(template));
+            let template = Arc::new(template);
+            self.local_blocks
+                .insert(Arc::as_ptr(&template) as usize, block);
+            if let Some(built) = (self.prebuilt.as_ref()).and_then(|blocks| blocks.0.built.as_ref())
+            {
+                let mut form = Vec::with_capacity(key.len());
+                for &number in &key[1..] {
+                    write_number(&mut form, number);
+                }
+                locked(built).push((body, form));
+            }
+            self.templates.insert(key, template);
         }
         Ok(())
+    }
+
+    /// The options that say which gates a function builds or how the
+    /// builder treats a block, apart from those in the block's key.
+    fn options(&self) -> usize {
+        self.alignment as usize
+            | usize::from(self.block_digest) << 2
+            | usize::from(self.compression_blocks) << 3
+    }
+
+    /// Copy the blocks of `blocks` that this builder comes to, in place of
+    /// building them, waiting for one that is still being built.
+    pub fn with_prebuilt_blocks(mut self, blocks: &PrebuiltBlocks) -> Self {
+        self.prebuilt = Some(blocks.clone());
+        self
     }
 
     /// Everything that the gates of a block depend on, and the wires that
@@ -404,7 +733,7 @@ impl BinaryCircuitBuilder {
             input_wires: inputs.wires,
             operands: log.committed,
             spent,
-            block,
+            prototype: blocks[block].clone(),
             range: [start, end],
             imports: blocks[block]
                 .imports
@@ -485,7 +814,16 @@ impl BinaryCircuitBuilder {
             .iter()
             .map(|&input| locate(blocks, inputs[input]))
             .collect();
-        self.blocks.copy(template.block, end, imports);
+        // The block is in this builder's compiler if this builder built it
+        // or has copied it before. The first copy of another builder's
+        // takes the shape and programs that the template carries.
+        let known = Arc::as_ptr(template) as usize;
+        if let Some(&block) = self.local_blocks.get(&known) {
+            self.blocks.copy(block, end, imports);
+        } else {
+            let block = self.blocks.adopt(&template.prototype, end, imports);
+            self.local_blocks.insert(known, block);
+        }
         self.circuit.bits = end.bits;
         self.bounded = true;
         self.nested |= template.nested;
@@ -643,6 +981,227 @@ mod tests {
                 built.evaluate_with_operands(&inputs).unwrap()
             );
         }
+    }
+
+    /// A part of a circuit that reads nothing before it: inputs, blocks
+    /// that repeat with and without temporary products, a gate outside any
+    /// block, and at the end an open block if `open`.
+    fn part(g: &mut BinaryCircuitBuilder, salt: usize, open: bool) {
+        let [x, y]: [Vec<_>; 2] =
+            core::array::from_fn(|_| (0..WIDTH).map(|_| g.input().unwrap()).collect());
+        let odd: Vec<_> = (0..WIDTH)
+            .map(|i| BinaryWire::constant((salt | 1) >> i & 1 != 0))
+            .collect();
+        g.bind((7, salt), &x).unwrap();
+        g.projection_boundary();
+        let mut all = Vec::new();
+        for temporary in [0, 1] {
+            let mut block = |g: &mut BinaryCircuitBuilder, a: &[_], b: &[_]| {
+                let mut outputs = vec![BinaryWire::default(); WIDTH];
+                g.repeated_block(&[temporary], &[a, b], &mut outputs, add)
+                    .unwrap();
+                all.extend(outputs.clone());
+                outputs
+            };
+            let s = block(g, &x, &y);
+            let t = block(g, &s, &odd);
+            block(g, &t, &x);
+            block(g, &y, &x);
+        }
+        g.and(&x[0], &y[0]).unwrap();
+        g.projection_boundary();
+        if open {
+            for wire in all {
+                g.assign(wire, None).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn an_appended_part_gives_the_circuit_that_building_it_in_place_gives() {
+        for open in [false, true] {
+            let mut whole = BinaryCircuitBuilder::new();
+            part(&mut whole, 4, false);
+            part(&mut whole, 8, open);
+            let whole = whole.build().unwrap();
+
+            let mut first = BinaryCircuitBuilder::new();
+            part(&mut first, 4, false);
+            let mut second = BinaryCircuitBuilder::new();
+            part(&mut second, 8, open);
+            first.append(second).unwrap();
+            let appended = first.build().unwrap();
+
+            assert_eq!(digest(&appended), digest(&whole), "open: {open}");
+            let bound = |c: &BinaryCircuit| c.bindings().collect::<Vec<_>>();
+            assert_eq!(bound(&appended).len(), 2);
+            for seed in [0u32, 0xffff_ffff, 0x5ac3_e1d7, 0x937b_2d48] {
+                let inputs: Vec<_> = (0..4 * WIDTH).map(|i| seed >> i & 1 != 0).collect();
+                assert_eq!(
+                    appended.evaluate_with_operands(&inputs).unwrap(),
+                    whole.evaluate_with_operands(&inputs).unwrap(),
+                    "open: {open}"
+                );
+            }
+        }
+    }
+
+    /// The marks of a part are moved by words. Marking each wire gives
+    /// the same marks, and the same room for them.
+    #[test]
+    fn marks_moved_by_words_are_the_marks_of_each_wire() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..400 {
+            let words = (next() % 5) as usize;
+            // Sparse, dense and empty words, with or without a zero tail.
+            let marks: Vec<u64> = (0..words)
+                .map(|_| match next() % 4 {
+                    0 => 0,
+                    1 => next() & next() & next(),
+                    2 => u64::MAX,
+                    _ => next(),
+                })
+                .collect();
+            let first = (next() % 300) as u32;
+            let before: Vec<u64> = (0..next() % 4).map(|_| next()).collect();
+            let mut by_wire = BinaryCircuitBuilder::new();
+            by_wire.nonlinear = before.clone();
+            for (word, bits) in marks.iter().enumerate() {
+                for bit in (0..64).filter(|bit| bits >> bit & 1 != 0) {
+                    by_wire.mark_nonlinear(first + word as u32 * 64 + bit);
+                }
+            }
+            let mut by_word = BinaryCircuitBuilder::new();
+            by_word.nonlinear = before;
+            by_word.mark_nonlinear_from(first, &marks);
+            assert_eq!(by_word.nonlinear, by_wire.nonlinear, "case {case}");
+        }
+    }
+
+    #[test]
+    fn a_part_is_appended_only_at_a_boundary_and_without_word_additions() {
+        let mut first = BinaryCircuitBuilder::new();
+        part(&mut first, 4, true);
+        let mut second = BinaryCircuitBuilder::new();
+        part(&mut second, 8, false);
+        assert!(first.append(second).is_err());
+
+        let mut first = BinaryCircuitBuilder::new();
+        part(&mut first, 4, false);
+        let mut second = BinaryCircuitBuilder::new().with_constant_folding();
+        part(&mut second, 8, false);
+        assert!(first.append(second).is_err());
+    }
+
+    /// How often [`counted`] has run.
+    static BUILT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    /// [`add`], counting its runs. No other test uses it.
+    fn counted(
+        circuit: &mut BinaryCircuitBuilder,
+        parameters: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        BUILT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        add(circuit, parameters, inputs, outputs)
+    }
+
+    /// Blocks that repeat, with and without temporary products, over
+    /// inputs, constants and each other's outputs, which are slots, derived
+    /// wires with and without a temporary product, and longer forms.
+    /// Returns the circuit and how many of its blocks the function built.
+    fn counted_chain(mut g: BinaryCircuitBuilder) -> (BinaryCircuit, usize) {
+        let before = BUILT.load(core::sync::atomic::Ordering::Relaxed);
+        let [x, y, z]: [Vec<_>; 3] =
+            core::array::from_fn(|_| (0..WIDTH).map(|_| g.input().unwrap()).collect());
+        let five: Vec<_> = (0..WIDTH)
+            .map(|i| BinaryWire::constant(5 >> i & 1 != 0))
+            .collect();
+        g.projection_boundary();
+        let mut all = Vec::new();
+        for temporary in [0, 1] {
+            let mut block = |g: &mut BinaryCircuitBuilder, a: &[_], b: &[_]| {
+                let mut outputs = vec![BinaryWire::default(); WIDTH];
+                g.repeated_block(&[temporary], &[a, b], &mut outputs, counted)
+                    .unwrap();
+                all.extend(outputs.clone());
+                outputs
+            };
+            let s = block(&mut g, &x, &y);
+            let t = block(&mut g, &y, &z);
+            block(&mut g, &x, &five);
+            let u = block(&mut g, &s, &z);
+            block(&mut g, &t, &x);
+            block(&mut g, &u, &y);
+            block(&mut g, &z, &five);
+        }
+        for wire in all {
+            g.assign(wire, None).unwrap();
+        }
+        let built = BUILT.load(core::sync::atomic::Ordering::Relaxed) - before;
+        (g.build().unwrap(), built)
+    }
+
+    #[test]
+    fn blocks_built_ahead_give_the_circuit_that_building_them_in_place_gives() {
+        let (alone, built_alone) = counted_chain(BinaryCircuitBuilder::new());
+        let record = PrebuiltBlocks::recording();
+        let (recorded, built_recorded) =
+            counted_chain(BinaryCircuitBuilder::new().with_prebuilt_blocks(&record));
+        assert_eq!(built_recorded, built_alone);
+        assert_eq!(digest(&recorded), digest(&alone));
+        let forms = record.built();
+        assert!(forms.len() > 2, "{} blocks to copy", forms.len());
+
+        // Each block is built once, by the thread that was given it, while
+        // the circuit's builder waits for the ones it comes to.
+        let new = BinaryCircuitBuilder::new;
+        let ahead = PrebuiltBlocks::new();
+        let jobs: Vec<_> = (forms.iter())
+            .map(|(body, form)| ahead.announce(new(), *body, form).unwrap())
+            .collect();
+        assert!(ahead.announce(new(), forms[0].0, &forms[0].1).is_none());
+        let before = BUILT.load(core::sync::atomic::Ordering::Relaxed);
+        let (copied, built_copied) = std::thread::scope(|scope| {
+            let circuit = scope.spawn(|| counted_chain(new().with_prebuilt_blocks(&ahead)));
+            std::thread::sleep(core::time::Duration::from_millis(20));
+            for job in jobs {
+                job.build();
+            }
+            circuit.join().unwrap()
+        });
+        let built = BUILT.load(core::sync::atomic::Ordering::Relaxed) - before;
+        // The circuit's own builder built only what cannot be copied.
+        assert_eq!(built, built_alone);
+        let _ = built_copied;
+        assert_eq!(ahead.unused(), 0);
+        assert_eq!(digest(&copied), digest(&alone));
+        for seed in [0u32, 0x00ff_ffff, 0x005a_c3e1, 0x0093_7b2d] {
+            let inputs: Vec<_> = (0..3 * WIDTH).map(|i| seed >> i & 1 != 0).collect();
+            let expected = alone.evaluate_with_operands(&inputs).unwrap();
+            assert_eq!(copied.evaluate_with_operands(&inputs).unwrap(), expected);
+        }
+
+        // A block that is given up, one for other options and one that the
+        // circuit never comes to change nothing.
+        let ahead = PrebuiltBlocks::new();
+        drop(ahead.announce(new(), forms[0].0, &forms[0].1));
+        (ahead.announce(new().with_block_digest(), forms[1].0, &forms[1].1))
+            .unwrap()
+            .build();
+        (ahead.announce(new(), add, &forms[1].1).unwrap()).build();
+        assert!(ahead.announce(new(), add, &[0x80]).is_none());
+        let (same, built_same) = counted_chain(new().with_prebuilt_blocks(&ahead));
+        assert_eq!(built_same, built_alone);
+        assert_eq!(ahead.unused(), 3);
+        assert_eq!(digest(&same), digest(&alone));
     }
 
     const WORD: usize = 32;

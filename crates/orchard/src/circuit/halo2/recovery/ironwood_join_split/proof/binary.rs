@@ -12,6 +12,8 @@ use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
     CapturedHash, TreeDomain, hash_256s_node_at, message_bits,
 };
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
+#[cfg(feature = "multicore")]
+use hinoki::{BlockBody, PrebuiltBlock, PrebuiltBlocks};
 
 use super::super::{
     FIELD_BYTES, Fp,
@@ -38,7 +40,21 @@ const ROOT_LIMB_BITS: usize = ROOT_LIMB_BYTES * u8::BITS as usize;
 #[derive(Debug)]
 pub(crate) struct Recipe {
     input_count: usize,
+    /// The length of each hash, in the order of the circuit.
     hash_bytes: Vec<usize>,
+    /// How many of the last hashes the circuit builds first.
+    grouped: usize,
+}
+
+/// The hashes of a statement in the order in which the binary circuit builds them:
+/// the last `grouped` first, then the others. `calls` has one entry for each hash, in
+/// the order of the protocol, and at least `grouped` of them.
+///
+/// [`compile`] and [`Recipe::witness_inputs`] both take their order from here, so the
+/// inputs of each hash are the bits of its own preimage.
+fn circuit_order<T>(calls: &[T], grouped: usize) -> impl Iterator<Item = &T> {
+    let (others, first) = calls.split_at(calls.len() - grouped);
+    first.iter().chain(others)
 }
 
 /// Bind every membership path to the field circuit, and add every delegated hash,
@@ -48,17 +64,136 @@ pub(crate) struct Recipe {
 /// The field circuit decides from the note value whether to compare each
 /// computed root with the public anchor. All limbs of every computed root
 /// are bound even when that membership check is disabled.
+///
+/// The last `grouped` hashes come first, with gates for every addition and their
+/// chaining values committed, so that equal ones among them share a projection
+/// ([`CapturedHash::bind_grouped`]). The others follow and spend `prf_budget`. Each
+/// hash binds the cells that it captured wherever it is built, so the order changes
+/// the key and not what the circuit checks.
 pub(crate) fn compile<const N: usize>(
     circuit: BinaryCircuitBuilder,
     leaves: [[CellAddress; LEAF_FIELDS]; N],
     roots: [[CellAddress; ROOT_LIMBS]; N],
     hashes: &[CapturedHash],
+    grouped: usize,
     prf_budget: usize,
     signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
     distinct_cells(&leaves, &roots)?;
     let paths = paths::<N>(circuit)?;
-    compile_after(paths, leaves, roots, hashes, prf_budget, signature_cells)
+    compile_after(
+        paths,
+        || None,
+        leaves,
+        roots,
+        hashes,
+        grouped,
+        prf_budget,
+        signature_cells,
+    )
+}
+
+/// The options of the binary circuit, with no word additions to take.
+fn configured(circuit: BinaryCircuitBuilder) -> BinaryCircuitBuilder {
+    // The paths and hashes repeat their rounds, so the key digest holds
+    // each distinct block once.
+    // The captured hashes and the signature repeat a few compressions
+    // many times. Build each distinct one once.
+    circuit
+        .with_block_digest()
+        .with_compression_blocks()
+        .require_aligned_projection()
+        .with_word_additions(0, 0)
+}
+
+/// The functions of the blocks that the binary circuit builds once and
+/// copies. A list of blocks names each by its place here.
+#[cfg(feature = "multicore")]
+fn block_bodies() -> [BlockBody; 4] {
+    let [long, short] =
+        crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::compression_bodies();
+    let [switches, children] = bonsai_lite::block_bodies();
+    [long, short, switches, children]
+}
+
+/// Announce the blocks of `list` to `blocks`, for [`paths`], [`signature`]
+/// and [`compile_after`] to copy from builders that were given `blocks`.
+/// Each block that is returned is built on a thread of the caller's, and
+/// only there: its builder needs no worker of the pool.
+///
+/// `list` is what [`block_list`] made. A block of it that the circuit never
+/// comes to is built for nothing, and one that is not in it is built where
+/// the circuit comes to it. The circuit is the same either way.
+#[cfg(feature = "multicore")]
+pub(crate) fn announce(blocks: &PrebuiltBlocks, mut list: &[u8]) -> Vec<PrebuiltBlock> {
+    let bodies = block_bodies();
+    let mut announced = Vec::new();
+    while let Some((&body, rest)) = list.split_first() {
+        let Some((length, rest)) = rest.split_first_chunk() else {
+            break;
+        };
+        let Some((form, rest)) = rest.split_at_checked(u32::from_le_bytes(*length) as usize) else {
+            break;
+        };
+        list = rest;
+        if let Some(&body) = bodies.get(usize::from(body)) {
+            let builder = configured(BinaryCircuitBuilder::new().with_constant_folding());
+            announced.extend(blocks.announce(builder, body, form));
+        }
+    }
+    announced
+}
+
+/// The list of the blocks that builders given `blocks` built, if `blocks`
+/// records them: for each its function's place in [`block_bodies`], the
+/// length of its form in four bytes, and the form.
+#[cfg(all(test, feature = "multicore"))]
+pub(crate) fn block_list(blocks: &PrebuiltBlocks) -> Vec<u8> {
+    let bodies = block_bodies();
+    let mut list = Vec::new();
+    for (body, form) in blocks.built() {
+        let form = &form[..];
+        let place = (bodies.iter())
+            .position(|&known| core::ptr::fn_addr_eq(known, body))
+            .expect("add the function of this block to `block_bodies`");
+        list.push(place as u8);
+        list.extend((form.len() as u32).to_le_bytes());
+        list.extend(form);
+    }
+    list
+}
+
+/// The blocks of a list, in an order that does not depend on which thread
+/// built its block first.
+#[cfg(all(test, feature = "multicore"))]
+pub(crate) fn listed(mut list: &[u8]) -> Vec<&[u8]> {
+    let mut blocks = Vec::new();
+    while let Some(length) = list.get(1..5) {
+        let length = u32::from_le_bytes(length.try_into().expect("four bytes"));
+        let (block, rest) = list.split_at(5 + length as usize);
+        blocks.push(block);
+        list = rest;
+    }
+    blocks.sort();
+    blocks
+}
+
+/// The signature check of a payment, the last part of its binary circuit,
+/// built on its own with its bindings not yet given their cells.
+///
+/// It reads no wire of the parts before it, and is most of the circuit. A
+/// caller can build it on another thread and pass it to [`compile_after`],
+/// which appends it if the parts before it leave it no word addition to
+/// take, as it had none here.
+pub(crate) struct Signature(BinaryCircuitBuilder);
+
+/// Build the [`Signature`] in `circuit`.
+pub(crate) fn signature(circuit: BinaryCircuitBuilder) -> Result<Signature, &'static str> {
+    let mut circuit = configured(circuit);
+    // Cell `i` of the check, until [`compile_after`] names it.
+    let cells: [CellAddress; bonsai_payment::CELLS] = array::from_fn(|i| (usize::MAX - 1, i));
+    signature::add(&mut circuit, &cells)?;
+    Ok(Signature(circuit))
 }
 
 // Each path must bind its own leaf and root cells. Two notes can have equal
@@ -103,15 +238,7 @@ pub(crate) fn paths<const N: usize>(circuit: BinaryCircuitBuilder) -> Result<Pat
     // Shared parent rounds need binary gates for every addition. Restore the
     // word-addition budget only after all membership paths are complete.
     let mut builder = Builder {
-        // The paths and hashes repeat their rounds, so the key digest holds
-        // each distinct block once.
-        // The captured hashes and the signature repeat a few compressions
-        // many times. Build each distinct one once.
-        circuit: circuit
-            .with_block_digest()
-            .with_compression_blocks()
-            .require_aligned_projection()
-            .with_word_additions(0, 0),
+        circuit: configured(circuit),
     };
     for (leaf, roots) in leaves.into_iter().zip(roots) {
         let digest = builder.padded_root(leaf)?;
@@ -125,15 +252,24 @@ pub(crate) fn paths<const N: usize>(circuit: BinaryCircuitBuilder) -> Result<Pat
     Ok(Paths(builder))
 }
 
-/// [`compile`], from the [`Paths`] of the same number of notes.
+/// [`compile`], from the [`Paths`] of the same number of notes, and from
+/// the [`Signature`] if `signature` gives one. It is asked when the circuit
+/// has come to the signature, so that a caller who builds it on another
+/// thread is not waited for before then.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_after<const N: usize>(
     paths: Paths,
+    signature: impl FnOnce() -> Option<Signature>,
     leaves: [[CellAddress; LEAF_FIELDS]; N],
     roots: [[CellAddress; ROOT_LIMBS]; N],
     hashes: &[CapturedHash],
+    grouped: usize,
     prf_budget: usize,
     signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
+    if grouped > hashes.len() {
+        return Err("more grouped hashes than delegated hashes");
+    }
     distinct_cells(&leaves, &roots)?;
     let Paths(mut builder) = paths;
     // A path binds its leaf cells and then the limbs of its root.
@@ -141,19 +277,49 @@ pub(crate) fn compile_after<const N: usize>(
         .flat_map(|(leaf, roots)| leaf.iter().chain(roots).copied())
         .collect();
     builder.circuit.set_bound_cells(&cells)?;
-    builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
+    // The grouped hashes need the same gates for every addition as the paths do.
+    // The first of them would otherwise share its block with the last gates of the
+    // paths, and differ from the others.
+    if grouped != 0 {
+        builder.circuit.projection_boundary();
+    }
     let mut hash_bytes = Vec::with_capacity(hashes.len());
-    for hash in hashes {
-        hash.bind(&mut builder.circuit)?;
+    for (index, hash) in circuit_order(hashes, grouped).enumerate() {
+        if index < grouped {
+            hash.bind_grouped(&mut builder.circuit)?;
+        } else {
+            if index == grouped {
+                builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
+            }
+            hash.bind(&mut builder.circuit)?;
+        }
         hash_bytes.push(hash.message_bytes());
     }
     if let Some(cells) = signature_cells {
-        signature::add(&mut builder.circuit, cells)?;
+        // The signature was built with no word addition to take. It is the
+        // part that would be built here if this circuit has none left for
+        // it either. Otherwise, or if the builder cannot take it, build it.
+        let spent = builder.circuit.word_additions_left() == [0, 0];
+        let appended = match signature().filter(|_| spent) {
+            Some(Signature(mut part)) => {
+                let named: Vec<CellAddress> = part.bound_cells().map(|(_, i)| cells[i]).collect();
+                part.set_bound_cells(&named)?;
+                // The signature begins by ending the block before it,
+                // which a part built on its own has none of.
+                builder.circuit.projection_boundary();
+                builder.circuit.append(part).is_ok()
+            }
+            None => false,
+        };
+        if !appended {
+            signature::add(&mut builder.circuit, cells)?;
+        }
     }
     let circuit = builder.circuit.build()?;
     let recipe = Recipe {
         input_count: circuit.input_count(),
         hash_bytes,
+        grouped,
     };
     Ok((circuit, recipe))
 }
@@ -177,6 +343,8 @@ pub(crate) fn bindings<const N: usize>(
 
 impl Recipe {
     /// Encode inputs without rebuilding, pruning, or otherwise changing gates.
+    /// `hash_preimages` are in the order of the protocol, whatever the order of the
+    /// circuit is.
     /// `signature` is the witness of a payment's signature check, and empty otherwise.
     pub(crate) fn witness_inputs(
         &self,
@@ -185,8 +353,7 @@ impl Recipe {
         signature: &[bool],
     ) -> Result<Vec<bool>, &'static str> {
         if hash_preimages.len() != self.hash_bytes.len()
-            || hash_preimages
-                .iter()
+            || circuit_order(hash_preimages, self.grouped)
                 .zip(&self.hash_bytes)
                 .any(|(message, &bytes)| message.len() != bytes)
         {
@@ -217,9 +384,7 @@ impl Recipe {
             }
         }
         inputs.extend(
-            hash_preimages
-                .iter()
-                .flat_map(|message| message_bits(message)),
+            circuit_order(hash_preimages, self.grouped).flat_map(|message| message_bits(message)),
         );
         inputs.extend(signature);
         if inputs.len() != self.input_count {
@@ -356,6 +521,37 @@ mod tests {
     /// Wide reduction samples a field element from twice its encoding width.
     const UNIFORM_FIELD_BYTES: usize = 2 * FIELD_BYTES;
 
+    #[test]
+    fn the_circuit_order_takes_each_call_once() {
+        for calls in 0..=24 {
+            let protocol: Vec<_> = (0..calls).collect();
+            for grouped in 0..=calls {
+                let order: Vec<_> = circuit_order(&protocol, grouped).copied().collect();
+                // The grouped calls come first, and both parts keep their order.
+                assert!(order[..grouped].iter().copied().eq(calls - grouped..calls));
+                assert!(order[grouped..].iter().copied().eq(0..calls - grouped));
+            }
+        }
+    }
+
+    #[test]
+    fn the_inputs_of_the_hashes_follow_the_circuit_order() {
+        // The circuit builds the last hash, of two bytes, before the first, of one.
+        let recipe = Recipe {
+            input_count: 3 * u8::BITS as usize,
+            hash_bytes: vec![2, 1],
+            grouped: 1,
+        };
+        let protocol = [vec![0x0f], vec![0x55, 0x33]];
+        let inputs = recipe.witness_inputs(&[], &protocol, &[]).unwrap();
+        let expected: Vec<_> = [0x55, 0x33, 0x0f].into_iter().flat_map(byte_bits).collect();
+        assert_eq!(inputs, expected);
+        // The preimages come in the order of the protocol, and not of the circuit.
+        let circuit = [protocol[1].clone(), protocol[0].clone()];
+        assert!(recipe.witness_inputs(&[], &circuit, &[]).is_err());
+        assert!(recipe.witness_inputs(&[], &protocol[..1], &[]).is_err());
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(PATH_CASES))]
 
@@ -397,7 +593,7 @@ mod tests {
             let circuit = builder.circuit.build().unwrap();
             let layout = circuit.aligned_projection().unwrap();
             prop_assert!(layout.grouped_blocks >= NOTES * DEPTH);
-            let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new() };
+            let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new(), grouped: 0 };
             let first_flag = LEAF_FIELDS * CANONICAL_BITS + u32::BITS as usize;
             let path_bits = first_flag + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize);
             let expected_inputs = NOTES * path_bits;
@@ -451,7 +647,7 @@ mod tests {
                 prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
             }
             prop_assert!(recipe.witness_inputs(&paths, &[vec![]], &[]).is_err());
-            let expects_message = Recipe { input_count: recipe.input_count, hash_bytes: vec![1] };
+            let expects_message = Recipe { input_count: recipe.input_count, hash_bytes: vec![1], grouped: 0 };
             prop_assert!(expects_message.witness_inputs(&paths, &[vec![]], &[]).is_err());
             prop_assert!(expects_message.witness_inputs(&paths, &[vec![0; 2]], &[]).is_err());
         }

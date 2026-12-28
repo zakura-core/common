@@ -600,6 +600,8 @@ level, at $2^{-111.1}$, and the two query rounds, at $2^{-111.4}$ and
 $2^{-111.8}$. The DEEP and binding samples have no work and stay below
 $2^{-192}$. These figures cover BEEP alone. The reductions before it add
 their own rounds.
+The [Bonsai payment query-budget study](research/beep-query-budget.md) models the
+sampling subtotal for the wide-fold payment profiles.
 
 Theorem 4.6 covers the rounds of folding and of switching to a new code,
 with independent uniform queries. The paper is a preprint and proves the

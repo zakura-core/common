@@ -3,7 +3,7 @@ name: CI
 # The test and cross-target suites below are adapted from each upstream
 # repository's primary CI workflow at the revision noted below. Book jobs are
 # omitted; API documentation is built once for the whole workspace (docs-build)
-# rather than per upstream, with extra Udon feature-specific doc checks.
+# rather than per upstream.
 # Shared lint, formatting, and MSRV checks use the
 # same policy as zakura-core/zakura.
 
@@ -41,10 +41,8 @@ jobs:
       reddsa: ${{ steps.filter.outputs.reddsa }}
       redjubjub: ${{ steps.filter.outputs.redjubjub }}
       sapling_crypto: ${{ steps.filter.outputs.sapling_crypto }}
-      sensei: ${{ steps.filter.outputs.sensei }}
       sinsemilla: ${{ steps.filter.outputs.sinsemilla }}
       librustzcash: ${{ steps.filter.outputs.librustzcash }}
-      udon: ${{ steps.filter.outputs.udon }}
       hinoki: ${{ steps.filter.outputs.hinoki }}
       rust_checks: ${{ steps.filter.outputs.rust_checks }}
     steps:
@@ -100,10 +98,8 @@ jobs:
           reddsa=false
           redjubjub=false
           sapling_crypto=false
-          sensei=false
           sinsemilla=false
           librustzcash=false
-          udon=false
           hinoki=false
           shared=false
 
@@ -112,9 +108,6 @@ jobs:
           # together. This does not prove those three mappings are equivalent.
           handled_members=(
             crates/bellman
-            crates/bento
-            crates/bento-core
-            crates/bento-macros
             crates/bls12_381
             crates/equihash
             crates/halo2_gadgets
@@ -130,12 +123,7 @@ jobs:
             crates/reddsa-frost
             crates/redjubjub
             crates/sapling-crypto
-            crates/sensei
-            crates/sensei-artifacts
-            crates/sensei-macros
-            crates/sensei-shared
             crates/sinsemilla
-            crates/udon
             crates/zcash_address
             crates/zcash_keys
             crates/zcash_note_encryption
@@ -161,9 +149,6 @@ jobs:
 
           while IFS= read -r path; do
             case "$path" in
-              crates/bento/*|crates/bento-core/*|crates/bento-macros/*|crates/udon/*|.github/scripts/check_udon_fixtures.py)
-                udon=true
-                ;;
               crates/equihash/*)
                 equihash=true
                 ;;
@@ -202,9 +187,6 @@ jobs:
               crates/sapling-crypto/*)
                 sapling_crypto=true
                 ;;
-              crates/sensei/*|crates/sensei-artifacts/*|crates/sensei-macros/*|crates/sensei-shared/*)
-                sensei=true
-                ;;
               crates/sinsemilla/*)
                 sinsemilla=true
                 ;;
@@ -225,10 +207,8 @@ jobs:
             reddsa=true
             redjubjub=true
             sapling_crypto=true
-            sensei=true
             sinsemilla=true
             librustzcash=true
-            udon=true
             hinoki=true
           fi
 
@@ -237,13 +217,6 @@ jobs:
           # their downstream consumers so each transitive edge is applied. The
           # member check above catches new crates; update this graph when a
           # workspace path-dependency edge changes.
-          if [[ "$udon" == true ]]; then
-            sensei=true
-          fi
-          if [[ "$sensei" == true ]]; then
-            orchard=true
-            reddsa=true
-          fi
           if [[ "$pasta_curves" == true ]]; then
             halo2=true
             reddsa=true
@@ -266,8 +239,6 @@ jobs:
           fi
           if [[ "$orchard" == true ]]; then
             librustzcash=true
-            # Sensei's verification tests embed Orchard's circuit fixtures.
-            sensei=true
           fi
           if [[ "$equihash" == true ]]; then
             librustzcash=true
@@ -284,10 +255,8 @@ jobs:
             "$reddsa" == true ||
             "$redjubjub" == true ||
             "$sapling_crypto" == true ||
-            "$sensei" == true ||
             "$sinsemilla" == true ||
             "$librustzcash" == true ||
-            "$udon" == true ||
             "$hinoki" == true ]]; then
             rust_checks=true
           fi
@@ -300,10 +269,8 @@ jobs:
             echo "reddsa=$reddsa"
             echo "redjubjub=$redjubjub"
             echo "sapling_crypto=$sapling_crypto"
-            echo "sensei=$sensei"
             echo "sinsemilla=$sinsemilla"
             echo "librustzcash=$librustzcash"
-            echo "udon=$udon"
             echo "hinoki=$hinoki"
             echo "rust_checks=$rust_checks"
           } >> "$GITHUB_OUTPUT"
@@ -319,7 +286,7 @@ jobs:
       matrix:
         # Groups run as parallel jobs, balanced by their check time. Each
         # step below names its group.
-        group: [Udon and equihash, halo2 and Orchard, Sapling and librustzcash, Sensei]
+        group: [equihash, halo2 and Orchard, Sapling and librustzcash]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -338,7 +305,7 @@ jobs:
       # features across the group, masking a package that cannot build
       # against its own manifest alone.
       - name: zakura-equihash / Stable and MSRV checks
-        if: ${{ !cancelled() && matrix.group == 'Udon and equihash' && needs.changes.outputs.equihash == 'true' }}
+        if: ${{ !cancelled() && matrix.group == 'equihash' && needs.changes.outputs.equihash == 'true' }}
         run: bash .github/scripts/check_rust_group.sh zakura-equihash true false
       - name: halo2 / Stable and MSRV checks
         if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && needs.changes.outputs.halo2 == 'true' }}
@@ -390,35 +357,6 @@ jobs:
           bash .github/scripts/check_rust_group.sh
           "zakura-keys zakura-note-encryption zakura-primitives zakura-protocol zakura-proofs zakura-recovery-primitives zakura-zip321" true false
 
-      - name: Udon and Bento / Stable and MSRV checks
-        if: ${{ !cancelled() && matrix.group == 'Udon and equihash' && needs.changes.outputs.udon == 'true' }}
-        run: |
-          bash .github/scripts/check_rust_group.sh zakura-bento-core true false
-          bash .github/scripts/check_rust_group.sh zakura-bento-macros true false
-          bash .github/scripts/check_rust_group.sh zakura-bento true false
-          bash .github/scripts/check_rust_group.sh zakura-udon true false
-      - name: Udon and Bento / MSRV feature check
-        if: ${{ !cancelled() && matrix.group == 'Udon and equihash' && needs.changes.outputs.udon == 'true' }}
-        run: |
-          cargo +1.97.0 check --locked --all-features --all-targets \
-            -p zakura-bento-core -p zakura-bento-macros -p zakura-bento -p zakura-udon
-          # `--all-features` enables `portable`, which hides the x86-64 assembly.
-          cargo +1.97.0 check --locked --features x86_64-asm --all-targets -p zakura-udon
-
-      - name: Sensei / Stable and MSRV checks
-        if: ${{ !cancelled() && matrix.group == 'Sensei' && needs.changes.outputs.sensei == 'true' }}
-        run: |
-          bash .github/scripts/check_rust_group.sh zakura-sensei-shared true false
-          bash .github/scripts/check_rust_group.sh zakura-sensei-artifacts true false
-          bash .github/scripts/check_rust_group.sh zakura-sensei-macros true false
-          bash .github/scripts/check_rust_group.sh zakura-sensei true false
-      - name: Sensei / MSRV feature check
-        if: ${{ !cancelled() && matrix.group == 'Sensei' && needs.changes.outputs.sensei == 'true' }}
-        run: |
-          cargo +1.97.0 check --locked --all-features --all-targets -p zakura-sensei
-          # `--all-features` enables `portable`, which hides the x86-64 assembly.
-          cargo +1.97.0 check --locked --features x86_64-asm --all-targets -p zakura-sensei
-
   formatting:
     name: Formatting
     needs: changes
@@ -434,9 +372,6 @@ jobs:
           components: rustfmt
       - name: Check formatting
         run: cargo +nightly fmt --all -- --check
-      - name: Check standalone Udon and Bento fixtures
-        if: needs.changes.outputs.udon == 'true'
-        run: python3 .github/scripts/check_udon_fixtures.py
 
   # zcash/halo2 .github/workflows/ci.yml @
   # 723a90bc598d986bdf59941a8011c60a0819d6b9
@@ -795,6 +730,10 @@ jobs:
         with:
           key: orchard-recovery
       - name: Run tests
+        env:
+          # A recovery worker can exhaust Rust's default stack on Linux.
+          # Give each test and worker thread 8 MiB for this suite.
+          RUST_MIN_STACK: '8388608'
         run: >-
           cargo +stable test --verbose --release
           -p zakura-orchard
@@ -806,12 +745,6 @@ jobs:
           -p zakura-orchard
           --features recovery-circuit,test-rigidity,test-device-key
           --test join_split
-      - name: Check that unsupported recovery sizes fail to compile
-        run: >-
-          cargo +stable test --verbose --release
-          -p zakura-orchard
-          --features recovery-circuit,test-rigidity,test-device-key
-          --doc SpendingKeyJoinSplitWitness
       # A hardware wallet builds `key-switch-device` alone, for a target that the no_std
       # job compiles and no job can run. The two steps below pin one proof: the first
       # verifies it as a phone does, and the second makes it in the device's feature
@@ -1239,7 +1172,7 @@ jobs:
         run: git diff --exit-code
 
   orchard-no-std:
-    name: orchard / ${{ matrix.backend }} no_std for ${{ matrix.target }}
+    name: orchard / no_std for ${{ matrix.target }}
     needs: changes
     if: needs.changes.outputs.orchard == 'true'
     runs-on: ubuntu-latest
@@ -1250,7 +1183,6 @@ jobs:
         target:
           - wasm32-wasip1
           - thumbv7em-none-eabihf
-        backend: [halo2, sensei]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1263,17 +1195,17 @@ jobs:
       - name: Build no_std target with the hardware wallet code
         run: >-
           cargo +1.97.0 build -p zakura-orchard
-          --no-default-features --features backend-${{ matrix.backend }},hardware-wallet
+          --no-default-features --features backend-halo2,hardware-wallet
           --target ${{ matrix.target }}
           --verbose
       - name: Build no_std target
         run: >-
           cargo +1.97.0 build -p zakura-orchard
-          --no-default-features --features backend-${{ matrix.backend }}
+          --no-default-features --features backend-halo2
           --target ${{ matrix.target }}
           --verbose
       - name: Build the key switch device prover
-        if: matrix.backend == 'halo2' && matrix.target == 'thumbv7em-none-eabihf'
+        if: matrix.target == 'thumbv7em-none-eabihf'
         run: >-
           cargo +1.97.0 build -p zakura-orchard
           --no-default-features --features backend-halo2,key-switch-device
@@ -1766,6 +1698,7 @@ jobs:
           -p zakura-primitives
           -p zakura-protocol
           -p zakura-proofs
+          -p zakura-recovery-primitives
           -p zakura-transparent
           -p zakura-zcash-script
           -p zakura-zip321
@@ -1790,17 +1723,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
         with:
           components: clippy
-      - name: Check standalone and closed-pool verification dependencies
+      - name: Check recovery verification dependencies
         run: |
-          for feature in ironwood-joinsplit-verification closed-pool-verification; do
-            cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features "$feature"
-            cargo +1.97.0 tree -p zakura-primitives --locked --no-default-features --features "$feature" \
-              --edges normal --prefix none --format '{p} {f}' > "$RUNNER_TEMP/recovery-deps"
-            if grep -E '^libcrux-ml-kem |^zakura-[^ ]+ .*[, ]wallet(,|$)|^zakura-orchard .*[, ]prover(,|$)' "$RUNNER_TEMP/recovery-deps"; then
-              echo "$feature enabled ML-KEM, a wallet feature or the Orchard prover"
-              exit 1
-            fi
-          done
+          cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features recovery-verification
+          cargo +1.97.0 tree -p zakura-primitives --locked --no-default-features --features recovery-verification \
+            --edges normal --prefix none --format '{p} {f}' > "$RUNNER_TEMP/recovery-deps"
+          if grep -E '^libcrux-ml-kem |^zakura-[^ ]+ .*[, ]wallet(,|$)|^zakura-orchard .*[, ]prover(,|$)' "$RUNNER_TEMP/recovery-deps"; then
+            echo "recovery-verification enabled ML-KEM, a wallet feature or the Orchard prover"
+            exit 1
+          fi
+      - name: Reject retired JoinSplits without wallet features
+        run: >-
+          cargo +1.97.0 test --release -p zakura-primitives --locked
+          --no-default-features --features recovery-verification
+          --test recovery_verification
+      - name: Prove and verify a key switch and a payment
+        run: >-
+          cargo +1.97.0 test --release -p zakura-primitives --locked --lib
+          --features recovery-transaction
+          bonsai_joinsplit::proofs
       - name: Check node construction without wallet derivation
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib
@@ -1999,374 +1940,6 @@ jobs:
           fi
           cargo +1.97.0 build "${packages[@]}" "${backend_args[@]}" --no-default-features --target "$TARGET" --verbose
 
-  sensei-features:
-    name: Sensei / Features (${{ matrix.features || 'primitives only' }})
-    needs: changes
-    if: needs.changes.outputs.sensei == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        features: ["", "prover", "verifier", "prover,verifier,multicore,x86_64-asm"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-        with:
-          cache: false
-      - name: Restore Rust build caches
-        uses: ./.github/actions/rust-cache
-        with:
-          key: sensei-features-${{ matrix.features }}
-      - name: Check feature configuration
-        env:
-          FEATURES: ${{ matrix.features }}
-        run: cargo clippy --locked -p zakura-sensei --all-targets --no-default-features --features "$FEATURES" -- -D warnings
-      - name: Check documentation
-        env:
-          FEATURES: ${{ matrix.features }}
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked -p zakura-sensei --no-default-features --features "$FEATURES" --no-deps
-
-  # Keep proof tests disabled alongside Udon's test suites. Build, lint, feature,
-  # formatting, and documentation checks remain active. Restore
-  # `if: needs.changes.outputs.sensei == 'true'` to enable this job.
-  sensei-test:
-    name: Sensei / Tests (${{ matrix.arch }}, ${{ matrix.features || 'default' }})
-    needs: changes
-    if: false # Temporarily disabled; see the note above `sensei-test`.
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x86_64, aarch64]
-        features: ["", "portable"]
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-    env:
-      PROPTEST_CASES: "32"
-      RAYON_NUM_THREADS: "2"
-      RUST_BACKTRACE: "1"
-      FEATURES: ${{ matrix.features }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-        with:
-          cache: false
-      - name: Test shared definitions, generators, and macros
-        run: |
-          cargo test --release --locked -p zakura-sensei-shared
-          cargo test --release --locked -p zakura-sensei-artifacts
-          cargo test --release --locked -p zakura-sensei-macros
-      - name: Test primitives, proving, and verification
-        run: cargo test --release --locked -p zakura-sensei --features "$FEATURES"
-
-  udon-features:
-    needs: changes
-    if: needs.changes.outputs.udon == 'true'
-    defaults:
-      run:
-        shell: bash
-    name: Udon / Feature checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      PROPTEST_CASES: "32"
-      RUST_BACKTRACE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-        with:
-          cache: false
-      - name: Restore Rust build caches
-        uses: ./.github/actions/rust-cache
-        with:
-          key: udon-features
-      - name: Clippy without optional features
-        run: cargo clippy -p zakura-udon --all-targets --no-default-features --locked -- -D warnings
-      - name: Clippy with traits but without Poseidon
-        run: cargo clippy -p zakura-udon --all-targets --no-default-features --features traits --locked -- -D warnings
-      # `--all-features` enables `portable`, which hides the x86-64 assembly.
-      - name: Clippy with x86-64 assembly
-        run: cargo clippy -p zakura-udon --all-targets --no-default-features --features x86_64-asm,traits,poseidon --locked -- -D warnings
-      - name: Check documentation
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: |
-          cargo doc --locked -p zakura-bento-core -p zakura-bento-macros -p zakura-bento -p zakura-udon --no-default-features --no-deps
-          cargo doc --locked -p zakura-udon --no-default-features --features traits --no-deps
-          cargo doc --locked -p zakura-udon --no-default-features --features poseidon --no-deps
-          cargo doc --locked -p zakura-udon --no-default-features --features x86_64-asm --no-deps
-          cargo doc --locked -p zakura-bento-core -p zakura-bento-macros -p zakura-bento -p zakura-udon --all-features --no-deps
-
-  # The Udon and Bento test jobs below are temporarily disabled. Workspace-wide
-  # dependency and Cargo.lock churn routes every such PR through them, and
-  # their runtime dominates CI for changes that do not touch these crates. The
-  # crates stay checked, linted, and documented by `rust-checks`, `formatting`,
-  # and `udon-features`. Restore each job's
-  # `if: needs.changes.outputs.udon == 'true'` gate to re-enable them.
-  udon-test:
-    needs: changes
-    if: false # Temporarily disabled; see the note above `udon-test`.
-    defaults:
-      run:
-        shell: bash
-    name: Udon / Arithmetic (${{ matrix.arch }}, ${{ matrix.tables }}, ${{ matrix.suite }})
-    timeout-minutes: 60
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x86_64, aarch64]
-        tables: [default, large]
-        # Each suite runs as its own job so that no single Udon job sets the
-        # CI critical path. The assembly suite is x86_64 only.
-        suite: [release, debug-assertions, x86-64-asm]
-        exclude:
-          - arch: aarch64
-            suite: x86-64-asm
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-          - tables: default
-            native_features: "--no-default-features"
-            trait_features: "--no-default-features --features traits,poseidon"
-          - tables: large
-            native_features: "--no-default-features --features sqrt-table-large"
-            trait_features: "--all-features"
-    env:
-      PROPTEST_CASES: "32"
-      RUST_BACKTRACE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify native architecture
-        env:
-          EXPECTED_ARCH: ${{ matrix.arch }}
-        run: test "$(uname -m)" = "$EXPECTED_ARCH"
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-        with:
-          cache: false
-          # The compile-test harnesses build generated consumer crates with
-          # the ambient Cargo environment and assume default warning behavior.
-          build-warnings: ""
-      - name: Run release tests without traits
-        if: matrix.suite == 'release'
-        env:
-          FEATURES: ${{ matrix.native_features }}
-        run: |
-          read -r -a features <<< "$FEATURES"
-          cargo test --release --locked -p zakura-bento-core -p zakura-bento-macros -p zakura-bento -p zakura-udon "${features[@]}"
-      - name: Run release tests with traits
-        if: matrix.suite == 'release'
-        env:
-          FEATURES: ${{ matrix.trait_features }}
-        run: |
-          read -r -a features <<< "$FEATURES"
-          cargo test --release --locked -p zakura-bento-core -p zakura-bento-macros -p zakura-bento -p zakura-udon "${features[@]}"
-      - name: Check Udon with debug assertions without traits
-        if: matrix.suite == 'debug-assertions'
-        env:
-          FEATURES: ${{ matrix.native_features }}
-        run: |
-          read -r -a features <<< "$FEATURES"
-          cargo test --locked -p zakura-udon --lib "${features[@]}"
-      - name: Check Udon with debug assertions with traits
-        if: matrix.suite == 'debug-assertions'
-        env:
-          FEATURES: ${{ matrix.trait_features }}
-        run: |
-          read -r -a features <<< "$FEATURES"
-          cargo test --locked -p zakura-udon --lib "${features[@]}"
-      # `--all-features` enables `portable`, so the x86-64 assembly needs its
-      # own runs: forced by the feature, then selected from target features.
-      # A runner without ADX/BMI2 only compiles the assembly tests.
-      - name: Test forced x86-64 assembly
-        if: matrix.suite == 'x86-64-asm'
-        env:
-          FEATURES: ${{ matrix.native_features }}
-        run: |
-          read -r -a features <<< "$FEATURES"
-          if grep -qw adx /proc/cpuinfo && grep -qw bmi2 /proc/cpuinfo; then
-            cargo test --release --locked -p zakura-udon "${features[@]}" --features x86_64-asm
-            cargo test --locked -p zakura-udon --lib "${features[@]}" --features x86_64-asm,traits,poseidon
-          else
-            echo "Runner lacks ADX/BMI2; compile assembly tests without running."
-            cargo test --release --locked -p zakura-udon "${features[@]}" --features x86_64-asm --no-run
-            cargo test --locked -p zakura-udon --lib "${features[@]}" --features x86_64-asm,traits,poseidon --no-run
-          fi
-      - name: Test x86-64 assembly selected by target features
-        if: matrix.suite == 'x86-64-asm'
-        env:
-          FEATURES: ${{ matrix.native_features }}
-          RUSTFLAGS: -C target-feature=+adx,+bmi2
-        run: |
-          read -r -a features <<< "$FEATURES"
-          if grep -qw adx /proc/cpuinfo && grep -qw bmi2 /proc/cpuinfo; then
-            cargo test --release --locked -p zakura-udon "${features[@]}" \
-              --target x86_64-unknown-linux-gnu
-          else
-            echo "Runner lacks ADX/BMI2; compile assembly tests without running."
-            cargo test --release --locked -p zakura-udon "${features[@]}" \
-              --target x86_64-unknown-linux-gnu --no-run
-          fi
-      - name: Preserve property regressions
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: udon-regressions-${{ matrix.arch }}-${{ matrix.tables }}-${{ matrix.suite }}
-          path: crates/udon/src/**/*.regressions
-          if-no-files-found: ignore
-
-  udon-consumers:
-    needs: changes
-    if: false # Temporarily disabled; see the note above `udon-test`.
-    defaults:
-      run:
-        shell: bash
-    name: Udon / Compiler and artifact consumers
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      PROPTEST_CASES: "32"
-      RUST_BACKTRACE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-        with:
-          cache: false
-          # The consumer harnesses build generated crates with the ambient
-          # Cargo environment and assume default warning behavior.
-          build-warnings: ""
-      - name: Run Udon compiler and artifact consumers
-        # Each consumer selects its own dependency feature matrix.
-        run: |
-          cargo test --release --locked -p zakura-udon \
-            --test api --test field --test curve --test fft -- --ignored | tee "$RUNNER_TEMP/consumers.log"
-          # Require a completed nonempty run, and reject any empty target.
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/consumers.log"
-          ! grep -Eq '^test result: ok\. 0 passed;' "$RUNNER_TEMP/consumers.log"
-
-  udon-benchmarks:
-    needs: changes
-    if: false # Temporarily disabled; see the note above `udon-test`.
-    defaults:
-      run:
-        shell: bash
-    name: Udon / Benchmark smoke tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      PROPTEST_CASES: "32"
-      RUST_BACKTRACE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-        with:
-          cache: false
-      - name: Exercise field benchmarks
-        run: |
-          cargo bench --locked -p zakura-udon --bench field --features traits -- --test
-          cargo bench --locked -p zakura-udon --bench field --features traits,sqrt-table-large -- --test
-      - name: Exercise FFT benchmarks
-        run: |
-          cargo bench --locked -p zakura-udon --bench fft --features traits -- --test
-          cargo bench --locked -p zakura-udon --bench fft_strategies -- --test
-      - name: Exercise curve benchmarks
-        run: |
-          cargo bench --locked -p zakura-udon --bench curve -- --test
-          cargo bench --locked -p zakura-udon --bench curve --features sqrt-table-large -- --test
-          cargo bench --locked -p zakura-udon --bench msm -- --test
-      - name: Exercise incremental execution benchmarks
-        run: cargo bench --locked -p zakura-udon --bench execution -- --test
-
-  udon-miri:
-    needs: changes
-    if: false # Temporarily disabled; see the note above `udon-test`.
-    defaults:
-      run:
-        shell: bash
-    name: Udon / Unsafe storage checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      MIRI_TOOLCHAIN: nightly-2026-09-06
-      PROPTEST_CASES: "32"
-      RUST_BACKTRACE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Miri toolchain
-        run: rustup toolchain install "$MIRI_TOOLCHAIN" --profile minimal --component miri,rust-src
-      - name: Check core storage
-        run: |
-          cargo +"$MIRI_TOOLCHAIN" miri test --locked -p zakura-bento-core --lib pod:: | tee "$RUNNER_TEMP/core.log"
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/core.log"
-          ! grep -Eq '^test result: ok\. 0 passed;' "$RUNNER_TEMP/core.log"
-      - name: Check public storage API
-        run: |
-          cargo +"$MIRI_TOOLCHAIN" miri test --locked -p zakura-bento --test pod storage:: | tee "$RUNNER_TEMP/pod.log"
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/pod.log"
-          ! grep -Eq '^test result: ok\. 0 passed;' "$RUNNER_TEMP/pod.log"
-      - name: Check field and affine point storage
-        run: |
-          cargo +"$MIRI_TOOLCHAIN" miri test --locked -p zakura-udon --test field --test curve pod:: | tee "$RUNNER_TEMP/udon-pod.log"
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/udon-pod.log"
-          ! grep -Eq '^test result: ok\. 0 passed;' "$RUNNER_TEMP/udon-pod.log"
-      - name: Check transparent consumer views
-        run: |
-          cargo +"$MIRI_TOOLCHAIN" miri test --locked -p zakura-udon --lib --features poseidon transparent_views | tee "$RUNNER_TEMP/udon-views.log"
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/udon-views.log"
-          ! grep -Eq '^test result: ok\. 0 passed;' "$RUNNER_TEMP/udon-views.log"
-
-  udon-portability:
-    needs: changes
-    if: false # Temporarily disabled; see the note above `udon-test`.
-    defaults:
-      run:
-        shell: bash
-    name: Udon / Target portability contracts
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      PROPTEST_CASES: "32"
-      RUST_BACKTRACE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-        with:
-          cache: false
-          # The portability harness builds generated crates with the ambient
-          # Cargo environment and assumes default warning behavior.
-          build-warnings: ""
-      - name: Install target libraries
-        run: rustup target add thumbv7em-none-eabi s390x-unknown-linux-gnu
-      - name: Build portable libraries and check unsupported layouts
-        run: |
-          cargo test --release --locked -p zakura-bento --test api portability:: -- --ignored | tee "$RUNNER_TEMP/portability.log"
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/portability.log"
-          ! grep -Eq '^test result: ok\. 0 passed;' "$RUNNER_TEMP/portability.log"
-
   test-success:
     name: test success
     if: always()
@@ -2412,14 +1985,6 @@ jobs:
       - check-pq-payments
       - librustzcash-configurations
       - librustzcash-no-std
-      - sensei-features
-      - sensei-test
-      - udon-features
-      - udon-test
-      - udon-consumers
-      - udon-benchmarks
-      - udon-miri
-      - udon-portability
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -2469,15 +2034,7 @@ jobs:
             librustzcash-test,
             check-pq-payments,
             librustzcash-configurations,
-            librustzcash-no-std,
-            sensei-features,
-            sensei-test,
-            udon-features,
-            udon-test,
-            udon-consumers,
-            udon-benchmarks,
-            udon-miri,
-            udon-portability
+            librustzcash-no-std
 
   check-pq-payments:
     name: Verify PQ transparent payment report
@@ -2553,14 +2110,8 @@ jobs:
       - if: matrix.part == 'feature-checks'
         run: python3 .github/scripts/test_supported_features.py
       - if: matrix.part == 'feature-checks'
-        run: python3 .github/scripts/check_native_backend.py
-      - if: matrix.part == 'feature-checks'
         run: python3 .github/scripts/check_orchard_backends.py --checks-only
       - if: matrix.part == 'proof-interop'
         run: python3 .github/scripts/check_orchard_backends.py --interop-only
       - if: matrix.part == 'backend-tests'
         run: cargo test --release --locked -p zakura-orchard --features test-dependencies
-      - if: matrix.part == 'backend-tests'
-        run: cargo test --release --locked -p zakura-orchard --no-default-features --features backend-sensei,circuit,multicore,zip32-addresses,test-dependencies,weighted-merkle
-      - if: matrix.part == 'backend-tests'
-        run: cargo test --release --locked -p zakura-reddsa -p zakura-reddsa-frost --no-default-features --features pallas-sensei,std

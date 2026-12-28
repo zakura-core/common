@@ -20,7 +20,7 @@ use super::super::{
     },
 };
 use super::{
-    FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, OrchardRecovery, WORDS_REGION,
+    Config, FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, OrchardRecovery, WORDS_REGION,
     binary::{Cells, bindings, compile, witness_input},
 };
 
@@ -50,7 +50,7 @@ impl OrchardRecoveryKey {
             shape(1, NOTES, 0, BALANCE_ROW + 1),
             &bindings,
             || {
-                let binary = compile(&cells, &hashes)?;
+                let binary = compile(&cells, &hashes, usize::MAX)?;
                 input_bits = Some(binary.input_count());
                 Ok(binary)
             },
@@ -60,40 +60,12 @@ impl OrchardRecoveryKey {
         Ok(Self { key, input_bits })
     }
 
-    /// The cells of each input that the binary relation binds, and the
-    /// hashes that the field circuit delegated.
+    /// The [`bound_cells`] of the circuit.
     pub(super) fn bound_cells(
         circuit: &OrchardRecovery,
     ) -> Result<([Cells; NOTES], Vec<CapturedHash>, CircuitLayout), String> {
         let config = OrchardRecovery::configure(&mut ConstraintSystem::default());
-        let capture = config.shared.input_hashes[0]
-            .binary_capture()
-            .ok_or("missing BLAKE2b capture")?;
-        let mut hashes = CapturedHashes::new(capture);
-        // A region has one column of these cells, so they sort by region and then by row.
-        let mut fields = BTreeSet::new();
-        let mut words = BTreeSet::new();
-        let mut roots = BTreeSet::new();
-        let synthesized =
-            CircuitLayout::from_circuit(row_log(NOTES, NOTES), circuit, |region, name, cell| {
-                match name {
-                    FIELDS_REGION => _ = fields.insert((region, cell)),
-                    WORDS_REGION => _ = words.insert((region, cell)),
-                    ROOT_REGION => _ = roots.insert((region, cell)),
-                    _ => {}
-                }
-                hashes.visit(region, cell);
-            })
-            .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
-        let fields = by_input::<FIELDS>(fields)?;
-        let words = by_input::<INPUT_WORDS>(words)?;
-        let roots = by_input::<ROOT_LIMBS>(roots)?;
-        let cells = core::array::from_fn(|index| Cells {
-            fields: fields[index],
-            words: words[index],
-            root: roots[index],
-        });
-        Ok((cells, hashes.finish()?, synthesized))
+        bound_cells(circuit, &config, row_log(NOTES, NOTES))
     }
 
     pub(super) fn prove(
@@ -152,12 +124,48 @@ impl OrchardRecoveryKey {
     }
 }
 
+/// The cells of each of a circuit's `N` inputs that the binary relation binds, and the
+/// hashes that the field circuit delegated.
+pub(crate) fn bound_cells<C: Circuit<Fp>, const N: usize, const M: usize>(
+    circuit: &C,
+    config: &Config<M>,
+    row_log: u32,
+) -> Result<([Cells; N], Vec<CapturedHash>, CircuitLayout), String> {
+    let capture = config.shared.input_hashes[0]
+        .binary_capture()
+        .ok_or("missing BLAKE2b capture")?;
+    let mut hashes = CapturedHashes::new(capture);
+    // A region has one column of these cells, so they sort by region and then by row.
+    let mut fields = BTreeSet::new();
+    let mut words = BTreeSet::new();
+    let mut roots = BTreeSet::new();
+    let synthesized = CircuitLayout::from_circuit(row_log, circuit, |region, name, cell| {
+        match name {
+            FIELDS_REGION => _ = fields.insert((region, cell)),
+            WORDS_REGION => _ = words.insert((region, cell)),
+            ROOT_REGION => _ = roots.insert((region, cell)),
+            _ => {}
+        }
+        hashes.visit(region, cell);
+    })
+    .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
+    let fields = by_input::<FIELDS, N>(fields)?;
+    let words = by_input::<INPUT_WORDS, N>(words)?;
+    let roots = by_input::<ROOT_LIMBS, N>(roots)?;
+    let cells = core::array::from_fn(|index| Cells {
+        fields: fields[index],
+        words: words[index],
+        root: roots[index],
+    });
+    Ok((cells, hashes.finish()?, synthesized))
+}
+
 /// Split cells, in synthesis order, between the inputs.
-fn by_input<const N: usize>(
+fn by_input<const CELLS: usize, const N: usize>(
     cells: BTreeSet<(usize, CellAddress)>,
-) -> Result<[[CellAddress; N]; NOTES], String> {
+) -> Result<[[CellAddress; CELLS]; N], String> {
     let cells: Vec<_> = cells.into_iter().map(|(_, cell)| cell).collect();
-    let (cells, []) = cells.as_chunks::<N>() else {
+    let (cells, []) = cells.as_chunks::<CELLS>() else {
         return Err("an input has too few cells for the binary relation".into());
     };
     cells
