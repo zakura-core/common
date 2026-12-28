@@ -557,8 +557,9 @@ fn mix<const W: usize>(
     let mut state = [a.clone(), b.clone(), c.clone(), d.clone()];
     let message = [word::<W>(first), word::<W>(second)];
     mixing.mix(circuit, &mut state, [0, 1, 2, 3], message, rotations)?;
-    for (output, bit) in outputs.iter_mut().zip(state.into_iter().flatten()) {
-        *output = bit;
+    // Each word is exchanged with what its output held, a word at a time.
+    for (output, word) in outputs.as_chunks_mut::<W>().0.iter_mut().zip(&mut state) {
+        core::mem::swap(output, word);
     }
     Ok(())
 }
@@ -605,8 +606,10 @@ fn mix_and_feed_forward<const W: usize>(
             } else {
                 mix::<W>(circuit, &[mixing], &inputs, &mut mixed)?;
             }
+            // A word is exchanged with the one it replaces, which the next
+            // mix overwrites: that moves it whole and drops nothing.
             for (word, bits) in positions.into_iter().zip(mixed.as_chunks_mut::<W>().0) {
-                state[word] = array::from_fn(|bit| core::mem::take(&mut bits[bit]));
+                core::mem::swap(&mut state[word], bits);
             }
         }
     }
