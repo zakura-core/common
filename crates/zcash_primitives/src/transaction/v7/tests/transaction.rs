@@ -92,6 +92,19 @@ pub(super) fn with_spent_outputs(
         vout: b.vout.clone(),
         authorization: spent,
     });
+    if matches!(tx.version(), TxVersion::V5 | TxVersion::V6) {
+        return TransactionData::from_parts_on_branch(
+            tx.version(),
+            tx.transaction_branch(),
+            tx.lock_time(),
+            tx.expiry_height(),
+            transparent,
+            tx.sapling_bundle().cloned(),
+            tx.orchard_bundle().cloned(),
+            tx.ironwood_bundle().cloned(),
+        )
+        .expect("the parsed transaction is valid on its original branch");
+    }
     TransactionData::from_parts_v7_with_pq(
         tx.consensus_branch_id(),
         tx.lock_time(),
@@ -730,12 +743,12 @@ fn typed_decoding_rejects_invalid_bundles() {
                     .map(|d| &mut d.bundle)
                     .filter(|id| id.bundle_type == BundleType::SAPLING)
                 {
-                    id.variant = BundleVariant::new(1);
+                    id.variant = BundleVariant::new(3);
                 }
                 let i = position(e, BundleType::SAPLING);
-                e[i].bundle.variant = BundleVariant::new(1);
+                e[i].bundle.variant = BundleVariant::new(3);
                 let i = position(a, BundleType::SAPLING);
-                a[i].bundle.variant = BundleVariant::new(1);
+                a[i].bundle.variant = BundleVariant::new(3);
             }),
         ),
         (
@@ -1280,6 +1293,7 @@ fn envelope_digests_take_supplied_digests_for_unregistered_bundles() {
         auth.digest_orchard(TxVersion::V7, tx.orchard_bundle()),
         auth.digest_ironwood(TxVersion::V7, tx.ironwood_bundle()),
         BundleId::IRONWOOD,
+        None,
     );
     auth_digests.push((unknown, [0x88; 32]));
 
@@ -1358,6 +1372,7 @@ fn hand_written_bundle_lists_follow_the_registry() {
         nsm: one,
     };
     let shielded = ShieldedBalances {
+        withdrawal: None,
         sapling: one,
         orchard: one,
         ironwood: one,
@@ -1387,6 +1402,7 @@ fn hand_written_bundle_lists_follow_the_registry() {
             Some(digest),
             Some(digest),
             BundleId::IRONWOOD,
+            None,
         )),
         registered(|r| r.authorizing)
     );
@@ -2129,7 +2145,10 @@ fn transaction_local_rules_reject_sapling_outputs_in_a_coinbase_transaction() {
 
     // The vector with Sapling outputs also has Sapling spends, which a coinbase
     // transaction cannot carry, so this keeps only its outputs.
-    let sapling = vector_data(STANDARD).sapling_bundle.unwrap();
+    let sapling = vector_data(STANDARD)
+        .sapling_bundle
+        .and_then(crate::transaction::v7::SaplingBundle::into_standard)
+        .unwrap();
     assert!(!sapling.shielded_outputs().is_empty());
     let mut coinbase = vector_data(MINIMAL_COINBASE);
     coinbase.sapling_bundle = sapling::Bundle::from_parts(
@@ -2137,7 +2156,8 @@ fn transaction_local_rules_reject_sapling_outputs_in_a_coinbase_transaction() {
         sapling.shielded_outputs().to_vec(),
         ZatBalance::zero(),
         *sapling.authorization(),
-    );
+    )
+    .map(crate::transaction::v7::SaplingBundle::Standard);
     assert_eq!(
         coinbase.check_v7_transaction_rules(),
         Err(E::CoinbaseSaplingOutputs)

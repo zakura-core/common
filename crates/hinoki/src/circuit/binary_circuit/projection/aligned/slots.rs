@@ -81,6 +81,49 @@ impl SlotOrder {
         seg.first + (i - seg.source.start) * seg.stride
     }
 
+    /// Write the order for a key digest: the slots each segment takes, the
+    /// place of its first and the distance between its places.
+    pub(crate) fn absorb(&self, hash: &mut crate::transcript::BufferedHasher<'_>) {
+        let number = |hash: &mut crate::transcript::BufferedHasher<'_>, n: usize| {
+            hash.update(&(n as u64).to_le_bytes());
+        };
+        number(hash, self.prefix);
+        number(hash, self.segments.len());
+        for segment in &self.segments {
+            for n in [
+                segment.source.start,
+                segment.source.end,
+                segment.first,
+                segment.stride,
+            ] {
+                number(hash, n);
+            }
+        }
+    }
+
+    /// Where the order puts the slots `slots`, as runs of places, for slots
+    /// that no group interleaves.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a group interleaves one of them.
+    pub(crate) fn places(&self, slots: Range<usize>, visit: &mut impl FnMut(Range<usize>)) {
+        let mut at = self
+            .segments
+            .partition_point(|s| s.source.end <= slots.start);
+        let mut next = slots.start;
+        while next < slots.end {
+            let segment = &self.segments[at];
+            assert_eq!(segment.stride, 1, "a grouped slot is binary-only");
+            let end = slots.end.min(segment.source.end);
+            let first = segment.first + (next - segment.source.start);
+            visit(first..first + (end - next));
+            next = end;
+            at += 1;
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn reorder<T: Copy + Default>(&self, input: &[T]) -> Vec<T> {
         let mut dst = vec![T::default(); input.len()];
         for s in &self.segments {

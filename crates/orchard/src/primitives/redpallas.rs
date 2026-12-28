@@ -7,14 +7,8 @@ use rand::{CryptoRng, Rng};
 
 #[cfg(feature = "backend-halo2")]
 use crate::backend::reddsa as raw;
-#[cfg(all(feature = "backend-sensei", feature = "std"))]
-pub(crate) use raw::BatchItem;
 #[cfg(feature = "backend-halo2")]
 use raw::orchard::{Binding as RawBinding, SpendAuth as RawSpendAuth};
-#[cfg(feature = "backend-sensei")]
-use raw::{Binding as RawBinding, SpendAuth as RawSpendAuth};
-#[cfg(feature = "backend-sensei")]
-use sensei::redpallas as raw;
 #[cfg(all(feature = "backend-halo2", feature = "std"))]
 pub(crate) type BatchItem = raw::batch::Item<RawSpendAuth, RawBinding>;
 /// The scalar randomizer of an Orchard spend authorization key.
@@ -126,15 +120,6 @@ impl<T: SigType> TryFrom<[u8; 32]> for SigningKey<T> {
 }
 impl<T: SigType> SigningKey<T> {
     pub(crate) fn from_scalar(scalar: pallas::Scalar) -> Self {
-        #[cfg(feature = "backend-sensei")]
-        {
-            let key = if T::SPEND_AUTH {
-                SigningKeyInner::SpendAuth(raw::SigningKey::from_native(scalar))
-            } else {
-                SigningKeyInner::Binding(raw::SigningKey::from_native(scalar))
-            };
-            Self(key, PhantomData)
-        }
         #[cfg(feature = "backend-halo2")]
         {
             scalar
@@ -145,17 +130,6 @@ impl<T: SigType> SigningKey<T> {
     }
     /// Signs `msg` using fresh randomness from `rng`.
     pub fn sign<R: Rng + CryptoRng>(&self, mut rng: R, msg: &[u8]) -> Signature<T> {
-        #[cfg(feature = "backend-sensei")]
-        let bytes = match &self.0 {
-            SigningKeyInner::SpendAuth(key) => key
-                .sign(&mut || Ok(rng.next_u64()), msg)
-                .expect("infallible randomness")
-                .into(),
-            SigningKeyInner::Binding(key) => key
-                .sign(&mut || Ok(rng.next_u64()), msg)
-                .expect("infallible randomness")
-                .into(),
-        };
         #[cfg(feature = "backend-halo2")]
         let bytes = match &self.0 {
             SigningKeyInner::SpendAuth(key) => key.sign(&mut rng, msg).into(),
@@ -271,8 +245,6 @@ impl VerificationKey<Binding> {
     /// validation can normalize every bundle's key with one shared inversion.
     #[cfg(feature = "std")]
     pub(crate) fn from_affine(point: pallas::Affine) -> Self {
-        #[cfg(feature = "backend-sensei")]
-        let key = raw::VerificationKey::from_native(point);
         #[cfg(feature = "backend-halo2")]
         let key = raw::VerificationKey::from(point);
         Self(VerificationKeyInner::Binding(key), PhantomData)
@@ -291,17 +263,6 @@ impl VerificationKey<SpendAuth> {
 }
 impl<T: SigType> VerificationKey<T> {
     pub(crate) fn from_point(point: pallas::Point) -> Self {
-        #[cfg(feature = "backend-sensei")]
-        {
-            let key = if T::SPEND_AUTH {
-                VerificationKeyInner::SpendAuth(raw::VerificationKey::from_native(
-                    point.to_affine(),
-                ))
-            } else {
-                VerificationKeyInner::Binding(raw::VerificationKey::from_native(point.to_affine()))
-            };
-            Self(key, PhantomData)
-        }
         #[cfg(feature = "backend-halo2")]
         {
             let key = if T::SPEND_AUTH {
@@ -315,13 +276,6 @@ impl<T: SigType> VerificationKey<T> {
                 VerificationKeyInner::Binding(raw::VerificationKey::from(point))
             };
             Self(key, PhantomData)
-        }
-    }
-    #[cfg(feature = "backend-sensei")]
-    pub(crate) fn native(&self) -> sensei::PallasPoint {
-        match &self.0 {
-            VerificationKeyInner::SpendAuth(key) => key.point(),
-            VerificationKeyInner::Binding(key) => key.point(),
         }
     }
     /// Verifies a signature over `msg`.
@@ -374,10 +328,6 @@ impl VerificationKey<SpendAuth> {
         let VerificationKeyInner::SpendAuth(key) = &self.0 else {
             unreachable!("domain is fixed at construction")
         };
-        #[cfg(feature = "backend-sensei")]
-        {
-            BatchItem::new(key, &sig.0.into(), msg.as_ref())
-        }
         #[cfg(feature = "backend-halo2")]
         {
             BatchItem::from_spendauth_key(*key, sig.0.into(), msg)
@@ -394,10 +344,6 @@ impl VerificationKey<Binding> {
         let VerificationKeyInner::Binding(key) = &self.0 else {
             unreachable!("domain is fixed at construction")
         };
-        #[cfg(feature = "backend-sensei")]
-        {
-            BatchItem::new(key, &sig.0.into(), msg.as_ref())
-        }
         #[cfg(feature = "backend-halo2")]
         {
             BatchItem::from_binding_key(*key, sig.0.into(), msg)
@@ -421,10 +367,6 @@ impl<T: SigType> From<&Signature<T>> for [u8; 64] {
 
 #[cfg(feature = "std")]
 pub(crate) fn verify_batch(items: &[BatchItem], mut rng: impl CryptoRng) -> Result<(), Error> {
-    #[cfg(feature = "backend-sensei")]
-    {
-        raw::verify_batch(items, &mut || Ok(rng.next_u64())).map_err(|_| Error::InvalidSignature)
-    }
     #[cfg(feature = "backend-halo2")]
     {
         let mut verifier = raw::batch::Verifier::new();

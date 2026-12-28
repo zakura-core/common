@@ -145,7 +145,17 @@ impl KeySwitchAuthKey {
         message: &[u8; KEY_SWITCH_AUTH_MESSAGE_BYTES],
         proof: &KeySwitchAuthProof,
     ) -> bool {
-        self.verify_instance(&instance(commitment, message), proof.as_bytes())
+        self.verify_bytes(commitment, message, proof.as_bytes())
+    }
+
+    /// [`Self::verify`] for a proof that the caller holds as bytes.
+    pub(super) fn verify_bytes(
+        &self,
+        commitment: &KeyCommitment,
+        message: &[u8; KEY_SWITCH_AUTH_MESSAGE_BYTES],
+        proof: &[u8],
+    ) -> bool {
+        self.verify_instance(&instance(commitment, message), proof)
     }
 
     /// Proves with `preimages` as the binary trace's BLAKE2b inputs.

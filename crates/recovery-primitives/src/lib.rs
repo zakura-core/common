@@ -110,4 +110,86 @@ mod tests {
             );
         }
     }
+
+    /// Tree sizes up to one leaf past a full subtree of 64 leaves, so that the right edge of
+    /// the tree is partly filled at each of its lowest six levels.
+    const SIZES: core::ops::RangeInclusive<u32> = 1..=65;
+
+    /// A leaf whose contents differ with `index`.
+    fn leaf(pool: Pool, index: u32) -> Leaf {
+        Leaf::from_bytes(pool, &index.to_le_bytes().repeat(pool.leaf_len() / 4)).unwrap()
+    }
+
+    /// The root a path leads to when its leaf is claimed to lie at `position`, or `None` when
+    /// the path cannot start there: a right child always has a left sibling.
+    fn path_root(leaf: &Leaf, position: u32, siblings: &[Option<NodeHash>]) -> Option<NodeHash> {
+        let pool = leaf.pool();
+        let mut node = leaf.hash(position);
+        for (level, sibling) in (0u8..).zip(siblings) {
+            node = if (position >> level) & 1 == 0 {
+                parent_hash(pool, level, position, &node, sibling.as_ref())
+            } else {
+                parent_hash(pool, level, position, sibling.as_ref()?, Some(&node))
+            };
+        }
+        Some(node)
+    }
+
+    /// The indexer keeps one hash per level, a wallet builds whole sections, and a reader joins
+    /// section roots. All three have to reach the root the withdrawal proofs are checked
+    /// against, at every tree size and section size.
+    #[test]
+    fn frontier_full_tree_and_section_roots_agree_at_every_size() {
+        for pool in [Pool::Sapling, Pool::Orchard, Pool::Ironwood] {
+            let mut frontier = RecoveryFrontier::new(pool);
+            let mut hashes = Vec::new();
+            for notes in SIZES {
+                let position = notes - 1;
+                assert_eq!(frontier.append(&leaf(pool, position)), Some(position));
+                hashes.push(leaf(pool, position).hash(position));
+                let root = Rows::build(pool, hashes.clone(), 0, 0, pool.depth()).root();
+                assert_eq!(frontier.root(), root, "{pool:?} with {notes} notes");
+                for level in 1..=5 {
+                    let section = SectionLevel::new(level).unwrap();
+                    let roots = (0..)
+                        .zip(hashes.chunks(1 << level))
+                        .map(|(index, leaves)| {
+                            Rows::build(pool, leaves.to_vec(), section.start(index), 0, level)
+                                .root()
+                                .unwrap()
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(frontier.section_root(section), roots.last().copied());
+                    assert_eq!(
+                        Rows::build(pool, roots, 0, level, pool.depth()).root(),
+                        root,
+                        "{pool:?} with {notes} notes in sections of level {level}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A Sapling note's nullifier depends on its position, so a leaf that also verified at a
+    /// second position could be withdrawn a second time.
+    #[test]
+    fn a_path_proves_its_leaf_only_at_its_own_position() {
+        for pool in [Pool::Sapling, Pool::Orchard, Pool::Ironwood] {
+            for notes in SIZES {
+                let hashes = (0..notes).map(|at| leaf(pool, at).hash(at)).collect();
+                let tree = Rows::build(pool, hashes, 0, 0, pool.depth());
+                for (index, position) in (0..notes).enumerate() {
+                    let siblings = tree.siblings(index);
+                    // Its own position, its neighbour's, and one past the end of the tree.
+                    for claimed in [position, position ^ 1, position + notes] {
+                        assert_eq!(
+                            path_root(&leaf(pool, position), claimed, &siblings) == tree.root(),
+                            claimed == position,
+                            "{pool:?} leaf {position} of {notes} claimed at {claimed}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

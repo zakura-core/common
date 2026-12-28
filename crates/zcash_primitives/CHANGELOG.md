@@ -10,6 +10,73 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.9] - 2026-12-27
+
+### Added
+
+- `transaction::v7::bonsai_joinsplit`, an experimental format for a wallet's key switch and
+  for the payments that its Bonsai key signs, with their construction behind
+  `recovery-transaction`. `Transaction::from_v7_envelope_with_recovery` reads them on NU9,
+  and `Transaction::verify_recovery` verifies them. The builder rejects effects and
+  authorizations that exceed the v7 bundle size limit. No network accepts these transactions
+  ([#1140](https://github.com/zakura-core/common/pull/1140)).
+- Added borrowed access to checked withdrawal statements and Ironwood
+  outputs in tree order ([#1192](https://github.com/zakura-core/common/pull/1192)).
+- Read and verify standalone NU9 Ironwood JoinSplits as V7 transactions and
+  inspect their inline encrypted payloads in output order
+  ([#1206](https://github.com/zakura-core/common/pull/1206)).
+- Decode a Sapling or Orchard withdrawal into Ironwood as a V7 transaction
+  and verify both proofs against the same payment
+  ([#1207](https://github.com/zakura-core/common/pull/1207)).
+
+### Changed
+
+- `transaction::TransactionDigest` has a new method, `digest_bonsai`, for the bundles of
+  key switches and Bonsai payments ([#1140](https://github.com/zakura-core/common/pull/1140)).
+- Ordinary actions reject opaque payloads during construction and before
+  signing, including after a caller replaces a bundle
+  ([#1189](https://github.com/zakura-core/common/pull/1189)).
+- Sapling withdrawals, Orchard withdrawals and Ironwood JoinSplits use
+  variant 1. Rebuild variant 3 recovery transactions with fresh proofs
+  before submitting them ([#1190](https://github.com/zakura-core/common/pull/1190)).
+- Registered variant 1 for Sapling withdrawals, Orchard withdrawals and
+  Ironwood JoinSplits. V7 envelopes now compute their commitments directly
+  and ordinary transaction readers continue to refuse recovery ([#1191](https://github.com/zakura-core/common/pull/1191)).
+- Typed recovery readers and constructors require NU9. Handle
+  `ironwood_joinsplit::Error::Branch` for other branch IDs ([#1192](https://github.com/zakura-core/common/pull/1192)).
+- Implement `digest_recovery` in custom `TransactionDigest` implementations.
+  Use `JoinSplit::effects()` for transaction IDs and `JoinSplit::proof()` for
+  authorization commitments
+  ([#1206](https://github.com/zakura-core/common/pull/1206)).
+- Replace `ironwood-joinsplit-verification` and `closed-pool-verification` with
+  `recovery-verification` to verify both payments and withdrawals. Replace
+  `ironwood-joinsplit-transaction` and `closed-pool-transaction` with
+  `recovery-transaction` to construct and verify both kinds of transaction
+  ([#1208](https://github.com/zakura-core/common/pull/1208)).
+- NU9 Ironwood JoinSplits now place one mandatory payload per pair after all
+  pair records, replacing the inline layout in [#1206](https://github.com/zakura-core/common/pull/1206).
+  The transaction ID commits separately to compact scanning
+  data, encrypted memos, remaining ciphertexts and opaque payloads. Rebuild
+  and sign prototype payments and withdrawals again. NU8 is unchanged
+  ([#1226](https://github.com/zakura-core/common/pull/1226)).
+
+### Removed
+
+- Removed the experimental `backend-sensei` feature, which forwarded the
+  Sensei backend selection to `zakura-orchard`. The backend was experimental
+  and unsupported, so removing it is not treated as a breaking change. Builds
+  that use the default features or select `backend-halo2` explicitly are
+  unaffected ([#1180](https://github.com/zakura-core/common/pull/1180)).
+- Removed Ironwood action variant (4,2), its builder option, its error
+  variants and the branch-only bundle activation query. Use the registry
+  to identify known formats ([#1189](https://github.com/zakura-core/common/pull/1189)).
+
+### Fixed
+
+- The transaction builder stores local PQ transparent signing keys separately so
+  externally signed inputs no longer reserve space for a full signing key
+  ([#1196](https://github.com/zakura-core/common/pull/1196)).
+
 ## [8.0.0-alpha.8] - 2026-12-26
 
 ### Added

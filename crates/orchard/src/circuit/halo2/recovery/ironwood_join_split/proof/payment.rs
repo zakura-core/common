@@ -4,13 +4,15 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+#[cfg(feature = "multicore")]
+use hinoki::PrebuiltBlocks;
 use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, HinokiVerifier, KeygenOptions};
 
 use super::{
     super::{
         Fp, Instance, JoinSplitWitness, SIGHASH_BYTES, bonsai_payment::BonsaiPayment, row_log,
     },
-    PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_refs, instance_shape,
+    PRF_WORD_BUDGET, WIDE_FOLD_PROFILE, binary, distinct_nullifiers, instance_refs, instance_shape,
     layout::Layout,
     paths, preimages, signature,
 };
@@ -30,6 +32,29 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
         5 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_payment_5"),
         _ => panic!("a payment has 2 or 5 inputs and outputs"),
     }
+}
+
+/// The blocks of a payment's membership paths and signature check that are
+/// built once and copied: the list that [`binary::announce`] takes. A test
+/// keeps it the list of the blocks that the circuit builds.
+///
+/// A key's build is as long as the longest chain of work in it, which on
+/// some machines is the signature check: one thread that builds each kind
+/// of block and then copies it. With the list the kinds are built beside
+/// it from the start, and the check copies them all.
+#[cfg(feature = "multicore")]
+const BLOCKS: &[u8] = include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_payment");
+
+/// How many threads build [`BLOCKS`]. Two build them as soon as the
+/// circuit can copy them, on the machines this was measured on, and more
+/// take the pool's cores for no shorter a build.
+#[cfg(feature = "multicore")]
+const BLOCK_THREADS: usize = 3;
+
+/// A builder of a part of the binary circuit that copies `blocks`.
+#[cfg(feature = "multicore")]
+fn part_builder(blocks: &PrebuiltBlocks) -> BinaryCircuitBuilder {
+    (BinaryCircuitBuilder::new().with_constant_folding()).with_prebuilt_blocks(blocks)
 }
 
 /// Circuit domain size for a payment of `notes` inputs and outputs. All its BLAKE2b is in
@@ -96,11 +121,70 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
+        // The signature check is the last part of the binary circuit and
+        // most of it, and it reads nothing of the parts before it. Build it
+        // on another worker from the start, for the binary circuit to
+        // append when it gets there.
+        #[cfg(feature = "multicore")]
+        {
+            Self::compile_ahead(&PrebuiltBlocks::new(), BLOCKS)
+        }
+        #[cfg(not(feature = "multicore"))]
+        Self::compile_with(BinaryCircuitBuilder::new().with_constant_folding(), || None)
+    }
+
+    /// [`Self::compile`], with the blocks of `list` built ahead in `blocks`.
+    #[cfg(feature = "multicore")]
+    fn compile_ahead(blocks: &PrebuiltBlocks, list: &[u8]) -> Result<Self, String> {
+        // The kinds of block that the binary circuit copies are built on
+        // threads of their own, from now. The circuit waits for one that
+        // it comes to first.
+        let ahead = std::sync::Mutex::new(binary::announce(blocks, list).into_iter());
+        let build_ahead = || {
+            loop {
+                let next = ahead.lock().expect("no panic with the lock").next();
+                match next {
+                    Some(block) => block.build(),
+                    None => break,
+                }
+            }
+        };
+        let signature = Early::new(|| binary::signature(part_builder(blocks)));
+        // A thread of its own starts at once. The pool takes up a
+        // task when one of its workers next looks for work, which for
+        // this one was a tenth of a second into the build.
+        std::thread::scope(|scope| {
+            for _ in 0..BLOCK_THREADS {
+                scope.spawn(build_ahead);
+            }
+            scope.spawn(|| signature.run());
+            Self::compile_with(part_builder(blocks), || signature.take().ok())
+        })
+    }
+
+    /// [`Self::compile`], asking `signature` for the signature check when
+    /// the binary circuit has come to it.
+    fn compile_with(
+        paths: BinaryCircuitBuilder,
+        signature: impl FnOnce() -> Option<binary::Signature> + Send,
+    ) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
         let k = const { payment_row_log(N) };
-        let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths))?;
+        // The membership paths are the first part of the binary circuit, and
+        // their gates do not depend on where the field circuit puts its
+        // cells. Build them while the field circuit is synthesized, which
+        // nothing else can run beside.
+        // Inlining fits a payment of 2 notes in a commitment of half the size.
+        let paths = || binary::paths::<N>(paths);
+        let discover = || Layout::<N>::discover(k, &circuit, &config, Some(&lengths));
+        #[cfg(feature = "multicore")]
+        let (layout, paths) = maybe_rayon::join(discover, paths);
+        #[cfg(not(feature = "multicore"))]
+        let (layout, paths) = (discover(), paths());
+        let layout = layout?;
+        let paths = paths?;
         let signature_cells = (layout.signature.as_slice())
             .try_into()
             .map_err(|_| "expected every cell of the signature check")?;
@@ -119,9 +203,9 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             instance_shape(N),
             &bindings,
             || {
-                let (binary, made) = binary::compile(
-                    // Inlining fits a payment of 2 notes in a commitment of half the size.
-                    BinaryCircuitBuilder::new().with_constant_folding(),
+                let (binary, made) = binary::compile_after(
+                    paths,
+                    signature,
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
@@ -131,7 +215,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
                 recipe = Some(made);
                 Ok(binary)
             },
-            PROFILE,
+            WIDE_FOLD_PROFILE,
         )?;
         let recipe = recipe.expect("the key has the binary circuit of this recipe");
         Ok(Self { key, recipe })
@@ -225,9 +309,52 @@ impl<const N: usize> BonsaiJoinSplitVerifier<N> {
     }
 }
 
+/// A value that another thread makes while this one goes on, and this one
+/// makes itself if no other has started when it asks.
+#[cfg(feature = "multicore")]
+struct Early<T, F> {
+    make: std::sync::Mutex<Option<F>>,
+    made: std::sync::Mutex<Option<T>>,
+    done: std::sync::Condvar,
+}
+
+#[cfg(feature = "multicore")]
+impl<T, F: FnOnce() -> T> Early<T, F> {
+    fn new(make: F) -> Self {
+        Self {
+            make: std::sync::Mutex::new(Some(make)),
+            made: std::sync::Mutex::new(None),
+            done: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Make the value, unless a thread has started to.
+    fn run(&self) {
+        let make = self.make.lock().expect("no panic with the lock").take();
+        if let Some(make) = make {
+            let value = make();
+            *self.made.lock().expect("no panic with the lock") = Some(value);
+            self.done.notify_all();
+        }
+    }
+
+    /// The value. The thread that makes it waits on nothing, so waiting for
+    /// it here ends.
+    fn take(&self) -> T {
+        self.run();
+        let mut made = self.made.lock().expect("no panic with the lock");
+        loop {
+            if let Some(value) = made.take() {
+                return value;
+            }
+            made = self.done.wait(made).expect("no panic with the lock");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, sync::OnceLock};
 
     use rand::{SeedableRng, rngs::StdRng};
 
@@ -279,32 +406,110 @@ mod tests {
         assert_eq!(bound, expected);
     }
 
+    /// Each key matches its pinned digest and keeps its opening domain. A payment of
+    /// 2 notes is close to the next domain, which would double its commitment.
+    ///
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write new digests.
     #[test]
     fn keys_match_the_pinned_digests() {
-        fn check<const N: usize>(name: &str) {
-            let digest = BonsaiJoinSplitKey::<N>::compile().unwrap().key.key_digest();
+        fn check<const N: usize>(name: &str, packed_words: usize) {
+            let key = BonsaiJoinSplitKey::<N>::compile().unwrap().key;
+            let digest = key.key_digest();
             if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
                 let path = std::format!("src/circuit_data/circuit_description_{name}");
                 fs::write(path, digest).expect("write the key digest");
                 return;
             }
             assert_eq!(digest, pinned_digest(N));
+            assert_eq!(key.packed_words(), packed_words);
         }
-        check::<2>("ironwood_payment");
-        check::<5>("ironwood_payment_5");
+        check::<2>("ironwood_payment", 1 << 16);
+        check::<5>("ironwood_payment_5", 1 << 17);
     }
 
-    /// Proves a payment of `N` notes and checks that changing any public input fails.
-    fn binds_every_public_input<const N: usize>() {
-        let (mut wallet, authorization) = Wallet::with_bonsai_key();
-        let witness: JoinSplitWitness<N> = wallet.witness();
-        let key = BonsaiJoinSplitKey::<N>::new().unwrap();
-        let proof = key.prove(&authorization, &witness, SIGHASH).unwrap();
+    /// The signature check is built on a thread of its own, and the worker
+    /// that builds the rest waits for it. With one worker that is every
+    /// worker, so the thread must not need one. It gives the pinned key.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn a_key_is_built_in_a_pool_of_one_worker() {
+        let pool = maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("a pool of one worker");
+        let key = pool.install(|| BonsaiJoinSplitKey::<2>::compile().unwrap().key);
+        assert_eq!(key.key_digest(), pinned_digest(2));
+    }
+
+    /// The list of blocks to build ahead is the list of the blocks that a
+    /// payment's binary circuit builds. A list that is not costs time and
+    /// changes no key. To write the list anew, run this with
+    /// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
+        let record = PrebuiltBlocks::recording();
+        let key = BonsaiJoinSplitKey::<5>::compile_ahead(&record, &[]).unwrap();
+        assert_eq!(key.key.key_digest(), pinned_digest(5));
+        let list = binary::block_list(&record);
+        if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/circuit_data/binary_blocks_ironwood_payment"
+            );
+            fs::write(path, &list).expect("write the list of blocks");
+        } else {
+            assert!(
+                binary::listed(&list) == binary::listed(BLOCKS),
+                "the binary circuit builds other blocks than the list names: write it anew"
+            );
+        }
+
+        // Built ahead, each is copied, and none is left to build. A payment
+        // of 2 notes has the same kinds of block.
+        let ahead = PrebuiltBlocks::recording();
+        let key = BonsaiJoinSplitKey::<5>::compile_ahead(&ahead, &list).unwrap();
+        assert_eq!(key.key.key_digest(), pinned_digest(5));
+        assert_eq!(ahead.unused(), 0);
+        assert!(ahead.built().is_empty());
+        let ahead = PrebuiltBlocks::recording();
+        let key = BonsaiJoinSplitKey::<2>::compile_ahead(&ahead, &list).unwrap();
+        assert_eq!(key.key.key_digest(), pinned_digest(2));
+        assert_eq!(ahead.unused(), 0);
+        assert!(ahead.built().is_empty());
+    }
+
+    fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {
+        static KEY: OnceLock<BonsaiJoinSplitKey<2>> = OnceLock::new();
+        KEY.get_or_init(|| BonsaiJoinSplitKey::new().unwrap())
+    }
+
+    // Conversion consumes the proving key. Share a separate verifier so that
+    // tests can still exercise both verification paths.
+    fn two_note_verifier() -> &'static BonsaiJoinSplitVerifier<2> {
+        static VERIFIER: OnceLock<BonsaiJoinSplitVerifier<2>> = OnceLock::new();
+        VERIFIER.get_or_init(|| BonsaiJoinSplitKey::new().unwrap().into_verifier())
+    }
+
+    fn prove_payment<const N: usize>(
+        key: &BonsaiJoinSplitKey<N>,
+        authorization: &BonsaiAuthorization,
+        witness: &JoinSplitWitness<N>,
+    ) -> Proof {
+        let proof = key.prove(authorization, witness, SIGHASH).unwrap();
+        assert!(key.verify(&witness.instance(SIGHASH), &proof));
+        proof
+    }
+
+    /// Checks that the verifier rejects changes to a payment's public inputs.
+    fn binds_every_public_input<const N: usize>(
+        wallet: &mut Wallet,
+        witness: &JoinSplitWitness<N>,
+        proof: &Proof,
+        verifier: &BonsaiJoinSplitVerifier<N>,
+    ) {
         let instance = witness.instance(SIGHASH);
-        assert!(key.verify(&instance, &proof));
-        let verifier = key.into_verifier();
-        assert!(verifier.verify(&instance, &proof));
+        assert!(verifier.verify(&instance, proof));
 
         let other: JoinSplitWitness<N> = wallet.witness();
         let other = other.instance(SIGHASH);
@@ -323,7 +528,7 @@ mod tests {
             change(&|changed| changed.commitments[index] = other.commitments[index]);
         }
         for (index, changed) in changes.iter().enumerate() {
-            assert!(!verifier.verify(changed, &proof), "change {index}");
+            assert!(!verifier.verify(changed, proof), "change {index}");
         }
         let mut bytes = proof.as_ref().to_vec();
         bytes.pop();
@@ -332,12 +537,55 @@ mod tests {
 
     #[test]
     fn a_payment_of_two_notes_binds_every_public_input() {
-        binds_every_public_input::<2>();
+        let (mut wallet, authorization) = Wallet::with_bonsai_key();
+        let witness = wallet.witness();
+        let proof = prove_payment(two_note_key(), &authorization, &witness);
+        binds_every_public_input(&mut wallet, &witness, &proof, two_note_verifier());
     }
 
     #[test]
     fn a_payment_of_five_notes_binds_every_public_input() {
-        binds_every_public_input::<5>();
+        let (mut wallet, authorization) = Wallet::with_bonsai_key();
+        let witness = wallet.witness();
+        let key = BonsaiJoinSplitKey::<5>::new().unwrap();
+        let proof = prove_payment(&key, &authorization, &witness);
+        binds_every_public_input(&mut wallet, &witness, &proof, &key.into_verifier());
+    }
+
+    #[test]
+    #[ignore = "collects release-mode payment timings"]
+    fn benchmark_bonsai_payment_query_budget_baseline() {
+        // Use enough observations to report the upper tail of nonce work.
+        const SAMPLES: usize = 30;
+
+        fn measure<const N: usize>() {
+            use std::time::Instant;
+
+            let key = BonsaiJoinSplitKey::<N>::new().unwrap();
+            let (mut wallet, authorization) = Wallet::with_bonsai_key();
+            let witness = wallet.witness();
+            let instance = witness.instance(SIGHASH);
+
+            for sample in 0..=SAMPLES {
+                // Sample zero is a warm-up. Print it on the same stream as
+                // HALO2_BITZ_OPENING_TIMINGS so the phases can be matched.
+                let start = Instant::now();
+                let proof = key.prove(&authorization, &witness, SIGHASH).unwrap();
+                let proving = start.elapsed();
+                let start = Instant::now();
+                assert!(key.verify(&instance, &proof));
+                let verifying = start.elapsed();
+                std::eprintln!(
+                    "bonsai_payment notes={N} sample={sample} bytes={} prove_ms={:.3} verify_ms={:.3}",
+                    proof.as_ref().len(),
+                    proving.as_secs_f64() * 1e3,
+                    verifying.as_secs_f64() * 1e3,
+                );
+            }
+        }
+
+        measure::<2>();
+        measure::<5>();
     }
 
     /// The parts of an honest payment of 2 notes, for tests that change one of them.
@@ -394,7 +642,7 @@ mod tests {
         let (mut wallet, authorization) = Wallet::with_bonsai_key();
         let inputs = core::array::from_fn(|_| wallet.input(0));
         let witness = wallet.spend(inputs, 1).unwrap();
-        let key = BonsaiJoinSplitKey::<2>::new().unwrap();
+        let key = two_note_key();
         assert!(key.prove(&authorization, &witness, SIGHASH).is_err());
 
         let honest = Honest::spending(witness, authorization);
@@ -410,20 +658,20 @@ mod tests {
         let raw = Proof::new(raw.to_bytes());
         let instance = honest.witness.instance(SIGHASH);
         assert!(!key.verify(&instance, &raw));
-        assert!(!key.into_verifier().verify(&instance, &raw));
+        assert!(!two_note_verifier().verify(&instance, &raw));
     }
 
     #[test]
     fn takes_only_a_signature_by_the_key_of_the_addresses() {
         let honest = Honest::new();
-        let key = BonsaiJoinSplitKey::<2>::new().unwrap();
+        let key = two_note_key();
         let witness = |authorization: &_, sighash| signature::witness(authorization, &sighash);
-        let proved = honest.proves(&key, &witness(&honest.authorization, SIGHASH));
+        let proved = honest.proves(key, &witness(&honest.authorization, SIGHASH));
         assert_eq!(proved, Ok(true));
         // Each payment below has a witness that the field circuit takes, so only the binary
         // claim may refuse it: the binding of `qk`, of `SigHash` or of the signature's result.
         let refusal =
-            |payment: &Honest, signature: &[bool]| payment.proves(&key, signature).unwrap_err();
+            |payment: &Honest, signature: &[bool]| payment.proves(key, signature).unwrap_err();
 
         // Someone who knows the viewing key signs with a key of their own.
         let thief = bonsai_authorization(&SpendingKey::from_bytes([7; 32]).unwrap());
@@ -478,9 +726,9 @@ mod tests {
         const KEY_NIBBLES: usize = 4 * WORD_NIBBLES;
 
         let honest = Honest::new();
-        let key = BonsaiJoinSplitKey::<2>::new().unwrap();
+        let key = two_note_key();
         let signature = signature::witness(&honest.authorization, &SIGHASH);
-        assert_eq!(honest.proves(&key, &signature), Ok(true));
+        assert_eq!(honest.proves(key, &signature), Ok(true));
 
         let (_, sites) = rigidity::sites(|| honest.mock());
         for (site, nth) in [
@@ -509,7 +757,7 @@ mod tests {
                 .map(|(index, _)| index)
                 .expect("the site is assigned");
             let (proved, lie) =
-                rigidity::lie(assignment, || honest.proves(&key, &signature) == Ok(true));
+                rigidity::lie(assignment, || honest.proves(key, &signature) == Ok(true));
             assert!(lie.is_some(), "{site} {nth} was not replaced");
             assert!(!proved, "{site} {nth}");
         }

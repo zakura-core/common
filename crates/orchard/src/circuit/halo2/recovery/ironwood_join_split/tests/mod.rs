@@ -1,5 +1,7 @@
 //! Circuit checks for IronwoodJoinSplit.
 
+use std::sync::OnceLock;
+
 use crate::backend::ff::{Field, PrimeField};
 use crate::backend::group::Curve;
 #[cfg(feature = "test-rigidity")]
@@ -31,6 +33,17 @@ mod recovery;
 mod roots;
 pub(crate) mod wallet;
 
+/// Share the pinned two-note key across tests that vary only the witness.
+pub(super) fn recovery_key() -> &'static RecoveryKey<NOTES> {
+    static KEY: OnceLock<RecoveryKey<NOTES>> = OnceLock::new();
+    KEY.get_or_init(|| RecoveryKey::from_circuit(&IronwoodJoinSplit::unknown()).unwrap())
+}
+
+fn five_note_recovery_key() -> &'static RecoveryKey<5> {
+    static KEY: OnceLock<RecoveryKey<5>> = OnceLock::new();
+    KEY.get_or_init(|| RecoveryKey::from_circuit(&IronwoodJoinSplit::unknown()).unwrap())
+}
+
 #[test]
 fn joinsplits_inputs_from_both_address_scopes() {
     let (circuit, instance) = join_split_fixture();
@@ -47,7 +60,7 @@ fn zero_value_input_can_omit_membership() {
     let instances = instance.to_halo2_instance();
     let fixture = MockProver::run(row_log(NOTES, NOTES), &circuit, instances.clone()).unwrap();
     fixture.assert_satisfied();
-    let key = RecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     let proof = key.prove(&circuit, &instance).unwrap();
     assert!(key.verify(&instance, &proof));
 }
@@ -62,7 +75,7 @@ fn makes_notes_from_inputs_without_value() {
     let (circuit, mut instance) =
         fixture_with_values([0; NOTES], created, ValueSum::from_raw(balance));
     let circuit = circuit.with_blake2b::<true>();
-    let key = RecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     let proof = key.prove(&circuit, &instance).unwrap();
     assert!(key.verify(&instance, &proof));
     // The notes cannot hold more than the transaction gives them.
@@ -77,7 +90,7 @@ fn rejects_wrong_membership_for_a_nonzero_input() {
     let instances = instance.to_halo2_instance();
     let fixture = MockProver::run(row_log(NOTES, NOTES), &circuit, instances.clone()).unwrap();
     fixture.assert_satisfied();
-    let key = RecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     circuit.inputs[1].path.as_mut().unwrap().position ^= 1;
     let result = key.prove(&circuit, &instance);
     assert!(result.is_err() || !key.verify(&instance, &result.unwrap()));
@@ -87,7 +100,7 @@ fn rejects_wrong_membership_for_a_nonzero_input() {
 fn rejects_the_membership_path_of_another_note() {
     let (circuit, instance) = join_split_fixture();
     let mut circuit = circuit.with_blake2b::<true>();
-    let key = RecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     // The path of input 1 opens to the public anchor, but from the leaf of input 1.
     // Only the binding of input 0's leaf to its note can reject it.
     circuit.inputs[0].path = circuit.inputs[1].path.clone();
@@ -98,20 +111,20 @@ fn rejects_the_membership_path_of_another_note() {
     )
     .unwrap()
     .assert_satisfied();
-    assert!(hinoki_rejects(&key, &circuit, &instance));
+    assert!(hinoki_rejects(key, &circuit, &instance));
 }
 
 #[test]
 fn five_note_joinsplit_checks_every_input() {
     let (circuit, instance) = sized_fixture::<5>();
     let mut circuit = circuit.with_blake2b::<true>();
-    let key = RecoveryKey::from_circuit(&circuit).unwrap();
-    assert!(!hinoki_rejects(&key, &circuit, &instance));
+    let key = five_note_recovery_key();
+    assert!(!hinoki_rejects(key, &circuit, &instance));
     for index in 0..5 {
         // The path of the next input opens to the anchor from that input's leaf.
         let path = circuit.inputs[(index + 1) % 5].path.clone();
         let own = core::mem::replace(&mut circuit.inputs[index].path, path);
-        assert!(hinoki_rejects(&key, &circuit, &instance), "input {index}");
+        assert!(hinoki_rejects(key, &circuit, &instance), "input {index}");
         circuit.inputs[index].path = own;
     }
     for (one, other) in [(0, 4), (1, 3), (3, 4)] {
@@ -127,13 +140,13 @@ fn rejects_a_root_that_the_membership_path_does_not_compute() {
     // Input 1 has no value, so only the root of input 0 must equal the anchor.
     let (circuit, mut instance) = fixture_with_values([9, 0], [6, 3], ValueSum::zero());
     let circuit = circuit.with_blake2b::<true>();
-    let key = RecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     let root = assignment(&circuit, &instance, "computed root limb", 0);
     // Claim an anchor that differs in its lowest bit, and lie about the first root
     // limb of input 0 to match it. The path still computes the true root, so only
     // the binding of the root cells to the path can reject it.
     instance.anchor.root[0] ^= 1;
-    let told = only_hinoki_rejects_lie(&key, &circuit, &instance, root);
+    let told = only_hinoki_rejects_lie(key, &circuit, &instance, root);
     assert_eq!(told, instance.anchor.limbs()[0]);
 }
 
@@ -306,21 +319,20 @@ fn binds_each_public_copy<const N: usize>() {
 
 #[test]
 fn rejects_an_output_rho_that_is_not_the_nullifier_of_its_input() {
-    rejects_shifted_output_rho::<NOTES>();
-    rejects_shifted_output_rho::<5>();
+    rejects_shifted_output_rho(recovery_key());
+    rejects_shifted_output_rho(five_note_recovery_key());
 }
 
 /// Each output takes the nullifier of the next input as its `rho`. Only the binding of
 /// an output to the input at its own index can reject the witness.
-fn rejects_shifted_output_rho<const N: usize>() {
+fn rejects_shifted_output_rho<const N: usize>(key: &RecoveryKey<N>) {
     let rho_from = core::array::from_fn(|index| (index + 1) % N);
     let (circuit, instance) = fixture_with_rho_from::<N>(rho_from);
     let circuit = circuit.with_blake2b::<true>();
     let prover = MockProver::run(row_log(N, N), &circuit, instance.to_halo2_instance()).unwrap();
     assert!(only_copies_fail(&prover));
     drop(prover);
-    let key = RecoveryKey::from_circuit(&circuit).unwrap();
-    assert!(hinoki_rejects(&key, &circuit, &instance));
+    assert!(hinoki_rejects(key, &circuit, &instance));
 }
 
 #[test]
@@ -388,7 +400,7 @@ fn rejects_an_rcm_that_the_binary_trace_does_not_compute() {
 
     let (circuit, mut instance) = join_split_fixture();
     let circuit = circuit.with_blake2b::<true>();
-    let key = RecoveryKey::from_circuit(&circuit).unwrap();
+    let key = recovery_key();
     let word = assignment(
         &circuit,
         &instance,
@@ -426,5 +438,5 @@ fn rejects_an_rcm_that_the_binary_trace_does_not_compute() {
     let x = *commitment.to_affine().coordinates().unwrap().x();
     instance.commitments[0] = ExtractedNoteCommitment::from_bytes(&x.to_repr()).unwrap();
 
-    only_hinoki_rejects_lie(&key, &circuit, &instance, word);
+    only_hinoki_rejects_lie(key, &circuit, &instance, word);
 }

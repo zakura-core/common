@@ -344,7 +344,7 @@ enum CompressionLayout<'a> {
     Chained,
     Aligned,
     #[cfg(feature = "unstable-hinoki-temporary-products")]
-    Temporary(temporary::Block),
+    Temporary(temporary::Block<'a>),
 }
 
 fn hash_blocks<const W: usize>(
@@ -462,10 +462,35 @@ fn compress<const W: usize>(
             // of the block that repeats.
             circuit.projection_boundary();
         }
-        circuit.repeated_block(&parameters, &inputs, outputs, mix_and_feed_forward::<W>)?;
+        circuit.repeated_block(&parameters, &inputs, outputs, compression_body(W))?;
     }
     *h = next;
     Ok(())
+}
+
+/// The function that builds a compression of `bits`-bit words as a block
+/// of its own.
+///
+/// A builder tells blocks apart by the address of their function. The
+/// compiler may give a function with a parameter one copy in each crate
+/// that uses it, each with an address of its own. This one has no
+/// parameter and is not inlined, so every caller gets the same two
+/// addresses.
+#[inline(never)]
+fn compression_body(bits: usize) -> hinoki::BlockBody {
+    if bits == 32 {
+        mix_and_feed_forward::<32>
+    } else {
+        mix_and_feed_forward::<64>
+    }
+}
+
+/// The functions that build a compression as a block of its own, of
+/// BLAKE2b and of BLAKE2s: what the hashes here pass to
+/// [`BinaryCircuitBuilder::repeated_block`]. A caller that builds blocks
+/// ahead of a circuit names the function of each by its place here.
+pub fn compression_bodies() -> [hinoki::BlockBody; 2] {
+    [compression_body(64), compression_body(32)]
 }
 
 /// The rounds of a compression and its next chaining value. `inputs` holds

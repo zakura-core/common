@@ -10,6 +10,16 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.9] - 2026-12-27
+
+### Removed
+
+- Removed the experimental `backend-sensei` feature, which forwarded the
+  Sensei backend selection to `zakura-orchard`. The backend was experimental
+  and unsupported, so removing it is not treated as a breaking change. Builds
+  that use the default features or select `backend-halo2` explicitly are
+  unaffected ([#1180](https://github.com/zakura-core/common/pull/1180)).
+
 ## [7.0.0] - 2026-12-14
 
 ### Added

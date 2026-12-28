@@ -1,6 +1,5 @@
 //! Exercise a key switch and both forms of Ironwood JoinSplit authorization through the public API.
 
-use bonsai_reference::lite::{KeyMode, SigningKey};
 use orchard::{
     Note, NoteVersion,
     circuit::{
@@ -19,6 +18,7 @@ use orchard::{
     value::NoteValue,
 };
 use rand::{SeedableRng, rngs::StdRng};
+use zpq_blake2_144::{KeyMode, SigningKey};
 
 #[test]
 fn a_switched_note_pays_with_a_signature() {
@@ -66,7 +66,7 @@ fn a_switched_note_pays_with_a_signature() {
         &authorization_key,
         &KeySwitchOrchardKey::new().unwrap(),
         &commitment,
-        &authorization,
+        authorization.as_bytes(),
         &[(&switch.instance(sighash), &proof)],
         &[],
     ));

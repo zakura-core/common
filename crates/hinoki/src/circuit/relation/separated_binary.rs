@@ -103,6 +103,129 @@ impl AddressBlock {
     }
 }
 
+/// The class of every bit of a witness, as runs of one class.
+#[cfg(feature = "std")]
+struct ClassRuns {
+    // Where each run starts, the first at zero, and then the number of bits.
+    starts: Vec<usize>,
+    // The class of each run.
+    classes: Vec<u8>,
+    // The bits of each class before each run, and then of all.
+    before: Vec<[usize; REGIONS]>,
+}
+
+#[cfg(feature = "std")]
+impl ClassRuns {
+    /// The classes of `bits` bits: arithmetic below `offset` and binary-only
+    /// from it, then a word addition wherever `word` says, then a bound
+    /// cell wherever `bound` says.
+    fn new(
+        bits: usize,
+        offset: usize,
+        mut word: Vec<core::ops::Range<usize>>,
+        mut bound: Vec<core::ops::Range<usize>>,
+    ) -> Self {
+        // Where the class can change.
+        let mut edges = vec![0, offset, bits];
+        for ranges in [&mut word, &mut bound] {
+            ranges.retain(|range| !range.is_empty());
+            ranges.sort_unstable_by_key(|range| (range.start, range.end));
+            edges.extend(ranges.iter().flat_map(|range| [range.start, range.end]));
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        assert_eq!(edges.last(), Some(&bits), "a slot ends within the witness");
+        // The ranges of one kind are in order of their starts, so whether a
+        // piece between two edges is in one of them is known from the
+        // furthest end among the ranges that start at or before it.
+        let mut covered = [(0usize, 0usize); 2];
+        let mut runs = Self {
+            starts: Vec::new(),
+            classes: Vec::new(),
+            before: Vec::new(),
+        };
+        let mut counts = [0; REGIONS];
+        for piece in edges.windows(2) {
+            let [start, end] = [piece[0], piece[1]];
+            let mut inside = |kind: usize, ranges: &[core::ops::Range<usize>]| {
+                let (next, reach) = &mut covered[kind];
+                while ranges.get(*next).is_some_and(|range| range.start <= start) {
+                    *reach = (*reach).max(ranges[*next].end);
+                    *next += 1;
+                }
+                *reach > start
+            };
+            let class = if inside(1, &bound) {
+                BOUND_CELL
+            } else if inside(0, &word) {
+                WORD_ADDITION
+            } else if start < offset {
+                ARITHMETIC
+            } else {
+                BINARY_ONLY
+            };
+            if runs.classes.last() != Some(&(class as u8)) {
+                runs.starts.push(start);
+                runs.classes.push(class as u8);
+                runs.before.push(counts);
+            }
+            counts[class] += end - start;
+        }
+        runs.starts.push(bits);
+        runs.before.push(counts);
+        runs
+    }
+
+    /// The number of bits of each class.
+    fn counts(&self) -> [usize; REGIONS] {
+        *self.before.last().expect("the counts of all the bits")
+    }
+
+    /// The run that holds `bit`.
+    fn run(&self, bit: usize) -> usize {
+        self.starts.partition_point(|&start| start <= bit) - 1
+    }
+
+    /// Whether `bits` are in one run. No bits are.
+    fn within_one_run(&self, bits: core::ops::Range<usize>) -> bool {
+        bits.is_empty() || bits.end <= self.starts[self.run(bits.start) + 1]
+    }
+
+    /// Whether every one of `bits` has the class `class`.
+    fn all(&self, bits: core::ops::Range<usize>, class: usize) -> bool {
+        bits.is_empty()
+            || (self.within_one_run(bits.clone())
+                && usize::from(self.classes[self.run(bits.start)]) == class)
+    }
+
+    /// The runs of `bits`, each cut to them, with its class.
+    fn runs(
+        &self,
+        bits: core::ops::Range<usize>,
+    ) -> impl Iterator<Item = (core::ops::Range<usize>, u8)> + '_ {
+        let first = if bits.is_empty() {
+            0
+        } else {
+            self.run(bits.start)
+        };
+        (first..self.classes.len())
+            .map(move |run| {
+                let start = self.starts[run].max(bits.start);
+                let end = self.starts[run + 1].min(bits.end);
+                (start..end, self.classes[run])
+            })
+            .take_while(|(run, _)| !run.is_empty())
+    }
+
+    /// The address of `bit`, where the bits of each class are numbered in
+    /// order from `starts`.
+    fn address(&self, bit: usize, starts: [usize; REGIONS]) -> usize {
+        let run = self.run(bit);
+        let class = usize::from(self.classes[run]);
+        starts[class] + self.before[run][class] + (bit - self.starts[run])
+    }
+}
+
 /// Binary slots are placed, in order, into either the word-addition region
 /// or the binary-only region. Store the choices and both starts per block.
 #[cfg_attr(
@@ -115,34 +238,50 @@ struct BinaryAddresses {
 }
 
 impl BinaryAddresses {
+    /// The map of slots that are word additions where `regions` says so
+    /// and binary-only everywhere else.
+    #[cfg(test)]
     fn from_regions(regions: &[u8], word_start: usize, binary_start: usize) -> Self {
-        let mut starts = [binary_start as u32, word_start as u32];
-        let blocks = regions
+        let masks = regions
             .chunks(ADDRESS_BLOCK)
             .map(|chunk| {
-                let word_additions = chunk.iter().enumerate().fold(0, |mask, (i, &region)| {
-                    // Any other class would be placed as binary-only. This
-                    // runs once, while the key is built.
+                chunk.iter().enumerate().fold(0, |mask, (i, &region)| {
                     assert!(
                         matches!(usize::from(region), WORD_ADDITION | BINARY_ONLY),
                         "binary slot outside the two binary regions"
                     );
                     mask | (u64::from(usize::from(region) == WORD_ADDITION) << i)
-                });
+                })
+            })
+            .collect();
+        Self::from_word_additions(masks, regions.len(), word_start, binary_start)
+    }
+
+    /// The map of `len` slots, given for each 64 of them, in the order they
+    /// are packed in, which are word additions.
+    #[cfg(any(feature = "std", test))]
+    fn from_word_additions(
+        word_additions: Vec<u64>,
+        len: usize,
+        word_start: usize,
+        binary_start: usize,
+    ) -> Self {
+        assert_eq!(word_additions.len(), len.div_ceil(ADDRESS_BLOCK));
+        let mut starts = [binary_start as u32, word_start as u32];
+        let blocks = (word_additions.into_iter().enumerate())
+            .map(|(i, word_additions)| {
                 let block = AddressBlock {
                     word_additions,
                     starts,
                 };
+                let slots = (len - i * ADDRESS_BLOCK).min(ADDRESS_BLOCK) as u32;
                 let words = word_additions.count_ones();
-                starts[0] += chunk.len() as u32 - words;
+                starts[0] += slots - words;
                 starts[1] += words;
                 block
             })
             .collect();
-        Self {
-            blocks,
-            len: regions.len(),
-        }
+        Self { blocks, len }
     }
 
     fn runs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -233,34 +372,42 @@ impl SeparatedBinary {
         Ok(())
     }
 
-    pub fn absorb(&self, hasher: &mut blake2s_simd::State) {
-        hasher.update(b"separated binary witness v3");
-        let number = |h: &mut blake2s_simd::State, n: usize| {
+    pub(crate) fn absorb(&self, hasher: &mut crate::transcript::BufferedHasher<'_>) {
+        hasher.update(b"separated binary witness v4");
+        let number = |h: &mut crate::transcript::BufferedHasher<'_>, n: usize| {
             h.update(&(n as u64).to_le_bytes());
         };
         number(hasher, self.arithmetic_bits);
         number(hasher, self.projection_start);
         number(hasher, self.end);
         number(hasher, self.addresses.len);
-        // One address for each slot is long enough to hash in chunks.
-        {
-            let mut hash = crate::transcript::BufferedHasher::new(hasher);
-            let mut section = crate::transcript::ChunkedSection::new(&mut hash);
-            // The addresses are worked out on all workers, some at a time.
-            const PIECE: usize = 1 << 14;
-            let pieces: Vec<usize> = (0..self.addresses.len).step_by(PIECE).collect();
-            for pieces in pieces.chunks(1 << 8) {
-                section.update(&crate::circuit::binary_circuit::encode_blocks(
-                    pieces,
-                    1,
-                    |start| {
-                        let slots = start[0]..self.addresses.len.min(start[0] + PIECE);
-                        slots
-                            .flat_map(|slot| (self.address(slot) as u32).to_le_bytes())
-                            .collect()
-                    },
-                ));
+        // The address of a slot follows from two things: where the order
+        // of the slots puts it, and where each block of 64 places starts in
+        // the two regions and which of its places are word additions. Those
+        // are a few megabytes for a circuit whose addresses would be tens.
+        #[cfg(feature = "std")]
+        match &self.order {
+            Some(order) => {
+                hasher.update(&[1]);
+                order.absorb(hasher);
             }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+        #[cfg(not(feature = "std"))]
+        hasher.update(&[0]);
+        {
+            let blocks: Vec<u8> = (self.addresses.blocks.iter())
+                .flat_map(|block| {
+                    let [binary, word] = block.starts;
+                    (block.word_additions.to_le_bytes().into_iter())
+                        .chain(binary.to_le_bytes())
+                        .chain(word.to_le_bytes())
+                })
+                .collect();
+            let mut section = crate::transcript::ChunkedSection::new(hasher);
+            section.update(&[blocks]);
             section.finish();
         }
         number(hasher, self.bindings.len());
@@ -321,41 +468,21 @@ impl Compiler {
         // Keep each word-addition interval contiguous. Binding cells occupy
         // the end of the original arithmetic region so the binary projection
         // can visit them without allocating rows for every Pallas column.
-        let mut region = vec![ARITHMETIC as u8; bits];
-        region[offset..].fill(BINARY_ONLY as u8);
-        for slot in self
-            .relation
-            .slots
-            .iter()
+        // The class of each bit, as runs of one class. A witness has millions
+        // of bits and a few thousand runs: the arithmetic bits, the bound
+        // cells among them, and the word additions among the binary slots.
+        let word = (self.relation.slots.iter())
             .filter(|slot| slot.bit() >= offset)
-        {
-            region[slot.bit()..slot.bit() + slot.width()].fill(WORD_ADDITION as u8);
-        }
-        for &(_, _, value) in &resolved {
-            if let Value::Var(var) = value {
+            .map(|slot| slot.bit()..slot.bit() + slot.width());
+        let bound = resolved.iter().filter_map(|&(_, _, value)| match value {
+            Value::Var(var) => {
                 let slot = self.relation.slots[var as usize];
-                region[slot.bit()..slot.bit() + slot.width()].fill(BOUND_CELL as u8);
+                Some(slot.bit()..slot.bit() + slot.width())
             }
-        }
-        // Count the bits of each class in pieces, on all workers. The
-        // counts of the pieces before a piece say where its bits go.
-        const PIECE: usize = 1 << 16;
-        let piece_counts = |piece: &[u8]| -> [usize; REGIONS] {
-            core::array::from_fn(|class| piece.iter().filter(|&&c| usize::from(c) == class).count())
-        };
-        #[cfg(feature = "multicore")]
-        let pieces: Vec<[usize; REGIONS]> = {
-            use crate::multicore::prelude::*;
-            region.par_chunks(PIECE).map(piece_counts).collect()
-        };
-        #[cfg(not(feature = "multicore"))]
-        let pieces: Vec<[usize; REGIONS]> = region.chunks(PIECE).map(piece_counts).collect();
-        let mut counts = [0usize; REGIONS];
-        for piece in &pieces {
-            for (count, piece) in counts.iter_mut().zip(piece) {
-                *count += piece;
-            }
-        }
+            Value::Constant(_) => None,
+        });
+        let classes = ClassRuns::new(bits, offset, word.collect(), bound.collect());
+        let counts = classes.counts();
         let projection_start = counts[ARITHMETIC];
         let binary_start = projection_start + counts[BOUND_CELL];
         let live_arithmetic = binary_start + counts[WORD_ADDITION];
@@ -370,14 +497,11 @@ impl Compiler {
             .checked_add(counts[BINARY_ONLY])
             .filter(|&end| u32::try_from(end).is_ok())
             .ok_or("binary witness too large")?;
-        // The bound cells were allocated in the original Pallas prefix. The
-        // remaining slots have only the two binary placement classes.
-        let classes = &region[offset..];
         // Binary-only slots are addressed from `arithmetic_bits`, and the
         // grouped slots come first among them.
         let order = match self.relation.binary.projection.as_deref() {
             Some(plan) => plan.slot_order(rows, arithmetic_bits, |range| {
-                classes[range].iter().all(|&c| c == BINARY_ONLY as u8)
+                classes.all(offset + range.start..offset + range.end, BINARY_ONLY)
             }),
             None => Err(NO_ALIGNED_GROUP),
         };
@@ -387,9 +511,32 @@ impl Compiler {
             // Ordinary packing keeps every slot in construction order.
             Err(_) => None,
         };
-        let reordered = order.as_ref().map(|o| o.reorder(classes));
-        let binary_addresses = BinaryAddresses::from_regions(
-            reordered.as_deref().unwrap_or(classes),
+        // The bound cells were allocated in the original Pallas prefix. The
+        // remaining slots have only the two binary placement classes, and
+        // the map needs to know which of them are word additions, in the
+        // order the slots are packed in.
+        let mut word_additions = vec![0u64; (bits - offset).div_ceil(ADDRESS_BLOCK)];
+        for (run, class) in classes.runs(offset..bits) {
+            match usize::from(class) {
+                BINARY_ONLY => {}
+                WORD_ADDITION => {
+                    let run = run.start - offset..run.end - offset;
+                    let mut mark = |places: core::ops::Range<usize>| {
+                        for place in places {
+                            word_additions[place / ADDRESS_BLOCK] |= 1 << (place % ADDRESS_BLOCK);
+                        }
+                    };
+                    match &order {
+                        Some(order) => order.places(run, &mut mark),
+                        None => mark(run),
+                    }
+                }
+                _ => panic!("binary slot outside the two binary regions"),
+            }
+        }
+        let binary_addresses = BinaryAddresses::from_word_additions(
+            word_additions,
+            bits - offset,
             binary_start,
             arithmetic_bits,
         );
@@ -401,27 +548,21 @@ impl Compiler {
                 counts[BINARY_ONLY],
             );
         }
-        let mut next = [0, projection_start, binary_start, arithmetic_bits];
-        let addresses: Vec<_> = region
-            .into_iter()
-            .map(|class| {
-                let next = &mut next[usize::from(class)];
-                let address = *next;
-                *next += 1;
-                address as u32
-            })
-            .collect();
+        // Each class numbers its bits in order from where the class starts.
+        let starts = [0, projection_start, binary_start, arithmetic_bits];
         for slot in &mut self.relation.slots {
             if slot.width() == 0 {
                 continue;
             }
-            let start = addresses[slot.bit()] as usize;
-            // Every bit must keep its offset. A slot that alternates between
-            // two adjacent regions can keep its endpoints and swap the rest.
-            let moved = addresses[slot.bit()..slot.bit() + slot.width()]
-                .iter()
-                .enumerate()
-                .any(|(offset, &address)| address as usize != start + offset);
+            let bits = slot.bit()..slot.bit() + slot.width();
+            let start = classes.address(bits.start, starts);
+            // Every bit must keep its offset. A slot within one run does. A
+            // slot that alternates between two adjacent regions could keep
+            // its endpoints and swap the rest, so any other is read bit by
+            // bit.
+            let moved = !classes.within_one_run(bits.clone())
+                && (bits.clone().enumerate())
+                    .any(|(offset, bit)| classes.address(bit, starts) != start + offset);
             if moved {
                 return Err("binary split would break a packed slot");
             }

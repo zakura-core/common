@@ -13,13 +13,13 @@ use super::{
     super::ironwood_join_split::{
         BALANCE_ROW, Instance, JoinSplitWitness, SIGHASH_BYTES, primary_len,
         proof::{
-            PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_refs, layout::Layout,
-            paths, preimages, shape_columns,
+            PRF_WORD_BUDGET, WIDE_FOLD_PROFILE, binary, distinct_nullifiers, instance_refs,
+            layout::Layout, paths, preimages, shape_columns,
         },
         row_log,
         tree::ROOT_LIMBS,
     },
-    authorization::{KeySwitchAuthKey, KeySwitchAuthProof},
+    authorization::KeySwitchAuthKey,
     hardware_wallet::{
         KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, KeyCommitment, KeyCommitmentExtra,
         KeyCommitmentTrapdoor, commitment_preimage,
@@ -107,7 +107,7 @@ impl KeySwitchValidityKey {
                 recipe = Some(made);
                 Ok(binary)
             },
-            PROFILE,
+            WIDE_FOLD_PROFILE,
         )?;
         let recipe = recipe.expect("the key has the binary circuit of this recipe");
         Ok(Self { key, recipe })
@@ -156,7 +156,7 @@ impl KeySwitchValidityKey {
         authorization_key: &KeySwitchAuthKey,
         orchard_key: &KeySwitchOrchardKey,
         commitment: &KeyCommitment,
-        authorization: &KeySwitchAuthProof,
+        authorization: &[u8],
         join_splits: &[(&KeySwitchInstance, &Proof)],
         recoveries: &[(&KeySwitchOrchardInstance, &Proof)],
     ) -> bool {
@@ -171,7 +171,7 @@ impl KeySwitchValidityKey {
         }) && recoveries.iter().all(|(instance, _)| {
             instance.sighash == first.sighash
                 && (instance.nullifiers.iter()).all(|nf| orchard.insert(nf.to_bytes()))
-        }) && authorization_key.verify(commitment, &first.sighash, authorization)
+        }) && authorization_key.verify_bytes(commitment, &first.sighash, authorization)
             && join_splits
                 .iter()
                 .all(|(instance, validity)| self.verify_validity(instance, commitment, validity))
@@ -229,8 +229,11 @@ mod tests {
     use std::fs;
 
     use super::{
-        super::super::ironwood_join_split::{
-            NULLIFIER_ROW, OutputNote, PRIMARY_COLUMN, SIGHASH_COLUMN,
+        super::{
+            super::ironwood_join_split::{
+                NULLIFIER_ROW, OutputNote, PRIMARY_COLUMN, SIGHASH_COLUMN,
+            },
+            authorization::KeySwitchAuthProof,
         },
         *,
     };
@@ -392,14 +395,16 @@ mod tests {
         let [first, second] =
             (witnesses.each_ref()).map(|witness| prove(witness, &extra, &trapdoor, SIGHASH));
         let orchard_key = KeySwitchOrchardKey::new().unwrap();
-        let verify = |authorization: &_, join_splits: &[&(_, _)], recoveries: &[&(_, _)]| {
+        let verify = |authorization: &KeySwitchAuthProof,
+                      join_splits: &[&(_, _)],
+                      recoveries: &[&(_, _)]| {
             let join_splits: Vec<_> = join_splits.iter().map(|(i, p)| (i, p)).collect();
             let recoveries: Vec<_> = recoveries.iter().map(|(i, p)| (i, p)).collect();
             key.verify(
                 &authorization_key,
                 &orchard_key,
                 &commitment,
-                authorization,
+                authorization.as_bytes(),
                 &join_splits,
                 &recoveries,
             )

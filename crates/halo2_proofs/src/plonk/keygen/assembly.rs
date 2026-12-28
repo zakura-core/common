@@ -20,6 +20,9 @@ use crate::circuit::Value;
 #[derive(Debug)]
 pub struct Assembly<F: Field> {
     pub(super) k: u32,
+    // Each fixed column up to its last assigned row. The rows after that are
+    // zero, and a column that is never assigned stays empty: a circuit has
+    // many fixed columns of `2^k` rows, and most are assigned on few of them.
     pub(super) fixed: Vec<Vec<Assigned<F>>>,
     pub(super) permutation: permutation::keygen::Assembly,
     pub(super) selectors: Vec<Vec<bool>>,
@@ -149,7 +152,7 @@ impl<F: Field> Assembly<F> {
 
         Ok(Self {
             k,
-            fixed: vec![vec![Assigned::Zero; rows]; cs.num_fixed_columns],
+            fixed: vec![Vec::new(); cs.num_fixed_columns],
             permutation: permutation::keygen::Assembly::new(rows, &cs.permutation),
             selectors: vec![vec![false; rows]; cs.num_selectors],
             usable_rows: 0..rows - (cs.blinding_factors() + 1),
@@ -166,9 +169,35 @@ impl<F: Field> Assembly<F> {
         let rows = 1usize << self.k;
         // Free what only merging copies needed before allocating the selector columns.
         let permutation = self.permutation.into_mapping();
-        let mut fixed = evaluate_columns(self.fixed);
-        // Evaluation reuses the larger allocations of the unevaluated columns.
-        fixed.iter_mut().for_each(Vec::shrink_to_fit);
+        // The rows after the last assigned one are zero. Evaluation reuses
+        // the larger allocation of the unevaluated column.
+        let extend = |mut column: Vec<F>| {
+            column.resize(rows, F::ZERO);
+            column.shrink_to_fit();
+            column
+        };
+        // A fraction needs its denominator inverted, which is done for all
+        // the columns at once. Fixed columns seldom hold one, and without
+        // one each column is its own work: nothing else runs beside the
+        // synthesis, so the workers are free to take a column each.
+        let fractions = (self.fixed.iter().flatten()).any(|value| value.denominator().is_some());
+        let mut fixed: Vec<Vec<F>> = if fractions {
+            evaluate_columns(self.fixed)
+                .into_iter()
+                .map(extend)
+                .collect()
+        } else {
+            use crate::multicore::{IntoParallelIterator, ParallelIterator};
+            (self.fixed.into_par_iter())
+                .map(|column| {
+                    let whole = |value| match value {
+                        Assigned::Trivial(value) => value,
+                        _ => F::ZERO,
+                    };
+                    extend(column.into_iter().map(whole).collect())
+                })
+                .collect()
+        };
         let (cs, selector_polys, _) = cs.compress_selectors(self.selectors);
         fixed.extend(selector_polys);
         let binary_bound_cells = {
@@ -262,11 +291,22 @@ impl<F: Field> Assignment<F> for Assembly<F> {
             return Err(Error::not_enough_rows_available(self.k));
         }
 
-        *self
+        // The usable rows are all rows of the column, so only the column
+        // itself can be out of bounds.
+        let col = self
             .fixed
             .get_mut(column.index())
-            .and_then(|v| v.get_mut(row))
-            .ok_or(Error::BoundsFailure)? = to().into_field().assign()?;
+            .ok_or(Error::BoundsFailure)?;
+        let value = to().into_field().assign()?;
+        if col.len() <= row {
+            // A column grows a row at a time, so ask for all its rows at
+            // once. The rows that are never assigned are never written.
+            if col.capacity() <= row {
+                col.reserve_exact(self.usable_rows.end - col.len());
+            }
+            col.resize(row + 1, Assigned::Zero);
+        }
+        col[row] = value;
 
         Ok(())
     }
@@ -302,9 +342,9 @@ impl<F: Field> Assignment<F> for Assembly<F> {
             .ok_or(Error::BoundsFailure)?;
 
         let filler = to.assign()?;
-        for row in self.usable_rows.clone().skip(from_row) {
-            col[row] = filler;
-        }
+        col.truncate(from_row);
+        col.resize(from_row, Assigned::Zero);
+        col.resize(self.usable_rows.end, filler);
 
         Ok(())
     }
