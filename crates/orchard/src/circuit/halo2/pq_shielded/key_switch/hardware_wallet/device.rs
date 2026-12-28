@@ -21,6 +21,7 @@ use zeroize::Zeroize;
 
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use hinoki::{DeviceAdvice, DeviceKey};
+pub use hinoki::{ProveError, PublicAbort};
 
 use super::{
     super::statement::{
@@ -232,9 +233,10 @@ impl fmt::Debug for KeySwitchWitness {
 impl KeySwitchWitness {
     /// Proves the statement with `key`, taking the proof's randomness and BitZ's
     /// row-image buffers from `device`, and `key`'s schedule frames from [`FRAMES`].
-    /// Returns the bytes of a `KeySwitchAuthProof`, or an error when `device` has no
+    /// Returns the bytes of a `KeySwitchAuthProof`, a [`ProveError::Retryable`] on a
+    /// retryable [`PublicAbort`], or a [`ProveError::Failed`] when `device` has no
     /// randomness to give or another device proof is running.
-    pub fn prove(self, key: &KeySwitchDeviceKey, device: Device) -> Result<Vec<u8>, String> {
+    pub fn prove(self, key: &KeySwitchDeviceKey, device: Device) -> Result<Vec<u8>, ProveError> {
         let device = hinoki::Device {
             fill_random: device.fill_random,
             image_cache_buffers: device.image_cache_buffers,
@@ -248,7 +250,6 @@ impl KeySwitchWitness {
                 device,
             )
             .map(|proof| proof.to_bytes())
-            .map_err(String::from)
     }
 }
 

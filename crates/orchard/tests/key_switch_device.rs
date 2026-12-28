@@ -26,7 +26,7 @@ use orchard::{
 use orchard::{
     hardware_wallet::{
         KeyCommitmentExtra, KeyCommitmentTrapdoor,
-        device::{Device, KEY, KeySwitchDeviceKey},
+        device::{Device, KEY, KeySwitchDeviceKey, ProveError},
     },
     keys::SpendingKey,
 };
@@ -101,9 +101,10 @@ fn trapdoor() -> KeyCommitmentTrapdoor {
 }
 
 /// Decodes the shipped key and proves the pinned proof's statement with `device`.
-fn prove(device: Device) -> Result<Vec<u8>, String> {
-    let key = KeySwitchDeviceKey::decode(KEY)?;
-    key.synthesize(&spending_key(), &extra(), &trapdoor(), &[MESSAGE_BYTE; _])?
+fn prove(device: Device) -> Result<Vec<u8>, ProveError> {
+    let key = KeySwitchDeviceKey::decode(KEY).map_err(ProveError::Failed)?;
+    key.synthesize(&spending_key(), &extra(), &trapdoor(), &[MESSAGE_BYTE; _])
+        .map_err(ProveError::Failed)?
         .prove(&key, device)
 }
 

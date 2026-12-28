@@ -188,15 +188,27 @@ impl SaplingRecoveryKey {
         circuit: &SaplingRecovery,
         instance: &Instance,
     ) -> Result<HinokiProof, String> {
+        self.prove_checked(circuit, instance).map_err(String::from)
+    }
+
+    /// Prove the statement of `circuit`, preserving retryable public aborts.
+    pub(super) fn prove_checked(
+        &self,
+        circuit: &SaplingRecovery,
+        instance: &Instance,
+    ) -> Result<HinokiProof, hinoki::ProveError> {
         let instances = instance.to_halo2_instance();
         let instances = instance_refs(&instances);
         if !self.accepts_instance(&instances) {
-            return Err("invalid recovery public inputs".into());
+            return Err(hinoki::ProveError::Failed(
+                "invalid recovery public inputs".into(),
+            ));
         }
-        let bits = self.witness_bits(circuit, instance.pre_quantum_spend_limit)?;
+        let bits = self
+            .witness_bits(circuit, instance.pre_quantum_spend_limit)
+            .map_err(hinoki::ProveError::Failed)?;
         self.key
             .prove_circuit_with_binary(circuit, &instances, &bits)
-            .map_err(String::from)
     }
 
     /// Encode the witness of the binary relation, under the public `limit`.

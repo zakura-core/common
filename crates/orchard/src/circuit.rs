@@ -44,7 +44,7 @@ pub use crate::pq_shielded::{ClosedPoolStatement, OrchardRecoveryKey, SaplingRec
 #[cfg(feature = "pq-shielded-proofs")]
 pub use crate::pq_shielded::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
-    KeySwitchValidityKey, ProveRetryError, PublicAbort, prove_with_retries,
+    KeySwitchValidityKey, ProveError, ProveRetryError, PublicAbort, prove_with_retries,
 };
 /// The experimental ZKP with which a key switch spends old Orchard notes, and the rehashed
 /// tree of the closed Orchard pool that they are in.

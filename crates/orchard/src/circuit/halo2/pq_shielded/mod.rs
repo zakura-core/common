@@ -19,7 +19,7 @@ mod sapling_withdrawal;
 mod testing;
 
 #[cfg(feature = "pq-shielded-proofs")]
-pub use hinoki::PublicAbort;
+pub use hinoki::{ProveError, PublicAbort};
 #[cfg(feature = "pq-shielded-proofs")]
 pub use retry::{ProveRetryError, prove_with_retries};
 

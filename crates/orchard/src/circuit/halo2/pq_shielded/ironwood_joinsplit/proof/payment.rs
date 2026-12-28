@@ -373,6 +373,33 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         .map(|proof| Proof::new(proof.to_bytes()))
     }
 
+    /// Proves as [`Self::prove`] does, retrying up to `max_attempts` times when
+    /// an attempt ends in a retryable [`hinoki::PublicAbort`].
+    pub fn prove_with_retries(
+        &self,
+        authorization: &BonsaiAuthorization,
+        witness: &JoinSplitWitness<N>,
+        sighash: [u8; SIGHASH_BYTES],
+        max_attempts: usize,
+    ) -> Result<Proof, super::super::super::retry::ProveRetryError> {
+        let fvk = witness.viewing_key();
+        if bonsai_viewing_key(fvk, &authorization.public_key).as_ref() != Some(fvk) {
+            return Err(super::super::super::retry::ProveRetryError::Failed(
+                "the inputs' addresses do not commit to the signing key".into(),
+            ));
+        }
+        let qk = bonsai_qk(&authorization.public_key);
+        let circuit = BonsaiPayment::new(fvk, qk, witness.notes());
+        let preimages = preimages::capture_payment(witness, &qk)
+            .map_err(|err| super::super::super::retry::ProveRetryError::Failed(err.into()))?;
+        let signature = signature::witness(authorization, &sighash);
+        let columns = witness.instance(sighash).to_halo2_instance();
+        super::super::super::retry::prove_with_retries(max_attempts, || {
+            self.prove_circuit_checked(&circuit, &preimages, &signature, &columns)
+                .map(|proof| Proof::new(proof.to_bytes()))
+        })
+    }
+
     /// Proves with `preimages` as the binary trace's BLAKE2b inputs and `signature` as those
     /// of its signature check.
     fn prove_circuit(
@@ -382,16 +409,31 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         signature: &[bool],
         columns: &[Vec<Fp>],
     ) -> Result<HinokiProof, String> {
+        self.prove_circuit_checked(circuit, preimages, signature, columns)
+            .map_err(String::from)
+    }
+
+    /// Proves with `preimages` and `signature`, preserving retryable public aborts.
+    fn prove_circuit_checked(
+        &self,
+        circuit: &BonsaiPayment<N>,
+        preimages: &[Vec<u8>],
+        signature: &[bool],
+        columns: &[Vec<Fp>],
+    ) -> Result<HinokiProof, hinoki::ProveError> {
         let instances = instance_refs(columns);
         if !self.accepts(&instances) {
-            return Err("invalid payment public inputs".into());
+            return Err(hinoki::ProveError::Failed(
+                "invalid payment public inputs".into(),
+            ));
         }
+        let paths = paths(&circuit.inputs).map_err(hinoki::ProveError::Failed)?;
         let inputs = self
             .recipe
-            .witness_inputs(&paths(&circuit.inputs)?, preimages, signature)?;
+            .witness_inputs(&paths, preimages, signature)
+            .map_err(|err| hinoki::ProveError::Failed(err.into()))?;
         self.key
             .prove_circuit_with_binary(circuit, &instances, &inputs)
-            .map_err(String::from)
     }
 
     /// Keeps only what verifying needs, which takes less memory and verifies faster than
