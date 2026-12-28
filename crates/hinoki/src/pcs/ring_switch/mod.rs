@@ -878,7 +878,7 @@ fn combine_columns(shape: Shape, weights: &[F], witness: &Packed) -> Vec<F> {
     let words = shape.rows() / 64;
     #[cfg(feature = "multicore")]
     {
-        // A chunk owns whole witness words and writes 64 KiB of output.
+        // A chunk of output rows reads whole witness words and takes 64 KiB.
         // Keep tables with fewer than four chunks on the calling thread.
         const ROWS: usize = 4096;
         if values.len() >= 4 * ROWS && crate::multicore::current_num_threads() > 1 {
@@ -901,6 +901,8 @@ fn combine_columns(shape: Shape, weights: &[F], witness: &Packed) -> Vec<F> {
             return values;
         }
     }
+    // One worker keeps its own copy of the loop. Sharing a closure with the
+    // chunks above measured slower here.
     for (column, &weight) in weights
         .iter()
         .enumerate()
@@ -981,29 +983,45 @@ mod tests {
 
     #[test]
     fn combined_columns_match_individual_bits() {
-        for log_rows in [7, 13, 14, 16] {
-            let shape = Shape::new(log_rows, 2).unwrap();
-            let mut witness = Packed::new(1 << shape.log_bits());
-            for (i, word) in witness.words.iter_mut().enumerate() {
-                *word = (i as u64 + 17).wrapping_mul(0xa2b6_0434_7e5a_a946);
-            }
-            for active in [0, 1, 3, 4] {
-                let mut weights = vec![F::ZERO; shape.columns()];
-                for (i, w) in weights.iter_mut().rev().take(active).enumerate() {
-                    *w = F::from_bits(1 << i);
+        let check = || {
+            for log_rows in [7, 13, 14, 16] {
+                let shape = Shape::new(log_rows, 2).unwrap();
+                let mut witness = Packed::new(1 << shape.log_bits());
+                for (i, word) in witness.words.iter_mut().enumerate() {
+                    *word = (i as u64 + 17).wrapping_mul(0xa2b6_0434_7e5a_a946);
                 }
-                let values = combine_columns(shape, &weights, &witness);
-                for (row, &value) in values.iter().enumerate() {
-                    let mut expected = F::ZERO;
-                    for (column, &weight) in weights.iter().enumerate() {
-                        let bit = column * shape.rows() + row;
-                        if witness.words[bit / 64] >> (bit % 64) & 1 != 0 {
-                            expected += weight;
-                        }
+                for active in [0, 1, 3, 4] {
+                    let mut weights = vec![F::ZERO; shape.columns()];
+                    for (i, w) in weights.iter_mut().rev().take(active).enumerate() {
+                        *w = F::from_bits(1 << i);
                     }
-                    assert_eq!(value, expected);
+                    let values = combine_columns(shape, &weights, &witness);
+                    for (row, &value) in values.iter().enumerate() {
+                        let mut expected = F::ZERO;
+                        for (column, &weight) in weights.iter().enumerate() {
+                            let bit = column * shape.rows() + row;
+                            if witness.words[bit / 64] >> (bit % 64) & 1 != 0 {
+                                expected += weight;
+                            }
+                        }
+                        assert_eq!(value, expected);
+                    }
                 }
             }
+        };
+        #[cfg(not(feature = "multicore"))]
+        check();
+        // The default pool can have one worker, which never splits the rows.
+        #[cfg(feature = "multicore")]
+        for workers in [1, 4] {
+            maybe_rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    assert_eq!(crate::multicore::current_num_threads(), workers);
+                    check();
+                });
         }
     }
 
