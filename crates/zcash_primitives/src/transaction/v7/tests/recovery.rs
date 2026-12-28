@@ -103,7 +103,7 @@ fn recovery_delta_without_an_effect_is_not_an_ordinary_transaction() {
             .into_parts();
     for bundle in [
         BundleId::SAPLING_RECOVERY,
-        BundleId::ORCHARD_RECOVERY,
+        BundleId::ORCHARD_KEY_SWITCH,
         BundleId::IRONWOOD_JOINSPLIT,
     ] {
         let mut delta = deltas[0];
@@ -117,12 +117,26 @@ fn recovery_delta_without_an_effect_is_not_an_ordinary_transaction() {
 }
 
 #[test]
-fn retired_joinsplits_cannot_be_hashed_as_current_payments() {
-    for bytes in [
-        include_bytes!("signed/ironwood-joinsplit-2x2.bin").as_slice(),
-        include_bytes!("signed/ironwood-joinsplit-5x5.bin").as_slice(),
-        include_bytes!("signed/sapling-recovery.bin").as_slice(),
-        include_bytes!("signed/orchard-recovery.bin").as_slice(),
+fn retired_transactions_cannot_be_hashed_as_payments_or_key_switches() {
+    let ironwood = BundleId::IRONWOOD_JOINSPLIT;
+    for (bytes, invalid_bundle) in [
+        (
+            include_bytes!("signed/ironwood-joinsplit-2x2.bin").as_slice(),
+            ironwood,
+        ),
+        (
+            include_bytes!("signed/ironwood-joinsplit-5x5.bin").as_slice(),
+            ironwood,
+        ),
+        (
+            include_bytes!("signed/sapling-recovery.bin").as_slice(),
+            ironwood,
+        ),
+        // The retired Orchard statement must fail before reaching the Ironwood bundle.
+        (
+            include_bytes!("signed/orchard-recovery.bin").as_slice(),
+            BundleId::ORCHARD_KEY_SWITCH,
+        ),
     ] {
         let envelope = Envelope::read(bytes).unwrap();
         let mut encoded = Vec::new();
@@ -130,12 +144,12 @@ fn retired_joinsplits_cannot_be_hashed_as_current_payments() {
         assert_eq!(encoded, bytes);
         invalid_payload(
             envelope.txid(|_| None),
-            BundleId::IRONWOOD_JOINSPLIT,
+            invalid_bundle,
             MapKind::EffectBundles,
         );
         invalid_payload(
             envelope.auth_digest(|_| None),
-            BundleId::IRONWOOD_JOINSPLIT,
+            invalid_bundle,
             MapKind::EffectBundles,
         );
         assert!(Transaction::from_v7_envelope_with_recovery(envelope).is_err());
@@ -194,7 +208,7 @@ fn ordinary_v7_uses_the_same_reader_with_recovery_enabled() {
 /// Archived proofs still bind their public inputs even though the transactions are retired.
 #[cfg(feature = "recovery-verification")]
 mod proof_binding {
-    use super::{BundleId, Envelope};
+    use crate::transaction::v7::{BundleType, Envelope};
     use orchard::{
         ClosedPoolStatement,
         circuit::{OrchardRecoveryKey, SaplingRecoveryKey},
@@ -254,19 +268,19 @@ mod proof_binding {
         // transaction format no longer has a digest in the live registry.
         for (source, bytes, digest) in [
             (
-                BundleId::SAPLING_RECOVERY,
+                BundleType::SAPLING,
                 include_bytes!("signed/sapling-recovery.bin").as_slice(),
                 "b67b4d0ba93893d2eab8bd61b5485acf6e31ba059fe7cc43582a921279858756",
             ),
             (
-                BundleId::ORCHARD_RECOVERY,
+                BundleType::ORCHARD,
                 include_bytes!("signed/orchard-recovery.bin").as_slice(),
                 "9e539626b40f746a2fd6cdfeb2b23ac48812c38bb31097006a40f7704e30fd8e",
             ),
         ] {
             let envelope = Envelope::read(bytes).unwrap();
             let digest = hex::decode(digest).unwrap().try_into().unwrap();
-            let from_sapling = source == BundleId::SAPLING_RECOVERY;
+            let from_sapling = source == BundleType::SAPLING;
             let pool = if from_sapling { "Sapling" } else { "Orchard" };
             let proof = envelope.auth_bundles()[0].data.as_slice();
             let verifies = |(statement, digest): (ClosedPoolStatement, [u8; 32])| {
@@ -285,7 +299,7 @@ mod proof_binding {
             let signed = ClosedPoolStatement {
                 root: fields[0],
                 nullifiers: [fields[1], fields[2]],
-                balance: envelope.value_pool_delta(source.bundle_type),
+                balance: envelope.value_pool_delta(source),
             };
             assert!(verifies((signed, digest)), "{pool}: the signed statement");
 
