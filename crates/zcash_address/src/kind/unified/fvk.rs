@@ -624,6 +624,22 @@ mod tests {
     }
 
     #[test]
+    fn r2_construction_validates_typed_p2sh_item() {
+        use crate::kind::unified::{P2shItemError, ParseError};
+
+        assert_eq!(
+            Ufvk::try_from_items(Revision::R2, vec![Uitem::Data(Fvk::P2sh(vec![0x2b; 43]))]),
+            Err(ParseError::InvalidP2shItem(P2shItemError::Malformed))
+        );
+
+        let ivk_notation = p2sh_item_payload("sh(sortedmulti(2,@0/*,@1/*,@2/*))", 3);
+        assert_eq!(
+            Ufvk::try_from_items(Revision::R2, vec![Uitem::Data(Fvk::P2sh(ivk_notation))]),
+            Err(ParseError::InvalidP2shItem(P2shItemError::Multipath))
+        );
+    }
+
+    #[test]
     fn p2sh_fvk_item_parsing() {
         use crate::kind::unified::{P2shItemError, ParseError, private::SealedItem};
 
