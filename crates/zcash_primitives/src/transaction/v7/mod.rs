@@ -46,6 +46,7 @@ mod envelope;
 mod fields;
 pub mod ironwood_joinsplit;
 pub(crate) mod pq;
+pub mod recovery;
 mod registry;
 mod rules;
 pub mod sapling_recovery;

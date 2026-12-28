@@ -10,7 +10,7 @@ use orchard::circuit::{
 use super::{Effects, IronwoodJoinSplits, JoinSplit, OrchardKeySwitch};
 use crate::transaction::{
     sighash_v7::recovery_digest,
-    v7::{BundleId, ironwood_joinsplit::RecoveryVerifier},
+    v7::{BundleId, recovery::RecoveryVerifier},
 };
 
 impl Effects {

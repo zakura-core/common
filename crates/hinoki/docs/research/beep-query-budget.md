@@ -6,8 +6,8 @@ sampling budget selects the same counts at these circuit sizes, and one
 fewer first-level query exceeds the modeled budget under either rule.
 The two rules differ only in a band of occupied words above each step
 of the current rule's first-level count. There a joint budget keeps one
-first-level query fewer, which saves an estimated 622 bytes for a 2×2
-payment and 657 bytes for a 5×5 payment. Keep the current schedule
+first-level query fewer, which saves an estimated 590 bytes for a 2×2
+payment and 625 bytes for a 5×5 payment. Keep the current schedule
 until a composed soundness argument covers BEEP's adaptive transcripts
 and proof of work.
 
@@ -105,10 +105,10 @@ Johnson slack logs 14 and 10, and 3,072 pad words.
 
 | Payment | Option | Queries | Level 1 | Level 2 | Subtotal | Expected BEEP bytes |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
-| 2×2 | Current | 37 + 28 | 0.299488 | 0.242149 | 0.541636 | 47,483.0 |
-| 2×2 | One fewer query | 36 + 28 | 2.430508 | 0.242149 | 2.672656 | 46,859.7 |
-| 5×5 | Current | 35 + 27 | 0.411580 | 0.212158 | 0.623738 | 50,093.2 |
-| 5×5 | One fewer query | 34 + 27 | 3.729732 | 0.212158 | 3.941890 | 49,435.3 |
+| 2×2 | Current | 37 + 28 | 0.299488 | 0.242149 | 0.541636 | 46,299.0 |
+| 2×2 | One fewer query | 36 + 28 | 2.430508 | 0.242149 | 2.672656 | 45,707.7 |
+| 5×5 | Current | 35 + 27 | 0.411580 | 0.212158 | 0.623738 | 48,973.2 |
+| 5×5 | One fewer query | 34 + 27 | 3.729732 | 0.212158 | 3.941890 | 48,347.3 |
 
 One fewer first-level query exceeds the full modeled budget at both
 sizes, so neither rule selects it.
@@ -129,12 +129,12 @@ The payment keys are 1,609 and 1,121 occupied words below the next step
 of the current rule. At 62,465 words, the 2×2 shape also needs a larger
 packed domain.
 
-A first-level row sends 16 fields and one salt. The final level sends
+A first-level row sends 16 fields and no salt. The final level sends
 15 fields and one salt per row. Inside a band, the omitted first-level
-row saves 256 field bytes, 32 salt bytes, and on average 10.44 or 11.52
-Merkle siblings at 32 bytes each. The sibling expectation sums the
-probability that a subtree has no query while its parent has one. Under
-uniform sampling, a subtree with $s$ leaves is empty with probability
+row saves 256 field bytes and on average 10.44 or 11.52 Merkle siblings
+at 32 bytes each. The sibling expectation sums the probability that a
+subtree has no query while its parent has one. Under uniform sampling, a
+subtree with $s$ leaves is empty with probability
 $\binom{N-s}{q}/\binom{N}{q}$.
 
 The compact mask counts 1,367 and 1,472 disclosed field values for the
@@ -168,9 +168,9 @@ HALO2_BITZ_OPENING_TIMINGS=1 RAYON_NUM_THREADS=1 \
   benchmark_bonsai_payment_query_budget_baseline -- --ignored --nocapture
 ```
 
-Baseline run on `019b33015`, using an Apple M3 Pro, macOS 14.8.9, and
-rustc 1.97.1. Percentiles use nearest rank over the 30 measured samples
-per size.
+Baseline run on `019b33015`, which still salted first-level rows, using
+an Apple M3 Pro, macOS 14.8.9, and rustc 1.97.1. Percentiles use nearest
+rank over the 30 measured samples per size.
 
 | Payment | Proof bytes, p50 (range) | Prove p50 / p95 (ms) | Verify p50 / p95 (ms) | Query grinding p50 / p95 (ms) | All BEEP grinding p50 / p95 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: |

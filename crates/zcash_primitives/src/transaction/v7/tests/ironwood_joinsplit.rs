@@ -25,6 +25,7 @@ use super::{
             Authorization, Effects, Error, JoinSplit, KeySwitchAuthorization, Kind, OrchardSpend,
             UnsignedTransparent, minimum_fee, read,
         },
+        recovery::Recovery,
     },
     transaction::SpentOutputs,
 };
@@ -229,10 +230,10 @@ fn independent_vectors() {
         ),
         (
             signed_key_switch(),
-            "9f63ee4817b7e864317e9d4af76c1d50f70e0c825573b2c07d7dd76bb005ef67",
-            "613b416fe6603e81d30d4e1d6267fdb210536f9d99087ddbde5578ae521fb0c1",
-            "41c5679263be5c70c625d735da408c287425c9c2d855cafe9ffb6db1ec80a0d2",
-            "4cfb4b7201f828442e50ecea6a8abedc5e5c49a4650145d7136bebbdca8c2246",
+            "af2689f55a3fc6d4270f3bbcefdc2a9c613299a686399fa22a20ee0630c60b5f",
+            "816365cf64a888f5a55f6484d1b18a74aa438050222d0815230a84221ea3b286",
+            "6135546a9b672e478ca1b7763ddad5c138748cbfc92ecb58b19b7c887fd043d9",
+            "a5420f440b7b074464b5f7935da350c6d6af26c1d87a8716124116bc35e8352e",
         ),
     ] {
         let mut encoded = encode(&tx);
@@ -346,50 +347,56 @@ fn proofs_commit_to_the_spent_coins() {
 }
 
 #[test]
-fn payments_and_switches_share_one_ironwood_variant() {
-    let current = BundleId::new(BundleType::IRONWOOD, BundleVariant::V1);
-    let retired = BundleId::new(BundleType::IRONWOOD, BundleVariant::V4);
-    assert_eq!(BundleId::IRONWOOD_JOINSPLIT, current);
-    assert!(retired.registration().is_none());
-
-    // The same transaction with the retired identifier in all three maps.
-    let with_retired_id = |bytes: &[u8]| {
-        let (header, mut deltas, mut effects, mut auth) =
-            Envelope::read(bytes).unwrap().into_parts();
+fn payments_and_key_switches_use_variant_one() {
+    // Replace one identifier in all three maps without changing the payloads.
+    fn retire(envelope: Envelope, pool: BundleType) -> Envelope {
+        let current = BundleId::new(pool, BundleVariant::V1);
+        let retired = BundleId::new(pool, BundleVariant::V4);
+        assert!(retired.registration().is_none());
+        let (header, mut deltas, mut effects, mut auth) = envelope.into_parts();
         for map in [&mut effects, &mut auth] {
-            let entry = map.last_mut().unwrap();
-            assert_eq!(entry.bundle, current);
+            let entry = map.iter_mut().find(|b| b.bundle == current).unwrap();
             entry.bundle = retired;
         }
         let delta = deltas.iter_mut().find(|d| d.bundle == current).unwrap();
         delta.bundle = retired;
         Envelope::new(header, deltas, effects, auth).unwrap()
-    };
+    }
 
-    // `previous` is the wire hash that `independent_vectors` had for the retired
-    // identifier, so the identifier is the only difference between the two encodings.
-    // The ordinary reader refuses the payment at its unregistered JoinSplits, and the
-    // key switch at its Orchard spends, which only the recovery reader accepts.
-    for (tx, previous, error) in [
+    for (tx, pool, previous, error) in [
         (
             payment(),
+            BundleType::IRONWOOD,
             "8ef6af751e5743ceff8de593d079442fd77c3b4b5d7a2dbbd4b0b03139a4bb76",
             "the v7 bundle is not registered",
         ),
         (
             signed_key_switch(),
+            BundleType::ORCHARD,
+            "9f63ee4817b7e864317e9d4af76c1d50f70e0c825573b2c07d7dd76bb005ef67",
+            "unexpected bundles",
+        ),
+        (
+            signed_key_switch(),
+            BundleType::IRONWOOD,
             "04afcb1d2c803ec10f4a181eef6ad1f0dedbee2f31d4e238ad3ef12b597dbcb9",
             "recovery requires explicit opt-in",
         ),
     ] {
         let mut bytes = encode(&tx);
-        let rejected = Transaction::from_v7_envelope_with_recovery(with_retired_id(&bytes));
+        let retired = retire(Envelope::read(&bytes[..]).unwrap(), pool);
+        let rejected = Transaction::from_v7_envelope_with_recovery(retired);
         assert_eq!(alloc::format!("{}", rejected.unwrap_err()), error);
 
-        // The branch that `independent_vectors` hashes its encodings under.
+        // Reproduce the historical wire hashes on the branch used by independent_vectors.
+        // When Ironwood still used variant four, Orchard did too.
         bytes[8..12].copy_from_slice(&0x11223344u32.to_le_bytes());
+        let mut historical = retire(Envelope::read(&bytes[..]).unwrap(), pool);
+        if pool == BundleType::IRONWOOD && tx.orchard_key_switch().is_some() {
+            historical = retire(historical, BundleType::ORCHARD);
+        }
         let mut old = vec![];
-        with_retired_id(&bytes).write(&mut old).unwrap();
+        historical.write(&mut old).unwrap();
         assert_eq!(old.len(), bytes.len());
         assert_eq!(hash(&old).to_hex().as_str(), previous);
     }
@@ -448,6 +455,42 @@ fn payload_order_is_bound_even_when_compact_fields_are_unchanged() {
 }
 
 #[test]
+fn recovery_distinguishes_switches_without_orchard_from_payments() {
+    let ordinary = Envelope::read(&include_bytes!("nu8/ironwood.bin")[..]).unwrap();
+    assert!(
+        Transaction::from_v7_envelope_with_recovery(ordinary)
+            .unwrap()
+            .recovery()
+            .is_none()
+    );
+    assert!(matches!(
+        sent(&payment()).recovery(),
+        Some(Recovery::BonsaiPayment { .. })
+    ));
+    let switch = effects(
+        Kind::KeySwitch {
+            commitment: [9; 64],
+            orchard: vec![],
+        },
+        vec![joinsplit(1, 10, 2, 800)],
+    )
+    .unwrap()
+    .authorize(Authorization {
+        anchor: [7; 32],
+        proofs: vec![proof(&[1])],
+        key_switch: Some(KeySwitchAuthorization {
+            proof: vec![2],
+            orchard: None,
+        }),
+    })
+    .unwrap();
+    assert!(matches!(
+        sent(&switch).recovery(),
+        Some(Recovery::KeySwitch { orchard: None, .. })
+    ));
+}
+
+#[test]
 fn typed_round_trips() {
     let payment = sent(&payment());
     let joinsplits = payment.ironwood_joinsplits().unwrap();
@@ -467,6 +510,13 @@ fn typed_round_trips() {
             tx.ironwood_joinsplits().unwrap().commitment(),
             Some(&[9; 64])
         );
+        assert!(matches!(
+            tx.recovery(),
+            Some(Recovery::KeySwitch {
+                orchard: Some(_),
+                ..
+            })
+        ));
         let spends = tx.orchard_key_switch().unwrap().spends();
         assert_eq!(spends, [orchard_spend(value.into())]);
     }
@@ -724,6 +774,34 @@ mod proofs {
     }
 
     #[test]
+    fn encrypted_witness_still_gives_the_inputs_of_its_proof() {
+        let mut rng = StdRng::seed_from_u64(3);
+        let fvk = FullViewingKey::from(&SpendingKey::from_bytes([9; 32]).unwrap());
+        let notes = [1, 2].map(|seed| note(&fvk, 1000, seed, NoteVersion::V3));
+        let leaves = notes.each_ref().map(LegacyLeaf::from);
+        let tree = RecoveryTree::build(leaves).unwrap();
+        let inputs = [0, 1].map(|i| (notes[i], tree.path(i as u32, leaves[i]).unwrap()));
+        let outputs = [1200, 0].map(|value| (address(&fvk), NoteValue::from_raw(value)));
+        let witness =
+            JoinSplitWitness::<2>::new(fvk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
+
+        let (joinsplit, payloads, witness) =
+            JoinSplit::encrypt(witness, [(None, [0; 512]); 2], &mut rng).unwrap();
+        assert_eq!(payloads.len(), 2);
+
+        // The witness still gives what its proof will show, which is what was encrypted.
+        assert_eq!(joinsplit.nullifiers, witness.nullifiers());
+        let encrypted: Vec<_> = joinsplit
+            .outputs
+            .iter()
+            .map(|output| *output.cmx())
+            .collect();
+        assert_eq!(encrypted, witness.commitments());
+        let _public_inputs = witness.instance([0; 32]);
+        assert_eq!(i64::from(joinsplit.value_balance), 800);
+    }
+
+    #[test]
     #[cfg_attr(debug_assertions, ignore = "proof generation requires --release")]
     fn switch_old_notes_and_pay_with_them() {
         let mut rng = StdRng::seed_from_u64(1);
@@ -758,7 +836,7 @@ mod proofs {
 
         let ovk = new.to_ovk(Scope::Internal);
         let memos = [(Some(&ovk), [0; 512]); 2];
-        let (joinsplit, payloads) = JoinSplit::encrypt(&witness, memos, &mut rng).unwrap();
+        let (joinsplit, payloads, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
         let extra = KeyCommitmentExtra::for_key_switch(&witness.nullifiers()[0]);
         let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
         let kind = Kind::KeySwitch {
@@ -822,7 +900,7 @@ mod proofs {
         let outputs = [4400, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
         let anchor = tree.anchor();
         let witness = JoinSplitWitness::<2>::new(new, anchor, inputs, outputs, &mut rng).unwrap();
-        let (joinsplit, payloads) = JoinSplit::encrypt(&witness, memos, &mut rng).unwrap();
+        let (joinsplit, payloads, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
         let effects =
             Effects::new(header(), fee, Kind::Payment, vec![joinsplit], payloads).unwrap();
         let sighash = effects.sighash();
@@ -885,8 +963,8 @@ mod proofs {
             let witness =
                 JoinSplitWitness::<2>::new(fvk.clone(), anchor, inputs, outputs, &mut *rng)
                     .unwrap();
-            let (joinsplit, payloads) =
-                JoinSplit::encrypt(&witness, [(None, [0; 512]); 2], rng).unwrap();
+            let (joinsplit, payloads, witness) =
+                JoinSplit::encrypt(witness, [(None, [0; 512]); 2], rng).unwrap();
             let fee = Zatoshis::const_from_u64(800);
             let effects =
                 Effects::with_transparent(header(), fee, vec![joinsplit], payloads, transparent)
@@ -996,9 +1074,10 @@ mod proofs {
             &mut rng,
         )
         .unwrap();
-        let (first, mut payloads) =
-            JoinSplit::encrypt(&two, [(None, [0; 512]); 2], &mut rng).unwrap();
-        let (second, rest) = JoinSplit::encrypt(&five, [(None, [0; 512]); 5], &mut rng).unwrap();
+        let (first, mut payloads, two) =
+            JoinSplit::encrypt(two, [(None, [0; 512]); 2], &mut rng).unwrap();
+        let (second, rest, five) =
+            JoinSplit::encrypt(five, [(None, [0; 512]); 5], &mut rng).unwrap();
         payloads.extend(rest);
         let effects = Effects::new(
             header(),

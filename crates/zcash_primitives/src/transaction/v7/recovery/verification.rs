@@ -1,3 +1,4 @@
+use super::Recovery;
 use crate::transaction::{
     Transaction,
     sighash_v7::{SpentOutputs, recovery_digest},
@@ -76,19 +77,28 @@ impl Transaction {
         else {
             return false;
         };
-        if let RecoveryVerifier::SaplingWithdrawal {
-            sapling,
-            frozen_root,
-        } = keys
-        {
-            return self.sapling_withdrawal().is_some_and(|w| {
-                let statement = w.statement();
+        let joinsplit_sighash = recovery_digest(BundleId::IRONWOOD_JOINSPLIT, self.txid(), &spent);
+        match (self.recovery(), keys) {
+            (
+                Some(Recovery::SaplingWithdrawal { withdrawal, .. }),
+                RecoveryVerifier::SaplingWithdrawal {
+                    sapling,
+                    frozen_root,
+                },
+            ) => {
+                let statement = withdrawal.statement();
                 statement.root == frozen_root
-                    && sapling.verify(statement, sighash(self.txid()), w.proof())
-            });
+                    && sapling.verify(statement, sighash(self.txid()), withdrawal.proof())
+            }
+            (
+                Some(Recovery::KeySwitch { ironwood, orchard }),
+                keys @ RecoveryVerifier::KeySwitch { .. },
+            ) => ironwood.verify(orchard, joinsplit_sighash, keys),
+            (
+                Some(Recovery::BonsaiPayment { ironwood }),
+                keys @ RecoveryVerifier::BonsaiPayment { .. },
+            ) => ironwood.verify(None, joinsplit_sighash, keys),
+            _ => false,
         }
-        let sighash = recovery_digest(BundleId::IRONWOOD_JOINSPLIT, self.txid(), &spent);
-        self.ironwood_joinsplits()
-            .is_some_and(|bundle| bundle.verify(self.orchard_key_switch(), sighash, keys))
     }
 }
