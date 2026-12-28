@@ -22,8 +22,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  # Let one main push finish and replace its pending successor with newer pushes.
+  # Keep manual re-runs of old pushes out of the main queue.
+  group: >-
+    ci-${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event.pull_request.number ||
+      (github.event_name == 'push' && github.run_attempt == 1 && github.ref) ||
+      github.run_id
+    }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,6 +38,9 @@ env:
 jobs:
   changes:
     name: Detect changed upstreams
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -58,8 +68,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PUSH_BASE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
@@ -69,8 +79,24 @@ jobs:
               head_sha=$PR_HEAD_SHA
               ;;
             push)
-              base_sha=$PUSH_BASE_SHA
               head_sha=$PUSH_HEAD_SHA
+              base_sha=
+              # Several pushes can share this run. Start at a successfully
+              # checked ancestor so changes from replaced runs are included.
+              if successful=$(gh api --method GET \
+                "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+                -f branch=main -f event=push -f status=success -F per_page=100 \
+                --jq '.workflow_runs[].head_sha'); then
+                while IFS= read -r candidate; do
+                  if [[ "$candidate" =~ ^[0-9a-f]{40}$ && "$candidate" != "$head_sha" ]] &&
+                    git merge-base --is-ancestor "$candidate" "$head_sha" 2>/dev/null; then
+                    base_sha=$candidate
+                    break
+                  fi
+                done <<< "$successful"
+              else
+                echo "::warning::Could not list successful main CI runs. Running all suites."
+              fi
               ;;
             merge_group)
               base_sha=$MERGE_BASE_SHA
@@ -82,10 +108,10 @@ jobs:
               ;;
           esac
 
-          if [[ "$base_sha" == "0000000000000000000000000000000000000000" ]] ||
+          if [[ -z "$base_sha" || "$base_sha" == "0000000000000000000000000000000000000000" ]] ||
             ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
-            # Diff a new ref, or an unreachable pre-force-push base, from the
-            # empty tree. The root manifest then conservatively selects all suites.
+            # Diff from the empty tree when there is no usable base. The root
+            # manifest then selects all suites.
             base_sha=$(git hash-object -t tree /dev/null)
           elif [[ "$EVENT_NAME" == pull_request ]]; then
             base_sha=$(git merge-base "$base_sha" "$head_sha")
