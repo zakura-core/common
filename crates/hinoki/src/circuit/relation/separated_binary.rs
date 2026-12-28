@@ -591,9 +591,7 @@ impl Compiler {
             use crate::multicore::prelude::*;
             const PIECE: usize = 1 << 12;
             let pieces: Vec<&mut [Slot]> = self.relation.slots.chunks_mut(PIECE).collect();
-            (pieces.into_par_iter())
-                .map(|piece| piece.iter_mut().try_for_each(moved))
-                .collect::<Result<(), _>>()?;
+            (pieces.into_par_iter()).try_for_each(|piece| piece.iter_mut().try_for_each(moved))?;
         }
         // Cached bit views are keyed by their addresses before the move.
         self.views.clear();
