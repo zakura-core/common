@@ -113,7 +113,7 @@ struct Start {
     bits: usize,
     derived: usize,
     tables: [usize; 4],
-    outside: [usize; 5],
+    outside: [usize; 7],
     end: Boundary,
 }
 
@@ -135,6 +135,8 @@ impl BinaryCircuitBuilder {
                 circuit.additions.len(),
                 self.word_operand_uses,
                 self.word_operands.len(),
+                self.word_addition_budgets[0],
+                self.word_addition_budgets[1],
             ],
             end: self.blocks.end,
         }
@@ -150,9 +152,9 @@ impl BinaryCircuitBuilder {
     /// what that one added, on the wires of this call. The circuit is the
     /// same as if `body` ran every time, and so are its digest and proofs.
     ///
-    /// `body` runs every time while the builder has word additions left. It
-    /// also does if it adds an input, a binding, a word addition or a word
-    /// operand, or if it ends a block.
+    /// `body` runs every time if it adds an input, a binding, a word
+    /// addition or a word operand, or if it ends a block. A part may ask
+    /// for a word addition of a kind that the builder has none left of.
     ///
     /// # Errors
     ///
@@ -170,9 +172,7 @@ impl BinaryCircuitBuilder {
             Mode::Default => Mode::Repeat,
             mode => mode,
         };
-        // With a word addition left, a sum takes one, and what a part adds
-        // depends on how many there are.
-        if mode == Mode::Off || self.word_addition_budgets != [0; 2] {
+        if mode == Mode::Off {
             return body(self, parameters, inputs, outputs);
         }
         for wire in inputs.iter().copied().flatten() {
@@ -219,10 +219,16 @@ impl BinaryCircuitBuilder {
         key.clear();
         wires.clear();
         indices.clear();
+        // A sum asks for a word addition, and gets one where a budget has
+        // some left. With none left it builds gates in their place. A part
+        // that gets one is not repeated.
+        let budgets = self.word_addition_budgets;
         key.extend([
             body as usize,
             outputs,
-            usize::from(self.fold_constants),
+            usize::from(self.fold_constants)
+                | usize::from(budgets[0] != 0) << 1
+                | usize::from(budgets[1] != 0) << 2,
             parameters.len(),
         ]);
         key.extend(parameters);
@@ -734,13 +740,57 @@ mod tests {
         assert_eq!(digest(&circuit(Mode::Repeat)), digest(&circuit(Mode::Off)));
     }
 
+    /// A sum of two words of 32 bits, by a word addition if there is one.
+    fn word_sum(
+        g: &mut BinaryCircuitBuilder,
+        _: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        let &[a, b] = inputs else {
+            return Err("two inputs");
+        };
+        let (a, b): (&[BinaryWire; 32], &[BinaryWire; 32]) =
+            (a.try_into().unwrap(), b.try_into().unwrap());
+        if g.use_word_addition(2) {
+            outputs.clone_from_slice(&g.add_words(&[a, b])?);
+            return Ok(());
+        }
+        let mut carry = BinaryWire::default();
+        for i in 0..32 {
+            let sum = a[i].clone().xor(&b[i])?.xor(&carry)?;
+            let factors = [a[i].clone().xor(&carry)?, b[i].clone().xor(&carry)?];
+            carry = g.assign(carry.clone(), Some(factors))?;
+            outputs[i] = g.derive(sum)?;
+        }
+        Ok(())
+    }
+
+    /// A part that takes a word addition is built every time, and one
+    /// that is refused it is repeated, apart from the parts that got one.
     #[test]
-    fn a_part_is_built_while_word_additions_are_left() {
-        let mut g = BinaryCircuitBuilder::new().with_word_additions(1, 0);
-        g.parts.mode = Mode::Repeat;
-        let a: Vec<_> = (0..WIDTH).map(|_| g.input().unwrap()).collect();
-        let mut out = vec![BinaryWire::default(); WIDTH];
-        g.repeated_part(&[0], &[&a, &a], &mut out, ripple).unwrap();
-        assert!(g.parts.known.is_empty());
+    fn a_part_that_takes_a_word_addition_is_built_every_time() {
+        let circuit = |mode| {
+            let mut g = BinaryCircuitBuilder::new().with_word_additions(3, 0);
+            g.parts.mode = mode;
+            let a: Vec<_> = (0..32).map(|_| g.input().unwrap()).collect();
+            let mut b: Vec<_> = (0..32).map(|_| g.input().unwrap()).collect();
+            for _ in 0..9 {
+                let mut out = vec![BinaryWire::default(); 32];
+                g.repeated_part(&[], &[&a, &b], &mut out, word_sum).unwrap();
+                b = out;
+            }
+            let known: Vec<bool> = g.parts.known.values().map(Option::is_some).collect();
+            (g.build().unwrap(), known)
+        };
+        let (built, _) = circuit(Mode::Off);
+        let (repeated, mut known) = circuit(Mode::Repeat);
+        assert_eq!(digest(&repeated), digest(&built));
+        assert_eq!(repeated.bit_count(), built.bit_count());
+        // With additions left, the part on slots, which the sums of word
+        // additions are too. With none left, the part on slots, and the
+        // one on the derived wires that it returns.
+        known.sort();
+        assert_eq!(known, [false, true, true]);
     }
 }

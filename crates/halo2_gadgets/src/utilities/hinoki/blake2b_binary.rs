@@ -558,8 +558,10 @@ fn mix_and_feed_forward<const W: usize>(
     let rounds = if W == 32 { SIGMA.len() } else { ROUNDS };
     // A standard mix differs from the one before it in its wires and in
     // little else, so each kind of mix is built once and then repeated.
-    // With temporary products the words of the state keep the sums they
-    // are, which gain wires with every mix, so no two mixes are alike.
+    // A mix that may get a word addition is not, since a part that gets
+    // one is built every time. With temporary products the words of the
+    // state keep the sums they are, which gain wires with every mix, so no
+    // two mixes are alike.
     let mut mixed = vec![BinaryWire::default(); MIX_COLUMNS[0].len() * W];
     for round in 0..rounds {
         let order = SIGMA[round % SIGMA.len()];
@@ -575,7 +577,7 @@ fn mix_and_feed_forward<const W: usize>(
             let message = pair.map(|i| block.get(i).map_or(&[][..], |word| &word[..]));
             let [a, b, c, d] = positions.map(|word| &state[word][..]);
             let inputs = [a, b, c, d, message[0], message[1]];
-            if mixing == STANDARD_MIX {
+            if mixing == STANDARD_MIX && circuit.word_additions_left() == [0; 2] {
                 circuit.repeated_part(&[mixing], &inputs, &mut mixed, mix::<W>)?;
             } else {
                 mix::<W>(circuit, &[mixing], &inputs, &mut mixed)?;
