@@ -15,7 +15,9 @@ use super::{
     masked_pallas::{Affine, Exchange},
     sumcheck::{arity, dot_round, eq_table, fold},
 };
-use crate::circuit::relation::{BitProduct, Relation, SELECTION_LOG};
+use crate::circuit::relation::{BitProduct, ProductRun, Relation, SELECTION_LOG};
+#[cfg(feature = "multicore")]
+use crate::multicore::{current_num_threads, prelude::*};
 
 struct Group {
     // The relation's product run, unless the group holds bit products alone.
@@ -183,6 +185,28 @@ impl Layout {
         self.terminals - self.groups.len() - self.selections
     }
 
+    fn fill_product_tables(
+        run: ProductRun<'_>,
+        relation: &Relation,
+        batch: &Batch,
+        witness: &[Fp],
+        mut write: impl FnMut(usize, usize, Fp),
+    ) {
+        for (row, (term, forms)) in run.iter().enumerate() {
+            let weight = relation
+                .scaled_coefficient(term.coefficient, batch.equations[term.equation as usize]);
+            for (column, form) in forms.enumerate() {
+                let value = relation.evaluate_form(&form, witness);
+                let value = if column + 1 == run.degree {
+                    value * weight
+                } else {
+                    value
+                };
+                write(column, row, value);
+            }
+        }
+    }
+
     fn tables(&self, relation: &Relation, batch: &Batch, witness: &[Fp]) -> ProverTables {
         let gates = self
             .groups
@@ -191,20 +215,8 @@ impl Layout {
                 let mut factors: Vec<_> = (0..group.degree)
                     .map(|_| Vec::with_capacity(group.terms + group.bit_groups))
                     .collect();
-                let run = group.run.map(|run| relation.product_run(run));
-                for (term, forms) in run.iter().flat_map(|run| run.iter()) {
-                    let weight = relation.scaled_coefficient(
-                        term.coefficient,
-                        batch.equations[term.equation as usize],
-                    );
-                    for (i, (form, table)) in forms.zip(&mut factors).enumerate() {
-                        let value = relation.evaluate_form(&form, witness);
-                        table.push(if i + 1 == group.degree {
-                            value * weight
-                        } else {
-                            value
-                        });
-                    }
+                if let Some(run) = group.run.map(|run| relation.product_run(run)) {
+                    Self::materialize_run(run, relation, batch, witness, &mut factors);
                 }
                 if group.bit_groups != 0 {
                     for bits in bit_product_groups(&relation.bit_products) {
@@ -221,6 +233,53 @@ impl Layout {
             .map(|selected| lookup_selection::Prover::new(selected, batch, witness))
             .collect();
         ProverTables { gates, selections }
+    }
+
+    fn materialize_run(
+        run: ProductRun<'_>,
+        relation: &Relation,
+        batch: &Batch,
+        witness: &[Fp],
+        factors: &mut [Vec<Fp>],
+    ) {
+        #[cfg(feature = "multicore")]
+        {
+            const PRODUCTS_PER_PIECE: usize = 1 << 12;
+            if run.len() >= 4 * PRODUCTS_PER_PIECE && current_num_threads() > 1 {
+                let mut columns: Vec<_> = factors
+                    .iter_mut()
+                    .map(|column| {
+                        column.resize(run.len(), Fp::ZERO);
+                        column.chunks_mut(PRODUCTS_PER_PIECE)
+                    })
+                    .collect();
+                let jobs: Vec<_> = run
+                    .pieces(PRODUCTS_PER_PIECE)
+                    .map(|piece| {
+                        let output: Vec<_> = columns
+                            .iter_mut()
+                            .map(|column| column.next().expect("one column slice per piece"))
+                            .collect();
+                        (piece, output)
+                    })
+                    .collect();
+                jobs.into_par_iter().for_each(|(piece, mut output)| {
+                    Self::fill_product_tables(
+                        piece,
+                        relation,
+                        batch,
+                        witness,
+                        |column, row, value| {
+                            output[column][row] = value;
+                        },
+                    );
+                });
+                return;
+            }
+        }
+        Self::fill_product_tables(run, relation, batch, witness, |column, _, value| {
+            factors[column].push(value);
+        });
     }
 
     pub(super) fn reduce_masked(
