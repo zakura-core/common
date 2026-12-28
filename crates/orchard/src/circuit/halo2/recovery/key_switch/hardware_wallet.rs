@@ -86,14 +86,17 @@ pub(crate) const SIGNATURE_BYTES: usize = (NODE
     + HEIGHTS.len() * (COUNTER + CHAINS * NODE)
     + TOTAL_HEIGHT * NODE)
     / 8;
-/// The signing context of a hardware wallet payment. Not assigned yet.
-pub(crate) const CONTEXT: &[u8] = b"Zcash Ironwood HW spend";
-/// The BLAKE2b personalization that derives `qk` from a Bonsai public key, in
-/// [`bonsai_qk`]. ZIP 2005 derives `qk` from a secret with another hash, so neither kind
-/// of `qk` can pass for the other. Not assigned yet.
-pub(crate) const BONSAI_QK_PERSONALIZATION: &[u8; 16] = b"Zcash_Bonsai_qk_";
-/// The `PRF^expand` domain of `H^rivk_ext` in ZIP 2005, which derives `rivk_ext` from `qk`.
-pub(crate) const QK_RIVK_DOMAIN: u8 = 0x0d;
+/// The signing context of a payment. Not assigned yet.
+pub(crate) const CONTEXT: &[u8] = b"Zcash Ironwood spend";
+/// The BLAKE2b personalization that derives `qk` from a Bonsai Lite public key, in
+/// [`bonsai_qk`]. Not assigned yet.
+pub(crate) const BONSAI_QK_PERSONALIZATION: &[u8; 16] = b"ZcashBonsaiLt_qk";
+/// The `PRF^expand` domain that derives `rivk_ext` from the `qk` of a Bonsai key.
+///
+/// ZIP 2005 hashes its own `qk`, from `qsk`, the same way under `0x0d`. With another byte,
+/// one `rivk_ext` from both kinds of `qk` is a collision in `PRF^expand` reduced to a
+/// scalar, even if the two are equal. Not assigned yet.
+pub(crate) const QK_RIVK_DOMAIN: u8 = 0x0e;
 
 /// The commitment `C` to a wallet's keys and to `extra`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,10 +256,10 @@ fn prf_expand<const N: usize>(key: &[u8; KEY_BYTES], t_parts: &[&[u8]]) -> [u8; 
 /// The viewing key of the addresses that commit to the Bonsai key `public_key`, for the
 /// wallet of `fvk`. Spending their notes takes a signature from that key.
 ///
-/// It keeps `ak` and `nk`, and derives `rivk_ext` from them and `public_key` as
-/// `H^rivk_ext_qk(ak, nk)` of ZIP 2005, with `qk` a hash of `public_key`. Whoever holds
-/// `fvk` can derive it for any key, so a hardware wallet must derive it from its own key
-/// to recognize an address as its own.
+/// It keeps `ak` and `nk`, and derives `rivk_ext` from them and `qk`, a hash of
+/// `public_key`. That is `H^rivk_ext_qk(ak, nk)` of ZIP 2005 with another first byte.
+/// Whoever holds `fvk` can derive it for any key, so a hardware wallet must derive it from
+/// its own key to recognize an address as its own.
 ///
 /// Returns `None` if an incoming viewing key would be zero, which is as unlikely as for
 /// any other viewing key.
@@ -271,8 +274,8 @@ pub fn bonsai_viewing_key(
     FullViewingKey::from_bytes(&keys)
 }
 
-/// The quantum intermediate key `qk` of ZIP 2005 for a Bonsai key: the first 32 bytes of
-/// its hash under [`BONSAI_QK_PERSONALIZATION`].
+/// The quantum intermediate key `qk` for a Bonsai key: the first 32 bytes of its hash
+/// under [`BONSAI_QK_PERSONALIZATION`].
 pub(crate) fn bonsai_qk(public_key: &[u8; PUBLIC_KEY_BYTES]) -> [u8; KEY_BYTES] {
     let digest = blake2b_simd::Params::new()
         .personal(BONSAI_QK_PERSONALIZATION)
@@ -335,7 +338,7 @@ impl DeviceSecrets {
     }
 }
 
-/// A Bonsai signature format that a hardware wallet signs with.
+/// A Bonsai signature format that a wallet signs with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BonsaiProfile {
     /// The signer crate and version whose signatures these sizes describe.
@@ -387,15 +390,15 @@ mod tests {
     /// `nk`, for a Bonsai key with the bytes `0..36`:
     ///
     /// ```python
-    /// qk = hashlib.blake2b(pk, digest_size=64, person=b"Zcash_Bonsai_qk_").digest()[:32]
-    /// wide = hashlib.blake2b(qk + b"\x0d" + ak + nk, digest_size=64,
+    /// qk = hashlib.blake2b(pk, digest_size=64, person=b"ZcashBonsaiLt_qk").digest()[:32]
+    /// wide = hashlib.blake2b(qk + b"\x0e" + ak + nk, digest_size=64,
     ///     person=b"Zcash_ExpandSeed").digest()
     /// rivk_ext = int.from_bytes(wide, "little") % r_P
     /// ```
     const BONSAI_RIVK: [u8; KEY_BYTES] = [
-        0x47, 0x9b, 0xb3, 0x2a, 0x20, 0xe8, 0x75, 0x9f, 0x95, 0xab, 0x5d, 0xdf, 0x53, 0xef, 0x70,
-        0x59, 0x6d, 0x16, 0x4f, 0x0e, 0x89, 0xd9, 0x66, 0x7e, 0x19, 0xc5, 0xdc, 0x86, 0xfe, 0x74,
-        0x63, 0x2d,
+        0xff, 0x01, 0xdd, 0x62, 0x15, 0xb6, 0xba, 0x6d, 0x9f, 0xba, 0xb7, 0x96, 0xe9, 0x13, 0x2e,
+        0x07, 0x0a, 0xdf, 0xa9, 0xf7, 0x83, 0x95, 0xa5, 0xb9, 0x5e, 0xc0, 0xf1, 0x28, 0xe8, 0x38,
+        0x59, 0x30,
     ];
 
     #[test]
