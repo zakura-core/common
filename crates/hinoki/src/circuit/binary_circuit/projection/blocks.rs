@@ -25,8 +25,8 @@ pub(super) struct Shape {
 }
 
 /// Nearly every block has few enough registers for the short words.
-#[derive(Debug, PartialEq, Eq, Hash)]
-enum Code {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Code {
     Narrow(Box<[u16]>),
     Wide(Box<[u32]>),
 }
@@ -39,7 +39,7 @@ impl core::hash::Hash for Shape {
 
 impl Default for Shape {
     fn default() -> Self {
-        Self::new([0; 3], &[])
+        Self::of::<u16>([0; 3], Vec::new())
     }
 }
 
@@ -131,32 +131,17 @@ macro_rules! with_steps {
     };
 }
 
-/// Append a step whose form and factors are each a length and its registers.
-/// Returns `None` if the length does not fit beside the flags.
-pub(super) fn push_step(
-    code: &mut Vec<u32>,
-    output: Option<u32>,
-    form: &[u32],
-    factors: &[u32],
-) -> Option<()> {
-    let len = u32::try_from(form.len()).ok()?;
-    if len >= 1 << (u32::BITS - FLAGS) {
-        return None;
-    }
-    let product = if factors.is_empty() { 0 } else { PRODUCT };
-    let derived = if output.is_none() { DERIVED } else { 0 };
-    code.push(len << FLAGS | derived | product);
-    code.extend(output);
-    code.extend_from_slice(form);
-    code.extend_from_slice(factors);
-    Some(())
+/// The first word of a step: the length of its form, whether it is the
+/// step of a derived wire and not of a gate, and whether it has factors.
+/// `None` if the length does not fit beside the flags.
+pub(super) fn step_header(len: u32, derived: bool, product: bool) -> Option<u32> {
+    let derived = if derived { DERIVED } else { 0 };
+    let product = if product { PRODUCT } else { 0 };
+    (len < 1 << (u32::BITS - FLAGS)).then_some(len << FLAGS | derived | product)
 }
 
-/// The first word of a gate's step, as `push_step` writes it: the length of
-/// the gate's form and whether it has factors. `None` as in `push_step`.
-pub(super) fn gate_header(len: u32, product: bool) -> Option<u32> {
-    (len < 1 << (u32::BITS - FLAGS)).then_some(len << FLAGS | if product { PRODUCT } else { 0 })
-}
+/// The lengths that leave a step's first word within a short word.
+pub(super) const SHORT_LENGTHS: u32 = 1 << (u16::BITS - FLAGS);
 
 /// The length of the form of a gate's step and whether it has factors.
 pub(super) fn gate_header_parts(header: u32) -> (u32, bool) {
@@ -218,14 +203,111 @@ fn stored_bytes<T: Word>(words: &[T]) -> alloc::borrow::Cow<'_, [u8]> {
     }
 }
 
+/// A word that a shape's steps are stored in.
+#[allow(private_bounds)]
+pub(super) trait StepWord: Word + Into<u32> {
+    /// The bytes of a word.
+    const BYTES: usize = size_of::<Self>();
+
+    /// The low bits of `word`, as many as there are.
+    fn low(word: u32) -> Self;
+
+    /// Append the low bits of each of `words`.
+    fn extend(code: &mut Vec<Self>, words: &[u32]);
+
+    /// The steps of `shape`, which are stored in this word.
+    fn steps(shape: &Shape) -> &[Self];
+
+    /// The steps as a shape stores them.
+    fn code(code: Vec<Self>) -> Code;
+}
+
+impl StepWord for u16 {
+    fn low(word: u32) -> Self {
+        word as u16
+    }
+
+    fn extend(code: &mut Vec<Self>, words: &[u32]) {
+        code.extend(words.iter().map(|&word| word as u16));
+    }
+
+    fn steps(shape: &Shape) -> &[Self] {
+        match &shape.code {
+            Code::Narrow(code) => code,
+            Code::Wide(_) => unreachable!("the shape was made of short words"),
+        }
+    }
+
+    fn code(code: Vec<Self>) -> Code {
+        Code::Narrow(code.into())
+    }
+}
+
+impl StepWord for u32 {
+    fn low(word: u32) -> Self {
+        word
+    }
+
+    fn extend(code: &mut Vec<Self>, words: &[u32]) {
+        code.extend_from_slice(words);
+    }
+
+    fn steps(shape: &Shape) -> &[Self] {
+        match &shape.code {
+            Code::Wide(code) => code,
+            Code::Narrow(_) => unreachable!("the shape was made of long words"),
+        }
+    }
+
+    fn code(code: Vec<Self>) -> Code {
+        debug_assert!(code.iter().any(|&word| word > u32::from(u16::MAX)));
+        Code::Wide(code.into())
+    }
+}
+
+/// A hash of the stored bytes of a shape's words or of a page's, for the
+/// tables of the compiler. It is no part of a key or a digest. A shape is
+/// as long as its block, so the bytes go to four sums that do not wait for
+/// one another, each mixed as `FormHasher` mixes a word.
+fn hash_words(bytes: &[u8]) -> u64 {
+    const LANES: usize = 4;
+    let mix = |sum: u64, word: u64| {
+        let mixed = u128::from(sum.wrapping_add(0x9e37_79b9_7f4a_7c15) ^ word)
+            * u128::from(0x2545_f491_4f6c_dd1du64);
+        (mixed as u64) ^ ((mixed >> 64) as u64)
+    };
+    let mut sums = [0u64, 1, 2, 3];
+    let (rows, rest) = bytes.as_chunks::<{ 8 * LANES }>();
+    for row in rows {
+        let (words, _) = row.as_chunks::<8>();
+        for (sum, &word) in sums.iter_mut().zip(words) {
+            *sum = mix(*sum, u64::from_le_bytes(word));
+        }
+    }
+    let mut last = [0; 8 * LANES];
+    last[..rest.len()].copy_from_slice(rest);
+    let (words, _) = last.as_chunks::<8>();
+    let mut hash = rest.len() as u64;
+    for (&sum, &word) in sums.iter().zip(words) {
+        hash = mix(hash, mix(sum, u64::from_le_bytes(word)));
+    }
+    hash
+}
+
+/// A hash of a page of instructions, for the tables that keep one copy of
+/// each page.
+pub(super) fn hash_page(words: &[u32]) -> u64 {
+    hash_words(&stored_bytes(words))
+}
+
 impl Shape {
     /// The shape as the key digest reads it, in pieces: its register counts,
     /// the bytes of one of its words (two or four), the number of words,
     /// and then the words as they are stored, each least significant byte
-    /// first. `Shape::new` stores the short words whenever every word fits,
+    /// first. A shape is stored in the short words whenever every word fits,
     /// so equal shapes have equal words and no others do.
     ///
-    /// The words are the steps that `push_step` and the gate compiler write:
+    /// The words are the steps that the compiler writes:
     /// a header with a length and whether there is a product, an output
     /// register for a gate, and the registers of each form. Register zero
     /// is the constant one, then come the slots, the derived wires and the
@@ -243,24 +325,26 @@ impl Shape {
         [Cow::Owned(head), words]
     }
 
-    /// A shape from its register counts and the steps `push_step` wrote.
-    pub(super) fn new([slots, derived, imports]: [usize; 3], code: &[u32]) -> Self {
-        // Look for a wide word before copying, so that both passes are
-        // plain loops over the words.
+    /// A shape from its register counts and its steps, in the words that
+    /// such steps are stored in: the long ones only if a word of the steps
+    /// does not fit a short one.
+    pub(super) fn of<W: StepWord>([slots, derived, imports]: [usize; 3], code: Vec<W>) -> Self {
         use core::hash::BuildHasher;
-        let narrow = code.iter().all(|&word| word <= u32::from(u16::MAX));
-        let code = if narrow {
-            Code::Narrow(code.iter().map(|&word| word as u16).collect())
-        } else {
-            Code::Wide(code.into())
-        };
+        let words = hash_words(&stored_bytes(&code));
+        let key = (slots, derived, imports, W::BYTES, code.len(), words);
         Self {
-            hash: super::super::FormBuild::default().hash_one((slots, derived, imports, &code)),
+            hash: super::super::FormBuild::default().hash_one(key),
             slots,
             derived,
             imports,
-            code,
+            code: W::code(code),
         }
+    }
+
+    /// Whether the steps are stored in the short words.
+    #[cfg(test)]
+    pub(super) fn is_short(&self) -> bool {
+        matches!(self.code, Code::Narrow(_))
     }
 
     /// The offset of each product's gate from the block's first gate.
@@ -1191,5 +1275,45 @@ mod tests {
             &[0x04, 0x03, 0x02, 0x01, 0xfe, 0xff, 0xff, 0xff][..]
         );
         assert!(stored_bytes(&[0_u16; 0]).is_empty());
+    }
+
+    /// The hash of the tables reads every byte and the number of bytes.
+    #[test]
+    fn the_hash_of_words_reads_every_byte() {
+        let bytes: Vec<u8> = (0..200u32).map(|i| (i * 37 + 11) as u8).collect();
+        let mut seen = std::collections::HashSet::new();
+        // Every length up to a few rows of the four sums, with its tail.
+        for len in 0..=bytes.len() {
+            assert!(seen.insert(hash_words(&bytes[..len])), "length {len}");
+        }
+        for at in 0..bytes.len() {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            assert!(seen.insert(hash_words(&changed)), "byte {at}");
+        }
+        assert_eq!(hash_words(&bytes), hash_words(&bytes.clone()));
+    }
+
+    /// Equal steps make equal shapes with equal hashes, and the width of
+    /// the words is part of a shape.
+    #[test]
+    fn shapes_of_equal_steps_are_equal() {
+        use core::hash::{BuildHasher, BuildHasherDefault};
+        let hash = |shape: &Shape| {
+            BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default()
+                .hash_one(shape)
+        };
+        let steps = [6_u16, 1, 2, 3, 9, 0, 4];
+        let short = Shape::of([3, 2, 1], steps.to_vec());
+        let again = Shape::of([3, 2, 1], steps.to_vec());
+        assert_eq!(short, again);
+        assert_eq!(hash(&short), hash(&again));
+        assert_eq!(u16::steps(&short), &steps);
+        let mut long: Vec<u32> = steps.iter().map(|&word| word.into()).collect();
+        long[2] = 1 << 16;
+        let long = Shape::of([3, 2, 1], long);
+        assert_ne!(short, long);
+        assert_eq!(u32::steps(&long)[2], 1 << 16);
+        assert_ne!(short, Shape::of([3, 2, 2], steps.to_vec()));
     }
 }
