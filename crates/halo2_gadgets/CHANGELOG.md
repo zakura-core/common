@@ -10,6 +10,21 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.10] - 2026-12-28
+
+### Added
+
+- Added `CapturedHash::bind_grouped`, which binds a captured BLAKE2b hash so
+  that equal hashes can share an aligned projection
+  ([#1151](https://github.com/zakura-core/common/pull/1151)).
+
+### Changed
+
+- Changed the circuit that `Prefix::finish` builds for a terminal BLAKE2s block:
+  the blocks of one prefix now share a committed slot for each literal bit that
+  they have in the same place with the same value. The digest is unchanged
+  ([#1176](https://github.com/zakura-core/common/pull/1176)).
+
 ## [8.0.0-alpha.9] - 2026-12-27
 
 ### Added

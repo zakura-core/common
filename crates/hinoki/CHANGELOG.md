@@ -10,6 +10,38 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-28
+
+### Added
+
+- Read the number of queries at each BEEP level with `HinokiKey::beep_query_counts`
+  ([#1236](https://github.com/zakura-core/common/pull/1236)).
+- Added `BinaryCircuitBuilder::repeated_part`, which builds a part of a block once and repeats it on other wires without ending the block
+  ([#1237](https://github.com/zakura-core/common/pull/1237)).
+
+### Changed
+
+- Changed the digest of every key: the long sections of a key are hashed in chunks of 64 KiB on all workers, so keys build faster. A fingerprint pinned for an earlier digest no longer matches
+  ([#1231](https://github.com/zakura-core/common/pull/1231)).
+- Skip work when computing the constant part of binary bindings in proving and verification
+  ([#1240](https://github.com/zakura-core/common/pull/1240)).
+- Batch binary binding reads so accelerated BLAKE2Xs builds can generate several weights at once
+  ([#1241](https://github.com/zakura-core/common/pull/1241)).
+- Reduce temporary memory for Pallas projection when product groups use only part of the equality table
+  ([#1242](https://github.com/zakura-core/common/pull/1242)).
+- Reduce allocation and scheduling overhead in the last rounds of Pallas proving
+  ([#1243](https://github.com/zakura-core/common/pull/1243)).
+- `HinokiKey::into_verifier` now releases the bit sumcheck chunk index to
+  reduce the memory each verification key retains
+  ([#1250](https://github.com/zakura-core/common/pull/1250)).
+- Avoid copying Pallas weights when extracting digits for the fp64 bit sumcheck
+  ([#1251](https://github.com/zakura-core/common/pull/1251)).
+- `BinaryCircuitBuilder::repeated_block` now reuses blocks that start with
+  circuit inputs. Block descriptions passed to `PrebuiltBlocks::announce`
+  now include the number of initial circuit inputs. Regenerate saved
+  descriptions before reusing them
+  ([#1258](https://github.com/zakura-core/common/pull/1258)).
+
 ## [0.5.0] - 2026-12-27
 
 ### Added
