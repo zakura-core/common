@@ -61,9 +61,14 @@ const GROUPED_BLOCKS: &[u8] =
 const BLOCK_THREADS: usize = 3;
 
 /// A builder of a part of the binary circuit that copies `blocks`.
+///
+/// The binary circuit waits for a part in an [`Early`], so the part is
+/// built off the pool, as [`Early::take`] needs of it.
 #[cfg(feature = "multicore")]
 fn part_builder(blocks: &PrebuiltBlocks) -> BinaryCircuitBuilder {
-    (BinaryCircuitBuilder::new().with_constant_folding()).with_prebuilt_blocks(blocks)
+    (BinaryCircuitBuilder::new().with_constant_folding())
+        .with_prebuilt_blocks(blocks)
+        .off_the_pool()
 }
 
 /// Circuit domain size for a payment of `notes` inputs and outputs. All its BLAKE2b is in
@@ -433,6 +438,12 @@ impl Ahead {
 
 /// A value that another thread makes while this one goes on, and this one
 /// makes itself if no other has started when it asks.
+///
+/// What makes the value has to keep off the thread pool, also where it
+/// runs on a worker of the pool. A worker that waits for the pool takes up
+/// other work of the pool meanwhile. That can be the work that asks for
+/// this value: it then waits, on the worker that is making the value, for
+/// that worker to go on, which it never does.
 #[cfg(feature = "multicore")]
 struct Early<T, F> {
     make: std::sync::Mutex<Option<F>>,
@@ -460,8 +471,9 @@ impl<T, F: FnOnce() -> T> Early<T, F> {
         }
     }
 
-    /// The value. The thread that makes it waits on nothing, so waiting for
-    /// it here ends.
+    /// The value. The thread that makes it waits for no worker of the pool,
+    /// only for threads that need none themselves, so waiting for it here
+    /// ends.
     fn take(&self) -> T {
         self.run();
         let mut made = self.made.lock().expect("no panic with the lock");
@@ -685,6 +697,46 @@ mod tests {
             .expect("a pool of one worker");
         let key = pool.install(|| BonsaiJoinSplitKey::<2>::compile().unwrap().key);
         assert_eq!(key.key_digest(), pinned_digest(2));
+    }
+
+    /// Keys that are built at once in a small pool are all built. The parts
+    /// that a binary circuit waits for are made by workers of the pool, and
+    /// a worker that waits for the pool takes up other work: with few
+    /// workers that is soon the work which waits for its own part. So a
+    /// part keeps off the pool. If one did not, a build here would wait for
+    /// ever, which this reports in place of doing so.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn keys_built_at_once_in_a_small_pool_are_all_built() {
+        use std::{sync::mpsc, time::Duration};
+
+        const BUILDS: usize = 6;
+        for workers in [2, 3, 4] {
+            let (built, all) = mpsc::channel();
+            // A thread of its own, to give up on here if it never ends.
+            std::thread::spawn(move || {
+                let pool = maybe_rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .build()
+                    .expect("a small pool");
+                let digests: Vec<_> = std::thread::scope(|scope| {
+                    let build = || {
+                        pool.install(|| BonsaiJoinSplitKey::<2>::compile().unwrap().key)
+                            .key_digest()
+                    };
+                    let builds: Vec<_> = (0..BUILDS).map(|_| scope.spawn(build)).collect();
+                    (builds.into_iter())
+                        .map(|build| build.join().expect("a key build"))
+                        .collect()
+                });
+                // Nobody listens if the wait below has given up.
+                let _ = built.send(digests);
+            });
+            let digests = all
+                .recv_timeout(Duration::from_secs(300))
+                .unwrap_or_else(|_| panic!("a key build in a pool of {workers} never ended"));
+            assert_eq!(digests, [pinned_digest(2); BUILDS]);
+        }
     }
 
     /// The lists of blocks to build ahead are the lists of the blocks that a
