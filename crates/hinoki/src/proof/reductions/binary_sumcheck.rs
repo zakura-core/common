@@ -2217,18 +2217,27 @@ mod tests {
                     last = Some(a);
                 }
             }
-            // Ordinary blocks, including the aligned group below, send
-            // weights back through an affine form to the final temporary.
+            // Some lanes of an ordinary group reach the final temporary
+            // through an affine form in another block. The group's first
+            // lane imports a derived value that depends only on slots.
             builder.projection_boundary();
             let last = last.unwrap();
             let through = builder.derive(last.clone().xor(&y).unwrap()).unwrap();
             builder.assign(last, None).unwrap();
-            for _ in 0..8 {
+            builder.projection_boundary();
+            let independent = builder.derive(x.clone().xor(&y).unwrap()).unwrap();
+            builder.assign(independent.clone(), None).unwrap();
+            for lane in 0..8 {
                 builder.projection_boundary();
+                let input = if lane % 2 == 0 {
+                    &independent
+                } else {
+                    &through
+                };
                 let mut state = y.clone();
                 for _ in &flags {
                     state = builder
-                        .assign(through.clone(), Some([state, y.clone()]))
+                        .assign(input.clone(), Some([state, y.clone()]))
                         .unwrap();
                 }
             }
