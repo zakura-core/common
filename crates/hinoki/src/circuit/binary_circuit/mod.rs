@@ -1361,7 +1361,8 @@ struct LastForm {
 
 #[cfg(feature = "std")]
 impl LastForm {
-    const WIRES: usize = 16;
+    // The forms of a sum whose operands were never named are this long.
+    const WIRES: usize = 64;
     const NONE: Self = Self {
         count: 0,
         span: None,
@@ -2005,6 +2006,20 @@ impl BinaryCircuitBuilder {
                 }
             }
         }
+        /// [`add`] of `wires` to a list that held `first` and has since
+        /// gained only wires of `wires`. The wires of a form differ from
+        /// each other, so one of `wires` is in the list only if it is in
+        /// `first`, which is the shorter search: an operand that is one wire
+        /// meets a form of many, and the list grows to that many.
+        fn add_to(into: &mut Vec<Wire>, first: &[Wire], wires: &[Wire]) {
+            for &wire in wires {
+                if first.contains(&wire) {
+                    add(into, &[wire]);
+                } else {
+                    into.push(wire);
+                }
+            }
+        }
         let bits = sum.len();
         // The carry is a constant or one wire.
         let (mut carry_constant, mut carry) = (false, None::<Wire>);
@@ -2037,18 +2052,20 @@ impl BinaryCircuitBuilder {
             // parity = a[i] + b[i]
             parity.clear();
             parity.extend_from_slice(left_wires);
-            add(&mut parity, right.value.wires.as_slice());
+            add_to(&mut parity, left_wires, right.value.wires.as_slice());
             let parity_constant = left_constant ^ right.value.constant;
             // The bit of the sum, with the carry into this bit.
             total.clear();
             total.extend_from_slice(&parity);
-            add(&mut total, carried);
+            // The carry was made in this call, after every wire of the
+            // operands, so no form of theirs has it.
+            total.extend_from_slice(carried);
             let total_constant = parity_constant ^ carry_constant;
             let owner = left.owner.or(right.owner).or(carry.map(|_| self.owner));
             if i + 1 < bits {
                 with_carry.clear();
                 with_carry.extend_from_slice(left_wires);
-                add(&mut with_carry, carried);
+                with_carry.extend_from_slice(carried);
                 let with_carry_constant = left_constant ^ carry_constant;
                 if i % 2 == 0 {
                     let index: u32 =
