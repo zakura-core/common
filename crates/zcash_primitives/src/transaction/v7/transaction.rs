@@ -64,7 +64,7 @@ impl Transaction {
             return super::sapling_withdrawal::read(envelope);
         }
         if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::IRONWOOD_JOINSPLIT) {
-            return Ok(super::ironwood_joinsplit::read(&envelope)?);
+            return Ok(super::pq_shielded::transaction::read_joinsplit(&envelope)?);
         }
         from_envelope(envelope, None)?.freeze()
     }

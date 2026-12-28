@@ -16,10 +16,11 @@ use super::super::{
     BundleData, BundleId, BundleRuleError, BundleType, BundleVariant, Envelope, Header,
     MAX_V7_EXPIRY_HEIGHT, ValuePoolDelta,
     ironwood_joinsplit::{
-        Authorization, Effects, EncryptedJoinSplit, Error, JoinSplit, KeySwitchAuthorization, Kind,
-        OrchardSpend, minimum_fee, read,
+        Authorization, Effects, EncryptedJoinSplit, Error, JoinSplit, JoinSplitKind,
+        KeySwitchAuthorization, minimum_fee,
     },
-    pq_shielded::Operation,
+    orchard_key_switch::OrchardSpend,
+    pq_shielded::{Operation, transaction::read_joinsplit},
 };
 use crate::transaction::Transaction;
 
@@ -58,7 +59,7 @@ fn payloads(count: u8) -> Vec<OpaquePayload> {
         .collect()
 }
 
-fn effects(kind: Kind, joinsplits: Vec<JoinSplit>) -> Result<Effects, Error> {
+fn effects(kind: JoinSplitKind, joinsplits: Vec<JoinSplit>) -> Result<Effects, Error> {
     let outputs = joinsplits.iter().map(|js| js.outputs.len() as u8).sum();
     let fee = Zatoshis::const_from_u64(800);
     let mut payloads = payloads(outputs).into_iter();
@@ -77,7 +78,7 @@ fn proof(bytes: &[u8]) -> Proof {
 }
 
 pub(super) fn payment() -> Transaction {
-    effects(Kind::Payment, vec![joinsplit(1, 2, 2, 800)])
+    effects(JoinSplitKind::Payment, vec![joinsplit(1, 2, 2, 800)])
         .unwrap()
         .authorize(Authorization {
             anchor: [7; 32],
@@ -96,7 +97,7 @@ fn orchard_spend(value: u64) -> OrchardSpend {
 
 /// Two JoinSplits beside one Orchard spend of `value`.
 fn key_switch(value: u32) -> (Effects, Authorization) {
-    let kind = Kind::KeySwitch {
+    let kind = JoinSplitKind::KeySwitch {
         commitment: [9; 64],
         orchard: vec![orchard_spend(value.into())],
     };
@@ -336,7 +337,7 @@ fn pq_shielded_distinguishes_switches_without_orchard_from_payments() {
         Some(Operation::Payment { .. })
     ));
     let switch = effects(
-        Kind::KeySwitch {
+        JoinSplitKind::KeySwitch {
             commitment: [9; 64],
             orchard: vec![],
         },
@@ -471,7 +472,7 @@ fn pq_shielded_quotes_match_the_signed_operation() {
         }
     );
     let mixed = effects(
-        Kind::Payment,
+        JoinSplitKind::Payment,
         vec![joinsplit(1, 2, 2, 400), joinsplit(3, 5, 5, 400)],
     )
     .unwrap()
@@ -560,24 +561,24 @@ fn encrypted_joinsplits_check_each_payload_count_before_combining() {
 
 #[test]
 fn malformed_effects() {
-    let key_switch = |orchard| Kind::KeySwitch {
+    let key_switch = |orchard| JoinSplitKind::KeySwitch {
         commitment: [9; 64],
         orchard,
     };
     let size = |kind, joinsplits| matches!(effects(kind, joinsplits), Err(Error::Size));
-    assert!(size(Kind::Payment, vec![]));
-    assert!(size(Kind::Payment, vec![joinsplit(1, 10, 2, 800)]));
+    assert!(size(JoinSplitKind::Payment, vec![]));
+    assert!(size(JoinSplitKind::Payment, vec![joinsplit(1, 10, 2, 800)]));
     assert!(size(key_switch(vec![]), vec![joinsplit(1, 2, 2, 800)]));
 
     // A nullifier may repeat only across the pools.
     let repeated = vec![joinsplit(1, 2, 2, 400), joinsplit(2, 2, 2, 400)];
-    let error = effects(Kind::Payment, repeated);
+    let error = effects(JoinSplitKind::Payment, repeated);
     assert!(matches!(error, Err(Error::DuplicateNullifier)));
     let spends = vec![orchard_spend(5000), orchard_spend(5000)];
     let error = effects(key_switch(spends), vec![joinsplit(1, 10, 2, -9200)]);
     assert!(matches!(error, Err(Error::DuplicateNullifier)));
 
-    let error = effects(Kind::Payment, vec![joinsplit(1, 2, 2, 801)]);
+    let error = effects(JoinSplitKind::Payment, vec![joinsplit(1, 2, 2, 801)]);
     assert!(matches!(error, Err(Error::Balance)));
 
     let other = Header {
@@ -586,19 +587,19 @@ fn malformed_effects() {
     };
     let fee = Zatoshis::const_from_u64(800);
     let encrypted = || vec![EncryptedJoinSplit::new(joinsplit(1, 2, 2, 800), payloads(2)).unwrap()];
-    let error = Effects::new(other, fee, Kind::Payment, encrypted());
+    let error = Effects::new(other, fee, JoinSplitKind::Payment, encrypted());
     assert!(matches!(error, Err(Error::Branch)));
 
     let last = Header {
         expiry_height: MAX_V7_EXPIRY_HEIGHT,
         ..header()
     };
-    assert!(Effects::new(last, fee, Kind::Payment, encrypted()).is_ok());
+    assert!(Effects::new(last, fee, JoinSplitKind::Payment, encrypted()).is_ok());
     let late = Header {
         expiry_height: MAX_V7_EXPIRY_HEIGHT + 1,
         ..header()
     };
-    let error = Effects::new(late, fee, Kind::Payment, encrypted());
+    let error = Effects::new(late, fee, JoinSplitKind::Payment, encrypted());
     assert!(matches!(error, Err(Error::Expiry)));
 }
 
@@ -609,7 +610,7 @@ fn authorization_size_includes_anchor_and_proof_length() {
     // A proof this large has a five-byte CompactSize prefix.
     let limit = MAX_COMPACT_SIZE as usize - 32 - 5;
     let authorize = |len| {
-        effects(Kind::Payment, vec![joinsplit(1, 2, 2, 800)])
+        effects(JoinSplitKind::Payment, vec![joinsplit(1, 2, 2, 800)])
             .unwrap()
             .authorize(Authorization {
                 anchor: [7; 32],
@@ -645,7 +646,7 @@ fn malformed_proofs() {
 fn malformed_envelopes() {
     let parse = |tx: Transaction, edit: Edit| {
         let envelope = edited(&tx, edit);
-        let parsed = read(&envelope);
+        let parsed = read_joinsplit(&envelope);
         let typed = Transaction::from_v7_envelope_with_pq_shielded(envelope);
         assert_eq!(typed.is_ok(), parsed.is_ok());
         parsed
@@ -859,7 +860,7 @@ mod proofs {
             let (joinsplit, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
             let extra = KeyCommitmentExtra::for_key_switch(&witness.nullifiers()[0]);
             let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
-            let kind = Kind::KeySwitch {
+            let kind = JoinSplitKind::KeySwitch {
                 commitment: KeyCommitment::derive(&old, &extra, &trapdoor).to_bytes(),
                 orchard: orchard
                     .into_iter()
@@ -940,7 +941,7 @@ mod proofs {
         let anchor = tree.anchor();
         let witness = JoinSplitWitness::<2>::new(new, anchor, inputs, outputs, &mut rng).unwrap();
         let (joinsplit, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
-        let effects = Effects::new(header(), fee, Kind::Payment, vec![joinsplit]).unwrap();
+        let effects = Effects::new(header(), fee, JoinSplitKind::Payment, vec![joinsplit]).unwrap();
         let sighash = effects.sighash();
         let signature = BonsaiAuthorization {
             public_key: signer.public_key(),
@@ -1023,7 +1024,7 @@ mod proofs {
         let effects = Effects::new(
             header(),
             Zatoshis::const_from_u64(800),
-            Kind::Payment,
+            JoinSplitKind::Payment,
             vec![first, second],
         )
         .unwrap();

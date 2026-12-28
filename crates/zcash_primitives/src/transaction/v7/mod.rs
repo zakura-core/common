@@ -45,6 +45,7 @@ pub(crate) mod digest;
 mod envelope;
 mod fields;
 pub mod ironwood_joinsplit;
+pub mod orchard_key_switch;
 pub mod pq_shielded;
 pub(crate) mod pq_transparent;
 mod registry;

@@ -6,10 +6,8 @@ use core::num::NonZeroI64;
 use zcash_protocol::value::ZatBalance;
 
 use super::{
-    coinbase::CoinbaseBundle,
-    envelope::ValuePoolDelta,
-    ironwood_joinsplit::{IronwoodJoinSplits, OrchardKeySwitch},
-    registry::BundleId,
+    coinbase::CoinbaseBundle, envelope::ValuePoolDelta, ironwood_joinsplit::IronwoodJoinSplits,
+    orchard_key_switch::OrchardKeySwitch, registry::BundleId,
 };
 
 /// The `mValuePoolDeltas` entries of a v7 transaction other than the Sapling, Orchard

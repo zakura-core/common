@@ -3,14 +3,13 @@ use alloc::vec::Vec;
 use core::ops::Deref;
 
 use orchard::{
-    circuit::{KeySwitchOrchardWitness, ironwood_joinsplit::JoinSplitWitness},
-    keys::OutgoingViewingKey,
+    circuit::ironwood_joinsplit::JoinSplitWitness, keys::OutgoingViewingKey,
     note_encryption::JoinSplitOutput,
 };
 use rand_core::CryptoRng;
-use zcash_protocol::value::{ZatBalance, Zatoshis};
+use zcash_protocol::value::ZatBalance;
 
-use super::{EncryptedJoinSplit, Error, JoinSplit, OrchardSpend};
+use super::{EncryptedJoinSplit, Error, JoinSplit};
 
 /// A witness whose outputs [`JoinSplit::encrypt`] has encrypted. It proves like the
 /// [`JoinSplitWitness`] it holds, and `encrypt` does not take it, so its notes get one memo
@@ -85,16 +84,5 @@ impl JoinSplit {
             EncryptedJoinSplit::new(joinsplit, payloads)?,
             EncryptedWitness(witness),
         ))
-    }
-}
-
-impl OrchardSpend {
-    /// What the proof of `witness` spends.
-    pub fn new(witness: &KeySwitchOrchardWitness) -> Result<Self, Error> {
-        Ok(Self {
-            nullifiers: witness.nullifiers(),
-            value_balance: Zatoshis::from_nonnegative_i64(witness.value_balance())
-                .map_err(|_| Error::Balance)?,
-        })
     }
 }
