@@ -229,9 +229,9 @@ pub(crate) struct ChunkedSection<'a, 'b> {
 
 impl<'a, 'b> ChunkedSection<'a, 'b> {
     // A call to `update` has to bring several chunks for each worker, or
-    // the lanes of a few workers do the work while the rest wait. A window
-    // of encoded blocks is some megabytes.
-    pub(crate) const CHUNK: usize = 1 << 18;
+    // the lanes of a few workers do the work while the rest wait. A section
+    // of a megabyte is sixteen chunks.
+    pub(crate) const CHUNK: usize = 1 << 16;
     pub(crate) const PERSONAL: &'static [u8; 8] = b"HinokiKC";
 
     // The chunks a worker hashes at a time.

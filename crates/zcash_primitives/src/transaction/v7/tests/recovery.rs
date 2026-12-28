@@ -174,7 +174,7 @@ const SIGNED: &[Fixture] = &[
         pairs: 2,
         fee: 64_000,
         id: "e1f2d2767779aaa64467fbb043b727225795b3e1b823e3ab155d462b7eb51621",
-        auth: "78bfb2a384cc3ce9daf2df9ad9c2cf3b4dcb4f2cbd4e34cde636228efe592623",
+        auth: "52015193f4acd1fc410eeff96d2d78853bb65333e2ed0ff69900582e873bbd54",
         #[cfg(feature = "recovery-verification")]
         signature: "a028dd3479402a88026be7c2f1587ee17d3c2ebafd6046a8f80dedf377877e58",
     },
@@ -184,7 +184,7 @@ const SIGNED: &[Fixture] = &[
         pairs: 5,
         fee: 80_000,
         id: "cd8639a857e5cce2712e4dba88e7cf4c5e72e9b216e2f72048e56a8334bc1dfa",
-        auth: "fce5abcaf7a1cefd46d682ebb39bac65f4d9e80cdb0c5a7253f8788801727c60",
+        auth: "d4bb74759f6d9975418c766eaed878e469fd920d7d6fa33a7ff68de8a67c40b1",
         #[cfg(feature = "recovery-verification")]
         signature: "b925050173799517e2449474b525c6e28556f34cc17c57ab689e85e2c8012aad",
     },
@@ -194,7 +194,7 @@ const SIGNED: &[Fixture] = &[
         pairs: 2,
         fee: 128_000,
         id: "3eca20aecfdf2aafa5ee58fb33c208951331f62682fbcf2b15b1f05bb6648310",
-        auth: "e1400d76ad8cd960ca4cf33b09c6d0a40fc0b8cb718ab4874101b75558613eb3",
+        auth: "956702d5b77840d4a4d3fe5aec355b2b1f571f95ea6e5ee6687f551c76fda2f0",
         #[cfg(feature = "recovery-verification")]
         signature: "b67b4d0ba93893d2eab8bd61b5485acf6e31ba059fe7cc43582a921279858756",
     },
@@ -206,7 +206,7 @@ const RETIRED_ORCHARD: Fixture = Fixture {
     pairs: 2,
     fee: 128_000,
     id: "7197c3f9672695294789dc5d10ebf9ebd488e949d3ddeb3e68093a1df0f73b9e",
-    auth: "c4cf5676a9c7734a08ef2c34d5d8457c8c49e25a994d965684e4c7fb7de78438",
+    auth: "a1cacf602ed32f3129d9b0175a2714bbfd582248c91407a7ddab0a336bd5fa60",
     #[cfg(feature = "recovery-verification")]
     signature: "9e539626b40f746a2fd6cdfeb2b23ac48812c38bb31097006a40f7704e30fd8e",
 };
