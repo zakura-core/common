@@ -707,7 +707,19 @@ fn check_opening(policy: &Policy, stream: &mut Stream) -> Outcome {
             let row = disclosed.first_tree_row(&basis, index);
             let values: Vec<_> = row.iter().map(|lane| lane.value).collect();
             assert_eq!(&commitment::hash_leaf(&values, None), hash, "row {index}");
-            let independent = hidden.independent_lanes(&row, HIDDEN_CHANGES);
+            let mut independent = hidden.independent_lanes(&row, HIDDEN_CHANGES);
+            if independent < lanes {
+                // The count is a lower bound, because the hidden changes move
+                // only some of the pads. Count again with changes of other
+                // pads, and name the row so that a failure can be traced.
+                let again = HiddenChanges::find(&disclosed.views, stream)
+                    .independent_lanes(&row, HIDDEN_CHANGES);
+                eprintln!(
+                    "closed row {index}: {independent} of {lanes} lanes independent, and \
+                     {again} under other hidden changes"
+                );
+                independent = independent.max(again);
+            }
             assert!(
                 independent > 0,
                 "the disclosed values determine the closed row {index}, whose hash is published"
