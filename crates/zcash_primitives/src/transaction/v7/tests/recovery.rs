@@ -190,7 +190,7 @@ fn signed_wire_vectors() {
         );
         #[cfg(feature = "recovery-verification")]
         assert_eq!(
-            hex::encode(crate::transaction::sighash_v7::joinsplit_digest(
+            hex::encode(crate::transaction::sighash_v7::recovery_digest(
                 BundleId::IRONWOOD_JOINSPLIT,
                 id
             )),
@@ -253,7 +253,7 @@ fn ordinary_v7_uses_the_same_reader_with_recovery_enabled() {
 #[cfg(feature = "recovery-verification")]
 mod proof_binding {
     use super::{BundleId, Envelope, SIGNED};
-    use crate::transaction::sighash_v7::joinsplit_digest;
+    use crate::transaction::sighash_v7::recovery_digest;
     use orchard::{
         ClosedPoolStatement,
         circuit::{OrchardRecoveryKey, SaplingRecoveryKey},
@@ -335,7 +335,7 @@ mod proof_binding {
                 nullifiers: [fields[1], fields[2]],
                 balance: envelope.value_pool_delta(source.bundle_type),
             };
-            let digest = joinsplit_digest(
+            let digest = recovery_digest(
                 BundleId::IRONWOOD_JOINSPLIT,
                 envelope.txid(|_| None).unwrap(),
             );

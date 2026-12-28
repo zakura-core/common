@@ -1769,16 +1769,16 @@ jobs:
             echo "recovery-verification enabled ML-KEM, a wallet feature or the Orchard prover"
             exit 1
           fi
-      - name: Reject retired JoinSplits without wallet features
+      - name: Verify a signed Sapling withdrawal without wallet features
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked
           --no-default-features --features recovery-verification
           --test recovery_verification
-      - name: Prove and verify a key switch and a payment
+      - name: Prove and verify a key switch, a payment and a Sapling withdrawal
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked --lib
           --features recovery-transaction
-          bonsai_joinsplit::proofs
+          -- bonsai_joinsplit::proofs sapling_recovery::proofs
       - name: Check node construction without wallet derivation
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib

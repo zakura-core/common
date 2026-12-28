@@ -21,7 +21,7 @@ use super::super::{
 };
 use crate::transaction::Transaction;
 
-fn header() -> Header {
+pub(super) fn header() -> Header {
     Header {
         consensus_branch_id: BranchId::Nu9.into(),
         expiry_height: 123,
@@ -119,7 +119,7 @@ fn encode(tx: &Transaction) -> Vec<u8> {
 
 /// `tx` as a node reads it, which must be the same transaction. Only the reader that opts in
 /// to recovery reads it, and only on NU9.
-fn sent(tx: &Transaction) -> Transaction {
+pub(super) fn sent(tx: &Transaction) -> Transaction {
     let mut bytes = encode(tx);
     let envelope = Envelope::read(&bytes[..]).unwrap();
     assert_eq!(envelope.txid(|_| None).unwrap(), tx.txid());
@@ -150,10 +150,10 @@ type Parts = (
     Vec<BundleData>,
     Vec<BundleData>,
 );
-type Edit = fn(&mut Parts);
+pub(super) type Edit = fn(&mut Parts);
 
 /// The envelope of `tx` after a change that the envelope's own rules still allow.
-fn edited(tx: &Transaction, edit: Edit) -> Envelope {
+pub(super) fn edited(tx: &Transaction, edit: Edit) -> Envelope {
     let mut parts = Envelope::read(&encode(tx)[..]).unwrap().into_parts();
     edit(&mut parts);
     let (header, deltas, effects, auth) = parts;
@@ -194,7 +194,7 @@ fn independent_vectors() {
         assert_eq!(hex::encode(auth.as_bytes()), auth_digest);
         #[cfg(feature = "recovery-verification")]
         assert_eq!(
-            hex::encode(crate::transaction::sighash_v7::joinsplit_digest(
+            hex::encode(crate::transaction::sighash_v7::recovery_digest(
                 BundleId::BONSAI_JOINSPLIT,
                 id
             )),

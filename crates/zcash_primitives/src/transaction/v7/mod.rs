@@ -6,8 +6,8 @@
 //! levels of the transaction identifier and authorizing data commitment that combine
 //! per-bundle digests.
 //!
-//! [super::Transaction::from_v7_envelope_with_recovery] accepts key switches
-//! and Bonsai payments on NU9.
+//! [super::Transaction::from_v7_envelope_with_recovery] accepts key switches,
+//! Bonsai payments and Sapling withdrawals to PQ transparent outputs on NU9.
 //! Ordinary reads still reject recovery.
 //!
 //! The typed layer represents the bundles ZIP 248 registers in a
@@ -49,6 +49,7 @@ mod ironwood_joinsplit;
 pub(crate) mod pq;
 mod registry;
 mod rules;
+pub mod sapling_recovery;
 pub(crate) mod sighash_info;
 pub(crate) mod transaction;
 pub(crate) mod transparent;
@@ -61,7 +62,7 @@ pub use coinbase::{
 pub use digest::DigestError;
 pub(crate) use envelope::write_bundle_id;
 pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePoolDelta};
-pub(super) use fields::{IronwoodBundle, OrchardBundle, SaplingBundle, bundle_ids};
+pub(super) use fields::{IronwoodBundle, OrchardBundle, SaplingBundle, orchard_id, sapling_id};
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
 
