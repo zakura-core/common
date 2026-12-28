@@ -172,6 +172,13 @@ pub(super) fn signed_key_switch() -> Transaction {
     effects.authorize(authorization).unwrap()
 }
 
+#[test]
+fn a_key_switch_reports_the_value_leaving_each_pool() {
+    let tx = sent(&signed_key_switch());
+    assert_eq!(i64::from(tx.orchard_value_balance()), 5000);
+    assert_eq!(i64::from(tx.ironwood_value_balance()), -4200);
+}
+
 fn encode(tx: &Transaction) -> Vec<u8> {
     let mut bytes = vec![];
     tx.write(&mut bytes).unwrap();
@@ -288,6 +295,8 @@ fn transparent_bundles() {
         (Some(&coins), 500, 800 - 3000 + 1000),
     ] {
         let bundle = transparent(coins, paid);
+        let balance = bundle.value_balance();
+        assert_eq!(i64::from(balance), 800 - value_balance);
         let lengths = &[1][..usize::from(coins.is_some())];
         let estimate = bundle.payment_fee_inputs(1, 0, lengths, lengths).unwrap();
         let effects = pay(value_balance, bundle).unwrap();
@@ -309,7 +318,9 @@ fn transparent_bundles() {
             u64::from(actions) * 400
         );
         let delta = tx.v7_fields().unwrap().value_deltas.transparent;
-        assert_eq!(i64::from(delta), 800 - value_balance);
+        assert_eq!(delta, balance);
+        assert_eq!(i64::from(tx.ironwood_value_balance()), value_balance);
+        assert_eq!(tx.orchard_value_balance(), ZatBalance::zero());
         let (bundle, pq) = (tx.transparent_bundle(), tx.pq_parts().unwrap());
         let read: Vec<_> = (bundle.iter())
             .flat_map(|bundle| bundle.vin.iter().map(TxIn::script_sig))
