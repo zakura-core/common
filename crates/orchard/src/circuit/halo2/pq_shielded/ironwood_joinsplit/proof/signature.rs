@@ -34,7 +34,12 @@ fn input_bytes(
     circuit: &mut BinaryCircuitBuilder,
     count: usize,
 ) -> Result<Vec<BinaryWire>, &'static str> {
-    (0..count * BYTE_BITS).map(|_| circuit.input()).collect()
+    // The length is known, so the wires are written once.
+    let mut wires = Vec::with_capacity(count * BYTE_BITS);
+    for _ in 0..count * BYTE_BITS {
+        wires.push(circuit.input()?);
+    }
+    Ok(wires)
 }
 
 /// The cells that [`add`] binds, each with the width of its binding.
