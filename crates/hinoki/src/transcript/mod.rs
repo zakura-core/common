@@ -497,6 +497,36 @@ mod tests {
         assert_eq!(section(b"hinoki", &[2])[..8], PINNED);
     }
 
+    /// A writer may keep what it is given whole. What it holds is then the
+    /// bytes it would hold had each been copied, for a recording and for a
+    /// hasher alike.
+    #[test]
+    fn bytes_given_whole_are_the_bytes_written() {
+        let pieces: [&[u8]; 6] = [b"", b"hinoki", b"", &[7; 300], b"key", b""];
+        let all = pieces.concat();
+        // Every choice of which pieces are given whole.
+        for whole in 0..1u32 << pieces.len() {
+            let write = |h: &mut BufferedHasher<'_>| {
+                for (i, piece) in pieces.iter().enumerate() {
+                    if whole >> i & 1 != 0 {
+                        h.update_owned(piece.to_vec());
+                    } else {
+                        h.update(piece);
+                    }
+                }
+            };
+            let mut recording = BufferedHasher::recording();
+            write(&mut recording);
+            assert_eq!(recording.into_bytes(), all);
+            let mut recording = BufferedHasher::recording();
+            write(&mut recording);
+            assert_eq!(recording.into_pieces().concat(), all);
+            let mut state = blake2s_simd::State::new();
+            write(&mut BufferedHasher::new(&mut state));
+            assert_eq!(state.finalize(), blake2s_simd::blake2s(&all));
+        }
+    }
+
     #[test]
     fn individual_absorption_keeps_marker_and_little_endian_byte_length() {
         let mut transcript = Blake2sTranscript::with_domain("test absorption");
