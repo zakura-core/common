@@ -1911,10 +1911,8 @@ jobs:
         include:
           - target: wasm32-wasip1
             packages: -p zakura-proofs
-            build-deps: gcc-multilib
           - target: thumbv7em-none-eabihf
             packages: -p zakura-address -p zakura-keys -p zakura-primitives -p zakura-protocol -p zakura-transparent -p zakura-zcash-script
-            build-deps: gcc-arm-none-eabi
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1923,8 +1921,8 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Install cross-platform support dependencies
-        if: matrix.build-deps != ''
-        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.build-deps }}
+        if: matrix.target == 'thumbv7em-none-eabihf'
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi
       - name: Build target
         shell: bash
         env:
