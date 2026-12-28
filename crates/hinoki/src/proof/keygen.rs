@@ -150,7 +150,17 @@ impl KeygenOptions {
                     FieldSide::compile(&data, instance_shape.clone(), bindings, Some(self)).ok();
                 Ok::<_, String>((data, field))
             };
-            let (field, binary) = crate::multicore::join(field, binary);
+            // On one processor the binary circuit goes first, as it did:
+            // the field side would gain nothing by starting before it, and
+            // would share the processor with the threads that the binary
+            // circuit waits for.
+            let one = std::thread::available_parallelism().is_ok_and(|n| n.get() == 1);
+            let (field, binary) = if one {
+                let (binary, field) = crate::multicore::join(binary, field);
+                (field, binary)
+            } else {
+                crate::multicore::join(field, binary)
+            };
             let binary = binary.map_err(String::clone)?;
             let (data, field) = field?;
             let relation = Relation::compile_bound(
