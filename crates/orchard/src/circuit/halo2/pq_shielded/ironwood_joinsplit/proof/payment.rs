@@ -708,15 +708,17 @@ mod tests {
     /// That needs a part with blocks of many pages, which one that copies
     /// its blocks does not have, and a worker with nothing else to take up.
     /// So the key is built with no block made ahead, alone, in a pool of
-    /// three. One build in about twenty went wrong so before parts kept
-    /// off the pool, and a build that never ends is reported here in place
-    /// of being waited for.
+    /// three. Before parts kept off the pool, the first key that a process
+    /// built so never ended in 8 runs of 20, and its later ones always
+    /// did. So this finds such a fault when it is run alone, and seldom
+    /// among other tests. A build that never ends is reported here in
+    /// place of being waited for.
     #[cfg(feature = "multicore")]
     #[test]
     fn a_key_whose_parts_build_their_own_blocks_is_built() {
         use std::{sync::mpsc, time::Duration};
 
-        const BUILDS: usize = 48;
+        const BUILDS: usize = 8;
         let (built, all) = mpsc::channel();
         // A thread of its own, to give up on here if it never ends.
         std::thread::spawn(move || {
