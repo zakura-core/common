@@ -170,6 +170,18 @@ impl Vector {
         Array::read_bytes(reader, count)
     }
 
+    /// Reads a CompactSize-prefixed byte vector from a complete buffer.
+    /// Checks that the bytes are present before allocating exactly their length.
+    /// Use [`Self::read_bytes`] for streams whose remaining length is unknown.
+    pub fn read_bytes_from_slice(reader: &mut &[u8]) -> io::Result<Vec<u8>> {
+        let count = CompactSize::read_t(&mut *reader)?;
+        let (bytes, rest) = reader
+            .split_at_checked(count)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "truncated byte vector"))?;
+        *reader = rest;
+        Ok(bytes.to_vec())
+    }
+
     /// Writes a slice of values by writing [`CompactSize`]-encoded integer specifying the length
     /// of the slice to the stream, followed by the encoding of each element of the slice as
     /// performed by the provided function.

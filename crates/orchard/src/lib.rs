@@ -184,6 +184,11 @@ impl AsRef<[u8]> for Proof {
 }
 
 impl Proof {
+    /// Heap bytes reserved by this buffer, including spare capacity.
+    pub fn heap_bytes(&self) -> usize {
+        self.0.capacity()
+    }
+
     /// Constructs a new Proof value.
     pub fn new(bytes: Vec<u8>) -> Self {
         Proof(bytes)
