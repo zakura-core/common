@@ -23,7 +23,7 @@ use pasta_curves::pallas::Base as Fp;
 
 use crate::{
     BinaryCircuit, InstanceShape,
-    circuit::binary_circuit::{FormBuild, Operands},
+    circuit::binary_circuit::{Bits, FormBuild, Operands},
 };
 
 use super::layout::{self, Atom, Cell, CellAddress, Expr, Gate, Layout};
@@ -1438,8 +1438,18 @@ impl Relation {
         if !self.accepts_instance(instance) {
             return Err("wrong instance columns");
         }
+        let binary = self.binary.evaluate_packed(inputs)?;
+        self.witness_from_packed_binary(instance, binary, advice)
+    }
+
+    /// Assemble the witness from evaluated binary wires and synthesized advice.
+    pub(crate) fn witness_from_packed_binary(
+        &self,
+        instance: &[&[Fp]],
+        (binary_bits, binary_operands): (Bits, Operands),
+        advice: impl Fn(usize) -> Fp,
+    ) -> Result<Witness, &'static str> {
         let mut packed = Packed::new(self.bits);
-        let (binary_bits, binary_operands) = self.binary.evaluate_packed(inputs)?;
         let binary_len = self.binary.bit_count();
         if let Some(placement) = &self.separated_binary {
             placement.pack_witness(&binary_bits, binary_len, &mut packed)?;
