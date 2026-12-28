@@ -496,3 +496,96 @@ fn a_note_commitment_randomness_field_must_be_a_scalar() {
     assert!(pallas_accepts(&circuit, &instance));
     assert!(!proves(&circuit, &instance));
 }
+
+/// Whose keys a withdrawal is under.
+#[cfg(feature = "test-rigidity")]
+#[derive(Clone, Copy, Debug)]
+enum Holder {
+    Child,
+    SpendingKey,
+    /// Only `ask` is known, so the limit applies.
+    Exported,
+}
+
+/// The constraints take a withdrawal of any two notes exactly if its key is derived or it
+/// stays under the limit, and refuse it if one of its public inputs is false.
+#[cfg(feature = "test-rigidity")]
+#[test]
+fn the_constraints_take_a_withdrawal_exactly_if_it_is_true() {
+    use super::super::statements::{agree, arb_closed_value, on_random_claims};
+    use proptest::{array::uniform2, prelude::*};
+
+    let key = recovery_key();
+    let holders = [Holder::Child, Holder::SpendingKey, Holder::Exported];
+    // How much the limit is above the total, and a public input that is one too many.
+    let limits = || prop_oneof![Just(0), Just(-1), -1000..1000i64];
+    let row = || (prop::sample::select(vec![0, 2]), 0..16usize).prop_map(Some);
+    let withdrawals = holders.into_iter().flat_map(|holder| {
+        let values = || uniform2(arb_closed_value());
+        [
+            (values(), Just(holder), limits(), Just(None)).boxed(),
+            (values(), Just(holder), Just(0), row()).boxed(),
+        ]
+    });
+    on_random_claims(
+        5,
+        withdrawals.collect(),
+        |(mut values, holder, above, edit)| {
+            if edit.is_some() {
+                // Without a value in the withdrawal, any anchor will do.
+                values[0] = values[0].max(1);
+            }
+            let keys = match holder {
+                Holder::Child => child_keys(),
+                Holder::SpendingKey => spending_key_keys(),
+                Holder::Exported => {
+                    let mut keys = child_keys();
+                    keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
+                    keys
+                }
+            };
+            let (circuit, mut instance) = fixture_with(keys, values, |_| {}, |_| {});
+            let total = values[0] + values[1];
+            let limit = total.saturating_add_signed(above);
+            instance.pre_quantum_spend_limit = limit;
+            let mut columns = instance.to_halo2_instance();
+            if let Some((column, row)) = edit {
+                // The last public input of the first column is the limit.
+                let rows = columns[column].len() - usize::from(column == 0);
+                columns[column][row % rows] += Fp::ONE;
+            }
+            let holds = edit.is_none() && (!matches!(holder, Holder::Exported) || total <= limit);
+            let bits = key.witness_bits(&circuit, limit).unwrap();
+            let verdict =
+                (key.key).check_circuit_with_binary(&circuit, &instance_refs(&columns), &bits);
+            let claim = holds
+                .then_some(())
+                .ok_or_else(|| "a false withdrawal".into());
+            agree(&verdict, &claim)
+        },
+    );
+}
+
+/// Lies about what the statement assigns. The hashes of the keys and of each leaf are in the
+/// binary relation, so this checks both relations.
+#[cfg(feature = "test-rigidity")]
+#[test]
+fn accepts_no_lie_about_an_assigned_value() {
+    use super::super::statements::{Statement, accepting, unjudged};
+
+    let (circuit, instance) = fixture(FIXTURE_INPUTS);
+    let key = recovery_key();
+    let statement = Statement {
+        key: &key.key,
+        row_log: row_log(NOTES, NOTES),
+        circuit: &circuit,
+        instance: instance.to_halo2_instance(),
+        inputs: key
+            .witness_bits(&circuit, instance.pre_quantum_spend_limit)
+            .unwrap(),
+        follow: (),
+    };
+    let sweep = statement.sweep(16, |_, _, _| {});
+    assert_eq!(accepting(&sweep), [""; 0]);
+    assert_eq!(unjudged(&sweep), [""; 0]);
+}

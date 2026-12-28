@@ -11,13 +11,21 @@
 //! public input that no longer matches, and a missing constraint would go unnoticed.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
+    panic::{AssertUnwindSafe, catch_unwind},
     string::{String, ToString},
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     vec::Vec,
+};
+
+use proptest::{
+    prelude::*,
+    test_runner::{RngAlgorithm, TestRng, TestRunner},
 };
 
 use crate::backend::{
@@ -64,6 +72,13 @@ pub(super) struct Judged {
     pub(super) witness: Option<(AdviceTrace, Vec<Vec<Fp>>)>,
 }
 
+/// The most lies that one sweep judges at once. Tests run beside each other.
+const MAX_WORKERS: usize = 4;
+
+/// The honest witness generator panicked after a lie, for instance because a point is no
+/// longer on the curve. No constraint judged that lie.
+const STUCK: &str = "the witness generator panicked";
+
 /// Runs a synthesis with the lie, if there is one.
 fn told<T>(lie: Option<usize>, synthesis: impl FnOnce() -> T) -> T {
     let Some(assignment) = lie else {
@@ -74,10 +89,12 @@ fn told<T>(lie: Option<usize>, synthesis: impl FnOnce() -> T) -> T {
     result
 }
 
-/// How often the constraints accepted a lie about a site, and how often one was told.
+/// What became of the lies about a site.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Lies {
     pub(super) accepted: usize,
+    /// The generator could not finish the witness, so no constraint judged the lie.
+    pub(super) stuck: usize,
     pub(super) told: usize,
 }
 
@@ -95,10 +112,17 @@ where
     /// Judges the witness, with the value of one assignment replaced if `lie` names one.
     pub(super) fn judge(&self, lie: Option<usize>) -> Judged {
         let mut follower = None;
-        let trace = told(lie, || self.trace(self.circuit)).and_then(|trace| {
+        let assign = |circuit: &C| {
+            if lie.is_none() {
+                return self.trace(circuit);
+            }
+            catch_unwind(AssertUnwindSafe(|| told(lie, || self.trace(circuit))))
+                .unwrap_or_else(|_| Err(STUCK.into()))
+        };
+        let trace = assign(self.circuit).and_then(|trace| {
             follower = lie.and_then(|_| self.follow.circuit(&trace));
             match &follower {
-                Some(circuit) => told(lie, || self.trace(circuit)),
+                Some(circuit) => assign(circuit),
                 None => Ok(trace),
             }
         });
@@ -172,12 +196,14 @@ where
         let next = AtomicUsize::new(0);
         let results = Mutex::new(BTreeMap::<String, Lies>::new());
         let workers = std::thread::available_parallelism().map_or(1, usize::from);
+        let workers = workers.min(MAX_WORKERS);
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {
                     while let Some(&(site, lie)) = lies.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let judged = self.judge(Some(lie));
                         let took = judged.verdict.is_ok();
+                        let stuck = judged.verdict.as_ref().is_err_and(|error| error == STUCK);
                         if took {
                             let (trace, instance) = judged.witness.expect("an accepted witness");
                             accepted(site, &trace, &instance);
@@ -186,6 +212,7 @@ where
                         let lies = results.entry(site.to_string()).or_default();
                         lies.told += 1;
                         lies.accepted += usize::from(took);
+                        lies.stuck += usize::from(stuck);
                     }
                 });
             }
@@ -196,9 +223,17 @@ where
 
 /// The sites at which the constraints accepted a lie.
 pub(super) fn accepting(sweep: &BTreeMap<String, Lies>) -> Vec<&str> {
-    sweep
-        .iter()
-        .filter(|(_, lies)| lies.accepted != 0)
+    sites_where(sweep, |lies| lies.accepted != 0)
+}
+
+/// The sites at which no lie was judged.
+pub(super) fn unjudged(sweep: &BTreeMap<String, Lies>) -> Vec<&str> {
+    sites_where(sweep, |lies| lies.stuck == lies.told)
+}
+
+fn sites_where(sweep: &BTreeMap<String, Lies>, holds: impl Fn(&Lies) -> bool) -> Vec<&str> {
+    (sweep.iter())
+        .filter(|(_, lies)| holds(lies))
         .map(|(site, _)| site.as_str())
         .collect()
 }
@@ -223,4 +258,58 @@ pub(super) fn preimages(trace: &AdviceTrace, hashes: &[CapturedHash]) -> Vec<Vec
         bytes.iter().map(|[low, high]| low | high << 4).collect()
     };
     hashes.iter().map(preimage).collect()
+}
+
+/// Runs `check` on random values of each kind, the same ones each time, and on as many of
+/// one kind as of another. Set `PQ_STATEMENT_CASES` for more cases of each kind.
+pub(super) fn on_random_claims<T: Debug>(
+    cases: u32,
+    kinds: Vec<BoxedStrategy<T>>,
+    check: impl Fn(T) -> Result<(), TestCaseError>,
+) {
+    let cases = std::env::var("PQ_STATEMENT_CASES").map_or(cases, |cases| {
+        cases.parse().expect("PQ_STATEMENT_CASES is a number")
+    });
+    let config = ProptestConfig {
+        cases,
+        failure_persistence: None,
+        // A case takes a good part of a second, so shrinking has to end early.
+        max_shrink_iters: 64,
+        ..ProptestConfig::default()
+    };
+    for (index, kind) in (0u8..).zip(kinds) {
+        // A runner counts the cases of all its runs, so each kind needs its own.
+        let seed = TestRng::from_seed(RngAlgorithm::ChaCha, &[index; 32]);
+        let mut runner = TestRunner::new_with_rng(config.clone(), seed);
+        let ran = Cell::new(0);
+        let result = runner.run(&kind, |claim| {
+            ran.set(ran.get() + 1);
+            check(claim)
+        });
+        if let Err(error) = result {
+            panic!("{error}");
+        }
+        assert_eq!(ran.get(), cases);
+    }
+}
+
+/// Values at the edges of what a note of a closed pool can have.
+pub(super) fn arb_closed_value() -> impl Strategy<Value = u64> {
+    const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
+    prop_oneof![Just(0), Just(1), Just(MAX_MONEY), 0..=MAX_MONEY]
+}
+
+/// Fails unless the constraints take a witness exactly if what it claims is true.
+pub(super) fn agree(
+    verdict: &Result<(), String>,
+    claim: &Result<(), String>,
+) -> Result<(), TestCaseError> {
+    prop_assert_eq!(
+        verdict.is_ok(),
+        claim.is_ok(),
+        "the constraints: {:?}, the claim: {:?}",
+        verdict,
+        claim
+    );
+    Ok(())
 }

@@ -12,8 +12,8 @@ use super::{
         SIGHASH_WORD_BYTES, SIGHASH_WORDS,
         tests::{
             claim::{
-                Claim, Edit, Shape, Told, arb_edit, arb_shape, edit_public, follow_cells,
-                prf_expand,
+                Claim, Edit, Shape, Told, arb_edits, arb_shape, edit_public, follow_cells,
+                mixed_key, prf_expand,
             },
             wallet::{SIGHASH, Wallet, bonsai_authorization},
         },
@@ -29,7 +29,9 @@ use crate::{
     },
     hardware_wallet::{CONTEXT, QK_RIVK_DOMAIN, payment_message},
     keys::Scope,
-    pq_shielded::statements::{Follow, Judged, Lies, Statement, accepting},
+    pq_shielded::statements::{
+        Follow, Judged, Lies, Statement, accepting, agree, on_random_claims, unjudged,
+    },
 };
 
 /// The calls before those of the notes: `ask`, `nk` and `rivk_ext` from `sk`, `rivk_ext`
@@ -43,6 +45,9 @@ enum Authority {
     SpendingKey,
     /// Another spending key.
     OtherSpendingKey,
+    /// The spending key, where the addresses derive from its viewing key with `ak`, `nk` or
+    /// `rivk_ext` of another wallet. Nothing but the authorization is false.
+    MixedKey(usize),
     /// A signature by the key of the addresses, over a range of input positions.
     Signature(Range<u16>),
     /// That signature with one bit changed, in this byte modulo its length.
@@ -53,17 +58,34 @@ enum Authority {
     OtherQk,
 }
 
-fn arb_authority() -> impl Strategy<Value = Authority> {
-    prop_oneof![
-        4 => Just(Authority::SpendingKey),
-        1 => Just(Authority::OtherSpendingKey),
-        4 => Just(Authority::Signature(0..u16::MAX)),
+/// A strategy for each kind of authority.
+fn arb_authorities() -> Vec<BoxedStrategy<Authority>> {
+    vec![
+        Just(Authority::SpendingKey).boxed(),
+        Just(Authority::OtherSpendingKey).boxed(),
+        (0..3usize).prop_map(Authority::MixedKey).boxed(),
         // The payment's first input is input 3 of its transaction.
-        2 => (0..12u16, 0..12u16).prop_map(|(start, end)| Authority::Signature(start..end)),
-        1 => any::<usize>().prop_map(Authority::BrokenSignature),
-        1 => Just(Authority::OtherSigner),
-        1 => Just(Authority::OtherQk),
+        (0..12u16, 0..12u16)
+            .prop_map(|(start, end)| Authority::Signature(start..end))
+            .boxed(),
+        any::<usize>().prop_map(Authority::BrokenSignature).boxed(),
+        Just(Authority::OtherSigner).boxed(),
+        Just(Authority::OtherQk).boxed(),
     ]
+}
+
+/// Payments that are true or false in one place. A second false thing would hide from the
+/// test that nothing refuses the first.
+fn arb_payments<const N: usize>() -> Vec<BoxedStrategy<(Shape, Edit, Authority)>> {
+    let authorized = prop_oneof![
+        Just(Authority::SpendingKey),
+        Just(Authority::Signature(0..u16::MAX)),
+    ];
+    let edited =
+        (arb_edits().into_iter()).map(|edit| (arb_shape(N, N), edit, authorized.clone()).boxed());
+    let authorities = (arb_authorities().into_iter())
+        .map(|authority| (arb_shape(N, N), Just(Edit::Nothing), authority).boxed());
+    edited.chain(authorities).collect()
 }
 
 /// The position of the first input in its transaction.
@@ -117,25 +139,28 @@ impl<'c, const N: usize> Payment<'c, N> {
         edit: Edit,
         authority: &Authority,
     ) -> Self {
+        let other = SpendingKey::from_bytes([7; KEY_BYTES]).unwrap();
         let (wallet, sk) = match authority {
             Authority::SpendingKey => {
                 let wallet = Wallet::new();
                 let sk = wallet.sk;
                 (wallet, Some(sk))
             }
-            Authority::OtherSpendingKey => {
-                let sk = SpendingKey::from_bytes([7; KEY_BYTES]).unwrap();
-                (Wallet::new(), Some(sk))
+            Authority::OtherSpendingKey => (Wallet::new(), Some(other)),
+            Authority::MixedKey(part) => {
+                let mut wallet = Wallet::new();
+                wallet.fvk = mixed_key(&wallet.fvk, &FullViewingKey::from(&other), *part);
+                let sk = wallet.sk;
+                (wallet, Some(sk))
             }
             _ => (Wallet::with_bonsai_key().0, None),
         };
         let mut authorization = match authority {
-            Authority::SpendingKey | Authority::OtherSpendingKey => NO_SIGNATURE,
-            Authority::Signature(inputs) => bonsai_authorization(&wallet.sk, inputs.clone()),
-            Authority::OtherSigner => {
-                let thief = SpendingKey::from_bytes([7; KEY_BYTES]).unwrap();
-                bonsai_authorization(&thief, 0..u16::MAX)
+            Authority::SpendingKey | Authority::OtherSpendingKey | Authority::MixedKey(_) => {
+                NO_SIGNATURE
             }
+            Authority::Signature(inputs) => bonsai_authorization(&wallet.sk, inputs.clone()),
+            Authority::OtherSigner => bonsai_authorization(&other, 0..u16::MAX),
             Authority::BrokenSignature(_) | Authority::OtherQk => {
                 bonsai_authorization(&wallet.sk, 0..u16::MAX)
             }
@@ -316,53 +341,48 @@ fn agrees<const N: usize>(
     let (trace, instance) = witness.expect("every value is assigned");
     let calls = cells.preimages(&trace);
     let holds = payment.holds(&calls, &instance, true);
-    prop_assert_eq!(
-        verdict.is_ok(),
-        holds.is_ok(),
-        "the constraints: {:?}, the claim: {:?}",
-        verdict,
-        holds
-    );
-    Ok(())
-}
-
-fn cases(default: u32) -> ProptestConfig {
-    let cases = std::env::var("PQ_STATEMENT_CASES").map_or(default, |cases| {
-        cases.parse().expect("PQ_STATEMENT_CASES is a number")
-    });
-    ProptestConfig::with_cases(cases)
+    agree(&verdict, &holds)
 }
 
 fn agrees_on_random_payments<const N: usize>(key: &BonsaiJoinSplitKey<N>, count: u32) {
     let cells = Cells::<N>::new();
-    let config = ProptestConfig {
-        failure_persistence: None,
-        // A case takes a fifth of a second, so shrinking has to end early.
-        max_shrink_iters: 64,
-        ..cases(count)
-    };
-    let mut runner = proptest::test_runner::TestRunner::new_with_rng(
-        config,
-        proptest::test_runner::TestRng::deterministic_rng(
-            proptest::test_runner::RngAlgorithm::ChaCha,
-        ),
-    );
-    let strategy = (arb_shape(N, N), arb_edit(), arb_authority());
-    runner
-        .run(&strategy, |(shape, edit, authority)| {
-            agrees(key, &cells, &shape, edit, &authority)
-        })
-        .unwrap();
+    on_random_claims(count, arb_payments::<N>(), |(shape, edit, authority)| {
+        agrees(key, &cells, &shape, edit, &authority)
+    });
 }
 
 #[test]
 fn the_constraints_take_a_payment_of_two_notes_exactly_if_it_is_true() {
-    agrees_on_random_payments(two_note_key(), 192);
+    agrees_on_random_payments(two_note_key(), 10);
 }
 
 #[test]
 fn the_constraints_take_a_payment_of_five_notes_exactly_if_it_is_true() {
-    agrees_on_random_payments(five_note_key(), 96);
+    agrees_on_random_payments(five_note_key(), 5);
+}
+
+/// The constraints take a payment that spends one note twice. Its public inputs give that
+/// away, and only the check of those refuses it.
+fn only_the_public_inputs_refuse_a_note_spent_twice<const N: usize>(key: &BonsaiJoinSplitKey<N>) {
+    let cells = Cells::<N>::new();
+    let shape = Shape {
+        seed: 1,
+        inputs: vec![9; N],
+        outputs: vec![3; N],
+    };
+    for (edit, accepted) in [(Edit::Nothing, true), (Edit::SameNote, false)] {
+        let payment = Payment::new(key, &cells, &shape, edit, &Authority::SpendingKey);
+        let Judged { verdict, witness } = payment.statement(key).judge(None);
+        assert_eq!(verdict, Ok(()));
+        let (_, instance) = witness.unwrap();
+        assert_eq!(key.accepts(&instance_refs(&instance)), accepted, "{edit:?}");
+    }
+}
+
+#[test]
+fn a_payment_cannot_spend_a_note_twice() {
+    only_the_public_inputs_refuse_a_note_spent_twice(two_note_key());
+    only_the_public_inputs_refuse_a_note_spent_twice(five_note_key());
 }
 
 /// Lies about what a payment assigns, and checks that what the constraints accept is true.
@@ -397,6 +417,7 @@ fn a_signed_payment_accepts_only_lies_that_leave_it_true() {
     let sweep = sweep(two_note_key(), &Authority::Signature(0..u16::MAX), 16);
     // The seed of a note that is not in the tree, and the recipient of an output.
     assert_eq!(accepting(&sweep), ["preimage nibble"]);
+    assert_eq!(unjudged(&sweep), [""; 0]);
 }
 
 #[test]
@@ -404,4 +425,5 @@ fn a_payment_by_a_spending_key_accepts_only_lies_that_leave_it_true() {
     let sweep = sweep(two_note_key(), &Authority::SpendingKey, 16);
     // The seed of a note that is not in the tree, and the recipient of an output.
     assert_eq!(accepting(&sweep), ["preimage nibble"]);
+    assert_eq!(unjudged(&sweep), [""; 0]);
 }

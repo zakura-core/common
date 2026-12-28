@@ -108,23 +108,34 @@ pub(in super::super::super) enum Edit {
     Public(usize, usize),
 }
 
-pub(in super::super::super) fn arb_edit() -> impl Strategy<Value = Edit> {
-    let index = 0..10usize;
-    prop_oneof![
-        3 => Just(Edit::Nothing),
-        1 => index.clone().prop_map(Edit::InputValue),
-        1 => index.clone().prop_map(Edit::InputRho),
-        1 => index.clone().prop_map(Edit::InputSeed),
-        1 => index.clone().prop_map(Edit::InputOwner),
-        1 => index.clone().prop_map(Edit::InputScope),
-        1 => (index.clone(), 0..u32::BITS).prop_map(|(i, bit)| Edit::Position(i, bit)),
-        1 => (index.clone(), 0..32usize).prop_map(|(i, level)| Edit::Sibling(i, level)),
-        1 => (index.clone(), 0..u32::BITS).prop_map(|(i, bit)| Edit::ForgedPosition(i, bit)),
-        1 => (index.clone(), 0..32usize).prop_map(|(i, level)| Edit::ForgedSibling(i, level)),
-        1 => index.clone().prop_map(Edit::OutputRho),
-        1 => Just(Edit::SameNote),
-        1 => (0..3usize).prop_map(Edit::Key),
-        2 => (0..3usize, 0..16usize).prop_map(|(column, row)| Edit::Public(column, row)),
+/// A strategy for each kind of edit.
+pub(in super::super::super) fn arb_edits() -> Vec<BoxedStrategy<Edit>> {
+    let index = || 0..10usize;
+    let bit = || (index(), 0..u32::BITS);
+    let level = || (index(), 0..32usize);
+    vec![
+        Just(Edit::Nothing).boxed(),
+        index().prop_map(Edit::InputValue).boxed(),
+        index().prop_map(Edit::InputRho).boxed(),
+        index().prop_map(Edit::InputSeed).boxed(),
+        index().prop_map(Edit::InputOwner).boxed(),
+        index().prop_map(Edit::InputScope).boxed(),
+        bit().prop_map(|(i, bit)| Edit::Position(i, bit)).boxed(),
+        level()
+            .prop_map(|(i, level)| Edit::Sibling(i, level))
+            .boxed(),
+        bit()
+            .prop_map(|(i, bit)| Edit::ForgedPosition(i, bit))
+            .boxed(),
+        level()
+            .prop_map(|(i, level)| Edit::ForgedSibling(i, level))
+            .boxed(),
+        index().prop_map(Edit::OutputRho).boxed(),
+        Just(Edit::SameNote).boxed(),
+        (0..3usize).prop_map(Edit::Key).boxed(),
+        (0..3usize, 0..16usize)
+            .prop_map(|(column, row)| Edit::Public(column, row))
+            .boxed(),
     ]
 }
 
@@ -310,9 +321,18 @@ fn turn(path: &mut RecoveryPath, bit: u32) {
 }
 
 fn edited_key(fvk: &FullViewingKey, other: &FullViewingKey, edit: Edit) -> FullViewingKey {
-    let Edit::Key(part) = edit else {
-        return fvk.clone();
-    };
+    match edit {
+        Edit::Key(part) => mixed_key(fvk, other, part),
+        _ => fvk.clone(),
+    }
+}
+
+/// `fvk` with one part, `ak`, `nk` or `rivk_ext`, of another wallet.
+pub(in super::super::super) fn mixed_key(
+    fvk: &FullViewingKey,
+    other: &FullViewingKey,
+    part: usize,
+) -> FullViewingKey {
     let mut keys = fvk.to_bytes();
     let part = part * FIELD_BYTES..(part + 1) * FIELD_BYTES;
     keys[part.clone()].copy_from_slice(&other.to_bytes()[part]);
