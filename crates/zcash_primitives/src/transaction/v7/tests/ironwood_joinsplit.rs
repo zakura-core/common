@@ -590,6 +590,34 @@ mod proofs {
     }
 
     #[test]
+    fn encrypted_witness_still_gives_the_inputs_of_its_proof() {
+        let mut rng = StdRng::seed_from_u64(3);
+        let fvk = FullViewingKey::from(&SpendingKey::from_bytes([9; 32]).unwrap());
+        let notes = [1, 2].map(|seed| note(&fvk, 1000, seed, NoteVersion::V3));
+        let leaves = notes.each_ref().map(LegacyLeaf::from);
+        let tree = RecoveryTree::build(leaves).unwrap();
+        let inputs = [0, 1].map(|i| (notes[i], tree.path(i as u32, leaves[i]).unwrap()));
+        let outputs = [1200, 0].map(|value| (address(&fvk), NoteValue::from_raw(value)));
+        let witness =
+            JoinSplitWitness::<2>::new(fvk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
+
+        let (joinsplit, payloads, witness) =
+            JoinSplit::encrypt(witness, [(None, [0; 512]); 2], &mut rng).unwrap();
+        assert_eq!(payloads.len(), 2);
+
+        // The witness still gives what its proof will show, which is what was encrypted.
+        assert_eq!(joinsplit.nullifiers, witness.nullifiers());
+        let encrypted: Vec<_> = joinsplit
+            .outputs
+            .iter()
+            .map(|output| *output.cmx())
+            .collect();
+        assert_eq!(encrypted, witness.commitments());
+        let _public_inputs = witness.instance([0; 32]);
+        assert_eq!(i64::from(joinsplit.value_balance), 800);
+    }
+
+    #[test]
     #[cfg_attr(debug_assertions, ignore = "proof generation requires --release")]
     fn switch_old_notes_and_pay_with_them() {
         let mut rng = StdRng::seed_from_u64(1);
@@ -624,7 +652,7 @@ mod proofs {
 
         let ovk = new.to_ovk(Scope::Internal);
         let memos = [(Some(&ovk), [0; 512]); 2];
-        let (joinsplit, payloads) = JoinSplit::encrypt(&witness, memos, &mut rng).unwrap();
+        let (joinsplit, payloads, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
         let extra = KeyCommitmentExtra::for_key_switch(&witness.nullifiers()[0]);
         let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
         let kind = Kind::KeySwitch {
@@ -688,7 +716,7 @@ mod proofs {
         let outputs = [4400, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
         let anchor = tree.anchor();
         let witness = JoinSplitWitness::<2>::new(new, anchor, inputs, outputs, &mut rng).unwrap();
-        let (joinsplit, payloads) = JoinSplit::encrypt(&witness, memos, &mut rng).unwrap();
+        let (joinsplit, payloads, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
         let effects =
             Effects::new(header(), fee, Kind::Payment, vec![joinsplit], payloads).unwrap();
         let sighash = effects.sighash();
@@ -756,9 +784,10 @@ mod proofs {
             &mut rng,
         )
         .unwrap();
-        let (first, mut payloads) =
-            JoinSplit::encrypt(&two, [(None, [0; 512]); 2], &mut rng).unwrap();
-        let (second, rest) = JoinSplit::encrypt(&five, [(None, [0; 512]); 5], &mut rng).unwrap();
+        let (first, mut payloads, two) =
+            JoinSplit::encrypt(two, [(None, [0; 512]); 2], &mut rng).unwrap();
+        let (second, rest, five) =
+            JoinSplit::encrypt(five, [(None, [0; 512]); 5], &mut rng).unwrap();
         payloads.extend(rest);
         let effects = Effects::new(
             header(),

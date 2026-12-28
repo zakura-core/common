@@ -49,6 +49,8 @@ use crate::{
 
 #[cfg(feature = "recovery-transaction")]
 mod build;
+#[cfg(feature = "recovery-transaction")]
+pub use build::EncryptedWitness;
 #[cfg(feature = "recovery-verification")]
 mod verification;
 #[cfg(feature = "recovery-verification")]
