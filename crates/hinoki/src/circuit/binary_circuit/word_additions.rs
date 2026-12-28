@@ -3,7 +3,7 @@
 
 use super::Wire;
 #[cfg(feature = "std")]
-use super::{BinaryCircuitBuilder, BinaryWire};
+use super::{BinaryCircuitBuilder, BinaryWire, Gate, LastForm, repeated_parts};
 use alloc::{boxed::Box, vec::Vec};
 
 const WORD32: usize = u32::BITS as usize;
@@ -176,8 +176,11 @@ impl BinaryCircuitBuilder {
         }
         let mut inputs = Vec::with_capacity(N * words.len());
         for &word in words {
+            // The operands of a word that are committed here are mostly
+            // one form at other wires.
+            let mut last = LastForm::NONE;
             for wire in word {
-                inputs.push(self.word_operand(wire)?);
+                inputs.push(self.word_operand(wire, &mut last)?);
             }
         }
         let carry_width = words.len() - 1;
@@ -204,7 +207,7 @@ impl BinaryCircuitBuilder {
     /// adds no bit.
     pub fn commit_word_operand(&mut self, wire: BinaryWire) -> Result<BinaryWire, &'static str> {
         self.validate(&wire)?;
-        Ok(match self.word_operand(&wire)? {
+        Ok(match self.word_operand(&wire, &mut LastForm::NONE)? {
             Bit::Witness {
                 slot,
                 inverted: false,
@@ -213,7 +216,37 @@ impl BinaryCircuitBuilder {
         })
     }
 
-    fn word_operand(&mut self, wire: &BinaryWire) -> Result<Bit, &'static str> {
+    /// [`Self::commit_word_operand`] for each bit of `word`, the first one
+    /// first, in place. The forms of a word are mostly one form at other
+    /// wires, and such a form is stored without its fingerprint.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for foreign wires or a full builder.
+    pub fn commit_word_operands(&mut self, word: &mut [BinaryWire]) -> Result<(), &'static str> {
+        let mut last = LastForm::NONE;
+        for bit in word {
+            self.validate(bit)?;
+            if let Bit::Witness {
+                slot,
+                inverted: false,
+            } = self.word_operand(bit, &mut last)?
+            {
+                bit.set(false, &[Wire::Witness(slot)], Some(self.owner));
+            }
+        }
+        Ok(())
+    }
+
+    /// The bit of a word addition that `wire` is. A form that is not a
+    /// constant or a slot is committed to a slot, unless an operand of the
+    /// same form was. `last` is the form that was committed before this
+    /// one, at other wires.
+    fn word_operand(
+        &mut self,
+        wire: &BinaryWire,
+        last: &mut LastForm,
+    ) -> Result<Bit, &'static str> {
         let form = &wire.value;
         match form.wires.as_slice() {
             [] => Ok(Bit::Constant(form.constant)),
@@ -221,7 +254,7 @@ impl BinaryCircuitBuilder {
                 slot,
                 inverted: form.constant,
             }),
-            _ => {
+            wires => {
                 self.word_operand_uses += 1;
                 let slot = if let Some(slot) = self.committed_operand(form) {
                     if let Some(log) = &mut self.operand_log {
@@ -229,8 +262,18 @@ impl BinaryCircuitBuilder {
                     }
                     slot
                 } else {
-                    let output = self.assign(wire.clone(), None)?;
-                    let slot = self.wire_index(&output)? as u32;
+                    // The gate that `assign` adds for a form with no
+                    // product. Its callers have checked the wire.
+                    let linear = self.store_wires_like(form.constant, wires, last)?;
+                    let slot = self.slot()?;
+                    self.push_gate(
+                        Gate {
+                            output: slot,
+                            linear,
+                        },
+                        None,
+                    );
+                    self.log_step(repeated_parts::GATE);
                     self.word_operands.insert(form.clone(), slot);
                     if let Some(log) = &mut self.operand_log {
                         log.committed(form.clone(), slot);

@@ -240,13 +240,11 @@ fn name_operand<const N: usize>(
     word: &mut Word<N>,
     words: bool,
 ) -> Result<(), &'static str> {
-    if !words {
-        return circuit.derive_each(word);
+    if words {
+        circuit.commit_word_operands(word)
+    } else {
+        circuit.derive_each(word)
     }
-    for bit in word {
-        *bit = circuit.commit_word_operand(core::mem::take(bit))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

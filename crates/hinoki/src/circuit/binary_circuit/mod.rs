@@ -3324,6 +3324,85 @@ mod tests {
         assert!(g.derive_each(&mut other.clone()).is_err());
     }
 
+    /// A word whose bits are committed as the operands of a word addition
+    /// in one call is the word whose bits are committed one by one, and a
+    /// word addition commits its operands as committing each ahead of it
+    /// does.
+    #[test]
+    fn word_operands_committed_as_a_word_are_those_committed_one_by_one() {
+        fn build<const N: usize>(picks: &[u64], fold: bool, by_steps: bool) -> impl PartialEq {
+            let mut at = 0;
+            let mut pick = |below: u64| {
+                at += 1;
+                picks[at % picks.len()] % below
+            };
+            let mut g = BinaryCircuitBuilder::new();
+            if fold {
+                g = g.with_constant_folding();
+            }
+            let pool: Vec<BinaryWire> = (0..24).map(|_| g.input().unwrap()).collect();
+            let mut word = |g: &mut BinaryCircuitBuilder| -> [BinaryWire; N] {
+                let bits = mixed_word(g, &pool, N, &mut pick);
+                core::array::from_fn(|i| bits[i].clone())
+            };
+            let mut forms = Vec::new();
+            let mut a = word(&mut g);
+            for round in 0..3 {
+                let (mut b, c) = (word(&mut g), word(&mut g));
+                if by_steps {
+                    for bit in &mut b {
+                        *bit = g.commit_word_operand(core::mem::take(bit)).unwrap();
+                    }
+                } else {
+                    g.commit_word_operands(&mut b).unwrap();
+                }
+                forms.extend(b.iter().map(|bit| (bit.value.clone(), bit.owner.is_some())));
+                let words = if round % 2 == 0 {
+                    vec![&a, &b, &c]
+                } else {
+                    vec![&a, &c]
+                };
+                if by_steps {
+                    for bit in words.iter().copied().flatten() {
+                        g.commit_word_operand(bit.clone()).unwrap();
+                    }
+                }
+                let sum = g.add_words(&words).unwrap();
+                forms.extend(sum.iter().map(|bit| (bit.value.clone(), bit.owner.is_some())));
+                // Mix the sum with a word, so that later operands are forms.
+                a = core::array::from_fn(|i| sum[i].clone().xor(&b[(i + 5) % N]).unwrap());
+            }
+            // A gate after the last temporary product.
+            for bit in a {
+                g.assign(bit, None).unwrap();
+            }
+            let bits = g.bit_count();
+            let circuit = g.build().unwrap();
+            let mut state = blake2s_simd::State::new();
+            circuit.absorb(&mut state);
+            (state.finalize(), forms, bits, circuit.wire_offsets.len())
+        }
+        let mut seed = 0xA076_1D64_78BD_642Fu64;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for case in 0..300 {
+            let fold = case % 2 == 0;
+            let picks: Vec<u64> = (0..8192).map(|_| next(1 << 32)).collect();
+            if case % 4 < 2 {
+                assert!(build::<32>(&picks, fold, true) == build::<32>(&picks, fold, false));
+            } else {
+                assert!(build::<64>(&picks, fold, true) == build::<64>(&picks, fold, false));
+            }
+        }
+        let mut g = BinaryCircuitBuilder::new();
+        let mut other = vec![BinaryCircuitBuilder::new().input().unwrap(); 4];
+        assert!(g.commit_word_operands(&mut other).is_err());
+    }
+
     #[test]
     fn a_form_keeps_its_wires_in_order_past_the_inline_limit() {
         let hash = |form: &AffineBuilder| FormBuild::default().hash_one(form);
