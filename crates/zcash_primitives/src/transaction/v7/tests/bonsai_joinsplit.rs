@@ -388,9 +388,7 @@ mod proofs {
             KeyCommitment, KeyCommitmentExtra, KeySwitchAuthKey, KeySwitchOrchardKey,
             KeySwitchOrchardWitness, KeySwitchValidityKey, LegacyLeaf, OrchardRecoveryTree,
             RecoveryTree,
-            ironwood_joinsplit::{
-                BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitWitness, SpendingKeyJoinSplitKey,
-            },
+            ironwood_joinsplit::{BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitWitness},
         },
         hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
         keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
@@ -401,7 +399,7 @@ mod proofs {
     use rand::{SeedableRng, rngs::StdRng};
     use zcash_note_encryption::Domain;
 
-    use super::{super::super::ironwood_joinsplit::RecoveryVerifier, *};
+    use super::{super::super::bonsai_joinsplit::RecoveryVerifier, *};
 
     fn address(fvk: &FullViewingKey) -> Address {
         fvk.address(Diversifier::from_bytes([1; 11]), Scope::External)
@@ -561,12 +559,7 @@ mod proofs {
         assert!(!verify_payment(&tx, Some(&verifier)));
         let bytes = include_bytes!("signed/ironwood-joinsplit-2x2.bin");
         let other = Envelope::read(&bytes[..]).unwrap();
-        let other = Transaction::from_v7_envelope_with_recovery(other).unwrap();
-        let key = SpendingKeyJoinSplitKey::<2>::new().unwrap();
-        assert!(other.verify_recovery(RecoveryVerifier::Two(&key)));
-        assert!(!payment.verify_recovery(RecoveryVerifier::Two(&key)));
-        assert!(!verify_payment(&other, Some(&verifier)));
-        assert!(!verify(&other));
+        assert!(Transaction::from_v7_envelope_with_recovery(other).is_err());
     }
 
     #[test]

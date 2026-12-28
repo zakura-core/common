@@ -50,7 +50,11 @@ use crate::{
 #[cfg(feature = "recovery-transaction")]
 mod build;
 #[cfg(feature = "recovery-verification")]
+mod verification;
+#[cfg(feature = "recovery-verification")]
 mod verify;
+#[cfg(feature = "recovery-verification")]
+pub use verification::RecoveryVerifier;
 
 /// How many notes a key switch JoinSplit spends and makes.
 const KEY_SWITCH_SIZE: (usize, usize) = (10, 2);
@@ -708,7 +712,7 @@ impl Effects {
             sprout_bundle: None,
             sapling_bundle: None,
             orchard_bundle: orchard.map(OrchardBundle::KeySwitch),
-            ironwood_bundle: Some(IronwoodBundle::Bonsai(joinsplits)),
+            ironwood_bundle: Some(IronwoodBundle::Bonsai(alloc::boxed::Box::new(joinsplits))),
             v7: Some(fields),
             pq: None,
         }))
@@ -803,14 +807,14 @@ impl<A: crate::transaction::Authorization> TransactionData<A> {
     }
 }
 
-/// Regtest relay policy, like [`super::ironwood_joinsplit::logical_actions`]: 500 bytes
+/// Regtest relay policy for ordinary payments and key switches: 500 bytes
 /// of the transaction per action, rounded up from measured proofs. `joinsplits` has the
 /// number of inputs of each JoinSplit, 10 in a key switch. Returns `None` for sizes that no
 /// transaction has together.
 ///
 /// Six local runs gave proofs of 56 kB for a key switch's authorization, 81 kB for each of
 /// its JoinSplits, 83 kB for each Orchard spend, and 71 and 78 kB for a 2x2 and a 5x5
-/// payment, whose weights are those of the spending key's payments. Recalibrate if the proof
+/// payment. Recalibrate if the proof
 /// or payload format changes.
 pub fn logical_actions(joinsplits: &[usize], orchard_spends: usize) -> Option<u32> {
     let key_switch = joinsplits.first()? == &KEY_SWITCH_SIZE.0;
@@ -824,7 +828,11 @@ pub fn logical_actions(joinsplits: &[usize], orchard_spends: usize) -> Option<u3
             if key_switch {
                 (inputs == KEY_SWITCH_SIZE.0).then_some(180)
             } else {
-                super::ironwood_joinsplit::logical_actions(inputs)
+                match inputs {
+                    2 => Some(160),
+                    5 => Some(200),
+                    _ => None,
+                }
             }
         })
         .try_fold(orchard.checked_add(authorization)?, |total, actions| {

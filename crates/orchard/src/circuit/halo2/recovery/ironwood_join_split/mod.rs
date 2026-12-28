@@ -1,14 +1,11 @@
 //! Ironwood JoinSplit proofs for payments from [ZIP 2005] notes.
 //!
-//! The spending-key statement lets a wallet move its Ironwood notes when discrete logarithms on
-//! Pallas are no longer hard to find. A RedPallas signature cannot authorize a spend
-//! then, so the proof itself shows knowledge of the spending key.
+//! A payment checks a Bonsai signature over the transaction digest. Each input
+//! address commits to the signing key. A key switch moves up to ten legacy notes
+//! into two outputs under a separate authorization proof.
 //!
-//! One spending key authorizes every input. The circuit has `N` inputs and as many
-//! outputs, where `N` is 2 or 5, and:
+//! Both share these checks:
 //!
-//! - derives `ak`, `nk` and both `rivk` from `sk`, and from them the incoming viewing
-//!   key of each scope ([`derive_keys`]);
 //! - for each input, derives `psi` and the quantum-recoverable `rcm` from `rseed` and
 //!   the fields of the note, recomputes the note commitment and the nullifier, and
 //!   checks the path of the note in the rehashed commitment tree to the public anchor
@@ -19,9 +16,8 @@
 //! - exposes the signed sum of input note values minus output note values, over
 //!   the integers.
 //!
-//! Two other statements share everything but how they authorize the spend. A Bonsai payment
-//! checks a signature ([`BonsaiJoinSplitKey`]). A key switch has 10 inputs and 2 outputs,
-//! and opens a key commitment ([`KeySwitchValidityKey`]).
+//! The original spending-key relation remains an internal reference for circuit
+//! tests and benchmarks. Wallets and validators use the Bonsai and key switch APIs.
 //!
 //! # Relation to the Action circuit
 //!
@@ -37,7 +33,7 @@
 //!   over the BLAKE2b chip. The key switch authorization circuit uses them too;
 //! - `note` encodes the fields of a note and derives its ZIP 2005 randomness;
 //! - `tree` is the rehashed tree, outside the circuit;
-//! - `recovery` lets wallets prove a spending-key payment and validators check it.
+//! - `bonsai_payment` binds the signature check to the payment.
 //!
 //! The pinned fixtures are under `src/circuit_data`. The fixed bases, the Sinsemilla
 //! domains, the note and key types, `AddChip` and `assign_free_advice` come from the
@@ -143,17 +139,12 @@ mod bonsai_payment;
 pub(super) mod note;
 mod payment;
 pub(super) mod proof;
-mod recovery;
 #[cfg(any(test, feature = "recovery-circuit"))]
 mod testing;
 pub(super) mod tree;
 mod witness;
 
 pub use proof::{BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier};
-pub use recovery::{
-    SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
-    SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness, SpendingKeyJoinSplitWitnessError,
-};
 #[cfg(feature = "recovery-circuit")]
 pub use testing::RecoveryBenchmarkFixture;
 pub use tree::{LegacyLeaf, MissingLeftSibling, RecoveryAnchor, RecoveryPath, RecoveryTree};
