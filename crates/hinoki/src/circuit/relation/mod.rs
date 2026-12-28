@@ -44,6 +44,77 @@ fn span(range: &Span) -> Range<usize> {
     range.start as usize..range.end as usize
 }
 
+/// The products of a relation that is being compiled, and what names them.
+#[cfg(feature = "std")]
+struct Products<'a> {
+    /// The degree of each product.
+    degrees: &'a [u32],
+    factored: bool,
+    products: &'a mut Vec<Product>,
+    factor_bounds: &'a mut Vec<u32>,
+    groups: &'a mut Vec<ProductGroup>,
+    witness: &'a mut Vec<WitnessProduct>,
+}
+
+#[cfg(feature = "std")]
+impl Products<'_> {
+    /// Sort the products by degree for the factored gate sumcheck, and
+    /// group them and their factor bounds by it. The witness polynomials
+    /// name products by index, so they follow.
+    fn order(self) {
+        let degrees = self.degrees;
+        let mut order: Vec<_> = (0..offset(degrees.len())).collect();
+        if self.factored {
+            order.sort_by_key(|&product| degrees[product as usize]);
+        }
+        // Where each product's bounds are while the products are in the
+        // order the gates emitted them.
+        let starts: Vec<_> = degrees
+            .iter()
+            .scan(0, |next, degree| {
+                let start = *next;
+                *next += degree + 1;
+                Some(start)
+            })
+            .collect();
+        let mut products = Vec::with_capacity(order.len());
+        let mut bounds = Vec::with_capacity(self.factor_bounds.len());
+        let mut moved = vec![WitnessProduct::default(); order.len()];
+        for (to, &from) in (0..).zip(&order) {
+            let degree = degrees[from as usize];
+            let at = WitnessProduct {
+                product: to,
+                bounds: offset(bounds.len()),
+                degree,
+            };
+            match self.groups.last_mut() {
+                Some(group) if group.degree == degree => group.products.end = to + 1,
+                _ => self.groups.push(ProductGroup {
+                    degree,
+                    products: to..to + 1,
+                    bounds: at.bounds,
+                }),
+            }
+            let start = starts[from as usize] as usize;
+            bounds.extend_from_slice(&self.factor_bounds[start..=start + degree as usize]);
+            products.push(self.products[from as usize]);
+            moved[from as usize] = at;
+        }
+        *self.products = products;
+        *self.factor_bounds = bounds;
+        self.groups.shrink_to_fit();
+        for product in self.witness {
+            *product = moved[product.product as usize];
+        }
+    }
+}
+
+/// Sort the bit products by their shared right factor.
+#[cfg(feature = "std")]
+fn order_bit_products(bit_products: &mut [BitProduct]) {
+    bit_products.sort_unstable_by_key(|p| (p.right, p.equation));
+}
+
 fn offset(len: usize) -> u32 {
     u32::try_from(len).expect("a relation table holds fewer than 2^32 entries")
 }
@@ -962,11 +1033,14 @@ impl Relation {
             .map(|binding| (binding.start, binding.bits, atoms[&binding.cell]))
             .collect();
         match separate_at.filter(|_| binary.bits != 0) {
-            Some(rows) => c.bind_separated_binary_of(binary, bindings, rows)?,
-            None => c.bind_binary_of(binary, bindings)?,
+            // This orders the products too, beside placing the slots.
+            Some(rows) => c.bind_separated_binary_and_order(binary, bindings, rows)?,
+            None => {
+                c.bind_binary_of(binary, bindings)?;
+                c.check_step_order()?;
+                c.order_products();
+            }
         }
-        c.check_step_order()?;
-        c.order_products();
         #[cfg(feature = "std")]
         if std::env::var_os("HALO2_FULL_BITZ_CENSUS").is_some() {
             println!(
@@ -1207,6 +1281,19 @@ impl FieldSide {
             c.lookup(lookup, table)?;
         }
         c.bind_packed_public()?;
+        // Each compiled shape keeps the shape of the layout that it was
+        // compiled from, and by now nothing else does: the gates are gone.
+        // So freeing the compiled shapes frees the expression of every
+        // shape, a tree of boxes each, which takes milliseconds on the
+        // thread that goes on to bind the binary circuit. The shapes have
+        // nothing in common, so the workers free one each.
+        #[cfg(feature = "multicore")]
+        if ahead {
+            use crate::multicore::prelude::*;
+            let shapes = shapes.into_inner().expect("no panic with the lock");
+            let shapes: Vec<_> = shapes.into_iter().collect();
+            shapes.into_par_iter().for_each(drop);
+        }
         let mut widths = widths.to_vec();
         widths.sort_unstable();
         Ok(Self {
@@ -1671,54 +1758,26 @@ impl Compiler {
     /// shared right factor. The witness polynomials name products by index,
     /// so they follow.
     fn order_products(&mut self) {
+        let (products, bit_products, _) = self.products_and_slots();
+        products.order();
+        order_bit_products(bit_products);
+    }
+
+    /// What [`Self::order_products`] reads and writes of the products, the
+    /// bit products that it sorts, and the slots, which it does not read.
+    /// A caller that has the three apart can order the products, sort the
+    /// bit products and move the slots at a time.
+    fn products_and_slots(&mut self) -> (Products<'_>, &mut [BitProduct], &mut [Slot]) {
         let relation = &mut self.relation;
-        let degrees = &self.product_degrees;
-        let mut order: Vec<_> = (0..offset(degrees.len())).collect();
-        if relation.factored {
-            order.sort_by_key(|&product| degrees[product as usize]);
-        }
-        // Where each product's bounds are while the products are in the
-        // order the gates emitted them.
-        let starts: Vec<_> = degrees
-            .iter()
-            .scan(0, |next, degree| {
-                let start = *next;
-                *next += degree + 1;
-                Some(start)
-            })
-            .collect();
-        let mut products = Vec::with_capacity(order.len());
-        let mut bounds = Vec::with_capacity(relation.factor_bounds.len());
-        let mut moved = vec![WitnessProduct::default(); order.len()];
-        for (to, &from) in (0..).zip(&order) {
-            let degree = degrees[from as usize];
-            let at = WitnessProduct {
-                product: to,
-                bounds: offset(bounds.len()),
-                degree,
-            };
-            match relation.product_groups.last_mut() {
-                Some(group) if group.degree == degree => group.products.end = to + 1,
-                _ => relation.product_groups.push(ProductGroup {
-                    degree,
-                    products: to..to + 1,
-                    bounds: at.bounds,
-                }),
-            }
-            let start = starts[from as usize] as usize;
-            bounds.extend_from_slice(&relation.factor_bounds[start..=start + degree as usize]);
-            products.push(relation.products[from as usize]);
-            moved[from as usize] = at;
-        }
-        relation.products = products;
-        relation.factor_bounds = bounds;
-        relation.product_groups.shrink_to_fit();
-        for product in &mut relation.witness_products {
-            *product = moved[product.product as usize];
-        }
-        relation
-            .bit_products
-            .sort_unstable_by_key(|p| (p.right, p.equation));
+        let products = Products {
+            degrees: &self.product_degrees,
+            factored: relation.factored,
+            products: &mut relation.products,
+            factor_bounds: &mut relation.factor_bounds,
+            groups: &mut relation.product_groups,
+            witness: &mut relation.witness_products,
+        };
+        (products, &mut relation.bit_products, &mut relation.slots)
     }
 
     /// The witness steps name no slots, so check that they set every slot
