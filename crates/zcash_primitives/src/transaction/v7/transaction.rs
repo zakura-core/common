@@ -34,8 +34,8 @@ use super::{
     coinbase::CoinbaseBundle,
     envelope::{BundleData, Envelope, Header},
     fields::{
-        IronwoodBundle, JoinSplitData, OrchardBundle, SaplingBundle, ShieldedBalances, V7Fields,
-        ValueDeltas, WithdrawalData, value_pool_deltas,
+        IronwoodBundle, JoinSplitData, SaplingBundle, ShieldedBalances, V7Fields, ValueDeltas,
+        WithdrawalData, value_pool_deltas,
     },
     registry::{BundleId, BundleType, Registration},
     rules::BundleRuleError,
@@ -81,23 +81,13 @@ impl Transaction {
             proof: pop_proof()?,
             balance,
         }));
-        let (sapling_bundle, orchard_bundle) = match withdrawal {
-            Some(w) => {
-                let data = WithdrawalData {
-                    fields: w.fields,
-                    balance: w.balance,
-                    proof: pop_proof()?,
-                };
-                match w.source {
-                    super::WithdrawalSource::Sapling => {
-                        (Some(SaplingBundle::Withdrawal(data)), None)
-                    }
-                    super::WithdrawalSource::Orchard => {
-                        (None, Some(OrchardBundle::Withdrawal(data)))
-                    }
-                }
-            }
-            None => (None, None),
+        let sapling_bundle = match withdrawal {
+            Some(w) => Some(SaplingBundle::Withdrawal(WithdrawalData {
+                fields: w.fields,
+                balance: w.balance,
+                proof: pop_proof()?,
+            })),
+            None => None,
         };
         TransactionData {
             version: TxVersion::V7,
@@ -107,7 +97,7 @@ impl Transaction {
             transparent_bundle: None,
             sprout_bundle: None,
             sapling_bundle,
-            orchard_bundle,
+            orchard_bundle: None,
             ironwood_bundle,
             v7: Some(fields),
             pq: None,
