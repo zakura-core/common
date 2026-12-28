@@ -468,10 +468,10 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         Some(v7::bundle_digests::recovery_effects_hash(w.effects()))
     }
 
-    fn digest_bonsai(
+    fn digest_ironwood_joinsplits(
         &self,
-        orchard: Option<&v7::bonsai_joinsplit::OrchardKeySwitch>,
-        joinsplits: &v7::bonsai_joinsplit::BonsaiJoinSplits,
+        orchard: Option<&v7::ironwood_joinsplit::OrchardKeySwitch>,
+        joinsplits: &v7::ironwood_joinsplit::IronwoodJoinSplits,
     ) -> (Self::OrchardDigest, Self::IronwoodDigest) {
         (
             orchard.map(|bundle| bundle.effects_digest()),
@@ -892,10 +892,10 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         Some(v7::bundle_digests::recovery_auth_hash(w.proof()))
     }
 
-    fn digest_bonsai(
+    fn digest_ironwood_joinsplits(
         &self,
-        orchard: Option<&v7::bonsai_joinsplit::OrchardKeySwitch>,
-        joinsplits: &v7::bonsai_joinsplit::BonsaiJoinSplits,
+        orchard: Option<&v7::ironwood_joinsplit::OrchardKeySwitch>,
+        joinsplits: &v7::ironwood_joinsplit::IronwoodJoinSplits,
     ) -> (Self::OrchardDigest, Self::IronwoodDigest) {
         (
             orchard.map(|bundle| bundle.auth_digest()),

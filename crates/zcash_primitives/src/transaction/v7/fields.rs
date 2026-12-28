@@ -6,9 +6,9 @@ use core::num::NonZeroI64;
 use zcash_protocol::value::ZatBalance;
 
 use super::{
-    bonsai_joinsplit::{BonsaiJoinSplits, OrchardKeySwitch},
     coinbase::CoinbaseBundle,
     envelope::ValuePoolDelta,
+    ironwood_joinsplit::{IronwoodJoinSplits, OrchardKeySwitch},
     registry::BundleId,
 };
 
@@ -75,10 +75,10 @@ pub(in crate::transaction) fn sapling_id(deltas: &[ValuePoolDelta]) -> BundleId 
     }
 }
 
-/// Only a key switch can spend Orchard alongside Bonsai JoinSplits. It may have
+/// Only a key switch can spend Orchard alongside Ironwood JoinSplits. It may have
 /// zero Orchard balance, so the delta alone cannot identify this variant.
 pub(in crate::transaction) fn orchard_id(ironwood: BundleId) -> BundleId {
-    if ironwood == BundleId::BONSAI_JOINSPLIT {
+    if ironwood == BundleId::IRONWOOD_JOINSPLIT {
         BundleId::ORCHARD_KEY_SWITCH
     } else {
         BundleId::ORCHARD
@@ -191,4 +191,7 @@ macro_rules! pool_bundle {
 
 pool_bundle!(SaplingBundle, Withdrawal(SaplingWithdrawal));
 pool_bundle!(OrchardBundle, KeySwitch(OrchardKeySwitch));
-pool_bundle!(IronwoodBundle, Bonsai(alloc::boxed::Box<BonsaiJoinSplits>));
+pool_bundle!(
+    IronwoodBundle,
+    JoinSplit(alloc::boxed::Box<IronwoodJoinSplits>)
+);

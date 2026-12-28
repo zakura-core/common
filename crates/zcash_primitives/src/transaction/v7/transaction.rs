@@ -58,8 +58,8 @@ impl Transaction {
         {
             return super::sapling_recovery::read(envelope);
         }
-        if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::BONSAI_JOINSPLIT) {
-            return Ok(super::bonsai_joinsplit::read(&envelope)?);
+        if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::IRONWOOD_JOINSPLIT) {
+            return Ok(super::ironwood_joinsplit::read(&envelope)?);
         }
         from_envelope(envelope, None)?.freeze()
     }
@@ -319,8 +319,8 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         effects.push(payload(id, |w| bundle.write_effects(w))?);
         auths.push(payload(id, |w| bundle.write_auth(w))?);
     }
-    if let Some(bundle) = tx.bonsai_joinsplits() {
-        let id = BundleId::BONSAI_JOINSPLIT;
+    if let Some(bundle) = tx.ironwood_joinsplits() {
+        let id = BundleId::IRONWOOD_JOINSPLIT;
         effects.push(payload(id, |w| bundle.write_effects(w))?);
         auths.push(payload(id, |w| bundle.write_auth(w))?);
     }

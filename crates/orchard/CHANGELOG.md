@@ -10,6 +10,34 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.10] - 2026-12-28
+
+### Changed
+
+- Verifying a five-note Bonsai payment now takes about 3% less time on
+  Apple silicon and about 10% less in the default x86-64 build
+  ([#1151](https://github.com/zakura-core/common/pull/1151)).
+- Updated the keys for two-note and five-note Bonsai payments. The circuits
+  commit to about 32,000 fewer witness bits. Regenerate pending proofs with
+  the new keys. Old and new keys cannot verify each other's proofs
+  ([#1176](https://github.com/zakura-core/common/pull/1176)).
+- Sign Ironwood payments with the new `BONSAI_V2.context`,
+  `Zcash Ironwood spend`. The signing context and the key derivation change
+  below also affect both payment keys
+  ([#1252](https://github.com/zakura-core/common/pull/1252)).
+
+### Removed
+
+- Removed the spending-key JoinSplit proof API. Use a key switch for legacy notes and a Bonsai signature for payments ([#1256](https://github.com/zakura-core/common/pull/1256)).
+
+### Security
+
+- `hardware_wallet::bonsai_viewing_key` now derives `rivk_ext` from a Bonsai key under
+  a first byte of its own, `0x0E`, instead of the one that ZIP 2005 gives keys from
+  `qsk`. The personalization of `qk` is now `ZcashBonsaiLt_qk`. Every shielded
+  address that commits to a Bonsai Lite key changes
+  ([#1252](https://github.com/zakura-core/common/pull/1252)).
+
 ## [8.0.0-alpha.9] - 2026-12-27
 
 ### Added

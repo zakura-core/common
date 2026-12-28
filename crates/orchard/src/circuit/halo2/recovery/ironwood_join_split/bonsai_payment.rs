@@ -8,8 +8,8 @@
 //!
 //! - `ak` and `nk` are witnesses, and the circuit checks that each encodes an integer below
 //!   `q_P`;
-//! - `rivk_ext = H^rivk_ext_qk(ak, nk)` of ZIP 2005, where `qk` is a hash of a Bonsai public
-//!   key `pk`, as in [`bonsai_viewing_key`](crate::hardware_wallet::bonsai_viewing_key);
+//! - `rivk_ext` is a hash of `ak`, `nk` and `qk`, where `qk` is a hash of a Bonsai public key
+//!   `pk`, as in [`bonsai_viewing_key`](crate::hardware_wallet::bonsai_viewing_key);
 //! - a Bonsai signature over `SigHash` verifies under `pk`.
 //!
 //! The address of each input commits to `rivk_ext`, `ak` and `nk` through its incoming
