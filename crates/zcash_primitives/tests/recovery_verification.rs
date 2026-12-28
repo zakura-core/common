@@ -24,14 +24,25 @@ fn verify_signed_sapling_withdrawal() {
     );
     let sapling = SaplingRecoveryKey::compile().unwrap();
     let two = BonsaiJoinSplitKey::<2>::new().unwrap().into_verifier();
-    let verify = |tx: &Transaction| {
+    let withdrawal = tx.sapling_withdrawal().unwrap();
+    let root = withdrawal.statement().root;
+    let verify_at = |tx: &Transaction, frozen_root| {
         tx.verify_recovery(RecoveryVerifier::SaplingWithdrawal {
             sapling: &sapling,
             two: &two,
+            frozen_root,
         })
     };
+    let verify = |tx: &Transaction| verify_at(tx, root);
     assert!(verify(&tx));
-    let withdrawal = tx.sapling_withdrawal().unwrap();
+
+    // The proofs hold for the tree that their maker built. A node whose frozen root
+    // differs must refuse them.
+    for byte in [0, 31] {
+        let mut other = root;
+        other[byte] ^= 1;
+        assert!(!verify_at(&tx, other));
+    }
     let sighash = hex::decode("953704e31728f5591f3cbf451bfbe45138bab89a1b1def629122ec01b2ca57a8")
         .unwrap()
         .try_into()
@@ -43,7 +54,8 @@ fn verify_signed_sapling_withdrawal() {
     }));
 
     // Only the Sapling root is in the effects. Changing either root with
-    // the original proofs must fail, even when the transaction ID is unchanged.
+    // the original proofs must fail, even when the transaction ID is unchanged
+    // and even for a node that expects the changed Sapling root.
     let (header, deltas, mut effects, auth) = envelope.into_parts();
     let changed = |effects, auth| {
         read(Envelope::new(header, deltas.clone(), effects, auth).unwrap()).unwrap()
@@ -63,6 +75,9 @@ fn verify_signed_sapling_withdrawal() {
     let changed_root = changed(effects, auth);
     assert_ne!(tx.txid(), changed_root.txid());
     assert!(!verify(&changed_root));
+    let named = changed_root.sapling_withdrawal().unwrap().statement().root;
+    assert_ne!(named, root);
+    assert!(!verify_at(&changed_root, named));
 }
 
 #[test]

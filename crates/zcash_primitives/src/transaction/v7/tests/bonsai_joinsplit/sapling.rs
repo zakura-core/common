@@ -172,14 +172,20 @@ fn sapling_with_bonsai_two_by_two_and_ironwood_reanchoring() {
     let key = BonsaiJoinSplitKey::<2>::new().unwrap();
     let cases = [false, true].map(|funded| prove(funded, &sap, &key));
     let verifier = key.into_verifier();
-    let verify = |tx: &Transaction| {
+    // A node passes the root that its chain froze. Here that is the root each
+    // transaction names, so only the proofs can refuse it.
+    let named = |tx: &Transaction| tx.sapling_withdrawal().unwrap().statement().root;
+    let verify_at = |tx: &Transaction, frozen_root| {
         tx.verify_recovery(RecoveryVerifier::SaplingWithdrawal {
             sapling: &sap,
             two: &verifier,
+            frozen_root,
         })
     };
+    let verify = |tx: &Transaction| verify_at(tx, named(tx));
     for tx in cases.into_iter().flatten() {
         assert!(verify(&tx));
+        assert!(!verify_at(&tx, [0; 32]));
         assert!(!tx.verify_recovery(RecoveryVerifier::BonsaiPayment {
             two: Some(&verifier),
             five: None

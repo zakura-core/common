@@ -14,7 +14,8 @@
 //!
 //! The [pqzcash draft] includes every anchor in the shared signature hash. We follow
 //! [ZIP 248] for Ironwood and Orchard and put their anchors in authorizing data.
-//! The frozen Sapling root stays in the effects, so both proofs commit to it.
+//! The frozen Sapling root stays in the effects, so both proofs commit to it, and
+//! verification compares it with the root that the node supplies.
 //!
 //! A wallet can update a funded input's path to a later eligible Ironwood root and
 //! make a fresh JoinSplit proof with the original Bonsai signature and Sapling proof.
