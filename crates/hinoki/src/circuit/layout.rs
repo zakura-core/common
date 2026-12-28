@@ -734,6 +734,55 @@ impl Layout {
 /// width of its cell stands for, with the numbers that the gate allows.
 type Kept = (Vec<(usize, Gate)>, Vec<(Cell, u16)>);
 
+/// The first leaf of a gate on a row that is each cell, by the cell. A gate
+/// may have a hundred leaves, and looking through the ones before for
+/// each takes their number squared.
+struct FirstLeaves {
+    /// A cell, the gate and row that it was entered for, and its leaf.
+    entries: Vec<(Cell, u32, u16)>,
+    /// What stands for the gate and row at hand. No entry has it at first.
+    stamp: u32,
+}
+
+impl FirstLeaves {
+    /// For gates of at most this many leaves.
+    fn new(leaves: usize) -> Self {
+        // At most half of the entries are ever taken, so a search ends.
+        let entries = (2 * leaves).next_power_of_two().max(2);
+        Self {
+            entries: alloc::vec![(0, 0, 0); entries],
+            stamp: 0,
+        }
+    }
+
+    /// Forget the leaves, for the next gate or row.
+    fn clear(&mut self) {
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.entries.fill((0, 0, 0));
+            self.stamp = 1;
+        }
+    }
+
+    /// The first leaf that was `cell` since the last [`Self::clear`]:
+    /// `leaf`, unless an earlier one was.
+    fn first(&mut self, cell: Cell, leaf: u16) -> u16 {
+        let mask = self.entries.len() - 1;
+        let mut at = (cell.wrapping_mul(0x9E37_79B1) >> 16) as usize & mask;
+        loop {
+            let entry = &mut self.entries[at];
+            if entry.1 != self.stamp {
+                *entry = (cell, self.stamp, leaf);
+                return leaf;
+            }
+            if entry.0 == cell {
+                return entry.2;
+            }
+            at = (at + 1) & mask;
+        }
+    }
+}
+
 /// Whether a range of these numbers is all that a width says: the first
 /// few numbers, a power of two of them, and at least two. `mask` has a bit
 /// for each number of the range.
@@ -1327,6 +1376,8 @@ impl Layout {
                 })
             })
             .collect();
+        let most_leaves = kinds.iter().map(|(leaves, _)| leaves.len()).max();
+        let most_leaves = most_leaves.unwrap_or(0);
         let gate_blocks = || -> Vec<Result<Kept, &'static str>> {
             (0..rows.div_ceil(BLOCK))
                 .into_par_iter()
@@ -1351,6 +1402,7 @@ impl Layout {
                     // says which kind of row it is.
                     let mut cells: Vec<Cell> = Vec::new();
                     let mut key: Vec<u8> = Vec::new();
+                    let mut first_leaves = FirstLeaves::new(most_leaves);
                     // A gate is mostly of one kind on the rows that follow each
                     // other. So the kind of the last row of each gate is kept
                     // here with what said so, and the kinds of the gate are
@@ -1369,6 +1421,7 @@ impl Layout {
                             let (leaves, known) = &kinds[id];
                             cells.clear();
                             key.clear();
+                            first_leaves.clear();
                             for leaf in leaves {
                                 if let Expression::Fixed(query) = leaf
                                     && let numbers = &numbers[query.column_index()]
@@ -1397,8 +1450,7 @@ impl Layout {
                                     }
                                     Atom::Cell(cell) => {
                                         // The first leaf that is this cell.
-                                        let first = cells.iter().position(|&other| other == cell);
-                                        let first = first.unwrap_or(cells.len()) as u16;
+                                        let first = first_leaves.first(cell, cells.len() as u16);
                                         key.push(2);
                                         key.extend_from_slice(&first.to_le_bytes());
                                         cells.push(cell);
@@ -1831,6 +1883,25 @@ mod query_tests {
         plonk::{ConstraintSystem, backend::Assembly},
         poly::Rotation,
     };
+
+    #[test]
+    fn the_first_leaf_of_a_cell_is_the_one_that_looking_through_them_finds() {
+        let mut seed = 7u64;
+        let mut next = |below: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % below
+        };
+        let mut first_leaves = FirstLeaves::new(40);
+        for _ in 0..2_000 {
+            // Few cells, so that many come again, and some far apart.
+            let cells: Vec<Cell> = (0..next(41)).map(|_| (next(12) << 20) as Cell).collect();
+            first_leaves.clear();
+            for (leaf, &cell) in cells.iter().enumerate() {
+                let found = cells.iter().position(|&other| other == cell).unwrap();
+                assert_eq!(first_leaves.first(cell, leaf as u16), found as u16);
+            }
+        }
+    }
 
     /// A gate that the layout does not keep has to be one that the
     /// compiler would write nothing for.
