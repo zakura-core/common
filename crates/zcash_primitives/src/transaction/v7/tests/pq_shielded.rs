@@ -213,7 +213,7 @@ fn ordinary_v7_uses_the_same_reader_with_pq_shielded_enabled() {
 fn payment_keys_accept_only_payments() {
     use super::super::pq_shielded::Verifier;
 
-    let keys = || Verifier::BonsaiPayment {
+    let keys = || Verifier::IronwoodPayment {
         two: None,
         five: None,
     };

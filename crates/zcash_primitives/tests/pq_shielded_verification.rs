@@ -46,7 +46,7 @@ fn verify_signed_sapling_withdrawal() {
         })
     );
     assert!(!verify_at(&tx, [0; 32]));
-    assert!(!tx.verify_pq_shielded(Verifier::BonsaiPayment {
+    assert!(!tx.verify_pq_shielded(Verifier::IronwoodPayment {
         two: None,
         five: None
     }));
