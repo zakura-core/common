@@ -16,8 +16,8 @@ use super::super::{
     BundleData, BundleId, BundleRuleError, BundleType, BundleVariant, Envelope, Header,
     MAX_V7_EXPIRY_HEIGHT, ValuePoolDelta,
     ironwood_joinsplit::{
-        Authorization, Effects, Error, JoinSplit, KeySwitchAuthorization, Kind, OrchardSpend,
-        minimum_fee, read,
+        Authorization, Effects, EncryptedJoinSplit, Error, JoinSplit, KeySwitchAuthorization, Kind,
+        OrchardSpend, minimum_fee, read,
     },
     recovery::Recovery,
 };
@@ -61,7 +61,15 @@ fn payloads(count: u8) -> Vec<OpaquePayload> {
 fn effects(kind: Kind, joinsplits: Vec<JoinSplit>) -> Result<Effects, Error> {
     let outputs = joinsplits.iter().map(|js| js.outputs.len() as u8).sum();
     let fee = Zatoshis::const_from_u64(800);
-    Effects::new(header(), fee, kind, joinsplits, payloads(outputs))
+    let mut payloads = payloads(outputs).into_iter();
+    let encrypted = joinsplits
+        .into_iter()
+        .map(|js| {
+            let associated = payloads.by_ref().take(js.outputs.len()).collect();
+            EncryptedJoinSplit::new(js, associated)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Effects::new(header(), fee, kind, encrypted)
 }
 
 fn proof(bytes: &[u8]) -> Proof {
@@ -535,6 +543,21 @@ fn fees() {
 }
 
 #[test]
+fn encrypted_joinsplits_check_each_payload_count_before_combining() {
+    // One missing and one extra would cancel out in a bundle-wide count.
+    for count in [1, 3] {
+        assert!(matches!(
+            EncryptedJoinSplit::new(joinsplit(1, 2, 2, 800), payloads(count)),
+            Err(Error::Size)
+        ));
+    }
+    assert!(matches!(
+        EncryptedJoinSplit::new(joinsplit(1, 5, 2, 800), payloads(2)),
+        Err(Error::Size)
+    ));
+}
+
+#[test]
 fn malformed_effects() {
     let key_switch = |orchard| Kind::KeySwitch {
         commitment: [9; 64],
@@ -561,20 +584,20 @@ fn malformed_effects() {
         ..header()
     };
     let fee = Zatoshis::const_from_u64(800);
-    let joinsplits = vec![joinsplit(1, 2, 2, 800)];
-    let error = Effects::new(other, fee, Kind::Payment, joinsplits.clone(), payloads(2));
+    let encrypted = || vec![EncryptedJoinSplit::new(joinsplit(1, 2, 2, 800), payloads(2)).unwrap()];
+    let error = Effects::new(other, fee, Kind::Payment, encrypted());
     assert!(matches!(error, Err(Error::Branch)));
 
     let last = Header {
         expiry_height: MAX_V7_EXPIRY_HEIGHT,
         ..header()
     };
-    assert!(Effects::new(last, fee, Kind::Payment, joinsplits.clone(), payloads(2)).is_ok());
+    assert!(Effects::new(last, fee, Kind::Payment, encrypted()).is_ok());
     let late = Header {
         expiry_height: MAX_V7_EXPIRY_HEIGHT + 1,
         ..header()
     };
-    let error = Effects::new(late, fee, Kind::Payment, joinsplits, payloads(2));
+    let error = Effects::new(late, fee, Kind::Payment, encrypted());
     assert!(matches!(error, Err(Error::Expiry)));
 }
 
@@ -775,9 +798,10 @@ mod proofs {
         let witness =
             JoinSplitWitness::<2>::new(fvk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
 
-        let (joinsplit, payloads, witness) =
+        let (joinsplit, witness) =
             JoinSplit::encrypt(witness, [(None, [0; 512]); 2], &mut rng).unwrap();
-        assert_eq!(payloads.len(), 2);
+        assert_eq!(joinsplit.payloads().len(), 2);
+        let joinsplit = joinsplit.joinsplit();
 
         // The witness still gives what its proof will show, which is what was encrypted.
         assert_eq!(joinsplit.nullifiers, witness.nullifiers());
@@ -831,8 +855,7 @@ mod proofs {
             let witness =
                 JoinSplitWitness::<10, 2>::new(old.clone(), anchor, inputs, outputs, &mut rng)
                     .unwrap();
-            let (joinsplit, payloads, witness) =
-                JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
+            let (joinsplit, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
             let extra = KeyCommitmentExtra::for_key_switch(&witness.nullifiers()[0]);
             let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
             let kind = Kind::KeySwitch {
@@ -842,7 +865,7 @@ mod proofs {
                     .map(|w| OrchardSpend::new(w).unwrap())
                     .collect(),
             };
-            let effects = Effects::new(header(), fee, kind, vec![joinsplit], payloads).unwrap();
+            let effects = Effects::new(header(), fee, kind, vec![joinsplit]).unwrap();
             let sighash = effects.sighash();
             let approval = auth_key.prove(&sk, &extra, &trapdoor, &sighash).unwrap();
             let validity = validity_key
@@ -915,9 +938,8 @@ mod proofs {
         let outputs = [4400, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
         let anchor = tree.anchor();
         let witness = JoinSplitWitness::<2>::new(new, anchor, inputs, outputs, &mut rng).unwrap();
-        let (joinsplit, payloads, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
-        let effects =
-            Effects::new(header(), fee, Kind::Payment, vec![joinsplit], payloads).unwrap();
+        let (joinsplit, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
+        let effects = Effects::new(header(), fee, Kind::Payment, vec![joinsplit]).unwrap();
         let sighash = effects.sighash();
         let signature = BonsaiAuthorization {
             public_key: signer.public_key(),
@@ -995,17 +1017,13 @@ mod proofs {
             &mut rng,
         )
         .unwrap();
-        let (first, mut payloads, two) =
-            JoinSplit::encrypt(two, [(None, [0; 512]); 2], &mut rng).unwrap();
-        let (second, rest, five) =
-            JoinSplit::encrypt(five, [(None, [0; 512]); 5], &mut rng).unwrap();
-        payloads.extend(rest);
+        let (first, two) = JoinSplit::encrypt(two, [(None, [0; 512]); 2], &mut rng).unwrap();
+        let (second, five) = JoinSplit::encrypt(five, [(None, [0; 512]); 5], &mut rng).unwrap();
         let effects = Effects::new(
             header(),
             Zatoshis::const_from_u64(800),
             Kind::Payment,
             vec![first, second],
-            payloads,
         )
         .unwrap();
         let sighash = effects.sighash();
