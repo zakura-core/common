@@ -448,12 +448,58 @@ impl Compiler {
     /// Bind `binary`, which the relation is given afterwards, to the field
     /// side, with its slots apart from the arithmetic ones. Nothing of the
     /// circuit is changed.
+    #[cfg(test)]
     pub(super) fn bind_separated_binary_of(
         &mut self,
         binary: &BinaryCircuit,
         bindings: Vec<(usize, usize, Atom)>,
         rows: usize,
     ) -> Result<(), &'static str> {
+        let unplaced = self.bind_unplaced(binary, bindings)?;
+        let placed = Self::place_slots(&mut self.relation.slots, binary, unplaced, rows)?;
+        self.set_placed(placed);
+        Ok(())
+    }
+
+    /// [`Self::bind_separated_binary_of`], then [`Self::check_step_order`]
+    /// and [`Self::order_products`], with the errors in that order.
+    ///
+    /// Once the bound cells are read and the word additions are bound, the
+    /// relation has all its slots and products. Where the slots go reads
+    /// and writes the slots alone, and the order of the products nothing of
+    /// the slots, so the two are worked out at a time, and the bit products
+    /// are sorted beside both.
+    pub(super) fn bind_separated_binary_and_order(
+        &mut self,
+        binary: &BinaryCircuit,
+        bindings: Vec<(usize, usize, Atom)>,
+        rows: usize,
+    ) -> Result<(), &'static str> {
+        let unplaced = self.bind_unplaced(binary, bindings)?;
+        // The steps are checked while the bit products are in step order.
+        // The check reads how many slots there are and not where they are.
+        let step_order = self.check_step_order();
+        let (products, bit_products, slots) = self.products_and_slots();
+        let order = || {
+            crate::multicore::join(
+                || products.order(),
+                || super::products::order_bit_products(bit_products),
+            );
+        };
+        let place = || Self::place_slots(slots, binary, unplaced, rows);
+        let (placed, ()) = crate::multicore::join(place, order);
+        self.set_placed(placed?);
+        step_order
+    }
+
+    /// Read the cells that `binary` binds and bind its word additions,
+    /// which gives the relation its last slots and products. The slots are
+    /// still where they were made.
+    fn bind_unplaced(
+        &mut self,
+        binary: &BinaryCircuit,
+        bindings: Vec<(usize, usize, Atom)>,
+    ) -> Result<Unplaced, &'static str> {
         let mut resolved = Vec::with_capacity(bindings.len());
         let mut canonical = BTreeSet::new();
         for (start, width, atom) in bindings {
@@ -480,19 +526,38 @@ impl Compiler {
             .ok_or("binary witness too large")?;
         self.relation.bits = bits;
         self.bind_word_additions(&binary.additions, offset)?;
+        Ok(Unplaced {
+            resolved,
+            offset,
+            bits,
+        })
+    }
 
+    /// Where each slot goes with the slots of `binary` apart from the
+    /// arithmetic ones, moving the slots there.
+    fn place_slots(
+        slots: &mut [Slot],
+        binary: &BinaryCircuit,
+        unplaced: Unplaced,
+        rows: usize,
+    ) -> Result<Placed, &'static str> {
+        let Unplaced {
+            resolved,
+            offset,
+            bits,
+        } = unplaced;
         // Keep each word-addition interval contiguous. Binding cells occupy
         // the end of the original arithmetic region so the binary projection
         // can visit them without allocating rows for every Pallas column.
         // The class of each bit, as runs of one class. A witness has millions
         // of bits and a few thousand runs: the arithmetic bits, the bound
         // cells among them, and the word additions among the binary slots.
-        let word = (self.relation.slots.iter())
+        let word = (slots.iter())
             .filter(|slot| slot.bit() >= offset)
             .map(|slot| slot.bit()..slot.bit() + slot.width());
         let bound = resolved.iter().filter_map(|&(_, _, value)| match value {
             Value::Var(var) => {
-                let slot = self.relation.slots[var as usize];
+                let slot = slots[var as usize];
                 Some(slot.bit()..slot.bit() + slot.width())
             }
             Value::Constant(_) => None,
@@ -590,11 +655,9 @@ impl Compiler {
         {
             use crate::multicore::prelude::*;
             const PIECE: usize = 1 << 12;
-            let pieces: Vec<&mut [Slot]> = self.relation.slots.chunks_mut(PIECE).collect();
+            let pieces: Vec<&mut [Slot]> = slots.chunks_mut(PIECE).collect();
             (pieces.into_par_iter()).try_for_each(|piece| piece.iter_mut().try_for_each(moved))?;
         }
-        // Cached bit views are keyed by their addresses before the move.
-        self.views.clear();
         let bindings = resolved
             .into_iter()
             .map(|(start, width, value)| BinaryEquality {
@@ -602,22 +665,50 @@ impl Compiler {
                 width,
                 bits: match value {
                     Value::Constant(value) => BoundBits::Constant(value.to_repr()),
-                    Value::Var(var) => BoundBits::Cell(self.relation.slots[var as usize]),
+                    Value::Var(var) => BoundBits::Cell(slots[var as usize]),
                 },
             })
             .collect();
-        self.relation.bits = end;
-        self.relation.binary_start = binary_start;
-        self.relation.separated_binary = Some(SeparatedBinary {
-            addresses: binary_addresses,
-            order,
-            arithmetic_bits,
-            projection_start,
-            end,
-            bindings,
-        });
-        Ok(())
+        Ok(Placed {
+            binary_start,
+            separated: SeparatedBinary {
+                addresses: binary_addresses,
+                order,
+                arithmetic_bits,
+                projection_start,
+                end,
+                bindings,
+            },
+        })
     }
+
+    /// Take up where [`Self::place_slots`] put the slots.
+    fn set_placed(&mut self, placed: Placed) {
+        // Cached bit views are keyed by their addresses before the move.
+        self.views.clear();
+        self.relation.bits = placed.separated.end;
+        self.relation.binary_start = placed.binary_start;
+        self.relation.separated_binary = Some(placed.separated);
+    }
+}
+
+/// What [`Compiler::bind_unplaced`] found, for [`Compiler::place_slots`].
+#[cfg(feature = "std")]
+struct Unplaced {
+    /// Where each binding starts in the binary circuit, its width, and what
+    /// its cell resolved to.
+    resolved: Vec<(usize, usize, Value)>,
+    /// The first bit of the binary circuit, before the slots are placed.
+    offset: usize,
+    /// The bits of the relation with the binary circuit's.
+    bits: usize,
+}
+
+/// Where [`Compiler::place_slots`] put the slots.
+#[cfg(feature = "std")]
+struct Placed {
+    binary_start: usize,
+    separated: SeparatedBinary,
 }
 
 #[cfg(test)]
