@@ -1310,11 +1310,43 @@ impl Layout {
             Ok(())
         };
         const BLOCK: usize = 256;
+        // The gates of a circuit have few guard columns among them, and a
+        // column is zero on most rows. So a block reads each column once,
+        // and then goes over the gates that are on somewhere in it.
+        let polynomials: Vec<&Expression<Fp>> = data.gate_polynomials().collect();
+        let mut guard_columns: Vec<&[Fp]> = Vec::new();
+        let guard_of: Vec<Option<usize>> = (guards.iter())
+            .map(|guard| {
+                guard.map(|column| {
+                    let known = (guard_columns.iter())
+                        .position(|other| core::ptr::eq(other.as_ptr(), column.as_ptr()));
+                    known.unwrap_or_else(|| {
+                        guard_columns.push(column);
+                        guard_columns.len() - 1
+                    })
+                })
+            })
+            .collect();
         let gate_blocks = || -> Vec<Result<Kept, &'static str>> {
             (0..rows.div_ceil(BLOCK))
                 .into_par_iter()
                 .map(|block| {
                     let mut kept = Kept::default();
+                    let block = block * BLOCK..rows.min((block + 1) * BLOCK);
+                    // The rows of the block that each guard column is not
+                    // zero on, a bit each.
+                    let on: Vec<[u64; BLOCK / 64]> = (guard_columns.iter())
+                        .map(|column| {
+                            let mut on = [0; BLOCK / 64];
+                            for (at, value) in column[block.clone()].iter().enumerate() {
+                                on[at / 64] |= u64::from(*value != Fp::ZERO) << (at % 64);
+                            }
+                            on
+                        })
+                        .collect();
+                    let live: Vec<usize> = (0..polynomials.len())
+                        .filter(|&id| guard_of[id].is_none_or(|guard| on[guard] != [0; BLOCK / 64]))
+                        .collect();
                     // The leaves of a gate on a row that are cells, and what
                     // says which kind of row it is.
                     let mut cells: Vec<Cell> = Vec::new();
@@ -1325,11 +1357,15 @@ impl Layout {
                     // asked only when a row says otherwise.
                     let mut last: Vec<Option<(Vec<u8>, Kind)>> =
                         kinds.iter().map(|_| None).collect();
-                    for row in block * BLOCK..rows.min((block + 1) * BLOCK) {
-                        for (id, gate) in data.gate_polynomials().enumerate() {
-                            if guards[id].is_some_and(|column| column[row] == Fp::ZERO) {
+                    for row in block.clone() {
+                        let at = row - block.start;
+                        for &id in &live {
+                            if guard_of[id]
+                                .is_some_and(|guard| on[guard][at / 64] >> (at % 64) & 1 == 0)
+                            {
                                 continue;
                             }
+                            let gate = polynomials[id];
                             let (leaves, known) = &kinds[id];
                             cells.clear();
                             key.clear();
