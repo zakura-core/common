@@ -568,8 +568,15 @@ mod tests {
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write new digests.
     #[test]
     fn keys_match_the_pinned_digests() {
-        fn check<const N: usize>(name: &str, packed_words: usize) {
+        fn check<const N: usize>(name: &str, packed_words: usize, queries: [usize; 2]) {
             let key = BonsaiJoinSplitKey::<N>::compile().unwrap().key;
+            // The occupied words can cross a query threshold without changing the
+            // padded domain. Check this even when regenerating the key digests.
+            assert_eq!(
+                key.beep_query_counts(),
+                queries,
+                "{N}×{N} payment BEEP queries"
+            );
             let digest = key.key_digest();
             if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
                 let path = std::format!("src/circuit_data/circuit_description_{name}");
@@ -579,8 +586,8 @@ mod tests {
             assert_eq!(digest, pinned_digest(N));
             assert_eq!(key.packed_words(), packed_words);
         }
-        check::<2>("ironwood_payment", 1 << 16);
-        check::<5>("ironwood_payment_5", 1 << 17);
+        check::<2>("ironwood_payment", 1 << 16, [37, 28]);
+        check::<5>("ironwood_payment_5", 1 << 17, [35, 27]);
     }
 
     /// The signature check is built on a thread of its own, and the worker
