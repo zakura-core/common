@@ -22,8 +22,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  # Let one main push finish and replace its pending successor with newer pushes.
+  # Keep manual re-runs of old pushes out of the main queue.
+  group: >-
+    ci-${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event.pull_request.number ||
+      (github.event_name == 'push' && github.run_attempt == 1 && github.ref) ||
+      github.run_id
+    }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,6 +38,9 @@ env:
 jobs:
   changes:
     name: Detect changed upstreams
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -45,6 +55,7 @@ jobs:
       librustzcash: ${{ steps.filter.outputs.librustzcash }}
       hinoki: ${{ steps.filter.outputs.hinoki }}
       rust_checks: ${{ steps.filter.outputs.rust_checks }}
+      rust_check_groups: ${{ steps.filter.outputs.rust_check_groups }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,8 +68,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PUSH_BASE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
@@ -68,8 +79,24 @@ jobs:
               head_sha=$PR_HEAD_SHA
               ;;
             push)
-              base_sha=$PUSH_BASE_SHA
               head_sha=$PUSH_HEAD_SHA
+              base_sha=
+              # Several pushes can share this run. Start at a successfully
+              # checked ancestor so changes from replaced runs are included.
+              if successful=$(gh api --method GET \
+                "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+                -f branch=main -f event=push -f status=success -F per_page=100 \
+                --jq '.workflow_runs[].head_sha'); then
+                while IFS= read -r candidate; do
+                  if [[ "$candidate" =~ ^[0-9a-f]{40}$ && "$candidate" != "$head_sha" ]] &&
+                    git merge-base --is-ancestor "$candidate" "$head_sha" 2>/dev/null; then
+                    base_sha=$candidate
+                    break
+                  fi
+                done <<< "$successful"
+              else
+                echo "::warning::Could not list successful main CI runs. Running all suites."
+              fi
               ;;
             merge_group)
               base_sha=$MERGE_BASE_SHA
@@ -81,10 +108,10 @@ jobs:
               ;;
           esac
 
-          if [[ "$base_sha" == "0000000000000000000000000000000000000000" ]] ||
+          if [[ -z "$base_sha" || "$base_sha" == "0000000000000000000000000000000000000000" ]] ||
             ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
-            # Diff a new ref, or an unreachable pre-force-push base, from the
-            # empty tree. The root manifest then conservatively selects all suites.
+            # Diff from the empty tree when there is no usable base. The root
+            # manifest then selects all suites.
             base_sha=$(git hash-object -t tree /dev/null)
           elif [[ "$EVENT_NAME" == pull_request ]]; then
             base_sha=$(git merge-base "$base_sha" "$head_sha")
@@ -247,19 +274,23 @@ jobs:
             librustzcash=true
           fi
 
+          rust_check_groups=()
+          if [[ "$equihash" == true ]]; then
+            rust_check_groups+=(equihash)
+          fi
+          if [[ "$halo2" == true || "$hinoki" == true || "$orchard" == true ||
+                "$pasta_curves" == true || "$sinsemilla" == true ]]; then
+            rust_check_groups+=("halo2 and Orchard")
+          fi
+          if [[ "$reddsa" == true || "$redjubjub" == true ||
+                "$sapling_crypto" == true || "$librustzcash" == true ]]; then
+            rust_check_groups+=("Sapling and librustzcash")
+          fi
           rust_checks=false
-          if [[ "$equihash" == true ||
-            "$halo2" == true ||
-            "$orchard" == true ||
-            "$pasta_curves" == true ||
-            "$reddsa" == true ||
-            "$redjubjub" == true ||
-            "$sapling_crypto" == true ||
-            "$sinsemilla" == true ||
-            "$librustzcash" == true ||
-            "$hinoki" == true ]]; then
+          if (( ${#rust_check_groups[@]} > 0 )); then
             rust_checks=true
           fi
+          rust_check_matrix=$(jq -cn '$ARGS.positional' --args -- "${rust_check_groups[@]}")
 
           {
             echo "equihash=$equihash"
@@ -273,6 +304,7 @@ jobs:
             echo "librustzcash=$librustzcash"
             echo "hinoki=$hinoki"
             echo "rust_checks=$rust_checks"
+            echo "rust_check_groups=$rust_check_matrix"
           } >> "$GITHUB_OUTPUT"
 
   rust-checks:
@@ -284,9 +316,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Groups run as parallel jobs, balanced by their check time. Each
-        # step below names its group.
-        group: [equihash, halo2 and Orchard, Sapling and librustzcash]
+        group: ${{ fromJSON(needs.changes.outputs.rust_check_groups) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -300,6 +330,9 @@ jobs:
         with:
           key: checks-${{ matrix.group }}
       - name: Install build dependencies
+        if: >-
+          matrix.group == 'halo2 and Orchard' &&
+          (needs.changes.outputs.halo2 == 'true' || needs.changes.outputs.orchard == 'true')
         run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev
       # One package per invocation: a grouped invocation lets Cargo unify
       # features across the group, masking a package that cannot build
@@ -907,11 +940,11 @@ jobs:
           # single-threaded jobs also run the `device-prover` tests.
           - threads: multicore
             name_suffix: ""
-            features: batch,multicore,unstable-hinoki,device-key
+            features: halo2_proofs/batch,multicore,device-key
             gadget_features: unstable-hinoki,hinoki/multicore
           - threads: single
             name_suffix: " without multicore"
-            features: batch,unstable-hinoki,device-key,device-prover
+            features: halo2_proofs/batch,device-key,device-prover
             gadget_features: unstable-hinoki-temporary-products
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -926,12 +959,16 @@ jobs:
         shell: bash
         env:
           FEATURES: ${{ matrix.features }}
+          TEST_HALO2: ${{ needs.changes.outputs.halo2 }}
         run: |
-          cargo +stable test --verbose --release \
-            -p zakura-hinoki \
-            -p zakura-halo2-proofs \
-            --no-default-features \
-            --features "$FEATURES"
+          packages=(-p zakura-hinoki)
+          # Hinoki depends on Halo 2. Run Halo 2's own test targets when that
+          # crate or its dependencies also changed.
+          if [[ "$TEST_HALO2" == true ]]; then
+            packages+=(-p zakura-halo2-proofs)
+          fi
+          cargo +stable test --verbose --release --no-default-features \
+            "${packages[@]}" --features "$FEATURES"
       - name: Check serial Hinoki with a multicore Halo 2 dependency
         if: matrix.os == 'ubuntu-latest' && matrix.threads == 'multicore'
         run: >-
@@ -1732,16 +1769,16 @@ jobs:
             echo "recovery-verification enabled ML-KEM, a wallet feature or the Orchard prover"
             exit 1
           fi
-      - name: Reject retired JoinSplits without wallet features
+      - name: Verify a signed Sapling withdrawal without wallet features
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked
           --no-default-features --features recovery-verification
           --test recovery_verification
-      - name: Prove and verify a key switch and a payment
+      - name: Prove and verify a key switch, a payment and a Sapling withdrawal
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked --lib
           --features recovery-transaction
-          bonsai_joinsplit::proofs
+          -- bonsai_joinsplit::proofs sapling_recovery::proofs
       - name: Check node construction without wallet derivation
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib
@@ -1911,10 +1948,8 @@ jobs:
         include:
           - target: wasm32-wasip1
             packages: -p zakura-proofs
-            build-deps: gcc-multilib
           - target: thumbv7em-none-eabihf
             packages: -p zakura-address -p zakura-keys -p zakura-primitives -p zakura-protocol -p zakura-transparent -p zakura-zcash-script
-            build-deps: gcc-arm-none-eabi
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1923,8 +1958,8 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Install cross-platform support dependencies
-        if: matrix.build-deps != ''
-        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.build-deps }}
+        if: matrix.target == 'thumbv7em-none-eabihf'
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi
       - name: Build target
         shell: bash
         env:

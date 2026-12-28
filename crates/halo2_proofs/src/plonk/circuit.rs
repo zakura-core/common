@@ -16,6 +16,11 @@ use crate::{
 
 mod compress_selectors;
 
+/// A constraint system whose selectors are compressed, the values of the
+/// fixed columns that took their place, and for each selector the index of
+/// its column, how many selectors share the column and its number among them.
+type WithSelectorColumns<T, F> = (T, Vec<Vec<F>>, Vec<(usize, usize, usize)>);
+
 #[cfg(feature = "unstable-circuit-fixtures")]
 mod fixture;
 #[cfg(feature = "unstable-circuit-fixtures")]
@@ -1582,9 +1587,27 @@ impl<F: Field> ConstraintSystem<F> {
     ///
     /// Do not call this twice. Yes, this should be a builder pattern instead.
     pub(crate) fn compress_selectors(
+        self,
+        selectors: Vec<Vec<bool>>,
+    ) -> WithSelectorColumns<Self, F> {
+        self.compress_selectors_into(selectors, true)
+    }
+
+    /// [`Self::compress_selectors`], with each new fixed column given up to
+    /// the last row that one of its selectors is enabled on. The rows after
+    /// that are zero.
+    pub(crate) fn compress_selectors_to_last_row(
+        self,
+        selectors: Vec<Vec<bool>>,
+    ) -> WithSelectorColumns<Self, F> {
+        self.compress_selectors_into(selectors, false)
+    }
+
+    fn compress_selectors_into(
         mut self,
         selectors: Vec<Vec<bool>>,
-    ) -> (Self, Vec<Vec<F>>, Vec<(usize, usize, usize)>) {
+        whole_columns: bool,
+    ) -> WithSelectorColumns<Self, F> {
         // The number of provided selector assignments must be the number we
         // counted for this constraint system.
         assert_eq!(selectors.len(), self.num_selectors);
@@ -1619,6 +1642,7 @@ impl<F: Field> ConstraintSystem<F> {
                 )
                 .collect(),
             max_degree,
+            whole_columns,
             || {
                 let column = self.fixed_column();
                 new_columns.push(column);

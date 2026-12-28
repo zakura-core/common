@@ -48,7 +48,7 @@ pub struct BundleVariant(u32);
 impl BundleVariant {
     /// Variant 0, registered for each bundle type in v7.
     pub const V0: Self = Self(0);
-    /// Historical Sapling and Orchard withdrawals and Ironwood JoinSplits.
+    /// Sapling withdrawals, historical Orchard withdrawals and historical Ironwood JoinSplits.
     pub const V1: Self = Self(1);
     /// Key switches and Bonsai payments.
     pub const V4: Self = Self(4);
@@ -84,7 +84,7 @@ impl BundleId {
     pub const ORCHARD: Self = Self::v0(BundleType::ORCHARD);
     /// Ironwood, variant 0.
     pub const IRONWOOD: Self = Self::v0(BundleType::IRONWOOD);
-    /// Retired Sapling withdrawal, retained for historical envelope digests.
+    /// Sapling withdrawal to one PQ transparent output.
     pub const SAPLING_RECOVERY: Self = Self::new(BundleType::SAPLING, BundleVariant::V1);
     /// Retired Orchard withdrawal, retained for historical envelope digests.
     pub const ORCHARD_RECOVERY: Self = Self::new(BundleType::ORCHARD, BundleVariant::V1);

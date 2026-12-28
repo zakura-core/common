@@ -42,6 +42,12 @@ pub struct Assembled<F: Field> {
     cs: ConstraintSystem<F>,
     permutation: permutation::keygen::CopyCycles,
     /// The values of the fixed columns, with the compressed selectors last.
+    ///
+    /// A column has at most [`Self::rows`] rows and can have fewer: it ends
+    /// with the last row that was assigned, or that one of its selectors is
+    /// enabled on, and every row after that is zero. A circuit has many
+    /// fixed columns, and most are zero from early on. [`Self::fixed_cell`]
+    /// gives the value of any row.
     pub fixed: Vec<Vec<F>>,
     /// The rows available for assignments and copies.
     pub usable_rows: Range<usize>,
@@ -53,6 +59,16 @@ pub struct Assembled<F: Field> {
 }
 
 impl<F: Field> Assembled<F> {
+    /// Returns the value of a fixed column on a row, which is zero on the
+    /// rows after those that [`Self::fixed`] holds.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is no such column.
+    pub fn fixed_cell(&self, column: usize, row: usize) -> F {
+        self.fixed[column].get(row).copied().unwrap_or(F::ZERO)
+    }
+
     /// Returns the number of advice columns.
     pub fn num_advice_columns(&self) -> usize {
         self.cs.num_advice_columns
@@ -190,19 +206,11 @@ impl<F: Field> Assembly<F> {
                 fixed[column][row] = numerator * inverse;
             }
         }
-        // The rows after the last assigned one are zero. Each column is its
-        // own work, and its rows are written for the first time here.
-        let mut fixed: Vec<Vec<F>> = {
-            use crate::multicore::{IntoParallelIterator, ParallelIterator};
-            (fixed.into_par_iter())
-                .map(|mut column| {
-                    column.resize(rows, F::ZERO);
-                    column.shrink_to_fit();
-                    column
-                })
-                .collect()
-        };
-        let (cs, selector_polys, _) = cs.compress_selectors(self.selectors);
+        // A column is kept as far as it was assigned, and a selector's as
+        // far as it is enabled. The rows after that are zero, and nothing
+        // is written for them.
+        debug_assert!(fixed.iter().all(|column| column.len() <= rows));
+        let (cs, selector_polys, _) = cs.compress_selectors_to_last_row(self.selectors);
         fixed.extend(selector_polys);
         let binary_bound_cells = {
             let mut cells = self.binary_bound_cells;
@@ -403,10 +411,11 @@ mod tests {
         let mut assembly = Assembly::new(4, &cs).unwrap();
         assign(&mut assembly, column);
         let done = assembly.finish(cs);
-        assert_eq!(done.fixed[0].len(), 16);
-        let zero = done.fixed[0][rows..].iter().all(|value| *value == Fp::ZERO);
+        assert!(done.fixed[0].len() <= 16);
+        let whole: Vec<Fp> = (0..16).map(|row| done.fixed_cell(0, row)).collect();
+        let zero = whole[rows..].iter().all(|value| *value == Fp::ZERO);
         assert!(zero || !rest);
-        done.fixed[0][..rows].to_vec()
+        whole[..rows].to_vec()
     }
 
     fn put(assembly: &mut Assembly<Fp>, column: Column<Fixed>, row: usize, value: Assigned<Fp>) {

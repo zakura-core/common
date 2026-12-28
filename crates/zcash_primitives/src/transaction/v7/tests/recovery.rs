@@ -190,7 +190,7 @@ fn signed_wire_vectors() {
         );
         #[cfg(feature = "recovery-verification")]
         assert_eq!(
-            hex::encode(crate::transaction::sighash_v7::joinsplit_digest(
+            hex::encode(crate::transaction::sighash_v7::recovery_digest(
                 BundleId::IRONWOOD_JOINSPLIT,
                 id
             )),

@@ -633,7 +633,7 @@ impl<A: Authorization> TransactionData<A> {
         self.sprout_bundle.as_ref()
     }
 
-    /// The standard Sapling bundle, if present.
+    /// Ordinary Sapling only. Use [Self::sapling_withdrawal] for recovery.
     pub fn sapling_bundle(&self) -> Option<&sapling::Bundle<A::SaplingAuth, ZatBalance>> {
         self.sapling_bundle
             .as_ref()
@@ -758,6 +758,11 @@ impl<A: Authorization> TransactionData<A> {
 
     fn shielded_balances(&self) -> v7::ShieldedBalances {
         v7::ShieldedBalances {
+            sapling_bundle: if self.sapling_withdrawal().is_some() {
+                v7::BundleId::SAPLING_RECOVERY
+            } else {
+                v7::BundleId::SAPLING
+            },
             sapling: self.sapling_value_balance(),
             orchard: self.orchard_value_balance(),
             ironwood: self.ironwood_value_balance(),
@@ -836,17 +841,19 @@ impl<A: Authorization> TransactionData<A> {
                 self.ironwood_id(),
             )
         });
-        let (sapling, orchard, ironwood) = if let Some(joinsplits) = self.bonsai_joinsplits() {
+        let sapling = match self.sapling_withdrawal() {
+            Some(w) => digester.digest_sapling_withdrawal(w),
+            None => digester.digest_sapling(self.version, self.sapling_bundle()),
+        };
+        let (orchard, ironwood) = if let Some(joinsplits) = self.bonsai_joinsplits() {
             let (orchard, ironwood) = digester.digest_bonsai(self.orchard_key_switch(), joinsplits);
             (
-                digester.digest_sapling(self.version, self.sapling_bundle()),
                 self.orchard_bundle()
                     .map_or(orchard, |b| digester.digest_orchard(self.version, Some(b))),
                 ironwood,
             )
         } else {
             (
-                digester.digest_sapling(self.version, self.sapling_bundle()),
                 digester.digest_orchard(self.version, self.orchard_bundle()),
                 digester.digest_ironwood(self.version, self.ironwood_bundle()),
             )
@@ -1034,10 +1041,11 @@ impl<A: Authorization> TransactionData<A> {
 }
 
 impl<A: Authorization> TransactionData<A> {
-    /// The Sapling balance.
+    /// The Sapling balance, including a closed-pool withdrawal when present.
     pub fn sapling_value_balance(&self) -> ZatBalance {
         match &self.sapling_bundle {
             Some(v7::SaplingBundle::Standard(bundle)) => *bundle.value_balance(),
+            Some(v7::SaplingBundle::Withdrawal(data)) => data.balance,
             None => ZatBalance::zero(),
         }
     }
@@ -1564,6 +1572,7 @@ pub struct TxDigests<A> {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct V7TxIdDigests<A> {
+    sapling_bundle: v7::BundleId,
     /// T.2 `value_pool_deltas_digest`.
     pub value_pool_deltas_digest: A,
     /// T.3.1 `coinbase_effects_digest`, present exactly for a coinbase transaction.
@@ -1632,6 +1641,12 @@ pub trait TransactionDigest<A: Authorization> {
         version: TxVersion,
         ironwood_bundle: Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>>,
     ) -> Self::IronwoodDigest;
+
+    /// Digests a Sapling withdrawal to a PQ transparent output.
+    fn digest_sapling_withdrawal(
+        &self,
+        withdrawal: &v7::sapling_recovery::SaplingWithdrawal,
+    ) -> Self::SaplingDigest;
 
     /// Digests the bundles of a key switch or a Bonsai payment in Orchard, Ironwood order.
     fn digest_bonsai(

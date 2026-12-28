@@ -193,7 +193,9 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
                 }
             }
         };
-        let signature = Early::new(|| binary::signature(part_builder(blocks)));
+        // A circuit that groups hashes spends fewer word additions on
+        // them, and has some left when it comes to the signature check.
+        let signature = Early::new(|| binary::signature(part_builder(blocks), grouped != 0));
         // The membership paths are the first part of the binary circuit, and
         // their gates do not depend on where the field circuit puts its
         // cells. Another worker builds them from the start. Only the binary
