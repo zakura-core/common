@@ -584,8 +584,7 @@ fn mix_and_feed_forward<const W: usize>(
     // little else, so each kind of mix is built once and then repeated.
     // A mix that may get a word addition is not, since a part that gets
     // one is built every time. With temporary products the words of the
-    // state keep the sums they are, which gain wires with every mix, so no
-    // two mixes are alike.
+    // state keep the sums they are, and a mix is built every time.
     let mut mixed = vec![BinaryWire::default(); MIX_COLUMNS[0].len() * W];
     for round in 0..rounds {
         let order = SIGMA[round % SIGMA.len()];
