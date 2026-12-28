@@ -30,6 +30,8 @@ on:
       - .github/scripts/test_check_semver.py
       - .github/workflows/semver.yml
   merge_group:
+  schedule:
+    - cron: "41 7 * * *"
   workflow_dispatch:
 
 permissions:
@@ -59,6 +61,8 @@ jobs:
           MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           PR_MERGE_SHA: ${{ github.sha }}
+          PUSH_BASE_SHA: ${{ github.event.before }}
+          PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
           python3 .github/scripts/test_affected_semver_packages.py
           python3 .github/scripts/test_check_semver.py
@@ -68,6 +72,17 @@ jobs:
               base_sha=$(git rev-parse "${PR_MERGE_SHA}^1")
               packages=$(python3 .github/scripts/affected_semver_packages.py \
                 --base "$base_sha" --head "$PR_MERGE_SHA")
+              ;;
+            push)
+              # A lockfile change can affect any package. Also select the full
+              # workspace when Git cannot establish the previous main tip.
+              if git merge-base --is-ancestor "$PUSH_BASE_SHA" "$PUSH_HEAD_SHA" 2>/dev/null &&
+                git diff --quiet "$PUSH_BASE_SHA" "$PUSH_HEAD_SHA" -- Cargo.lock; then
+                packages=$(python3 .github/scripts/affected_semver_packages.py \
+                  --base "$PUSH_BASE_SHA" --head "$PUSH_HEAD_SHA")
+              else
+                packages=$(python3 .github/scripts/affected_semver_packages.py --all)
+              fi
               ;;
             merge_group)
               packages=$(python3 .github/scripts/affected_semver_packages.py \

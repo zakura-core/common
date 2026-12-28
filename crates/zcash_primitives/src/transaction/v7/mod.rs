@@ -6,10 +6,9 @@
 //! levels of the transaction identifier and authorizing data commitment that combine
 //! per-bundle digests.
 //!
-//! [Envelope::recovery_bundles] checks standalone payments and closed-pool
-//! withdrawals without copying the payloads. The typed reader
-//! [super::Transaction::from_v7_envelope_with_recovery] accepts both on NU9, and the
-//! transactions of [bonsai_joinsplit] too. Ordinary reads still reject recovery.
+//! [super::Transaction::from_v7_envelope_with_recovery] accepts key switches,
+//! Bonsai payments and Sapling withdrawals to PQ transparent outputs on NU9.
+//! Ordinary reads still reject recovery.
 //!
 //! The typed layer represents the bundles ZIP 248 registers in a
 //! [`TransactionData`](super::TransactionData): the coinbase bundle and the value pool
@@ -46,10 +45,11 @@ mod coinbase;
 pub(crate) mod digest;
 mod envelope;
 mod fields;
-pub mod ironwood_joinsplit;
+mod ironwood_joinsplit;
 pub(crate) mod pq;
 mod registry;
 mod rules;
+pub mod sapling_recovery;
 pub(crate) mod sighash_info;
 pub(crate) mod transaction;
 pub(crate) mod transparent;
@@ -62,10 +62,10 @@ pub use coinbase::{
 pub use digest::DigestError;
 pub(crate) use envelope::write_bundle_id;
 pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePoolDelta};
-pub(super) use fields::{IronwoodBundle, OrchardBundle, SaplingBundle, WithdrawalSource};
+pub(super) use fields::{IronwoodBundle, OrchardBundle, SaplingBundle, orchard_id, sapling_id};
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
-pub use ironwood_joinsplit::{JoinSplit, RecoveryBundles, Withdrawal};
+
 pub use pq::{
     PQ_FORMAT_0, PqParts, PqSighashVariant, PqTxIn, PqTxOut, SharedPqError, pq_outpoint,
     pq_output_index, pq_parameters,

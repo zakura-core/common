@@ -647,17 +647,9 @@ impl V7ShieldedSighashes {
     }
 }
 
-/// A standalone Ironwood JoinSplit has no transparent inputs. One proof authorizes
-/// the whole bundle, so its context after the bundle identifier is empty.
+/// Variant 0 digest for a recovery bundle with empty context and no transparent inputs.
 #[cfg(feature = "recovery-verification")]
-pub(super) fn ironwood_joinsplit_digest(txid: zcash_protocol::TxId) -> [u8; 32] {
-    joinsplit_digest(super::v7::ironwood_joinsplit::IRONWOOD_JOINSPLIT, txid)
-}
-
-/// What the proofs of the JoinSplits in `bundle` sign, in a transaction without transparent
-/// inputs.
-#[cfg(feature = "recovery-verification")]
-pub(super) fn joinsplit_digest(bundle: BundleId, txid: zcash_protocol::TxId) -> [u8; 32] {
+pub(super) fn recovery_digest(bundle: BundleId, txid: zcash_protocol::TxId) -> [u8; 32] {
     let spent = SpentOutputs::default();
     let prefix = SighashV0Prefix::new(
         txid.as_ref(),

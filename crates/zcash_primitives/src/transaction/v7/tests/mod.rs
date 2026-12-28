@@ -14,6 +14,7 @@ mod pq_input_script_size;
 mod pq_vectors;
 mod recovery;
 mod repeated_prevouts;
+mod sapling_recovery;
 mod spent_pq_digest;
 mod transaction;
 pub(crate) mod vectors;

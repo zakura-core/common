@@ -33,10 +33,7 @@ use zcash_protocol::{
 use super::{
     coinbase::CoinbaseBundle,
     envelope::{BundleData, Envelope, Header},
-    fields::{
-        IronwoodBundle, JoinSplitData, SaplingBundle, ShieldedBalances, V7Fields, ValueDeltas,
-        WithdrawalData, value_pool_deltas,
-    },
+    fields::{ShieldedBalances, V7Fields, ValueDeltas, value_pool_deltas},
     registry::{BundleId, BundleType, Registration},
     rules::BundleRuleError,
     transparent,
@@ -54,55 +51,17 @@ impl Transaction {
     /// separately require Regtest activation at the candidate height and check
     /// the branch, anchors, spent nullifiers and proofs before admission.
     pub fn from_v7_envelope_with_recovery(envelope: Envelope) -> io::Result<Self> {
+        if envelope
+            .effect_bundles()
+            .iter()
+            .any(|b| b.bundle == BundleId::SAPLING_RECOVERY)
+        {
+            return super::sapling_recovery::read(envelope);
+        }
         if (envelope.effect_bundles().iter()).any(|b| b.bundle == BundleId::BONSAI_JOINSPLIT) {
             return Ok(super::bonsai_joinsplit::read(&envelope)?);
         }
-        let (withdrawal, balance) = match envelope.recovery_bundles() {
-            Ok(None) => return from_envelope(envelope, None)?.freeze(),
-            Err(_) => return Err(invalid("invalid NU9 recovery bundles")),
-            Ok(Some(checked)) => checked.into_metadata(),
-        };
-        let mut fields = V7Fields::default();
-        fields.value_deltas.fee = ZatBalance::from_i64(envelope.value_pool_delta(BundleType::FEE))
-            .map_err(|_| invalid("recovery fee out of range"))?;
-        let (header, _, mut effects, mut auth) = envelope.into_parts();
-        // The checked maps end in the JoinSplit. A withdrawal, when present,
-        // occupies the preceding entry in both maps.
-        let mut pop_proof = || {
-            auth.pop()
-                .map(|a| a.data)
-                .ok_or_else(|| invalid("missing proof"))
-        };
-        let ironwood_bundle = Some(IronwoodBundle::JoinSplit(JoinSplitData {
-            effects: effects
-                .pop()
-                .ok_or_else(|| invalid("missing JoinSplit"))?
-                .data,
-            proof: pop_proof()?,
-            balance,
-        }));
-        let sapling_bundle = match withdrawal {
-            Some(w) => Some(SaplingBundle::Withdrawal(WithdrawalData {
-                fields: w.fields,
-                balance: w.balance,
-                proof: pop_proof()?,
-            })),
-            None => None,
-        };
-        TransactionData {
-            version: TxVersion::V7,
-            branch: BranchId::Nu9.into(),
-            lock_time: 0,
-            expiry_height: header.expiry_height.into(),
-            transparent_bundle: None,
-            sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle: None,
-            ironwood_bundle,
-            v7: Some(fields),
-            pq: None,
-        }
-        .freeze()
+        from_envelope(envelope, None)?.freeze()
     }
 }
 
@@ -344,22 +303,16 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         }
     }
 
-    if let Some(recovery) = tx.recovery_bundles() {
-        let mut append = |bundle, effect: &[u8], proof: &[u8]| {
-            effects.push(BundleData {
-                bundle,
-                data: effect.to_vec(),
-            });
-            auths.push(BundleData {
-                bundle,
-                data: proof.to_vec(),
-            });
-        };
-        if let Some(w) = recovery.withdrawal() {
-            append(w.bundle(), w.effects(), w.proof());
-        }
-        let j = recovery.joinsplit();
-        append(BundleId::IRONWOOD_JOINSPLIT, j.effects(), j.proof());
+    if let Some(w) = tx.sapling_withdrawal() {
+        let bundle = BundleId::SAPLING_RECOVERY;
+        effects.push(BundleData {
+            bundle,
+            data: w.effects().to_vec(),
+        });
+        auths.push(BundleData {
+            bundle,
+            data: w.proof().to_vec(),
+        });
     }
     if let Some(bundle) = tx.orchard_key_switch() {
         let id = BundleId::ORCHARD_KEY_SWITCH;
@@ -417,7 +370,7 @@ fn missing_auth(bundle_type: BundleType) -> io::Error {
     )
 }
 
-fn invalid(message: &'static str) -> io::Error {
+pub(super) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 

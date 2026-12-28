@@ -1293,7 +1293,7 @@ fn envelope_digests_take_supplied_digests_for_unregistered_bundles() {
         auth.digest_orchard(TxVersion::V7, tx.orchard_bundle()),
         auth.digest_ironwood(TxVersion::V7, tx.ironwood_bundle()),
         BundleId::IRONWOOD,
-        None,
+        BundleId::SAPLING,
     );
     auth_digests.push((unknown, [0x88; 32]));
 
@@ -1372,7 +1372,7 @@ fn hand_written_bundle_lists_follow_the_registry() {
         nsm: one,
     };
     let shielded = ShieldedBalances {
-        withdrawal: None,
+        sapling_bundle: BundleId::SAPLING,
         sapling: one,
         orchard: one,
         ironwood: one,
@@ -1402,7 +1402,7 @@ fn hand_written_bundle_lists_follow_the_registry() {
             Some(digest),
             Some(digest),
             BundleId::IRONWOOD,
-            None,
+            BundleId::SAPLING,
         )),
         registered(|r| r.authorizing)
     );

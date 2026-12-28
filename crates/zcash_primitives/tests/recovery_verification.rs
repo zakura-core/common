@@ -1,46 +1,104 @@
-//! Exercise the public verifier with frozen transactions and no wallet or prover APIs.
-use orchard::circuit::ironwood_joinsplit::SpendingKeyJoinSplitKey;
+//! Exercise the node's public verifier without constructing a wallet or proving a spend.
+use orchard::circuit::SaplingRecoveryKey;
 use zcash_primitives::transaction::{
     Transaction,
-    v7::{Envelope, ironwood_joinsplit::RecoveryVerifier},
+    v7::{Envelope, PqTxOut, bonsai_joinsplit::RecoveryVerifier, sapling_recovery::Effects},
 };
+use zcash_protocol::value::Zatoshis;
 
 #[test]
-fn standalone_payments_require_the_matching_verifier_and_intact_proof() {
-    let two = SpendingKeyJoinSplitKey::<2>::new().unwrap();
-    let five = SpendingKeyJoinSplitKey::<5>::new().unwrap();
-    let small = include_bytes!("../src/transaction/v7/tests/signed/ironwood-joinsplit-2x2.bin");
-    let large = include_bytes!("../src/transaction/v7/tests/signed/ironwood-joinsplit-5x5.bin");
+fn verify_signed_sapling_withdrawal() {
+    // Independent ZIP 248 Python calculations pin the effects, proof and signing domain.
+    let bytes = include_bytes!("../src/transaction/v7/tests/signed/sapling-pq.bin");
+    let envelope = Envelope::read(&bytes[..]).unwrap();
     let read = Transaction::from_v7_envelope_with_recovery;
-    for (bytes, matching, wrong) in [
-        (
-            &small[..],
-            RecoveryVerifier::Two(&two),
-            RecoveryVerifier::Five(&five),
-        ),
-        (
-            &large[..],
-            RecoveryVerifier::Five(&five),
-            RecoveryVerifier::Two(&two),
-        ),
-    ] {
-        let envelope = Envelope::read(bytes).unwrap();
-        let tx = read(envelope.clone()).unwrap();
-        assert!(tx.verify_recovery(matching));
-        assert!(!tx.verify_recovery(wrong));
+    let tx = read(envelope.clone()).unwrap();
+    tx.check_v7_transaction_rules().unwrap();
+    assert_eq!(
+        hex::encode(tx.txid().as_ref()),
+        "b2478877d360bed05d4e27715a1775cde81ae18593b697acb3fa3645085f70de"
+    );
+    assert_eq!(
+        hex::encode(tx.auth_commitment().as_bytes()),
+        "2b3a37215b51ba65ddcc98950e2f00fc27a358e1f34013f82adf0fa4cb6517cc"
+    );
+    let sapling = SaplingRecoveryKey::compile().unwrap();
+    let withdrawal = tx.sapling_withdrawal().unwrap();
+    let statement = withdrawal.statement();
+    let root = hex::decode("97f5175ad26a24e0a847be53efd2abe3feff78db2fa74950ed296dfd384b281b")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let verify_at = |tx: &Transaction, frozen_root| {
+        tx.verify_recovery(RecoveryVerifier::SaplingWithdrawal {
+            sapling: &sapling,
+            frozen_root,
+        })
+    };
+    assert!(verify_at(&tx, root));
+    assert!(!verify_at(&tx, [0; 32]));
+    assert!(!tx.verify_recovery(RecoveryVerifier::BonsaiPayment {
+        two: None,
+        five: None
+    }));
+    assert_eq!(statement.balance, 200_000);
+    let output = tx.pq_parts().unwrap().outputs()[0];
+    let fee = Zatoshis::const_from_u64(10_000);
+    let header = *envelope.header();
+    let effects = Effects::new(header, statement, output, fee).unwrap();
+    assert_eq!(
+        hex::encode(effects.sighash()),
+        "f7d36a3c24ea85d5276cabe987f9d37f088741c1da15227131e75d1feda62d93"
+    );
 
-        let (header, deltas, effects, mut auth) = envelope.into_parts();
-        let payment = tx.recovery_bundles().unwrap().joinsplit();
-        assert_eq!(payment.proof(), auth[0].data);
-        auth[0].data[0] ^= 1;
-        let changed = read(Envelope::new(header, deltas, effects, auth).unwrap()).unwrap();
-        assert!(!changed.verify_recovery(RecoveryVerifier::Two(&two)));
-        assert!(!changed.verify_recovery(RecoveryVerifier::Five(&five)));
+    // Keep each transaction balanced and well-formed. Even a node that accepts
+    // the changed root must reject the original proof against the new effects.
+    let redirect = PqTxOut::new(output.value(), output.parameters(), [9; 32]);
+    let reduced = PqTxOut::new(
+        Zatoshis::const_from_u64(189_999),
+        output.parameters(),
+        *output.commitment(),
+    );
+    let mut later = header;
+    later.expiry_height += 1;
+    let mut moved = statement;
+    moved.root[0] ^= 1;
+    let mut changed = statement;
+    changed.nullifiers[1][0] ^= 1;
+    for modified in [
+        Effects::new(header, statement, redirect, fee),
+        Effects::new(header, statement, reduced, Zatoshis::const_from_u64(10_001)),
+        Effects::new(later, statement, output, fee),
+        Effects::new(header, moved, output, fee),
+        Effects::new(header, changed, output, fee),
+    ] {
+        let other = modified
+            .unwrap()
+            .authorize(withdrawal.proof().to_vec())
+            .unwrap();
+        other.check_v7_transaction_rules().unwrap();
+        assert_ne!(tx.txid(), other.txid());
+        let named_root = other.sapling_withdrawal().unwrap().statement().root;
+        assert!(!verify_at(&other, named_root));
     }
 
-    let ordinary = include_bytes!("../src/transaction/v7/tests/nu8/ironwood.bin");
-    let tx = read(Envelope::read(&ordinary[..]).unwrap()).unwrap();
-    assert!(tx.ironwood_bundle().is_some());
-    assert!(!tx.verify_recovery(RecoveryVerifier::Two(&two)));
-    assert!(!tx.verify_recovery(RecoveryVerifier::Five(&five)));
+    let mut corrupted = withdrawal.proof().to_vec();
+    *corrupted.last_mut().unwrap() ^= 1;
+    let other = effects.authorize(corrupted).unwrap();
+    assert_eq!(tx.txid(), other.txid());
+    assert_ne!(tx.auth_commitment(), other.auth_commitment());
+    assert!(!verify_at(&other, root));
+}
+
+#[test]
+fn retired_recovery_transactions_are_not_payments() {
+    for bytes in [
+        include_bytes!("../src/transaction/v7/tests/signed/ironwood-joinsplit-2x2.bin").as_slice(),
+        include_bytes!("../src/transaction/v7/tests/signed/ironwood-joinsplit-5x5.bin").as_slice(),
+        include_bytes!("../src/transaction/v7/tests/signed/sapling-recovery.bin").as_slice(),
+        include_bytes!("../src/transaction/v7/tests/signed/orchard-recovery.bin").as_slice(),
+    ] {
+        let envelope = Envelope::read(bytes).unwrap();
+        assert!(Transaction::from_v7_envelope_with_recovery(envelope).is_err());
+    }
 }

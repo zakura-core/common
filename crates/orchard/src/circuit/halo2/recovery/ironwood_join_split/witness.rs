@@ -6,7 +6,7 @@ use core::fmt;
 use rand::CryptoRng;
 
 use super::{
-    InputNote, Instance, OutputNote, SIGHASH_BYTES, SpendingKeyJoinSplitWitnessError,
+    InputNote, Instance, OutputNote, SIGHASH_BYTES,
     tree::{LegacyLeaf, RecoveryAnchor, RecoveryPath},
 };
 use crate::{
@@ -47,37 +47,25 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
         outputs: [(Address, NoteValue); M],
         rng: impl CryptoRng,
     ) -> Result<Self, String> {
-        Self::build(fvk, anchor, inputs, outputs, rng, |_| Ok(()))
-            .map_err(|error| alloc::format!("{error}"))
-    }
-
-    /// Recovery rejects repeated spends before drawing any output randomness.
-    /// Payment checks them when proving.
-    pub(super) fn build(
-        fvk: FullViewingKey,
-        anchor: RecoveryAnchor,
-        inputs: [(Note, RecoveryPath); N],
-        outputs: [(Address, NoteValue); M],
-        rng: impl CryptoRng,
-        check: impl FnOnce(&JoinSplitInputs<N>) -> Result<(), SpendingKeyJoinSplitWitnessError>,
-    ) -> Result<Self, SpendingKeyJoinSplitWitnessError> {
-        use SpendingKeyJoinSplitWitnessError as Error;
         let spent = inputs.each_ref().map(|(note, _)| *note);
         let checked = JoinSplitInputs::new(&fvk, spent).map_err(|error| match error {
-            InputError::WrongVersion(index) => Error::NotIronwood(index),
-            InputError::NotOwned(index) => Error::NotOwned(index),
+            InputError::WrongVersion(index) => {
+                alloc::format!("input {index} is not an Ironwood note")
+            }
+            InputError::NotOwned(index) => {
+                alloc::format!("input {index} does not belong to the viewing key")
+            }
         })?;
         for (index, (note, path)) in inputs.iter().enumerate() {
             if path.leaf != LegacyLeaf::from(note).encoded()
                 || (note.value() != NoteValue::ZERO && path.root() != anchor)
             {
-                return Err(Error::WrongAnchor(index));
+                return Err(alloc::format!("input {index} has the wrong anchor"));
             }
         }
-        check(&checked)?;
         let notes = checked
             .spend(outputs, rng)
-            .map_err(|_| Error::ValueBalance)?;
+            .map_err(|_| String::from("the net value leaving the pool is out of range"))?;
         Ok(Self {
             fvk,
             notes,

@@ -11,7 +11,7 @@ use proptest::{
 };
 use zcash_protocol::consensus::BranchId;
 
-use super::super::ironwood_joinsplit;
+use super::super::BundleId;
 use super::opaque_payload_vectors::TEST_VECTORS;
 use super::transaction::{
     VectorParts, arb_vector_parts, shaped_tx, shielding_shape, verifying_vector, with_spent_outputs,
@@ -84,10 +84,7 @@ fn retired_actions_need_external_digests_and_fail_typed_decoding() {
 fn changing_the_variant_cannot_turn_retired_actions_into_a_valid_bundle() {
     for vector in TEST_VECTORS {
         let bytes = hex::decode(vector.tx).unwrap();
-        for variant in [
-            BundleVariant::V0,
-            ironwood_joinsplit::IRONWOOD_JOINSPLIT.variant,
-        ] {
+        for variant in [BundleVariant::V0, BundleId::IRONWOOD_JOINSPLIT.variant] {
             let (header, mut deltas, mut effects, mut auth) =
                 Envelope::read(&bytes[..]).unwrap().into_parts();
             for id in deltas
@@ -106,16 +103,13 @@ fn changing_the_variant_cannot_turn_retired_actions_into_a_valid_bundle() {
             altered.write(&mut encoded).unwrap();
             assert!(Transaction::read(&encoded[..], BranchId::Nu9).is_err());
 
-            if variant == ironwood_joinsplit::IRONWOOD_JOINSPLIT.variant {
+            if variant == BundleId::IRONWOOD_JOINSPLIT.variant {
                 // Isolate the relabeled actions so the parser reaches the pair layout check.
                 let (header, _, mut effects, mut auth) = altered.into_parts();
-                effects.retain(|b| b.bundle == ironwood_joinsplit::IRONWOOD_JOINSPLIT);
-                auth.retain(|b| b.bundle == ironwood_joinsplit::IRONWOOD_JOINSPLIT);
+                effects.retain(|b| b.bundle == BundleId::IRONWOOD_JOINSPLIT);
+                auth.retain(|b| b.bundle == BundleId::IRONWOOD_JOINSPLIT);
                 let standalone = Envelope::new(header, Vec::new(), effects, auth).unwrap();
-                assert!(matches!(
-                    ironwood_joinsplit::Transaction::parse(standalone),
-                    Err(ironwood_joinsplit::Error::Shape)
-                ));
+                assert!(Transaction::from_v7_envelope_with_recovery(standalone).is_err());
             }
         }
     }
