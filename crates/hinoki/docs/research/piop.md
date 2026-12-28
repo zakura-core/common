@@ -1,11 +1,11 @@
 # Hinoki protocol flow
 
-The prover and verifier agree on a [compiled key](../protocol.md#2-key-generation-and-witness-synthesis)
-and the public instance. The prover uses the witness recipe to pack the
-advice cells and any binary trace. The verifier can discard the recipe with
+The prover and verifier agree on a compiled key and the public instance.
+The prover uses the witness recipe to pack the advice cells and any
+binary trace. The verifier can discard the recipe with
 `HinokiKey::into_verifier` without changing either digest.
 
-As in the [protocol overview](../protocol.md), $p$ is the Pallas base field
+As in the [protocol overview (PDF)](../Hinoki.pdf), $p$ is the Pallas base field
 modulus. The bit sumcheck uses $\mathbb{F}_{q^2}$ with $q = 2^{64} - 59$.
 GKR, binary gates, ring switching and BEEP use $B=\mathbb{F}_{2^{128}}$.
 
@@ -50,7 +50,7 @@ arrow groups the proof messages for that step.
 <details>
 <summary>Witness commitment</summary>
 
-The prover [packs 128 bits per word](../protocol.md#3-packing-and-commitment).
+The prover [packs 128 bits per word](../Hinoki.pdf#page=2).
 It keeps the words through the last arithmetic pad, then appends the masks
 for GKR, the optional binary circuit, the opening sumcheck and trace packing.
 This gives the data vector $M$ of length `data_words`. The count excludes the
@@ -100,7 +100,7 @@ the optional binary gate reduction, the binary opening sumcheck, trace
 packing and BEEP. For a given key, only the number of Merkle siblings affects
 the proof length. Decoding checks the key's multiproof bounds. Verification
 derives the exact paths from the transcript and consumes each stream in full.
-See the [measured payment proof sizes](../protocol.md#9-application-circuits-and-reported-performance).
+[Section 9 of the overview](../Hinoki.pdf#page=7) reports payment proof sizes.
 
 ### Hash domains and byte streams
 
@@ -246,7 +246,7 @@ the result and its high bit. Other lookups use one selector bit per table
 row for every query. This includes the two indexed formats above when the
 circuit omits the key declaration.
 
-The [bridge](../protocol.md#42-masked-fp64-bit-sumcheck) collects products
+The [bridge](../Hinoki.pdf#page=3) collects products
 of 20-bit digits of the Pallas weights and slot values by powers of
 $2^{20}$. The prover XORs the sums with committed pads. The verifier batches
 them in $\mathbb{F}_{q^2}$ and replays the masked fp64 bit sumcheck. The
@@ -302,7 +302,7 @@ transcript. The BitZ reduction and ring switch transcripts absorb it.
 <details>
 <summary>BitZ integer folds, fingerprints, and GKR</summary>
 
-The [fp64 opening](../protocol.md#5-integer-folds-fingerprints-and-gkr) uses
+The [fp64 opening](../Hinoki.pdf#page=4) uses
 the first $r$ coordinates of the bit sumcheck point for the $2^r$ rows.
 The remaining coordinates give column weights, scaled by the terminal
 weight. The prover lifts the two coordinates of each row weight to integers.
@@ -382,7 +382,7 @@ block batches four mask checks per layer.
 This stage runs after GKR if the compiled circuit has any binary bits.
 Otherwise the GKR claim goes directly to the opening sumcheck.
 
-The application specifies the [gates and cell bindings](../protocol.md#43-binary-hash-checks)
+The application specifies the [gates and cell bindings](../Hinoki.pdf#page=3)
 at key generation. The prover supplies the private binary inputs. In a
 separated layout, the opening checks the bindings against canonical Pallas
 encodings. Binary-only columns share the commitment but skip the arithmetic
@@ -434,7 +434,7 @@ The opening stream has the third transcript, with the domain
 transcript, then the whole reduction stream as one message. It uses the same
 challenge blocks, work check, and nonce width.
 
-After the optional binary gate reduction, the [opening sumcheck](../protocol.md#62-opening-sumcheck-and-trace-packing)
+After the optional binary gate reduction, the [opening sumcheck](../Hinoki.pdf#page=5)
 runs once per bit address coordinate. Each round sends the masked constant
 and quadratic coefficients and samples one scalar. At the terminal point
 $z$ the verifier scales the bit weights by the terminal weight and the
@@ -489,7 +489,7 @@ argument, which remains open.
 <details>
 <summary>BEEP opening</summary>
 
-The prover [folds the masked message](../protocol.md#7-beep-authentication)
+The prover [folds the masked message](../Hinoki.pdf#page=5)
 $\widetilde M$. Both parties extend the weights $q_i$ to cancel the mixer's
 pad contributions, leaving $t$ unchanged. The prover maintains dense
 weights. The verifier records the folds and batching weights and computes
@@ -596,8 +596,8 @@ each level with integer arithmetic. Let $w$ be `query_grinding`.
 
 Both paths sample distinct rows. For explicit slacks the occupied prefix
 includes the pad anchors and every complete masked block. It shrinks by the
-fold factor at each level. The [application profiles](../protocol.md#8-sizes-and-parameter-choices)
-give the resulting counts for the pinned keys.
+fold factor at each level. [Section 8 of the overview](../Hinoki.pdf#page=6)
+lists the query counts for the pinned application keys.
 
 [BEEP Theorem 4.6][beep-theorem] motivates the folding and code-switching
 parameters. The implementation also uses initial binding evaluations,
