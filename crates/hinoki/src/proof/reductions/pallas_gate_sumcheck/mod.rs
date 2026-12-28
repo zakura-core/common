@@ -73,15 +73,9 @@ impl ProverTables {
             // table in the last rounds. Large tables still shrink on each fold.
             if table.len() >= 4096 {
                 *table = fold(core::mem::take(table), at);
-                continue;
+            } else {
+                lookup_selection::fold_in_place(table, at);
             }
-            let keep = table.len().div_ceil(2);
-            for i in 0..keep {
-                let a = table[2 * i];
-                let b = table.get(2 * i + 1).copied().unwrap_or(Fp::ZERO);
-                table[i] = a + at * (b - a);
-            }
-            table.truncate(keep);
         }
         for selection in &mut self.selections {
             selection.fold(at);
