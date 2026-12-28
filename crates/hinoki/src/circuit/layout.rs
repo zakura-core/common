@@ -1598,11 +1598,10 @@ impl Layout {
                 }
                 Ok((table.clone(), inputs))
             };
-            let read: Vec<_> = (0..data.lookups().len())
+            (0..data.lookups().len())
                 .into_par_iter()
                 .map(read)
-                .collect();
-            read
+                .collect::<Vec<_>>()
         };
         // The gates and the lookups are read apart, so they are read at the
         // same time. An error of a gate comes before one of a lookup.
