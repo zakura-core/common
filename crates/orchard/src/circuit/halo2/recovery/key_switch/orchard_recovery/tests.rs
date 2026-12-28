@@ -133,6 +133,8 @@ fn a_path_from_its_siblings_is_the_one_of_the_tree() {
     let siblings = tree.path(1).unwrap().0.siblings;
     let path = OrchardRecoveryPath::new(1, &actions[1], siblings).unwrap();
     assert_eq!(path.root(), tree.anchor());
+    // A log line with the path does not say which note of the pool is the wallet's.
+    assert_eq!(format!("{path:?}"), "OrchardRecoveryPath { .. }");
     let witness = KeySwitchOrchardWitness::new(fvk, tree.anchor(), &[path], &mut rng);
     assert_eq!(witness.unwrap().value_balance(), 5);
 

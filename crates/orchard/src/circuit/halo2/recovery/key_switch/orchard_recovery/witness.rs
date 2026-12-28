@@ -53,8 +53,16 @@ impl OrchardRecoveryTree {
 }
 
 /// The path of an Orchard note in an [`OrchardRecoveryTree`], with the note's ciphertext.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct OrchardRecoveryPath(pub(super) StaticPath);
+
+/// Prints nothing of the path, which says which note of the pool the wallet holds.
+impl fmt::Debug for OrchardRecoveryPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OrchardRecoveryPath")
+            .finish_non_exhaustive()
+    }
+}
 
 impl OrchardRecoveryPath {
     /// The path of the note that `action` made at `position` in the pool, for a wallet that
