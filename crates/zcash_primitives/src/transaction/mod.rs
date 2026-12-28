@@ -640,8 +640,7 @@ impl<A: Authorization> TransactionData<A> {
             .and_then(v7::SaplingBundle::standard)
     }
 
-    /// Ordinary Orchard only. Use [Self::recovery_bundles] for withdrawals and
-    /// [Self::orchard_key_switch] for key switches.
+    /// Ordinary Orchard only. Use [Self::orchard_key_switch] for key switches.
     pub fn orchard_bundle(&self) -> Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>> {
         self.orchard_bundle
             .as_ref()
@@ -767,7 +766,7 @@ impl<A: Authorization> TransactionData<A> {
             withdrawal: self
                 .recovery_bundles()
                 .and_then(|r| r.withdrawal())
-                .map(|w| w.source()),
+                .map(|_| v7::WithdrawalSource::Sapling),
             sapling: self.sapling_value_balance(),
             orchard: self.orchard_value_balance(),
             ironwood: self.ironwood_value_balance(),
@@ -1067,7 +1066,6 @@ impl<A: Authorization> TransactionData<A> {
     fn orchard_value_balance(&self) -> ZatBalance {
         match &self.orchard_bundle {
             Some(v7::OrchardBundle::Standard(bundle)) => *bundle.value_balance(),
-            Some(v7::OrchardBundle::Withdrawal(data)) => data.balance,
             Some(v7::OrchardBundle::KeySwitch(bundle)) => bundle.balance,
             None => ZatBalance::zero(),
         }

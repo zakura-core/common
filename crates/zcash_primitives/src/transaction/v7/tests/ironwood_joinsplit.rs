@@ -178,11 +178,11 @@ fn every_output_field_affects_the_id() {
 fn index_closed_pool_effects_without_verifying_proofs() {
     use super::super::{
         BundleData, BundleId, ValuePoolDelta,
-        ironwood_joinsplit::closed::{ORCHARD, SAPLING, Transfer},
+        ironwood_joinsplit::closed::{SAPLING, Transfer},
     };
     use core::num::NonZeroI64;
 
-    for pool in [SAPLING, ORCHARD] {
+    for pool in [SAPLING, BundleId::ORCHARD_RECOVERY] {
         let (header, _, mut effects, mut auth) =
             on_nu9(include_bytes!("ironwood-joinsplit-2x2.bin")).into_parts();
         let delta = |bundle, amount| ValuePoolDelta {
@@ -208,8 +208,12 @@ fn index_closed_pool_effects_without_verifying_proofs() {
                 data: vec![1],
             },
         );
-        let transfer =
-            Transfer::parse(Envelope::new(header, deltas, effects, auth).unwrap()).unwrap();
+        let envelope = Envelope::new(header, deltas, effects, auth).unwrap();
+        if pool == BundleId::ORCHARD_RECOVERY {
+            assert!(Transfer::parse(envelope).is_err());
+            continue;
+        }
+        let transfer = Transfer::parse(envelope).unwrap();
         assert_eq!(transfer.pool(), pool);
         assert_eq!(transfer.source().root, [1; 32]);
         assert_eq!(transfer.source().nullifiers, [[2; 32], [3; 32]]);
