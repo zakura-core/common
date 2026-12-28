@@ -22,6 +22,8 @@ pub(crate) use evaluation::Bits;
 pub(crate) mod projection;
 #[cfg(feature = "std")]
 pub(crate) mod repeated_blocks;
+#[cfg(feature = "std")]
+mod repeated_parts;
 mod span;
 pub(crate) mod word_additions;
 use span::Span;
@@ -1327,6 +1329,11 @@ pub struct BinaryCircuitBuilder {
     // The word operands that the block being built commits, while
     // `repeated_block` builds one that it may copy later.
     operand_log: Option<repeated_blocks::OperandLog>,
+    // The parts that `repeated_part` can repeat.
+    parts: repeated_parts::Parts,
+    // The derived wires, temporary products and gates that the part being
+    // built adds, in their order, while `repeated_part` builds one.
+    part_log: Option<Vec<u8>>,
 }
 
 #[cfg(feature = "std")]
@@ -1715,6 +1722,7 @@ impl BinaryCircuitBuilder {
         }
         let affine = self.store_affine(wire.value)?;
         self.circuit.derived.push(affine);
+        self.log_step(repeated_parts::DERIVE);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(index)),
             owner: Some(self.owner),
@@ -1760,6 +1768,7 @@ impl BinaryCircuitBuilder {
             factors,
         });
         self.circuit.derived.push(value);
+        self.log_step(repeated_parts::TRANSIENT);
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(idx)),
             owner: Some(self.owner),
@@ -1812,6 +1821,7 @@ impl BinaryCircuitBuilder {
             .transpose()?;
         let output = self.slot()?;
         self.push_gate(Gate { output, linear }, product);
+        self.log_step(repeated_parts::GATE);
         Ok(self.wire(output))
     }
 
@@ -1996,6 +2006,8 @@ impl BinaryCircuitBuilder {
         self.shared_forms = core::mem::take(&mut other.shared_forms);
         // The forms stored lately were in this builder's own wire tables.
         self.recent_forms = core::mem::take(&mut other.recent_forms);
+        // And so were the forms of the parts that it could repeat.
+        self.parts.clear();
         circuit.bits = end.bits + part.bits;
         circuit
             .inputs
