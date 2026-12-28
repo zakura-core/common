@@ -895,17 +895,25 @@ impl Relation {
         options: Option<crate::KeygenOptions>,
         separate_at: Option<usize>,
     ) -> Result<Self, &'static str> {
-        Self::compile_with_field(data, instance_shape, binary, options, separate_at, None)
+        let mut relation =
+            Self::compile_bound(data, instance_shape, &binary, options, separate_at, None)?;
+        relation.binary = binary;
+        Ok(relation)
     }
 
-    /// Like [`Self::compile_for_key`]. `early` is a [`FieldSide`] made for
-    /// the same `data`, `instance_shape` and `options`, and is used only if
-    /// it was made for the cells and widths that `binary` binds.
+    /// Like [`Self::compile_for_key`], but the relation is returned without
+    /// its binary circuit, which the caller puts in [`Self::binary`]. Binding
+    /// the circuit to the field side reads it and changes nothing of it, so
+    /// a caller can make what else it needs of the circuit meanwhile.
+    ///
+    /// `early` is a [`FieldSide`] made for the same `data`, `instance_shape`
+    /// and `options`, and is used only if it was made for the cells and
+    /// widths that `binary` binds.
     #[cfg(feature = "std")]
-    pub(crate) fn compile_with_field(
+    pub(crate) fn compile_bound(
         data: &Assembled<Fp>,
         instance_shape: InstanceShape,
-        binary: BinaryCircuit,
+        binary: &BinaryCircuit,
         options: Option<crate::KeygenOptions>,
         separate_at: Option<usize>,
         early: Option<FieldSide>,
@@ -953,10 +961,9 @@ impl Relation {
             .iter()
             .map(|binding| (binding.start, binding.bits, atoms[&binding.cell]))
             .collect();
-        c.relation.binary = binary;
-        match separate_at.filter(|_| c.relation.binary.bits != 0) {
-            Some(rows) => c.bind_separated_binary(bindings, rows)?,
-            None => c.bind_binary(bindings)?,
+        match separate_at.filter(|_| binary.bits != 0) {
+            Some(rows) => c.bind_separated_binary_of(binary, bindings, rows)?,
+            None => c.bind_binary_of(binary, bindings)?,
         }
         c.check_step_order()?;
         c.order_products();
@@ -1516,18 +1523,21 @@ impl Relation {
 
 #[cfg(feature = "std")]
 impl Compiler {
-    fn bind_binary(&mut self, bindings: Vec<(usize, usize, Atom)>) -> Result<(), &'static str> {
+    /// Bind `binary`, which the relation is given afterwards, to the
+    /// field side. Nothing of the circuit is changed.
+    fn bind_binary_of(
+        &mut self,
+        binary: &BinaryCircuit,
+        bindings: Vec<(usize, usize, Atom)>,
+    ) -> Result<(), &'static str> {
         let offset = self.relation.bits;
         self.relation.binary_start = offset;
         self.relation.bits = offset
-            .checked_add(self.relation.binary.bits)
+            .checked_add(binary.bits)
             .ok_or("binary witness too large")?;
-        self.bind_word_additions(offset)?;
+        self.bind_word_additions(&binary.additions, offset)?;
         for (start, width, atom) in bindings {
-            if start
-                .checked_add(width)
-                .is_none_or(|end| end > self.relation.binary.bits)
-            {
+            if start.checked_add(width).is_none_or(|end| end > binary.bits) {
                 return Err("invalid binary binding interval");
             }
             let view = self.view(offset + start, width);
@@ -1541,14 +1551,16 @@ impl Compiler {
         Ok(())
     }
 
-    fn bind_word_additions(&mut self, offset: usize) -> Result<(), &'static str> {
+    fn bind_word_additions(
+        &mut self,
+        additions: &[super::binary_circuit::word_additions::Addition],
+        offset: usize,
+    ) -> Result<(), &'static str> {
         // Word outputs and their inputs share the preceding binary allocation.
-        let additions = core::mem::take(&mut self.relation.binary.additions);
         let mut words = BTreeMap::new();
-        for add in &additions {
+        for add in additions {
             self.emit_word_addition(offset, add, &mut words)?;
         }
-        self.relation.binary.additions = additions;
         Ok(())
     }
 

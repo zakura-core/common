@@ -5,10 +5,7 @@ use crate::transaction::v7::ironwood_joinsplit::{JoinSplit, JoinSplitShape};
 use crate::transaction::{
     fees::{
         transparent::OutputView,
-        zip317::{
-            P2PKH_STANDARD_OUTPUT_SIZE, PQ_INPUT_BYTES_PER_ACTION,
-            TRANSPARENT_INPUT_BYTES_PER_ACTION,
-        },
+        zip317::{FeeRule, TransparentUsage},
     },
     pq::pq_input_size,
     v7::{PqParts, PqSighashVariant, PqTxOut},
@@ -182,48 +179,31 @@ fn payment_inputs(
     payment: FeeInputs,
     legacy: Option<&Bundle<Authorized>>,
     pq: Option<&PqParts<Authorized>>,
-    mut legacy_scripts: impl Iterator<Item = usize>,
+    legacy_scripts: impl Iterator<Item = usize>,
     pq_scripts: impl Iterator<Item = usize>,
 ) -> Option<FeeInputs> {
     let FeeInputs::Payment { two, five } = payment else {
         return None;
     };
-    const WEIGHT: usize = PQ_INPUT_BYTES_PER_ACTION / TRANSPARENT_INPUT_BYTES_PER_ACTION;
     let input_size = |len: usize| {
         // Reject an impossible estimate before adding the encoded input overhead.
         (len <= zcash_protocol::encoding::MAX_COMPACT_SIZE as usize).then(|| pq_input_size(len))
     };
-    let legacy_bytes =
-        legacy_scripts.try_fold(0usize, |sum, len| sum.checked_add(input_size(len)?))?;
+    let mut usage = TransparentUsage::default();
+    for len in legacy_scripts {
+        usage.legacy_input(input_size(len)?);
+    }
     let shared = pq.is_some_and(|b| b.sighash_variant() == PqSighashVariant::Shared);
-    let pq_bytes = pq_scripts.enumerate().try_fold(0usize, |sum, (i, len)| {
-        let bytes = input_size(len)?;
-        if shared && i > 0 {
-            sum.checked_add(bytes.checked_mul(WEIGHT)?)
-        } else {
-            sum.checked_add(bytes)
-        }
-    })?;
-    let pq_count = pq.map_or(0, |b| b.inputs().len());
-    let pq_outputs = pq.map_or(0, |b| b.outputs().len());
-    let outputs = legacy.map_or(0, |b| b.vout.len()).checked_add(pq_outputs)?;
-    // Zakura discounts up to half the weighted PQ bytes for net coin removals.
-    // Each output, legacy or PQ, offsets one removal.
-    let credit = if pq_count >= 2 && pq_count > outputs {
-        (pq_bytes as u128 * (pq_count - outputs) as u128 / (2 * pq_count as u128)) as usize
-    } else {
-        0
-    };
-    let input_bytes = legacy_bytes
-        .checked_mul(WEIGHT)?
-        .checked_add(pq_bytes - credit)?;
-    let output_bytes = legacy.into_iter().flat_map(|b| &b.vout).try_fold(
-        pq_outputs.checked_mul(PqTxOut::SERIALIZED_SIZE)?,
-        |sum, out| sum.checked_add(out.serialized_size()),
-    )?;
-    let actions = input_bytes
-        .div_ceil(PQ_INPUT_BYTES_PER_ACTION)
-        .max(output_bytes.div_ceil(P2PKH_STANDARD_OUTPUT_SIZE));
+    for (i, len) in pq_scripts.enumerate() {
+        usage.pq_input(input_size(len)?, shared && i > 0);
+    }
+    for out in legacy.into_iter().flat_map(|b| &b.vout) {
+        usage.output(out.serialized_size())?;
+    }
+    for _ in pq.into_iter().flat_map(PqParts::outputs) {
+        usage.output(PqTxOut::SERIALIZED_SIZE)?;
+    }
+    let actions = usage.actions(&FeeRule::standard().with_pq_consolidation_discount(), true)?;
     let inputs = if actions == 0 {
         payment
     } else {

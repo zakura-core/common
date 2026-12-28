@@ -5,6 +5,8 @@ use core::array;
 
 use crate::backend::ff::PrimeField;
 use crate::backend::group::Curve;
+#[cfg(feature = "multicore")]
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::compression_bodies;
 use crate::backend::halo2_gadgets::utilities::hinoki::{
     blake2b::binary::{CapturedHash, hash, hash_unassigned, message_bits},
     chacha20::keystream,
@@ -19,6 +21,11 @@ use crate::hardware_wallet::KEY_BYTES;
 use crate::keys::{FullViewingKey, KDF_ORCHARD_PERSONALIZATION};
 use crate::note::{ExtractedNoteCommitment, NoteVersion, PRF_EXPAND_PERSONALIZATION};
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
+#[cfg(feature = "multicore")]
+use hinoki::{PrebuiltBlock, PrebuiltBlocks};
+
+#[cfg(feature = "multicore")]
+use super::super::ahead;
 
 use super::super::{
     gadget::{
@@ -58,13 +65,52 @@ pub(crate) fn compile(
     captured: &[CapturedHash],
     word_additions: usize,
 ) -> Result<BinaryCircuit, &'static str> {
-    let mut circuit = BinaryCircuitBuilder::new()
+    compile_in(
+        BinaryCircuitBuilder::new(),
+        inputs,
+        captured,
+        word_additions,
+    )
+}
+
+/// The options of the binary circuit, with no word additions to take.
+fn configured(circuit: BinaryCircuitBuilder) -> BinaryCircuitBuilder {
+    circuit
         .with_block_digest()
         // The hashes repeat a few compressions many times. Build each
         // distinct one once.
         .with_compression_blocks()
         .with_constant_folding()
-        .with_word_additions(word_additions, word_additions);
+}
+
+/// Announce the blocks of `list` to `blocks`, for [`compile_in`] to copy
+/// in a builder that was given `blocks`: [`ahead::announce`] for the
+/// blocks of this circuit.
+#[cfg(feature = "multicore")]
+pub(crate) fn announce(
+    blocks: &PrebuiltBlocks,
+    list: &[u8],
+    announced: &mut dyn FnMut(PrebuiltBlock),
+) {
+    let builder = || configured(BinaryCircuitBuilder::new());
+    ahead::announce(blocks, list, &compression_bodies(), builder, announced);
+}
+
+/// The list of the blocks that a builder with `record` built, in the order
+/// that it came to them ([`ahead::block_list`]).
+#[cfg(all(test, feature = "multicore"))]
+pub(crate) fn block_list(record: &PrebuiltBlocks) -> Vec<u8> {
+    ahead::block_list(&[record], &compression_bodies())
+}
+
+/// [`compile`] in `circuit`, a new builder, which may have blocks to copy.
+pub(crate) fn compile_in(
+    circuit: BinaryCircuitBuilder,
+    inputs: &[Cells],
+    captured: &[CapturedHash],
+    word_additions: usize,
+) -> Result<BinaryCircuit, &'static str> {
+    let mut circuit = configured(circuit).with_word_additions(word_additions, word_additions);
     for cells in inputs {
         hash_input(&mut circuit, cells)?;
     }

@@ -40,6 +40,54 @@ fn proves(key: &KeySwitchOrchardKey, fixture: &Fixture) -> bool {
     proof.is_ok_and(|proof| key.decode_and_verify(&fixture.columns(), &proof.to_bytes()))
 }
 
+/// The key is built where the binary circuit builds its own blocks, in a
+/// small pool, and every build gives the same key
+/// ([`built_in_a_small_pool`]).
+#[cfg(feature = "multicore")]
+#[test]
+fn a_key_whose_circuit_builds_its_own_blocks_is_built() {
+    use hinoki::PrebuiltBlocks;
+
+    use super::super::super::ahead::built_in_a_small_pool;
+
+    let key = || KeySwitchOrchardKey::compile_ahead(&PrebuiltBlocks::new(), &[]);
+    let digests = built_in_a_small_pool(4, move || key().unwrap().key.key_digest());
+    assert!(digests.iter().all(|digest| *digest == digests[0]));
+}
+
+/// The list of blocks to build ahead is the list of the blocks that the
+/// binary circuit builds, in the order it comes to them, and the key is the
+/// same with them built ahead. A list that is not costs time and changes no
+/// key. To write it anew, run this with
+/// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
+#[cfg(feature = "multicore")]
+#[test]
+fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
+    use hinoki::PrebuiltBlocks;
+
+    use super::proof::BLOCKS;
+
+    let record = PrebuiltBlocks::recording();
+    let alone = KeySwitchOrchardKey::compile_ahead(&record, &[]).unwrap();
+    let list = binary::block_list(&record);
+    if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+        let path = "src/circuit_data/binary_blocks_ironwood_key_switch_orchard";
+        std::fs::write(path, &list).expect("write the list of blocks");
+    } else {
+        assert!(
+            list == BLOCKS,
+            "the binary circuit builds other blocks than the list names, or in another order: \
+             write it anew"
+        );
+    }
+    // Built ahead, each is copied, and none is left to build.
+    let ahead = PrebuiltBlocks::recording();
+    let key = KeySwitchOrchardKey::compile_ahead(&ahead, &list).unwrap();
+    assert_eq!(key.key.key_digest(), alone.key.key_digest());
+    assert_eq!(ahead.unused(), 0);
+    assert!(ahead.built().is_empty());
+}
+
 #[test]
 fn a_proof_binds_every_public_input() {
     let fixture = Fixture::new(FIXTURE_INPUTS);

@@ -9,6 +9,10 @@ use transparent::bundle::{Authorized, Bundle};
 
 pub(super) mod encoding;
 mod fees;
+#[cfg(feature = "std")]
+mod prepared;
+#[cfg(feature = "std")]
+pub use prepared::PreparedPayment;
 pub(super) mod transaction;
 pub use fees::FeeInputs;
 #[cfg(feature = "pq-shielded-verification")]

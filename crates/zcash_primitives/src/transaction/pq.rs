@@ -166,27 +166,41 @@ where
             SpentOutputs::from_previous(self, transparent_previous_outputs, pq_previous_outputs)
                 .and_then(|spent| commitments().map(|c| c.v0_prefix(&spent)))
                 .ok();
-        let inputs = inputs
-            .iter()
-            .zip(pq_previous_outputs)
-            .map(|(input, &previous)| {
-                let input = PqTxIn::from_parts(
-                    input.prevout().clone(),
-                    input.script_sig().clone(),
-                    input.sequence(),
-                );
-                (input, previous)
-            })
-            .collect();
-        let individual = IndividualAuthInputs {
-            prefix,
+        Ok(individual_inputs(
             inputs,
-            lock_time: self.lock_time(),
-        };
-        Ok(PreparedPqInputs(PreparedAuthorization::Individual(
-            individual,
-        )))
+            pq_previous_outputs,
+            self.lock_time(),
+            prefix,
+        ))
     }
+}
+
+/// Assemble the same script verifier when a payment already computed its prefix.
+pub(super) fn individual_inputs(
+    inputs: &[PqTxIn<impl bundle::Authorization<ScriptSig = Script>>],
+    pq_previous_outputs: &[PqTxOut],
+    lock_time: u32,
+    prefix: Option<SighashV0Prefix>,
+) -> PreparedPqInputs {
+    debug_assert_eq!(inputs.len(), pq_previous_outputs.len());
+    let inputs = inputs
+        .iter()
+        .zip(pq_previous_outputs)
+        .map(|(input, &previous)| {
+            let input = PqTxIn::from_parts(
+                input.prevout().clone(),
+                input.script_sig().clone(),
+                input.sequence(),
+            );
+            (input, previous)
+        })
+        .collect();
+    let individual = IndividualAuthInputs {
+        prefix,
+        inputs,
+        lock_time,
+    };
+    PreparedPqInputs(PreparedAuthorization::Individual(individual))
 }
 
 /// Checks the conditions of a shared authorization that the transaction and its spent
@@ -211,7 +225,7 @@ impl<A: Authorization> TransactionData<A> {
     /// Checks that the transparent value pool delta is the value of the coins spent,
     /// `transparent_previous_outputs` and `pq_previous_outputs`, less the value of the
     /// legacy and PQ outputs created. A transaction without v7 fields has a delta of zero.
-    fn check_transparent_delta(
+    pub(super) fn check_transparent_delta(
         &self,
         transparent_previous_outputs: &[TxOut],
         pq_previous_outputs: &[PqTxOut],

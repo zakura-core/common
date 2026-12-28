@@ -321,20 +321,67 @@ fn window(points: &mut [ExtendedPoint]) -> FixedWindow {
     FixedWindow::new(edwards_d(), &points)
 }
 
+/// What `make` gives for each number below `count`, in order.
+///
+/// The windows of a base each take a few hundred conversions of a
+/// coordinate to its limbs, and nothing of one another. They are made the
+/// first time a circuit is synthesized, when nothing else of its key or
+/// proof has begun, so they are made on several threads where there are
+/// any. Those are threads of their own: [`Bases::get`] makes the windows
+/// inside a cell, and a thread of the pool that waited there for the pool
+/// could take up other work that asks for the cell, and wait for itself.
+fn each<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    #[cfg(feature = "multicore")]
+    {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        const THREADS: usize = 8;
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = threads.min(THREADS).min(count);
+        if threads > 1 {
+            let next = AtomicUsize::new(0);
+            let take = || {
+                let mut made = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= count {
+                        break made;
+                    }
+                    made.push((index, make(index)));
+                }
+            };
+            let mut made: Vec<(usize, T)> = std::thread::scope(|scope| {
+                let others: Vec<_> = (1..threads).map(|_| scope.spawn(take)).collect();
+                let mut made = take();
+                for other in others {
+                    made.extend(other.join().expect("a window is made without a panic"));
+                }
+                made
+            });
+            made.sort_unstable_by_key(|&(index, _)| index);
+            return made.into_iter().map(|(_, made)| made).collect();
+        }
+    }
+    (0..count).map(make).collect()
+}
+
 /// The windows of the multiples of `base` by a scalar of `count` digits.
-fn multiples(mut base: ExtendedPoint, count: usize) -> Vec<FixedWindow> {
-    (0..count)
-        .map(|_| {
-            let mut points = Vec::with_capacity(1 << FIXED_WINDOW);
-            let mut point = ExtendedPoint::identity();
-            for _ in 0..1 << FIXED_WINDOW {
-                points.push(point);
-                point += base;
-            }
-            base = point;
-            window(&mut points)
-        })
-        .collect()
+fn multiples(base: ExtendedPoint, count: usize) -> Vec<FixedWindow> {
+    // The base of a digit is that of the digit before, times the number of
+    // the points of a window.
+    let next = |base: &ExtendedPoint| Some((0..FIXED_WINDOW).fold(*base, |base, _| base.double()));
+    let bases: Vec<_> = core::iter::successors(Some(base), next)
+        .take(count)
+        .collect();
+    each(count, |digit| {
+        let mut points = Vec::with_capacity(1 << FIXED_WINDOW);
+        let mut point = ExtendedPoint::identity();
+        for _ in 0..1 << FIXED_WINDOW {
+            points.push(point);
+            point += bases[digit];
+        }
+        window(&mut points)
+    })
 }
 
 /// The windows of a Pedersen hash of `count` digits, each of two chunks.
@@ -360,17 +407,14 @@ fn pedersen(count: usize) -> Vec<FixedWindow> {
         let multiple = (0..=chunk & 3).fold(ExtendedPoint::identity(), |sum, _| sum + base);
         if chunk & 4 == 0 { multiple } else { -multiple }
     };
-    bases
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|[first, second]| {
-            let mut points: Vec<_> = (0..1 << FIXED_WINDOW)
-                .map(|digit| term(*first, digit & 7) + term(*second, digit >> CHUNK_BITS))
-                .collect();
-            window(&mut points)
-        })
-        .collect()
+    let pairs = bases.as_chunks::<2>().0;
+    each(pairs.len(), |pair| {
+        let [first, second] = pairs[pair];
+        let mut points: Vec<_> = (0..1 << FIXED_WINDOW)
+            .map(|digit| term(first, digit & 7) + term(second, digit >> CHUNK_BITS))
+            .collect();
+        window(&mut points)
+    })
 }
 
 /// The fixed points of the statement, as the windows of the sums that select them.

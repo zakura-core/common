@@ -15,6 +15,9 @@ use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 #[cfg(feature = "multicore")]
 use hinoki::{BlockBody, PrebuiltBlock, PrebuiltBlocks};
 
+#[cfg(feature = "multicore")]
+use super::super::super::ahead;
+
 use super::super::{
     FIELD_BYTES, Fp,
     tree::{
@@ -117,65 +120,28 @@ fn block_bodies() -> [BlockBody; 4] {
 }
 
 /// Announce the blocks of `list` to `blocks`, for [`paths`], [`signature`]
-/// and [`compile_after`] to copy from builders that were given `blocks`.
-/// Each block that is returned is built on a thread of the caller's, and
-/// only there: its builder needs no worker of the pool.
-///
-/// `list` is what [`block_list`] made. A block of it that the circuit never
-/// comes to is built for nothing, and one that is not in it is built where
-/// the circuit comes to it. The circuit is the same either way.
+/// and [`compile_after`] to copy from builders that were given `blocks`:
+/// [`ahead::announce`] for the blocks of this circuit.
 #[cfg(feature = "multicore")]
-pub(crate) fn announce(blocks: &PrebuiltBlocks, mut list: &[u8]) -> Vec<PrebuiltBlock> {
-    let bodies = block_bodies();
-    let mut announced = Vec::new();
-    while let Some((&body, rest)) = list.split_first() {
-        let Some((length, rest)) = rest.split_first_chunk() else {
-            break;
-        };
-        let Some((form, rest)) = rest.split_at_checked(u32::from_le_bytes(*length) as usize) else {
-            break;
-        };
-        list = rest;
-        if let Some(&body) = bodies.get(usize::from(body)) {
-            let builder = configured(BinaryCircuitBuilder::new().with_constant_folding());
-            announced.extend(blocks.announce(builder, body, form));
-        }
-    }
-    announced
+pub(crate) fn announce(
+    blocks: &PrebuiltBlocks,
+    list: &[u8],
+    announced: &mut dyn FnMut(PrebuiltBlock),
+) {
+    let builder = || configured(BinaryCircuitBuilder::new().with_constant_folding());
+    ahead::announce(blocks, list, &block_bodies(), builder, announced);
 }
 
-/// The list of the blocks that builders given `blocks` built, if `blocks`
-/// records them: for each its function's place in [`block_bodies`], the
-/// length of its form in four bytes, and the form.
+/// The list of the blocks that two builders built, from the record of
+/// each: those of the membership paths and the hashes, and those of the
+/// signature check, which is empty for a circuit without one.
+///
+/// The signature check is the longest chain of work in a build that has
+/// it, so its blocks come first, in the order that it comes to them, and
+/// then those of the rest in theirs ([`ahead::block_list`]).
 #[cfg(all(test, feature = "multicore"))]
-pub(crate) fn block_list(blocks: &PrebuiltBlocks) -> Vec<u8> {
-    let bodies = block_bodies();
-    let mut list = Vec::new();
-    for (body, form) in blocks.built() {
-        let form = &form[..];
-        let place = (bodies.iter())
-            .position(|&known| core::ptr::fn_addr_eq(known, body))
-            .expect("add the function of this block to `block_bodies`");
-        list.push(place as u8);
-        list.extend((form.len() as u32).to_le_bytes());
-        list.extend(form);
-    }
-    list
-}
-
-/// The blocks of a list, in an order that does not depend on which thread
-/// built its block first.
-#[cfg(all(test, feature = "multicore"))]
-pub(crate) fn listed(mut list: &[u8]) -> Vec<&[u8]> {
-    let mut blocks = Vec::new();
-    while let Some(length) = list.get(1..5) {
-        let length = u32::from_le_bytes(length.try_into().expect("four bytes"));
-        let (block, rest) = list.split_at(5 + length as usize);
-        blocks.push(block);
-        list = rest;
-    }
-    blocks.sort();
-    blocks
+pub(crate) fn block_list([rest, check]: [&PrebuiltBlocks; 2]) -> Vec<u8> {
+    ahead::block_list(&[check, rest], &block_bodies())
 }
 
 /// The signature check of a payment, the last part of its binary circuit,

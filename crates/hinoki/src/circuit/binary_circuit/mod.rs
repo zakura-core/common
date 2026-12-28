@@ -1091,7 +1091,7 @@ impl BinaryCircuit {
                     }
                     out
                 }) {
-                    hash.update(&bytes);
+                    hash.update_owned(bytes);
                 }
             }
         }

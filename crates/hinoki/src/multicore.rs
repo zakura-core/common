@@ -32,6 +32,29 @@ pub(crate) fn current_num_threads() -> usize {
     1
 }
 
+#[cfg(all(feature = "multicore", feature = "std"))]
+pub(crate) use maybe_rayon::scope;
+
+/// Where [`scope`] runs what it is given to run beside the rest.
+#[cfg(all(not(feature = "multicore"), feature = "std"))]
+pub(crate) struct Scope;
+
+#[cfg(all(not(feature = "multicore"), feature = "std"))]
+impl Scope {
+    /// Runs `body` now, where the parallel version may run it beside what
+    /// follows.
+    pub(crate) fn spawn(&self, body: impl FnOnce(&Self)) {
+        body(self)
+    }
+}
+
+/// Runs `op`, and returns once everything it gave its [`Scope`] to run has
+/// run too.
+#[cfg(all(not(feature = "multicore"), feature = "std"))]
+pub(crate) fn scope<R>(op: impl FnOnce(&Scope) -> R) -> R {
+    op(&Scope)
+}
+
 /// Runs `a` and then `b`, where the parallel version may run both at once.
 #[cfg(not(feature = "multicore"))]
 pub(crate) fn join<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
