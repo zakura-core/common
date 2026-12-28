@@ -1,0 +1,26 @@
+# An independent model of the PQ shielded operations, and the checks that compare it with
+# production. Test code only: never published, and nothing depends on it but the fuzz crate.
+[package]
+name = "zakura-pq-model"
+version = "0.0.0"
+description = "Independent model and differential checks for PQ shielded transactions"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+blake2b_simd = { version = "1", default-features = false }
+corez = { version = "0.1.1", features = ["std"], default-features = false }
+orchard = { workspace = true, features = ["std"] }
+transparent = { workspace = true, features = ["std"] }
+zcash_note_encryption.workspace = true
+zcash_primitives = { workspace = true, features = ["std", "pq-shielded-verification"] }
+zcash_protocol = { workspace = true, features = ["std"] }
+zcash_script.workspace = true
+
+[dev-dependencies]
+hex = "0.4"
+proptest.workspace = true

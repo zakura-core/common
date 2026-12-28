@@ -3763,6 +3763,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-pq-model"
+version = "0.0.0"
+dependencies = [
+ "blake2b_simd",
+ "corez",
+ "hex",
+ "proptest",
+ "zakura-note-encryption",
+ "zakura-orchard",
+ "zakura-primitives",
+ "zakura-protocol",
+ "zakura-transparent",
+ "zakura-zcash-script",
+]
+
+[[package]]
 name = "zakura-primitives"
 version = "8.0.0-alpha.10"
 dependencies = [
