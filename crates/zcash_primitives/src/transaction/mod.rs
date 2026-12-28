@@ -633,7 +633,7 @@ impl<A: Authorization> TransactionData<A> {
         self.sprout_bundle.as_ref()
     }
 
-    /// Ordinary Sapling only. Use [Self::recovery_bundles] for withdrawals.
+    /// The standard Sapling bundle, if present.
     pub fn sapling_bundle(&self) -> Option<&sapling::Bundle<A::SaplingAuth, ZatBalance>> {
         self.sapling_bundle
             .as_ref()
@@ -647,7 +647,7 @@ impl<A: Authorization> TransactionData<A> {
             .and_then(v7::OrchardBundle::standard)
     }
 
-    /// Standard Ironwood. Use [Self::recovery_bundles] or [Self::bonsai_joinsplits] for
+    /// Standard Ironwood. Use [Self::bonsai_joinsplits] for
     /// JoinSplits.
     pub fn ironwood_bundle(&self) -> Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>> {
         self.ironwood_bundle
@@ -656,19 +656,15 @@ impl<A: Authorization> TransactionData<A> {
     }
 
     pub(crate) fn has_joinsplit(&self) -> bool {
-        matches!(
-            self.ironwood_bundle,
-            Some(v7::IronwoodBundle::JoinSplit(_) | v7::IronwoodBundle::Bonsai(_))
-        )
+        matches!(self.ironwood_bundle, Some(v7::IronwoodBundle::Bonsai(_)))
     }
 
     /// Trailing payloads in output order, including padding. Standard actions have none.
     pub fn ironwood_opaque_payloads(&self) -> impl Iterator<Item = &[u8]> {
-        let bonsai = self.bonsai_joinsplits().into_iter();
-        self.recovery_bundles()
+        self.bonsai_joinsplits()
             .into_iter()
-            .flat_map(|r| r.joinsplit().opaque_payloads())
-            .chain(bonsai.flat_map(|b| b.payloads()).map(|p| p.as_bytes()))
+            .flat_map(|b| b.payloads())
+            .map(|p| p.as_bytes())
     }
 
     fn has_action_payloads(&self) -> bool {
@@ -755,7 +751,6 @@ impl<A: Authorization> TransactionData<A> {
 
     fn ironwood_id(&self) -> Option<v7::BundleId> {
         self.ironwood_bundle.as_ref().map(|bundle| match bundle {
-            v7::IronwoodBundle::JoinSplit(_) => v7::BundleId::IRONWOOD_JOINSPLIT,
             v7::IronwoodBundle::Bonsai(_) => v7::BundleId::BONSAI_JOINSPLIT,
             v7::IronwoodBundle::Standard(_) => v7::BundleId::IRONWOOD,
         })
@@ -763,10 +758,6 @@ impl<A: Authorization> TransactionData<A> {
 
     fn shielded_balances(&self) -> v7::ShieldedBalances {
         v7::ShieldedBalances {
-            withdrawal: self
-                .recovery_bundles()
-                .and_then(|r| r.withdrawal())
-                .map(|_| v7::WithdrawalSource::Sapling),
             sapling: self.sapling_value_balance(),
             orchard: self.orchard_value_balance(),
             ironwood: self.ironwood_value_balance(),
@@ -845,18 +836,7 @@ impl<A: Authorization> TransactionData<A> {
                 self.ironwood_id(),
             )
         });
-        let (sapling, orchard, ironwood) = if let Some(bundles) = self.recovery_bundles() {
-            let (sapling, orchard, ironwood) = digester.digest_recovery(bundles);
-            // Mapping can fill an ordinary slot before freeze rejects the mixture.
-            // Digest every occupied slot even on that intermediate transaction.
-            (
-                self.sapling_bundle()
-                    .map_or(sapling, |b| digester.digest_sapling(self.version, Some(b))),
-                self.orchard_bundle()
-                    .map_or(orchard, |b| digester.digest_orchard(self.version, Some(b))),
-                ironwood,
-            )
-        } else if let Some(joinsplits) = self.bonsai_joinsplits() {
+        let (sapling, orchard, ironwood) = if let Some(joinsplits) = self.bonsai_joinsplits() {
             let (orchard, ironwood) = digester.digest_bonsai(self.orchard_key_switch(), joinsplits);
             (
                 digester.digest_sapling(self.version, self.sapling_bundle()),
@@ -1054,11 +1034,10 @@ impl<A: Authorization> TransactionData<A> {
 }
 
 impl<A: Authorization> TransactionData<A> {
-    /// The Sapling balance, including a closed-pool withdrawal when present.
+    /// The Sapling balance.
     pub fn sapling_value_balance(&self) -> ZatBalance {
         match &self.sapling_bundle {
             Some(v7::SaplingBundle::Standard(bundle)) => *bundle.value_balance(),
-            Some(v7::SaplingBundle::Withdrawal(data)) => data.balance,
             None => ZatBalance::zero(),
         }
     }
@@ -1074,7 +1053,6 @@ impl<A: Authorization> TransactionData<A> {
     fn ironwood_value_balance(&self) -> ZatBalance {
         match &self.ironwood_bundle {
             Some(v7::IronwoodBundle::Standard(bundle)) => *bundle.value_balance(),
-            Some(v7::IronwoodBundle::JoinSplit(data)) => data.balance,
             Some(v7::IronwoodBundle::Bonsai(bundle)) => bundle.balance,
             None => ZatBalance::zero(),
         }
@@ -1586,7 +1564,6 @@ pub struct TxDigests<A> {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct V7TxIdDigests<A> {
-    withdrawal: Option<v7::WithdrawalSource>,
     /// T.2 `value_pool_deltas_digest`.
     pub value_pool_deltas_digest: A,
     /// T.3.1 `coinbase_effects_digest`, present exactly for a coinbase transaction.
@@ -1656,24 +1633,7 @@ pub trait TransactionDigest<A: Authorization> {
         ironwood_bundle: Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>>,
     ) -> Self::IronwoodDigest;
 
-    /// Digests the selected recovery variants in Sapling, Orchard, Ironwood order.
-    /// Use [v7::Withdrawal::effects] and [v7::JoinSplit::effects] for the transaction
-    /// ID, and [v7::Withdrawal::proof] and [v7::JoinSplit::proof] for the
-    /// authorization commitment. On mapped data, ordinary Sapling and
-    /// Orchard bundles supply their own digests for the slots they occupy.
-    fn digest_recovery(
-        &self,
-        bundles: v7::RecoveryBundles<'_>,
-    ) -> (
-        Self::SaplingDigest,
-        Self::OrchardDigest,
-        Self::IronwoodDigest,
-    );
-
     /// Digests the bundles of a key switch or a Bonsai payment in Orchard, Ironwood order.
-    /// Use their `effects_digest` for the transaction ID, and their `auth_digest` for the
-    /// authorization commitment. As for [`Self::digest_recovery`], an ordinary Orchard
-    /// bundle in mapped data supplies its own digest.
     fn digest_bonsai(
         &self,
         orchard: Option<&v7::bonsai_joinsplit::OrchardKeySwitch>,

@@ -26,19 +26,12 @@ pub(crate) use halo2::gadget::{
 pub use crate::Proof;
 /// Ironwood JoinSplit proofs for 2x2 and 5x5 payments.
 ///
-/// The input and output counts include padding. Choose the verifier by how
-/// the spend is authorized, since both authorization methods use both sizes.
+/// Both payment sizes include padding and require a Bonsai signature.
 #[cfg(feature = "recovery-proofs")]
 pub mod ironwood_joinsplit {
     /// A Bonsai signature authorizes the payment.
     pub use crate::recovery::{BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier};
     pub use crate::recovery::{JoinSplitInstance, JoinSplitWitness};
-    /// The proof demonstrates knowledge of the spending key.
-    pub use crate::recovery::{
-        SpendingKeyJoinSplitInput, SpendingKeyJoinSplitKey, SpendingKeyJoinSplitProof,
-        SpendingKeyJoinSplitStatement, SpendingKeyJoinSplitWitness,
-        SpendingKeyJoinSplitWitnessError,
-    };
 }
 #[cfg(feature = "closed-pool-recovery")]
 pub use crate::recovery::{ClosedPoolPath, OrchardRecoveryWitness, SaplingRecoveryWitness};
