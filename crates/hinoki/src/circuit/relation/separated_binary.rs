@@ -565,10 +565,12 @@ impl Compiler {
             );
         }
         // Each class numbers its bits in order from where the class starts.
+        // Where a slot goes depends on the slot alone, and a relation has
+        // many, so they are moved on all workers.
         let starts = [0, projection_start, binary_start, arithmetic_bits];
-        for slot in &mut self.relation.slots {
+        let moved = |slot: &mut Slot| {
             if slot.width() == 0 {
-                continue;
+                return Ok(());
             }
             let bits = slot.bit()..slot.bit() + slot.width();
             let start = classes.address(bits.start, starts);
@@ -583,6 +585,15 @@ impl Compiler {
                 return Err("binary split would break a packed slot");
             }
             *slot = Slot::new(start, slot.width());
+            Ok(())
+        };
+        {
+            use crate::multicore::prelude::*;
+            const PIECE: usize = 1 << 12;
+            let pieces: Vec<&mut [Slot]> = self.relation.slots.chunks_mut(PIECE).collect();
+            (pieces.into_par_iter())
+                .map(|piece| piece.iter_mut().try_for_each(moved))
+                .collect::<Result<(), _>>()?;
         }
         // Cached bit views are keyed by their addresses before the move.
         self.views.clear();

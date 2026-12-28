@@ -138,14 +138,19 @@ impl KeygenOptions {
                 });
                 Ok::<_, &String>(binary)
             };
-            let (binary, field) = crate::multicore::join(binary, || {
+            // The field side goes on the thread that waits for both, which
+            // then binds them at once. Were it the binary circuit's, the
+            // thread would take up what was just given to the scope, and the
+            // field side would wait for that.
+            let field = || {
                 let data = assembled()?;
                 // A failure here is found again below, after the errors that
                 // `compile` reports first.
                 let field =
                     FieldSide::compile(&data, instance_shape.clone(), bindings, Some(self)).ok();
                 Ok::<_, String>((data, field))
-            });
+            };
+            let (field, binary) = crate::multicore::join(field, binary);
             let binary = binary.map_err(String::clone)?;
             let (data, field) = field?;
             let relation = Relation::compile_bound(
@@ -350,10 +355,11 @@ fn chunked_section(write: &(dyn Fn(&mut crate::transcript::BufferedHasher<'_>) +
     use crate::transcript::{BufferedHasher, ChunkedSection};
     let mut written = BufferedHasher::recording();
     write(&mut written);
-    let written = written.into_bytes();
+    // What was encoded on the workers is hashed where it lies.
+    let written = written.into_pieces();
     let mut digests = BufferedHasher::recording();
     let mut chunks = ChunkedSection::new(&mut digests);
-    chunks.update(&[written]);
+    chunks.update(&written);
     chunks.finish();
     digests.into_bytes()
 }
@@ -486,7 +492,7 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
             }
             out
         }) {
-            h.update(&bytes);
+            h.update_owned(bytes);
         }
     }
     if relation.factored {
@@ -510,7 +516,7 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
             }
             out
         }) {
-            h.update(&bytes);
+            h.update_owned(bytes);
         }
     }
     for &(equation, cell) in &relation.public {
