@@ -338,7 +338,7 @@ impl DeviceSecrets {
     }
 }
 
-/// A Bonsai signature format that a hardware wallet signs with.
+/// A Bonsai signature format that a wallet signs with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BonsaiProfile {
     /// The signer crate and version whose signatures these sizes describe.
