@@ -2935,11 +2935,13 @@ mod tests {
         }
     }
 
-    fn binding_data() -> halo2_proofs::plonk::backend::Assembled<pasta_curves::pallas::Base> {
+    fn binding_data(
+        value: u64,
+    ) -> halo2_proofs::plonk::backend::Assembled<pasta_curves::pallas::Base> {
         use halo2_proofs::plonk::{Assignment, ConstraintSystem, backend::Assembly};
         use pasta_curves::pallas::Base as Fp;
 
-        // Advice row 0 is free and row 1 is copied from the fixed value 5.
+        // Advice row 0 is free and row 1 is copied from the fixed value.
         let mut cs = ConstraintSystem::default();
         let advice = cs.advice_column();
         let fixed = cs.fixed_column();
@@ -2951,7 +2953,7 @@ mod tests {
                 || "fixed binding",
                 fixed,
                 1,
-                || halo2_proofs::circuit::Value::known(Fp::from(5)),
+                || halo2_proofs::circuit::Value::known(Fp::from(value)),
             )
             .unwrap();
         assembly.copy(advice.into(), 1, fixed.into(), 1).unwrap();
@@ -2962,11 +2964,12 @@ mod tests {
     fn constant_matches_full_binding_pass() {
         use crate::{InstanceShape, circuit::relation::Relation};
 
-        let data = binding_data();
+        // The fixed value sets bits in both of its bytes.
+        let data = binding_data(0x8105);
         for bindings in [
             &[(0, 17)][..],
-            &[(1, 3)],
-            &[(0, 127), (1, 5), (0, 13), (1, 8)],
+            &[(1, 16)],
+            &[(0, 127), (1, 16), (0, 14), (1, 20)],
         ] {
             let mut builder = BinaryCircuitBuilder::new();
             for &(row, width) in bindings {
@@ -2986,7 +2989,11 @@ mod tests {
                 placement,
                 seed: [7; 32],
             };
-            assert_eq!(weights.constant(), weights.apply(|_, _| {}));
+            let constant = weights.constant();
+            assert_eq!(constant, weights.apply(|_, _| {}));
+            // The weights of the set constant bits do not cancel.
+            let binds_constant = bindings.iter().any(|&(row, _)| row == 1);
+            assert_eq!(constant != Gf::ZERO, binds_constant);
         }
     }
 
@@ -2998,7 +3005,7 @@ mod tests {
         };
         use pasta_curves::pallas::Base as Fp;
 
-        let data = binding_data();
+        let data = binding_data(5);
         // No gates, so the projected claim holds only the bit equalities. The
         // narrower second binding gives the cell a four-bit slot, and the
         // first binding zero-extends it to a byte.
