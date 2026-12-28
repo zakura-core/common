@@ -226,6 +226,43 @@ fn payments_and_switches_share_one_ironwood_variant() {
     }
 }
 
+// A scanner receives the nullifiers and compact outputs. The remaining hashes were
+// calculated independently with Python's hashlib from the payment above.
+#[test]
+fn compact_scan_and_three_supplied_hashes_recover_the_payment_digest() {
+    let tx = payment();
+    let bundle = tx.ironwood_joinsplits().unwrap();
+    let payment = &bundle.joinsplits()[0];
+    let hasher = |domain: &[u8; 16]| {
+        blake2b_simd::Params::new()
+            .hash_length(32)
+            .personal(domain)
+            .to_state()
+    };
+    let mut compact = hasher(b"ZTxIdIrnJSplCHsh");
+    for nf in &payment.nullifiers {
+        compact.update(&nf.to_bytes());
+    }
+    for output in &payment.outputs {
+        compact.update(&output.cmx().to_bytes());
+        compact.update(&output.ephemeral_key().0);
+        compact.update(&output.enc_ciphertext()[..52]);
+    }
+    let memos =
+        hex::decode("4c4d98d0541e602824a4a5346727f76b4eeeac10badfaf157310302b67d39b5d").unwrap();
+    let rest =
+        hex::decode("b17c677acc26bd44f0ef5525bc4844764f78e93e650747e6b8d41f9305b81bee").unwrap();
+    let payloads =
+        hex::decode("7b34122817f1bf12366aad038bc7ccb57b2fd233c141a5fc239f4082d0a81592").unwrap();
+    let mut root = hasher(b"ZTxIdIrnJSpl_Hsh");
+    root.update(compact.finalize().as_bytes());
+    root.update(&memos);
+    root.update(&rest);
+    root.update(&[1]); // Payment tag.
+    root.update(&payloads);
+    assert_eq!(root.finalize(), bundle.effects_digest());
+}
+
 #[test]
 fn payload_order_is_bound_even_when_compact_fields_are_unchanged() {
     let tx = payment();
