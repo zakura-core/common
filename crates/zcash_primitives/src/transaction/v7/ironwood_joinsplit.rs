@@ -83,7 +83,7 @@ impl JoinSplitShape {
 /// Why a transaction is malformed.
 ///
 /// Match it with a wildcard arm. It has a variant that exists only with the
-/// `recovery-transaction` feature, which another crate in the same build can turn on.
+/// `pq-shielded-transaction` feature, which another crate in the same build can turn on.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
