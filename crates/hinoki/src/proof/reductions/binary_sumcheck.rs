@@ -2516,6 +2516,105 @@ mod tests {
         }
     }
 
+    /// Nine equal blocks of 65 products that each start from two inputs of
+    /// their own and import nothing, and a last block that reads one slot
+    /// of each.
+    fn blocks_with_inputs() -> BinaryCircuit {
+        use crate::BinaryWire;
+        let mut b = BinaryCircuitBuilder::new().with_aligned_projection();
+        let mut outputs = Vec::new();
+        for _ in 0..9 {
+            let mut x = b.input().unwrap();
+            let y = b.input().unwrap();
+            for _ in 0..65 {
+                let left = b
+                    .derive(x.clone().xor(&BinaryWire::constant(true)).unwrap())
+                    .unwrap();
+                x = b.assign(x, Some([left, y.clone()])).unwrap();
+            }
+            outputs.push(x);
+            b.projection_boundary();
+        }
+        let mut sum = BinaryWire::constant(false);
+        for output in &outputs {
+            sum = sum.xor(output).unwrap();
+        }
+        b.assign(sum, None).unwrap();
+        b.build().unwrap()
+    }
+
+    #[test]
+    fn interleaved_projection_matches_for_a_group_of_blocks_that_hold_inputs() {
+        // Eight of the nine blocks make the smallest group. The ninth has
+        // the same program and stays on its own.
+        let circuit = blocks_with_inputs();
+        let layout = circuit.aligned_projection().unwrap();
+        assert_eq!((layout.groups, layout.grouped_blocks), (1, 8));
+        let plan = circuit.projection.as_ref().unwrap();
+        let [g, l, _] = plan.permutations();
+        let rows = eq_table(&[Gf::from_bits(17); 6]);
+        let cols = eq_table(&[Gf::from_bits(11); 5]);
+        let base = rows.len();
+        let order = plan.slot_order(rows.len(), base, |_| true).unwrap();
+        // The group holds the inputs of its blocks, and they are packed.
+        let inputs: Vec<_> = circuit.inputs.iter().map(|&slot| slot as usize).collect();
+        assert_eq!(inputs.len(), 18);
+        let packed_inputs = inputs
+            .iter()
+            .filter(|&&slot| order.index(slot) < order.prefix)
+            .count();
+        assert_eq!(packed_inputs, 16);
+        for eta in [Gf::ZERO, Gf::ONE, Gf::from_bits(41)] {
+            for boolean in [true, false] {
+                let table = |n, seed: u128, scale| {
+                    let point: Vec<_> = (0..arity(n))
+                        .map(|i| {
+                            let x = seed + i as u128 * 31;
+                            Gf::from_bits(if boolean { x & 1 } else { x })
+                        })
+                        .collect();
+                    let mut weights = GateWeights::factored(&point);
+                    for w in &mut weights.hi {
+                        *w *= scale;
+                    }
+                    weights
+                };
+                let gates = table(g.len(), 5, Gf::ONE);
+                let products = table(l.len(), 12, eta);
+                // Every gate and product on its own, without the groups.
+                let (expected, constant) =
+                    plan.project(|i| gates.at(g[i] as usize), |i| products.at(l[i] as usize));
+                let dense = expected.ordered().flatten().copied().collect::<Vec<_>>();
+                if !boolean && eta != Gf::ZERO {
+                    // The comparison below is of weights that the inputs
+                    // have. With a zero `eta` no product reads its factors.
+                    assert!(inputs.iter().all(|&slot| dense[slot] != Gf::ZERO));
+                }
+                let (actual, value) = plan
+                    .aligned_project((&gates.lo, &gates.hi), (&products.lo, &products.hi), None)
+                    .unwrap();
+                assert_eq!(value, constant);
+                assert!(actual.ordered().flatten().eq(dense.iter()));
+                let (compact, offset) = plan
+                    .aligned_project(
+                        (&gates.lo, &gates.hi),
+                        (&products.lo, &products.hi),
+                        Some(&order),
+                    )
+                    .unwrap();
+                assert_eq!(offset, constant);
+                let packed = order.reorder(&dense);
+                assert!(compact.ordered().flatten().eq(&packed[order.prefix..]));
+                let address = |slot| rows.len() + order.index(slot);
+                let mut total = Gf::ZERO;
+                for (i, &x) in packed[..order.prefix].iter().enumerate() {
+                    total += x * rows[i % rows.len()] * cols[1 + i / rows.len()];
+                }
+                assert_eq!(compact.shared_value(&rows, &cols, address), total);
+            }
+        }
+    }
+
     #[test]
     fn interleaved_projection_matches_individually_weighted_blocks() {
         // Two group widths, a singleton tail, and imports between blocks.
