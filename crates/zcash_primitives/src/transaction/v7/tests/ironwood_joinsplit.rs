@@ -669,6 +669,16 @@ fn malformed_envelopes() {
         assert_eq!(core::mem::replace(&mut effects[1].data[TAG], 1), 3);
     };
     assert!(parse(signed_key_switch(), edit).is_err());
+    // Nor can a payment that is well formed by itself carry the Orchard spends of a key
+    // switch beside it. No proof of a payment covers them.
+    let edit: Edit = |(_, deltas, effects, auth)| {
+        let switch = Envelope::read(&encode(&signed_key_switch())[..]).unwrap();
+        let (_, switch_deltas, switch_effects, switch_auth) = switch.into_parts();
+        *deltas = switch_deltas;
+        effects.insert(0, switch_effects[0].clone());
+        auth.insert(0, switch_auth[0].clone());
+    };
+    assert!(matches!(parse(payment(), edit), Err(Error::Bundles)));
     // No other byte marks a kind of transaction.
     for edit in [
         (|(_, _, effects, _)| effects[1].data[TAG] = 0) as Edit,
