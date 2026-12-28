@@ -374,6 +374,7 @@ fn push_len(len: usize) -> usize {
 mod tests {
     use alloc::collections::BTreeMap;
     use alloc::vec;
+    use std::sync::OnceLock;
 
     use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
@@ -389,6 +390,12 @@ mod tests {
 
     fn signing_key(id: u8) -> bonsai::SigningKey {
         bonsai::SigningKey::from_seed(bonsai::KeyMode::Regular, &[id; bonsai::SEED_BYTES])
+    }
+
+    /// The public keys shared by the template and construction tests.
+    fn three_public_keys() -> &'static [Vec<u8>] {
+        static KEYS: OnceLock<[Vec<u8>; 3]> = OnceLock::new();
+        KEYS.get_or_init(|| [1, 2, 3].map(|id| signing_key(id).public_key().to_vec()))
     }
 
     fn fixed_digest(_: &Code, _: &zcash_script::signature::HashType) -> Option<[u8; 32]> {
@@ -435,9 +442,9 @@ mod tests {
 
     #[test]
     fn the_body_is_the_zip_273_template_over_sorted_keys() {
-        let (keys, _) = signers(3);
-        let threshold = threshold(2, &keys);
-        let mut sorted = keys.clone();
+        let keys = three_public_keys();
+        let threshold = threshold(2, keys);
+        let mut sorted = keys.to_vec();
         sorted.sort();
         let mut expected = Vec::new();
         for (index, key) in sorted.iter().enumerate() {
@@ -450,15 +457,15 @@ mod tests {
         assert_eq!(threshold.body().0.len(), 128);
 
         // Every order of the same keys gives the same body.
-        let mut reversed = keys.clone();
+        let mut reversed = keys.to_vec();
         reversed.reverse();
         assert_eq!(super::tests::threshold(2, &reversed), threshold);
     }
 
     #[test]
     fn from_body_reads_the_template_in_any_key_order() {
-        let (keys, _) = signers(3);
-        let sorted = threshold(2, &keys);
+        let keys = three_public_keys();
+        let sorted = threshold(2, keys);
         assert_eq!(
             Threshold::from_body(PARAMETERS, &sorted.body().0),
             Some(sorted.clone())
@@ -477,10 +484,10 @@ mod tests {
 
     #[test]
     fn from_body_refuses_everything_else() {
-        let (keys, _) = signers(3);
-        let body = threshold(2, &keys).body().0;
+        let keys = three_public_keys();
+        let body = threshold(2, keys).body().0;
         let single = single_key::body(PARAMETERS, &keys[0]).unwrap().0;
-        let mut duplicate = threshold(2, &keys);
+        let mut duplicate = threshold(2, keys);
         duplicate.keys[1] = duplicate.keys[0].clone();
         let mut zero = body.clone();
         zero[body.len() - 2] = 0x00; // OP_0 OP_NUMEQUAL
@@ -513,20 +520,20 @@ mod tests {
 
     #[test]
     fn construction_checks_the_counts_and_keys() {
-        let (keys, _) = signers(3);
+        let keys = three_public_keys();
         let sorted = |required, keys: &[Vec<u8>]| {
             Threshold::sorted(PARAMETERS, required, keys.iter().map(Vec::as_slice))
         };
         assert_eq!(sorted(1, &keys[..1]), Err(Error::KeyCount(1)));
         assert_eq!(
-            sorted(0, &keys),
+            sorted(0, keys),
             Err(Error::Required {
                 required: 0,
                 keys: 3
             })
         );
         assert_eq!(
-            sorted(4, &keys),
+            sorted(4, keys),
             Err(Error::Required {
                 required: 4,
                 keys: 3
