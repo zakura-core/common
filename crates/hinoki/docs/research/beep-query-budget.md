@@ -1,11 +1,15 @@
 # Joint BEEP query budget for Bonsai payments
 
-At 18 bits of query work per level, removing one first-level query
-saves an estimated 622 bytes for a 2×2 Bonsai payment and 657 bytes for
-a 5×5 payment. Both candidates fit the modeled joint sampling subtotal
-and exceed the current first-level half-budget. Keep the current
-schedule until a composed soundness argument covers BEEP's adaptive
-transcripts and proof of work.
+At 18 bits of query work per level, the current rule selects 37 + 28
+queries for a 2×2 Bonsai payment and 35 + 27 for a 5×5 payment. A joint
+sampling budget selects the same counts at these circuit sizes, and one
+fewer first-level query exceeds the modeled budget under either rule.
+The two rules differ only in a band of occupied words above each step
+of the current rule's first-level count. There a joint budget keeps one
+first-level query fewer, which saves an estimated 622 bytes for a 2×2
+payment and 657 bytes for a 5×5 payment. Keep the current schedule
+until a composed soundness argument covers BEEP's adaptive transcripts
+and proof of work.
 
 ## Sampling model and composition
 
@@ -61,14 +65,17 @@ the sampling subtotal.
 | Earlier reductions | The soundness terms that transfer the circuit claim to the BEEP opening. |
 
 The current explicit-slack rule allocates half of the modeled sampling
-subtotal to each level. The smaller-proof candidates exceed that half
-at level one, so adopting them requires justifying the joint budget. The
-2×2 first-level term is 0.500140 in units of the full sampling subtotal,
-missing the half-budget by about 0.0004 bits. The 5×5 term is 0.558196.
+subtotal to each level. Inside a band where the two rules differ, the
+first-level term of the smaller schedule exceeds that half, so adopting
+it requires justifying the joint budget. For a 2×2 payment of 62,209 to
+62,464 occupied words, the first-level term at 37 queries is 0.500140
+in units of the full sampling subtotal, missing the half-budget by about
+0.0004 bits. For a 5×5 payment of 100,656 occupied words, the term at 35
+queries is 0.558196.
 
 ## Query counts and opening size
 
-The [Rust query-count solver](../src/pcs/beep/mod.rs) yields a
+The [Rust query-count solver](../../src/pcs/beep/mod.rs) yields a
 conservative bound after each distinct query. The joint-budget test
 uses those same bounds. It holds the second level at its current count,
 rounds its contribution up to units of $2^{-128}/2^{64}$ after accounting
@@ -81,52 +88,70 @@ cargo test --release --locked -p zakura-hinoki --lib payment_query_budget_baseli
 cargo test --release --locked -p zakura-hinoki --lib distinct_query_budget_rounds_up
 ```
 
-The test derives both levels from the current policy and covers the
-occupied-block boundaries and the measured payment fixtures. A small
-exact-rational cross-check covers the upward rounding and equality at a
-power-of-two threshold. In the table below the subtotal columns come
-from the exact binomial ratios, in units of $2^{-128}$. The conservative
-solver selects the same counts for these fixtures. The wide-fold
-profiles use two 16× folds, inverse rate logs 6 and 8, Johnson slack logs
-14 and 10, and 3,072 pad words.
+The test derives both levels from the current policy. It covers the
+two payment sizes and both sides of each end of the ranges in the third
+table below. A small exact-rational cross-check covers the upward
+rounding and equality at a power-of-two threshold. In the tables the
+subtotal columns come from the exact binomial ratios, in units of
+$2^{-128}$. The conservative solver selects the same counts for these
+sizes. The occupied words are those of the payment keys at `019b33015`.
+The wide-fold profiles use two 16× folds, inverse rate logs 6 and 8,
+Johnson slack logs 14 and 10, and 3,072 pad words.
 
 | Payment | Occupied words | Rounded prefix | Rows by level | Agreement by level |
 | --- | ---: | ---: | --- | --- |
-| 2×2 | 62,280 | 65,536 | 262,144 / 65,536 | 32,784 / 4,160 |
-| 5×5 | 100,656 | 103,936 | 524,288 / 131,072 | 58,392 / 7,423 |
+| 2×2 | 60,599 | 63,744 | 262,144 / 65,536 | 32,333 / 4,104 |
+| 5×5 | 98,975 | 102,144 | 524,288 / 131,072 | 57,886 / 7,360 |
 
 | Payment | Option | Queries | Level 1 | Level 2 | Subtotal | Expected BEEP bytes |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
-| 2×2 | Current | 38 + 28 | 0.062486 | 0.354348 | 0.416835 | 48,217.1 |
-| 2×2 | One fewer query | 37 + 28 | 0.500140 | 0.354348 | 0.854489 | 47,595.0 |
-| 5×5 | Current | 36 + 27 | 0.062135 | 0.267165 | 0.329300 | 50,861.8 |
-| 5×5 | One fewer query | 35 + 27 | 0.558196 | 0.267165 | 0.825361 | 50,205.2 |
+| 2×2 | Current | 37 + 28 | 0.299488 | 0.242149 | 0.541636 | 47,483.0 |
+| 2×2 | One fewer query | 36 + 28 | 2.430508 | 0.242149 | 2.672656 | 46,859.7 |
+| 5×5 | Current | 35 + 27 | 0.411580 | 0.212158 | 0.623738 | 50,093.2 |
+| 5×5 | One fewer query | 34 + 27 | 3.729732 | 0.212158 | 3.941890 | 49,435.3 |
+
+One fewer first-level query exceeds the full modeled budget at both
+sizes, so neither rule selects it.
+
+Each count is a step function of the occupied words, which the layout
+rounds up to complete final-fold blocks of 256 words. The two rules
+agree except in the band above each step of the current rule's
+first-level count.
+
+| Payment | Occupied words | Current rule | Joint budget |
+| --- | --- | --- | --- |
+| 2×2 | 57,089 to 62,208 | 37 + 28 | 37 + 28 |
+| 2×2 | 62,209 to 62,464 | 38 + 28 | 37 + 28 |
+| 5×5 | 90,881 to 100,096 | 35 + 27 | 35 + 27 |
+| 5×5 | 100,097 to 101,888 | 36 + 27 | 35 + 27 |
+
+The payment keys are 1,609 and 1,121 occupied words below the next step
+of the current rule. At 62,465 words, the 2×2 shape also needs a larger
+packed domain.
 
 A first-level row sends 16 fields and one salt. The final level sends
-15 fields and one salt per row. An omitted first-level row saves 256
-field bytes, 32 salt bytes, and on average 10.44 or 11.52 Merkle siblings
-at 32 bytes each. The sibling expectation sums the probability that a
-subtree has no query while its parent has one. Under uniform sampling,
-a subtree with $s$ leaves is empty with probability
+15 fields and one salt per row. Inside a band, the omitted first-level
+row saves 256 field bytes, 32 salt bytes, and on average 10.44 or 11.52
+Merkle siblings at 32 bytes each. The sibling expectation sums the
+probability that a subtree has no query while its parent has one. Under
+uniform sampling, a subtree with $s$ leaves is empty with probability
 $\binom{N-s}{q}/\binom{N}{q}$.
 
-The compact mask counts 1,390 and 1,495 disclosed field values for the
+The compact mask counts 1,367 and 1,472 disclosed field values for the
 current schedules, including the binding evaluations in the proof
-header. One fewer first-level query reduces each count by 16. Both
-payment sizes fit the pad count and the per-lane pad selection limit.
-The length model includes the intermediate root and every nonce. It leaves out the initial binding
-evaluations because the proof header carries them outside the BEEP
-opening. At 18 bits per query nonce, the trial model gives 524,288
-expected query nonce trials per proof in either schedule. The candidate
-removes a first-level row from the prover's opening and the verifier's
-authentication work.
+header. Each first-level query accounts for 16 of them. Both payment
+sizes fit the pad count and the per-lane pad selection limit. The
+length model includes the intermediate root and every nonce. It leaves
+out the initial binding evaluations because the proof header carries
+them outside the BEEP opening. At 18 bits per query nonce, the trial
+model gives 524,288 expected query nonce trials per proof in either
+schedule. Inside a band, the joint budget removes a first-level row from
+the prover's opening and the verifier's authentication work.
 
-The query count changes across the 62,208 and 100,096 occupied-word
-boundaries. At 62,465 words, the 2×2 shape also needs a larger packed
-domain. Recompute the candidate budgets after changes to the occupied
-prefix or profile. At 62,208 words, for example, the current rule
-already selects 37 first-level queries, and subtracting one more exceeds
-the joint model budget.
+A change to the circuit moves a query count when it carries the occupied
+words across a step. The Orchard test of the pinned payment keys also
+pins both query counts of each payment, so such a change fails there.
+Recompute this study when it does, and after a change to the profile.
 
 ## Baseline measurements and follow-up
 
@@ -143,18 +168,18 @@ HALO2_BITZ_OPENING_TIMINGS=1 RAYON_NUM_THREADS=1 \
   benchmark_bonsai_payment_query_budget_baseline -- --ignored --nocapture
 ```
 
-Baseline run on `330b554d2` with the benchmark fixture added, using an
-Apple M4 Max, macOS 26.7.3, and rustc 1.97.1. Percentiles use nearest
-rank over the 30 measured samples per size.
+Baseline run on `019b33015`, using an Apple M3 Pro, macOS 14.8.9, and
+rustc 1.97.1. Percentiles use nearest rank over the 30 measured samples
+per size.
 
 | Payment | Proof bytes, p50 (range) | Prove p50 / p95 (ms) | Verify p50 / p95 (ms) | Query grinding p50 / p95 (ms) | All BEEP grinding p50 / p95 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 2×2 | 69,968 (69,328–70,480) | 541.4 / 566.7 | 38.0 / 39.4 | 14.3 / 45.0 | 71.1 / 106.3 |
-| 5×5 | 74,532 (73,892–75,108) | 860.3 / 949.1 | 59.5 / 61.7 | 16.9 / 54.0 | 110.7 / 197.9 |
+| 2×2 | 69,312 (68,448–69,792) | 594.8 / 641.3 | 47.1 / 49.5 | 14.6 / 46.4 | 68.6 / 115.4 |
+| 5×5 | 73,844 (73,140–74,292) | 988.3 / 1,205.0 | 76.0 / 111.8 | 19.8 / 54.1 | 114.6 / 181.6 |
 
-The candidate savings amount to about 0.9% of the measured median
-payment size. Measure proving and verification gains on the same
-fixtures if a reviewed proof supports the query reduction.
+Inside a band, the omitted first-level row is about 0.9% of the measured
+median payment size. Measure proving and verification gains on the same
+fixtures if a reviewed proof supports the joint budget.
 
 A future implementation would derive the schedule from the public
 profile and occupied words, version the derivation in the opening frame
@@ -165,5 +190,5 @@ p50/p95, query grinding, and verification on the same fixtures. Test
 occupied-length boundaries, wrong profiles, altered nonces, malformed
 proofs, cross-profile rejection, and the Recovery and device key pins.
 
-See the [protocol error budget](piop.md#error-budget) and
+See the [protocol error budget](../piop.md#error-budget) and
 [issue #1155](https://github.com/zakura-core/common/issues/1155).
