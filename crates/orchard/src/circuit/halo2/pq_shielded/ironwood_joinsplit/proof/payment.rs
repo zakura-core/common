@@ -61,9 +61,14 @@ const GROUPED_BLOCKS: &[u8] =
 const BLOCK_THREADS: usize = 3;
 
 /// A builder of a part of the binary circuit that copies `blocks`.
+///
+/// The binary circuit waits for a part in an [`Early`], so the part is
+/// built off the pool, as [`Early::take`] needs of it.
 #[cfg(feature = "multicore")]
 fn part_builder(blocks: &PrebuiltBlocks) -> BinaryCircuitBuilder {
-    (BinaryCircuitBuilder::new().with_constant_folding()).with_prebuilt_blocks(blocks)
+    (BinaryCircuitBuilder::new().with_constant_folding())
+        .with_prebuilt_blocks(blocks)
+        .off_the_pool()
 }
 
 /// Circuit domain size for a payment of `notes` inputs and outputs. All its BLAKE2b is in
@@ -433,6 +438,12 @@ impl Ahead {
 
 /// A value that another thread makes while this one goes on, and this one
 /// makes itself if no other has started when it asks.
+///
+/// What makes the value has to keep off the thread pool, also where it
+/// runs on a worker of the pool. A worker that waits for the pool takes up
+/// other work of the pool meanwhile. That can be the work that asks for
+/// this value: it then waits, on the worker that is making the value, for
+/// that worker to go on, which it never does.
 #[cfg(feature = "multicore")]
 struct Early<T, F> {
     make: std::sync::Mutex<Option<F>>,
@@ -460,8 +471,9 @@ impl<T, F: FnOnce() -> T> Early<T, F> {
         }
     }
 
-    /// The value. The thread that makes it waits on nothing, so waiting for
-    /// it here ends.
+    /// The value. The thread that makes it waits for no worker of the pool,
+    /// only for threads that need none themselves, so waiting for it here
+    /// ends.
     fn take(&self) -> T {
         self.run();
         let mut made = self.made.lock().expect("no panic with the lock");
@@ -685,6 +697,49 @@ mod tests {
             .expect("a pool of one worker");
         let key = pool.install(|| BonsaiJoinSplitKey::<2>::compile().unwrap().key);
         assert_eq!(key.key_digest(), pinned_digest(2));
+    }
+
+    /// A key is built whichever worker takes up which of its work. The
+    /// binary circuit waits for parts that workers of the pool make, and a
+    /// worker that waits for the pool takes up other work meanwhile. If a
+    /// part did not keep off the pool, the worker that makes it could take
+    /// up the work that waits for it, and then wait for itself for ever.
+    ///
+    /// That needs a part with blocks of many pages, which one that copies
+    /// its blocks does not have, and a worker with nothing else to take up.
+    /// So the key is built with no block made ahead, alone, in a pool of
+    /// three. Before parts kept off the pool, the first key that a process
+    /// built so never ended in 8 runs of 20, and its later ones always
+    /// did. So this finds such a fault when it is run alone, and seldom
+    /// among other tests. A build that never ends is reported here in
+    /// place of being waited for.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn a_key_whose_parts_build_their_own_blocks_is_built() {
+        use std::{sync::mpsc, time::Duration};
+
+        const BUILDS: usize = 8;
+        let (built, all) = mpsc::channel();
+        // A thread of its own, to give up on here if it never ends.
+        std::thread::spawn(move || {
+            let pool = maybe_rayon::ThreadPoolBuilder::new()
+                .num_threads(3)
+                .build()
+                .expect("a pool of three workers");
+            for _ in 0..BUILDS {
+                let blocks = PrebuiltBlocks::new();
+                let key = || BonsaiJoinSplitKey::<2>::compile_ahead([&blocks; 2], &[]);
+                let digest = pool.install(key).unwrap().key.key_digest();
+                // Nobody listens if the wait below has given up.
+                let _ = built.send(digest);
+            }
+        });
+        for build in 0..BUILDS {
+            let digest = all
+                .recv_timeout(Duration::from_secs(120))
+                .unwrap_or_else(|_| panic!("build {build} of a key never ended"));
+            assert_eq!(digest, pinned_digest(2));
+        }
     }
 
     /// The lists of blocks to build ahead are the lists of the blocks that a

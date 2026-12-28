@@ -37,18 +37,26 @@ fn gate_len(code: &[u32]) -> usize {
 }
 
 /// The pages of `batch` in order, compiled on the pool by one of its
-/// workers if the batch is worth sharing out.
+/// workers if the batch is worth sharing out and `shared` allows it.
 fn compile_pages(
     batch: core::ops::Range<usize>,
     page: &(impl Fn(usize) -> Vec<u32> + Sync),
+    shared: bool,
 ) -> Vec<Vec<u32>> {
     // A thread outside the pool does not use it. It would wait for a
     // worker, and a caller that builds a part of a circuit on a thread of
     // its own may have the workers waiting for that part. Such a thread
     // builds one block of several that are built at once, and its pages
     // take less time than threads of their own would take to start.
+    //
+    // Neither does a worker that builds a part which is waited for. A
+    // worker that waits for the pool takes up other work of the pool
+    // meanwhile, and that may be the work that waits for this part: it
+    // would then wait on the worker that it runs on, for ever.
+    #[cfg(not(feature = "multicore"))]
+    let _ = shared;
     #[cfg(feature = "multicore")]
-    if batch.len() >= 16 && maybe_rayon::current_thread_index().is_some() {
+    if shared && batch.len() >= 16 && maybe_rayon::current_thread_index().is_some() {
         use crate::multicore::prelude::*;
         return batch.into_par_iter().map(page).collect();
     }
@@ -413,6 +421,9 @@ pub(in crate::circuit::binary_circuit) struct Compiler {
     programs: Programs,
     blocks: Vec<Block>,
     pub(in crate::circuit::binary_circuit) end: Boundary,
+    /// Whether this compiler keeps to the thread that calls it. See
+    /// [`BinaryCircuitBuilder::off_the_pool`](super::super::BinaryCircuitBuilder::off_the_pool).
+    pub(in crate::circuit::binary_circuit) off_the_pool: bool,
 }
 
 impl Compiler {
@@ -619,7 +630,9 @@ impl Compiler {
             programs,
             blocks,
             end,
+            off_the_pool,
         } = self;
+        let on_pool = !*off_the_pool;
         let slots = from.bits..to.bits;
         let derived = from.derived..to.derived;
         let base = 1 + slots.len();
@@ -850,7 +863,7 @@ impl Compiler {
             // so that the copies of a repeated page do not pile up.
             for first in (0..count).step_by(BATCH) {
                 let batch = first..count.min(first + BATCH);
-                for mut code in compile_pages(batch, &page) {
+                for mut code in compile_pages(batch, &page, on_pool) {
                     pages.push(intern(pool, hashes, &mut code));
                 }
             }
@@ -901,6 +914,49 @@ impl Compiler {
 mod tests {
     use super::*;
     use crate::binary_field::F128 as F;
+
+    /// Pages that are not to be shared out are compiled by the thread that
+    /// asks for them, also where that is a worker of the pool. A worker
+    /// that shared them out would take up other work of the pool as it
+    /// waited for them, which a part that is waited for must not.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn pages_kept_off_the_pool_are_compiled_by_the_thread_that_asks() {
+        use std::{
+            collections::HashSet,
+            sync::Mutex,
+            thread::{ThreadId, current, sleep},
+            time::Duration,
+        };
+
+        const PAGES: usize = 64;
+        let pool = maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .expect("a pool of four workers");
+        // The threads that compile the pages of one batch, with the thread
+        // that asked for them.
+        let threads = |shared: bool| {
+            pool.install(|| {
+                let seen = Mutex::new(HashSet::<ThreadId>::new());
+                let page = |i: usize| {
+                    seen.lock().unwrap().insert(current().id());
+                    // Long enough for a worker without work to take a page.
+                    sleep(Duration::from_millis(1));
+                    alloc::vec![i as u32]
+                };
+                let pages = compile_pages(0..PAGES, &page, shared);
+                let in_order: Vec<_> = (0..PAGES).map(|i| alloc::vec![i as u32]).collect();
+                assert_eq!(pages, in_order);
+                (seen.into_inner().unwrap(), current().id())
+            })
+        };
+        let (seen, asked) = threads(false);
+        assert_eq!(seen, HashSet::from([asked]));
+        // The pool does take pages that are shared out.
+        let (seen, _) = threads(true);
+        assert!(seen.len() > 1);
+    }
 
     #[test]
     fn feedback_runs_match_individual_gates_on_both_sides() {

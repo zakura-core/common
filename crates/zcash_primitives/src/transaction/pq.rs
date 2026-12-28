@@ -15,7 +15,6 @@ use transparent::{
     address::Script,
     bundle::{self, TxOut},
     pq::output,
-    sighash::TransparentAuthorizingContext,
 };
 use zcash_protocol::{
     encoding::CompactSize,
@@ -78,25 +77,6 @@ impl core::error::Error for PqInputError {
             Self::SharedAuthorization(e) => Some(e),
             _ => None,
         }
-    }
-}
-
-// A decoded transaction carries scripts and signatures. The UTXO set supplies their amounts
-// and locking scripts to the same digest implementation that a signer uses.
-#[derive(Debug)]
-struct PreviousOutputs<'a>(&'a [TxOut]);
-impl bundle::Authorization for PreviousOutputs<'_> {
-    type ScriptSig = Script;
-}
-impl TransparentAuthorizingContext for PreviousOutputs<'_> {
-    fn input_amounts(&self) -> Vec<Zatoshis> {
-        self.0.iter().map(TxOut::value).collect()
-    }
-    fn input_scriptpubkeys(&self) -> Vec<Script> {
-        self.0
-            .iter()
-            .map(|out| out.script_pubkey().clone())
-            .collect()
     }
 }
 
@@ -182,35 +162,45 @@ where
         }
         // An undefined digest fails a signature check, but the committed script
         // may succeed without checking any signatures.
-        let prefix = SpentOutputs::from_context(
-            transparent_inputs,
-            &PreviousOutputs(transparent_previous_outputs),
-            inputs.len(),
-            pq_previous_outputs,
-        )
-        .and_then(|spent| commitments().map(|c| c.v0_prefix(&spent)))
-        .ok();
-        let inputs = inputs
-            .iter()
-            .zip(pq_previous_outputs)
-            .map(|(input, &previous)| {
-                let input = PqTxIn::from_parts(
-                    input.prevout().clone(),
-                    input.script_sig().clone(),
-                    input.sequence(),
-                );
-                (input, previous)
-            })
-            .collect();
-        let individual = IndividualAuthInputs {
-            prefix,
+        let prefix =
+            SpentOutputs::from_previous(self, transparent_previous_outputs, pq_previous_outputs)
+                .and_then(|spent| commitments().map(|c| c.v0_prefix(&spent)))
+                .ok();
+        Ok(individual_inputs(
             inputs,
-            lock_time: self.lock_time(),
-        };
-        Ok(PreparedPqInputs(PreparedAuthorization::Individual(
-            individual,
-        )))
+            pq_previous_outputs,
+            self.lock_time(),
+            prefix,
+        ))
     }
+}
+
+/// Assemble the same script verifier when a payment already computed its prefix.
+pub(super) fn individual_inputs(
+    inputs: &[PqTxIn<impl bundle::Authorization<ScriptSig = Script>>],
+    pq_previous_outputs: &[PqTxOut],
+    lock_time: u32,
+    prefix: Option<SighashV0Prefix>,
+) -> PreparedPqInputs {
+    debug_assert_eq!(inputs.len(), pq_previous_outputs.len());
+    let inputs = inputs
+        .iter()
+        .zip(pq_previous_outputs)
+        .map(|(input, &previous)| {
+            let input = PqTxIn::from_parts(
+                input.prevout().clone(),
+                input.script_sig().clone(),
+                input.sequence(),
+            );
+            (input, previous)
+        })
+        .collect();
+    let individual = IndividualAuthInputs {
+        prefix,
+        inputs,
+        lock_time,
+    };
+    PreparedPqInputs(PreparedAuthorization::Individual(individual))
 }
 
 /// Checks the conditions of a shared authorization that the transaction and its spent
@@ -235,7 +225,7 @@ impl<A: Authorization> TransactionData<A> {
     /// Checks that the transparent value pool delta is the value of the coins spent,
     /// `transparent_previous_outputs` and `pq_previous_outputs`, less the value of the
     /// legacy and PQ outputs created. A transaction without v7 fields has a delta of zero.
-    fn check_transparent_delta(
+    pub(super) fn check_transparent_delta(
         &self,
         transparent_previous_outputs: &[TxOut],
         pq_previous_outputs: &[PqTxOut],
@@ -493,20 +483,14 @@ fn verifier_sighashes<'a, A: Authorization>(
     transparent_previous_outputs: &[TxOut],
     pq_previous_outputs: &[PqTxOut],
 ) -> Option<V7SignatureHashes<'a, A>> {
-    let pq_inputs = tx.pq_parts().map_or(0, |parts| parts.inputs().len());
-    let spent = SpentOutputs::from_context(
-        transparent_previous_outputs.len(),
-        &PreviousOutputs(transparent_previous_outputs),
-        pq_inputs,
-        pq_previous_outputs,
-    )
-    .ok()?;
+    let spent =
+        SpentOutputs::from_previous(tx, transparent_previous_outputs, pq_previous_outputs).ok()?;
     V7SignatureHashes::with_spent_outputs(tx, &tx.digest(TxIdDigester), spent).ok()
 }
 
 /// Builds a single-key PQ `scriptSig` by pushing the raw signature and then the committed script.
 #[cfg(any(feature = "circuits", feature = "pczt"))]
-pub(crate) fn single_key_script_sig(signature: &[u8], body: &[u8]) -> Script {
+pub fn single_key_script_sig(signature: &[u8], body: &[u8]) -> Script {
     let mut script_sig = Vec::with_capacity(signature.len() + body.len() + 8);
     push(&mut script_sig, signature);
     push(&mut script_sig, body);

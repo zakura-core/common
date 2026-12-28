@@ -1051,7 +1051,8 @@ impl<A: Authorization> TransactionData<A> {
         }
     }
 
-    fn orchard_value_balance(&self) -> ZatBalance {
+    /// Value leaving Orchard, including spends in a key switch. Zero if absent.
+    pub fn orchard_value_balance(&self) -> ZatBalance {
         match &self.orchard_bundle {
             Some(v7::OrchardBundle::Standard(bundle)) => *bundle.value_balance(),
             Some(v7::OrchardBundle::KeySwitch(bundle)) => bundle.balance,
@@ -1059,7 +1060,8 @@ impl<A: Authorization> TransactionData<A> {
         }
     }
 
-    fn ironwood_value_balance(&self) -> ZatBalance {
+    /// Net value leaving Ironwood, including JoinSplits. Negative when the pool gains value.
+    pub fn ironwood_value_balance(&self) -> ZatBalance {
         match &self.ironwood_bundle {
             Some(v7::IronwoodBundle::Standard(bundle)) => *bundle.value_balance(),
             Some(v7::IronwoodBundle::JoinSplit(bundle)) => bundle.balance,

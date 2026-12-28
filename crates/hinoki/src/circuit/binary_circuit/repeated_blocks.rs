@@ -669,6 +669,21 @@ impl BinaryCircuitBuilder {
         self
     }
 
+    /// Build on the calling thread alone, and never on the workers of the
+    /// thread pool. The circuit is the same.
+    ///
+    /// Ask this of a builder whose result another thread waits for with a
+    /// lock or a condition variable. A pool worker that waits for the pool
+    /// takes up other work of the pool until its own is done. If that is
+    /// the work which waits for this builder's result, it waits on the
+    /// very worker that it runs on, and neither ends. A builder that keeps
+    /// off the pool never takes up other work, so what it builds is done
+    /// whatever the pool does.
+    pub fn off_the_pool(mut self) -> Self {
+        self.blocks.off_the_pool = true;
+        self
+    }
+
     /// Everything that the gates of a block depend on, and the wires that
     /// the key refers to by their index.
     fn block_key(
@@ -1091,6 +1106,23 @@ mod tests {
                 g.assign(wire, None).unwrap();
             }
         }
+    }
+
+    /// Keeping off the pool changes where a circuit is built and nothing
+    /// of the circuit, alone or as a part that is appended.
+    #[test]
+    fn a_builder_off_the_pool_gives_the_same_circuit() {
+        let mut whole = BinaryCircuitBuilder::new();
+        part(&mut whole, 4, false);
+        part(&mut whole, 8, false);
+        let whole = whole.build().unwrap();
+
+        let mut first = BinaryCircuitBuilder::new().off_the_pool();
+        part(&mut first, 4, false);
+        let mut second = BinaryCircuitBuilder::new().off_the_pool();
+        part(&mut second, 8, false);
+        first.append(second).unwrap();
+        assert_eq!(digest(&first.build().unwrap()), digest(&whole));
     }
 
     #[test]

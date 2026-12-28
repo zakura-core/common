@@ -1,13 +1,18 @@
 //! Structurally checked NU9 transactions. Proofs and chain state still require verification.
 
 use super::{
-    PqTxOut, ironwood_joinsplit::IronwoodJoinSplits, orchard_key_switch::OrchardKeySwitch,
+    PqParts, PqTxOut, ironwood_joinsplit::IronwoodJoinSplits, orchard_key_switch::OrchardKeySwitch,
     sapling_withdrawal::SaplingWithdrawal,
 };
 use crate::transaction::Transaction;
+use transparent::bundle::{Authorized, Bundle};
 
 pub(super) mod encoding;
 mod fees;
+#[cfg(feature = "std")]
+mod prepared;
+#[cfg(feature = "std")]
+pub use prepared::PreparedPayment;
 pub(super) mod transaction;
 pub use fees::FeeInputs;
 #[cfg(feature = "pq-shielded-verification")]
@@ -36,6 +41,10 @@ pub enum Operation<'a> {
     Payment {
         /// The JoinSplits authorized by the payment.
         ironwood: &'a IronwoodJoinSplits,
+        /// Legacy inputs and outputs, if present.
+        legacy: Option<&'a Bundle<Authorized>>,
+        /// Vault inputs and outputs, if present.
+        pq: Option<&'a PqParts<Authorized>>,
     },
 }
 
@@ -61,7 +70,11 @@ impl Transaction {
                 orchard: self.orchard_key_switch(),
             }
         } else {
-            Operation::Payment { ironwood }
+            Operation::Payment {
+                ironwood,
+                legacy: self.transparent_bundle(),
+                pq: self.pq_parts(),
+            }
         })
     }
 }

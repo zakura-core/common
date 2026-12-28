@@ -10,6 +10,7 @@ use corez::io::Write;
 
 use ::transparent::{
     address::Script,
+    bundle::{Bundle, TxOut},
     sighash::{SighashType, TransparentAuthorizingContext},
 };
 use zcash_protocol::{encoding::Array, value::Zatoshis};
@@ -231,7 +232,8 @@ where
     /// included.
     ///
     /// Returns [`SighashError::UnexpectedActionPayload`] if an action carries a payload,
-    /// [`SighashError::SignerVersionMismatch`] for earlier versions and PQ shielded bundles, and
+    /// [`SighashError::SignerVersionMismatch`] for earlier versions and PQ shielded bundles
+    /// other than those of a Bonsai payment, which can have transparent inputs, and
     /// [`SighashError::SpentOutputMismatch`] if the transparent authorizing context does
     /// not describe one spent output per legacy input or `pq_spent_outputs` does not have
     /// one coin per PQ input.
@@ -264,7 +266,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         txid_parts: &TxDigests<Blake2bHash>,
         spent: SpentOutputs,
     ) -> Result<Self, SighashError> {
-        if tx.has_joinsplit() {
+        if tx.has_joinsplit() && !tx.is_bonsai_payment() {
             return Err(SighashError::SignerVersionMismatch);
         }
         let commitments = SighashCommitments::new(tx, txid_parts, &spent.pq)?;
@@ -423,7 +425,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
 /// The outputs that a transaction's transparent inputs spend, in input order: the
 /// amounts and script public keys of the coins its legacy inputs spend, and the PQ coins
 /// its PQ inputs spend.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct SpentOutputs {
     amounts: Vec<Zatoshis>,
     script_pubkeys: Vec<Script>,
@@ -438,33 +440,53 @@ impl SpentOutputs {
         tx: &TransactionData<A>,
         pq: &[PqTxOut],
     ) -> Result<Self, SighashError> {
-        let pq_inputs = tx.pq.as_ref().map_or(0, |parts| parts.inputs().len());
-        match &tx.transparent_bundle {
-            Some(bundle) => {
-                Self::from_context(bundle.vin.len(), &bundle.authorization, pq_inputs, pq)
-            }
-            None => Self::checked(Vec::new(), Vec::new(), 0, pq_inputs, pq),
-        }
+        Self::from_context(
+            tx.transparent_bundle(),
+            tx.pq.as_ref().map_or(0, |p| p.inputs().len()),
+            pq,
+        )
     }
 
-    /// The amounts and script public keys that `context` gives for `count` legacy
-    /// inputs, with `pq` as the coins of `pq_count` PQ inputs, or
-    /// [`SighashError::SpentOutputMismatch`] if `context` does not give one amount and
-    /// one script public key per legacy input or `pq` does not hold one coin per PQ
-    /// input.
-    pub(super) fn from_context(
-        count: usize,
-        context: &impl TransparentAuthorizingContext,
+    /// Read the signer's legacy coins from the bundle authorization, when present.
+    pub(super) fn from_context<A: TransparentAuthorizingContext>(
+        bundle: Option<&Bundle<A>>,
         pq_count: usize,
         pq: &[PqTxOut],
     ) -> Result<Self, SighashError> {
+        match bundle {
+            Some(b) => Self::checked(
+                b.authorization.input_amounts(),
+                b.authorization.input_scriptpubkeys(),
+                b.vin.len(),
+                pq_count,
+                pq,
+            ),
+            None => Self::checked(Vec::new(), Vec::new(), 0, pq_count, pq),
+        }
+    }
+
+    /// Resolve the same inputs from a verifier's coins, in each bundle's input order.
+    pub(super) fn from_previous<A: Authorization>(
+        tx: &TransactionData<A>,
+        transparent: &[TxOut],
+        pq: &[PqTxOut],
+    ) -> Result<Self, SighashError> {
+        let count = tx.transparent_bundle().map_or(0, |b| b.vin.len());
+        let pq_count = tx.pq_parts().map_or(0, |p| p.inputs().len());
         Self::checked(
-            context.input_amounts(),
-            context.input_scriptpubkeys(),
+            transparent.iter().map(TxOut::value).collect(),
+            (transparent.iter())
+                .map(|coin| coin.script_pubkey().clone())
+                .collect(),
             count,
             pq_count,
             pq,
         )
+    }
+
+    /// The value of every coin.
+    pub(super) fn values(&self) -> impl Iterator<Item = Zatoshis> {
+        (self.amounts.iter().copied()).chain(self.pq.iter().map(PqTxOut::value))
     }
 
     fn checked(
@@ -647,14 +669,25 @@ impl V7ShieldedSighashes {
     }
 }
 
-/// Variant 0 digest for a PQ shielded bundle with empty context and no transparent inputs.
+/// Variant 0 digest for a PQ shielded bundle with empty context, in a transaction whose
+/// transparent inputs spend `spent`.
 #[cfg(feature = "pq-shielded-verification")]
-pub(super) fn pq_shielded_digest(bundle: BundleId, txid: zcash_protocol::TxId) -> [u8; 32] {
-    let spent = SpentOutputs::default();
-    let prefix = SighashV0Prefix::new(
-        txid.as_ref(),
-        &spent,
-        &SpentOutputs::pq_spent_outputs_digest(&spent.pq),
-    );
-    *digest32(&prefix.digest(bundle, &[]))
+pub(super) fn pq_shielded_digest(
+    bundle: BundleId,
+    txid: zcash_protocol::TxId,
+    spent: &SpentOutputs,
+) -> [u8; 32] {
+    *digest32(&spent.shielded_prefix(txid).digest(bundle, &[]))
+}
+
+#[cfg(any(feature = "std", feature = "pq-shielded-verification"))]
+impl SpentOutputs {
+    /// The prefix shared by the JoinSplit proof and individual PQ signatures.
+    pub(super) fn shielded_prefix(&self, txid: zcash_protocol::TxId) -> SighashV0Prefix {
+        SighashV0Prefix::new(
+            txid.as_ref(),
+            self,
+            &Self::pq_spent_outputs_digest(&self.pq),
+        )
+    }
 }

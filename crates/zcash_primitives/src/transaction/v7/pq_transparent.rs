@@ -517,6 +517,13 @@ impl<A: transparent::Authorization> PqParts<A> {
         &self.inputs
     }
 
+    /// Discard excess decoding capacity when a node retains both the signed
+    /// payment and a separate index of these coins.
+    pub(super) fn shrink_to_fit(&mut self) {
+        self.inputs.shrink_to_fit();
+        self.outputs.shrink_to_fit();
+    }
+
     /// The PQ inputs, to change in tests.
     #[cfg(test)]
     pub(crate) fn inputs_mut(&mut self) -> &mut Vec<PqTxIn<A>> {
