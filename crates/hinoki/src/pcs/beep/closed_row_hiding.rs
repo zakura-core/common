@@ -499,25 +499,6 @@ impl<'a> Disclosed<'a> {
     }
 }
 
-/// The most pads a row may depend on for a recount to move all of them.
-const FEW_PADS: usize = 256;
-
-/// The pads the lanes of `row` depend on, in order, if they are few. A row
-/// that depends on many is as well served by a random choice of pads.
-fn few_pads(row: &[Functional]) -> Vec<usize> {
-    let mut pads: Vec<_> = (0..PAD_WORDS)
-        .filter(|&pad| row.iter().any(|lane| lane.pads[pad] != F::ZERO))
-        .collect();
-    if pads.len() > FEW_PADS {
-        pads.clear();
-    }
-    pads
-}
-
-/// The pads beyond the number of views that the search for hidden changes
-/// may move. It needs at least as many as it returns changes.
-const SPARE_PADS: usize = 64;
-
 /// The number of hidden changes to find: as many as a first-tree row has
 /// lanes, so that they can tell all of a row's lanes apart.
 const HIDDEN_CHANGES: usize = 16;
@@ -526,40 +507,23 @@ const HIDDEN_CHANGES: usize = 16;
 struct HiddenChanges {
     /// Each change, as an amount to add to each pad.
     changes: Vec<Vec<F>>,
-    /// The number of independent views among the pads the search could move.
-    /// The views have at least this rank.
+    /// The number of independent views.
     rank: usize,
 }
 
 impl HiddenChanges {
     /// Find `HIDDEN_CHANGES` random pad changes that every view maps to zero.
     ///
-    /// A change may move only the pads in `include`, which is sorted, and a
-    /// random subset of the others, a few more than there are views. That
-    /// keeps the elimination small. It can only make the changes harder to
-    /// find, and each one is checked against every view over all the pads.
-    ///
-    /// A row that depends on few pads moves only under changes of those pads,
-    /// so a count for such a row has to `include` them.
-    fn find(views: &[Vec<F>], stream: &mut Stream, include: &[usize]) -> Self {
-        let others = (0..PAD_WORDS).filter(|pad| include.binary_search(pad).is_err());
-        let mut columns: Vec<_> = include.iter().copied().chain(others).collect();
-        let width = PAD_WORDS.min(views.len() + SPARE_PADS + include.len());
-        for i in include.len()..width {
-            let remaining = u64::try_from(PAD_WORDS - i).expect("a pad count fits in 64 bits");
-            let offset = usize::try_from(stream.word() % remaining).expect("below the pad count");
-            columns.swap(i, i + offset);
-        }
-        columns.truncate(width);
-        columns.sort_unstable();
+    /// The search is over all the pads. A search over some of them would be
+    /// quicker, but it undercounts the lowest rows: row 0 depends on one pad
+    /// in each lane, and it moves only under a change of that pad.
+    fn find(views: &[Vec<F>], stream: &mut Stream) -> Self {
+        let width = PAD_WORDS;
 
-        // Bring the views over those pads to echelon form, with a one at
-        // each pivot. Below the pivot rows every row is zero to the left of
-        // the current column, so each step only touches what is right of it.
-        let mut rows: Vec<Vec<F>> = views
-            .iter()
-            .map(|view| columns.iter().map(|&column| view[column]).collect())
-            .collect();
+        // Bring the views to echelon form, with a one at each pivot. Below
+        // the pivot rows every row is zero to the left of the current column,
+        // so each step only touches what is right of it.
+        let mut rows = views.to_vec();
         let mut scratch = vec![F::ZERO; width];
         let mut pivots = Vec::new();
         for column in 0..width {
@@ -583,24 +547,20 @@ impl HiddenChanges {
             pivots.push(column);
         }
         let rank = pivots.len();
-        assert!(rank < width, "the views fix every pad the search may move");
+        assert!(rank < width, "the views fix every pad");
 
         // Choose the pads without a pivot at random. Each pivot row then
         // fixes its own pad, from the last pivot back to the first.
         let changes: Vec<_> = (0..HIDDEN_CHANGES)
             .map(|_| {
-                let mut reduced = vec![F::ZERO; width];
-                for (column, value) in reduced.iter_mut().enumerate() {
+                let mut change = vec![F::ZERO; width];
+                for (column, value) in change.iter_mut().enumerate() {
                     if pivots.binary_search(&column).is_err() {
                         *value = stream.field();
                     }
                 }
                 for (row, &column) in rows.iter().zip(&pivots).rev() {
-                    reduced[column] = dot(&row[column + 1..], &reduced[column + 1..]);
-                }
-                let mut change = vec![F::ZERO; PAD_WORDS];
-                for (&column, &value) in columns.iter().zip(&reduced) {
-                    change[column] = value;
+                    change[column] = dot(&row[column + 1..], &change[column + 1..]);
                 }
                 change
             })
@@ -689,7 +649,7 @@ fn check_opening(policy: &Policy, stream: &mut Stream) -> Outcome {
         policy.view_count(),
         "the model and the policy count different numbers of disclosed values"
     );
-    let hidden = HiddenChanges::find(&disclosed.views, stream, &[]);
+    let hidden = HiddenChanges::find(&disclosed.views, stream);
     let queries = &disclosed.first_queries;
     let lanes = disclosed.first_lanes;
 
@@ -726,19 +686,10 @@ fn check_opening(policy: &Policy, stream: &mut Stream) -> Outcome {
             let row = disclosed.first_tree_row(&basis, index);
             let values: Vec<_> = row.iter().map(|lane| lane.value).collect();
             assert_eq!(&commitment::hash_leaf(&values, None), hash, "row {index}");
-            let mut independent = hidden.independent_lanes(&row, HIDDEN_CHANGES);
+            let independent = hidden.independent_lanes(&row, HIDDEN_CHANGES);
             if independent < lanes {
-                // The count is a lower bound, because the hidden changes move
-                // only some of the pads, and the lowest rows depend on very
-                // few. Count again with changes that move the pads this row
-                // depends on, and name the row so that a failure can be traced.
-                let again = HiddenChanges::find(&disclosed.views, stream, &few_pads(&row))
-                    .independent_lanes(&row, HIDDEN_CHANGES);
-                eprintln!(
-                    "closed row {index}: {independent} of {lanes} lanes independent, and \
-                     {again} under other hidden changes"
-                );
-                independent = independent.max(again);
+                // Name the row, so that a failure can be traced.
+                eprintln!("closed row {index}: {independent} of {lanes} lanes independent");
             }
             assert!(
                 independent > 0,
@@ -796,7 +747,7 @@ fn check_profiles(samples: usize, seed: u64) {
             let start = Instant::now();
             let outcome = check_opening(&policy, &mut stream);
             eprintln!(
-                "{name} sample {sample}: {} views of rank at least {}, {} closed rows with \
+                "{name} sample {sample}: {} views of rank {}, {} closed rows with \
                  published hashes, at least {} independent lanes in each, {} published upper \
                  nodes, {:.1} s",
                 outcome.views,
@@ -837,7 +788,7 @@ fn published_closed_rows_are_independent_of_the_disclosed_values() {
 /// Four more openings of each shipped profile. Run it with
 /// `cargo test --release -p zakura-hinoki --lib closed_row_hiding -- --ignored`.
 #[test]
-#[ignore = "most of a minute, and only with a carry-less multiply instruction"]
+#[ignore = "over a minute, and only with a carry-less multiply instruction"]
 fn published_closed_rows_stay_independent_over_more_openings() {
     check_profiles(4, 2);
 }
