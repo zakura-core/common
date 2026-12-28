@@ -876,17 +876,30 @@ impl<'a> RowWitness<'a> {
 fn combine_columns(shape: Shape, weights: &[F], witness: &Packed) -> Vec<F> {
     let mut values = vec![F::ZERO; shape.rows()];
     let words = shape.rows() / 64;
-    for (column, &weight) in weights
-        .iter()
-        .enumerate()
-        .filter(|&(_, &weight)| weight != F::ZERO)
-    {
-        for (i, &bits) in witness.words[column * words..][..words].iter().enumerate() {
-            for bit in set_bits(u128::from(bits)) {
-                values[i * 64 + bit] += weight;
+    let combine = |start: usize, rows: &mut [F]| {
+        for (column, &weight) in weights.iter().enumerate().filter(|&(_, &w)| w != F::ZERO) {
+            let first = column * words + start / 64;
+            for (i, &bits) in witness.words[first..][..rows.len() / 64].iter().enumerate() {
+                for bit in set_bits(u128::from(bits)) {
+                    rows[i * 64 + bit] += weight;
+                }
             }
         }
+    };
+    #[cfg(feature = "multicore")]
+    {
+        // Each worker owns whole witness words and writes a disjoint range
+        // of 4096 rows (64 KiB). Keep small tables on the calling thread.
+        const ROWS: usize = 4096;
+        if values.len() >= 4 * ROWS && crate::multicore::current_num_threads() > 1 {
+            values
+                .par_chunks_mut(ROWS)
+                .enumerate()
+                .for_each(|(i, rows)| combine(i * ROWS, rows));
+            return values;
+        }
     }
+    combine(0, &mut values);
     values
 }
 
@@ -953,6 +966,34 @@ fn set_bits(mut bits: u128) -> impl Iterator<Item = usize> {
 mod tests {
     use super::super::super::binary_field::dot;
     use super::*;
+
+    #[test]
+    fn combined_columns_match_individual_bits() {
+        for log_rows in [7, 13, 14, 16] {
+            let shape = Shape::new(log_rows, 2).unwrap();
+            let mut witness = Packed::new(1 << shape.log_bits());
+            for (i, word) in witness.words.iter_mut().enumerate() {
+                *word = (i as u64 + 17).wrapping_mul(0xa2b6_0434_7e5a_a946);
+            }
+            for active in [0, 1, 3, 4] {
+                let mut weights = vec![F::ZERO; shape.columns()];
+                for (i, w) in weights.iter_mut().rev().take(active).enumerate() {
+                    *w = F::from_bits(1 << i);
+                }
+                let values = combine_columns(shape, &weights, &witness);
+                for (row, &value) in values.iter().enumerate() {
+                    let mut expected = F::ZERO;
+                    for (column, &weight) in weights.iter().enumerate() {
+                        let bit = column * shape.rows() + row;
+                        if witness.words[bit / 64] >> (bit % 64) & 1 != 0 {
+                            expected += weight;
+                        }
+                    }
+                    assert_eq!(value, expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn packed_column_round_matches_dense() {
