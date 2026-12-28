@@ -948,6 +948,12 @@ mod tests {
             let refusal = proves(inputs.clone(), first).unwrap_err();
             assert_eq!(refusal, BINARY_CLAIM_FAILS, "{inputs:?} {first}");
         }
+
+        // The gates check the public position, so a payment at 2 can't pass as one at 3.
+        honest.authorization = bonsai_authorization(&wallet.sk, 3..6);
+        honest.columns = public_inputs(&instance, 2);
+        let signature = signature::witness(&honest.authorization, &SIGHASH, 3);
+        assert!(honest.proves(two_note_key(), &signature).is_err());
     }
 
     /// This key is the only one built with private advice inlining, which rewrites the
