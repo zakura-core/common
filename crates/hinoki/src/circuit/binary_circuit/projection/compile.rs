@@ -3,7 +3,7 @@
 use super::super::{Affine, BinaryCircuit, FormBuild, Wire};
 use super::{
     Block, Boundary, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan, RIGHT_FEEDBACK, RUN,
-    blocks::{Shape, gate_header, gate_header_parts, push_step},
+    blocks::{SHORT_LENGTHS, Shape, StepWord, gate_header_parts, hash_page, step_header},
 };
 use core::hash::BuildHasher;
 use std::{collections::HashMap, sync::Arc};
@@ -25,16 +25,6 @@ impl Programs {
 
 // The pages compiled before any of them is interned.
 const BATCH: usize = 1024;
-
-/// The length of the first gate in `code`: an output and one form, or three
-/// forms for a product.
-fn gate_len(code: &[u32]) -> usize {
-    let mut len = 1;
-    for _ in 0..if code[1] & PRODUCT == 0 { 1 } else { 3 } {
-        len += 1 + (code[len] & !PRODUCT) as usize;
-    }
-    len
-}
 
 std::thread_local! {
     /// How many [`off_the_pool`] calls this thread is inside.
@@ -89,18 +79,29 @@ fn compile_pages(
     // worker that waits for the pool takes up other work of the pool
     // meanwhile, and that may be the work that waits for this part: it
     // would then wait on the worker that it runs on, for ever.
-    #[cfg(not(feature = "multicore"))]
-    let _ = shared;
     #[cfg(feature = "multicore")]
-    if shared
-        && batch.len() >= 16
-        && !is_off_the_pool()
-        && maybe_rayon::current_thread_index().is_some()
-    {
+    if shares_out(batch.len(), shared) {
         use crate::multicore::prelude::*;
         return batch.into_par_iter().map(page).collect();
     }
+    #[cfg(not(feature = "multicore"))]
+    let _ = shared;
     batch.map(page).collect()
+}
+
+/// Whether [`compile_pages`] shares out a batch of `pages` pages, given
+/// whether it may.
+fn shares_out(pages: usize, shared: bool) -> bool {
+    #[cfg(feature = "multicore")]
+    return shared
+        && pages >= 16
+        && !is_off_the_pool()
+        && maybe_rayon::current_thread_index().is_some();
+    #[cfg(not(feature = "multicore"))]
+    {
+        let _ = (pages, shared);
+        false
+    }
 }
 
 /// One copy of each page, under a hash of its words. A pool that grows
@@ -118,7 +119,7 @@ fn place(page: &Arc<[u32]>) -> usize {
 
 /// Move `code` into the pool's one copy of its value, leaving it empty.
 fn intern(pool: &mut Pool, hashes: &mut Hashes, code: &mut Vec<u32>) -> Arc<[u32]> {
-    let hash = pool.hasher().hash_one(code.as_slice());
+    let hash = hash_page(code);
     let mut key = hash;
     let page = loop {
         match pool.get(&key) {
@@ -141,8 +142,8 @@ fn intern(pool: &mut Pool, hashes: &mut Hashes, code: &mut Vec<u32>) -> Arc<[u32
 /// once, not copied. `hash` is the hash of the page, if the compiler it
 /// comes from had it.
 fn share(pool: &mut Pool, hashes: &mut Hashes, page: &Arc<[u32]>, hash: Option<u64>) -> Arc<[u32]> {
-    debug_assert!(hash.is_none_or(|hash| hash == pool.hasher().hash_one(&**page)));
-    let hash = hash.unwrap_or_else(|| pool.hasher().hash_one(&**page));
+    debug_assert!(hash.is_none_or(|hash| hash == hash_page(page)));
+    let hash = hash.unwrap_or_else(|| hash_page(page));
     let mut key = hash;
     loop {
         match pool.get(&key) {
@@ -662,85 +663,61 @@ impl Compiler {
         if to == from {
             return Some(());
         }
-        let Self {
-            shapes,
-            layered_pool,
-            pool,
-            hashes,
-            programs,
-            blocks,
-            end,
-            off_the_pool,
-        } = self;
-        let on_pool = !*off_the_pool;
         let slots = from.bits..to.bits;
         let derived = from.derived..to.derived;
         let base = 1 + slots.len();
         if slots.len() >= PRODUCT as usize {
             return None;
         }
-        let mut imports = Vec::new();
-        let mut indices = HashMap::<_, _, FormBuild>::default();
-        // The wires a block imports mostly come a word at a time from one
-        // earlier block. Try the block of the last import before searching.
-        let mut last = 0;
-        let mut form = |code: &mut Vec<u32>, f: &Affine, flag| {
-            let wires = c.wires(f);
-            let len = u32::try_from(wires.len() + usize::from(f.constant())).ok()?;
-            if len >= PRODUCT {
-                return None;
-            }
-            code.push(len | flag);
-            if f.constant() {
-                code.push(0);
-            }
-            for wire in wires {
-                let register = match wire {
-                    Wire::Witness(i) if slots.contains(&(i as usize)) => {
-                        1 + (i as usize - slots.start)
-                    }
-                    Wire::Derived(i) if derived.contains(&(i as usize)) => {
-                        base + (i as usize - derived.start)
-                    }
-                    _ => *indices.entry(wire).or_insert_with(|| {
-                        let index = base + derived.len() + imports.len();
-                        let place = locate_near(blocks, wire, last);
-                        last = place.0;
-                        imports.push(place);
-                        index
-                    }),
-                };
-                code.push(u32::try_from(register).ok()?);
-            }
-            Some(())
+        let mut registers = Registers {
+            c,
+            blocks: &self.blocks,
+            slots: slots.clone(),
+            derived: derived.clone(),
+            imports: Vec::new(),
+            indices: HashMap::default(),
+            last: 0,
+            lengths: 0,
         };
 
         // Assign local register numbers once, in an order that depends only
         // on the tables, so that equal blocks number their imports alike.
+        //
+        // `raw` holds the step of each derived wire as it is without
+        // factors, a header and the form, and step `i` starts at
+        // `starts[i]`.
+        let form_words = |f: &Affine| c.wires(f).len() + usize::from(f.constant());
         let mut raw = Vec::new();
-        let mut ranges = Vec::with_capacity(derived.len());
+        let mut starts = Vec::with_capacity(c.derived.len() + 1);
         for f in &c.derived {
             let start = raw.len();
-            form(&mut raw, f, 0)?;
-            ranges.push(start + 1..raw.len());
+            starts.push(u32::try_from(start).ok()?);
+            let len = registers.form(&mut raw, f, 0)?;
+            raw[start] = step_header(len, true, false)?;
         }
+        starts.push(u32::try_from(raw.len()).ok()?);
+        // The words of form `i` without its header.
+        let words = |i: usize| starts[i] as usize + 1..starts[i + 1] as usize;
         let mut extra = Vec::new();
-        let mut factors = vec![0..0; c.derived.len()];
+        // Where the factors of each derived wire lie in `extra`, if any
+        // wire has factors.
+        let mut factors = Vec::new();
         let mut temporary_factor_words = 0;
         if !c.hidden.is_empty() {
+            factors = vec![0..0; c.derived.len()];
             let mut hidden = c.hidden.iter().rev().peekable();
             for i in (0..c.derived.len()).rev() {
                 let product = hidden.next_if(|product| product.derived_index as usize == i);
                 // The form as `raw` has it, where every wire that it
-                // imports got its register, under a header with the flag.
-                let words = ranges[i].clone();
+                // imports got its register, under its length with the flag.
+                let words = words(i);
                 let flag = if product.is_some() { PRODUCT } else { 0 };
-                extra.push(raw[words.start - 1] | flag);
+                extra.push(words.len() as u32 | flag);
                 extra.extend_from_slice(&raw[words]);
                 if let Some(product) = product {
                     let start = extra.len();
                     for f in &product.factors {
-                        form(&mut extra, f, 0)?;
+                        registers.form(&mut extra, f, 0)?;
                     }
                     temporary_factor_words += extra.len() - start;
                     factors[i] = start..extra.len();
@@ -748,11 +725,6 @@ impl Compiler {
             }
             assert!(hidden.next().is_none());
         }
-        // Write each gate's step into the schedule as `push_step` would,
-        // and remember where it lies. Most blocks repeat a shape, and for
-        // those the schedule is all that is needed.
-        let mut steps = Vec::with_capacity(c.gates.len());
-        let form_words = |f: &Affine| c.wires(f).len() + usize::from(f.constant());
         // `raw` already includes the header for each derived wire. A gate
         // adds a header and output, and a factor adds its own length word.
         let derived_words = raw.len().checked_add(temporary_factor_words)?;
@@ -764,175 +736,69 @@ impl Compiler {
             .iter()
             .flatten()
             .try_fold(gate_words, |words, f| words.checked_add(1 + form_words(f)))?;
-        let mut schedule = Vec::with_capacity(schedule_words);
-        let mut next = 0;
-        for (g, product, through) in c.scheduled_gates() {
-            for i in next..through {
-                push_step(
-                    &mut schedule,
-                    None,
-                    &raw[ranges[i].clone()],
-                    &extra[factors[i].clone()],
-                )?;
-            }
-            next = next.max(through);
-            let output = 1 + (g.output - slots.start as u32);
-            debug_assert!((1..PRODUCT).contains(&output));
-            // A header, the output, the form without its length, then the
-            // factors as `form` writes them. `form` puts the length where
-            // the output goes.
-            let start = schedule.len();
-            schedule.push(0);
-            form(&mut schedule, &g.linear, 0)?;
-            schedule[start] = gate_header(schedule[start + 1], product.is_some())?;
-            schedule[start + 1] = output;
-            let factors = schedule.len();
-            for f in product.into_iter().flatten() {
-                form(&mut schedule, f, 0)?;
-            }
-            steps.push([start, factors, schedule.len()].map(|at| at as u32));
-        }
-        for i in next..c.derived.len() {
-            push_step(
-                &mut schedule,
-                None,
-                &raw[ranges[i].clone()],
-                &extra[factors[i].clone()],
-            )?;
-        }
-        debug_assert_eq!(schedule.len(), schedule_words);
-
-        let shape = Shape::new([slots.len(), derived.len(), imports.len()], &schedule);
-        let (shape, compiled) = if let Some((shape, compiled)) = shapes.get_key_value(&shape) {
-            (shape.clone(), compiled.clone())
-        } else {
-            // A new shape. Its pages read each gate as an output and the
-            // forms as `form` writes them.
-            let hidden_len = c.hidden.len();
-            let mut gates = Vec::with_capacity(schedule.len());
-            // Where the gates of each page start in `gates`, and where the
-            // last page ends.
-            let mut starts = Vec::with_capacity(c.gates.len() / PAGE + 2);
-            // The sums that a gate may share, by a hash of their terms and
-            // by their length. Few gates ask for one, and a block defines
-            // many sums, so only the sums that may be asked for are kept
-            // below. A block with temporary products keeps none.
-            let hasher = FormBuild::default();
-            let mut wanted = Wanted::default();
-            let mut lengths = 0u64;
-            let mut asked = 0;
-            let mut lookup = Vec::new();
-            for (i, [start, factors, end]) in steps.into_iter().enumerate() {
-                let [start, factors, end] = [start, factors, end].map(|at| at as usize);
-                let (len, product) = gate_header_parts(schedule[start]);
-                let at = gates.len();
-                if i % PAGE == 0 {
-                    starts.push(at);
-                }
-                gates.push(schedule[start + 1]);
-                gates.push(len | if product { PRODUCT } else { 0 });
-                gates.extend_from_slice(&schedule[start + 2..factors]);
-                gates.extend_from_slice(&schedule[factors..end]);
-                let gate = &gates[at..];
-                debug_assert_eq!(gate_len(gate), gate.len());
-                // `shared_sum` takes only a gate with this header.
-                if hidden_len == 0 && gate[1] == PRODUCT | 1 && compact(gate).is_none() {
-                    let ask = |terms: &[u32]| {
-                        wanted.insert(hasher.hash_one(terms));
-                        asked += 1;
-                        lengths |= length_bit(terms.len());
-                        None
-                    };
-                    shared_sum(gate, ask, &mut lookup);
-                }
-            }
-            starts.push(gates.len());
-            drop(schedule);
-            let layered = intern(layered_pool, hashes, &mut extra);
-            // The layered instructions hold the definitions of a block with
-            // temporary products.
-            if hidden_len != 0 {
-                ranges.clear();
-            }
-            let mut sums = HashMap::<_, _, FormBuild>::default();
-            sums.reserve(ranges.len().min(asked));
-            let mut shared = HashMap::<_, _, FormBuild>::default();
-            // `shorten` reads the shared terms only for a form this long.
-            let shortens = ranges.iter().any(|range| range.len() >= 7);
-            for (i, range) in ranges.iter().enumerate() {
-                let terms = &raw[range.clone()];
-                let register = u32::try_from(base + i).ok()?;
-                // A later sum with the same terms takes the place of an
-                // earlier one, as it would if every sum were kept.
-                if lengths & length_bit(terms.len()) != 0 && wanted.contains(hasher.hash_one(terms))
-                {
-                    sums.insert(terms, register);
-                }
-                if shortens && terms.len() >= 5 {
-                    let start = 1 + usize::from(terms[0] == 0);
-                    shared
-                        .entry(&terms[start..terms.len() - 1])
-                        .or_insert((register, terms));
-                }
-            }
-            // A page reads the sums and its own gates, so the pages of a
-            // large block can be compiled at once.
-            let page = |i: usize| {
-                let mut lookup = Vec::new();
-                let mut code = Vec::new();
-                let mut previous = None;
-                let mut rest = &gates[starts[i]..starts[i + 1]];
-                while !rest.is_empty() {
-                    let (gate, after) = rest.split_at(gate_len(rest));
-                    rest = after;
-                    let last = previous.take();
-                    let short = compact(gate).or_else(|| {
-                        shared_sum(gate, |terms| sums.get(terms).copied(), &mut lookup)
-                    });
-                    if let Some(short) = short {
-                        previous = append_short(&mut code, last, short);
-                    } else {
-                        code.extend_from_slice(gate);
-                    }
-                }
-                code
-            };
-            let count = starts.len() - 1;
-            let mut pages = Vec::with_capacity(count);
-            // Keep one copy of each page before compiling the next batch,
-            // so that the copies of a repeated page do not pile up.
-            for first in (0..count).step_by(BATCH) {
-                let batch = first..count.min(first + BATCH);
-                for mut code in compile_pages(batch, &page, on_pool) {
-                    pages.push(intern(pool, hashes, &mut code));
-                }
-            }
-            let mut code = Vec::new();
-            let mut definitions = Vec::new();
-            let mut page = Vec::new();
-            let count = ranges.len();
-            let mut end = base + count;
-            for (i, range) in ranges.into_iter().rev().enumerate() {
-                let register = (base + count - 1 - i) as u32;
-                shorten(&mut page, &raw[range], register, &shared);
-                if (i + 1) % PAGE == 0 || i + 1 == count {
-                    encode_runs(&page, end, &mut code);
-                    page.clear();
-                    end = register as usize;
-                    definitions.push(intern(pool, hashes, &mut code));
-                }
-            }
-            let compiled = Compiled {
-                gates: programs.intern(pages),
-                definitions: programs.intern(definitions),
-                layered,
-                hidden_len,
-            };
-            let shape = Arc::new(shape);
-            shapes.insert(shape.clone(), compiled.clone());
-            (shape, compiled)
+        // A step is found again by a word of its place.
+        u32::try_from(schedule_words).ok()?;
+        let derived_steps = DerivedSteps {
+            raw: &raw,
+            starts: &starts,
+            extra: &extra,
+            factors: &factors,
         };
-        blocks.push(Block {
+        // Write the steps in the words that the shape stores them in, which
+        // are the short ones for nearly every block. Most blocks repeat a
+        // shape, and for those the steps are all that is needed.
+        let mut steps = Vec::with_capacity(c.gates.len());
+        let short = if registers.short() && !long_first() {
+            let schedule = registers.schedule::<u16>(&derived_steps, schedule_words, &mut steps)?;
+            // The gates may have imported a wire too many.
+            registers.short().then_some(schedule)
+        } else {
+            None
+        };
+        let long = if short.is_none() {
+            let schedule = registers.schedule::<u32>(&derived_steps, schedule_words, &mut steps)?;
+            Some(schedule)
+        } else {
+            None
+        };
+        let imports = registers.imports;
+        let mut new = NewShape {
+            compiler: self,
+            steps: &steps,
+            raw: &raw,
+            starts: &starts,
+            extra: &mut extra,
+            base,
+            hidden_len: c.hidden.len(),
+            defined: if c.hidden.is_empty() {
+                derived.len()
+            } else {
+                0
+            },
+        };
+        let counts = [slots.len(), derived.len(), imports.len()];
+        // Whether a word of the steps is long is known only when the block
+        // has too many registers for the short words, or too long a form,
+        // to be sure that none is.
+        let (shape, short) = match (short, long) {
+            (Some(schedule), _) => (Shape::of(counts, schedule), true),
+            (None, Some(schedule))
+                if schedule.iter().fold(0, |all, &word| all | word) > u32::from(u16::MAX) =>
+            {
+                (Shape::of(counts, schedule), false)
+            }
+            (None, Some(schedule)) => {
+                let schedule: Vec<u16> = schedule.iter().map(|&word| word as u16).collect();
+                (Shape::of(counts, schedule), true)
+            }
+            (None, None) => unreachable!("the steps were written"),
+        };
+        let (shape, compiled) = if short {
+            new.find_or_compile::<u16>(shape)?
+        } else {
+            new.find_or_compile::<u32>(shape)?
+        };
+        self.blocks.push(Block {
             hidden_start,
             hidden_len: compiled.hidden_len,
             layered: compiled.layered,
@@ -945,8 +811,365 @@ impl Compiler {
             gates: compiled.gates,
             definitions: compiled.definitions,
         });
-        *end = to;
+        self.end = to;
         Some(())
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Whether [`Compiler::push`] on this thread writes the steps of every
+    /// block in the long words first, as it does for a block that may have
+    /// a long word.
+    static LONG_FIRST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Whether the steps are to be written in the long words also where the
+/// short ones are sure to hold them. Only a test asks for that.
+fn long_first() -> bool {
+    #[cfg(test)]
+    return LONG_FIRST.get();
+    #[cfg(not(test))]
+    false
+}
+
+/// Gives each wire that the forms of a block read its register: a slot of
+/// the block, a derived wire of the block, or a wire of an earlier block,
+/// which the block imports. The imports are numbered in the order that the
+/// forms are written.
+struct Registers<'a> {
+    c: &'a BinaryCircuit,
+    blocks: &'a [Block],
+    slots: core::ops::Range<usize>,
+    derived: core::ops::Range<usize>,
+    imports: Vec<(usize, usize)>,
+    indices: HashMap<Wire, usize, FormBuild>,
+    // The wires a block imports mostly come a word at a time from one
+    // earlier block. Try the block of the last import before searching.
+    last: usize,
+    /// A word with the bits of the length of every form written.
+    lengths: u32,
+}
+
+impl Registers<'_> {
+    /// Append `f` as its length, marked with `flag`, and its registers,
+    /// with register zero first if the form has the constant. Returns the
+    /// length, or `None` if it or a register does not fit a long word.
+    #[inline(always)]
+    fn form<W: StepWord>(&mut self, code: &mut Vec<W>, f: &Affine, flag: u32) -> Option<u32> {
+        let (slots, derived) = (self.slots.clone(), self.derived.clone());
+        let base = 1 + slots.len();
+        let wires = self.c.wires(f);
+        let len = u32::try_from(wires.len() + usize::from(f.constant())).ok()?;
+        if len >= PRODUCT {
+            return None;
+        }
+        self.lengths |= len;
+        code.push(W::low(len | flag));
+        if f.constant() {
+            code.push(W::low(0));
+        }
+        for wire in wires {
+            let register = match wire {
+                Wire::Witness(i) if slots.contains(&(i as usize)) => 1 + (i as usize - slots.start),
+                Wire::Derived(i) if derived.contains(&(i as usize)) => {
+                    base + (i as usize - derived.start)
+                }
+                _ => self.import(wire),
+            };
+            code.push(W::low(u32::try_from(register).ok()?));
+        }
+        Some(len)
+    }
+
+    /// The register of `wire`, a wire of an earlier block.
+    #[cold]
+    #[inline(never)]
+    fn import(&mut self, wire: Wire) -> usize {
+        *self.indices.entry(wire).or_insert_with(|| {
+            let index = 1 + self.slots.len() + self.derived.len() + self.imports.len();
+            let place = locate_near(self.blocks, wire, self.last);
+            self.last = place.0;
+            self.imports.push(place);
+            index
+        })
+    }
+
+    /// Whether every word of the steps of the forms written so far is sure
+    /// to fit a short word: there are few enough registers, and no form is
+    /// too long for the first word of a step.
+    fn short(&self) -> bool {
+        let registers = 1 + self.slots.len() + self.derived.len() + self.imports.len();
+        registers <= 1 << u16::BITS && self.lengths < SHORT_LENGTHS
+    }
+
+    /// The steps of the block in the order that evaluates them, `words`
+    /// words in all, and in `steps` where the step of each gate starts and
+    /// ends. A word that does not fit `W` loses its high bits.
+    fn schedule<W: StepWord>(
+        &mut self,
+        derived: &DerivedSteps<'_>,
+        words: usize,
+        steps: &mut Vec<[u32; 2]>,
+    ) -> Option<Vec<W>> {
+        let c = self.c;
+        let first = self.slots.start as u32;
+        let mut schedule = Vec::with_capacity(words);
+        steps.clear();
+        let mut next = 0;
+        for (g, product, through) in c.scheduled_gates() {
+            if next < through {
+                derived.write(&mut schedule, next..through)?;
+                next = through;
+            }
+            let output = 1 + (g.output - first);
+            debug_assert!((1..PRODUCT).contains(&output));
+            // A header, the output, the form without its length, then the
+            // factors as `form` writes them. `form` puts the length where
+            // the output goes.
+            let start = schedule.len();
+            schedule.push(W::low(0));
+            let len = self.form(&mut schedule, &g.linear, 0)?;
+            schedule[start] = W::low(step_header(len, false, product.is_some())?);
+            schedule[start + 1] = W::low(output);
+            for f in product.into_iter().flatten() {
+                self.form(&mut schedule, f, 0)?;
+            }
+            steps.push([start, schedule.len()].map(|at| at as u32));
+        }
+        derived.write(&mut schedule, next..c.derived.len())?;
+        debug_assert_eq!(schedule.len(), words);
+        Some(schedule)
+    }
+}
+
+/// The steps of the derived wires of a block.
+struct DerivedSteps<'a> {
+    /// The step of each wire as it is without factors.
+    raw: &'a [u32],
+    /// Where each step starts in `raw`, and where the last ends.
+    starts: &'a [u32],
+    /// The factors of the wires that have them.
+    extra: &'a [u32],
+    /// Where the factors of each wire lie in `extra`, or nothing if no
+    /// wire has factors.
+    factors: &'a [core::ops::Range<usize>],
+}
+
+impl DerivedSteps<'_> {
+    /// Append the steps of `wires`. `None` if a form is too long for the
+    /// first word of its step.
+    fn write<W: StepWord>(&self, code: &mut Vec<W>, wires: core::ops::Range<usize>) -> Option<()> {
+        let Self {
+            raw,
+            starts,
+            extra,
+            factors,
+        } = *self;
+        if factors.is_empty() {
+            // The steps are as `raw` has them, one after another.
+            W::extend(
+                code,
+                &raw[starts[wires.start] as usize..starts[wires.end] as usize],
+            );
+            return Some(());
+        }
+        for i in wires {
+            let form = &raw[starts[i] as usize + 1..starts[i + 1] as usize];
+            let factors = &extra[factors[i].clone()];
+            let len = u32::try_from(form.len()).ok()?;
+            code.push(W::low(step_header(len, true, !factors.is_empty())?));
+            W::extend(code, form);
+            W::extend(code, factors);
+        }
+        Some(())
+    }
+}
+
+/// What the pages of a new shape are compiled from, and the compiler that
+/// keeps them.
+struct NewShape<'a> {
+    compiler: &'a mut Compiler,
+    /// Where the step of each gate starts and ends in the shape's steps.
+    steps: &'a [[u32; 2]],
+    /// See [`DerivedSteps`].
+    raw: &'a [u32],
+    starts: &'a [u32],
+    /// The layered instructions, which are taken.
+    extra: &'a mut Vec<u32>,
+    /// The register of the first derived wire.
+    base: usize,
+    hidden_len: usize,
+    /// How many derived wires the definitions define. The layered
+    /// instructions hold the definitions of a block with temporary
+    /// products.
+    defined: usize,
+}
+
+impl NewShape<'_> {
+    /// The compiler's own copy of `shape`, whose steps are stored in `W`,
+    /// with its instructions, which are compiled if the shape is new.
+    fn find_or_compile<W: StepWord>(&mut self, shape: Shape) -> Option<(Arc<Shape>, Compiled)> {
+        let Self {
+            ref mut compiler,
+            steps,
+            raw,
+            starts,
+            ref mut extra,
+            base,
+            hidden_len,
+            defined,
+        } = *self;
+        let Compiler {
+            shapes,
+            layered_pool,
+            pool,
+            hashes,
+            programs,
+            off_the_pool,
+            ..
+        } = &mut **compiler;
+        if let Some((shape, compiled)) = shapes.get_key_value(&shape) {
+            return Some((shape.clone(), compiled.clone()));
+        }
+        let on_pool = !*off_the_pool;
+        let stored = W::steps(&shape);
+        // A page reads each gate as an output, the length of its form,
+        // marked if the gate has a product, and the forms as
+        // `Registers::form` writes them. The first two are the words that
+        // `gate` returns, with the rest of the step.
+        let gate = |[start, end]: [u32; 2]| {
+            let step = &stored[start as usize..end as usize];
+            let (len, product) = gate_header_parts(step[0].into());
+            let length = len | if product { PRODUCT } else { 0 };
+            ([step[1].into(), length], &step[2..])
+        };
+        // Only a gate with this length can be written in fewer words.
+        const SHORTENS: u32 = PRODUCT | 1;
+        let whole = |gate: &mut Vec<u32>, head: [u32; 2], rest: &[W]| {
+            gate.clear();
+            gate.extend(head);
+            gate.extend(rest.iter().map(|&word| word.into()));
+        };
+        // The sums that a gate may share, by a hash of their terms and
+        // by their length. Few gates ask for one, and a block defines
+        // many sums, so only the sums that may be asked for are kept
+        // below. A block with temporary products keeps none.
+        let hasher = FormBuild::default();
+        let mut wanted = Wanted::default();
+        let mut lengths = 0u64;
+        let mut asked = 0;
+        let mut lookup = Vec::new();
+        let mut scratch = Vec::new();
+        if hidden_len == 0 {
+            for &step in steps {
+                let (head, rest) = gate(step);
+                if head[1] != SHORTENS {
+                    continue;
+                }
+                whole(&mut scratch, head, rest);
+                if compact(&scratch).is_none() {
+                    let ask = |terms: &[u32]| {
+                        wanted.insert(hasher.hash_one(terms));
+                        asked += 1;
+                        lengths |= length_bit(terms.len());
+                        None
+                    };
+                    shared_sum(&scratch, ask, &mut lookup);
+                }
+            }
+        }
+        let layered = intern(layered_pool, hashes, extra);
+        let words = |i: usize| starts[i] as usize + 1..starts[i + 1] as usize;
+        let mut sums = HashMap::<_, _, FormBuild>::default();
+        sums.reserve(defined.min(asked));
+        let mut shared = HashMap::<_, _, FormBuild>::default();
+        // `shorten` reads the shared terms only for a form this long.
+        let shortens = (0..defined).any(|i| words(i).len() >= 7);
+        for i in 0..defined {
+            let terms = &raw[words(i)];
+            let register = u32::try_from(base + i).ok()?;
+            // A later sum with the same terms takes the place of an
+            // earlier one, as it would if every sum were kept.
+            if lengths & length_bit(terms.len()) != 0 && wanted.contains(hasher.hash_one(terms)) {
+                sums.insert(terms, register);
+            }
+            if shortens && terms.len() >= 5 {
+                let start = 1 + usize::from(terms[0] == 0);
+                shared
+                    .entry(&terms[start..terms.len() - 1])
+                    .or_insert((register, terms));
+            }
+        }
+        // A page reads the sums and its own gates, so the pages of a
+        // large block can be compiled at once. It leaves its words in
+        // `code`, which it is given empty.
+        let page = |i: usize, scratch: &mut [Vec<u32>; 2], code: &mut Vec<u32>| {
+            let [scratch, lookup] = scratch;
+            let mut previous = None;
+            for &step in &steps[i * PAGE..steps.len().min((i + 1) * PAGE)] {
+                let (head, rest) = gate(step);
+                let last = previous.take();
+                if head[1] == SHORTENS {
+                    whole(scratch, head, rest);
+                    let short = compact(scratch)
+                        .or_else(|| shared_sum(scratch, |terms| sums.get(terms).copied(), lookup));
+                    if let Some(short) = short {
+                        previous = append_short(code, last, short);
+                        continue;
+                    }
+                }
+                code.extend(head);
+                code.extend(rest.iter().map(|&word| word.into()));
+            }
+        };
+        let count = steps.len().div_ceil(PAGE);
+        let mut pages = Vec::with_capacity(count);
+        let mut scratch = [scratch, lookup];
+        let mut code = Vec::new();
+        // Keep one copy of each page before compiling the next batch,
+        // so that the copies of a repeated page do not pile up.
+        for first in (0..count).step_by(BATCH) {
+            let batch = first..count.min(first + BATCH);
+            if shares_out(batch.len(), on_pool) {
+                let alone = |i: usize| {
+                    let mut code = Vec::new();
+                    page(i, &mut Default::default(), &mut code);
+                    code
+                };
+                for mut code in compile_pages(batch, &alone, on_pool) {
+                    pages.push(intern(pool, hashes, &mut code));
+                }
+            } else {
+                // One page at a time, each in the room of the last.
+                for i in batch {
+                    page(i, &mut scratch, &mut code);
+                    pages.push(intern(pool, hashes, &mut code));
+                }
+            }
+        }
+        let mut definitions = Vec::new();
+        let mut page = Vec::new();
+        let mut end = base + defined;
+        for (i, wire) in (0..defined).rev().enumerate() {
+            let register = (base + wire) as u32;
+            shorten(&mut page, &raw[words(wire)], register, &shared);
+            if (i + 1) % PAGE == 0 || i + 1 == defined {
+                encode_runs(&page, end, &mut code);
+                page.clear();
+                end = register as usize;
+                definitions.push(intern(pool, hashes, &mut code));
+            }
+        }
+        let compiled = Compiled {
+            gates: programs.intern(pages),
+            definitions: programs.intern(definitions),
+            layered,
+            hidden_len,
+        };
+        let shape = Arc::new(shape);
+        shapes.insert(shape.clone(), compiled.clone());
+        Some((shape, compiled))
     }
 }
 
@@ -1578,6 +1801,90 @@ mod tests {
         }
         b.projection_boundary();
         (b.build().unwrap(), rng)
+    }
+
+    /// The projection of `c` by its compiled blocks is the one that a walk
+    /// of its tables gives, for weights drawn from `rng`.
+    fn assert_matches_a_direct_walk(c: &BinaryCircuit, rng: &mut TestRng) {
+        let plan = c.projection.as_ref().expect("the circuit has blocks");
+        let tables = c.expand();
+        let mut table = |n| {
+            (0..n)
+                .map(|_| F::from_bits(rng.r#gen()))
+                .collect::<Vec<_>>()
+        };
+        let g = table(c.gate_count());
+        let l = table(c.product_count());
+        let (expected, constant) = direct_walk(&tables, &g, &l);
+        let (slots, projected) = plan.project(|i| g[i], |i| l[i]);
+        assert_eq!(projected, constant);
+        let actual: Vec<F> = slots.ordered().flatten().copied().collect();
+        assert!(actual == expected);
+    }
+
+    /// The steps of a block are the same words whether they are written
+    /// in the short words at once or in the long ones first, and so are
+    /// the instructions compiled from them.
+    #[test]
+    fn steps_written_short_are_the_long_ones_made_short() {
+        for seed in 0..96 {
+            let (short, _) = shortcut_circuit(seed);
+            LONG_FIRST.set(true);
+            let (long, _) = shortcut_circuit(seed);
+            LONG_FIRST.set(false);
+            let plans = [&short, &long].map(|c| c.projection.as_ref().expect("blocks"));
+            assert_eq!(plans[0].blocks.len(), plans[1].blocks.len());
+            for (a, b) in plans[0].blocks.iter().zip(&plans[1].blocks) {
+                assert!(a.shape.is_short() && a.shape == b.shape, "seed {seed}");
+                assert_eq!(a.imports, b.imports, "seed {seed}");
+                assert_eq!(a.gates, b.gates, "seed {seed}");
+                assert_eq!(a.definitions, b.definitions, "seed {seed}");
+                assert_eq!(a.layered, b.layered, "seed {seed}");
+            }
+        }
+    }
+
+    /// A block with more registers than a short word counts is stored in
+    /// the long words only if a step reads or writes one of the high
+    /// registers.
+    #[test]
+    fn a_block_is_stored_long_only_for_a_long_word() {
+        const MANY: usize = (1 << 16) + 1000;
+        let mut rng = TestRng::deterministic_rng(RngAlgorithm::ChaCha);
+        // `first` says whether the gates come before the many inputs. Then
+        // they read and write low slots alone. Otherwise every output is a
+        // high slot, and the gates read derived wires, which are numbered
+        // after the slots.
+        for first in [true, false] {
+            let mut b = BinaryCircuitBuilder::new();
+            let low: Vec<BinaryWire> = (0..8).map(|_| b.input().unwrap()).collect();
+            let gates = |b: &mut BinaryCircuitBuilder, read: &[BinaryWire]| {
+                for i in 0..40 {
+                    let [x, y, z] = [0, 3, 5].map(|k| read[(i + k) % read.len()].clone());
+                    let mut right = z.xor(&x).unwrap();
+                    if !first {
+                        right = b.derive(right).unwrap().xor(&y).unwrap();
+                    }
+                    b.assign(x, Some([y, right])).unwrap();
+                }
+            };
+            if first {
+                gates(&mut b, &low);
+            }
+            let many: Vec<BinaryWire> = (0..MANY).map(|_| b.input().unwrap()).collect();
+            if !first {
+                gates(&mut b, &many[MANY - 8..]);
+            }
+            b.projection_boundary();
+            let c = b.build().unwrap();
+            let plan = c.projection.as_ref().expect("the circuit has blocks");
+            let [block] = &plan.blocks[..] else {
+                panic!("one block")
+            };
+            assert!(block.slots.len() > 1 << 16);
+            assert_eq!(block.shape.is_short(), first);
+            assert_matches_a_direct_walk(&c, &mut rng);
+        }
     }
 
     #[test]
