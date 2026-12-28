@@ -446,9 +446,35 @@ fn undo_switches(
     if places.len() != flags.len() {
         return Err("a flag for each switch");
     }
+    // A switch differs from the one before it in its wires and in little
+    // else, so each kind of switch is built once and then repeated.
+    let mut pair = vec![Wire::default(); 2 * NODE];
     for (&(i, d), flag) in places.iter().zip(flags).rev() {
-        conditional_swap(g, &mut rows, i, d, flag);
+        let inputs = [&rows[i][..], &rows[i + d][..], core::slice::from_ref(flag)];
+        g.repeated_part(&[], &inputs, &mut pair, switch_nodes)?;
+        let (low, high) = pair.split_at_mut(NODE);
+        rows[i] = low.iter_mut().map(core::mem::take).collect();
+        rows[i + d] = high.iter_mut().map(core::mem::take).collect();
     }
+    for (output, bit) in outputs.iter_mut().zip(rows.into_iter().flatten()) {
+        *output = bit;
+    }
+    Ok(())
+}
+
+/// The gates of one switch: two nodes and a flag, giving the two nodes as
+/// they are if the flag is clear and swapped if it is set.
+fn switch_nodes(
+    g: &mut Builder,
+    _: &[usize],
+    inputs: &[&[Wire]],
+    outputs: &mut [Wire],
+) -> Result<(), &'static str> {
+    let &[low, high, [flag]] = inputs else {
+        return Err("a switch takes two nodes and a flag");
+    };
+    let mut rows = [low.to_vec(), high.to_vec()];
+    conditional_swap(g, &mut rows, 0, 1, flag);
     for (output, bit) in outputs.iter_mut().zip(rows.into_iter().flatten()) {
         *output = bit;
     }

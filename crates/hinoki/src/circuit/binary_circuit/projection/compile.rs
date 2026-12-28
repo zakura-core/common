@@ -588,9 +588,14 @@ impl Compiler {
         let mut temporary_factor_words = 0;
         if !c.hidden.is_empty() {
             let mut hidden = c.hidden.iter().rev().peekable();
-            for (i, f) in c.derived.iter().enumerate().rev() {
+            for i in (0..c.derived.len()).rev() {
                 let product = hidden.next_if(|product| product.derived_index as usize == i);
-                form(&mut extra, f, if product.is_some() { PRODUCT } else { 0 })?;
+                // The form as `raw` has it, where every wire that it
+                // imports got its register, under a header with the flag.
+                let words = ranges[i].clone();
+                let flag = if product.is_some() { PRODUCT } else { 0 };
+                extra.push(raw[words.start - 1] | flag);
+                extra.extend_from_slice(&raw[words]);
                 if let Some(product) = product {
                     let start = extra.len();
                     for f in &product.factors {
