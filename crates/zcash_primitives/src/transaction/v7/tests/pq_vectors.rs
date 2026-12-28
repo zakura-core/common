@@ -38,9 +38,8 @@ use crate::transaction::{
     pq::{PqInputError, pq_sighash, transparent_sighash},
     v7::{
         BundleType, CoinbaseBundle, Envelope, LockboxDeposit, LockboxId, PqParts, PqTxIn, PqTxOut,
-        V7Fields, bundle_digests,
-        pq::{parts_auth_digest, parts_effects_digest},
-        pq_outpoint, pq_output_index,
+        V7Fields, bundle_digests, pq_outpoint, pq_output_index,
+        pq_transparent::{parts_auth_digest, parts_effects_digest},
     },
 };
 

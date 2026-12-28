@@ -38,7 +38,7 @@ use ::transparent::{
 };
 use zcash_protocol::encoding::{Array, CompactSize, Vector};
 
-use super::pq::{self, PqParts};
+use super::pq_transparent::{self as pq, PqParts};
 use super::{
     MAX_V7_INPUT_COUNT,
     digest::{TRANSPARENT_PERSONALIZATION, hasher},
@@ -209,6 +209,7 @@ impl Effects {
 }
 
 /// The typed parts that a transparent payload decodes into.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Parts {
     /// The legacy inputs and outputs, if there are any.
     pub(crate) bundle: Option<transparent::Bundle<transparent::Authorized>>,

@@ -109,7 +109,7 @@ fn changing_the_variant_cannot_turn_retired_actions_into_a_valid_bundle() {
                 effects.retain(|b| b.bundle == BundleId::IRONWOOD_JOINSPLIT);
                 auth.retain(|b| b.bundle == BundleId::IRONWOOD_JOINSPLIT);
                 let standalone = Envelope::new(header, Vec::new(), effects, auth).unwrap();
-                assert!(Transaction::from_v7_envelope_with_recovery(standalone).is_err());
+                assert!(Transaction::from_v7_envelope_with_pq_shielded(standalone).is_err());
             }
         }
     }

@@ -201,7 +201,7 @@ impl Envelope {
     /// Key switches and payments need a nonempty proof for each statement.
     ///
     /// Effects without an authorization entry are skipped. To check that all required
-    /// proofs are present, use the typed recovery reader. Verify proofs separately.
+    /// proofs are present, use the typed PQ shielded reader. Verify proofs separately.
     pub fn auth_digest(
         &self,
         opaque_auth_digest: impl Fn(BundleId) -> Option<[u8; 32]>,
