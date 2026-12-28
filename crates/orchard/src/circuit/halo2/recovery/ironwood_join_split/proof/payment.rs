@@ -193,7 +193,9 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
                 }
             }
         };
-        let signature = Early::new(|| binary::signature(part_builder(blocks)));
+        // A circuit that groups hashes spends fewer word additions on
+        // them, and has some left when it comes to the signature check.
+        let signature = Early::new(|| binary::signature(part_builder(blocks), grouped != 0));
         // A thread of its own starts at once. The pool takes up a
         // task when one of its workers next looks for work, which for
         // this one was a tenth of a second into the build.
