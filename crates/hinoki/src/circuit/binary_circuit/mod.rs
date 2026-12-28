@@ -1513,6 +1513,9 @@ pub struct BinaryCircuitBuilder {
     parts: repeated_parts::Parts,
     /// The parts that were repeated in the current block.
     replays: repeated_parts::Replays,
+    /// Whether the current block is sure to end: it is the block of
+    /// [`Self::repeated_block`].
+    block_ends: bool,
     // The derived wires, temporary products and gates that the part being
     // built adds, in their order, while `repeated_part` builds one.
     part_log: Option<Vec<u8>>,

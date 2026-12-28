@@ -358,10 +358,6 @@ pub(in crate::circuit::binary_circuit) struct Replays {
 }
 
 impl Replays {
-    /// The input wires that a builder whose blocks may never end keeps at
-    /// most.
-    const UNBOUNDED: usize = 1 << 18;
-
     pub(in crate::circuit::binary_circuit) fn clear(&mut self) {
         self.instances.clear();
         self.wires.clear();
@@ -997,11 +993,11 @@ impl BinaryCircuitBuilder {
         // A part with a template leaves its steps to the template, and the
         // tables get room for them. A part that is being built reads the
         // tables of what it added, so inside one the tables are written.
-        // A builder that has ended no block may never end one, and keeps
-        // the inputs of few parts.
+        // A builder that has ended no block may never end one, and then
+        // its circuit is its tables.
         let replays = &mut self.replays;
         let instance = match template {
-            Some(_) if self.bounded || replays.wires.len() + inputs.len() <= Replays::UNBOUNDED => {
+            Some(_) if self.bounded || self.block_ends => {
                 let table = |len: usize| u32::try_from(len).ok();
                 (|| {
                     Some(Instance {
