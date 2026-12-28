@@ -6,9 +6,15 @@ use core::fmt;
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::DIGEST_WORDS;
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
 use crate::backend::pasta_curves::pallas::Base as Fp;
-use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue};
+#[cfg(not(feature = "multicore"))]
+use hinoki::BinaryCircuitBuilder;
+#[cfg(feature = "multicore")]
+use hinoki::PrebuiltBlocks;
+use hinoki::{HinokiKey, HinokiProof, InstanceShape, InstanceValue};
 
 use self::statement::KeySwitchValidity;
+#[cfg(feature = "multicore")]
+use super::super::ahead::{Ahead, Early, part_builder};
 use super::{
     super::ironwood_joinsplit::{
         BALANCE_ROW, Instance, JoinSplitWitness, SIGHASH_BYTES, primary_len,
@@ -38,6 +44,18 @@ const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-key-switch-validity/native-pal
 /// Pins what [`super::statement::KEY_DIGEST`] pins, for the validity statement.
 const KEY_DIGEST: &[u8] =
     include_bytes!("../../../../circuit_data/circuit_description_ironwood_key_switch_validity");
+
+/// The blocks of the statement's binary circuit that are built once and
+/// copied: the list that [`binary::announce`] takes. A test keeps it the
+/// list of the blocks that the circuit builds, in the order that
+/// [`binary::block_list`] gives them.
+///
+/// The binary circuit is the longest chain of work in the key's build: one
+/// thread that builds each kind of block and then copies it. With the list
+/// the kinds are built beside it from the start, and it copies them all.
+#[cfg(feature = "multicore")]
+const BLOCKS: &[u8] =
+    include_bytes!("../../../../circuit_data/binary_blocks_ironwood_key_switch_validity");
 
 /// The notes and public values of a key switch's JoinSplits.
 type Witness = JoinSplitWitness<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>;
@@ -77,6 +95,40 @@ impl KeySwitchValidityKey {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
+        #[cfg(feature = "multicore")]
+        {
+            Self::compile_ahead(&PrebuiltBlocks::new(), BLOCKS)
+        }
+        #[cfg(not(feature = "multicore"))]
+        Self::compile_with(|| {
+            binary::paths::<KEY_SWITCH_INPUTS>(BinaryCircuitBuilder::new().with_constant_folding())
+        })
+    }
+
+    /// [`Self::compile`], with the blocks of `list` built ahead in `blocks`
+    /// on threads of their own, and the membership paths made beside the
+    /// synthesis of the field circuit. Only the binary circuit waits for
+    /// the paths, in an [`Early`].
+    #[cfg(feature = "multicore")]
+    fn compile_ahead(blocks: &PrebuiltBlocks, list: &[u8]) -> Result<Self, String> {
+        let ahead = Ahead::default();
+        // A part starts when the whole list is read: a block that it came
+        // to before would not be one that it waits for.
+        let paths = Early::new(|| {
+            ahead.wait();
+            binary::paths::<KEY_SWITCH_INPUTS>(part_builder(blocks))
+        });
+        std::thread::scope(|scope| {
+            ahead.build_on(scope, |announced| binary::announce(blocks, list, announced));
+            maybe_rayon::join(|| Self::compile_with(|| paths.take()), || paths.run()).0
+        })
+    }
+
+    /// [`Self::compile`], asking `paths` for the membership paths when the
+    /// binary circuit is built.
+    fn compile_with(
+        paths: impl FnOnce() -> Result<binary::Paths, &'static str> + Send,
+    ) -> Result<Self, String> {
         let circuit = KeySwitchValidity::unknown();
         let config = KeySwitchValidity::configure(&mut ConstraintSystem::default());
         let lengths = preimages::validity_lengths();
@@ -96,8 +148,9 @@ impl KeySwitchValidityKey {
             InstanceShape::new(columns),
             &bindings,
             || {
-                let (binary, made) = binary::compile(
-                    BinaryCircuitBuilder::new().with_constant_folding(),
+                let (binary, made) = binary::compile_after(
+                    paths()?,
+                    || None,
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
@@ -229,6 +282,9 @@ fn columns(instance: &KeySwitchInstance, commitment: &KeyCommitment) -> Vec<Vec<
 mod tests {
     use std::fs;
 
+    #[cfg(feature = "multicore")]
+    use super::super::super::ahead::built_in_a_small_pool;
+
     use super::{
         super::{
             super::ironwood_joinsplit::{
@@ -285,6 +341,47 @@ mod tests {
         });
         let notes = inputs.each_ref().map(|(note, _)| *note);
         (wallet.spend(inputs, 1).unwrap(), notes)
+    }
+
+    /// The key is built where its parts build their own blocks, which is
+    /// where a part that entered the pool could wait for itself
+    /// ([`built_in_a_small_pool`]).
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn a_key_whose_parts_build_their_own_blocks_is_built() {
+        let key = || KeySwitchValidityKey::compile_ahead(&PrebuiltBlocks::new(), &[]);
+        for digest in built_in_a_small_pool(4, move || key().unwrap().key.key_digest()) {
+            assert_eq!(digest, KEY_DIGEST);
+        }
+    }
+
+    /// [`BLOCKS`] is the list of the blocks that the binary circuit builds,
+    /// in the order it comes to them. A list that is not costs time and
+    /// changes no key. To write it anew, run this with
+    /// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
+        let record = PrebuiltBlocks::recording();
+        let key = KeySwitchValidityKey::compile_ahead(&record, &[]).unwrap();
+        assert_eq!(key.key.key_digest(), KEY_DIGEST);
+        let list = binary::block_list([&record, &PrebuiltBlocks::new()]);
+        if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+            let path = "src/circuit_data/binary_blocks_ironwood_key_switch_validity";
+            fs::write(path, &list).expect("write the list of blocks");
+        } else {
+            assert!(
+                list == BLOCKS,
+                "the binary circuit builds other blocks than the list names, or in another \
+                 order: write it anew"
+            );
+        }
+        // Built ahead, each is copied, and none is left to build.
+        let ahead = PrebuiltBlocks::recording();
+        let key = KeySwitchValidityKey::compile_ahead(&ahead, &list).unwrap();
+        assert_eq!(key.key.key_digest(), KEY_DIGEST);
+        assert_eq!(ahead.unused(), 0);
+        assert!(ahead.built().is_empty());
     }
 
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write a new digest.

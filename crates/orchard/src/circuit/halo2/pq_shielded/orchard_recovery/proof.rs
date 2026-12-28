@@ -8,7 +8,16 @@ use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::keys::FullViewingKey;
-use hinoki::{CellAddress, CircuitLayout, HinokiKey, HinokiProof, KeygenOptions};
+#[cfg(feature = "multicore")]
+use hinoki::PrebuiltBlocks;
+use hinoki::{
+    BinaryCircuitBuilder, CellAddress, CircuitLayout, HinokiKey, HinokiProof, KeygenOptions,
+};
+
+#[cfg(feature = "multicore")]
+use super::super::ahead::Ahead;
+#[cfg(feature = "multicore")]
+use super::binary::announce;
 
 use super::super::{
     gadget::NOTES,
@@ -21,10 +30,21 @@ use super::super::{
 };
 use super::{
     Config, FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, OrchardRecovery, WORDS_REGION,
-    binary::{Cells, bindings, compile, witness_input},
+    binary::{Cells, bindings, compile_in, witness_input},
 };
 
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/orchard-recovery/native-pallas/v1";
+
+/// The blocks of the binary circuit that are built once and copied: the
+/// list that [`announce`] takes. A test keeps it the list of the blocks
+/// that the circuit builds, in the order it comes to them.
+///
+/// The binary circuit is the longest chain of work in the key's build: one
+/// thread that builds each kind of block and then copies it. With the list
+/// the kinds are built beside it from the start, and it copies them all.
+#[cfg(feature = "multicore")]
+pub(super) const BLOCKS: &[u8] =
+    include_bytes!("../../../../circuit_data/binary_blocks_orchard_recovery");
 
 /// The compiled OrchardRecovery relation.
 ///
@@ -38,6 +58,41 @@ pub(super) struct OrchardRecoveryKey {
 impl OrchardRecoveryKey {
     /// Compile the relation. The circuit needs no witness.
     pub(super) fn from_circuit(circuit: &OrchardRecovery) -> Result<Self, String> {
+        #[cfg(feature = "multicore")]
+        {
+            Self::compile_ahead(&PrebuiltBlocks::new(), BLOCKS, circuit)
+        }
+        #[cfg(not(feature = "multicore"))]
+        Self::compile_with(circuit, BinaryCircuitBuilder::new)
+    }
+
+    /// [`Self::from_circuit`], with the blocks of `list` built ahead in
+    /// `blocks` on threads of their own, from before the field circuit is
+    /// synthesized. The binary circuit starts when the whole list is read:
+    /// a block that it came to before would not be one that it waits for.
+    /// The threads that it waits for need no worker of the pool.
+    #[cfg(feature = "multicore")]
+    pub(super) fn compile_ahead(
+        blocks: &PrebuiltBlocks,
+        list: &[u8],
+        circuit: &OrchardRecovery,
+    ) -> Result<Self, String> {
+        let ahead = Ahead::default();
+        std::thread::scope(|scope| {
+            ahead.build_on(scope, |announced| announce(blocks, list, announced));
+            Self::compile_with(circuit, || {
+                ahead.wait();
+                BinaryCircuitBuilder::new().with_prebuilt_blocks(blocks)
+            })
+        })
+    }
+
+    /// [`Self::from_circuit`], with the binary circuit built in what
+    /// `builder` gives when the circuit is begun.
+    fn compile_with(
+        circuit: &OrchardRecovery,
+        builder: impl FnOnce() -> BinaryCircuitBuilder + Send,
+    ) -> Result<Self, String> {
         let (cells, hashes, synthesized) = Self::bound_cells(circuit)?;
         // Compile the field circuit for these bindings while the binary
         // circuit is built.
@@ -50,7 +105,7 @@ impl OrchardRecoveryKey {
             shape(1, NOTES, 0, BALANCE_ROW + 1),
             &bindings,
             || {
-                let binary = compile(&cells, &hashes, usize::MAX)?;
+                let binary = compile_in(builder(), &cells, &hashes, usize::MAX)?;
                 input_bits = Some(binary.input_count());
                 Ok(binary)
             },

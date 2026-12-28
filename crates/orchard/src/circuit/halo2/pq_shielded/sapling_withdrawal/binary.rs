@@ -14,6 +14,8 @@ use sapling::{
 };
 
 use crate::backend::ff::{Field, PrimeField};
+#[cfg(feature = "multicore")]
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::compression_bodies;
 use crate::backend::halo2_gadgets::utilities::hinoki::{
     blake2b::binary::{CapturedHash, hash_256s, hash_256s_at, hash_unassigned, message_bits},
     chacha20::keystream,
@@ -23,6 +25,11 @@ use crate::backend::halo2_gadgets::utilities::hinoki::{
 use crate::hardware_wallet::KEY_BYTES;
 use crate::note::PRF_EXPAND_PERSONALIZATION;
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
+#[cfg(feature = "multicore")]
+use hinoki::{PrebuiltBlock, PrebuiltBlocks};
+
+#[cfg(feature = "multicore")]
+use super::super::ahead;
 
 use super::super::{
     gadget::{
@@ -78,14 +85,47 @@ pub(super) fn compile(
     cells: &Cells,
     captured: &[CapturedHash],
 ) -> Result<BinaryCircuit, &'static str> {
+    compile_in(BinaryCircuitBuilder::new(), cells, captured)
+}
+
+/// The options of the binary circuit, with no word additions to take.
+fn configured(circuit: BinaryCircuitBuilder) -> BinaryCircuitBuilder {
+    circuit
+        .with_block_digest()
+        // The hashes repeat a few compressions many times. Build each
+        // distinct one once.
+        .with_compression_blocks()
+        .with_constant_folding()
+}
+
+/// Announce the blocks of `list` to `blocks`, for [`compile_in`] to copy
+/// in a builder that was given `blocks`: [`ahead::announce`] for the
+/// blocks of this circuit.
+#[cfg(feature = "multicore")]
+pub(super) fn announce(
+    blocks: &PrebuiltBlocks,
+    list: &[u8],
+    announced: &mut dyn FnMut(PrebuiltBlock),
+) {
+    let builder = || configured(BinaryCircuitBuilder::new());
+    ahead::announce(blocks, list, &compression_bodies(), builder, announced);
+}
+
+/// The list of the blocks that a builder with `record` built, in the order
+/// that it came to them ([`ahead::block_list`]).
+#[cfg(all(test, feature = "multicore"))]
+pub(super) fn block_list(record: &PrebuiltBlocks) -> Vec<u8> {
+    ahead::block_list(&[record], &compression_bodies())
+}
+
+/// [`compile`] in `circuit`, a new builder, which may have blocks to copy.
+pub(super) fn compile_in(
+    circuit: BinaryCircuitBuilder,
+    cells: &Cells,
+    captured: &[CapturedHash],
+) -> Result<BinaryCircuit, &'static str> {
     let mut relation = Relation {
-        circuit: BinaryCircuitBuilder::new()
-            .with_block_digest()
-            // The hashes repeat a few compressions many times. Build each
-            // distinct one once.
-            .with_compression_blocks()
-            .with_constant_folding()
-            .with_word_additions(usize::MAX, usize::MAX),
+        circuit: configured(circuit).with_word_additions(usize::MAX, usize::MAX),
         coordinates: cells.coordinates.iter(),
         variable_digits: cells.variable_digits.iter(),
         fixed_digits: cells.fixed_digits.iter(),

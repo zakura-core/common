@@ -194,8 +194,12 @@ impl PrebuiltBlock {
     /// Build the block, for the builders that wait for it and those that
     /// come to it later. If it cannot be built or copied they build their
     /// own.
+    ///
+    /// Builders wait for the block with a condition variable, so it is
+    /// built [off the pool](crate::off_the_pool), on whatever thread this
+    /// is called.
     pub fn build(mut self) {
-        let template = self.template();
+        let template = super::projection::off_the_pool(|| self.template());
         self.settle(template);
     }
 

@@ -4,9 +4,14 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+#[cfg(any(test, not(feature = "multicore")))]
+use hinoki::BinaryCircuitBuilder;
 #[cfg(feature = "multicore")]
 use hinoki::PrebuiltBlocks;
-use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, HinokiVerifier, KeygenOptions};
+use hinoki::{HinokiKey, HinokiProof, HinokiVerifier, KeygenOptions};
+
+#[cfg(feature = "multicore")]
+use super::super::super::ahead::{Ahead, Early, part_builder};
 
 use super::{
     super::{
@@ -53,23 +58,6 @@ const BLOCKS: &[u8] = include_bytes!("../../../../../circuit_data/binary_blocks_
 #[cfg(feature = "multicore")]
 const GROUPED_BLOCKS: &[u8] =
     include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_payment_grouped");
-
-/// How many threads build [`BLOCKS`]. Two build them as soon as the
-/// circuit can copy them, on the machines this was measured on, and more
-/// take the pool's cores for no shorter a build.
-#[cfg(feature = "multicore")]
-const BLOCK_THREADS: usize = 3;
-
-/// A builder of a part of the binary circuit that copies `blocks`.
-///
-/// The binary circuit waits for a part in an [`Early`], so the part is
-/// built off the pool, as [`Early::take`] needs of it.
-#[cfg(feature = "multicore")]
-fn part_builder(blocks: &PrebuiltBlocks) -> BinaryCircuitBuilder {
-    (BinaryCircuitBuilder::new().with_constant_folding())
-        .with_prebuilt_blocks(blocks)
-        .off_the_pool()
-}
 
 /// Circuit domain size for a payment of `notes` inputs and outputs. All its BLAKE2b is in
 /// the binary circuit, so 2 notes fit in fewer rows than [`row_log`] leaves for a layout
@@ -200,15 +188,6 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // binary circuit starts when the whole list is read: a block that
         // it came to before would not be one that it waits for.
         let ahead = Ahead::default();
-        let announce = || {
-            let _all = ahead.all_on_drop();
-            binary::announce(blocks, list, |block| ahead.push(block));
-        };
-        let build_ahead = || {
-            while let Some(block) = ahead.next() {
-                block.build();
-            }
-        };
         // A circuit that groups hashes spends fewer word additions on
         // them, and has some left when it comes to the signature check.
         let signature = Early::new(|| {
@@ -228,10 +207,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // task when one of its workers next looks for work, which for
         // this one was a tenth of a second into the build.
         std::thread::scope(|scope| {
-            scope.spawn(announce);
-            for _ in 0..BLOCK_THREADS {
-                scope.spawn(build_ahead);
-            }
+            ahead.build_on(scope, |announced| binary::announce(blocks, list, announced));
             scope.spawn(|| signature.run());
             let key = || Self::compile_with(|| paths.take(), || signature.take().ok(), grouped);
             maybe_rayon::join(key, || paths.run()).0
@@ -374,115 +350,6 @@ impl<const N: usize> BonsaiJoinSplitVerifier<N> {
                 .0
                 .decode_proof(proof.as_ref())
                 .is_some_and(|proof| self.0.verify(&instances, &proof))
-    }
-}
-
-/// The blocks to build ahead, as a thread announces them and others take
-/// them to build.
-#[cfg(feature = "multicore")]
-#[derive(Default)]
-struct Ahead {
-    /// The blocks that no thread has taken, and whether all are announced.
-    blocks: std::sync::Mutex<(std::collections::VecDeque<hinoki::PrebuiltBlock>, bool)>,
-    changed: std::sync::Condvar,
-}
-
-#[cfg(feature = "multicore")]
-impl Ahead {
-    fn push(&self, block: hinoki::PrebuiltBlock) {
-        let mut blocks = self.blocks.lock().expect("no panic with the lock");
-        blocks.0.push_back(block);
-        self.changed.notify_all();
-    }
-
-    /// Say that all blocks are announced when what this returns is
-    /// dropped, which it also is if announcing them panics.
-    fn all_on_drop(&self) -> impl Drop + '_ {
-        struct All<'a>(&'a Ahead);
-        impl Drop for All<'_> {
-            fn drop(&mut self) {
-                // A waiting thread must wake even if another panicked.
-                let mut blocks =
-                    (self.0.blocks.lock()).unwrap_or_else(|poisoned| poisoned.into_inner());
-                blocks.1 = true;
-                self.0.changed.notify_all();
-            }
-        }
-        All(self)
-    }
-
-    /// The next block to build, waiting for one to be announced. `None`
-    /// when all are announced and taken.
-    fn next(&self) -> Option<hinoki::PrebuiltBlock> {
-        let mut blocks = self.blocks.lock().expect("no panic with the lock");
-        loop {
-            if let Some(block) = blocks.0.pop_front() {
-                return Some(block);
-            }
-            if blocks.1 {
-                return None;
-            }
-            blocks = self.changed.wait(blocks).expect("no panic with the lock");
-        }
-    }
-
-    /// Wait until all blocks are announced. The thread that announces them
-    /// waits on nothing, so this ends.
-    fn wait(&self) {
-        let mut blocks = self.blocks.lock().expect("no panic with the lock");
-        while !blocks.1 {
-            blocks = self.changed.wait(blocks).expect("no panic with the lock");
-        }
-    }
-}
-
-/// A value that another thread makes while this one goes on, and this one
-/// makes itself if no other has started when it asks.
-///
-/// What makes the value has to keep off the thread pool, also where it
-/// runs on a worker of the pool. A worker that waits for the pool takes up
-/// other work of the pool meanwhile. That can be the work that asks for
-/// this value: it then waits, on the worker that is making the value, for
-/// that worker to go on, which it never does.
-#[cfg(feature = "multicore")]
-struct Early<T, F> {
-    make: std::sync::Mutex<Option<F>>,
-    made: std::sync::Mutex<Option<T>>,
-    done: std::sync::Condvar,
-}
-
-#[cfg(feature = "multicore")]
-impl<T, F: FnOnce() -> T> Early<T, F> {
-    fn new(make: F) -> Self {
-        Self {
-            make: std::sync::Mutex::new(Some(make)),
-            made: std::sync::Mutex::new(None),
-            done: std::sync::Condvar::new(),
-        }
-    }
-
-    /// Make the value, unless a thread has started to.
-    fn run(&self) {
-        let make = self.make.lock().expect("no panic with the lock").take();
-        if let Some(make) = make {
-            let value = make();
-            *self.made.lock().expect("no panic with the lock") = Some(value);
-            self.done.notify_all();
-        }
-    }
-
-    /// The value. The thread that makes it waits for no worker of the pool,
-    /// only for threads that need none themselves, so waiting for it here
-    /// ends.
-    fn take(&self) -> T {
-        self.run();
-        let mut made = self.made.lock().expect("no panic with the lock");
-        loop {
-            if let Some(value) = made.take() {
-                return value;
-            }
-            made = self.done.wait(made).expect("no panic with the lock");
-        }
     }
 }
 

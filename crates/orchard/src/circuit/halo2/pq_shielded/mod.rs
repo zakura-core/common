@@ -1,5 +1,7 @@
 //! PQ shielded proofs for payments, key switches and withdrawals.
 
+#[cfg(all(feature = "pq-shielded-proofs", feature = "multicore"))]
+mod ahead;
 #[cfg(any(feature = "pq-shielded-proofs", feature = "key-switch-device"))]
 mod gadget;
 #[cfg(feature = "pq-shielded-proofs")]
