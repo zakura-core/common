@@ -82,6 +82,12 @@ impl<V: FnMut(usize, &str, CellAddress)> Assignment<Fp> for CircuitAssignment<V>
         self.current = None;
     }
 
+    /// Neither this nor the assembly reads a value of advice or an
+    /// annotation of a cell, so a region is run once.
+    fn skips_advice(&self) -> bool {
+        true
+    }
+
     fn assign_advice<T, VR, A, AR>(
         &mut self,
         annotation: A,

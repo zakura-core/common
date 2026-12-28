@@ -47,6 +47,8 @@ pub struct SingleChipLayouter<'a, F: Field, CS: Assignment<F> + 'a> {
     columns: ColumnRows,
     /// Stores the table fixed columns.
     table_columns: Vec<TableColumn>,
+    /// What the last region that was run once asked for, kept for its room.
+    asked: AskedOf<F>,
     _marker: PhantomData<F>,
 }
 
@@ -68,6 +70,7 @@ impl<'a, F: Field, CS: Assignment<F>> SingleChipLayouter<'a, F, CS> {
             regions: vec![],
             columns: ColumnRows::default(),
             table_columns: vec![],
+            asked: AskedOf::default(),
             _marker: PhantomData,
         };
         Ok(ret)
@@ -85,9 +88,28 @@ impl<'a, F: Field, CS: Assignment<F> + 'a> Layouter<F> for SingleChipLayouter<'a
     {
         let region_index = self.regions.len();
 
-        // Get shape of the region.
+        // Get shape of the region. An assignment that skips advice gets
+        // nothing from a second run that the first cannot write down, so
+        // its regions are run once.
+        let once = self.cs.skips_advice();
         let mut shape = RegionShape::new(region_index.into());
-        {
+        let mut asked = AskedOf::default();
+        let mut first = None;
+        if once {
+            let mut region = AskedRegion {
+                shape,
+                cs: &*self.cs,
+                asked: core::mem::take(&mut self.asked),
+                constants: vec![],
+            };
+            first = Some({
+                let region: &mut dyn RegionLayouter<F> = &mut region;
+                assignment(region.into())
+            }?);
+            shape = region.shape;
+            asked = region.asked;
+            asked.constants = region.constants;
+        } else {
             let region: &mut dyn RegionLayouter<F> = &mut shape;
             assignment(region.into())?;
         }
@@ -107,12 +129,24 @@ impl<'a, F: Field, CS: Assignment<F> + 'a> Layouter<F> for SingleChipLayouter<'a
 
         // Assign region cells.
         self.cs.enter_region(name);
-        let mut region = SingleChipLayouterRegion::new(self, region_index.into());
-        let result = {
-            let region: &mut dyn RegionLayouter<F> = &mut region;
-            assignment(region.into())
-        }?;
-        let constants_to_assign = region.constants;
+        let (result, constants_to_assign) = match first {
+            Some(result) => {
+                let passed = asked.pass_on(self.cs, &self.regions, region_start);
+                let constants = core::mem::take(&mut asked.constants);
+                asked.clear();
+                self.asked = asked;
+                passed?;
+                (result, constants)
+            }
+            None => {
+                let mut region = SingleChipLayouterRegion::new(self, region_index.into());
+                let result = {
+                    let region: &mut dyn RegionLayouter<F> = &mut region;
+                    assignment(region.into())
+                }?;
+                (result, region.constants)
+            }
+        };
         self.cs.exit_region();
 
         // Assign constants. For the simple floor planner, we assign constants in order in
@@ -211,6 +245,280 @@ impl<'a, F: Field, CS: Assignment<F> + 'a> Layouter<F> for SingleChipLayouter<'a
 
     fn pop_namespace(&mut self, gadget_name: Option<String>) {
         self.cs.pop_namespace(gadget_name)
+    }
+}
+
+/// One thing that a region asked of its layouter.
+#[derive(Clone, Copy, Debug)]
+enum Asked {
+    Selector(Selector, usize),
+    Advice(Column<Advice>, usize),
+    /// Several advice cells from an offset, and which way they were given.
+    AdviceBatch(Batch, Column<Advice>, usize, usize),
+    /// A fixed cell. Its value is the next of the values.
+    Fixed(Column<Fixed>, usize),
+    /// An advice cell that is a copy of an instance cell on a row.
+    FromInstance(Column<Advice>, usize, Column<Instance>, usize),
+    /// A copy. Its cells are the next of the copies.
+    Equal,
+}
+
+/// Which method gave several advice cells.
+#[derive(Clone, Copy, Debug)]
+enum Batch {
+    Plain,
+    PreviousDenominator,
+    PreviousDenominatorSquared,
+}
+
+/// Everything that a region asked of its layouter, in order.
+#[derive(Debug)]
+struct AskedOf<F: Field> {
+    asked: Vec<Asked>,
+    fixed: Vec<Value<Assigned<F>>>,
+    equal: Vec<(Cell, Cell)>,
+    constants: Vec<(Assigned<F>, Cell)>,
+}
+
+impl<F: Field> Default for AskedOf<F> {
+    fn default() -> Self {
+        Self {
+            asked: vec![],
+            fixed: vec![],
+            equal: vec![],
+            constants: vec![],
+        }
+    }
+}
+
+impl<F: Field> AskedOf<F> {
+    fn clear(&mut self) {
+        self.asked.clear();
+        self.fixed.clear();
+        self.equal.clear();
+        self.constants.clear();
+    }
+
+    /// Ask `cs` for what the region asked for, in the same order, now that
+    /// the region starts at `start`. This is what [`SingleChipLayouterRegion`]
+    /// asks of `cs` as the region runs, but for the annotations, which are
+    /// empty, and the advice values, which are unknown.
+    fn pass_on<CS: Assignment<F>>(
+        &self,
+        cs: &mut CS,
+        regions: &[RegionStart],
+        start: usize,
+    ) -> Result<(), Error> {
+        let unknown = || Value::<Assigned<F>>::unknown();
+        let mut fixed = self.fixed.iter();
+        let mut equal = self.equal.iter();
+        for asked in &self.asked {
+            match *asked {
+                Asked::Selector(selector, offset) => {
+                    cs.enable_selector(|| "", &selector, start + offset)?;
+                }
+                Asked::Advice(column, offset) => {
+                    cs.assign_advice(|| "", column, start + offset, unknown)?;
+                }
+                Asked::AdviceBatch(batch, column, offset, len) => {
+                    let row = start.checked_add(offset).ok_or(Error::BoundsFailure)?;
+                    let (name, to) = (|_| "", |_| unknown());
+                    match batch {
+                        Batch::Plain => cs.assign_advice_batch(name, column, row, len, to),
+                        Batch::PreviousDenominator => cs
+                            .assign_advice_batch_with_previous_denominator(
+                                name, column, row, len, to,
+                            ),
+                        Batch::PreviousDenominatorSquared => cs
+                            .assign_advice_batch_with_previous_denominator_squared(
+                                name, column, row, len, to,
+                            ),
+                    }?;
+                }
+                Asked::Fixed(column, offset) => {
+                    let value = *fixed.next().expect("a value for each fixed cell");
+                    cs.assign_fixed(|| "", column, start + offset, || value)?;
+                }
+                Asked::FromInstance(advice, offset, instance, row) => {
+                    cs.assign_advice(|| "", advice, start + offset, unknown)?;
+                    cs.copy(advice.into(), start + offset, instance.into(), row)?;
+                }
+                Asked::Equal => {
+                    let (left, right) = equal.next().expect("two cells for each copy");
+                    cs.copy(
+                        left.column,
+                        *regions[*left.region_index] + left.row_offset,
+                        right.column,
+                        *regions[*right.region_index] + right.row_offset,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A region that is run once. It finds the shape of the region as
+/// [`RegionShape`] does, and writes down what the region asks for, to pass
+/// on when the region has a place.
+struct AskedRegion<'c, F: Field, CS: Assignment<F>> {
+    shape: RegionShape,
+    /// For the instance, which has a place already.
+    cs: &'c CS,
+    asked: AskedOf<F>,
+    constants: Vec<(Assigned<F>, Cell)>,
+}
+
+impl<'c, F: Field, CS: Assignment<F>> fmt::Debug for AskedRegion<'c, F, CS> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AskedRegion")
+            .field("shape", &self.shape)
+            .field("asked", &self.asked)
+            .finish()
+    }
+}
+
+impl<'c, F: Field, CS: Assignment<F>> RegionLayouter<F> for AskedRegion<'c, F, CS> {
+    fn enable_selector<'v>(
+        &'v mut self,
+        annotation: &'v (dyn Fn() -> String + 'v),
+        selector: &Selector,
+        offset: usize,
+    ) -> Result<(), Error> {
+        RegionLayouter::<F>::enable_selector(&mut self.shape, annotation, selector, offset)?;
+        self.asked.asked.push(Asked::Selector(*selector, offset));
+        Ok(())
+    }
+
+    fn assign_advice<'v>(
+        &'v mut self,
+        annotation: &'v (dyn Fn() -> String + 'v),
+        column: Column<Advice>,
+        offset: usize,
+        to: &'v mut (dyn FnMut() -> Value<Assigned<F>> + 'v),
+    ) -> Result<Cell, Error> {
+        let cell = self.shape.assign_advice(annotation, column, offset, to)?;
+        self.asked.asked.push(Asked::Advice(column, offset));
+        Ok(cell)
+    }
+
+    fn assign_advice_batch<'v>(
+        &'v mut self,
+        annotation: &'v (dyn Fn(usize) -> String + 'v),
+        column: Column<Advice>,
+        offset: usize,
+        len: usize,
+        to: &'v mut (dyn FnMut(usize) -> Value<Assigned<F>> + 'v),
+    ) -> Result<(), Error> {
+        self.batch(Batch::Plain, annotation, column, offset, len, to)
+    }
+
+    fn assign_advice_batch_with_previous_denominator<'v>(
+        &'v mut self,
+        annotation: &'v (dyn Fn(usize) -> String + 'v),
+        column: Column<Advice>,
+        offset: usize,
+        len: usize,
+        to: &'v mut (dyn FnMut(usize) -> Value<Assigned<F>> + 'v),
+    ) -> Result<(), Error> {
+        let batch = Batch::PreviousDenominator;
+        self.batch(batch, annotation, column, offset, len, to)
+    }
+
+    fn assign_advice_batch_with_previous_denominator_squared<'v>(
+        &'v mut self,
+        annotation: &'v (dyn Fn(usize) -> String + 'v),
+        column: Column<Advice>,
+        offset: usize,
+        len: usize,
+        to: &'v mut (dyn FnMut(usize) -> Value<Assigned<F>> + 'v),
+    ) -> Result<(), Error> {
+        let batch = Batch::PreviousDenominatorSquared;
+        self.batch(batch, annotation, column, offset, len, to)
+    }
+
+    fn assign_advice_from_constant<'v>(
+        &'v mut self,
+        annotation: &'v (dyn Fn() -> String + 'v),
+        column: Column<Advice>,
+        offset: usize,
+        constant: Assigned<F>,
+    ) -> Result<Cell, Error> {
+        let advice =
+            self.assign_advice(annotation, column, offset, &mut || Value::known(constant))?;
+        self.constrain_constant(advice, constant)?;
+
+        Ok(advice)
+    }
+
+    fn assign_advice_from_instance<'v>(
+        &mut self,
+        annotation: &'v (dyn Fn() -> String + 'v),
+        instance: Column<Instance>,
+        row: usize,
+        advice: Column<Advice>,
+        offset: usize,
+    ) -> Result<(Cell, Value<F>), Error> {
+        let value = self.cs.query_instance(instance, row)?;
+        let (cell, _): (Cell, Value<F>) =
+            (self.shape).assign_advice_from_instance(annotation, instance, row, advice, offset)?;
+        let asked = Asked::FromInstance(advice, offset, instance, row);
+        self.asked.asked.push(asked);
+        Ok((cell, value))
+    }
+
+    fn instance_value(
+        &mut self,
+        instance: Column<Instance>,
+        row: usize,
+    ) -> Result<Value<F>, Error> {
+        self.cs.query_instance(instance, row)
+    }
+
+    fn assign_fixed<'v>(
+        &'v mut self,
+        annotation: &'v (dyn Fn() -> String + 'v),
+        column: Column<Fixed>,
+        offset: usize,
+        to: &'v mut (dyn FnMut() -> Value<Assigned<F>> + 'v),
+    ) -> Result<Cell, Error> {
+        // The assignment asks for the value once, and so does this.
+        let value = to();
+        let cell = (self.shape).assign_fixed(annotation, column, offset, &mut || value)?;
+        self.asked.asked.push(Asked::Fixed(column, offset));
+        self.asked.fixed.push(value);
+        Ok(cell)
+    }
+
+    fn constrain_constant(&mut self, cell: Cell, constant: Assigned<F>) -> Result<(), Error> {
+        self.constants.push((constant, cell));
+        Ok(())
+    }
+
+    fn constrain_equal(&mut self, left: Cell, right: Cell) -> Result<(), Error> {
+        self.asked.asked.push(Asked::Equal);
+        self.asked.equal.push((left, right));
+        Ok(())
+    }
+}
+
+impl<'c, F: Field, CS: Assignment<F>> AskedRegion<'c, F, CS> {
+    fn batch<'v>(
+        &'v mut self,
+        batch: Batch,
+        annotation: &'v (dyn Fn(usize) -> String + 'v),
+        column: Column<Advice>,
+        offset: usize,
+        len: usize,
+        to: &'v mut (dyn FnMut(usize) -> Value<Assigned<F>> + 'v),
+    ) -> Result<(), Error> {
+        if len == 0 {
+            return Ok(());
+        }
+        (self.shape).assign_advice_batch(annotation, column, offset, len, to)?;
+        let asked = Asked::AdviceBatch(batch, column, offset, len);
+        self.asked.asked.push(asked);
+        Ok(())
     }
 }
 
@@ -427,10 +735,19 @@ impl<'r, 'a, F: Field, CS: Assignment<F> + 'a> RegionLayouter<F>
 mod tests {
     use pasta_curves::vesta;
 
+    use alloc::{format, string::String, vec, vec::Vec};
+
+    use ff::Field;
+    use pasta_curves::Fp;
+
     use super::SimpleFloorPlanner;
     use crate::{
+        circuit::Value,
         dev::MockProver,
-        plonk::{Advice, Circuit, Column, Error},
+        plonk::{
+            Advice, Any, Assigned, Assignment, Circuit, Column, ConstraintSystem, Error, Fixed,
+            FloorPlanner, Instance, Selector,
+        },
     };
 
     #[test]
@@ -475,5 +792,230 @@ mod tests {
             MockProver::run(3, &circuit, vec![]).unwrap_err(),
             Error::NotEnoughColumnsForConstants,
         ));
+    }
+
+    /// What an assignment is asked, and on which rows. It reads no advice.
+    struct Seen {
+        once: bool,
+        asked: Vec<String>,
+    }
+
+    impl Assignment<Fp> for Seen {
+        fn enter_region<NR: Into<String>, N: FnOnce() -> NR>(&mut self, name: N) {
+            self.asked.push(format!("enter {}", name().into()));
+        }
+
+        fn exit_region(&mut self) {
+            self.asked.push("exit".into());
+        }
+
+        fn skips_advice(&self) -> bool {
+            self.once
+        }
+
+        fn enable_selector<A: FnOnce() -> AR, AR: Into<String>>(
+            &mut self,
+            _: A,
+            selector: &Selector,
+            row: usize,
+        ) -> Result<(), Error> {
+            self.asked.push(format!("selector {} {row}", selector.0));
+            Ok(())
+        }
+
+        fn query_instance(&self, _: Column<Instance>, _: usize) -> Result<Value<Fp>, Error> {
+            Ok(Value::unknown())
+        }
+
+        fn assign_advice<V, VR, A, AR>(
+            &mut self,
+            _: A,
+            column: Column<Advice>,
+            row: usize,
+            _: V,
+        ) -> Result<(), Error>
+        where
+            V: FnOnce() -> Value<VR>,
+            VR: Into<Assigned<Fp>>,
+            A: FnOnce() -> AR,
+            AR: Into<String>,
+        {
+            self.asked.push(format!("advice {} {row}", column.index()));
+            Ok(())
+        }
+
+        fn assign_fixed<V, VR, A, AR>(
+            &mut self,
+            _: A,
+            column: Column<Fixed>,
+            row: usize,
+            to: V,
+        ) -> Result<(), Error>
+        where
+            V: FnOnce() -> Value<VR>,
+            VR: Into<Assigned<Fp>>,
+            A: FnOnce() -> AR,
+            AR: Into<String>,
+        {
+            let value = to().into_field().evaluate().assign()?;
+            self.asked
+                .push(format!("fixed {} {row} {value:?}", column.index()));
+            Ok(())
+        }
+
+        fn copy(
+            &mut self,
+            left: Column<Any>,
+            left_row: usize,
+            right: Column<Any>,
+            right_row: usize,
+        ) -> Result<(), Error> {
+            self.asked
+                .push(format!("copy {left:?} {left_row} {right:?} {right_row}"));
+            Ok(())
+        }
+
+        fn fill_from_row(
+            &mut self,
+            _: Column<Fixed>,
+            _: usize,
+            _: Value<Assigned<Fp>>,
+        ) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn push_namespace<NR: Into<String>, N: FnOnce() -> NR>(&mut self, _: N) {}
+
+        fn pop_namespace(&mut self, _: Option<String>) {}
+    }
+
+    #[derive(Clone)]
+    struct Columns {
+        a: Column<Advice>,
+        b: Column<Advice>,
+        fixed: Column<Fixed>,
+        constants: Column<Fixed>,
+        instance: Column<Instance>,
+        selector: Selector,
+    }
+
+    /// Two regions that ask for everything a region can, the second of
+    /// them for a cell of the first. `runs` counts the times a region ran.
+    struct Everything {
+        runs: core::cell::Cell<usize>,
+    }
+
+    impl Circuit<Fp> for Everything {
+        type Config = Columns;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self {
+                runs: Default::default(),
+            }
+        }
+
+        fn configure(meta: &mut ConstraintSystem<Fp>) -> Columns {
+            let columns = Columns {
+                a: meta.advice_column(),
+                b: meta.advice_column(),
+                fixed: meta.fixed_column(),
+                constants: meta.fixed_column(),
+                instance: meta.instance_column(),
+                selector: meta.selector(),
+            };
+            meta.enable_constant(columns.constants);
+            meta.enable_equality(columns.a);
+            meta.enable_equality(columns.b);
+            meta.enable_equality(columns.instance);
+            columns
+        }
+
+        fn synthesize(
+            &self,
+            columns: Columns,
+            mut layouter: impl crate::circuit::Layouter<Fp>,
+        ) -> Result<(), Error> {
+            let one = || Value::known(Fp::ONE);
+            let ran = || self.runs.set(self.runs.get() + 1);
+            let first = layouter.assign_region(
+                || "first",
+                |mut region| {
+                    ran();
+                    columns.selector.enable(&mut region, 1)?;
+                    let first = region.assign_advice(|| "", columns.a, 0, one)?;
+                    region.assign_fixed(|| "", columns.fixed, 2, || Value::known(Fp::from(7)))?;
+                    region.assign_advice_from_constant(|| "", columns.b, 1, Fp::from(3))?;
+                    region.assign_advice_batch(|_| "", columns.a, 3, 2, |_| one())?;
+                    Ok(first)
+                },
+            )?;
+            layouter.assign_region(
+                || "second",
+                |mut region| {
+                    ran();
+                    region.assign_advice_from_instance(|| "", columns.instance, 1, columns.b, 0)?;
+                    region.instance_value(columns.instance, 0)?;
+                    let cell = region.assign_advice(|| "", columns.a, 2, one)?;
+                    region.constrain_equal(cell.cell(), first.cell())?;
+                    region.constrain_constant(cell.cell(), Fp::from(5))?;
+                    let rational = |_| Value::known(Assigned::Trivial(Fp::ONE));
+                    region.assign_advice_batch_with_previous_denominator(
+                        |_| "",
+                        columns.b,
+                        1,
+                        2,
+                        rational,
+                    )?;
+                    region.assign_advice_batch_with_previous_denominator_squared(
+                        |_| "",
+                        columns.b,
+                        3,
+                        0,
+                        rational,
+                    )?;
+                    region.assign_advice_batch_with_previous_denominator_squared(
+                        |_| "",
+                        columns.a,
+                        3,
+                        1,
+                        rational,
+                    )
+                },
+            )
+        }
+    }
+
+    /// An assignment that skips advice is asked for the same things, in the
+    /// same order and on the same rows, as one whose regions run twice.
+    #[test]
+    fn a_region_run_once_asks_for_what_it_asks_for_run_twice() {
+        let asked = |once: bool| {
+            let circuit = Everything {
+                runs: Default::default(),
+            };
+            let mut cs = ConstraintSystem::default();
+            let columns = Everything::configure(&mut cs);
+            let mut seen = Seen {
+                once,
+                asked: vec![],
+            };
+            let constants = vec![columns.constants];
+            SimpleFloorPlanner::synthesize(&mut seen, &circuit, columns, constants).unwrap();
+            (seen.asked, circuit.runs.get())
+        };
+        let (twice, runs_twice) = asked(false);
+        let (once, runs_once) = asked(true);
+        assert_eq!((runs_twice, runs_once), (4, 2));
+        assert_eq!(once, twice);
+        // The second region is below the first in the columns they share,
+        // and its copy names the cell of the first by the row it has there.
+        assert!(twice.contains(&"advice 0 7".into()), "{twice:?}");
+        assert!(
+            twice
+                .iter()
+                .any(|asked| asked.starts_with("copy") && asked.ends_with(" 0"))
+        );
+        assert!(twice.len() > 20, "{twice:?}");
     }
 }
