@@ -8,7 +8,7 @@ use orchard::circuit::{
 };
 use zcash_protocol::TxId;
 
-use super::{Effects, IronwoodJoinSplits, JoinSplit, OrchardKeySwitch};
+use super::{Effects, IronwoodJoinSplits, JoinSplit, JoinSplitShape, OrchardKeySwitch};
 use crate::transaction::{
     sighash_v7::recovery_digest,
     v7::{BundleId, recovery::RecoveryVerifier},
@@ -93,14 +93,18 @@ impl IronwoodJoinSplits {
     ) -> bool {
         (self.joinsplits.iter())
             .zip(&self.proofs)
-            .all(|(joinsplit, proof)| {
-                if let Some(instance) = joinsplit.instance(self.anchor, sighash) {
-                    two.is_some_and(|key| key.verify(&instance, proof))
-                } else if let Some(instance) = joinsplit.instance(self.anchor, sighash) {
-                    five.is_some_and(|key| key.verify(&instance, proof))
-                } else {
-                    false
-                }
+            .all(|(joinsplit, proof)| match joinsplit.shape() {
+                Some(JoinSplitShape::Payment2x2) => two.is_some_and(|key| {
+                    joinsplit
+                        .instance(self.anchor, sighash)
+                        .is_some_and(|instance| key.verify(&instance, proof))
+                }),
+                Some(JoinSplitShape::Payment5x5) => five.is_some_and(|key| {
+                    joinsplit
+                        .instance(self.anchor, sighash)
+                        .is_some_and(|instance| key.verify(&instance, proof))
+                }),
+                Some(JoinSplitShape::KeySwitch10x2) | None => false,
             })
     }
 
