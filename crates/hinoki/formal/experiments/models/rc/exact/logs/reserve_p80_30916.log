@@ -1,0 +1,22 @@
+policy: packed_log=15 words=65536 data_words=30916 pads=3072 final_lanes=128 first_block=34560 start=34620 occupied_blocks=242 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=280
+threads=1 pads=3072 rule_p=true
+proof 49776B commit=0.292s prove=0.144s verify=0.010s trace=0.017s min-pad=1280 pos0[0..3]=[2585, 8214, 19655] pos1[0..3]=[1475, 1852, 3987] trial 0: n=1438 | EXACT accept=true zero_rows=246 rank=1158 kernel=34 (generic 34) bad=0 leak_dim=0 t=2.112s (rows 0.027 elim 1.997 kernel 0.086) lazy_ops=1.217e9 matrix=56.9MB rss+=75.2MB | RESERVE-EXACT accept=true h=38 schur=584x2464 rank=550 (+608 = 1158) kernel=34 bad=0 t=1.084s cpu=0.96s (interp 0.016) interp_ops=1.036e8 lazy=3.224e8 matrix=21.67MB 
+proof 49520B commit=0.274s prove=0.180s verify=0.009s trace=0.011s min-pad=1280 pos0[0..3]=[588, 5965, 17076] pos1[0..3]=[1961, 2483, 4280] trial 1: n=1438 | EXACT accept=true zero_rows=246 rank=1158 kernel=34 (generic 34) bad=0 leak_dim=0 t=2.172s (rows 0.029 elim 2.053 kernel 0.087) lazy_ops=1.216e9 matrix=56.9MB rss+=45.9MB | RESERVE-EXACT accept=true h=38 schur=584x2464 rank=550 (+608 = 1158) kernel=34 bad=0 t=1.097s cpu=0.95s (interp 0.025) interp_ops=1.036e8 lazy=3.232e8 matrix=21.67MB 
+proof 49776B commit=0.274s prove=0.123s verify=0.009s trace=0.011s min-pad=1280 pos0[0..3]=[1090, 8106, 18384] pos1[0..3]=[1886, 2056, 4957] trial 2: n=1438 | EXACT accept=true zero_rows=246 rank=1158 kernel=34 (generic 34) bad=0 leak_dim=0 t=1.916s (rows 0.028 elim 1.805 kernel 0.078) lazy_ops=1.216e9 matrix=56.9MB rss+=44.0MB | RESERVE-EXACT accept=true h=38 schur=584x2464 rank=550 (+608 = 1158) kernel=34 bad=0 t=1.190s cpu=1.01s (interp 0.014) interp_ops=1.036e8 lazy=3.229e8 matrix=21.67MB 
+TOTAL rc-real: transcripts=3 accept exact=3 rank-form=0 randomised=0 | pad rank->count {1158: 3} | kernel dim->count {34: 3} | extra kernel dim->count {0: 3} | leak dim->count {0: 3} | reference checked=0 agree=0 | validate entries=0 mismatches=0
+   time beep.commit: n=3 median=0.2745s min=0.2740s max=0.2924s
+   time beep.commit+bind+prove.cpu: n=3 median=0.3900s min=0.3800s max=0.4200s
+   time beep.prove: n=3 median=0.1439s min=0.1232s max=0.1799s
+   time beep.trace: n=3 median=0.0115s min=0.0115s max=0.0173s
+   time beep.verify: n=3 median=0.0091s min=0.0091s max=0.0102s
+   time exact: n=3 median=2.1120s min=1.9156s max=2.1716s
+   time exact.cpu: n=3 median=1.7900s min=1.7800s max=1.8600s
+   time exact.elim: n=3 median=1.9966s min=1.8047s max=2.0533s
+   time exact.kernel: n=3 median=0.0859s min=0.0781s max=0.0871s
+   time exact.rows: n=3 median=0.0280s min=0.0272s max=0.0288s
+   time model: n=3 median=0.0024s min=0.0024s max=0.0034s
+   time reserve.exact: n=3 median=1.0974s min=1.0844s max=1.1905s
+   time reserve.exact.cpu: n=3 median=0.9600s min=0.9500s max=1.0100s
+   peak exact.matrix_bytes: 56899488
+   peak exact.rss_delta_kb: 75168
+   peak reserve.exact.matrix_bytes: 21674400

@@ -1,0 +1,46 @@
+== eps_pre = n_P * 2^-260.99 (2^-260.99 taken as the rational 2^-260 * 2^-0.99 <= 2^-260 * 0.50348)
+  key-switch authorization (measured n_P)                 n_P=   29  eps_pre <= 2^-256.13
+  IronwoodJoinSplit<2> (measured)                         n_P=  129  eps_pre <= 2^-253.98
+  key-switch validity (measured)                          n_P=  139  eps_pre <= 2^-253.87
+  any circuit with proof < 131,072 bytes: n_P < 4096      n_P= 4096  eps_pre <= 2^-248.99
+== residuals of the sufficient checks
+  stock-3072, matching check,  30916 words: c_U rho = 2^-113.213
+  stock-3072, matching check,  34525 words: c_U rho = 2^-113.302
+  stock-3072, matching check,  51931 words: c_U rho = 2^-113.831
+  stock-3072, matching check,  62280 words: c_U rho = 2^-114.273
+  stock-3072, matching check,  69332 words: c_U rho = 2^-112.651
+  stock-3072, matching check, 100656 words: c_U rho = 2^-113.278
+  stock-3072, matching check, 114581 words: c_U rho = 2^-113.677
+  q=0 full-rank certificate (Theorem SZ'), N=2^13: (D+1) rho = 2^-110.275
+  q=0 full-rank certificate (Theorem SZ'), N=2^16: (D+1) rho = 2^-107.198
+  q=0 full-rank certificate (Theorem SZ'), N=2^17: (D+1) rho = 2^-106.189
+  rule P_80, N=2^13, word-level check at the actual challenges: 4,746 rho + 2^-319 = 2^-115.788
+  restart term of that check beyond Pr[not W51]: 12,045 rho = 2^-114.444
+  random-direction exact test, one direction: 1/2^128 = 2^-128
+== non-general position sets (rank = n - k* fails although (CV) holds): exact probability
+  N=2^13: 2^-11.133
+  N=2^16: 2^-20.945
+  N=2^17: 2^-22.945
+== theorem bound  min(R, 1/p) * (eps_pre + eps_res), R = 16, generic eps_pre (n_P < 4096)
+  exact check, no information on p:                 R * eps_pre           = 2^-244.99
+  exact check, p >= 1 - 2^-16.87 (stock-3072, seven circuits)               eps_pre/p = 2^-248.99
+  exact check, p >= 1 - 2^-11 (rank certificate, N=2^13, if (CV) never failed otherwise) eps_pre/p = 2^-248.99
+  stock-3072 matching check  30916: (eps_pre + c_U rho)/(1 - 2^-16) = 2^-113.213 ;  R * ( ) = 2^-109.213
+  stock-3072 matching check  34525: (eps_pre + c_U rho)/(1 - 2^-16) = 2^-113.302 ;  R * ( ) = 2^-109.302
+  stock-3072 matching check  51931: (eps_pre + c_U rho)/(1 - 2^-16) = 2^-113.831 ;  R * ( ) = 2^-109.831
+  stock-3072 matching check  62280: (eps_pre + c_U rho)/(1 - 2^-16) = 2^-114.273 ;  R * ( ) = 2^-110.273
+  stock-3072 matching check  69332: (eps_pre + c_U rho)/(1 - 2^-16) = 2^-112.651 ;  R * ( ) = 2^-108.651
+  stock-3072 matching check 100656: (eps_pre + c_U rho)/(1 - 2^-16) = 2^-113.278 ;  R * ( ) = 2^-109.278
+  stock-3072 matching check 114581: (eps_pre + c_U rho)/(1 - 2^-16) = 2^-113.677 ;  R * ( ) = 2^-109.677
+  rule P_80 N=2^13 word-level check: R * (eps_pre + 2^-115.79) = 2^-111.788
+  q=0 certificate N=2^13: R * (eps_pre + (D+1) rho) = 2^-106.275
+  q=0 certificate N=2^16: R * (eps_pre + (D+1) rho) = 2^-103.198
+  q=0 certificate N=2^17: R * (eps_pre + (D+1) rho) = 2^-102.189
+== release-at-cap variant: extra term (1-p)^R needs R >= 100/log2(1/(1-p))
+  Pr[not Good] <= 2^-17.12: R >= 6
+  Pr[not Good] <= 2^-16.87: R >= 6
+  Pr[not Good] <= 2^-11.13: R >= 9
+== wasted work  Pr[not Good] * T_prove  (T_prove: rp-impl.md medians on x86, 0.22 s / 1.8 s / 3.2 s)
+  stock-3072 N=2^16 exact or matching check     <= 2^-17.12 * 1.80 s = 1.26e-05 s per proof
+  rank certificate N=2^13                       <= 2^-11.13 * 0.22 s = 9.82e-05 s per proof
+  rule P_80 seven circuits                      <= 2^-112.58 * 3.20 s = 4.12e-34 s per proof

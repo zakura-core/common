@@ -1,0 +1,2 @@
+POS seed=1 pos0=rand pos1=rand cseed=-1 | RC13: r1=33 quotient-rank=90 targets-add=7 => PASS | direct: dim S_w=374 (S_w' 374) targets-add=7 (7) | U: rank_U(nc)=1281 rank_U(T)=1294 (diff 13)
+SUMMARY seeds=1..1 pos0=rand pos1=rand instances=1 RC13-pass=1 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=1, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0

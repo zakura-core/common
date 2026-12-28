@@ -1,0 +1,20 @@
+policy: packed_log=15 words=65536 data_words=34525 pads=2048 final_lanes=128 first_block=30976 start=31011 occupied_blocks=270 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=260
+threads=4 pads=2048 rule_p=false
+proof 49488B commit=0.071s prove=0.054s verify=0.009s trace=0.014s min-pad=0 pos0[0..3]=[132, 6257, 16681] pos1[0..3]=[1401, 6614, 22294] trial 0: n=1438 | EXACT accept=true zero_rows=226 rank=1178 kernel=34 (generic 34) bad=0 leak_dim=0 t=0.818s (rows 0.028 elim 0.742 kernel 0.046) lazy_ops=1.121e9 matrix=39.2MB rss+=57.0MB 
+proof 49072B commit=0.068s prove=0.060s verify=0.009s trace=0.012s min-pad=0 pos0[0..3]=[26721, 29338, 31497] pos1[0..3]=[22511, 24903, 26191] trial 1: n=1438 | EXACT accept=true zero_rows=226 rank=1178 kernel=34 (generic 34) bad=0 leak_dim=0 t=0.823s (rows 0.029 elim 0.747 kernel 0.045) lazy_ops=1.121e9 matrix=39.2MB rss+=42.3MB 
+proof 49424B commit=0.069s prove=0.052s verify=0.009s trace=0.012s min-pad=0 pos0[0..3]=[4509, 9322, 19442] pos1[0..3]=[1732, 11908, 15681] trial 2: n=1438 | EXACT accept=true zero_rows=226 rank=1178 kernel=34 (generic 34) bad=0 leak_dim=0 t=0.812s (rows 0.030 elim 0.733 kernel 0.046) lazy_ops=1.119e9 matrix=39.2MB rss+=34.6MB 
+proof 49136B commit=0.070s prove=0.063s verify=0.009s trace=0.012s min-pad=0 pos0[0..3]=[1139, 3415, 23714] pos1[0..3]=[626, 6064, 11018] trial 3: n=1438 | EXACT accept=true zero_rows=226 rank=1178 kernel=34 (generic 34) bad=0 leak_dim=0 t=0.823s (rows 0.030 elim 0.747 kernel 0.043) lazy_ops=1.123e9 matrix=39.2MB rss+=34.7MB 
+TOTAL rc-real: transcripts=4 accept exact=4 rank-form=0 randomised=0 | pad rank->count {1178: 4} | kernel dim->count {34: 4} | extra kernel dim->count {0: 4} | leak dim->count {0: 4} | reference checked=0 agree=0 | validate entries=0 mismatches=0
+   time beep.commit: n=4 median=0.0697s min=0.0684s max=0.0714s
+   time beep.commit+bind+prove.cpu: n=4 median=0.4200s min=0.4000s max=0.4300s
+   time beep.prove: n=4 median=0.0598s min=0.0520s max=0.0630s
+   time beep.trace: n=4 median=0.0121s min=0.0117s max=0.0139s
+   time beep.verify: n=4 median=0.0091s min=0.0089s max=0.0093s
+   time exact: n=4 median=0.8226s min=0.8118s max=0.8226s
+   time exact.cpu: n=4 median=1.6200s min=1.5900s max=1.6300s
+   time exact.elim: n=4 median=0.7466s min=0.7335s max=0.7472s
+   time exact.kernel: n=4 median=0.0458s min=0.0432s max=0.0460s
+   time exact.rows: n=4 median=0.0298s min=0.0279s max=0.0300s
+   time model: n=4 median=0.0026s min=0.0025s max=0.0038s
+   peak exact.matrix_bytes: 39178432
+   peak exact.rss_delta_kb: 57012

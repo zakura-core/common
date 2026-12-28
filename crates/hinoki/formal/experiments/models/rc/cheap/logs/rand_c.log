@@ -1,0 +1,1 @@
+SUMMARY seeds=520000..522999 pos0=rand pos1=rand instances=3000 RC13-pass=3000 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 0) | U run=3000, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0

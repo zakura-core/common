@@ -1,0 +1,36 @@
+## ks13 q=zero seed=28122001 x5_p13_d3692_pads2048_s28122001_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rc/redteam/dump/x5_p13_d3692_pads2048_s28122001_t0_honest.bin: N=2^13 data=3692 q=zero harness rows=1344 harness pad-rank=1274 mixer_ok=1
+# N=2^13 pads 2048 data 3692 start 4500 first_block 4480 (block 35) mixed blocks 29 ; view rows n=1344 k*=58 target rank n-k*=1286 ; Q0=58 of 2^13, Q1=33 of 2^13
+VALIDATE own rows o G against the executing prover's matrix (1344 x 2048 entries): 0 mismatches
+EXACT seed=1 N=2^13 data=3692 n=1344 k*=58 | rank_pads(V)=1274 rank_pads(nc)=1267 | rank_M(V)=1274 rank_M(nc)=1267 | deficit vs n-k*=12 of which extra data-free identities=12 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: NO | CV(q=0): holds
+SUMMARY N=2^13 data=3692 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=1 ; 2.2s
+## ks13 q=random seed=28122002 x5_p13_d3692_pads2048_s28122002_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rc/redteam/dump/x5_p13_d3692_pads2048_s28122002_t0_honest.bin: N=2^13 data=3692 q=nonzero harness rows=1344 harness pad-rank=1274 mixer_ok=1
+# N=2^13 pads 2048 data 3692 start 4500 first_block 4480 (block 35) mixed blocks 29 ; view rows n=1344 k*=58 target rank n-k*=1286 ; Q0=58 of 2^13, Q1=33 of 2^13
+VALIDATE own rows o G against the executing prover's matrix (1344 x 2048 entries): 0 mismatches
+EXACT seed=1 N=2^13 data=3692 n=1344 k*=58 | rank_pads(V)=1274 rank_pads(nc)=1267 | rank_M(V)=1275 rank_M(nc)=1267 | deficit vs n-k*=12 of which extra data-free identities=12 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: NO | CV(q=random): holds
+SUMMARY N=2^13 data=3692 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 1) ; (CV) failures (leak dim>0)=0 ; (O') failures=1 ; 2.9s
+## js2 q=zero seed=28122003 x5_p16_d30916_pads2048_s28122003_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rc/redteam/dump/x5_p16_d30916_pads2048_s28122003_t0_honest.bin: N=2^16 data=30916 q=zero harness rows=1438 harness pad-rank=1150 mixer_ok=1
+# N=2^16 pads 2048 data 30916 start 34620 first_block 34560 (block 270) mixed blocks 242 ; view rows n=1438 k*=288 target rank n-k*=1150 ; Q0=38 of 2^18, Q1=28 of 2^17
+VALIDATE own rows o G against the executing prover's matrix (1438 x 2048 entries): 0 mismatches
+EXACT seed=1 N=2^16 data=30916 n=1438 k*=288 | rank_pads(V)=1150 rank_pads(nc)=1137 | rank_M(V)=1150 rank_M(nc)=1137 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^16 data=30916 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 2.7s
+## pay16 q=random seed=28122004 x5_p16_d62280_pads2048_s28122004_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rc/redteam/dump/x5_p16_d62280_pads2048_s28122004_t0_honest.bin: N=2^16 data=62280 q=nonzero harness rows=1438 harness pad-rank=1395 mixer_ok=1
+# N=2^16 pads 2048 data 62280 start 3256 first_block 3200 (block 25) mixed blocks 487 ; view rows n=1438 k*=43 target rank n-k*=1395 ; Q0=38 of 2^18, Q1=28 of 2^17
+VALIDATE own rows o G against the executing prover's matrix (1438 x 2048 entries): 0 mismatches
+EXACT seed=1 N=2^16 data=62280 n=1438 k*=43 | rank_pads(V)=1395 rank_pads(nc)=1382 | rank_M(V)=1396 rank_M(nc)=1382 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^16 data=62280 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 4.7s
+## ksv17 q=zero seed=28122005 x5_p17_d114581_pads2048_s28122005_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rc/redteam/dump/x5_p17_d114581_pads2048_s28122005_t0_honest.bin: N=2^17 data=114581 q=zero harness rows=1954 harness pad-rank=1808 mixer_ok=1
+# N=2^17 pads 2048 data 114581 start 16491 first_block 16384 (block 128) mixed blocks 896 ; view rows n=1954 k*=146 target rank n-k*=1808 ; Q0=38 of 2^19, Q1=28 of 2^18
+VALIDATE own rows o G against the executing prover's matrix (1954 x 2048 entries): 0 mismatches
+EXACT seed=1 N=2^17 data=114581 n=1954 k*=146 | rank_pads(V)=1808 rank_pads(nc)=1795 | rank_M(V)=1808 rank_M(nc)=1795 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=0 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=0): holds
+SUMMARY N=2^17 data=114581 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 11.0s
+## k69 q=random seed=28122006 x5_p17_d69332_pads2048_s28122006_t0_honest.bin
+# dump /tmp/claude-0/s/819529963963/scratchpad/rc/redteam/dump/x5_p17_d69332_pads2048_s28122006_t0_honest.bin: N=2^17 data=69332 q=nonzero harness rows=1954 harness pad-rank=1454 mixer_ok=1
+# N=2^17 pads 2048 data 69332 start 61740 first_block 61696 (block 482) mixed blocks 542 ; view rows n=1954 k*=500 target rank n-k*=1454 ; Q0=38 of 2^19, Q1=28 of 2^18
+VALIDATE own rows o G against the executing prover's matrix (1954 x 2048 entries): 0 mismatches
+EXACT seed=1 N=2^17 data=69332 n=1954 k*=500 | rank_pads(V)=1454 rank_pads(nc)=1441 | rank_M(V)=1455 rank_M(nc)=1441 | deficit vs n-k*=0 of which extra data-free identities=0 | dim Lambda (data functionals of pad-free combinations)=1 (nc rows alone: 0) | LEAK dim (Lambda mod q)=0 | (O') rank_pads(V)=rank_M(nc)+13: yes | CV(q=random): holds
+SUMMARY N=2^17 data=69332 pos=0 count=1 seed0=1 : fast certificates=0 exact runs=1 (rank below n-k*: 0) ; (CV) failures (leak dim>0)=0 ; (O') failures=0 ; 5.9s

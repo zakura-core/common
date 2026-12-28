@@ -1,0 +1,2 @@
+M13 law=stock (ideal) seed=11 trials=1000000 | left vertices 344 (232 mixed words + 112 pad words), right 1792 | no saturating matching: 184 | some dead word (all 16 pads < 1280): 184 | failures without a dead word: 0
+M13 working memory: selection table 7424 bytes, matchR 3584 bytes, visit stamps 7168 bytes (a device would use a bitmap: 384 bytes); field multiplications: 0

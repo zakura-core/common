@@ -1,0 +1,6 @@
+[30/600] 70s fast=0 exact=30 nongen=30 fail=0
+[60/600] 159s fast=0 exact=60 nongen=60 fail=0
+[90/600] 290s fast=0 exact=90 nongen=90 fail=0
+[120/600] 479s fast=0 exact=120 nongen=120 fail=0
+[150/600] 667s fast=0 exact=150 nongen=150 fail=0
+[180/600] 790s fast=0 exact=180 nongen=180 fail=0

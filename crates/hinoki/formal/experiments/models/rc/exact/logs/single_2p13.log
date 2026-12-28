@@ -1,0 +1,42 @@
+threads=1 pads=3072 rule_p=false
+   time beep.commit+bind+prove.cpu: n=3 median=0.0200s min=0.0200s max=0.0200s
+   time exact: n=3 median=2.8804s min=2.8689s max=3.0039s
+   time exact.cpu: n=3 median=2.7200s min=2.6900s max=2.8400s
+   time exact.elim: n=3 median=2.8428s min=2.8377s max=2.9705s
+   time exact.kernel: n=3 median=0.0185s min=0.0164s max=0.0262s
+   time exact.rows: n=3 median=0.0081s min=0.0070s max=0.0128s
+   time rank: n=3 median=3.1027s min=3.0969s max=3.1638s
+   time rank.cpu: n=3 median=2.9900s min=2.9500s max=3.0500s
+   time rank.elim: n=3 median=3.0949s min=3.0882s max=3.1543s
+   peak exact.matrix_bytes: 64430784
+   peak exact.rss_delta_kb: 81640
+   peak rank.matrix_bytes: 38928384
+   peak rank.rss_delta_kb: 39812
+threads=1 pads=3072 rule_p=true
+   time beep.commit+bind+prove.cpu: n=3 median=0.0200s min=0.0100s max=0.0200s
+   time exact: n=3 median=1.7612s min=1.6925s max=1.7646s
+   time exact.cpu: n=3 median=1.6200s min=1.6100s max=1.6300s
+   time exact.elim: n=3 median=1.7336s min=1.6608s max=1.7362s
+   time exact.kernel: n=3 median=0.0178s min=0.0147s max=0.0219s
+   time exact.rows: n=3 median=0.0067s min=0.0067s max=0.0071s
+   time rank: n=3 median=1.5461s min=1.5137s max=1.5735s
+   time rank.cpu: n=3 median=1.4600s min=1.4500s max=1.4900s
+   time rank.elim: n=3 median=1.5384s min=1.5059s max=1.5661s
+   peak exact.matrix_bytes: 64430784
+   peak exact.rss_delta_kb: 82000
+   peak rank.matrix_bytes: 38928384
+   peak rank.rss_delta_kb: 37980
+threads=1 pads=2048 rule_p=false
+   time beep.commit+bind+prove.cpu: n=3 median=0.0200s min=0.0200s max=0.0200s
+   time exact: n=3 median=1.9185s min=1.8847s max=2.0477s
+   time exact.cpu: n=3 median=1.7800s min=1.7800s max=1.8700s
+   time exact.elim: n=3 median=1.7860s min=1.7484s max=1.9066s
+   time exact.kernel: n=3 median=0.1272s min=0.1258s max=0.1342s
+   time exact.rows: n=3 median=0.0060s min=0.0059s max=0.0061s
+   time rank: n=3 median=1.7484s min=1.7353s max=1.7904s
+   time rank.cpu: n=3 median=1.6400s min=1.6300s max=1.7000s
+   time rank.elim: n=3 median=1.7418s min=1.7295s max=1.7823s
+   peak exact.matrix_bytes: 42300432
+   peak exact.rss_delta_kb: 60324
+   peak rank.matrix_bytes: 18350080
+   peak rank.rss_delta_kb: 19328

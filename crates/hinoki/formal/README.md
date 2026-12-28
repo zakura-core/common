@@ -40,8 +40,8 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
   Lake also prints one notice per import ("designed for use with the module system"); these are not
   Lean warnings about the proofs.
 - Check for forbidden constructs:
-  `grep -nw 'sorry\|admit\|axiom\|native_decide\|unsafe\|opaque' HinokiZK/*.lean` matches only the
-  nine header comments that say "no `sorry`". (`-w` matches whole words, so the `#print axioms` lines
+  `grep -nw 'sorry\|admit\|axiom\|native_decide\|unsafe\|opaque' HinokiZK/*.lean` matches only
+  header and section comments that say "no `sorry`" or "no `native_decide`" (14 lines in 13 files). (`-w` matches whole words, so the `#print axioms` lines
   do not match.) An independent audit also ran `Lean.collectAxioms` on every constant in the
   `HinokiZK` namespace: all depend only on `propext`, `Classical.choice`, `Quot.sound`.
 
@@ -66,6 +66,7 @@ model. It proves nothing about Hinoki's concrete matrices, and neither A4 nor A5
 | `HinokiZK/PrivateReserve.lean` | the matching theorem of the mixer rule change P_80 ("private reserve": mixed positions never select pads below 1,280; **not in the crate**), for an abstract model under the ideal law: for per-lane uniform injections of the mixed blocks into at least 1,778 candidates, the fraction of mixers for which some admissible family of pad words, mixed words and mixed blocks has no saturating matching is at most `pPriv` (`theoremP`); numerically at most 2^-310 / 2^-311 / 2^-319 (`theoremP_P80_310`, `_311`, `_319`; `table_*` for the eight pinned sizes). Abstract: 128 final lanes; that the patched `Layout::visit` realises the model, the real sampler, and the link to `RuleP.IsSatMatching` are paper | `notes/rulep.md` sections 2, 3; `notes/rp-leanhall.md`; Theorem P of `notes/rs-mixer.md` 5.1 |
 | `HinokiZK/RuleP.lean` | the chain from a matching to the rank statement to (CV), abstract: Lemma 2 with deficiency 0 (`lemma2_transversal`), Lemma 1 (a) with d = 1 (`matching_card_rank_lt_le`), Lemma U (`lemmaU`), row form implies (CV) (`rowCV_imp_CV`), the union-bound composition from named hypotheses (`eps_cv_le`, `eps_cv_le_rho`), the arithmetic of the headline numbers (`headline_*`). Every fact about Hinoki (Theorem F, Lemma 5.1, Proposition C, Theorem P, the degree counts, the product experiment) is a hypothesis; `headline_3692` is arithmetic for a figure that is not a bound (its hypothesis is false on explicit position sets) | `notes/rulep.md` sections 2, 3; `notes/rp-leanrank.md`; Corollaries P16 / P17 of `notes/rs-mixer.md` |
 | `HinokiZK/UnsaltSound.lean` | hash-level core of the SOUNDNESS argument for removing the level-0 leaf salts (hybrid `P_h`; **not in the crate**), abstract: Merkle binding at a fixed position with an explicit collision finder, for plain, salted, fixed-salt and position-bound leaves (`binding`, `salted_binding`, `fixedSalt_accepts_iff`, `posBound_binding`), for partial trees (`pt_binding`, `pt_compat_or_coll`) and for both trees under one hash on tagged inputs (`two_tree_binding`); counting for a uniformly random function and a deterministic adaptive querier (`bad_count`, `collision_count`, `guess_count`); a union-bound composition whose Hinoki-specific hypotheses are not proved (`soundness_compose`). **It does not prove `P` or `P_h` sound, and it does not contain the relative theorem "`P_h` is as sound as `P`", which is a paper proof** | `notes/unsalt-sound.md` sections 2, 3; `notes/us-lean.md` |
+| `HinokiZK/RankCheck.lean` | rejection-sampling core of the zero-knowledge theorem for a prover that checks the rank condition on its own proof and restarts (**the check is not in the crate**), abstract: conditioning on a public predicate costs the joint difference divided by its probability (`cond_close`, `checked_close`, `checked_sufficient`); the retry count is geometric and independent of the released view, which has the conditional law (`pr_retry`, `retry_view_factorise`, `released_cond`); the loop capped at `n` attempts costs `n` times the one-attempt difference with no division, for events on (retry count, released view) and on (released view or abort) (`releasedAt_close`, `released_close`, `released_or_abort_close`); compositions `capped_composed`, `checked_composed`; with `ClearView.CV`, a check that implies CV gives equal laws of the released (datum, view) (`opening_checked_exact`, `opening_composed`); arithmetic of the three quoted forms from their constants as hypotheses (`arith_exact_capped`, `arith_wallet_capped`, `arith_wallet_uncapped`). **Nothing in it mentions Hinoki's mixer, row model, the exact check, RC13 or M13, or the hash model** | `notes/rankcheck.md` sections 3, 4; `notes/rc-lean.md`; `notes/rc-theorem.md` |
 | `experiments/rank/` | Rust rank harness (not Lean; see its own README) | C1 (computed evidence) |
 | `notes/` | the written analysis: synthesis, attempts, reviews, round-2 notes | |
 
@@ -391,6 +392,49 @@ What this file does NOT say:
   paper).
 - `#print axioms` over all 50 theorems of the file (`experiments/models/us/review/ax_all.lean`): 44
   depend on a subset of `propext`, `Classical.choice`, `Quot.sound`, and 6 on no axiom.
+
+### The prover-side rank check (`RankCheck.lean`)
+
+Added for `notes/rankcheck.md`. The checked prover: after producing a proof, evaluate a predicate of
+public data that implies the clear-view condition (CV) for that transcript (exactly, or up to a stated
+residual); on failure erase the attempt and start again with every seed fresh; after 16 failures abort.
+**Neither the check nor the retry loop is in the crate.** `pr A` is the counting measure on a finite coin
+type; one attempt of the real prover has coins `α`, of the simulator `β`; `pubr`, `pubs` map coins to the
+public datum.
+
+| Lean name | statement |
+| --- | --- |
+| `RankCheck.cond_sub_le`, `cond_close` | if `\|Pr_r[D ∧ G] - Pr_s[D ∧ G]\| <= Δ` for `D` and for `¬D`, then `\|Pr_r[D \| G] - Pr_s[D \| G]\| <= Δ / Pr_r[G]`; attained (last `example` of the file) |
+| `RankCheck.joint_le`, `checked_close`, `checked_close_const` | per-datum closeness `κ` on selected data and datum laws within `δ`: joint difference `<= Σ κ(p) Pr_r[p] + δ`; conditional difference `<= κ + δ / Pr_r[sel]` |
+| `RankCheck.joint_exact`, `checked_exact`, `checked_sound_exact` | equal conditional views on every selected datum and equal datum laws: equal conditional laws, no positivity hypothesis |
+| `RankCheck.checked_sufficient`, `joint_sufficient` | the prover tests `check`, closeness is known on `check ∧ cv` only, `Pr_r[check ∧ ¬cv] <= ε`: `<= κ + (δ + ε) / Pr_r[check]`; joint form `<= δ + ε` |
+| `RankCheck.pr_stopAt`, `pr_retry`, `retry_view_factorise`, `pr_history`, `history_eq` | `n` independent attempts: `Pr[stop at k, D] = Pr[¬sel]^k Pr[D ∧ sel]`; the retry count is geometric and independent of the released view; the public data of the discarded attempts, the retry count and the released view have a product law, the same in both worlds in the exact case |
+| `RankCheck.released_cond`, `pr_abort`, `released_partition` | for every cap `n >= 1` the released view given release has the conditional law `Pr[D ∧ sel] / Pr[sel]`; `Pr[abort] = Pr[¬sel]^n` |
+| `RankCheck.released_close`, `released_or_abort_close`, `releasedAt_close` | loops capped at `n`: if one attempt differs by `<= Δ` jointly with the check, the loops differ by `<= n Δ` on "released with view in `D`", on events containing the abort, and on events on (retry count, released view). No division by `Pr[sel]`, no liveness hypothesis |
+| `RankCheck.pr_stopAt_shared` | secrets on which the public datum does not depend may be kept across attempts without changing the law of (retry count, released view) |
+| `RankCheck.checked_composed`, `capped_composed` | from (EXACT) equal views on `check ∧ cv`, (PRE) datum laws within `epre`, (RES) `Pr_r[check ∧ ¬cv] <= eres`, and outer hops `e0`, `e4`: `\|g0 - g4\| <= e0 + (epre + eres)/(1 - efail) + e4` with (LIVE) `Pr_r[check] >= 1 - efail`; `<= e0 + n (epre + eres) + e4` for the capped loop without (LIVE) |
+| `RankCheck.pad_event_eq`, `opening_perdatum`, `opening_checked_exact`, `opening_loop_exact`, `opening_mixture`, `opening_composed` | abstract opening `V_ω(ι D + G_ω r)` with uniform pads: if the check implies `ClearView.CV` at the datum and real and stand-in data have the same claim value, the released (datum, view) has the same law for both, also jointly with the retry count; with datum laws within `epre`: `\|Pr_real[E \| check] - Pr_sim[E \| check]\| <= epre / Pr_real[check]`, with no `eps_CV` term |
+| `RankCheck.ex_*` | a two-datum opening over GF(2): CV holds at one datum and fails at the other; unchecked, the data are distinguished (1/4 against 3/4); checked, the released views have the same law |
+| `RankCheck.arith_exact_capped`, `arith_wallet_capped`, `arith_wallet_uncapped` | arithmetic: `n <= 16`, `epre <= 2^-248` give `n epre <= 2^-244`; `n <= 16`, `epre <= 2^-253`, `eres <= 4746/(2^128 - 1) + 31/2^128` give `n (epre + eres) <= 2^-111`; the same with `efail <= 1 - 2^-9` give `(epre + eres)/(1 - efail) <= 2^-106`. (`arith_uncapped`, `arith_capped` and their `_sound` forms are illustrations with placeholder inputs) |
+
+What this file does NOT say:
+
+- **Nothing about Hinoki's code.** That one attempt of the prover in the ideal-transcript game is such an
+  experiment (pads uniform and independent of the public datum, attempts independent), that the opening's
+  view is `V_ω(ι D + G_ω r)`, and that the datum laws are within `eps_pre` (Theorem L) are paper or
+  inherited (`notes/rankcheck.md` section 2).
+- **Not that any check implies (CV).** `check → cv` and `Pr[check ∧ ¬cv] <= eres` are hypotheses. For the
+  exact check (Algorithm E) the implication is a paper proof plus a tested row model; for the cheap check
+  of the hardware-wallet circuit (RC13 with M13) the residual `4746 rho + 31/2^128` is a paper bound that
+  rests on inherited lemmas and holds at 3,072 pads only. The constants in `arith_*` are hypotheses.
+- No lower bound on `Pr[check]`. The capped forms need none; the uncapped ones take it as a hypothesis.
+- No single theorem states the joint law of (retry count, released view, abort) in one event; it follows
+  from two that are there.
+- The loop is covered only if every retry redraws every coin the rejected view depends on. A retry that
+  keeps the commitment and takes another proof-of-work nonce, or keeps masks on which the claim vector
+  depends, is not an instance of these theorems.
+- Nothing about the Fiat-Shamir transform, the hash model, several proofs, side channels, or the device
+  prover. 56 `#print axioms` lines at the end of the file, all `[propext, Classical.choice, Quot.sound]`.
 
 Modelling choices to keep in mind when reading the Lean statements:
 

@@ -1,0 +1,4 @@
+POS seed=1 pos0=rand pos1=rand cseed=-1 | RC13: r1=33 quotient-rank=84 targets-add=0 => REJECT | direct: dim S_w=360 (S_w' 360) targets-add=0 (0) | U: rank_U(nc)=1267 rank_U(T)=1273 (diff 6)
+POS seed=2 pos0=rand pos1=rand cseed=-1 | RC13: r1=33 quotient-rank=84 targets-add=0 => REJECT | direct: dim S_w=360 (S_w' 360) targets-add=0 (0) | U: rank_U(nc)=1267 rank_U(T)=1273 (diff 6)
+POS seed=3 pos0=rand pos1=rand cseed=-1 | RC13: r1=33 quotient-rank=84 targets-add=0 => REJECT | direct: dim S_w=360 (S_w' 360) targets-add=0 (0) | U: rank_U(nc)=1267 rank_U(T)=1273 (diff 6)
+SUMMARY seeds=1..3 pos0=rand pos1=rand instances=3 RC13-pass=0 RC13-reject=3 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0

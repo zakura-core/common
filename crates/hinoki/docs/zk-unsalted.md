@@ -37,7 +37,8 @@ nothing absolute follows.
 
 **Clear-view zero knowledge (A4) of the salted protocol, examined at
 3,072 pads (§10, [clearview](../formal/notes/clearview.md),
-[rankstmt](../formal/notes/rankstmt.md)).** A4 says
+[rankstmt](../formal/notes/rankstmt.md),
+[rankcheck](../formal/notes/rankcheck.md)).** A4 says
 that everything in a proof other than Merkle digests and salts can be
 simulated without the witness. The salted protocol needs it, and so does
 every absolute statement below. First what is not proved and what was
@@ -104,15 +105,39 @@ found:
   Fiat–Shamir proof, so it is not an attack on the deployed proof.
 - A failure of the rank condition would not abort: the proof would
   verify and reveal a linear functional of the committed data.
-- The condition is a public predicate that the prover could check
-  before releasing a proof, which would make
-  $`\varepsilon_{\mathrm{CV}} = 0`$ without further theory (§10.8). Not
-  in the code. After the failed attempt at a proof this is the
-  recommended route to an error of $2^{-100}$ for all eight circuits.
-  With the changed mixer rule it would still be needed for key-switch
-  authorization.
-- At the crate's 2,048 pads the reduction is the same and no rank
-  statement was examined.
+- **A prover-side check of the condition was designed and proved on
+  paper; it is not in the code** (§10.10,
+  [rankcheck](../formal/notes/rankcheck.md)). The honest prover
+  evaluates a public predicate on the proof it has just made, and on
+  failure discards the attempt and starts again with all randomness
+  fresh, at most 16 times. In the ideal-transcript model, for one proof
+  and an honest verifier, the released proof together with the number
+  of attempts is then within $`16\,\varepsilon_{\mathrm{pre}}`$, below
+  $2^{-244}$, of a simulation for the seven circuits with $2^{16}$ or
+  $2^{17}$ message words, with an exact check that works at 2,048 and
+  at 3,072 pads and leaves verifier and proof format unchanged; and
+  within $2^{-111.77}$ for key-switch authorization with a cheap check
+  that needs 3,072 pads. These are **PAPER**; the rejection-sampling
+  and composition steps are **LEAN** for abstract experiments, and no
+  machine-checked statement is about Hinoki. Not established: the
+  passage from the ideal-transcript model to the proof string when
+  attempts are discarded (a sketch); the cost of the cheap check on
+  the hardware wallet (about 675,000 field multiplications and 0.47 MB
+  on a host; never run on the device); any proved bound on how often
+  the cheap check rejects (none was observed). The exact check costs
+  1.6 to 6.6 s and 38 to 90 MB of a host core per proof and cannot run
+  on the device.
+- **At the crate's 2,048 pads the hardware-wallet circuit has no
+  affordable check.** Its opening is rank-degenerate there: every
+  honest transcript has 12 pad-free combinations of view rows beyond
+  the structural ones, all free of the data, so the rank equality on
+  which every cheap check and every proof of §10.4 rests is false for
+  every transcript, while the condition itself held on every
+  transcript computed. For that circuit a pure mixer-seed event of
+  probability $2^{-326.5}$ leaks at 2,048 pads and not at 3,072
+  (§10.10). For the seven large circuits at 2,048 pads the exact check
+  accepted every honest transcript run; no bound on the failure
+  probability of the condition is proved there.
 
 So the statements below that are "conditional on A4" stay conditional,
 and the statements "relative to the salted protocol" are unaffected.
@@ -143,7 +168,9 @@ first what is not proved:
 - **A4 is open**, for the hybrid as for the salted protocol (§10: reduced
   to a rank condition on the opening, proved with error $2^{-17.12}$ or
   $2^{-16.87}$ for seven circuits and not at all for key-switch
-  authorization). The absolute form of the second tier
+  authorization; a prover-side check that would remove the rank term
+  is designed and proved on paper in the ideal-transcript model and is
+  not in the code, §10.10). The absolute form of the second tier
   is conditional on it.
 - **Neither change is in the code.** `PAD_WORDS` is 2,048 and the level-0
   leaf is salted. At 2,048 pads no pinned circuit has a first-tier bound
@@ -615,6 +642,8 @@ for the protocol as it is.
 | Pair clause of the row condition | level-0 tree: not needed, and holds (**PAPER**, §4.7); level-1 tree and hence the fully unsalted protocol: **OPEN**; not needed with a position-bound leaf hash | §2.7, §4.7, §8.2 |
 | A cryptographic bound on $\beta$ (A5) | **OPEN**; for the stronger two-tier bad event a bound below $2^{-65.70}$ is impossible for the present protocol | §5, §9 |
 | Clear-view zero knowledge (A4) | **OPEN**, also with salts. Reduced to $`\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$ (**PAPER**; linear core **LEAN** `ClearView`); at 3,072 pads $`\varepsilon_{\mathrm{CV}} \le 2^{-17.12}`$ for the four circuits with $2^{16}$ message words and $2^{-16.87}$ for the three with $2^{17}$ (**PAPER**, modulo inherited lemmas; the latter by transfer), no bound for key-switch authorization; $2^{-100}$ not reached for any circuit; no leak found for an honest verifier (**COMPUTED**) | §10 |
+| The same for a prover that checks the rank condition on its own proof and restarts with fresh randomness (at most 16 attempts, then abort; **not in the crate**), in the ideal-transcript model: at most $`16\,\varepsilon_{\mathrm{pre}}`$, below $2^{-244}$, for the seven large circuits with the exact check at 2,048 or 3,072 pads; below $2^{-111.77}$ for key-switch authorization with the cheap check at 3,072 pads only | **PAPER** (the second conditional on inherited lemmas); rejection sampling and composition **LEAN** `RankCheck.capped_composed`, `released_or_abort_close`, `opening_checked_exact`, abstract; exact check **COMPUTED** against an independent implementation (53 of 53), cheap check **MODEL** (20,980 position pairs, no violation); passage to the proof string **OPEN**; cost on the device not measured | §10.10, [rankcheck](../formal/notes/rankcheck.md) |
+| Key-switch authorization at the crate's 2,048 pads | rank-degenerate (12 further data-free relations on every transcript; **COMPUTED**); no affordable check exists; the exact check needs 42 MB | §10.10 |
 | The same with a changed public mixer rule (mixed positions never select the first 1,280 of 3,072 pads; not in the crate), seven large circuits: $`\varepsilon_{\mathrm{CV}} \le 2^{-113.11}`$ to $2^{-114.07}$ ($2^{16}$ message words), $2^{-112.58}$ to $2^{-113.54}$ ($2^{17}$) | **PAPER**, modulo Proposition IND and inherited lemmas (two of them by transfer at $2^{17}$), reviewed; the skeleton of the proof is **LEAN** `RuleP.eps_cv_le` with every fact about Hinoki as a hypothesis; about a protocol that is not in the code | §10.4, [rulep](../formal/notes/rulep.md) |
 | The same, key-switch authorization ($2^{13}$) | **no bound**. $2^{-113.96}$ for every position set that satisfies a public predicate (**PAPER**, conditional; one author, read by the reviewer); the predicate fails on explicit position sets (**MODEL**), each family found of probability at most $2^{-278.49}$; the probability that it fails is not bounded | §10.4 |
 | Matching theorem of the changed rule: under the ideal law every admissible family of pad words, mixed words and blocks has a matching into the selectable pads outside probability $2^{-310}$ ($2^{-311}$ for $2^{16}$ message words, $2^{-319}$ for $2^{13}$) | **LEAN** `PrivateReserve.theoremP_P80_310`, `_311`, `_319`, for an abstract model with 128 final lanes; that the patched code realises the model, the real sampler, and the link to the hypothesis of `RuleP.eps_cv_le` are **PAPER** | §10.4 |
@@ -622,7 +651,7 @@ for the protocol as it is.
 | Hybrid with the changed rule: first tier and second tier | the numbers of the hybrid rows above, unchanged; **PAPER**, one author, first tier recomputed by the reviewer, second tier read only | §4.7 |
 | Layers before the opening are simulatable, $`\varepsilon_{\mathrm{pre}} \le n_P \cdot 2^{-260.99}`$ | **PAPER**, one complete reading; **COMPUTED** on 3 of 8 circuits | §10.3 |
 | Interactive protocol against a malicious verifier | **broken** (all fold challenges 1 and level-0 row 0); outside the model; $2^{-890}$ under Fiat–Shamir | §10.1 |
-| Lowmem and device prover paths | not examined (the hybrid's commit path was run in low-memory mode on a scratch copy, nothing else); the key-switch authorization circuit is proved on the device path | §9 |
+| Lowmem and device prover paths | not examined for zero knowledge (the hybrid's commit path was run in low-memory mode on a scratch copy; the entry, the seed derivation and the drop points were read for the retry loop of §10.10; nothing was run on a device); the key-switch authorization circuit is proved on the device path | §9, §10.10 |
 | The real Recovery `data_words`; other profiles | sizes established (§2.1; two of the eight without a digest fixture); level-0 ranks **COMPUTED** on the real prover; no proved bound at 2,048 pads; first-tier bounds on paper at 3,072 pads | §4.7, §9 |
 
 No statistical zero-knowledge claim is possible, with or without salts: the
@@ -3881,7 +3910,10 @@ None of these has been applied or tested.
      then its bound is for the stock path;
    - A4, if an absolute statement is wanted (§10; a prover-side check
      of the rank condition would supply its open part and is the
-     recommended route, §10.8; the changed mixer rule of §10.4 would
+     recommended route, §10.8 and §10.10: proved on paper in the
+     ideal-transcript model, not implemented, and for key-switch
+     authorization dependent on 3,072 pads and on a measurement on the
+     device; the changed mixer rule of §10.4 would
      supply it on paper for the seven large circuits and is compatible
      with the hybrid, §4.7); the relative statement "the
      hybrid is zero knowledge whenever the salted protocol is" needs only
@@ -3946,11 +3978,15 @@ None of these has been applied or tested.
    over proofs and not a statement outside a bad event.
 9. **For the salted protocol itself (A4, §10.8).** Independently of any
    decision on salts: add a prover-side check of the rank condition
-   (CV), which removes the unproved term $`\varepsilon_{\mathrm{CV}}`$
-   (the attempt to prove it small reached $2^{-17}$ for seven circuits
-   and nothing for the eighth; the changed mixer rule of §10.8 reaches
+   (CV) with a full restart on failure, which removes the unproved term
+   $`\varepsilon_{\mathrm{CV}}`$ in the ideal-transcript model (the
+   attempt to prove it small reached $2^{-17}$ for seven circuits and
+   nothing for the eighth; the changed mixer rule of §10.8 reaches
    $2^{-112.58}$ or better on paper for the seven and still nothing for
-   the eighth);
+   the eighth). §10.10 gives the check, its theorem and its costs: the
+   exact check for the seven large circuits at either pad count; for
+   key-switch authorization a cheap check that exists only at 3,072
+   pads and whose cost on the device is not measured;
    reject Boolean fold challenges at all seven folds; never run the
    protocol interactively; and do not describe the salted protocol as
    proved zero knowledge.
@@ -4222,7 +4258,13 @@ None of these has been applied or tested.
    mixer rule gives $2^{-112.58}$ or better on paper for the seven
    large circuits (machine-checked in part, in abstract form; not in
    the code) and no bound for key-switch authorization, where the
-   missing lemma is false for explicit position sets (§10.4). The harness finds no clear-view leak in
+   missing lemma is false for explicit position sets (§10.4). A
+   prover-side check with restart replaces $`\varepsilon_{\mathrm{CV}}`$
+   by a residual of at most $2^{-115.77}$ per attempt (zero for the
+   exact check) on paper, in the ideal-transcript model; open there:
+   the passage to the proof string with discarded attempts, the device
+   cost for key-switch authorization, and the implementation (§10.10).
+   The harness finds no clear-view leak in
    any sampled honest transcript; with the certificates of §10.4 this is
    evidence for the condition itself, per sampled pad selection and
    position sets, and for nothing beyond the sample.
@@ -4233,9 +4275,12 @@ None of these has been applied or tested.
    stand-in's geometry. At the crate's 2,048 pads no proved bound of this
    document applies to them; at 3,072 pads the hybrid's bounds of §4.7
    do. See item 0a.
-5. **Lowmem and device prover paths.** Not read, not exercised. The
-   key-switch authorization circuit is proved on the device path (item
-   0a.2).
+5. **Lowmem and device prover paths.** Read only for the placement of
+   a retry loop (§10.10: the seed counter restarts in every call of
+   `prove_with_device`, and the witness values are dropped before a
+   check can run); not exercised, and not examined for zero knowledge.
+   The key-switch authorization circuit is proved on the device path
+   (item 0a.2).
 6. **Several proofs.** A sketch exists
    ([synthesis note §5.4](../formal/notes/synthesis.md)): apply L5 to the
    union of all proofs' leaves; the hit term gains a factor $T$ for $T$
@@ -4386,7 +4431,13 @@ consolidated note is [rulep](../formal/notes/rulep.md) (line notes
 `rp-leanhall.md`, `rp-leanrank.md`, `rp-impl.md`, `rp-hybrid.md`,
 `rp-system.md`, `rp-ks13.md`, review `rp-review.md`). Where it differs
 from `rankstmt.md` on that rule or on key-switch authorization,
-`rulep.md` is the corrected version.
+`rulep.md` is the corrected version. A fourth round designed and
+proved the prover-side check of §10.8; its consolidated note is
+[rankcheck](../formal/notes/rankcheck.md) (line notes `rc-theorem.md`,
+`rc-exact.md`, `rc-cheap.md`, `rc-lean.md`, `rc-redteam.md`, review
+`rc-review.md`), and §10.10 states its results. It also examined the
+crate's 2,048 pads for the first time, and corrects `rulep.md` on the
+failing position sets of key-switch authorization.
 
 Model: one proof, honest prover, honest verifier, stock prover path,
 statistical distance against a distinguisher that knows the witness, in
@@ -4446,8 +4497,9 @@ it is inherited and was not re-derived in this round.
   transcript they are determined up to a set of size $2^{128}$. So the
   failure probability is charged in full. **PAPER**
 - For a fixed public datum, (CV) is false for a suitably chosen claim
-  vector $q$ (paper argument of the review; its last elimination step was
-  not computed). For the honest prover $q$ is fixed before the opening's
+  vector $q$ (paper argument of the review; constructed and computed
+  in a later round on 8 honest public data, **MODEL**, §10.10). For
+  the honest prover $q$ is fixed before the opening's
   challenges and is independent of them and of the mixer scales in
   $`G_{\mathrm{int}}`$, so no attack follows. Every statement below is
   "for every $q$, outside a small set of public data", in that order.
@@ -4461,7 +4513,8 @@ it is inherited and was not re-derived in this round.
   formulated relative to them. **PAPER**, **COMPUTED** (lab)
 - Outside the model and not analysed: a repeated or stuck random number
   generator (two proofs with the same pads leak), the device and
-  low-memory prover paths, side channels.
+  low-memory prover paths (read only for where a retry loop can sit,
+  §10.10), side channels.
 
 ### 10.2 Statement, simulator and reduction
 
@@ -4655,9 +4708,12 @@ its proof needs 108 blocks and there are 53. A later round found that
 it is false for explicit position sets (20 pairs found by search, each
 with a defect of one dimension; exact ranks at random challenge points,
 **MODEL**, reproduced by the reviewer; [rp-ks13 §5](../formal/notes/rp-ks13.md)).
-Every such pair found has at least 56 of its 58 level-0 positions below
-256, which has probability $2^{-278.49}$ for an honest verifier; the
-failing sets are not classified and the probability that the lemma
+Every such pair found in that round has at least 56 of its 58 level-0
+positions below 256, which has probability $2^{-278.49}$ for an honest
+verifier; a later round found failing pairs outside that family, with
+a uniform level-1 set and at least 54 level-0 positions below 64
+(probability $2^{-408.86}$; **MODEL**, [rc-cheap §6.3](../formal/notes/rc-cheap.md)).
+The failing sets are not classified and the probability that the lemma
 fails is not bounded. On the four failing pairs that were computed the
 rank statement itself still holds: the loss is in the proof, which
 discards terms that carry the missing direction. So the lemma can only
@@ -4779,7 +4835,9 @@ nothing at the level of $2^{-100}$. So
 \varepsilon_{\mathrm{CV}} \;\le\; 2^{-113.96} + \Pr_{\text{positions}}[\text{the predicate fails}],
 ```
 
-and the second term is **OPEN**.
+and the second term is **OPEN**. A prover that evaluates the
+word-level condition at its own transcript and restarts when it fails
+does not need that term (§10.10).
 
 *The rule as code.* **COMPUTED** on scratch copies
 ([rp-impl](../formal/notes/rp-impl.md); diff in
@@ -4875,7 +4933,11 @@ $2^{-310}$.
 | Two-witness experiment on the real prover: 22 claim-equal pairs made byte-identical in every field element by a pad adjustment; 11 controls with no adjustment | **COMPUTED** | [cv-geoms §6](../formal/notes/cv-geoms.md) |
 | Final words alone disclose nothing, given a matching and outside $2^{-118.1}$ over the scales (Proposition D) | **PAPER**; matching **COMPUTED** for 320 mixers, no bound over the seed; subsumed by (CV) | [cv-redteam §4](../formal/notes/cv-redteam.md) |
 | Interactive protocol against a malicious verifier | **broken** (seven fold challenges equal to 1 and level-0 row 0); outside the model; $2^{-890}$ under Fiat–Shamir | §10.1 |
-| A4 at 2,048 pads | reduction and Theorem L unchanged; no rank statement examined | §10.6 |
+| A4 at 2,048 pads | reduction and Theorem L unchanged; no bound on $`\varepsilon_{\mathrm{CV}}`$ for any circuit. **COMPUTED** on scratch builds of the repository's constants: the exact check accepts 88 of 88 honest openings at the sizes of the seven large circuits (made by the crate's opening code on random data and random claim vectors, not the circuits' own witnesses; pad rank 1,150 to 1,808 of 2,048) and 30 of 30 at the size of key-switch authorization, which is rank-degenerate there (pad rank 1,274, 12 further data-free relations; the rank equality of §10.4 is false for every transcript). **MODEL**: for that circuit two mixed words on one pad leak, probability $2^{-326.53}$ | §10.6, §10.10 |
+| Prover-side check with restart (not in the crate): Theorem REJ, $`\min(R, 1/p)\,(\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{res}})`$ jointly for the number of attempts and the released view, in $`G_{\mathrm{int}}`$ | **PAPER**, re-derived by the reviewer; abstract core **LEAN** `RankCheck.released_close`, `releasedAt_close`, `released_or_abort_close`, `capped_composed`, `checked_composed`; passage to the proof string **OPEN** | §10.10 |
+| Exact check accepts exactly when (CV) holds, for every public datum and every $q$ (Theorem E) | **PAPER**, given the row model; **COMPUTED**: 53 of 53 against an independent checker, 378 honest transcripts accepted, every forced failure rejected; the row model itself is tested, not proved | §10.10 |
+| Seven large circuits with the exact check, 2,048 or 3,072 pads, cap 16: $2^{-249.98}$ (30,916), $2^{-249.87}$ (114,581), below $2^{-244.99}$ (the other five, assuming fewer than 4,096 Pallas messages) | **PAPER**, in $`G_{\mathrm{int}}`$; Theorem L inherited; not in the crate; 1.6 to 6.6 s and 38 to 90 MB per proof on a host | §10.10 |
+| Key-switch authorization with the cheap check, 3,072 pads, cap 16: below $2^{-111.77}$ | **PAPER**, in $`G_{\mathrm{int}}`$, conditional on the inherited lemmas of [rp-ks13](../formal/notes/rp-ks13.md) and Proposition IND; **MODEL**: no violation on 20,980 + 84 position pairs; pass rate proved only $\ge 2^{-8.05}$; about 675,000 field multiplications and 0.47 MB on a host, never run on the device; impossible at 2,048 pads | §10.10 |
 
 Pad dimensions used by the view at 3,072 pads (**COMPUTED** on every
 honest transcript unless marked):
@@ -4928,18 +4990,36 @@ and not sufficient. **COMPUTED**, **READ**
   transcript and honest-distribution sample the measured behaviour is
   benign; the failures of §10.4 were forced in models.
 - **At the crate's 2,048 pads:** the reduction and Theorem L hold
-  unchanged. No rank statement was examined; the logs of the earlier
-  rounds show no clear-view leak on their transcripts. Counting leaves
-  890 pad dimensions for the pinned Recovery circuit and about 240 for
-  key-switch validity (arithmetic from the layout, not measured), against
-  1,914 and 1,256 at 3,072 pads.
+  unchanged, and no bound on the failure probability of (CV) is proved
+  for any circuit. The round on the prover-side check ran the exact
+  check there: every honest opening run at the eight sizes is accepted
+  (118, made by the crate's opening code on random data and random
+  claim vectors, not the circuits' own witnesses). The view uses 1,150 of the 2,048
+  pad dimensions for the pinned Recovery circuit and 1,808 for
+  key-switch validity (**COMPUTED**), leaving 898 and 240, against
+  1,914 and 1,256 at 3,072 pads. Key-switch authorization is
+  rank-degenerate at 2,048 pads (§10.10): the rank statement of §10.4
+  is false there for every transcript, none of the results of §10.4
+  for that circuit has a counterpart, and a failure of (CV) of
+  probability $2^{-326.5}$ that needs no special position set exists
+  in the model.
+- **With a prover-side check (§10.10; not in the crate):** in
+  $`G_{\mathrm{int}}`$ and on paper, the target of $2^{-100}$ is met
+  for the seven large circuits at either pad count with the exact
+  check, and for key-switch authorization at 3,072 pads with the cheap
+  check, conditional on inherited lemmas. It is not met for key-switch
+  authorization at 2,048 pads by any check a device could run, and
+  the cost of the cheap check on the device is not measured. The
+  passage from $`G_{\mathrm{int}}`$ to the proof string for a prover
+  that discards attempts is a sketch.
 
 Consequence for the rest of this document: every statement marked
 "conditional on A4" stays conditional. Where
 $`\varepsilon_{\mathrm{int}}`$ occurs it may be read as
 $`\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{CV}}`$, for which the
 only proved values are $2^{-17.12}$ and $2^{-16.87}$, for seven
-circuits, at 3,072 pads. The
+circuits, at 3,072 pads. The check of §10.10 would change that only
+once it is implemented and its hash-model step is written out. The
 relative statements of §4.7 do not use A4 and are unaffected.
 
 ### 10.7 Open problems, in order of leverage
@@ -4979,7 +5059,9 @@ relative statements of §4.7 do not use A4 and are unaffected.
    §10.4 exist only in models, because the harness cannot force the
    mixer or the fold challenges. A certificate procedure for position
    sets not in general position now exists (Theorem SZ″).
-5. **2,048 pads**: nothing of §10.4 was done. The changed rule does not
+5. **2,048 pads**: nothing of §10.4 was done, and for key-switch
+   authorization none of it can be done as stated, because the rank
+   equality is false there (§10.10). The changed rule does not
    fit there: a reserve of 1,280 leaves 768 selectable pads, two pinned
    circuits are refused and the matching cannot exist for five more;
    2,944 is the smallest multiple of 128 at which one author's matching
@@ -4989,34 +5071,64 @@ relative statements of §4.7 do not use A4 and are unaffected.
    $2^{17}$ message words; a second reader for the hybrid's theorems
    under the rule; the admission conditions and the binding of §8.1
    item 10; a run on the device.
+7. **For the prover-side check** ([rankcheck §8](../formal/notes/rankcheck.md)),
+   in order: the passage from $`G_{\mathrm{int}}`$ to the proof string
+   when attempts are hashed and then discarded; the cheap check in
+   Rust inside the low-memory prover, measured on the device, with the
+   retry loop placed as §10.10 requires; a bound on the pass rate of
+   the cheap check better than $2^{-8.05}$; a second derivation or a
+   machine check of the inherited lemmas it uses at $2^{13}$ message
+   words; the row model as a theorem, and an independent
+   implementation of its data side; a bound on the retry rate of the
+   exact check at 2,048 pads; a check for key-switch authorization at
+   2,048 pads, if that pad count is kept; a review of the matching
+   check for the large circuits.
 
 ### 10.8 Recommendations
 
-None of these has been applied or tested.
+None of these has been applied. Item 1 was implemented and tested on
+scratch copies only (§10.10); the others were not tested.
 
-1. **A prover-side check of (CV).** The condition is a public predicate,
-   decidable by one elimination of about $1{,}438 \times 3{,}076$ field
-   elements ($1{,}954$ rows at $2^{17}$ message words). A prover that
-   evaluates it before releasing a proof and restarts on failure makes
-   the opening perfectly simulatable for an honest verifier:
-   $`\varepsilon_{\mathrm{CV}} = 0`$, with no further theory, no change
-   to the verifier and no change to the proof format. After the round
-   that tried to prove the rank statement this is the recommended route
-   to an error of $2^{-100}$ for all eight circuits: under the current
-   rules the proved numbers are $2^{-17}$ for seven circuits and nothing
-   for the eighth, the ways to improve them are open mathematics, and
-   the rule change of item 2 does not cover key-switch authorization.
-   With that rule a check of the word-level predicate of §10.4 alone
-   (about 2.9 MB in place of 66 MB) would cover the unproved part for
-   that circuit and leave $2^{-115.79}$; this is a design option of one
-   note, not implemented and not reviewed.
-   The check restarts with the failure probability of (CV), at most
-   $2^{-16.87}$ where proved and never observed. The harness needs
-   about 20 seconds to 2 minutes per exact kernel, unoptimised; the
-   elimination for key-switch authorization holds about 66 MB, and
-   whether the hardware wallet can afford it was not examined. No
-   optimised implementation was measured. The check is not designed
-   here.
+1. **A prover-side check of (CV), with a full restart on failure.**
+   Designed, proved on paper in the ideal-transcript model, implemented
+   on scratch copies, attacked and reviewed in §10.10; not applied.
+   After the round that tried to prove the rank statement this is the
+   recommended route to an error of $2^{-100}$ for all eight circuits:
+   under the current rules the proved numbers are $2^{-17}$ for seven
+   circuits and nothing for the eighth, the ways to improve them are
+   open mathematics, and the rule change of item 2 does not cover
+   key-switch authorization. The recommended combination
+   ([rankcheck §10](../formal/notes/rankcheck.md)):
+   - `PAD_WORDS` = 3,072, bound into the frame or key digest (item 6).
+     Without it key-switch authorization has no check a device could
+     run, and its layout has no slack at 2,048 pads;
+   - the mixer as it is. With the check, the changed rule of item 2
+     gives nothing that the seed check below does not give, and it is
+     a second change to the verifier;
+   - for the seven circuits with $2^{16}$ or $2^{17}$ message words:
+     the exact check after the proof, a full restart on failure, at
+     most 16 attempts, then abort. It needs no rank theory and no
+     change to the verifier, and it can be used at 2,048 pads today.
+     It costs 1.6 to 3.4 s and 38 to 60 MB of one host core per proof
+     at 2,048 pads and 2.7 to 6.6 s and 58 to 90 MB at 3,072 pads;
+   - for key-switch authorization: the matching check on the mixer
+     seed before the commitment, redrawing the seed alone, and the
+     word-level rank check with the nonzero tests after the proof, a
+     full restart on failure, at most 16 attempts, then abort. About
+     675,000 field multiplications and 0.47 MB on a host. **This part
+     is conditional on a measurement on the device**; if it does not
+     fit, that circuit has no checked prover;
+   - the implementation rules of §10.10: never retry by taking another
+     proof-of-work nonce, never keep masks or pads across a retry,
+     never release the last attempt at the cap, release nothing of a
+     rejected attempt; on the device, keep the loop inside one call so
+     that the seed counter continues, and restart before the first pad
+     draw; give the check the signature of a verifier-side function of
+     the statement and the proof bytes; test it with forced failing
+     public data, because honest runs cannot.
+
+   What this gives is a paper theorem in the ideal-transcript model
+   with an abstract machine-checked core, and item 5 still applies.
 2. **Or, in addition, change the mixer rule** so that mixed positions
    never select the first 1,280 pads, with `PAD_WORDS` = 3,072 (diff in
    [`../formal/experiments/models/rp/impl/`](../formal/experiments/models/rp/impl),
@@ -5191,6 +5303,289 @@ theorems under the rule beyond their first-tier numbers, did not run
 `orchard`, timings or anything on a device, and did not check the
 word-level computations for key-switch authorization beyond their
 constants and probabilities.
+
+Sources, diffs and logs of the round on the prover-side check are in
+[`../formal/experiments/models/rc/`](../formal/experiments/models/rc)
+(same exclusions; its README lists them), the Lean file is
+[`RankCheck.lean`](../formal/HinokiZK/RankCheck.lean), and the
+consolidated note is [rankcheck](../formal/notes/rankcheck.md). Its
+reviewer, who wrote none of the five line notes, re-derived the loop
+lemma by hand and tested it on 16,000 random cases in exact rationals;
+re-ran the toy model of the kept-mask retry; wrote a kernel checker
+with its own field arithmetic and compared it with the exact check on
+53 instances (accept, pad rank, kernel dimension, leak dimension: all
+agree), among them adversarial claim vectors of its own construction,
+and checked that the row model reproduces the view of 5 real proofs;
+wrote its own word-level check and compared it with the authors' on
+20,980 position pairs and, end to end against the row model, on 84;
+ran its own Monte Carlo of the seed check ($10^6$ selections);
+recomputed the constants; re-ran the cost measurements at three points;
+ran `lake build` (6,731 jobs) and printed the axioms (standard only);
+and read `check_work` and the device seed derivation. It did not
+re-derive the inherited lemmas, Theorem L, or the sufficiency of the
+column-subset form under the changed rule, did not re-run the test
+suite of the prover that takes the second valid nonce, and did not
+review the matching check for the large circuits beyond its constants.
+The consolidation applied the reviewer's seven repairs, added three
+arithmetic theorems to the Lean file and re-ran `lake build` (6,731
+jobs; 56 `#print axioms` lines, standard axioms only); recomputed every
+number quoted in §10.10 with a script of its own
+(`rc/consolidate/check.py`, exact rationals except the matching sum)
+and the loop lemma on 15,000 more cases; recompiled the two C programs
+of the cheap check from source and ran them on fresh seeds (300
+uniform and 72 structured position pairs, no disagreement between the
+check and the exact word-level ranks; the two memory figures; 400,000
+pad selections); and read again the five places of the source that the
+requirements cite. It did not re-run the exact check, the 53-instance
+comparison, the 20,980 pairs or the attack line's batteries. Every run
+of the round used scratch copies; nothing was run on a device, and
+neither the checks nor the retry loop nor 3,072 pads are in the
+repository's sources.
+
+### 10.10 The prover-side rank check
+
+A fourth round designed the check of §10.8 item 1, proved what a prover
+that runs it achieves, implemented it on scratch copies, attacked it and
+reviewed it. Consolidated note: [rankcheck](../formal/notes/rankcheck.md);
+line notes `rc-theorem.md`, `rc-exact.md`, `rc-cheap.md`, `rc-lean.md`,
+`rc-redteam.md`; adversarial review `rc-review.md`. Where they differ,
+`rankcheck.md` is the corrected version. **Nothing of this subsection is
+in the crate**: no check, no retry loop, and `PAD_WORDS` is 2,048 there.
+
+**What is not established.**
+
+- Every bound below is a statement in $`G_{\mathrm{int}}`$, for one
+  proof, an honest prover and an honest verifier. The passage to the
+  proof string, with attempts that were hashed and then discarded, is a
+  sketch on top of the inherited hops for one proof. **OPEN**
+- No machine-checked statement is about Hinoki. The Lean file proves
+  the rejection-sampling and composition statements for abstract finite
+  experiments.
+- **At the crate's 2,048 pads there is no check that the hardware
+  wallet could run**, and the wallet result needs `PAD_WORDS` = 3,072,
+  a constant that the verifier shares. For key-switch authorization the
+  aim "no change to the verifier or the proof format" is therefore not
+  met.
+- Whether the wallet can afford the cheap check is not established. It
+  was measured on an x86 host with carry-less multiply, as a C program;
+  it was not written in Rust, not integrated and never run on the
+  device or an emulator. The repository states no memory budget for the
+  device beyond "a few megabytes".
+- No proved liveness for the wallet: the proved lower bound on the pass
+  rate of the cheap check is $2^{-8.05}$, which says nothing about 16
+  attempts. No rejection was measured on uniform positions. Zero
+  knowledge does not depend on this; availability does.
+- The wallet bound rests on algebra inherited from the round on the
+  changed rule ([rp-ks13](../formal/notes/rp-ks13.md): one author, read
+  by one reviewer) and on Proposition IND.
+
+**The checked prover.** One attempt is a complete run of the prover
+from the first pad draw on, with all seven seeds fresh. When the proof
+is complete, the prover evaluates a predicate on public data only
+(statement, mixer seed, challenges, positions, claim vector); it is a
+function of the statement and the proof string. If the predicate fails,
+the attempt is erased and a new attempt starts with all seven seeds
+fresh. After 16 failed attempts the prover returns an error and
+releases nothing. Three rules are part of the definition
+([rankcheck §1](../formal/notes/rankcheck.md)):
+
+- every coin the rejected view depends on is redrawn. A retry that
+  keeps the commitment and takes the next valid proof-of-work nonce
+  would verify, because the verifier accepts any valid nonce (**READ**,
+  `check_work` in `transcript/mod.rs`), and is not covered. Keeping the
+  inner masks is not covered either: the claim vector depends on
+  masked messages, and in a toy model of the same shape a retry with
+  kept masks is at distance $1/128$ from the simulator where a full
+  restart is at distance 0 (exhaustive, exact);
+- the one partial redraw that is sound is of the mixer seed alone,
+  before anything is committed, for a predicate of the seed alone;
+- nothing of a rejected attempt is released, and the last attempt is
+  not released at the cap.
+
+**Theorem REJ. PAPER**, re-derived by the reviewer; its probabilistic
+core **LEAN**. Under the hypotheses of Theorem RED, fresh independent
+seeds for every attempt, and a predicate Good of public data: for every
+statement and witness, in $`G_{\mathrm{int}}`$, the pair (number of
+attempts, released view), or the abort, of the checked prover with cap
+$R$ is within statistical distance
+
+```math
+\min\!\Big(R,\ \frac{1}{\max(p_W, p_S)}\Big)\,
+\big(\varepsilon_{\mathrm{pre}} + \varepsilon_{\mathrm{res}}\big),
+\qquad
+\varepsilon_{\mathrm{res}} \;=\; \sup_q\ \Pr[\,\text{Good and (CV) fails}\,],
+```
+
+of a simulator that runs the same loop around $`S_{\mathrm{int}}`$;
+$`p_W`$, $`p_S`$ are the acceptance probabilities of one real and one
+simulated attempt. The form with the factor $R$ uses no lower bound on
+the probability of Good; the other form needs one, and the factor is
+attained in general. The term $`\varepsilon_{\mathrm{CV}}`$ of Theorem
+RED is gone; what remains of it is the retry rate.
+
+**The exact check. PAPER** (Theorem E,
+[rc-exact §2](../formal/notes/rc-exact.md)); **COMPUTED**. Left kernel
+of the pad matrix $V G$ by one elimination with recorded row
+operations; data part of every kernel basis vector, computed through
+the tensor structure of the rows without forming the data matrix; test
+that it is a multiple of $q$. Given the row model of the view, it
+accepts exactly when (CV) holds, for every pad selection, every pair of
+position sets, every challenge value and every $q$; it uses no rank
+lemma and no pad count, and position sets not in general position need
+no special treatment. On scratch builds it accepted 378 of 378 honest
+transcripts (openings made by the crate's code at all eight sizes on
+random data and random claim vectors, not the circuits' own
+witnesses; 2,048 pads, 3,072 pads and the changed rule) and rejected every forced failing configuration with the leak
+dimension of the reference; the reviewer's independent checker (own
+field arithmetic, rows taken from the harness, dense elimination)
+agrees with it on accept, pad rank, kernel dimension and leak dimension
+on 53 of 53 instances, among them adversarial claim vectors, and the
+row model reproduces every view value of 5 real proofs. That the row
+model is the prover's view is tested, not proved. Cost on one core of
+an x86 host (process CPU and stored matrix): 1.6 to 3.4 s and 38 to 60
+MB at 2,048 pads, 2.7 to 6.6 s and 58 to 90 MB at 3,072 pads, against
+0.02 to 0.85 s for the opening it checks; for key-switch authorization
+1.8 s and 42 MB, or 2.7 s and 64 MB. It cannot run on the device.
+
+**The cheap check for key-switch authorization, 3,072 pads. PAPER**,
+conditional on the inherited lemmas; **MODEL**
+([rc-cheap](../formal/notes/rc-cheap.md), with the repairs of the
+review). Two parts:
+
+- before the commitment, on the pad selection of the mixer seed: a
+  matching of the 232 mixed words and 112 pad words into the pads from
+  1,280 up (no field arithmetic, under 20 kB); on failure the seed
+  alone is redrawn. It fails with probability at most $2^{-12.10}$
+  (**PAPER**, ideal law; measured $2^{-12.2}$ to $2^{-12.6}$ in three
+  runs, every failure a mixed word with all 16 pads below 1,280);
+- after the proof: no fold challenge is 0 or 1, the nine leading
+  batching scalars are nonzero, and the seven word-level targets of
+  the round on the changed rule are independent of the word-level
+  generators at the transcript's own challenges and positions (an
+  exact rank computation on a $7 \cdot 20$-column echelon basis in the
+  typical case): about 675,000 field multiplications, and 0.38 MB of
+  working memory in the test program on uniform positions, 0.47 MB on
+  the lowest positions.
+
+For every pad selection that passes the first part, every pair of
+position sets and every fixed $q$, the probability over the scales and
+the challenges that the second part passes and (CV) fails is at most
+$4{,}746\,\rho + 31 \cdot 2^{-128}$, below $2^{-115.77}$. No law of the pad
+selection and no positional lemma is used: the lemma that is false for
+some position sets (§10.4) is replaced by its evaluation at the
+transcript in hand, which is why no position set has to be excluded.
+The check is sufficient, not necessary. The reviewer's own
+implementation found no pair that passes with the rank statement
+violated among 20,980 position pairs (4,010 uniform, the rest chosen to
+be special) and 84 pairs carried end to end through the row model. At
+2,048 pads this check rejects every transcript, and so does every
+check that compares a rank with a tabulated value (below).
+
+**Bounds per circuit**, all in $`G_{\mathrm{int}}`$, cap of 16 attempts
+with abort, no assumption on the retry rate:
+
+| Circuit | Pads | Check | Bound | Status |
+| --- | --- | --- | --- | --- |
+| Seven circuits with $2^{16}$ or $2^{17}$ message words | 2,048 or 3,072, mixer as it is | exact | $`16\,\varepsilon_{\mathrm{pre}}`$: $2^{-249.98}$ (30,916 data words), $2^{-249.87}$ (114,581), below $2^{-244.99}$ for the other five if their proofs carry fewer than 4,096 Pallas messages | **PAPER** (Theorems REJ and E; Theorem L inherited); abstract core **LEAN** |
+| Key-switch authorization | 3,072 only, mixer as it is | cheap, both parts | $`16\,(\varepsilon_{\mathrm{pre}} + 4{,}746\,\rho + 31 \cdot 2^{-128})`$, below $2^{-111.77}$ | **PAPER**, conditional on the inherited lemmas of [rp-ks13](../formal/notes/rp-ks13.md) and Proposition IND |
+| Key-switch authorization, on a host | 2,048 or 3,072 | exact | $2^{-252.13}$ | **PAPER**; 42 to 64 MB |
+
+Without the cap the wallet bound is
+$`(\varepsilon_{\mathrm{pre}} + 4{,}746\,\rho + 31 \cdot 2^{-128})/p \le 2^{-107.72}`$
+with the proved pass rate $p \ge 2^{-8.05}$; the two forms have
+different hypotheses and are not to be mixed.
+
+Retry rates. Exact check: at most $2^{-17.12}$ or $2^{-16.87}$ per
+attempt for the seven circuits at 3,072 pads (Theorem U); no bound at
+2,048 pads and none for key-switch authorization; no honest transcript
+was ever rejected. Cheap check: the seed is redrawn about once in 5,000
+proofs as measured (**PAPER**, ideal law: at most once in about 4,400);
+the second part is proved to pass only with probability at
+least $2^{-8.05}$ and passed on 4,010 of 4,010, 7,000 of 7,000 and 300
+of 300 uniform position pairs in three independent runs (**MODEL**).
+
+**What is machine-checked. LEAN**
+([`RankCheck.lean`](../formal/HinokiZK/RankCheck.lean); `lake build`
+6,731 jobs; standard axioms only; no `sorry`). For uniform coins on
+finite types and a predicate of the public datum: conditioning on the
+predicate costs the joint difference divided by its probability
+(`cond_close`, `checked_close`, `checked_sufficient`), and this is
+attained; the retry count is geometric and independent of the released
+view, and the released view has the conditional law (`pr_retry`,
+`retry_view_factorise`, `released_cond`); the loop capped at $n$
+attempts changes every event on the retry count and the released view,
+and every event on the released view or the abort, by at most $n$
+times the difference of one attempt, with no division (`releasedAt_close`,
+`released_close`, `released_or_abort_close`; no single theorem states
+the retry count, the released view and the abort in one event); the
+two compositions
+(`capped_composed`, `checked_composed`); and, for abstract linear maps,
+that a check implying `ClearView.CV` makes the released pair (datum,
+view) have the same law for the real data and for a stand-in with the
+same claim value (`opening_checked_exact`, `opening_composed`). The
+arithmetic of the three forms above from their constants as hypotheses
+is `arith_exact_capped`, `arith_wallet_capped`, `arith_wallet_uncapped`.
+Not in Lean: that an attempt of the prover is such an experiment, that
+either check implies (CV), every constant, and the hash model.
+
+**Found by the attack line and confirmed by the reviewer.**
+
+- **At 2,048 pads key-switch authorization is rank-degenerate.** Every
+  honest transcript has pad rank 1,274 with 12 pad-free combinations
+  beyond the structural ones, all free of the data (**COMPUTED**, 30
+  and 5 and 12 transcripts; **MODEL**, 206). Cause, by a count: the
+  level-1 message has 360 nonzero coordinates and the view has 361
+  independent functionals of it. So the equality of §10.4 is false
+  there for every transcript, with 7 in place of 13, while (CV) held on
+  every transcript; every check that tests that equality rejects with
+  probability 1; and the statements of §10.4 about key-switch
+  authorization have no counterpart at 2,048 pads. In the model, one
+  honest instance each, the equality also fails for a circuit of that
+  profile with 46 pad and mixed blocks in place of 45 (5 further
+  relations, 8 in place of 13) and holds from 47 blocks on (**MODEL**);
+  with 2,049 data words the prover shows 96 further relations
+  (**COMPUTED**, 2 transcripts). Other sizes below 45 blocks were not
+  run.
+- **At 2,048 pads, for key-switch authorization, two mixed words whose
+  32 coordinates select one pad leak one functional of the data, for
+  generic positions and challenges** (**MODEL**, 5 and 2 forced
+  instances; the same selection does not leak at 3,072 pads).
+  Probability $2^{-326.53}$ over the mixer seed: no threat at
+  $2^{-100}$, and the first failure that needs no special position
+  set.
+- **A check that ignores $q$ is not exact.** The claim vector for which
+  (CV) fails at a fixed public datum (§10.1) was constructed and
+  computed: 8 honest data at $2^{16}$ and $2^{17}$ message words, and
+  the reviewer's own at $2^{13}$; leak dimension 1; the condition holds
+  again when the first batching scalar is redrawn. At most 15 values of
+  that scalar are bad for a fixed $q$ (**PAPER**).
+- **The device path** (**READ**): the counter that enters every seed
+  restarts at 0 in each call of `prove_with_device`, so a retry by a
+  second call with a generator that repeats reproduces the same
+  attempt; the witness values are dropped before the check can run;
+  the proof is returned whole at the end, which a retry loop must
+  preserve. Requirements in
+  [rankcheck §6 and §7](../formal/notes/rankcheck.md).
+- **Honest runs cannot test a check**: a check that always accepts
+  passes them. Known-answer instances with forced pad selections,
+  positions, challenges and claim vectors, with pairs one step apart,
+  are in [rc-redteam §9](../formal/notes/rc-redteam.md).
+- The failing position sets of §10.4 for key-switch authorization are
+  not the family described there: with a uniform level-1 set the lemma
+  fails for a constant fraction of pairs once at least 54 of the 58
+  level-0 positions are below 64 (probability $2^{-408.86}$;
+  **MODEL**).
+- Nothing changes for soundness: the verifier is unchanged and a proof
+  of the checked prover is a proof of the unchecked one.
+
+**Not reviewed or conditional.** A matching check for the seven large
+circuits at 3,072 pads that would replace the exact check at a small
+cost (residual $2^{-112.65}$ to $2^{-114.27}$; one author, no review,
+cost estimated). With the changed rule of §10.4, a rank test on a
+subset of 432 pad columns for key-switch authorization (0.06 to 0.10 s,
+0.75 MB of pivot storage, 430 of 430 honest transcripts accepted and 0
+of 30 with 404 columns): it needs the changed rule, hence a changed
+verifier, and its proof was not re-derived by the reviewer.
 
 ## 11. Soundness of the hybrid
 
@@ -5509,7 +5904,8 @@ Open, in order of leverage:
   the notes on clear-view zero knowledge of the salted protocol
   (`clearview.md`, `cv-*.md`), the notes on the rank statement of
   the opening (`rankstmt.md`, `rs-*.md`), the notes on the changed
-  mixer rule (`rulep.md`, `rp-*.md`), and the notes on soundness of
+  mixer rule (`rulep.md`, `rp-*.md`), the notes on the prover-side
+  rank check (`rankcheck.md`, `rc-*.md`), and the notes on soundness of
   the hybrid (`unsalt-sound.md`, `us-*.md`):
   [`../formal/notes/`](../formal/notes).
 

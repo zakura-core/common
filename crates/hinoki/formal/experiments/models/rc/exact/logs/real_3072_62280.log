@@ -1,0 +1,31 @@
+policy: packed_log=15 words=65536 data_words=62280 pads=3072 final_lanes=128 first_block=3200 start=3256 occupied_blocks=487 | L0 lanes=16 rows=262144 queries=38 | L1 lanes=8 rows=131072 queries=28 | view_count=1410 generic identities=35
+threads=4 pads=3072 rule_p=false
+proof 49808B commit=0.085s prove=0.056s verify=0.011s trace=0.016s min-pad=0 pos0[0..3]=[1053, 4811, 7711] pos1[0..3]=[65, 161, 6210] trial 0: n=1438 | EXACT accept=true zero_rows=1 rank=1403 kernel=34 (generic 34) bad=0 leak_dim=0 t=1.661s (rows 0.057 elim 1.533 kernel 0.067) lazy_ops=2.460e9 matrix=70.0MB rss+=93.8MB | RANK accept=true rows=1403 rank=1403 dependent=[] t=1.835s (elim 1.778) lazy=3.424e9 full=9.540e7 matrix=39.6MB rss+=21.0MB | DIR accept=true dependent=0 nonzero-residual=0 t=1.762s (+column 0.010) | REF pad-rank=1403 leak(4 dirs)=0 t=3.2s agree=true 
+proof 49360B commit=0.069s prove=0.049s verify=0.011s trace=0.014s min-pad=0 pos0[0..3]=[12031, 15482, 33768] pos1[0..3]=[4474, 6109, 14527] trial 1: n=1438 | EXACT accept=true zero_rows=1 rank=1403 kernel=34 (generic 34) bad=0 leak_dim=0 t=1.572s (rows 0.055 elim 1.447 kernel 0.067) lazy_ops=2.463e9 matrix=70.0MB rss+=44.3MB | RANK accept=true rows=1403 rank=1403 dependent=[] t=1.596s (elim 1.544) lazy=3.430e9 full=9.491e7 matrix=39.6MB rss+=12.1MB | DIR accept=true dependent=0 nonzero-residual=0 t=1.565s (+column 0.011) 
+proof 48912B commit=0.068s prove=0.054s verify=0.011s trace=0.014s min-pad=0 pos0[0..3]=[588, 24193, 45941] pos1[0..3]=[1106, 3299, 3696] trial 2: n=1438 | EXACT accept=true zero_rows=1 rank=1403 kernel=34 (generic 34) bad=0 leak_dim=0 t=1.540s (rows 0.053 elim 1.416 kernel 0.068) lazy_ops=2.456e9 matrix=70.0MB rss+=40.8MB | RANK accept=true rows=1403 rank=1403 dependent=[] t=1.898s (elim 1.845) lazy=3.425e9 full=9.502e7 matrix=39.6MB rss+=12.1MB | DIR accept=true dependent=0 nonzero-residual=0 t=1.806s (+column 0.011) 
+proof 49424B commit=0.070s prove=0.065s verify=0.011s trace=0.014s min-pad=0 pos0[0..3]=[5525, 7869, 17162] pos1[0..3]=[8356, 11041, 18668] trial 3: n=1438 | EXACT accept=true zero_rows=1 rank=1403 kernel=34 (generic 34) bad=0 leak_dim=0 t=1.621s (rows 0.055 elim 1.497 kernel 0.066) lazy_ops=2.461e9 matrix=70.0MB rss+=40.8MB | RANK accept=true rows=1403 rank=1403 dependent=[] t=1.574s (elim 1.521) lazy=3.435e9 full=9.513e7 matrix=39.6MB rss+=12.1MB | DIR accept=true dependent=0 nonzero-residual=0 t=1.613s (+column 0.010) 
+proof 49776B commit=0.072s prove=0.047s verify=0.011s trace=0.014s min-pad=0 pos0[0..3]=[12843, 13880, 19226] pos1[0..3]=[3782, 6334, 16147] trial 4: n=1438 | EXACT accept=true zero_rows=1 rank=1403 kernel=34 (generic 34) bad=0 leak_dim=0 t=1.574s (rows 0.054 elim 1.449 kernel 0.067) lazy_ops=2.458e9 matrix=70.0MB rss+=40.6MB | RANK accept=true rows=1403 rank=1403 dependent=[] t=1.563s (elim 1.511) lazy=3.432e9 full=9.486e7 matrix=39.6MB rss+=12.2MB | DIR accept=true dependent=0 nonzero-residual=0 t=1.571s (+column 0.010) 
+proof 49424B commit=0.069s prove=0.052s verify=0.011s trace=0.014s min-pad=0 pos0[0..3]=[1990, 31174, 37166] pos1[0..3]=[815, 1704, 7879] trial 5: n=1438 | EXACT accept=true zero_rows=1 rank=1403 kernel=34 (generic 34) bad=0 leak_dim=0 t=1.549s (rows 0.054 elim 1.425 kernel 0.066) lazy_ops=2.468e9 matrix=70.0MB rss+=40.6MB | RANK accept=true rows=1403 rank=1403 dependent=[] t=1.553s (elim 1.501) lazy=3.431e9 full=9.571e7 matrix=39.6MB rss+=12.1MB | DIR accept=true dependent=0 nonzero-residual=0 t=1.575s (+column 0.011) 
+proof 49008B commit=0.069s prove=0.055s verify=0.011s trace=0.014s min-pad=0 pos0[0..3]=[6389, 11878, 20549] pos1[0..3]=[2251, 2930, 8163] trial 6: n=1438 | EXACT accept=true zero_rows=1 rank=1403 kernel=34 (generic 34) bad=0 leak_dim=0 t=1.563s (rows 0.055 elim 1.440 kernel 0.065) lazy_ops=2.469e9 matrix=70.0MB rss+=40.7MB | RANK accept=true rows=1403 rank=1403 dependent=[] t=1.546s (elim 1.493) lazy=3.439e9 full=9.577e7 matrix=39.6MB rss+=12.1MB | DIR accept=true dependent=0 nonzero-residual=0 t=1.560s (+column 0.010) 
+proof 49488B commit=0.069s prove=0.059s verify=0.011s trace=0.014s min-pad=0 pos0[0..3]=[162, 21251, 41060] pos1[0..3]=[10320, 12745, 20795] trial 7: n=1438 | EXACT accept=true zero_rows=1 rank=1403 kernel=34 (generic 34) bad=0 leak_dim=0 t=1.555s (rows 0.054 elim 1.428 kernel 0.069) lazy_ops=2.457e9 matrix=70.0MB rss+=40.7MB | RANK accept=true rows=1403 rank=1403 dependent=[] t=1.540s (elim 1.489) lazy=3.414e9 full=9.468e7 matrix=39.6MB rss+=11.9MB | DIR accept=true dependent=0 nonzero-residual=0 t=1.576s (+column 0.010) 
+TOTAL rc-real: transcripts=8 accept exact=8 rank-form=8 randomised=8 | pad rank->count {1403: 8} | kernel dim->count {34: 8} | extra kernel dim->count {0: 8} | leak dim->count {0: 8} | reference checked=1 agree=1 | validate entries=0 mismatches=0
+   time beep.commit: n=8 median=0.0693s min=0.0683s max=0.0848s
+   time beep.commit+bind+prove.cpu: n=8 median=0.4200s min=0.3800s max=0.4700s
+   time beep.prove: n=8 median=0.0553s min=0.0468s max=0.0647s
+   time beep.trace: n=8 median=0.0139s min=0.0138s max=0.0157s
+   time beep.verify: n=8 median=0.0112s min=0.0111s max=0.0113s
+   time dir: n=8 median=1.5861s min=1.5704s max=1.8163s
+   time exact: n=8 median=1.5722s min=1.5397s max=1.6608s
+   time exact.cpu: n=8 median=3.4400s min=3.3500s max=3.7200s
+   time exact.elim: n=8 median=1.4472s min=1.4158s max=1.5334s
+   time exact.kernel: n=8 median=0.0671s min=0.0653s max=0.0692s
+   time exact.rows: n=8 median=0.0548s min=0.0526s max=0.0570s
+   time model: n=8 median=0.0043s min=0.0041s max=0.0064s
+   time rank: n=8 median=1.5738s min=1.5397s max=1.8983s
+   time rank.cpu: n=8 median=4.7400s min=4.6700s max=5.9700s
+   time rank.elim: n=8 median=1.5210s min=1.4888s max=1.8452s
+   time reference: n=1 median=3.2223s min=3.2223s max=3.2223s
+   peak exact.matrix_bytes: 70018176
+   peak exact.rss_delta_kb: 93812
+   peak rank.matrix_bytes: 39616512
+   peak rank.rss_delta_kb: 21040

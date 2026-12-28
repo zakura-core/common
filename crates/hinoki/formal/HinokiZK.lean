@@ -15,3 +15,4 @@ import HinokiZK.ClearView
 import HinokiZK.RuleP
 import HinokiZK.PrivateReserve
 import HinokiZK.UnsaltSound
+import HinokiZK.RankCheck

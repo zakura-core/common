@@ -1,0 +1,32 @@
+# consolidation re-runs, fresh seeds; rc13 and match compiled here from ../cheap/rc13.c, ../cheap/match.c (unchanged)
+COST seed=91001: RC13 pass | field multiplications 676642 | working memory 376208 bytes (echelon 102 x 140, B1 33 x 53, 102 tensor generators)
+COST seed=91002: RC13 pass | field multiplications 261263 | working memory 468496 bytes (echelon 102 x 196, B1 33 x 53, 102 tensor generators)
+SUMMARY seeds=9300000..9300299 pos0=rand pos1=rand instances=300 RC13-pass=300 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=300, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310000..9310002 pos0=rand pos1=rand instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310003..9310005 pos0=rand pos1=lo:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310006..9310008 pos0=rand pos1=rng:32:32 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310009..9310011 pos0=rand pos1=sub:6:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310012..9310014 pos0=lo:58 pos1=rand instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310015..9310017 pos0=lo:58 pos1=lo:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310018..9310020 pos0=lo:58 pos1=rng:32:32 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310021..9310023 pos0=lo:58 pos1=sub:6:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310024..9310026 pos0=rng:64:58 pos1=rand instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310027..9310029 pos0=rng:64:58 pos1=lo:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310030..9310032 pos0=rng:64:58 pos1=rng:32:32 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310033..9310035 pos0=rng:64:58 pos1=sub:6:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310036..9310038 pos0=rng:800:56 pos1=rand instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310039..9310041 pos0=rng:800:56 pos1=lo:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310042..9310044 pos0=rng:800:56 pos1=rng:32:32 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310045..9310047 pos0=rng:800:56 pos1=sub:6:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310048..9310050 pos0=sub:6:58 pos1=rand instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310051..9310053 pos0=sub:6:58 pos1=lo:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310054..9310056 pos0=sub:6:58 pos1=rng:32:32 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310057..9310059 pos0=sub:6:58 pos1=sub:6:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310060..9310062 pos0=top:58 pos1=rand instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310063..9310065 pos0=top:58 pos1=lo:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310066..9310068 pos0=top:58 pos1=rng:32:32 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+SUMMARY seeds=9310069..9310071 pos0=top:58 pos1=sub:6:33 instances=3 RC13-pass=3 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run: 1) | U run=3, (rank_U(T)=rank_U(nc)+13) != RC13 verdict: 0
+M13 law=stock (ideal) seed=977001 trials=300000 | left vertices 344 (232 mixed words + 112 pad words), right 1792 | no saturating matching: 50 | some dead word (all 16 pads < 1280): 50 | failures without a dead word: 0
+M13 working memory: selection table 7424 bytes, matchR 3584 bytes, visit stamps 7168 bytes (a device would use a bitmap: 384 bytes); field multiplications: 0
+M13 law=rule P_80 (ideal) seed=977002 trials=100000 | left vertices 344 (232 mixed words + 112 pad words), right 1792 | no saturating matching: 0 | some dead word (all 16 pads < 1280): 0 | failures without a dead word: 0
+M13 working memory: selection table 7424 bytes, matchR 3584 bytes, visit stamps 7168 bytes (a device would use a bitmap: 384 bytes); field multiplications: 0

@@ -1,0 +1,4 @@
+[q02] t3072 rc-synth seed=7301 gamma=unit || P=3072 A=3692 | MINE accept=1 rank=1281 kernel=63 datafree=63 bad=0 leak=0 | E accept=1 rank=1281 kernel=52(+11 zero) bad=0 leak=0 | AGREE
+[q01] t3072 rc-synth seed=7301 qadv=1 gamma=unit || P=3072 A=3692 | MINE accept=0 rank=1293 kernel=51 datafree=11 bad=40 leak=1 | E accept=0 rank=1293 kernel=40(+11 zero) bad=2 leak=1 | AGREE
+[q03] t3072 rc-synth seed=7301 qadv=2 gamma=unit || P=3072 A=3692 | MINE accept=1 rank=1294 kernel=50 datafree=11 bad=0 leak=0 | E accept=1 rank=1294 kernel=39(+11 zero) bad=0 leak=0 | AGREE
+[q04] t3072 rc-synth seed=7301 qadv=1 || P=3072 A=3692 | MINE accept=1 rank=1294 kernel=50 datafree=11 bad=0 leak=0 | E accept=1 rank=1294 kernel=39(+11 zero) bad=0 leak=0 | AGREE

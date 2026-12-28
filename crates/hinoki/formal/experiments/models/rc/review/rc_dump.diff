@@ -1,0 +1,116 @@
+--- a/rc/exact/rc.rs
++++ b/rc/review/rc.rs
+@@ -1210,6 +1210,7 @@
+         let c0 = cpu();
+         let v = check_exact(&m, q, true);
+         let t = c.elapsed().as_secs_f64();
++        review_dump(s, mixer, plan, q, &v, trial);
+         tot.time("exact.cpu", cpu() - c0);
+         let hwm = rss_kb("VmHWM:");
+         tot.time("exact", t);
+@@ -1415,7 +1416,14 @@
+         LAST_RANK.with(|r| r.set(None));
+         let before = tot.ranks.clone();
+         run_checks(&s, &o, &mixer, &pr.plan, &pr.q, &pr.dprime, Some(pr.gamma_last0), trial - get(a, "first", 0u64), &mut tot, &mut rng);
+-        let _ = (before, &pr.message, &pr.values);
++        let _ = before;
++        if let Ok(prefix) = std::env::var("RC_DUMP") {
++            use std::io::Write;
++            let mut f = std::io::BufWriter::new(std::fs::File::create(format!("{prefix}.{}.msg", trial - get(a, "first", 0u64))).unwrap());
++            f.write_all(&(pr.message.len() as u64).to_le_bytes()).unwrap();
++            f.write_all(&(pr.values.len() as u64).to_le_bytes()).unwrap();
++            for x in pr.message.iter().chain(&pr.values) { f.write_all(&x.to_bytes()).unwrap(); }
++        }
+     }
+     print_tot(&tot, "rc-real");
+ }
+@@ -1435,7 +1443,7 @@
+         };
+         let mut q = q;
+         let force = gets(a, "force", "");
+-        if !force.is_empty() || get(a, "qr", 0u8) == 1 {
++        if !force.is_empty() || get(a, "qr", 0u8) == 1 || get(a, "qadv", 0u8) >= 1 {
+             if !force.is_empty() {
+                 inst.mixer = forced_mixer(&s.geo, &force, &inst.mixer, &mut rng);
+                 check_mixer(&s.geo, &inst.mixer);
+@@ -1444,6 +1452,39 @@
+                 q = (0..s.data_words).map(|_| random_field(&mut rng)).collect();
+                 *q.last_mut().unwrap() = F::ONE;
+             }
++            // REVIEW: adversarial sparse q (q_A = 1). With gamma=unit the constant-coefficient row of fold 0 is
++            // (ext(q) on even words); it is pad-free iff every odd pad receives sum 0 from its even data positions
++            // and every even pad sum 0 from its odd data positions. qadv=1 builds such a q with a nonzero even part.
++            if get(a, "qadv", 0u8) >= 1 {
++                let g = &s.geo;
++                q = vec![F::ZERO; s.data_words];
++                *q.last_mut().unwrap() = F::ONE;
++                let find = |pos: usize| inst.mixer.iter().find(|m| m.0 == pos).map(|m| (m.1, m.2)).unwrap();
++                let (p_last, s_last) = find(g.words - 1);
++                if p_last % 2 == 0 {
++                    // cancel the odd last word on its even pad with another odd data position on the same pad
++                    let other = inst.mixer.iter().find(|m| m.1 == p_last && m.0 % 2 == 1 && m.0 >= g.start && m.0 != g.words - 1).expect("qadv: no partner for the last word; try another seed");
++                    q[other.0 - g.start] = s_last * other.2.inverse();
++                }
++                let mut done = false;
++                'outer: for m1 in inst.mixer.iter() {
++                    if m1.0 % 2 == 0 && m1.0 >= g.start && m1.1 % 2 == 1 {
++                        for m2 in inst.mixer.iter() {
++                            if m2.0 != m1.0 && m2.1 == m1.1 && m2.0 % 2 == 0 && m2.0 >= g.start {
++                                q[m1.0 - g.start] = F::ONE;
++                                q[m2.0 - g.start] = m1.2 * m2.2.inverse();
++                                done = true;
++                                break 'outer;
++                            }
++                        }
++                    }
++                }
++                assert!(done, "qadv: no pair of even data positions on one odd pad");
++                if get(a, "qadv", 0u8) == 2 { // control: break the cancellation
++                    let j = q.iter().position(|&x| x == F::ONE).unwrap();
++                    q[j] += F::ONE + F::ONE; q[j] = random_field(&mut rng);
++                }
++            }
+             let chal = Chal::from(a);
+             let mut src = |tag: &str, level: usize, fold: usize, count: usize| chal.draw(tag, level, fold, count, &mut rng);
+             inst.plan = synth(&s, extend_q(&s.geo, &inst.mixer, &q), &inst.positions, &mut src);
+@@ -1484,6 +1525,12 @@
+             let lane0 = parts.get(3).map_or(0, |v| v.parse().unwrap());
+             (0..16).map(|t| (k * l + 16 * lane0 + t, (0..c).collect::<Vec<_>>())).collect()
+         }
++        // REVIEW: two words (block k, level-1 lanes la, lb) with all 32 coordinates on the one pad p.
++        "pair" => {
++            let (k, p, la, lb) = (num(1), num(2), num(3), num(4));
++            assert!(k * l >= g.first_block && la != lb);
++            [la, lb].into_iter().flat_map(|lane0| (0..16).map(move |t| (k * l + 16 * lane0 + t, vec![p]))).collect()
++        }
+         other => panic!("unknown forced rule {other}"),
+     };
+     let forced: BTreeSet<usize> = targets.iter().map(|t| t.0).collect();
+@@ -1765,3 +1812,27 @@
+     }
+     line
+ }
++
++/// REVIEW: dump the harness functionals (not the tensor Model), the mixer, q and E's verdict.
++fn review_dump(s: &Setup, mixer: &Mixer, plan: &Plan, q: &[F], v: &Verdict, trial: u64) {
++    use std::io::Write;
++    let Ok(prefix) = std::env::var("RC_DUMP") else { return };
++    let g = &s.geo;
++    let tables = fold_tables(plan);
++    let list = specs(plan, g.words);
++    let mut f = std::io::BufWriter::new(std::fs::File::create(format!("{prefix}.{trial}.bin")).unwrap());
++    let hdr = [list.len(), g.words, g.pads, s.data_words, g.start, g.first_block, g.final_lanes, mixer.len(),
++        usize::from(v.accept), v.rank, v.kernel, v.leak_dim, v.zero_rows, v.bad];
++    for h in hdr { f.write_all(&(h as u64).to_le_bytes()).unwrap(); }
++    for &(pos, pad, scale) in mixer {
++        f.write_all(&(pos as u64).to_le_bytes()).unwrap();
++        f.write_all(&(pad as u64).to_le_bytes()).unwrap();
++        f.write_all(&scale.to_bytes()).unwrap();
++    }
++    for x in q { f.write_all(&x.to_bytes()).unwrap(); }
++    for spec in &list {
++        let w = functional(spec, &tables, &s.basis, g.words);
++        assert_eq!(w.len(), g.words);
++        for x in &w { f.write_all(&x.to_bytes()).unwrap(); }
++    }
++}

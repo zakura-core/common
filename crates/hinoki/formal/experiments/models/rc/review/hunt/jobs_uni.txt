@@ -1,0 +1,49 @@
+pos0=rand pos1=rand seed=3000000 trials=100
+pos0=rand pos1=rand seed=3000100 trials=100
+pos0=rand pos1=rand seed=3000200 trials=100
+pos0=rand pos1=rand seed=3000300 trials=100
+pos0=rand pos1=rand seed=3000400 trials=100
+pos0=rand pos1=rand seed=3000500 trials=100
+pos0=rand pos1=rand seed=3000600 trials=100
+pos0=rand pos1=rand seed=3000700 trials=100
+pos0=rand pos1=rand seed=3000800 trials=100
+pos0=rand pos1=rand seed=3000900 trials=100
+pos0=rand pos1=rand seed=3001000 trials=100
+pos0=rand pos1=rand seed=3001100 trials=100
+pos0=rand pos1=rand seed=3001200 trials=100
+pos0=rand pos1=rand seed=3001300 trials=100
+pos0=rand pos1=rand seed=3001400 trials=100
+pos0=rand pos1=rand seed=3001500 trials=100
+pos0=rand pos1=rand seed=3001600 trials=100
+pos0=rand pos1=rand seed=3001700 trials=100
+pos0=rand pos1=rand seed=3001800 trials=100
+pos0=rand pos1=rand seed=3001900 trials=100
+pos0=rand pos1=rand seed=3002000 trials=100
+pos0=rand pos1=rand seed=3002100 trials=100
+pos0=rand pos1=rand seed=3002200 trials=100
+pos0=rand pos1=rand seed=3002300 trials=100
+pos0=rand pos1=rand seed=3002400 trials=100
+pos0=rand pos1=rand seed=3002500 trials=100
+pos0=rand pos1=rand seed=3002600 trials=100
+pos0=rand pos1=rand seed=3002700 trials=100
+pos0=rand pos1=rand seed=3002800 trials=100
+pos0=rand pos1=rand seed=3002900 trials=100
+pos0=rand pos1=rand seed=3003000 trials=100
+pos0=rand pos1=rand seed=3003100 trials=100
+pos0=rand pos1=rand seed=3003200 trials=100
+pos0=rand pos1=rand seed=3003300 trials=100
+pos0=rand pos1=rand seed=3003400 trials=100
+pos0=rand pos1=rand seed=3003500 trials=100
+pos0=rand pos1=rand seed=3003600 trials=100
+pos0=rand pos1=rand seed=3003700 trials=100
+pos0=rand pos1=rand seed=3003800 trials=100
+pos0=rand pos1=rand seed=3003900 trials=100
+pos0=rand pos1=rand seed=3100000 trials=20 boolx=0
+pos0=rand pos1=rand seed=3100100 trials=20 boolx=1
+pos0=rand pos1=rand seed=3100200 trials=20 boolx=2
+pos0=rand pos1=rand seed=3100300 trials=20 boolx=3
+pos0=rand pos1=rand seed=3100400 trials=20 boolx=4
+pos0=rand pos1=rand seed=3100500 trials=20 boolx=5
+pos0=rand pos1=rand seed=3100600 trials=20 boolx=6
+pos0=rand pos1=rand seed=3200000 trials=100 samept=1
+pos0=rand pos1=rand seed=3201000 trials=100 samept=2

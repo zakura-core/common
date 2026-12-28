@@ -1,0 +1,18 @@
+diff --git a/../../../rp/impl/ws-2048/crates/hinoki/src/transcript/mod.rs b/crates/hinoki/src/transcript/mod.rs
+index 38c3a04..1d480e6 100644
+--- a/../../../rp/impl/ws-2048/crates/hinoki/src/transcript/mod.rs
++++ b/crates/hinoki/src/transcript/mod.rs
+@@ -125,6 +125,13 @@ impl Blake2sTranscript {
+         let digest = self.0.finalize();
+         let nonce = Self::first_nonce(digest.as_array(), bits)
+             .expect("exhausted proof of work nonce space");
++        // RED TEAM (scratch copy only): the prover takes the SECOND valid nonce. The verifier is untouched.
++        let nonce = {
++            let seed = Self::work_seed(digest.as_array(), bits);
++            (nonce + 1..=u64::MAX)
++                .find(|&n| Self::valid_work(&seed, n, bits))
++                .expect("exhausted proof of work nonce space")
++        };
+         debug_assert!(Self::valid_work(
+             &Self::work_seed(digest.as_array(), bits),
+             nonce,

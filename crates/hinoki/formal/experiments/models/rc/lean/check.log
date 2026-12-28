@@ -1,0 +1,2 @@
+{'trials': 400, 'joint': 2396, 'cond': 2288, 'loop': 2396, 'trunc': 2396, 'exact': 580, 'suff': 2288, 'tight_cond': 1.0, 'tight_trunc': 1.0, 'countview': 8108}
+shared-secret loop: ok

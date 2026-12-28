@@ -1,0 +1,50 @@
+--- a/formal/experiments/rank/build.rs
++++ b/formal/experiments/rank/build.rs
+@@ -17,7 +17,7 @@
+ fn main() {
+     let here = env::var("CARGO_MANIFEST_DIR").unwrap();
+     let here = Path::new(&here);
+-    let src = here.join("../../../src").canonicalize().unwrap();
++    let src = Path::new("/home/user/common/crates/hinoki/src").to_path_buf();
+     let out = env::var("OUT_DIR").unwrap();
+     let dst = Path::new(&out).join("h");
+     let child = |name: &str, file: &str| {
+@@ -59,6 +59,14 @@
+         assert_eq!(text.matches(old).count(), 1, "PAD_WORDS declaration changed");
+         fs::write(&path, text.replace(old, &format!("pub(super) const PAD_WORDS: usize = {pads};"))).unwrap();
+     }
++    println!("cargo:rerun-if-env-changed=HINOKI_RC_RULEP");
++    if env::var("HINOKI_RC_RULEP").is_ok() {
++        let path = dst.join("pcs/beep/compact_mask.rs");
++        let text = fs::read_to_string(&path).unwrap();
++        let old = "available.extend((0..PAD_WORDS).filter(|i| i % self.final_lanes != lane));";
++        assert_eq!(text.matches(old).count(), 1, "candidate list changed");
++        fs::write(&path, text.replace(old, "available.extend((1280..PAD_WORDS).filter(|i| i % self.final_lanes != lane));")).unwrap();
++    }
+     copy(&src, &dst, "pcs/beep/mod.rs", &child("rank_experiment", "experiment.rs"));
+     fs::write(dst.join("pcs/mod.rs"), "pub(crate) mod beep;\npub(crate) mod commitment;\n").unwrap();
+     fs::write(
+--- a/formal/experiments/rank/src/experiment2.rs
++++ b/formal/experiments/rank/src/experiment2.rs
+@@ -720,6 +720,9 @@
+ 
+ pub(crate) fn main() {
+     // Third-round modes (see experiment3.rs) are selected with `mode=r3-*`.
++    if std::env::args().any(|a| a.starts_with("mode=rc")) {
++        return v3::rc::main();
++    }
+     if std::env::args().any(|a| a.starts_with("mode=r3")) {
+         return v3::main();
+     }
+--- a/formal/experiments/rank/src/experiment3.rs
++++ b/formal/experiments/rank/src/experiment3.rs
+@@ -22,6 +22,9 @@
+ use super::*;
+ use std::collections::{BTreeMap, BTreeSet};
+ 
++#[path = "rc.rs"]
++pub(crate) mod rc;
++
+ type Args = BTreeMap<String, String>;
+ 
+ fn args() -> Args {

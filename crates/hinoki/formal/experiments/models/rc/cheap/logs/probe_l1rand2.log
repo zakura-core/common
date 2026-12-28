@@ -1,0 +1,19 @@
+SUMMARY seeds=840000..840099 pos0=sub:6:53 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=sub:6:52 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=sub:6:50 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=sub:6:48 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=sub:6:40 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=sub:5:32 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=sub:5:30 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=sub:5:28 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=sub:4:16 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=lo:32 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run:
+SUMMARY seeds=840000..840099 pos0=lo:48 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run:
+SUMMARY seeds=840000..840099 pos0=rng:64:58 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct 
+SUMMARY seeds=840000..840099 pos0=rng:4032:58 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direc
+SUMMARY seeds=840000..840099 pos0=aff:6:58 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=aff:6:54 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=aff:7:58 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=mul:3:58 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=mul:7:58 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct r
+SUMMARY seeds=840000..840099 pos0=top:58 pos1=rand instances=100 RC13-pass=100 RC13-reject=0 | reduced-vs-direct disagreements=0 (direct run

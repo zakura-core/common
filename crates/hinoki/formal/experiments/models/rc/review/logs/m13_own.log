@@ -1,0 +1,3 @@
+M13 own MC: trials=200000 law_lo=1280 fail=0 (dead-word samples 0, failures without dead word 0)
+M13 own MC: trials=500000 law_lo=0 fail=102 (dead-word samples 102, failures without dead word 0)
+M13 own MC: trials=500000 law_lo=0 fail=109 (dead-word samples 109, failures without dead word 0)

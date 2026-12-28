@@ -1,0 +1,80 @@
+== 3072 30916
+threads=1 pads=3072 rule_p=false
+TOTAL rc-real: transcripts=2 accept exact=2 rank-form=2 randomised=0 | pad rank->count {1158: 2} | kernel dim->count {34: 2} | extra kernel dim->count {0: 2} | leak dim->count {0: 2} | reference checked=0 agree=0 | validate entries=0 mismatches=0
+   time beep.commit: n=2 median=0.2910s min=0.2904s max=0.2910s
+   time beep.commit+bind+prove.cpu: n=2 median=0.4400s min=0.4100s max=0.4400s
+   time beep.prove: n=2 median=0.1714s min=0.1322s max=0.1714s
+   time beep.trace: n=2 median=0.0137s min=0.0121s max=0.0137s
+   time beep.verify: n=2 median=0.0114s min=0.0092s max=0.0114s
+   time exact: n=2 median=3.4290s min=2.7774s max=3.4290s
+   time exact.cpu: n=2 median=3.2000s min=2.6400s max=3.2000s
+   time exact.elim: n=2 median=3.2876s min=2.6831s max=3.2876s
+   time exact.kernel: n=2 median=0.1004s min=0.0621s max=0.1004s
+   time exact.rows: n=2 median=0.0376s min=0.0296s max=0.0376s
+   time rank: n=2 median=4.1882s min=3.8915s max=4.1882s
+   time rank.cpu: n=2 median=4.0800s min=3.6700s max=4.0800s
+   time rank.elim: n=2 median=4.1553s min=3.8579s max=4.1553s
+   peak exact.matrix_bytes: 57799104
+   peak exact.rss_delta_kb: 75020
+   peak rank.matrix_bytes: 37552128
+   peak rank.rss_delta_kb: 19144
+== 3072 114581
+threads=1 pads=3072 rule_p=false
+TOTAL rc-real: transcripts=2 accept exact=2 rank-form=2 randomised=0 | pad rank->count {1816: 2} | kernel dim->count {34: 2} | extra kernel dim->count {0: 2} | leak dim->count {0: 2} | reference checked=0 agree=0 | validate entries=0 mismatches=0
+   time beep.commit: n=2 median=0.5850s min=0.5711s max=0.5850s
+   time beep.commit+bind+prove.cpu: n=2 median=0.8500s min=0.8300s max=0.8500s
+   time beep.prove: n=2 median=0.2765s min=0.2661s max=0.2765s
+   time beep.trace: n=2 median=0.0311s min=0.0279s max=0.0311s
+   time beep.verify: n=2 median=0.0240s min=0.0239s max=0.0240s
+   time exact: n=2 median=6.9631s min=6.5307s max=6.9631s
+   time exact.cpu: n=2 median=6.5900s min=6.2300s max=6.5900s
+   time exact.elim: n=2 median=6.5758s min=6.1183s max=6.5758s
+   time exact.kernel: n=2 median=0.2540s min=0.2195s max=0.2540s
+   time exact.rows: n=2 median=0.1640s min=0.1503s max=0.1640s
+   time rank: n=2 median=7.6106s min=7.3472s max=7.6106s
+   time rank.cpu: n=2 median=7.3100s min=7.1200s max=7.3100s
+   time rank.elim: n=2 median=7.4697s min=7.2028s max=7.4697s
+   peak exact.matrix_bytes: 90057024
+   peak exact.rss_delta_kb: 130016
+   peak rank.matrix_bytes: 40108032
+   peak rank.rss_delta_kb: 5384
+== 2048 30916
+threads=1 pads=2048 rule_p=false
+TOTAL rc-real: transcripts=2 accept exact=2 rank-form=2 randomised=0 | pad rank->count {1150: 2} | kernel dim->count {34: 2} | extra kernel dim->count {0: 2} | leak dim->count {0: 2} | reference checked=0 agree=0 | validate entries=0 mismatches=0
+   time beep.commit: n=2 median=0.2918s min=0.2662s max=0.2918s
+   time beep.commit+bind+prove.cpu: n=2 median=0.4300s min=0.3900s max=0.4300s
+   time beep.prove: n=2 median=0.1417s min=0.1383s max=0.1417s
+   time beep.trace: n=2 median=0.0137s min=0.0114s max=0.0137s
+   time beep.verify: n=2 median=0.0088s min=0.0088s max=0.0088s
+   time exact: n=2 median=1.7097s min=1.6500s max=1.7097s
+   time exact.cpu: n=2 median=1.5900s min=1.5000s max=1.5900s
+   time exact.elim: n=2 median=1.6279s min=1.5621s max=1.6279s
+   time exact.kernel: n=2 median=0.0561s min=0.0479s max=0.0561s
+   time exact.rows: n=2 median=0.0315s min=0.0300s max=0.0315s
+   time rank: n=2 median=2.1237s min=2.0971s max=2.1237s
+   time rank.cpu: n=2 median=2.0200s min=1.9800s max=2.0200s
+   time rank.elim: n=2 median=2.0974s min=2.0721s max=2.0974s
+   peak exact.matrix_bytes: 38334912
+   peak exact.rss_delta_kb: 55572
+   peak rank.matrix_bytes: 18350080
+   peak rank.rss_delta_kb: 13784
+== 2048 114581
+threads=1 pads=2048 rule_p=false
+TOTAL rc-real: transcripts=2 accept exact=2 rank-form=2 randomised=0 | pad rank->count {1808: 2} | kernel dim->count {34: 2} | extra kernel dim->count {0: 2} | leak dim->count {0: 2} | reference checked=0 agree=0 | validate entries=0 mismatches=0
+   time beep.commit: n=2 median=0.5806s min=0.5718s max=0.5806s
+   time beep.commit+bind+prove.cpu: n=2 median=0.8400s min=0.8200s max=0.8400s
+   time beep.prove: n=2 median=0.2840s min=0.2584s max=0.2840s
+   time beep.trace: n=2 median=0.0297s min=0.0285s max=0.0297s
+   time beep.verify: n=2 median=0.0218s min=0.0213s max=0.0218s
+   time exact: n=2 median=3.5305s min=3.3840s max=3.5305s
+   time exact.cpu: n=2 median=3.3300s min=3.2400s max=3.3300s
+   time exact.elim: n=2 median=3.1803s min=3.0338s max=3.1803s
+   time exact.kernel: n=2 median=0.2112s min=0.2095s max=0.2112s
+   time exact.rows: n=2 median=0.1370s min=0.1361s max=0.1370s
+   time rank: n=2 median=3.4699s min=3.2866s max=3.4699s
+   time rank.cpu: n=2 median=3.2800s min=3.1500s max=3.2800s
+   time rank.elim: n=2 median=3.3009s min=3.1559s max=3.3009s
+   peak exact.matrix_bytes: 59387600
+   peak exact.rss_delta_kb: 100444
+   peak rank.matrix_bytes: 18350080
+   peak rank.rss_delta_kb: 1812

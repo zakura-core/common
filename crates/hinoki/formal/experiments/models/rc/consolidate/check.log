@@ -1,0 +1,42 @@
+== eps_pre = n_P * 2^-260.99 and 16 * eps_pre
+  n_P=   29: eps_pre=2^-256.13   16*eps_pre=2^-252.13
+  n_P=  129: eps_pre=2^-253.98   16*eps_pre=2^-249.98
+  n_P=  139: eps_pre=2^-253.87   16*eps_pre=2^-249.87
+  n_P= 4096: eps_pre=2^-248.99   16*eps_pre=2^-244.99
+== residual constants
+  4733 rho = 2^-115.7915
+  4746 rho = 2^-115.7875
+  31/2^128 = 2^-123.046   15/2^128 = 2^-124.093
+  wallet per-attempt delta_F <= eps_pre + 4746 rho + 31/2^128 = 2^-115.7781
+  capped, R=16: 16*delta = 2^-111.7781
+  without the G0 term: 16*(eps_pre+4746 rho) = 2^-111.7875
+== Lemma PASS product
+  Pr[RC13 passes] >= 2^-8.0487
+  with the G0 nonzero tests: >= 2^-8.0487
+  uncapped: delta/p = 2^-107.7294
+  proved Pr[all 16 attempts fail] <= (1-p)^16 = 0.9413  (no proved liveness)
+  if the pass rate were >= 1/2: Pr[CAP] <= 2^-16; 7000 passes of 7000 has probability <= 2^-7000 then
+== M13 Hall bound (stock law), float log-sum
+  sum = 2^-12.105  (1912 terms)
+  leading term 232*(1270/3048)^16 = 2^-12.3506
+  Monte-Carlo figures quoted: 184/1e6 = 2^-12.41, 211/1e6 = 2^-12.21
+== c_U rho, seven large circuits (Theorem U constants), and 16x
+  data  30916: c_U rho = 2^-113.2134   16x = 2^-109.2134
+  data  34525: c_U rho = 2^-113.3018   16x = 2^-109.3018
+  data  51931: c_U rho = 2^-113.8308   16x = 2^-109.8308
+  data  62280: c_U rho = 2^-114.2726   16x = 2^-110.2726
+  data  69332: c_U rho = 2^-112.6512   16x = 2^-108.6512
+  data 100656: c_U rho = 2^-113.2777   16x = 2^-109.2777
+  data 114581: c_U rho = 2^-113.6773   16x = 2^-109.6773
+== exact check, retry and cap
+  Pr[not (CV)] <= 2^-17.12: Pr[CAP at R=16] <= 2^-273.9
+  Pr[not (CV)] <= 2^-16.87: Pr[CAP at R=16] <= 2^-269.9
+== F2 at 2,048 pads
+  pairs 23548; E = pairs*1536/2032^32 = 2^-326.53
+== failing position families (honest probability, N = 2^13, 58 level-0 positions)
+  >=56 of 58 below 256: 2^-278.49
+  >=54 of 58 below 64 : 2^-408.86
+== RC13 memory (bytes)
+  echelon 102 x 140 x 16 = 228480 ; worst 102 x 203 x 16 = 331296 ; B1 = 27984
+== Lemma LOOP, exact rationals: SD((T,z) or CAP) <= min(R, 1/max(p,p')) * delta_F
+  cases 15000, violations 0, max SD/bound = 1.000000

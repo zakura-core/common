@@ -1,0 +1,2 @@
+Lemma LOOP: cases 16000 violations 0, max ratio SD/bound = 1.0
+tightness example: delta_F = 0.01 SD(R=1e4) = 1.0  ~ delta_F/p = 1.0

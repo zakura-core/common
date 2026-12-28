@@ -1,0 +1,27 @@
+== residuals (challenge and scale side), N = 2^13
+  KS13 chain without the W51 minor: 13+3318+15+44+1343+13 = 4746: c*rho = 2^-115.7875
+  with (N) checked by RC13: 3318+15+44+1343+13 = 4733: c*rho = 2^-115.7915
+== Lemma PASS: Pr[RC13 passes] >= prod(1-511/(8192-i))_58 * prod(1-441/(8192-i))_33 * (1-12045 rho) - 13 rho = 2^-8.0487
+   rule P_80 + RC13: joint residual 4733 rho + 2^-319 = 2^-115.7915; conditional on pass (rigorous floor) <= 2^-107.7427
+== M13, stock mixer (ideal law): Pr[no saturating matching] <= Hall sum = 2^-12.1045; leading term 232 (1270/3048)^16 = 2^-12.3506 (exact)
+   sampler factor 1 + beta, beta <= exp(3712*3048/2^64) - 1 = 2^-40.57
+   Pr[a given mixed word is dead] = (1270/3048)^16 = 2^-20.2086; expected dead words = 2^-12.3506 = 1/5223
+== stock + M13 + RC13: joint residual 4733 rho = 2^-115.7915; Pr[both pass] >= 2^-8.1382; conditional <= 2^-107.6533
+== seven large circuits, stock mixer + M16 (Theorem U graph): residual c_U rho
+  30916: c_U = 28263: 2^-113.2134; conditional on pass (pass >= 1 - 2^-17.12): 2^-113.2134
+  34525: c_U = 26583: 2^-113.3018; conditional on pass (pass >= 1 - 2^-17.12): 2^-113.3018
+  51931: c_U = 18423: 2^-113.8308; conditional on pass (pass >= 1 - 2^-17.12): 2^-113.8308
+  62280: c_U = 13563: 2^-114.2726; conditional on pass (pass >= 1 - 2^-17.12): 2^-114.2726
+  69332: c_U = 41731: 2^-112.6512; conditional on pass (pass >= 1 - 2^-16.87): 2^-112.6512
+  100656: c_U = 27031: 2^-113.2777; conditional on pass (pass >= 1 - 2^-16.87): 2^-113.2777
+  114581: c_U = 20491: 2^-113.6773; conditional on pass (pass >= 1 - 2^-16.87): 2^-113.6773
+== Pr[at least 56 of the 58 level-0 positions below 256] = 2^-278.49
+== Pr[at least 58 of the 58 level-0 positions below 64] = 2^-467.20
+== Pr[at least 56 of the 58 level-0 positions below 64] = 2^-436.34
+== Pr[at least 54 of the 58 level-0 positions below 64] = 2^-408.86
+== Pr[at least 52 of the 58 level-0 positions below 64] = 2^-383.35
+== Pr[at least 50 of the 58 level-0 positions below 64] = 2^-359.32
+== Pr[at least 48 of the 58 level-0 positions below 64] = 2^-336.48
+== Pr[at least 40 of the 58 level-0 positions below 64] = 2^-254.30
+== Pr[at least 58 of the 58 level-0 positions below 128] = 2^-370.00
+== Pr[at least 56 of the 58 level-0 positions below 128] = 2^-345.67

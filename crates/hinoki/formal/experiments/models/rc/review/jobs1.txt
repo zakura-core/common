@@ -1,0 +1,44 @@
+a01 3072 rc-synth $KS seed=7001 qr=1
+a02 3072 rc-synth $KS seed=7002
+a03 3072 rc-synth $KS seed=7003 pi=collide qr=1
+a04 3072 rc-synth $KS seed=7004 pi=fewpads:3 qr=1
+a05 3072 rc-synth $KS seed=7005 force=word:56:512:0 pos0=0-32*32 pos1=32-64*32 qr=1
+a06 3072 rc-synth $KS seed=7006 pos0=0-32*32 pos1=32-64*32 qr=1
+a07 3072 rc-synth $KS seed=7007 pi=below:512:1 pos0=0-32*32 qr=1
+a08 3072 rc-synth $KS seed=7008 fold0=1111 fold1=111 pos0=0 qr=1
+a09 3072 rc-synth $KS seed=7009 fold0=bbbb fold1=bbb qr=1
+a10 3072 rc-synth $KS seed=7010 pos0=0-58*58 pos1=0-33*33 qr=1
+a11 3072 rc-synth $KS seed=7011 pos0=0-64*58 qr=1
+a12 3072 rc-synth $KS seed=7012 deep=zero qr=1
+a13 3072 rc-synth $KS seed=7013 deep=one qr=1
+a14 3072 rc-synth $KS seed=7014 deep=dom qr=1
+a15 3072 rc-synth $KS seed=7015 gamma=unit qr=1
+a16 3072 rc-synth $KS seed=7016 gamma=g0one qr=1
+a17 3072 rc-synth $KS seed=7017 pi=lane:16 qr=1
+a18 3072 rc-synth $KS seed=7018 pi=l1lane qr=1
+a19 3072 rc-synth $KS seed=7019 pi=into:0:5 qr=1
+a20 3072 rc-synth $KS seed=7020 pos0=3 pos1=0 qr=1
+a21 3072 rc-synth $KS seed=7021 fold0=0000 fold1=000 qr=1
+a22 3072 rc-synth $KS seed=7022 force=word:56:2:0 qr=1
+a23 3072 rc-synth $KS seed=7023 force=pair:56:700:0:1 qr=1
+a24 3072 rc-synth $KS seed=7024 fold0=1111 fold1=111 qr=1
+a25 3072 rc-synth $KS seed=7025 fold0=rrrr fold1=111 pos1=0-8*8 qr=1
+a26 3072 rc-synth $KS seed=7026 pi=below:64:1 pos0=0-4*4 qr=1
+b01 2048 rc-synth $KS seed=7101 qr=1
+b02 2048 rc-synth $KS seed=7102 pi=collide qr=1
+b03 2048 rc-synth $KS seed=7103 pi=below:512:1 pos0=0-32*32 qr=1
+b04 2048 rc-synth $KS seed=7104 pos0=0-58*58 pos1=0-33*33 qr=1
+b05 2048 rc-synth $KS seed=7105 force=pair:56:700:0:1 qr=1
+b06 2048 rc-synth $KS seed=7106 force=pair:40:900:2:5
+b07 2048 rc-synth $KS seed=7107 force=word:56:2:0 qr=1
+b08 2048 rc-synth $KS seed=7108 fold0=1111 fold1=111 pos0=0 qr=1
+b09 2048 rc-real $KS seed=7109
+b10 2048 rc-synth $KS seed=7110 deep=dom qr=1
+p01 p80 rc-synth $KS seed=7201 qr=1
+p02 p80 rc-synth $KS seed=7202 force=blocks:7:8:1280 qr=1
+p03 p80 rc-synth $KS seed=7203 force=blocks:6:7:1280 qr=1
+p04 p80 rc-synth $KS seed=7204 force=blocks:8:20:1280 qr=1
+p05 p80 rc-synth $KS seed=7205 pos0=0-32*32 pos1=32-64*32 qr=1
+p06 p80 rc-synth $KS seed=7206 pos0=0-58*58 pos1=0-33*33 qr=1
+p07 p80 rc-real $KS seed=7207
+p08 p80 rc-synth $KS seed=7208 pos0=0-64*58 qr=1
