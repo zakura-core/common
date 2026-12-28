@@ -270,6 +270,7 @@ fn wallet_recovers_a_single_funded_note() {
 
 #[test]
 fn wallet_proof_binds_funded_notes_and_transaction() {
+    use super::super::closed::assert_proof_binds;
     use crate::circuit::{OrchardRecoveryKey, OrchardRecoveryWitness};
     let (sk, root, inputs) = wallet_inputs(FIXTURE_INPUTS);
     let witness = OrchardRecoveryWitness::new(sk, root, inputs).unwrap();
@@ -277,12 +278,10 @@ fn wallet_proof_binds_funded_notes_and_transaction() {
     assert_eq!(effects.balance, 14);
     let key = OrchardRecoveryKey::compile().unwrap();
     let proof = key.prove(&witness, [7; 32]).unwrap();
-    assert!(key.verify(effects, [7; 32], &proof));
-    assert!(!key.verify(effects, [8; 32], &proof));
+    assert_proof_binds(effects, [7; 32], |effects, sighash| {
+        key.verify(effects, sighash, &proof)
+    });
     let mut changed = effects;
-    changed.root[0] ^= 1;
-    assert!(!key.verify(changed, [7; 32], &proof));
-    changed = effects;
     changed.nullifiers[1] = effects.nullifiers[0];
     assert!(!key.verify(changed, [7; 32], &proof));
 }

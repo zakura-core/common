@@ -64,3 +64,105 @@ impl ClosedPoolStatement {
         (funded.iter().all(|value| *value != 0) && statement.valid()).then_some(statement)
     }
 }
+
+/// Assert that a closed pool proof binds every part of its statement.
+///
+/// `verifies` checks one proof against the statement and transaction digest it gets. The
+/// proof has to hold for `signed` and `digest`, and fail when any part of a root,
+/// nullifier, amount or digest changes. It also has to fail for a second byte string of
+/// the same field element, the value shifted by the field modulus: a nullifier with two
+/// spellings could be spent once under each.
+#[cfg(all(test, feature = "recovery-circuit"))]
+pub(super) fn assert_proof_binds(
+    signed: ClosedPoolStatement,
+    digest: [u8; 32],
+    verifies: impl Fn(ClosedPoolStatement, [u8; 32]) -> bool,
+) {
+    assert!(verifies(signed, digest), "the signed statement");
+
+    // The signed statement and digest with one of the four values replaced.
+    let with = |index: usize, value: [u8; 32]| {
+        let mut changed = (signed, digest);
+        match index {
+            0 => changed.0.root = value,
+            1 | 2 => changed.0.nullifiers[index - 1] = value,
+            _ => changed.1 = value,
+        }
+        verifies(changed.0, changed.1)
+    };
+    let [first, second] = signed.nullifiers;
+    let values = [
+        ("root", signed.root),
+        ("first nullifier", first),
+        ("second nullifier", second),
+        ("transaction digest", digest),
+    ];
+    for (index, (name, value)) in values.into_iter().enumerate() {
+        // The first and last byte of each part a verifier splits a value into: limbs of
+        // 12, 12 and 8 bytes for a root or a Sapling nullifier, and two words of 16 bytes
+        // for the digest.
+        for byte in [0, 11, 12, 15, 16, 23, 24, 31] {
+            for bit in [0, 7] {
+                let mut changed = value;
+                changed[byte] ^= 1 << bit;
+                assert!(
+                    !with(index, changed),
+                    "bit {bit} of byte {byte} of the {name}"
+                );
+            }
+        }
+        for shifted in shifted_by_modulus(value) {
+            assert!(
+                !with(index, shifted),
+                "the {name} shifted by the field modulus"
+            );
+        }
+    }
+
+    let nullifiers = [second, first];
+    assert!(
+        !verifies(
+            ClosedPoolStatement {
+                nullifiers,
+                ..signed
+            },
+            digest
+        ),
+        "order of the nullifiers"
+    );
+    for balance in [
+        signed.balance + 1,
+        signed.balance - 1,
+        -signed.balance,
+        0,
+        i64::MAX,
+        i64::MIN,
+    ] {
+        assert!(
+            !verifies(ClosedPoolStatement { balance, ..signed }, digest),
+            "an amount of {balance}"
+        );
+    }
+}
+
+/// `value` plus the Pallas base field modulus and `value` minus it, as 256-bit integers.
+/// A result that does not fit in 32 bytes is left out.
+#[cfg(all(test, feature = "recovery-circuit"))]
+fn shifted_by_modulus(value: [u8; 32]) -> impl Iterator<Item = [u8; 32]> {
+    use crate::backend::{ff::PrimeField, pasta_curves::pallas::Base as Fp};
+    // The modulus is one more than the largest field element, which is even.
+    let mut modulus = (-Fp::from(1)).to_repr();
+    modulus[0] += 1;
+    let shift = move |sign: i16| {
+        let mut shifted = [0; 32];
+        let mut carry = 0;
+        for (digit, (value, modulus)) in shifted.iter_mut().zip(value.into_iter().zip(modulus)) {
+            let sum = i16::from(value) + sign * i16::from(modulus) + carry;
+            // `rem_euclid` leaves a value from 0 to 255, so the cast keeps it.
+            *digit = sum.rem_euclid(256) as u8;
+            carry = sum.div_euclid(256);
+        }
+        (carry == 0).then_some(shifted)
+    };
+    [shift(1), shift(-1)].into_iter().flatten()
+}
