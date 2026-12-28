@@ -29,7 +29,8 @@ use orchard::ValuePool;
 use super::{
     coinbase,
     envelope::{BundleData, MapKind},
-    ironwood_joinsplit::{IronwoodJoinSplits, OrchardKeySwitch},
+    ironwood_joinsplit::IronwoodJoinSplits,
+    orchard_key_switch::OrchardKeySwitch,
     registry::BundleId,
     transparent,
 };

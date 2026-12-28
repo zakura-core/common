@@ -1,13 +1,14 @@
 //! Structurally checked NU9 transactions. Proofs and chain state still require verification.
 
 use super::{
-    PqTxOut,
-    ironwood_joinsplit::{IronwoodJoinSplits, OrchardKeySwitch},
+    PqTxOut, ironwood_joinsplit::IronwoodJoinSplits, orchard_key_switch::OrchardKeySwitch,
     sapling_withdrawal::SaplingWithdrawal,
 };
 use crate::transaction::Transaction;
 
+pub(super) mod encoding;
 mod fees;
+pub(super) mod transaction;
 pub use fees::FeeInputs;
 #[cfg(feature = "recovery-verification")]
 mod verification;

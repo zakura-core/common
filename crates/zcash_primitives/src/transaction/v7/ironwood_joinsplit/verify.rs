@@ -56,7 +56,7 @@ impl IronwoodJoinSplits {
         // Reading and authorizing a bundle give each statement a proof. Refuse any other
         // bundle here too, since pairing them below would skip a statement without one.
         if self.proofs.len() != self.joinsplits.len()
-            || orchard.is_some_and(|bundle| bundle.proofs.len() != bundle.spends.len())
+            || orchard.is_some_and(|bundle| bundle.proofs().len() != bundle.spends().len())
         {
             return false;
         }
@@ -129,9 +129,9 @@ impl IronwoodJoinSplits {
         };
         let spends: Vec<_> = (orchard.into_iter())
             .flat_map(|bundle| {
-                (bundle.spends.iter()).map(|spend| {
+                (bundle.spends().iter()).map(|spend| {
                     KeySwitchOrchardInstance::from_parts(
-                        RecoveryAnchor::from_bytes(bundle.anchor),
+                        RecoveryAnchor::from_bytes(bundle.anchor()),
                         spend.nullifiers,
                         sighash,
                         zcash_protocol::value::ZatBalance::from(spend.value_balance).into(),
@@ -139,7 +139,7 @@ impl IronwoodJoinSplits {
                 })
             })
             .collect();
-        let spend_proofs = orchard.map_or(&[][..], |bundle| &bundle.proofs);
+        let spend_proofs = orchard.map_or(&[][..], |bundle| bundle.proofs());
         validity_key.verify(
             authorization_key,
             orchard_key,

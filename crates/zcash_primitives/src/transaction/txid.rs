@@ -472,7 +472,7 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
 
     fn digest_ironwood_joinsplits(
         &self,
-        orchard: Option<&v7::ironwood_joinsplit::OrchardKeySwitch>,
+        orchard: Option<&v7::orchard_key_switch::OrchardKeySwitch>,
         joinsplits: &v7::ironwood_joinsplit::IronwoodJoinSplits,
     ) -> (Self::OrchardDigest, Self::IronwoodDigest) {
         (
@@ -896,7 +896,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
 
     fn digest_ironwood_joinsplits(
         &self,
-        orchard: Option<&v7::ironwood_joinsplit::OrchardKeySwitch>,
+        orchard: Option<&v7::orchard_key_switch::OrchardKeySwitch>,
         joinsplits: &v7::ironwood_joinsplit::IronwoodJoinSplits,
     ) -> (Self::OrchardDigest, Self::IronwoodDigest) {
         (
