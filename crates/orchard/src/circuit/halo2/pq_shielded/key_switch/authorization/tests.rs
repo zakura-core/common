@@ -406,3 +406,39 @@ fn decoded_frames(file: &[u8]) -> Vec<Vec<u8>> {
     assert_eq!(start, file.len(), "bytes follow the last frame");
     frames
 }
+
+/// Hinoki cannot depend on Orchard. Compare its opening fixtures with the
+/// actual profiles here, where all three Orchard constants are visible.
+#[test]
+fn closed_row_hiding_uses_orchard_profiles() {
+    use super::super::super::ironwood_joinsplit::proof::{PROFILE as RECOVERY, WIDE_FOLD_PROFILE};
+    use std::fmt::Write;
+
+    let hinoki = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hinoki");
+    if !hinoki.is_dir() {
+        // A standalone package does not contain the rest of the workspace.
+        return;
+    }
+    let fixtures = fs::read_to_string(hinoki.join("src/pcs/beep/orchard_profiles.txt")).unwrap();
+    let mut expected = String::new();
+    for (name, profile) in [
+        ("authorization", PROFILE),
+        ("recovery", RECOVERY),
+        ("payment", WIDE_FOLD_PROFILE),
+    ] {
+        let OpeningProfile {
+            ladder,
+            row_log,
+            recursive_k,
+            query_grinding,
+            final_log,
+        } = profile;
+        let rows = row_log.expect("Orchard specifies a witness grid");
+        writeln!(
+            expected,
+            "{name} {ladder} {rows} {recursive_k} {query_grinding} {final_log}"
+        )
+        .unwrap();
+    }
+    assert_eq!(fixtures, expected);
+}

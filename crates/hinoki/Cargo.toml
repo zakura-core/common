@@ -33,6 +33,8 @@ spin = { version = "0.9", default-features = false, features = ["lazy", "mutex",
 zstd = { version = "0.13", optional = true }
 
 [dev-dependencies]
+# Reuse the byte-for-byte prover tests’ seed stream without enabling device-key.
+blake3 = { version = "1.8", default-features = false }
 proptest = "1"
 
 [features]

@@ -640,8 +640,8 @@ struct Outcome {
 
 /// Run one opening of `policy` and check that the rows behind every hash its
 /// first multiproof publishes are independent of what it discloses.
-fn check_opening(policy: &Policy, stream: &mut Stream) -> Outcome {
-    let (opening, events) = Opening::new(policy, stream);
+fn check_opening(policy: &Policy, seed: u64) -> Outcome {
+    let (opening, events, mut stream) = sample_opening(policy, seed);
     let basis = NovelBasis::new(policy.packed_log);
     let disclosed = Disclosed::model(policy, &opening, &basis, events);
     assert_eq!(
@@ -649,7 +649,7 @@ fn check_opening(policy: &Policy, stream: &mut Stream) -> Outcome {
         policy.view_count(),
         "the model and the policy count different numbers of disclosed values"
     );
-    let hidden = HiddenChanges::find(&disclosed.views, stream);
+    let hidden = HiddenChanges::find(&disclosed.views, &mut stream);
     let queries = &disclosed.first_queries;
     let lanes = disclosed.first_lanes;
 
@@ -718,34 +718,84 @@ fn check_opening(policy: &Policy, stream: &mut Stream) -> Outcome {
     outcome
 }
 
-/// The opening geometries that ship, with the occupied words their unit tests
-/// pin: the hardware wallet's authorization, Recovery on its usual domain and
-/// on its tightest one, and the payment proof's two sizes with the wide
-/// second fold.
+/// Orchard compares these fixtures with the profiles it passes to keygen.
+/// Use the same parser as keygen and the occupied sizes from the BEEP budget tests.
 fn shipped_profiles() -> [(&'static str, Policy); 5] {
-    let policy = |packed_log, rates, work, second_fold, words, slacks| {
-        Policy::new(packed_log, rates, work, second_fold, words, Some(slacks)).unwrap()
+    use crate::{HinokiKey, OpeningProfile, pcs::PACKING_LOG};
+
+    let policy = |name: &str, packed_log: usize, words| {
+        let line = include_str!("orchard_profiles.txt")
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(name))
+            .unwrap();
+        let [_, ladder, rows, fold, work, last]: [&str; 6] = line
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let profile = OpeningProfile {
+            ladder,
+            row_log: Some(rows.parse().unwrap()),
+            recursive_k: fold.parse().unwrap(),
+            query_grinding: work.parse().unwrap(),
+            final_log: last.parse().unwrap(),
+        };
+        let policy =
+            HinokiKey::test_opening_policy(1 << (packed_log + PACKING_LOG), profile, words);
+        assert_eq!(policy.packed_log, packed_log);
+        policy
     };
     [
-        ("authorization", policy(13, [4, 7], 13, 3, 3_700, [12, 10])),
-        ("recovery 2^15", policy(15, [6, 8], 18, 3, 29_076, [14, 10])),
+        (
+            "authorization",
+            policy("authorization", 13, super::occupied::AUTHORIZATION),
+        ),
+        (
+            "recovery 2^15",
+            policy("recovery", 15, super::occupied::RECOVERY),
+        ),
         (
             "recovery 2^17",
-            policy(17, [6, 8], 18, 3, 125_201, [14, 10]),
+            policy("recovery", 17, super::occupied::KEY_SWITCH),
         ),
-        ("payment 2^16", policy(16, [6, 8], 18, 4, 60_599, [14, 10])),
-        ("payment 2^17", policy(17, [6, 8], 18, 4, 98_975, [14, 10])),
+        (
+            "payment 2^16",
+            policy("payment", 16, super::occupied::SMALL_PAYMENT),
+        ),
+        (
+            "payment 2^17",
+            policy("payment", 17, super::occupied::LARGE_PAYMENT),
+        ),
     ]
+}
+
+/// Seed each case separately so earlier samples cannot shift its draws.
+fn sample_opening(policy: &Policy, seed: u64) -> (Opening, Replay, Stream) {
+    let mut stream = Stream(seed);
+    let mut key = [0; 32];
+    key[..8].copy_from_slice(&seed.to_le_bytes());
+    let (opening, events) = super::with_fixed_randomness(key, || Opening::new(policy, &mut stream));
+    (opening, events, stream)
+}
+
+#[test]
+fn opening_replays_from_its_seed() {
+    let (_, policy) = shipped_profiles()[0];
+    let proof = |seed| sample_opening(&policy, seed).0.proof;
+    let original = proof(1);
+    assert!(original == proof(1));
+    assert!(original != proof(2));
 }
 
 /// Check `samples` openings of every shipped profile, each with its own data,
 /// pads and challenges.
 fn check_profiles(samples: usize, seed: u64) {
-    let mut stream = Stream(seed);
     for (name, policy) in shipped_profiles() {
         for sample in 0..samples {
             let start = Instant::now();
-            let outcome = check_opening(&policy, &mut stream);
+            let case_seed = ((policy.data_words as u64) << 32) + seed + sample as u64;
+            eprintln!("{name} sample {sample}, seed {case_seed}");
+            let outcome = check_opening(&policy, case_seed);
             eprintln!(
                 "{name} sample {sample}: {} views of rank {}, {} closed rows with \
                  published hashes, at least {} independent lanes in each, {} published upper \

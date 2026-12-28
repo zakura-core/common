@@ -223,6 +223,20 @@ impl HinokiKey {
         })
     }
 
+    /// Exercise the same shape and schedule selection as key generation without
+    /// compiling the circuit for each sampled opening.
+    #[cfg(test)]
+    pub(crate) fn test_opening_policy(
+        bits: usize,
+        profile: OpeningProfile<'_>,
+        words: usize,
+    ) -> Policy {
+        let shape = Self::witness_shape(bits, profile).unwrap();
+        let policy = Self::opening_policy(profile, shape, words).unwrap();
+        assert!(profile.final_log == 0 || profile.final_log == policy.final_log());
+        policy
+    }
+
     fn witness_shape(bits: usize, profile: OpeningProfile<'_>) -> Result<Shape, &'static str> {
         let log = arity(bits).max(20);
         let log_rows = profile

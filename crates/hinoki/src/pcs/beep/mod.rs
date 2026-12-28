@@ -513,7 +513,7 @@ fn distinct_queries(positions: usize, agreement: usize, required_bits: usize) ->
         .map_or(agreement + 1, |index| index + 1)
 }
 
-#[cfg(all(test, feature = "device-key"))]
+#[cfg(test)]
 thread_local! {
     /// A key and counter that replace the system generator on this thread.
     static FIXED_RANDOMNESS: core::cell::Cell<Option<(Seed, u64)>> =
@@ -522,7 +522,7 @@ thread_local! {
 
 /// Runs `prove` with every seed this thread draws derived from `key` and a
 /// counter, so a test can compare two provers byte for byte.
-#[cfg(all(test, feature = "device-key"))]
+#[cfg(test)]
 pub(crate) fn with_fixed_randomness<T>(key: Seed, prove: impl FnOnce() -> T) -> T {
     FIXED_RANDOMNESS.with(|fixed| fixed.set(Some((key, 0))));
     let result = prove();
@@ -531,7 +531,7 @@ pub(crate) fn with_fixed_randomness<T>(key: Seed, prove: impl FnOnce() -> T) -> 
 }
 
 fn random_seed() -> Option<Seed> {
-    #[cfg(all(test, feature = "device-key"))]
+    #[cfg(test)]
     if let Some((key, counter)) = FIXED_RANDOMNESS.with(|fixed| fixed.get()) {
         FIXED_RANDOMNESS.with(|fixed| fixed.set(Some((key, counter + 1))));
         let seed = blake3::Hasher::new_keyed(&key)
@@ -1395,6 +1395,16 @@ pub(super) fn verify(policy: &Policy, claim: PackedClaim<'_>, proof: &[u8]) -> b
         && matches!(transcript.wire, Wire::Verify([]))
 }
 
+/// Occupied words for the five cases shared by the budget and row tests.
+#[cfg(test)]
+mod occupied {
+    pub(super) const AUTHORIZATION: usize = 3_700;
+    pub(super) const RECOVERY: usize = 29_076;
+    pub(super) const KEY_SWITCH: usize = 125_201;
+    pub(super) const SMALL_PAYMENT: usize = 60_599;
+    pub(super) const LARGE_PAYMENT: usize = 98_975;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1654,8 +1664,8 @@ mod tests {
 
     fn policies() -> [Policy; 3] {
         [
-            Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap(),
-            Policy::new(15, [6, 8], 18, 3, 29_076, Some([14, 10])).unwrap(),
+            Policy::new(13, [4, 7], 13, 3, occupied::AUTHORIZATION, Some([12, 10])).unwrap(),
+            Policy::new(15, [6, 8], 18, 3, occupied::RECOVERY, Some([14, 10])).unwrap(),
             Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap(),
         ]
     }
@@ -1771,7 +1781,7 @@ mod tests {
     #[test]
     fn smaller_compact_profile_counts_distinct_queries_and_mask_views() {
         let default = Policy::new(15, [6, 8], 18, 3, 28_976, None).unwrap();
-        let smaller = Policy::new(15, [6, 8], 18, 3, 29_076, Some([14, 10])).unwrap();
+        let smaller = Policy::new(15, [6, 8], 18, 3, occupied::RECOVERY, Some([14, 10])).unwrap();
         assert_eq!(default.frame(), [0xef, 18, 4, 6, 3, 8]);
         assert_eq!(smaller.frame(), [0xef, 18, 4, 0x76, 3, 0x38]);
         assert_eq!(smaller.packed_words(), default.packed_words());
@@ -1849,14 +1859,14 @@ mod tests {
         let geometries = [
             (16, 57_088, 16, [37, 28], 36),
             (16, 57_089, 16, [37, 28], 37),
-            (16, 60_599, 16, [37, 28], 37),
+            (16, occupied::SMALL_PAYMENT, 16, [37, 28], 37),
             (16, 62_208, 16, [37, 28], 37),
             (16, 62_209, 16, [38, 28], 37),
             (16, 62_464, 16, [38, 28], 37),
             (16, 62_465, 17, [32, 25], 32),
             (17, 90_880, 17, [35, 27], 34),
             (17, 90_881, 17, [35, 27], 35),
-            (17, 98_975, 17, [35, 27], 35),
+            (17, occupied::LARGE_PAYMENT, 17, [35, 27], 35),
             (17, 100_096, 17, [35, 27], 35),
             (17, 100_097, 17, [36, 27], 35),
             (17, 101_888, 17, [36, 27], 35),
@@ -1877,8 +1887,8 @@ mod tests {
             );
         }
         for (min_log, words, views, min, max) in [
-            (16, 60_599, 1367, 23_824, 47_984),
-            (17, 98_975, 1472, 25_568, 50_592),
+            (16, occupied::SMALL_PAYMENT, 1367, 23_824, 47_984),
+            (17, occupied::LARGE_PAYMENT, 1472, 25_568, 50_592),
         ] {
             let policy = payment(min_log, words);
             assert_eq!(policy.view_count(), views);
@@ -1941,14 +1951,16 @@ mod tests {
         // key discloses more.
         let recovery = |data_words| Policy::new(17, [6, 8], 18, 3, data_words, Some([14, 10]));
         assert_eq!(headroom(recovery(128_000).unwrap()), 1146);
-        assert_eq!(headroom(recovery(125_201).unwrap()), 1183);
-        let authorization = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        assert_eq!(headroom(recovery(occupied::KEY_SWITCH).unwrap()), 1183);
+        let authorization =
+            Policy::new(13, [4, 7], 13, 3, occupied::AUTHORIZATION, Some([12, 10])).unwrap();
         assert_eq!(headroom(authorization), 1843);
     }
 
     #[test]
     fn authorization_degree_bound_uses_complete_final_fold_blocks() {
-        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let policy =
+            Policy::new(13, [4, 7], 13, 3, occupied::AUTHORIZATION, Some([12, 10])).unwrap();
         assert_eq!(policy.final_message_words(), 53);
         for (level, (log, dimension, queries)) in
             [(13, 424, 54), (9, 53, 32)].into_iter().enumerate()
@@ -1971,7 +1983,7 @@ mod tests {
             policy.update_key_digest(&mut state);
             (policy.frame(), *state.finalize().as_array())
         };
-        let (frame, pinned) = digest(3_700);
+        let (frame, pinned) = digest(occupied::AUTHORIZATION);
         let (other_frame, other) = digest(3_713);
         assert_eq!(frame, other_frame);
         assert_ne!(pinned, other);
