@@ -25,7 +25,7 @@ use super::super::{
 use super::{
     Instance, SaplingRecovery,
     native::SpendAuthority,
-    proof::SaplingRecoveryKey,
+    proof::{KEY_DIGEST, SaplingRecoveryKey},
     testing::{
         FIXTURE_INPUTS, child_keys, fixture, fixture_with, parent, recipient, sent,
         spending_key_keys,
@@ -55,6 +55,23 @@ fn the_binary_circuit_binds_the_cells_named_in_advance() {
     bound.sort_unstable();
     assert!(!bound.is_empty());
     assert_eq!(bound, expected);
+}
+
+/// A witness does not change the key. Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to
+/// write a new digest.
+#[test]
+fn key_matches_the_pinned_digest() {
+    let (circuit, _) = fixture(FIXTURE_INPUTS);
+    let compile =
+        |circuit: &SaplingRecovery| SaplingRecoveryKey::from_circuit(circuit).unwrap().key;
+    let digest = compile(&circuit.without_witnesses()).key_digest();
+    assert_eq!(compile(&circuit).key_digest(), digest);
+    if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+        let path = "src/circuit_data/circuit_description_ironwood_sapling_recovery";
+        std::fs::write(path, digest).expect("write the key digest");
+        return;
+    }
+    assert_eq!(digest, KEY_DIGEST);
 }
 
 /// Whether Hinoki proves the witness under a key of its own, and the proof verifies.

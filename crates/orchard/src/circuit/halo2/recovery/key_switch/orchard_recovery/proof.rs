@@ -34,6 +34,11 @@ const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/orchard-key-switch/native-pallas/v1";
 /// them.
 pub(super) const WORD_ADDITIONS: usize = 0;
 
+/// Pins what [`super::super::statement::KEY_DIGEST`] pins, for the statement that spends
+/// Orchard notes.
+const KEY_DIGEST: &[u8] =
+    include_bytes!("../../../../../circuit_data/circuit_description_ironwood_key_switch_orchard");
+
 /// The compiled statement with which a key switch spends old Orchard notes, shared by
 /// provers and verifiers.
 ///
@@ -42,9 +47,8 @@ pub(super) const WORD_ADDITIONS: usize = 0;
 /// the closed Orchard pool are under the keys that a [`KeyCommitment`] commits to, without
 /// the spending key, and that the public balance is their value.
 ///
-/// Experimental: nothing pins its digest, since the specification still has placeholders in
-/// the domains of its hashes, and Hinoki's complete soundness and zero-knowledge analyses
-/// are still open.
+/// Experimental: the specification still has placeholders in the domains of its hashes,
+/// and Hinoki's complete soundness and zero-knowledge analyses are still open.
 pub struct KeySwitchOrchardKey {
     pub(super) key: HinokiKey,
     input_bits: usize,
@@ -58,8 +62,18 @@ impl fmt::Debug for KeySwitchOrchardKey {
 }
 
 impl KeySwitchOrchardKey {
-    /// Compiles the statement.
+    /// Compiles the statement and checks it against the pinned key digest, so a prover
+    /// and a verifier agree on the relation and its opening profile.
     pub fn new() -> Result<Self, String> {
+        let key = Self::compile()?;
+        if key.key.key_digest() != KEY_DIGEST {
+            return Err("compiled Orchard key switch key differs from the pinned digest".into());
+        }
+        Ok(key)
+    }
+
+    /// Compiles the statement without checking the pinned digest.
+    fn compile() -> Result<Self, String> {
         let (cells, hashes, synthesized) = Self::bound_cells()?;
         // The anchor is the only digest, and what each input reveals is a field element.
         let mut columns = shape_columns(1, NOTES, 0, BALANCE_ROW + 1);
@@ -165,5 +179,24 @@ impl KeySwitchOrchardKey {
     /// since the circuit permits the same note in two slots.
     fn accepts_instance(&self, instances: &[&[Fp]]) -> bool {
         distinct_nullifiers::<NOTES>(instances) && self.key.accepts_instance(instances)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::{KEY_DIGEST, KeySwitchOrchardKey};
+
+    /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write a new digest.
+    #[test]
+    fn key_matches_the_pinned_digest() {
+        let digest = KeySwitchOrchardKey::compile().unwrap().key.key_digest();
+        if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+            let path = "src/circuit_data/circuit_description_ironwood_key_switch_orchard";
+            fs::write(path, digest).expect("write the key digest");
+            return;
+        }
+        assert_eq!(digest, KEY_DIGEST);
     }
 }

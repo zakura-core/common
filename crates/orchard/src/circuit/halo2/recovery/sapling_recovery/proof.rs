@@ -5,7 +5,10 @@ use alloc::{format, string::String, vec::Vec};
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
     CapturedHash, CapturedHashes,
 };
-use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+use crate::backend::halo2_proofs::{
+    circuit::Value,
+    plonk::{Circuit, ConstraintSystem},
+};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use hinoki::{CircuitLayout, HinokiKey, HinokiProof, KeygenOptions};
 
@@ -26,17 +29,37 @@ use super::{
 
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/sapling-recovery/native-pallas/v1";
 
+/// The digest of the compiled relation, which fixes its constraints, its transcript
+/// domain and its opening profile.
+pub(super) const KEY_DIGEST: &[u8] =
+    include_bytes!("../../../../circuit_data/circuit_description_ironwood_sapling_recovery");
+
 /// The compiled SaplingRecovery relation.
 ///
-/// Nothing pins its digest, since the specification still has placeholders in the domains
-/// of its hashes.
+/// Experimental: the specification still has placeholders in the domains of its hashes.
 pub(super) struct SaplingRecoveryKey {
     pub(super) key: HinokiKey,
     input_bits: usize,
 }
 
 impl SaplingRecoveryKey {
-    /// Compile the relation. The circuit needs no witness.
+    /// Compiles the relation without a witness and checks it against the pinned key
+    /// digest, so a prover and a verifier agree on the relation and its opening profile.
+    pub(super) fn new() -> Result<Self, String> {
+        let blank = SaplingRecovery {
+            pre_quantum: Value::unknown(),
+            authority: Value::unknown(),
+            inputs: core::array::from_fn(|_| Value::unknown()),
+        };
+        let key = Self::from_circuit(&blank)?;
+        if key.key.key_digest() != KEY_DIGEST {
+            return Err("compiled Sapling recovery key differs from the pinned digest".into());
+        }
+        Ok(key)
+    }
+
+    /// Compiles the relation without checking the pinned digest. The circuit needs no
+    /// witness.
     pub(super) fn from_circuit(circuit: &SaplingRecovery) -> Result<Self, String> {
         let (cells, hashes, synthesized) = Self::bound_cells(circuit)?;
         // Compile the field circuit for these bindings while the binary

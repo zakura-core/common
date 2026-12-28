@@ -1,13 +1,13 @@
 //! Wallet and verifier entry points for Sapling recovery.
 use super::super::ClosedPoolStatement;
-use super::{Instance, RecoveryAnchor, SaplingRecovery, Value, ValueSum, proof};
+use super::{Instance, RecoveryAnchor, ValueSum, proof};
 use alloc::string::String;
 #[cfg(feature = "closed-pool-recovery")]
 use {
     super::super::ClosedPoolPath,
     super::super::gadget::static_tree::{CIPHERTEXT_BYTES, DEPTH, StaticLeaf, StaticPath},
     super::{
-        InputNote, SpendAuthority,
+        InputNote, SaplingRecovery, SpendAuthority,
         native::{AFTER_ZIP_212, BEFORE_ZIP_212},
     },
     crate::backend::{ff::PrimeField, group::Curve},
@@ -205,14 +205,10 @@ impl core::fmt::Debug for SaplingRecoveryKey {
     }
 }
 impl SaplingRecoveryKey {
-    /// Compile the relation without a wallet or note data.
+    /// Compile the relation without a wallet or note data, and check it against the
+    /// pinned key digest.
     pub fn compile() -> Result<Self, String> {
-        let blank = SaplingRecovery {
-            pre_quantum: Value::unknown(),
-            authority: Value::unknown(),
-            inputs: core::array::from_fn(|_| Value::unknown()),
-        };
-        proof::SaplingRecoveryKey::from_circuit(&blank).map(Self)
+        proof::SaplingRecoveryKey::new().map(Self)
     }
     #[cfg(feature = "closed-pool-recovery")]
     /// Prove the funded notes against the final transaction digest.
