@@ -1105,10 +1105,7 @@ impl FieldSide {
             });
             if let Some((cell, 7)) = range {
                 Sized::TwoBits(cell)
-            } else if !range.is_some_and(|(_, mask)| {
-                let n = mask.count_ones();
-                n >= 2 && n.is_power_of_two() && u32::from(mask) == (1u32 << n) - 1
-            }) {
+            } else if !range.is_some_and(|(_, mask)| layout::discharged_by_width(mask)) {
                 if let Some((constant, terms)) = gate.boolean_affine() {
                     Sized::Bit(constant, terms)
                 } else {

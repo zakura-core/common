@@ -730,6 +730,18 @@ impl Layout {
     }
 }
 
+/// The gates that a block of rows keeps, and the cell of each gate that the
+/// width of its cell stands for, with the numbers that the gate allows.
+type Kept = (Vec<(usize, Gate)>, Vec<(Cell, u16)>);
+
+/// Whether a range of these numbers is all that a width says: the first
+/// few numbers, a power of two of them, and at least two. `mask` has a bit
+/// for each number of the range.
+pub(crate) fn discharged_by_width(mask: u16) -> bool {
+    let numbers = mask.count_ones();
+    numbers >= 2 && numbers.is_power_of_two() && u32::from(mask) == (1u32 << numbers) - 1
+}
+
 /// A copy cycle can resolve an advice cell to another cell or to a fixed value.
 /// Store the fixed values once per cycle so every advice cell only needs an index.
 pub(super) struct CopyAliases {
@@ -1256,24 +1268,41 @@ impl Layout {
             gate => check_advice(&gate.to_expr(), blinded),
         };
         // Keep a gate of a kind, with the leaves of the gate on its row.
-        let keep = |kind: &Kind, id: usize, cells: &[Cell], kept: &mut Vec<(usize, Gate)>| {
+        //
+        // Most gates of a circuit say that an advice cell is one of the
+        // first few numbers, a power of two of them. The width of the cell
+        // says that too once it is narrowed to them, which it is below.
+        // Such a gate has no other use: no pass rewrites it, since a cell
+        // of that width is neither defined by other cells nor put in their
+        // place, and the compiler writes nothing for it. So it is not
+        // kept, only its cell with the numbers.
+        let keep = |kind: &Kind, id: usize, cells: &[Cell], kept: &mut Kept| {
             match kind {
                 Kind::Zero => {}
                 Kind::Fails => return Err("constant gate fails"),
                 Kind::Shape(shape, leaves) => {
+                    if let (Some((_, mask)), &[leaf]) = (shape.range, &leaves[..])
+                        && discharged_by_width(mask)
+                        && let cell = cells[leaf as usize]
+                        && (cell as usize) < advice_len
+                        && !unreadable(cell)
+                    {
+                        kept.1.push((cell, mask));
+                        return Ok(());
+                    }
                     let cells = leaves.iter().map(|&leaf| cells[leaf as usize]);
                     let gate = Gate::Shaped(shape.clone(), cells.collect());
                     check_gate(&gate, "gate queries blinded advice")?;
-                    kept.push((id, gate));
+                    kept.0.push((id, gate));
                 }
             }
             Ok(())
         };
         const BLOCK: usize = 256;
-        let blocks: Vec<Result<Vec<(usize, Gate)>, &'static str>> = (0..rows.div_ceil(BLOCK))
+        let blocks: Vec<Result<Kept, &'static str>> = (0..rows.div_ceil(BLOCK))
             .into_par_iter()
             .map(|block| {
-                let mut kept = Vec::new();
+                let mut kept = Kept::default();
                 // The leaves of a gate on a row that are cells, and what
                 // says which kind of row it is.
                 let mut cells: Vec<Cell> = Vec::new();
@@ -1372,10 +1401,13 @@ impl Layout {
             })
             .collect();
         // One allocation for all of them, in place of one that grows.
-        let kept = |block: &Result<Vec<_>, _>| block.as_ref().map_or(0, Vec::len);
+        let kept = |block: &Result<Kept, _>| block.as_ref().map_or(0, |kept| kept.0.len());
         gates.reserve_exact(blocks.iter().map(kept).sum());
+        let mut discharged = Vec::new();
         for block in blocks {
-            gates.extend(block?);
+            let (kept, narrow) = block?;
+            gates.extend(kept);
+            discharged.push(narrow);
         }
         // A lookup's table and inputs depend on the lookup alone, and a
         // circuit has a couple of dozen, most of them short. So they are
@@ -1567,7 +1599,8 @@ impl Layout {
             .into_par_iter()
             .map(|gate| gates[gate].1.range())
             .collect();
-        for (cell, mask) in ranges.into_iter().flatten() {
+        let discharged = discharged.into_iter().flatten();
+        for (cell, mask) in ranges.into_iter().flatten().chain(discharged) {
             let high = u16::BITS - mask.leading_zeros() - 1;
             widths[cell as usize] = widths[cell as usize].min(high_bits(u64::from(high)));
         }
