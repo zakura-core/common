@@ -353,12 +353,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e5e8f6c15a24b9a3ee5efec809ccd006d3b30e8b3bb63c39af737c7f87daa1d"
 
 [[package]]
-name = "equivalent"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
-
-[[package]]
 name = "errno"
 version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -487,12 +481,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hashbrown"
-version = "0.17.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-
-[[package]]
 name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -537,16 +525,6 @@ checksum = "ad20fb6cf815e76ce9b9eca74f347740ab99059fe4b5e4a002403d0441a02983"
 dependencies = [
  "incrementalmerkletree",
  "proptest",
-]
-
-[[package]]
-name = "indexmap"
-version = "2.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
-dependencies = [
- "equivalent",
- "hashbrown",
 ]
 
 [[package]]
@@ -696,15 +674,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
-]
-
-[[package]]
-name = "proc-macro-crate"
-version = "3.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
-dependencies = [
- "toml_edit",
 ]
 
 [[package]]
@@ -1114,36 +1083,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
-name = "toml_datetime"
-version = "1.1.1+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3165f65f62e28e0115a00b2ebdd37eb6f3b641855f9d636d3cd4103767159ad7"
-dependencies = [
- "serde_core",
-]
-
-[[package]]
-name = "toml_edit"
-version = "0.25.15+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1340ea94a5856333492c9064b02c778b191dd2c853778d9609debdcdfea3a614"
-dependencies = [
- "indexmap",
- "toml_datetime",
- "toml_parser",
- "winnow",
-]
-
-[[package]]
-name = "toml_parser"
-version = "1.1.3+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d38ac1cf9b95face32296c0a3ede1fdc270627c9d9c02a7274dd6d960dc4d56"
-dependencies = [
- "winnow",
-]
-
-[[package]]
 name = "tracing"
 version = "0.1.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1248,15 +1187,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "winnow"
-version = "1.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1273,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-address"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "bech32",
  "blake2b_simd",
@@ -1284,7 +1214,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-bellman"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "blake2s_simd",
  "ff",
@@ -1294,31 +1224,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "zakura-bento"
-version = "0.1.0"
-dependencies = [
- "zakura-bento-core",
- "zakura-bento-macros",
-]
-
-[[package]]
-name = "zakura-bento-core"
-version = "0.1.0"
-
-[[package]]
-name = "zakura-bento-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "zakura-bento-core",
-]
-
-[[package]]
 name = "zakura-bls12-381"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "ff",
  "group",
@@ -1329,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-equihash"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "blake2b_simd",
  "corez",
@@ -1337,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-halo2-gadgets"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "arrayvec",
  "bitvec",
@@ -1355,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-halo2-poseidon"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "ff",
  "group",
@@ -1364,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-halo2-proofs"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "blake2b_simd",
  "ff",
@@ -1378,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-hinoki"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "blake2s_simd",
  "blake3",
@@ -1391,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-jubjub"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "ff",
  "group",
@@ -1402,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-keys"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "bech32",
  "bs58",
@@ -1418,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-note-encryption"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "chacha20",
  "chacha20poly1305",
@@ -1429,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-orchard"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "blake2b_simd",
  "corez",
@@ -1445,7 +1352,6 @@ dependencies = [
  "tracing",
  "zakura-note-encryption",
  "zakura-orchard-legacy",
- "zakura-sensei",
  "zcash_spec",
  "zeroize",
  "zip32",
@@ -1453,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-orchard-legacy"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "ff",
  "group",
@@ -1467,14 +1373,14 @@ dependencies = [
 
 [[package]]
 name = "zakura-pairing"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "group",
 ]
 
 [[package]]
 name = "zakura-pasta-curves"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "blake2b_simd",
  "cc",
@@ -1488,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-primitives"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "blake2b_simd",
  "corez",
@@ -1533,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-protocol"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "corez",
  "hex",
@@ -1544,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-reddsa"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "blake2b_simd",
  "group",
@@ -1558,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-redjubjub"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "rand_core 0.10.1",
  "thiserror",
@@ -1568,7 +1474,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-sapling-crypto"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "blake2b_simd",
  "blake2s_simd",
@@ -1594,50 +1500,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "zakura-sensei"
-version = "0.2.0-rc.1"
-dependencies = [
- "blake2b_simd",
- "once_cell",
- "rand 0.10.2",
- "subtle",
- "zakura-bento",
- "zakura-sensei-artifacts",
- "zakura-sensei-macros",
- "zakura-sensei-shared",
- "zakura-udon",
-]
-
-[[package]]
-name = "zakura-sensei-artifacts"
-version = "0.3.0-rc.1"
-dependencies = [
- "zakura-bento",
- "zakura-sensei-shared",
- "zakura-udon",
-]
-
-[[package]]
-name = "zakura-sensei-macros"
-version = "0.1.2-rc.1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "zakura-sensei-shared",
-]
-
-[[package]]
-name = "zakura-sensei-shared"
-version = "0.3.0-rc.1"
-dependencies = [
- "zakura-bento",
- "zakura-udon",
-]
-
-[[package]]
 name = "zakura-sinsemilla"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "group",
  "once_cell",
@@ -1647,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-transparent"
-version = "8.0.0-alpha.8"
+version = "8.0.0-alpha.9"
 dependencies = [
  "bip32",
  "blake2b_simd",
@@ -1667,14 +1531,6 @@ dependencies = [
  "zcash_spec",
  "zip32",
  "zpq-blake2-160",
-]
-
-[[package]]
-name = "zakura-udon"
-version = "0.4.0-rc.1"
-dependencies = [
- "cc",
- "zakura-bento",
 ]
 
 [[package]]

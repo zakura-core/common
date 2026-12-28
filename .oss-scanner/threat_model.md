@@ -3,10 +3,7 @@
 This repository holds the Zakura Common libraries: Zakura's forks of the Zcash
 ecosystem's cryptography and protocol crates (halo2, Orchard, Sapling,
 `pasta_curves`, `bls12_381`, `jubjub`, `bellman`, RedDSA, Equihash, note
-encryption, transaction and address encoding, ZIP 321), plus two unpublished
-experimental members: `zakura-udon` (Pasta field and curve arithmetic with
-allocation-free FFTs, not yet used by Zakura) and the `zakura-bento*` crates
-(compile-time arithmetic that derives Udon's constants). The library crates
+encryption, transaction and address encoding, ZIP 321). The library crates
 are published to crates.io. Their most important consumer is the
 [Zakura](https://github.com/zakura-core/zakura) full node, which uses them to
 verify every proof, signature, Equihash solution and transaction on the Zcash
@@ -23,7 +20,7 @@ Everything that comes from the blockchain or the network is attacker-chosen:
   built on them (`zakura-orchard`, `zakura-sapling-crypto`, `zakura-proofs`).
 - **Encoded group elements and field elements**: every `from_bytes`,
   `from_repr` or point decompression in `zakura-pasta-curves`,
-  `zakura-bls12-381`, `zakura-jubjub` and `zakura-udon`, and the value
+  `zakura-bls12-381` and `zakura-jubjub`, and the value
   commitments, nullifiers, anchors and keys built from them.
 - **Signatures** verified by `zakura-reddsa`, `zakura-redjubjub` and
   `zakura-reddsa-frost`, and the messages and public keys they are checked
@@ -50,22 +47,18 @@ by the caller, and documented preconditions on arguments.
    [`valargroup/voting-circuits`](https://github.com/valargroup/voting-circuits)
    is the other verifier whose soundness is in scope.
 2. **Arithmetic.** Field and curve operations in `zakura-pasta-curves`,
-   `zakura-bls12-381`, `zakura-jubjub`, `zakura-udon` and the polynomial and
+   `zakura-bls12-381`, `zakura-jubjub` and the polynomial and
    multi-scalar code in `zakura-halo2-proofs` and `zakura-bellman`. A wrong
    result for any input, including non-canonical encodings, points not on the
    curve or not in the prime-order subgroup, and the identity, is a consensus
    bug upstream of everything else. The `x86_64-asm` paths in
-   `zakura-pasta-curves` and `zakura-udon` must agree with the portable code.
+   `zakura-pasta-curves` must agree with the portable code.
 3. **Decoding.** Parsers that panic, loop, or allocate without bound on
    malformed input let a peer attack any node or wallet that uses them.
 4. **Secret-key operations in wallets.** Signing, key derivation, note
    decryption and the FROST protocol in `zakura-reddsa-frost` must not leak
    secrets through their outputs or through secret-dependent timing or
    memory access, and signing must never reuse a nonce.
-
-`zakura-udon` and the `zakura-bento*` crates matter less until Zakura uses
-them. A bug in `bento`'s compile-time arithmetic would surface as a wrong
-constant in Udon, so test it through Udon's vectors.
 
 Less important: proving performance, `no_std` and bare-metal build
 configurations, benchmarks, the `dev-graph`, `test-dependencies` and

@@ -14,7 +14,8 @@ authorizing data commitment are still defined: some lack authorizing data, some 
 signatures of other sighash variants, and some an unknown consensus branch ID. The
 oracle checks only those two digests for them, hashing every `sighashInfo` as given.
 
-Ironwood variant 2 activates on the prototype NU9 branch. Its effecting data
+This oracle retains the retired Ironwood variant 2 rules to replay historical
+NU9 vectors. Ordinary transactions reject this format. Its effecting data
 is that of Ironwood variant 0
 followed by 1,600 bytes per Action in Action order. Its effects digest appends
 
@@ -240,7 +241,7 @@ ORCHARD_PERSON = {
 
 IRONWOOD_OPAQUE_PAYLOADS = (4, 2)
 OPAQUE_PAYLOAD_LEN = 1600
-# The prototype NU9 consensus branch ID, from which the opaque payload variant is active.
+# The branch ID encoded in the historical Ironwood variant 2 vectors.
 NU9_BRANCH_ID = 0x3D9F4C21
 
 

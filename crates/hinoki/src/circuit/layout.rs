@@ -4,6 +4,7 @@
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     vec::Vec,
 };
 
@@ -21,6 +22,7 @@ type CellMap<V> = BTreeMap<Cell, V>;
 use crate::{InstanceShape, multicore::prelude::*};
 
 mod inlining;
+mod rewrites;
 
 pub type Cell = u32;
 /// A fixture cell's advice column and row.
@@ -141,6 +143,24 @@ impl Expr {
             Self::Mul(..) => return None,
         }
         Some(())
+    }
+
+    /// Mark each cell that the expression reads inside a product. `inside`
+    /// says whether the expression is itself inside one.
+    fn mark_products(&self, inside: bool, marks: &mut [bool]) {
+        match self {
+            Self::Atom(Atom::Cell(cell)) => marks[*cell as usize] |= inside,
+            Self::Atom(Atom::Const(_)) => {}
+            Self::Neg(value) | Self::Scale(_, value) => value.mark_products(inside, marks),
+            Self::Add(left, right) => {
+                left.mark_products(inside, marks);
+                right.mark_products(inside, marks);
+            }
+            Self::Mul(left, right) => {
+                left.mark_products(true, marks);
+                right.mark_products(true, marks);
+            }
+        }
     }
 
     fn visit_cells(&self, visit: &mut impl FnMut(Cell)) {
@@ -275,6 +295,212 @@ impl Expr {
     }
 }
 
+impl Expr {
+    /// Put the number of each cell among the distinct cells of the
+    /// expression, in the order of their first use, in place of the cell.
+    /// `cells` is given empty and returns those cells in that order.
+    fn number_cells(&mut self, cells: &mut Vec<Cell>) {
+        match self {
+            Self::Atom(Atom::Cell(cell)) => {
+                let known = cells.iter().position(|other| other == cell);
+                let number = known.unwrap_or_else(|| {
+                    cells.push(*cell);
+                    cells.len() - 1
+                });
+                *cell = number as Cell;
+            }
+            Self::Atom(Atom::Const(_)) => {}
+            Self::Neg(value) | Self::Scale(_, value) => value.number_cells(cells),
+            Self::Add(left, right) | Self::Mul(left, right) => {
+                left.number_cells(cells);
+                right.number_cells(cells);
+            }
+        }
+    }
+
+    /// The expression with `cells[n]` in place of cell `n`: what
+    /// [`Self::number_cells`] was given, if `cells` is what it returned.
+    fn with_cells(&self, cells: &[Cell]) -> Self {
+        let boxed = |value: &Self| Box::new(value.with_cells(cells));
+        match self {
+            Self::Atom(Atom::Cell(cell)) => Self::Atom(Atom::Cell(cells[*cell as usize])),
+            Self::Atom(atom) => Self::Atom(*atom),
+            Self::Neg(value) => Self::Neg(boxed(value)),
+            Self::Scale(factor, value) => Self::Scale(*factor, boxed(value)),
+            Self::Add(left, right) => Self::Add(boxed(left), boxed(right)),
+            Self::Mul(left, right) => Self::Mul(boxed(left), boxed(right)),
+        }
+    }
+}
+
+/// What the gates of one shape have in common.
+///
+/// A circuit has a gate on many rows, and on most of them it comes to the
+/// same expression over other cells. Such gates differ in their cells and
+/// in nothing else, so the expression is kept once, with the number of a
+/// cell among the distinct cells of a gate, in the order of their first
+/// use, where a gate has the cell. Two gates of a shape have the same cell
+/// in two places together or not at all.
+///
+/// What a pass asks of a gate without changing it is mostly the same for
+/// every gate of a shape, up to the cells. So it is read here, once.
+pub struct Shape {
+    expr: Expr,
+    /// How many times the expression reads each cell.
+    uses: Vec<u32>,
+    /// [`Expr::range`] of the expression.
+    range: Option<(Cell, u16)>,
+    /// [`Expr::boolean_affine`] of the expression.
+    boolean: Option<(Fp, Vec<(Cell, Fp)>)>,
+    /// What [`Expr::affine`] collects from the expression.
+    affine: Option<AffineForm>,
+}
+
+impl Shape {
+    /// The shape of `expr`, and its distinct cells in the order of their
+    /// first use.
+    fn of(mut expr: Expr) -> (Self, Vec<Cell>) {
+        let mut cells = Vec::new();
+        expr.number_cells(&mut cells);
+        let mut uses = alloc::vec![0; cells.len()];
+        expr.visit_cells(&mut |cell| uses[cell as usize] += 1);
+        let mut constant = Fp::ZERO;
+        let mut terms = Terms::default();
+        let affine = expr.affine(Fp::ONE, &mut constant, &mut terms);
+        let shape = Self {
+            uses,
+            range: expr.range(),
+            boolean: expr.boolean_affine(),
+            affine: affine.map(|()| (constant, terms.0)),
+            expr,
+        };
+        (shape, cells)
+    }
+}
+
+/// A gate: an expression of its own, or a [`Shape`] with the cells of this
+/// gate. A pass that rewrites a gate gives it an expression of its own.
+pub enum Gate {
+    Owned(Expr),
+    Shaped(Arc<Shape>, Box<[Cell]>),
+}
+
+impl From<Expr> for Gate {
+    fn from(expr: Expr) -> Self {
+        Self::Owned(expr)
+    }
+}
+
+/// The cells of a form of a shape, in the order of the cells as
+/// [`Terms`] keeps them. Distinct numbers are distinct cells.
+fn form_cells(terms: &[(Cell, Fp)], cells: &[Cell]) -> Vec<(Cell, Fp)> {
+    let mut terms: Vec<_> = (terms.iter())
+        .map(|&(number, weight)| (cells[number as usize], weight))
+        .collect();
+    terms.sort_unstable_by_key(|&(cell, _)| cell);
+    terms
+}
+
+impl Gate {
+    /// The expression of the gate.
+    pub(crate) fn to_expr(&self) -> Expr {
+        match self {
+            Self::Owned(expr) => expr.clone(),
+            Self::Shaped(shape, cells) => shape.expr.with_cells(cells),
+        }
+    }
+
+    pub(crate) fn into_expr(self) -> Expr {
+        match self {
+            Self::Owned(expr) => expr,
+            Self::Shaped(shape, cells) => shape.expr.with_cells(&cells),
+        }
+    }
+
+    /// The expression to walk, and the cells that its cells are numbers
+    /// of, if they are.
+    pub(crate) fn view(&self) -> (&Expr, Option<&[Cell]>) {
+        match self {
+            Self::Owned(expr) => (expr, None),
+            Self::Shaped(shape, cells) => (&shape.expr, Some(cells)),
+        }
+    }
+
+    /// The shape of the gate and its cells, if it has one.
+    pub(crate) fn shaped(&self) -> Option<(&Arc<Shape>, &[Cell])> {
+        match self {
+            Self::Owned(_) => None,
+            Self::Shaped(shape, cells) => Some((shape, cells)),
+        }
+    }
+
+    /// Every cell that the gate reads, at least once each. A cell that the
+    /// gate reads again may come again.
+    fn each_cell(&self, visit: &mut impl FnMut(Cell)) {
+        match self {
+            Self::Owned(expr) => expr.visit_cells(visit),
+            Self::Shaped(_, cells) => cells.iter().copied().for_each(visit),
+        }
+    }
+
+    /// The cells that the gate reads, with how many times it reads each. A
+    /// cell may come in several parts.
+    fn uses(&self, count: &mut impl FnMut(Cell, usize)) {
+        match self {
+            Self::Owned(expr) => expr.visit_cells(&mut |cell| count(cell, 1)),
+            Self::Shaped(shape, cells) => {
+                for (&cell, &uses) in cells.iter().zip(&shape.uses) {
+                    count(cell, uses as usize);
+                }
+            }
+        }
+    }
+
+    /// [`Expr::range`] of the gate.
+    pub fn range(&self) -> Option<(Cell, u16)> {
+        match self {
+            Self::Owned(expr) => expr.range(),
+            Self::Shaped(shape, cells) => shape
+                .range
+                .map(|(number, mask)| (cells[number as usize], mask)),
+        }
+    }
+
+    /// [`Expr::boolean_affine`] of the gate.
+    pub fn boolean_affine(&self) -> Option<(Fp, Vec<(Cell, Fp)>)> {
+        match self {
+            Self::Owned(expr) => expr.boolean_affine(),
+            Self::Shaped(shape, cells) => {
+                let (constant, terms) = shape.boolean.as_ref()?;
+                Some((*constant, form_cells(terms, cells)))
+            }
+        }
+    }
+
+    /// What [`Expr::affine`] collects from the gate.
+    fn affine_form(&self) -> Option<AffineForm> {
+        match self {
+            Self::Owned(expr) => {
+                let mut constant = Fp::ZERO;
+                let mut terms = Terms::default();
+                expr.affine(Fp::ONE, &mut constant, &mut terms)?;
+                Some((constant, terms.0))
+            }
+            Self::Shaped(shape, cells) => {
+                let (constant, terms) = shape.affine.as_ref()?;
+                Some((*constant, form_cells(terms, cells)))
+            }
+        }
+    }
+
+    /// Whether the gate reads a cell that `defined` has.
+    fn reads_any(&self, defined: &[bool]) -> bool {
+        let mut any = false;
+        self.each_cell(&mut |cell| any |= defined.get(cell as usize).copied().unwrap_or(false));
+        any
+    }
+}
+
 pub struct Lookup {
     pub table: Vec<Vec<Fp>>,
     pub key_positions: Vec<usize>,
@@ -294,11 +520,13 @@ impl Lookup {
 type AffineForm = (Fp, Vec<(Cell, Fp)>);
 
 pub struct Layout {
-    /// The affine form of each gate that has one, if `propagate_widths` has
-    /// read them and no gate has changed since. The next pass reads the
-    /// same forms, and takes them from here.
-    affine: Option<Vec<Option<AffineForm>>>,
-    pub gates: Vec<(usize, Expr)>,
+    /// The affine form of each gate that has one, with the place of the
+    /// gate, if `propagate_widths` has read them and no gate has changed
+    /// since: the forms, in the order of the gates, and how many gates
+    /// there were. The next pass reads the same forms, and takes them from
+    /// here. Few gates have one, so a gate without one takes no room.
+    affine: Option<(usize, Vec<(usize, AffineForm)>)>,
+    pub gates: Vec<(usize, Gate)>,
     pub lookups: Vec<Lookup>,
     pub widths: Vec<u8>,
     /// The public cells that a declared advice width made narrower. Each needs its
@@ -345,30 +573,31 @@ impl Layout {
             // Limit expansion of the other gates.
             (constant == Fp::ZERO && terms.len() <= 5).then_some(terms)
         };
-        let linear = |(_, gate): &(usize, Expr)| {
-            let mut constant = Fp::ZERO;
-            let mut terms = Terms::default();
-            gate.affine(Fp::ONE, &mut constant, &mut terms)?;
-            short(constant, terms)
+        let linear = |(at, (_, gate)): (usize, &(usize, Gate))| {
+            let (constant, terms) = gate.affine_form()?;
+            Some((at, short(constant, Terms(terms))?))
         };
         // `propagate_widths` has read the affine form of every gate, unless
-        // a caller came here without it.
+        // a caller came here without it. The short forms are few, so each
+        // is kept with the place of its gate.
         let read = self
             .affine
             .take()
-            .filter(|forms| forms.len() == self.gates.len());
-        let forms: Vec<_> = if let Some(read) = read {
+            .filter(|&(gates, _)| gates == self.gates.len());
+        let forms: Vec<(usize, Vec<(Cell, Fp)>)> = if let Some((_, read)) = read {
             (read.into_iter())
-                .map(|form| form.and_then(|(constant, terms)| short(constant, Terms(terms))))
+                .filter_map(|(at, (constant, terms))| Some((at, short(constant, Terms(terms))?)))
                 .collect()
         } else {
             #[cfg(feature = "multicore")]
             {
                 use crate::multicore::prelude::*;
-                self.gates.par_iter().map(linear).collect()
+                (self.gates.par_iter().enumerate())
+                    .filter_map(linear)
+                    .collect()
             }
             #[cfg(not(feature = "multicore"))]
-            self.gates.iter().map(linear).collect()
+            self.gates.iter().enumerate().filter_map(linear).collect()
         };
 
         // How many times the gates read a cell decides which cell of a form
@@ -379,17 +608,17 @@ impl Layout {
         // Every cell of every gate is asked whether it is counted, so a
         // table says so.
         let mut counted = alloc::vec![false; self.widths.len()];
-        for (cell, _) in forms.iter().flatten().flatten() {
+        for (cell, _) in forms.iter().flat_map(|(_, terms)| terms) {
             uses.insert(*cell, 0);
             counted[*cell as usize] = true;
         }
         const PIECE: usize = 1 << 12;
-        let count = |piece: &[(usize, Expr)]| {
+        let count = |piece: &[(usize, Gate)]| {
             let mut counts = CellMap::<usize>::default();
             for (_, gate) in piece {
-                gate.visit_cells(&mut |cell| {
+                gate.uses(&mut |cell, uses| {
                     if counted[cell as usize] {
-                        *counts.entry(cell).or_default() += 1;
+                        *counts.entry(cell).or_default() += uses;
                     }
                 });
             }
@@ -407,15 +636,25 @@ impl Layout {
                 .get_mut(&cell)
                 .expect("counted only the cells of the forms") += count;
         }
-        let mut forms = forms.into_iter();
+        let mut forms = forms.into_iter().peekable();
+        let mut at = 0;
 
-        let mut definitions = BTreeMap::new();
+        // Which cells have a definition so far, and the definitions without
+        // the inverse of the cell's coefficient. Nothing here depends on the
+        // inverses, so they are found together afterwards: one inversion
+        // for all of them in place of one each.
+        let mut defined = alloc::vec![false; self.advice_len];
+        let mut found: Vec<(Cell, Vec<(Cell, Fp)>)> = Vec::new();
+        let mut coefficients = Vec::new();
         self.gates.retain(|_| {
-            let Some(mut terms) = forms.next().unwrap() else {
+            let here = at;
+            at += 1;
+            let Some((_, mut terms)) = forms.next_if(|&(gate, _)| gate == here) else {
                 return true;
             };
             // Keep every definition directly in terms of retained cells.
-            if (terms.iter()).any(|(cell, _)| definitions.contains_key(cell)) {
+            let is_defined = |cell: Cell| defined.get(cell as usize).copied().unwrap_or(false);
+            if (terms.iter()).any(|&(cell, _)| is_defined(cell)) {
                 return true;
             }
             let Some(cell) = terms
@@ -431,34 +670,62 @@ impl Layout {
                 return true;
             };
             let at = terms.iter().position(|&(other, _)| other == cell).unwrap();
-            let coefficient = -terms.remove(at).1;
-            let inverse = coefficient.invert().unwrap();
+            coefficients.push(-terms.remove(at).1);
             protected.extend(terms.iter().map(|&(cell, _)| cell));
-            let definition = terms
-                .into_iter()
-                .map(|(cell, weight)| (cell, weight * inverse))
-                .collect();
-            definitions.insert(cell, definition);
+            defined[cell as usize] = true;
+            found.push((cell, terms));
             false
         });
+        {
+            use ff::BatchInvert;
+            // A term of a form has a nonzero weight.
+            coefficients.iter_mut().batch_invert();
+        }
+        let definitions: BTreeMap<Cell, Vec<(Cell, Fp)>> = (found.into_iter())
+            .zip(coefficients)
+            .map(|((cell, terms), inverse)| {
+                let definition = (terms.into_iter())
+                    .map(|(cell, weight)| (cell, weight * inverse))
+                    .collect();
+                (cell, definition)
+            })
+            .collect();
+        let mut rewrites = rewrites::Rewrites::default();
         if !definitions.is_empty() {
-            let mut defined = alloc::vec![false; self.advice_len];
-            for &cell in definitions.keys() {
-                defined[cell as usize] = true;
-            }
+            // Many definitions have the same weights, and a gate with one
+            // in place of a cell depends on the definition by its weights.
+            let mut numbers = rewrites::Memo::<Vec<[u8; 32]>, Cell>::default();
+            let weights: CellMap<Cell> = (definitions.iter())
+                .map(|(cell, terms)| {
+                    let weights = terms.iter().map(|(_, weight)| weight.to_repr());
+                    let next = numbers.len() as Cell;
+                    (*cell, *numbers.entry(weights.collect()).or_insert(next))
+                })
+                .collect();
+            // Few gates read a cell that has a definition. Find them on all
+            // workers. Their rewrites are then found again, in order.
+            let reads = |(_, gate): &(usize, Gate)| gate.reads_any(&defined);
             #[cfg(feature = "multicore")]
-            {
+            let reads: Vec<bool> = {
                 use crate::multicore::prelude::*;
-                (self.gates.par_iter_mut())
-                    .for_each(|(_, gate)| gate.substitute_linear(&definitions, &defined));
-            }
+                self.gates.par_iter().map(reads).collect()
+            };
             #[cfg(not(feature = "multicore"))]
-            for (_, gate) in &mut self.gates {
-                gate.substitute_linear(&definitions, &defined);
+            let reads: Vec<bool> = self.gates.iter().map(reads).collect();
+            for ((_, gate), reads) in self.gates.iter_mut().zip(reads) {
+                if !reads {
+                    continue;
+                }
+                match gate {
+                    Gate::Owned(expr) => expr.substitute_linear(&definitions, &defined),
+                    Gate::Shaped(shape, cells) => {
+                        *gate = rewrites.defined(shape, cells, &definitions, &weights, &defined);
+                    }
+                }
             }
         }
         if let Some(reserved) = reserved {
-            self.inline_private_advice(&reserved, inlining == Inlining::Factored);
+            self.inline_private_advice(&reserved, inlining == Inlining::Factored, rewrites);
         }
     }
 }
@@ -695,7 +962,7 @@ impl Layout {
                         }
                         gates.push((
                             usize::MAX,
-                            Expr::add(Expr::Atom(value), Expr::neg(Expr::Atom(head))),
+                            Expr::add(Expr::Atom(value), Expr::neg(Expr::Atom(head))).into(),
                         ));
                     }
                 }
@@ -745,24 +1012,36 @@ impl Layout {
                 leaf_expression => leaf(leaf_expression),
             }
         }
-        let specialize = |expr: &Expression<Fp>, row| {
-            let at = |rotation| (row as i64 + i64::from(rotation)).rem_euclid(rows as i64) as usize;
-            specialize_with(expr, &|leaf| match leaf {
-                Expression::Constant(value) => Expr::constant(*value),
+        // The row that a rotation of a row is. A circuit has a power of two
+        // rows, and then no division finds it.
+        let mask = rows.is_power_of_two().then(|| rows - 1);
+        let rotated = move |row: usize, rotation: i32| {
+            let at = row as i64 + i64::from(rotation);
+            match mask {
+                Some(mask) => at as usize & mask,
+                None => at.rem_euclid(rows as i64) as usize,
+            }
+        };
+        // What a leaf of a gate is on a row.
+        let atom_at = |leaf: &Expression<Fp>, row: usize| {
+            let at = |rotation| rotated(row, rotation);
+            match leaf {
+                Expression::Constant(value) => Atom::Const(*value),
                 Expression::Selector(_) => unreachable!("compressed selectors"),
                 Expression::Fixed(query) => {
-                    Expr::constant(data.fixed[query.column_index()][at(query.rotation().0)])
+                    Atom::Const(data.fixed[query.column_index()][at(query.rotation().0)])
                 }
                 Expression::Advice(query) => {
-                    Expr::Atom(aliases.get(query.column_index() * rows + at(query.rotation().0)))
+                    aliases.get(query.column_index() * rows + at(query.rotation().0))
                 }
-                Expression::Instance(query) => Expr::Atom(public_cell(
-                    query.column_index(),
-                    at(query.rotation().0),
-                    &widths,
-                )),
+                Expression::Instance(query) => {
+                    public_cell(query.column_index(), at(query.rotation().0), &widths)
+                }
                 _ => unreachable!("interior nodes are handled by the caller"),
-            })
+            }
+        };
+        let specialize = |expr: &Expression<Fp>, row| {
+            specialize_with(expr, &|leaf| Expr::Atom(atom_at(leaf, row)))
         };
         // The constant that `specialize` would give, or `None` if it would
         // give anything else, without building the expression. A table is
@@ -800,7 +1079,7 @@ impl Layout {
             }
         }
         let constant_at = |expr: &Expression<Fp>, row| {
-            let at = |rotation| (row as i64 + i64::from(rotation)).rem_euclid(rows as i64) as usize;
+            let at = |rotation| rotated(row, rotation);
             let constant = |atom| match atom {
                 Atom::Const(value) => Some(value),
                 Atom::Cell(_) => None,
@@ -839,6 +1118,12 @@ impl Layout {
             });
             result
         };
+        // Whether `check_advice` turns down an expression for this cell.
+        let unreadable = |cell: Cell| {
+            let cell = cell as usize;
+            cell < advice_len
+                && (cell % rows >= active || missing_binding(cell / rows, cell % rows))
+        };
         // A custom gate on a final row can still query a usable cell by rotation.
         // Rows are independent. Each block keeps its rows in order, and the
         // blocks are joined in order, so the gates and the first error are
@@ -868,61 +1153,324 @@ impl Layout {
                 _ => None,
             })
             .collect();
+        // A gate at one row and at another is mostly the same expression
+        // over other cells. What the expression is, apart from its cells,
+        // depends on the constants among the leaves of the gate and on
+        // which of the others are the same cell: `specialize_with` folds
+        // constants and does not look at a cell. So the expression is built
+        // for the first row of each kind, as a `Shape`, and every other row
+        // of the kind is given the shape and its own cells.
+        //
+        // The distinct columns that a gate reads, each at a rotation.
+        fn queries<'a>(
+            expr: &'a Expression<Fp>,
+            seen: &mut BTreeSet<(u8, usize, i32)>,
+            leaves: &mut Vec<&'a Expression<Fp>>,
+        ) {
+            let query = match expr {
+                Expression::Constant(_) | Expression::Selector(_) => return,
+                Expression::Fixed(query) => (0, query.column_index(), query.rotation().0),
+                Expression::Advice(query) => (1, query.column_index(), query.rotation().0),
+                Expression::Instance(query) => (2, query.column_index(), query.rotation().0),
+                Expression::Negated(a) | Expression::Scaled(a, _) => {
+                    return queries(a, seen, leaves);
+                }
+                Expression::Sum(a, b) | Expression::Product(a, b) => {
+                    queries(a, seen, leaves);
+                    return queries(b, seen, leaves);
+                }
+            };
+            if seen.insert(query) {
+                leaves.push(expr);
+            }
+        }
+        /// What a gate is on the rows of one kind.
+        #[derive(Clone)]
+        enum Kind {
+            Zero,
+            Fails,
+            /// The shape, and for each of its cells a leaf of the gate that
+            /// is the cell.
+            Shape(Arc<Shape>, Arc<[u16]>),
+        }
+        type Kinds = std::sync::RwLock<
+            std::collections::HashMap<Vec<u8>, Kind, crate::circuit::binary_circuit::FormBuild>,
+        >;
+        let kinds: Vec<(Vec<&Expression<Fp>>, Kinds)> = data
+            .gate_polynomials()
+            .map(|gate| {
+                let mut leaves = Vec::new();
+                queries(gate, &mut BTreeSet::new(), &mut leaves);
+                (leaves, Kinds::default())
+            })
+            .collect();
+        // Which kind of row a row is depends on a fixed leaf only through
+        // its value, and most fixed columns have few values, mostly in
+        // runs. So the values of such a column that a gate reads are
+        // numbered once, zero as zero, and a row is asked for a number in
+        // place of a value. A column of a table has a value for each row,
+        // and numbering those would cost more than it saves, so a column
+        // with more than a few values is left without numbers.
+        const NUMBERED: usize = 64;
+        let mut numbered = vec![false; data.fixed.len()];
+        for leaf in kinds.iter().flat_map(|(leaves, _)| leaves) {
+            if let Expression::Fixed(query) = leaf {
+                numbered[query.column_index()] = true;
+            }
+        }
+        let numbers: Vec<Vec<u32>> = (0..data.fixed.len())
+            .into_par_iter()
+            .map(|column| {
+                if !numbered[column] {
+                    return Vec::new();
+                }
+                let mut known: Vec<Fp> = Vec::new();
+                let mut last = (Fp::ZERO, 0);
+                let numbers: Option<Vec<u32>> = (data.fixed[column].iter())
+                    .map(|&value| {
+                        if value != last.0 {
+                            let number = if value == Fp::ZERO {
+                                0
+                            } else if let Some(at) = known.iter().position(|&v| v == value) {
+                                at as u32 + 1
+                            } else if known.len() < NUMBERED {
+                                known.push(value);
+                                known.len() as u32
+                            } else {
+                                return None;
+                            };
+                            last = (value, number);
+                        }
+                        Some(last.1)
+                    })
+                    .collect();
+                numbers.unwrap_or_default()
+            })
+            .collect();
+        // Not a cell.
+        const CONSTANT: Cell = Cell::MAX;
+        let check_gate = |gate: &Gate, blinded| match gate {
+            Gate::Shaped(_, cells) if cells.iter().all(|&cell| !unreadable(cell)) => Ok(()),
+            // The error is that of the last cell at fault in the order of
+            // the expression.
+            gate => check_advice(&gate.to_expr(), blinded),
+        };
+        // Keep a gate of a kind, with the leaves of the gate on its row.
+        let keep = |kind: &Kind, id: usize, cells: &[Cell], kept: &mut Vec<(usize, Gate)>| {
+            match kind {
+                Kind::Zero => {}
+                Kind::Fails => return Err("constant gate fails"),
+                Kind::Shape(shape, leaves) => {
+                    let cells = leaves.iter().map(|&leaf| cells[leaf as usize]);
+                    let gate = Gate::Shaped(shape.clone(), cells.collect());
+                    check_gate(&gate, "gate queries blinded advice")?;
+                    kept.push((id, gate));
+                }
+            }
+            Ok(())
+        };
         const BLOCK: usize = 256;
-        let blocks: Vec<Result<Vec<(usize, Expr)>, &'static str>> = (0..rows.div_ceil(BLOCK))
+        let blocks: Vec<Result<Vec<(usize, Gate)>, &'static str>> = (0..rows.div_ceil(BLOCK))
             .into_par_iter()
             .map(|block| {
                 let mut kept = Vec::new();
+                // The leaves of a gate on a row that are cells, and what
+                // says which kind of row it is.
+                let mut cells: Vec<Cell> = Vec::new();
+                let mut key: Vec<u8> = Vec::new();
+                // A gate is mostly of one kind on the rows that follow each
+                // other. So the kind of the last row of each gate is kept
+                // here with what said so, and the kinds of the gate are
+                // asked only when a row says otherwise.
+                let mut last: Vec<Option<(Vec<u8>, Kind)>> = kinds.iter().map(|_| None).collect();
                 for row in block * BLOCK..rows.min((block + 1) * BLOCK) {
                     for (id, gate) in data.gate_polynomials().enumerate() {
                         if guards[id].is_some_and(|column| column[row] == Fp::ZERO) {
                             continue;
                         }
-                        let expression = specialize(gate, row);
-                        match expression.constant_value() {
-                            Some(c) if c == Fp::ZERO => {}
-                            Some(_) => return Err("constant gate fails"),
-                            None => {
-                                check_advice(&expression, "gate queries blinded advice")?;
-                                kept.push((id, expression));
+                        let (leaves, known) = &kinds[id];
+                        cells.clear();
+                        key.clear();
+                        for leaf in leaves {
+                            if let Expression::Fixed(query) = leaf
+                                && let numbers = &numbers[query.column_index()]
+                                && !numbers.is_empty()
+                            {
+                                let at = rotated(row, query.rotation().0);
+                                match numbers[at] {
+                                    0 => key.push(0),
+                                    number => {
+                                        key.push(3);
+                                        key.extend_from_slice(&number.to_le_bytes());
+                                    }
+                                }
+                                cells.push(CONSTANT);
+                                continue;
                             }
+                            match atom_at(leaf, row) {
+                                Atom::Const(value) => {
+                                    if value == Fp::ZERO {
+                                        key.push(0);
+                                    } else {
+                                        key.push(1);
+                                        key.extend_from_slice(value.to_repr().as_ref());
+                                    }
+                                    cells.push(CONSTANT);
+                                }
+                                Atom::Cell(cell) => {
+                                    // The first leaf that is this cell.
+                                    let first = cells.iter().position(|&other| other == cell);
+                                    let first = first.unwrap_or(cells.len()) as u16;
+                                    key.push(2);
+                                    key.extend_from_slice(&first.to_le_bytes());
+                                    cells.push(cell);
+                                }
+                            }
+                        }
+                        let last = &mut last[id];
+                        if let Some((_, kind)) = (last.as_ref()).filter(|(known, _)| *known == key)
+                        {
+                            keep(kind, id, &cells, &mut kept)?;
+                            continue;
+                        }
+                        let kind = known
+                            .read()
+                            .expect("no panic with the lock")
+                            .get(&key[..])
+                            .cloned();
+                        let kind = kind.unwrap_or_else(|| {
+                            let expression = specialize(gate, row);
+                            let kind = match expression.constant_value() {
+                                Some(c) if c == Fp::ZERO => Kind::Zero,
+                                Some(_) => Kind::Fails,
+                                None => {
+                                    let (shape, distinct) = Shape::of(expression);
+                                    let leaf = |cell: &Cell| {
+                                        let leaf = cells.iter().position(|other| other == cell);
+                                        leaf.expect("a cell of a gate is a leaf of it") as u16
+                                    };
+                                    Kind::Shape(
+                                        Arc::new(shape),
+                                        distinct.iter().map(leaf).collect(),
+                                    )
+                                }
+                            };
+                            let mut known = known.write().expect("no panic with the lock");
+                            known.entry(key.clone()).or_insert(kind).clone()
+                        });
+                        keep(&kind, id, &cells, &mut kept)?;
+                        match last {
+                            Some((known, of)) => {
+                                known.clone_from(&key);
+                                *of = kind;
+                            }
+                            None => *last = Some((key.clone(), kind)),
                         }
                     }
                 }
                 Ok(kept)
             })
             .collect();
+        // One allocation for all of them, in place of one that grows.
+        let kept = |block: &Result<Vec<_>, _>| block.as_ref().map_or(0, Vec::len);
+        gates.reserve_exact(blocks.iter().map(kept).sum());
         for block in blocks {
             gates.extend(block?);
         }
-        let mut groups = BTreeMap::new();
-        for lookup in data.lookups() {
+        // A lookup's table and inputs depend on the lookup alone, and a
+        // circuit has a couple of dozen, most of them short. So they are
+        // read on all workers, each with its rows on all workers too, and
+        // grouped in order afterwards. The first error in the order of the
+        // lookups, and of the rows within one, is the one reported.
+        type Table = Vec<Vec<<Fp as PrimeField>::Repr>>;
+        // Whether two expressions are the same on every row.
+        fn same(a: &Expression<Fp>, b: &Expression<Fp>) -> bool {
+            use Expression::*;
+            match (a, b) {
+                (Constant(a), Constant(b)) => a == b,
+                (Fixed(a), Fixed(b)) => {
+                    (a.column_index(), a.rotation().0) == (b.column_index(), b.rotation().0)
+                }
+                (Advice(a), Advice(b)) => {
+                    (a.column_index(), a.rotation().0) == (b.column_index(), b.rotation().0)
+                }
+                (Instance(a), Instance(b)) => {
+                    (a.column_index(), a.rotation().0) == (b.column_index(), b.rotation().0)
+                }
+                (Negated(a), Negated(b)) => same(a, b),
+                (Sum(a, c), Sum(b, d)) | (Product(a, c), Product(b, d)) => same(a, b) && same(c, d),
+                (Scaled(a, c), Scaled(b, d)) => c == d && same(a, b),
+                _ => false,
+            }
+        }
+        // Most lookups of a circuit are in one of a few tables, and a table
+        // is read on every row. So each distinct table is read once: by the
+        // first lookup that has its expressions.
+        let table_of: Vec<usize> = (0..data.lookups().len())
+            .map(|index| {
+                let table = &data.lookups()[index].table_expressions;
+                let first = data.lookups()[..index].iter().position(|earlier| {
+                    let earlier = &earlier.table_expressions;
+                    earlier.len() == table.len()
+                        && earlier.iter().zip(table).all(|(a, b)| same(a, b))
+                });
+                first.unwrap_or(index)
+            })
+            .collect();
+        let read_table = |index: usize| -> Option<Result<Table, &'static str>> {
+            if table_of[index] != index {
+                return None;
+            }
+            let lookup = &data.lookups()[index];
             // The distinct rows of the table, in order. Outside the table
             // itself one row repeats, so drop the runs of equal rows before
             // sorting what is left.
-            let table_rows: Vec<_> = (0..active)
+            // A row is kept only where it differs from the one before it,
+            // so that a run takes one allocation.
+            const PIECE: usize = 1 << 10;
+            let pieces: Vec<Option<Vec<Vec<Fp>>>> = (0..active.div_ceil(PIECE))
                 .into_par_iter()
-                .map(|row| {
-                    lookup
-                        .table_expressions
-                        .iter()
-                        .map(|expr| constant_at(expr, row))
-                        .collect::<Option<Vec<_>>>()
+                .map(|piece| {
+                    let mut kept: Vec<Vec<Fp>> = Vec::new();
+                    let mut values = Vec::with_capacity(lookup.table_expressions.len());
+                    for row in piece * PIECE..active.min((piece + 1) * PIECE) {
+                        values.clear();
+                        for expr in &lookup.table_expressions {
+                            values.push(constant_at(expr, row)?);
+                        }
+                        if kept.last() != Some(&values) {
+                            kept.push(values.clone());
+                        }
+                    }
+                    Some(kept)
                 })
                 .collect();
-            let mut table_rows = table_rows
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
-                .ok_or("private table")?;
+            let table_rows = pieces.into_iter().collect::<Option<Vec<_>>>();
+            let Some(table_rows) = table_rows else {
+                return Some(Err("private table"));
+            };
+            let mut table_rows: Vec<Vec<Fp>> = table_rows.into_iter().flatten().collect();
             // Only a row that differs from the one before it is turned into
             // bytes.
             table_rows.dedup();
-            let mut table: Vec<Vec<_>> = table_rows
+            let mut table: Table = table_rows
                 .into_iter()
                 .map(|row| row.iter().map(Fp::to_repr).collect())
                 .collect();
             table.sort_unstable();
             table.dedup();
+            Some(Ok(table))
+        };
+        let tables: Vec<_> = (0..data.lookups().len())
+            .into_par_iter()
+            .map(read_table)
+            .collect();
+        let read = |index: usize| -> Result<(Table, Vec<Vec<Expr>>), &'static str> {
+            let lookup = &data.lookups()[index];
+            let table = tables[table_of[index]]
+                .as_ref()
+                .expect("the first lookup in a table reads it");
+            let table = table.as_ref().map_err(|&error| error)?;
             // An input that begins with a fixed column is zero on the rows
             // where the column is zero, as a gate is. On a row where every
             // input is, the row is all zeros, which is in the table or not
@@ -932,9 +1480,6 @@ impl Layout {
                 .collect();
             let zeros = vec![Fp::ZERO.to_repr(); lookup.input_expressions.len()];
             let zeros_in_table = table.binary_search(&zeros).is_ok();
-            let inputs = groups
-                .entry((table.clone(), lookup.key_positions.clone()))
-                .or_insert_with(Vec::new);
             // Each row is checked where it is specialized. A row of
             // constants has to be in the table and is then dropped, and any
             // other row is kept. The first error in the order of the rows is
@@ -972,9 +1517,23 @@ impl Layout {
                     Ok(Some(values))
                 })
                 .collect();
+            let mut inputs = Vec::new();
             for values in input_rows {
                 inputs.extend(values?);
             }
+            Ok((table.clone(), inputs))
+        };
+        let read: Vec<_> = (0..data.lookups().len())
+            .into_par_iter()
+            .map(read)
+            .collect();
+        let mut groups = BTreeMap::new();
+        for (lookup, read) in data.lookups().iter().zip(read) {
+            let (table, inputs) = read?;
+            groups
+                .entry((table, lookup.key_positions.clone()))
+                .or_insert_with(Vec::new)
+                .extend(inputs);
         }
         let lookups: Vec<_> = groups
             .into_iter()
@@ -1056,14 +1615,15 @@ impl Layout {
     }
 
     pub(crate) fn propagate_widths(&mut self) {
-        self.affine = Some(propagate_narrow_words(&self.gates, &mut self.widths));
+        let forms = propagate_narrow_words(&self.gates, &mut self.widths);
+        self.affine = Some((self.gates.len(), forms));
     }
 }
 
-/// Returns the affine form of each gate that has one. The rows are read
-/// from those forms, and the caller keeps them for the pass that reads
-/// them next.
-fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) -> Vec<Option<AffineForm>> {
+/// Returns the affine form of each gate that has one, with the place of
+/// the gate, in the order of the gates. The rows are read from those forms,
+/// and the caller keeps them for the pass that reads them next.
+fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut [u8]) -> Vec<(usize, AffineForm)> {
     // BLAKE2b's packing rows express a wider word as a nonnegative
     // bounded sum of earlier nibbles. Infer those widths from the equality.
     // A gate's row depends on the gate alone, so the rows are read on all
@@ -1077,27 +1637,32 @@ fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) -> Vec<Opt
             .collect::<Option<Vec<_>>>()?;
         (terms.len() <= 16).then_some((c, terms, upper))
     };
-    let row = |(_, gate): &(usize, Expr)| {
+    // Most gates have neither a row nor a form, and those are left out.
+    let row = |(at, (_, gate)): (usize, &(usize, Gate))| {
         // A boolean check is a product, which has no affine form.
         if let Some((c, terms)) = gate.boolean_affine() {
-            return (small(c, &terms, 1), None);
+            return Some((Some(small(c, &terms, 1)?), None));
         }
-        let mut c = Fp::ZERO;
-        let mut terms = Terms::default();
-        if gate.affine(Fp::ONE, &mut c, &mut terms).is_none() {
-            return (None, None);
-        }
-        (small(c, &terms.0, 0), Some((c, terms.0)))
+        let (c, terms) = gate.affine_form()?;
+        let row = small(c, &terms, 0);
+        Some((row, Some((at, (c, terms)))))
     };
+    type Row = (i64, Vec<(Cell, i64)>, i8);
+    // What a gate gives: a row, and its form with the place of the gate.
+    type Read = (Option<Row>, Option<(usize, AffineForm)>);
     #[cfg(feature = "multicore")]
-    let read: Vec<_> = {
+    let read: Vec<Read> = {
         use crate::multicore::prelude::*;
-        gates.par_iter().map(row).collect()
+        gates.par_iter().enumerate().filter_map(row).collect()
     };
     #[cfg(not(feature = "multicore"))]
-    let read: Vec<_> = gates.iter().map(row).collect();
-    let (rows, forms): (Vec<_>, Vec<_>) = read.into_iter().unzip();
-    let rows: Vec<_> = rows.into_iter().flatten().collect();
+    let read: Vec<Read> = gates.iter().enumerate().filter_map(row).collect();
+    let mut rows = Vec::new();
+    let mut forms = Vec::new();
+    for (row, form) in read {
+        rows.extend(row);
+        forms.extend(form);
+    }
     loop {
         let mut changed = false;
         const INFER_WIDTH: u8 = 80;
@@ -1217,7 +1782,7 @@ mod elimination_tests {
     fn product_layout(gates: Vec<Expr>) -> Layout {
         Layout {
             affine: None,
-            gates: gates.into_iter().enumerate().collect(),
+            gates: gates.into_iter().map(Gate::from).enumerate().collect(),
             lookups: vec![],
             widths: vec![Fp::NUM_BITS as u8; 4],
             narrowed_public: Vec::new(),
@@ -1247,7 +1812,7 @@ mod elimination_tests {
         assert_eq!(layout.gates.len(), 2);
         layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
         assert_eq!(layout.gates.len(), 1);
-        let reduced = &layout.gates[0].1;
+        let reduced = &layout.gates[0].1.to_expr();
         reduced.visit_cells(&mut |index| assert_ne!(index, 0));
         for x in 0..4 {
             for y in 0..4 {
@@ -1297,7 +1862,10 @@ mod elimination_tests {
             assert_eq!(layout.gates.len(), remaining);
             if n == 4 {
                 assert_eq!(
-                    evaluate(&layout.gates[1].1, &[Fp::ONE, Fp::ONE, Fp::ZERO, Fp::ZERO]),
+                    evaluate(
+                        &layout.gates[1].1.to_expr(),
+                        &[Fp::ONE, Fp::ONE, Fp::ZERO, Fp::ZERO]
+                    ),
                     Fp::ONE
                 );
             }
@@ -1325,7 +1893,7 @@ mod elimination_tests {
         layout.advice_len = 2;
         layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
         assert_eq!(layout.gates.len(), 1);
-        let gate = &layout.gates[0].1;
+        let gate = &layout.gates[0].1.to_expr();
         gate.visit_cells(&mut |i| assert!(i >= 2));
         for x in [Fp::ZERO, Fp::ONE, Fp::from(3)] {
             let z = ((x + Fp::ONE) * x).square();
@@ -1345,6 +1913,7 @@ mod elimination_tests {
             assert_eq!(layout.gates.len(), remaining);
             let mut uses = 0;
             for (_, gate) in &layout.gates {
+                let gate = &gate.to_expr();
                 gate.visit_cells(&mut |i| uses += usize::from(i == 0));
             }
             assert_eq!(uses, if total == 20 { 0 } else { 21 });
@@ -1373,12 +1942,12 @@ mod elimination_tests {
             // product of cells 0 and 3. The final equation ties the
             // bounded cell 3 to public cell 5.
             gates: vec![
-                (0, Expr::add(cell(0), Expr::neg(definition))),
+                (0, Expr::add(cell(0), Expr::neg(definition)).into()),
                 (
                     1,
-                    Expr::add(Expr::mul(cell(0), cell(3)), Expr::neg(cell(4))),
+                    Expr::add(Expr::mul(cell(0), cell(3)), Expr::neg(cell(4))).into(),
                 ),
-                (2, Expr::add(cell(3), Expr::neg(cell(5)))),
+                (2, Expr::add(cell(3), Expr::neg(cell(5))).into()),
             ],
             lookups: Vec::new(),
             widths: vec![
@@ -1392,6 +1961,7 @@ mod elimination_tests {
         layout.eliminate_linear_advice([1, 2].into_iter(), Inlining::Off);
         assert_eq!(layout.gates.len(), 2);
         for (_, gate) in &layout.gates {
+            let gate = &gate.to_expr();
             gate.visit_cells(&mut |i| assert_ne!(i, 0));
         }
         for left in 0..4 {
@@ -1412,14 +1982,14 @@ mod elimination_tests {
                     layout
                         .gates
                         .iter()
-                        .all(|(_, g)| evaluate(g, &values) == Fp::ZERO)
+                        .all(|(_, g)| evaluate(&g.to_expr(), &values) == Fp::ZERO)
                 );
                 values[4] += Fp::ONE;
                 assert!(
                     layout
                         .gates
                         .iter()
-                        .any(|(_, g)| evaluate(g, &values) != Fp::ZERO)
+                        .any(|(_, g)| evaluate(&g.to_expr(), &values) != Fp::ZERO)
                 );
             }
         }

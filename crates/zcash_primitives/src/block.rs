@@ -534,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn block_read_checks_ironwood_opaque_payloads_at_the_claimed_height() {
+    fn block_read_rejects_retired_ironwood_actions_even_after_nu9_activation() {
         use crate::transaction::{
             TransactionData,
             v7::{CoinbaseBundle, V7Fields, tests::opaque_payload_vectors::TEST_VECTORS},
@@ -548,13 +548,11 @@ mod tests {
         let mut scheduled = nu8_network();
         scheduled.nu9 = Some(activation);
 
-        // Use the correct coinbase branch in every case. Only the second transaction
-        // claims NU9 before activation, including when all its payloads are empty.
-        for (network, height, active) in [
-            (nu8_network(), activation, false),
-            (scheduled, activation - 1, false),
-            (scheduled, activation, true),
-            (scheduled, activation + 1, true),
+        for (network, height) in [
+            (nu8_network(), activation),
+            (scheduled, activation - 1),
+            (scheduled, activation),
+            (scheduled, activation + 1),
         ] {
             let fields = V7Fields {
                 coinbase_bundle: Some(
@@ -583,14 +581,10 @@ mod tests {
                 let mut block = prefix.clone();
                 block.extend_from_slice(&hex::decode(vector.tx).unwrap());
                 let parsed = Block::read(&block[..], &network);
-                if active {
-                    assert_eq!(parsed.unwrap().claimed_height(), height);
-                } else {
-                    assert_eq!(
-                        parsed.unwrap_err().kind(),
-                        corez::io::ErrorKind::InvalidData
-                    );
-                }
+                assert_eq!(
+                    parsed.unwrap_err().kind(),
+                    corez::io::ErrorKind::InvalidData
+                );
             }
         }
     }

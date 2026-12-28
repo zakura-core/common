@@ -348,9 +348,10 @@ pub struct TransactionData<A: Authorization> {
     expiry_height: BlockHeight,
     transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
     sprout_bundle: Option<sprout::Bundle>,
-    sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
-    orchard_bundle: Option<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>,
-    ironwood_bundle: Option<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>,
+    sapling_bundle: Option<v7::SaplingBundle<sapling::Bundle<A::SaplingAuth, ZatBalance>>>,
+    orchard_bundle: Option<v7::OrchardBundle<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>>,
+    ironwood_bundle:
+        Option<v7::IronwoodBundle<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>>,
     /// The parts only a v7 transaction has; `Some` exactly when `version` is v7.
     v7: Option<v7::V7Fields>,
     /// The post-quantum inputs and outputs of the transparent bundle, which only a v7
@@ -396,7 +397,7 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// Panics if `version` is v7, whose transactions have parts this constructor does not
     /// take: use [`TransactionData::from_parts_v7`]. Panics if `orchard_bundle` carries
-    /// opaque payloads, which only a v7 Ironwood bundle can encode.
+    /// opaque payloads.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         version: TxVersion,
@@ -416,7 +417,7 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle
                 .as_ref()
                 .is_none_or(|b| b.opaque_payloads().is_none()),
-            "only a v7 transaction can carry opaque payloads"
+            "opaque payloads require an Ironwood JoinSplit"
         );
         TransactionData {
             version,
@@ -425,8 +426,8 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             transparent_bundle,
             sprout_bundle,
-            sapling_bundle,
-            orchard_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
             ironwood_bundle: None,
             v7: None,
             pq: None,
@@ -436,7 +437,7 @@ impl<A: Authorization> TransactionData<A> {
     /// Assemble V5 or V6 wallet transaction data using the exact branch selected
     /// before signing. The caller must independently establish branch activation.
     /// Returns `None` if the version is incompatible, V5 carries Ironwood, or either
-    /// Orchard-family bundle carries opaque payloads, which only a v7 transaction can.
+    /// Orchard-family bundle carries opaque payloads.
     /// The other bundle requirements of [`Self::from_parts_v6`] still apply to V6.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_on_branch(
@@ -462,9 +463,9 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
+            ironwood_bundle: ironwood_bundle.map(v7::IronwoodBundle::Standard),
             v7: None,
             pq: None,
         };
@@ -489,8 +490,7 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// # Errors
     ///
-    /// Returns [`v7::BundleRuleError::BundleVariantBeforeV7`] if a bundle carries opaque payloads
-    /// ([`orchard::Bundle::opaque_payloads`]), which only a v7 transaction can encode.
+    /// Returns an error for opaque action payloads.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v6(
         consensus_branch_id: BranchId,
@@ -508,9 +508,9 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
+            ironwood_bundle: ironwood_bundle.map(v7::IronwoodBundle::Standard),
             v7: None,
             pq: None,
         };
@@ -547,9 +547,9 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
+            ironwood_bundle: ironwood_bundle.map(v7::IronwoodBundle::Standard),
             v7: Some(fields),
             pq,
         })
@@ -570,8 +570,7 @@ impl<A: Authorization> TransactionData<A> {
     /// violate a ZIP 248 bundle-local rule: a transparent or coinbase value pool delta
     /// without its bundle, a coinbase transaction that spends, Sapling spends with
     /// different anchors, an Orchard or Ironwood bundle with the wrong version for this
-    /// consensus branch, or an Ironwood bundle with opaque payloads before NU9.
-    /// From NU9 a coinbase transaction may carry Ironwood payloads but may not spend.
+    /// consensus branch, or an action with opaque payloads.
     /// Full validators check rules relating bundle values to each other or to the
     /// chain, such as the balance of the value pool deltas.
     /// [`TransactionData::check_v7_transaction_rules`] checks those that need only the
@@ -634,16 +633,50 @@ impl<A: Authorization> TransactionData<A> {
         self.sprout_bundle.as_ref()
     }
 
+    /// Ordinary Sapling only. Use [Self::recovery_bundles] for withdrawals.
     pub fn sapling_bundle(&self) -> Option<&sapling::Bundle<A::SaplingAuth, ZatBalance>> {
-        self.sapling_bundle.as_ref()
+        self.sapling_bundle
+            .as_ref()
+            .and_then(v7::SaplingBundle::standard)
     }
 
+    /// Ordinary Orchard only. Use [Self::recovery_bundles] for withdrawals and
+    /// [Self::orchard_key_switch] for key switches.
     pub fn orchard_bundle(&self) -> Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>> {
-        self.orchard_bundle.as_ref()
+        self.orchard_bundle
+            .as_ref()
+            .and_then(v7::OrchardBundle::standard)
     }
 
+    /// Standard Ironwood. Use [Self::recovery_bundles] or [Self::bonsai_joinsplits] for
+    /// JoinSplits.
     pub fn ironwood_bundle(&self) -> Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>> {
-        self.ironwood_bundle.as_ref()
+        self.ironwood_bundle
+            .as_ref()
+            .and_then(v7::IronwoodBundle::standard)
+    }
+
+    pub(crate) fn has_joinsplit(&self) -> bool {
+        matches!(
+            self.ironwood_bundle,
+            Some(v7::IronwoodBundle::JoinSplit(_) | v7::IronwoodBundle::Bonsai(_))
+        )
+    }
+
+    /// Trailing payloads in output order, including padding. Standard actions have none.
+    pub fn ironwood_opaque_payloads(&self) -> impl Iterator<Item = &[u8]> {
+        let bonsai = self.bonsai_joinsplits().into_iter();
+        self.recovery_bundles()
+            .into_iter()
+            .flat_map(|r| r.joinsplit().opaque_payloads())
+            .chain(bonsai.flat_map(|b| b.payloads()).map(|p| p.as_bytes()))
+    }
+
+    fn has_action_payloads(&self) -> bool {
+        [self.orchard_bundle(), self.ironwood_bundle()]
+            .into_iter()
+            .flatten()
+            .any(|b| b.opaque_payloads().is_some())
     }
 
     /// Checks these consensus rules, each of which a v7 transaction decides by itself:
@@ -721,19 +754,24 @@ impl<A: Authorization> TransactionData<A> {
         ))
     }
 
+    fn ironwood_id(&self) -> Option<v7::BundleId> {
+        self.ironwood_bundle.as_ref().map(|bundle| match bundle {
+            v7::IronwoodBundle::JoinSplit(_) => v7::BundleId::IRONWOOD_JOINSPLIT,
+            v7::IronwoodBundle::Bonsai(_) => v7::BundleId::BONSAI_JOINSPLIT,
+            v7::IronwoodBundle::Standard(_) => v7::BundleId::IRONWOOD,
+        })
+    }
+
     fn shielded_balances(&self) -> v7::ShieldedBalances {
-        let orchard_balance = |b: &Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>| {
-            b.as_ref()
-                .map_or(ZatBalance::zero(), |b| *b.value_balance())
-        };
         v7::ShieldedBalances {
+            withdrawal: self
+                .recovery_bundles()
+                .and_then(|r| r.withdrawal())
+                .map(|w| w.source()),
             sapling: self.sapling_value_balance(),
-            orchard: orchard_balance(&self.orchard_bundle),
-            ironwood: orchard_balance(&self.ironwood_bundle),
-            ironwood_bundle: self
-                .ironwood_bundle
-                .as_ref()
-                .map_or(v7::BundleId::IRONWOOD, v7::BundleId::of_ironwood_bundle),
+            orchard: self.orchard_value_balance(),
+            ironwood: self.ironwood_value_balance(),
+            ironwood_bundle: self.ironwood_id().unwrap_or(v7::BundleId::IRONWOOD),
         }
     }
 
@@ -772,14 +810,11 @@ impl<A: Authorization> TransactionData<A> {
                         || Ok(ZatBalance::zero()),
                         |b| b.value_balance().ok_or(BalanceError::Overflow),
                     )?,
-                    self.sapling_bundle
-                        .as_ref()
+                    self.sapling_bundle()
                         .map_or_else(ZatBalance::zero, |b| *b.value_balance()),
-                    self.orchard_bundle
-                        .as_ref()
+                    self.orchard_bundle()
                         .map_or_else(ZatBalance::zero, |b| *b.value_balance()),
-                    self.ironwood_bundle
-                        .as_ref()
+                    self.ironwood_bundle()
                         .map_or_else(ZatBalance::zero, |b| *b.value_balance()),
                 ];
 
@@ -794,7 +829,8 @@ impl<A: Authorization> TransactionData<A> {
             .map_err(E::from)
     }
 
-    /// Computes this transaction's digest using the provided digest strategy.
+    /// Computes a digest of the current fields without validating mapped bundles.
+    /// Use the signing API to prepare signatures and freeze the transaction before sending it.
     ///
     /// Version 6 transactions include the Ironwood bundle digest as a separate
     /// Orchard-shaped digest with Ironwood personalization. Earlier transaction
@@ -807,11 +843,35 @@ impl<A: Authorization> TransactionData<A> {
                 fields.coinbase_bundle.as_ref(),
                 v7::transparent::has_auth(self).then_some(self.lock_time),
                 self.pq.as_ref(),
-                self.ironwood_bundle
-                    .as_ref()
-                    .map(v7::BundleId::of_ironwood_bundle),
+                self.ironwood_id(),
             )
         });
+        let (sapling, orchard, ironwood) = if let Some(bundles) = self.recovery_bundles() {
+            let (sapling, orchard, ironwood) = digester.digest_recovery(bundles);
+            // Mapping can fill an ordinary slot before freeze rejects the mixture.
+            // Digest every occupied slot even on that intermediate transaction.
+            (
+                self.sapling_bundle()
+                    .map_or(sapling, |b| digester.digest_sapling(self.version, Some(b))),
+                self.orchard_bundle()
+                    .map_or(orchard, |b| digester.digest_orchard(self.version, Some(b))),
+                ironwood,
+            )
+        } else if let Some(joinsplits) = self.bonsai_joinsplits() {
+            let (orchard, ironwood) = digester.digest_bonsai(self.orchard_key_switch(), joinsplits);
+            (
+                digester.digest_sapling(self.version, self.sapling_bundle()),
+                self.orchard_bundle()
+                    .map_or(orchard, |b| digester.digest_orchard(self.version, Some(b))),
+                ironwood,
+            )
+        } else {
+            (
+                digester.digest_sapling(self.version, self.sapling_bundle()),
+                digester.digest_orchard(self.version, self.orchard_bundle()),
+                digester.digest_ironwood(self.version, self.ironwood_bundle()),
+            )
+        };
         digester.combine(
             digester.digest_header(
                 self.version,
@@ -820,9 +880,9 @@ impl<A: Authorization> TransactionData<A> {
                 self.expiry_height,
             ),
             digester.digest_transparent(self.version, self.transparent_bundle.as_ref()),
-            digester.digest_sapling(self.version, self.sapling_bundle.as_ref()),
-            digester.digest_orchard(self.version, self.orchard_bundle.as_ref()),
-            digester.digest_ironwood(self.version, self.ironwood_bundle.as_ref()),
+            sapling,
+            orchard,
+            ironwood,
             v7_digests,
         )
     }
@@ -849,7 +909,8 @@ impl<A: Authorization> TransactionData<A> {
     /// cross-FFI builder logic in `zcashd`.
     ///
     /// `f_orchard` is also applied to the Ironwood bundle because Ironwood is
-    /// represented with the Orchard bundle type. The v7 fields are kept, so the new
+    /// represented with the Orchard bundle type. Recovery slots keep their proofs
+    /// and skip the ordinary callback. The v7 fields are kept, so the new
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
     ///
@@ -879,9 +940,9 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height: self.expiry_height,
             transparent_bundle: f_transparent(self.transparent_bundle),
             sprout_bundle: self.sprout_bundle,
-            sapling_bundle: f_sapling(self.sapling_bundle),
-            orchard_bundle: f_orchard(self.orchard_bundle),
-            ironwood_bundle: f_orchard(self.ironwood_bundle),
+            sapling_bundle: v7::SaplingBundle::map_standard(self.sapling_bundle, f_sapling),
+            orchard_bundle: v7::OrchardBundle::map_standard(self.orchard_bundle, &mut f_orchard),
+            ironwood_bundle: v7::IronwoodBundle::map_standard(self.ironwood_bundle, f_orchard),
             v7: self.v7,
             pq: f_pq(self.pq),
         }
@@ -893,7 +954,8 @@ impl<A: Authorization> TransactionData<A> {
     /// transaction extraction logic in the `pczt` crate.
     ///
     /// `f_orchard` is also applied to the Ironwood bundle because Ironwood is
-    /// represented with the Orchard bundle type. The v7 fields are kept, so the new
+    /// represented with the Orchard bundle type. Recovery slots keep their proofs
+    /// and skip the ordinary callback. The v7 fields are kept, so the new
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
     ///
@@ -927,9 +989,12 @@ impl<A: Authorization> TransactionData<A> {
             expiry_height: self.expiry_height,
             transparent_bundle: f_transparent(self.transparent_bundle)?,
             sprout_bundle: self.sprout_bundle,
-            sapling_bundle: f_sapling(self.sapling_bundle)?,
-            orchard_bundle: f_orchard(self.orchard_bundle)?,
-            ironwood_bundle: f_orchard(self.ironwood_bundle)?,
+            sapling_bundle: v7::SaplingBundle::try_map_standard(self.sapling_bundle, f_sapling)?,
+            orchard_bundle: v7::OrchardBundle::try_map_standard(
+                self.orchard_bundle,
+                &mut f_orchard,
+            )?,
+            ironwood_bundle: v7::IronwoodBundle::try_map_standard(self.ironwood_bundle, f_orchard)?,
             v7: self.v7,
             pq: f_pq(self.pq)?,
         })
@@ -954,28 +1019,34 @@ impl<A: Authorization> TransactionData<A> {
                 .transparent_bundle
                 .map(|b| b.map_authorization(f_transparent)),
             sprout_bundle: self.sprout_bundle,
-            sapling_bundle: self.sapling_bundle.map(|b| {
-                b.map_authorization(
-                    &mut f_sapling,
-                    |f, p| f.map_spend_proof(p),
-                    |f, p| f.map_output_proof(p),
-                    |f, s| f.map_auth_sig(s),
-                    |f, a| f.map_authorization(a),
-                )
+            sapling_bundle: v7::SaplingBundle::map_standard(self.sapling_bundle, |bundle| {
+                bundle.map(|b| {
+                    b.map_authorization(
+                        &mut f_sapling,
+                        |f, p| f.map_spend_proof(p),
+                        |f, p| f.map_output_proof(p),
+                        |f, s| f.map_auth_sig(s),
+                        |f, a| f.map_authorization(a),
+                    )
+                })
             }),
-            orchard_bundle: self.orchard_bundle.map(|b| {
-                b.map_authorization(
-                    &mut f_orchard,
-                    |f, _, s| f.map_spend_auth(s),
-                    |f, a| f.map_authorization(a),
-                )
+            orchard_bundle: v7::OrchardBundle::map_standard(self.orchard_bundle, |bundle| {
+                bundle.map(|b| {
+                    b.map_authorization(
+                        &mut f_orchard,
+                        |f, _, s| f.map_spend_auth(s),
+                        |f, a| f.map_authorization(a),
+                    )
+                })
             }),
-            ironwood_bundle: self.ironwood_bundle.map(|b| {
-                b.map_authorization(
-                    &mut f_orchard,
-                    |f, _, s| f.map_spend_auth(s),
-                    |f, a| f.map_authorization(a),
-                )
+            ironwood_bundle: v7::IronwoodBundle::map_standard(self.ironwood_bundle, |bundle| {
+                bundle.map(|b| {
+                    b.map_authorization(
+                        &mut f_orchard,
+                        |f, _, s| f.map_spend_auth(s),
+                        |f, a| f.map_authorization(a),
+                    )
+                })
             }),
             v7: self.v7,
             pq,
@@ -984,10 +1055,31 @@ impl<A: Authorization> TransactionData<A> {
 }
 
 impl<A: Authorization> TransactionData<A> {
+    /// The Sapling balance, including a closed-pool withdrawal when present.
     pub fn sapling_value_balance(&self) -> ZatBalance {
-        self.sapling_bundle
-            .as_ref()
-            .map_or(ZatBalance::zero(), |b| *b.value_balance())
+        match &self.sapling_bundle {
+            Some(v7::SaplingBundle::Standard(bundle)) => *bundle.value_balance(),
+            Some(v7::SaplingBundle::Withdrawal(data)) => data.balance,
+            None => ZatBalance::zero(),
+        }
+    }
+
+    fn orchard_value_balance(&self) -> ZatBalance {
+        match &self.orchard_bundle {
+            Some(v7::OrchardBundle::Standard(bundle)) => *bundle.value_balance(),
+            Some(v7::OrchardBundle::Withdrawal(data)) => data.balance,
+            Some(v7::OrchardBundle::KeySwitch(bundle)) => bundle.balance,
+            None => ZatBalance::zero(),
+        }
+    }
+
+    fn ironwood_value_balance(&self) -> ZatBalance {
+        match &self.ironwood_bundle {
+            Some(v7::IronwoodBundle::Standard(bundle)) => *bundle.value_balance(),
+            Some(v7::IronwoodBundle::JoinSplit(data)) => data.balance,
+            Some(v7::IronwoodBundle::Bonsai(bundle)) => bundle.balance,
+            None => ZatBalance::zero(),
+        }
     }
 }
 
@@ -1168,14 +1260,16 @@ impl Transaction {
             expiry_height,
             transparent_bundle,
             sprout_bundle,
-            sapling_bundle: binding_sig.and_then(|binding_sig| {
-                sapling::Bundle::from_parts(
-                    shielded_spends,
-                    shielded_outputs,
-                    value_balance,
-                    sapling::bundle::Authorized { binding_sig },
-                )
-            }),
+            sapling_bundle: binding_sig
+                .and_then(|binding_sig| {
+                    sapling::Bundle::from_parts(
+                        shielded_spends,
+                        shielded_outputs,
+                        value_balance,
+                        sapling::bundle::Authorized { binding_sig },
+                    )
+                })
+                .map(v7::SaplingBundle::Standard),
             orchard_bundle: None,
             ironwood_bundle: None,
             v7: None,
@@ -1224,8 +1318,8 @@ impl Transaction {
             expiry_height,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
             ironwood_bundle: None,
             v7: None,
             pq: None,
@@ -1261,9 +1355,9 @@ impl Transaction {
             expiry_height: header_fragment.expiry_height,
             transparent_bundle,
             sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
+            sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+            orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
+            ironwood_bundle: ironwood_bundle.map(v7::IronwoodBundle::Standard),
             v7: None,
             pq: None,
         };
@@ -1338,7 +1432,7 @@ impl Transaction {
     /// Rejects v7 before writing any bytes. Use [`Self::write`] to select the format automatically.
     pub fn write_v4<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.check_legacy_writer_version()?;
-        if self.orchard_bundle.is_some() {
+        if self.orchard_bundle().is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Orchard components cannot be present when serializing to the V4 transaction format.",
@@ -1355,7 +1449,7 @@ impl Transaction {
 
         sapling_serialization::write_v4_components(
             &mut writer,
-            self.sapling_bundle.as_ref(),
+            self.sapling_bundle(),
             self.version.has_sapling(),
         )?;
 
@@ -1370,7 +1464,7 @@ impl Transaction {
         }
 
         if self.version.has_sapling()
-            && let Some(bundle) = self.sapling_bundle.as_ref()
+            && let Some(bundle) = self.sapling_bundle()
         {
             writer.write_all(&<[u8; 64]>::from(bundle.authorization().binding_sig))?;
         }
@@ -1402,7 +1496,7 @@ impl Transaction {
         self.write_v5_header(&mut writer)?;
         self.write_transparent(&mut writer)?;
         self.write_v5_sapling(&mut writer)?;
-        orchard_serialization::write_v5_bundle(self.orchard_bundle.as_ref(), &mut writer)?;
+        orchard_serialization::write_v5_bundle(self.orchard_bundle(), &mut writer)?;
 
         Ok(())
     }
@@ -1420,8 +1514,8 @@ impl Transaction {
 
         self.write_transparent(&mut writer)?;
         self.write_v5_sapling(&mut writer)?;
-        orchard_serialization::write_v6_bundle(self.orchard_bundle.as_ref(), &mut writer)?;
-        orchard_serialization::write_v6_bundle(self.ironwood_bundle.as_ref(), &mut writer)?;
+        orchard_serialization::write_v6_bundle(self.orchard_bundle(), &mut writer)?;
+        orchard_serialization::write_v6_bundle(self.ironwood_bundle(), &mut writer)?;
 
         Ok(())
     }
@@ -1452,7 +1546,7 @@ impl Transaction {
     }
 
     pub fn write_v5_sapling<W: Write>(&self, writer: W) -> io::Result<()> {
-        sapling_serialization::write_v5_bundle(writer, self.sapling_bundle.as_ref())
+        sapling_serialization::write_v5_bundle(writer, self.sapling_bundle())
     }
 
     // TODO: should this be moved to `from_data` and stored?
@@ -1494,6 +1588,7 @@ pub struct TxDigests<A> {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct V7TxIdDigests<A> {
+    withdrawal: Option<v7::WithdrawalSource>,
     /// T.2 `value_pool_deltas_digest`.
     pub value_pool_deltas_digest: A,
     /// T.3.1 `coinbase_effects_digest`, present exactly for a coinbase transaction.
@@ -1562,6 +1657,30 @@ pub trait TransactionDigest<A: Authorization> {
         version: TxVersion,
         ironwood_bundle: Option<&orchard::Bundle<A::OrchardAuth, ZatBalance>>,
     ) -> Self::IronwoodDigest;
+
+    /// Digests the selected recovery variants in Sapling, Orchard, Ironwood order.
+    /// Use [v7::Withdrawal::effects] and [v7::JoinSplit::effects] for the transaction
+    /// ID, and [v7::Withdrawal::proof] and [v7::JoinSplit::proof] for the
+    /// authorization commitment. On mapped data, ordinary Sapling and
+    /// Orchard bundles supply their own digests for the slots they occupy.
+    fn digest_recovery(
+        &self,
+        bundles: v7::RecoveryBundles<'_>,
+    ) -> (
+        Self::SaplingDigest,
+        Self::OrchardDigest,
+        Self::IronwoodDigest,
+    );
+
+    /// Digests the bundles of a key switch or a Bonsai payment in Orchard, Ironwood order.
+    /// Use their `effects_digest` for the transaction ID, and their `auth_digest` for the
+    /// authorization commitment. As for [`Self::digest_recovery`], an ordinary Orchard
+    /// bundle in mapped data supplies its own digest.
+    fn digest_bonsai(
+        &self,
+        orchard: Option<&v7::bonsai_joinsplit::OrchardKeySwitch>,
+        joinsplits: &v7::bonsai_joinsplit::BonsaiJoinSplits,
+    ) -> (Self::OrchardDigest, Self::IronwoodDigest);
 
     /// Computes the digest of the parts only version 7 transactions have: the value pool
     /// delta map in encoding order, the coinbase bundle, the lock time the transparent
@@ -1642,7 +1761,7 @@ pub mod testing {
             transparent_bundle in transparent::arb_bundle(),
             sapling_bundle in sapling::arb_bundle_for_version(version),
             orchard_bundle in orchard::arb_bundle_for_version(version),
-            ironwood_bundle in orchard::arb_ironwood_bundle_for_branch(version, consensus_branch_id),
+            ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
             v7 in v7::testing::arb_v7_fields_for_version(version),
             version in Just(version),
         ) -> TransactionData<Authorized> {
@@ -1657,9 +1776,9 @@ pub mod testing {
                     version != TxVersion::V7 || super::v7::transparent::has_legacy_effects(b)
                 }),
                 sprout_bundle: None,
-                sapling_bundle,
-                orchard_bundle,
-                ironwood_bundle,
+                sapling_bundle: sapling_bundle.map(v7::SaplingBundle::Standard),
+                orchard_bundle: orchard_bundle.map(v7::OrchardBundle::Standard),
+                ironwood_bundle: ironwood_bundle.map(v7::IronwoodBundle::Standard),
                 v7,
                 pq: None,
             };

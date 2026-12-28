@@ -10,6 +10,30 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Added
+
+- Added `BinaryCircuitBuilder::set_bound_cells`, which names the cells of the bindings made so far, for a caller that learns the cells after it has built the circuit
+  ([#1173](https://github.com/zakura-core/common/pull/1173)).
+- Added `BinaryCircuitBuilder::append`, which appends a part of a circuit that was built in another builder, with `word_additions_left` and `bound_cells` for a caller that uses it
+  ([#1187](https://github.com/zakura-core/common/pull/1187)).
+- Added `PrebuiltBlocks`, `PrebuiltBlock` and
+  `BinaryCircuitBuilder::with_prebuilt_blocks`, which build the repeated
+  blocks of a binary circuit on other threads before the circuit comes to them
+  ([#1221](https://github.com/zakura-core/common/pull/1221)).
+
+### Changed
+
+- Raise the compact BEEP mask from 2,048 to 3,072 random pad words. Proofs
+  made with the smaller mask no longer verify, so regenerate stored proofs.
+  The mask change alone leaves key digests and device keys unchanged
+  ([#1126](https://github.com/zakura-core/common/pull/1126)).
+- Reduced large reallocation requests when compiling binary projection blocks
+  and preparing their evaluators ([#1150](https://github.com/zakura-core/common/pull/1150)).
+- Changed the digest of every key: a key's fields and the placement of its binary slots are hashed in a shorter form, so keys build faster. A fingerprint pinned for an earlier digest no longer matches
+  ([#1175](https://github.com/zakura-core/common/pull/1175)).
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

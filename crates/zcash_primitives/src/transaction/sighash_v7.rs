@@ -82,12 +82,16 @@ std::thread_local! {
 }
 
 impl SighashCommitments {
-    pub(super) fn new(
-        branch: super::TransactionBranch,
+    pub(super) fn new<A: Authorization>(
+        tx: &TransactionData<A>,
         txid_parts: &TxDigests<Blake2bHash>,
         pq_coins: &[PqTxOut],
     ) -> Result<Self, SighashError> {
-        let txid = to_hash_v7(branch, txid_parts).ok_or(SighashError::MissingV7Digests)?;
+        // Bundle mapping can replace an action bundle after construction.
+        if tx.has_action_payloads() {
+            return Err(SighashError::UnexpectedActionPayload);
+        }
+        let txid = to_hash_v7(tx.branch, txid_parts).ok_or(SighashError::MissingV7Digests)?;
         Ok(Self {
             txid,
             pq_spent_outputs: SpentOutputs::pq_spent_outputs_digest(pq_coins),
@@ -226,7 +230,8 @@ where
     /// commits to them, the digests of legacy transparent and shielded signatures
     /// included.
     ///
-    /// Returns [`SighashError::SignerVersionMismatch`] if the transaction is not v7, and
+    /// Returns [`SighashError::UnexpectedActionPayload`] if an action carries a payload,
+    /// [`SighashError::SignerVersionMismatch`] for earlier versions and recovery bundles, and
     /// [`SighashError::SpentOutputMismatch`] if the transparent authorizing context does
     /// not describe one spent output per legacy input or `pq_spent_outputs` does not have
     /// one coin per PQ input.
@@ -259,7 +264,10 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         txid_parts: &TxDigests<Blake2bHash>,
         spent: SpentOutputs,
     ) -> Result<Self, SighashError> {
-        let commitments = SighashCommitments::new(tx.branch, txid_parts, &spent.pq)?;
+        if tx.has_joinsplit() {
+            return Err(SighashError::SignerVersionMismatch);
+        }
+        let commitments = SighashCommitments::new(tx, txid_parts, &spent.pq)?;
         let v0 = commitments.v0_prefix(&spent);
         // The shared digest cannot cover legacy coins. There is one amount per legacy input.
         let shared_pq = match pq_sighash_variant(tx) {
@@ -338,7 +346,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
             } => {
                 let count = shielded_signature_count(tx, *bundle_type)?;
                 (
-                    shielded_bundle_id(tx, *bundle_type),
+                    BundleId::new((*bundle_type).into(), BundleVariant::V0),
                     shielded_context(*signature, count)?,
                 )
             }
@@ -518,27 +526,11 @@ pub(crate) fn shielded_signature_count<A: Authorization>(
     bundle_type: ShieldedBundleType,
 ) -> Result<usize, SighashError> {
     match bundle_type {
-        ShieldedBundleType::Sapling => tx
-            .sapling_bundle
-            .as_ref()
-            .map(|b| b.shielded_spends().len()),
-        ShieldedBundleType::Orchard => tx.orchard_bundle.as_ref().map(|b| b.actions().len()),
-        ShieldedBundleType::Ironwood => tx.ironwood_bundle.as_ref().map(|b| b.actions().len()),
+        ShieldedBundleType::Sapling => tx.sapling_bundle().map(|b| b.shielded_spends().len()),
+        ShieldedBundleType::Orchard => tx.orchard_bundle().map(|b| b.actions().len()),
+        ShieldedBundleType::Ironwood => tx.ironwood_bundle().map(|b| b.actions().len()),
     }
     .ok_or(SighashError::MissingBundle(bundle_type))
-}
-
-/// The identifier that a signature of a v7 shielded bundle commits to: that of the
-/// bundle's own variant, which is variant 0 except for an Ironwood bundle with opaque payloads
-/// data.
-fn shielded_bundle_id<A: Authorization>(
-    tx: &TransactionData<A>,
-    bundle_type: ShieldedBundleType,
-) -> BundleId {
-    match (bundle_type, tx.ironwood_bundle.as_ref()) {
-        (ShieldedBundleType::Ironwood, Some(bundle)) => BundleId::of_ironwood_bundle(bundle),
-        _ => BundleId::new(bundle_type.into(), BundleVariant::V0),
-    }
 }
 
 /// S.7 for a shielded signature: the spend's two-byte position, or nothing for the
@@ -657,13 +649,20 @@ impl V7ShieldedSighashes {
 
 /// A standalone Ironwood JoinSplit has no transparent inputs. One proof authorizes
 /// the whole bundle, so its context after the bundle identifier is empty.
-#[cfg(feature = "ironwood-joinsplit-verification")]
+#[cfg(feature = "recovery-verification")]
 pub(super) fn ironwood_joinsplit_digest(txid: zcash_protocol::TxId) -> [u8; 32] {
+    joinsplit_digest(super::v7::ironwood_joinsplit::IRONWOOD_JOINSPLIT, txid)
+}
+
+/// What the proofs of the JoinSplits in `bundle` sign, in a transaction without transparent
+/// inputs.
+#[cfg(feature = "recovery-verification")]
+pub(super) fn joinsplit_digest(bundle: BundleId, txid: zcash_protocol::TxId) -> [u8; 32] {
     let spent = SpentOutputs::default();
     let prefix = SighashV0Prefix::new(
         txid.as_ref(),
         &spent,
         &SpentOutputs::pq_spent_outputs_digest(&spent.pq),
     );
-    *digest32(&prefix.digest(super::v7::ironwood_joinsplit::IRONWOOD_JOINSPLIT, &[]))
+    *digest32(&prefix.digest(bundle, &[]))
 }

@@ -3,6 +3,8 @@
 #[cfg(feature = "recovery-proofs")]
 pub(super) mod authorization;
 pub mod hardware_wallet;
+#[cfg(feature = "recovery-proofs")]
+pub(super) mod orchard_recovery;
 #[cfg(any(feature = "recovery-proofs", feature = "key-switch-device"))]
 pub(super) mod statement;
 #[cfg(feature = "recovery-proofs")]

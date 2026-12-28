@@ -90,46 +90,38 @@ only by `ebfull`, and their private publisher settings could not be inspected by
 that account. Sean must inspect and configure those crates. The current release
 selection is listed below; this list is documentation, not the workflow's input.
 
-- `zakura-bento-core`
-- `zakura-bento-macros`
-- `zakura-bento`
-- `zakura-udon`
-- `zakura-sensei-shared`
-- `zakura-sensei-artifacts`
-- `zakura-sensei-macros`
-- `zakura-sensei`
 - `zakura-protocol`
 - `zakura-pairing`
 - `zakura-equihash`
 - `zakura-pasta-curves`
 - `zakura-zcash-script`
 - `zakura-note-encryption`
+- `zakura-recovery-primitives`
 - `zakura-address`
 - `zakura-bls12-381`
 - `zakura-halo2-poseidon`
-- `zakura-sinsemilla`
 - `zakura-halo2-proofs`
+- `zakura-sinsemilla`
 - `zakura-transparent`
 - `zakura-zip321`
 - `zakura-bellman`
 - `zakura-jubjub`
 - `zakura-hinoki`
-- `zakura-halo2-gadgets`
 - `zakura-reddsa`
-- `zakura-orchard-legacy`
-- `zakura-orchard`
+- `zakura-halo2-gadgets`
 - `zakura-reddsa-frost`
 - `zakura-redjubjub`
+- `zakura-orchard-legacy`
 - `zakura-sapling-crypto`
+- `zakura-orchard`
 - `zakura-keys`
 - `zakura-primitives`
 - `zakura-proofs`
 
-Cargo metadata selects all 34 workspace members. Hinoki, Sensei, Udon,
-Bento, their implementation crates and Zcash Script keep independent versions
-outside the coordinated Common release. Hinoki must be available before
-Halo 2 Gadgets and Orchard can be published, even when their experimental
-features are disabled.
+Cargo metadata selects all 27 workspace members. Hinoki and Zcash Script keep
+independent versions outside the coordinated Common release. Hinoki must be
+available before Halo 2 Gadgets and Orchard can be published, even when their
+experimental features are disabled.
 
 New members and publishing policy changes are discovered automatically. Local
 dependencies must also allow crates.io publication; optional, target-specific,
