@@ -152,11 +152,12 @@ pub fn eval<T: Instruction>(
 ///
 /// This mirrors zcashd's `CScript::GetSigOpCount`, which walks the script with `GetOp` and stops
 /// only when `GetOp` fails (a push that runs past the end of the script). Bytes this crate
-/// classifies as `Disabled` (OP_CAT, ..., and OP_CODESEPARATOR) are read by zcashd's `GetOp` like
-/// any other opcode: they perform no signature operation, so they add 0 and counting continues.
-/// They are rejected only when a script is *evaluated*, never while counting. Treating one as a
-/// hard stop here would under-count sigops relative to zcashd and open a consensus split, so we
-/// skip past it.
+/// classifies as `Disabled` (OP_CAT, ..., and OP_CODESEPARATOR) and pushes over
+/// `LargeValue::MAX_SIZE` (520) bytes whose payload bytes are all present are read by zcashd's
+/// `GetOp` like any other non-signing opcode: they add 0 and counting continues. They are
+/// rejected only when a script is *evaluated*, never while counting. Treating either as a hard
+/// stop here would under-count sigops relative to zcashd, so we skip past it and clear
+/// `last_opcode`.
 pub fn sig_op_count<T: Into<opcode::PossiblyBad> + opcode::Evaluable>(
     iter: impl Iterator<Item = Result<T, opcode::Error>>,
     accurate: bool,
@@ -169,15 +170,13 @@ pub fn sig_op_count<T: Into<opcode::PossiblyBad> + opcode::Evaluable>(
                 n += op.sig_op_count(last_opcode.take());
                 last_opcode = accurate.then(|| op.into());
             }
-            // A disabled opcode is a valid byte to zcashd's `GetOp`: 0 sigops, keep going, and
-            // reset `last_opcode` so a following CHECKMULTISIG is charged the full 20 (zcashd sets
-            // `lastOpcode` to the disabled opcode, which is never OP_1..=OP_16).
-            Err(opcode::Error::Disabled(_)) => last_opcode = None,
-            // `Read` is a truncated push (zcashd's `GetOp` returns false -> stop). `PushSize` is a
-            // push declaring more than LargeValue::MAX_SIZE (520) bytes, which cannot occur inside
-            // a spendable (<= 520-byte) redeem script, so a hard stop cannot diverge from zcashd on
-            // any consensus-valid input.
-            Err(opcode::Error::Read { .. } | opcode::Error::PushSize(_)) => break,
+            // Disabled opcodes and complete oversized (> 520-byte) pushes are read normally by
+            // zcashd's `GetOp`: 0 sigops, keep going, and reset `last_opcode` so a following
+            // CHECKMULTISIG is charged the full 20 (`LargeValue::parse` already consumed the
+            // oversized push's payload bytes).
+            Err(opcode::Error::Disabled(_) | opcode::Error::PushSize(_)) => last_opcode = None,
+            // `Read` is a truncated push (zcashd's `GetOp` returns false -> stop).
+            Err(opcode::Error::Read { .. }) => break,
         }
     }
     n
@@ -212,5 +211,56 @@ mod sig_op_count_tests {
 
         // A truncated push stops the count, like zcashd's GetOp returning false.
         assert_eq!(Code(Vec::from([0xacu8, 0x05, 0x01])).sig_op_count(true), 1);
+    }
+
+    /// `sig_op_count` must keep counting past complete pushes over 520 bytes, matching zcashd's
+    /// `CScript::GetSigOpCount`, while still clearing `last_opcode` and stopping on truncated
+    /// oversized pushes.
+    #[test]
+    fn does_not_short_circuit_on_oversized_pushes() {
+        let pushdata2_521 = |payload_byte: u8| {
+            let mut s = Vec::with_capacity(1 + 2 + 521);
+            s.push(0x4du8); // OP_PUSHDATA2
+            s.extend_from_slice(&521u16.to_le_bytes());
+            s.resize(1 + 2 + 521, payload_byte);
+            s
+        };
+        let pushdata4_521 = |payload_byte: u8| {
+            let mut s = Vec::with_capacity(1 + 4 + 521);
+            s.push(0x4eu8); // OP_PUSHDATA4
+            s.extend_from_slice(&521u32.to_le_bytes());
+            s.resize(1 + 4 + 521, payload_byte);
+            s
+        };
+
+        // <521-byte OP_PUSHDATA2> OP_CHECKSIG counts 1 in both accurate and legacy modes.
+        let mut s = pushdata2_521(0x00);
+        s.push(0xacu8);
+        assert_eq!(Code(s.clone()).sig_op_count(true), 1);
+        assert_eq!(Code(s).sig_op_count(false), 1);
+
+        // <521-byte OP_PUSHDATA4> OP_CHECKSIG counts 1 in both accurate and legacy modes.
+        let mut s = pushdata4_521(0x00);
+        s.push(0xacu8);
+        assert_eq!(Code(s.clone()).sig_op_count(true), 1);
+        assert_eq!(Code(s).sig_op_count(false), 1);
+
+        // OP_1 <521-byte OP_PUSHDATA2> OP_CHECKMULTISIG: oversized push clears `last_opcode` -> 20.
+        let mut s = Vec::from([0x51u8]);
+        s.extend(pushdata2_521(0x00));
+        s.push(0xaeu8);
+        assert_eq!(Code(s).sig_op_count(true), 20);
+
+        // <521-byte OP_PUSHDATA2> OP_1 OP_CHECKMULTISIG: accurate counts 1, legacy counts 20.
+        let mut s = pushdata2_521(0x00);
+        s.extend([0x51u8, 0xaeu8]);
+        assert_eq!(Code(s.clone()).sig_op_count(true), 1);
+        assert_eq!(Code(s).sig_op_count(false), 20);
+
+        // Truncated 521-byte OP_PUSHDATA2 (only 10 bytes present, containing OP_CHECKSIG) stops.
+        let mut truncated = Vec::from([0x4du8]);
+        truncated.extend_from_slice(&521u16.to_le_bytes());
+        truncated.extend([0xacu8; 10]);
+        assert_eq!(Code(truncated).sig_op_count(true), 0);
     }
 }
