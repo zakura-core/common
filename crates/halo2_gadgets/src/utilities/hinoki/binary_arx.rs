@@ -113,6 +113,28 @@ pub(crate) fn add<const N: usize>(
     })
 }
 
+/// [`add`] of two words that names the second, as a part that a circuit
+/// repeats: the sum and then the second word as it is named.
+fn named_sum<const N: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    _: &[usize],
+    inputs: &[&[BinaryWire]],
+    outputs: &mut [BinaryWire],
+) -> Result<(), &'static str> {
+    let &[a, b] = inputs else {
+        return Err("a sum has two words");
+    };
+    let (Ok(a), Ok(b)) = (<&Word<N>>::try_from(a), <&Word<N>>::try_from(b)) else {
+        return Err("a sum has two words");
+    };
+    let mut b = b.clone();
+    let sum = add(circuit, a, &mut b, true)?;
+    for (output, bit) in outputs.iter_mut().zip(sum.into_iter().chain(b)) {
+        *output = bit;
+    }
+    Ok(())
+}
+
 /// Return `a + b + c`, naming `b` in place first (see `name_operand`).
 fn add_three<const N: usize>(
     circuit: &mut BinaryCircuitBuilder,
@@ -170,6 +192,17 @@ impl Mixing {
         match self {
             Self::Standard => match message {
                 Some(word) => add_three(circuit, a, b, word),
+                // Where a sum of two words gets no word addition and the
+                // mix around it may get one of three, the mix is not
+                // repeated, and this sum is.
+                None if matches!(circuit.word_additions_left(), [0, three] if three != 0) => {
+                    let mut sum = vec![BinaryWire::default(); 2 * N];
+                    circuit.repeated_part(&[], &[&a[..], &b[..]], &mut sum, named_sum::<N>)?;
+                    let mut bits = sum.into_iter();
+                    let sum = array::from_fn(|_| bits.next().unwrap_or_default());
+                    *b = array::from_fn(|_| bits.next().unwrap_or_default());
+                    Ok(sum)
+                }
                 None => add(circuit, a, b, true),
             },
             #[cfg(feature = "unstable-hinoki-temporary-products")]

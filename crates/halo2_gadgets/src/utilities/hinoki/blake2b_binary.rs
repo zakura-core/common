@@ -516,6 +516,53 @@ pub fn compression_bodies() -> [hinoki::BlockBody; 2] {
     [compression_body(64), compression_body(32)]
 }
 
+/// The kinds of mix, as [`mix`] takes them.
+const STANDARD_MIX: usize = 0;
+const TEMPORARY_MIX: usize = 1;
+const LAST_TEMPORARY_MIX: usize = 2;
+
+/// One mix of a compression, as a part that a circuit repeats. `inputs`
+/// holds the four words of the state that it mixes and then its two message
+/// words, either of which may be absent. `parameters` holds the kind of mix.
+/// `outputs` gets the four words.
+fn mix<const W: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    parameters: &[usize],
+    inputs: &[&[BinaryWire]],
+    outputs: &mut [BinaryWire],
+) -> Result<(), &'static str> {
+    let (&[kind], &[a, b, c, d, first, second]) = (parameters, inputs) else {
+        return Err("a mix has one parameter and six inputs");
+    };
+    fn word<const W: usize>(bits: &[BinaryWire]) -> Option<&Word<W>> {
+        bits.try_into().ok()
+    }
+    let (Some(a), Some(b), Some(c), Some(d)) =
+        (word::<W>(a), word::<W>(b), word::<W>(c), word::<W>(d))
+    else {
+        return Err("a mix takes four words of the state");
+    };
+    let mixing = match kind {
+        #[cfg(feature = "unstable-hinoki-temporary-products")]
+        TEMPORARY_MIX | LAST_TEMPORARY_MIX => Mixing::Temporary {
+            final_use: kind == LAST_TEMPORARY_MIX,
+        },
+        _ => Mixing::Standard,
+    };
+    let rotations = if W == 32 {
+        BLAKE2S_ROTATIONS
+    } else {
+        BLAKE2B_ROTATIONS
+    };
+    let mut state = [a.clone(), b.clone(), c.clone(), d.clone()];
+    let message = [word::<W>(first), word::<W>(second)];
+    mixing.mix(circuit, &mut state, [0, 1, 2, 3], message, rotations)?;
+    for (output, bit) in outputs.iter_mut().zip(state.into_iter().flatten()) {
+        *output = bit;
+    }
+    Ok(())
+}
+
 /// The rounds of a compression and its next chaining value. `inputs` holds
 /// the message, the chaining value and the initial state. `parameters` says
 /// whether to derive the output bits, how many of them to commit, and whether
@@ -531,30 +578,36 @@ fn mix_and_feed_forward<const W: usize>(
     };
     let block = block.as_chunks::<W>().0;
     let mut state = state.as_chunks::<W>().0.to_vec();
-    let (rounds, rotations) = if W == 32 {
-        (SIGMA.len(), BLAKE2S_ROTATIONS)
-    } else {
-        (ROUNDS, BLAKE2B_ROTATIONS)
-    };
+    let rounds = if W == 32 { SIGMA.len() } else { ROUNDS };
+    // A standard mix differs from the one before it in its wires and in
+    // little else, so each kind of mix is built once and then repeated.
+    // A mix that may get a word addition is not, since a part that gets
+    // one is built every time. With temporary products the words of the
+    // state keep the sums they are, which gain wires with every mix, so no
+    // two mixes are alike.
+    let mut mixed = vec![BinaryWire::default(); MIX_COLUMNS[0].len() * W];
     for round in 0..rounds {
         let order = SIGMA[round % SIGMA.len()];
         for (lane, positions) in MIX_COLUMNS.into_iter().enumerate() {
             let pair = order.as_chunks::<2>().0[lane];
+            // The last four mixes are the diagonal step of the final round.
+            let last = round + 1 == rounds && lane >= MIX_COLUMNS.len() / 2;
             let mixing = match temporary {
-                #[cfg(feature = "unstable-hinoki-temporary-products")]
-                1 => Mixing::Temporary {
-                    // The last four mixes are the diagonal step of the final round.
-                    final_use: round + 1 == rounds && lane >= MIX_COLUMNS.len() / 2,
-                },
-                _ => Mixing::Standard,
+                1 if last => LAST_TEMPORARY_MIX,
+                1 => TEMPORARY_MIX,
+                _ => STANDARD_MIX,
             };
-            mixing.mix(
-                circuit,
-                &mut state,
-                positions,
-                pair.map(|i| block.get(i)),
-                rotations,
-            )?;
+            let message = pair.map(|i| block.get(i).map_or(&[][..], |word| &word[..]));
+            let [a, b, c, d] = positions.map(|word| &state[word][..]);
+            let inputs = [a, b, c, d, message[0], message[1]];
+            if mixing == STANDARD_MIX && circuit.word_additions_left() == [0; 2] {
+                circuit.repeated_part(&[mixing], &inputs, &mut mixed, mix::<W>)?;
+            } else {
+                mix::<W>(circuit, &[mixing], &inputs, &mut mixed)?;
+            }
+            for (word, bits) in positions.into_iter().zip(mixed.as_chunks_mut::<W>().0) {
+                state[word] = array::from_fn(|bit| core::mem::take(&mut bits[bit]));
+            }
         }
     }
     let (low, high) = state.as_flattened().split_at(h.len());
