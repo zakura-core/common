@@ -101,5 +101,65 @@ class Mutants(unittest.TestCase):
         pq_suite.read_accepted(pq_suite.ROOT / pq_suite.ACCEPTED)
 
 
+class Score(unittest.TestCase):
+    OUTPUT = (
+        "any_branch: the verdict differs\nany_anchor: refused by nobody\n"
+        "57600 cases, 57000 compared, 600 skipped as out of scope, "
+        "all 187 required comparisons reached\n"
+        "reached all 40 required events\n"
+    )
+
+    def test_reads_what_the_tests_print(self):
+        score = pq_suite.read_score(self.OUTPUT, {"any_branch", "any_anchor", "coins_stay"})
+        expected = {"mistakes": ["any_anchor", "any_branch"], "comparisons": 187, "events": 40}
+        self.assertEqual(score, expected)
+        with self.assertRaises(pq_suite.SuiteError):
+            pq_suite.read_score("test result: ok", set())
+
+    def test_every_loss_counts_even_beside_a_gain(self):
+        old = {"mistakes": ["a", "b"], "comparisons": 5, "events": 5, "survivors": ["x"]}
+        self.assertEqual(pq_suite.losses(old, old), [])
+        better = {**old, "mistakes": ["a", "b", "c"], "survivors": []}
+        self.assertEqual(pq_suite.losses(better, old), [])
+        worse = {"mistakes": ["b", "c"], "comparisons": 9, "events": 4, "survivors": ["x", "y"]}
+        lost = ["mistake a", "1 events", "mutant y"]
+        self.assertEqual(pq_suite.losses(worse, old), lost)
+
+    def test_a_score_without_mutants_cannot_replace_one_with_them(self):
+        new = {"mistakes": [], "comparisons": 5, "events": 5}
+        with self.assertRaises(pq_suite.SuiteError):
+            pq_suite.losses(new, {**new, "survivors": []})
+
+
+class Guard(unittest.TestCase):
+    RULES = "tests/pq-model/src/reference/rules.rs"
+    GENERATOR = "tests/pq-model/src/cases/mod.rs"
+
+    def test_refuses_generators_together_with_what_judges_them(self):
+        for paths, refused in [
+            ([self.RULES, self.GENERATOR], True),
+            ([self.RULES, "tests/pq-model/src/history/steps/attacks.rs"], True),
+            ([pq_suite.ACCEPTED, self.GENERATOR], True),
+            ([self.RULES, "tests/pq-model/src/production/mod.rs"], False),
+            ([self.GENERATOR, "tests/pq-model/src/lib.rs"], False),
+        ]:
+            with self.subTest(paths=paths):
+                self.assertEqual(bool(pq_suite.objections(paths, set(), set())), refused)
+
+    def test_refuses_to_lose_a_mistake(self):
+        self.assertTrue(pq_suite.objections([], {"a", "b"}, {"b", "c"}))
+        self.assertFalse(pq_suite.objections([], {"a"}, {"a", "b"}))
+
+    def test_knows_the_files_and_the_mistakes(self):
+        for place in pq_suite.FROZEN + pq_suite.LIQUID:
+            with self.subTest(place=place):
+                self.assertTrue((pq_suite.ROOT / place).exists())
+        for path in pq_suite.MISTAKES:
+            with self.subTest(path=path):
+                source = (pq_suite.ROOT / path).read_text()
+                self.assertGreater(source.count('",\n'), 0)
+                self.assertEqual(len(pq_suite.mistakes_in(source)), source.count('",\n'))
+
+
 if __name__ == "__main__":
     unittest.main()

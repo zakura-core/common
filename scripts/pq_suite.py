@@ -1,15 +1,28 @@
 #!/usr/bin/env python3
 """Run and judge the test suite of the PQ shielded transactions.
 
-    pq_suite.py shards                print the two nightly job matrices as JSON
-    pq_suite.py mutants OUTCOMES...   judge a full set of nightly mutation artifacts
+    pq_suite.py check                    the tests, on the same cases every time
+    pq_suite.py campaign --minutes 30    the tests, on new random cases until the time is up
+    pq_suite.py replay WHAT              one failure again: a seed, or the NAME=HEX it printed
+    pq_suite.py score [--save FILE] [--against FILE] [--mutants OUTCOMES...]
+                                         what the suite notices, and whether that got worse
+    pq_suite.py guard [--base REF]       whether a change may weaken the suite
+    pq_suite.py shards               print the two nightly job matrices as JSON
+    pq_suite.py mutants OUTCOMES...      judge a full set of nightly mutation artifacts
+
+.claude/skills/pq-suite says how an agent works with them.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
+import secrets
+import subprocess
 import sys
+import time
 import tomllib
 from collections import Counter
 from dataclasses import dataclass, field
@@ -17,7 +30,42 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-ACCEPTED = "tests/pq-model/mutants-accepted.toml"
+MODEL = "tests/pq-model"
+ACCEPTED = f"{MODEL}/mutants-accepted.toml"
+# The deliberate mistakes in the rules of a transaction, and in those of a chain.
+MISTAKES = (f"{MODEL}/src/mutations/mod.rs", f"{MODEL}/src/history/mutations.rs")
+TESTS = ("cargo", "test", "--locked", "--release", "-p", "zakura-pq-model", "--tests", "--")
+# The variables that replay one case or one history, and the test that reads each.
+REPLAYS = {
+    "PQ_MODEL_REPLAY": "every_combination_agrees",
+    "PQ_MODEL_HISTORY_REPLAY": "every_history_keeps_the_invariants",
+}
+# What says whether production is correct, and what a run must reach. A path that ends with
+# a slash has everything below it.
+FROZEN = (
+    f"{MODEL}/src/reference/",
+    f"{MODEL}/src/comparison.rs",
+    f"{MODEL}/src/production/",
+    f"{MODEL}/src/mutations/",
+    f"{MODEL}/src/coverage.rs",
+    f"{MODEL}/src/history/chain.rs",
+    f"{MODEL}/src/history/coverage.rs",
+    f"{MODEL}/src/history/ideal.rs",
+    f"{MODEL}/src/history/ledger.rs",
+    f"{MODEL}/src/history/mutations.rs",
+    f"{MODEL}/src/history/tree.rs",
+    f"{MODEL}/tests/",
+    ACCEPTED,
+    ".cargo/mutants.toml",
+    ".cargo/mutants-verifiers.toml",
+    "scripts/pq_suite.py",
+)
+# What chooses the inputs, which an agent may rewrite.
+LIQUID = (
+    f"{MODEL}/src/cases/",
+    f"{MODEL}/src/history/steps.rs",
+    f"{MODEL}/src/history/steps/",
+)
 
 
 def matrix(prefix: str, count: int) -> dict:
@@ -131,15 +179,188 @@ def mutants(arguments: argparse.Namespace) -> int:
     return 1 if unexplained or stale else 0
 
 
+def run_tests(*arguments: str, **variables: str) -> int:
+    """Runs the tests of the model, which print what failed and what replays it."""
+    environment = {**os.environ, **variables}
+    return subprocess.run([*TESTS, *arguments], cwd=ROOT, env=environment).returncode
+
+
+def check(_: argparse.Namespace) -> int:
+    return run_tests()
+
+
+def campaign(arguments: argparse.Namespace) -> int:
+    end = time.monotonic() + 60 * arguments.minutes
+    seed = secrets.randbits(63) if arguments.seed is None else arguments.seed
+    runs = 0
+    while runs == 0 or time.monotonic() < end:
+        # A failure stops the campaign, since every later seed would find it again.
+        print(f"seed {seed}", flush=True)
+        sizes = {
+            "PQ_MODEL_CASES": str(arguments.cases),
+            "PQ_MODEL_HISTORIES": str(arguments.histories),
+        }
+        if run_tests("--skip", "mutation", PQ_MODEL_SEED=str(seed), **sizes) != 0:
+            settings = " ".join(f"{name}={value}" for name, value in sizes.items())
+            print(f"failed. This run again: {settings} scripts/pq_suite.py replay {seed}")
+            return 1
+        runs += 1
+        seed = (seed + 1) % 2**64
+    print(f"{runs} seeds passed, the last one {(seed - 1) % 2**64}")
+    return 0
+
+
+def replay(arguments: argparse.Namespace) -> int:
+    name, separator, value = arguments.what.partition("=")
+    if separator and name in REPLAYS:
+        return run_tests("--exact", REPLAYS[name], "--nocapture", **{name: value})
+    if name.isdecimal() and not separator:
+        return run_tests("--skip", "mutation", PQ_MODEL_SEED=name)
+    raise SuiteError(f"neither a seed nor one of {', '.join(REPLAYS)}: {name}")
+
+
+def mistakes_in(source: str) -> set[str]:
+    """The names of the deliberate mistakes in the text of a file of MISTAKES."""
+    return set(re.findall(r'^\s+\w+ = "(\w+)",$', source, re.MULTILINE))
+
+
+def read_score(output: str, mistakes: set[str]) -> dict:
+    """What the tests say that they caught and reached."""
+    reached = re.search(r"all (\d+) required comparisons reached", output)
+    events = re.search(r"reached all (\d+) required events", output)
+    if not reached or not events:
+        raise SuiteError("the tests did not say what they reached")
+    caught = {name for name in mistakes if re.search(rf"^{name}: ", output, re.MULTILINE)}
+    return {
+        "mistakes": sorted(caught),
+        "comparisons": int(reached[1]),
+        "events": int(events[1]),
+    }
+
+
+def losses(new: dict, old: dict) -> list[str]:
+    """What the suite noticed and no longer does."""
+    lost = [f"mistake {name}" for name in sorted(set(old["mistakes"]) - set(new["mistakes"]))]
+    for name in ("comparisons", "events"):
+        if new[name] < old[name]:
+            lost.append(f"{old[name] - new[name]} {name}")
+    if "survivors" in old:
+        if "survivors" not in new:
+            raise SuiteError("the old score has mutants, so the new one needs --mutants")
+        survivors = Counter(new["survivors"]) - Counter(old["survivors"])
+        lost.extend(f"mutant {name}" for name in sorted(survivors.elements()))
+    return lost
+
+
+def score(arguments: argparse.Namespace) -> int:
+    ran = subprocess.run(
+        [*TESTS, "--nocapture"], cwd=ROOT, stdout=subprocess.PIPE, text=True, check=False
+    )
+    if ran.returncode != 0:
+        print(ran.stdout[-4000:])
+        print("the tests fail, so there is no score")
+        return 1
+    mistakes = set().union(*(mistakes_in((ROOT / path).read_text()) for path in MISTAKES))
+    new = read_score(ran.stdout, mistakes)
+    if missed := mistakes - set(new["mistakes"]):
+        raise SuiteError(f"the tests pass and do not name {', '.join(sorted(missed))}")
+    if arguments.mutants:
+        new["survivors"] = sorted(read_outcomes(arguments.mutants).survivors)
+    print(
+        f"{len(new['mistakes'])} mistakes caught, {new['comparisons']} comparisons and"
+        f" {new['events']} events reached"
+        + (f", {len(new['survivors'])} mutants survived" if "survivors" in new else "")
+    )
+    lost = losses(new, json.loads(arguments.against.read_text())) if arguments.against else []
+    for name in lost:
+        print(f"lost: {name}")
+    if arguments.save and not lost:
+        arguments.save.write_text(json.dumps(new, indent=2) + "\n")
+    return 1 if lost else 0
+
+
+def within(path: str, places: tuple[str, ...]) -> bool:
+    return any(path == place or place.endswith("/") and path.startswith(place) for place in places)
+
+
+def objections(changed: list[str], old: set[str], new: set[str]) -> list[str]:
+    """Why a change might weaken the suite unseen."""
+    found = []
+    frozen = [path for path in changed if within(path, FROZEN)]
+    liquid = [path for path in changed if within(path, LIQUID)]
+    if frozen and liquid:
+        found.append(
+            "it changes the generators together with what judges them, so split it: "
+            + ", ".join(frozen + liquid)
+        )
+    found.extend(f"it removes the mistake {name}" for name in sorted(old - new))
+    return found
+
+
+def git(*arguments: str) -> str:
+    ran = subprocess.run(["git", *arguments], cwd=ROOT, capture_output=True, text=True)
+    if ran.returncode != 0:
+        raise SuiteError(f"git {arguments[0]}: {ran.stderr.strip()}")
+    return ran.stdout
+
+
+def guard(arguments: argparse.Namespace) -> int:
+    base = git("merge-base", arguments.base, "HEAD").strip()
+    # Only what the base has can get weaker. The working tree counts, committed or not.
+    before = git("ls-tree", "--name-only", base, "--", *MISTAKES).splitlines()
+    if not before:
+        print("the base has no suite to weaken")
+        return 0
+    changed = git("diff", "--name-only", "--no-renames", base).splitlines()
+    changed += git("ls-files", "--others", "--exclude-standard").splitlines()
+    after = [path for path in MISTAKES if (ROOT / path).exists()]
+    old = set().union(*(mistakes_in(git("show", f"{base}:{path}")) for path in before))
+    new = set().union(*(mistakes_in((ROOT / path).read_text()) for path in after))
+    found = objections(changed, old, new)
+    for objection in found:
+        print(f"refused: {objection}")
+    if not found and (frozen := [path for path in changed if within(path, FROZEN)]):
+        print(f"a person must approve the change to {', '.join(frozen)}")
+    return 1 if found else 0
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     commands = parser.add_subparsers(dest="command", required=True)
+
+    command = commands.add_parser("check", help="run the tests")
+    command.set_defaults(run=check)
+
+    command = commands.add_parser("campaign", help="run the tests on new random cases")
+    command.add_argument("--minutes", type=float, default=30)
+    command.add_argument("--seed", type=int, help="the first seed (default: a random one)")
+    command.add_argument("--cases", type=int, default=1_000_000, help="for each seed")
+    command.add_argument("--histories", type=int, default=2_000, help="for each seed")
+    command.set_defaults(run=campaign)
+
+    command = commands.add_parser("replay", help="run one failure again")
+    command.add_argument("what", help="a seed, or the NAME=HEX that a failure printed")
+    command.set_defaults(run=replay)
+
+    command = commands.add_parser("score", help="say what the suite notices")
+    command.add_argument("--save", type=Path, help="write the score, unless it got worse")
+    command.add_argument("--against", type=Path, help="fail if this score had more")
+    command.add_argument("--mutants", nargs="+", type=Path, help="outcomes of cargo-mutants")
+    command.set_defaults(run=score)
+
+    command = commands.add_parser("guard", help="refuse a change that may weaken the suite")
+    command.add_argument("--base", default="origin/main")
+    command.set_defaults(run=guard)
+
     command = commands.add_parser("shards", help="print the nightly job matrices")
     command.set_defaults(run=shards)
 
     command = commands.add_parser("mutants", help="judge the outcomes of cargo-mutants")
     command.add_argument("outcomes", nargs="+", type=Path)
     command.set_defaults(run=mutants)
+
     arguments = parser.parse_args()
     try:
         return arguments.run(arguments)
