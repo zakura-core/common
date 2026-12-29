@@ -41,6 +41,62 @@ impl BufReader {
     }
 }
 
+#[cfg(feature = "std")]
+type Rest = BufReader<crate::suite::Reader>;
+#[cfg(not(feature = "std"))]
+type Rest = BufReader;
+
+/// The mixer's stream. Its first bytes may have been made ahead of the
+/// reads, by all workers. The reads return the bytes of the stream either
+/// way.
+struct Stream {
+    ahead: Vec<u8>,
+    // The bytes of `ahead` already read.
+    read: usize,
+    // The stream after `ahead`.
+    rest: Rest,
+}
+
+impl Stream {
+    /// The stream of `reader`, with the `expected` bytes that a mixer
+    /// without a retry reads made ahead when there are workers to share them.
+    #[cfg_attr(not(feature = "multicore"), allow(unused_mut, unused_variables))]
+    fn new(mut reader: crate::suite::Reader, expected: usize) -> Self {
+        let mut ahead = Vec::new();
+        #[cfg(feature = "multicore")]
+        if crate::multicore::current_num_threads() > 1 && !crate::lowmem::active() {
+            ahead = vec![0; expected];
+            reader.fill_on_workers(&mut ahead);
+        }
+        Self {
+            ahead,
+            read: 0,
+            rest: BufReader::new(reader),
+        }
+    }
+
+    #[inline]
+    fn read_exact(&mut self, bytes: &mut [u8]) -> Option<()> {
+        if let Some(ahead) = self.ahead.get(self.read..self.read + bytes.len()) {
+            bytes.copy_from_slice(ahead);
+            self.read += bytes.len();
+            return Some(());
+        }
+        self.read_past(bytes)
+    }
+
+    /// A read that ends after the bytes made ahead. Only a retry of a zero
+    /// scale brings one about when bytes were made ahead.
+    #[cold]
+    fn read_past(&mut self, bytes: &mut [u8]) -> Option<()> {
+        let ahead = &self.ahead[self.read..];
+        let (first, rest) = bytes.split_at_mut(ahead.len());
+        first.copy_from_slice(ahead);
+        self.read = self.ahead.len();
+        self.rest.read_exact(rest).ok()
+    }
+}
+
 pub(super) struct Layout {
     pub(super) active: usize,
     pub(super) words: usize,
@@ -64,7 +120,9 @@ impl Layout {
         hash.update(seed);
         // Read the same byte stream in large chunks so the XOF can fill multiple
         // blocks at once. Keep any unused bytes across lanes and scale retries.
-        let mut stream = BufReader::new(crate::suite::expand(&hash));
+        // Each mixed word reads an index and, but for a zero, one scale.
+        let expected = (end - PAD_WORDS) * (size_of::<u64>() + size_of::<F>());
+        let mut stream = Stream::new(crate::suite::expand(&hash), expected);
         let mut available = Vec::with_capacity(PAD_WORDS);
         for lane in 0..self.final_lanes {
             available.clear();
@@ -79,12 +137,12 @@ impl Layout {
             for (i, pos) in (first..end).step_by(self.final_lanes).enumerate() {
                 let remaining = available.len().checked_sub(i).filter(|&n| n > 0)?;
                 let mut bytes = [0; 8];
-                stream.read_exact(&mut bytes).ok()?;
+                stream.read_exact(&mut bytes)?;
                 let j = i + (u64::from_le_bytes(bytes) % remaining as u64) as usize;
                 available.swap(i, j);
                 let scale = loop {
                     let mut bytes = [0; size_of::<F>()];
-                    stream.read_exact(&mut bytes).ok()?;
+                    stream.read_exact(&mut bytes)?;
                     let scale = F::from_bytes(bytes);
                     if scale != F::ZERO {
                         break scale;
@@ -241,6 +299,28 @@ mod tests {
             }
         }
         assert_eq!(visits.next(), None);
+    }
+
+    #[test]
+    fn a_stream_made_ahead_reads_the_bytes_of_the_stream() {
+        let seed = [9; 32];
+        // The reads of a mixer that retries one scale: they end past the
+        // bytes made ahead, and one of them lies across that end.
+        let reads = [8, 16, 8, 16, 16, 8, 16, 8, 16];
+        let mut expected = crate::suite::masks(&seed);
+        for ahead in [0, 24, 60, 72, 1 << 15] {
+            expected.set_position(0);
+            let mut stream = Stream::new(crate::suite::masks(&seed), ahead);
+            for _ in 0..(ahead / 24 + 2) {
+                for len in reads {
+                    let mut bytes = [0; 16];
+                    stream.read_exact(&mut bytes[..len]).unwrap();
+                    let mut wanted = [0; 16];
+                    expected.fill(&mut wanted[..len]);
+                    assert_eq!(bytes, wanted, "{ahead} bytes made ahead");
+                }
+            }
+        }
     }
 
     #[test]
