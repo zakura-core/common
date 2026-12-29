@@ -204,14 +204,21 @@ impl Code {
         let lanes = self.lanes();
         let log = self.message_log - self.lanes_log;
         let basis = NovelBasis::new(log);
-        let mut weights_scratch = if crate::binary_field::opt_f_enabled() {
-            vec![F::ZERO; 1 << log]
-        } else {
-            Vec::new()
+        let scratch = || {
+            let weights = if crate::binary_field::opt_f_enabled() {
+                vec![F::ZERO; 1 << log]
+            } else {
+                Vec::new()
+            };
+            (weights, Vec::new())
         };
-        let mut evaluate = |position: usize, log: usize, coefficients: &[F], output: &mut [F]| {
+        let evaluate = |position: usize,
+                        log: usize,
+                        coefficients: &[F],
+                        output: &mut [F],
+                        scratch: &mut [F]| {
             if crate::binary_field::opt_f_enabled() {
-                let weights = &mut weights_scratch[..1 << log];
+                let weights = &mut scratch[..1 << log];
                 basis.scaled_at_into(log, F::from_bits(position as u128), F::ONE, weights);
                 binary_field::evaluate_rows_kernel(coefficients, weights, lanes, output);
                 return;
@@ -227,58 +234,81 @@ impl Code {
                 *value = sum.sum();
             }
         };
+        let evaluate_coset =
+            |(weights, folded): &mut (Vec<F>, Vec<F>),
+             (queries, output): (&[(usize, usize)], &mut [F])| {
+                let rows = queries.iter().zip(output.chunks_exact_mut(lanes));
+                if log == 0 || (queries.len() == 1 && top.is_none()) {
+                    for (&(position, _), output) in rows {
+                        evaluate(position, log, message, output, weights);
+                    }
+                    return;
+                }
+                // The highest basis coordinate is constant on each half of
+                // this coset. Share its contraction across the queried rows.
+                let half = 1 << (log - 1);
+                let (lo, hi) = message.split_at(message.len() / 2);
+                let mut upper_half = false;
+                if let Some(top) = top {
+                    folded.resize(lo.len(), F::ZERO);
+                    top.lower(lo, queries[0].0 >> log, folded);
+                } else {
+                    upper_half = queries[0].0 & half != 0;
+                    let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
+                    if binary_field::opt_f_enabled() {
+                        folded.resize(lo.len(), F::ZERO);
+                        binary_field::mul_add_scalar_into(lo, hi, folded, at);
+                    } else {
+                        folded.clear();
+                        folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
+                    }
+                }
+                for (&(position, _), output) in rows {
+                    if (position & half != 0) != upper_half {
+                        for (value, &coefficient) in folded.iter_mut().zip(hi) {
+                            *value += coefficient;
+                        }
+                        upper_half = !upper_half;
+                    }
+                    evaluate(position, log - 1, folded, output, weights);
+                }
+            };
+
+        // A coset owns its contraction and a disjoint range of output rows.
         let mut ordered: Vec<_> = positions.iter().copied().zip(0..positions.len()).collect();
         ordered.sort_unstable();
         let mut values = vec![F::ZERO; positions.len() * lanes];
-        let mut folded = Vec::new();
-        for queries in ordered.chunk_by(|a, b| a.0 >> log == b.0 >> log) {
-            if log == 0 || (queries.len() == 1 && top.is_none()) {
-                for &(position, index) in queries {
-                    evaluate(
-                        position,
-                        log,
-                        message,
-                        &mut values[index * lanes..][..lanes],
-                    );
-                }
-                continue;
-            }
-            // The highest basis coordinate is constant on each half of
-            // this coset. Share its contraction across the queried rows.
-            let half = 1 << (log - 1);
-            let (lo, hi) = message.split_at(message.len() / 2);
-            let mut upper_half = false;
-            if let Some(top) = top {
-                // The commitment kept this contraction for every coset.
-                folded.resize(lo.len(), F::ZERO);
-                top.lower(lo, queries[0].0 >> log, &mut folded);
-            } else {
-                upper_half = queries[0].0 & half != 0;
-                let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
-                if binary_field::opt_f_enabled() {
-                    folded.resize(lo.len(), F::ZERO);
-                    binary_field::mul_add_scalar_into(lo, hi, &mut folded, at);
-                } else {
-                    folded.clear();
-                    folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
-                }
-            }
-            for &(position, index) in queries {
-                if (position & half != 0) != upper_half {
-                    for (value, &coefficient) in folded.iter_mut().zip(hi) {
-                        *value += coefficient;
-                    }
-                    upper_half = !upper_half;
-                }
-                evaluate(
-                    position,
-                    log - 1,
-                    &folded,
-                    &mut values[index * lanes..][..lanes],
-                );
+        let mut remaining = values.as_mut_slice();
+        let jobs: Vec<_> = ordered
+            .chunk_by(|a, b| a.0 >> log == b.0 >> log)
+            .map(|queries| {
+                let (output, rest) =
+                    core::mem::take(&mut remaining).split_at_mut(queries.len() * lanes);
+                remaining = rest;
+                (queries, output)
+            })
+            .collect();
+        let parallel = cfg!(feature = "multicore")
+            && crate::multicore::current_num_threads() > 1
+            && jobs.len() > 1
+            && positions.len().saturating_mul(message.len()) >= (1 << 16);
+        if parallel {
+            #[cfg(feature = "multicore")]
+            jobs.into_par_iter().for_each_init(scratch, evaluate_coset);
+        } else {
+            let mut scratch = scratch();
+            for job in jobs {
+                evaluate_coset(&mut scratch, job);
             }
         }
-        values
+        if positions.is_sorted() {
+            return values;
+        }
+        let mut restored = vec![F::ZERO; values.len()];
+        for (&(_, index), row) in ordered.iter().zip(values.chunks_exact(lanes)) {
+            restored[index * lanes..][..lanes].copy_from_slice(row);
+        }
+        restored
     }
 }
 
@@ -1433,6 +1463,27 @@ mod tests {
             &opened,
             &proof
         ));
+    }
+
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn parallel_queries_keep_scattered_row_order() {
+        let code = Code {
+            message_log: 13,
+            lanes_log: 4,
+            log_inv_rate: 2,
+        };
+        let message: Vec<_> = (0..1 << code.message_log)
+            .map(|i: u128| F::from_bits((i + 1).wrapping_mul(0x9912_ab43_dc67_8fc2_aa52_1829)))
+            .collect();
+        let positions = [513, 16, 130, 513, 65, 520, code.positions() - 1, 500, 0];
+        let expected = code.commit_encoded(&message).rows(&positions);
+        let streamed = code.commit(&message, None);
+        let pool = maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        assert_eq!(pool.install(|| streamed.rows(&positions)), expected);
     }
 
     #[test]

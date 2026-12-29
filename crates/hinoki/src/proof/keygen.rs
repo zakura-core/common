@@ -153,11 +153,28 @@ impl KeygenOptions {
             };
             let field = || {
                 let data = assembled()?;
+                // The workers have the binary circuit, and then what the
+                // key needs of it alone. Until that is made the key may
+                // wait for them longer than for this thread, which then
+                // asks nothing more of them.
+                let workers_are_free = || one || part.get().is_some();
+                let shape = instance_shape.clone();
+                let field = FieldSide::compile_beside(
+                    &data,
+                    shape,
+                    bindings,
+                    Some(self),
+                    &workers_are_free,
+                );
                 // A failure here is found again below, after the errors that
                 // `compile` reports first.
-                let field =
-                    FieldSide::compile(&data, instance_shape.clone(), bindings, Some(self)).ok();
-                Ok::<_, String>((data, field))
+                let mut field = field.ok();
+                // What the field side has no more use for takes
+                // milliseconds to free, and the key waits for this thread
+                // unless the binary circuit takes longer. It is freed once
+                // the key is made.
+                let spent = field.as_mut().and_then(FieldSide::take_spent);
+                Ok::<_, String>((data, field, spent))
             };
             // The field side goes on the thread that waits for both, which
             // then binds them at once. Were it the binary circuit's, the
@@ -170,7 +187,7 @@ impl KeygenOptions {
                 crate::multicore::join(field, binary)
             };
             let binary = binary.map_err(String::clone)?;
-            let (data, field) = field?;
+            let (data, field, spent) = field?;
             let relation = Relation::compile_bound(
                 &data,
                 instance_shape,
@@ -179,9 +196,9 @@ impl KeygenOptions {
                 Some(rows),
                 field,
             )?;
-            Ok::<_, String>((relation, data))
+            Ok::<_, String>((relation, data, spent))
         });
-        let (mut relation, data) = bound?;
+        let (mut relation, data, spent) = bound?;
         let Some(Ok(binary)) = whole.into_inner() else {
             unreachable!("a relation was bound to a binary circuit");
         };
@@ -190,7 +207,13 @@ impl KeygenOptions {
         // As in `compile`, free the assembled circuit before the digest.
         // Nothing waits for that: it is freed as the key is made.
         let key = || HinokiKey::from_relation_with(relation, domain, profile, part);
-        crate::multicore::join(move || drop(data), key).1
+        let key = crate::multicore::join(move || drop(data), key).1;
+        // What the field side left is freed by a worker with nothing else
+        // to do, and the key is not kept for it.
+        if let Some(spent) = spent {
+            spent.free_later();
+        }
+        key
     }
 }
 
