@@ -133,7 +133,14 @@ impl HinokiKey {
         self.prove_witness(instance, witness)
     }
 
-    fn prove_witness(
+    fn prove_witness(&self, instance: &[&[Fp]], witness: Witness) -> Result<HinokiProof, String> {
+        #[cfg(feature = "test-check")]
+        return crate::testing::cross_check(self, instance, witness, Self::prove_assembled);
+        #[cfg(not(feature = "test-check"))]
+        self.prove_assembled(instance, witness)
+    }
+
+    fn prove_assembled(
         &self,
         instance: &[&[Fp]],
         (mut witness, values, operands): Witness,

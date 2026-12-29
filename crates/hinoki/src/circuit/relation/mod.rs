@@ -1247,6 +1247,9 @@ impl FieldSide {
     }
 }
 
+#[cfg(any(test, feature = "test-check"))]
+mod checking;
+
 impl Relation {
     #[cfg(feature = "std")]
     fn finish_compile(mut c: Compiler) -> Result<Self, &'static str> {
@@ -2649,39 +2652,7 @@ mod tests {
     }
 
     fn satisfied(relation: &Relation, values: &[Fp], instance: &[&[Fp]]) -> bool {
-        failing(relation, values, instance).is_empty()
-    }
-
-    /// The equations that the values do not satisfy.
-    fn failing(relation: &Relation, values: &[Fp], instance: &[&[Fp]]) -> Vec<usize> {
-        let mut equations = relation
-            .equations
-            .iter()
-            .map(|equation| {
-                relation.coefficient(equation.constant)
-                    + linear_value(relation.terms(&equation.linear), values)
-            })
-            .collect::<Vec<_>>();
-        for &(equation, cell) in &relation.public {
-            equations[equation] -= relation.public_cell(instance, cell);
-        }
-        for (product, factors) in relation.product_runs().flat_map(|run| run.iter()) {
-            equations[product.equation as usize] += factors
-                .fold(relation.coefficient(product.coefficient), |value, form| {
-                    value * linear_value(relation.terms(&form), values)
-                });
-        }
-        for product in &relation.bit_products {
-            equations[product.equation as usize] += values[product.left as usize]
-                * values[product.right as usize]
-                - values[product.output as usize];
-        }
-        for selection in &relation.selections {
-            selection.evaluate(&mut equations, values);
-        }
-        (0..equations.len())
-            .filter(|&equation| equations[equation] != Fp::ZERO)
-            .collect()
+        relation.failing(values, instance).is_empty()
     }
 
     fn packed_satisfied(relation: &Relation, packed: &Packed, instance: &[&[Fp]]) -> bool {
@@ -3980,7 +3951,7 @@ mod tests {
             }));
             // Only the last equation, the canonical check's final comparison, fails.
             assert_eq!(
-                failing(&relation, &values, &[]),
+                relation.failing(&values, &[]),
                 [relation.equations.len() - 1]
             );
         }
