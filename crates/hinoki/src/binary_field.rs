@@ -377,7 +377,7 @@ impl ProductSum {
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             unsafe {
-                x86::add_pairs_128(&mut self.0, &[left], &[right]);
+                x86::add_product_128(&mut self.0, left, right);
             }
             return;
         }
