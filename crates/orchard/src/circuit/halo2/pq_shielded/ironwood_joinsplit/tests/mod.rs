@@ -29,8 +29,14 @@ use super::{
 };
 
 #[cfg(feature = "test-rigidity")]
-pub(crate) mod claim;
+pub(in super::super) mod claims;
 mod fixtures;
+#[cfg(feature = "test-rigidity")]
+pub(in super::super) mod generators;
+#[cfg(feature = "test-rigidity")]
+pub(in super::super) mod mutations;
+#[cfg(feature = "test-rigidity")]
+pub(in super::super) mod reference;
 mod roots;
 pub(crate) mod wallet;
 

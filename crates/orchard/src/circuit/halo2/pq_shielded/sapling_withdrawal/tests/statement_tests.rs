@@ -1,4 +1,5 @@
 use super::*;
+use crate::pq_shielded::testing::checked_verdict;
 
 /// Whose keys a withdrawal is under.
 #[derive(Clone, Copy, Debug)]
@@ -57,7 +58,7 @@ fn the_constraints_take_a_withdrawal_exactly_if_it_is_true() {
             }
             let holds = edit.is_none() && (!matches!(holder, Holder::Exported) || total <= limit);
             let bits = key.witness_bits(&circuit, limit).unwrap();
-            let verdict = hinoki::testing::CircuitChecker(&key.key).check_circuit_with_binary(
+            let verdict = hinoki::testing::CircuitChecker::new(&key.key).check(
                 &circuit,
                 &instance_refs(&columns),
                 &bits,
@@ -65,16 +66,16 @@ fn the_constraints_take_a_withdrawal_exactly_if_it_is_true() {
             let claim = holds
                 .then_some(())
                 .ok_or_else(|| "a false withdrawal".into());
-            agree(&verdict, &claim)
+            agree(&checked_verdict(verdict), &claim)
         },
     );
 }
 
-/// Lies about what the statement assigns. The hashes of the keys and of each leaf are in the
+/// Mutates assigned values. The hashes of the keys and of each leaf are in the
 /// binary relation, so this checks both relations.
 #[test]
-fn accepts_no_lie_about_an_assigned_value() {
-    use super::super::super::testing::{Statement, accepting, unjudged};
+fn rejects_every_sampled_assignment_mutation() {
+    use super::super::super::testing::{Statement, coverage::Coverage};
 
     let (circuit, instance) = fixture(FIXTURE_INPUTS);
     let key = recovery_key();
@@ -86,9 +87,8 @@ fn accepts_no_lie_about_an_assigned_value() {
         inputs: key
             .witness_bits(&circuit, instance.pre_quantum_spend_limit)
             .unwrap(),
-        follow: (),
+        adapter: (),
     };
-    let sweep = statement.sweep(16, |_, _, _| {});
-    assert_eq!(accepting(&sweep), [""; 0]);
-    assert_eq!(unjudged(&sweep), [""; 0]);
+    let report = statement.check_mutations(16, |_, _, _| {});
+    report.assert_coverage(Coverage::default());
 }

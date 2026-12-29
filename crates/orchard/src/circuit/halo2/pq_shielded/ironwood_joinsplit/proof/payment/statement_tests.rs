@@ -1,7 +1,7 @@
-//! The whole payment statement: random claims that are true or false in one place, and lies
-//! about what the circuit assigns.
+//! The whole payment statement: random claims that are true or false in one place, and mutations
+//! of assigned values.
 
-use std::{collections::BTreeMap, string::String, vec, vec::Vec};
+use std::{string::String, vec, vec::Vec};
 
 use hinoki::testing::AdviceTrace;
 use proptest::prelude::*;
@@ -11,10 +11,10 @@ use super::{
     super::super::{
         SIGHASH_WORD_BYTES, SIGHASH_WORDS,
         tests::{
-            claim::{
-                Claim, Edit, Shape, Told, arb_edits, arb_shape, edit_public, follow_cells,
-                mixed_key, prf_expand,
-            },
+            claims::Claim,
+            generators::{Edit, Shape, arb_edits, arb_shape},
+            mutations::{edit_public, follow_cells, mixed_key},
+            reference::{ReferenceClaim, prf_expand},
             wallet::{SIGHASH, Wallet, bonsai_authorization},
         },
     },
@@ -30,7 +30,9 @@ use crate::{
     hardware_wallet::{CONTEXT, QK_RIVK_DOMAIN, payment_message},
     keys::Scope,
     pq_shielded::testing::{
-        Follow, Judged, Lies, Statement, accepting, agree, on_random_claims, unjudged,
+        Assignment, MutationAdapter, Statement, agree,
+        coverage::{Coverage, MutationReport},
+        on_random_claims,
     },
 };
 
@@ -211,7 +213,7 @@ impl<'c, const N: usize> Payment<'c, N> {
             circuit: &self.circuit,
             instance: self.instance(),
             inputs: self.inputs.clone(),
-            follow: self,
+            adapter: self,
         }
     }
 
@@ -223,13 +225,13 @@ impl<'c, const N: usize> Payment<'c, N> {
         self.claim.instance(&sighash)
     }
 
-    fn told<'a>(
+    fn reference_claim<'a>(
         &'a self,
         calls: &'a [Vec<u8>],
         instance: &'a [Vec<Fp>],
         scopes: Option<&'a [Scope; N]>,
-    ) -> Told<'a, N, N> {
-        Told {
+    ) -> ReferenceClaim<'a, N, N> {
+        ReferenceClaim {
             internal_rivk: &calls[KEY_CALLS - 1],
             notes: &calls[KEY_CALLS..],
             paths: &self.claim.paths,
@@ -239,14 +241,19 @@ impl<'c, const N: usize> Payment<'c, N> {
     }
 
     /// Whether the payment is what its public inputs say, and somebody who may spend its
-    /// inputs authorized it. If `as_told`, that has to be under the scopes and in the way
-    /// that the witness names. A lie can change those, and then either way will do.
-    fn holds(&self, calls: &[Vec<u8>], instance: &[Vec<Fp>], as_told: bool) -> Result<(), String> {
-        let scopes = as_told.then_some(&self.claim.scopes);
-        let keys = self.told(calls, instance, scopes).holds()?;
+    /// inputs authorized it. If `require_original_authority`, that has to be under the scopes and in the way
+    /// that the witness names. A mutation can change those, and then either way will do.
+    fn holds(
+        &self,
+        calls: &[Vec<u8>],
+        instance: &[Vec<Fp>],
+        require_original_authority: bool,
+    ) -> Result<(), String> {
+        let scopes = require_original_authority.then_some(&self.claim.scopes);
+        let keys = self.reference_claim(calls, instance, scopes).holds()?;
         let from_sk = self.spends_with_sk(calls, &keys);
         let signed = self.signs(calls, instance, &keys);
-        match (as_told, self.by_sk) {
+        match (require_original_authority, self.by_sk) {
             (true, true) => from_sk,
             (true, false) => signed,
             (false, _) => from_sk.or(signed),
@@ -308,7 +315,7 @@ impl<'c, const N: usize> Payment<'c, N> {
     }
 }
 
-impl<const N: usize> Follow<BonsaiPayment<N>> for &Payment<'_, N> {
+impl<const N: usize> MutationAdapter<BonsaiPayment<N>> for &Payment<'_, N> {
     fn circuit(&self, trace: &AdviceTrace) -> Option<BonsaiPayment<N>> {
         let leaves =
             (self.cells.leaves).map(|leaf| leaf.map(|cell| trace.value(cell).expect("a leaf")));
@@ -320,7 +327,7 @@ impl<const N: usize> Follow<BonsaiPayment<N>> for &Payment<'_, N> {
 
     fn instance(&self, trace: &AdviceTrace, instance: &mut [Vec<Fp>]) {
         let calls = self.cells.preimages(trace);
-        let balance = self.told(&calls, instance, None).balance();
+        let balance = self.reference_claim(&calls, instance, None).balance();
         *instance[2].last_mut().unwrap() = balance;
         edit_public(self.edit, instance);
     }
@@ -339,8 +346,9 @@ fn agrees<const N: usize>(
     authority: &Authority,
 ) -> Result<(), TestCaseError> {
     let payment = Payment::new(key, cells, shape, edit, authority);
-    let Judged { verdict, witness } = payment.statement(key).judge(None);
-    let (trace, instance) = witness.expect("every value is assigned");
+    let (Assignment { trace, instance }, verdict) =
+        payment.statement(key).check(None).into_checked();
+
     let calls = cells.preimages(&trace);
     let holds = payment.holds(&calls, &instance, true);
     agree(&verdict, &holds)
@@ -374,9 +382,10 @@ fn only_the_public_inputs_refuse_a_note_spent_twice<const N: usize>(key: &Bonsai
     };
     for (edit, accepted) in [(Edit::Nothing, true), (Edit::SameNote, false)] {
         let payment = Payment::new(key, &cells, &shape, edit, &Authority::SpendingKey);
-        let Judged { verdict, witness } = payment.statement(key).judge(None);
+        let (Assignment { instance, .. }, verdict) =
+            payment.statement(key).check(None).into_checked();
         assert_eq!(verdict, Ok(()));
-        let (_, instance) = witness.unwrap();
+
         assert_eq!(key.accepts(&instance_refs(&instance)), accepted, "{edit:?}");
     }
 }
@@ -387,12 +396,12 @@ fn a_payment_cannot_spend_a_note_twice() {
     only_the_public_inputs_refuse_a_note_spent_twice(five_note_key());
 }
 
-/// Lies about what a payment assigns, and checks that what the constraints accept is true.
-fn sweep<const N: usize>(
+/// Mutates payment assignments, and checks that what the constraints accept is true.
+fn check_payment_mutations<const N: usize>(
     key: &BonsaiJoinSplitKey<N>,
     authority: &Authority,
-    lies: usize,
-) -> BTreeMap<String, Lies> {
+    samples_per_site: usize,
+) -> MutationReport {
     let cells = Cells::<N>::new();
     let mut inputs = vec![0; N];
     // An input with a value of each scope, and one without.
@@ -406,26 +415,32 @@ fn sweep<const N: usize>(
         outputs: vec![3; N],
     };
     let payment = Payment::new(key, &cells, &shape, Edit::Nothing, authority);
-    payment.statement(key).sweep(lies, |site, trace, instance| {
-        let calls = cells.preimages(trace);
-        if let Err(error) = payment.holds(&calls, instance, false) {
-            panic!("the constraints accept a false payment, by a lie about {site}: {error}");
-        }
-    })
+    payment
+        .statement(key)
+        .check_mutations(samples_per_site, |site, trace, instance| {
+            let calls = cells.preimages(trace);
+            if let Err(error) = payment.holds(&calls, instance, false) {
+                panic!("the constraints accept a false payment, after mutating {site}: {error}");
+            }
+        })
 }
 
 #[test]
-fn a_signed_payment_accepts_only_lies_that_leave_it_true() {
-    let sweep = sweep(two_note_key(), &Authority::Signature(0..u16::MAX), 16);
+fn a_signed_payment_accepts_only_mutations_that_leave_it_true() {
+    let report = check_payment_mutations(two_note_key(), &Authority::Signature(0..u16::MAX), 16);
     // The seed of a note that is not in the tree, and the recipient of an output.
-    assert_eq!(accepting(&sweep), ["preimage nibble"]);
-    assert_eq!(unjudged(&sweep), [""; 0]);
+    report.assert_coverage(Coverage {
+        accepted_sites: &["preimage nibble"],
+        untested_sites: &[],
+    });
 }
 
 #[test]
-fn a_payment_by_a_spending_key_accepts_only_lies_that_leave_it_true() {
-    let sweep = sweep(two_note_key(), &Authority::SpendingKey, 16);
+fn a_payment_by_a_spending_key_accepts_only_mutations_that_leave_it_true() {
+    let report = check_payment_mutations(two_note_key(), &Authority::SpendingKey, 16);
     // The seed of a note that is not in the tree, and the recipient of an output.
-    assert_eq!(accepting(&sweep), ["preimage nibble"]);
-    assert_eq!(unjudged(&sweep), [""; 0]);
+    report.assert_coverage(Coverage {
+        accepted_sites: &["preimage nibble"],
+        untested_sites: &[],
+    });
 }

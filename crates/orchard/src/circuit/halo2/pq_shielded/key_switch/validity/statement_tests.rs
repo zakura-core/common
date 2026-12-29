@@ -1,5 +1,5 @@
 //! The whole key switch validity statement: random claims that are true or false in one
-//! place, and lies about what the circuit assigns.
+//! place, and mutations of assigned values.
 
 use std::{string::String, vec, vec::Vec};
 
@@ -11,15 +11,16 @@ use super::{
         ironwood_joinsplit::{
             InputNote, OutputNote,
             tests::{
-                claim::{
-                    Claim, Edit, Shape, Told, arb_edits, arb_shape, edit_public, follow_cells,
-                    prf_expand,
-                },
+                claims::Claim,
+                generators::{Edit, Shape, arb_edits, arb_shape},
+                mutations::{edit_public, follow_cells},
+                reference::{ReferenceClaim, prf_expand},
                 wallet::{SIGHASH, Wallet},
             },
         },
         testing::{
-            Follow, Judged, Statement, accepting, agree, on_random_claims, preimages, unjudged,
+            Assignment, MutationAdapter, Statement, agree, coverage::Coverage, on_random_claims,
+            preimages,
         },
     },
     *,
@@ -110,17 +111,17 @@ impl<'a> Switch<'a> {
             circuit: &self.circuit,
             instance,
             inputs: inputs.unwrap(),
-            follow: self,
+            adapter: self,
         }
     }
 
-    fn told<'b>(
+    fn reference_claim<'b>(
         &'b self,
         calls: &'b [Vec<u8>],
         instance: &'b [Vec<Fp>],
         scopes: Option<&'b [Scope; N]>,
-    ) -> Told<'b, N, M> {
-        Told {
+    ) -> ReferenceClaim<'b, N, M> {
+        ReferenceClaim {
             internal_rivk: &calls[0],
             notes: &calls[1..calls.len() - 1],
             paths: &self.claim.paths,
@@ -137,7 +138,7 @@ impl<'a> Switch<'a> {
         instance: &[Vec<Fp>],
         scopes: Option<&[Scope; N]>,
     ) -> Result<(), String> {
-        let keys = self.told(calls, instance, scopes).holds()?;
+        let keys = self.reference_claim(calls, instance, scopes).holds()?;
         let opening = calls.last().expect("the commitment");
         if opening[KEYS] != keys {
             return Err("the commitment is to other keys".into());
@@ -158,7 +159,7 @@ fn circuit(fvk: &FullViewingKey, notes: ([InputNote; N], [OutputNote; M])) -> Ke
     KeySwitchValidity::new(fvk, &extra, &trapdoor, notes)
 }
 
-impl Follow<KeySwitchValidity> for &Switch<'_> {
+impl MutationAdapter<KeySwitchValidity> for &Switch<'_> {
     fn circuit(&self, trace: &AdviceTrace) -> Option<KeySwitchValidity> {
         let leaves =
             (self.setup.leaves).map(|leaf| leaf.map(|cell| trace.value(cell).expect("a leaf")));
@@ -169,7 +170,7 @@ impl Follow<KeySwitchValidity> for &Switch<'_> {
 
     fn instance(&self, trace: &AdviceTrace, instance: &mut [Vec<Fp>]) {
         let calls = preimages(trace, &self.setup.hashes);
-        let balance = self.told(&calls, instance, None).balance();
+        let balance = self.reference_claim(&calls, instance, None).balance();
         instance[2][0] = balance;
         edit_public(self.edit, instance);
     }
@@ -183,8 +184,9 @@ fn the_constraints_take_a_key_switch_exactly_if_it_is_true() {
         .collect();
     on_random_claims(7, switches, |(shape, edit)| {
         let switch = Switch::new(&setup, &shape, edit);
-        let Judged { verdict, witness } = switch.statement().judge(None);
-        let (trace, instance) = witness.expect("every value is assigned");
+        let (Assignment { trace, instance }, verdict) =
+            switch.statement().check(None).into_checked();
+
         let calls = preimages(&trace, &setup.hashes);
         // The message is bound by the transcript, and no constraint reads it.
         let claim = switch.holds(&calls, &instance, Some(&switch.claim.scopes));
@@ -193,7 +195,7 @@ fn the_constraints_take_a_key_switch_exactly_if_it_is_true() {
 }
 
 #[test]
-fn a_key_switch_accepts_only_lies_that_leave_it_true() {
+fn a_key_switch_accepts_only_mutations_that_leave_it_true() {
     let setup = Setup::new();
     let mut inputs = vec![0; N];
     inputs[..3].copy_from_slice(&[9, 5, 3]);
@@ -203,12 +205,16 @@ fn a_key_switch_accepts_only_lies_that_leave_it_true() {
         outputs: vec![3; M],
     };
     let switch = Switch::new(&setup, &shape, Edit::Nothing);
-    let sweep = switch.statement().sweep(16, |site, trace, instance| {
-        let calls = preimages(trace, &setup.hashes);
-        if let Err(error) = switch.holds(&calls, instance, None) {
-            panic!("the constraints accept a false key switch, by a lie about {site}: {error}");
-        }
+    let report = switch
+        .statement()
+        .check_mutations(16, |site, trace, instance| {
+            let calls = preimages(trace, &setup.hashes);
+            if let Err(error) = switch.holds(&calls, instance, None) {
+                panic!("the constraints accept a false key switch, after mutating {site}: {error}");
+            }
+        });
+    report.assert_coverage(Coverage {
+        accepted_sites: &["preimage nibble"],
+        untested_sites: &[],
     });
-    assert_eq!(accepting(&sweep), ["preimage nibble"]);
-    assert_eq!(unjudged(&sweep), [""; 0]);
 }

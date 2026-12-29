@@ -1,6 +1,8 @@
 use super::*;
 #[cfg(feature = "test-rigidity")]
 use crate::pq_shielded::ironwood_joinsplit::proof::instance_refs;
+#[cfg(feature = "test-rigidity")]
+use crate::pq_shielded::testing::checked_verdict;
 
 /// A wallet hears about a note that it cannot spend before it makes a proof.
 #[test]
@@ -135,25 +137,22 @@ fn the_constraints_take_a_spend_exactly_if_it_is_true() {
         };
         let bits = key.witness_bits(&fixture.circuit).unwrap();
         let columns = instance_refs(&columns);
-        let verdict = hinoki::testing::CircuitChecker(&key.key).check_circuit_with_binary(
-            &fixture.circuit,
-            &columns,
-            &bits,
-        );
+        let verdict =
+            hinoki::testing::CircuitChecker::new(&key.key).check(&fixture.circuit, &columns, &bits);
         let claim = holds.then_some(()).ok_or_else(|| format!("{edit:?}"));
-        agree(&verdict, &claim)
+        agree(&checked_verdict(verdict), &claim)
     });
 }
 
-/// Lies about what the statement assigns. Those that the constraints accept leave the public
+/// Mutates assigned values. Those that the constraints accept leave the public
 /// inputs as they are, or change the commitment to another one to the same keys, so the
 /// honest witness says that they are true.
 #[cfg(feature = "test-rigidity")]
 #[test]
-fn accepts_only_lies_that_leave_the_spend_true() {
+fn accepts_only_mutations_that_leave_the_spend_true() {
     use super::super::super::super::{
-        ironwood_joinsplit::tests::claim::prf_expand,
-        testing::{Statement, accepting, preimages, unjudged},
+        ironwood_joinsplit::tests::reference::prf_expand,
+        testing::{Statement, coverage::Coverage, preimages},
     };
     use super::super::super::statement::commitment_words;
 
@@ -167,9 +166,9 @@ fn accepts_only_lies_that_leave_the_spend_true() {
         circuit: &fixture.circuit,
         instance: honest.clone(),
         inputs: key.witness_bits(&fixture.circuit).unwrap(),
-        follow: (),
+        adapter: (),
     };
-    let sweep = statement.sweep(16, |site, trace, instance| {
+    let report = statement.check_mutations(16, |site, trace, instance| {
         let calls = preimages(trace, &hashes);
         let opening = calls.last().unwrap();
         let keys = &opening[KEY_BYTES + 1..][..3 * KEY_BYTES];
@@ -181,12 +180,11 @@ fn accepts_only_lies_that_leave_the_spend_true() {
     });
     // A zero has no inverse, so any will do. The trapdoor and the extra of the commitment
     // are the prover's to choose.
-    assert_eq!(accepting(&sweep), ["inverse of a value", "preimage nibble"]);
-    // A lie about these leaves the point off the curve. The tests of the gadget refuse each.
-    assert_eq!(
-        unjudged(&sweep),
-        ["SWU choice", "SWU root", "isogeny x", "isogeny y"]
-    );
+    // These point mutations stop synthesis. The curve gadget tests cover them separately.
+    report.assert_coverage(Coverage {
+        accepted_sites: &["inverse of a value", "preimage nibble"],
+        untested_sites: &["SWU choice", "SWU root", "isogeny x", "isogeny y"],
+    });
 }
 
 /// Anyone can put a note on the chain whose commitment is to another base than the hash of its
@@ -223,10 +221,9 @@ fn the_base_of_an_address_is_the_hash_of_its_diversifier() {
         circuit: &sent.circuit,
         instance: sent.columns(),
         inputs: key.witness_bits(&sent.circuit).unwrap(),
-        follow: (),
+        adapter: (),
     };
-    let judged = statement.judge(Some(base));
-    let (trace, _) = judged.witness.expect("every value is assigned");
-    assert_eq!(commitment(&trace), false_commitment);
-    assert!(judged.verdict.is_err());
+    let (assignment, verdict) = statement.check(Some(base)).into_checked();
+    assert_eq!(commitment(&assignment.trace), false_commitment);
+    assert!(verdict.is_err());
 }
