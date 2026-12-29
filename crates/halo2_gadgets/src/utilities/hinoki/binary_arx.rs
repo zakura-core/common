@@ -205,6 +205,14 @@ impl Mixing {
             let addend = state[a].clone();
             state[a] = self.sum(circuit, &addend, &mut state[b], word)?;
             state[d] = xor_rotated_right(&state[d], &state[a], s)?;
+            // With temporary carries a sum is not named, so this word would
+            // gain the wires of a sum with every mix, and every later gate
+            // of its lane would carry them all. Name each of its bits as
+            // one wire, which commits nothing.
+            #[cfg(feature = "unstable-hinoki-temporary-products")]
+            if let Self::Temporary { .. } = self {
+                circuit.derive_each(&mut state[d])?;
+            }
             let addend = state[c].clone();
             state[c] = self.sum(circuit, &addend, &mut state[d], None)?;
             state[b] = xor_rotated_right(&state[b], &state[c], t)?;
