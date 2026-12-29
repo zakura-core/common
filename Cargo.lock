@@ -3791,11 +3791,13 @@ version = "8.0.0-alpha.10"
 dependencies = [
  "assert_matches",
  "blake2b_simd",
+ "chacha20poly1305",
  "corez",
  "criterion 0.5.1",
  "ff",
  "hex",
  "incrementalmerkletree",
+ "libcrux-ml-kem",
  "nonempty",
  "pprof",
  "proptest",

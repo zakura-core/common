@@ -2,6 +2,8 @@
 mod builder;
 mod envelope;
 mod envelope_vectors;
+#[cfg(feature = "pq-shielded-transaction")]
+mod hybrid_delivery;
 mod input_counts;
 mod ironwood_joinsplit;
 mod nu8;

@@ -1814,11 +1814,11 @@ jobs:
           cargo +1.97.0 test --release -p zakura-primitives --locked
           --no-default-features --features pq-shielded-verification
           --test pq_shielded_verification
-      - name: Prove and verify a key switch, a payment and a Sapling withdrawal
+      - name: Prove and verify a key switch, payments and a Sapling withdrawal
         run: >-
           cargo +1.97.0 test --release -p zakura-primitives --locked --lib
           --features pq-shielded-transaction
-          -- ironwood_joinsplit::proofs sapling_withdrawal::proofs
+          -- ironwood_joinsplit::proofs sapling_withdrawal::proofs hybrid_delivery::a_proved
       - name: Check all supported backend features
         if: ${{ !cancelled() }}
         run: >-
