@@ -397,16 +397,21 @@ impl Layout {
         };
         // Only unrestricted private advice is ever inlined. Most cells are
         // not, so the readers of the others are not kept.
-        // Every cell of every gate is asked this, so answer from a table.
-        let mut unrestricted: Vec<bool> = (self.widths[..self.advice_len].iter())
-            .map(|&width| width == Fp::NUM_BITS as u8)
-            .collect();
+        // Every cell of every gate is asked this. Its width answers for
+        // all but the reserved cells, which have a flag each: a table of
+        // the answers would be written for every cell of the circuit, and
+        // the gates read few of them.
+        let (widths, advice_len) = (&self.widths, self.advice_len);
+        let mut held = super::cells::Flags::new(advice_len);
         for &cell in reserved {
-            if let Some(cell) = unrestricted.get_mut(cell as usize) {
-                *cell = false;
+            if (cell as usize) < advice_len {
+                held.set(cell as usize);
             }
         }
-        let tracked = |cell: Cell| unrestricted.get(cell as usize).copied().unwrap_or(false);
+        let tracked = |cell: Cell| {
+            let cell = cell as usize;
+            cell < advice_len && widths.get(cell) == Fp::NUM_BITS as u8 && !held.get(cell)
+        };
         let mut users = Users::default();
         // Whether a gate reads a cell that can be inlined. Most do not, and
         // such a gate defines none, so it is passed over below.
@@ -689,7 +694,9 @@ mod tests {
                 numbers.insert(cell, number);
                 definitions.insert(cell, terms);
             }
-            let defined = [true, true, false, false, false, false];
+            let mut defined = super::super::cells::Flags::new(6);
+            defined.set(0);
+            defined.set(1);
             let mut expected = gate.clone();
             expected.substitute_linear(&definitions, &defined);
             let mut shaped = Gate::Owned(gate);

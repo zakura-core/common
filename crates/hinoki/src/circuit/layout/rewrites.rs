@@ -133,7 +133,7 @@ impl Rewrites {
         cells: &[Cell],
         definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>,
         weights: &super::CellMap<Cell>,
-        defined: &[bool],
+        defined: &super::cells::Flags,
     ) -> Gate {
         // The cells of the gate, and after them the cells of the
         // definitions that are not among those before them.
@@ -142,7 +142,7 @@ impl Rewrites {
         // weights, and the number of each cell of the definition in `all`.
         let mut key = Vec::new();
         for (number, cell) in cells.iter().enumerate() {
-            if !defined.get(*cell as usize).copied().unwrap_or(false) {
+            if !defined.get(*cell as usize) {
                 continue;
             }
             let Some(terms) = definitions.get(cell) else {
@@ -165,7 +165,7 @@ impl Rewrites {
         }
         // Build it over the numbers of the cells in `all`.
         let numbered: BTreeMap<Cell, Vec<(Cell, Fp)>> = (cells.iter().enumerate())
-            .filter(|(_, cell)| defined.get(**cell as usize).copied().unwrap_or(false))
+            .filter(|(_, cell)| defined.get(**cell as usize))
             .filter_map(|(number, cell)| {
                 let terms = (definitions.get(cell)?.iter())
                     .map(|(term, weight)| {
@@ -176,9 +176,9 @@ impl Rewrites {
                 Some((number as Cell, terms))
             })
             .collect();
-        let mut has = alloc::vec![false; cells.len()];
+        let mut has = super::cells::Flags::new(cells.len());
         for &number in numbered.keys() {
-            has[number as usize] = true;
+            has.set(number as usize);
         }
         let mut expr = shape.expr.clone();
         expr.substitute_linear(&numbered, &has);
