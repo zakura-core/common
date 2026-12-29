@@ -313,7 +313,13 @@ impl Prefix<32> {
             return Err("invalid terminal BLAKE2s block or digest prefix length");
         }
         let fixed_zero_bytes = fixed_zero_bytes(fixed_zero_byte);
-        self.finish_block(circuit, suffix, output_bytes * 8, minimum_words, fixed_zero_bytes)
+        self.finish_block(
+            circuit,
+            suffix,
+            output_bytes * 8,
+            minimum_words,
+            fixed_zero_bytes,
+        )
     }
 
     /// [`Self::finish`] for arguments that it has checked.
@@ -447,8 +453,10 @@ fn path_level(
     inputs: &[&[BinaryWire]],
     outputs: &mut [BinaryWire],
 ) -> Result<(), &'static str> {
-    let (&[literals, output_bits, minimum_words, low, high], &[node, sibling, direction, address, h]) =
-        (parameters, inputs)
+    let (
+        &[literals, output_bits, minimum_words, low, high],
+        &[node, sibling, direction, address, h],
+    ) = (parameters, inputs)
     else {
         return Err("a level takes a node, its sibling, a direction, an address and a prefix");
     };
@@ -462,8 +470,13 @@ fn path_level(
         literals,
     );
     let fixed_zero_bytes = low as u64 | (high as u64) << 32;
-    let digest =
-        prefix.finish_block(circuit, &suffix, output_bits, minimum_words, fixed_zero_bytes)?;
+    let digest = prefix.finish_block(
+        circuit,
+        &suffix,
+        output_bits,
+        minimum_words,
+        fixed_zero_bytes,
+    )?;
     for (output, bit) in outputs.iter_mut().zip(digest) {
         *output = bit;
     }
