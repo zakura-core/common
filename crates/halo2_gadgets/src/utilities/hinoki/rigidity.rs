@@ -101,6 +101,7 @@ impl Witness for Region<'_, pallas::Base> {
         self.assign_advice(annotation, column, offset, to)
     }
 
+    #[inline]
     fn witness_bits<A, AR, const N: usize>(
         &mut self,
         annotation: A,

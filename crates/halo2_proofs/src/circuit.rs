@@ -299,6 +299,7 @@ impl<'r, F: Field> Region<'r, F> {
     /// This is [`Self::assign_advice`] for each column in the order given,
     /// with the annotation closure given an index into `columns`. A proving
     /// backend may write the whole row at once.
+    #[inline]
     pub fn assign_advice_bits<A, AR, const N: usize>(
         &mut self,
         annotation: A,
