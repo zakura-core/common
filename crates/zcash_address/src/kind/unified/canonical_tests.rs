@@ -154,7 +154,7 @@ fn arb_items(kind: Kind) -> impl Strategy<Value = Vec<RawItem>> {
 fn well_formed(kind: Kind, items: &[RawItem]) -> bool {
     let has = |typecode: u32| items.iter().any(|item| item.typecode == typecode);
     let pq_allowed = (!has(0xe2) || has(PQ_FORMAT_0_TYPECODE))
-        && (!has(PQ_FORMAT_0_TYPECODE) || (!has(SAPLING) && (!has(P2PKH) || has(0xe2))));
+        && (!has(PQ_FORMAT_0_TYPECODE) || !has(P2PKH) || has(0xe2));
     items.iter().all(|item| {
         let length_ok = match (item.typecode, kind.known_length(item.typecode)) {
             (0xe2, _) => item.data.is_empty(),

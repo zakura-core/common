@@ -542,10 +542,8 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
-    /// A unified container with a post-quantum item (`0x04`) contains a data item that may
-    /// not accompany it. Every constructor and the decoder reject a P2PKH (`0x00`), P2SH
-    /// (`0x01`) or Sapling (`0x02`) item. [`Encoding::try_from_items`] also rejects any
-    /// other data item beside a post-quantum receiver, except one Orchard receiver (`0x03`).
+    /// A data item cannot accompany a post-quantum item in this container.
+    /// A Revision 2 viewing key may contain Sapling alongside PQ, but an address may not.
     InvalidPqCompanion(DataTypecode),
     /// A Unified Full Viewing Key contains a post-quantum item (`0x04`), which no full
     /// viewing key may carry.
@@ -1068,14 +1066,13 @@ pub(crate) mod private {
                     Uitem::Data(d) if u32::from(d.typecode()) == super::PQ_FORMAT_0_TYPECODE
                 )
             });
-            if has_pq {
+            if Self::IS_ADDRESS && has_pq {
                 for item in &items {
                     if let Uitem::Data(d) = item {
                         let dt = d.typecode();
-                        if (Self::IS_ADDRESS || dt == super::DataTypecode::Sapling)
-                            && PQ_FORBIDDEN_COMPANIONS
-                                .iter()
-                                .any(|forbidden| u32::from(*forbidden) == u32::from(dt))
+                        if PQ_FORBIDDEN_COMPANIONS
+                            .iter()
+                            .any(|forbidden| u32::from(*forbidden) == u32::from(dt))
                         {
                             return Err(ParseError::InvalidPqCompanion(dt));
                         }
@@ -1322,7 +1319,8 @@ pub trait Encoding: private::SealedContainer {
     ///
     /// This function builds a new container, so it applies the rules for a Producer. The
     /// only data item a Producer may pair with a post-quantum item (`0x04`) in an address
-    /// or incoming viewing key is Orchard (`0x03`). Any other data item yields
+    /// is Orchard (`0x03`). Viewing keys also permit Sapling and a mapped legacy
+    /// transparent item. Any other data item yields
     /// [`ParseError::InvalidPqCompanion`], including an unrecognised typecode.
     /// To preserve unrecognised items when rebuilding a decoded container, use
     /// [`Self::try_from_decoded_items`]. To retain a decoded Revision 2 address prefix,
@@ -1344,7 +1342,7 @@ pub trait Encoding: private::SealedContainer {
         let allowed: &[u32] = if Self::IS_ADDRESS {
             &[4, 3]
         } else {
-            &[0, 1, 3, 4]
+            &[0, 1, 2, 3, 4]
         };
         if data_typecodes
             .clone()
@@ -1521,6 +1519,45 @@ mod tests {
         METADATA_TYPECODE_MAX, METADATA_TYPECODE_MIN, MUST_UNDERSTAND_METADATA_MIN,
         MetadataTypecode, Typecode,
     };
+
+    #[test]
+    fn revision_two_viewing_keys_preserve_sapling_beside_pq() {
+        use super::{Encoding, Fvk, Ivk, Revision, Ufvk, Uitem, Uivk, pq_viewing::Full};
+        use alloc::vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        let network = NetworkType::Main;
+        let full = Ufvk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Fvk::Sapling([1; 128])),
+                Uitem::Data(Fvk::Unknown {
+                    typecode: 4,
+                    data: Full::Single(&[[7; 40]]).encode().unwrap(),
+                }),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            Ufvk::decode(&full.encode(&network)),
+            Ok((network, Revision::R2, full))
+        );
+        let incoming = Uivk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Ivk::Sapling([2; 64])),
+                Uitem::Data(Ivk::Unknown {
+                    typecode: 4,
+                    data: vec![3; 33],
+                }),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            Uivk::decode(&incoming.encode(&network)),
+            Ok((network, Revision::R2, incoming))
+        );
+    }
 
     /// A PQ receiver makes an address transparent-including, so it encodes as `tu`.
     #[test]
