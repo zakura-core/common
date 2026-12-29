@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run and judge the test suite of the PQ shielded transactions.
 
-    pq_suite.py mutants OUTCOMES...   judge the outcomes.json files of cargo-mutants
+    pq_suite.py mutants OUTCOMES...   judge a full set of nightly mutation artifacts
 """
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ACCEPTED = "tests/pq-model/mutants-accepted.toml"
+# The two matrices in pq-nightly.yml upload one directory per shard.
+SHARDS = {f"mutants-{i}" for i in range(10)} | {f"mutants-verifiers-{i}" for i in range(4)}
 
 
 class SuiteError(Exception):
@@ -29,8 +31,6 @@ class MutantScore:
 
     caught: int = 0
     unviable: int = 0
-    # Caught too: a change that never ends would not pass as production.
-    endless: list[str] = field(default_factory=list)
     survivors: list[str] = field(default_factory=list)
 
 
@@ -43,9 +43,24 @@ def mutant_name(mutant: dict) -> str:
 
 
 def read_outcomes(paths: list[Path]) -> MutantScore:
+    """Require exactly one nonempty report from each nightly shard before scoring."""
+    seen = set()
+    for path in paths:
+        name = path.parent.name
+        if name not in SHARDS or path.name != "outcomes.json":
+            raise SuiteError(f"unexpected mutation report: {path}")
+        if name in seen:
+            raise SuiteError(f"duplicate mutation report: {name}")
+        seen.add(name)
+    if missing := SHARDS - seen:
+        raise SuiteError(f"missing mutation reports: {', '.join(sorted(missing))}")
+
     score = MutantScore()
     for path in paths:
-        for outcome in json.loads(path.read_text())["outcomes"]:
+        outcomes = json.loads(path.read_text())["outcomes"]
+        if not any(outcome["scenario"] != "Baseline" for outcome in outcomes):
+            raise SuiteError(f"{path}: no mutants tested")
+        for outcome in outcomes:
             scenario, summary = outcome["scenario"], outcome["summary"]
             if scenario == "Baseline":
                 if summary != "Success":
@@ -53,7 +68,7 @@ def read_outcomes(paths: list[Path]) -> MutantScore:
             elif summary == "CaughtMutant":
                 score.caught += 1
             elif summary == "Timeout":
-                score.endless.append(mutant_name(scenario["Mutant"]))
+                raise SuiteError(f"{path}: timed out: {mutant_name(scenario['Mutant'])}")
             elif summary == "Unviable":
                 score.unviable += 1
             elif summary == "MissedMutant":
@@ -86,11 +101,9 @@ def mutants(arguments: argparse.Namespace) -> int:
     score = read_outcomes(arguments.outcomes)
     unexplained, stale = judge_mutants(score, read_accepted(ROOT / ACCEPTED))
     print(
-        f"{score.caught} mutants caught, {len(score.endless)} never ended,"
+        f"{score.caught} mutants caught,"
         f" {len(score.survivors)} survived, {score.unviable} did not compile"
     )
-    for name in score.endless:
-        print(f"never ended: {name}")
     for name in unexplained:
         print(f"survived: {name}")
     for name in stale:

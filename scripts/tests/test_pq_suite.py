@@ -30,29 +30,49 @@ class Mutants(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
 
-    def score(self, *shards):
+    def reports(self, *shards):
+        names = [f"mutants-{i}" for i in range(10)] + [f"mutants-verifiers-{i}" for i in range(4)]
         paths = []
-        for index, outcomes in enumerate(shards):
-            path = self.directory / f"{index}.json"
+        for index, name in enumerate(names):
+            outcomes = shards[index] if index < len(shards) else [outcome("CaughtMutant")]
+            path = self.directory / name / "outcomes.json"
+            path.parent.mkdir(exist_ok=True)
             path.write_text(json.dumps({"outcomes": outcomes}))
             paths.append(path)
-        return pq_suite.read_outcomes(paths)
+        return paths
+
+    def score(self, *shards):
+        return pq_suite.read_outcomes(self.reports(*shards))
 
     def test_adds_the_shards_up(self):
         score = self.score(
             [BASELINE, outcome("CaughtMutant"), outcome("MissedMutant")],
-            [BASELINE, outcome("Timeout"), outcome("Unviable")],
+            [BASELINE, outcome("Unviable")],
         )
-        self.assertEqual((score.caught, score.unviable), (1, 1))
-        self.assertEqual(score.endless, [SURVIVOR])
+        self.assertEqual((score.caught, score.unviable), (13, 1))
         self.assertEqual(score.survivors, [SURVIVOR])
+
+    def test_requires_each_transaction_and_verifier_report_exactly_once(self):
+        paths = self.reports()
+        for incomplete in (paths[1:], paths[:-1], paths[:1]):
+            with self.assertRaisesRegex(pq_suite.SuiteError, "missing mutation reports"):
+                pq_suite.read_outcomes(incomplete)
+        with self.assertRaisesRegex(pq_suite.SuiteError, "duplicate"):
+            pq_suite.read_outcomes(paths[:-1] + [paths[0]])
+        with self.assertRaisesRegex(pq_suite.SuiteError, "unexpected"):
+            pq_suite.read_outcomes(paths + [self.directory / "extra" / "outcomes.json"])
+
+    def test_timeout_is_inconclusive_even_when_other_mutants_are_caught(self):
+        with self.assertRaisesRegex(pq_suite.SuiteError, "timed out: src/fees.rs"):
+            self.score([outcome("CaughtMutant"), outcome("Timeout")])
 
     def test_a_run_that_says_nothing_is_an_error(self):
         failed = {"scenario": "Baseline", "summary": "Failure"}
-        endless = [BASELINE, outcome("Timeout")]
-        for outcomes in ([BASELINE], endless, [failed, outcome("CaughtMutant")], [outcome("New")]):
+        for outcomes in ([], [BASELINE], [failed, outcome("CaughtMutant")], [outcome("New")]):
             with self.subTest(outcomes=outcomes), self.assertRaises(pq_suite.SuiteError):
                 self.score(outcomes)
+        with self.assertRaisesRegex(pq_suite.SuiteError, "no mutant was caught"):
+            self.score(*[[outcome("Unviable")]] * 14)
 
     def test_a_reason_holds_for_one_survivor_wherever_it_moves(self):
         score = self.score(

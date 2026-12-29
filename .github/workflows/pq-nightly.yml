@@ -160,6 +160,7 @@ jobs:
         with:
           name: mutants-${{ matrix.shard }}
           path: mutants.out/outcomes.json
+          if-no-files-found: error
 
   verifier-mutants:
     name: Verifier mutants / ${{ matrix.shard }}
@@ -202,6 +203,7 @@ jobs:
         with:
           name: mutants-verifiers-${{ matrix.shard }}
           path: mutants.out/outcomes.json
+          if-no-files-found: error
 
   mutant-score:
     name: Mutant score
