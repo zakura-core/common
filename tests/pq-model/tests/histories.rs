@@ -16,9 +16,10 @@ use zakura_pq_model::{
         runner::History,
     },
     input::Input,
-    random_bytes,
+    random_bytes, seed,
 };
 
+/// The histories of the mistakes. The random ones take [`seed`].
 const SEED: u8 = 1;
 /// Raise it for a longer run.
 const HISTORIES_VARIABLE: &str = "PQ_MODEL_HISTORIES";
@@ -39,9 +40,10 @@ fn random_histories(thread: u8, histories: u32) -> Report {
         max_shrink_time: 20_000,
         ..Config::default()
     };
-    let mut seed = [0; 32];
-    seed[..2].copy_from_slice(&[SEED, thread]);
-    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &seed);
+    let mut bytes = [0; 32];
+    bytes[0] = thread;
+    bytes[1..9].copy_from_slice(&seed().to_le_bytes());
+    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &bytes);
     let report = RefCell::new(Report::default());
     TestRunner::new_with_rng(config, rng)
         .run(&vec(any::<u8>(), 256..1024), |bytes| {

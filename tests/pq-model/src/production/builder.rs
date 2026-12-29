@@ -33,6 +33,9 @@ pub(crate) fn compare_builder(
     if let Some(sighash) = built.sighash {
         compare_results(Check::WithdrawalDigest, sighash, model.sighash(tx, coins))?;
     }
+    let signed = (tx.kind() == Kind::Payment).then(|| model.input_sighashes(tx, coins));
+    compare_results(Check::InputDigests, built.input_sighashes, signed)?;
+    compare_results(Check::OtherCoinDigest, built.signs_lies, false)?;
     if tx.kind() == Kind::Payment && tx.transparent.is_some() {
         let layout = model
             .transaction_rules(tx)
@@ -43,6 +46,7 @@ pub(crate) fn compare_builder(
             quote,
             (!layout).then(|| model.minimum_fee(tx)),
         )?;
+        compare_results(Check::OtherInputsQuote, built.quotes_other_inputs, false)?;
     }
     Ok(())
 }

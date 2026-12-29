@@ -61,6 +61,27 @@ impl Evaluation {
             Some(SighashNamesOldBundle) => bundle.1 = 0,
             _ => {}
         }
-        tx.signature_digest(self.txid(tx), bundle, &amounts, &scripts, &pq)
+        tx.signature_digest(self.txid(tx), bundle, &amounts, &scripts, &pq, &[])
+    }
+
+    pub(crate) fn input_sighashes(self, tx: &Transaction, coins: &Coins) -> Vec<Option<[u8; 32]>> {
+        match self.0 {
+            Some(SignatureOmitsPosition) => {
+                let mut contexts = tx.input_contexts(coins);
+                for context in &mut contexts {
+                    context.truncate(context.len() - 2);
+                }
+                tx.input_sighashes_with(coins, &contexts)
+            }
+            Some(SharedSignsAlone) => {
+                // Whether they share is no effect, so the identifier stays.
+                let mut tx = tx.clone();
+                if let Some(bundle) = &mut tx.transparent {
+                    bundle.shared = false;
+                }
+                tx.input_sighashes(coins)
+            }
+            _ => tx.input_sighashes(coins),
+        }
     }
 }

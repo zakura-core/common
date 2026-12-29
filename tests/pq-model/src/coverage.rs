@@ -196,6 +196,7 @@ impl CoverageRequirement {
                 Malformed::SighashInfo,
                 Malformed::PqScheme,
                 Malformed::EmptyTransparent,
+                Malformed::WithdrawalLength,
             ]
             .map(Self::Malformed),
         );

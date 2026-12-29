@@ -63,6 +63,10 @@ mutations! {
     SighashDropsCoins = "sighash_drops_coins",
     /// The digest that the proofs cover names variant 0 of the bundle.
     SighashNamesOldBundle = "sighash_names_old_bundle",
+    /// The signature of a transparent input does not say which input it is for.
+    SignatureOmitsPosition = "signature_omits_position",
+    /// Inputs that share an authorization sign as if each had its own.
+    SharedSignsAlone = "shared_signs_alone",
     /// Legacy and PQ inputs round up to whole actions apart.
     FeeRoundsEachPool = "fee_rounds_each_pool",
 }
