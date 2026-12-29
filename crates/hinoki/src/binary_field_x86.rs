@@ -186,6 +186,32 @@ pub(crate) unsafe fn independent_products_128<const N: usize>(
     }
 }
 
+/// Accumulate one product into Karatsuba `[lo, mid, hi]`.
+///
+/// Inlined, so that an accumulator the caller holds in a local stays in
+/// vector registers between products, and a single product costs neither a
+/// call nor the slice loop of [`add_pairs_128`].
+#[inline]
+#[target_feature(enable = "pclmulqdq")]
+pub(crate) unsafe fn add_product_128(acc: &mut [u128; 3], a: F128, b: F128) {
+    unsafe {
+        let va = load_128(&a);
+        let vb = load_128(&b);
+        let ax = _mm_xor_si128(va, _mm_srli_si128::<8>(va));
+        let bx = _mm_xor_si128(vb, _mm_srli_si128::<8>(vb));
+        let parts = [
+            _mm_clmulepi64_si128::<0x00>(va, vb),
+            _mm_clmulepi64_si128::<0x00>(ax, bx),
+            _mm_clmulepi64_si128::<0x11>(va, vb),
+        ];
+        let acc = acc.as_mut_ptr().cast::<__m128i>();
+        for (i, part) in parts.into_iter().enumerate() {
+            let sum = _mm_xor_si128(_mm_loadu_si128(acc.add(i)), part);
+            _mm_storeu_si128(acc.add(i), sum);
+        }
+    }
+}
+
 /// Accumulate `a[i] * b[i]` into Karatsuba `[lo, mid, hi]`, reducing zero times inside the loop.
 #[target_feature(enable = "pclmulqdq")]
 pub(crate) unsafe fn add_pairs_128(acc: &mut [u128; 3], a: &[F128], b: &[F128]) {
