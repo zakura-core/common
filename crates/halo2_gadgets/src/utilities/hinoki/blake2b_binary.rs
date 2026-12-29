@@ -769,7 +769,19 @@ fn mix_and_feed_forward<const W: usize>(
         return Err("a compression has three parameters and three inputs");
     };
     let block = block.as_chunks::<W>().0;
-    let mut state = state.as_chunks::<W>().0.to_vec();
+    // The words of the state are mixed where they are, and this frame keeps
+    // them with the words that a repeated mix returns: a word of 64 wires is
+    // as long as a page, and a mix moves no word to or from an allocation.
+    //
+    // They are cloned into an allocation first and moved here from it.
+    // Cloned straight into this frame, the five-note payment key took 4 to
+    // 8 ms longer to build on an EPYC at an eighth of the placements of the
+    // thread's stack. Why is not known.
+    const STATE: usize = 16;
+    let words = state.as_chunks::<W>().0.to_vec();
+    let Ok(mut state) = <[Word<W>; STATE]>::try_from(words) else {
+        return Err("a compression mixes sixteen words");
+    };
     let rounds = if W == 32 { SIGMA.len() } else { ROUNDS };
     // A standard mix differs from the one before it in its wires and in
     // little else, so each kind of mix is built once and then repeated.
@@ -777,7 +789,13 @@ fn mix_and_feed_forward<const W: usize>(
     // one is built every time. With temporary products a mix is repeated
     // too: the word it keeps XORing is named, so its inputs have the forms
     // that an earlier mix of its place had.
-    let mut mixed = vec![BinaryWire::default(); MIX_COLUMNS[0].len() * W];
+    let mut mixed: [Word<W>; 4] = array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
+    let mixed = mixed.as_flattened_mut();
+    let rotations = if W == 32 {
+        BLAKE2S_ROTATIONS
+    } else {
+        BLAKE2B_ROTATIONS
+    };
     for round in 0..rounds {
         let order = SIGMA[round % SIGMA.len()];
         for (lane, positions) in MIX_COLUMNS.into_iter().enumerate() {
@@ -793,14 +811,17 @@ fn mix_and_feed_forward<const W: usize>(
             let [a, b, c, d] = positions.map(|word| &state[word][..]);
             let inputs = [a, b, c, d, message[0], message[1]];
             if mixing != STANDARD_MIX || circuit.word_additions_left() == [0; 2] {
-                circuit.repeated_part(&[mixing], &inputs, &mut mixed, mix::<W>)?;
+                circuit.repeated_part(&[mixing], &inputs, mixed, mix::<W>)?;
+                // A word is exchanged with the one it replaces, which the
+                // next mix overwrites: that moves it whole and drops nothing.
+                for (word, bits) in positions.into_iter().zip(mixed.as_chunks_mut::<W>().0) {
+                    core::mem::swap(&mut state[word], bits);
+                }
             } else {
-                mix::<W>(circuit, &[mixing], &inputs, &mut mixed)?;
-            }
-            // A word is exchanged with the one it replaces, which the next
-            // mix overwrites: that moves it whole and drops nothing.
-            for (word, bits) in positions.into_iter().zip(mixed.as_chunks_mut::<W>().0) {
-                core::mem::swap(&mut state[word], bits);
+                // A mix that is built every time mixes the words where the
+                // state holds them.
+                let message = pair.map(|i| block.get(i));
+                Mixing::Standard.mix(circuit, &mut state, positions, message, rotations)?;
             }
         }
     }

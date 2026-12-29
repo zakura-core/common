@@ -121,6 +121,14 @@ impl Addition {
     }
 }
 
+/// The sum of a word addition: its value if every operand is constant, or
+/// the first slot of the word that holds it.
+#[cfg(feature = "std")]
+enum WordSum {
+    Constant(u64),
+    Slots(u32),
+}
+
 #[cfg(feature = "std")]
 impl BinaryCircuitBuilder {
     /// Select how many two-operand and three-operand additions participating
@@ -152,6 +160,53 @@ impl BinaryCircuitBuilder {
         &mut self,
         words: &[&[BinaryWire; N]],
     ) -> Result<[BinaryWire; N], &'static str> {
+        Ok(match self.word_sum(words)? {
+            WordSum::Constant(sum) => {
+                core::array::from_fn(|i| BinaryWire::constant((sum >> i) & 1 != 0))
+            }
+            WordSum::Slots(output) => core::array::from_fn(|i| self.wire(output + i as u32)),
+        })
+    }
+
+    /// [`Self::add_words`] of `first` and then of each of `others`, with
+    /// the sum written to `first`. A word of some kilobytes is made faster
+    /// where it is kept than returned and moved.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and leaves `first` as it was, where
+    /// [`Self::add_words`] returns one.
+    pub fn add_words_in_place<const N: usize>(
+        &mut self,
+        first: &mut [BinaryWire; N],
+        others: &[&[BinaryWire; N]],
+    ) -> Result<(), &'static str> {
+        let sum = match *others {
+            [second] => self.word_sum(&[&*first, second]),
+            [second, third] => self.word_sum(&[&*first, second, third]),
+            _ => Err("unsupported word addition shape"),
+        }?;
+        match sum {
+            WordSum::Constant(sum) => {
+                for (i, bit) in first.iter_mut().enumerate() {
+                    *bit = BinaryWire::constant((sum >> i) & 1 != 0);
+                }
+            }
+            WordSum::Slots(output) => {
+                for (i, bit) in first.iter_mut().enumerate() {
+                    bit.set(false, &[Wire::Witness(output + i as u32)], Some(self.owner));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What [`Self::add_words`] adds for the sum of `words`, and where the
+    /// sum is.
+    fn word_sum<const N: usize>(
+        &mut self,
+        words: &[&[BinaryWire; N]],
+    ) -> Result<WordSum, &'static str> {
         if !matches!(N, WORD32 | WORD_WIDTH) || !matches!(words.len(), 2 | 3) {
             return Err("unsupported word addition shape");
         }
@@ -170,9 +225,7 @@ impl BinaryCircuitBuilder {
                 });
                 sum.wrapping_add(value)
             });
-            return Ok(core::array::from_fn(|i| {
-                BinaryWire::constant((sum >> i) & 1 != 0)
-            }));
+            return Ok(WordSum::Constant(sum));
         }
         let mut inputs = Vec::with_capacity(N * words.len());
         for &word in words {
@@ -195,7 +248,7 @@ impl BinaryCircuitBuilder {
             carry_width,
             before_gate: self.gate_count(),
         });
-        Ok(core::array::from_fn(|i| self.wire(output + i as u32)))
+        Ok(WordSum::Slots(output))
     }
 
     /// Commit `wire` as [`Self::add_words`] would commit it as an operand, and

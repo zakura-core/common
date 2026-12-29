@@ -55,6 +55,19 @@ pub(crate) fn xor_rotated_right<const N: usize>(
     Ok(word)
 }
 
+/// Replace `a` by [`xor_rotated_right`] of `a` and `b`, where it is kept.
+fn xor_rotate_right<const N: usize>(
+    a: &mut Word<N>,
+    b: &Word<N>,
+    amount: usize,
+) -> Result<(), &'static str> {
+    for (bit, other) in a.iter_mut().zip(b) {
+        bit.xor_assign(other)?;
+    }
+    a.rotate_left(amount % N);
+    Ok(())
+}
+
 fn is_zero<const N: usize>(word: &Word<N>) -> bool {
     word.iter().all(|bit| bit.constant_value() == Some(false))
 }
@@ -151,44 +164,69 @@ pub(crate) enum Mixing {
 }
 
 impl Mixing {
+    /// Replace `a` by the sum of `a`, `b` and the message word if there is
+    /// one, and name `b` where a sum names its second word. `scratch` has
+    /// room for two words.
+    ///
+    /// The words stay where they are. A word of 64 wires is four kilobytes,
+    /// and a mix that returned and moved each word it makes spent more on
+    /// moving words than on making them.
     fn sum<const N: usize>(
         self,
         circuit: &mut BinaryCircuitBuilder,
-        a: &Word<N>,
+        a: &mut Word<N>,
         b: &mut Word<N>,
         message: Option<&Word<N>>,
-    ) -> Result<Word<N>, &'static str> {
+        scratch: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
         match self {
-            Self::Standard => match message {
-                Some(word) => add_three(circuit, a, b, word),
-                // Where a sum of two words gets no word addition and the
-                // mix around it may get one of three, the mix is not
-                // repeated, and this sum is.
-                None if matches!(circuit.word_additions_left(), [0, three] if three != 0) => {
-                    // The two words it returns are kept as words, and
-                    // moved whole.
-                    let mut words: [Word<N>; 2] =
-                        array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
-                    let inputs = [&a[..], &b[..]];
-                    circuit.repeated_part(
-                        &[],
-                        &inputs,
-                        words.as_flattened_mut(),
-                        named_sum::<N>,
-                    )?;
-                    let [sum, named] = words;
-                    *b = named;
-                    Ok(sum)
+            Self::Standard => {
+                let [two, three] = circuit.word_additions_left();
+                let folds = circuit.folds_constants();
+                // A sum of two words that gets no word addition is repeated
+                // where the mix around it may get one of three: that mix is
+                // not repeated.
+                let repeats = two == 0 && three != 0;
+                match message {
+                    // A sum with a message word that is zero is the sum of
+                    // the other two words, unless one of those is zero too.
+                    Some(word)
+                        if !(folds && repeats && is_zero(word) && !is_zero(a) && !is_zero(b)) =>
+                    {
+                        if three != 0 && !(folds && (is_zero(a) || is_zero(b) || is_zero(word))) {
+                            // What `add_three` does with a word addition.
+                            let words = circuit.use_word_addition(3);
+                            name_operand(circuit, b, words)?;
+                            circuit.add_words_in_place(a, &[b, word])
+                        } else {
+                            *a = add_three(circuit, a, b, word)?;
+                            Ok(())
+                        }
+                    }
+                    _ if repeats => {
+                        // The part returns the sum and then the second word
+                        // as it is named.
+                        let inputs = [&a[..], &b[..]];
+                        circuit.repeated_part(&[], &inputs, scratch, named_sum::<N>)?;
+                        let (sum, named) = scratch.split_at_mut(N);
+                        a.swap_with_slice(sum);
+                        b.swap_with_slice(named);
+                        Ok(())
+                    }
+                    _ => {
+                        *a = add(circuit, a, b, true)?;
+                        Ok(())
+                    }
                 }
-                None => add(circuit, a, b, true),
-            },
+            }
             #[cfg(feature = "unstable-hinoki-temporary-products")]
             Self::Temporary { .. } => {
                 let sum = add_temporary(circuit, a, b)?;
-                match message {
-                    Some(word) => add_temporary(circuit, &sum, word),
-                    None => Ok(sum),
-                }
+                *a = match message {
+                    Some(word) => add_temporary(circuit, &sum, word)?,
+                    None => sum,
+                };
+                Ok(())
             }
         }
     }
@@ -201,10 +239,25 @@ impl Mixing {
         message: [Option<&Word<N>>; 2],
         [r0, r1, r2, r3]: [usize; 4],
     ) -> Result<(), &'static str> {
+        // Two of the words of a mix, which are four different words.
+        fn pair<const N: usize>(
+            state: &mut [Word<N>],
+            first: usize,
+            second: usize,
+        ) -> Result<(&mut Word<N>, &mut Word<N>), &'static str> {
+            let [first, second] = (state.get_disjoint_mut([first, second]))
+                .map_err(|_| "a mix takes four different words of the state")?;
+            Ok((first, second))
+        }
+        // Where a repeated sum returns its two words.
+        let mut scratch: [Word<N>; 2] =
+            array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
+        let scratch = scratch.as_flattened_mut();
         for (word, [s, t]) in message.into_iter().zip([[r0, r1], [r2, r3]]) {
-            let addend = state[a].clone();
-            state[a] = self.sum(circuit, &addend, &mut state[b], word)?;
-            state[d] = xor_rotated_right(&state[d], &state[a], s)?;
+            let (sum, addend) = pair(state, a, b)?;
+            self.sum(circuit, sum, addend, word, scratch)?;
+            let (word, sum) = pair(state, d, a)?;
+            xor_rotate_right(word, sum, s)?;
             // With temporary carries a sum is not named, so this word would
             // gain the wires of a sum with every mix, and every later gate
             // of its lane would carry them all. Name each of its bits as
@@ -213,9 +266,10 @@ impl Mixing {
             if let Self::Temporary { .. } = self {
                 circuit.derive_each(&mut state[d])?;
             }
-            let addend = state[c].clone();
-            state[c] = self.sum(circuit, &addend, &mut state[d], None)?;
-            state[b] = xor_rotated_right(&state[b], &state[c], t)?;
+            let (sum, addend) = pair(state, c, d)?;
+            self.sum(circuit, sum, addend, None, scratch)?;
+            let (word, sum) = pair(state, b, c)?;
+            xor_rotate_right(word, sum, t)?;
             // An odd rotation moves temporary carries into the next addition.
             // Commit alternating bits unless this is the last use of the lane.
             #[cfg(feature = "unstable-hinoki-temporary-products")]

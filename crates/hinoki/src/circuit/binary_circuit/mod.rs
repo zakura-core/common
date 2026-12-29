@@ -421,6 +421,56 @@ impl BinaryWire {
         Ok(())
     }
 
+    /// XOR `rhs` into this expression, where it is kept: what
+    /// [`Self::xor`] returns, without moving the wire.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and changes nothing, if the two belong to different
+    /// builders.
+    pub fn xor_assign(&mut self, rhs: &Self) -> Result<(), &'static str> {
+        if let (Some(left), Some(right)) = (self.owner, rhs.owner)
+            && left != right
+        {
+            return Err("binary wire belongs to another builder");
+        }
+        self.owner = self.owner.or(rhs.owner);
+        if let (
+            Wires::Inline { len, wires },
+            Wires::Inline {
+                len: more,
+                wires: others,
+            },
+        ) = (&mut self.value.wires, &rhs.value.wires)
+        {
+            // Each wire of the other as `AffineBuilder::xor` adds it, while
+            // they fit in place.
+            let mut sum = *wires;
+            let mut count = usize::from(*len);
+            let mut fits = true;
+            for &wire in &others[..usize::from(*more)] {
+                if let Some(index) = sum[..count].iter().position(|&other| other == wire) {
+                    sum[index] = sum[count - 1];
+                    count -= 1;
+                } else if count < Wires::INLINE {
+                    sum[count] = wire;
+                    count += 1;
+                } else {
+                    fits = false;
+                    break;
+                }
+            }
+            if fits {
+                *wires = sum;
+                *len = count as u8;
+                self.value.constant ^= rhs.value.constant;
+                return Ok(());
+            }
+        }
+        self.value = core::mem::take(&mut self.value).xor(&rhs.value);
+        Ok(())
+    }
+
     /// XOR two affine expressions without allocating a gate.
     pub fn xor(self, rhs: &Self) -> Result<Self, &'static str> {
         if let (Some(left), Some(right)) = (self.owner, rhs.owner)
@@ -3177,10 +3227,70 @@ mod tests {
             left.xor_into(&right, &mut made).unwrap();
             assert_eq!(made.value, returned.value, "case {case}");
             assert_eq!(made.owner, returned.owner, "case {case}");
+            // And so is the sum that replaces its first form.
+            let mut kept = left.clone();
+            kept.xor_assign(&right).unwrap();
+            assert_eq!(kept.value, returned.value, "case {case}");
+            assert_eq!(kept.owner, returned.owner, "case {case}");
         }
         let other = BinaryCircuitBuilder::new().input().unwrap();
         let mut sum = BinaryWire::default();
         assert!(pool[0].xor_into(&other, &mut sum).is_err());
+        let mut kept = pool[0].clone();
+        assert!(kept.xor_assign(&other).is_err());
+        assert_eq!(kept.value, pool[0].value);
+    }
+
+    /// Word additions of committed words, of forms that are committed as
+    /// operands, and of constants give the same circuit and the same sums
+    /// whether each sum is returned or replaces its first word.
+    #[test]
+    fn a_word_sum_made_in_place_is_the_sum_that_is_returned() {
+        const N: usize = u64::BITS as usize;
+        let build = |in_place: bool| {
+            let mut g = BinaryCircuitBuilder::new();
+            let inputs: Vec<BinaryWire> = (0..3 * N).map(|_| g.input().unwrap()).collect();
+            let word = |i: usize| -> [BinaryWire; N] {
+                core::array::from_fn(|bit| inputs[N * i + bit].clone())
+            };
+            let constant = |value: u64| -> [BinaryWire; N] {
+                core::array::from_fn(|bit| BinaryWire::constant(value >> bit & 1 != 0))
+            };
+            let mixed: [BinaryWire; N] = core::array::from_fn(|bit| {
+                let other = &inputs[N + (bit + 5) % N];
+                inputs[bit].clone().xor(other).unwrap()
+            });
+            let mut sums = Vec::new();
+            let cases: [(&[BinaryWire; N], Vec<[BinaryWire; N]>); 4] = [
+                (&word(0), vec![word(1)]),
+                (&mixed, vec![word(2), constant(0x0123_4567_89ab_cdef)]),
+                (&constant(7), vec![constant(u64::MAX)]),
+                (&word(2), vec![mixed.clone(), word(0)]),
+            ];
+            for (first, others) in cases {
+                let others: Vec<&[BinaryWire; N]> = others.iter().collect();
+                let sum = if in_place {
+                    let mut sum = first.clone();
+                    g.add_words_in_place(&mut sum, &others).unwrap();
+                    sum
+                } else {
+                    let mut words = vec![first];
+                    words.extend(&others);
+                    g.add_words(&words).unwrap()
+                };
+                sums.extend(
+                    sum.iter()
+                        .map(|bit| (bit.value.clone(), bit.owner.is_some())),
+                );
+            }
+            let mut first = word(0);
+            assert!(g.add_words_in_place(&mut first, &[]).is_err());
+            assert_eq!(first[0].value, inputs[0].value);
+            let mut state = blake2s_simd::State::new();
+            g.build().unwrap().absorb(&mut state);
+            (sums, state.finalize())
+        };
+        assert_eq!(build(true), build(false));
     }
 
     /// The steps that [`BinaryCircuitBuilder::add_with_temporary_carries`]
