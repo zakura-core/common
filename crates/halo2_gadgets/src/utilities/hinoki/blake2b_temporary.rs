@@ -313,9 +313,7 @@ impl Prefix<32> {
             return Err("invalid terminal BLAKE2s block or digest prefix length");
         }
         let output_bits = output_bytes * 8;
-        let fixed_zero_bytes = (0..BLOCK_WORDS * 4)
-            .filter(|&byte| fixed_zero_byte(byte))
-            .fold(0u64, |bytes, byte| bytes | 1 << byte);
+        let fixed_zero_bytes = fixed_zero_bytes(fixed_zero_byte);
         // The terminal blocks of a prefix differ in their literal bits, as
         // the nodes of a tree do in their addresses. Each literal has a
         // slot, which the block reads as it reads any other wire. So with
@@ -323,16 +321,7 @@ impl Prefix<32> {
         // other wires in the same places are one run, which the first of
         // them builds and the others copy. A literal that has no slot yet
         // gets it in the block, which is then built.
-        let literal = |i: usize, bit: &BinaryWire| {
-            (bit.constant_value())
-                .filter(|&value| !stays_constant(fixed_zero_bytes, i, Some(value)))
-        };
-        let slots: Option<Vec<BinaryWire>> = (suffix.iter().enumerate())
-            .map(|(i, bit)| match literal(i, bit) {
-                Some(value) => circuit.existing_shared_slot(self.1, i, value),
-                None => Some(bit.clone()),
-            })
-            .collect();
+        let slots = self.slots(circuit, suffix, fixed_zero_bytes);
         let parameters = [
             self.1,
             output_bits,
@@ -345,6 +334,71 @@ impl Prefix<32> {
         circuit.repeated_run(&parameters, &inputs, &mut digest, finish_terminal)?;
         Ok(digest)
     }
+
+    /// `suffix` with the slot of each literal bit in its place, if every
+    /// one of them has its slot already.
+    fn slots(
+        &self,
+        circuit: &BinaryCircuitBuilder,
+        suffix: &[BinaryWire],
+        fixed_zero_bytes: FixedZeroBytes,
+    ) -> Option<Vec<BinaryWire>> {
+        (suffix.iter().enumerate())
+            .map(|(i, bit)| match bit.constant_value() {
+                Some(value) if !stays_constant(fixed_zero_bytes, i, Some(value)) => {
+                    circuit.existing_shared_slot(self.1, i, value)
+                }
+                _ => Some(bit.clone()),
+            })
+            .collect()
+    }
+
+    /// Put the first bits of a suffix of [`Self::finish`] as that reads
+    /// them: each literal bit of `start` that it reads from a slot becomes
+    /// the wire of the slot. A literal whose slot is not made yet stays as
+    /// it is, and the block that first has it makes the slot.
+    ///
+    /// [`Self::finish`] gives the same gates for these wires as for the
+    /// literals, with the same `fixed_zero_byte`. A caller that builds
+    /// blocks around a terminal block and copies them, as
+    /// [`BinaryCircuitBuilder::repeated_run`] does, can so hand the
+    /// literals over as wires, and copy whatever their values are.
+    pub fn literal_slots(
+        &self,
+        circuit: &BinaryCircuitBuilder,
+        start: &mut [BinaryWire],
+        fixed_zero_byte: fn(usize) -> bool,
+    ) {
+        let fixed_zero_bytes = fixed_zero_bytes(fixed_zero_byte);
+        for (i, bit) in start.iter_mut().enumerate() {
+            if let Some(value) = bit.constant_value()
+                && !stays_constant(fixed_zero_bytes, i, Some(value))
+                && let Some(slot) = circuit.existing_shared_slot(self.1, i, value)
+            {
+                *bit = slot;
+            }
+        }
+    }
+
+    /// The wires of the chaining value and the name of the table of the
+    /// literal slots, from which [`Self::from_parts`] gives the prefix
+    /// again.
+    pub fn parts(&self) -> (&[BinaryWire], usize) {
+        (self.0.as_flattened(), self.1)
+    }
+
+    /// The prefix that has the `parts` of [`Self::parts`]. `None` unless
+    /// the chaining value has its eight words.
+    pub fn from_parts(state: &[BinaryWire], literals: usize) -> Option<Self> {
+        Some(Self(state_of::<32>(state)?, literals))
+    }
+}
+
+/// The bytes of a terminal BLAKE2s block that `fixed_zero_byte` marks.
+fn fixed_zero_bytes(fixed_zero_byte: fn(usize) -> bool) -> FixedZeroBytes {
+    (0..BLOCK_WORDS * 4)
+        .filter(|&byte| fixed_zero_byte(byte))
+        .fold(0u64, |bytes, byte| bytes | 1 << byte)
 }
 
 #[cfg(test)]
@@ -602,6 +656,50 @@ mod tests {
                 "call {call}"
             );
         }
+    }
+
+    /// A suffix whose literals were replaced by their slots gives the block
+    /// that the literals give: the same slots, with the same values.
+    #[test]
+    fn literal_slots_give_the_block_of_the_literals() {
+        const NODES: usize = 36;
+        let build = |slots: bool| {
+            let mut circuit = BinaryCircuitBuilder::new().with_constant_folding();
+            let seed: Vec<_> = (0..18 * 8).map(|_| circuit.input().unwrap()).collect();
+            let prefix = Prefix::blake2s(&mut circuit, &seed).unwrap();
+            let mut digests = Vec::new();
+            for (call, level) in [1u8, 2, 1, 3, 2].into_iter().enumerate() {
+                let mut suffix = Vec::new();
+                for byte in address(Literal(0), Literal(3), level) {
+                    match byte {
+                        Literal(value) => {
+                            suffix.extend(message_bits(&[value]).map(BinaryWire::constant));
+                        }
+                        _ => suffix.extend((0..8).map(|_| circuit.input().unwrap())),
+                    }
+                }
+                if slots {
+                    let (state, literals) = prefix.parts();
+                    let again = Prefix::from_parts(state, literals).unwrap();
+                    again.literal_slots(&circuit, &mut suffix, fixed_zero);
+                    // Every literal of an address that came before has its slot.
+                    let literals = (suffix.iter().enumerate())
+                        .filter(|(i, bit)| bit.constant_value().is_some() && !fixed_zero(i / 8))
+                        .count();
+                    assert_eq!(literals == 0, matches!(call, 2 | 4), "call {call}");
+                }
+                suffix.extend((0..NODES * 8).map(|_| circuit.input().unwrap()));
+                let digest = prefix
+                    .finish(&mut circuit, &suffix, 18, 15, fixed_zero)
+                    .unwrap();
+                digests.extend(digest.iter().map(|wire| circuit.wire_index(wire).unwrap()));
+            }
+            let circuit = circuit.build().unwrap();
+            let inputs: Vec<_> = (0..circuit.input_count()).map(|i| i % 3 == 0).collect();
+            (digests, circuit.bit_count(), circuit.evaluate(&inputs).unwrap())
+        };
+        assert_eq!(build(false), build(true));
+        assert!(Prefix::<32>::from_parts(&[], 0).is_none());
     }
 
     #[test]

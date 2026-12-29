@@ -119,6 +119,18 @@ fn conditional_swap(g: &mut Builder, slots: &mut [Bits], i: usize, distance: usi
     }
 }
 
+/// The bytes of an address, of an address and a node, and of an address
+/// and two nodes. Each fits the final BLAKE2s block.
+const ADDRESS_BYTES: usize = 22;
+const SINGLE: usize = ADDRESS_BYTES + BYTES;
+const PARENT: usize = SINGLE + BYTES;
+
+/// Whether a literal zero of a node's final block may stay a constant: the
+/// high address bytes and the trailing padding are fixed across the hashes.
+fn fixed_zero(byte: usize) -> bool {
+    matches!(byte, 0..=6 | 14..=16 | 18..=19) || byte >= PARENT
+}
+
 /// The address plus one or two nodes fits the final BLAKE2s block.
 /// Keep the first group of single nodes short, then share the parent layout.
 fn short_node(
@@ -127,19 +139,13 @@ fn short_node(
     message: &[Wire],
     budget: &core::cell::Cell<usize>,
 ) -> Bits {
-    const ADDRESS_BYTES: usize = 22;
-    const SINGLE: usize = ADDRESS_BYTES + BYTES;
-    const PARENT: usize = SINGLE + BYTES;
     let short = message.len() == SINGLE * 8 && budget.get() > 0;
     if short {
         budget.set(budget.get() - 1);
     }
     let bytes = if short { SINGLE } else { PARENT };
-    // High address bytes and trailing padding are fixed across these hashes.
     state
-        .finish(g, message, BYTES, bytes.div_ceil(4), |byte| {
-            matches!(byte, 0..=6 | 14..=16 | 18..=19) || byte >= PARENT
-        })
+        .finish(g, message, BYTES, bytes.div_ceil(4), fixed_zero)
         .unwrap()
 }
 
@@ -168,15 +174,23 @@ impl Hashes {
         path: &[Wire],
         kind: u8,
     ) -> Bits {
+        let (state, literals) = self.short.parts();
         for (level, other) in path.as_chunks::<NODE>().0.iter().enumerate() {
-            // Every level of every path orders its two children with the
-            // same gates, so they are a block that is built once and copied.
-            let mut pair = vec![Wire::constant(false); 2 * NODE];
+            let mut address = pos.address(kind, level + 1, &shift(index, level + 1));
+            // A level orders its two children and hashes them with its
+            // address. The literal bits of the address are all that tell
+            // one level from another, and the hash reads each from a slot
+            // that every node shares. With those slots in their places a
+            // level has only wires, so the levels are a run that is built
+            // once and copied, for every level of every path. A level that
+            // has a literal with no slot yet is built, and makes the slot.
+            self.short.literal_slots(g, &mut address, fixed_zero);
             let direction = core::slice::from_ref(&index[level]);
-            g.repeated_block(&[], &[&node, other, direction], &mut pair, order_children)
+            let inputs = [&node[..], other, direction, &address, state];
+            let mut parent = vec![Wire::constant(false); NODE];
+            g.repeated_run(&[literals], &inputs, &mut parent, path_level)
                 .unwrap();
-            let address = pos.address(kind, level + 1, &shift(index, level + 1));
-            node = self.node(g, address, &pair);
+            node = parent;
         }
         node
     }
@@ -480,6 +494,39 @@ fn switch_nodes(
     for (output, bit) in outputs.iter_mut().zip(rows.into_iter().flatten()) {
         *output = bit;
     }
+    Ok(())
+}
+
+/// A level of a path, as a run for [`Builder::repeated_run`]: the parent,
+/// from a node, its sibling, the direction bit, the address of the parent
+/// and the chaining value of the seed's prefix. `parameters` holds the
+/// table of the prefix's literals.
+fn path_level(
+    g: &mut Builder,
+    parameters: &[usize],
+    inputs: &[&[Wire]],
+    outputs: &mut [Wire],
+) -> Result<(), &'static str> {
+    let (&[literals], &[node, other, direction, address, state]) = (parameters, inputs) else {
+        return Err("a level takes a node, its sibling, a direction, an address and a prefix");
+    };
+    if address.len() != ADDRESS_BYTES * 8 || outputs.len() != NODE {
+        return Err("a level takes an address and gives a node");
+    }
+    // Every level of every path orders its two children with the same
+    // gates, so they are a block that is built once and copied.
+    let mut message = Vec::with_capacity(PARENT * 8);
+    message.extend_from_slice(address);
+    message.resize(PARENT * 8, Wire::constant(false));
+    g.repeated_block(
+        &[],
+        &[node, other, direction],
+        &mut message[ADDRESS_BYTES * 8..],
+        order_children,
+    )?;
+    let prefix = Prefix::from_parts(state, literals).ok_or("a prefix has eight words")?;
+    let digest = prefix.finish(g, &message, BYTES, PARENT.div_ceil(4), fixed_zero)?;
+    outputs.clone_from_slice(&digest);
     Ok(())
 }
 
