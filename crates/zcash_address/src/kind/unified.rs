@@ -1370,22 +1370,25 @@ pub trait Encoding: private::SealedContainer {
     ) -> Result<Self, ParseError> {
         for item in &mut items {
             match item {
-                Uitem::Data(d) => {
-                    if let DataTypecode::Unknown(raw) = d.typecode() {
-                        match Typecode::try_from(raw)? {
-                            Typecode::Data(DataTypecode::Unknown(_)) => {}
-                            // Decoding keeps this item opaque too.
-                            Typecode::Data(DataTypecode::P2sh)
-                                if revision == Revision::R0 && !Self::IS_ADDRESS => {}
-                            Typecode::Data(known) => *d = Self::Item::parse(known, d.data())?,
-                            Typecode::Metadata(_) => {
-                                return Err(ParseError::InvalidEncoding(format!(
-                                    "Metadata typecode {raw:#x} cannot identify a data item"
-                                )));
-                            }
+                Uitem::Data(d) => match d.typecode() {
+                    DataTypecode::Unknown(raw) => match Typecode::try_from(raw)? {
+                        Typecode::Data(DataTypecode::Unknown(_)) => {}
+                        // Decoding keeps this item opaque too.
+                        Typecode::Data(DataTypecode::P2sh)
+                            if revision == Revision::R0 && !Self::IS_ADDRESS => {}
+                        Typecode::Data(known) => *d = Self::Item::parse(known, d.data())?,
+                        Typecode::Metadata(_) => {
+                            return Err(ParseError::InvalidEncoding(format!(
+                                "Metadata typecode {raw:#x} cannot identify a data item"
+                            )));
                         }
+                    },
+                    // Validate typed P2SH viewing-key items on construction as decoding does.
+                    DataTypecode::P2sh if revision != Revision::R0 && !Self::IS_ADDRESS => {
+                        *d = Self::Item::parse(DataTypecode::P2sh, d.data())?;
                     }
-                }
+                    _ => {}
+                },
                 Uitem::Metadata(MetadataItem::Unknown { typecode, .. })
                     if !(METADATA_TYPECODE_MIN..=METADATA_TYPECODE_MAX).contains(typecode) =>
                 {

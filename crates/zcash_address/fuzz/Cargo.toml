@@ -1,0 +1,38 @@
+# Standalone cargo-fuzz targets for `zakura-address`.
+#
+# Not a member of the Common workspace and never published: cargo-fuzz builds it on a
+# nightly toolchain with sanitizer flags the workspace does not use. See README.md.
+[package]
+name = "zakura-address-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+zcash_address = { package = "zakura-address", path = ".." }
+zcash_protocol = { package = "zakura-protocol", path = "../../zcash_protocol" }
+
+[[bin]]
+name = "address_decode"
+path = "fuzz_targets/address_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "unified_containers"
+path = "fuzz_targets/unified_containers.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
+
+[workspace]
+members = ["."]

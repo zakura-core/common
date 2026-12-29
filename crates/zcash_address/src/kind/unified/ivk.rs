@@ -572,6 +572,15 @@ mod tests {
             Ivk::parse(DataTypecode::P2sh, &fvk_notation),
             Err(ParseError::InvalidP2shItem(P2shItemError::Multipath))
         );
+
+        assert_eq!(
+            Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::P2sh(vec![0x2b; 43]))]),
+            Err(ParseError::InvalidP2shItem(P2shItemError::Malformed))
+        );
+        assert_eq!(
+            Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::P2sh(fvk_notation))]),
+            Err(ParseError::InvalidP2shItem(P2shItemError::Multipath))
+        );
     }
 
     #[test]
