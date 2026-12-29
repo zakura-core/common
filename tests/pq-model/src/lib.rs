@@ -4,10 +4,13 @@
 //! Start with `reference` for the rules and `cases` for the inputs. The comparison
 //! calls the production reader and builder. Only the test and fuzz entry points
 //! can request a deliberate mistake through `mutations`.
+//! `history` puts many of these transactions on one chain, with mistakes of its own.
 
 pub mod cases;
 mod comparison;
 pub mod coverage;
+#[cfg(feature = "histories")]
+pub mod history;
 pub mod input;
 pub mod mutations;
 mod production;

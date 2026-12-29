@@ -22,7 +22,7 @@ sha2 = { version = "0.10", default-features = false }
 zpq-blake2-160 = { version = "=0.5.0-alpha.2", default-features = false, features = ["std"] }
 
 # The model of the PQ shielded bundles, with their generators and checks.
-zakura-pq-model = { path = "../../../tests/pq-model" }
+zakura-pq-model = { path = "../../../tests/pq-model", default-features = false }
 
 # The code under test.
 # `circuits` and `pczt` for the wallet's builder paths, and `test-dependencies` for the
