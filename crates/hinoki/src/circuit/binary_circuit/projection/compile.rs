@@ -166,11 +166,16 @@ fn share(pool: &mut Pool, hashes: &mut Hashes, page: &Arc<[u32]>, hash: Option<u
 // For y = a + (a+b)(a+c), the five input references reduce to three.
 // Mark the output instead of the length so the evaluator can distinguish
 // this four-word encoding from a general affine or product gate.
-fn compact(gate: &[u32]) -> Option<[u32; 4]> {
-    let &[out, header, a, 2, x, y, 2, u, v] = gate else {
+//
+// The gate has the output `out`, a product and a form of one register, and
+// its step has `rest` after its first two words. The step is read where it
+// is: most such gates are of this kind.
+fn compact_step<W: StepWord>(out: u32, rest: &[W]) -> Option<[u32; 4]> {
+    let &[a, x_len, x, y, u_len, u, v] = rest else {
         return None;
     };
-    if header != PRODUCT | 1 || a & PRODUCT != 0 {
+    let [a, x_len, x, y, u_len, u, v] = [a, x_len, x, y, u_len, u, v].map(Into::into);
+    if x_len != 2 || u_len != 2 || a & PRODUCT != 0 {
         return None;
     }
     let other = |x, y| {
@@ -1404,11 +1409,11 @@ impl NewShape<'_> {
         if hidden_len == 0 {
             for &step in steps {
                 let (head, rest) = gate(step);
-                if head[1] != SHORTENS {
+                if head[1] != SHORTENS || compact_step(head[0], rest).is_some() {
                     continue;
                 }
                 whole(&mut scratch, head, rest);
-                if compact(&scratch).is_none() {
+                {
                     let ask = |terms: &[u32]| {
                         wanted.insert(hasher.hash_one(terms));
                         asked += 1;
@@ -1451,9 +1456,10 @@ impl NewShape<'_> {
                 let (head, rest) = gate(step);
                 let last = previous.take();
                 if head[1] == SHORTENS {
-                    whole(scratch, head, rest);
-                    let short = compact(scratch)
-                        .or_else(|| shared_sum(scratch, |terms| sums.get(terms).copied(), lookup));
+                    let short = compact_step(head[0], rest).or_else(|| {
+                        whole(scratch, head, rest);
+                        shared_sum(scratch, |terms| sums.get(terms).copied(), lookup)
+                    });
                     if let Some(short) = short {
                         previous = append_short(code, last, short);
                         continue;
