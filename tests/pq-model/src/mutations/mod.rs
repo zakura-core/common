@@ -110,3 +110,6 @@ impl Evaluation {
         fee + fees::PER_ACTION * (separate - bundle.actions()) as u64
     }
 }
+
+#[cfg(test)]
+mod wallet_tests;
