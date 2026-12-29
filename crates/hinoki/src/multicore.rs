@@ -17,12 +17,27 @@ pub(crate) mod prelude {
     impl<I: IntoIterator> IntoParallelIterator for I {}
 
     pub(crate) trait ParallelSlice<T> {
+        fn par_chunks(&self, size: usize) -> core::slice::Chunks<'_, T>;
         fn par_chunks_exact(&self, size: usize) -> core::slice::ChunksExact<'_, T>;
     }
 
     impl<T> ParallelSlice<T> for [T] {
+        fn par_chunks(&self, size: usize) -> core::slice::Chunks<'_, T> {
+            self.chunks(size)
+        }
+
         fn par_chunks_exact(&self, size: usize) -> core::slice::ChunksExact<'_, T> {
             self.chunks_exact(size)
+        }
+    }
+
+    pub(crate) trait ParallelSliceMut<T> {
+        fn par_chunks_mut(&mut self, size: usize) -> core::slice::ChunksMut<'_, T>;
+    }
+
+    impl<T> ParallelSliceMut<T> for [T] {
+        fn par_chunks_mut(&mut self, size: usize) -> core::slice::ChunksMut<'_, T> {
+            self.chunks_mut(size)
         }
     }
 }
