@@ -7,7 +7,7 @@
     pq_suite.py score [--save FILE] [--against FILE] [--mutants OUTCOMES...]
                                          what the suite notices, and whether that got worse
     pq_suite.py guard [--base REF]       whether a change may weaken the suite
-    pq_suite.py shards               print the two nightly job matrices as JSON
+    pq_suite.py shards                   print the two nightly job matrices as JSON
     pq_suite.py mutants OUTCOMES...      judge a full set of nightly mutation artifacts
 
 .claude/skills/pq-suite says how an agent works with them.
@@ -22,6 +22,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from collections import Counter
@@ -40,8 +41,7 @@ REPLAYS = {
     "PQ_MODEL_REPLAY": "every_combination_agrees",
     "PQ_MODEL_HISTORY_REPLAY": "every_history_keeps_the_invariants",
 }
-# Protect new model files by default. Only the transaction generators are independent
-# of the checks. History steps also judge refusals and record which events ran.
+# Protect new model files by default. Bundle shapes also classify observed transactions.
 FROZEN = (
     f"{MODEL}/",
     ".cargo/mutants.toml",
@@ -50,10 +50,10 @@ FROZEN = (
     "scripts/pq_suite.py",
     "scripts/tests/test_pq_suite.py",
 )
-GENERATORS = (f"{MODEL}/src/cases/",)
-HISTORY_STEPS = (
-    f"{MODEL}/src/history/steps.rs",
-    f"{MODEL}/src/history/steps/",
+GENERATORS = (
+    f"{MODEL}/src/cases/mod.rs",
+    f"{MODEL}/src/cases/input_changes.rs",
+    f"{MODEL}/src/history/generators/",
 )
 
 
@@ -171,7 +171,7 @@ def mutants(arguments: argparse.Namespace) -> int:
 def test_environment(**variables: str) -> dict[str, str]:
     """A replay skips random generation and coverage checks. Only an explicit replay may do so."""
     environment = os.environ.copy()
-    for name in REPLAYS:
+    for name in (*REPLAYS, "PQ_MODEL_REPORT_DIR"):
         environment.pop(name, None)
     environment.update(variables)
     return environment
@@ -218,30 +218,59 @@ def replay(arguments: argparse.Namespace) -> int:
 
 
 def mistakes_in(source: str) -> set[str]:
-    """The names of the deliberate mistakes in the text of a file of MISTAKES."""
+    """Check for deleted mistakes before building either revision in guard."""
     return set(re.findall(r'^\s+\w+ = "(\w+)",$', source, re.MULTILINE))
 
 
-def read_score(output: str, mistakes: set[str]) -> dict:
-    """What the tests say that they caught and reached."""
-    reached = re.search(r"all (\d+) required comparisons reached", output)
-    events = re.search(r"reached all (\d+) required events", output)
-    if not reached or not events:
-        raise SuiteError("the tests did not say what they reached")
-    caught = {name for name in mistakes if re.search(rf"^{name}: ", output, re.MULTILINE)}
-    return {
-        "mistakes": sorted(caught),
-        "comparisons": int(reached[1]),
-        "events": int(events[1]),
+def read_json(path: Path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise SuiteError(f"cannot read {path.name}: {error}") from error
+
+
+def identities(group: str, entries: list) -> set[str]:
+    """Include every field of a requirement, regardless of JSON object key order."""
+    if not isinstance(entries, list) or not entries:
+        raise SuiteError(f"expected a nonempty list of {group}, regenerate the score")
+    names = set()
+    for entry in entries:
+        if isinstance(entry, str) and entry:
+            name = entry
+        elif group in ("comparisons", "events") and isinstance(entry, dict) and len(entry) == 1:
+            name = json.dumps(entry, sort_keys=True)
+        else:
+            raise SuiteError(f"invalid entry in {group}: {entry!r}")
+        if name in names:
+            raise SuiteError(f"duplicate entry in {group}: {name}")
+        names.add(name)
+    return names
+
+
+def read_score(directory: Path) -> dict:
+    """Read only the four reports written by this successful test run."""
+    mistakes = []
+    for suite in ("transaction", "history"):
+        group = f"{suite}-mistakes"
+        mistakes.extend(identities(group, read_json(directory / f"{group}.json")))
+    result = {
+        "mistakes": sorted(mistakes),
+        "comparisons": read_json(directory / "comparisons.json"),
+        "events": read_json(directory / "events.json"),
     }
+    for group, entries in result.items():
+        identities(group, entries)
+    return result
 
 
 def losses(new: dict, old: dict) -> list[str]:
     """What the suite noticed and no longer does."""
-    lost = [f"mistake {name}" for name in sorted(set(old["mistakes"]) - set(new["mistakes"]))]
-    for name in ("comparisons", "events"):
-        if new[name] < old[name]:
-            lost.append(f"{old[name] - new[name]} {name}")
+    if not isinstance(old, dict):
+        raise SuiteError("expected a saved score")
+    lost = []
+    for group, label in (("mistakes", "mistake"), ("comparisons", "comparison"), ("events", "event")):
+        missing = identities(group, old.get(group)) - identities(group, new[group])
+        lost.extend(f"{label} {name}" for name in sorted(missing))
     if "survivors" in old:
         if "survivors" not in new:
             raise SuiteError("the old score has mutants, so the new one needs --mutants")
@@ -251,30 +280,19 @@ def losses(new: dict, old: dict) -> list[str]:
 
 
 def score(arguments: argparse.Namespace) -> int:
-    ran = subprocess.run(
-        [*TESTS, "--nocapture"],
-        cwd=ROOT,
-        env=test_environment(),
-        stdout=subprocess.PIPE,
-        text=True,
-        check=False,
-    )
-    if ran.returncode != 0:
-        print(ran.stdout[-4000:])
-        print("the tests fail, so there is no score")
-        return 1
-    mistakes = set().union(*(mistakes_in((ROOT / path).read_text()) for path in MISTAKES))
-    new = read_score(ran.stdout, mistakes)
-    if missed := mistakes - set(new["mistakes"]):
-        raise SuiteError(f"the tests pass and do not name {', '.join(sorted(missed))}")
+    with tempfile.TemporaryDirectory() as directory:
+        if run_tests(PQ_MODEL_REPORT_DIR=directory) != 0:
+            print("the tests fail, so there is no score")
+            return 1
+        new = read_score(Path(directory))
     if arguments.mutants:
         new["survivors"] = sorted(read_outcomes(arguments.mutants).survivors)
     print(
-        f"{len(new['mistakes'])} mistakes caught, {new['comparisons']} comparisons and"
-        f" {new['events']} events reached"
+        f"{len(new['mistakes'])} mistakes caught, {len(new['comparisons'])} comparisons and"
+        f" {len(new['events'])} events reached"
         + (f", {len(new['survivors'])} mutants survived" if "survivors" in new else "")
     )
-    lost = losses(new, json.loads(arguments.against.read_text())) if arguments.against else []
+    lost = losses(new, read_json(arguments.against)) if arguments.against else []
     for name in lost:
         print(f"lost: {name}")
     if arguments.save and not lost:
@@ -295,8 +313,7 @@ def objections(changed: list[str], old: set[str], new: set[str]) -> list[str]:
     found = []
     frozen = [path for path in changed if needs_review(path)]
     generators = [path for path in changed if within(path, GENERATORS)]
-    steps = [path for path in frozen if within(path, HISTORY_STEPS)]
-    if (generators and frozen) or (steps and len(steps) < len(frozen)):
+    if generators and frozen:
         found.append(
             "it changes the generators together with what judges them, so split it: "
             + ", ".join(frozen + generators)
@@ -354,7 +371,7 @@ def main() -> int:
 
     command = commands.add_parser("score", help="say what the suite notices")
     command.add_argument("--save", type=Path, help="write the score, unless it got worse")
-    command.add_argument("--against", type=Path, help="fail if this score had more")
+    command.add_argument("--against", type=Path, help="fail if a requirement was lost")
     command.add_argument("--mutants", nargs="+", type=Path, help="outcomes of cargo-mutants")
     command.set_defaults(run=score)
 

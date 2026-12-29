@@ -1,5 +1,8 @@
 //! Each deliberately incorrect calculation must disagree for the intended reason.
 
+#[cfg(feature = "histories")]
+mod support;
+
 use zakura_pq_model::{
     Check, CoverageReport, Failure,
     cases::BundleShapes,
@@ -84,4 +87,12 @@ fn every_mutation_changes_the_expected_result() {
         );
         println!("{}: {}", change.name(), failure.disagreement);
     }
+    #[cfg(feature = "histories")]
+    support::report(
+        "transaction-mistakes.json",
+        RuleMutation::ALL
+            .iter()
+            .map(|m| m.name())
+            .collect::<Vec<_>>(),
+    );
 }

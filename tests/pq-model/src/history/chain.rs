@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// A way to spend a note. The first is an ordinary spend, from before the history.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum Route {
     Ordinary,
     Withdrawal,

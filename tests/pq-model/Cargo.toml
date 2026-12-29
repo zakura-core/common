@@ -19,6 +19,7 @@ histories = [
     "dep:jubjub",
     "dep:rand",
     "dep:sapling",
+    "dep:serde",
     "dep:serde_json",
     "dep:zip32",
 ]
@@ -31,6 +32,7 @@ jubjub = { workspace = true, optional = true }
 orchard = { workspace = true, features = ["std"] }
 rand = { version = "0.10", default-features = false, features = ["std_rng"], optional = true }
 sapling = { workspace = true, features = ["std"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 transparent = { workspace = true, features = ["std"] }
 zcash_note_encryption.workspace = true

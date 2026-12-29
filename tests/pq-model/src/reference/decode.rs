@@ -8,6 +8,7 @@ const MAX_SIZE: usize = 0x0200_0000;
 
 /// Why bytes stand for no transaction of this model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "histories", derive(serde::Serialize))]
 pub enum Malformed {
     /// It has no PQ shielded bundle, so other code decides about it.
     OutOfScope,

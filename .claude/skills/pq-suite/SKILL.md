@@ -36,7 +36,13 @@ python3 scripts/pq_suite.py guard                  # before every commit
 ```
 
 They need Python 3.11 or later. The commands ignore inherited single-case replay
-settings. Use `replay NAME=HEX` to reproduce one input.
+settings. Use `replay NAME=HEX` to reproduce one input. For a stacked PR, pass
+`guard --base <parent-branch>` to check only the changes above its parent.
+
+The Rust tests write JSON reports for `score` after checking every requirement.
+The saved score records each comparison and event, including the fields that
+distinguish two payments or switches. Regenerate old count-only baselines before
+changing a generator.
 
 `.github/workflows/pq-nightly.yml` has the long
 runs, the fuzzer and the mutants. Start it with "Run workflow", and give it a seed
@@ -48,11 +54,10 @@ Take one role for one change. `guard` refuses a change that plays two.
 
 ### Generator
 
-Edit only `tests/pq-model/src/cases/` without human review. History steps also
-check rejection reasons, count events and check the starting state. Keep changes
-to `history/steps.rs` and `history/steps/` separate from other model changes and
-ask a person to review them. The guard flags these files for review even when
-only the input choices changed.
+Under `tests/pq-model/src/`, edit only `cases/mod.rs`, `cases/input_changes.rs`
+and `history/generators/` without human review. Keep the starting state,
+transaction classification, execution and coverage checks separate from
+generator changes.
 
 1. Save the score. Pick a target: a surviving mutant, or a combination that few
    cases reach.
@@ -89,10 +94,10 @@ test pass.
 ## Surviving mutants
 
 `scripts/pq_suite.py mutants mutants/*/outcomes.json` lists changes to production
-that nobody noticed. For this and `score --mutants`, keep all 14 downloaded
-artifact directories under their original names. Resolve timeouts and missing
-reports before comparing scores. For
-each one, in this order:
+that nobody noticed. For this and `score --mutants`, keep the downloaded
+artifact directories under their original names. `scripts/pq_suite.py shards`
+lists every expected report. Resolve timeouts and missing reports before
+comparing scores. For each survivor, in this order:
 
 1. If a transaction can show the difference, make the model compare it.
 2. If none can, add it to `tests/pq-model/mutants-accepted.toml` with the reason.

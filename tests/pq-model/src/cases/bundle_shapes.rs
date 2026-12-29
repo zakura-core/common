@@ -1,6 +1,7 @@
 use crate::reference::{Kind, NU8, NU9, Transaction};
 /// The transparent coins that a transaction spends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "histories", derive(serde::Serialize))]
 pub enum Spends {
     None,
     Legacy,
@@ -12,6 +13,7 @@ pub enum Spends {
 
 /// The transparent coins that it makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "histories", derive(serde::Serialize))]
 pub enum Makes {
     None,
     Legacy,
@@ -21,6 +23,7 @@ pub enum Makes {
 
 /// Which bundles a transaction has, and of what size, whether or not it may.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "histories", derive(serde::Serialize))]
 pub struct BundleShape {
     pub branch: u32,
     pub spends: Spends,

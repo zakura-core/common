@@ -1,5 +1,8 @@
 //! Compare production with the model and require every listed combination.
 
+#[cfg(feature = "histories")]
+mod support;
+
 use std::{cell::RefCell, thread};
 
 use proptest::{
@@ -78,11 +81,14 @@ fn every_combination_agrees() {
     let missed = report.missed();
     assert!(missed.is_empty(), "never reached: {missed:#?}");
     assert!(report.skipped > 0, "no out-of-scope inputs generated");
+    let comparisons = CoverageRequirement::required();
     println!(
         "{} cases, {} compared, {} skipped as out of scope, all {} required comparisons reached",
         report.cases,
         report.cases - report.skipped,
         report.skipped,
-        CoverageRequirement::required().len()
+        comparisons.len()
     );
+    #[cfg(feature = "histories")]
+    support::report("comparisons.json", comparisons);
 }
