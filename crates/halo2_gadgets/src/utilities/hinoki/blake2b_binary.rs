@@ -244,41 +244,126 @@ pub fn hash_256s_node_at(
     PreparedNode::new(circuit, domain, position, [left, right], has_right)?.compress(circuit)
 }
 
-/// What the compression of a tree node reads: [`hash_256s_node_at`] up to
-/// its compression, which [`Self::compress`] adds.
+/// Route a BLAKE2s authentication path one level toward the root.
 ///
-/// The gates up to there differ from one level of a tree to the next, and
-/// the compression is the same block at every level. A caller that builds
-/// the first as a block of its own, to copy it where a level repeats, ends
-/// that block here: it returns [`Self::wires`] from the block, and takes
-/// them up again with [`Self::from_wires`].
-#[derive(Debug)]
-pub struct PreparedNode {
-    /// The sixteen words of the message block.
+/// Pass the position with this and all lower direction bits cleared.
+/// Allocates the sibling's presence flag and then its digest, in
+/// least-significant-bit-first order within each byte. If the incoming
+/// digest is the right child, both children are hashed regardless of the
+/// presence flag. Otherwise a missing sibling leaves only the left child.
+///
+/// Preparation can be copied at the same domain and layer. Compression
+/// can be reused across layers.
+///
+/// The prepared state is internal to the gadget.
+///
+/// ```compile_fail
+/// use halo2_gadgets::utilities::hinoki::blake2b::binary::PreparedNode;
+/// ```
+///
+/// # Errors
+/// Returns an error for foreign wires or a full builder.
+pub fn hash_256s_path_level(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: TreeDomain,
+    position: &[BinaryWire; 32],
+    direction: &BinaryWire,
+    digest: &[[BinaryWire; 32]; DIGEST_WORDS],
+) -> Result<[[BinaryWire; 32]; DIGEST_WORDS], &'static str> {
+    let (words, _) = domain.personalization.as_chunks::<{ size_of::<u32>() }>();
+    let [low, high] = words else {
+        unreachable!("BLAKE2s personalization occupies two words");
+    };
+    let parameters = [
+        usize::from(domain.layer),
+        u32::from_le_bytes(*low) as usize,
+        u32::from_le_bytes(*high) as usize,
+    ];
+    let inputs = [
+        digest.as_flattened(),
+        &position[..],
+        core::slice::from_ref(direction),
+    ];
+    let mut wires = alloc::vec![BinaryWire::default(); PreparedNode::WIRES];
+    circuit.repeated_block_with_inputs(&parameters, &inputs, &mut wires, prepare_path_level)?;
+    PreparedNode::from_wires(wires).compress(circuit)
+}
+
+const BLAKE2S_CHILD_BITS: usize = DIGEST_WORDS * u32::BITS as usize;
+
+/// Prepare the node from the level's inputs and allocate its sibling.
+fn prepare_path_level(
+    circuit: &mut BinaryCircuitBuilder,
+    parameters: &[usize],
+    inputs: &[&[BinaryWire]],
+    outputs: &mut [BinaryWire],
+) -> Result<(), &'static str> {
+    #[cfg(test)]
+    PATH_LEVEL_PREPARATIONS.with(|count| count.set(count.get() + 1));
+    let (&[layer, low, high], &[digest, position, [direction]]) = (parameters, inputs) else {
+        unreachable!("a path level has its domain, digest, position and direction");
+    };
+    let mut personalization = [0; 8];
+    let (words, _) = personalization.as_chunks_mut::<{ size_of::<u32>() }>();
+    words[0] = (low as u32).to_le_bytes();
+    words[1] = (high as u32).to_le_bytes();
+    let domain = TreeDomain {
+        personalization,
+        layer: layer as u8,
+    };
+    let position = position.try_into().expect("a position is one word");
+    let present = circuit.input()?;
+    // A right child always uses the full block: direction OR present.
+    let full = circuit.assign(
+        direction.clone().xor(&present)?,
+        Some([direction.clone(), present]),
+    )?;
+    let mut children = Vec::with_capacity(2 * BLAKE2S_CHILD_BITS);
+    for _ in 0..BLAKE2S_CHILD_BITS {
+        children.push(circuit.input()?);
+    }
+    for (i, digest) in digest.iter().enumerate() {
+        let sibling = &children[i];
+        let difference = digest.clone().xor(sibling)?;
+        let swap = circuit.assign(BinaryWire::default(), Some([difference, direction.clone()]))?;
+        let left = digest.clone().xor(&swap)?;
+        let right = sibling.clone().xor(&swap)?;
+        children[i] = left;
+        children.push(right);
+    }
+    let (left, right) = children.split_at(BLAKE2S_CHILD_BITS);
+    let node = PreparedNode::new(circuit, domain, position, [left, right], &full)?;
+    for (output, wire) in outputs
+        .iter_mut()
+        .zip(node.block.into_iter().chain(node.state))
+    {
+        *output = wire;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static PATH_LEVEL_PREPARATIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// The wires read by the compression at the end of a tree node.
+struct PreparedNode {
     block: Vec<BinaryWire>,
-    /// The chaining value, and then the eight words the compression starts
-    /// its other half from.
     state: Vec<BinaryWire>,
 }
 
 impl PreparedNode {
-    /// The number of [`Self::wires`].
-    pub const WIRES: usize = 2 * BLOCK_WORDS * 32;
+    const WIRES: usize = 2 * BLOCK_WORDS * u32::BITS as usize;
 
-    /// The gates of [`hash_256s_node_at`] before its compression.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`hash_256s_node_at`].
-    pub fn new(
+    fn new(
         circuit: &mut BinaryCircuitBuilder,
         domain: TreeDomain,
         position: &[BinaryWire; 32],
         [left, right]: [&[BinaryWire]; 2],
         has_right: &BinaryWire,
     ) -> Result<Self, &'static str> {
-        const CHILD_BITS: usize = BLOCK_WORDS * 32 / 2;
-        if left.len() != CHILD_BITS || right.len() != CHILD_BITS {
+        if left.len() != BLAKE2S_CHILD_BITS || right.len() != BLAKE2S_CHILD_BITS {
             return Err("a BLAKE2s tree node has 32-byte children");
         }
         for wire in left.iter().chain(right).chain([has_right]) {
@@ -294,7 +379,7 @@ impl PreparedNode {
             circuit,
             &mut h,
             &[left, right].concat(),
-            CHILD_BITS / u8::BITS as usize,
+            BLAKE2S_CHILD_BITS / u8::BITS as usize,
             true,
             CompressionLayout::Recovery(has_right),
         )?;
@@ -302,19 +387,11 @@ impl PreparedNode {
         Ok(Self { block, state })
     }
 
-    /// The wires that the compression reads, [`Self::WIRES`] of them.
-    pub fn wires(&self) -> impl Iterator<Item = &BinaryWire> {
-        self.block.iter().chain(&self.state)
-    }
-
-    /// The node of these [`Self::wires`]. `None` if there are not
-    /// [`Self::WIRES`] of them.
-    pub fn from_wires(wires: &[BinaryWire]) -> Option<Self> {
-        let (block, state) = wires.split_at_checked(Self::WIRES / 2)?;
-        (state.len() == block.len()).then(|| Self {
-            block: block.to_vec(),
-            state: state.to_vec(),
-        })
+    /// Reassemble the wires returned by the gadget's preparation block.
+    fn from_wires(mut block: Vec<BinaryWire>) -> Self {
+        debug_assert_eq!(block.len(), Self::WIRES);
+        let state = block.split_off(Self::WIRES / 2);
+        Self { block, state }
     }
 
     /// Compress the node, and return its digest as [`hash_256s_node_at`]
@@ -323,7 +400,7 @@ impl PreparedNode {
     /// # Errors
     ///
     /// Rejects foreign wires or a full builder.
-    pub fn compress(
+    fn compress(
         self,
         circuit: &mut BinaryCircuitBuilder,
     ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
@@ -1711,7 +1788,7 @@ mod tests {
     fn tree_nodes_require_two_digest_sized_inputs() {
         let mut builder = BinaryCircuitBuilder::new();
         let position = constant_word(0);
-        let child_bits = BLOCK_WORDS * 32 / 2;
+        let child_bits = BLAKE2S_CHILD_BITS;
         let child = alloc::vec![BinaryWire::default(); child_bits];
         for len in [0, child_bits - 1, child_bits + 1] {
             let other = alloc::vec![BinaryWire::default(); len];
@@ -1821,6 +1898,86 @@ mod tests {
                 },
             );
             assert_eq!(actual, message_bits(&expected).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn copied_and_fresh_path_levels_match_native_roots() {
+        const DIGEST_BYTES: usize = BLAKE2S_CHILD_BITS / u8::BITS as usize;
+        const PERSONALIZATION: [u8; 8] = *b"testTree";
+
+        let cases = [
+            (PERSONALIZATION, [3, 4], 0x8123_4560u32, [false, true], 2),
+            (PERSONALIZATION, [3, 4], 0x1234_5671, [false, false], 0),
+            (*b"bestTree", [3, 4], 0x2345_6782, [true, false], 2),
+            (*b"testNode", [3, 4], 0x3456_7893, [true, true], 2),
+            (PERSONALIZATION, [5, 4], 0x4567_89a0, [true, false], 1),
+        ];
+        let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
+        let mut inputs = Vec::new();
+        let mut roots = Vec::new();
+        for (case, (personalization, layers, position, flags, builds)) in
+            cases.into_iter().enumerate()
+        {
+            PATH_LEVEL_PREPARATIONS.with(|count| count.set(0));
+            let mut expected = array::from_fn::<_, DIGEST_BYTES, _>(|i| (i + case) as u8);
+            inputs.extend(message_bits(&expected));
+            let mut digest = array::from_fn(|_| array::from_fn(|_| builder.input().unwrap()));
+            let mut address: Word<32> = array::from_fn(|_| builder.input().unwrap());
+            inputs.extend((0..u32::BITS).map(|bit| position >> bit & 1 == 1));
+
+            let mut node_position = position;
+            for (depth, (layer, present)) in layers.into_iter().zip(flags).enumerate() {
+                let direction = core::mem::take(&mut address[depth]);
+                let domain = TreeDomain {
+                    personalization,
+                    layer,
+                };
+                digest = hash_256s_path_level(&mut builder, domain, &address, &direction, &digest)
+                    .unwrap();
+
+                let sibling =
+                    array::from_fn::<_, DIGEST_BYTES, _>(|i| u8::MAX - (i + case + depth) as u8);
+                inputs.push(present);
+                inputs.extend(message_bits(&sibling));
+
+                let mask = 1 << depth;
+                let right = node_position & mask != 0;
+                node_position &= !mask;
+                let mut salt = [0; blake2s_simd::SALTBYTES];
+                let (height, start) = salt.split_at_mut(size_of::<u32>());
+                height.copy_from_slice(&u32::from(layer).to_le_bytes());
+                start.copy_from_slice(&node_position.to_le_bytes());
+                let mut state = blake2s_simd::Params::new()
+                    .personal(&personalization)
+                    .salt(&salt)
+                    .to_state();
+                if right {
+                    state.update(&sibling).update(&expected);
+                } else {
+                    state.update(&expected);
+                    if present {
+                        state.update(&sibling);
+                    }
+                }
+                expected.copy_from_slice(state.finalize().as_bytes());
+            }
+            assert_eq!(
+                PATH_LEVEL_PREPARATIONS.with(core::cell::Cell::get),
+                builds,
+                "preparation callbacks for path {case}",
+            );
+            let slots = digest.map(|word| word.map(|bit| builder.wire_index(&bit).unwrap()));
+            roots.push((slots, expected));
+        }
+        let bits = builder.build().unwrap().evaluate(&inputs).unwrap();
+        for (case, (slots, expected)) in roots.into_iter().enumerate() {
+            let actual: Vec<_> = slots.into_iter().flatten().map(|slot| bits[slot]).collect();
+            assert_eq!(
+                actual,
+                message_bits(&expected).collect::<Vec<_>>(),
+                "path {case}"
+            );
         }
     }
 
