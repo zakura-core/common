@@ -128,7 +128,14 @@ impl BitChunks {
     }
 
     pub(super) fn intervals(&self) -> impl ExactSizeIterator<Item = WordShape> + '_ {
-        self.words.iter().copied().map(Interval::word)
+        self.intervals_in(0..self.words.len())
+    }
+
+    pub(super) fn intervals_in(
+        &self,
+        range: core::ops::Range<usize>,
+    ) -> impl ExactSizeIterator<Item = WordShape> + '_ {
+        self.words[range].iter().copied().map(Interval::word)
     }
 
     // The verifier reads the intervals in slot order. Only the prover visits

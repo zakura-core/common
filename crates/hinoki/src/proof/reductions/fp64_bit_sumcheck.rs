@@ -139,17 +139,19 @@ impl Layout {
         self.chunks.discard_chunk_index();
     }
 
+    const SLOTS_PER_RUN: usize = 4096;
+
     /// Consecutive slots with their limbs, in runs that a worker takes whole.
-    fn slot_runs(&self) -> Vec<(Range<usize>, Range<usize>)> {
-        const SLOTS: usize = 4096;
+    fn slot_runs(&self, size: usize) -> Vec<(Range<usize>, Range<usize>)> {
         let mut limb = 0;
         self.limb_counts
-            .chunks(SLOTS)
+            .chunks(size)
             .enumerate()
             .map(|(run, counts)| {
                 let start = limb;
                 limb += counts.iter().map(|&n| usize::from(n)).sum::<usize>();
-                (run * SLOTS..run * SLOTS + counts.len(), start..limb)
+                let first = run * size;
+                (first..first + counts.len(), start..limb)
             })
             .collect()
     }
@@ -234,7 +236,7 @@ impl Layout {
         transcript: &mut Blake2sTranscript,
     ) -> Option<(Proof, Terminal)> {
         let digit_table: Vec<_> = pallas_weights.into_par_iter().map(digits).collect();
-        let runs = self.slot_runs();
+        let runs = self.slot_runs(Self::SLOTS_PER_RUN);
         let clear = self.column_sums(&runs, &digit_table, witness);
         let mask = (1 << self.column_bits) - 1;
         let columns = core::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
@@ -283,39 +285,53 @@ impl Layout {
             .map(|w| w[0] - w[LIMB_BITS].scale(1 << LIMB_BITS))
             .collect();
         let coordinates = mixes.map(Fq2::coordinates);
-        let mut rows = vec![Fq2::ZERO; high.len()];
-        let mut words = self.chunks.intervals();
-        for (slot, &count) in self.limb_counts.iter().enumerate() {
-            let digits = digits(&weights[slot]);
-            for digit in 0..usize::from(count) {
-                let word = words.next().expect("one interval per limb");
-                let weight = limb_weight(&digits, &coordinates, digit);
-                let mut bit = word.bit;
-                let mut remaining = usize::from(word.width);
-                if remaining == LIMB_BITS
-                    && let Some(&interval) = full.get(bit % low.len())
-                {
-                    let row = &mut rows[bit / low.len()];
-                    *row = *row + weight * interval;
-                    continue;
-                }
-                let mut offset = 0;
-                while remaining != 0 {
-                    let start = bit % low.len();
-                    let len = remaining.min(low.len() - start);
-                    let interval = suffix[start] - suffix[start + len].scale(1 << len);
-                    let row = &mut rows[bit / low.len()];
-                    *row = *row + (weight * interval).scale(1 << offset);
-                    bit += len;
-                    remaining -= len;
-                    offset += len;
+        // A run contributes a partial sum to each row. Contract its rows with
+        // the high coordinates locally so only one field element is returned.
+        let evaluate = |(slots, limbs): (Range<usize>, Range<usize>)| {
+            let mut rows = vec![Fq2::ZERO; high.len()];
+            let mut words = self.chunks.intervals_in(limbs);
+            for (&count, weight) in self.limb_counts[slots.clone()].iter().zip(&weights[slots]) {
+                let digits = digits(weight);
+                for digit in 0..usize::from(count) {
+                    let word = words.next().expect("one interval per limb");
+                    let weight = limb_weight(&digits, &coordinates, digit);
+                    let mut bit = word.bit;
+                    let mut remaining = usize::from(word.width);
+                    if remaining == LIMB_BITS
+                        && let Some(&interval) = full.get(bit % low.len())
+                    {
+                        let row = &mut rows[bit / low.len()];
+                        *row = *row + weight * interval;
+                        continue;
+                    }
+                    let mut offset = 0;
+                    while remaining != 0 {
+                        let start = bit % low.len();
+                        let len = remaining.min(low.len() - start);
+                        let interval = suffix[start] - suffix[start + len].scale(1 << len);
+                        let row = &mut rows[bit / low.len()];
+                        *row = *row + (weight * interval).scale(1 << offset);
+                        bit += len;
+                        remaining -= len;
+                        offset += len;
+                    }
                 }
             }
+            high.iter()
+                .zip(rows)
+                .fold(Fq2::ZERO, |acc, (&h, row)| acc + h * row)
+        };
+        let slots = self.limb_counts.len();
+        let workers = crate::multicore::current_num_threads();
+        if slots <= Self::SLOTS_PER_RUN || workers == 1 {
+            return evaluate((0..slots, 0..self.chunks.intervals().len()));
         }
-        // `Layout::new` checked that the limbs use every interval.
-        high.into_iter()
-            .zip(rows)
-            .fold(Fq2::ZERO, |acc, (h, row)| acc + h * row)
+        // Each run initializes and folds a full row table. Bound that work
+        // by the number of workers, even for a large payment.
+        self.slot_runs(slots.div_ceil(workers).max(Self::SLOTS_PER_RUN))
+            .into_par_iter()
+            .map(evaluate)
+            .the_best_reduce(|| Fq2::ZERO, |a, b| a + b)
     }
 }
 
@@ -440,6 +456,33 @@ fn streamed_limb_weights_match_individual_bits_across_row_boundaries() {
         };
         assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
     }
+}
+
+#[test]
+fn slot_runs_share_rows_and_start_at_their_own_limb() {
+    // Two limbs in the first slot put the last run one limb past its slot index.
+    let slots = Layout::SLOTS_PER_RUN + 1;
+    let bits = slots + 1;
+    let log = bits.next_power_of_two().ilog2() as usize;
+    let mut counts = vec![1; slots];
+    counts[0] = 2;
+    let words = (0..bits)
+        .map(|bit| Interval::new(WordShape { bit, width: 1 }).unwrap())
+        .collect();
+    let layout = Layout::new(counts, BitChunks::from_intervals(words, bits, log), 40).unwrap();
+    let point: Vec<_> = (0..log)
+        .map(|i| Fq2::from_coordinates([i as u128 + 3, 7]))
+        .collect();
+    let mut weights = vec![Fp::from(0); slots];
+    weights[0] = Fp::from(1);
+    weights[slots - 2] = Fp::from(1);
+    weights[slots - 1] = Fp::from(2);
+    let eq = eq_table(&point);
+    let expected = eq[0] + eq[1] + eq[slots - 1] + eq[slots].double();
+    assert_eq!(
+        layout.evaluate_weights(&weights, &[Fq2::ONE; COLUMNS], &point),
+        expected
+    );
 }
 
 #[test]
