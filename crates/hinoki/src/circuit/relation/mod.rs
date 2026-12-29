@@ -2,6 +2,8 @@
 
 #[cfg(feature = "std")]
 mod products;
+#[cfg(feature = "std")]
+mod room;
 mod separated_binary;
 mod split_lookup;
 
@@ -171,6 +173,8 @@ struct CompiledShape {
     /// The address of a shape of the layout is in the key of its entry, so
     /// the shape stays while the entry does.
     _shape: Option<alloc::sync::Arc<layout::Shape>>,
+    /// What a gate of the shape adds to the tables of the relation.
+    room: room::Room,
 }
 
 /// No coefficient has this index: a relation has fewer.
@@ -201,6 +205,7 @@ impl CompiledShape {
         };
         let coefficients = 1 + poly.linear.len() + poly.products.iter().map(terms).sum::<usize>();
         Self {
+            room: room::Room::of(&poly),
             poly,
             cells,
             interned: (0..coefficients)
@@ -221,6 +226,17 @@ type CompiledShapes = std::sync::RwLock<
         crate::circuit::binary_circuit::FormBuild,
     >,
 >;
+
+/// What working a gate out fills and empties, kept from one gate to the
+/// next.
+#[cfg(feature = "std")]
+#[derive(Default)]
+struct Scratch {
+    /// What says which compiled shape the gate has.
+    key: Vec<u8>,
+    /// The cells of the gate in order, each above its number.
+    order: Vec<u64>,
+}
 
 /// What the compiler does with a gate, worked out ahead of the compiler's
 /// turn at it.
@@ -840,8 +856,9 @@ pub(crate) struct Relation {
 #[cfg(feature = "std")]
 struct Compiler {
     relation: Relation,
-    widths: Vec<u8>,
-    sources: Vec<Option<Var>>,
+    widths: layout::cells::Widths,
+    // The slot of each cell that has one.
+    sources: layout::cells::Numbered,
     views: BTreeMap<usize, Var>,
     materialized: BTreeMap<Vec<u8>, Var>,
     // The keys are the compiler's own coefficients, so a plain hash serves.
@@ -1068,7 +1085,7 @@ impl FieldSide {
             );
         }
         let mut c = Compiler {
-            sources: vec![None; layout.widths.len()],
+            sources: layout::cells::Numbered::new(layout.widths.len()),
             views: BTreeMap::new(),
             materialized: BTreeMap::new(),
             coefficient_indices: HashMap::default(),
@@ -1111,19 +1128,21 @@ impl FieldSide {
         // What a gate becomes depends on the gate, on the widths and on
         // which cells have a slot, none of which the compiler changes for a
         // cell that it has not read. So all of that is worked out for every
-        // gate on all workers. What is left to do in order is what depends on
-        // the gates before: reading a gate's cells, which gives each its
-        // slot, and writing the equation.
+        // gate before the first is written, on all workers. What is left to
+        // do in order is what depends on the gates before: reading a gate's
+        // cells, which gives each its slot, and writing the equation.
         //
-        // With one worker there is nobody to work a gate out ahead, and the
-        // compiler does it when it comes to the gate, without keeping
-        // anything for all the gates at once. It then compiles a gate when
-        // it comes to it too, as it also does for a gate that could not be
-        // compiled ahead. A gate that differs from another only in its
-        // cells is not compiled at all.
+        // With every gate worked out, how much the gates write is known
+        // before they write it, and the tables of the relation are given
+        // the room.
+        //
+        // With one worker there is nobody to compile a gate ahead, and the
+        // compiler does it when it comes to the gate, as it also does for a
+        // gate that could not be compiled ahead. A gate that differs from
+        // another only in its cells is not compiled at all.
         let ahead = crate::multicore::current_num_threads() > 1;
         let shapes = CompiledShapes::default();
-        let sized = |c: &Compiler, gate: &Gate| {
+        let sized = |c: &Compiler, scratch: &mut Scratch, gate: &Gate| {
             // A rewritten gate may expose a range that was absent when the
             // slot widths were inferred. Use the packed range checks only when
             // the stored width is already small enough. Keep public checks
@@ -1132,7 +1151,7 @@ impl FieldSide {
             let range = gate.range().filter(|&(cell, mask)| {
                 let largest_root = mask.ilog2();
                 let width = u32::BITS - largest_root.leading_zeros();
-                u32::from(c.widths[cell as usize]) <= width
+                u32::from(c.widths.get(cell as usize)) <= width
                     && (options.is_none() || (cell as usize) < c.relation.advice_len)
             });
             if let Some((cell, 7)) = range {
@@ -1141,7 +1160,7 @@ impl FieldSide {
                 if let Some((constant, terms)) = gate.boolean_affine() {
                     Sized::Bit(constant, terms)
                 } else {
-                    match c.compiled_shape(gate, &shapes) {
+                    match c.compiled_shape(gate, &shapes, scratch) {
                         // The cells of a shape of the layout are taken
                         // from the gate below.
                         Some((Some(shape), cells)) => Sized::Shaped(shape, cells),
@@ -1160,7 +1179,10 @@ impl FieldSide {
         // is kept. The others are freed by the worker that has just read
         // them: taking the trees apart one gate at a time in the loop below
         // was two fifths of it.
-        let sized = |c: &Compiler, (_, gate): (usize, Gate)| match (sized(c, &gate), gate) {
+        let sized = |c: &Compiler, scratch: &mut Scratch, (_, gate): (usize, Gate)| match (
+            sized(c, scratch, &gate),
+            gate,
+        ) {
             (Sized::Shaped(shape, _), Gate::Shaped(_, cells)) => {
                 (Sized::Shaped(shape, cells), None)
             }
@@ -1171,24 +1193,33 @@ impl FieldSide {
             }
         };
         let gates = core::mem::take(&mut layout.gates);
+        let in_order = |c: &Compiler, gates: Vec<(usize, Gate)>| -> Vec<_> {
+            let mut scratch = Scratch::default();
+            let worked_out = gates.into_iter().map(|gate| sized(c, &mut scratch, gate));
+            worked_out.collect()
+        };
         #[cfg(feature = "multicore")]
-        let (worked_out, gates): (Vec<_>, _) = if ahead {
+        let worked_out = if ahead {
             use crate::multicore::prelude::*;
             let c = &c;
-            let worked_out = gates.into_par_iter().map(|gate| sized(c, gate));
-            (worked_out.collect(), Vec::new())
+            let worked_out = (gates.into_par_iter())
+                .map_init(Scratch::default, |scratch, gate| sized(c, scratch, gate));
+            worked_out.collect()
         } else {
-            (Vec::new(), gates)
+            in_order(&c, gates)
         };
         #[cfg(not(feature = "multicore"))]
-        let worked_out = Vec::new();
-        let (mut worked_out, mut gates) = (worked_out.into_iter(), gates.into_iter());
-        loop {
-            let (sized, gate) = match (worked_out.next(), gates.next()) {
-                (Some(worked_out), _) => worked_out,
-                (None, Some(gate)) => sized(&c, gate),
-                (None, None) => break,
-            };
+        let worked_out = in_order(&c, gates);
+        let mut room = room::Room::default();
+        for (sized, _) in &worked_out {
+            match sized {
+                Sized::Shaped(shape, _) => room.add(shape.room),
+                Sized::Gate(Some(compiled)) => room.add(room::Room::of(&compiled.poly)),
+                _ => {}
+            }
+        }
+        c.make_room(room);
+        for (sized, gate) in worked_out {
             match sized {
                 Sized::TwoBits(cell) => {
                     let value = c.read(Atom::Cell(cell))?;
@@ -1796,16 +1827,16 @@ impl Compiler {
             };
             return Ok(Value::Constant(value));
         };
-        if let Some(var) = self.sources[cell as usize] {
+        if let Some(var) = self.sources.get(cell as usize) {
             return Ok(Value::Var(var));
         }
-        let width = self.widths[cell as usize] as usize;
+        let width = self.widths.get(cell as usize) as usize;
         let public = cell as usize >= self.relation.advice_len;
         if width == 0 && !public {
             return Ok(Value::Constant(Fp::ZERO));
         }
         let var = self.allocate(width);
-        self.sources[cell as usize] = Some(var);
+        self.sources.set(cell as usize, var)?;
         self.step(Step::Read(cell), var)?;
         if public {
             self.relation
@@ -1867,9 +1898,11 @@ impl Compiler {
     /// of no width that is not public, which is the constant zero. The
     /// answer for a cell does not change: only reading it gives it a slot.
     fn has_slot(&self, cell: Cell) -> bool {
-        self.sources[cell as usize].is_some()
-            || self.widths[cell as usize] != 0
+        // Nearly every cell has a width, and the widths are a quarter of
+        // the size of the slots, so they are asked first.
+        self.widths.get(cell as usize) != 0
             || cell as usize >= self.relation.advice_len
+            || self.sources.get(cell as usize).is_some()
     }
 
     /// What [`Self::expression`] makes of `gate`, with each cell in place of
@@ -1907,8 +1940,10 @@ impl Compiler {
         &self,
         gate: &Gate,
         shapes: &CompiledShapes,
+        scratch: &mut Scratch,
     ) -> Option<(Option<alloc::sync::Arc<CompiledShape>>, Box<[Cell]>)> {
-        let mut key = Vec::new();
+        let Scratch { key, order } = scratch;
+        key.clear();
         let mut own = Vec::new();
         let (shape, cells) = match gate.shaped() {
             Some((shape, cells)) => {
@@ -1919,22 +1954,27 @@ impl Compiler {
             None => {
                 // No shape is at address zero.
                 key.extend_from_slice(&0usize.to_le_bytes());
-                Self::expression_key(gate.view().0, &mut key, &mut own)?;
+                Self::expression_key(gate.view().0, key, &mut own)?;
                 (None, &own[..])
             }
         };
         // Whether each cell has a slot, and where the cell comes among the
-        // cells in their order.
-        let mut order: Vec<u16> = (0..cells.len() as u16).collect();
-        order.sort_unstable_by_key(|&number| cells[number as usize]);
-        for (&cell, place) in cells.iter().zip(order) {
+        // cells in their order: the numbers of the cells in the order of
+        // the cells. A cell above its number in one word sorts without
+        // looking the cell up.
+        order.clear();
+        order.extend(
+            (cells.iter().zip(0u64..)).map(|(&cell, number)| u64::from(cell) << 32 | number),
+        );
+        order.sort_unstable();
+        for (&cell, &place) in cells.iter().zip(order.iter()) {
             key.push(u8::from(self.has_slot(cell)));
-            key.extend_from_slice(&place.to_le_bytes());
+            key.extend_from_slice(&(place as u16).to_le_bytes());
         }
         let known = shapes
             .read()
             .expect("no panic with the lock")
-            .get(&key)
+            .get(&key[..])
             .cloned();
         let compiled = known.unwrap_or_else(|| {
             let compiled = self.gate(gate).map(
@@ -1963,7 +2003,7 @@ impl Compiler {
                 },
             );
             let mut shapes = shapes.write().expect("no panic with the lock");
-            shapes.entry(key).or_insert(compiled).clone()
+            shapes.entry(key.clone()).or_insert(compiled).clone()
         });
         Some((compiled, own.into_boxed_slice()))
     }
@@ -2054,7 +2094,10 @@ impl Compiler {
             ordered.clear();
             let slot = |(place, &(number, _)): (usize, &(Cell, Fp))| {
                 let cell = cells[number as usize] as usize;
-                (c.sources[cell].expect("the cell was read"), place as u32)
+                (
+                    c.sources.get(cell).expect("the cell was read"),
+                    place as u32,
+                )
             };
             ordered.extend(form.iter().enumerate().map(slot));
             ordered.sort_unstable_by_key(|&(var, _)| var);
@@ -2183,7 +2226,7 @@ impl Compiler {
         let sources = &self.sources;
         let slots = |form: &mut LinearForm| {
             for (var, _) in form.iter_mut() {
-                *var = sources[*var as usize].expect("the cell was read");
+                *var = sources.get(*var as usize).expect("the cell was read");
             }
         };
         slots(&mut poly.linear);
@@ -2677,8 +2720,8 @@ mod tests {
 
     fn test_compiler(relation: Relation, width: u8) -> Compiler {
         Compiler {
-            widths: vec![width; relation.advice_len],
-            sources: vec![None; relation.advice_len],
+            widths: vec![width; relation.advice_len].into(),
+            sources: layout::cells::Numbered::new(relation.advice_len),
             views: BTreeMap::new(),
             materialized: BTreeMap::new(),
             coefficient_indices: HashMap::default(),
@@ -2686,6 +2729,112 @@ mod tests {
             product_degrees: Vec::new(),
             packed_public: Vec::new(),
             relation,
+        }
+    }
+
+    #[test]
+    fn gates_share_a_compiled_shape_when_their_cells_are_in_the_same_order() {
+        let relation =
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
+        let compiler = test_compiler(relation, 8);
+        let cell = |cell| Box::new(Expr::Atom(Atom::Cell(cell)));
+        // A product of the first two cells, and the third.
+        let gate = |cells: &[Cell]| {
+            let product = Expr::Mul(cell(cells[0]), cell(cells[1]));
+            let sum = (cells[2..].iter())
+                .fold(product, |sum, &next| Expr::Add(Box::new(sum), cell(next)));
+            Gate::from(sum)
+        };
+        let shapes = CompiledShapes::default();
+        // One scratch for all of them, as the compiler has.
+        let mut scratch = Scratch::default();
+        let mut compiled = |cells: &[Cell]| {
+            let (shape, own) =
+                (compiler.compiled_shape(&gate(cells), &shapes, &mut scratch)).expect("few cells");
+            assert_eq!(&own[..], cells);
+            shape.expect("no product is split")
+        };
+        let first = compiled(&[1, 2, 3]);
+        // Other cells in the same order, also after a longer gate and a
+        // shorter one have used the scratch.
+        assert!(alloc::sync::Arc::ptr_eq(&first, &compiled(&[5, 7, 9])));
+        let longer = compiled(&[1, 2, 3, 4, 6]);
+        assert!(!alloc::sync::Arc::ptr_eq(&first, &longer));
+        assert!(alloc::sync::Arc::ptr_eq(&first, &compiled(&[0, 4, 15])));
+        assert!(alloc::sync::Arc::ptr_eq(
+            &longer,
+            &compiled(&[2, 3, 5, 8, 13])
+        ));
+        // The same expression over cells in another order is another shape:
+        // a form is kept in the order of its cells.
+        let reversed = compiled(&[9, 7, 5]);
+        assert!(!alloc::sync::Arc::ptr_eq(&first, &reversed));
+        assert!(alloc::sync::Arc::ptr_eq(&reversed, &compiled(&[3, 2, 1])));
+        assert!(!alloc::sync::Arc::ptr_eq(&first, &compiled(&[2, 1, 3])));
+        assert_eq!(shapes.read().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn the_room_of_a_polynomial_is_what_writing_it_adds() {
+        let relation =
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
+        let mut compiler = test_compiler(relation, Fp::NUM_BITS as u8);
+        let form = |vars: &[Var]| -> LinearForm {
+            (vars.iter().zip(2..))
+                .map(|(&var, weight)| (var, Fp::from(weight)))
+                .collect()
+        };
+        let product = |forms: &[&[Var]], coefficient: u64| FactoredProduct {
+            left: form(forms[0]),
+            right: form(forms[1]),
+            extra: forms[2..].iter().map(|vars| form(vars)).collect(),
+            coefficient: Fp::from(coefficient),
+        };
+        let polys = [
+            Poly::default(),
+            Poly {
+                constant: Fp::from(3),
+                linear: form(&[0, 1, 2]),
+                products: Vec::new(),
+            },
+            Poly {
+                constant: Fp::ZERO,
+                linear: form(&[4]),
+                products: vec![
+                    product(&[&[0], &[1, 2]], 5),
+                    product(&[&[0, 3], &[1], &[2, 4, 5], &[6]], 7),
+                ],
+            },
+        ];
+        let mut counted = room::Room::default();
+        for poly in polys {
+            counted.add(room::Room::of(&poly));
+            compiler.emit(poly).unwrap();
+        }
+        // With the room made first, writing the polynomials grows no table.
+        let mut made = test_compiler(
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap(),
+            Fp::NUM_BITS as u8,
+        );
+        made.make_room(counted);
+        let written = &compiler.relation;
+        let lens = [
+            (written.equations.len(), made.relation.equations.capacity()),
+            (written.terms.len(), made.relation.terms.capacity()),
+            (written.products.len(), made.relation.products.capacity()),
+            (
+                written.factor_bounds.len(),
+                made.relation.factor_bounds.capacity(),
+            ),
+            (
+                compiler.product_degrees.len(),
+                made.product_degrees.capacity(),
+            ),
+        ];
+        assert_eq!(lens.map(|(len, _)| len), [3, 14, 2, 8, 2]);
+        for (len, capacity) in lens {
+            // A quarter more than what was counted, at least.
+            assert!(capacity >= len + len / 4);
         }
     }
 
@@ -3053,7 +3202,7 @@ mod tests {
         // which puts the first where the second was.
         let bindings = vec![(0, width, Atom::Cell(0)), (width, width, Atom::Cell(1))];
         compiler.bind_separated_binary(bindings, 128).unwrap();
-        let first = compiler.sources[0].unwrap();
+        let first = compiler.sources.get(0).unwrap();
         let start = compiler.relation.slots[first as usize].bit();
         for i in 0..width {
             let Value::Var(view) = compiler.bit(Value::Var(first), i) else {

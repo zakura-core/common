@@ -21,6 +21,7 @@ type CellMap<V> = BTreeMap<Cell, V>;
 
 use crate::{InstanceShape, multicore::prelude::*};
 
+pub(crate) mod cells;
 mod inlining;
 mod rewrites;
 
@@ -181,11 +182,11 @@ impl Expr {
     fn substitute_linear(
         &mut self,
         definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>,
-        defined: &[bool],
+        defined: &cells::Flags,
     ) {
         match self {
             Self::Atom(Atom::Cell(cell)) => {
-                if defined.get(*cell as usize).copied().unwrap_or(false)
+                if defined.get(*cell as usize)
                     && let Some(terms) = definitions.get(cell)
                 {
                     *self = terms
@@ -494,9 +495,9 @@ impl Gate {
     }
 
     /// Whether the gate reads a cell that `defined` has.
-    fn reads_any(&self, defined: &[bool]) -> bool {
+    fn reads_any(&self, defined: &cells::Flags) -> bool {
         let mut any = false;
-        self.each_cell(&mut |cell| any |= defined.get(cell as usize).copied().unwrap_or(false));
+        self.each_cell(&mut |cell| any |= defined.get(cell as usize));
         any
     }
 }
@@ -528,7 +529,7 @@ pub struct Layout {
     affine: Option<(usize, Vec<(usize, AffineForm)>)>,
     pub gates: Vec<(usize, Gate)>,
     pub lookups: Vec<Lookup>,
-    pub widths: Vec<u8>,
+    pub widths: cells::Widths,
     /// The public cells that a declared advice width made narrower. Each needs its
     /// slot for the width to hold, whether or not a gate reads it.
     pub narrowed_public: Vec<Cell>,
@@ -607,17 +608,17 @@ impl Layout {
         let mut uses = CellMap::<usize>::default();
         // Every cell of every gate is asked whether it is counted, so a
         // table says so.
-        let mut counted = alloc::vec![false; self.widths.len()];
+        let mut counted = cells::Flags::new(self.widths.len());
         for (cell, _) in forms.iter().flat_map(|(_, terms)| terms) {
             uses.insert(*cell, 0);
-            counted[*cell as usize] = true;
+            counted.set(*cell as usize);
         }
         const PIECE: usize = 1 << 12;
         let count = |piece: &[(usize, Gate)]| {
             let mut counts = CellMap::<usize>::default();
             for (_, gate) in piece {
                 gate.uses(&mut |cell, uses| {
-                    if counted[cell as usize] {
+                    if counted.get(cell as usize) {
                         *counts.entry(cell).or_default() += uses;
                     }
                 });
@@ -643,7 +644,7 @@ impl Layout {
         // the inverse of the cell's coefficient. Nothing here depends on the
         // inverses, so they are found together afterwards: one inversion
         // for all of them in place of one each.
-        let mut defined = alloc::vec![false; self.advice_len];
+        let mut defined = cells::Flags::new(self.advice_len);
         let mut found: Vec<(Cell, Vec<(Cell, Fp)>)> = Vec::new();
         let mut coefficients = Vec::new();
         self.gates.retain(|_| {
@@ -653,7 +654,7 @@ impl Layout {
                 return true;
             };
             // Keep every definition directly in terms of retained cells.
-            let is_defined = |cell: Cell| defined.get(cell as usize).copied().unwrap_or(false);
+            let is_defined = |cell: Cell| defined.get(cell as usize);
             if (terms.iter()).any(|&(cell, _)| is_defined(cell)) {
                 return true;
             }
@@ -662,7 +663,7 @@ impl Layout {
                 .map(|&(cell, _)| cell)
                 .filter(|&cell| {
                     (cell as usize) < self.advice_len
-                        && self.widths[cell as usize] == Fp::NUM_BITS as u8
+                        && self.widths.get(cell as usize) == cells::Widths::FULL
                         && !protected.contains(&cell)
                 })
                 .min_by_key(|cell| (uses[cell], *cell))
@@ -672,7 +673,7 @@ impl Layout {
             let at = terms.iter().position(|&(other, _)| other == cell).unwrap();
             coefficients.push(-terms.remove(at).1);
             protected.extend(terms.iter().map(|&(cell, _)| cell));
-            defined[cell as usize] = true;
+            defined.set(cell as usize);
             found.push((cell, terms));
             false
         });
@@ -801,60 +802,63 @@ pub(crate) fn discharged_by_width(mask: u16) -> bool {
 /// A copy cycle can resolve an advice cell to another cell or to a fixed value.
 /// Store the fixed values once per cycle so every advice cell only needs an index.
 ///
-/// Most cells are in no cycle and resolve to themselves. Such a cell has a
-/// zero entry, so the table starts as memory that nothing has written.
+/// Most cells are in no cycle and resolve to themselves. Such a cell has no
+/// entry, and the table has room only where a cell has one.
 pub(super) struct CopyAliases {
-    /// Zero for a cell that resolves to itself. Otherwise one more than
-    /// the cell it resolves to, or than [`Self::CONSTANT_TAG`] and the
-    /// index of its constant.
-    entries: Vec<u64>,
+    /// Nothing for a cell that resolves to itself. Otherwise the cell it
+    /// resolves to, or the number of cells and the index of its constant.
+    entries: cells::Numbered,
+    /// How many cells the circuit has, advice and public.
+    cells: Cell,
     constants: Vec<Fp>,
 }
 
 impl CopyAliases {
-    const CONSTANT_TAG: u64 = 1 << Cell::BITS;
-
-    fn new(advice_len: usize) -> Self {
+    fn new(advice_len: usize, cells: Cell) -> Self {
         Self {
-            entries: alloc::vec![0; advice_len],
+            entries: cells::Numbered::new(advice_len),
+            cells,
             constants: Vec::new(),
         }
     }
 
-    fn set(&mut self, members: &[Cell], head: Atom) {
+    /// Resolve `members` to `head`. An error if the cells and the
+    /// constants together are more than an entry can name.
+    fn set(&mut self, members: &[Cell], head: Atom) -> Result<(), &'static str> {
         if members.is_empty() {
-            return;
+            return Ok(());
         }
         let entry = match head {
-            Atom::Cell(cell) => u64::from(cell),
+            Atom::Cell(cell) => cell,
             Atom::Const(value) => {
-                let index = self.constants.len() as u64;
+                let entry = Cell::try_from(self.constants.len())
+                    .ok()
+                    .and_then(|index| self.cells.checked_add(index))
+                    .ok_or("layout too large")?;
                 self.constants.push(value);
-                Self::CONSTANT_TAG + index
+                entry
             }
         };
         for &cell in members {
-            self.entries[cell as usize] = entry + 1;
+            (self.entries.set(cell as usize, entry)).map_err(|_| "layout too large")?;
         }
+        Ok(())
     }
 
     fn get(&self, index: usize) -> Atom {
-        let Some(entry) = self.entries[index].checked_sub(1) else {
+        let Some(entry) = self.entries.get(index) else {
             return Atom::Cell(index as Cell);
         };
-        if entry < Self::CONSTANT_TAG {
-            Atom::Cell(entry as Cell)
-        } else {
-            Atom::Const(self.constants[(entry - Self::CONSTANT_TAG) as usize])
+        match entry.checked_sub(self.cells) {
+            None => Atom::Cell(entry),
+            Some(constant) => Atom::Const(self.constants[constant as usize]),
         }
     }
 
     #[cfg(debug_assertions)]
     pub(super) fn checks(&self) -> Vec<(Cell, Atom)> {
-        self.entries
-            .iter()
-            .enumerate()
-            .filter(|&(cell, &entry)| entry != 0 && cell as u64 != entry - 1)
+        (self.entries.numbered())
+            .filter(|&(cell, entry)| cell as Cell != entry)
             .map(|(cell, _)| (cell as Cell, self.get(cell)))
             .collect()
     }
@@ -944,21 +948,24 @@ impl Layout {
         // A zero-width instance cell is zero for every accepted instance.
         // Fold it and the zero padding before checking for blinded advice,
         // including when the cell is reached through a copy cycle.
-        let mut widths = vec![Fp::NUM_BITS as u8; cell_count];
-        for (column, cells) in widths[advice_len..].chunks_exact_mut(rows).enumerate() {
-            for (row, width) in cells.iter_mut().enumerate() {
-                *width = instance.width(column, row);
+        let mut widths = cells::Widths::new(cell_count);
+        for column in 0..data.num_instance_columns() {
+            for row in 0..rows {
+                widths.set(
+                    advice_len + column * rows + row,
+                    instance.width(column, row),
+                );
             }
         }
-        let public_cell = |column: usize, row: usize, widths: &[u8]| {
+        let public_cell = |column: usize, row: usize, widths: &cells::Widths| {
             let index = advice_len + column * rows + row;
-            if widths[index] == 0 {
+            if widths.get(index) == 0 {
                 Atom::Const(Fp::ZERO)
             } else {
                 Atom::Cell(index as Cell)
             }
         };
-        let mut aliases = CopyAliases::new(advice_len);
+        let mut aliases = CopyAliases::new(advice_len, cell_count as Cell);
         let copy_columns = data.copy_columns();
         if perm.columns() != copy_columns.len()
             || perm.rows() != rows
@@ -974,13 +981,8 @@ impl Layout {
         {
             return Err("invalid copy layout");
         }
-        let mut seen = vec![
-            false;
-            copy_columns
-                .len()
-                .checked_mul(rows)
-                .ok_or("layout too large")?
-        ];
+        let copy_cells = copy_columns.len().checked_mul(rows);
+        let mut seen = cells::Flags::new(copy_cells.ok_or("layout too large")?);
         let mut gates = Vec::new();
         // The rows of each advice column whose cells are in a cycle.
         let mut copied: Vec<Vec<u32>> = vec![Vec::new(); data.num_advice_columns()];
@@ -992,7 +994,7 @@ impl Layout {
         {
             for start in perm.named() {
                 let (column, row) = start;
-                if perm.next(column, row) == start || seen[column * rows + row] {
+                if perm.next(column, row) == start || seen.get(column * rows + row) {
                     continue;
                 }
                 let mut current = start;
@@ -1003,7 +1005,7 @@ impl Layout {
                     let (column, row) = current;
                     if column >= copy_columns.len()
                         || row >= active
-                        || core::mem::replace(&mut seen[column * rows + row], true)
+                        || seen.set(column * rows + row)
                     {
                         return Err("invalid active copy cycle");
                     }
@@ -1034,7 +1036,7 @@ impl Layout {
                     Some(value) => Atom::Const(value),
                     None => Atom::Cell(*public.first().or_else(|| advice.first()).unwrap()),
                 };
-                aliases.set(&advice, head);
+                aliases.set(&advice, head)?;
                 for &cell in &advice {
                     copied[cell as usize / rows].push((cell as usize % rows) as u32);
                 }
@@ -1044,7 +1046,7 @@ impl Layout {
                         // Keep the public equality even when subsequent queries
                         // can use the zero forced by this cycle.
                         if head == Atom::Const(Fp::ZERO) {
-                            widths[cell as usize] = 0;
+                            widths.set(cell as usize, 0);
                         }
                         gates.push((
                             usize::MAX,
@@ -1068,19 +1070,12 @@ impl Layout {
             // and looked up, in the order of the rows.
             let copied = &mut copied[column];
             copied.sort_unstable();
-            let own = &mut widths[column * rows..][..rows];
-            let kept: Vec<u8> = copied.iter().map(|&row| own[row as usize]).collect();
-            for own in own.iter_mut() {
-                *own = (*own).min(width as u8);
-            }
-            for (&row, kept) in copied.iter().zip(kept) {
-                own[row as usize] = kept;
-            }
+            widths.narrow_but(column * rows..(column + 1) * rows, copied, width as u8);
             for &row in copied.iter() {
                 let row = row as usize;
                 match aliases.get(column * rows + row) {
-                    Atom::Cell(cell) if usize::from(widths[cell as usize]) > width => {
-                        widths[cell as usize] = width as u8;
+                    Atom::Cell(cell) if usize::from(widths.get(cell as usize)) > width => {
+                        widths.set(cell as usize, width as u8);
                         if cell as usize >= advice_len {
                             narrowed_public.push(cell);
                         }
@@ -1755,7 +1750,7 @@ impl Layout {
             for input in &lookup.inputs {
                 for (expr, &width) in input.iter().zip(&widths_by_column) {
                     if let Some(Atom::Cell(cell)) = expr.atom() {
-                        widths[cell as usize] = widths[cell as usize].min(width);
+                        widths.narrow(cell as usize, width);
                     }
                 }
             }
@@ -1769,7 +1764,7 @@ impl Layout {
         let discharged = discharged.into_iter().flatten();
         for (cell, mask) in ranges.into_iter().flatten().chain(discharged) {
             let high = u16::BITS - mask.leading_zeros() - 1;
-            widths[cell as usize] = widths[cell as usize].min(high_bits(u64::from(high)));
+            widths.narrow(cell as usize, high_bits(u64::from(high)));
         }
         Ok((
             Self {
@@ -1803,9 +1798,7 @@ impl Layout {
             return Err("invalid binary binding width");
         }
         match atom {
-            Atom::Cell(cell) => {
-                self.widths[cell as usize] = self.widths[cell as usize].min(width as u8)
-            }
+            Atom::Cell(cell) => self.widths.narrow(cell as usize, width as u8),
             Atom::Const(value) if usize::from(bits(value)) > width => {
                 return Err("binary binding constant exceeds its width");
             }
@@ -1823,7 +1816,10 @@ impl Layout {
 /// Returns the affine form of each gate that has one, with the place of
 /// the gate, in the order of the gates. The rows are read from those forms,
 /// and the caller keeps them for the pass that reads them next.
-fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut [u8]) -> Vec<(usize, AffineForm)> {
+fn propagate_narrow_words(
+    gates: &[(usize, Gate)],
+    widths: &mut cells::Widths,
+) -> Vec<(usize, AffineForm)> {
     // BLAKE2b's packing rows express a wider word as a nonnegative
     // bounded sum of earlier nibbles. Infer those widths from the equality.
     // A gate's row depends on the gate alone, so the rows are read on all
@@ -1869,16 +1865,16 @@ fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut [u8]) -> Vec<(us
         for (constant, terms, upper) in &rows {
             for &(cell, coefficient) in terms {
                 if coefficient.unsigned_abs() != 1
-                    || terms
-                        .iter()
-                        .any(|(other, _)| cell != *other && widths[*other as usize] > INFER_WIDTH)
+                    || terms.iter().any(|(other, _)| {
+                        cell != *other && widths.get(*other as usize) > INFER_WIDTH
+                    })
                 {
                     continue;
                 }
                 let (lo, hi) = terms.iter().filter(|(other, _)| cell != *other).fold(
                     (i128::from(*constant), i128::from(*constant)),
                     |(lo, hi), &(other, factor)| {
-                        let bound = (1i128 << widths[other as usize]) - 1;
+                        let bound = (1i128 << widths.get(other as usize)) - 1;
                         let delta = i128::from(factor) * bound;
                         (lo + delta.min(0), hi + delta.max(0))
                     },
@@ -1890,8 +1886,8 @@ fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut [u8]) -> Vec<(us
                 };
                 if lo >= 0 && hi < (1i128 << INFER_WIDTH) {
                     let inferred = (128 - hi.leading_zeros()) as u8;
-                    if inferred < widths[cell as usize] {
-                        widths[cell as usize] = inferred;
+                    if inferred < widths.get(cell as usize) {
+                        widths.set(cell as usize, inferred);
                         changed = true;
                     }
                 }
@@ -1942,6 +1938,52 @@ mod query_tests {
         plonk::{ConstraintSystem, backend::Assembly},
         poly::Rotation,
     };
+
+    #[test]
+    fn a_cell_of_a_cycle_resolves_to_the_head_of_the_cycle() {
+        // Five advice cells and two public ones.
+        let mut aliases = CopyAliases::new(5, 7);
+        aliases.set(&[0, 3], Atom::Cell(0)).unwrap();
+        aliases.set(&[1], Atom::Cell(6)).unwrap();
+        aliases.set(&[2], Atom::Const(Fp::from(9))).unwrap();
+        aliases.set(&[], Atom::Const(Fp::from(5))).unwrap();
+        let resolved: Vec<Atom> = (0..5).map(|cell| aliases.get(cell)).collect();
+        let expected = [
+            Atom::Cell(0),
+            Atom::Cell(6),
+            Atom::Const(Fp::from(9)),
+            Atom::Cell(0),
+            Atom::Cell(4),
+        ];
+        assert_eq!(resolved, expected);
+        // A cycle without members keeps no constant.
+        assert_eq!(aliases.constants, [Fp::from(9)]);
+        // Every cell that resolves to another, with what it resolves to.
+        #[cfg(debug_assertions)]
+        let checks = [
+            (1, Atom::Cell(6)),
+            (2, Atom::Const(Fp::from(9))),
+            (3, Atom::Cell(0)),
+        ];
+        #[cfg(debug_assertions)]
+        assert_eq!(aliases.checks(), checks);
+    }
+
+    #[test]
+    fn a_constant_past_the_last_entry_is_refused() {
+        // The cells take every entry, and the largest cell has the last.
+        let mut aliases = CopyAliases::new(2, Cell::MAX);
+        assert_eq!(aliases.set(&[0], Atom::Cell(Cell::MAX - 1)), Ok(()));
+        assert_eq!(aliases.get(0), Atom::Cell(Cell::MAX - 1));
+        let one = Atom::Const(Fp::ONE);
+        assert_eq!(aliases.set(&[1], one), Err("layout too large"));
+        assert_eq!(aliases.get(1), Atom::Cell(1));
+        // With one cell fewer there is an entry for one constant.
+        let mut aliases = CopyAliases::new(2, Cell::MAX - 1);
+        assert_eq!(aliases.set(&[0], one), Ok(()));
+        assert_eq!(aliases.set(&[1], one), Err("layout too large"));
+        assert_eq!((aliases.get(0), aliases.get(1)), (one, Atom::Cell(1)));
+    }
 
     #[test]
     fn the_first_leaf_of_a_cell_is_the_one_that_looking_through_them_finds() {
@@ -2016,7 +2058,7 @@ mod elimination_tests {
             affine: None,
             gates: gates.into_iter().map(Gate::from).enumerate().collect(),
             lookups: vec![],
-            widths: vec![Fp::NUM_BITS as u8; 4],
+            widths: cells::Widths::new(4),
             narrowed_public: Vec::new(),
             advice_len: 1,
             rows: 1,
@@ -2065,10 +2107,10 @@ mod elimination_tests {
         let mut layout = product_layout(vec![definition(), Expr::mul(cell(0), cell(1))]);
         layout.eliminate_linear_advice([0].into_iter(), Inlining::Factored);
         assert_eq!(layout.gates.len(), 2);
-        layout.widths[0] = 8;
+        layout.widths.set(0, 8);
         layout.eliminate_linear_advice(std::iter::empty(), Inlining::Factored);
         assert_eq!(layout.gates.len(), 2);
-        layout.widths[0] = Fp::NUM_BITS as u8;
+        layout.widths.set(0, Fp::NUM_BITS as u8);
         layout.lookups.push(Lookup {
             inputs: vec![vec![cell(0)]],
             table: vec![vec![Fp::ZERO]],
@@ -2184,7 +2226,8 @@ mod elimination_tests {
             lookups: Vec::new(),
             widths: vec![
                 full_width, full_width, full_width, 8, full_width, full_width,
-            ],
+            ]
+            .into(),
             narrowed_public: Vec::new(),
             rows: 1,
             active: 1,
