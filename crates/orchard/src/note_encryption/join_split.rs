@@ -11,32 +11,29 @@
 //! ```
 //!
 //! Every output also has an [`OpaquePayload`], which a later wallet can use to encrypt to
-//! an ML-KEM key as well. Until then it holds an ML-KEM-1024 ciphertext for a key that is
-//! thrown away, and 32 random bytes. This avoids the statistical difference between
-//! uniform filler and an ML-KEM ciphertext. The note itself still relies on ECDH.
+//! a post-quantum key as well. Until then it holds uniformly random bytes, so that outputs
+//! made today look like later ones. That only works if later payloads look random in full,
+//! their discovery data and padding included. A raw ML-KEM ciphertext does not: compression
+//! biases its coefficients, so a wallet must encode it first, for example with Kemeleon.
+//! The note itself still relies on ECDH.
 //!
 //! [`OpaquePayload`]: crate::bundle::opaque_payloads::OpaquePayload
 
+use alloc::vec;
 use core::fmt;
 
 use blake2b_simd::Params;
+use rand::{CryptoRng, Rng};
 use zcash_note_encryption::{
     Domain, ENC_CIPHERTEXT_SIZE, EphemeralKeyBytes, OUT_CIPHERTEXT_SIZE, OutgoingCipherKey,
     ShieldedOutput, try_output_recovery_with_ock,
-};
-#[cfg(feature = "mlkem1024")]
-use {
-    crate::bundle::opaque_payloads::{OPAQUE_PAYLOAD_LEN, OpaquePayload},
-    alloc::vec::Vec,
-    libcrux_ml_kem::{ENCAPS_SEED_SIZE, KEY_GENERATION_SEED_SIZE, mlkem1024},
-    rand::{CryptoRng, Rng},
-    zeroize::{Zeroize, Zeroizing},
 };
 
 use super::{DomainPolicy, IronwoodDomain, IronwoodNoteEncryption, NoteEncryptionDomain};
 use crate::{
     Address, Note, NoteVersion,
     builder::BuildError,
+    bundle::opaque_payloads::{OPAQUE_PAYLOAD_LEN, OpaquePayload},
     keys::OutgoingViewingKey,
     note::{ExtractedNoteCommitment, Rho},
 };
@@ -85,9 +82,9 @@ impl fmt::Debug for JoinSplitOutput {
 }
 
 impl JoinSplitOutput {
-    /// Encrypts `note`, an Ironwood note, and makes the opaque payload to publish with it.
-    /// The holder of `ovk` can recover the output, or nobody but its recipient if that is
-    /// `None`.
+    /// Encrypts `note`, an Ironwood note, and makes the opaque payload to publish with it,
+    /// which is random bytes. The holder of `ovk` can recover the output, or nobody but its
+    /// recipient if that is `None`.
     ///
     /// Use fresh note randomness for each output and a cryptographically secure
     /// random generator for the payload, including change and zero-value outputs.
@@ -95,7 +92,6 @@ impl JoinSplitOutput {
     /// output's position when constructing the note (see [`Self::recover`]).
     ///
     /// Returns [`BuildError::InvalidNoteVersion`] unless the note is [`NoteVersion::V3`].
-    #[cfg(feature = "mlkem1024")]
     pub fn encrypt<R: Rng + CryptoRng + ?Sized>(
         ovk: Option<&OutgoingViewingKey>,
         note: Note,
@@ -110,7 +106,7 @@ impl JoinSplitOutput {
                 unrecoverable
             }
         })?;
-        Ok((output, throwaway_payload(rng)))
+        Ok((output, filler_payload(rng)))
     }
 
     /// Rebuilds the output that `Self::encrypt` makes with `Some(ovk)`, `note` and
@@ -118,8 +114,8 @@ impl JoinSplitOutput {
     ///
     /// A hardware wallet must check the note's `rho` against the corresponding
     /// input and compare the rebuilt fields with the transaction. It can commit
-    /// to the host's payload hash without ML-KEM, but cannot verify how the host
-    /// generated the payload or whether the host reused it.
+    /// to the host's payload hash, but cannot verify how the host generated the
+    /// payload or whether the host reused it.
     pub fn rebuild(
         ovk: &OutgoingViewingKey,
         note: Note,
@@ -220,23 +216,11 @@ impl<P: DomainPolicy> ShieldedOutput<NoteEncryptionDomain<P>, ENC_CIPHERTEXT_SIZ
     }
 }
 
-/// A fresh ML-KEM-1024 ciphertext for a key that nobody keeps, then random bytes.
-#[cfg(feature = "mlkem1024")]
-fn throwaway_payload<R: Rng + CryptoRng + ?Sized>(rng: &mut R) -> OpaquePayload {
-    let mut seed = Zeroizing::new([0; KEY_GENERATION_SEED_SIZE]);
-    let mut coins = Zeroizing::new([0; ENCAPS_SEED_SIZE]);
-    rng.fill_bytes(&mut *seed);
-    rng.fill_bytes(&mut *coins);
-    let (mut private, public) = mlkem1024::generate_key_pair(*seed).into_parts();
-    private[0..].zeroize();
-    let (ciphertext, mut secret) = mlkem1024::encapsulate(&public, *coins);
-    secret.zeroize();
-
-    let mut payload = Vec::with_capacity(OPAQUE_PAYLOAD_LEN);
-    payload.extend_from_slice(ciphertext.as_slice());
-    payload.resize(OPAQUE_PAYLOAD_LEN, 0);
-    rng.fill_bytes(&mut payload[ciphertext.as_slice().len()..]);
-    OpaquePayload::from_bytes(payload).expect("resized to the payload length")
+/// Fresh, uniformly random bytes that fill the whole payload.
+fn filler_payload<R: Rng + CryptoRng + ?Sized>(rng: &mut R) -> OpaquePayload {
+    let mut payload = vec![0; OPAQUE_PAYLOAD_LEN];
+    rng.fill_bytes(&mut payload);
+    OpaquePayload::from_bytes(payload).expect("allocated at the payload length")
 }
 
 #[cfg(test)]
@@ -362,7 +346,6 @@ mod tests {
             JoinSplitOutput::rebuild(&ovk, note, [0; 512]),
             Err(BuildError::InvalidNoteVersion)
         ));
-        #[cfg(feature = "mlkem1024")]
         for key in [Some(&ovk), None] {
             assert!(matches!(
                 JoinSplitOutput::encrypt(key, note, [0; 512], &mut rng),
@@ -398,11 +381,11 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "mlkem1024")]
     mod with_payloads {
-        use alloc::vec;
+        use alloc::{collections::BTreeSet, vec::Vec};
 
         use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::AeadInOut};
+        use libcrux_ml_kem::{ENCAPS_SEED_SIZE, KEY_GENERATION_SEED_SIZE, mlkem1024};
         use zcash_note_encryption::{NOTE_PLAINTEXT_SIZE, NotePlaintextBytes, OUT_PLAINTEXT_SIZE};
 
         use super::*;
@@ -427,42 +410,55 @@ mod tests {
                 .count()
         }
 
-        /// The test that tells ML-KEM ciphertexts from random bytes does not tell an
-        /// output that is encrypted with ECDH alone from one for an ML-KEM recipient.
-        #[test]
-        fn payloads_look_like_ciphertexts_for_a_recipient() {
-            const PAYLOADS: usize = 64;
+        /// The payloads of `count` outputs of one note, as a wallet publishes them today.
+        fn published_payloads(count: usize) -> Vec<Vec<u8>> {
             let mut rng = StdRng::seed_from_u64(1);
-            let recipient = mlkem1024::generate_key_pair([5; KEY_GENERATION_SEED_SIZE]);
-            let mean = |payload: &mut dyn FnMut() -> Vec<u8>| {
-                let total: usize = (0..PAYLOADS)
-                    .map(|_| popular_coefficients(&payload()))
-                    .sum();
-                total as f64 / PAYLOADS as f64
+            let note = Wallet::new(&mut rng).note(Scope::External, 0, &mut rng);
+            (0..count)
+                .map(|_| {
+                    let (_, payload) =
+                        JoinSplitOutput::encrypt(None, note, [0; 512], &mut rng).unwrap();
+                    payload.into_bytes()
+                })
+                .collect()
+        }
+
+        /// A raw ML-KEM ciphertext can be told from random bytes. What we publish cannot, by
+        /// the same count.
+        #[test]
+        fn payloads_do_not_have_the_bias_of_a_raw_ciphertext() {
+            const PAYLOADS: usize = 64;
+            let mean = |payloads: &[Vec<u8>]| {
+                let total: usize = payloads.iter().map(|p| popular_coefficients(p)).sum();
+                total as f64 / payloads.len() as f64
             };
 
-            let note = Wallet::new(&mut rng).note(Scope::External, 0, &mut rng);
-            let mut payload_rng = StdRng::seed_from_u64(2);
-            let ours = mean(&mut || {
-                let (_, payload) =
-                    JoinSplitOutput::encrypt(None, note, [0; 512], &mut payload_rng).unwrap();
-                payload.into_bytes()
-            });
-            let hybrid = mean(&mut || {
-                let mut coins = [0; ENCAPS_SEED_SIZE];
-                rng.fill_bytes(&mut coins);
-                let (ciphertext, _) = mlkem1024::encapsulate(recipient.public_key(), coins);
-                ciphertext.as_slice().to_vec()
-            });
-            let random = mean(&mut || {
-                let mut bytes = vec![0; OPAQUE_PAYLOAD_LEN];
-                payload_rng.fill_bytes(&mut bytes);
-                bytes
-            });
+            let recipient = mlkem1024::generate_key_pair([5; KEY_GENERATION_SEED_SIZE]);
+            let mut rng = StdRng::seed_from_u64(2);
+            let raw: Vec<_> = (0..PAYLOADS)
+                .map(|_| {
+                    let mut coins = [0; ENCAPS_SEED_SIZE];
+                    rng.fill_bytes(&mut coins);
+                    let (ciphertext, _) = mlkem1024::encapsulate(recipient.public_key(), coins);
+                    ciphertext.as_slice().to_vec()
+                })
+                .collect();
+
             // The standard deviation of each mean is below 2.
-            assert!((ours - 788.0).abs() < 10.0, "{ours}");
-            assert!((hybrid - 788.0).abs() < 10.0, "{hybrid}");
-            assert!((random - 640.5).abs() < 10.0, "{random}");
+            let (ours, raw) = (mean(&published_payloads(PAYLOADS)), mean(&raw));
+            assert!((ours - 640.5).abs() < 10.0, "{ours}");
+            assert!((raw - 788.0).abs() < 10.0, "{raw}");
+        }
+
+        /// No part of the payload is constant, such as a zero tail, a tag or a version.
+        #[test]
+        fn payloads_are_random_at_every_position() {
+            let payloads = published_payloads(64);
+            for position in 0..OPAQUE_PAYLOAD_LEN {
+                let values: BTreeSet<_> = payloads.iter().map(|p| p[position]).collect();
+                // 64 random bytes take about 57 different values.
+                assert!(values.len() > 40, "{position}: {}", values.len());
+            }
         }
 
         #[test]
@@ -515,7 +511,8 @@ mod tests {
 
         /// Model the recipient derivation from <https://github.com/zakura-core/common/pull/1014>
         /// in the same fields. The sender key here uses the JoinSplit's rho in place
-        /// of the Action's value commitment. This fixture exercises note delivery only.
+        /// of the Action's value commitment. This fixture exercises note delivery only: its
+        /// ciphertext is raw, so its payload does not look random as a real one must.
         #[test]
         fn a_later_hybrid_output_fits_the_same_fields() {
             let mut rng = StdRng::seed_from_u64(4);
