@@ -103,9 +103,13 @@ fn the_constraints_take_a_spend_exactly_if_it_is_true() {
             }
             Edit::Paths(i) => {
                 let next = (i + 1) % NOTES;
-                let path = inputs[i].path.take();
-                inputs[i].path = inputs[next].path.take();
-                inputs[next].path = path;
+                let mut path = inputs[i].path.take().unwrap();
+                let other = inputs[next].path.as_mut().unwrap();
+                core::mem::swap(&mut path, other);
+                // The field circuit takes the root from the leaf in the path, and the binary
+                // circuit from the note. They differ unless each note keeps its own leaf.
+                core::mem::swap(&mut path.leaf, &mut other.leaf);
+                inputs[i].path = Some(path);
             }
             Edit::Sibling(i, level) => {
                 let path = inputs[i].path.as_mut().unwrap();
