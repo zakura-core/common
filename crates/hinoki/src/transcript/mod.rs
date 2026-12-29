@@ -8,7 +8,7 @@ pub(super) struct Blake2sTranscript(
     #[cfg(feature = "std")] Option<std::time::Duration>,
 );
 
-// Keep the staging buffer at 12.5 KiB even for large opening weight tables.
+// Keep the staging buffer at 12.5 KiB for long field messages.
 const FIELDS_PER_BATCH: usize = 512;
 
 #[cfg(all(
