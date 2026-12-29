@@ -64,15 +64,8 @@ impl Later {
     /// place. `slots` has the slot of each cell of those gates.
     ///
     /// The table has room for `room` terms, or for itself if that is more.
-    /// It is written by all workers, or by this thread if not
-    /// `on_all_workers`.
-    pub(super) fn write(
-        mut self,
-        written: &[Term],
-        slots: &Numbered,
-        room: usize,
-        on_all_workers: bool,
-    ) -> Vec<Term> {
+    /// It is written by this thread and the workers that are free.
+    pub(super) fn write(mut self, written: &[Term], slots: &Numbered, room: usize) -> Vec<Term> {
         self.close(written.len());
         let len = written.len() + self.terms;
         let mut table: Vec<Term> = Vec::with_capacity(room.max(len));
@@ -113,18 +106,12 @@ impl Later {
                 }
             }
         };
+        // The workers that are free write with this thread, which does not
+        // wait in the pool for them: see `map_with_help`.
         #[cfg(feature = "multicore")]
-        if on_all_workers {
-            use crate::multicore::prelude::*;
-            runs.into_par_iter().for_each(write);
-        } else {
-            runs.into_iter().for_each(write);
-        }
+        crate::multicore::map_with_help(runs, 1, || (), |(), run| write(run));
         #[cfg(not(feature = "multicore"))]
-        {
-            let _ = on_all_workers;
-            runs.into_iter().for_each(write);
-        }
+        runs.into_iter().for_each(write);
         // SAFETY: the runs are the first `len` entries of the table, since
         // nothing was left of them, and the parts of a run are the run:
         // `split_at_mut` gives each part its terms, and panics for a part
