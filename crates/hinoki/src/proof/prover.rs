@@ -80,6 +80,12 @@ impl HinokiKey {
             let _mode = crate::lowmem::LowMemory::leave();
             self.relation.binary.evaluate_packed(inputs)
         };
+        let prepare = || {
+            let advice = synthesize()?;
+            #[cfg(debug_assertions)]
+            self.relation.check_copy_advice(instance, &advice)?;
+            Ok::<_, String>(self.relation.prepare_arithmetic_witness(instance, advice))
+        };
         // A separate worker inherits the caller's CPU affinity. Keep work
         // inside an explicitly installed pool and leave room for the caller
         // and the evaluator before starting another thread.
@@ -88,34 +94,27 @@ impl HinokiKey {
             && std::thread::available_parallelism().is_ok_and(|cpus| {
                 cpus.get().saturating_sub(1) > crate::multicore::current_num_threads()
             });
-        let (advice, binary) = if spare_worker {
+        let (finish, binary) = if spare_worker {
             std::thread::scope(|scope| {
                 let worker = std::thread::Builder::new().spawn_scoped(scope, evaluate);
-                let advice = synthesize();
+                let finish = prepare();
                 let binary = worker.ok().map(|worker| match worker.join() {
                     Ok(binary) => binary,
                     Err(panic) => std::panic::resume_unwind(panic),
                 });
-                (advice, binary)
+                (finish, binary)
             })
         } else {
             let mut binary = None;
-            let advice = maybe_rayon::in_place_scope(|scope| {
+            let finish = maybe_rayon::in_place_scope(|scope| {
                 scope.spawn(|_| binary = Some(evaluate()));
-                synthesize()
+                prepare()
             });
-            (advice, binary)
+            (finish, binary)
         };
-        let advice = advice?;
-        #[cfg(debug_assertions)]
-        self.relation.check_copy_advice(instance, &advice)?;
-        let witness = if let Some(binary) = binary {
-            self.relation
-                .witness_from_packed_binary(instance, binary?, advice)
-        } else {
-            self.relation.witness_from_advice(instance, inputs, advice)
-        }?;
-        Ok(witness)
+        let finish = finish?;
+        let binary = binary.unwrap_or_else(evaluate)?;
+        Ok(finish(binary)?)
     }
 
     /// Prove from the circuit's synthesized advice: `advice` returns the

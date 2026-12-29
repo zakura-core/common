@@ -549,7 +549,7 @@ enum Step {
     Evaluate(u32),
     /// Multiply the operands of a `Relation::witness_bit_operands` entry.
     BitProduct(u32),
-    /// Read the slot's bits, which earlier steps packed.
+    /// Read bits packed by an earlier field step or by binary evaluation.
     Packed,
     /// Set the selector of a `Relation::witness_selections` entry's row.
     Select(u32),
@@ -807,6 +807,24 @@ fn table_index(value: Fp) -> Option<usize> {
 
 /// The packed bits, the value of every slot, and the operands of every binary product.
 pub(crate) type Witness = (Packed, Vec<Fp>, Operands);
+
+struct WitnessProgress {
+    packed: Packed,
+    values: Vec<Fp>,
+    step: usize,
+    var: usize,
+}
+
+impl WitnessProgress {
+    fn new(relation: &Relation) -> Self {
+        Self {
+            packed: Packed::new(relation.bits),
+            values: vec![Fp::ZERO; relation.slots.len()],
+            step: 0,
+            var: 0,
+        }
+    }
+}
 
 #[cfg_attr(
     any(feature = "device-key", feature = "device-prover"),
@@ -1520,20 +1538,37 @@ impl Relation {
             return Err("wrong instance columns");
         }
         let binary = self.binary.evaluate_packed(inputs)?;
-        self.witness_from_packed_binary(instance, binary, advice)
+        let progress = WitnessProgress::new(self);
+        self.finish_witness(instance, binary, advice, progress)
     }
 
-    /// Assemble the witness from evaluated binary wires and synthesized advice.
-    pub(crate) fn witness_from_packed_binary(
+    /// Assemble the field witness up to its first read of a binary slot.
+    /// The returned closure places the binary witness and resumes assembly.
+    #[cfg(feature = "multicore")]
+    pub(crate) fn prepare_arithmetic_witness<'a>(
+        &'a self,
+        instance: &'a [&'a [Fp]],
+        advice: impl Fn(usize) -> Fp + 'a,
+    ) -> impl FnOnce((Bits, Operands)) -> Result<Witness, &'static str> + 'a {
+        let mut progress = WitnessProgress::new(self);
+        let prepared = self.fill_witness::<true>(instance, &advice, &mut progress);
+        move |binary| {
+            prepared?;
+            self.finish_witness(instance, binary, advice, progress)
+        }
+    }
+
+    fn finish_witness(
         &self,
         instance: &[&[Fp]],
         (binary_bits, binary_operands): (Bits, Operands),
         advice: impl Fn(usize) -> Fp,
+        mut progress: WitnessProgress,
     ) -> Result<Witness, &'static str> {
-        let mut packed = Packed::new(self.bits);
+        let packed = &mut progress.packed;
         let binary_len = self.binary.bit_count();
         if let Some(placement) = &self.separated_binary {
-            placement.pack_witness(&binary_bits, binary_len, &mut packed)?;
+            placement.pack_witness(&binary_bits, binary_len, packed)?;
         } else {
             for start in (0..binary_len).step_by(WORD_BITS) {
                 let width = (binary_len - start).min(WORD_BITS);
@@ -1546,7 +1581,18 @@ impl Relation {
                 )?;
             }
         }
-        let mut values = vec![Fp::ZERO; self.slots.len()];
+        self.fill_witness::<false>(instance, &advice, &mut progress)?;
+        Ok((progress.packed, progress.values, binary_operands))
+    }
+
+    fn fill_witness<const STOP_AT_BINARY: bool>(
+        &self,
+        instance: &[&[Fp]],
+        advice: &impl Fn(usize) -> Fp,
+        progress: &mut WitnessProgress,
+    ) -> Result<(), &'static str> {
+        let packed = &mut progress.packed;
+        let values = &mut progress.values;
         let cell_value = |cell: Cell| {
             let index = cell as usize;
             if index < self.advice_len {
@@ -1556,12 +1602,23 @@ impl Relation {
             }
         };
         // The slot the next step sets.
-        let mut var = 0;
-        for step in &self.steps {
-            let value = match step.step() {
+        let mut var = progress.var;
+        for (index, step) in self.steps[progress.step..].iter().enumerate() {
+            let step = step.step();
+            // The compiler allocates field values and their bit products
+            // below binary_start. A Packed step can also view a binary slot.
+            if STOP_AT_BINARY && matches!(step, Step::Packed) {
+                let slot = self.slots[var];
+                if slot.bit() + slot.width() > self.binary_start {
+                    progress.step += index;
+                    progress.var = var;
+                    return Ok(());
+                }
+            }
+            let value = match step {
                 Step::Read(cell) => cell_value(cell),
                 Step::Evaluate(poly) => {
-                    self.solve(&self.witness_polys[poly as usize], var as Var, &values)
+                    self.solve(&self.witness_polys[poly as usize], var as Var, values)
                 }
                 Step::BitProduct(product) => {
                     let [left, right] = self.witness_bit_operands[product as usize];
@@ -1580,7 +1637,7 @@ impl Relation {
                     continue;
                 }
                 Step::Packed => {
-                    values[var] = self.slots[var].read(&packed);
+                    values[var] = self.slots[var].read(packed);
                     var += 1;
                     continue;
                 }
@@ -1592,23 +1649,25 @@ impl Relation {
                     } = &self.witness_selections[selection as usize];
                     let table = &self.witness_tables[*table as usize];
                     let candidate: Vec<_> =
-                        inputs.iter().map(|value| value.evaluate(&values)).collect();
+                        inputs.iter().map(|value| value.evaluate(values)).collect();
                     let chosen = table
                         .iter()
                         .position(|row| row == &candidate)
                         .ok_or("lookup fails")?;
                     let chosen = selectors[chosen] as usize;
                     values[chosen] = Fp::ONE;
-                    self.slots[chosen].write(&mut packed, Fp::ONE)?;
+                    self.slots[chosen].write(packed, Fp::ONE)?;
                     var += selectors.len();
                     continue;
                 }
             };
             values[var] = value;
-            self.slots[var].write(&mut packed, value)?;
+            self.slots[var].write(packed, value)?;
             var += 1;
         }
-        Ok((packed, values, binary_operands))
+        progress.step = self.steps.len();
+        progress.var = var;
+        Ok(())
     }
 }
 
@@ -3343,6 +3402,46 @@ mod tests {
                 .unwrap();
             assert!(!packed_satisfied(&relation, &packed, &[]));
         }
+    }
+
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn prepared_witness_resumes_after_placing_binary_slots() {
+        let data = binary_data(false);
+        let mut builder = BinaryCircuit::builder();
+        let wires: Vec<_> = (0..Fp::NUM_BITS)
+            .map(|_| builder.input().unwrap())
+            .collect();
+        builder.bind((0, 0), &wires).unwrap();
+        let (left, right) = wires.as_chunks::<WORD_BITS>().0.split_at(1);
+        builder.add_words(&[&left[0], &right[0]]).unwrap();
+        let relation = Relation::compile_binary(
+            &data,
+            InstanceShape::unbounded([]),
+            builder.build().unwrap(),
+            false,
+            Some(128),
+        )
+        .unwrap();
+        let mut inputs = vec![false; wires.len()];
+        inputs[0] = true;
+        let advice = |_| Fp::ONE;
+        let (expected, expected_values, expected_operands) =
+            relation.witness_from_advice(&[], &inputs, advice).unwrap();
+
+        let reads = core::cell::Cell::new(0);
+        let finish = relation.prepare_arithmetic_witness(&[], |cell| {
+            reads.set(reads.get() + 1);
+            advice(cell)
+        });
+        let prepared_reads = reads.get();
+        assert_eq!(prepared_reads, 1);
+        let binary = relation.binary.evaluate_packed(&inputs).unwrap();
+        let (packed, values, operands) = finish(binary).unwrap();
+        assert_eq!(reads.get(), prepared_reads);
+        assert_eq!(packed.words, expected.words);
+        assert_eq!(values, expected_values);
+        assert_eq!(operands, expected_operands);
     }
 
     #[test]
