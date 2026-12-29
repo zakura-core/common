@@ -467,3 +467,15 @@ fn a_payment_by_a_spending_key_accepts_only_mutations_that_leave_it_true() {
     let report = check_payment_mutations(two_note_key(), &Authority::SpendingKey, 16);
     report.assert_coverage(PAYMENT_COVERAGE);
 }
+
+#[test]
+fn a_signed_five_note_payment_accepts_only_mutations_that_leave_it_true() {
+    let report = check_payment_mutations(five_note_key(), &Authority::Signature(0..u16::MAX), 16);
+    report.assert_coverage(PAYMENT_COVERAGE);
+}
+
+#[test]
+fn a_five_note_payment_by_a_spending_key_accepts_only_mutations_that_leave_it_true() {
+    let report = check_payment_mutations(five_note_key(), &Authority::SpendingKey, 16);
+    report.assert_coverage(PAYMENT_COVERAGE);
+}
