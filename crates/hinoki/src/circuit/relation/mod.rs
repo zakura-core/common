@@ -647,6 +647,15 @@ impl<'a> ProductRun<'a> {
         self.products.len()
     }
 
+    /// How many terms the factors of the products have in all.
+    #[cfg(feature = "std")]
+    pub(crate) fn terms(self) -> usize {
+        let factors = self.bounds.chunks_exact(self.degree + 1);
+        factors
+            .map(|bounds| span(&(bounds[0]..bounds[self.degree])).len())
+            .sum()
+    }
+
     /// The run in consecutive pieces of at most `len` products.
     #[cfg(feature = "std")]
     pub(crate) fn pieces(self, len: usize) -> impl Iterator<Item = Self> + use<'a> {
@@ -841,6 +850,11 @@ struct Compiler {
     packed_public: Vec<Cell>,
     // The gates that write their terms after the gates, on all workers.
     later: later::Later,
+    // How many terms come before those of the relation, while the table
+    // of them is written beside what the compiler does next.
+    terms_before: usize,
+    // The slots of the cells of the gate that last left its terms.
+    gate_slots: Vec<Var>,
 }
 
 impl Relation {
@@ -1136,6 +1150,8 @@ impl FieldSide {
             product_degrees: Vec::new(),
             packed_public: layout.narrowed_public,
             later: later::Later::default(),
+            terms_before: 0,
+            gate_slots: Vec::new(),
             widths: layout.widths,
             relation: Relation {
                 equations: Vec::new(),
@@ -1309,11 +1325,15 @@ impl FieldSide {
                 Sized::Nothing => {}
             }
         }
-        c.write_later(workers_are_free());
-        for (lookup, table) in layout.lookups.into_iter().zip(tables) {
-            c.lookup(lookup, table)?;
-        }
-        c.bind_packed_public()?;
+        // The lookups and the public cells read nothing of the terms, and
+        // this thread goes on with them while the terms are written.
+        let lookups = layout.lookups.into_iter().zip(tables);
+        c.write_later_beside(workers_are_free(), move |c| {
+            for (lookup, table) in lookups {
+                c.lookup(lookup, table)?;
+            }
+            c.bind_packed_public()
+        })?;
         let mut widths = widths.to_vec();
         widths.sort_unstable();
         Ok(Self {
@@ -2220,26 +2240,33 @@ impl Compiler {
     /// How many terms the relation has, with those that gates have left
     /// for later: where the next term goes.
     fn terms_len(&self) -> usize {
-        self.relation.terms.len() + self.later.terms
+        self.terms_before + self.relation.terms.len() + self.later.terms
     }
 
     /// [`Self::emit_shaped`] for a gate of a shape that has written a
-    /// gate, with the terms left for [`Self::write_later`]: the cells are
+    /// gate, with the terms left for [`Self::write_later_beside`]: the cells are
     /// read, and the equation and its products are written with the place
-    /// of each form among the terms.
+    /// of each form among the terms. The terms are left with the slots
+    /// that the reads gave, so that writing them reads nothing of the
+    /// compiler.
     fn emit_shaped_later(
         &mut self,
         shape: alloc::sync::Arc<CompiledShape>,
-        cells: Box<[Cell]>,
+        mut cells: Box<[Cell]>,
     ) -> Result<(), &'static str> {
+        let mut slots = core::mem::take(&mut self.gate_slots);
+        slots.clear();
+        slots.resize(cells.len(), shaped::NO_SLOT);
         for &number in &shape.cells {
-            if !matches!(
-                self.read(Atom::Cell(cells[number as usize]))?,
-                Value::Var(_)
-            ) {
+            let Value::Var(slot) = self.read(Atom::Cell(cells[number as usize]))? else {
                 return Err("a compiled gate read a cell without a slot");
-            }
+            };
+            debug_assert_ne!(slot, shaped::NO_SLOT);
+            slots[number as usize] = slot;
         }
+        // A slot is as long as a cell, and goes where the cell was.
+        cells.copy_from_slice(&slots);
+        self.gate_slots = slots;
         let equation = self.relation.equations.len();
         let start = self.terms_len();
         let mut end = start + shape.linear().0.len();
@@ -2264,15 +2291,46 @@ impl Compiler {
         Ok(())
     }
 
-    /// Write the terms that gates left for later: on all workers, or on
-    /// this thread alone.
-    fn write_later(&mut self, on_all_workers: bool) {
+    /// Write the terms that gates left for later, and do `rest`, which
+    /// may write more terms: they come after those.
+    ///
+    /// With `on_all_workers`, a worker with nothing else to do writes the
+    /// terms while this thread does `rest`, and the other workers help it.
+    /// If no worker has taken them up by the end of `rest`, this thread
+    /// does. Otherwise this thread writes them alone, after `rest`.
+    fn write_later_beside<R: Send>(
+        &mut self,
+        on_all_workers: bool,
+        rest: impl FnOnce(&mut Self) -> R + Send,
+    ) -> R {
         if self.later.is_empty() {
-            return;
+            return rest(self);
         }
         let later = core::mem::take(&mut self.later);
-        let terms = &mut self.relation.terms;
-        *terms = later.write(terms, &self.sources, terms.capacity(), on_all_workers);
+        // The terms so far are in the table that is being written. What
+        // `rest` writes goes to a table of its own, and is counted from
+        // where the first ends.
+        let written = core::mem::take(&mut self.relation.terms);
+        let room = written.capacity();
+        self.terms_before = written.len() + later.terms;
+        let write = move |on_all_workers| later.write(&written, room, on_all_workers);
+        let (out, mut terms) = if on_all_workers {
+            crate::multicore::join(|| rest(self), || write(true))
+        } else {
+            let out = rest(self);
+            (out, write(false))
+        };
+        debug_assert_eq!(terms.len(), self.terms_before);
+        // A gate that `rest` wrote may have left its terms too.
+        let after = core::mem::take(&mut self.relation.terms);
+        let after = match core::mem::take(&mut self.later) {
+            later if later.is_empty() => after,
+            later => later.write(&after, 0, false),
+        };
+        terms.extend_from_slice(&after);
+        self.relation.terms = terms;
+        self.terms_before = 0;
+        out
     }
 
     /// [`Self::accumulate`] with cells for slots, as [`Self::gate`] says.
@@ -2913,6 +2971,8 @@ mod tests {
             product_degrees: Vec::new(),
             packed_public: Vec::new(),
             later: later::Later::default(),
+            terms_before: 0,
+            gate_slots: Vec::new(),
             relation,
         }
     }
@@ -2961,7 +3021,8 @@ mod tests {
 
     /// A gate that leaves its terms for later has the terms that it writes
     /// in its turn, where it would have written them, and the coefficients
-    /// of the relation are in the same order.
+    /// of the relation are in the same order. So has what is written
+    /// while those terms are.
     #[test]
     fn the_terms_left_for_later_are_those_written_in_turn() {
         let cell = |cell| Box::new(Expr::Atom(Atom::Cell(cell)));
@@ -3007,8 +3068,27 @@ mod tests {
                     .unwrap();
             }
             assert_eq!(c.later.is_empty(), left == 0);
-            c.write_later(on_all_workers);
+            // What comes after the gates, while their terms are written:
+            // a gate that reads a cell without a slot, a gate of each
+            // shape, and a polynomial after each.
+            let rest = |c: &mut Compiler| {
+                for cells in [[0, 5, 10, 15], [15, 14, 13, 12], [3, 6, 9, 12]] {
+                    let mut scratch = Scratch::default();
+                    let (shape, own) = (c.compiled_shape(&gate(&cells), &shapes, &mut scratch))
+                        .expect("few cells");
+                    let shape = shape.expect("no product is split");
+                    if later && shape.is_written() {
+                        c.emit_shaped_later(shape, own).unwrap();
+                    } else {
+                        c.emit_shaped(&shape, &own).unwrap();
+                    }
+                    c.emit(Poly::value(Value::Var(1)).scale(Fp::from(7)))
+                        .unwrap();
+                }
+            };
+            c.write_later_beside(on_all_workers, rest);
             assert!(c.later.is_empty());
+            assert_eq!(c.terms_before, 0);
             let relation = c.relation;
             let equations = relation.equations.iter();
             let products = relation.products.iter();
@@ -3037,7 +3117,7 @@ mod tests {
         // Written by this thread alone, they are the same.
         assert_eq!(written(true, false).1, later);
         // The terms of the gates, and one for each polynomial in between.
-        assert!(in_turn.0.len() >= 8 * 5 + 8, "{}", in_turn.0.len());
+        assert!(in_turn.0.len() >= 11 * 5 + 11, "{}", in_turn.0.len());
         assert_eq!(in_turn, later);
     }
 

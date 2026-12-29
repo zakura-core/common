@@ -8,12 +8,14 @@
 //! gate's cells with a coefficient of the shape. So such a gate only takes
 //! its place in the table, and the terms of all of them are written
 //! afterwards on all workers, each worker into its own part of the table,
-//! which no thread has touched before it.
+//! which no thread has touched before it. A gate leaves the slots of its
+//! cells with its place, so the table is written from what was left alone,
+//! while the thread that wrote the gates goes on.
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::mem::MaybeUninit;
 
-use super::{Cell, Coefficient, CompiledShape, Var, layout::cells::Numbered};
+use super::{Coefficient, CompiledShape, Var};
 
 type Term = (Var, Coefficient);
 
@@ -22,8 +24,8 @@ enum Part {
     /// Terms written in their turn, which are these of the terms written
     /// so far.
     Written(core::ops::Range<usize>),
-    /// The terms of a gate of a shape, over these cells.
-    Gate(Arc<CompiledShape>, Box<[Cell]>),
+    /// The terms of a gate of a shape, whose cells have these slots.
+    Gate(Arc<CompiledShape>, Box<[Var]>),
 }
 
 /// The parts of the table of terms, in the order of the table.
@@ -50,18 +52,20 @@ impl Later {
         }
     }
 
-    /// Leave the terms of a gate of `shape` over `cells` for later. They
-    /// come after the `written` terms written in their turn so far.
-    pub(super) fn leave(&mut self, written: usize, shape: Arc<CompiledShape>, cells: Box<[Cell]>) {
+    /// Leave the terms of a gate of `shape` for later, with the slots of
+    /// its cells as [`CompiledShape::write`] takes them. They come after
+    /// the `written` terms written in their turn so far.
+    pub(super) fn leave(&mut self, written: usize, shape: Arc<CompiledShape>, slots: Box<[Var]>) {
         self.close(written);
         let terms = shape.terms();
-        self.parts.push((Part::Gate(shape, cells), terms));
+        self.parts.push((Part::Gate(shape, slots), terms));
         self.terms += terms;
     }
 
     /// The whole table: `written`, the terms written in their turn, with
     /// the terms of each gate that left them where the gate took its
-    /// place. `slots` has the slot of each cell of those gates.
+    /// place. It reads nothing else, so it can be made beside whatever
+    /// comes after the gates.
     ///
     /// The table has room for `room` terms, or for itself if that is more.
     /// It is written by all workers, or by this thread if not
@@ -69,7 +73,6 @@ impl Later {
     pub(super) fn write(
         mut self,
         written: &[Term],
-        slots: &Numbered,
         room: usize,
         on_all_workers: bool,
     ) -> Vec<Term> {
@@ -109,7 +112,7 @@ impl Later {
                             to.write(term);
                         }
                     }
-                    Part::Gate(shape, cells) => shape.write(&cells, slots, here, &mut ordered),
+                    Part::Gate(shape, slots) => shape.write(&slots, here, &mut ordered),
                 }
             }
         };

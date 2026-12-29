@@ -14,11 +14,7 @@ use core::{
 use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
-use super::{
-    Cell, Coefficient, Poly, Var,
-    layout::{self, cells::Numbered},
-    room::Room,
-};
+use super::{Cell, Coefficient, Poly, Var, layout, room::Room};
 
 /// What [`super::Compiler::gate`] makes of the gates of a
 /// [`layout::Shape`]: the polynomial and the reads of a
@@ -86,6 +82,9 @@ pub(super) type ShapeTerm = (Cell, Code);
 
 /// No coefficient has this index: a relation has fewer.
 pub(super) const NOT_INTERNED: u32 = u32::MAX;
+
+/// No slot has this number: a relation has fewer.
+pub(super) const NO_SLOT: Var = Var::MAX;
 
 impl CompiledShape {
     /// The shape of a gate that was compiled with the numbers of its
@@ -191,18 +190,19 @@ impl CompiledShape {
         }
     }
 
-    /// Write the terms of a gate of the shape over `cells`, as
+    /// Write the terms of a gate of the shape, as
     /// [`super::Compiler::emit_shaped`] writes them: each form in the order
-    /// of the slots of its cells. A gate of the shape has been written, so
-    /// every coefficient has its index.
+    /// of the slots of its cells. `slots` has the slot of each cell that
+    /// the gate reads, where the gate has the cell, and [`NO_SLOT`] for
+    /// the others. A gate of the shape has been written, so every
+    /// coefficient has its index.
     ///
     /// # Panics
     ///
     /// If `terms` is not the terms of the gate, or a cell has no slot.
     pub(super) fn write(
         &self,
-        cells: &[Cell],
-        slots: &Numbered,
+        slots: &[Var],
         terms: &mut [MaybeUninit<(Var, Coefficient)>],
         ordered: &mut Vec<(Var, Coefficient)>,
     ) {
@@ -212,8 +212,9 @@ impl CompiledShape {
         let mut store = |form: &[ShapeTerm]| {
             ordered.clear();
             ordered.extend(form.iter().map(|&(number, code)| {
-                let slot = slots.get(cells[number as usize] as usize);
-                (slot.expect("the cell was read"), self.index(code))
+                let slot = slots[number as usize];
+                assert_ne!(slot, NO_SLOT, "the cell was read");
+                (slot, self.index(code))
             }));
             ordered.sort_unstable_by_key(|&(var, _)| var);
             for &written in ordered.iter() {

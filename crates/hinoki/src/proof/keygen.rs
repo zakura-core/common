@@ -153,11 +153,12 @@ impl KeygenOptions {
             };
             let field = || {
                 let data = assembled()?;
-                // The workers have the binary circuit, and then what the
-                // key needs of it alone. Until that is made the key may
-                // wait for them longer than for this thread, which then
-                // asks nothing more of them.
-                let workers_are_free = || one || part.get().is_some();
+                // The workers have the binary circuit. Until it is whole
+                // the key may wait for them longer than for this thread,
+                // which then asks nothing of them. Once it is, they have
+                // what the key needs of the circuit alone, which is two
+                // things at a time, and the others have nothing.
+                let workers_are_free = || one || whole.get().is_some();
                 let shape = instance_shape.clone();
                 let field = FieldSide::compile_beside(
                     &data,
@@ -498,12 +499,21 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
     // the lengths of its forms are each written in four bytes.
     let short = |x: usize| u32::try_from(x).expect("a relation has fewer than 2^32 bits");
     h.update(b"Pallas relation in short numbers v1");
-    let mut slots = Vec::with_capacity(8 * relation.slots.len());
-    for slot in &relation.slots {
-        slots.extend_from_slice(&short(slot.bit()).to_le_bytes());
-        slots.extend_from_slice(&short(slot.width()).to_le_bytes());
+    // The slots, the equations and the products are written on all
+    // workers, some at a time. The hash reads them in order, a chunk
+    // where it lies unless it is in two pieces. So a piece is several
+    // chunks long, and is written to room that was made for all of it.
+    use crate::circuit::binary_circuit::encode_blocks;
+    for bytes in encode_blocks(&relation.slots, 1 << 14, |slots| {
+        let mut out = Vec::with_capacity(8 * slots.len());
+        for slot in slots {
+            out.extend_from_slice(&short(slot.bit()).to_le_bytes());
+            out.extend_from_slice(&short(slot.width()).to_le_bytes());
+        }
+        out
+    }) {
+        h.update_owned(bytes);
     }
-    h.update(&slots);
     // A relation has few distinct coefficients and a million terms. The
     // coefficients are written once, in the order of their indices, and
     // each term names its coefficient by index: eight bytes a term in place
@@ -514,9 +524,6 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
     for coefficient in relation.coefficients() {
         h.update(coefficient.to_repr().as_ref());
     }
-    // The equations and products are written on all workers, some at a
-    // time. The hash reads them in order.
-    use crate::circuit::binary_circuit::encode_blocks;
     let number_to = |out: &mut Vec<u8>, x: usize| out.extend_from_slice(&short(x).to_le_bytes());
     let terms_to = |out: &mut Vec<u8>, form: &_| {
         for (slot, coefficient) in relation.indexed_terms(form) {
@@ -524,42 +531,40 @@ fn relation_fields(relation: &Relation, h: &mut crate::transcript::BufferedHashe
             out.extend_from_slice(&coefficient.to_le_bytes());
         }
     };
-    for equations in relation.equations.chunks(1 << 14) {
-        for bytes in encode_blocks(equations, 64, |equations| {
-            let mut out = Vec::new();
-            for equation in equations {
-                out.extend_from_slice(&equation.constant.index().to_le_bytes());
-                number_to(&mut out, equation.linear.len());
-                terms_to(&mut out, &equation.linear);
-            }
-            out
-        }) {
-            h.update_owned(bytes);
+    for bytes in encode_blocks(&relation.equations, 1 << 11, |equations| {
+        let terms = equations.iter().map(|equation| equation.linear.len());
+        let mut out = Vec::with_capacity(8 * (equations.len() + terms.sum::<usize>()));
+        for equation in equations {
+            out.extend_from_slice(&equation.constant.index().to_le_bytes());
+            number_to(&mut out, equation.linear.len());
+            terms_to(&mut out, &equation.linear);
         }
+        out
+    }) {
+        h.update_owned(bytes);
     }
     if relation.factored {
         h.update(b"factored Pallas gates v1");
     }
     let runs: Vec<_> = (relation.product_runs())
-        .flat_map(|run| run.pieces(64))
+        .flat_map(|run| run.pieces(1 << 10))
         .collect();
-    for runs in runs.chunks(1 << 8) {
-        for bytes in encode_blocks(runs, 1, |run| {
-            let run = run[0];
-            let mut out = Vec::new();
-            for (term, factors) in run.iter() {
-                number_to(&mut out, term.equation as usize);
-                number_to(&mut out, run.degree);
-                for form in factors {
-                    number_to(&mut out, form.len());
-                    terms_to(&mut out, &form);
-                }
-                out.extend_from_slice(&term.coefficient.index().to_le_bytes());
+    for bytes in encode_blocks(&runs, 1, |run| {
+        let run = run[0];
+        let numbers = run.len() * (3 + run.degree);
+        let mut out = Vec::with_capacity(4 * numbers + 8 * run.terms());
+        for (term, factors) in run.iter() {
+            number_to(&mut out, term.equation as usize);
+            number_to(&mut out, run.degree);
+            for form in factors {
+                number_to(&mut out, form.len());
+                terms_to(&mut out, &form);
             }
-            out
-        }) {
-            h.update_owned(bytes);
+            out.extend_from_slice(&term.coefficient.index().to_le_bytes());
         }
+        out
+    }) {
+        h.update_owned(bytes);
     }
     for &(equation, cell) in &relation.public {
         number(h, equation);
