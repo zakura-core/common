@@ -9,9 +9,12 @@ use super::{
     super::binary_field::{self, ProductSum, dot, equality_table, interpolate},
     BinaryMasks, BitLinearMap, Exchange, F, PACKING_LOG, Packed, Shape, SumClaimGf,
 };
-use crate::multicore::{TheBestReduce, prelude::*};
 #[cfg(feature = "std")]
 use crate::proof::reductions::binary_sumcheck::{BinaryWeights, ProjectedColumns};
+use crate::{
+    multicore::{TheBestReduce, prelude::*},
+    transcript::Blake2sTranscript,
+};
 
 pub(super) use self::trace_packing::MASK_WORDS;
 
@@ -23,13 +26,72 @@ pub(super) fn proof_len(rounds: usize, work_bytes: usize) -> usize {
     (2 * rounds + LANES + 1) * size_of::<F>() + (rounds + 2) * work_bytes
 }
 
+/// The weights and the compact descriptor that determines them.
+pub(super) struct PackedWeights {
+    point: Vec<F>,
+    occupied: usize,
+    map: Vec<F>,
+    coefficients: Vec<F>,
+}
+
+struct PackedPoint {
+    coordinates: Vec<F>,
+    equality: Vec<F>,
+    occupied: usize,
+}
+
+impl PackedPoint {
+    fn new(coordinates: &[F], occupied: usize) -> Self {
+        Self {
+            coordinates: coordinates.to_vec(),
+            equality: equality_table(coordinates),
+            occupied,
+        }
+    }
+}
+
+impl PackedWeights {
+    fn new(point: PackedPoint, map: Vec<F>, masks: Vec<F>) -> Self {
+        let table = BitLinearMap::new(&map);
+        let equality = &point.equality[..point.occupied];
+        let mut coefficients = if binary_field::opt_f_enabled() {
+            table.apply_slice(equality)
+        } else {
+            equality
+                .into_par_iter()
+                .map(|word| table.at(0, &word.to_bytes()))
+                .collect()
+        };
+        coefficients.extend(masks);
+        Self {
+            point: point.coordinates,
+            occupied: point.occupied,
+            map,
+            coefficients,
+        }
+    }
+
+    pub(super) fn absorb(&self, transcript: &mut Blake2sTranscript) {
+        transcript.absorb_slice(&(self.occupied as u64).to_le_bytes());
+        let masks = &self.coefficients[self.occupied..];
+        for fields in [self.point.as_slice(), &self.map, masks] {
+            transcript.absorb_slice(&(fields.len() as u64).to_le_bytes());
+            transcript.absorb_fields(fields);
+        }
+    }
+
+    pub(super) fn into_dense(self) -> Vec<F> {
+        self.coefficients
+    }
+}
+
 pub(super) fn reduce_masked(
     exchange: &mut Exchange<'_>,
     shape: Shape,
     mut claim: SumClaimGf<'_>,
     layout: BinaryMasks,
     prover: Option<(&Packed, &[F])>,
-) -> Option<(Vec<F>, F)> {
+) -> Option<(PackedWeights, F)> {
     let mask_weights = core::mem::take(&mut claim.mask_weights);
     let affine_words = layout.affine_words();
     if mask_weights.len() != affine_words {
@@ -54,14 +116,14 @@ fn reduce_terminal(
     mut mask_weights: Vec<F>,
     layout: BinaryMasks,
     prover: Option<(&Packed, &[F])>,
-) -> Option<(Vec<F>, F)> {
+) -> Option<(PackedWeights, F)> {
     let (lane_point, packed_point) = terminal.point.split_at(PACKING_LOG);
-    let packed_eq = equality_table(packed_point);
+    let point = PackedPoint::new(packed_point, layout.witness_words);
     let lane_weights: [F; LANES] = equality_table(lane_point)
         .try_into()
         .unwrap_or_else(|_| unreachable!("one weight per bit of a packed word"));
     let lane_weights = lane_weights.map(|w| w * terminal.weight);
-    let slices = prover.map(|(witness, _)| tensor_slices(&packed_eq, witness));
+    let slices = prover.map(|(witness, _)| tensor_slices(&point.equality, witness));
     // Include the inherited mask claim as its value times the product of
     // all address coordinates. Its Boolean cube sum is that value, and it
     // affects only the linear coefficient in each round.
@@ -74,7 +136,7 @@ fn reduce_terminal(
         exchange,
         trace_packing::Claim {
             target: terminal.target,
-            word_weights: &packed_eq[..layout.witness_words],
+            point,
             lane_weights: &lane_weights,
             sumcheck_weights: &mask_weights,
         },
@@ -987,6 +1049,63 @@ fn set_bits(mut bits: u128) -> impl Iterator<Item = usize> {
 mod tests {
     use super::super::super::binary_field::dot;
     use super::*;
+
+    #[test]
+    fn packed_descriptor_binds_the_truncated_equality_table_and_mask_tail() {
+        let point = [F::from_bits(5), F::from_bits(11)];
+        let masks = [F::from_bits(19), F::from_bits(37)];
+        let map: Vec<_> = (0..LANES)
+            .map(|i| F::from_bits(1u128.rotate_left((i as u32 + 17) % 128)))
+            .collect();
+        let occupied = 3;
+        let weights = |point: &[F], occupied, map: Vec<F>, masks: &[F]| {
+            PackedWeights::new(PackedPoint::new(point, occupied), map, masks.to_vec())
+        };
+        let challenge = |weights: &PackedWeights| {
+            let mut transcript = Blake2sTranscript::new();
+            weights.absorb(&mut transcript);
+            transcript.field()
+        };
+
+        let packed = weights(&point, occupied, map.clone(), &masks);
+        let [x, y] = point;
+        let expected: Vec<_> = [
+            (F::ONE + x) * (F::ONE + y),
+            x * (F::ONE + y),
+            (F::ONE + x) * y,
+        ]
+        .into_iter()
+        .map(|word| {
+            set_bits(word.bits())
+                .map(|i| map[i])
+                .fold(F::ZERO, |sum, image| sum + image)
+        })
+        .chain(masks)
+        .collect();
+        let initial = challenge(&packed);
+        assert_eq!(packed.into_dense(), expected);
+
+        let mut reference = Blake2sTranscript::new();
+        reference.absorb_slice(&(occupied as u64).to_le_bytes());
+        for fields in [point.as_slice(), &map, &masks] {
+            reference.absorb_slice(&(fields.len() as u64).to_le_bytes());
+            for field in fields {
+                reference.absorb_slice(&field.to_bytes());
+            }
+        }
+        assert_eq!(initial, reference.field());
+
+        let mut other_map = map.clone();
+        other_map[0] += F::ONE;
+        for other in [
+            weights(&[y, x], occupied, map.clone(), &masks),
+            weights(&point, occupied + 1, map.clone(), &masks),
+            weights(&point, occupied, other_map, &masks),
+            weights(&point, occupied, map, &[masks[1], masks[0]]),
+        ] {
+            assert_ne!(initial, challenge(&other));
+        }
+    }
 
     #[test]
     fn combined_columns_match_individual_bits() {

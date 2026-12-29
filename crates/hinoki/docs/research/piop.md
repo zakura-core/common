@@ -499,10 +499,25 @@ the final weights for the terminal inner product.
 
 ### BEEP messages
 
-The fourth transcript uses `Halo2 BEEP opening v1`. Absorb the first root,
+The fourth transcript uses `Halo2 BEEP opening v2`. Absorb the first root,
 opening frame, `data_words` as 8 bytes, mixer seed, binding evaluations and
-the 32-byte context from the ring switch. Absorb each extended weight as a
-separate message, then the target.
+the 32-byte context from the ring switch. Then absorb the occupied witness-word
+count and three field vectors in order:
+
+1. The packed-word equality point, with the low coordinate first.
+2. The trace map's images of the polynomial basis, in increasing degree.
+3. The affine, sumcheck and trace mask coefficients in commitment order.
+
+Each count is a separate message containing an 8-byte little-endian integer.
+Each field vector starts with its count and absorbs its fields as separate
+messages. The occupied count takes a prefix of the equality table. Applying
+the specified trace map to that prefix and appending the mask coefficients
+gives the logical weights. The bound mixer seed and opening frame determine
+the pad weights and zero padding. Both parties use these same derived
+coefficients in BEEP. Absorb the target as the last statement message.
+
+Version 1 absorbed the entire extended vector. Version 2 changes the
+challenges, so proofs must be generated and verified with the same version.
 
 1. Check the batch nonce and sample three weights for the packed claim and
    the two initial binding evaluations.
