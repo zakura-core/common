@@ -15,7 +15,7 @@ use crate::hardware_wallet::{
 };
 use alloc::vec::Vec;
 use core::array::from_fn;
-use hinoki::{BinaryCircuitBuilder as Builder, BinaryWire as Wire};
+use hinoki::{BinaryCircuitBuilder as Builder, BinaryWire as Wire, InputBits};
 
 /// Only the first group of single-node hashes uses the shorter block layout.
 const SHORT_NODES: usize = 64;
@@ -199,11 +199,17 @@ impl Hashes {
         g: &mut Builder,
         pos: &Position,
         digest: &[Wire],
-        signature: &[Wire],
+        signature: InputBits,
         height: usize,
     ) -> Bits {
         let mut roots = Vec::new();
-        for (tree, proof) in signature.chunks_exact((height + 1) * NODE).enumerate() {
+        let mut rest = signature;
+        for tree in 0..signature.len() / ((height + 1) * NODE) {
+            // The wires of a tree are made for the tree alone, in the room
+            // that the tree before it left.
+            let (proof, after) = rest.split_at((height + 1) * NODE);
+            rest = after;
+            let proof = proof.to_vec();
             let mut index = extract(digest, height * tree, height);
             index[height..].clone_from_slice(&number::<32>(tree as u64)[..32 - height]);
             let leaf = self.node(g, pos.address(3, 0, &index), &proof[..NODE]);
@@ -821,19 +827,19 @@ impl Hashes {
         pos: &Position,
         seed: &[Wire],
         message: &[Wire],
-        sig: &[Wire],
+        sig: InputBits,
         checks: &mut Bits,
     ) -> Bits {
         let addr = pos.address(0, 0, &number(0));
-        let block = [seed, &addr, message, &sig[..32]].concat();
+        let (salt, chains) = sig.split_at(32);
+        let block = [seed, &addr, message, &salt.to_vec()].concat();
         assert_eq!(block.len(), (2 * BYTES + 4 + 22) * 8);
         let digits = temporary::hash_256s(g, WOTS_DOMAIN, &block).unwrap();
-        let (chains, trailing) = sig[32..].as_chunks::<NODE>();
-        assert!(trailing.is_empty());
-        assert_eq!(chains.len(), CHAINS);
-        // The rows stay one after another, as the gates that restore them
-        // and the hash of them read them: a row is too large to move twice.
-        let mut rows = sig[32..].to_vec();
+        assert_eq!(chains.len(), CHAINS * NODE);
+        // The rows are written here, one after another, as the gates that
+        // restore them and the hash of them read them: a row is too large
+        // to write in one place and move to another.
+        let mut rows = chains.to_vec();
         // The private witness may supply values in slot order. Derive
         // the original chain addresses and the entire inverse permutation
         // inside the circuit. Every signature element is used exactly once.
@@ -867,12 +873,14 @@ pub(in super::super) fn signature(
     context: &[u8],
     tx: &[Wire],
     pk: &[Wire],
-    sig: &[Wire],
+    sig: InputBits,
 ) -> Wire {
     let heights = HEIGHTS;
     let (seed, root) = pk.split_at(NODE);
+    // The wires of the signature are made a part at a time, where the part
+    // is read: all of them at once are several megabytes that are used once.
     let (r, rest) = sig.split_at(NODE);
-    let digest = message_digest(g, context, tx, pk, r);
+    let digest = message_digest(g, context, tx, pk, &r.to_vec());
     let (fors_bits, total): (usize, usize) = (TREES * FORS_HEIGHT, heights.iter().sum());
     let mut index = extract(&digest, fors_bits, total);
     let hashes = Hashes {
@@ -898,7 +906,7 @@ pub(in super::super) fn signature(
         let (path, remaining) = tail.split_at(height * NODE);
         rest = remaining;
         let leaf = hashes.compact_wots(g, &pos, seed, &node, wots, &mut checks);
-        node = hashes.path(g, &pos, &pos.leaf, leaf, path, 2);
+        node = hashes.path(g, &pos, &pos.leaf, leaf, &path.to_vec(), 2);
         index = pos.tree;
     }
     assert!(rest.is_empty());
@@ -1093,11 +1101,11 @@ fn signature_binds_the_transaction_key_and_signature() {
     let mut g = Builder::new()
         .with_constant_folding()
         .require_aligned_projection();
-    let inputs: Bits = (0..(SIGHASH_BYTES + KEY + SIG_BYTES) * 8)
+    let inputs: Bits = (0..(SIGHASH_BYTES + KEY) * 8)
         .map(|_| g.input().unwrap())
         .collect();
-    let (tx, rest) = inputs.split_at(SIGHASH_BYTES * 8);
-    let (pk, sig) = rest.split_at(KEY * 8);
+    let (tx, pk) = inputs.split_at(SIGHASH_BYTES * 8);
+    let sig = g.input_bits(SIG_BYTES * 8).unwrap();
     let invalid = signature(&mut g, CONTEXT, tx, pk, sig);
     let slot = g.wire_index(&invalid).unwrap();
     let circuit = g.build().unwrap();
@@ -1172,11 +1180,11 @@ fn signature_binds_the_payment_context() {
     let mut g = Builder::new()
         .with_constant_folding()
         .require_aligned_projection();
-    let inputs: Bits = (0..(SIGHASH_BYTES + KEY + SIG_BYTES) * 8)
+    let inputs: Bits = (0..(SIGHASH_BYTES + KEY) * 8)
         .map(|_| g.input().unwrap())
         .collect();
-    let (tx, rest) = inputs.split_at(SIGHASH_BYTES * 8);
-    let (pk, sig) = rest.split_at(KEY * 8);
+    let (tx, pk) = inputs.split_at(SIGHASH_BYTES * 8);
+    let sig = g.input_bits(SIG_BYTES * 8).unwrap();
     let invalid = signature(&mut g, PAYMENT, tx, pk, sig);
     let slot = g.wire_index(&invalid).unwrap();
     let circuit = g.build().unwrap();
