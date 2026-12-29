@@ -633,6 +633,53 @@ struct ProductGroup {
     bounds: u32,
 }
 
+/// Consecutive slots of a table with a word for each slot, for [`scatter`].
+pub(crate) struct Piece<'a> {
+    start: usize,
+    words: &'a mut [Fp],
+}
+
+impl Piece<'_> {
+    /// The word of `slot`, if the piece holds it.
+    #[inline]
+    pub(crate) fn word(&mut self, slot: Var) -> Option<&mut Fp> {
+        self.words.get_mut((slot as usize).wrapping_sub(self.start))
+    }
+}
+
+/// Adds to `words` what `fill` adds to a piece of them, for pieces that
+/// together are `words`, one to a worker.
+///
+/// The sums that weight a relation's slots add a product for every term of
+/// its equations and of the factors of its products, each to the word of the
+/// term's slot. The terms are in the order of the equations, so the slots of
+/// neighbouring terms are anywhere. Every worker goes through all the terms
+/// and adds those of its own slots: reading a term costs little beside the
+/// multiplication, and field sums do not depend on their order.
+pub(crate) fn scatter(words: &mut [Fp], fill: impl Fn(&mut Piece<'_>) + Sync) {
+    #[cfg(feature = "multicore")]
+    {
+        use crate::multicore::{current_num_threads, prelude::*};
+        // Fewer slots than this are not worth a second pass over the terms.
+        const MIN_SLOTS: usize = 1 << 12;
+        let workers = current_num_threads();
+        if workers > 1 && words.len() >= 2 * MIN_SLOTS {
+            let len = words.len().div_ceil(workers).max(MIN_SLOTS);
+            words
+                .par_chunks_mut(len)
+                .enumerate()
+                .for_each(|(piece, words)| {
+                    fill(&mut Piece {
+                        start: piece * len,
+                        words,
+                    })
+                });
+            return;
+        }
+    }
+    fill(&mut Piece { start: 0, words });
+}
+
 /// The products of a [`ProductGroup`].
 #[derive(Clone, Copy)]
 pub(crate) struct ProductRun<'a> {
@@ -1424,9 +1471,25 @@ impl Relation {
             })
     }
 
+    #[cfg(test)]
     pub(crate) fn add_scaled_terms(&self, words: &mut [Fp], range: &Span, weight: Fp) {
         for &(slot, coefficient) in &self.terms[span(range)] {
             let word = &mut words[slot as usize];
+            match coefficient {
+                Coefficient::ZERO => (),
+                Coefficient::ONE => *word += weight,
+                Coefficient::NEG_ONE => *word -= weight,
+                _ => *word += weight * self.coefficient(coefficient),
+            }
+        }
+    }
+
+    /// [`Self::add_scaled_terms`] for the slots that `piece` holds.
+    pub(crate) fn add_scaled_terms_in(&self, piece: &mut Piece<'_>, range: &Span, weight: Fp) {
+        for &(slot, coefficient) in &self.terms[span(range)] {
+            let Some(word) = piece.word(slot) else {
+                continue;
+            };
             match coefficient {
                 Coefficient::ZERO => (),
                 Coefficient::ONE => *word += weight,

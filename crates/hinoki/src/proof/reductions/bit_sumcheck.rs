@@ -122,6 +122,11 @@ impl BitChunks {
         }
     }
 
+    /// The interval at `index` of [`Self::intervals`].
+    pub(super) fn interval(&self, index: usize) -> WordShape {
+        self.words[index].word()
+    }
+
     pub(super) fn intervals(&self) -> impl ExactSizeIterator<Item = WordShape> + '_ {
         self.words.iter().copied().map(Interval::word)
     }

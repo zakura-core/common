@@ -9,7 +9,7 @@ use crate::LazyLock;
 use alloc::{vec, vec::Vec};
 
 use super::super::{BitLinearMap, Exchange, F, PACKING_LOG, dot};
-use crate::multicore::prelude::*;
+use super::{PackedPoint, PackedWeights};
 
 const LANES: usize = 1 << PACKING_LOG;
 pub(in crate::pcs) const MASK_WORDS: usize = LANES + 2;
@@ -73,7 +73,7 @@ impl TraceBasis {
 /// field-linear form in the auxiliary sumcheck masks.
 pub(super) struct Claim<'a> {
     pub(super) target: F,
-    pub(super) word_weights: &'a [F],
+    pub(super) point: PackedPoint,
     pub(super) lane_weights: &'a [F; LANES],
     pub(super) sumcheck_weights: &'a [F],
 }
@@ -82,7 +82,7 @@ pub(super) fn reduce(
     exchange: &mut Exchange<'_>,
     claim: Claim<'_>,
     prover: Option<(&[F; LANES], &[F])>,
-) -> Option<(Vec<F>, F)> {
+) -> Option<(PackedWeights, F)> {
     let basis = &*BASIS;
     let rho = F::from_bits(1 << basis.trace.trailing_zeros());
     let prover = prover.map(|(slices, masks)| {
@@ -178,31 +178,18 @@ pub(super) fn reduce(
             })
             .collect::<Vec<_>>()
     };
-    let packed_map = BitLinearMap::new(&packed_map);
     let mask_multiplier = dot(&basis.dual, &gamma);
-    let mut weights = if crate::binary_field::opt_f_enabled() {
-        packed_map.apply_slice(claim.word_weights)
-    } else {
-        claim
-            .word_weights
-            .into_par_iter()
-            .map(|word| packed_map.at(0, &word.to_bytes()))
-            .collect::<Vec<_>>()
-    };
+    let mut masks = vec![F::ZERO; claim.sumcheck_weights.len()];
     if crate::binary_field::opt_f_enabled() {
-        let base = weights.len();
-        weights.resize(base + claim.sumcheck_weights.len(), F::ZERO);
-        crate::binary_field::mul_scalar_into(
-            claim.sumcheck_weights,
-            &mut weights[base..],
-            mask_multiplier,
-        );
+        crate::binary_field::mul_scalar_into(claim.sumcheck_weights, &mut masks, mask_multiplier);
     } else {
-        weights.extend(claim.sumcheck_weights.iter().map(|&w| w * mask_multiplier));
+        for (mask, &weight) in masks.iter_mut().zip(claim.sumcheck_weights) {
+            *mask = weight * mask_multiplier;
+        }
     }
-    weights.extend(delta.iter().zip(&gamma).map(|(&d, &g)| g + eta * d));
-    weights.extend([eta, F::ONE]);
-    Some((weights, target))
+    masks.extend(delta.iter().zip(&gamma).map(|(&d, &g)| g + eta * d));
+    masks.extend([eta, F::ONE]);
+    Some((PackedWeights::new(claim.point, packed_map, masks), target))
 }
 
 /// Add the slice contributions with one rolling row of shifted weights.

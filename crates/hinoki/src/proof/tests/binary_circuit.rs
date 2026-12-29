@@ -674,7 +674,7 @@ fn a_stuck_generator_does_not_expose_the_masks() {
     };
     let keys = DeviceKeys::new(separated_word_key);
     FRAMES.with(|frames| frames.replace(keys.frames.clone()));
-    let mixer_seeds = [(0xb5, 0x6e), (0xb4, 0x6e)].map(|(x, y)| {
+    let masking_seeds = [(0xb5, 0x6e), (0xb4, 0x6e)].map(|(x, y)| {
         let (words, public, inputs) = words_witness_of(x, y);
         let advice = keys.split.synthesize(&words, &[&public]).unwrap();
         let proof = keys
@@ -682,10 +682,10 @@ fn a_stuck_generator_does_not_expose_the_masks() {
             .prove_with_device(advice, &[&public], &inputs, device)
             .unwrap();
         assert!(keys.verify(&[&public], &proof.to_bytes()));
-        proof.binding.mixer_seed
+        proof.binding.masking_seed
     });
-    assert!(!mixer_seeds.contains(&[STUCK; 32]));
-    assert_ne!(mixer_seeds[0], mixer_seeds[1]);
+    assert!(!masking_seeds.contains(&[STUCK; 32]));
+    assert_ne!(masking_seeds[0], masking_seeds[1]);
 }
 
 // `DeviceKey::from_bytes` reads only bytes of its own format version, for
@@ -1700,6 +1700,6 @@ fn fixed_randomness_proof_matches_reference_build() {
     assert_eq!(bytes.len(), 55_914);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "9687bf527f25f4403bd46e3baf48ac15e91bd3bb1a6b1420c2116503f798bd95"
+        "1e806638b3f9c33c2784799a2caf6e0ef83e924e82bc8547c9061ed87ddc423d"
     );
 }

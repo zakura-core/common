@@ -29,7 +29,7 @@ pub(super) fn domain(label: &str) -> State {
     state
 }
 
-/// The calling transcript or mixer has already absorbed the domain and inputs.
+/// Expands a state that has already absorbed the domain and inputs.
 pub(super) fn expand(state: &State) -> Reader {
     Reader::new(&[], state.finalize().as_array())
 }
@@ -102,6 +102,38 @@ impl Reader {
     pub(super) fn set_position(&mut self, position: u64) {
         assert!(position <= LIMIT);
         self.position = position;
+    }
+
+    /// [`Self::fill`] with the output blocks shared among the workers. Each
+    /// block depends only on the root and its index, so the bytes are the
+    /// same.
+    #[cfg(feature = "multicore")]
+    pub(super) fn fill_on_workers(&mut self, out: &mut [u8]) {
+        use crate::multicore::prelude::*;
+
+        // Whole output blocks and whole batches of them, and long enough
+        // that a worker's share outweighs handing it over.
+        const CHUNK: usize = 1 << 13;
+        if !self.position.is_multiple_of(OUTBYTES as u64) || out.len() < 2 * CHUNK {
+            return self.fill(out);
+        }
+        assert!(
+            out.len() as u64 <= LIMIT - self.position,
+            "BLAKE2Xs stream exhausted"
+        );
+        let (root, start) = (self.root, self.position);
+        out.par_chunks_mut(CHUNK)
+            .enumerate()
+            .for_each(|(i, chunk)| {
+                let mut reader = Reader {
+                    root,
+                    position: start + (i * CHUNK) as u64,
+                    cached: None,
+                    block: [0; OUTBYTES],
+                };
+                reader.fill(chunk);
+            });
+        self.position += out.len() as u64;
     }
 
     pub(super) fn fill(&mut self, mut out: &mut [u8]) {
@@ -196,6 +228,28 @@ mod tests {
             let mut across = [0; 3];
             stream.fill(&mut across);
             assert_eq!(across, bytes[OUTBYTES - 1..OUTBYTES + 2]);
+        }
+    }
+
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn workers_fill_the_bytes_of_the_stream() {
+        let seed = std::array::from_fn(|i| i as u8);
+        // Short of a chunk, a whole number of chunks, and a part of one over.
+        for len in [100, 1 << 14, (5 << 13) + 77] {
+            for start in [0, 3 * OUTBYTES as u64, 5] {
+                let mut expected = vec![0; len + 9];
+                let mut stream = masks(&seed);
+                stream.set_position(start);
+                stream.fill(&mut expected);
+                let mut bytes = vec![0; len + 9];
+                let mut stream = masks(&seed);
+                stream.set_position(start);
+                stream.fill_on_workers(&mut bytes[..len]);
+                // The stream goes on from where the workers stopped.
+                stream.fill(&mut bytes[len..]);
+                assert_eq!(bytes, expected, "{len} bytes from {start}");
+            }
         }
     }
 
