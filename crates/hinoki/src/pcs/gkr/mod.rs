@@ -1250,6 +1250,15 @@ fn unit_lane_weight(fold_point: &[F], active_folds: usize) -> F {
     fold_point[1]
 }
 
+/// The longest tables that a round reduces on the calling thread. Asking the
+/// workers costs more than such a round takes.
+const SHORT_ROUND: usize = 1 << 15;
+
+/// Whether a round over tables of `len` values stays on the calling thread.
+fn on_this_thread(len: usize) -> bool {
+    len <= SHORT_ROUND
+}
+
 struct RoundWeights {
     low: Vec<F>,
     high: Vec<F>,
@@ -1341,12 +1350,6 @@ impl RoundWeights {
     fn block(&self, high: F, mut load: impl FnMut(usize) -> [F; 4]) -> [F; 2] {
         let mut endpoint = ProductSum::default();
         let mut quadratic = ProductSum::default();
-        for i in 0..self.scaled {
-            let [a0, a1, b0, b1] = load(i);
-            let (a, b) = if self.send_one { (a1, b1) } else { (a0, b0) };
-            endpoint.add(a, b);
-            quadratic.add(a0 + a1, b0 + b1);
-        }
         for (i, &w) in self.low.iter().enumerate() {
             let [a0, a1, b0, b1] = load(i);
             let (a, b) = if self.send_one { (a1, b1) } else { (a0, b0) };
@@ -1356,31 +1359,70 @@ impl RoundWeights {
         [endpoint.sum() * high, quadratic.sum() * high]
     }
 
+    /// [`Self::block`] for whole slices of a block whose left values carry
+    /// their lane weights.
+    fn scaled_block(&self, high: F, a0: &[F], a1: &[F], b0: &[F], b1: &[F]) -> [F; 2] {
+        const STEP: usize = 64;
+        let (a, b) = if self.send_one { (a1, b1) } else { (a0, b0) };
+        let mut endpoint = ProductSum::default();
+        endpoint.add_pairs(a, b);
+        let mut quadratic = ProductSum::default();
+        let mut left = [F::ZERO; STEP];
+        let mut right = [F::ZERO; STEP];
+        for start in (0..a0.len()).step_by(STEP) {
+            let len = STEP.min(a0.len() - start);
+            for i in 0..len {
+                left[i] = a0[start + i] + a1[start + i];
+                right[i] = b0[start + i] + b1[start + i];
+            }
+            quadratic.add_pairs(&left[..len], &right[..len]);
+        }
+        [endpoint.sum() * high, quadratic.sum() * high]
+    }
+
     fn evaluate(&self, a: &[F], b: &[F]) -> [F; 2] {
         let half = a.len() / 2;
         let size = self.size();
-        let mut coefficients = (&self.high)
-            .into_par_iter()
-            .enumerate()
-            .map(|(block, &high)| {
-                let start = block * size;
-                if self.scaled == 0 && binary_field::opt_f_enabled() {
-                    let [e, q] = binary_field::gkr_eval_block(
-                        &self.low,
-                        &a[start..start + size],
-                        &a[start + half..start + half + size],
-                        &b[start..start + size],
-                        &b[start + half..start + half + size],
-                        self.send_one,
-                    );
-                    return [e * high, q * high];
-                }
-                self.block(high, |j| {
-                    let i = start + j;
-                    [a[i], a[i + half], b[i], b[i + half]]
-                })
+        let round = |(block, &high): (usize, &F)| {
+            let start = block * size;
+            if self.scaled != 0 {
+                return self.scaled_block(
+                    high,
+                    &a[start..start + size],
+                    &a[start + half..start + half + size],
+                    &b[start..start + size],
+                    &b[start + half..start + half + size],
+                );
+            }
+            if binary_field::opt_f_enabled() {
+                let [e, q] = binary_field::gkr_eval_block(
+                    &self.low,
+                    &a[start..start + size],
+                    &a[start + half..start + half + size],
+                    &b[start..start + size],
+                    &b[start + half..start + half + size],
+                    self.send_one,
+                );
+                return [e * high, q * high];
+            }
+            self.block(high, |j| {
+                let i = start + j;
+                [a[i], a[i + half], b[i], b[i + half]]
             })
-            .the_best_reduce(|| [F::ZERO; 2], add_round);
+        };
+        let mut coefficients = if on_this_thread(a.len()) {
+            self.high
+                .iter()
+                .enumerate()
+                .map(round)
+                .fold([F::ZERO; 2], add_round)
+        } else {
+            (&self.high)
+                .into_par_iter()
+                .enumerate()
+                .map(round)
+                .the_best_reduce(|| [F::ZERO; 2], add_round)
+        };
         coefficients[0] += self.constant;
         coefficients
     }
@@ -1390,31 +1432,38 @@ impl RoundWeights {
     fn scale_and_evaluate(&self, a: &mut [F], b: &[F], lanes: &[F]) -> [F; 2] {
         let size = self.size();
         assert_eq!(size, lanes.len());
+        let serial = on_this_thread(a.len());
         let half = a.len() / 2;
         let (a0, a1) = a.split_at_mut(half);
         let (b0, b1) = b.split_at(half);
+        type Block<'b> = (usize, (((&'b mut [F], &'b mut [F]), &'b [F]), &'b [F]));
+        let round = |(block, (((a0, a1), b0), b1)): Block<'_>| {
+            binary_field::mul_assign_slice(a0, lanes);
+            binary_field::mul_assign_slice(a1, lanes);
+            self.scaled_block(self.high[block], a0, a1, b0, b1)
+        };
         #[cfg(feature = "multicore")]
-        let blocks = a0
-            .par_chunks_exact_mut(size)
-            .zip(a1.par_chunks_exact_mut(size))
-            .zip(b0.par_chunks_exact(size))
-            .zip(b1.par_chunks_exact(size));
-        #[cfg(not(feature = "multicore"))]
-        let blocks = a0
+        if !serial {
+            let mut coefficients = a0
+                .par_chunks_exact_mut(size)
+                .zip(a1.par_chunks_exact_mut(size))
+                .zip(b0.par_chunks_exact(size))
+                .zip(b1.par_chunks_exact(size))
+                .enumerate()
+                .map(round)
+                .the_best_reduce(|| [F::ZERO; 2], add_round);
+            coefficients[0] += self.constant;
+            return coefficients;
+        }
+        let _ = serial;
+        let mut coefficients = a0
             .chunks_exact_mut(size)
             .zip(a1.chunks_exact_mut(size))
             .zip(b0.chunks_exact(size))
-            .zip(b1.chunks_exact(size));
-        let mut coefficients = blocks
+            .zip(b1.chunks_exact(size))
             .enumerate()
-            .map(|(block, (((a0, a1), b0), b1))| {
-                self.block(self.high[block], |i| {
-                    a0[i] *= lanes[i];
-                    a1[i] *= lanes[i];
-                    [a0[i], a1[i], b0[i], b1[i]]
-                })
-            })
-            .the_best_reduce(|| [F::ZERO; 2], add_round);
+            .map(round)
+            .fold([F::ZERO; 2], add_round);
         coefficients[0] += self.constant;
         coefficients
     }
@@ -1427,6 +1476,7 @@ impl RoundWeights {
         right: &'a mut [F],
         challenge: F,
     ) -> ([F; 2], &'a mut [F], &'a mut [F]) {
+        let serial = on_this_thread(left.len());
         let half = left.len() / 2;
         let (left, left_hi) = left.split_at_mut(half);
         let (right, right_hi) = right.split_at_mut(half);
@@ -1435,50 +1485,66 @@ impl RoundWeights {
         let (b0, b1) = right.split_at_mut(half / 2);
         let (b2, b3) = right_hi.split_at(half / 2);
         let size = self.size();
-        #[cfg(feature = "multicore")]
-        let blocks = a0
-            .par_chunks_exact_mut(size)
-            .zip(a1.par_chunks_exact_mut(size))
-            .zip(b0.par_chunks_exact_mut(size))
-            .zip(b1.par_chunks_exact_mut(size));
-        #[cfg(not(feature = "multicore"))]
-        let blocks = a0
-            .chunks_exact_mut(size)
-            .zip(a1.chunks_exact_mut(size))
-            .zip(b0.chunks_exact_mut(size))
-            .zip(b1.chunks_exact_mut(size));
-        let mut coefficients = blocks
-            .enumerate()
-            .map(|(block, (((a0, a1), b0), b1))| {
-                let start = block * size;
-                // The weighted kernel needs explicit low weights.
-                if self.scaled == 0 && binary_field::opt_f_enabled() {
-                    let [e, q] = binary_field::gkr_fold_round_block(
-                        &self.low,
-                        a0,
-                        a1,
-                        b0,
-                        b1,
-                        &a2[start..start + size],
-                        &a3[start..start + size],
-                        &b2[start..start + size],
-                        &b3[start..start + size],
-                        challenge,
-                        self.send_one,
-                    );
-                    let high = self.high[block];
-                    return [e * high, q * high];
-                }
-                self.block(self.high[block], |i| {
-                    let j = start + i;
-                    a0[i] = interpolate(a0[i], a2[j], challenge);
-                    a1[i] = interpolate(a1[i], a3[j], challenge);
-                    b0[i] = interpolate(b0[i], b2[j], challenge);
-                    b1[i] = interpolate(b1[i], b3[j], challenge);
-                    [a0[i], a1[i], b0[i], b1[i]]
-                })
+        type Block<'b> = (
+            usize,
+            (((&'b mut [F], &'b mut [F]), &'b mut [F]), &'b mut [F]),
+        );
+        let round = |(block, (((a0, a1), b0), b1)): Block<'_>| {
+            let start = block * size;
+            if self.scaled != 0 {
+                binary_field::bind_halves_in_place(a0, &a2[start..start + size], challenge);
+                binary_field::bind_halves_in_place(a1, &a3[start..start + size], challenge);
+                binary_field::bind_halves_in_place(b0, &b2[start..start + size], challenge);
+                binary_field::bind_halves_in_place(b1, &b3[start..start + size], challenge);
+                return self.scaled_block(self.high[block], a0, a1, b0, b1);
+            }
+            if binary_field::opt_f_enabled() {
+                let [e, q] = binary_field::gkr_fold_round_block(
+                    &self.low,
+                    a0,
+                    a1,
+                    b0,
+                    b1,
+                    &a2[start..start + size],
+                    &a3[start..start + size],
+                    &b2[start..start + size],
+                    &b3[start..start + size],
+                    challenge,
+                    self.send_one,
+                );
+                let high = self.high[block];
+                return [e * high, q * high];
+            }
+            self.block(self.high[block], |i| {
+                let j = start + i;
+                a0[i] = interpolate(a0[i], a2[j], challenge);
+                a1[i] = interpolate(a1[i], a3[j], challenge);
+                b0[i] = interpolate(b0[i], b2[j], challenge);
+                b1[i] = interpolate(b1[i], b3[j], challenge);
+                [a0[i], a1[i], b0[i], b1[i]]
             })
-            .the_best_reduce(|| [F::ZERO; 2], add_round);
+        };
+        let mut coefficients = 'sum: {
+            #[cfg(feature = "multicore")]
+            if !serial {
+                break 'sum a0
+                    .par_chunks_exact_mut(size)
+                    .zip(a1.par_chunks_exact_mut(size))
+                    .zip(b0.par_chunks_exact_mut(size))
+                    .zip(b1.par_chunks_exact_mut(size))
+                    .enumerate()
+                    .map(round)
+                    .the_best_reduce(|| [F::ZERO; 2], add_round);
+            }
+            let _ = serial;
+            a0.chunks_exact_mut(size)
+                .zip(a1.chunks_exact_mut(size))
+                .zip(b0.chunks_exact_mut(size))
+                .zip(b1.chunks_exact_mut(size))
+                .enumerate()
+                .map(round)
+                .fold([F::ZERO; 2], add_round)
+        };
         coefficients[0] += self.constant;
         (coefficients, left, right)
     }
