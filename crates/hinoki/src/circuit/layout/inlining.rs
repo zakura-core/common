@@ -871,7 +871,7 @@ mod tests {
             Gate::Shaped(shape.clone(), cells.into())
         };
         // Every third cell cannot be inlined.
-        let tracked = |cell: Cell| cell % 3 != 0;
+        let tracked = |cell: Cell| !cell.is_multiple_of(3);
         let mut gates: Vec<Gate> = (0..40).map(|_| gate(&mut next)).collect();
         let mut users = Users::new(&[]);
         let mut anew = Users::new(&[]);
