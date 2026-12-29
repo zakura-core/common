@@ -13,7 +13,7 @@ mod prover;
 // Both synthesis paths submit their assembled witness here. Tests also check
 // that the direct evaluation agrees with the prover on that same witness.
 #[cfg(feature = "test-check")]
-use crate::testing::CircuitChecker as Prover;
+use crate::testing::CheckedProver as Prover;
 #[cfg(not(feature = "test-check"))]
 use HinokiKey as Prover;
 

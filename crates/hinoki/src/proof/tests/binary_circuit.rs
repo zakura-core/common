@@ -316,7 +316,7 @@ fn a_check_without_a_proof_covers_both_circuits_and_their_bindings() {
     let key = separated_word_key();
     let (cells, public, inputs) = valid_words();
     let check = |cells: &Words, public: &[Fp], inputs: &[bool]| {
-        crate::testing::CircuitChecker(&key).check_circuit_with_binary(cells, &[public], inputs)
+        crate::testing::CircuitChecker::new(&key).check(cells, &[public], inputs)
     };
     assert_eq!(check(&cells, &public, &inputs), Ok(()));
     // The field circuit alone: its public input is not its output.
@@ -342,7 +342,10 @@ fn a_check_without_a_proof_covers_both_circuits_and_their_bindings() {
     let alias = word_inputs(small.x, small.y, modulus_alias(5));
     assert!(check(&small, &public, &alias).is_err());
     // Too few inputs.
-    assert!(check(&small, &public, &canonical[1..]).is_err());
+    assert!(matches!(
+        check(&small, &public, &canonical[1..]),
+        Err(crate::testing::CheckError::Configuration(_))
+    ));
 }
 
 // Keep the proof for the first word witness fixed
