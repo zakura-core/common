@@ -1486,6 +1486,9 @@ pub struct BinaryCircuitBuilder {
     blocks: projection::Compiler,
     // The blocks that `repeated_block` can copy.
     templates: repeated_blocks::Templates,
+    // What `repeated_block` finds the distinct wires of a block's inputs
+    // with, kept from one block to the next.
+    wire_indices: repeated_blocks::WireIndices,
     // The block of each template in `templates` that this builder's
     // compiler holds, by the template's address: the one this builder
     // built, or its first copy of another builder's.
