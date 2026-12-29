@@ -193,6 +193,11 @@ impl core::ops::Deref for Wires {
 #[cfg(feature = "std")]
 impl FromIterator<Wire> for Wires {
     fn from_iter<I: IntoIterator<Item = Wire>>(wires: I) -> Self {
+        let wires = wires.into_iter();
+        // A long list of a known length is allocated once.
+        if wires.size_hint().0 > Self::INLINE {
+            return Self::Heap(wires.collect());
+        }
         let mut list = Self::default();
         for wire in wires {
             list.push(wire);
@@ -464,7 +469,11 @@ pub(crate) struct Operands {
 }
 
 impl Operands {
-    const PAIRS: usize = u64::BITS as usize / 2;
+    /// The number of products stored in a word.
+    pub(crate) const PAIRS: usize = u64::BITS as usize / 2;
+
+    /// The bits in a word that hold a product's left operand.
+    pub(crate) const LEFT_MASK: u64 = 0x5555_5555_5555_5555;
 
     /// `len` pairs of zeros, for [`Self::set`].
     fn zeros(len: usize) -> Self {
@@ -486,23 +495,31 @@ impl Operands {
         [pair & 1 != 0, pair & 2 != 0]
     }
 
+    /// One packed word starting at product `start`, including any products
+    /// after a caller's subrange.
+    #[inline]
+    pub(crate) fn word_at(&self, start: usize) -> u64 {
+        let first = start / Self::PAIRS;
+        let shift = 2 * (start % Self::PAIRS);
+        let mut word = self.words[first] >> shift;
+        if shift != 0 {
+            let next = self.words.get(first + 1).copied().unwrap_or(0);
+            word |= next << (u64::BITS as usize - shift);
+        }
+        word
+    }
+
     /// Pack the left bits of a contiguous range in product order.
     /// The unused high bits of the final byte are zero.
     pub(crate) fn left_bits(&self, range: Range<usize>) -> Vec<u8> {
         assert!(range.start <= range.end && range.end <= self.len);
         const BITS_PER_BYTE: usize = u8::BITS as usize;
         let mut bytes = Vec::with_capacity(range.len().div_ceil(BITS_PER_BYTE));
-        let shift = 2 * (range.start % Self::PAIRS);
-        let first = range.start / Self::PAIRS;
         let end = range.end;
-        for (i, start) in range.step_by(Self::PAIRS).enumerate() {
-            let mut word = self.words[first + i] >> shift;
-            if shift != 0 {
-                let next = self.words.get(first + i + 1).copied().unwrap_or(0);
-                word |= next << (u64::BITS as usize - shift);
-            }
+        for start in range.step_by(Self::PAIRS) {
+            let mut word = self.word_at(start);
             // Drop the right bits and move the left bits together in order.
-            word &= 0x5555_5555_5555_5555;
+            word &= Self::LEFT_MASK;
             word = (word | (word >> 1)) & 0x3333_3333_3333_3333;
             word = (word | (word >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
             word = (word | (word >> 4)) & 0x00ff_00ff_00ff_00ff;
@@ -1499,6 +1516,11 @@ pub struct BinaryCircuitBuilder {
     operand_log: Option<repeated_blocks::OperandLog>,
     // The parts that `repeated_part` can repeat.
     parts: repeated_parts::Parts,
+    /// The parts that were repeated in the current block.
+    replays: repeated_parts::Replays,
+    /// Whether the current block is sure to end: it is the block of
+    /// [`Self::repeated_block`].
+    block_ends: bool,
     // The derived wires, temporary products and gates that the part being
     // built adds, in their order, while `repeated_part` builds one.
     part_log: Option<Vec<u8>>,
@@ -2706,6 +2728,8 @@ impl BinaryCircuitBuilder {
         if !fits(end.bits, other.circuit.bits) || !fits(end.derived, other.derived_count()) {
             return Err("too many binary slots or derivations");
         }
+        // The tables of `other` are read here.
+        other.fill_parts()?;
         let [slot, derived] = [end.bits as u32, end.derived as u32];
         // A form names its wires from the first of each kind, and has no
         // first of a kind that it has no wire of.
@@ -2749,6 +2773,7 @@ impl BinaryCircuitBuilder {
         self.recent_forms = core::mem::take(&mut other.recent_forms);
         // And so were the forms of the parts that it could repeat.
         self.parts.clear();
+        self.replays.clear();
         circuit.bits = end.bits + part.bits;
         circuit
             .inputs
@@ -2787,9 +2812,16 @@ impl BinaryCircuitBuilder {
     /// fit, return an error and leave the tables as they are.
     fn end_block(&mut self) -> Result<(), &'static str> {
         self.bounded = true;
+        // The block is compiled from the steps of its repeated parts where
+        // every register of it fits a word of them.
+        let registers = 1 + self.circuit.bits + self.derived_count();
+        if u32::try_from(registers).is_err() || projection::without_parts() {
+            self.fill_parts()?;
+        }
         self.blocks
-            .push(&self.circuit)
+            .push(&self.circuit, &self.replays, &self.parts)
             .ok_or("too many wires between projection boundaries")?;
+        self.replays.clear();
         self.circuit.gates.clear();
         self.circuit.products.clear();
         self.circuit.product_factors.clear();
@@ -2808,12 +2840,18 @@ impl BinaryCircuitBuilder {
         }
         self.circuit.alignment = self.alignment;
         if !self.bounded {
+            // The circuit is its tables.
+            self.fill_parts()?;
             let mut circuit = self.circuit;
             circuit.finish_tables();
             return Ok(circuit);
         }
         // The pieces of the final block need its tables, which `end_block`
         // clears.
+        #[cfg(feature = "parallel-projection")]
+        if self.alignment != Alignment::Off && !self.nested {
+            self.fill_parts()?;
+        }
         #[cfg(feature = "parallel-projection")]
         let tail = (self.alignment != Alignment::Off && !self.nested)
             .then(|| projection::Tail::compile(&mut self.circuit, self.blocks.end))
@@ -3486,6 +3524,32 @@ mod tests {
         let mut g = BinaryCircuitBuilder::new();
         let mut other = vec![BinaryCircuitBuilder::new().input().unwrap(); 4];
         assert!(g.commit_word_operands(&mut other).is_err());
+    }
+
+    #[test]
+    fn a_collected_list_holds_the_wires_that_pushing_them_gives() {
+        // A list of a known length is allocated once if it is long, and a
+        // list of an unknown length grows. Both hold the same wires.
+        for count in 0..4 * Wires::INLINE as u32 {
+            let wire = |i: u32| {
+                if i.is_multiple_of(3) {
+                    Wire::Derived(i)
+                } else {
+                    Wire::Witness(i)
+                }
+            };
+            let mut pushed = Wires::default();
+            for i in 0..count {
+                pushed.push(wire(i));
+            }
+            let known: Wires = (0..count).map(wire).collect();
+            let unknown: Wires = (0..count).filter(|_| true).map(wire).collect();
+            assert_eq!(known.as_slice(), pushed.as_slice());
+            assert_eq!(unknown.as_slice(), pushed.as_slice());
+            assert_eq!(known, pushed);
+            let hash = |wires: &Wires| FormBuild::default().hash_one(wires);
+            assert_eq!(hash(&known), hash(&pushed));
+        }
     }
 
     #[test]

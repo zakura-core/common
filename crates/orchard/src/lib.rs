@@ -62,7 +62,7 @@ compile_error!("select an Orchard backend: backend-halo2");
 
 mod action;
 mod closed_pool;
-pub use closed_pool::ClosedPoolStatement;
+pub use closed_pool::{ClosedPoolStatement, PreQuantumSpendLimit};
 mod address;
 mod backend;
 pub mod builder;
@@ -184,6 +184,11 @@ impl AsRef<[u8]> for Proof {
 }
 
 impl Proof {
+    /// Heap bytes reserved by this buffer, including spare capacity.
+    pub fn heap_bytes(&self) -> usize {
+        self.0.capacity()
+    }
+
     /// Constructs a new Proof value.
     pub fn new(bytes: Vec<u8>) -> Self {
         Proof(bytes)

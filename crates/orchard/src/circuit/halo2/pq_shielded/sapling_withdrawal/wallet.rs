@@ -1,11 +1,13 @@
 //! Wallet and verifier entry points for Sapling recovery.
 use super::super::ClosedPoolStatement;
 use super::{Instance, RecoveryAnchor, ValueSum, proof};
+use crate::PreQuantumSpendLimit;
 use alloc::string::String;
 #[cfg(feature = "closed-pool-recovery")]
 use {
     super::super::ClosedPoolPath,
     super::super::gadget::static_tree::{CIPHERTEXT_BYTES, DEPTH, StaticLeaf, StaticPath},
+    super::super::ironwood_joinsplit::proof::preimages::known,
     super::{
         InputNote, SaplingRecovery, SpendAuthority,
         native::{AFTER_ZIP_212, BEFORE_ZIP_212},
@@ -46,13 +48,36 @@ impl SaplingRecoveryWitness {
     /// Prepare two positive, distinct notes under the frozen root. The parent
     /// is the ZIP 32 key immediately above the hardened account index.
     /// Returns `None` if the parent is already at the maximum ZIP 32 depth.
+    ///
+    /// The proof derives the account's key from its parent, so it can take any amount
+    /// out of the pool. [`Self::new_exported`] needs no parent.
     pub fn new(
         parent: &ExtendedSpendingKey,
         account: u32,
         root: [u8; 32],
         inputs: [(Note, Scope, ClosedPoolPath); 2],
     ) -> Option<Self> {
-        let (authority, dfvk) = account_keys(parent, account)?;
+        Self::pair(account_keys(parent, account)?, root, inputs)
+    }
+    /// Prepare two notes as [`Self::new`] does, with the extended spending key of their
+    /// account and not its parent, such as one exported without its wallet's seed.
+    ///
+    /// [`SaplingRecoveryKey::prove`] refuses the withdrawal if the two notes total more
+    /// than the pre-quantum spend limit. A note is spent whole, so one above the limit
+    /// needs the parent.
+    pub fn new_exported(
+        key: &ExtendedSpendingKey,
+        root: RecoveryAnchor,
+        inputs: [(Note, Scope, ClosedPoolPath); 2],
+    ) -> Option<Self> {
+        Self::pair(exported_keys(key)?, root.to_bytes(), inputs)
+    }
+    /// Prepare the two notes of [`Self::new`] under `authority`, with its viewing key.
+    fn pair(
+        (authority, dfvk): (SpendAuthority, DiversifiableFullViewingKey),
+        root: [u8; 32],
+        inputs: [(Note, Scope, ClosedPoolPath); 2],
+    ) -> Option<Self> {
         let [a, b] = inputs.map(|input| funded(&dfvk, root, input));
         let [(a, na), (b, nb)] = [a?, b?];
         let effects = ClosedPoolStatement::new(root, [na, nb], &[a.value, b.value])?;
@@ -70,9 +95,28 @@ impl SaplingRecoveryWitness {
         account: u32,
         root: [u8; 32],
         input: (Note, Scope, ClosedPoolPath),
+        rng: impl CryptoRng,
+    ) -> Option<Self> {
+        Self::padded(account_keys(parent, account)?, root, input, rng)
+    }
+    /// Prepare one note as [`Self::single`] does, under the limit and with the key that
+    /// [`Self::new_exported`] describes.
+    pub fn single_exported(
+        key: &ExtendedSpendingKey,
+        root: RecoveryAnchor,
+        input: (Note, Scope, ClosedPoolPath),
+        rng: impl CryptoRng,
+    ) -> Option<Self> {
+        Self::padded(exported_keys(key)?, root.to_bytes(), input, rng)
+    }
+    /// Prepare the note of [`Self::single`] and its filler under `authority`, with its
+    /// viewing key.
+    fn padded(
+        (authority, dfvk): (SpendAuthority, DiversifiableFullViewingKey),
+        root: [u8; 32],
+        input: (Note, Scope, ClosedPoolPath),
         mut rng: impl CryptoRng,
     ) -> Option<Self> {
-        let (authority, dfvk) = account_keys(parent, account)?;
         let (recipient, scope) = (input.0.recipient(), input.1);
         let (a, na) = funded(&dfvk, root, input)?;
         // The filler is sent to the address that the funded note was just opened under.
@@ -134,6 +178,17 @@ fn account_keys(
     Some((authority, child.to_diversifiable_full_viewing_key()))
 }
 
+/// The spend authority of an extended spending key without its derivation, with the key's
+/// viewing key.
+#[cfg(feature = "closed-pool-recovery")]
+fn exported_keys(
+    key: &ExtendedSpendingKey,
+) -> Option<(SpendAuthority, DiversifiableFullViewingKey)> {
+    let ask = Fr::from_repr(key.expsk.ask.to_bytes()).into_option()?;
+    let dfvk = key.to_diversifiable_full_viewing_key();
+    Some((SpendAuthority::Underived(ask), dfvk))
+}
+
 /// The private inputs for a stored note at its leaf under `root`, with its nullifier.
 /// `None` if the path does not lead to the root, or if the leaf does not hold the note.
 #[cfg(feature = "closed-pool-recovery")]
@@ -184,7 +239,11 @@ fn input_note(note: &Note, nk: &NullifierDerivingKey, path: StaticPath) -> Input
     }
 }
 
-fn instance(e: ClosedPoolStatement, sighash: [u8; 32]) -> Option<Instance> {
+fn instance(
+    e: ClosedPoolStatement,
+    pre_quantum_spend_limit: PreQuantumSpendLimit,
+    sighash: [u8; 32],
+) -> Option<Instance> {
     if !e.valid() {
         return None;
     }
@@ -192,7 +251,7 @@ fn instance(e: ClosedPoolStatement, sighash: [u8; 32]) -> Option<Instance> {
     Some(Instance {
         anchor: RecoveryAnchor { root: e.root },
         nullifiers: e.nullifiers,
-        pre_quantum: false,
+        pre_quantum_spend_limit: pre_quantum_spend_limit.zatoshis(),
         sighash,
         sapling_balance: ValueSum::from_raw(e.balance),
     })
@@ -212,19 +271,41 @@ impl SaplingRecoveryKey {
     }
     #[cfg(feature = "closed-pool-recovery")]
     /// Prove the funded notes against the final transaction digest.
+    ///
+    /// `pre_quantum_spend_limit` is the limit that consensus sets for the
+    /// transaction, and the proof verifies under no other. An exported key without its
+    /// parent can take at most that much out of the pool, and gets an error for more.
     pub fn prove(
         &self,
         witness: &SaplingRecoveryWitness,
+        pre_quantum_spend_limit: PreQuantumSpendLimit,
         sighash: [u8; 32],
     ) -> Result<Vec<u8>, String> {
-        let public = instance(witness.effects, sighash).ok_or("invalid recovery effects")?;
+        let public = instance(witness.effects, pre_quantum_spend_limit, sighash)
+            .ok_or("invalid recovery effects")?;
+        let authority = known(witness.circuit.authority.as_ref())?;
+        if matches!(authority, SpendAuthority::Underived(_))
+            && witness.effects.balance.unsigned_abs() > pre_quantum_spend_limit.zatoshis()
+        {
+            return Err("a key without its parent is over the pre-quantum spend limit".into());
+        }
         self.0
             .prove(&witness.circuit, &public)
             .map(|proof| proof.to_bytes())
     }
-    /// Verify using only public transaction data.
-    pub fn verify(&self, effects: ClosedPoolStatement, sighash: [u8; 32], bytes: &[u8]) -> bool {
-        instance(effects, sighash)
+    /// Verify using only public transaction data and the limit that consensus sets.
+    ///
+    /// Up to a balance of `pre_quantum_spend_limit`, the proof shows a spend authorizing key
+    /// but not that it was derived, so whoever can find discrete logarithms and has a full
+    /// viewing key can make one.
+    pub fn verify(
+        &self,
+        effects: ClosedPoolStatement,
+        pre_quantum_spend_limit: PreQuantumSpendLimit,
+        sighash: [u8; 32],
+        bytes: &[u8],
+    ) -> bool {
+        instance(effects, pre_quantum_spend_limit, sighash)
             .is_some_and(|public| self.0.decode_and_verify(&public.to_halo2_instance(), bytes))
     }
 }

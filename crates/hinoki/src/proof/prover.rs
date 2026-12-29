@@ -7,7 +7,7 @@ use alloc::{
 use pasta_curves::pallas::Base as Fp;
 
 use crate::{
-    circuit::relation::Packed,
+    circuit::relation::{Packed, Witness},
     pcs::{CommittedWitness, bitz::COLUMNS},
 };
 #[cfg(any(feature = "std", feature = "device-prover"))]
@@ -44,13 +44,77 @@ impl HinokiKey {
         // example from that proof's circuit.
         let stock = self.relation.binary.compact.is_none();
         let _mode = stock.then(crate::lowmem::LowMemory::leave);
-        stage("fp64 synthesis start");
-        let advice = self.circuit_advice(circuit, instance, &self.advice_selection)?;
-        stage("fp64 synthesis");
-        let selection = &self.advice_selection;
-        self.prove_with_advice(instance, inputs, move |cell| {
-            advice[selection.rank(cell).expect("selected advice cell")]
-        })
+        let synthesize = || {
+            stage("fp64 synthesis start");
+            let selection = &self.advice_selection;
+            let advice = self.circuit_advice(circuit, instance, selection)?;
+            stage("fp64 synthesis");
+            Ok::<_, String>(move |cell| advice[selection.rank(cell).expect("selected advice cell")])
+        };
+        #[cfg(feature = "multicore")]
+        {
+            // Leave small proofs on the calling thread.
+            const MIN_BINARY_BITS: usize = 1 << 16;
+            if stock
+                && self.relation.binary.bit_count() >= MIN_BINARY_BITS
+                && crate::multicore::current_num_threads() > 1
+                && self.accepts_instance(instance)
+            {
+                let witness = self.witness_beside_synthesis(instance, inputs, synthesize)?;
+                return self.prove_witness(instance, witness);
+            }
+        }
+        self.prove_with_advice(instance, inputs, synthesize()?)
+    }
+
+    #[cfg(feature = "multicore")]
+    #[inline(never)]
+    fn witness_beside_synthesis<A: Fn(usize) -> Fp>(
+        &self,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+        synthesize: impl FnOnce() -> Result<A, String>,
+    ) -> Result<Witness, String> {
+        let evaluate = || {
+            let _mode = crate::lowmem::LowMemory::leave();
+            self.relation.binary.evaluate_packed(inputs)
+        };
+        // A separate worker inherits the caller's CPU affinity. Keep work
+        // inside an explicitly installed pool and leave room for the caller
+        // and the evaluator before starting another thread.
+        let spare_worker = cfg!(target_os = "linux")
+            && maybe_rayon::current_thread_index().is_none()
+            && std::thread::available_parallelism().is_ok_and(|cpus| {
+                cpus.get().saturating_sub(1) > crate::multicore::current_num_threads()
+            });
+        let (advice, binary) = if spare_worker {
+            std::thread::scope(|scope| {
+                let worker = std::thread::Builder::new().spawn_scoped(scope, evaluate);
+                let advice = synthesize();
+                let binary = worker.ok().map(|worker| match worker.join() {
+                    Ok(binary) => binary,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                });
+                (advice, binary)
+            })
+        } else {
+            let mut binary = None;
+            let advice = maybe_rayon::in_place_scope(|scope| {
+                scope.spawn(|_| binary = Some(evaluate()));
+                synthesize()
+            });
+            (advice, binary)
+        };
+        let advice = advice?;
+        #[cfg(debug_assertions)]
+        self.relation.check_copy_advice(instance, &advice)?;
+        let witness = if let Some(binary) = binary {
+            self.relation
+                .witness_from_packed_binary(instance, binary?, advice)
+        } else {
+            self.relation.witness_from_advice(instance, inputs, advice)
+        }?;
+        Ok(witness)
     }
 
     /// Prove from the circuit's synthesized advice: `advice` returns the
@@ -63,9 +127,17 @@ impl HinokiKey {
     ) -> Result<HinokiProof, String> {
         #[cfg(debug_assertions)]
         self.relation.check_copy_advice(instance, &advice)?;
-        let (mut witness, values, operands) = self
+        let witness = self
             .relation
             .witness_from_advice(instance, inputs, advice)?;
+        self.prove_witness(instance, witness)
+    }
+
+    fn prove_witness(
+        &self,
+        instance: &[&[Fp]],
+        (mut witness, values, operands): Witness,
+    ) -> Result<HinokiProof, String> {
         stage("fp64 witness");
         witness.words.resize((1 << self.shape.log_bits()) / 64, 0);
         let padding = self

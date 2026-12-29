@@ -405,15 +405,18 @@ impl Builder {
             .expect("hash wires and slot count are valid")
     }
 
-    fn children(&mut self, direction: &BinaryWire, digest: &Word, sibling: &Word) -> (Word, Word) {
-        let swaps: Word = array::from_fn(|i| {
-            let difference = xor(digest[i].clone(), &sibling[i]);
-            self.assign(BinaryWire::default(), Some([difference, direction.clone()]))
-        });
-        (
-            array::from_fn(|i| xor(digest[i].clone(), &swaps[i])),
-            array::from_fn(|i| xor(sibling[i].clone(), &swaps[i])),
-        )
+    /// The left and the right child of a level, for one bit of the digest
+    /// and the same bit of its sibling: the two in their order, or exchanged
+    /// if `direction` is set.
+    fn children(
+        &mut self,
+        direction: &BinaryWire,
+        digest: &BinaryWire,
+        sibling: &BinaryWire,
+    ) -> (BinaryWire, BinaryWire) {
+        let difference = xor(digest.clone(), sibling);
+        let swap = self.assign(BinaryWire::default(), Some([difference, direction.clone()]));
+        (xor(digest.clone(), &swap), xor(sibling.clone(), &swap))
     }
 
     /// Bind the 256-bit digest as three contiguous limbs with zero high bits.
@@ -466,15 +469,22 @@ impl Builder {
                 xor(direction.clone(), &present),
                 Some([direction.clone(), present]),
             );
-            let sibling: [Word; CV_WORDS] = array::from_fn(|_| self.input_word());
-            let pairs: [(Word, Word); CV_WORDS] =
-                array::from_fn(|i| self.children(&direction, &digest[i], &sibling[i]));
-            let (left, right): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+            // Each child is written once, where the hash reads it: a wire
+            // is too large to build in one place and move to another.
+            let bits = CV_WORDS * WORD_BITS;
+            let mut children: Vec<BinaryWire> = Vec::with_capacity(2 * bits);
+            children.extend((0..bits).map(|_| self.input()));
+            for (i, digest) in digest.as_flattened().iter().enumerate() {
+                let (left, right) = self.children(&direction, digest, &children[i]);
+                children[i] = left;
+                children.push(right);
+            }
+            let (left, right) = children.split_at(bits);
             digest = hash_256s_node_at(
                 &mut self.circuit,
                 domain(level as u8),
                 &position,
-                [left.as_flattened(), right.as_flattened()],
+                [left, right],
                 &full,
             )?;
         }

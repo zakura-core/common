@@ -6,8 +6,8 @@
 //! on the chain instead. The leaves of the pool's [`static_tree`] hash each note
 //! commitment with its ephemeral key and ciphertext. Once, the circuit derives the spend
 //! authorizing key by hashing, from a spending key or by one step of ZIP 32 from a
-//! parent's key, unless the statement is [pre-quantum](#pre-quantum-statements). For each
-//! input, it:
+//! parent's key, unless the balance is within the
+//! [pre-quantum spend limit](#the-pre-quantum-spend-limit). For each input, it:
 //!
 //! - takes a nullifier deriving key in the subgroup, and derives the incoming viewing key;
 //! - derives the key of the note ciphertext from that key and the ephemeral key, and so
@@ -24,16 +24,19 @@
 //! The transaction pays that value to one post-quantum transparent output and the fee.
 //! No IronwoodJoinSplit accompanies it.
 //!
-//! # Pre-quantum statements
+//! # The pre-quantum spend limit
 //!
 //! A user can have a spend authorizing key and not the secret it derives from, such as an
-//! extended spending key that was exported without its wallet's seed. A public flag marks a
-//! statement that takes the key itself. Whoever can find discrete logarithms and has a
-//! note's full viewing key can make such a statement for it, so consensus has to limit the
-//! total that they take out of the Sapling pool, which is the sum of their public
-//! balances. The flag does not affect the balance: an address still fixes the viewing key
-//! and the nullifier of its notes. The key cannot be zero, as the spend validating key of a
-//! Sapling spend cannot be the identity.
+//! extended spending key that was exported without its wallet's seed. The limit is a public
+//! input that consensus sets. A statement whose balance is at most the limit takes any key,
+//! and one with a larger balance has to derive it. At a limit of zero, every statement that
+//! takes value out of the pool derives its key. A proof does not show whether it did.
+//!
+//! Whoever can find discrete logarithms and has a note's full viewing key can spend the note
+//! in a statement within the limit. The limit is for one statement, so by itself it does not
+//! bound what leaves the pool in this way over time. It does not affect the balance: an
+//! address still fixes the viewing key and the nullifier of its notes. The key cannot be
+//! zero, as the spend validating key of a Sapling spend cannot be the identity.
 //!
 //! # Division between the relations
 //!
@@ -51,8 +54,8 @@
 //!   the height of the tree, the number of inputs, and which lead byte is allowed at which
 //!   position. This model allows both everywhere. The [`static_tree`] says how its hash
 //!   and its positions differ from the specification's.
-//! - The specification has a limit on the Sapling balance of each statement as a public
-//!   input, and no flag. Here the limit on pre-quantum statements is for consensus to keep.
+//! - The value of the pre-quantum spend limit, and how consensus chooses it for each
+//!   statement.
 //! - An ephemeral key or a diversified base that is not encoded canonically in its leaf
 //!   or its hash has no witness, as in the protocol since NU5 (ZIP 216). What the
 //!   statement needs of points of small order is not settled.
@@ -108,9 +111,9 @@ use native::{
     scalar_digits, words,
 };
 
-/// The row of the pre-quantum flag in the primary column, after the limbs of the anchor
-/// and of each nullifier.
-const PRE_QUANTUM_ROW: usize = NULLIFIER_ROW + NOTES * ROOT_LIMBS;
+/// The row of the pre-quantum spend limit in the primary column, after the limbs of the
+/// anchor and of each nullifier.
+const LIMIT_ROW: usize = NULLIFIER_ROW + NOTES * ROOT_LIMBS;
 
 // The regions whose cells the binary relation binds, in the order in which the circuit
 // assigns them.
@@ -126,8 +129,8 @@ const FIXED_DIGITS_REGION: &str = "Sapling recovery fixed base digits";
 const WORDS_REGION: &str = "Sapling recovery words";
 /// The limbs of a nullifier.
 const NULLIFIER_REGION: &str = "Sapling recovery nullifier";
-/// The flag of a pre-quantum statement.
-const PRE_QUANTUM_REGION: &str = "Sapling recovery pre-quantum flag";
+/// The pre-quantum spend limit.
+const LIMIT_REGION: &str = "Sapling recovery pre-quantum spend limit";
 /// A cell that is one. The binary relation binds it to the conjunction of its conditions.
 const CONDITIONS_REGION: &str = "Sapling recovery conditions";
 
@@ -227,8 +230,6 @@ fn clear_cofactor(
 
 /// The SaplingRecovery circuit, with its private inputs.
 struct SaplingRecovery {
-    /// Whether the statement takes `ask` without its derivation.
-    pre_quantum: Value<bool>,
     authority: Value<SpendAuthority>,
     /// Each input note, with what the statement derives for it.
     inputs: [Value<(InputNote, Opened)>; NOTES],
@@ -244,13 +245,12 @@ impl SaplingRecovery {
             Some(Value::known((input, opened)))
         });
         Some(Self {
-            pre_quantum: Value::known(matches!(authority, SpendAuthority::Underived(_))),
             authority: Value::known(authority),
             inputs: [first?, second?],
         })
     }
 
-    /// Spend authority: give the binary relation the flag that says whether `ask` has to be
+    /// Spend authority: give the binary relation the limit under which `ask` need not be
     /// derived, what it needs to derive it by hashing, and `ak`.
     fn derive_ak(
         &self,
@@ -259,18 +259,18 @@ impl SaplingRecovery {
         edwards: &Edwards<Fq>,
     ) -> Result<(), Error> {
         let shared = &config.shared;
-        let pre_quantum = layouter.assign_region(
-            || PRE_QUANTUM_REGION,
+        layouter.assign_region(
+            || LIMIT_REGION,
             |mut region| {
-                region.witness(
-                    || "pre-quantum flag",
+                region.assign_advice_from_instance(
+                    || "pre-quantum spend limit",
+                    shared.primary,
+                    LIMIT_ROW,
                     shared.membership,
                     0,
-                    || self.pre_quantum.map(|flag| Fp::from(u64::from(flag))),
                 )
             },
         )?;
-        layouter.constrain_instance(pre_quantum.cell(), shared.primary, PRE_QUANTUM_ROW)?;
 
         let derived = self.authority.as_ref().map(SpendAuthority::ask);
         let hash = config.words.witness(
@@ -287,8 +287,8 @@ impl SaplingRecovery {
         )?;
         let ak = edwards.fixed_sum(layouter.namespace(|| "ak"), &Bases::get().spend, &digits)?;
         // Sapling refuses an `ak` of small order. This one is a multiple of a generator of
-        // the subgroup, so that leaves the identity, which a pre-quantum statement could
-        // reach with an `ask` of zero.
+        // the subgroup, so that leaves the identity, which a statement within the limit
+        // could reach with an `ask` of zero.
         edwards.nonzero(layouter.namespace(|| "ak is not the identity"), ak.u())?;
         encode(edwards, layouter.namespace(|| "encoded ak"), &ak)
     }
@@ -449,7 +449,6 @@ impl Circuit<Fp> for SaplingRecovery {
 
     fn without_witnesses(&self) -> Self {
         Self {
-            pre_quantum: Value::unknown(),
             authority: Value::unknown(),
             inputs: core::array::from_fn(|_| Value::unknown()),
         }
@@ -514,9 +513,9 @@ struct Instance {
     anchor: RecoveryAnchor,
     /// The Sapling nullifier of each input.
     nullifiers: [[u8; FIELD_BYTES]; NOTES],
-    /// Whether the statement takes a spend authorizing key without its derivation. Consensus
-    /// has to limit the total of `sapling_balance` over these.
-    pre_quantum: bool,
+    /// The largest `sapling_balance` that a spend authorizing key without its derivation can
+    /// take out of the pool. Consensus sets it, below 2^63.
+    pre_quantum_spend_limit: u64,
     /// The transaction digest that the proof is made over.
     sighash: [u8; SIGHASH_BYTES],
     /// The value leaving the Sapling pool, which is never negative.
@@ -525,11 +524,11 @@ struct Instance {
 
 impl Instance {
     /// The instance columns: the limbs of the anchor and of each nullifier and then the
-    /// pre-quantum flag, the transaction digest, and the balance.
+    /// pre-quantum spend limit, the transaction digest, and the balance.
     fn to_halo2_instance(&self) -> Vec<Vec<Fp>> {
         let mut primary = self.anchor.limbs().to_vec();
         primary.extend(self.nullifiers.iter().flat_map(|nf| nullifier_limbs(*nf)));
-        primary.push(Fp::from(u64::from(self.pre_quantum)));
+        primary.push(Fp::from(self.pre_quantum_spend_limit));
         instance_columns(primary, &self.sighash, &[self.sapling_balance])
     }
 }

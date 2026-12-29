@@ -1,5 +1,7 @@
 //! Lift the Halo2 layout to equations over Pallas itself.
 
+#[cfg(feature = "std")]
+mod products;
 mod separated_binary;
 mod split_lookup;
 
@@ -23,7 +25,7 @@ use pasta_curves::pallas::Base as Fp;
 
 use crate::{
     BinaryCircuit, InstanceShape,
-    circuit::binary_circuit::{FormBuild, Operands},
+    circuit::binary_circuit::{Bits, FormBuild, Operands},
 };
 
 use super::layout::{self, Atom, Cell, CellAddress, Expr, Gate, Layout};
@@ -285,7 +287,7 @@ impl FactoredProduct<LinearForm, Fp> {
     }
 }
 
-pub(crate) fn linear_value(terms: impl IntoIterator<Item = (Var, Fp)>, values: &[Fp]) -> Fp {
+fn linear_value(terms: impl IntoIterator<Item = (Var, Fp)>, values: &[Fp]) -> Fp {
     terms.into_iter().fold(Fp::ZERO, |sum, (var, weight)| {
         sum + weight * values[var as usize]
     })
@@ -962,11 +964,14 @@ impl Relation {
             .map(|binding| (binding.start, binding.bits, atoms[&binding.cell]))
             .collect();
         match separate_at.filter(|_| binary.bits != 0) {
-            Some(rows) => c.bind_separated_binary_of(binary, bindings, rows)?,
-            None => c.bind_binary_of(binary, bindings)?,
+            // This orders the products too, beside placing the slots.
+            Some(rows) => c.bind_separated_binary_and_order(binary, bindings, rows)?,
+            None => {
+                c.bind_binary_of(binary, bindings)?;
+                c.check_step_order()?;
+                c.order_products();
+            }
         }
-        c.check_step_order()?;
-        c.order_products();
         #[cfg(feature = "std")]
         if std::env::var_os("HALO2_FULL_BITZ_CENSUS").is_some() {
             println!(
@@ -977,6 +982,26 @@ impl Relation {
         }
         Self::finish_compile(c)
     }
+}
+
+/// Free the compiled shapes, one on each worker.
+///
+/// Each compiled shape keeps the shape of the layout that it was compiled
+/// from, and once the gates are gone nothing else does. So freeing the
+/// compiled shapes frees the expression of every shape, a tree of boxes
+/// each, which takes milliseconds on the thread that goes on to bind the
+/// binary circuit. The shapes have nothing in common.
+///
+/// This is apart from the compiler's loop, and never inlined into it: the
+/// loop is the longest stretch of a key on one processor, where this does
+/// not run.
+#[cfg(all(feature = "std", feature = "multicore"))]
+#[inline(never)]
+fn free_on_all_workers(shapes: CompiledShapes) {
+    use crate::multicore::prelude::*;
+    let shapes = shapes.into_inner().expect("no panic with the lock");
+    let shapes: Vec<_> = shapes.into_iter().collect();
+    shapes.into_par_iter().for_each(drop);
 }
 
 /// The part of a relation that the field circuit decides, together with the
@@ -1207,6 +1232,10 @@ impl FieldSide {
             c.lookup(lookup, table)?;
         }
         c.bind_packed_public()?;
+        #[cfg(feature = "multicore")]
+        if ahead {
+            free_on_all_workers(shapes);
+        }
         let mut widths = widths.to_vec();
         widths.sort_unstable();
         Ok(Self {
@@ -1303,6 +1332,16 @@ impl Relation {
         }
     }
 
+    /// Evaluate a stored form using the coefficient indices to handle zero,
+    /// one and minus one without field multiplication.
+    pub(crate) fn evaluate_form(&self, range: &Span, values: &[Fp]) -> Fp {
+        self.terms[span(range)]
+            .iter()
+            .fold(Fp::ZERO, |sum, &(var, coefficient)| {
+                sum + self.scaled_coefficient(coefficient, values[var as usize])
+            })
+    }
+
     pub(crate) fn add_scaled_terms(&self, words: &mut [Fp], range: &Span, weight: Fp) {
         for &(slot, coefficient) in &self.terms[span(range)] {
             let word = &mut words[slot as usize];
@@ -1315,7 +1354,7 @@ impl Relation {
         }
     }
 
-    pub(crate) fn terms(&self, range: &Span) -> impl ExactSizeIterator<Item = (Var, Fp)> + '_ {
+    fn terms(&self, range: &Span) -> impl ExactSizeIterator<Item = (Var, Fp)> + '_ {
         self.terms[span(range)]
             .iter()
             .map(|&(var, coefficient)| (var, self.coefficient(coefficient)))
@@ -1438,8 +1477,18 @@ impl Relation {
         if !self.accepts_instance(instance) {
             return Err("wrong instance columns");
         }
+        let binary = self.binary.evaluate_packed(inputs)?;
+        self.witness_from_packed_binary(instance, binary, advice)
+    }
+
+    /// Assemble the witness from evaluated binary wires and synthesized advice.
+    pub(crate) fn witness_from_packed_binary(
+        &self,
+        instance: &[&[Fp]],
+        (binary_bits, binary_operands): (Bits, Operands),
+        advice: impl Fn(usize) -> Fp,
+    ) -> Result<Witness, &'static str> {
         let mut packed = Packed::new(self.bits);
-        let (binary_bits, binary_operands) = self.binary.evaluate_packed(inputs)?;
         let binary_len = self.binary.bit_count();
         if let Some(placement) = &self.separated_binary {
             placement.pack_witness(&binary_bits, binary_len, &mut packed)?;
@@ -1671,54 +1720,26 @@ impl Compiler {
     /// shared right factor. The witness polynomials name products by index,
     /// so they follow.
     fn order_products(&mut self) {
+        let (products, bit_products, _) = self.products_and_slots();
+        products.order();
+        products::order_bit_products(bit_products);
+    }
+
+    /// What [`Self::order_products`] reads and writes of the products, the
+    /// bit products that it sorts, and the slots, which it does not read.
+    /// A caller that has the three apart can order the products, sort the
+    /// bit products and move the slots at a time.
+    fn products_and_slots(&mut self) -> (products::Products<'_>, &mut [BitProduct], &mut [Slot]) {
         let relation = &mut self.relation;
-        let degrees = &self.product_degrees;
-        let mut order: Vec<_> = (0..offset(degrees.len())).collect();
-        if relation.factored {
-            order.sort_by_key(|&product| degrees[product as usize]);
-        }
-        // Where each product's bounds are while the products are in the
-        // order the gates emitted them.
-        let starts: Vec<_> = degrees
-            .iter()
-            .scan(0, |next, degree| {
-                let start = *next;
-                *next += degree + 1;
-                Some(start)
-            })
-            .collect();
-        let mut products = Vec::with_capacity(order.len());
-        let mut bounds = Vec::with_capacity(relation.factor_bounds.len());
-        let mut moved = vec![WitnessProduct::default(); order.len()];
-        for (to, &from) in (0..).zip(&order) {
-            let degree = degrees[from as usize];
-            let at = WitnessProduct {
-                product: to,
-                bounds: offset(bounds.len()),
-                degree,
-            };
-            match relation.product_groups.last_mut() {
-                Some(group) if group.degree == degree => group.products.end = to + 1,
-                _ => relation.product_groups.push(ProductGroup {
-                    degree,
-                    products: to..to + 1,
-                    bounds: at.bounds,
-                }),
-            }
-            let start = starts[from as usize] as usize;
-            bounds.extend_from_slice(&relation.factor_bounds[start..=start + degree as usize]);
-            products.push(relation.products[from as usize]);
-            moved[from as usize] = at;
-        }
-        relation.products = products;
-        relation.factor_bounds = bounds;
-        relation.product_groups.shrink_to_fit();
-        for product in &mut relation.witness_products {
-            *product = moved[product.product as usize];
-        }
-        relation
-            .bit_products
-            .sort_unstable_by_key(|p| (p.right, p.equation));
+        let products = products::Products {
+            degrees: &self.product_degrees,
+            factored: relation.factored,
+            products: &mut relation.products,
+            factor_bounds: &mut relation.factor_bounds,
+            groups: &mut relation.product_groups,
+            witness: &mut relation.witness_products,
+        };
+        (products, &mut relation.bit_products, &mut relation.slots)
     }
 
     /// The witness steps name no slots, so check that they set every slot
