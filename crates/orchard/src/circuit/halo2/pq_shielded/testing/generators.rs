@@ -44,8 +44,8 @@ pub(in super::super) fn arb_closed_value() -> impl Strategy<Value = u64> {
 }
 
 /// Fails unless the constraints take a witness exactly if what it claims is true.
-pub(in super::super) fn agree(
-    verdict: &Result<(), String>,
+pub(in super::super) fn agree<E: Debug>(
+    verdict: &Result<(), E>,
     claim: &Result<(), String>,
 ) -> Result<(), TestCaseError> {
     prop_assert_eq!(

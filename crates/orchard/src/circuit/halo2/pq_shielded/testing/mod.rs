@@ -1,16 +1,22 @@
-//! Whole statements, checked without a proof.
-//!
-//! A mock prover checks the field circuit of a statement and nothing of its binary
-//! circuit. A proof checks both, and takes too long to make one for every value that a
-//! circuit assigns. The check here covers both and makes none
-//! ([`CircuitChecker::check_circuit_following_cells`]).
-//!
-//! It judges a prover who changes something and then follows it through: the public inputs
-//! take the values that the witness exposes, and the binary circuit gets the bits of the
-//! cells that it is bound to. Without that, nearly every change would be refused for a
-//! public input that no longer matches, and a missing constraint would go unnoticed.
+//! Check both the compiled Hinoki relation and the original Halo2 assignments.
+//! After a mutation, update dependent inputs so a stale copy cannot hide a missing rule.
+pub(super) mod coverage;
+mod generators;
+use coverage::MutationReport;
+pub(super) use generators::{agree, arb_closed_value, on_random_claims};
 
-use proptest::strategy::Strategy;
+use crate::backend::{
+    halo2_gadgets::utilities::hinoki::{blake2b::binary::CapturedHash, rigidity},
+    halo2_proofs::{
+        dev::MockProver,
+        plonk::{Circuit, Error},
+    },
+    pasta_curves::pallas::Base as Fp,
+};
+use hinoki::{
+    HinokiKey,
+    testing::{AdviceTrace, CheckError, CircuitChecker},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -22,22 +28,8 @@ use std::{
     vec::Vec,
 };
 
-mod generators;
-pub(super) use generators::{agree, arb_closed_value, on_random_claims};
-
-use crate::backend::{
-    halo2_gadgets::utilities::hinoki::{blake2b::binary::CapturedHash, rigidity},
-    halo2_proofs::{dev::MockProver, plonk::Circuit},
-    pasta_curves::pallas::Base as Fp,
-};
-use hinoki::{
-    HinokiKey,
-    testing::{AdviceTrace, CircuitChecker},
-};
-
-/// What a prover who follows a lie through also changes, past the cells that the circuit
-/// computes from it.
-pub(super) trait Follow<C>: Sync {
+/// Update any private or public inputs that depend on a mutated assignment.
+pub(super) trait MutationAdapter<C>: Sync {
     /// The circuit with the private inputs that have to agree with the assigned cells, if
     /// they no longer do.
     fn circuit(&self, _: &AdviceTrace) -> Option<C> {
@@ -49,8 +41,8 @@ pub(super) trait Follow<C>: Sync {
     fn instance(&self, _: &AdviceTrace, _: &mut [Vec<Fp>]) {}
 }
 
-/// A statement whose cells and public inputs all follow a lie by themselves.
-impl<C> Follow<C> for () {}
+/// A statement whose cells and public inputs all already reflect each mutation.
+impl<C> MutationAdapter<C> for () {}
 
 /// A statement and a witness for it.
 pub(super) struct Statement<'a, C, F> {
@@ -61,180 +53,197 @@ pub(super) struct Statement<'a, C, F> {
     pub(super) instance: Vec<Vec<Fp>>,
     /// The inputs of the binary circuit. Those that are bound to a cell follow the cell.
     pub(super) inputs: Vec<bool>,
-    pub(super) follow: F,
+    pub(super) adapter: F,
 }
 
-/// What the constraints say of a witness.
-pub(super) struct Judged {
-    pub(super) verdict: Result<(), String>,
-    /// The assigned cells and the public inputs that follow them, unless the circuit could
-    /// not assign the witness.
-    pub(super) witness: Option<(AdviceTrace, Vec<Vec<Fp>>)>,
+pub(super) struct Assignment {
+    pub(super) trace: AdviceTrace,
+    pub(super) instance: Vec<Vec<Fp>>,
 }
 
-/// The most lies that one sweep judges at once. Tests run beside each other.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ConstraintFailure {
+    Hinoki(String),
+    Halo2(String),
+}
+
+#[derive(Debug)]
+pub(super) enum SynthesisFailure {
+    Unassigned,
+    Panicked,
+    Advice(String),
+}
+
+pub(super) enum CheckOutcome {
+    Accepted(Assignment),
+    Rejected(Assignment, ConstraintFailure),
+    SynthesisFailed(SynthesisFailure),
+}
+
+impl CheckOutcome {
+    /// A claim comparison needs a completed assignment, even for a false claim.
+    pub(super) fn into_checked(self) -> (Assignment, Result<(), ConstraintFailure>) {
+        match self {
+            Self::Accepted(assignment) => (assignment, Ok(())),
+            Self::Rejected(assignment, reason) => (assignment, Err(reason)),
+            Self::SynthesisFailed(SynthesisFailure::Advice(reason)) => {
+                panic!("advice synthesis failed: {reason}")
+            }
+            Self::SynthesisFailed(reason) => {
+                panic!("no constraint verdict for this claim: {reason:?}")
+            }
+        }
+    }
+}
+
+/// A configuration error is a broken test, never evidence against a claim.
+fn classify(
+    result: Result<(), CheckError>,
+) -> Result<Result<(), ConstraintFailure>, SynthesisFailure> {
+    match result {
+        Ok(()) => Ok(Ok(())),
+        Err(CheckError::Rejected(reason)) => Ok(Err(ConstraintFailure::Hinoki(reason))),
+        Err(CheckError::Synthesis(reason)) => Err(SynthesisFailure::Advice(reason)),
+        Err(CheckError::Configuration(reason)) => panic!("invalid checker configuration: {reason}"),
+    }
+}
+
+pub(super) fn checked_verdict(result: Result<(), CheckError>) -> Result<(), ConstraintFailure> {
+    classify(result).expect("a generated claim must synthesize")
+}
+
+fn synthesis_error(error: Error) -> SynthesisFailure {
+    match error {
+        Error::Synthesis => SynthesisFailure::Unassigned,
+        other => panic!("unexpected circuit configuration error: {other:?}"),
+    }
+}
+
 const MAX_WORKERS: usize = 4;
 
-/// The honest witness generator panicked after a lie, for instance because a point is no
-/// longer on the curve. No constraint judged that lie.
-const STUCK: &str = "the witness generator panicked";
-
-/// Runs a synthesis with the lie, if there is one.
-fn told<T>(lie: Option<usize>, synthesis: impl FnOnce() -> T) -> T {
-    let Some(assignment) = lie else {
-        return synthesis();
-    };
-    let (result, lie) = rigidity::lie(assignment, synthesis);
-    assert!(lie.is_some(), "assignment {assignment} was not made");
+fn with_mutation<T>(mutation: Option<usize>, run: impl FnOnce() -> T) -> T {
+    let Some(index) = mutation else { return run() };
+    let (result, applied) = rigidity::lie(index, run);
+    assert!(applied.is_some(), "assignment {index} was not mutated");
     result
 }
 
-/// What became of the lies about a site.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Lies {
-    pub(super) accepted: usize,
-    /// The generator could not finish the witness, so no constraint judged the lie.
-    pub(super) stuck: usize,
-    pub(super) told: usize,
-}
-
-impl<C, F> Statement<'_, C, F>
-where
-    C: Circuit<Fp> + Sync,
-    F: Follow<C>,
-{
-    fn trace(&self, circuit: &C) -> Result<AdviceTrace, String> {
+impl<C: Circuit<Fp> + Sync, F: MutationAdapter<C>> Statement<'_, C, F> {
+    fn trace(&self, circuit: &C) -> Result<AdviceTrace, Error> {
         let instance: Vec<_> = self.instance.iter().map(Vec::as_slice).collect();
         AdviceTrace::from_circuit(self.row_log, circuit, &instance)
-            .map_err(|error| error.to_string())
     }
 
-    /// Judges the witness, with the value of one assignment replaced if `lie` names one.
-    pub(super) fn judge(&self, lie: Option<usize>) -> Judged {
-        let mut follower = None;
-        let assign = |circuit: &C| {
-            if lie.is_none() {
-                return self.trace(circuit);
-            }
-            catch_unwind(AssertUnwindSafe(|| told(lie, || self.trace(circuit))))
-                .unwrap_or_else(|_| Err(STUCK.into()))
+    fn assign(
+        &self,
+        circuit: &C,
+        mutation: Option<usize>,
+    ) -> Result<AdviceTrace, SynthesisFailure> {
+        // Only circuit synthesis can fail on an invalid point. Keep the assertion
+        // that the requested assignment was reached outside the panic handler.
+        let trace = match mutation {
+            None => self.trace(circuit),
+            Some(_) => with_mutation(mutation, || {
+                catch_unwind(AssertUnwindSafe(|| self.trace(circuit)))
+            })
+            .map_err(|_| SynthesisFailure::Panicked)?,
         };
-        let trace = assign(self.circuit).and_then(|trace| {
-            follower = lie.and_then(|_| self.follow.circuit(&trace));
-            match &follower {
-                Some(circuit) => assign(circuit),
-                None => Ok(trace),
-            }
-        });
-        let circuit = follower.as_ref().unwrap_or(self.circuit);
-        let trace = match trace {
-            Ok(trace) => trace,
-            Err(error) => {
-                return Judged {
-                    verdict: Err(error),
-                    witness: None,
-                };
-            }
+        trace.map_err(synthesis_error)
+    }
+
+    pub(super) fn check(&self, mutation: Option<usize>) -> CheckOutcome {
+        self.evaluate(mutation)
+            .unwrap_or_else(CheckOutcome::SynthesisFailed)
+    }
+
+    fn evaluate(&self, mutation: Option<usize>) -> Result<CheckOutcome, SynthesisFailure> {
+        let mut trace = self.assign(self.circuit, mutation)?;
+        let adapted = mutation.and_then(|_| self.adapter.circuit(&trace));
+        let circuit = if let Some(circuit) = &adapted {
+            trace = self.assign(circuit, mutation)?;
+            circuit
+        } else {
+            self.circuit
         };
         let mut instance = trace.instance().to_vec();
-        self.follow.instance(&trace, &mut instance);
+        self.adapter.instance(&trace, &mut instance);
         let columns: Vec<_> = instance.iter().map(Vec::as_slice).collect();
-        let verdict = told(lie, || {
-            CircuitChecker(self.key).check_circuit_following_cells(circuit, &columns, &self.inputs)
-        })
-        .and_then(|()| {
-            // The key substitutes some cells out of its equations, so a lie about one of
-            // them is not in what it checks. The mock prover reads every cell.
-            let mock = told(lie, || {
-                MockProver::run(self.row_log, circuit, instance.clone())
-            });
-            let failures = mock.map_err(|error| error.to_string())?.verify();
-            failures.map_err(|failures| failures[0].to_string())
+        let result = with_mutation(mutation, || {
+            CircuitChecker::new(self.key).check_with_rebound_inputs(circuit, &columns, &self.inputs)
         });
-        Judged {
-            verdict,
-            witness: Some((trace, instance)),
+        let assignment = Assignment { trace, instance };
+        if let Err(reason) = classify(result)? {
+            return Ok(CheckOutcome::Rejected(assignment, reason));
         }
+        // Compilation substitutes some cells away. Halo2 checks their original assignments.
+        let mock = with_mutation(mutation, || {
+            MockProver::run(self.row_log, circuit, assignment.instance.clone())
+        })
+        .map_err(synthesis_error)?;
+        Ok(match mock.verify() {
+            Ok(()) => CheckOutcome::Accepted(assignment),
+            Err(errors) => {
+                CheckOutcome::Rejected(assignment, ConstraintFailure::Halo2(errors[0].to_string()))
+            }
+        })
     }
 
-    /// Lies about assignments of every site of the circuit, and returns how many of the
-    /// lies the constraints accepted at each. `accepted` sees each of those, and fails if
-    /// what the public inputs then claim is false.
-    ///
-    /// It tells `lies_per_site` lies at a site, or one for each assignment if it has fewer:
-    /// about the first, about the last, and about a deterministic sample between them. Set
-    /// `PQ_SWEEP_LIES` to tell more.
-    pub(super) fn sweep(
+    /// Sample the first and last assignments and a deterministic subset in between.
+    /// Keep the existing PQ_SWEEP_LIES override for larger runs.
+    pub(super) fn check_mutations(
         &self,
-        lies_per_site: usize,
+        samples_per_site: usize,
         accepted: impl Fn(&str, &AdviceTrace, &[Vec<Fp>]) + Sync,
-    ) -> BTreeMap<String, Lies> {
-        let lies_per_site = std::env::var("PQ_SWEEP_LIES").map_or(lies_per_site, |lies| {
-            lies.parse().expect("PQ_SWEEP_LIES is a number")
+    ) -> MutationReport {
+        let samples_per_site = std::env::var("PQ_SWEEP_LIES").map_or(samples_per_site, |count| {
+            count.parse().expect("PQ_SWEEP_LIES is a number")
         });
-        self.judge(None).verdict.expect("the honest witness");
-        let (_, sites) = rigidity::sites(|| self.trace(self.circuit));
+        self.check(None)
+            .into_checked()
+            .1
+            .expect("the original witness");
+        let (trace, sites) = rigidity::sites(|| self.trace(self.circuit));
+        trace.expect("enumerating the mutation sites");
+        assert!(!sites.is_empty(), "no mutation sites recorded");
         let mut assignments = BTreeMap::<&str, Vec<usize>>::new();
         for (assignment, site) in sites.iter().enumerate() {
             assignments.entry(site).or_default().push(assignment);
         }
-        let mut lies = Vec::new();
+        let mut mutations = Vec::new();
         for (&site, assignments) in &assignments {
             let count = assignments.len();
             let mut picked = BTreeSet::from([0, count - 1]);
             let mut state = count as u64;
-            while picked.len() < lies_per_site.min(count) {
+            while picked.len() < samples_per_site.min(count) {
                 state = state
                     .wrapping_mul(6364136223846793005)
                     .wrapping_add(1442695040888963407);
                 picked.insert((state >> 33) as usize % count);
             }
-            lies.extend(picked.into_iter().map(|index| (site, assignments[index])));
+            mutations.extend(picked.into_iter().map(|index| (site, assignments[index])));
         }
 
         let next = AtomicUsize::new(0);
-        let results = Mutex::new(BTreeMap::<String, Lies>::new());
+        let results = Mutex::new(MutationReport::default());
         let workers = std::thread::available_parallelism().map_or(1, usize::from);
         let workers = workers.min(MAX_WORKERS);
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {
-                    while let Some(&(site, lie)) = lies.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let judged = self.judge(Some(lie));
-                        let took = judged.verdict.is_ok();
-                        let stuck = judged.verdict.as_ref().is_err_and(|error| error == STUCK);
-                        if took {
-                            let (trace, instance) = judged.witness.expect("an accepted witness");
-                            accepted(site, &trace, &instance);
+                    while let Some(&(site, index)) =
+                        mutations.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        let outcome = self.check(Some(index));
+                        if let CheckOutcome::Accepted(assignment) = &outcome {
+                            accepted(site, &assignment.trace, &assignment.instance);
                         }
-                        let mut results = results.lock().unwrap();
-                        let lies = results.entry(site.to_string()).or_default();
-                        lies.told += 1;
-                        lies.accepted += usize::from(took);
-                        lies.stuck += usize::from(stuck);
+                        results.lock().unwrap().record(site, &outcome);
                     }
                 });
             }
         });
         results.into_inner().unwrap()
     }
-}
-
-/// The sites at which the constraints accepted a lie.
-pub(super) fn accepting(sweep: &BTreeMap<String, Lies>) -> Vec<&str> {
-    sites_where(sweep, |lies| lies.accepted != 0)
-}
-
-/// The sites at which no lie was judged.
-pub(super) fn unjudged(sweep: &BTreeMap<String, Lies>) -> Vec<&str> {
-    sites_where(sweep, |lies| lies.stuck == lies.told)
-}
-
-fn sites_where(sweep: &BTreeMap<String, Lies>, holds: impl Fn(&Lies) -> bool) -> Vec<&str> {
-    (sweep.iter())
-        .filter(|(_, lies)| holds(lies))
-        .map(|(site, _)| site.as_str())
-        .collect()
 }
 
 /// The preimage of each delegated hash, from the cells that the binary circuit takes it from.
@@ -260,35 +269,21 @@ pub(super) fn preimages(trace: &AdviceTrace, hashes: &[CapturedHash]) -> Vec<Vec
 }
 
 #[test]
-fn accepted_and_unjudged_assignments_are_distinct() {
-    let sweep = BTreeMap::from([
-        (
-            "accepted".into(),
-            Lies {
-                accepted: 1,
-                stuck: 0,
-                told: 1,
-            },
-        ),
-        (
-            "rejected".into(),
-            Lies {
-                accepted: 0,
-                stuck: 1,
-                told: 2,
-            },
-        ),
-        (
-            "unassigned".into(),
-            Lies {
-                accepted: 0,
-                stuck: 2,
-                told: 2,
-            },
-        ),
-    ]);
-    assert_eq!(accepting(&sweep), ["accepted"]);
-    assert_eq!(unjudged(&sweep), ["unassigned"]);
+fn synthesis_failure_is_not_a_constraint_rejection() {
+    assert!(matches!(
+        classify(Err(CheckError::Synthesis("missing value".into()))),
+        Err(SynthesisFailure::Advice(_))
+    ));
+    assert!(matches!(
+        classify(Err(CheckError::Rejected("binding".into()))),
+        Ok(Err(ConstraintFailure::Hinoki(_)))
+    ));
+}
+
+#[test]
+#[should_panic(expected = "invalid checker configuration")]
+fn a_misconfigured_check_fails_the_test() {
+    let _ = checked_verdict(Err(CheckError::Configuration("missing input".into())));
 }
 
 #[test]
@@ -303,6 +298,7 @@ fn a_claim_and_its_verdict_must_agree_in_both_directions() {
 
 #[test]
 fn each_kind_of_claim_gets_the_same_reproducible_sample() {
+    use proptest::strategy::Strategy;
     let sample = || {
         let values = std::cell::RefCell::new(Vec::new());
         let kinds = [false, true].map(|kind| {
