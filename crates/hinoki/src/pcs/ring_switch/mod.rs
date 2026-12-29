@@ -9,9 +9,12 @@ use super::{
     super::binary_field::{self, ProductSum, dot, equality_table, interpolate},
     BinaryMasks, BitLinearMap, Exchange, F, PACKING_LOG, Packed, Shape, SumClaimGf,
 };
-use crate::multicore::{TheBestReduce, prelude::*};
 #[cfg(feature = "std")]
-use crate::proof::reductions::binary_sumcheck::BinaryWeights;
+use crate::proof::reductions::binary_sumcheck::{BinaryWeights, ProjectedColumns};
+use crate::{
+    multicore::{TheBestReduce, prelude::*},
+    transcript::Blake2sTranscript,
+};
 
 pub(super) use self::trace_packing::MASK_WORDS;
 
@@ -23,13 +26,85 @@ pub(super) fn proof_len(rounds: usize, work_bytes: usize) -> usize {
     (2 * rounds + LANES + 1) * size_of::<F>() + (rounds + 2) * work_bytes
 }
 
+/// The weights and the compact descriptor that determines them.
+#[cfg_attr(test, derive(Clone))]
+pub(super) struct PackedWeights {
+    point: Vec<F>,
+    occupied: usize,
+    map: Vec<F>,
+    coefficients: Vec<F>,
+}
+
+struct PackedPoint {
+    coordinates: Vec<F>,
+    equality: Vec<F>,
+    occupied: usize,
+}
+
+impl PackedPoint {
+    fn new(coordinates: &[F], occupied: usize) -> Self {
+        Self {
+            coordinates: coordinates.to_vec(),
+            equality: equality_table(coordinates),
+            occupied,
+        }
+    }
+}
+
+impl PackedWeights {
+    fn new(point: PackedPoint, map: Vec<F>, masks: Vec<F>) -> Self {
+        let table = BitLinearMap::new(&map);
+        let equality = &point.equality[..point.occupied];
+        let mut coefficients = if binary_field::opt_f_enabled() {
+            table.apply_slice(equality)
+        } else {
+            equality
+                .into_par_iter()
+                .map(|word| table.at(0, &word.to_bytes()))
+                .collect()
+        };
+        coefficients.extend(masks);
+        Self {
+            point: point.coordinates,
+            occupied: point.occupied,
+            map,
+            coefficients,
+        }
+    }
+
+    /// Construct a structured BEEP test claim of the requested length.
+    #[cfg(test)]
+    pub(super) fn for_test(words: usize, mut sample: impl FnMut() -> F) -> Self {
+        let occupied = words.saturating_sub(MASK_WORDS);
+        let point: Vec<_> = (0..occupied.next_power_of_two().ilog2())
+            .map(|_| sample())
+            .collect();
+        let map = (0..LANES).map(|_| sample()).collect();
+        let masks = (occupied..words).map(|_| sample()).collect();
+        Self::new(PackedPoint::new(&point, occupied), map, masks)
+    }
+
+    pub(super) fn absorb(&self, transcript: &mut Blake2sTranscript) {
+        transcript.absorb_slice(&(self.occupied as u64).to_le_bytes());
+        let masks = &self.coefficients[self.occupied..];
+        for fields in [self.point.as_slice(), &self.map, masks] {
+            transcript.absorb_slice(&(fields.len() as u64).to_le_bytes());
+            transcript.absorb_fields(fields);
+        }
+    }
+
+    pub(super) fn into_dense(self) -> Vec<F> {
+        self.coefficients
+    }
+}
+
 pub(super) fn reduce_masked(
     exchange: &mut Exchange<'_>,
     shape: Shape,
     mut claim: SumClaimGf<'_>,
     layout: BinaryMasks,
     prover: Option<(&Packed, &[F])>,
-) -> Option<(Vec<F>, F)> {
+) -> Option<(PackedWeights, F)> {
     let mask_weights = core::mem::take(&mut claim.mask_weights);
     let affine_words = layout.affine_words();
     if mask_weights.len() != affine_words {
@@ -54,14 +129,14 @@ fn reduce_terminal(
     mut mask_weights: Vec<F>,
     layout: BinaryMasks,
     prover: Option<(&Packed, &[F])>,
-) -> Option<(Vec<F>, F)> {
+) -> Option<(PackedWeights, F)> {
     let (lane_point, packed_point) = terminal.point.split_at(PACKING_LOG);
-    let packed_eq = equality_table(packed_point);
+    let point = PackedPoint::new(packed_point, layout.witness_words);
     let lane_weights: [F; LANES] = equality_table(lane_point)
         .try_into()
         .unwrap_or_else(|_| unreachable!("one weight per bit of a packed word"));
     let lane_weights = lane_weights.map(|w| w * terminal.weight);
-    let slices = prover.map(|(witness, _)| tensor_slices(&packed_eq, witness));
+    let slices = prover.map(|(witness, _)| tensor_slices(&point.equality, witness));
     // Include the inherited mask claim as its value times the product of
     // all address coordinates. Its Boolean cube sum is that value, and it
     // affects only the linear coefficient in each round.
@@ -74,7 +149,7 @@ fn reduce_terminal(
         exchange,
         trace_packing::Claim {
             target: terminal.target,
-            word_weights: &packed_eq[..layout.witness_words],
+            point,
             lane_weights: &lane_weights,
             sumcheck_weights: &mask_weights,
         },
@@ -138,12 +213,18 @@ fn bit_sumcheck_dense(
     #[cfg(not(feature = "std"))]
     let _ = binary;
     #[cfg(feature = "std")]
-    let mut prepared = if let Some(binary) = binary {
-        let (scale, patterns) = projected_patterns(&binary, shape, witness)?;
-        Some((binary, scale, patterns))
-    } else {
-        None
+    let projected = match &binary {
+        Some(binary) => Some(binary.columns(shape)?),
+        None => None,
     };
+    #[cfg(feature = "std")]
+    let mut prepared = projected
+        .as_ref()
+        .zip(binary.as_ref())
+        .map(|(columns, binary)| {
+            let (scale, patterns) = projected_patterns(binary, columns, shape, witness);
+            (columns, scale, patterns)
+        });
     #[allow(unused_mut)]
     let (mut rows, mut columns): (Vec<_>, Vec<_>) = terms.into_iter().unzip();
     let mut combined: Vec<_> = columns
@@ -167,13 +248,15 @@ fn bit_sumcheck_dense(
         let coefficients = prefetched_coeffs.take().unwrap_or_else(|| {
             let tables = &combined;
             #[cfg(feature = "multicore")]
-            if crate::binary_field::opt_f_enabled() && use_table_par(tables.len(), row_len) {
+            if use_table_par(tables.len(), row_len) {
+                // Each table stays on one worker, so the blocks of a table
+                // are not shared out again.
                 return tables
                     .par_iter()
                     .zip(&rows)
                     .map(|(table, weights)| match &packed {
                         Some(lookup) => table.packed_round(weights, point.len(), lookup),
-                        None => table.round(weights),
+                        None => table.round_on_worker(weights),
                     })
                     .the_best_reduce(|| [F::ZERO; 2], sum_pair);
             }
@@ -204,10 +287,17 @@ fn bit_sumcheck_dense(
         // Bind the row tables and sum the next round in one pass. The round
         // that ends the packed rounds takes the path below, which unpacks
         // the tables and materializes the prepared binary columns.
-        if crate::binary_field::opt_f_enabled() && row_len > 2 {
+        // Without the field kernels the fused pass is worth its single worker
+        // per table only when the tables are shared out.
+        #[cfg(feature = "multicore")]
+        let fuse_dense = use_table_par(combined.len(), row_len);
+        #[cfg(not(feature = "multicore"))]
+        let fuse_dense = false;
+        let kernels = crate::binary_field::opt_f_enabled();
+        if (kernels || fuse_dense) && row_len > 2 {
             let tables = &mut combined;
             let next_round = point.len();
-            if next_round < PACKED_ROW_ROUNDS {
+            if kernels && next_round < PACKED_ROW_ROUNDS {
                 let lookup = BitLinearMap::new(&equality_table(&point)).into_first_table();
                 let next_half = row_len / 2;
                 let width = 1 << next_round;
@@ -300,11 +390,11 @@ fn bit_sumcheck_dense(
         }
         #[cfg(feature = "std")]
         if point.len() == PACKED_ROW_ROUNDS
-            && let Some((binary, _, _)) = prepared.take()
+            && let Some((projection, _, _)) = prepared.take()
         {
             let low = equality_table(&point);
             let lookup = BitLinearMap::new(&low).into_first_table();
-            let folded = binary.with_columns(shape, &low, |range, scale, write| {
+            let folded = projection.with(&low, |range, scale, write| {
                 let lookup = lookup.map(|value| value * scale);
                 range
                     .into_par_iter()
@@ -321,7 +411,7 @@ fn bit_sumcheck_dense(
                         (row_weights, columns, RowWitness::Dense(values))
                     })
                     .collect::<Vec<_>>()
-            })?;
+            });
             for (row_weights, column_weights, values) in folded {
                 rows.push(row_weights);
                 columns.push(column_weights);
@@ -373,11 +463,12 @@ fn column_words(shape: Shape, witness: &Packed, column: usize) -> &[u64] {
 #[cfg(feature = "std")]
 fn projected_patterns(
     binary: &BinaryWeights<'_>,
+    columns: &ProjectedColumns<'_>,
     shape: Shape,
     witness: &Packed,
-) -> Option<(F, Vec<[F; PACKED_ROW_BLOCK]>)> {
+) -> (F, Vec<[F; PACKED_ROW_BLOCK]>) {
     const COLUMNS_PER_TASK: usize = 4;
-    binary.with_columns(shape, &[F::ONE], |range, scale, write| {
+    columns.with(&[F::ONE], |range, scale, write| {
         let mut patterns = (0..range.len().div_ceil(COLUMNS_PER_TASK))
             .into_par_iter()
             .map(|block| {
@@ -722,37 +813,19 @@ fn message_round(
 }
 
 fn round(values: &[F], weights: &[F]) -> [F; 2] {
-    if crate::binary_field::opt_f_enabled() {
-        #[cfg(feature = "multicore")]
-        {
-            const BLOCK: usize = 1 << 11;
-            if crate::multicore::current_num_threads() > 1 && values.len() > BLOCK {
-                return values
-                    .par_chunks(BLOCK)
-                    .zip(weights.par_chunks(BLOCK))
-                    .map(|(v, w)| binary_field::sumcheck_dot_round(v, w))
-                    .the_best_reduce(|| [F::ZERO; 2], sum_pair);
-            }
-        }
-        return binary_field::sumcheck_dot_round(values, weights);
-    }
-    const BLOCK: usize = 1 << 10;
     #[cfg(feature = "multicore")]
-    let blocks = values.par_chunks(BLOCK).zip(weights.par_chunks(BLOCK));
-    #[cfg(not(feature = "multicore"))]
-    let blocks = values.chunks(BLOCK).zip(weights.chunks(BLOCK));
-    blocks
-        .map(|(values, weights)| {
-            let mut endpoint = ProductSum::default();
-            let mut quadratic = ProductSum::default();
-            let (pairs, _) = values.as_chunks::<2>();
-            for (a, b) in pairs.iter().zip(weights.as_chunks::<2>().0) {
-                endpoint.add(a[0], b[0]);
-                quadratic.add(a[0] + a[1], b[0] + b[1]);
-            }
-            [endpoint.sum(), quadratic.sum()]
-        })
-        .the_best_reduce(|| [F::ZERO; 2], sum_pair)
+    {
+        // A shorter table costs less to sum than to hand to the workers.
+        const BLOCK: usize = 1 << 11;
+        if crate::multicore::current_num_threads() > 1 && values.len() > BLOCK {
+            return values
+                .par_chunks(BLOCK)
+                .zip(weights.par_chunks(BLOCK))
+                .map(|(v, w)| binary_field::sumcheck_dot_round(v, w))
+                .the_best_reduce(|| [F::ZERO; 2], sum_pair);
+        }
+    }
+    binary_field::sumcheck_dot_round(values, weights)
 }
 
 fn sum_pair([a, b]: [F; 2], [c, d]: [F; 2]) -> [F; 2] {
@@ -793,6 +866,15 @@ impl<'a> RowWitness<'a> {
             };
         }
         Self::Dense(combine_columns(shape, weights, witness))
+    }
+
+    /// [`Self::round`] for a caller that shares the tables out itself.
+    #[cfg(feature = "multicore")]
+    fn round_on_worker(&self, weights: &[F]) -> [F; 2] {
+        match self {
+            Self::Dense(values) => binary_field::sumcheck_dot_round(values, weights),
+            Self::Packed { .. } => self.round(weights),
+        }
     }
 
     fn round(&self, weights: &[F]) -> [F; 2] {
@@ -980,6 +1062,63 @@ fn set_bits(mut bits: u128) -> impl Iterator<Item = usize> {
 mod tests {
     use super::super::super::binary_field::dot;
     use super::*;
+
+    #[test]
+    fn packed_descriptor_binds_the_truncated_equality_table_and_mask_tail() {
+        let point = [F::from_bits(5), F::from_bits(11)];
+        let masks = [F::from_bits(19), F::from_bits(37)];
+        let map: Vec<_> = (0..LANES)
+            .map(|i| F::from_bits(1u128.rotate_left((i as u32 + 17) % 128)))
+            .collect();
+        let occupied = 3;
+        let weights = |point: &[F], occupied, map: Vec<F>, masks: &[F]| {
+            PackedWeights::new(PackedPoint::new(point, occupied), map, masks.to_vec())
+        };
+        let challenge = |weights: &PackedWeights| {
+            let mut transcript = Blake2sTranscript::new();
+            weights.absorb(&mut transcript);
+            transcript.field()
+        };
+
+        let packed = weights(&point, occupied, map.clone(), &masks);
+        let [x, y] = point;
+        let expected: Vec<_> = [
+            (F::ONE + x) * (F::ONE + y),
+            x * (F::ONE + y),
+            (F::ONE + x) * y,
+        ]
+        .into_iter()
+        .map(|word| {
+            set_bits(word.bits())
+                .map(|i| map[i])
+                .fold(F::ZERO, |sum, image| sum + image)
+        })
+        .chain(masks)
+        .collect();
+        let initial = challenge(&packed);
+        assert_eq!(packed.into_dense(), expected);
+
+        let mut reference = Blake2sTranscript::new();
+        reference.absorb_slice(&(occupied as u64).to_le_bytes());
+        for fields in [point.as_slice(), &map, &masks] {
+            reference.absorb_slice(&(fields.len() as u64).to_le_bytes());
+            for field in fields {
+                reference.absorb_slice(&field.to_bytes());
+            }
+        }
+        assert_eq!(initial, reference.field());
+
+        let mut other_map = map.clone();
+        other_map[0] += F::ONE;
+        for other in [
+            weights(&[y, x], occupied, map.clone(), &masks),
+            weights(&point, occupied + 1, map.clone(), &masks),
+            weights(&point, occupied, other_map, &masks),
+            weights(&point, occupied, map, &[masks[1], masks[0]]),
+        ] {
+            assert_ne!(initial, challenge(&other));
+        }
+    }
 
     #[test]
     fn combined_columns_match_individual_bits() {

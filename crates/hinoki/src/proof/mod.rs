@@ -31,7 +31,10 @@ use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use crate::{
-    circuit::{binary_circuit::Operands, relation::Relation},
+    circuit::{
+        binary_circuit::Operands,
+        relation::{Relation, scatter},
+    },
     fp64_field::Fq2,
     pcs::{BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz},
     transcript::Blake2sTranscript,
@@ -242,11 +245,17 @@ impl HinokiKey {
         let mut constant = Fp::ZERO;
         for (equation, &weight) in relation.equations.iter().zip(&equations) {
             constant += relation.scaled_coefficient(equation.constant, weight);
-            relation.add_scaled_terms(&mut words, &equation.linear, weight);
         }
-        for product in &relation.bit_products {
-            words[product.output as usize] -= equations[product.equation as usize];
-        }
+        scatter(&mut words, |piece| {
+            for (equation, &weight) in relation.equations.iter().zip(&equations) {
+                relation.add_scaled_terms_in(piece, &equation.linear, weight);
+            }
+            for product in &relation.bit_products {
+                if let Some(word) = piece.word(product.output) {
+                    *word -= equations[product.equation as usize];
+                }
+            }
+        });
         for &(equation, cell) in &relation.public {
             constant -= equations[equation] * relation.public_cell(instance, cell);
         }
