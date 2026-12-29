@@ -7,6 +7,8 @@ use std::{collections::BTreeMap, string::String, vec::Vec};
 pub(in super::super) struct Coverage<'a> {
     /// Sites where every sampled mutation was rejected by a constraint.
     pub(in super::super) rejected_sites: &'a [&'a str],
+    /// Subset of rejected_sites where every sample must fail the compiled check.
+    pub(in super::super) required_hinoki_sites: &'a [&'a str],
     /// Sites with both synthesis failures and rejections, and the minimum number of rejections.
     pub(in super::super) partially_rejected_sites: &'a [(&'a str, usize)],
     /// Sites with at least one accepted mutation.
@@ -72,6 +74,15 @@ impl MutationReport {
             "unexpected rejected sites. Per-site counts: {:#?}",
             self.0
         );
+        // Halo2 can catch assignments eliminated during compilation. For these
+        // sites it must never be the only checker that catches a mutation.
+        for &site in expected.required_hinoki_sites {
+            let stats = &self.0[site];
+            assert_eq!(
+                stats.hinoki_rejected, stats.attempted,
+                "Hinoki must reject every mutation at {site}, got {stats:?}"
+            );
+        }
         assert_eq!(
             self.sites(|s| s.accepted > 0),
             expected.accepted_sites,
@@ -120,6 +131,7 @@ fn accepted_and_untested_sites_are_distinct() {
     ]));
     report.assert_coverage(Coverage {
         rejected_sites: &["rejected"],
+        required_hinoki_sites: &["rejected"],
         partially_rejected_sites: &[],
         accepted_sites: &["accepted"],
         untested_sites: &["unassigned"],
@@ -192,6 +204,25 @@ fn a_known_partial_site_must_keep_its_minimum_number_of_checks() {
     )]));
     report.assert_coverage(Coverage {
         partially_rejected_sites: &[("point", 2)],
+        ..Default::default()
+    });
+}
+
+#[test]
+#[should_panic(expected = "Hinoki must reject every mutation at digest")]
+fn a_halo2_rejection_cannot_replace_a_required_hinoki_rejection() {
+    let report = MutationReport(BTreeMap::from([(
+        "digest".into(),
+        MutationStats {
+            attempted: 2,
+            hinoki_rejected: 1,
+            halo2_rejected: 1,
+            ..Default::default()
+        },
+    )]));
+    report.assert_coverage(Coverage {
+        rejected_sites: &["digest"],
+        required_hinoki_sites: &["digest"],
         ..Default::default()
     });
 }
