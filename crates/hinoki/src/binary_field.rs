@@ -56,6 +56,25 @@ impl F128 {
         self.0.to_le_bytes()
     }
 
+    /// The bytes that [`Self::to_bytes`] gives for each of `fields` in turn,
+    /// read from where the fields lie.
+    #[cfg(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(target_arch = "x86_64", feature = "merkle-batches")
+    ))]
+    #[allow(unsafe_code)]
+    pub(crate) fn slice_bytes(fields: &[Self]) -> &[u8] {
+        // SAFETY: the type is a transparent `u128`, which has no padding and
+        // whose bytes in memory are its little-endian encoding on these
+        // targets. The length in bytes is that of the slice, and `u8` has no
+        // alignment to keep.
+        unsafe { core::slice::from_raw_parts(fields.as_ptr().cast(), size_of_val(fields)) }
+    }
+
     pub(crate) fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(u128::from_le_bytes(bytes))
     }
