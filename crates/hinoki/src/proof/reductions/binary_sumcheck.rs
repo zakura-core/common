@@ -879,14 +879,9 @@ fn fold_columns(sums: &mut [ProductSum], columns: &[Gf]) -> Gf {
 
 #[cfg(feature = "std")]
 impl<'a> BinaryWeights<'a> {
-    /// Supply disjoint columns of the prepared projection. Low row
-    /// coordinates can be bound before writing their destination.
-    pub(crate) fn with_columns<T>(
-        &self,
-        shape: Shape,
-        low: &[Gf],
-        consume: impl FnOnce(core::ops::Range<usize>, Gf, &(dyn Fn(usize, &mut [Gf]) + Sync)) -> T,
-    ) -> Option<T> {
+    /// The columns of the prepared projection, for [`ProjectedColumns::with`].
+    /// `None` unless the projection is prepared and has slots.
+    pub(crate) fn columns(&self, shape: Shape) -> Option<ProjectedColumns<'_>> {
         let BinaryProjection::Prepared { slots, inverse } = &self.projection else {
             return None;
         };
@@ -897,7 +892,6 @@ impl<'a> BinaryWeights<'a> {
             return None;
         }
         let rows = shape.rows();
-        let fold = low.len();
         let index = |bit: usize| (bit / rows - columns.start, bit % rows);
         let address = |slot| placement.map_or(self.layout.start + slot, |p| p.address(slot));
 
@@ -915,12 +909,7 @@ impl<'a> BinaryWeights<'a> {
         let mut additions = vec![vec![]; columns.len()];
         let mut add = |bit, weight| {
             let (column, row) = index(bit);
-            let weight = if fold == 1 {
-                weight
-            } else {
-                weight * low[row % fold]
-            };
-            additions[column].push((row / fold, weight));
+            additions[column].push((row, weight));
         };
         slots.for_each_shared_update(&address, &mut add);
         if let Some(bindings) = bindings {
@@ -931,10 +920,67 @@ impl<'a> BinaryWeights<'a> {
                 bindings.apply(|bit, weight| add(bit, weight * scale));
             }
         }
+        Some(ProjectedColumns {
+            weights: self,
+            slots,
+            columns,
+            fragments,
+            additions,
+            scale: self.scale * *inverse,
+        })
+    }
 
-        let scale = self.scale * *inverse;
+    /// Sum the factored shared projection by witness-byte pattern.
+    pub(crate) fn shared_patterns(
+        &self,
+        witness: &(impl Fn(usize) -> u8 + Sync),
+    ) -> Option<Vec<[Gf; u8::BITS as usize]>> {
+        let BinaryProjection::Prepared { slots, .. } = &self.projection else {
+            return None;
+        };
+        let placement = self.layout.bindings.as_ref()?.placement;
+        slots.byte_patterns(&|slot| placement.address(slot), witness)
+    }
+}
+
+/// What the columns of a prepared projection are written from. Preparing it
+/// walks every slot run and binding once, on one thread, so the ring switch
+/// keeps it for both of its passes.
+#[cfg(feature = "std")]
+pub(crate) struct ProjectedColumns<'a> {
+    weights: &'a BinaryWeights<'a>,
+    slots: &'a ProjectedSlots<'a>,
+    columns: core::ops::Range<usize>,
+    // For each column, its runs of coefficients by first row.
+    fragments: Vec<Vec<(usize, &'a [Gf])>>,
+    // For each column, the weights that single rows add.
+    additions: Vec<Vec<(usize, Gf)>>,
+    scale: Gf,
+}
+
+#[cfg(feature = "std")]
+impl ProjectedColumns<'_> {
+    /// Supply disjoint columns of the prepared projection. Low row
+    /// coordinates can be bound before writing their destination.
+    pub(crate) fn with<T>(
+        &self,
+        low: &[Gf],
+        consume: impl FnOnce(core::ops::Range<usize>, Gf, &(dyn Fn(usize, &mut [Gf]) + Sync)) -> T,
+    ) -> T {
+        let Self {
+            weights,
+            slots,
+            columns,
+            fragments,
+            additions,
+            scale,
+        } = self;
+        let fold = low.len();
+        let placement = weights.layout.bindings.as_ref().map(|b| b.placement);
+        let start = weights.layout.start;
+        let address = |slot| placement.map_or(start + slot, |p| p.address(slot));
         let with_columns = |write_shared: &(dyn Fn(usize, &mut [Gf]) + Sync)| {
-            consume(columns.clone(), scale, &|column, out| {
+            consume(columns.clone(), *scale, &|column, out| {
                 out.fill(Gf::ZERO);
                 write_shared(column, out);
                 for &(row, run) in &fragments[column - columns.start] {
@@ -954,30 +1000,22 @@ impl<'a> BinaryWeights<'a> {
                         }
                     }
                 }
-                for &(index, weight) in &additions[column - columns.start] {
-                    out[index] += weight;
+                for &(row, weight) in &additions[column - columns.start] {
+                    if fold == 1 {
+                        out[row] += weight;
+                    } else {
+                        out[row / fold] += weight * low[row % fold];
+                    }
                 }
             })
         };
         // The first pass accounts for shared slots in factored form. The
         // column writer only needs to expand them after the early rounds.
-        Some(if fold == 1 {
+        if fold == 1 {
             with_columns(&|_, _| {})
         } else {
             slots.with_shared_column_writer(low, &address, with_columns)
-        })
-    }
-
-    /// Sum the factored shared projection by witness-byte pattern.
-    pub(crate) fn shared_patterns(
-        &self,
-        witness: &(impl Fn(usize) -> u8 + Sync),
-    ) -> Option<Vec<[Gf; u8::BITS as usize]>> {
-        let BinaryProjection::Prepared { slots, .. } = &self.projection else {
-            return None;
-        };
-        let placement = self.layout.bindings.as_ref()?.placement;
-        slots.byte_patterns(&|slot| placement.address(slot), witness)
+        }
     }
 }
 
