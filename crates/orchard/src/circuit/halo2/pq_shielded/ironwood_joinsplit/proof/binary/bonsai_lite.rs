@@ -174,23 +174,24 @@ impl Hashes {
         path: &[Wire],
         kind: u8,
     ) -> Bits {
-        let (state, literals) = self.short.parts();
         for (level, other) in path.as_chunks::<NODE>().0.iter().enumerate() {
-            let mut address = pos.address(kind, level + 1, &shift(index, level + 1));
             // A level orders its two children and hashes them with its
-            // address. The literal bits of the address are all that tell
-            // one level from another, and the hash reads each from a slot
-            // that every node shares. With those slots in their places a
-            // level has only wires, so the levels are a run that is built
-            // once and copied, for every level of every path. A level that
-            // has a literal with no slot yet is built, and makes the slot.
-            self.short.literal_slots(g, &mut address, fixed_zero);
-            let direction = core::slice::from_ref(&index[level]);
-            let inputs = [&node[..], other, direction, &address, state];
-            let mut parent = vec![Wire::constant(false); NODE];
-            g.repeated_run(&[literals], &inputs, &mut parent, path_level)
+            // address. The levels differ in their wires and in the literal
+            // bits of their addresses, so each is a copy of one that was
+            // built, for every level of every path.
+            let address = pos.address(kind, level + 1, &shift(index, level + 1));
+            node = (self.short)
+                .finish_path_level(
+                    g,
+                    address,
+                    &node,
+                    other,
+                    &index[level],
+                    BYTES,
+                    PARENT.div_ceil(4),
+                    fixed_zero,
+                )
                 .unwrap();
-            node = parent;
         }
         node
     }
@@ -500,7 +501,7 @@ fn switch_places() -> impl Iterator<Item = (usize, usize)> {
 /// copies, apart from its compressions.
 #[cfg(feature = "multicore")]
 pub(super) fn block_bodies() -> [hinoki::BlockBody; 2] {
-    [undo_switches, order_children]
+    [undo_switches, temporary::order_children]
 }
 
 /// The gates of [`restore`]: the nodes and then the flag of each switch.
@@ -552,59 +553,6 @@ fn switch_nodes(
     conditional_swap(g, &mut rows, 0, 1, flag);
     for (output, bit) in outputs.iter_mut().zip(rows.into_iter().flatten()) {
         *output = bit;
-    }
-    Ok(())
-}
-
-/// A level of a path, as a run for [`Builder::repeated_run`]: the parent,
-/// from a node, its sibling, the direction bit, the address of the parent
-/// and the chaining value of the seed's prefix. `parameters` holds the
-/// table of the prefix's literals.
-fn path_level(
-    g: &mut Builder,
-    parameters: &[usize],
-    inputs: &[&[Wire]],
-    outputs: &mut [Wire],
-) -> Result<(), &'static str> {
-    let (&[literals], &[node, other, direction, address, state]) = (parameters, inputs) else {
-        return Err("a level takes a node, its sibling, a direction, an address and a prefix");
-    };
-    if address.len() != ADDRESS_BYTES * 8 || outputs.len() != NODE {
-        return Err("a level takes an address and gives a node");
-    }
-    // Every level of every path orders its two children with the same
-    // gates, so they are a block that is built once and copied.
-    let mut message = Vec::with_capacity(PARENT * 8);
-    message.extend_from_slice(address);
-    message.resize(PARENT * 8, Wire::constant(false));
-    g.repeated_block(
-        &[],
-        &[node, other, direction],
-        &mut message[ADDRESS_BYTES * 8..],
-        order_children,
-    )?;
-    let prefix = Prefix::from_parts(state, literals).ok_or("a prefix has eight words")?;
-    let digest = prefix.finish(g, &message, BYTES, PARENT.div_ceil(4), fixed_zero)?;
-    outputs.clone_from_slice(&digest);
-    Ok(())
-}
-
-/// The gates that order two children by a direction bit: the node, its
-/// sibling and the bit, giving the left child and then the right.
-fn order_children(
-    g: &mut Builder,
-    _: &[usize],
-    inputs: &[&[Wire]],
-    outputs: &mut [Wire],
-) -> Result<(), &'static str> {
-    let &[node, other, [direction]] = inputs else {
-        return Err("ordering takes a node, its sibling and a direction");
-    };
-    for i in 0..NODE {
-        let delta = g.xor(&node[i], &other[i])?;
-        let [left, right] = ordered_pair(g, direction, &node[i], delta);
-        outputs[i] = left;
-        outputs[i + NODE] = right;
     }
     Ok(())
 }
@@ -1033,34 +981,6 @@ fn node_prefix_matches_blake2s_before_and_after_the_budget_runs_out() {
                 .into_iter()
                 .flat_map(super::byte_bits)
                 .collect::<Vec<_>>()
-        );
-    }
-}
-
-fn ordered_pair(g: &mut Builder, direction: &Wire, node: &Wire, delta: Wire) -> [Wire; 2] {
-    // The product toggles the left bit only when the children differ and
-    // direction selects the sibling. XOR with their difference gives the other bit.
-    let left = g
-        .assign(node.clone(), Some([direction.clone(), delta.clone()]))
-        .unwrap();
-    let right = g.assign(g.xor(&left, &delta).unwrap(), None).unwrap();
-    [left, right]
-}
-
-#[test]
-fn path_pair_preserves_both_children_in_either_direction() {
-    let mut g = Builder::new().with_constant_folding();
-    let [direction, node, sibling] = core::array::from_fn(|_| g.input().unwrap());
-    let delta = g.xor(&node, &sibling).unwrap();
-    let slots =
-        ordered_pair(&mut g, &direction, &node, delta).map(|bit| g.wire_index(&bit).unwrap());
-    let circuit = g.build().unwrap();
-    for i in 0..8 {
-        let [swap, a, b] = [1, 2, 4].map(|mask| i & mask != 0);
-        let witness = circuit.evaluate(&[swap, a, b]).unwrap();
-        assert_eq!(
-            slots.map(|slot| witness[slot]),
-            if swap { [b, a] } else { [a, b] }
         );
     }
 }
