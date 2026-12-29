@@ -40,29 +40,18 @@ REPLAYS = {
     "PQ_MODEL_REPLAY": "every_combination_agrees",
     "PQ_MODEL_HISTORY_REPLAY": "every_history_keeps_the_invariants",
 }
-# What says whether production is correct, and what a run must reach. A path that ends with
-# a slash has everything below it.
+# Protect new model files by default. Only the transaction generators are independent
+# of the checks. History steps also judge refusals and record which events ran.
 FROZEN = (
-    f"{MODEL}/src/reference/",
-    f"{MODEL}/src/comparison.rs",
-    f"{MODEL}/src/production/",
-    f"{MODEL}/src/mutations/",
-    f"{MODEL}/src/coverage.rs",
-    f"{MODEL}/src/history/chain.rs",
-    f"{MODEL}/src/history/coverage.rs",
-    f"{MODEL}/src/history/ideal.rs",
-    f"{MODEL}/src/history/ledger.rs",
-    f"{MODEL}/src/history/mutations.rs",
-    f"{MODEL}/src/history/tree.rs",
-    f"{MODEL}/tests/",
-    ACCEPTED,
+    f"{MODEL}/",
     ".cargo/mutants.toml",
     ".cargo/mutants-verifiers.toml",
+    ".github/workflows/pq-nightly.yml",
     "scripts/pq_suite.py",
+    "scripts/tests/test_pq_suite.py",
 )
-# What chooses the inputs, which an agent may rewrite.
-LIQUID = (
-    f"{MODEL}/src/cases/",
+GENERATORS = (f"{MODEL}/src/cases/",)
+HISTORY_STEPS = (
     f"{MODEL}/src/history/steps.rs",
     f"{MODEL}/src/history/steps/",
 )
@@ -179,9 +168,18 @@ def mutants(arguments: argparse.Namespace) -> int:
     return 1 if unexplained or stale else 0
 
 
+def test_environment(**variables: str) -> dict[str, str]:
+    """A replay skips random generation and coverage checks. Only an explicit replay may do so."""
+    environment = os.environ.copy()
+    for name in REPLAYS:
+        environment.pop(name, None)
+    environment.update(variables)
+    return environment
+
+
 def run_tests(*arguments: str, **variables: str) -> int:
     """Runs the tests of the model, which print what failed and what replays it."""
-    environment = {**os.environ, **variables}
+    environment = test_environment(**variables)
     return subprocess.run([*TESTS, *arguments], cwd=ROOT, env=environment).returncode
 
 
@@ -254,7 +252,12 @@ def losses(new: dict, old: dict) -> list[str]:
 
 def score(arguments: argparse.Namespace) -> int:
     ran = subprocess.run(
-        [*TESTS, "--nocapture"], cwd=ROOT, stdout=subprocess.PIPE, text=True, check=False
+        [*TESTS, "--nocapture"],
+        cwd=ROOT,
+        env=test_environment(),
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
     )
     if ran.returncode != 0:
         print(ran.stdout[-4000:])
@@ -283,15 +286,20 @@ def within(path: str, places: tuple[str, ...]) -> bool:
     return any(path == place or place.endswith("/") and path.startswith(place) for place in places)
 
 
+def needs_review(path: str) -> bool:
+    return within(path, FROZEN) and not within(path, GENERATORS)
+
+
 def objections(changed: list[str], old: set[str], new: set[str]) -> list[str]:
     """Why a change might weaken the suite unseen."""
     found = []
-    frozen = [path for path in changed if within(path, FROZEN)]
-    liquid = [path for path in changed if within(path, LIQUID)]
-    if frozen and liquid:
+    frozen = [path for path in changed if needs_review(path)]
+    generators = [path for path in changed if within(path, GENERATORS)]
+    steps = [path for path in frozen if within(path, HISTORY_STEPS)]
+    if (generators and frozen) or (steps and len(steps) < len(frozen)):
         found.append(
             "it changes the generators together with what judges them, so split it: "
-            + ", ".join(frozen + liquid)
+            + ", ".join(frozen + generators)
         )
     found.extend(f"it removes the mistake {name}" for name in sorted(old - new))
     return found
@@ -319,7 +327,7 @@ def guard(arguments: argparse.Namespace) -> int:
     found = objections(changed, old, new)
     for objection in found:
         print(f"refused: {objection}")
-    if not found and (frozen := [path for path in changed if within(path, FROZEN)]):
+    if not found and (frozen := [path for path in changed if needs_review(path)]):
         print(f"a person must approve the change to {', '.join(frozen)}")
     return 1 if found else 0
 

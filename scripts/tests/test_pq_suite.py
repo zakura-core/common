@@ -2,10 +2,15 @@
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "pq_suite.py"
 SPEC = importlib.util.spec_from_file_location("pq_suite", SCRIPT)
@@ -101,6 +106,29 @@ class Mutants(unittest.TestCase):
         pq_suite.read_accepted(pq_suite.ROOT / pq_suite.ACCEPTED)
 
 
+class Replay(unittest.TestCase):
+    def test_only_explicit_replays_select_an_individual_input(self):
+        inherited = {"PQ_MODEL_REPLAY": "00", "PQ_MODEL_HISTORY_REPLAY": "01"}
+        campaign = Namespace(seed=33, minutes=0, cases=1_000_000, histories=2_000)
+        with patch.dict(os.environ, inherited), patch.object(pq_suite.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            with redirect_stdout(StringIO()):
+                pq_suite.check(Namespace())
+                pq_suite.campaign(campaign)
+                pq_suite.replay(Namespace(what="33"))
+                for name in inherited:
+                    pq_suite.replay(Namespace(what=f"{name}=abcd"))
+            environments = [call.kwargs["env"] for call in run.call_args_list]
+            replays = [{k: env[k] for k in inherited if k in env} for env in environments]
+            self.assertEqual(replays[:3], [{}, {}, {}])
+            self.assertEqual(replays[3:], [{name: "abcd"} for name in inherited])
+            self.assertEqual(environments[1]["PQ_MODEL_CASES"], "1000000")
+            self.assertEqual(environments[1]["PQ_MODEL_HISTORIES"], "2000")
+            self.assertEqual(environments[2]["PQ_MODEL_SEED"], "33")
+            for name, value in inherited.items():
+                self.assertEqual(os.environ[name], value)
+
+
 class Score(unittest.TestCase):
     OUTPUT = (
         "any_branch: the verdict differs\nany_anchor: refused by nobody\n"
@@ -108,6 +136,15 @@ class Score(unittest.TestCase):
         "all 187 required comparisons reached\n"
         "reached all 40 required events\n"
     )
+
+    def test_score_always_runs_the_full_comparison(self):
+        with patch.dict(os.environ, {name: "00" for name in pq_suite.REPLAYS}):
+            with patch.object(pq_suite.subprocess, "run") as run, redirect_stdout(StringIO()):
+                run.return_value.returncode = 0
+                run.return_value.stdout = "no coverage was printed"
+                with self.assertRaisesRegex(pq_suite.SuiteError, "did not say what they reached"):
+                    pq_suite.score(Namespace(mutants=None, against=None, save=None))
+                self.assertTrue(pq_suite.REPLAYS.keys().isdisjoint(run.call_args.kwargs["env"]))
 
     def test_reads_what_the_tests_print(self):
         score = pq_suite.read_score(self.OUTPUT, {"any_branch", "any_anchor", "coins_stay"})
@@ -141,17 +178,35 @@ class Guard(unittest.TestCase):
             ([self.RULES, "tests/pq-model/src/history/steps/attacks.rs"], True),
             ([pq_suite.ACCEPTED, self.GENERATOR], True),
             ([self.RULES, "tests/pq-model/src/production/mod.rs"], False),
-            ([self.GENERATOR, "tests/pq-model/src/lib.rs"], False),
+            ([self.GENERATOR, "tests/pq-model/src/lib.rs"], True),
+            ([self.GENERATOR, "tests/pq-model/src/history/wallet.rs"], True),
+            ([self.GENERATOR, "tests/pq-model/src/history/steps.rs"], True),
+            (["tests/pq-model/src/history/steps.rs", "tests/pq-model/src/history/mod.rs"], True),
+            ([self.GENERATOR], False),
+            (["tests/pq-model/src/history/steps.rs"], False),
         ]:
             with self.subTest(paths=paths):
                 self.assertEqual(bool(pq_suite.objections(paths, set(), set())), refused)
+
+    def test_only_pure_generators_are_exempt_from_model_review(self):
+        self.assertFalse(pq_suite.needs_review(self.GENERATOR))
+        for path in (
+            "lib.rs",
+            "history/mod.rs",
+            "history/steps.rs",
+            "history/steps/attacks.rs",
+            "history/steps/start.rs",
+            "history/new_checks.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(pq_suite.needs_review(f"tests/pq-model/src/{path}"))
 
     def test_refuses_to_lose_a_mistake(self):
         self.assertTrue(pq_suite.objections([], {"a", "b"}, {"b", "c"}))
         self.assertFalse(pq_suite.objections([], {"a"}, {"a", "b"}))
 
     def test_knows_the_files_and_the_mistakes(self):
-        for place in pq_suite.FROZEN + pq_suite.LIQUID:
+        for place in pq_suite.FROZEN + pq_suite.GENERATORS + pq_suite.HISTORY_STEPS:
             with self.subTest(place=place):
                 self.assertTrue((pq_suite.ROOT / place).exists())
         for path in pq_suite.MISTAKES:
