@@ -520,11 +520,19 @@ impl Slot {
 
     fn write(self, packed: &mut Packed, value: Fp) -> Result<(), &'static str> {
         let repr = value.to_repr();
-        if usize::from(layout::bits(value)) > self.width() {
+        let limbs = repr.as_chunks::<{ size_of::<u64>() }>().0;
+        let limbs = limbs.iter().copied().map(u64::from_le_bytes);
+        let width = self.width();
+        let mut high = limbs.clone().skip(width / WORD_BITS);
+        if high
+            .next()
+            .is_some_and(|limb| limb >> (width % WORD_BITS) != 0)
+            || high.any(|limb| limb != 0)
+        {
             return Err("Pallas witness exceeds its packed width");
         }
-        for (word, limb) in self.words().zip(repr.as_chunks::<8>().0) {
-            packed.write(word, u64::from_le_bytes(*limb))?;
+        for (word, limb) in self.words().zip(limbs) {
+            packed.write(word, limb)?;
         }
         Ok(())
     }
@@ -2566,6 +2574,31 @@ impl Compiler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_write_checks_the_width_before_packing() {
+        let start = 5;
+        let mut packed = Packed::new(start + Fp::NUM_BITS as usize);
+        let empty = packed.words.clone();
+        let zero = Slot::new(start, 0);
+        zero.write(&mut packed, Fp::ZERO).unwrap();
+        assert_eq!(packed.words, empty);
+        let mut value = Fp::ONE;
+        for bit in 0..Fp::NUM_BITS as usize {
+            packed.words.fill(0);
+            let narrow = Slot::new(start, bit);
+            assert_eq!(
+                narrow.write(&mut packed, value),
+                Err("Pallas witness exceeds its packed width"),
+            );
+            assert_eq!(packed.words, empty);
+
+            let exact = Slot::new(start, bit + 1);
+            exact.write(&mut packed, value).unwrap();
+            assert_eq!(exact.read(&packed), value);
+            value = value.double();
+        }
+    }
 
     /// The key that finds a compiled gate for a rewritten one has to tell
     /// apart every two expressions that compile differently, and nothing
