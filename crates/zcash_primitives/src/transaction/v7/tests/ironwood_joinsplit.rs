@@ -63,7 +63,7 @@ fn joinsplit(first: u8, inputs: u8, outputs: u8, value_balance: i64) -> JoinSpli
 
 fn payloads(count: u8) -> Vec<OpaquePayload> {
     (0..count)
-        .map(|i| OpaquePayload::from_bytes(vec![50 + i; 1600]).unwrap())
+        .map(|i| OpaquePayload::from_bytes(vec![50 + i; OPAQUE_PAYLOAD_LEN]).unwrap())
         .collect()
 }
 
@@ -242,17 +242,17 @@ fn independent_vectors() {
     for (tx, bytes, txid, auth_digest, sighash) in [
         (
             payment(),
-            "765e18a3a51031586bf683b68d3de16af1be76a09913db4463979be6c7c52684",
-            "656e221b20e53370f15cffb0cc5fc508e7cd01e955b355d5821699c48dc17904",
+            "6b4090aa094dc2ac43607620750f6d732324d71c61a9f6bb39d31557c38ee837",
+            "ec1b613217e0ee9083161f3814e82ce4c3aefb0802877c9706a63d805913df57",
             "8284bd59449557dc54dc87e7bedf09afb3512c4c75f5bd13060a527b917e50ff",
-            "9a2e7d03c4f496ddf1cfd1a0c4d0f2fdc7d07e092e3f45176495ceed3c0615e6",
+            "ca167096a347e5a090d31d55f377934a0a0e8f77a392e352ef5ba0684c0dc607",
         ),
         (
             signed_key_switch(),
-            "af2689f55a3fc6d4270f3bbcefdc2a9c613299a686399fa22a20ee0630c60b5f",
-            "816365cf64a888f5a55f6484d1b18a74aa438050222d0815230a84221ea3b286",
+            "723f604787f88a3dd47655c5c394337a42ab39c43ba261c219214b6d87e1c8dd",
+            "54e524c2416e3cd43d5c2e482c20048365b51d5c62377e39a0d9f32bbce601c8",
             "6135546a9b672e478ca1b7763ddad5c138748cbfc92ecb58b19b7c887fd043d9",
-            "a5420f440b7b074464b5f7935da350c6d6af26c1d87a8716124116bc35e8352e",
+            "f4926a22ad30f9f12836509d14d14e353495487cd56e060fba736f8130719433",
         ),
     ] {
         let mut encoded = encode(&tx);
@@ -503,11 +503,11 @@ fn proofs_commit_to_the_spent_coins() {
     let vault = effects([2; 32]);
     assert_eq!(
         hex::encode(vault.txid().as_ref()),
-        "9ef5149086b263030900852e867be269144cdc681ec001d7cecd181eca66e117"
+        "dc7a099d16486a18c55a06419f1cc91886fd4df5a62ee43fb05cde2b7c4e3b83"
     );
     assert_eq!(
         hex::encode(vault.sighash()),
-        "c7c01a01ed2415c3c6566d1c32d235dd7313448bc16fe423bf5ed6403e3edbe6"
+        "eec605b3244061efe54690af4e7d4efdc1b14a75843f1b960577a9baa8f6bfb0"
     );
     // The identifier has the outpoint of the coin that an input spends, not the coin.
     let other = effects([3; 32]);
@@ -564,9 +564,21 @@ fn payments_and_key_switches_use_variant_one() {
         if pool == BundleType::IRONWOOD && tx.orchard_key_switch().is_some() {
             historical = retire(historical, BundleType::ORCHARD);
         }
+        // Variant four used 1,600-byte payloads. Restore that width only for replay.
+        let (header, deltas, mut effects, auth) = historical.into_parts();
+        let ironwood = &mut effects.last_mut().unwrap().data;
+        let count = tx.ironwood_joinsplits().unwrap().payloads().len();
+        let payloads = ironwood.split_off(ironwood.len() - count * OPAQUE_PAYLOAD_LEN);
+        for payload in payloads.as_chunks::<OPAQUE_PAYLOAD_LEN>().0 {
+            ironwood.extend_from_slice(&payload[..1_600]);
+        }
+        let historical = Envelope::new(header, deltas, effects, auth).unwrap();
         let mut old = vec![];
         historical.write(&mut old).unwrap();
-        assert_eq!(old.len(), bytes.len());
+        assert_eq!(
+            old.len(),
+            bytes.len() - count * (OPAQUE_PAYLOAD_LEN - 1_600)
+        );
         assert_eq!(hash(&old).to_hex().as_str(), previous);
     }
 }
@@ -598,7 +610,7 @@ fn compact_scan_and_three_supplied_hashes_recover_the_payment_digest() {
     let rest =
         hex::decode("b17c677acc26bd44f0ef5525bc4844764f78e93e650747e6b8d41f9305b81bee").unwrap();
     let payloads =
-        hex::decode("7b34122817f1bf12366aad038bc7ccb57b2fd233c141a5fc239f4082d0a81592").unwrap();
+        hex::decode("6ff64d95b270f7057bc9e0369549e0ac39e3eebbab865710f5e69208bf6459b2").unwrap();
     let mut root = hasher(b"ZTxIdIrnJSpl_Hsh");
     root.update(compact.finalize().as_bytes());
     root.update(&memos);
@@ -1018,7 +1030,7 @@ fn malformed_effects_have_no_digest() {
         (|(_, _, effects, _)| effects[0].data = vec![0, 1]) as Edit,
         // One payload too few.
         |(_, _, effects, _)| {
-            let length = effects[0].data.len() - 1600;
+            let length = effects[0].data.len() - OPAQUE_PAYLOAD_LEN;
             effects[0].data.truncate(length);
         },
     ] {
