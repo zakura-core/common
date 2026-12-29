@@ -356,15 +356,7 @@ impl Plan {
                 if b.hidden_len == 0 {
                     b.propagate(&mut template.components);
                 } else {
-                    b.layer_propagate(&mut template.components, |k, w| {
-                        for (weight, scales) in out[k * p.width..][..p.width]
-                            .iter_mut()
-                            .zip(&template.scales)
-                        {
-                            *weight = w.scaled(scales);
-                        }
-                        [Components([F::ZERO; 3]); 2]
-                    });
+                    b.write_temporary_weights(&mut template, out);
                 }
                 let imports = template.components[b.imports_start()..].to_vec();
                 Some((imports, template.scales))
@@ -634,6 +626,43 @@ impl super::Block {
             position.product / width,
         );
         (Template { components, scales }, hl)
+    }
+
+    /// Propagate a group's template once, then expand its temporary weights
+    /// into independent rows of lanes. Large groups can share expansion
+    /// across the worker pool even when they have only one template.
+    fn write_temporary_weights(&self, template: &mut Template<3>, out: &mut [F]) {
+        #[cfg(feature = "multicore")]
+        const WEIGHTS_PER_TASK: usize = 1 << 13;
+        const ZERO: Components<3> = Components([F::ZERO; 3]);
+        let scales = &template.scales;
+        let width = scales.len();
+        let write = |row: &mut [F], weight: Components<3>| {
+            for (dst, scale) in row.iter_mut().zip(scales) {
+                *dst = weight.scaled(scale);
+            }
+        };
+        #[cfg(feature = "multicore")]
+        if out.len() >= 2 * WEIGHTS_PER_TASK && crate::multicore::current_num_threads() > 1 {
+            let mut rows = vec![ZERO; self.hidden_len];
+            self.layer_propagate(&mut template.components, |k, weight| {
+                rows[k] = weight;
+                [ZERO; 2]
+            });
+            let rows_per_task = (WEIGHTS_PER_TASK / width).max(1);
+            out.par_chunks_mut(rows_per_task * width)
+                .zip(rows.par_chunks(rows_per_task))
+                .for_each(|(out, rows)| {
+                    for (dst, &weight) in out.chunks_exact_mut(width).zip(rows) {
+                        write(dst, weight);
+                    }
+                });
+            return;
+        }
+        self.layer_propagate(&mut template.components, |k, weight| {
+            write(&mut out[k * width..][..width], weight);
+            [ZERO; 2]
+        });
     }
 
     fn layer_propagate<C: super::execute::Coefficient>(

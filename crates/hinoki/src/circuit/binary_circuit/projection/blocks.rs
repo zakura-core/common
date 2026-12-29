@@ -144,6 +144,11 @@ pub(in crate::circuit::binary_circuit) fn step_header(
     (len < 1 << (u32::BITS - FLAGS)).then_some(len << FLAGS | derived | product)
 }
 
+/// The first word of a step as it is for a step without factors.
+pub(super) fn without_factors(header: u32) -> u32 {
+    header & !PRODUCT
+}
+
 /// The lengths that leave a step's first word within a short word.
 pub(super) const SHORT_LENGTHS: u32 = 1 << (u16::BITS - FLAGS);
 
