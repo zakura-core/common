@@ -1510,8 +1510,9 @@ mod capture_tests {
     fn hashes_with_temporary_carries_bind_the_captured_preimages_and_digests() {
         // Messages of two blocks take more rows than the other tests have.
         const ROW_LOG: u32 = 13;
-        const LENGTHS: [usize; 7] = [
+        const LENGTHS: [usize; 8] = [
             33,
+            65,
             65,
             97,
             BLOCK_BYTES - 1,
@@ -1603,6 +1604,11 @@ mod capture_tests {
                 }
             }
         }
+        // Two calls of one length have the same gates. Each still hashes its own cells.
+        assert_eq!(LENGTHS[1], LENGTHS[2]);
+        let mut exchanged: Vec<_> = honest.messages().cloned().collect();
+        exchanged.swap(1, 2);
+        assert!(!accepts(&key, &honest, &binary_inputs(&exchanged)));
         // A hash bound to other cells is not the hash that the field circuit claims.
         let misbind: [fn(&mut CapturedHash); 2] = [
             |hash| hash.digest.swap(0, 1),
