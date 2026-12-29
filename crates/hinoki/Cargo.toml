@@ -47,7 +47,7 @@ experimental-field = ["std"]
 # Batch Merkle hashes on x86-64 when blake2s_simd detects AVX2.
 merkle-batches = ["std"]
 
-# Batch BLAKE2Xs output on x86-64 only when the build targets AVX2.
+# Select the x86-64 BLAKE2Xs batch backend at build time for AVX2 targets.
 xof-batches = ["std"]
 
 # Serialize a low-memory key for a device prover.

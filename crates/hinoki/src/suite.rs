@@ -10,11 +10,7 @@ use blake2s_simd::{OUTBYTES, Params, State};
 ))]
 use crate::transcript::blake2s_neon::{BATCH_SIZE, blake2xs_four as output_batch};
 
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "xof-batches"
-))]
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
 const BATCH_SIZE: usize = 8;
 
 pub(super) const PERSONAL: &[u8; 8] = b"HinokiS1";
@@ -63,13 +59,22 @@ fn output_params(index: u32) -> Params {
     params
 }
 
-// Select SIMD at build time. A runtime check would need a deployment
-// that shares a single binary across CPUs with different capabilities.
 #[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "xof-batches"
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
 ))]
+const fn batch_enabled() -> bool {
+    true
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+fn batch_enabled() -> bool {
+    cfg!(all(target_feature = "avx2", feature = "xof-batches"))
+        || std::arch::is_x86_feature_detected!("avx2")
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
 fn output_batch(root: &[u8; OUTBYTES], index: u32, out: &mut [[u8; OUTBYTES]; BATCH_SIZE]) {
     use blake2s_simd::many::{HashManyJob, hash_many};
 
@@ -119,13 +124,9 @@ impl Reader {
                     target_feature = "neon",
                     target_endian = "little"
                 ),
-                all(
-                    target_arch = "x86_64",
-                    target_feature = "avx2",
-                    feature = "xof-batches"
-                )
+                all(target_arch = "x86_64", feature = "std")
             ))]
-            if start == 0 && out.len() >= BATCH_SIZE * OUTBYTES {
+            if start == 0 && out.len() >= BATCH_SIZE * OUTBYTES && batch_enabled() {
                 const BATCH_BYTES: usize = BATCH_SIZE * OUTBYTES;
                 let (batches, tail) = out.as_chunks_mut::<BATCH_BYTES>();
                 // The stream bound above ensures the last batch ends within the 32-bit indices.
