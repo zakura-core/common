@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn accepts_only_mutations_that_leave_the_statement_true() {
     use crate::pq_shielded::{
-        ironwood_joinsplit::tests::reference::prf_expand,
+        testing::reference,
         testing::{Statement, coverage::Coverage, preimages as assigned_preimages},
     };
 
@@ -22,22 +22,9 @@ fn accepts_only_mutations_that_leave_the_statement_true() {
     };
     let report = statement.check_mutations(48, |site, trace, instance| {
         let calls = assigned_preimages(trace, &hashes);
-        let (sk, _) = calls[0].split_first_chunk::<KEY_BYTES>().unwrap();
-        for call in &calls[..3] {
-            assert_eq!(call[..KEY_BYTES], *sk, "{site}");
+        if let Err(error) = reference::authorization(&calls, instance) {
+            panic!("{site}: {error}");
         }
-        let fvk = FullViewingKey::from(&SpendingKey::from_bytes(*sk).unwrap());
-        assert_eq!(
-            calls[3][KEY_BYTES + 1..][..FVK_BYTES],
-            fvk.to_bytes(),
-            "{site}"
-        );
-        let commitment = KeyCommitment::from_bytes(prf_expand(&calls[3]));
-        assert_eq!(
-            instance[0],
-            super::super::super::statement::commitment_words(&commitment),
-            "{site}"
-        );
     });
     report.assert_coverage(Coverage {
         rejected_sites: &[

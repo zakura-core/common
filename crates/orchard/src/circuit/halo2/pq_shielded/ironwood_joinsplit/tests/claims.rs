@@ -3,9 +3,10 @@ use super::super::{
     Fp, InputNote, LegacyLeaf, OutputNote, RecoveryAnchor, RecoveryPath, RecoveryTree,
     commitment_row,
 };
-use super::{
-    generators::{Edit, Shape},
-    mutations::{mixed_key, turn},
+use super::mutations::turn;
+use crate::pq_shielded::testing::{
+    generators::joinsplit::{Edit, Shape},
+    mutations::mixed_key,
 };
 use crate::{
     Note, NoteVersion,

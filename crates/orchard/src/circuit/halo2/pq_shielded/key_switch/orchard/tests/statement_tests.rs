@@ -51,30 +51,15 @@ fn a_witness_takes_only_notes_that_the_proof_can_spend() {
     }
 }
 
-/// Something to change in an honest spend, by the index of an input.
-#[cfg(feature = "test-rigidity")]
-#[derive(Clone, Copy, Debug)]
-enum Edit {
-    Nothing,
-    /// The input says that its address is under the other viewing key of the wallet.
-    Scope(usize),
-    /// The note was sent with another ephemeral key.
-    EphemeralKey(usize),
-    /// The input and the next one have each other's paths.
-    Paths(usize),
-    /// One sibling on the path differs.
-    Sibling(usize, usize),
-    /// A public input is one more than it should be: an anchor limb, what an input reveals,
-    /// the balance or a word of the commitment.
-    Public(usize, usize),
-}
-
 /// The constraints take a spend of any number of notes, and refuse it if one thing in it is
 /// false. An input without a value needs no path.
 #[cfg(feature = "test-rigidity")]
 #[test]
 fn the_constraints_take_a_spend_exactly_if_it_is_true() {
-    use super::super::super::super::testing::{agree, arb_closed_value, on_random_claims};
+    use super::super::super::super::testing::{
+        arb_closed_value, assert_agreement, on_random_claims,
+        reference::{self, SpendEdit as Edit},
+    };
     use crate::backend::{group::CurveAffine, pasta_curves::pallas};
     use proptest::{array::uniform10, prelude::*};
 
@@ -104,43 +89,39 @@ fn the_constraints_take_a_spend_exactly_if_it_is_true() {
         let mut fixture = Fixture::new(values);
         let mut columns = fixture.columns();
         let inputs = &mut fixture.circuit.inputs;
-        let holds = match edit {
-            Edit::Nothing => true,
+        let expected = reference::orchard_spend(&values, edit);
+        match edit {
+            Edit::Nothing => {}
             Edit::Scope(i) => {
                 inputs[i].scope = inputs[i].scope.map(|scope| match scope {
                     Scope::External => Scope::Internal,
                     Scope::Internal => Scope::External,
                 });
-                false
             }
             Edit::EphemeralKey(i) => {
                 inputs[i].epk = Value::known(pallas::Affine::generator());
-                false
             }
             Edit::Paths(i) => {
                 let next = (i + 1) % NOTES;
                 let path = inputs[i].path.take();
                 inputs[i].path = inputs[next].path.take();
                 inputs[next].path = path;
-                values[i] == 0 && values[next] == 0
             }
             Edit::Sibling(i, level) => {
                 let path = inputs[i].path.as_mut().unwrap();
                 path.siblings[level].get_or_insert_default()[0] ^= 1;
-                values[i] == 0
             }
             Edit::Public(column, row) => {
                 let rows = columns[column].len();
                 columns[column][row % rows] += Fp::ONE;
-                false
             }
         };
         let bits = key.witness_bits(&fixture.circuit).unwrap();
         let columns = instance_refs(&columns);
         let verdict =
             hinoki::testing::CircuitChecker::new(&key.key).check(&fixture.circuit, &columns, &bits);
-        let claim = holds.then_some(()).ok_or_else(|| format!("{edit:?}"));
-        agree(&checked_verdict(verdict), &claim)
+        let actual = checked_verdict(verdict);
+        assert_agreement(&expected, &actual)
     });
 }
 
@@ -151,7 +132,7 @@ fn the_constraints_take_a_spend_exactly_if_it_is_true() {
 #[test]
 fn accepts_only_mutations_that_leave_the_spend_true() {
     use super::super::super::super::{
-        ironwood_joinsplit::tests::reference::prf_expand,
+        testing::reference::prf_expand,
         testing::{Statement, coverage::Coverage, preimages},
     };
     use super::super::super::statement::commitment_words;

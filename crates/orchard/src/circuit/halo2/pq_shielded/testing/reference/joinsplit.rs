@@ -1,8 +1,10 @@
 //! Evaluate JoinSplit claims from hash preimages and public inputs.
 //! Recompute note commitments and ownership independently of the circuit's assignments.
-use super::super::{
-    BALANCE_COLUMN, BALANCE_ROW, FIELD_BYTES, Fp, INTERNAL_RIVK_DOMAIN, NULLIFIER_ROW,
-    PRIMARY_COLUMN, ROOT_ROW, RecoveryPath, commitment_row, prf_expand::PSI_DOMAIN,
+use super::Fp;
+use crate::pq_shielded::gadget::prf_expand::{INTERNAL_RIVK_DOMAIN, PSI_DOMAIN};
+use crate::pq_shielded::ironwood_joinsplit::{
+    BALANCE_ROW, FIELD_BYTES, NULLIFIER_ROW, PRIMARY_COLUMN, RecoveryPath,
+    tests::layout::{BALANCE_COLUMN, ROOT_ROW, commitment_row, with_leaf},
     tree::ROOT_LIMBS,
 };
 use crate::{
@@ -194,9 +196,7 @@ impl<const N: usize, const M: usize> ReferenceClaim<'_, N, M> {
                 if primary[NULLIFIER_ROW + inputs] != nullifier {
                     return Err(alloc::format!("input {inputs} has another nullifier"));
                 }
-                let mut path = self.paths[inputs].clone();
-                path.leaf[..FIELD_BYTES].copy_from_slice(&cmx.to_repr());
-                path.leaf[FIELD_BYTES..].copy_from_slice(note.rho);
+                let path = with_leaf(&self.paths[inputs], &cmx.to_repr(), note.rho);
                 if note.value != 0
                     && path.root().limbs() != primary[ROOT_ROW..ROOT_ROW + ROOT_LIMBS]
                 {

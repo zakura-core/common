@@ -1,20 +1,17 @@
 //! The whole payment statement: random claims that are true or false in one place, and mutations
 //! of assigned values.
 
-use std::{string::String, vec, vec::Vec};
+use std::{vec, vec::Vec};
 
 use hinoki::testing::AdviceTrace;
 use proptest::prelude::*;
-use zpq_blake2_144 as bonsai;
 
 use super::{
     super::super::{
-        SIGHASH_WORD_BYTES, SIGHASH_WORDS,
+        SIGHASH_WORD_BYTES,
         tests::{
             claims::Claim,
-            generators::{Edit, Shape, arb_edits, arb_shape},
-            mutations::{edit_public, follow_cells, mixed_key},
-            reference::{ReferenceClaim, prf_expand},
+            mutations::follow_cells,
             wallet::{SIGHASH, Wallet, bonsai_authorization},
         },
     },
@@ -22,17 +19,15 @@ use super::{
     *,
 };
 use crate::{
-    backend::{
-        ff::{FromUniformBytes, PrimeField},
-        halo2_gadgets::utilities::hinoki::blake2b::binary::CapturedHash,
-        pasta_curves::pallas::Scalar,
-    },
-    hardware_wallet::{CONTEXT, QK_RIVK_DOMAIN, payment_message},
+    backend::{ff::PrimeField, halo2_gadgets::utilities::hinoki::blake2b::binary::CapturedHash},
     keys::Scope,
     pq_shielded::testing::{
-        Assignment, MutationAdapter, Statement, agree,
+        Assignment, MutationAdapter, Statement, assert_agreement,
         coverage::{Coverage, MutationReport},
+        generators::joinsplit::{Edit, Shape, arb_edits, arb_shape},
+        mutations::{edit_public, mixed_key},
         on_random_claims,
+        reference::{self, ReferenceClaim, RequiredAuthority},
     },
 };
 
@@ -239,80 +234,6 @@ impl<'c, const N: usize> Payment<'c, N> {
             instance,
         }
     }
-
-    /// Whether the payment is what its public inputs say, and somebody who may spend its
-    /// inputs authorized it. If `require_original_authority`, that has to be under the scopes and in the way
-    /// that the witness names. A mutation can change those, and then either way will do.
-    fn holds(
-        &self,
-        calls: &[Vec<u8>],
-        instance: &[Vec<Fp>],
-        require_original_authority: bool,
-    ) -> Result<(), String> {
-        let scopes = require_original_authority.then_some(&self.claim.scopes);
-        let keys = self.reference_claim(calls, instance, scopes).holds()?;
-        let from_sk = self.spends_with_sk(calls, &keys);
-        let signed = self.signs(calls, instance, &keys);
-        match (require_original_authority, self.by_sk) {
-            (true, true) => from_sk,
-            (true, false) => signed,
-            (false, _) => from_sk.or(signed),
-        }
-    }
-
-    fn spends_with_sk(&self, calls: &[Vec<u8>], keys: &[u8; 96]) -> Result<(), String> {
-        let sk = &calls[0][..KEY_BYTES];
-        // The leading bytes of `ask`, `nk` and `rivk`, by the protocol specification.
-        for (call, domain) in calls[..3].iter().zip([0x06, 0x07, 0x08]) {
-            if *call != [sk, &[domain]].concat() {
-                return Err("the keys derive from different spending keys".into());
-            }
-        }
-        let sk: Option<SpendingKey> =
-            SpendingKey::from_bytes(sk.try_into().expect("32 bytes")).into();
-        let sk = sk.ok_or("an invalid spending key")?;
-        if FullViewingKey::from(&sk).to_bytes() != *keys {
-            return Err("the inputs are not at addresses of the spending key".into());
-        }
-        Ok(())
-    }
-
-    fn signs(
-        &self,
-        calls: &[Vec<u8>],
-        instance: &[Vec<Fp>],
-        keys: &[u8; 96],
-    ) -> Result<(), String> {
-        let (ak_nk, rivk) = keys.split_at(2 * KEY_BYTES);
-        let BonsaiAuthorization {
-            public_key,
-            inputs,
-            signature,
-        } = &self.authorization;
-        let from_qk = Scalar::from_uniform_bytes(&prf_expand(&calls[3]));
-        if calls[3] != [&bonsai_qk(public_key), &[QK_RIVK_DOMAIN][..], ak_nk].concat()
-            || rivk != from_qk.to_repr()
-        {
-            return Err("the inputs do not commit to the signer".into());
-        }
-        let public = &instance[SIGHASH_COLUMN];
-        let mut sighash = [0; SIGHASH_BYTES];
-        for (word, field) in
-            (sighash.as_chunks_mut::<SIGHASH_WORD_BYTES>().0.iter_mut()).zip(public)
-        {
-            word.copy_from_slice(&field.to_repr()[..SIGHASH_WORD_BYTES]);
-        }
-        let first = public[SIGHASH_WORDS].to_repr();
-        let first = u32::from(u16::from_le_bytes([first[0], first[1]]));
-        if u32::from(inputs.start) > first || first + N as u32 > u32::from(inputs.end) {
-            return Err("the signature does not cover every input".into());
-        }
-        let message = payment_message(&sighash, inputs);
-        if !bonsai::verify(public_key, &message, CONTEXT, signature) {
-            return Err("the signature is not valid".into());
-        }
-        Ok(())
-    }
 }
 
 impl<const N: usize> MutationAdapter<BonsaiPayment<N>> for &Payment<'_, N> {
@@ -346,12 +267,18 @@ fn agrees<const N: usize>(
     authority: &Authority,
 ) -> Result<(), TestCaseError> {
     let payment = Payment::new(key, cells, shape, edit, authority);
-    let (Assignment { trace, instance }, verdict) =
+    let (Assignment { trace, instance }, actual) =
         payment.statement(key).check(None).into_checked();
 
     let calls = cells.preimages(&trace);
-    let holds = payment.holds(&calls, &instance, true);
-    agree(&verdict, &holds)
+    let claim = payment.reference_claim(&calls, &instance, Some(&payment.claim.scopes));
+    let required = if payment.by_sk {
+        RequiredAuthority::SpendingKey
+    } else {
+        RequiredAuthority::Signature
+    };
+    let expected = reference::payment(&claim, &calls, &payment.authorization, required);
+    assert_agreement(&expected, &actual)
 }
 
 fn agrees_on_random_payments<const N: usize>(key: &BonsaiJoinSplitKey<N>, count: u32) {
@@ -419,7 +346,13 @@ fn check_payment_mutations<const N: usize>(
         .statement(key)
         .check_mutations(samples_per_site, |site, trace, instance| {
             let calls = cells.preimages(trace);
-            if let Err(error) = payment.holds(&calls, instance, false) {
+            let claim = payment.reference_claim(&calls, instance, None);
+            if let Err(error) = reference::payment(
+                &claim,
+                &calls,
+                &payment.authorization,
+                RequiredAuthority::Either,
+            ) {
                 panic!("the constraints accept a false payment, after mutating {site}: {error}");
             }
         })
@@ -476,6 +409,7 @@ fn a_signed_five_note_payment_accepts_only_mutations_that_leave_it_true() {
 
 #[test]
 fn a_five_note_payment_by_a_spending_key_accepts_only_mutations_that_leave_it_true() {
-    let report = check_payment_mutations(five_note_key(), &Authority::SpendingKey, 16);
+    // The first 32 samples miss the permitted preimage changes in this layout.
+    let report = check_payment_mutations(five_note_key(), &Authority::SpendingKey, 64);
     report.assert_coverage(PAYMENT_COVERAGE);
 }

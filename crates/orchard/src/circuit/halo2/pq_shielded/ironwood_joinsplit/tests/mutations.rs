@@ -2,13 +2,9 @@
 use super::super::{
     FIELD_BYTES, Fp, InputNote, NULLIFIER_ROW, OutputNote, PRIMARY_COLUMN, RecoveryPath,
 };
-use super::{claims::Claim, generators::Edit};
+use super::claims::Claim;
 use crate::{
-    backend::{
-        ff::{Field, PrimeField},
-        halo2_proofs::circuit::Value,
-    },
-    keys::FullViewingKey,
+    backend::{ff::PrimeField, halo2_proofs::circuit::Value},
     note::{Nullifier, Rho},
 };
 use alloc::vec::Vec;
@@ -53,26 +49,4 @@ pub(super) fn turn(path: &mut RecoveryPath, bit: u32) {
     path.position ^= 1 << bit;
     let sibling = &mut path.siblings[bit as usize];
     *sibling = Some(sibling.unwrap_or_default());
-}
-
-/// `fvk` with one part, `ak`, `nk` or `rivk_ext`, of another wallet.
-pub(in super::super::super) fn mixed_key(
-    fvk: &FullViewingKey,
-    other: &FullViewingKey,
-    part: usize,
-) -> FullViewingKey {
-    let mut keys = fvk.to_bytes();
-    let part = part * FIELD_BYTES..(part + 1) * FIELD_BYTES;
-    keys[part.clone()].copy_from_slice(&other.to_bytes()[part]);
-    FullViewingKey::from_bytes(&keys).expect("a viewing key")
-}
-
-/// Applies [`Edit::Public`] to public inputs that follow a witness.
-pub(in super::super::super) fn edit_public(edit: Edit, instance: &mut [Vec<Fp>]) {
-    if let Edit::Public(column, row) = edit {
-        let count = instance.len();
-        let column = &mut instance[column % count];
-        let count = column.len();
-        column[row % count] += Fp::ONE;
-    }
 }

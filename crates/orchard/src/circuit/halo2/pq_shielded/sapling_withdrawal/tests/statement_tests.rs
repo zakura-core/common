@@ -1,20 +1,14 @@
 use super::*;
 use crate::pq_shielded::testing::checked_verdict;
 
-/// Whose keys a withdrawal is under.
-#[derive(Clone, Copy, Debug)]
-enum Holder {
-    Child,
-    SpendingKey,
-    /// Only `ask` is known, so the limit applies.
-    Exported,
-}
-
 /// The constraints take a withdrawal of any two notes exactly if its key is derived or it
 /// stays under the limit, and refuse it if one of its public inputs is false.
 #[test]
 fn the_constraints_take_a_withdrawal_exactly_if_it_is_true() {
-    use super::super::super::testing::{agree, arb_closed_value, on_random_claims};
+    use super::super::super::testing::{
+        arb_closed_value, assert_agreement, on_random_claims,
+        reference::{self, Holder},
+    };
     use proptest::{array::uniform2, prelude::*};
 
     let key = recovery_key();
@@ -56,17 +50,15 @@ fn the_constraints_take_a_withdrawal_exactly_if_it_is_true() {
                 let rows = columns[column].len() - usize::from(column == 0);
                 columns[column][row % rows] += Fp::ONE;
             }
-            let holds = edit.is_none() && (!matches!(holder, Holder::Exported) || total <= limit);
+            let expected = reference::sapling_withdrawal(holder, values, limit, edit.is_some());
             let bits = key.witness_bits(&circuit, limit).unwrap();
             let verdict = hinoki::testing::CircuitChecker::new(&key.key).check(
                 &circuit,
                 &instance_refs(&columns),
                 &bits,
             );
-            let claim = holds
-                .then_some(())
-                .ok_or_else(|| "a false withdrawal".into());
-            agree(&checked_verdict(verdict), &claim)
+            let actual = checked_verdict(verdict);
+            assert_agreement(&expected, &actual)
         },
     );
 }

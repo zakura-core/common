@@ -1,7 +1,7 @@
 //! The whole key switch validity statement: random claims that are true or false in one
 //! place, and mutations of assigned values.
 
-use std::{string::String, vec, vec::Vec};
+use std::{vec, vec::Vec};
 
 use hinoki::{CellAddress, testing::AdviceTrace};
 use proptest::strategy::Strategy;
@@ -12,15 +12,17 @@ use super::{
             InputNote, OutputNote,
             tests::{
                 claims::Claim,
-                generators::{Edit, Shape, arb_edits, arb_shape},
-                mutations::{edit_public, follow_cells},
-                reference::{ReferenceClaim, prf_expand},
+                mutations::follow_cells,
                 wallet::{SIGHASH, Wallet},
             },
         },
         testing::{
-            Assignment, MutationAdapter, Statement, agree, coverage::Coverage, on_random_claims,
-            preimages,
+            Assignment, MutationAdapter, Statement, assert_agreement,
+            coverage::Coverage,
+            generators::joinsplit::{Edit, Shape, arb_edits, arb_shape},
+            mutations::edit_public,
+            on_random_claims, preimages,
+            reference::{self, ReferenceClaim},
         },
     },
     *,
@@ -37,9 +39,6 @@ use crate::{
 const N: usize = KEY_SWITCH_INPUTS;
 const M: usize = KEY_SWITCH_OUTPUTS;
 const ROW_LOG: u32 = row_log(N, M);
-/// The domain byte of the commitment is after its trapdoor, and the keys follow.
-const KEYS: core::ops::Range<usize> = KEY_BYTES + 1..KEY_BYTES + 1 + 3 * KEY_BYTES;
-
 /// The key, and the cells that say what a key switch claims.
 struct Setup {
     key: KeySwitchValidityKey,
@@ -129,28 +128,6 @@ impl<'a> Switch<'a> {
             instance,
         }
     }
-
-    /// Whether the JoinSplit is what its public inputs say, under the keys that the public
-    /// commitment is to.
-    fn holds(
-        &self,
-        calls: &[Vec<u8>],
-        instance: &[Vec<Fp>],
-        scopes: Option<&[Scope; N]>,
-    ) -> Result<(), String> {
-        let keys = self.reference_claim(calls, instance, scopes).holds()?;
-        let opening = calls.last().expect("the commitment");
-        if opening[KEYS] != keys {
-            return Err("the commitment is to other keys".into());
-        }
-        let digest = prf_expand(opening);
-        let words =
-            (digest.as_chunks::<8>().0.iter()).map(|word| Fp::from(u64::from_le_bytes(*word)));
-        if !words.eq(instance.last().expect("the commitment").iter().copied()) {
-            return Err("the public commitment is another one".into());
-        }
-        Ok(())
-    }
 }
 
 fn circuit(fvk: &FullViewingKey, notes: ([InputNote; N], [OutputNote; M])) -> KeySwitchValidity {
@@ -184,13 +161,14 @@ fn the_constraints_take_a_key_switch_exactly_if_it_is_true() {
         .collect();
     on_random_claims(7, switches, |(shape, edit)| {
         let switch = Switch::new(&setup, &shape, edit);
-        let (Assignment { trace, instance }, verdict) =
+        let (Assignment { trace, instance }, actual) =
             switch.statement().check(None).into_checked();
 
         let calls = preimages(&trace, &setup.hashes);
         // The message is bound by the transcript, and no constraint reads it.
-        let claim = switch.holds(&calls, &instance, Some(&switch.claim.scopes));
-        agree(&verdict, &claim)
+        let claim = switch.reference_claim(&calls, &instance, Some(&switch.claim.scopes));
+        let expected = reference::key_switch(&claim, &calls);
+        assert_agreement(&expected, &actual)
     });
 }
 
@@ -209,7 +187,8 @@ fn a_key_switch_accepts_only_mutations_that_leave_it_true() {
         .statement()
         .check_mutations(16, |site, trace, instance| {
             let calls = preimages(trace, &setup.hashes);
-            if let Err(error) = switch.holds(&calls, instance, None) {
+            let claim = switch.reference_claim(&calls, instance, None);
+            if let Err(error) = reference::key_switch(&claim, &calls) {
                 panic!("the constraints accept a false key switch, after mutating {site}: {error}");
             }
         });
