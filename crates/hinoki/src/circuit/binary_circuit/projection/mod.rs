@@ -66,6 +66,9 @@ pub(crate) struct Plan {
     // Each block's shape as a program that evaluates it a word at a time.
     words: OnceLock<Vec<Option<Arc<blocks::Words>>>>,
     witness_batches: OnceLock<Option<witness_batches::Schedule>>,
+    // The blocks as the jobs that evaluate them on all workers.
+    #[cfg(feature = "multicore")]
+    witness_jobs: OnceLock<Option<witness_batches::Jobs>>,
 }
 
 const MAX_BATCH: usize = 8;
@@ -135,6 +138,8 @@ impl Plan {
             incoming: Default::default(),
             words: Default::default(),
             witness_batches: Default::default(),
+            #[cfg(feature = "multicore")]
+            witness_jobs: Default::default(),
         }
     }
 }
