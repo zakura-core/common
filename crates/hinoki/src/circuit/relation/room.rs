@@ -36,6 +36,11 @@ impl Room {
         }
     }
 
+    /// How many terms.
+    pub(super) fn terms(&self) -> usize {
+        self.terms
+    }
+
     pub(super) fn add(&mut self, other: Self) {
         self.equations += other.equations;
         self.terms += other.terms;
