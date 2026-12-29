@@ -695,24 +695,7 @@ impl ProductTables {
         if point.len() > Self::PACKED_ROUNDS {
             return fold_dot_round(&mut self.left, &mut self.right, at);
         }
-        let len = self.right.len();
-        if crate::binary_field::opt_f_enabled() {
-            let even = len & !1;
-            if even >= 2 {
-                binary_field::bind_pairs_in_place(&mut self.right[..even], at);
-            }
-            if len & 1 != 0 {
-                let last = self.right[len - 1];
-                self.right[even / 2] = interpolate(last, Gf::ZERO, at);
-            }
-        } else {
-            for i in 0..len.div_ceil(2) {
-                let lo = self.right[2 * i];
-                let hi = self.right.get(2 * i + 1).copied().unwrap_or(Gf::ZERO);
-                self.right[i] = interpolate(lo, hi, at);
-            }
-        }
-        self.right.truncate(len.div_ceil(2));
+        Self::bind_right_pairs(&mut self.right, at);
         let round = self.packed_round(point);
         if point.len() == Self::PACKED_ROUNDS {
             let lookup = Self::lookup(point);
@@ -722,6 +705,41 @@ impl ProductTables {
             self.left_bits = Vec::new();
         }
         round
+    }
+
+    /// Fold pairs into the front half of each chunk, then compact the bound
+    /// chunks in order. Workers operate on disjoint inputs and can reuse the
+    /// original allocation.
+    fn bind_right_pairs(right: &mut Vec<Gf>, at: Gf) {
+        let len = right.len();
+        #[cfg(feature = "multicore")]
+        {
+            const ENTRIES_PER_TASK: usize = 1 << 14;
+            if len >= 2 * ENTRIES_PER_TASK && crate::multicore::current_num_threads() > 1 {
+                right
+                    .par_chunks_mut(ENTRIES_PER_TASK)
+                    .for_each(|chunk| Self::bind_right_chunk(chunk, at));
+                for start in (ENTRIES_PER_TASK..len).step_by(ENTRIES_PER_TASK) {
+                    let bound = (len - start).min(ENTRIES_PER_TASK).div_ceil(2);
+                    right.copy_within(start..start + bound, start / 2);
+                }
+                right.truncate(len.div_ceil(2));
+                return;
+            }
+        }
+        Self::bind_right_chunk(right, at);
+        right.truncate(len.div_ceil(2));
+    }
+
+    fn bind_right_chunk(right: &mut [Gf], at: Gf) {
+        let len = right.len();
+        let even = len & !1;
+        if even != 0 {
+            binary_field::bind_pairs_in_place(&mut right[..even], at);
+        }
+        if len != even {
+            right[even / 2] = interpolate(right[even], Gf::ZERO, at);
+        }
     }
 
     fn terminal(&self, point: &[Gf]) -> [Gf; 2] {
@@ -3138,6 +3156,29 @@ mod tests {
                 .build()
                 .unwrap()
                 .install(check);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "multicore")]
+    fn disjoint_product_folds_match_pairwise_interpolation() {
+        let at = Gf::from_bits(0x9c3);
+        let len = (1 << 17) + 35;
+        let entries: Vec<_> = (0..len)
+            .map(|i| Gf::from_bits((i as u128 + 1).wrapping_mul(0x2515f4914f6cdd1d)))
+            .collect();
+        let expected: Vec<_> = entries
+            .chunks(2)
+            .map(|pair| interpolate(pair[0], pair.get(1).copied().unwrap_or(Gf::ZERO), at))
+            .collect();
+        for workers in [1, 4] {
+            let mut actual = entries.clone();
+            maybe_rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| ProductTables::bind_right_pairs(&mut actual, at));
+            assert_eq!(actual, expected);
         }
     }
 
