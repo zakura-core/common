@@ -358,6 +358,8 @@ pub struct Shape {
     /// [`small_row`] of `boolean` if there is one, and else of `affine`
     /// if there is one. The weights of a form are those of the shape.
     small: Option<SmallRow>,
+    /// [`short_form`] of `affine`, if it has one.
+    short: Option<Vec<(Cell, Fp)>>,
 }
 
 impl Shape {
@@ -374,9 +376,12 @@ impl Shape {
         let affine = affine.map(|()| (constant, terms.0));
         let boolean = expr.boolean_affine();
         let form = boolean.as_ref().or(affine.as_ref());
+        let short = affine.as_ref();
+        let short = short.and_then(|(constant, terms)| short_form(*constant, terms));
         let shape = Self {
             uses,
             range: expr.range(),
+            short,
             small: form.and_then(|(constant, terms)| small_row(*constant, terms)),
             boolean,
             affine,
@@ -501,38 +506,68 @@ impl Gate {
         }
     }
 
-    /// What [`propagate_narrow_words`] reads from the gate: whether
-    /// [`Self::boolean_affine`] gave the form, [`small_row`] of the form
-    /// that it or else [`Self::affine_form`] gives, and the form itself
-    /// unless it is the first of the two. `None` for a gate with neither.
+    /// What [`propagate_narrow_words`] reads from the gate: [`small_row`]
+    /// of the form that [`Self::boolean_affine`] or else
+    /// [`Self::affine_form`] gives, if the gate has such a form and the
+    /// form such a row. The terms of the row are put after those in
+    /// `terms`, and its constant is returned with whether the first of the
+    /// two gave the form. A gate without a row leaves `terms` as it is.
     ///
     /// The small row of a gate of a shape is that of the shape over the
     /// cells of the gate: its weights are the shape's, and distinct
     /// numbers are distinct cells. So a weight is read once for a shape,
-    /// and not once for each gate.
-    fn narrow_row(&self) -> Option<(bool, Option<SmallRow>, Option<AffineForm>)> {
+    /// and not once for each gate, and a gate of a shape that has no row
+    /// is passed over without reading its cells.
+    fn narrow_row(&self, terms: &mut Vec<(Cell, i64)>) -> Option<(i64, bool)> {
         match self {
             Self::Owned(expr) => {
-                if let Some((constant, terms)) = expr.boolean_affine() {
-                    return Some((true, small_row(constant, &terms), None));
-                }
-                let (constant, terms) = self.affine_form()?;
-                Some((false, small_row(constant, &terms), Some((constant, terms))))
+                let (boolean, form) = match expr.boolean_affine() {
+                    Some(form) => (true, form),
+                    None => (false, self.affine_form()?),
+                };
+                let (constant, row) = small_row(form.0, &form.1)?;
+                terms.extend(row);
+                Some((constant, boolean))
             }
             Self::Shaped(shape, cells) => {
-                let small = (shape.small.as_ref()).map(|(constant, terms)| {
-                    let mut terms: Vec<_> = (terms.iter())
-                        .map(|&(number, weight)| (cells[number as usize], weight))
-                        .collect();
-                    terms.sort_unstable_by_key(|&(cell, _)| cell);
-                    (*constant, terms)
-                });
-                if shape.boolean.is_some() {
-                    return Some((true, small, None));
-                }
-                Some((false, small, Some(self.affine_form()?)))
+                let (constant, row) = shape.small.as_ref()?;
+                let start = terms.len();
+                let row = row.iter();
+                terms.extend(row.map(|&(number, weight)| (cells[number as usize], weight)));
+                terms[start..].sort_unstable_by_key(|&(cell, _)| cell);
+                Some((*constant, shape.boolean.is_some()))
             }
         }
+    }
+
+    /// [`short_form`] of what [`Self::affine_form`] gives, if the gate has
+    /// both. Its terms are put after those in `terms`. A gate without one
+    /// leaves `terms` as it is, and returns `false`.
+    ///
+    /// Whether a gate of a shape has one is read from the shape, and so
+    /// are its weights: the form of a gate is the form of its shape over
+    /// the cells of the gate, and distinct numbers are distinct cells.
+    fn short_form(&self, terms: &mut Vec<(Cell, Fp)>) -> bool {
+        match self {
+            Self::Owned(_) => {
+                let short = self.affine_form();
+                let short = short.and_then(|(constant, terms)| short_form(constant, &terms));
+                let Some(short) = short else {
+                    return false;
+                };
+                terms.extend(short);
+            }
+            Self::Shaped(shape, cells) => {
+                let Some(short) = &shape.short else {
+                    return false;
+                };
+                let start = terms.len();
+                let short = short.iter();
+                terms.extend(short.map(|&(number, weight)| (cells[number as usize], weight)));
+                terms[start..].sort_unstable_by_key(|&(cell, _)| cell);
+            }
+        }
+        true
     }
 
     /// Whether the gate reads a cell that `defined` has.
@@ -565,6 +600,18 @@ type AffineForm = (Fp, Vec<(Cell, Fp)>);
 /// no weight, in the order of the form.
 type SmallRow = (i64, Vec<(Cell, i64)>);
 
+/// The terms of a form that have a weight, if the form has no constant and
+/// at most five such terms: a short homogeneous linear form. The limit
+/// keeps a gate that gets one in place of a cell from growing much.
+fn short_form(constant: Fp, terms: &[(Cell, Fp)]) -> Option<Vec<(Cell, Fp)>> {
+    if constant != Fp::ZERO {
+        return None;
+    }
+    let weighted = terms.iter().filter(|&&(_, weight)| weight != Fp::ZERO);
+    let terms: Vec<_> = weighted.copied().collect();
+    (terms.len() <= 5).then_some(terms)
+}
+
 /// The small row of a form, if its constant and weights are small and it
 /// has few terms.
 fn small_row(constant: Fp, terms: &[(Cell, Fp)]) -> Option<SmallRow> {
@@ -578,12 +625,6 @@ fn small_row(constant: Fp, terms: &[(Cell, Fp)]) -> Option<SmallRow> {
 }
 
 pub struct Layout {
-    /// The affine form of each gate that has one, with the place of the
-    /// gate, if `propagate_widths` has read them and no gate has changed
-    /// since: the forms, in the order of the gates, and how many gates
-    /// there were. The next pass reads the same forms, and takes them from
-    /// here. Few gates have one, so a gate without one takes no room.
-    affine: Option<(usize, Vec<(usize, AffineForm)>)>,
     pub gates: Vec<(usize, Gate)>,
     pub lookups: Vec<Lookup>,
     pub widths: cells::Widths,
@@ -611,11 +652,17 @@ impl Layout {
         protected: impl Iterator<Item = Cell>,
         inlining: Inlining,
     ) {
-        let mut protected: BTreeSet<_> = protected.collect();
+        // Every cell of a form is asked whether it is protected, so a
+        // table says so.
+        let given = protected;
+        let mut protected = cells::Flags::new(self.widths.len());
+        for cell in given {
+            protected.set(cell as usize);
+        }
         for lookup in &self.lookups {
             for expr in lookup.inputs.iter().flatten() {
                 expr.visit_cells(&mut |cell| {
-                    protected.insert(cell);
+                    protected.set(cell as usize);
                 });
             }
         }
@@ -623,79 +670,41 @@ impl Layout {
         // The linear pass also protects its dependencies while collecting
         // definitions. They are ordinary cells once those definitions are gone.
         let reserved = (inlining != Inlining::Off).then(|| protected.clone());
-        // Whether a gate is a short homogeneous linear form depends on the
-        // gate alone, so read the forms on all workers. The gates are then
-        // taken in order, since a definition depends on the ones before it.
-        let short = |constant: Fp, terms: Terms| {
-            let terms = terms.without_zeros();
-            // Limit expansion of the other gates.
-            (constant == Fp::ZERO && terms.len() <= 5).then_some(terms)
-        };
-        let linear = |(at, (_, gate)): (usize, &(usize, Gate))| {
-            let (constant, terms) = gate.affine_form()?;
-            Some((at, short(constant, Terms(terms))?))
-        };
-        // `propagate_widths` has read the affine form of every gate, unless
-        // a caller came here without it. The short forms are few, so each
-        // is kept with the place of its gate.
-        let read = self
-            .affine
-            .take()
-            .filter(|&(gates, _)| gates == self.gates.len());
-        let forms: Vec<(usize, Vec<(Cell, Fp)>)> = if let Some((_, read)) = read {
-            (read.into_iter())
-                .filter_map(|(at, (constant, terms))| Some((at, short(constant, Terms(terms))?)))
-                .collect()
-        } else {
-            #[cfg(feature = "multicore")]
-            {
-                use crate::multicore::prelude::*;
-                (self.gates.par_iter().enumerate())
-                    .filter_map(linear)
-                    .collect()
+        // The gates that are short homogeneous linear forms, in order: for
+        // each its place and how many terms it has, and then the terms of
+        // all of them. Whether a gate of a shape is one is read from its
+        // shape, so the gates are only looked at, and a form is a few
+        // cells of its gate.
+        let mut forms: Vec<(usize, usize)> = Vec::new();
+        let mut terms: Vec<(Cell, Fp)> = Vec::new();
+        for (at, (_, gate)) in self.gates.iter().enumerate() {
+            let start = terms.len();
+            if gate.short_form(&mut terms) {
+                forms.push((at, terms.len() - start));
             }
-            #[cfg(not(feature = "multicore"))]
-            self.gates.iter().enumerate().filter_map(linear).collect()
-        };
+        }
 
         // How many times the gates read a cell decides which cell of a form
         // is removed. Only the cells of the short forms are ever asked about,
-        // so count those alone, in pieces of the gates on all workers. Only
-        // looked up by cell, so the counts need no order.
-        let mut uses = CellMap::<usize>::default();
-        // Every cell of every gate is asked whether it is counted, so a
-        // table says so.
+        // so those alone are counted. Every cell of every gate is asked
+        // whether it is counted, so a table says so, and another has the
+        // counts.
         let mut counted = cells::Flags::new(self.widths.len());
-        for (cell, _) in forms.iter().flat_map(|(_, terms)| terms) {
-            uses.insert(*cell, 0);
-            counted.set(*cell as usize);
+        for &(cell, _) in &terms {
+            counted.set(cell as usize);
         }
-        const PIECE: usize = 1 << 12;
-        let count = |piece: &[(usize, Gate)]| {
-            let mut counts = CellMap::<usize>::default();
-            for (_, gate) in piece {
-                gate.uses(&mut |cell, uses| {
-                    if counted.get(cell as usize) {
-                        *counts.entry(cell).or_default() += uses;
-                    }
-                });
-            }
-            counts
-        };
-        #[cfg(feature = "multicore")]
-        let counts: Vec<_> = {
-            use crate::multicore::prelude::*;
-            self.gates.par_chunks(PIECE).map(count).collect()
-        };
-        #[cfg(not(feature = "multicore"))]
-        let counts: Vec<_> = self.gates.chunks(PIECE).map(count).collect();
-        for (cell, count) in counts.into_iter().flatten() {
-            *uses
-                .get_mut(&cell)
-                .expect("counted only the cells of the forms") += count;
+        let mut uses = cells::Counts::new(self.widths.len());
+        for (_, gate) in &self.gates {
+            gate.uses(&mut |cell, times| {
+                if counted.get(cell as usize) {
+                    uses.add(cell as usize, times as u64);
+                }
+            });
         }
+        drop(counted);
         let mut forms = forms.into_iter().peekable();
         let mut at = 0;
+        let mut next = 0;
 
         // Which cells have a definition so far, and the definitions without
         // the inverse of the cell's coefficient. Nothing here depends on the
@@ -707,9 +716,11 @@ impl Layout {
         self.gates.retain(|_| {
             let here = at;
             at += 1;
-            let Some((_, mut terms)) = forms.next_if(|&(gate, _)| gate == here) else {
+            let Some((_, len)) = forms.next_if(|&(gate, _)| gate == here) else {
                 return true;
             };
+            let terms = &terms[next..next + len];
+            next += len;
             // Keep every definition directly in terms of retained cells.
             let is_defined = |cell: Cell| defined.get(cell as usize);
             if (terms.iter()).any(|&(cell, _)| is_defined(cell)) {
@@ -721,19 +732,23 @@ impl Layout {
                 .filter(|&cell| {
                     (cell as usize) < self.advice_len
                         && self.widths.get(cell as usize) == cells::Widths::FULL
-                        && !protected.contains(&cell)
+                        && !protected.get(cell as usize)
                 })
-                .min_by_key(|cell| (uses[cell], *cell))
+                .min_by_key(|&cell| (uses.get(cell as usize), cell))
             else {
                 return true;
             };
+            let mut terms = terms.to_vec();
             let at = terms.iter().position(|&(other, _)| other == cell).unwrap();
             coefficients.push(-terms.remove(at).1);
-            protected.extend(terms.iter().map(|&(cell, _)| cell));
+            for &(cell, _) in &terms {
+                protected.set(cell as usize);
+            }
             defined.set(cell as usize);
             found.push((cell, terms));
             false
         });
+        drop((terms, uses, protected));
         {
             use ff::BatchInvert;
             // A term of a form has a nonzero weight.
@@ -1859,7 +1874,6 @@ impl Layout {
         }
         Ok((
             Self {
-                affine: None,
                 gates,
                 lookups,
                 widths,
@@ -1899,53 +1913,58 @@ impl Layout {
     }
 
     pub(crate) fn propagate_widths(&mut self) {
-        let forms = propagate_narrow_words(&self.gates, &mut self.widths);
-        self.affine = Some((self.gates.len(), forms));
+        propagate_narrow_words(&self.gates, &mut self.widths);
     }
 }
 
-/// Returns the affine form of each gate that has one, with the place of
-/// the gate, in the order of the gates. The rows are read from those forms,
-/// and the caller keeps them for the pass that reads them next.
-fn propagate_narrow_words(
-    gates: &[(usize, Gate)],
-    widths: &mut cells::Widths,
-) -> Vec<(usize, AffineForm)> {
+/// Narrow the cells that the small rows of the gates show to be narrow.
+fn propagate_narrow_words(gates: &[(usize, Gate)], widths: &mut cells::Widths) {
     // BLAKE2b's packing rows express a wider word as a nonnegative
     // bounded sum of earlier nibbles. Infer those widths from the equality.
-    // A gate's row depends on the gate alone, so the rows are read on all
-    // workers. They stay in the order of the gates.
-    // Most gates have neither a row nor a form, and those are left out.
-    let row = |(at, (_, gate)): (usize, &(usize, Gate))| {
-        let (boolean, small, form) = gate.narrow_row()?;
-        // A boolean check is a product, which has no affine form.
-        if boolean {
-            let (constant, terms) = small?;
-            return Some((Some((constant, terms, 1)), None));
+    // A gate's row depends on the gate alone, so the rows are read in
+    // pieces of the gates on all workers. They stay in the order of the
+    // gates. Most gates have no row, and those are left out.
+    //
+    // The rows of a piece are kept together: for each its constant, how
+    // many terms it has and what the form is at most, and then the terms
+    // of all of them. A row of its own for each gate would be thousands of
+    // small lists to make and to free.
+    type Rows = (Vec<(i64, u32, i8)>, Vec<(Cell, i64)>);
+    const PIECE: usize = 1 << 11;
+    let read = |gates: &[(usize, Gate)]| {
+        let (mut rows, mut terms) = Rows::default();
+        for (_, gate) in gates {
+            let start = terms.len();
+            // A boolean check is a product of a form and one less: the
+            // form is at most one.
+            if let Some((constant, boolean)) = gate.narrow_row(&mut terms) {
+                rows.push((constant, (terms.len() - start) as u32, i8::from(boolean)));
+            }
         }
-        let row = small.map(|(constant, terms)| (constant, terms, 0));
-        Some((row, form.map(|form| (at, form))))
+        (rows, terms)
     };
-    type Row = (i64, Vec<(Cell, i64)>, i8);
-    // What a gate gives: a row, and its form with the place of the gate.
-    type Read = (Option<Row>, Option<(usize, AffineForm)>);
     #[cfg(feature = "multicore")]
-    let read: Vec<Read> = {
+    let pieces: Vec<Rows> = {
         use crate::multicore::prelude::*;
-        gates.par_iter().enumerate().filter_map(row).collect()
+        gates.par_chunks(PIECE).map(read).collect()
     };
     #[cfg(not(feature = "multicore"))]
-    let read: Vec<Read> = gates.iter().enumerate().filter_map(row).collect();
-    let mut rows = Vec::new();
-    let mut forms = Vec::new();
-    for (row, form) in read {
-        rows.extend(row);
-        forms.extend(form);
-    }
+    let pieces: Vec<Rows> = gates.chunks(PIECE).map(read).collect();
+    // Each row, in the order of the gates.
+    let rows = || {
+        pieces.iter().flat_map(|(rows, terms)| {
+            let mut at = 0;
+            rows.iter().map(move |&(constant, len, upper)| {
+                let start = at;
+                at += len as usize;
+                (constant, &terms[start..at], upper)
+            })
+        })
+    };
     loop {
         let mut changed = false;
         const INFER_WIDTH: u8 = 80;
-        for (constant, terms, upper) in &rows {
+        for (constant, terms, upper) in rows() {
             for &(cell, coefficient) in terms {
                 if coefficient.unsigned_abs() != 1
                     || terms.iter().any(|(other, _)| {
@@ -1955,7 +1974,7 @@ fn propagate_narrow_words(
                     continue;
                 }
                 let (lo, hi) = terms.iter().filter(|(other, _)| cell != *other).fold(
-                    (i128::from(*constant), i128::from(*constant)),
+                    (i128::from(constant), i128::from(constant)),
                     |(lo, hi), &(other, factor)| {
                         let bound = (1i128 << widths.get(other as usize)) - 1;
                         let delta = i128::from(factor) * bound;
@@ -1963,9 +1982,9 @@ fn propagate_narrow_words(
                     },
                 );
                 let (lo, hi) = if coefficient == 1 {
-                    (-hi, i128::from(*upper) - lo)
+                    (-hi, i128::from(upper) - lo)
                 } else {
-                    (lo - i128::from(*upper), hi)
+                    (lo - i128::from(upper), hi)
                 };
                 if lo >= 0 && hi < (1i128 << INFER_WIDTH) {
                     let inferred = (128 - hi.leading_zeros()) as u8;
@@ -1980,7 +1999,6 @@ fn propagate_narrow_words(
             break;
         }
     }
-    forms
 }
 
 pub fn bits(value: Fp) -> u8 {
@@ -2138,7 +2156,6 @@ mod elimination_tests {
 
     fn product_layout(gates: Vec<Expr>) -> Layout {
         Layout {
-            affine: None,
             gates: gates.into_iter().map(Gate::from).enumerate().collect(),
             lookups: vec![],
             widths: cells::Widths::new(4),
@@ -2158,7 +2175,8 @@ mod elimination_tests {
 
     /// What width inference reads from a gate of a shape is what it reads
     /// from the gate's own expression: the small row is kept with the shape
-    /// over numbers, and the cells of a gate come in any order.
+    /// over numbers, and the cells of a gate come in any order. So is its
+    /// short form.
     #[test]
     fn a_gate_of_a_shape_gives_the_narrow_row_of_its_expression() {
         let weighted = |cells: &[Cell], weights: &[Fp]| {
@@ -2192,19 +2210,44 @@ mod elimination_tests {
             Expr::mul(cell(9), cell(2)),
         ];
         let mut rows = [0; 3];
+        let mut short = [0; 2];
         for expr in exprs {
-            let owned = Gate::Owned(expr.clone()).narrow_row();
+            // What a gate gives comes after what was there.
+            let row = |gate: &Gate| {
+                let mut terms = vec![(99, 7)];
+                let head = gate.narrow_row(&mut terms);
+                assert_eq!(terms[0], (99, 7));
+                assert!(head.is_some() || terms.len() == 1);
+                (head, terms)
+            };
+            let form = |gate: &Gate| {
+                let mut terms = vec![(99, Fp::ONE)];
+                let has = gate.short_form(&mut terms);
+                assert_eq!(terms[0], (99, Fp::ONE));
+                assert!(has || terms.len() == 1);
+                // As the pass read it from the form of the gate.
+                let expected = gate.affine_form().and_then(|(constant, terms)| {
+                    let terms = Terms(terms).without_zeros();
+                    (constant == Fp::ZERO && terms.len() <= 5).then_some(terms)
+                });
+                assert_eq!(has.then(|| terms[1..].to_vec()), expected);
+                (has, terms)
+            };
+            let owned = Gate::Owned(expr.clone());
             let (shape, cells) = Shape::of(expr);
-            let shaped = Gate::Shaped(Arc::new(shape), cells.into()).narrow_row();
-            assert_eq!(owned, shaped);
-            match owned {
+            let shaped = Gate::Shaped(Arc::new(shape), cells.into());
+            assert_eq!(row(&owned), row(&shaped));
+            assert_eq!(form(&owned), form(&shaped));
+            match row(&owned).0 {
                 None => rows[0] += 1,
-                Some((_, None, _)) => rows[1] += 1,
-                Some((_, Some(_), _)) => rows[2] += 1,
+                Some((_, false)) => rows[1] += 1,
+                Some((_, true)) => rows[2] += 1,
             }
+            short[usize::from(form(&owned).0)] += 1;
         }
         // Every kind of answer was compared.
-        assert_eq!(rows, [1, 3, 5]);
+        assert_eq!(rows, [4, 4, 1]);
+        assert_eq!(short, [5, 4]);
     }
 
     #[test]
@@ -2345,7 +2388,6 @@ mod elimination_tests {
         let definition = Expr::add(cell(1), Expr::scale(cell(2), Fp::from(2)));
         let full_width = Fp::NUM_BITS as u8;
         let mut layout = Layout {
-            affine: None,
             // Cell 0 = cell 1 + 2 * cell 2. The public cell 4 is the
             // product of cells 0 and 3. The final equation ties the
             // bounded cell 3 to public cell 5.
