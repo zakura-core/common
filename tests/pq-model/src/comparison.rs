@@ -1,0 +1,143 @@
+//! The comparison of production with the model.
+
+use std::{collections::BTreeSet, fmt};
+
+use crate::{
+    cases::TransactionCase,
+    production,
+    reference::{
+        self,
+        decode::Malformed,
+        rules::{Rule, TransactionRule},
+    },
+};
+/// Where production and the model differ. One of them is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disagreement(pub String);
+
+impl fmt::Display for Disagreement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What both of them say about a transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Malformed(Malformed),
+    Refused(BTreeSet<Rule>),
+    /// It reads. It may break rules that a node checks next, or lack the coins that it
+    /// needs.
+    Read {
+        tx: Box<reference::Transaction>,
+        broken: BTreeSet<TransactionRule>,
+        funded: bool,
+    },
+}
+
+pub(crate) fn compare_results<T: PartialEq + fmt::Debug>(
+    what: &str,
+    production: T,
+    model: T,
+) -> Result<(), Disagreement> {
+    if production == model {
+        return Ok(());
+    }
+    Err(Disagreement(format!(
+        "{what}: production has {production:?}, the model {model:?}"
+    )))
+}
+
+/// A case on which production and the model differ.
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub disagreement: Disagreement,
+    pub case: Box<TransactionCase>,
+}
+
+/// Shows the parts that tell cases apart. The bytes of the case have the rest.
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let TransactionCase { tx, coins, edit } = &*self.case;
+        // What was sent, if the change to the encoding left something that decodes.
+        let sent = reference::Transaction::decode(&self.case.encode());
+        let tx = sent.as_ref().unwrap_or(tx);
+        writeln!(f, "{}", self.disagreement)?;
+        writeln!(
+            f,
+            "  the model finds {:?} and {:?}",
+            tx.broken_rules(),
+            tx.broken_transaction_rules()
+        )?;
+        writeln!(f, "  change to the encoding: {edit:?}")?;
+        writeln!(
+            f,
+            "  branch {:x}, expiry {}, deltas {:?}",
+            tx.branch, tx.expiry, tx.deltas
+        )?;
+        let legacy: Vec<_> = coins.legacy.iter().map(|coin| coin.value).collect();
+        let pq: Vec<_> = coins.pq.iter().map(|coin| coin.value).collect();
+        writeln!(
+            f,
+            "  spends legacy coins of {legacy:?} and PQ coins of {pq:?}"
+        )?;
+        if let Some(b) = &tx.transparent {
+            let scripts = |inputs: &[reference::Input]| -> Vec<_> {
+                inputs
+                    .iter()
+                    .map(|input| (input.sequence, input.script.len()))
+                    .collect()
+            };
+            let made: Vec<_> = b
+                .outputs
+                .iter()
+                .map(|out| (out.value, out.script.len()))
+                .collect();
+            let pq: Vec<_> = b.pq_outputs.iter().map(|out| out.value).collect();
+            writeln!(
+                f,
+                "  inputs {:?}, PQ inputs {:?} (shared: {}), outputs {made:?}, PQ outputs {pq:?}, \
+                 lock time {}",
+                scripts(&b.inputs),
+                scripts(&b.pq_inputs),
+                b.shared,
+                b.lock_time,
+            )?;
+        }
+        if let Some(b) = &tx.sapling {
+            writeln!(f, "  Sapling proof of {} bytes", b.proof.len())?;
+        }
+        let lengths = |proofs: &[Vec<u8>]| proofs.iter().map(Vec::len).collect::<Vec<_>>();
+        if let Some(b) = &tx.orchard {
+            let balances: Vec<_> = b.spends.iter().map(|spend| spend.balance).collect();
+            writeln!(f, "  Orchard {balances:?}, proofs {:?}", lengths(&b.proofs))?;
+        }
+        if let Some(b) = &tx.ironwood {
+            let joinsplits: Vec<_> = (b.joinsplits.iter())
+                .map(|js| (js.nullifiers.len(), js.outputs.len(), js.balance))
+                .collect();
+            writeln!(
+                f,
+                "  JoinSplits {joinsplits:?}, key switch: {}, proofs {:?}, approval {:?}",
+                b.commitment.is_some(),
+                lengths(&b.proofs),
+                b.approval.as_ref().map(Vec::len),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn compare(case: &TransactionCase) -> Result<Outcome, Failure> {
+    let compare = || {
+        let outcome = production::compare_reader(&case.encode(), &case.coins)?;
+        if case.edit.is_none() {
+            production::compare_builder(&case.tx, &case.coins)?;
+        }
+        Ok(outcome)
+    };
+    compare().map_err(|disagreement| Failure {
+        disagreement,
+        case: Box::new(case.clone()),
+    })
+}

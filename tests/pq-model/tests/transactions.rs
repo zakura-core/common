@@ -1,0 +1,82 @@
+//! Compare production with the model and require every listed combination.
+
+use std::{cell::RefCell, thread};
+
+use proptest::{
+    collection::vec,
+    prelude::any,
+    test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner},
+};
+use zakura_pq_model::{
+    CoverageReport, Failure, cases::BundleShapes, coverage::CoverageRequirement, every_change,
+    every_shape,
+};
+
+const SEED: u8 = 1;
+/// Raise it for a longer run.
+const CASES_VARIABLE: &str = "PQ_MODEL_CASES";
+/// Replays one random case, from the hexadecimal bytes that a failure shows.
+const REPLAY_VARIABLE: &str = "PQ_MODEL_REPLAY";
+const THREADS: u8 = 4;
+
+fn passed(result: Result<CoverageReport, Failure>) -> CoverageReport {
+    result.unwrap_or_else(|failure| panic!("{failure}"))
+}
+
+/// Checks random cases. A failure shrinks to a small one.
+fn random_cases(thread: u8, cases: u32) -> CoverageReport {
+    let config = Config {
+        cases,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut seed = [0; 32];
+    seed[..2].copy_from_slice(&[SEED, thread]);
+    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &seed);
+    let (report, shapes) = (
+        RefCell::new(CoverageReport::default()),
+        BundleShapes::default(),
+    );
+    TestRunner::new_with_rng(config, rng)
+        .run(&vec(any::<u8>(), 0..512), |bytes| {
+            let checked = report.borrow_mut().check_bytes(&bytes, &shapes);
+            checked.map_err(|failure| {
+                let bytes = hex::encode(&bytes);
+                TestCaseError::fail(format!("{failure}replay: {REPLAY_VARIABLE}={bytes}\n"))
+            })
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    report.into_inner()
+}
+
+#[test]
+fn every_combination_agrees() {
+    if let Ok(bytes) = std::env::var(REPLAY_VARIABLE) {
+        let bytes = hex::decode(bytes).expect("the bytes are hexadecimal");
+        let mut report = CoverageReport::default();
+        let checked = report.check_bytes(&bytes, &BundleShapes::default());
+        println!("{:#?}", passed(checked.map(|()| report)).requirements);
+        return;
+    }
+    let cases = std::env::var(CASES_VARIABLE).map_or(40_000, |n| n.parse().expect("a number"));
+    let report = thread::scope(|scope| {
+        let shapes = scope.spawn(|| passed(every_shape(SEED.into())));
+        let changes = scope.spawn(|| passed(every_change(SEED.into())));
+        let random = (0..THREADS)
+            .map(|thread| scope.spawn(move || random_cases(thread, cases / u32::from(THREADS))));
+        let mut runs: Vec<_> = random.collect();
+        runs.extend([shapes, changes]);
+        let mut report = CoverageReport::default();
+        for run in runs {
+            report.merge(run.join().expect("production and the model agree"));
+        }
+        report
+    });
+    let missed = report.missed();
+    assert!(missed.is_empty(), "never reached: {missed:#?}");
+    println!(
+        "{} cases reached all {} required combinations",
+        report.cases,
+        CoverageRequirement::required().len()
+    );
+}

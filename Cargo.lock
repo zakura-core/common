@@ -3767,7 +3767,15 @@ name = "zakura-pq-model"
 version = "0.0.0"
 dependencies = [
  "blake2b_simd",
+ "corez",
  "hex",
+ "proptest",
+ "zakura-note-encryption",
+ "zakura-orchard",
+ "zakura-primitives",
+ "zakura-protocol",
+ "zakura-transparent",
+ "zakura-zcash-script",
 ]
 
 [[package]]
