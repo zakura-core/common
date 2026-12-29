@@ -776,7 +776,11 @@ fn mix_and_feed_forward<const W: usize>(
     // They are cloned into an allocation first and moved here from it.
     // Cloned straight into this frame, the five-note payment key took 4 to
     // 8 ms longer to build on an EPYC at an eighth of the placements of the
-    // thread's stack. Why is not known.
+    // thread's stack. That was not this code: the other form moved the
+    // stack by 16 bytes where the key's digest is hashed, and the eight-lane
+    // BLAKE2s of `blake2s_simd` runs at half speed where one of its
+    // 32-byte slots, which its frame aligns to 16 bytes only, lies across
+    // two pages. Either form is as good here.
     const STATE: usize = 16;
     let words = state.as_chunks::<W>().0.to_vec();
     let Ok(mut state) = <[Word<W>; STATE]>::try_from(words) else {
