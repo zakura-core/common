@@ -16,8 +16,8 @@ mod witness_batches;
 pub(super) use aligned::parallel::Tail;
 pub(crate) use aligned::slots::{BytePatterns, SlotOrder};
 pub(crate) use aligned::{RegionWeights, TemporaryWeights};
-pub(super) use blocks::step_header;
 pub(crate) use blocks::{ProductRuns, RunCursor};
+pub(super) use blocks::{step_header, without_factors};
 #[cfg(test)]
 pub(super) use compile::WITHOUT_PARTS;
 pub(super) use compile::{Compiler, locate_near, without_parts};

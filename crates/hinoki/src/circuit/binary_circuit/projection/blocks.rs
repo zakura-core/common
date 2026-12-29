@@ -152,7 +152,7 @@ pub(in crate::circuit::binary_circuit) fn step_header(
 }
 
 /// The first word of a step as it is for a step without factors.
-pub(super) fn without_factors(header: u32) -> u32 {
+pub(in crate::circuit::binary_circuit) fn without_factors(header: u32) -> u32 {
     header & !PRODUCT
 }
 
