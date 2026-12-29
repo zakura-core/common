@@ -389,7 +389,7 @@ encodings. Binary-only columns share the commitment but skip the arithmetic
 row folds.
 
 The ordinary product layer reduces the gates to a claim on their operands.
-With `unstable-temporary-products`, a circuit can use intermediate products
+A circuit can also use intermediate products
 without allocating committed bits for their outputs. The sumcheck then
 reduces one more layer per dependency depth, deepest first.
 

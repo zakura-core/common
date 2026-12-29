@@ -22,7 +22,6 @@ use super::{
 const WORD_BITS: usize = u64::BITS as usize;
 const BLOCK_BITS: usize = BLOCK_BYTES * u8::BITS as usize;
 
-#[cfg(feature = "unstable-hinoki-temporary-products")]
 #[path = "blake2b_temporary.rs"]
 pub mod temporary;
 
@@ -517,7 +516,6 @@ enum CompressionLayout<'a> {
     /// after each compression but not before the first. A later block then
     /// reads these compressions only through committed slots.
     Committed,
-    #[cfg(feature = "unstable-hinoki-temporary-products")]
     Temporary(temporary::Block<'a>),
 }
 
@@ -634,7 +632,6 @@ fn prepare<const W: usize>(
             circuit.projection_boundary();
             BLOCK_WORDS
         }
-        #[cfg(feature = "unstable-hinoki-temporary-products")]
         CompressionLayout::Temporary(plan) => plan.prepare(circuit, block, state, h, bits.len())?,
         _ => BLOCK_WORDS,
     };
@@ -658,7 +655,6 @@ fn compress_prepared<const W: usize>(
         CompressionLayout::Standard => [0; 3],
         // Keep intermediate bits as one expression when chaining blocks.
         CompressionLayout::Chained if !last => [1, 0, 0],
-        #[cfg(feature = "unstable-hinoki-temporary-products")]
         CompressionLayout::Temporary(plan) => [0, plan.committed_bits(all), 1],
         _ => [0, all, 0],
     };
@@ -734,7 +730,6 @@ fn mix<const W: usize>(
         return Err("a mix takes four words of the state");
     };
     let mixing = match kind {
-        #[cfg(feature = "unstable-hinoki-temporary-products")]
         TEMPORARY_MIX | LAST_TEMPORARY_MIX => Mixing::Temporary {
             final_use: kind == LAST_TEMPORARY_MIX,
         },

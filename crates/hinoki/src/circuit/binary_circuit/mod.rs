@@ -1956,10 +1956,6 @@ impl BinaryCircuitBuilder {
     /// [`Self::build`] returns an error if no gate follows the last temporary.
     /// Key generation refuses more than 169 nested levels when indexed lookup
     /// tables give the opening its compact work nonces.
-    ///
-    /// Requires the `unstable-temporary-products` feature, so that no circuit
-    /// adopts this layer unless its crate opts in.
-    #[cfg(any(test, feature = "unstable-temporary-products"))]
     pub fn transient(
         &mut self,
         linear: BinaryWire,
@@ -2092,7 +2088,6 @@ impl BinaryCircuitBuilder {
     ///
     /// Returns an error for words of other lengths, foreign wires or a
     /// full builder.
-    #[cfg(any(test, feature = "unstable-temporary-products"))]
     pub fn add_with_temporary_carries(
         &mut self,
         a: &[BinaryWire],
