@@ -193,6 +193,11 @@ impl core::ops::Deref for Wires {
 #[cfg(feature = "std")]
 impl FromIterator<Wire> for Wires {
     fn from_iter<I: IntoIterator<Item = Wire>>(wires: I) -> Self {
+        let wires = wires.into_iter();
+        // A long list of a known length is allocated once.
+        if wires.size_hint().0 > Self::INLINE {
+            return Self::Heap(wires.collect());
+        }
         let mut list = Self::default();
         for wire in wires {
             list.push(wire);
@@ -3519,6 +3524,32 @@ mod tests {
         let mut g = BinaryCircuitBuilder::new();
         let mut other = vec![BinaryCircuitBuilder::new().input().unwrap(); 4];
         assert!(g.commit_word_operands(&mut other).is_err());
+    }
+
+    #[test]
+    fn a_collected_list_holds_the_wires_that_pushing_them_gives() {
+        // A list of a known length is allocated once if it is long, and a
+        // list of an unknown length grows. Both hold the same wires.
+        for count in 0..4 * Wires::INLINE as u32 {
+            let wire = |i: u32| {
+                if i.is_multiple_of(3) {
+                    Wire::Derived(i)
+                } else {
+                    Wire::Witness(i)
+                }
+            };
+            let mut pushed = Wires::default();
+            for i in 0..count {
+                pushed.push(wire(i));
+            }
+            let known: Wires = (0..count).map(wire).collect();
+            let unknown: Wires = (0..count).filter(|_| true).map(wire).collect();
+            assert_eq!(known.as_slice(), pushed.as_slice());
+            assert_eq!(unknown.as_slice(), pushed.as_slice());
+            assert_eq!(known, pushed);
+            let hash = |wires: &Wires| FormBuild::default().hash_one(wires);
+            assert_eq!(hash(&known), hash(&pushed));
+        }
     }
 
     #[test]
