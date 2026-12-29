@@ -1533,6 +1533,57 @@ mod tests {
     use super::*;
     use crate::binary_field::F128 as F;
 
+    /// A page of definitions is the same whether its forms are read from
+    /// the steps where they lie or copied out first.
+    #[test]
+    fn form_runs_are_the_runs_of_the_forms_copied_out() {
+        let mut state = 7u64;
+        let mut next = |below: usize| {
+            state = (state.wrapping_mul(6_364_136_223_846_793_005)).wrapping_add(1);
+            (state >> 33) as usize % below
+        };
+        for _ in 0..300 {
+            let (wires, base) = (1 + next(150), 1 + next(40));
+            let registers = base + wires + 5;
+            // Groups of forms of one width. In some, each form is the one
+            // before it moved up by a register, as the forms of a run are.
+            let mut raw = Vec::new();
+            let mut starts = Vec::new();
+            while starts.len() < wires {
+                let (width, group, moved) = (next(4), 1 + next(9), next(3) != 0);
+                let first: Vec<usize> = (0..width).map(|_| next(registers)).collect();
+                for row in 0..group.min(wires - starts.len()) {
+                    starts.push(raw.len() as u32);
+                    raw.push(step_header(width as u32, true, false).unwrap());
+                    for &register in &first {
+                        let register = if moved {
+                            register + row
+                        } else {
+                            next(registers)
+                        };
+                        raw.push(register as u32);
+                    }
+                }
+            }
+            starts.push(raw.len() as u32);
+            let mut last = wires;
+            while last != 0 {
+                let first = last.saturating_sub(PAGE);
+                let mut page = Vec::new();
+                for wire in (first..last).rev() {
+                    let form = &raw[starts[wire] as usize + 1..starts[wire + 1] as usize];
+                    page.push(form.len() as u32);
+                    page.extend_from_slice(form);
+                }
+                let (mut copied, mut read) = (Vec::new(), Vec::new());
+                encode_runs(&page, base + last, &mut copied);
+                encode_form_runs(&raw, &starts, first..last, base + last, &mut read);
+                assert_eq!(copied, read);
+                last = first;
+            }
+        }
+    }
+
     /// Pages that are not to be shared out are compiled by the thread that
     /// asks for them, also where that is a worker of the pool. A worker
     /// that shared them out would take up other work of the pool as it
