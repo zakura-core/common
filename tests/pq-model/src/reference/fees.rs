@@ -4,7 +4,7 @@
 use super::*;
 
 /// The fee in zatoshis for one action.
-const PER_ACTION: u64 = 400;
+pub(crate) const PER_ACTION: u64 = 400;
 
 fn compact_len(n: usize) -> u128 {
     match n {
@@ -15,7 +15,8 @@ fn compact_len(n: usize) -> u128 {
 }
 
 impl Transparent {
-    fn actions(&self) -> u128 {
+    /// Input weights in fifths of a byte, after discounts, and actions for outputs.
+    pub(crate) fn fee_weights(&self) -> (u128, u128, u128) {
         // An outpoint, a sequence number and the byte that selects a digest, with its length.
         let size = |input: &Input| {
             36 + 4 + 2 + compact_len(input.script.len()) + input.script.len() as u128
@@ -36,11 +37,16 @@ impl Transparent {
             true => pq * (coins - outputs) / (2 * coins),
             false => 0,
         };
-        let inputs = (5 * legacy + pq - discount).div_ceil(800);
+
         let legacy_outputs = (self.outputs.iter())
             .map(|out| 8 + compact_len(out.script.len()) + out.script.len() as u128);
         let created = legacy_outputs.sum::<u128>() + 42 * self.pq_outputs.len() as u128;
-        inputs.max(created.div_ceil(34))
+        (5 * legacy, pq - discount, created.div_ceil(34))
+    }
+
+    pub(crate) fn actions(&self) -> u128 {
+        let (legacy, pq, outputs) = self.fee_weights();
+        (legacy + pq).div_ceil(800).max(outputs)
     }
 }
 

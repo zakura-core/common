@@ -7,6 +7,7 @@ use proptest::{
     prelude::any,
     test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner},
 };
+use zakura_pq_model::mutations::RuleMutation;
 use zakura_pq_model::{
     CoverageReport, Failure, cases::BundleShapes, coverage::CoverageRequirement, every_change,
     every_shape,
@@ -24,7 +25,7 @@ fn passed(result: Result<CoverageReport, Failure>) -> CoverageReport {
 }
 
 /// Checks random cases. A failure shrinks to a small one.
-fn random_cases(thread: u8, cases: u32) -> CoverageReport {
+fn random_cases(thread: u8, cases: u32, mutation: Option<RuleMutation>) -> CoverageReport {
     let config = Config {
         cases,
         failure_persistence: None,
@@ -34,7 +35,7 @@ fn random_cases(thread: u8, cases: u32) -> CoverageReport {
     seed[..2].copy_from_slice(&[SEED, thread]);
     let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &seed);
     let (report, shapes) = (
-        RefCell::new(CoverageReport::default()),
+        RefCell::new(CoverageReport::new(mutation)),
         BundleShapes::default(),
     );
     TestRunner::new_with_rng(config, rng)
@@ -51,22 +52,24 @@ fn random_cases(thread: u8, cases: u32) -> CoverageReport {
 
 #[test]
 fn every_combination_agrees() {
+    let mutation = RuleMutation::from_environment();
     if let Ok(bytes) = std::env::var(REPLAY_VARIABLE) {
         let bytes = hex::decode(bytes).expect("the bytes are hexadecimal");
-        let mut report = CoverageReport::default();
+        let mut report = CoverageReport::new(mutation);
         let checked = report.check_bytes(&bytes, &BundleShapes::default());
         println!("{:#?}", passed(checked.map(|()| report)));
         return;
     }
     let cases = std::env::var(CASES_VARIABLE).map_or(40_000, |n| n.parse().expect("a number"));
     let report = thread::scope(|scope| {
-        let shapes = scope.spawn(|| passed(every_shape(SEED.into())));
-        let changes = scope.spawn(|| passed(every_change(SEED.into())));
-        let random = (0..THREADS)
-            .map(|thread| scope.spawn(move || random_cases(thread, cases / u32::from(THREADS))));
+        let shapes = scope.spawn(|| passed(every_shape(SEED.into(), mutation)));
+        let changes = scope.spawn(|| passed(every_change(SEED.into(), mutation)));
+        let random = (0..THREADS).map(|thread| {
+            scope.spawn(move || random_cases(thread, cases / u32::from(THREADS), mutation))
+        });
         let mut runs: Vec<_> = random.collect();
         runs.extend([shapes, changes]);
-        let mut report = CoverageReport::default();
+        let mut report = CoverageReport::new(mutation);
         for run in runs {
             report.merge(run.join().expect("production and the model agree"));
         }

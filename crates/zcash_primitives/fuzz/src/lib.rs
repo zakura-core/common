@@ -5,11 +5,13 @@
 
 pub mod build;
 pub mod corpus;
-pub mod input;
 pub mod keys;
 pub mod planted;
 pub mod production;
 pub mod soak;
+
+/// The byte cursor that every generator reads, shared with the model of the shielded bundles.
+pub use zakura_pq_model::input;
 
 pub mod reference {
     pub mod address;

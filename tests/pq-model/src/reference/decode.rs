@@ -99,6 +99,17 @@ fn ordered(ids: &[Id]) -> bool {
 
 impl Transaction {
     pub fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
+        Self::decode_with_tags(bytes, |tag| match tag {
+            1 => Ok(false),
+            3 => Ok(true),
+            _ => Err(Tag),
+        })
+    }
+
+    pub(crate) fn decode_with_tags(
+        bytes: &[u8],
+        is_key_switch: fn(u8) -> Result<bool, Malformed>,
+    ) -> Result<Self, Malformed> {
         let mut r = Reader(bytes);
         if r.u32()? != V7_HEADER || r.u32()? != V7_VERSION_GROUP {
             return Err(Version);
@@ -149,7 +160,11 @@ impl Transaction {
                 SAPLING => tx.sapling = Some(sapling(effects, auth.ok_or(MissingAuthorization)?)?),
                 ORCHARD => tx.orchard = Some(orchard(effects, auth.ok_or(MissingAuthorization)?)?),
                 IRONWOOD => {
-                    tx.ironwood = Some(ironwood(effects, auth.ok_or(MissingAuthorization)?)?);
+                    tx.ironwood = Some(ironwood(
+                        effects,
+                        auth.ok_or(MissingAuthorization)?,
+                        is_key_switch,
+                    )?);
                 }
                 _ => return Err(ForeignBundle),
             }
@@ -257,7 +272,11 @@ fn orchard(mut r: Reader<'_>, mut auth: Reader<'_>) -> Result<Orchard, Malformed
     Ok(bundle)
 }
 
-fn ironwood(mut r: Reader<'_>, mut auth: Reader<'_>) -> Result<Ironwood, Malformed> {
+fn ironwood(
+    mut r: Reader<'_>,
+    mut auth: Reader<'_>,
+    is_key_switch: fn(u8) -> Result<bool, Malformed>,
+) -> Result<Ironwood, Malformed> {
     let mut joinsplits = r.list(|r| {
         let (inputs, outputs) = (r.size()?, r.size()?);
         Ok(JoinSplit {
@@ -276,11 +295,8 @@ fn ironwood(mut r: Reader<'_>, mut auth: Reader<'_>) -> Result<Ironwood, Malform
                 .collect::<Result<_, _>>()?,
         })
     })?;
-    let commitment = match r.array()? {
-        [1] => None,
-        [3] => Some(r.array()?),
-        _ => return Err(Tag),
-    };
+    let [tag] = r.array()?;
+    let commitment = is_key_switch(tag)?.then(|| r.array()).transpose()?;
     for output in joinsplits.iter_mut().flat_map(|js| &mut js.outputs) {
         output.payload = r.take(PAYLOAD)?.to_vec();
     }

@@ -1,10 +1,15 @@
 //! Independent transaction rules for Sapling withdrawals, key switches and Ironwood payments.
 //! Proofs are opaque bytes here. Circuit tests check what they prove.
 
+//! Start with `reference` for the rules and `cases` for the inputs. The comparison
+//! calls the production reader and builder. Only the test and fuzz entry points
+//! can request a deliberate mistake through `mutations`.
+
 pub mod cases;
 mod comparison;
 pub mod coverage;
 pub mod input;
+pub mod mutations;
 mod production;
 pub mod reference;
 
@@ -16,6 +21,7 @@ use coverage::CoverageRequirement;
 /// What a run reached, with the number of times.
 #[derive(Clone, Debug, Default)]
 pub struct CoverageReport {
+    model: mutations::Evaluation,
     pub requirements: BTreeMap<CoverageRequirement, u64>,
     /// All generated cases, including those outside the reference model.
     pub cases: u64,
@@ -26,9 +32,17 @@ pub struct CoverageReport {
 pub use comparison::{Check, Failure};
 
 impl CoverageReport {
+    /// Use `None` for the ordinary comparison. Input generation is the same in either mode.
+    pub fn new(mutation: Option<mutations::RuleMutation>) -> Self {
+        Self {
+            model: mutations::Evaluation(mutation),
+            ..Self::default()
+        }
+    }
+
     /// Checks one case through both the node's reader and the wallet's API.
     pub fn check(&mut self, case: &TransactionCase) -> Result<(), Failure> {
-        let outcome = comparison::compare(case)?;
+        let outcome = comparison::compare(self.model, case)?;
         self.cases += 1;
         if matches!(outcome, comparison::Outcome::OutOfScope) {
             self.skipped += 1;
@@ -77,8 +91,11 @@ pub fn random_bytes(seed: u64, index: u64) -> Vec<u8> {
 }
 
 /// Checks every shape once, and that exactly the legal ones are accepted.
-pub fn every_shape(seed: u64) -> Result<CoverageReport, Failure> {
-    let mut report = CoverageReport::default();
+pub fn every_shape(
+    seed: u64,
+    mutation: Option<mutations::RuleMutation>,
+) -> Result<CoverageReport, Failure> {
+    let mut report = CoverageReport::new(mutation);
     for (index, shape) in BundleShapes::default().all.iter().enumerate() {
         let bytes = random_bytes(seed, index as u64);
         let case = TransactionCase::from_shape(shape, &mut input::Input::new(&bytes));
@@ -96,8 +113,11 @@ pub fn every_shape(seed: u64) -> Result<CoverageReport, Failure> {
 }
 
 /// Checks each change alone, in every legal shape.
-pub fn every_change(seed: u64) -> Result<CoverageReport, Failure> {
-    let mut report = CoverageReport::default();
+pub fn every_change(
+    seed: u64,
+    mutation: Option<mutations::RuleMutation>,
+) -> Result<CoverageReport, Failure> {
+    let mut report = CoverageReport::new(mutation);
     for (index, shape) in BundleShapes::default().legal.iter().enumerate() {
         let bytes = random_bytes(seed, index as u64);
         let bytes = &mut input::Input::new(&bytes);

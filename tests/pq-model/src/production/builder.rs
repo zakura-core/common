@@ -6,8 +6,12 @@ use zcash_primitives::transaction::v7::pq_shielded::FeeInputs;
 
 /// Compares the wallet's API with the model: it builds exactly the transactions that are
 /// legal and that the coins fund.
-pub(crate) fn compare_builder(tx: &Transaction, coins: &Coins) -> Result<(), Disagreement> {
-    let legal = tx.broken_rules().is_empty() && tx.adds_up(coins);
+pub(crate) fn compare_builder(
+    model: crate::mutations::Evaluation,
+    tx: &Transaction,
+    coins: &Coins,
+) -> Result<(), Disagreement> {
+    let legal = model.broken_rules(tx).is_empty() && model.adds_up(tx, coins);
     // Production signs with a lock time of 0.
     let lock_time = tx.transparent.as_ref().map_or(0, |bundle| bundle.lock_time);
     let Some(built) = super::build(tx, coins) else {
@@ -25,16 +29,20 @@ pub(crate) fn compare_builder(tx: &Transaction, coins: &Coins) -> Result<(), Dis
         return Ok(());
     }
     compare_results(Check::BuiltEncoding, bytes == tx.encode(), true)?;
-    compare_results(Check::BuiltTxId, built.txid, tx.txid())?;
+    compare_results(Check::BuiltTxId, built.txid, model.txid(tx))?;
     if let Some(sighash) = built.sighash {
-        compare_results(Check::WithdrawalDigest, sighash, tx.sighash(coins))?;
+        compare_results(Check::WithdrawalDigest, sighash, model.sighash(tx, coins))?;
     }
     if tx.kind() == Kind::Payment && tx.transparent.is_some() {
-        let layout = tx
-            .broken_transaction_rules()
+        let layout = model
+            .transaction_rules(tx)
             .contains(&TransactionRule::Shared);
         let quote = built.quote.and_then(FeeInputs::minimum_fee).map(u64::from);
-        compare_results(Check::FeeQuote, quote, (!layout).then(|| tx.minimum_fee()))?;
+        compare_results(
+            Check::FeeQuote,
+            quote,
+            (!layout).then(|| model.minimum_fee(tx)),
+        )?;
     }
     Ok(())
 }

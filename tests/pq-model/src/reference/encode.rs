@@ -106,7 +106,7 @@ impl Orchard {
         out
     }
 
-    pub(super) fn auth(&self) -> Vec<u8> {
+    pub(crate) fn auth(&self) -> Vec<u8> {
         let mut out = self.anchor.to_vec();
         for proof in &self.proofs {
             prefixed(&mut out, proof);
@@ -146,7 +146,7 @@ impl Ironwood {
         out
     }
 
-    pub(super) fn auth(&self) -> Vec<u8> {
+    pub(crate) fn auth(&self) -> Vec<u8> {
         let mut out = self.anchor.to_vec();
         for proof in self.proofs.iter().chain(&self.approval) {
             prefixed(&mut out, proof);
