@@ -569,7 +569,7 @@ fn payments_and_key_switches_use_variant_one() {
         let ironwood = &mut effects.last_mut().unwrap().data;
         let count = tx.ironwood_joinsplits().unwrap().payloads().len();
         let payloads = ironwood.split_off(ironwood.len() - count * OPAQUE_PAYLOAD_LEN);
-        for payload in payloads.chunks_exact(OPAQUE_PAYLOAD_LEN) {
+        for payload in payloads.as_chunks::<OPAQUE_PAYLOAD_LEN>().0 {
             ironwood.extend_from_slice(&payload[..1_600]);
         }
         let historical = Envelope::new(header, deltas, effects, auth).unwrap();

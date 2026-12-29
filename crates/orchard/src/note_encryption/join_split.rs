@@ -528,9 +528,9 @@ mod tests {
             let kem = mlkem1024::generate_key_pair([5; KEY_GENERATION_SEED_SIZE]);
             let (ciphertext, secret) =
                 mlkem1024::encapsulate(kem.public_key(), [6; ENCAPS_SEED_SIZE]);
-            let payload =
-                OpaquePayload::from_bytes([ciphertext.as_slice().as_slice(), &[9; 32]].concat())
-                    .unwrap();
+            let mut bytes = ciphertext.as_slice().to_vec();
+            bytes.resize(OPAQUE_PAYLOAD_LEN, 9);
+            let payload = OpaquePayload::from_bytes(bytes).unwrap();
 
             let ephemeral_key = today.ephemeral_key();
             let context = hash(b"ZcashIwDlvHybCtx", &[b"ironwood-hybrid-mlkem1024-v1"]);
