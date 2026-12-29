@@ -372,36 +372,77 @@ type Switch = (usize, usize, Wire);
 // is set for a zero digit. A zero digit needs an F hash, and the network of
 // [`runs`] moves the chains that have one to the front. The inverse permutation
 // restores every chain after hashing.
+//
+// The gates are the same in every layer, each with its own digits, so they
+// are a run that the first layer builds and the others copy.
 fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bits) -> Vec<Switch> {
     assert_eq!(rows.len(), CHAINS);
+    let places: Vec<_> = switch_places().collect();
+    let mut wires = vec![Wire::default(); CHAINS * 8 + compact_checks() + places.len()];
+    g.repeated_run(&[], &[&digits[..CHAINS]], &mut wires, compact_gates)
+        .unwrap();
+    let (tags, rest) = wires.split_at(CHAINS * 8);
+    let (failed, flags) = rest.split_at(compact_checks());
+    for (row, tag) in rows.iter_mut().zip(tags.as_chunks::<8>().0) {
+        row.extend_from_slice(tag);
+    }
+    checks.extend_from_slice(failed);
+    (places.into_iter().zip(flags))
+        .map(|((low, stride), flag)| (low, stride, flag.clone()))
+        .collect()
+}
+
+/// The checks of [`compact`]: the bits of the digit sum, and a mark for
+/// each chain that is hashed.
+fn compact_checks() -> usize {
+    8 + hashes()
+}
+
+/// The gates of [`compact`], as a run for [`Builder::repeated_run`]: from
+/// the digits, the number of the chain in each row, then the checks, then
+/// the flag of each switch in the order of [`switch_places`].
+fn compact_gates(
+    g: &mut Builder,
+    _: &[usize],
+    inputs: &[&[Wire]],
+    outputs: &mut [Wire],
+) -> Result<(), &'static str> {
+    let &[digits] = inputs else {
+        return Err("compacting takes the digits");
+    };
+    if digits.len() != CHAINS {
+        return Err("a digit for each chain");
+    }
+    let mut rows = vec![Bits::new(); CHAINS];
+    let mut checks = Bits::with_capacity(compact_checks());
     let mut skipped = number::<8>(0);
     for (i, row) in rows.iter_mut().enumerate() {
         let digit = &digits[i ^ 7];
         row.extend(number::<8>(i as u64));
-        row.push(g.xor(digit, &Wire::constant(true)).unwrap());
+        row.push(g.xor(digit, &Wire::constant(true))?);
         skipped = increment(g, &skipped, digit);
     }
     // Eight bits cover even the all-ones input. Check the full sum before
     // relying on its bound to omit unreachable switches.
     for (a, b) in skipped.iter().zip(number::<8>(sum() as u64)) {
-        checks.push(g.xor(a, &b).unwrap());
+        checks.push(g.xor(a, &b)?);
     }
     let mark = |rows: &[Bits], i: usize| rows[i].last().unwrap().clone();
-    let mut switches = Vec::new();
+    let mut flags = Bits::new();
     for run in runs(CHAINS, hashes()) {
         // The parity of the marks before each pair.
         let mut parity = if run.odd {
-            mark(rows, run.base)
+            mark(&rows, run.base)
         } else {
             Wire::constant(false)
         };
         for low in run.switches() {
-            let [a, b] = [low, low + run.stride].map(|i| mark(rows, i));
-            let before = g.xor(&parity, &a).unwrap();
-            let flag = g.xor(&before, &Wire::constant(!run.odd)).unwrap();
-            parity = g.derive(g.xor(&before, &b).unwrap()).unwrap();
-            conditional_swap(g, rows, low, run.stride, &flag);
-            switches.push((low, run.stride, flag));
+            let [a, b] = [low, low + run.stride].map(|i| mark(&rows, i));
+            let before = g.xor(&parity, &a)?;
+            let flag = g.xor(&before, &Wire::constant(!run.odd))?;
+            parity = g.derive(g.xor(&before, &b)?)?;
+            conditional_swap(g, &mut rows, low, run.stride, &flag);
+            flags.push(flag);
         }
     }
     // The chains at the front are hashed. Each of them must have a zero digit,
@@ -409,10 +450,20 @@ fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bit
     for (i, row) in rows.iter_mut().enumerate() {
         let mark = row.pop().unwrap();
         if i < hashes() {
-            checks.push(g.xor(&mark, &Wire::constant(true)).unwrap());
+            checks.push(g.xor(&mark, &Wire::constant(true))?);
         }
     }
-    switches
+    // The gates are a block of their own, as they are with the hashes
+    // that follow, which begin one.
+    g.projection_boundary();
+    let wires = (rows.into_iter().flatten()).chain(checks).chain(flags);
+    if outputs.len() != CHAINS * 8 + compact_checks() + switch_places().count() {
+        return Err("compacting gives the chain numbers, the checks and the flags");
+    }
+    for (output, wire) in outputs.iter_mut().zip(wires) {
+        *output = wire;
+    }
+    Ok(())
 }
 
 /// Undo the switches of [`compact`] on `nodes`, which are the rows one
