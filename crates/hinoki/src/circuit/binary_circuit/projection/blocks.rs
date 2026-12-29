@@ -2378,7 +2378,8 @@ impl<'a> Evaluation<'a> {
     }
 
     #[inline]
-    fn import(&self, (owner, register): (usize, usize)) -> bool {
+    fn import(&self, (owner, register): (u32, u32)) -> bool {
+        let (owner, register) = (owner as usize, register as usize);
         let made = self.made[owner].get().expect("the job waited for it");
         made.register(register, self.plan.blocks[owner].slots.len())
     }
