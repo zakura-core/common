@@ -496,3 +496,6 @@ fn a_note_commitment_randomness_field_must_be_a_scalar() {
     assert!(pallas_accepts(&circuit, &instance));
     assert!(!proves(&circuit, &instance));
 }
+
+#[cfg(feature = "test-rigidity")]
+mod statement_tests;

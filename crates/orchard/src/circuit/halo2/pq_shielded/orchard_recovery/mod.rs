@@ -91,6 +91,13 @@ use super::{
     },
 };
 
+#[cfg(all(test, feature = "test-rigidity"))]
+mod statement_tests;
+#[cfg(not(all(test, feature = "test-rigidity")))]
+use core::convert::identity as diversified_base;
+#[cfg(all(test, feature = "test-rigidity"))]
+use statement_tests::diversified_base;
+
 pub(super) mod binary;
 pub(super) mod proof;
 #[cfg(feature = "recovery-circuit")]
@@ -334,8 +341,10 @@ impl InputNote {
             &first.into(),
             &second.into(),
         )?;
-        let g_d =
-            curve.nonidentity_point(layouter.namespace(|| "diversified base"), sum.point())?;
+        let g_d = curve.nonidentity_point(
+            layouter.namespace(|| "diversified base"),
+            diversified_base(sum.point()),
+        )?;
         layouter.assign_region(
             || "gd is the group hash",
             |mut region| {

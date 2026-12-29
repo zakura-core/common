@@ -193,3 +193,5 @@ fn a_path_from_its_siblings_is_the_one_of_the_tree() {
     assert!(OrchardRecoveryPath::new(1, &actions[1], missing).is_none());
     assert!(OrchardRecoveryPath::new(1 << DEPTH, &actions[1], siblings).is_none());
 }
+
+mod statement_tests;
