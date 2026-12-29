@@ -24,7 +24,91 @@ pub type BlockBody = fn(
 ) -> Result<(), &'static str>;
 
 /// The blocks built so far, by everything that their gates depend on.
-pub(super) type Templates = HashMap<Vec<usize>, Arc<Template>, FormBuild>;
+pub(super) type Templates = HashMap<BlockKey, Arc<Template>, FormBuild>;
+
+/// The key of a block in a builder: everything that its gates depend on.
+///
+/// A key is as long as the inputs of its block, and a builder looks one up
+/// for every block that it comes to. So its words go to four sums that do
+/// not wait for one another, each mixed as [`FormHasher`](super::FormHasher)
+/// mixes a word. The hash is no part of a key or a digest.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct BlockKey(Vec<usize>);
+
+impl core::hash::Hash for BlockKey {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        const LANES: usize = 4;
+        let mix = |sum: u64, word: u64| {
+            let mixed = u128::from(sum.wrapping_add(0x9e37_79b9_7f4a_7c15) ^ word)
+                * u128::from(0x2545_f491_4f6c_dd1du64);
+            (mixed as u64) ^ ((mixed >> 64) as u64)
+        };
+        let mut sums = [0u64, 1, 2, 3];
+        let (rows, rest) = self.0.as_chunks::<LANES>();
+        for row in rows {
+            for (sum, &word) in sums.iter_mut().zip(row) {
+                *sum = mix(*sum, word as u64);
+            }
+        }
+        let mut hash = self.0.len() as u64;
+        for (sum, &word) in sums.iter_mut().zip(rest) {
+            *sum = mix(*sum, word as u64);
+        }
+        for sum in sums {
+            hash = mix(hash, sum);
+        }
+        state.write_u64(hash);
+    }
+}
+
+/// Finds the index of a wire among the distinct wires of a block's inputs.
+///
+/// A builder keeps one between its blocks, so that a block clears nothing
+/// and allocates nothing: an entry holds the round it was written in, and
+/// one of an earlier round is empty.
+#[derive(Debug, Default)]
+pub(super) struct WireIndices {
+    /// A wire, the round that wrote it, and its index. Two for each wire
+    /// that a round may hold, or more, and a power of two of them.
+    entries: Vec<(u64, u32, u32)>,
+    round: u32,
+}
+
+impl WireIndices {
+    /// Forget every wire, and make room for `wires` of them.
+    fn start(&mut self, wires: usize) {
+        let room = (2 * wires).next_power_of_two().max(64);
+        self.round = self.round.wrapping_add(1);
+        if self.entries.len() < room || self.round == 0 {
+            self.entries.clear();
+            self.entries.resize(room, (0, 0, 0));
+            self.round = 1;
+        }
+    }
+
+    /// The index of `wire`, which is `next` if this is the first time the
+    /// wire is asked for since [`Self::start`].
+    #[inline]
+    fn index(&mut self, wire: Wire, next: usize) -> usize {
+        let word = match wire {
+            Wire::Witness(slot) => u64::from(slot),
+            Wire::Derived(index) => 1 << 32 | u64::from(index),
+        };
+        let mask = self.entries.len() - 1;
+        let mut at = (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as usize & mask;
+        loop {
+            let entry = &mut self.entries[at];
+            if entry.1 != self.round {
+                *entry = (word, self.round, next as u32);
+                return next;
+            }
+            if entry.0 == word {
+                return entry.2 as usize;
+            }
+            at = (at + 1) & mask;
+        }
+    }
+}
 
 /// Blocks that are built ahead of the builders that copy them.
 ///
@@ -335,7 +419,7 @@ impl PrebuiltBlock {
         let mut key = Vec::with_capacity(self.form.len() + 1);
         key.push(self.body as usize);
         key.extend_from_slice(&self.form);
-        g.templates.get(&key).cloned()
+        g.templates.get(&BlockKey(key)).cloned()
     }
 }
 
@@ -515,7 +599,13 @@ impl BinaryCircuitBuilder {
 #[derive(Default)]
 struct Inputs {
     wires: Vec<Wire>,
-    indices: HashMap<Wire, usize, FormBuild>,
+}
+
+impl Inputs {
+    /// The index of each wire.
+    fn indices(&self) -> HashMap<Wire, usize, FormBuild> {
+        self.wires.iter().copied().zip(0..).collect()
+    }
 }
 
 impl BinaryCircuitBuilder {
@@ -604,9 +694,6 @@ impl BinaryCircuitBuilder {
         body: BlockBody,
         makes_inputs: bool,
     ) -> Result<(), &'static str> {
-        for wire in inputs.iter().copied().flatten() {
-            self.validate(wire)?;
-        }
         let start = self.blocks.end;
         // The block may begin with inputs of the circuit, and with nothing
         // else: every slot since the boundary is then one of the last inputs.
@@ -619,12 +706,27 @@ impl BinaryCircuitBuilder {
             || !self.circuit.derived.is_empty()
             || !self.circuit.hidden.is_empty();
         if open {
+            for wire in inputs.iter().copied().flatten() {
+                self.validate(wire)?;
+            }
             self.block_body(body, parameters, inputs, outputs)?;
             self.projection_boundary();
             return Ok(());
         }
         let budgets = self.word_addition_budgets;
-        let (mut key, used) = self.block_key(parameters, inputs, outputs.len(), body, leading);
+        // The key reads every wire of the inputs, and checks each as
+        // `validate` does.
+        let mut indices = core::mem::take(&mut self.wire_indices);
+        let keyed = self.block_key(
+            &mut indices,
+            parameters,
+            inputs,
+            outputs.len(),
+            body,
+            leading,
+        );
+        self.wire_indices = indices;
+        let (mut key, used) = keyed?;
         // A block asks for word additions, and gets one where a budget has
         // some left. With none left it builds gates in their place.
         // A block that makes inputs is another block than one of the same
@@ -634,6 +736,7 @@ impl BinaryCircuitBuilder {
                 | usize::from(budgets[1] != 0) << 1
                 | usize::from(makes_inputs) << 2,
         );
+        let mut key = BlockKey(key);
         let mut template = self.templates.get(&key).cloned();
         // A block that was announced is copied as one of this builder's own
         // is, once it is built.
@@ -641,11 +744,12 @@ impl BinaryCircuitBuilder {
             && !makes_inputs
             && let Some(prebuilt) = &self.prebuilt
         {
-            key.push(self.options());
-            let found = prebuilt.wait(&key);
-            key.pop();
+            key.0.push(self.options());
+            let found = prebuilt.wait(&key.0);
+            key.0.pop();
             if let Some(found) = found {
-                self.templates.insert(key.clone(), found.clone());
+                self.templates
+                    .insert(BlockKey(key.0.clone()), found.clone());
                 template = Some(found);
             }
         }
@@ -714,8 +818,8 @@ impl BinaryCircuitBuilder {
                 && let Some(built) =
                     (self.prebuilt.as_ref()).and_then(|blocks| blocks.0.built.as_ref())
             {
-                let mut form = Vec::with_capacity(key.len());
-                for &number in &key[1..] {
+                let mut form = Vec::with_capacity(key.0.len());
+                for &number in &key.0[1..] {
                     write_number(&mut form, number);
                 }
                 locked(built).push((body, form));
@@ -757,14 +861,20 @@ impl BinaryCircuitBuilder {
 
     /// Everything that the gates of a block depend on, and the wires that
     /// the key refers to by their index.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Self::validate`] for the first wire of
+    /// `inputs` that has one.
     fn block_key(
         &self,
+        indices: &mut WireIndices,
         parameters: &[usize],
         inputs: &[&[BinaryWire]],
         outputs: usize,
         body: BlockBody,
         leading: usize,
-    ) -> (Vec<usize>, Inputs) {
+    ) -> Result<(Vec<usize>, Inputs), &'static str> {
         let mut key = vec![
             body as usize,
             outputs,
@@ -777,19 +887,29 @@ impl BinaryCircuitBuilder {
         let mut used = Inputs::default();
         // Most inputs are single wires, each seen once.
         let bits: usize = inputs.iter().map(|input| input.len()).sum();
-        used.indices.reserve(bits);
+        let wires: usize = (inputs.iter().copied().flatten())
+            .map(|wire| wire.value.wires.len())
+            .sum();
+        indices.start(wires);
         used.wires.reserve(bits);
         key.reserve(inputs.len() + 2 * bits);
+        let (slots, derived) = (self.circuit.bits, self.derived_count());
         for &input in inputs {
             key.push(input.len());
-            for BinaryWire { value, .. } in input {
+            for BinaryWire { value, owner } in input {
+                if owner.is_some_and(|owner| owner != self.owner) {
+                    return Err("binary wire belongs to another builder");
+                }
                 key.push(value.wires.len() << 1 | usize::from(value.constant));
                 for &wire in value.wires.iter() {
-                    let index = *used.indices.entry(wire).or_insert_with(|| {
+                    let index = indices.index(wire, used.wires.len());
+                    if index == used.wires.len() {
                         used.wires.push(wire);
-                        used.wires.len() - 1
-                    });
+                    }
                     let kind = match wire {
+                        Wire::Witness(slot) if slot as usize >= slots => {
+                            return Err("binary wire index out of range");
+                        }
                         // An input that the block begins with is told by
                         // its place among them, which follows.
                         Wire::Witness(slot) if slot as usize >= first => {
@@ -798,13 +918,16 @@ impl BinaryCircuitBuilder {
                             continue;
                         }
                         Wire::Witness(_) => 0,
+                        Wire::Derived(index) if index as usize >= derived => {
+                            return Err("binary wire index out of range");
+                        }
                         Wire::Derived(index) => 2 | usize::from(self.is_marked(index)),
                     };
                     key.push(index << 2 | kind);
                 }
             }
         }
-        (key, used)
+        Ok((key, used))
     }
 
     /// Describe the `block` that was just built from `start`. `None` if it is
@@ -828,6 +951,7 @@ impl BinaryCircuitBuilder {
         if blocks.len() != block + 1 || blocks[block].slots.is_empty() {
             return None;
         }
+        let indices = inputs.indices();
         let places: HashMap<_, _, FormBuild> = inputs
             .wires
             .iter()
@@ -841,7 +965,7 @@ impl BinaryCircuitBuilder {
             Wire::Derived(index) if index as usize >= start.derived => {
                 Some(Local::Derived(index - start.derived as u32))
             }
-            wire => inputs.indices.get(&wire).copied().map(Local::Input),
+            wire => indices.get(&wire).copied().map(Local::Input),
         };
         // Every wire of a committed operand, and every slot that an addition
         // reads or writes, has to be one that a copy can name: a wire of the
@@ -916,7 +1040,7 @@ impl BinaryCircuitBuilder {
             },
             nested,
             open_temporary: self.open_temporary,
-            inputs: inputs.indices,
+            inputs: indices,
         })
     }
 
@@ -1137,6 +1261,81 @@ mod tests {
         let mut hash = blake2s_simd::State::new();
         circuit.absorb(&mut hash);
         hash.finalize()
+    }
+
+    /// A block refuses a wire of another builder, and one that this builder
+    /// has not made, whether it is at a boundary or not: the key of a block
+    /// checks the wires that `validate` checks for one that is not.
+    #[test]
+    fn a_block_refuses_the_wires_that_validate_refuses() {
+        let mut other = BinaryCircuitBuilder::new();
+        let foreign: Vec<_> = (0..WIDTH).map(|_| other.input().unwrap()).collect();
+        // A builder with more slots and derived wires than `g` has.
+        let later: Vec<_> = (0..WIDTH)
+            .map(|i| {
+                let sum = other.xor(&foreign[i], &foreign[(i + 1) % WIDTH]).unwrap();
+                other.derive(sum).unwrap()
+            })
+            .collect();
+        for open in [false, true] {
+            let mut g = BinaryCircuitBuilder::new();
+            let x: Vec<_> = (0..WIDTH).map(|_| g.input().unwrap()).collect();
+            g.projection_boundary();
+            if open {
+                g.and(&x[0], &x[1]).unwrap();
+            }
+            let mut outputs = vec![BinaryWire::default(); WIDTH];
+            let before = (g.bit_count(), g.templates.len());
+            assert_eq!(
+                g.repeated_block(&[0], &[&x, &foreign], &mut outputs, add),
+                Err("binary wire belongs to another builder")
+            );
+            // The same wires as this builder's own are slots and derived
+            // wires that it does not have.
+            let owned = |wires: &[BinaryWire]| -> Vec<BinaryWire> {
+                (wires.iter())
+                    .map(|wire| BinaryWire {
+                        value: wire.value.clone(),
+                        owner: x[0].owner,
+                    })
+                    .collect()
+            };
+            let slots: Vec<_> = (0..WIDTH).map(|_| other.input().unwrap()).collect();
+            for wires in [owned(&slots), owned(&later)] {
+                assert_eq!(
+                    g.repeated_block(&[0], &[&x, &wires], &mut outputs, add),
+                    Err("binary wire index out of range")
+                );
+            }
+            assert_eq!((g.bit_count(), g.templates.len()), before);
+        }
+    }
+
+    /// The table of a block's wires gives each wire the index of its first
+    /// use, in a round after another and when it has to grow.
+    #[test]
+    fn wire_indices_number_the_distinct_wires_of_each_round() {
+        let mut indices = WireIndices::default();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for wires in [0usize, 1, 3, 40, 500, 7, 3000, 64] {
+            indices.start(wires);
+            let mut first: HashMap<Wire, usize> = HashMap::new();
+            for _ in 0..wires {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                // Few enough values that some repeat.
+                let value = (seed >> 8) as u32 % (wires as u32).max(1);
+                let wire = if seed & 1 == 0 {
+                    Wire::Witness(value)
+                } else {
+                    Wire::Derived(value)
+                };
+                let next = first.len();
+                let expected = *first.entry(wire).or_insert(next);
+                assert_eq!(indices.index(wire, next), expected);
+            }
+        }
     }
 
     #[test]
