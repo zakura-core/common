@@ -8,9 +8,13 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "std")]
 use rand::{TryRng, rngs::SysRng};
 
-use super::commitment::{self, Code, Hash, NovelBasis, Oracle, Seed};
+use super::{
+    commitment::{self, Code, Hash, NovelBasis, Oracle, Seed},
+    ring_switch::PackedWeights,
+};
 use crate::{
     binary_field::{self, F128 as F, ProductSum, dot, equality_table, interpolate},
+    multicore::prelude::*,
     transcript::Blake2sTranscript,
 };
 
@@ -28,14 +32,16 @@ const MAX_SECOND_FOLD_LOG: usize = 4;
 const COMPACT_MASK_FLAGS: u8 = 0b1110_0000;
 const BINDING_SAMPLES: usize = 2;
 const BINDING_BYTES: usize = BINDING_SAMPLES * size_of::<F>();
+const OPENING_DOMAIN: &str = "Halo2 BEEP opening v1";
 pub(crate) struct Binding {
-    pub(crate) mixer_seed: Seed,
+    /// Public seed for the pad indices and multipliers used to mask the witness.
+    pub(crate) masking_seed: Seed,
     pub(crate) values: [u8; BINDING_BYTES],
 }
 
 impl Binding {
     pub(crate) fn absorb(&self, transcript: &mut Blake2sTranscript) {
-        transcript.absorb_slice(&self.mixer_seed);
+        transcript.absorb_slice(&self.masking_seed);
         transcript.absorb_slice(&self.values);
     }
 }
@@ -263,8 +269,8 @@ impl Policy {
     }
 
     pub(super) fn prepare_message(&self, words: &[F]) -> Option<(Vec<F>, Seed)> {
-        let seed = random_seed()?;
-        Some((self.mask_layout().mask(words, &seed)?, seed))
+        let masking_seed = random_seed()?;
+        Some((self.mask_layout().mask(words, &masking_seed)?, masking_seed))
     }
 
     pub(crate) fn frame(&self) -> [u8; 6] {
@@ -322,32 +328,41 @@ impl Policy {
 
     /// Openings must authenticate these samples. Absorb them before the
     /// first circuit challenge so that the circuit uses one list candidate.
-    pub(super) fn bind(&self, root: Hash, message: &[F], mixer_seed: Seed) -> Binding {
+    pub(super) fn bind(&self, root: Hash, message: &[F], masking_seed: Seed) -> Binding {
         if crate::binary_field::opt_f_enabled() {
             let basis = NovelBasis::new(self.packed_log);
             let lanes_log = self.levels[0].lanes_log;
             let lanes = 1 << lanes_log;
-            let mut lane_sums = vec![F::ZERO; lanes];
-            let mut values = [0; BINDING_BYTES];
-            for (dst, z) in values
-                .as_chunks_mut()
-                .0
-                .iter_mut()
-                .zip(self.binding_points(root, &mixer_seed))
-            {
+            let points = self.binding_points(root, &masking_seed);
+            let evaluate = |&z: &F| {
+                let mut lane_sums = vec![F::ZERO; lanes];
                 let (outer, powers) =
                     interleaved_factors(&basis, self.packed_log, lanes_log, z, F::ONE);
                 binary_field::evaluate_rows_kernel(message, &outer, lanes, &mut lane_sums);
-                *dst = dot(&lane_sums, &powers).to_bytes();
-            }
-            return Binding { mixer_seed, values };
+                dot(&lane_sums, &powers).to_bytes()
+            };
+            // Each sample reads the message and nothing of the other.
+            let samples: Vec<_> = if beside(message.len()) {
+                points.as_slice().into_par_iter().map(evaluate).collect()
+            } else {
+                points.iter().map(evaluate).collect()
+            };
+            let mut values = [0; BINDING_BYTES];
+            values.as_chunks_mut().0.copy_from_slice(&samples);
+            return Binding {
+                masking_seed,
+                values,
+            };
         }
-        let weights = self.binding_weights(root, &NovelBasis::new(self.packed_log), &mixer_seed);
+        let weights = self.binding_weights(root, &NovelBasis::new(self.packed_log), &masking_seed);
         let mut values = [0; BINDING_BYTES];
         for (dst, row) in values.as_chunks_mut().0.iter_mut().zip(weights) {
             *dst = dot(message, &row).to_bytes();
         }
-        Binding { mixer_seed, values }
+        Binding {
+            masking_seed,
+            values,
+        }
     }
 
     fn params(&self, level: usize, log: usize) -> Code {
@@ -622,7 +637,27 @@ fn batch_interleaved(
         .map(|(&z, &scale)| interleaved_factors(basis, log, lanes_log, z, scale))
         .collect();
     if crate::binary_field::opt_f_enabled() {
-        binary_field::batch_interleaved_kernel(weights, gamma[0], &factors, 1 << lanes_log);
+        // A run of whole rows reads its own stretch of each outer factor.
+        const ROWS: usize = 1 << 9;
+        let lanes = 1 << lanes_log;
+        if beside(weights.len()) && weights.len() > ROWS * lanes {
+            weights
+                .par_chunks_mut(ROWS * lanes)
+                .enumerate()
+                .for_each(|(run, weights)| {
+                    let first = run * ROWS;
+                    let factors: Vec<_> = factors
+                        .iter()
+                        .map(|(outer, powers)| {
+                            let outer = outer[first..first + weights.len() / lanes].to_vec();
+                            (outer, powers.clone())
+                        })
+                        .collect();
+                    binary_field::batch_interleaved_kernel(weights, gamma[0], &factors, lanes);
+                });
+            return;
+        }
+        binary_field::batch_interleaved_kernel(weights, gamma[0], &factors, lanes);
         return;
     }
     for (i, chunk) in weights.chunks_exact_mut(1 << lanes_log).enumerate() {
@@ -675,7 +710,7 @@ enum Work {
 impl<'a> Transcript<'a> {
     fn new(wire: Wire<'a>) -> Self {
         Self {
-            challenger: Blake2sTranscript::with_domain("Halo2 BEEP opening v1"),
+            challenger: Blake2sTranscript::with_domain(OPENING_DOMAIN),
             wire,
             #[cfg(feature = "std")]
             grinding: None,
@@ -802,6 +837,13 @@ impl<'a> Transcript<'a> {
         }
         indices.into_iter().collect()
     }
+}
+
+/// Whether rows of `len` words, one for each sampled point, are worth
+/// handing to the workers one at a time. Short rows cost less than that.
+fn beside(len: usize) -> bool {
+    const MIN_WORDS: usize = 1 << 12;
+    len >= MIN_WORDS && crate::multicore::current_num_threads() > 1 && !crate::lowmem::active()
 }
 
 fn batch_weights(weights: &mut [F], gamma: &[F], rows: &[Vec<F>]) {
@@ -987,7 +1029,7 @@ pub(super) struct PackedClaim<'a> {
     pub root: Hash,
     pub binding: &'a Binding,
     pub context: [u8; 32],
-    pub weights: Vec<F>,
+    pub weights: PackedWeights,
     pub target: F,
 }
 
@@ -1004,20 +1046,20 @@ fn prove_or_verify(
         weights,
         target,
     } = statement;
-    let weights = policy
-        .mask_layout()
-        .extend_weights(&weights, &binding.mixer_seed)?;
-    if weights.len() != 1 << policy.packed_log {
-        return None;
-    }
     let basis = NovelBasis::new(policy.packed_log);
     let mut log = policy.packed_log;
     let mut params = policy.params(0, log);
     let initial = policy.security(&params, 0);
-    policy.bind_policy(&mut transcript.challenger, root, &binding.mixer_seed);
+    policy.bind_policy(&mut transcript.challenger, root, &binding.masking_seed);
     transcript.challenger.absorb_slice(&binding.values);
     transcript.challenger.absorb_slice(&context);
-    transcript.challenger.absorb_fields(&weights);
+    weights.absorb(&mut transcript.challenger);
+    let weights = policy
+        .mask_layout()
+        .extend_weights(&weights.into_dense(), &binding.masking_seed)?;
+    if weights.len() != 1 << policy.packed_log {
+        return None;
+    }
     transcript.challenger.absorb_slice(&target.to_bytes());
     // The transcript has absorbed the statement's weights. The prover
     // reads them in every sumcheck round, so it batches each row into them.
@@ -1031,7 +1073,7 @@ fn prove_or_verify(
         let reference = dense_reference().then(|| weights.clone());
         (reference, Some(DeferredWeights::new(weights)))
     };
-    let pins = policy.binding_points(root, &binding.mixer_seed);
+    let pins = policy.binding_points(root, &binding.masking_seed);
     let (encoded_pins, _) = binding.values.as_chunks();
     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
     transcript.work(initial.batch_work, Work::Batch)?;
@@ -1065,56 +1107,68 @@ fn prove_or_verify(
             let deep_weights: Vec<_> = if factored || dense.is_none() {
                 Vec::new()
             } else {
-                points
-                    .iter()
-                    .copied()
-                    .map(|z| {
-                        if initial_fold {
-                            interleaved_evaluation_weights(&basis, log, geometry.lanes_log - 1, z)
-                        } else {
-                            basis.at(log, z)
-                        }
-                    })
-                    .collect()
+                let weights = |&z: &F| {
+                    if initial_fold {
+                        interleaved_evaluation_weights(&basis, log, geometry.lanes_log - 1, z)
+                    } else {
+                        basis.at(log, z)
+                    }
+                };
+                // Each point has its own row of weights.
+                if beside(1 << log) {
+                    points.as_slice().into_par_iter().map(weights).collect()
+                } else {
+                    points.iter().map(weights).collect()
+                }
             };
             let deep_evaluations = transcript.fields(2 * points.len(), || {
                 let message = &witness.as_ref().unwrap().message;
+                // The evaluations at one point read the message and nothing
+                // of the other points.
+                let beside = beside(message.len());
                 if factored {
                     let row_lanes = 1 << geometry.lanes_log;
-                    let mut lane_sums = vec![F::ZERO; row_lanes];
-                    return points
-                        .iter()
-                        .flat_map(|&z| {
-                            let (outer, powers) =
-                                interleaved_factors(&basis, log, geometry.lanes_log - 1, z, F::ONE);
-                            binary_field::evaluate_rows_kernel(
-                                message,
-                                &outer,
-                                row_lanes,
-                                &mut lane_sums,
-                            );
-                            binary_field::dot_interleaved_pairs(
-                                lane_sums.as_chunks::<2>().0,
-                                &powers,
-                            )
-                        })
-                        .collect();
+                    let evaluate = |&z: &F| {
+                        let mut lane_sums = vec![F::ZERO; row_lanes];
+                        let (outer, powers) =
+                            interleaved_factors(&basis, log, geometry.lanes_log - 1, z, F::ONE);
+                        binary_field::evaluate_rows_kernel(
+                            message,
+                            &outer,
+                            row_lanes,
+                            &mut lane_sums,
+                        );
+                        binary_field::dot_interleaved_pairs(lane_sums.as_chunks::<2>().0, &powers)
+                    };
+                    let pairs: Vec<[F; 2]> = if beside {
+                        points.as_slice().into_par_iter().map(evaluate).collect()
+                    } else {
+                        points.iter().map(evaluate).collect()
+                    };
+                    return pairs.into_flattened();
                 }
                 let (pairs, _) = message.as_chunks::<2>();
-                deep_weights
-                    .iter()
-                    .flat_map(|weights_at_point| {
-                        if crate::binary_field::opt_f_enabled() {
-                            return binary_field::dot_interleaved_pairs(pairs, weights_at_point);
-                        }
-                        let mut sums: [ProductSum; 2] = Default::default();
-                        for (pair, &b) in pairs.iter().zip(weights_at_point) {
-                            sums[0].add(pair[0], b);
-                            sums[1].add(pair[1], b);
-                        }
-                        sums.map(ProductSum::sum)
-                    })
-                    .collect()
+                let evaluate = |weights_at_point: &Vec<F>| {
+                    if crate::binary_field::opt_f_enabled() {
+                        return binary_field::dot_interleaved_pairs(pairs, weights_at_point);
+                    }
+                    let mut sums: [ProductSum; 2] = Default::default();
+                    for (pair, &b) in pairs.iter().zip(weights_at_point) {
+                        sums[0].add(pair[0], b);
+                        sums[1].add(pair[1], b);
+                    }
+                    sums.map(ProductSum::sum)
+                };
+                let pairs: Vec<[F; 2]> = if beside {
+                    deep_weights
+                        .as_slice()
+                        .into_par_iter()
+                        .map(evaluate)
+                        .collect()
+                } else {
+                    deep_weights.iter().map(evaluate).collect()
+                };
+                pairs.into_flattened()
             })?;
             let polynomial = transcript.fields(2, || {
                 let message = &witness.as_ref().unwrap().message;
@@ -1304,12 +1358,35 @@ fn prove_or_verify(
         if let Some(weights) = &mut dense {
             batch_weights(weights, &gamma[..1 + pins.len()], &pins);
             if crate::binary_field::opt_f_enabled() {
-                let mut scratch = vec![F::ZERO; 1 << log];
-                for (&coeff, i) in query_coefficients.iter().zip(indices) {
-                    basis.scaled_at_into(log, F::from_bits(i as u128), coeff, &mut scratch);
-                    for (weight, &value) in weights.iter_mut().zip(&scratch) {
-                        *weight += value;
+                // Add the rows of `queries` to `sum`.
+                let add_rows = |sum: &mut [F], queries: &[(F, usize)]| {
+                    let mut scratch = vec![F::ZERO; 1 << log];
+                    for &(coeff, i) in queries {
+                        basis.scaled_at_into(log, F::from_bits(i as u128), coeff, &mut scratch);
+                        for (weight, &value) in sum.iter_mut().zip(&scratch) {
+                            *weight += value;
+                        }
                     }
+                };
+                let queries: Vec<_> = query_coefficients.iter().copied().zip(indices).collect();
+                let workers = crate::multicore::current_num_threads();
+                if beside(1 << log) && queries.len() >= 2 * workers {
+                    // Each worker sums the rows of its share of the queries.
+                    let sums: Vec<Vec<F>> = queries
+                        .par_chunks(queries.len().div_ceil(workers))
+                        .map(|queries| {
+                            let mut sum = vec![F::ZERO; 1 << log];
+                            add_rows(&mut sum, queries);
+                            sum
+                        })
+                        .collect();
+                    for sum in sums {
+                        for (weight, value) in weights.iter_mut().zip(sum) {
+                            *weight += value;
+                        }
+                    }
+                } else {
+                    add_rows(weights, &queries);
                 }
             } else {
                 for (&coeff, i) in query_coefficients.iter().zip(indices) {
@@ -1386,7 +1463,13 @@ mod tests {
 
     #[test]
     fn factored_batch_matches_full_interleaved_rows() {
-        let log = 9;
+        // Short weights, and weights that the workers batch in runs of rows.
+        for log in [9, 14] {
+            factored_batch_matches_full_rows(log);
+        }
+    }
+
+    fn factored_batch_matches_full_rows(log: usize) {
         let basis = NovelBasis::new(log);
         let points = [
             F::ZERO,
@@ -1597,7 +1680,7 @@ mod tests {
     struct Opening {
         binding: Binding,
         root: Hash,
-        weights: Vec<F>,
+        weights: PackedWeights,
         target: F,
         proof: Vec<u8>,
     }
@@ -1605,14 +1688,14 @@ mod tests {
     impl Opening {
         fn new(policy: Policy, stream: &mut Stream) -> Self {
             let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
-            let weights: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
-            let (message, mixer_seed) = policy.prepare_message(&words).unwrap();
+            let weights = PackedWeights::for_test(policy.data_words, || stream.random());
+            let (message, masking_seed) = policy.prepare_message(&words).unwrap();
             let oracle = policy.initial_params().commit(&message, None);
             let root = oracle.root();
-            let binding = policy.bind(root, &message, mixer_seed);
+            let binding = policy.bind(root, &message, masking_seed);
             let extended = policy
                 .mask_layout()
-                .extend_weights(&weights, &mixer_seed)
+                .extend_weights(&weights.clone().into_dense(), &masking_seed)
                 .unwrap();
             let target = dot(&extended, &message);
             let mut opening = Self {
@@ -1666,7 +1749,7 @@ mod tests {
             claim.target += F::ONE;
             assert!(!verify(&policy, claim, proof));
             let mut claim = opening.claim();
-            claim.weights[0] += F::ONE;
+            claim.weights = PackedWeights::for_test(policy.data_words, || stream.random());
             assert!(!verify(&policy, claim, proof));
             let mut claim = opening.claim();
             claim.context[0] ^= 1;
@@ -1722,22 +1805,22 @@ mod tests {
     fn verify_rejects_malformed_claims_and_proofs_without_panicking() {
         let policy = Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap();
         let binding = Binding {
-            mixer_seed: [1; 32],
+            masking_seed: [1; 32],
             values: [2; BINDING_BYTES],
         };
-        let claim = |weights: Vec<F>| PackedClaim {
+        let claim = |words| PackedClaim {
             root: [3; size_of::<Hash>()],
             binding: &binding,
             context: [4; 32],
-            weights,
+            weights: PackedWeights::for_test(words, || F::from_bits(3)),
             target: F::ONE,
         };
         let words = policy.data_words;
         for len in [0, words - 1, words + 1] {
-            assert!(!verify(&policy, claim(vec![F::ONE; len]), &[]));
+            assert!(!verify(&policy, claim(len), &[]));
         }
         for proof in [&[][..], &[0; 7], &[0; 4096], &[0xff; 4096]] {
-            assert!(!verify(&policy, claim(vec![F::ONE; words]), proof));
+            assert!(!verify(&policy, claim(words), proof));
         }
     }
 

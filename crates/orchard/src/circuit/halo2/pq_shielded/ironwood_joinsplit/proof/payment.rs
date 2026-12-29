@@ -246,6 +246,13 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // task when one of its workers next looks for work, which for
         // this one was a tenth of a second into the build.
         std::thread::scope(|scope| {
+            // The synthesis is what the field side of the key waits for,
+            // and it multiplies a few generators, each of which takes
+            // about a millisecond to get ready the first time. With
+            // another processor that is done beside it.
+            if maybe_rayon::current_num_threads() > 1 {
+                scope.spawn(super::super::prepare_fixed_bases);
+            }
             ahead.build_on(scope, |announced| binary::announce(blocks, list, announced));
             scope.spawn(|| signature.run());
             let key = || Self::compile_with(|| paths.take(), || signature.take().ok(), grouped);
@@ -262,11 +269,15 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         grouped: usize,
     ) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
-        let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
+        // Configured once, for finding the cells and for the key.
+        let mut cs = ConstraintSystem::default();
+        let config = BonsaiPayment::<N>::configure(&mut cs);
         let lengths = preimages::payment_lengths(N);
         let k = const { payment_row_log(N) };
         // Inlining fits a payment of 2 notes in a commitment of half the size.
-        let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths))?;
+        let configured = (cs, config.clone());
+        let layout =
+            Layout::<N>::discover_configured(k, &circuit, configured, &config, Some(&lengths))?;
         let signature_cells = (layout.signature.as_slice())
             .try_into()
             .map_err(|_| "expected every cell of the signature check")?;
@@ -455,6 +466,32 @@ mod tests {
         spec::to_scalar,
         value::ValueSum,
     };
+
+    // A key prepares the generators that its circuit multiplies beside the
+    // synthesis. One that it left out would be worked out by the synthesis,
+    // which a key waits for.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn a_payment_multiplies_only_the_generators_that_a_key_prepares() {
+        use crate::backend::halo2_gadgets::ecc::chip::CompleteCurveConfig;
+        fn check<const N: usize>() {
+            let circuit = BonsaiPayment::<N>::unknown();
+            let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
+            let lengths = preimages::payment_lengths(N);
+            let k = const { payment_row_log(N) };
+            // The synthesis runs on this thread, so what it works out is
+            // counted here, whatever other tests do meanwhile.
+            let prepared = CompleteCurveConfig::multiplications_prepared_here();
+            Layout::<N>::discover(k, &circuit, &config, Some(&lengths)).unwrap();
+            assert_eq!(
+                CompleteCurveConfig::multiplications_prepared_here(),
+                prepared
+            );
+        }
+        super::super::super::prepare_fixed_bases();
+        check::<2>();
+        check::<5>();
+    }
 
     // `compile` compiles the field circuit early for these bindings. If the
     // binary circuit bound others, that work would be done twice.

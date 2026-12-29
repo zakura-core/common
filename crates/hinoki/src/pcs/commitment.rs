@@ -20,7 +20,9 @@ use crate::{
     target_endian = "little"
 ))]
 mod batch {
-    pub(super) use crate::transcript::blake2s_neon::{BATCH_SIZE, hash_padded};
+    pub(super) use crate::transcript::blake2s_neon::{
+        BATCH_SIZE, hash_blocks as hash_whole_blocks, hash_padded,
+    };
 
     pub(super) fn enabled() -> bool {
         true
@@ -29,32 +31,10 @@ mod batch {
 
 #[cfg(all(target_arch = "x86_64", feature = "merkle-batches"))]
 mod batch {
-    use blake2s_simd::{PERSONALBYTES, Params, many};
-
     // Fill all eight AVX2 lanes with independent messages.
-    pub(super) const BATCH_SIZE: usize = 8;
-
-    pub(super) fn enabled() -> bool {
-        many::degree() == BATCH_SIZE
-    }
-
-    pub(super) fn hash_padded<const PADDED: usize>(
-        input: &[[u8; PADDED]; BATCH_SIZE],
-        len: usize,
-        personal: &[u8; PERSONALBYTES],
-        out: &mut [super::Hash; BATCH_SIZE],
-    ) {
-        let mut params = Params::new();
-        params.personal(personal);
-        // The library pads each message. Exclude the staging buffer's padding.
-        let mut jobs = input
-            .each_ref()
-            .map(|bytes| many::HashManyJob::new(&params, &bytes[..len]));
-        many::hash_many(&mut jobs);
-        for (digest, job) in out.iter_mut().zip(jobs) {
-            *digest = *job.to_hash().as_array();
-        }
-    }
+    pub(super) use crate::transcript::blake2s_avx2::{
+        BATCH_SIZE, batches as enabled, hash_blocks as hash_whole_blocks, hash_padded,
+    };
 }
 
 pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
@@ -134,8 +114,14 @@ impl Code {
         let twiddles = basis.twiddles(log);
         let top = TopStage::new(&basis, message, log, self.log_inv_rate);
         let mut leaves = vec![[0; size_of::<Hash>()]; self.positions()];
-        let scratch = || vec![F::ZERO; message.len()];
-        let hash_coset = |block: &mut Vec<F>, (coset, leaves): (usize, &mut [Hash])| {
+        // A coset is encoded in a block as long as the message. The blocks
+        // are kept for the cosets that follow, so the commitment makes as
+        // many as there are workers encoding at once, not one for each coset.
+        let blocks = Mutex::new(Vec::<Vec<F>>::new());
+        let hash_coset = |(coset, leaves): (usize, &mut [Hash])| {
+            let kept = lock(&blocks).pop();
+            let mut block = kept.unwrap_or_else(|| vec![F::ZERO; message.len()]);
+            let block = &mut block;
             let first_row = coset * rows_per_coset;
             let offset = F::from_bits(first_row as u128);
             if let Some(top) = &top {
@@ -146,19 +132,19 @@ impl Code {
             }
             let salts = salt_seed.map(|seed| row_salts(&seed, first_row, rows_per_coset));
             hash_leaves(block, salts.as_deref(), self.lanes(), leaves);
+            lock(&blocks).push(core::mem::take(block));
         };
         #[cfg(feature = "multicore")]
         leaves
             .par_chunks_mut(rows_per_coset)
             .enumerate()
-            .for_each_init(scratch, hash_coset);
+            .for_each(hash_coset);
         #[cfg(not(feature = "multicore"))]
-        {
-            let mut scratch = scratch();
-            for coset in leaves.chunks_mut(rows_per_coset).enumerate() {
-                hash_coset(&mut scratch, coset);
-            }
-        }
+        leaves
+            .chunks_mut(rows_per_coset)
+            .enumerate()
+            .for_each(hash_coset);
+        drop(blocks);
 
         Oracle::new(
             self,
@@ -507,13 +493,15 @@ impl TopStage {
             return None;
         }
         let (_, upper) = message.split_at(message.len() / 2);
+        // One index bit's products are a slice times a scalar, which the
+        // field's kernels batch. The bits go to the workers one each.
         let products = (0..cosets_log)
+            .into_par_iter()
             .map(|bit| {
                 let twiddle = basis.subspace(log - 1, F::from_bits(1 << (log + bit)));
-                upper
-                    .into_par_iter()
-                    .map(|&value| value * twiddle)
-                    .collect()
+                let mut products = vec![F::ZERO; upper.len()];
+                binary_field::mul_scalar_into(upper, &mut products, twiddle);
+                products
             })
             .collect();
         Some(Self { products })
@@ -885,11 +873,19 @@ fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
         .as_chunks::<{ batch::BATCH_SIZE }>();
     let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ batch::BATCH_SIZE }>();
     let tail_start = rows.len() * batch::BATCH_SIZE;
+    // A row without a salt that fills whole blocks is hashed where it lies:
+    // its bytes in memory are the bytes that a leaf hashes.
+    let in_place =
+        salts.is_none() && (LANES * size_of::<F>()).is_multiple_of(blake2s_simd::BLOCKBYTES);
     leaves
         .into_par_iter()
         .zip(rows)
         .enumerate()
         .for_each(|(group, (out, rows))| {
+            if in_place {
+                let input = rows.each_ref().map(|row| F::slice_bytes(row));
+                return batch::hash_whole_blocks(input, personal, out);
+            }
             let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
                 let mut bytes = [0; PADDED];
                 if let Some(salt) = salt(group * batch::BATCH_SIZE + i) {

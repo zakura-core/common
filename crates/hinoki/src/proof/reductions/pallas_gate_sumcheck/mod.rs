@@ -15,7 +15,7 @@ use super::{
     masked_pallas::{Affine, Exchange},
     sumcheck::{arity, dot_round, eq_table, fold},
 };
-use crate::circuit::relation::{BitProduct, ProductRun, Relation, SELECTION_LOG};
+use crate::circuit::relation::{BitProduct, ProductRun, Relation, SELECTION_LOG, scatter};
 #[cfg(feature = "multicore")]
 use crate::multicore::{current_num_threads, prelude::*};
 
@@ -345,40 +345,60 @@ impl Layout {
         let eq = product_weights(point, product_terms(&self.groups));
         let mut next = 0;
         let mut power = Fp::ONE;
-        for group in &self.groups {
-            let mut weights = Vec::with_capacity(group.degree);
-            for _ in 0..group.degree {
-                power *= eta;
-                weights.push(power);
-                project(next, power);
-                next += 1;
-            }
-            let run = group.run.map(|run| relation.product_run(run));
-            // `zip` drops the terms a short table cannot weight. Slicing
-            // makes that case panic.
-            let (run_weights, bit_weights) =
-                eq[..group.terms + group.bit_groups].split_at(group.terms);
-            for ((term, forms), &w) in run.iter().flat_map(|run| run.iter()).zip(run_weights) {
-                let last = relation.scaled_coefficient(
-                    term.coefficient,
-                    w * batch.equations[term.equation as usize],
-                );
-                for (i, (form, &weight)) in forms.zip(&weights).enumerate() {
-                    let coefficient = weight * if i + 1 == group.degree { last } else { w };
-                    relation.add_scaled_terms(&mut batch.words, &form, coefficient);
+        // The weight of each factor of each product, and of a group's bit
+        // products. They are worked out before any is added to a slot, so
+        // that the workers that add them share one copy.
+        let groups: Vec<_> = (self.groups.iter())
+            .map(|group| {
+                let mut weights = Vec::with_capacity(group.degree);
+                for _ in 0..group.degree {
+                    power *= eta;
+                    weights.push(power);
+                    project(next, power);
+                    next += 1;
                 }
-            }
-            if group.bit_groups != 0 {
-                for (bits, &w) in bit_product_groups(&relation.bit_products).zip(bit_weights) {
-                    batch.words[bits[0].right as usize] += weights[0] * w;
-                    let w = weights[1] * w;
+                let run = group.run.map(|run| relation.product_run(run));
+                // `zip` drops the terms a short table cannot weight. Slicing
+                // makes that case panic.
+                let (run_weights, bit_weights) =
+                    eq[..group.terms + group.bit_groups].split_at(group.terms);
+                let factors = run.map(|run| {
+                    let factors =
+                        factor_weights(run, relation, &batch.equations, run_weights, &weights);
+                    (run, factors)
+                });
+                let bits = (group.bit_groups != 0).then_some((weights[0], weights[1], bit_weights));
+                (factors, bits)
+            })
+            .collect();
+        let equations = &batch.equations;
+        scatter(&mut batch.words, |piece| {
+            for (factors, bits) in &groups {
+                if let Some((run, factors)) = factors {
+                    for ((_, forms), weights) in run.iter().zip(factors.chunks_exact(run.degree)) {
+                        for (form, &weight) in forms.zip(weights) {
+                            relation.add_scaled_terms_in(piece, &form, weight);
+                        }
+                    }
+                }
+                let Some((right, left, bit_weights)) = bits else {
+                    continue;
+                };
+                for (bits, &w) in bit_product_groups(&relation.bit_products).zip(*bit_weights) {
+                    if let Some(word) = piece.word(bits[0].right) {
+                        *word += *right * w;
+                    }
+                    // Few pieces hold a slot of the group.
+                    let mut scaled = None;
                     for product in bits {
-                        batch.words[product.left as usize] +=
-                            w * batch.equations[product.equation as usize];
+                        if let Some(word) = piece.word(product.left) {
+                            let w = *scaled.get_or_insert_with(|| *left * w);
+                            *word += w * equations[product.equation as usize];
+                        }
                     }
                 }
             }
-        }
+        });
         for selected in &relation.selections {
             let weights = core::array::from_fn(|_| {
                 power *= eta;
@@ -401,6 +421,44 @@ impl Layout {
     }
 }
 
+/// The weight that the terminal claim gives each factor of each product of
+/// `run`, a product after another: `weights` for the factors of a product,
+/// and `eq` and its equation's weight for the product.
+fn factor_weights(
+    run: ProductRun<'_>,
+    relation: &Relation,
+    equations: &[Fp],
+    eq: &[Fp],
+    weights: &[Fp],
+) -> Vec<Fp> {
+    let degree = run.degree;
+    let fill = |run: ProductRun<'_>, eq: &[Fp], factors: &mut [Fp]| {
+        for (((term, _), &w), factors) in (run.iter().zip(eq)).zip(factors.chunks_exact_mut(degree))
+        {
+            let last = relation
+                .scaled_coefficient(term.coefficient, w * equations[term.equation as usize]);
+            for (i, (factor, &weight)) in factors.iter_mut().zip(weights).enumerate() {
+                *factor = weight * if i + 1 == degree { last } else { w };
+            }
+        }
+    };
+    let mut factors = vec![Fp::ZERO; run.len() * degree];
+    #[cfg(feature = "multicore")]
+    {
+        const PRODUCTS_PER_PIECE: usize = 1 << 11;
+        if run.len() >= 4 * PRODUCTS_PER_PIECE && current_num_threads() > 1 {
+            let pieces: Vec<_> = run.pieces(PRODUCTS_PER_PIECE).collect();
+            (pieces.into_par_iter())
+                .zip(eq.par_chunks(PRODUCTS_PER_PIECE))
+                .zip(factors.par_chunks_mut(PRODUCTS_PER_PIECE * degree))
+                .for_each(|((run, eq), factors)| fill(run, eq, factors));
+            return factors;
+        }
+    }
+    fill(run, eq, &mut factors);
+    factors
+}
+
 /// Add the coefficients of sum_i product_j (a_ji + (b_ji-a_ji) X).
 /// Each factor is zero padded on the same Boolean cube.
 fn add_coefficients(tables: &[Vec<Fp>], coefficients: &mut [Fp]) {
@@ -410,8 +468,51 @@ fn add_coefficients(tables: &[Vec<Fp>], coefficients: &mut [Fp]) {
         coefficients[1] += c2;
         return;
     }
+    let len = tables[0].len();
+    #[cfg(feature = "multicore")]
+    {
+        // A piece is worth a worker's while for the factors of any degree.
+        const ENTRIES_PER_PIECE: usize = 1 << 10;
+        if len >= 4 * ENTRIES_PER_PIECE && current_num_threads() > 1 {
+            let sums = (0..len.div_ceil(ENTRIES_PER_PIECE))
+                .into_par_iter()
+                .map(|piece| {
+                    let start = piece * ENTRIES_PER_PIECE;
+                    let mut sums = vec![Fp::ZERO; tables.len()];
+                    add_piece_coefficients(
+                        tables,
+                        start..len.min(start + ENTRIES_PER_PIECE),
+                        &mut sums,
+                    );
+                    sums
+                })
+                .reduce(
+                    || vec![Fp::ZERO; tables.len()],
+                    |mut sums, piece| {
+                        for (sum, value) in sums.iter_mut().zip(piece) {
+                            *sum += value;
+                        }
+                        sums
+                    },
+                );
+            for (sum, value) in coefficients.iter_mut().zip(sums) {
+                *sum += value;
+            }
+            return;
+        }
+    }
+    add_piece_coefficients(tables, 0..len, coefficients);
+}
+
+/// [`add_coefficients`] for the entries in `piece`, which starts at an even
+/// one.
+fn add_piece_coefficients(
+    tables: &[Vec<Fp>],
+    piece: core::ops::Range<usize>,
+    coefficients: &mut [Fp],
+) {
     let mut poly = vec![Fp::ZERO; tables.len() + 1];
-    for i in (0..tables[0].len()).step_by(2) {
+    for i in piece.step_by(2) {
         let a = tables[0][i];
         poly[0] = a;
         poly[1] = tables[0].get(i + 1).copied().unwrap_or(Fp::ZERO) - a;

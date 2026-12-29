@@ -1046,20 +1046,104 @@ impl Layout {
         // The cells of one cycle.
         let mut advice = Vec::new();
         let mut public = Vec::new();
+        let kinds: Vec<(Vec<&Expression<Fp>>, Kinds)> = data
+            .gate_polynomials()
+            .map(|gate| {
+                let mut leaves = Vec::new();
+                queries(gate, &mut BTreeSet::new(), &mut leaves);
+                (leaves, Kinds::default())
+            })
+            .collect();
+        // Which kind of row a row is depends on a fixed leaf only through
+        // its value. So the values of each column that a gate reads are
+        // numbered once, zero as zero, and a row is asked for a number in
+        // place of a value. Most fixed columns have few values, mostly in
+        // runs, and the first few of a column are looked for among
+        // themselves. A column of the windows of a fixed base has
+        // thousands, each read by several gates, and a column with more
+        // than a few has a table of them.
+        const NUMBERED: usize = 64;
+        let mut numbered = vec![false; data.fixed.len()];
+        for leaf in kinds.iter().flat_map(|(leaves, _)| leaves) {
+            if let Expression::Fixed(query) = leaf {
+                numbered[query.column_index()] = true;
+            }
+        }
+        type Numbers = std::collections::HashMap<
+            <Fp as PrimeField>::Repr,
+            u32,
+            crate::circuit::binary_circuit::FormBuild,
+        >;
+        let number_columns = || -> Vec<Vec<u32>> {
+            (0..data.fixed.len())
+                .into_par_iter()
+                .map(|column| {
+                    if !numbered[column] {
+                        return Vec::new();
+                    }
+                    let mut known: Vec<Fp> = Vec::new();
+                    // The numbers of the values, once there are more than a few.
+                    let mut many = Numbers::default();
+                    // A row says where its value is among the values of the
+                    // column, and is zero exactly if that is the first place.
+                    // So a value is looked for once for each place that holds
+                    // it, when the first row refers to the place: the values
+                    // are numbered in the order of the rows, as before.
+                    let column = &data.fixed[column];
+                    let values = column.values();
+                    // The number of the value in each place, or zero until a
+                    // row refers to it. No value but zero has the number zero.
+                    let mut number_of = vec![0u32; values.len()];
+                    (column.places().iter())
+                        .map(|&place| {
+                            if place == 0 {
+                                return 0;
+                            }
+                            let number = &mut number_of[place as usize];
+                            if *number == 0 {
+                                let value = values[place as usize];
+                                *number = if !many.is_empty() {
+                                    let next = many.len() as u32 + 1;
+                                    *many.entry(value.to_repr()).or_insert(next)
+                                } else if let Some(at) = known.iter().position(|&v| v == value) {
+                                    at as u32 + 1
+                                } else if known.len() < NUMBERED {
+                                    known.push(value);
+                                    known.len() as u32
+                                } else {
+                                    many.extend(
+                                        (known.iter().zip(1..)).map(|(v, at)| (v.to_repr(), at)),
+                                    );
+                                    let next = many.len() as u32 + 1;
+                                    many.insert(value.to_repr(), next);
+                                    next
+                                };
+                            }
+                            *number
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        // The numbers depend on the fixed columns alone, and the cycles
+        // are followed on one thread, a cell at a time. So the workers
+        // number the columns beside that.
         // A cell that no copy names is alone in its cycle, so only the
         // others are looked at, in the order of the cells.
-        {
-            for start in perm.named() {
-                let (column, row) = start;
-                if perm.next(column, row) == start || seen.get(column * rows + row) {
+        let mut cycles = || -> Result<(), &'static str> {
+            for (column, row) in perm.named() {
+                // A cell of a cycle that was followed already is seen, and
+                // nearly all the cells that a copy names are such.
+                if seen.get(column * rows + row) {
                     continue;
                 }
-                let mut current = start;
+                let Some(cycle) = perm.cycle(column, row) else {
+                    continue;
+                };
                 advice.clear();
                 public.clear();
                 let mut constant = None;
-                loop {
-                    let (column, row) = current;
+                for (column, row) in cycle {
                     if column >= copy_columns.len()
                         || row >= active
                         || seen.set(column * rows + row)
@@ -1083,10 +1167,6 @@ impl Layout {
                                 return Err("copy constants disagree");
                             }
                         }
-                    }
-                    current = perm.next(column, row);
-                    if current == start {
-                        break;
                     }
                 }
                 let head = match constant {
@@ -1112,7 +1192,10 @@ impl Layout {
                     }
                 }
             }
-        }
+            Ok(())
+        };
+        let (followed, numbers) = crate::multicore::join(&mut cycles, number_columns);
+        followed?;
 
         // A declared width holds for every cell of the column, assigned or not,
         // and for whatever a copy replaces the cell by.
@@ -1349,83 +1432,6 @@ impl Layout {
         type Kinds = std::sync::RwLock<
             std::collections::HashMap<Vec<u8>, Kind, crate::circuit::binary_circuit::FormBuild>,
         >;
-        let kinds: Vec<(Vec<&Expression<Fp>>, Kinds)> = data
-            .gate_polynomials()
-            .map(|gate| {
-                let mut leaves = Vec::new();
-                queries(gate, &mut BTreeSet::new(), &mut leaves);
-                (leaves, Kinds::default())
-            })
-            .collect();
-        // Which kind of row a row is depends on a fixed leaf only through
-        // its value. So the values of each column that a gate reads are
-        // numbered once, zero as zero, and a row is asked for a number in
-        // place of a value. Most fixed columns have few values, mostly in
-        // runs, and the first few of a column are looked for among
-        // themselves. A column of the windows of a fixed base has
-        // thousands, each read by several gates, and a column with more
-        // than a few has a table of them.
-        const NUMBERED: usize = 64;
-        let mut numbered = vec![false; data.fixed.len()];
-        for leaf in kinds.iter().flat_map(|(leaves, _)| leaves) {
-            if let Expression::Fixed(query) = leaf {
-                numbered[query.column_index()] = true;
-            }
-        }
-        type Numbers = std::collections::HashMap<
-            <Fp as PrimeField>::Repr,
-            u32,
-            crate::circuit::binary_circuit::FormBuild,
-        >;
-        let numbers: Vec<Vec<u32>> = (0..data.fixed.len())
-            .into_par_iter()
-            .map(|column| {
-                if !numbered[column] {
-                    return Vec::new();
-                }
-                let mut known: Vec<Fp> = Vec::new();
-                // The numbers of the values, once there are more than a few.
-                let mut many = Numbers::default();
-                // A row says where its value is among the values of the
-                // column, and is zero exactly if that is the first place.
-                // So a value is looked for once for each place that holds
-                // it, when the first row refers to the place: the values
-                // are numbered in the order of the rows, as before.
-                let column = &data.fixed[column];
-                let values = column.values();
-                // The number of the value in each place, or zero until a
-                // row refers to it. No value but zero has the number zero.
-                let mut number_of = vec![0u32; values.len()];
-                (column.places().iter())
-                    .map(|&place| {
-                        if place == 0 {
-                            return 0;
-                        }
-                        let number = &mut number_of[place as usize];
-                        if *number == 0 {
-                            let value = values[place as usize];
-                            *number = if !many.is_empty() {
-                                let next = many.len() as u32 + 1;
-                                *many.entry(value.to_repr()).or_insert(next)
-                            } else if let Some(at) = known.iter().position(|&v| v == value) {
-                                at as u32 + 1
-                            } else if known.len() < NUMBERED {
-                                known.push(value);
-                                known.len() as u32
-                            } else {
-                                many.extend(
-                                    (known.iter().zip(1..)).map(|(v, at)| (v.to_repr(), at)),
-                                );
-                                let next = many.len() as u32 + 1;
-                                many.insert(value.to_repr(), next);
-                                next
-                            };
-                        }
-                        *number
-                    })
-                    .collect()
-            })
-            .collect();
         // Not a cell.
         const CONSTANT: Cell = Cell::MAX;
         let check_gate = |gate: &Gate, blinded| match gate {

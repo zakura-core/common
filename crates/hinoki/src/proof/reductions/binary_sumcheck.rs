@@ -95,7 +95,9 @@ pub(crate) fn masked_circuit<'a>(
             .as_ref()
             .map_or_else(|| source.single(), |tables| tables.terminal(&point))
     });
-    drop(tables);
+    // The temporary product layer writes its weights where the right
+    // factors were, a table of half the products.
+    let spare = tables.map_or_else(Vec::new, |tables| tables.right);
     drop(positions);
     let [left, right] = masks.children(exchange, 0, clear)?;
     masks.product(exchange, 0, &left, &right, &claim)?;
@@ -108,6 +110,7 @@ pub(crate) fn masked_circuit<'a>(
             linear,
             operands: prover.map(|(operands, _)| operands),
             eta,
+            spare,
         };
         return project_layers(exchange, circuit, shape, weights, &point, reduction);
     }
@@ -136,6 +139,8 @@ struct LayerReduction<'a> {
     eta: Gf,
     // Those of the temporary products follow the others.
     operands: Option<&'a Operands>,
+    // A finished table of the gate sumcheck, for its allocation.
+    spare: Vec<Gf>,
 }
 
 fn project_layers<'a>(
@@ -152,6 +157,7 @@ fn project_layers<'a>(
         mut linear,
         operands,
         eta,
+        spare,
     } = reduction;
     let mut product_weights = GateWeights::factored(point);
     for weight in &mut product_weights.hi {
@@ -173,6 +179,7 @@ fn project_layers<'a>(
             Some(_) => Some(plan.temporary_weights(
                 (&gates.lo, &gates.hi),
                 (&product_weights.lo, &product_weights.hi),
+                spare,
             )?),
             None => None,
         };
@@ -568,9 +575,17 @@ impl<O: ProductOperands, I: Fn(usize) -> (usize, usize) + Sync> ProductSource<'_
     }
 
     /// The right factors of each pair of products, bound at `at`.
+    ///
+    /// The right bits of a pair are witness data, so they select its entries
+    /// with a mask and no branch depends on them.
     fn bound_right(&self, at: Gf) -> Vec<Gf> {
+        // The right bit of product `i` and where its weight is.
+        let product = |i: usize| {
+            let [_, bit] = self.operands.pair(i);
+            (bit, (self.index)(i))
+        };
         // A table of bound entries pays for itself when the products outnumber it.
-        let tables = (4 * self.low.len() <= self.len).then(|| {
+        if 4 * self.low.len() <= self.len {
             let hi: Vec<Gf> = self.low.iter().map(|&entry| entry * at).collect();
             let lo: Vec<Gf> = self
                 .low
@@ -578,39 +593,76 @@ impl<O: ProductOperands, I: Fn(usize) -> (usize, usize) + Sync> ProductSource<'_
                 .zip(&hi)
                 .map(|(&entry, &hi)| entry + hi)
                 .collect();
-            [lo, hi]
-        });
-        (0..self.len.div_ceil(2))
-            .into_par_iter()
-            .map(|pair| {
-                let (_, right) = self.pair(pair);
-                match (&tables, right) {
-                    (_, [None, None]) => Gf::ZERO,
-                    (Some([lo, _]), [Some((entry, row)), None]) => lo[entry] * self.high[row],
-                    (Some([_, hi]), [None, Some((entry, row))]) => hi[entry] * self.high[row],
-                    (Some([lo, hi]), [Some((e0, r0)), Some((e1, r1))]) => {
-                        if r0 == r1 {
-                            (lo[e0] + hi[e1]) * self.high[r0]
-                        } else {
-                            lo[e0] * self.high[r0] + hi[e1] * self.high[r1]
-                        }
+            return self.for_each_pair(
+                || (),
+                |(), i| {
+                    let (b0, (e0, r0)) = product(i);
+                    let first = Self::select(lo[e0], b0);
+                    if i + 1 == self.len {
+                        return first * self.high[r0];
                     }
-                    (None, right) => {
-                        let [b0, b1] = right
-                            .map(|product| product.map_or(Gf::ZERO, |(entry, _)| self.low[entry]));
-                        match right.map(|product| product.map(|(_, row)| row)) {
-                            [Some(r0), Some(r1)] if r0 != r1 => {
-                                interpolate(b0 * self.high[r0], b1 * self.high[r1], at)
-                            }
-                            [Some(row), _] | [None, Some(row)] => {
-                                interpolate(b0, b1, at) * self.high[row]
-                            }
-                            [None, None] => Gf::ZERO,
-                        }
+                    let (b1, (e1, r1)) = product(i + 1);
+                    let second = Self::select(hi[e1], b1);
+                    // The products of a pair are in one row but for the
+                    // pair that spans two.
+                    if r0 == r1 {
+                        (first + second) * self.high[r0]
+                    } else {
+                        first * self.high[r0] + second * self.high[r1]
                     }
+                },
+            );
+        }
+        // A pair is `b0 * h0 * (1 + at) + b1 * h1 * at` for its entries `b`
+        // and row factors `h`. Keep the two scalars while the rows last.
+        self.for_each_pair(
+            || ([usize::MAX; 2], [Gf::ZERO; 2]),
+            |(rows, scales), i| {
+                let mut term = |lane: usize| {
+                    let (bit, (entry, row)) = product(i + lane);
+                    if row != rows[lane] {
+                        rows[lane] = row;
+                        scales[lane] = self.high[row] * if lane == 0 { Gf::ONE + at } else { at };
+                    }
+                    Self::select(self.low[entry], bit) * scales[lane]
+                };
+                let first = term(0);
+                if i + 1 == self.len {
+                    return first;
                 }
-            })
-            .collect()
+                first + term(1)
+            },
+        )
+    }
+
+    /// `value` if `bit` is set, without a branch on it.
+    #[inline(always)]
+    fn select(value: Gf, bit: bool) -> Gf {
+        Gf::from_bits(value.bits() & 0u128.wrapping_sub(u128::from(bit)))
+    }
+
+    /// The value of each pair of products from `value`, which is given the
+    /// pair's first product, and the state that `state` made for the run of
+    /// pairs that a worker takes.
+    fn for_each_pair<S>(
+        &self,
+        state: impl Fn() -> S + Send + Sync,
+        value: impl Fn(&mut S, usize) -> Gf + Send + Sync,
+    ) -> Vec<Gf> {
+        let pairs = self.len.div_ceil(2);
+        #[cfg(feature = "multicore")]
+        {
+            (0..pairs)
+                .into_par_iter()
+                .with_min_len(Self::PAIRS_PER_TASK)
+                .map_init(state, |state, pair| value(state, 2 * pair))
+                .collect()
+        }
+        #[cfg(not(feature = "multicore"))]
+        {
+            let mut state = state();
+            (0..pairs).map(|pair| value(&mut state, 2 * pair)).collect()
+        }
     }
 }
 
@@ -671,19 +723,52 @@ impl ProductTables {
         let lookup = Self::lookup(point);
         // On the heap, to keep this frame small on a device.
         let patterns = 1 << (1 << rounds);
-        let mut constant = vec![Gf::ZERO; patterns];
-        let mut quadratic = vec![Gf::ZERO; patterns];
-        for (pair, right) in self.right.chunks(2).enumerate() {
-            let a0 = self.left_pattern(2 * pair, rounds);
-            let (a1, b1) = if let Some(&b1) = right.get(1) {
-                (self.left_pattern(2 * pair + 1, rounds), b1)
-            } else {
-                (0, Gf::ZERO)
-            };
-            constant[a0] += right[0];
-            quadratic[a0 ^ a1] += right[0] + b1;
-        }
-        [constant, quadratic].map(|sums| {
+        // The sums for the pairs of `right`, whose first value is at `first`.
+        let sums = |first: usize, right: &[Gf]| {
+            let mut constant = vec![Gf::ZERO; patterns];
+            let mut quadratic = vec![Gf::ZERO; patterns];
+            for (pair, right) in right.chunks(2).enumerate() {
+                let index = first + 2 * pair;
+                let a0 = self.left_pattern(index, rounds);
+                let (a1, b1) = if let Some(&b1) = right.get(1) {
+                    (self.left_pattern(index + 1, rounds), b1)
+                } else {
+                    (0, Gf::ZERO)
+                };
+                constant[a0] += right[0];
+                quadratic[a0 ^ a1] += right[0] + b1;
+            }
+            [constant, quadratic]
+        };
+        let sums = 'sums: {
+            #[cfg(feature = "multicore")]
+            {
+                // An even number, so that a task takes whole pairs.
+                const ENTRIES_PER_TASK: usize = 1 << 14;
+                if self.right.len() >= 2 * ENTRIES_PER_TASK
+                    && crate::multicore::current_num_threads() > 1
+                {
+                    break 'sums self
+                        .right
+                        .par_chunks(ENTRIES_PER_TASK)
+                        .enumerate()
+                        .map(|(task, right)| sums(task * ENTRIES_PER_TASK, right))
+                        .reduce(
+                            || [vec![Gf::ZERO; patterns], vec![Gf::ZERO; patterns]],
+                            |mut a, b| {
+                                for (a, b) in a.iter_mut().zip(&b) {
+                                    for (a, &b) in a.iter_mut().zip(b) {
+                                        *a += b;
+                                    }
+                                }
+                                a
+                            },
+                        );
+                }
+            }
+            sums(0, &self.right)
+        };
+        sums.map(|sums| {
             let mut total = ProductSum::default();
             total.add_pairs(&lookup[1..patterns], &sums[1..]);
             total.sum()
@@ -700,6 +785,7 @@ impl ProductTables {
         if point.len() == Self::PACKED_ROUNDS {
             let lookup = Self::lookup(point);
             self.left = (0..self.right.len())
+                .into_par_iter()
                 .map(|i| self.packed_left(i, point.len(), &lookup))
                 .collect();
             self.left_bits = Vec::new();
@@ -879,14 +965,9 @@ fn fold_columns(sums: &mut [ProductSum], columns: &[Gf]) -> Gf {
 
 #[cfg(feature = "std")]
 impl<'a> BinaryWeights<'a> {
-    /// Supply disjoint columns of the prepared projection. Low row
-    /// coordinates can be bound before writing their destination.
-    pub(crate) fn with_columns<T>(
-        &self,
-        shape: Shape,
-        low: &[Gf],
-        consume: impl FnOnce(core::ops::Range<usize>, Gf, &(dyn Fn(usize, &mut [Gf]) + Sync)) -> T,
-    ) -> Option<T> {
+    /// The columns of the prepared projection, for [`ProjectedColumns::with`].
+    /// `None` unless the projection is prepared and has slots.
+    pub(crate) fn columns(&self, shape: Shape) -> Option<ProjectedColumns<'_>> {
         let BinaryProjection::Prepared { slots, inverse } = &self.projection else {
             return None;
         };
@@ -897,7 +978,6 @@ impl<'a> BinaryWeights<'a> {
             return None;
         }
         let rows = shape.rows();
-        let fold = low.len();
         let index = |bit: usize| (bit / rows - columns.start, bit % rows);
         let address = |slot| placement.map_or(self.layout.start + slot, |p| p.address(slot));
 
@@ -915,12 +995,7 @@ impl<'a> BinaryWeights<'a> {
         let mut additions = vec![vec![]; columns.len()];
         let mut add = |bit, weight| {
             let (column, row) = index(bit);
-            let weight = if fold == 1 {
-                weight
-            } else {
-                weight * low[row % fold]
-            };
-            additions[column].push((row / fold, weight));
+            additions[column].push((row, weight));
         };
         slots.for_each_shared_update(&address, &mut add);
         if let Some(bindings) = bindings {
@@ -931,10 +1006,67 @@ impl<'a> BinaryWeights<'a> {
                 bindings.apply(|bit, weight| add(bit, weight * scale));
             }
         }
+        Some(ProjectedColumns {
+            weights: self,
+            slots,
+            columns,
+            fragments,
+            additions,
+            scale: self.scale * *inverse,
+        })
+    }
 
-        let scale = self.scale * *inverse;
+    /// Sum the factored shared projection by witness-byte pattern.
+    pub(crate) fn shared_patterns(
+        &self,
+        witness: &(impl Fn(usize) -> u8 + Sync),
+    ) -> Option<Vec<[Gf; u8::BITS as usize]>> {
+        let BinaryProjection::Prepared { slots, .. } = &self.projection else {
+            return None;
+        };
+        let placement = self.layout.bindings.as_ref()?.placement;
+        slots.byte_patterns(&|slot| placement.address(slot), witness)
+    }
+}
+
+/// What the columns of a prepared projection are written from. Preparing it
+/// walks every slot run and binding once, on one thread, so the ring switch
+/// keeps it for both of its passes.
+#[cfg(feature = "std")]
+pub(crate) struct ProjectedColumns<'a> {
+    weights: &'a BinaryWeights<'a>,
+    slots: &'a ProjectedSlots<'a>,
+    columns: core::ops::Range<usize>,
+    // For each column, its runs of coefficients by first row.
+    fragments: Vec<Vec<(usize, &'a [Gf])>>,
+    // For each column, the weights that single rows add.
+    additions: Vec<Vec<(usize, Gf)>>,
+    scale: Gf,
+}
+
+#[cfg(feature = "std")]
+impl ProjectedColumns<'_> {
+    /// Supply disjoint columns of the prepared projection. Low row
+    /// coordinates can be bound before writing their destination.
+    pub(crate) fn with<T>(
+        &self,
+        low: &[Gf],
+        consume: impl FnOnce(core::ops::Range<usize>, Gf, &(dyn Fn(usize, &mut [Gf]) + Sync)) -> T,
+    ) -> T {
+        let Self {
+            weights,
+            slots,
+            columns,
+            fragments,
+            additions,
+            scale,
+        } = self;
+        let fold = low.len();
+        let placement = weights.layout.bindings.as_ref().map(|b| b.placement);
+        let start = weights.layout.start;
+        let address = |slot| placement.map_or(start + slot, |p| p.address(slot));
         let with_columns = |write_shared: &(dyn Fn(usize, &mut [Gf]) + Sync)| {
-            consume(columns.clone(), scale, &|column, out| {
+            consume(columns.clone(), *scale, &|column, out| {
                 out.fill(Gf::ZERO);
                 write_shared(column, out);
                 for &(row, run) in &fragments[column - columns.start] {
@@ -954,30 +1086,22 @@ impl<'a> BinaryWeights<'a> {
                         }
                     }
                 }
-                for &(index, weight) in &additions[column - columns.start] {
-                    out[index] += weight;
+                for &(row, weight) in &additions[column - columns.start] {
+                    if fold == 1 {
+                        out[row] += weight;
+                    } else {
+                        out[row / fold] += weight * low[row % fold];
+                    }
                 }
             })
         };
         // The first pass accounts for shared slots in factored form. The
         // column writer only needs to expand them after the early rounds.
-        Some(if fold == 1 {
+        if fold == 1 {
             with_columns(&|_, _| {})
         } else {
             slots.with_shared_column_writer(low, &address, with_columns)
-        })
-    }
-
-    /// Sum the factored shared projection by witness-byte pattern.
-    pub(crate) fn shared_patterns(
-        &self,
-        witness: &(impl Fn(usize) -> u8 + Sync),
-    ) -> Option<Vec<[Gf; u8::BITS as usize]>> {
-        let BinaryProjection::Prepared { slots, .. } = &self.projection else {
-            return None;
-        };
-        let placement = self.layout.bindings.as_ref()?.placement;
-        slots.byte_patterns(&|slot| placement.address(slot), witness)
+        }
     }
 }
 
@@ -2418,7 +2542,9 @@ mod tests {
             let gates = (&g.lo[..], &g.hi[..]);
             let products = (&l.lo[..], &l.hi[..]);
             assert!(plan.aligned_project(gates, products, None).is_none());
-            let weights = || plan.temporary_weights(gates, products).unwrap();
+            // A table that held other values must not show through.
+            let spare = vec![Gf::ONE; usize::from(seed % 2 == 1) << 10];
+            let weights = || plan.temporary_weights(gates, products, spare).unwrap();
             #[cfg(feature = "multicore")]
             let weights = if seed == 11 {
                 maybe_rayon::ThreadPoolBuilder::new()
