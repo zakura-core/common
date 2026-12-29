@@ -598,6 +598,17 @@ The count includes binding and DEEP evaluations, fold coefficients, the
 transmitted row values and the final prefix. A joint hiding argument also
 has to account for closed rows whose hashes appear in the multiproofs.
 
+### Fixed pad placement experiment
+
+The [fixed layout test](../../src/pcs/beep/fixed_mask.rs) reserves the first
+1,280 pad words and uses the occupied prefix of the 16×16 payment folds.
+It adds one pad per 16 words through block 87 and one per 256-word block
+thereafter.
+The matching home weight is the sum of the weights of the pad's copies.
+The test checks the resulting inner product. Joint hiding of the fixed
+placement in both opening stages remains part of the
+[formalization work](https://github.com/zakura-core/common/issues/1283).
+
 ### Error budget
 
 The implementation sets a 128-bit per-round target. Its work model counts

@@ -19,6 +19,8 @@ use crate::{
 };
 
 mod compact_mask;
+#[cfg(test)]
+mod fixed_mask;
 
 const FIELD_BITS: usize = 128;
 const TARGET: usize = 128;
