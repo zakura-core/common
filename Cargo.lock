@@ -3772,6 +3772,7 @@ dependencies = [
  "hex",
  "proptest",
  "rand 0.10.2",
+ "serde",
  "serde_json",
  "zakura-jubjub",
  "zakura-note-encryption",

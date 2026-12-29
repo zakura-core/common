@@ -1,5 +1,7 @@
 //! Histories of many transactions keep every invariant, and the runs reach every event.
 
+mod support;
+
 use std::{cell::RefCell, thread};
 
 use proptest::{
@@ -87,7 +89,9 @@ fn every_history_keeps_the_invariants() {
     );
     let missed = report.missed();
     assert!(missed.is_empty(), "never reached: {missed:#?}");
-    println!("reached all {} required events", Reached::required().len());
+    let events = Reached::required();
+    println!("reached all {} required events", events.len());
+    support::report("events.json", events);
 }
 
 /// Without a mistake the same histories pass, so what is caught is the mistake.
@@ -130,6 +134,13 @@ fn every_mutation_is_caught() {
             .collect()
     });
     assert!(missed.is_empty(), "not caught: {missed:?}");
+    support::report(
+        "history-mistakes.json",
+        HistoryMutation::ALL
+            .iter()
+            .map(|m| m.name())
+            .collect::<Vec<_>>(),
+    );
 }
 
 /// The export has every transaction with its verdict. With [`EXPORT_VARIABLE`] it also writes

@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// A transaction that must be refused, made by someone who can build and prove anything.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum Attack {
     /// A transaction that is in the chain, again.
     Replay,
@@ -94,7 +94,7 @@ pub fn only(refusals: &BTreeSet<Refusal>, reason: Refusal) -> bool {
 }
 
 /// Something that happened in a history.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum Reached {
     /// An accepted withdrawal of this many notes.
     Withdrawal(usize),

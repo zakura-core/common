@@ -9,7 +9,7 @@ use super::{
 use crate::reference::*;
 
 /// A shielded pool.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum Pool {
     Sapling,
     Orchard,
