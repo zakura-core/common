@@ -5,6 +5,7 @@
 //! receiving the XOR-masked column sums.
 
 use alloc::{vec, vec::Vec};
+use core::ops::Range;
 use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
@@ -18,6 +19,7 @@ use super::{
 use crate::{
     circuit::relation::{Packed, Relation, WordShape},
     fp64_field::Fq2,
+    multicore::{TheBestReduce, prelude::*},
     pcs::{
         Shape,
         bitz::{self, COLUMNS, LIMB_BITS, LIMBS},
@@ -137,23 +139,73 @@ impl Layout {
         self.chunks.discard_chunk_index();
     }
 
-    fn limbs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    /// Consecutive slots with their limbs, in runs that a worker takes whole.
+    fn slot_runs(&self) -> Vec<(Range<usize>, Range<usize>)> {
+        const SLOTS: usize = 4096;
+        let mut limb = 0;
         self.limb_counts
-            .iter()
+            .chunks(SLOTS)
             .enumerate()
-            .flat_map(|(slot, &count)| (0..usize::from(count)).map(move |digit| (slot, digit)))
+            .map(|(run, counts)| {
+                let start = limb;
+                limb += counts.iter().map(|&n| usize::from(n)).sum::<usize>();
+                (run * SLOTS..run * SLOTS + counts.len(), start..limb)
+            })
+            .collect()
     }
 
-    fn column_sums(&self, digits: &[[u32; LIMBS]], witness: &Packed) -> [u64; COLUMNS] {
-        let mut sums = [0; COLUMNS];
-        for ((slot, digit), word) in self.limbs().zip(self.chunks.intervals()) {
-            let value = witness.read(word);
-            let columns = &mut sums[digit..digit + LIMBS];
-            for (&digit, sum) in digits[slot].iter().zip(columns) {
-                *sum += value * u64::from(digit);
-            }
+    /// The slot and digit of each limb of a run, in the order of its limbs.
+    fn run_limbs(&self, slots: Range<usize>) -> impl Iterator<Item = (usize, usize)> + '_ {
+        slots.flat_map(|slot| {
+            (0..usize::from(self.limb_counts[slot])).map(move |digit| (slot, digit))
+        })
+    }
+
+    fn column_sums(
+        &self,
+        runs: &[(Range<usize>, Range<usize>)],
+        digits: &[[u32; LIMBS]],
+        witness: &Packed,
+    ) -> [u64; COLUMNS] {
+        runs.into_par_iter()
+            .map(|(slots, limbs)| {
+                let mut sums = [0; COLUMNS];
+                for ((slot, digit), limb) in self.run_limbs(slots.clone()).zip(limbs.clone()) {
+                    let value = witness.read(self.chunks.interval(limb));
+                    let columns = &mut sums[digit..digit + LIMBS];
+                    for (&digit, sum) in digits[slot].iter().zip(columns) {
+                        *sum += value * u64::from(digit);
+                    }
+                }
+                sums
+            })
+            .the_best_reduce(
+                || [0; COLUMNS],
+                |a, b| core::array::from_fn(|i| a[i] + b[i]),
+            )
+    }
+
+    /// The weight of each limb, slot by slot.
+    fn limb_weights(
+        &self,
+        runs: &[(Range<usize>, Range<usize>)],
+        digits: &[[u32; LIMBS]],
+        mixes: &[[u128; 2]; COLUMNS],
+    ) -> Vec<Fq2> {
+        let mut weights = vec![Fq2::ZERO; self.chunks.intervals().len()];
+        let mut rest = weights.as_mut_slice();
+        let mut parts = Vec::with_capacity(runs.len());
+        for (slots, limbs) in runs {
+            let (part, tail) = rest.split_at_mut(limbs.len());
+            parts.push((slots.clone(), part));
+            rest = tail;
         }
-        sums
+        parts.into_par_iter().for_each(|(slots, part)| {
+            for ((slot, digit), weight) in self.run_limbs(slots).zip(part) {
+                *weight = limb_weight(&digits[slot], mixes, digit);
+            }
+        });
+        weights
     }
 
     fn mixes(
@@ -181,17 +233,14 @@ impl Layout {
         masks: &[[Fq2; 2]],
         transcript: &mut Blake2sTranscript,
     ) -> Option<(Proof, Terminal)> {
-        let digit_table: Vec<_> = pallas_weights.iter().map(digits).collect();
-        let clear = self.column_sums(&digit_table, witness);
+        let digit_table: Vec<_> = pallas_weights.into_par_iter().map(digits).collect();
+        let runs = self.slot_runs();
+        let clear = self.column_sums(&runs, &digit_table, witness);
         let mask = (1 << self.column_bits) - 1;
         let columns = core::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
         let mixes = self.mixes(&columns, transcript)?;
         let coordinates = mixes.map(Fq2::coordinates);
-        let mut weights = Vec::with_capacity(self.chunks.intervals().len());
-        weights.extend(
-            self.limbs()
-                .map(|(slot, digit)| limb_weight(&digit_table[slot], &coordinates, digit)),
-        );
+        let weights = self.limb_weights(&runs, &digit_table, &coordinates);
         let target = combine_columns(&clear, &mixes);
         let (rounds, point, [weight, _]) = self
             .chunks
