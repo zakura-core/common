@@ -25,6 +25,15 @@ impl<F: Field> From<&Assigned<F>> for Assigned<F> {
     }
 }
 
+/// Bit `index` of `bits` as a field element, and zero past the 64th.
+pub(crate) fn bit<F: Field>(bits: u64, index: usize) -> F {
+    if index < u64::BITS as usize && (bits >> index) & 1 == 1 {
+        F::ONE
+    } else {
+        F::ZERO
+    }
+}
+
 impl<F: Field> From<&F> for Assigned<F> {
     fn from(numerator: &F) -> Self {
         Assigned::Trivial(*numerator)

@@ -475,6 +475,34 @@ pub trait Assignment<F: Field> {
         Ok(())
     }
 
+    /// Assigns the low bits of `bits` across one row of advice: bit `i`, as
+    /// zero or one, to `columns[i]`. A column past the 64th gets zero.
+    ///
+    /// The annotation closure receives an index into `columns`. The default
+    /// implementation delegates to [`Self::assign_advice`], one column after
+    /// another in the order given.
+    fn assign_advice_bits<A, AR>(
+        &mut self,
+        annotation: A,
+        columns: &[Column<Advice>],
+        row: usize,
+        bits: Value<u64>,
+    ) -> Result<(), Error>
+    where
+        A: Fn(usize) -> AR,
+        AR: Into<String>,
+    {
+        for (index, column) in columns.iter().enumerate() {
+            self.assign_advice(
+                || annotation(index),
+                *column,
+                row,
+                || bits.map(|bits| super::assigned::bit::<F>(bits, index)),
+            )?;
+        }
+        Ok(())
+    }
+
     /// Assigns rational advice whose denominators equal the corresponding
     /// denominators in the immediately preceding batch.
     ///

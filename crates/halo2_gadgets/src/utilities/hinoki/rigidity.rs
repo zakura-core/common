@@ -67,6 +67,19 @@ pub trait Witness {
         V: FnMut() -> Value<pallas::Base>,
         A: Fn() -> AR,
         AR: Into<String>;
+
+    /// Assign one row of bits that the chip computes: bit `i` of `bits`, as
+    /// zero or one, to `columns[i]`. Each bit counts as one assignment.
+    fn witness_bits<A, AR, const N: usize>(
+        &mut self,
+        annotation: A,
+        columns: &[Column<Advice>; N],
+        offset: usize,
+        bits: Value<u64>,
+    ) -> Result<[Cell; N], Error>
+    where
+        A: Fn() -> AR,
+        AR: Into<String>;
 }
 
 impl Witness for Region<'_, pallas::Base> {
@@ -86,6 +99,34 @@ impl Witness for Region<'_, pallas::Base> {
         return lies::witness(self, annotation, column, offset, to);
         #[cfg(not(feature = "test-rigidity"))]
         self.assign_advice(annotation, column, offset, to)
+    }
+
+    fn witness_bits<A, AR, const N: usize>(
+        &mut self,
+        annotation: A,
+        columns: &[Column<Advice>; N],
+        offset: usize,
+        bits: Value<u64>,
+    ) -> Result<[Cell; N], Error>
+    where
+        A: Fn() -> AR,
+        AR: Into<String>,
+    {
+        // A lie replaces one cell, so each bit is assigned on its own.
+        #[cfg(feature = "test-rigidity")]
+        {
+            let cells = columns
+                .iter()
+                .enumerate()
+                .map(|(index, column)| {
+                    let bit = bits.map(|bits| pallas::Base::from((bits >> index) & 1));
+                    lies::witness(self, &annotation, *column, offset, || bit)
+                })
+                .collect::<Result<alloc::vec::Vec<_>, _>>()?;
+            return Ok(cells.try_into().expect("a cell for each column"));
+        }
+        #[cfg(not(feature = "test-rigidity"))]
+        self.assign_advice_bits(|_| annotation(), columns, offset, bits)
     }
 }
 

@@ -5,7 +5,9 @@ use core::{fmt, marker::PhantomData};
 
 use ff::Field;
 
-use crate::plonk::{Advice, Any, Assigned, Column, Error, Fixed, Instance, Selector, TableColumn};
+use crate::plonk::{
+    Advice, Any, Assigned, Column, Error, Fixed, Instance, Selector, TableColumn, bit,
+};
 
 mod value;
 pub use value::Value;
@@ -288,6 +290,43 @@ impl<'r, F: Field> Region<'r, F> {
             len,
             &mut |index| to(index).to_field(),
         )
+    }
+
+    /// Assigns the low bits of `bits` across one row of advice: bit `i`, as
+    /// zero or one, to `columns[i]` at `offset`. A column past the 64th gets
+    /// zero.
+    ///
+    /// This is [`Self::assign_advice`] for each column in the order given,
+    /// with the annotation closure given an index into `columns`. A proving
+    /// backend may write the whole row at once.
+    pub fn assign_advice_bits<A, AR, const N: usize>(
+        &mut self,
+        annotation: A,
+        columns: &[Column<Advice>; N],
+        offset: usize,
+        bits: Value<u64>,
+    ) -> Result<[AssignedCell<F, F>; N], Error>
+    where
+        A: Fn(usize) -> AR,
+        AR: Into<String>,
+    {
+        let first = match N {
+            0 => None,
+            _ => Some(self.region.assign_advice_bits(
+                &|index| annotation(index).into(),
+                columns,
+                offset,
+                bits,
+            )?),
+        };
+        Ok(core::array::from_fn(|index| AssignedCell {
+            value: bits.map(|bits| bit(bits, index)),
+            cell: Cell {
+                column: columns[index].into(),
+                ..first.expect("a cell when there is a column")
+            },
+            _marker: PhantomData,
+        }))
     }
 
     /// Assigns rational advice whose denominators equal the corresponding
