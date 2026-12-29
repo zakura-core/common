@@ -19,7 +19,7 @@ use super::circuit::{
 use crate::poly::Rotation;
 
 #[cfg(feature = "std")]
-pub use super::keygen::assembly::{Assembled, Assembly, assemble};
+pub use super::keygen::assembly::{Assembled, Assembly, FixedColumn, assemble};
 #[cfg(feature = "std")]
 pub use super::permutation::keygen::CopyCycles;
 pub use super::{

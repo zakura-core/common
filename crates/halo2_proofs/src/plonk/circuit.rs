@@ -16,10 +16,10 @@ use crate::{
 
 mod compress_selectors;
 
-/// A constraint system whose selectors are compressed, the values of the
-/// fixed columns that took their place, and for each selector the index of
-/// its column, how many selectors share the column and its number among them.
-type WithSelectorColumns<T, F> = (T, Vec<Vec<F>>, Vec<(usize, usize, usize)>);
+/// A constraint system whose selectors are compressed, the fixed columns
+/// that took their place, and for each selector the index of its column,
+/// how many selectors share the column and its number among them.
+type WithSelectorColumns<T, C> = (T, Vec<C>, Vec<(usize, usize, usize)>);
 
 #[cfg(feature = "unstable-circuit-fixtures")]
 mod fixture;
@@ -1605,25 +1605,38 @@ impl<F: Field> ConstraintSystem<F> {
     pub(crate) fn compress_selectors(
         self,
         selectors: Vec<Vec<bool>>,
-    ) -> WithSelectorColumns<Self, F> {
-        self.compress_selectors_into(selectors, true)
+    ) -> WithSelectorColumns<Self, Vec<F>> {
+        self.compress_selectors_with(selectors, |selectors, max_degree, column| {
+            compress_selectors::process(selectors, max_degree, true, column)
+        })
     }
 
     /// [`Self::compress_selectors`], with each new fixed column given up to
-    /// the last row that one of its selectors is enabled on. The rows after
-    /// that are zero.
-    pub(crate) fn compress_selectors_to_last_row(
+    /// the last row that one of its selectors is enabled on, as its values
+    /// and the place among them of the value of each of those rows. The
+    /// first value is zero, and the rows after those are zero.
+    #[cfg(feature = "unstable-hinoki")]
+    pub(crate) fn compress_selectors_as_places(
         self,
         selectors: Vec<Vec<bool>>,
-    ) -> WithSelectorColumns<Self, F> {
-        self.compress_selectors_into(selectors, false)
+    ) -> WithSelectorColumns<Self, compress_selectors::ValuesAndPlaces<F>> {
+        self.compress_selectors_with(selectors, |selectors, max_degree, column| {
+            compress_selectors::process_as_places(selectors, max_degree, column)
+        })
     }
 
-    fn compress_selectors_into(
+    /// [`Self::compress_selectors`], with the new columns that `process`
+    /// makes of the selectors, the greatest degree of a gate, and what
+    /// allocates a column.
+    fn compress_selectors_with<C>(
         mut self,
         selectors: Vec<Vec<bool>>,
-        whole_columns: bool,
-    ) -> WithSelectorColumns<Self, F> {
+        process: impl FnOnce(
+            Vec<compress_selectors::SelectorDescription>,
+            usize,
+            &mut dyn FnMut() -> Expression<F>,
+        ) -> (Vec<C>, Vec<compress_selectors::SelectorAssignment<F>>),
+    ) -> WithSelectorColumns<Self, C> {
         // The number of provided selector assignments must be the number we
         // counted for this constraint system.
         assert_eq!(selectors.len(), self.num_selectors);
@@ -1644,7 +1657,7 @@ impl<F: Field> ConstraintSystem<F> {
         let max_degree = self.degree();
 
         let mut new_columns = vec![];
-        let (polys, selector_assignment) = compress_selectors::process(
+        let (polys, selector_assignment) = process(
             selectors
                 .into_iter()
                 .zip(degrees)
@@ -1658,8 +1671,7 @@ impl<F: Field> ConstraintSystem<F> {
                 )
                 .collect(),
             max_degree,
-            whole_columns,
-            || {
+            &mut || {
                 let column = self.fixed_column();
                 new_columns.push(column);
                 Expression::Fixed(FixedQuery {

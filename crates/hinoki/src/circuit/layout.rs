@@ -730,10 +730,11 @@ impl Layout {
     }
 }
 
-/// Whether a fixed column is zero on a row. A column is given up to its last
-/// row that is not zero, or further.
-fn zero_at(column: &[Fp], row: usize) -> bool {
-    column.get(row).is_none_or(|&value| value == Fp::ZERO)
+/// Whether a fixed column is zero on a row, from the places of its rows'
+/// values: a row is zero exactly if its place is 0. A column is given up to
+/// its last row that is not zero, or further.
+fn zero_at(column: &[u32], row: usize) -> bool {
+    column.get(row).is_none_or(|&place| place == 0)
 }
 
 /// The gates that a block of rows keeps, and the cell of each gate that the
@@ -1242,13 +1243,13 @@ impl Layout {
                 _ => None,
             }
         }
-        let guards: Vec<Option<&[Fp]>> = data
+        let guards: Vec<Option<&[u32]>> = data
             .gate_polynomials()
             .map(|gate| match gate {
                 // A lone fixed column is not a product, and is not zero for
                 // this reason alone.
                 Expression::Product(..) | Expression::Negated(_) | Expression::Scaled(..) => {
-                    guard(gate).map(|column| &data.fixed[column][..])
+                    guard(gate).map(|column| data.fixed[column].places())
                 }
                 _ => None,
             })
@@ -1333,13 +1334,25 @@ impl Layout {
                 let mut known: Vec<Fp> = Vec::new();
                 // The numbers of the values, once there are more than a few.
                 let mut many = Numbers::default();
-                let mut last = (Fp::ZERO, 0);
-                (data.fixed[column].iter())
-                    .map(|&value| {
-                        if value != last.0 {
-                            let number = if value == Fp::ZERO {
-                                0
-                            } else if !many.is_empty() {
+                // A row says where its value is among the values of the
+                // column, and is zero exactly if that is the first place.
+                // So a value is looked for once for each place that holds
+                // it, when the first row refers to the place: the values
+                // are numbered in the order of the rows, as before.
+                let column = &data.fixed[column];
+                let values = column.values();
+                // The number of the value in each place, or zero until a
+                // row refers to it. No value but zero has the number zero.
+                let mut number_of = vec![0u32; values.len()];
+                (column.places().iter())
+                    .map(|&place| {
+                        if place == 0 {
+                            return 0;
+                        }
+                        let number = &mut number_of[place as usize];
+                        if *number == 0 {
+                            let value = values[place as usize];
+                            *number = if !many.is_empty() {
                                 let next = many.len() as u32 + 1;
                                 *many.entry(value.to_repr()).or_insert(next)
                             } else if let Some(at) = known.iter().position(|&v| v == value) {
@@ -1355,9 +1368,8 @@ impl Layout {
                                 many.insert(value.to_repr(), next);
                                 next
                             };
-                            last = (value, number);
                         }
-                        last.1
+                        *number
                     })
                     .collect()
             })
@@ -1406,7 +1418,7 @@ impl Layout {
         // column is zero on most rows. So a block reads each column once,
         // and then goes over the gates that are on somewhere in it.
         let polynomials: Vec<&Expression<Fp>> = data.gate_polynomials().collect();
-        let mut guard_columns: Vec<&[Fp]> = Vec::new();
+        let mut guard_columns: Vec<&[u32]> = Vec::new();
         let guard_of: Vec<Option<usize>> = (guards.iter())
             .map(|guard| {
                 guard.map(|column| {
@@ -1436,7 +1448,7 @@ impl Layout {
                             let end = block.end.min(column.len());
                             let given = column.get(block.start..end).unwrap_or(&[]);
                             for (at, value) in given.iter().enumerate() {
-                                on[at / 64] |= u64::from(*value != Fp::ZERO) << (at % 64);
+                                on[at / 64] |= u64::from(*value != 0) << (at % 64);
                             }
                             on
                         })
@@ -1649,8 +1661,8 @@ impl Layout {
                 // where the column is zero, as a gate is. On a row where every
                 // input is, the row is all zeros, which is in the table or not
                 // whatever the row.
-                let input_guards: Option<Vec<&[Fp]>> = (lookup.input_expressions.iter())
-                    .map(|expr| guard(expr).map(|column| &data.fixed[column][..]))
+                let input_guards: Option<Vec<&[u32]>> = (lookup.input_expressions.iter())
+                    .map(|expr| guard(expr).map(|column| data.fixed[column].places()))
                     .collect();
                 let zeros = vec![Fp::ZERO.to_repr(); lookup.input_expressions.len()];
                 let zeros_in_table = table.binary_search(&zeros).is_ok();
