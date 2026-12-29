@@ -355,6 +355,9 @@ pub struct Shape {
     boolean: Option<(Fp, Vec<(Cell, Fp)>)>,
     /// What [`Expr::affine`] collects from the expression.
     affine: Option<AffineForm>,
+    /// [`small_row`] of `boolean` if there is one, and else of `affine`
+    /// if there is one. The weights of a form are those of the shape.
+    small: Option<SmallRow>,
 }
 
 impl Shape {
@@ -368,11 +371,15 @@ impl Shape {
         let mut constant = Fp::ZERO;
         let mut terms = Terms::default();
         let affine = expr.affine(Fp::ONE, &mut constant, &mut terms);
+        let affine = affine.map(|()| (constant, terms.0));
+        let boolean = expr.boolean_affine();
+        let form = boolean.as_ref().or(affine.as_ref());
         let shape = Self {
             uses,
             range: expr.range(),
-            boolean: expr.boolean_affine(),
-            affine: affine.map(|()| (constant, terms.0)),
+            small: form.and_then(|(constant, terms)| small_row(*constant, terms)),
+            boolean,
+            affine,
             expr,
         };
         (shape, cells)
@@ -494,6 +501,40 @@ impl Gate {
         }
     }
 
+    /// What [`propagate_narrow_words`] reads from the gate: whether
+    /// [`Self::boolean_affine`] gave the form, [`small_row`] of the form
+    /// that it or else [`Self::affine_form`] gives, and the form itself
+    /// unless it is the first of the two. `None` for a gate with neither.
+    ///
+    /// The small row of a gate of a shape is that of the shape over the
+    /// cells of the gate: its weights are the shape's, and distinct
+    /// numbers are distinct cells. So a weight is read once for a shape,
+    /// and not once for each gate.
+    fn narrow_row(&self) -> Option<(bool, Option<SmallRow>, Option<AffineForm>)> {
+        match self {
+            Self::Owned(expr) => {
+                if let Some((constant, terms)) = expr.boolean_affine() {
+                    return Some((true, small_row(constant, &terms), None));
+                }
+                let (constant, terms) = self.affine_form()?;
+                Some((false, small_row(constant, &terms), Some((constant, terms))))
+            }
+            Self::Shaped(shape, cells) => {
+                let small = (shape.small.as_ref()).map(|(constant, terms)| {
+                    let mut terms: Vec<_> = (terms.iter())
+                        .map(|&(number, weight)| (cells[number as usize], weight))
+                        .collect();
+                    terms.sort_unstable_by_key(|&(cell, _)| cell);
+                    (*constant, terms)
+                });
+                if shape.boolean.is_some() {
+                    return Some((true, small, None));
+                }
+                Some((false, small, Some(self.affine_form()?)))
+            }
+        }
+    }
+
     /// Whether the gate reads a cell that `defined` has.
     fn reads_any(&self, defined: &cells::Flags) -> bool {
         let mut any = false;
@@ -519,6 +560,22 @@ impl Lookup {
 /// The constant of an affine gate and its cells with their weights, as
 /// [`Expr::affine`] collects them.
 type AffineForm = (Fp, Vec<(Cell, Fp)>);
+
+/// A form whose constant and weights are all small, without the terms of
+/// no weight, in the order of the form.
+type SmallRow = (i64, Vec<(Cell, i64)>);
+
+/// The small row of a form, if its constant and weights are small and it
+/// has few terms.
+fn small_row(constant: Fp, terms: &[(Cell, Fp)]) -> Option<SmallRow> {
+    let constant = small_signed(constant)?;
+    let terms = terms
+        .iter()
+        .filter(|(_, weight)| *weight != Fp::ZERO)
+        .map(|&(cell, weight)| small_signed(weight).map(|weight| (cell, weight)))
+        .collect::<Option<Vec<_>>>()?;
+    (terms.len() <= 16).then_some((constant, terms))
+}
 
 pub struct Layout {
     /// The affine form of each gate that has one, with the place of the
@@ -1665,42 +1722,70 @@ impl Layout {
                 // constants has to be in the table and is then dropped, and any
                 // other row is kept. The first error in the order of the rows is
                 // the one reported.
-                let input_rows: Vec<Result<Option<Vec<Expr>>, &'static str>> = (0..active)
+                //
+                // Most lookups keep few of their rows, and most rows are
+                // of the first kind. So the rows are read a block at a
+                // time, a block gives only the rows that it keeps, and a
+                // block where every guard is zero throughout is not read
+                // row by row.
+                let all_zero = |block: &core::ops::Range<usize>| {
+                    zeros_in_table
+                        && input_guards.as_ref().is_some_and(|guards| {
+                            guards.iter().all(|column| {
+                                let end = block.end.min(column.len());
+                                let given = column.get(block.start..end).unwrap_or(&[]);
+                                given.iter().all(|&place| place == 0)
+                            })
+                        })
+                };
+                let read_row = |row: usize| -> Result<Option<Vec<Expr>>, &'static str> {
+                    if let Some(guards) = &input_guards
+                        && guards.iter().all(|column| zero_at(column, row))
+                    {
+                        return if zeros_in_table {
+                            Ok(None)
+                        } else {
+                            Err("constant lookup fails")
+                        };
+                    }
+                    let values = lookup
+                        .input_expressions
+                        .iter()
+                        .map(|expr| specialize(expr, row))
+                        .collect::<Vec<_>>();
+                    let constants = values
+                        .iter()
+                        .map(|expr| expr.constant_value().map(|value| value.to_repr()))
+                        .collect::<Option<Vec<_>>>();
+                    if let Some(constants) = constants {
+                        if table.binary_search(&constants).is_err() {
+                            return Err("constant lookup fails");
+                        }
+                        return Ok(None);
+                    }
+                    for value in &values {
+                        check_advice(value, "lookup queries blinded advice")?;
+                    }
+                    Ok(Some(values))
+                };
+                let input_blocks: Vec<Result<Vec<Vec<Expr>>, &'static str>> = (0..active
+                    .div_ceil(BLOCK))
                     .into_par_iter()
-                    .map(|row| {
-                        if let Some(guards) = &input_guards
-                            && guards.iter().all(|column| zero_at(column, row))
-                        {
-                            return if zeros_in_table {
-                                Ok(None)
-                            } else {
-                                Err("constant lookup fails")
-                            };
+                    .map(|block| {
+                        let block = block * BLOCK..active.min((block + 1) * BLOCK);
+                        let mut kept = Vec::new();
+                        if all_zero(&block) {
+                            return Ok(kept);
                         }
-                        let values = lookup
-                            .input_expressions
-                            .iter()
-                            .map(|expr| specialize(expr, row))
-                            .collect::<Vec<_>>();
-                        let constants = values
-                            .iter()
-                            .map(|expr| expr.constant_value().map(|value| value.to_repr()))
-                            .collect::<Option<Vec<_>>>();
-                        if let Some(constants) = constants {
-                            if table.binary_search(&constants).is_err() {
-                                return Err("constant lookup fails");
-                            }
-                            return Ok(None);
+                        for row in block {
+                            kept.extend(read_row(row)?);
                         }
-                        for value in &values {
-                            check_advice(value, "lookup queries blinded advice")?;
-                        }
-                        Ok(Some(values))
+                        Ok(kept)
                     })
                     .collect();
                 let mut inputs = Vec::new();
-                for values in input_rows {
-                    inputs.extend(values?);
+                for kept in input_blocks {
+                    inputs.extend(kept?);
                 }
                 Ok((table.clone(), inputs))
             };
@@ -1824,24 +1909,16 @@ fn propagate_narrow_words(
     // bounded sum of earlier nibbles. Infer those widths from the equality.
     // A gate's row depends on the gate alone, so the rows are read on all
     // workers. They stay in the order of the gates.
-    let small = |c: Fp, terms: &[(Cell, Fp)], upper: i8| {
-        let c = small_signed(c)?;
-        let terms = terms
-            .iter()
-            .filter(|(_, coeff)| *coeff != Fp::ZERO)
-            .map(|&(cell, coeff)| small_signed(coeff).map(|c| (cell, c)))
-            .collect::<Option<Vec<_>>>()?;
-        (terms.len() <= 16).then_some((c, terms, upper))
-    };
     // Most gates have neither a row nor a form, and those are left out.
     let row = |(at, (_, gate)): (usize, &(usize, Gate))| {
+        let (boolean, small, form) = gate.narrow_row()?;
         // A boolean check is a product, which has no affine form.
-        if let Some((c, terms)) = gate.boolean_affine() {
-            return Some((Some(small(c, &terms, 1)?), None));
+        if boolean {
+            let (constant, terms) = small?;
+            return Some((Some((constant, terms, 1)), None));
         }
-        let (c, terms) = gate.affine_form()?;
-        let row = small(c, &terms, 0);
-        Some((row, Some((at, (c, terms)))))
+        let row = small.map(|(constant, terms)| (constant, terms, 0));
+        Some((row, form.map(|form| (at, form))))
     };
     type Row = (i64, Vec<(Cell, i64)>, i8);
     // What a gate gives: a row, and its form with the place of the gate.
@@ -2071,6 +2148,57 @@ mod elimination_tests {
             Expr::scale(cell(0), Fp::from(2)),
             Expr::neg(Expr::mul(cell(1), cell(2))),
         )
+    }
+
+    /// What width inference reads from a gate of a shape is what it reads
+    /// from the gate's own expression: the small row is kept with the shape
+    /// over numbers, and the cells of a gate come in any order.
+    #[test]
+    fn a_gate_of_a_shape_gives_the_narrow_row_of_its_expression() {
+        let weighted = |cells: &[Cell], weights: &[Fp]| {
+            let term = |(&at, &weight): (&Cell, &Fp)| Expr::scale(cell(at), weight);
+            let terms = cells.iter().zip(weights).map(term);
+            terms.reduce(Expr::add).unwrap()
+        };
+        let small = [Fp::ONE, -Fp::from(16), Fp::from(256), -Fp::ONE];
+        let half = Fp::from(2).invert().unwrap();
+        // Cells in an order that is not the order of their first use.
+        let cells = [9, 2, 7, 4];
+        let boolean = |form: Expr| {
+            let rest = Expr::add(Expr::constant(Fp::ONE), Expr::neg(form.clone()));
+            Expr::mul(form, rest)
+        };
+        let many: Vec<Cell> = (0..17).rev().collect();
+        let exprs = [
+            // A small form, and one with a constant.
+            weighted(&cells, &small),
+            Expr::add(weighted(&cells, &small), Expr::constant(-Fp::from(3))),
+            // A weight that is not small, and one that comes to nothing.
+            weighted(&cells, &[Fp::ONE, half, Fp::ONE, Fp::ONE]),
+            Expr::add(weighted(&cells, &small), Expr::neg(cell(7))),
+            Expr::add(weighted(&cells, &small), Expr::scale(cell(7), -small[2])),
+            // More terms than a row has.
+            weighted(&many, &[Fp::ONE; 17]),
+            // A boolean check, of a small form and of one that is not.
+            boolean(weighted(&cells[..2], &small[..2])),
+            boolean(weighted(&cells[..2], &[Fp::ONE, half])),
+            // Neither a form nor a boolean check.
+            Expr::mul(cell(9), cell(2)),
+        ];
+        let mut rows = [0; 3];
+        for expr in exprs {
+            let owned = Gate::Owned(expr.clone()).narrow_row();
+            let (shape, cells) = Shape::of(expr);
+            let shaped = Gate::Shaped(Arc::new(shape), cells.into()).narrow_row();
+            assert_eq!(owned, shaped);
+            match owned {
+                None => rows[0] += 1,
+                Some((_, None, _)) => rows[1] += 1,
+                Some((_, Some(_), _)) => rows[2] += 1,
+            }
+        }
+        // Every kind of answer was compared.
+        assert_eq!(rows, [1, 3, 5]);
     }
 
     #[test]
