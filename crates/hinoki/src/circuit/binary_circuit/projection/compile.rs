@@ -7,9 +7,7 @@ use super::super::{
 use super::{
     Block, Boundary, COMPACT_FEEDBACK, Import, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan,
     RIGHT_FEEDBACK, RUN,
-    blocks::{
-        SHORT_LENGTHS, Shape, StepWord, gate_header_parts, hash_page, step_header, without_factors,
-    },
+    blocks::{SHORT_LENGTHS, Shape, StepWord, gate_header_parts, hash_page, step_header},
     import,
 };
 use core::hash::BuildHasher;
@@ -807,18 +805,13 @@ impl Compiler {
                 registers.resolve(&mut repeated, instance, &template.derived_inputs)?;
                 let bases = registers.bases(instance);
                 let inputs = repeated.registers_of(instance);
-                let first = starts.len();
-                for &[start, end] in &template.derived {
-                    starts.push(u32::try_from(raw.len()).ok()?);
-                    let words = &template.words[start as usize..end as usize];
-                    write_part(&mut raw, words, bases, inputs);
-                }
-                // The step of a temporary product says here that it has no
-                // factors, as the step of every derived wire does.
-                for &[wire, ..] in &template.temporaries {
-                    let header = &mut raw[starts[first + wire as usize] as usize];
-                    *header = without_factors(*header);
-                }
+                // The part keeps these steps one after another, and the
+                // step of a temporary product says there that it has no
+                // factors, as the step of every derived wire does here.
+                let first = u32::try_from(raw.len()).ok()?;
+                u32::try_from(raw.len() + template.derived_words.len()).ok()?;
+                starts.extend(template.derived_starts.iter().map(|&start| first + start));
+                write_part(&mut raw, &template.derived_words, bases, inputs);
                 registers.lengths |= template.lengths[0];
                 next += template.derived.len();
                 continue 'derived;

@@ -15,7 +15,7 @@ mod witness_batches;
 #[cfg(feature = "parallel-projection")]
 pub(super) use aligned::parallel::Tail;
 pub(crate) use aligned::slots::SlotOrder;
-pub(super) use blocks::step_header;
+pub(super) use blocks::{step_header, without_factors};
 #[cfg(test)]
 pub(super) use compile::WITHOUT_PARTS;
 pub(super) use compile::{Compiler, locate_near, without_parts};
