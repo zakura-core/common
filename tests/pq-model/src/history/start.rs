@@ -19,7 +19,7 @@ use sapling::{
 };
 use zcash_note_encryption::Domain;
 
-use super::amount;
+use super::generators::amount;
 use crate::{
     comparison::Disagreement,
     history::{

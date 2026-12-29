@@ -1,12 +1,16 @@
 //! What a run of histories must reach.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    chain::Route,
-    ledger::{Pool, Refusal},
+    chain::{Chain, Route},
+    ideal::{Authority, Witness},
+    ledger::{Outpoint, Pool, Refusal},
 };
-use crate::cases::Spends;
+use crate::{
+    cases::{BundleShape, Spends},
+    reference::{Kind, Transaction},
+};
 
 /// A transaction that must be refused, made by someone who can build and prove anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -193,5 +197,88 @@ impl Reached {
             }
         }
         all
+    }
+}
+
+impl Reached {
+    /// Count what the accepted transaction and its verified inputs actually used.
+    pub(super) fn accepted(
+        tx: &Transaction,
+        chain: &Chain,
+        makers: &BTreeMap<u32, Route>,
+        withdrawn: &BTreeSet<Outpoint>,
+    ) -> Vec<Self> {
+        let witness = |proof: &[u8]| &chain.proofs.find(proof).expect("verified proof").witness;
+        if let Some(bundle) = &tx.sapling {
+            let Witness::Withdrawal { inputs, .. } = witness(&bundle.proof) else {
+                unreachable!("a verified withdrawal has a withdrawal witness")
+            };
+            return vec![Self::Withdrawal(inputs.len())];
+        }
+
+        let bundle = tx
+            .ironwood
+            .as_ref()
+            .expect("a switch or payment has JoinSplits");
+        let shape = BundleShape::of(tx).expect("verified transparent input kinds");
+        let mut events = vec![if tx.kind() == Kind::KeySwitch {
+            Self::Switch {
+                joinsplits: shape.joinsplits.len(),
+                orchard: shape.orchard,
+            }
+        } else {
+            Self::Payment {
+                two: shape.joinsplits.contains(&(2, 2)),
+                five: shape.joinsplits.contains(&(5, 5)),
+                spends: shape.spends,
+            }
+        }];
+        if chain.ledger.is_older_anchor(bundle.anchor) {
+            events.push(Self::OlderAnchor);
+        }
+        if tx
+            .transparent
+            .iter()
+            .flat_map(|b| &b.pq_inputs)
+            .any(|i| withdrawn.contains(&i.prevout))
+        {
+            events.push(Self::ShieldsWithdrawal);
+        }
+        let mut payers = BTreeSet::new();
+        let mut first = 0;
+        for proof in &bundle.proofs {
+            let Witness::JoinSplit {
+                inputs, authority, ..
+            } = witness(proof)
+            else {
+                unreachable!("a verified JoinSplit has a JoinSplit witness")
+            };
+            let last = first + inputs.len() as u16;
+            if let Authority::Signature {
+                public_key,
+                inputs: signed,
+            } = authority
+                && *signed == (first..last)
+                && inputs.iter().any(|(_, p)| p.is_some())
+            {
+                payers.insert(public_key);
+            }
+            first = last;
+            for (note, place) in inputs {
+                if note.value().inner() == 0 {
+                    continue;
+                }
+                if matches!(authority, Authority::SpendingKey(_)) {
+                    events.push(Self::PaysOldNotes);
+                }
+                if let Some(route) = place.as_ref().and_then(|p| makers.get(&p.position)) {
+                    events.push(Self::SpendsNoteOf(*route));
+                }
+            }
+        }
+        if payers.len() > 1 {
+            events.push(Self::SeveralPayers);
+        }
+        events
     }
 }

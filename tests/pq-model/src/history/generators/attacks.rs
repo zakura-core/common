@@ -12,9 +12,8 @@ use crate::{
     cases::{EncodingChange, InputChange, TransactionCase, settle},
     history::{
         chain::Sealed,
-        coverage::{Attack, only},
+        coverage::Attack,
         ideal::{Authority, Claim, Opening, Witness, statements},
-        ledger::Refusal,
         wallet::{OrchardNote, SaplingNote},
     },
     reference::{FEE, SAPLING, TRANSPARENT},
@@ -46,14 +45,7 @@ impl Spendable {
     }
 }
 
-fn refused(what: &str, refusals: &BTreeSet<Refusal>) -> Disagreement {
-    Disagreement::new(
-        Check::History,
-        format!("{what} is not refused as it should be: {refusals:?}"),
-    )
-}
-
-impl History {
+impl Generator<'_> {
     /// The tree of the last block.
     fn last_tree(&self) -> NoteTree {
         let length = self.chain.lengths().last().expect("the start has notes");
@@ -93,12 +85,12 @@ impl History {
                     commitment: start::LOCKS[1],
                 };
                 let notes = std::slice::from_ref(note);
-                wallet::withdraw(&mut self.chain, owner, notes, output, terms, &mut self.rng)
+                wallet::withdraw(self.chain, owner, notes, output, terms, self.rng)
             }
             Spendable::Orchard(note) => {
                 let plans = [plan(self, vec![], note.note.value().inner(), (10, 2))];
                 let spends = [vec![note.clone()]];
-                let (chain, rng) = (&mut self.chain, &mut self.rng);
+                let (chain, rng) = (&mut *self.chain, &mut *self.rng);
                 wallet::switch(chain, owner, tree, &plans, &spends, terms, rng)
             }
             Spendable::Ironwood { note, pq } if by_payment => {
@@ -107,13 +99,13 @@ impl History {
                     pq: *pq,
                     joinsplit: plan(self, vec![*note], value(note), (2, 2)),
                 };
-                let (chain, rng) = (&mut self.chain, &mut self.rng);
+                let (chain, rng) = (&mut *self.chain, &mut *self.rng);
                 let coins = Coins::default();
                 wallet::pay(chain, tree, &[part], None, coins, false, terms, rng)
             }
             Spendable::Ironwood { note, .. } => {
                 let plans = [plan(self, vec![*note], value(note), (10, 2))];
-                let (chain, rng) = (&mut self.chain, &mut self.rng);
+                let (chain, rng) = (&mut *self.chain, &mut *self.rng);
                 wallet::switch(chain, owner, tree, &plans, &[], terms, rng)
             }
         }
@@ -121,7 +113,7 @@ impl History {
     }
 
     /// Spends a note that is spent, by any kind of transaction that can.
-    pub(super) fn spend_again(&mut self, bytes: &mut Bytes<'_>) -> Step {
+    pub(super) fn spend_again(&mut self, bytes: &mut Bytes<'_>) -> Choice {
         let tree = self.last_tree();
         let spent = &self.chain.truth.spent;
         let mut candidates = vec![];
@@ -136,18 +128,18 @@ impl History {
                 });
             let all = sapling.chain(orchard).chain(ironwood);
             candidates.extend(all.filter_map(|note| {
-                let first = *spent.get(&(note.pool(), note.position()))?;
-                Some((owner, note, first))
+                spent.get(&(note.pool(), note.position()))?;
+                Some((owner, note))
             }));
         }
         // Choose the pool first, since most notes are of one.
         let pool = Pool::ALL[bytes.below(3)];
-        candidates.retain(|(_, note, _)| note.pool() == pool);
+        candidates.retain(|(_, note)| note.pool() == pool);
         if candidates.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let index = bytes.below(candidates.len());
-        let (owner, note, first) = candidates.swap_remove(index);
+        let (owner, note) = candidates.swap_remove(index);
         let by_payment = match note {
             Spendable::Ironwood { pq, .. } => pq || bytes.bool(),
             _ => false,
@@ -156,26 +148,23 @@ impl History {
         if let Spendable::Sapling(note) = &note
             && note.note.value().inner() < 2
         {
-            return Ok(());
+            return Ok(None);
         }
         let terms = Terms {
             fee: fee as i64,
             expiry: 0,
         };
         let draft = self.spend_one(owner, &note, by_payment, &tree, terms)?;
-        let refusals = self.submit(&draft)?;
-        let then = Route::from(draft.tx.kind());
-        if !only(&refusals, Refusal::Nullifier(pool)) {
-            let what = format!("a {then:?} of a note of {pool:?} that a {first:?} spent");
-            return Err(refused(&what, &refusals));
-        }
-        self.reached.push(Reached::SpendAgain { pool, first, then });
-        Ok(())
+        Ok(Some(Action::SpendAgain(
+            Box::new(draft),
+            pool,
+            note.position(),
+        )))
     }
 
     /// Changes a good transaction in one field or in its bytes, with the same proofs.
-    pub(super) fn change(&mut self, bytes: &mut Bytes<'_>) -> Step {
-        let draft = self.plan(bytes)?.draft;
+    pub(super) fn change(&mut self, bytes: &mut Bytes<'_>) -> Choice {
+        let draft = self.plan(bytes)?;
         let good = draft.bytes();
         let mut case = TransactionCase {
             tx: draft.tx.clone(),
@@ -191,14 +180,9 @@ impl History {
         }
         let changed = case.encode();
         if changed == good {
-            return Ok(());
+            return Ok(None);
         }
-        let refusals = self.chain.submit(&changed)?;
-        if refusals.is_empty() {
-            return Err(refused("a changed transaction", &refusals));
-        }
-        self.reached.push(Reached::Changed);
-        Ok(())
+        Ok(Some(Action::Changed(changed)))
     }
 
     /// The transaction that `edit` makes of a good one, with proofs that claim exactly what
@@ -217,12 +201,12 @@ impl History {
                 claim.expect("the wallet made it").witness.clone()
             })
             .collect();
-        edit(&mut tx, &mut witnesses, &mut self.rng)?;
+        edit(&mut tx, &mut witnesses, self.rng)?;
         if !tx.broken_rules().is_empty() {
             return None;
         }
         // The old names stand for the old claims.
-        let rng = &mut self.rng;
+        let rng = &mut *self.rng;
         if let Some(bundle) = &mut tx.sapling {
             bundle.proof = wallet::name(rng);
         }
@@ -256,9 +240,9 @@ impl History {
     }
 
     /// An output that its maker did not encrypt. The chain takes it, and nobody finds it.
-    pub(super) fn unreadable(&mut self, bytes: &mut Bytes<'_>) -> Step {
+    pub(super) fn unreadable(&mut self, bytes: &mut Bytes<'_>) -> Choice {
         let plan = self.plan_payment(bytes)?;
-        let forged = self.forge(&plan.draft, true, |tx, _, _| {
+        let forged = self.forge(&plan, true, |tx, _, _| {
             for joinsplit in &mut tx.ironwood.as_mut()?.joinsplits {
                 for output in &mut joinsplit.outputs {
                     output.enc[100] ^= 1;
@@ -267,7 +251,7 @@ impl History {
             Some(())
         });
         let Some(draft) = forged else {
-            return Ok(());
+            return Ok(None);
         };
         let outputs = draft
             .tx
@@ -280,23 +264,15 @@ impl History {
             sender: None,
         };
         self.chain.owners_made(&draft.tx, vec![unreadable; count]);
-        self.offer(Plan {
-            draft,
-            reached: vec![Reached::UnreadableOutput],
-        })
+        Ok(Some(Action::Unreadable(Box::new(draft))))
     }
 
-    pub(super) fn attack(&mut self, bytes: &mut Bytes<'_>) -> Step {
+    pub(super) fn attack(&mut self, bytes: &mut Bytes<'_>) -> Choice {
         let attack = Attack::ALL[bytes.below(Attack::ALL.len())];
         let Some(draft) = self.attempt(attack, bytes)? else {
-            return Ok(());
+            return Ok(None);
         };
-        let refusals = self.submit(&draft)?;
-        if !attack.is_refused(&refusals) {
-            return Err(refused(&format!("{attack:?}"), &refusals));
-        }
-        self.reached.push(Reached::Attack(attack));
-        Ok(())
+        Ok(Some(Action::Attack(attack, Box::new(draft))))
     }
 
     /// A transaction for the attack, or `None` if there is no place for it now.
@@ -315,7 +291,7 @@ impl History {
                     return Ok(None);
                 }
                 let coin = coins[bytes.below(coins.len())].clone();
-                Some(self.payment(bytes, (vec![coin], false))?.draft)
+                Some(self.payment(bytes, (vec![coin], false))?)
             }
             Attack::ForgedTree => Some(self.forged_tree(attacker, bytes)?),
             Attack::NoteNotInTree => {
@@ -329,20 +305,20 @@ impl History {
             Attack::OrphanAnchor => self.orphan_anchor(bytes)?,
             Attack::Expired => {
                 let expiry = self.chain.ledger.state.height;
-                let draft = self.plan(bytes)?.draft;
+                let draft = self.plan(bytes)?;
                 self.forge(&draft, true, |tx, _, _| {
                     tx.expiry = expiry;
                     Some(())
                 })
             }
             Attack::MoreValue => {
-                let draft = self.plan(bytes)?.draft;
+                let draft = self.plan(bytes)?;
                 let more = 1 + i64::from(bytes.u8());
                 let from_orchard = bytes.bool();
                 self.forge(&draft, true, |tx, _, _| more_value(tx, more, from_orchard))
             }
             Attack::OtherSpendingKey => {
-                let draft = self.plan_payment(bytes)?.draft;
+                let draft = self.plan_payment(bytes)?;
                 let person = bytes.below(people);
                 let key = self.chain.wallets[person].keys.sk;
                 let own = self.chain.wallets[person].keys.old.clone();
@@ -353,7 +329,7 @@ impl History {
                 })
             }
             Attack::StaleSignature => {
-                let draft = self.plan_payment(bytes)?.draft;
+                let draft = self.plan_payment(bytes)?;
                 let expiry = self.chain.ledger.state.height + 100;
                 self.forge(&draft, false, |tx, witnesses, _| {
                     tx.expiry = expiry;
@@ -361,7 +337,7 @@ impl History {
                 })
             }
             Attack::PartialSignature => {
-                let draft = self.plan_payment(bytes)?.draft;
+                let draft = self.plan_payment(bytes)?;
                 let later = bytes.bool();
                 self.forge(&draft, true, |_, witnesses, _| {
                     let inputs = witnesses.iter_mut().find_map(signature)?;
@@ -377,10 +353,10 @@ impl History {
                 let Some(plan) = self.plan_switch(bytes)? else {
                     return Ok(None);
                 };
-                self.other_owner(&plan.draft, attacker)
+                self.other_owner(&plan, attacker)
             }
             Attack::OtherRho => {
-                let draft = self.plan_payment(bytes)?.draft;
+                let draft = self.plan_payment(bytes)?;
                 self.forge(&draft, true, |tx, witnesses, rng| {
                     let Witness::JoinSplit { outputs, .. } = &mut witnesses[0] else {
                         return None;
@@ -395,7 +371,7 @@ impl History {
                 })
             }
             Attack::SwappedProof => {
-                let mut draft = self.plan(bytes)?.draft;
+                let mut draft = self.plan(bytes)?;
                 let other = self.accepted.last().and_then(first_proof);
                 let Some(bundle) = &mut draft.tx.ironwood else {
                     return Ok(None);
@@ -410,7 +386,7 @@ impl History {
                 Some(draft)
             }
             Attack::ChangedScript => {
-                let mut draft = self.plan_payment(bytes)?.draft;
+                let mut draft = self.plan_payment(bytes)?;
                 let Some(bundle) = &mut draft.tx.transparent else {
                     return Ok(None);
                 };
@@ -436,7 +412,7 @@ impl History {
     /// The coins that existed and do not any more.
     fn spent_coins(&self) -> Vec<(Outpoint, Coin)> {
         let mut spent = vec![];
-        for draft in &self.accepted {
+        for draft in self.accepted {
             let Some(bundle) = &draft.tx.transparent else {
                 continue;
             };
@@ -458,8 +434,8 @@ impl History {
         let pq = bytes.bool();
         let keys = self.chain.wallets[attacker].keys.viewing(pq);
         let address = keys.address(Diversifier::from_bytes([6; 11]), Scope::External);
-        let rho = wallet::new_rho(&mut self.rng);
-        let note = wallet::new_note(address, 1_000, rho, NoteVersion::V3, &mut self.rng);
+        let rho = wallet::new_rho(self.rng);
+        let note = wallet::new_note(address, 1_000, rho, NoteVersion::V3, self.rng);
         let cmx = ExtractedNoteCommitment::from(note.commitment()).to_bytes();
         let tree = NoteTree::new(&[(cmx, rho.to_bytes())]).expect("it has a note");
         let note = Received { note, position: 0 };

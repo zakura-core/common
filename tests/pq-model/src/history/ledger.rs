@@ -254,6 +254,17 @@ impl Ledger {
         self.blocks.push(self.state.clone());
     }
 
+    /// Only completed blocks set anchors. Pending outputs do not age the latest root.
+    pub(super) fn is_older_anchor(&self, anchor: [u8; 32]) -> bool {
+        self.state.anchors.len() > 1
+            && self.state.anchors.contains(&anchor)
+            && self
+                .blocks
+                .last()
+                .and_then(State::tree)
+                .is_some_and(|tree| tree.root() != anchor)
+    }
+
     /// The number of Ironwood notes after each block.
     pub fn lengths(&self) -> impl Iterator<Item = usize> {
         self.blocks.iter().map(|block| block.notes.len())

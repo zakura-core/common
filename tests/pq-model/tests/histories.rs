@@ -13,7 +13,7 @@ use zakura_pq_model::{
         coverage::Reached,
         export, first_failure,
         mutations::{HistoryMutation, Mistake},
-        steps::History,
+        runner::History,
     },
     input::Input,
     random_bytes,

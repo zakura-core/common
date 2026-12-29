@@ -16,15 +16,17 @@
 //! - after a reorganization the chain is what its remaining transactions make.
 //!
 //! [`ledger`], [`ideal`], [`tree`] and [`chain`] say what is correct, and [`coverage`] what a
-//! run must reach. [`steps`] only chooses what happens, and [`wallet`] only calls production.
+//! run must reach. Generators choose actions and the [`runner`] checks what happened.
 
 pub mod chain;
 pub mod coverage;
 pub mod export;
+mod generators;
 pub mod ideal;
 pub mod ledger;
 pub mod mutations;
-pub mod steps;
+pub mod runner;
+mod start;
 pub mod tree;
 pub mod wallet;
 
@@ -54,7 +56,7 @@ impl Report {
 
     /// Runs the history that a generator makes of these bytes.
     pub fn run(&mut self, bytes: &[u8]) -> Result<(), Disagreement> {
-        let history = steps::History::run(&mut Input::new(bytes), self.mistake)?;
+        let history = runner::History::run(&mut Input::new(bytes), self.mistake)?;
         self.histories += 1;
         self.transactions += history.chain.transactions() as u64;
         for reached in history.reached {
