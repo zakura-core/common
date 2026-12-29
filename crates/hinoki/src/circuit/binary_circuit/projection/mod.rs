@@ -18,7 +18,7 @@ pub(crate) use aligned::slots::SlotOrder;
 pub(super) use blocks::step_header;
 #[cfg(test)]
 pub(super) use compile::WITHOUT_PARTS;
-pub(super) use compile::{Compiler, locate, locate_near, without_parts};
+pub(super) use compile::{Compiler, locate_near, without_parts};
 pub use compile::{is_off_the_pool, off_the_pool};
 pub(crate) use execute::ProjectedSlots;
 
