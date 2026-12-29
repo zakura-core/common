@@ -32,9 +32,7 @@ const MAX_SECOND_FOLD_LOG: usize = 4;
 const COMPACT_MASK_FLAGS: u8 = 0b1110_0000;
 const BINDING_SAMPLES: usize = 2;
 const BINDING_BYTES: usize = BINDING_SAMPLES * size_of::<F>();
-#[cfg(test)]
-const DENSE_OPENING_DOMAIN: &str = "Halo2 BEEP opening v1";
-const PACKED_OPENING_DOMAIN: &str = "Halo2 BEEP opening v2";
+const OPENING_DOMAIN: &str = "Halo2 BEEP opening v2";
 pub(crate) struct Binding {
     pub(crate) mixer_seed: Seed,
     pub(crate) values: [u8; BINDING_BYTES],
@@ -703,9 +701,9 @@ enum Work {
 }
 
 impl<'a> Transcript<'a> {
-    fn new(wire: Wire<'a>, domain: &str) -> Self {
+    fn new(wire: Wire<'a>) -> Self {
         Self {
-            challenger: Blake2sTranscript::with_domain(domain),
+            challenger: Blake2sTranscript::with_domain(OPENING_DOMAIN),
             wire,
             #[cfg(feature = "std")]
             grinding: None,
@@ -1020,48 +1018,11 @@ impl Witness<'_> {
     }
 }
 
-pub(super) enum ClaimWeights {
-    #[cfg(test)]
-    Dense(Vec<F>),
-    Packed(PackedWeights),
-}
-
-impl ClaimWeights {
-    fn domain(&self) -> &'static str {
-        match self {
-            #[cfg(test)]
-            Self::Dense(_) => DENSE_OPENING_DOMAIN,
-            Self::Packed(_) => PACKED_OPENING_DOMAIN,
-        }
-    }
-
-    fn bind(
-        self,
-        policy: &Policy,
-        seed: &Seed,
-        transcript: &mut Blake2sTranscript,
-    ) -> Option<Vec<F>> {
-        let layout = policy.mask_layout();
-        match self {
-            #[cfg(test)]
-            Self::Dense(weights) => {
-                let extended = layout.extend_weights(&weights, seed)?;
-                transcript.absorb_fields(&extended);
-                Some(extended)
-            }
-            Self::Packed(weights) => {
-                weights.absorb(transcript);
-                layout.extend_weights(&weights.into_dense(), seed)
-            }
-        }
-    }
-}
-
 pub(super) struct PackedClaim<'a> {
     pub root: Hash,
     pub binding: &'a Binding,
     pub context: [u8; 32],
-    pub weights: ClaimWeights,
+    pub weights: PackedWeights,
     pub target: F,
 }
 
@@ -1085,7 +1046,10 @@ fn prove_or_verify(
     policy.bind_policy(&mut transcript.challenger, root, &binding.mixer_seed);
     transcript.challenger.absorb_slice(&binding.values);
     transcript.challenger.absorb_slice(&context);
-    let weights = weights.bind(policy, &binding.mixer_seed, &mut transcript.challenger)?;
+    weights.absorb(&mut transcript.challenger);
+    let weights = policy
+        .mask_layout()
+        .extend_weights(&weights.into_dense(), &binding.mixer_seed)?;
     if weights.len() != 1 << policy.packed_log {
         return None;
     }
@@ -1453,7 +1417,7 @@ pub(super) fn prove(
         initial: oracle,
         switched: None,
     };
-    let mut transcript = Transcript::new(Wire::Prove(Vec::new()), claim.weights.domain());
+    let mut transcript = Transcript::new(Wire::Prove(Vec::new()));
     #[cfg(feature = "std")]
     {
         transcript.grinding = start.map(|_| [Duration::ZERO; 3]);
@@ -1481,7 +1445,7 @@ pub(super) fn prove(
 }
 
 pub(super) fn verify(policy: &Policy, claim: PackedClaim<'_>, proof: &[u8]) -> bool {
-    let mut transcript = Transcript::new(Wire::Verify(proof), claim.weights.domain());
+    let mut transcript = Transcript::new(Wire::Verify(proof));
     prove_or_verify(policy, claim, &mut transcript, None).is_some()
         && matches!(transcript.wire, Wire::Verify([]))
 }
@@ -1709,7 +1673,7 @@ mod tests {
     struct Opening {
         binding: Binding,
         root: Hash,
-        weights: Vec<F>,
+        weights: PackedWeights,
         target: F,
         proof: Vec<u8>,
     }
@@ -1717,14 +1681,14 @@ mod tests {
     impl Opening {
         fn new(policy: Policy, stream: &mut Stream) -> Self {
             let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
-            let weights: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
+            let weights = PackedWeights::for_test(policy.data_words, || stream.random());
             let (message, mixer_seed) = policy.prepare_message(&words).unwrap();
             let oracle = policy.initial_params().commit(&message, None);
             let root = oracle.root();
             let binding = policy.bind(root, &message, mixer_seed);
             let extended = policy
                 .mask_layout()
-                .extend_weights(&weights, &mixer_seed)
+                .extend_weights(&weights.clone().into_dense(), &mixer_seed)
                 .unwrap();
             let target = dot(&extended, &message);
             let mut opening = Self {
@@ -1743,7 +1707,7 @@ mod tests {
                 root: self.root,
                 binding: &self.binding,
                 context: [7; 32],
-                weights: ClaimWeights::Dense(self.weights.clone()),
+                weights: self.weights.clone(),
                 target: self.target,
             }
         }
@@ -1778,10 +1742,7 @@ mod tests {
             claim.target += F::ONE;
             assert!(!verify(&policy, claim, proof));
             let mut claim = opening.claim();
-            let ClaimWeights::Dense(weights) = &mut claim.weights else {
-                unreachable!()
-            };
-            weights[0] += F::ONE;
+            claim.weights = PackedWeights::for_test(policy.data_words, || stream.random());
             assert!(!verify(&policy, claim, proof));
             let mut claim = opening.claim();
             claim.context[0] ^= 1;
@@ -1840,19 +1801,19 @@ mod tests {
             mixer_seed: [1; 32],
             values: [2; BINDING_BYTES],
         };
-        let claim = |weights: Vec<F>| PackedClaim {
+        let claim = |words| PackedClaim {
             root: [3; size_of::<Hash>()],
             binding: &binding,
             context: [4; 32],
-            weights: ClaimWeights::Dense(weights),
+            weights: PackedWeights::for_test(words, || F::from_bits(3)),
             target: F::ONE,
         };
         let words = policy.data_words;
         for len in [0, words - 1, words + 1] {
-            assert!(!verify(&policy, claim(vec![F::ONE; len]), &[]));
+            assert!(!verify(&policy, claim(len), &[]));
         }
         for proof in [&[][..], &[0; 7], &[0; 4096], &[0xff; 4096]] {
-            assert!(!verify(&policy, claim(vec![F::ONE; words]), proof));
+            assert!(!verify(&policy, claim(words), proof));
         }
     }
 
@@ -2102,7 +2063,7 @@ mod tests {
         let weights = [F::ZERO, F::from_bits(11), F::from_bits(3), F::ONE];
         let values: Vec<_> = (1..=8).map(F::from_bits).collect();
         let expected = |i: usize| dot(&values[i * 4..(i + 1) * 4], &weights);
-        let mut prover = Transcript::new(Wire::Prove(Vec::new()), DENSE_OPENING_DOMAIN);
+        let mut prover = Transcript::new(Wire::Prove(Vec::new()));
         assert_eq!(
             prover.final_rows(2, &weights, || values.clone(), expected),
             Some(values.clone())
@@ -2111,17 +2072,14 @@ mod tests {
             unreachable!()
         };
         assert_eq!(encoded.len(), 6 * size_of::<F>());
-        let mut verifier = Transcript::new(Wire::Verify(&encoded), DENSE_OPENING_DOMAIN);
+        let mut verifier = Transcript::new(Wire::Verify(&encoded));
         assert_eq!(
             verifier.final_rows(2, &weights, || unreachable!(), expected),
             Some(values.clone())
         );
         assert!(matches!(verifier.wire, Wire::Verify([])));
         assert_eq!(prover.challenger.field(), verifier.challenger.field());
-        let mut truncated = Transcript::new(
-            Wire::Verify(&encoded[..encoded.len() - 1]),
-            DENSE_OPENING_DOMAIN,
-        );
+        let mut truncated = Transcript::new(Wire::Verify(&encoded[..encoded.len() - 1]));
         assert!(
             truncated
                 .final_rows(2, &weights, || unreachable!(), expected)

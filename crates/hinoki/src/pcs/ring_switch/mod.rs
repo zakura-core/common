@@ -27,6 +27,7 @@ pub(super) fn proof_len(rounds: usize, work_bytes: usize) -> usize {
 }
 
 /// The weights and the compact descriptor that determines them.
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct PackedWeights {
     point: Vec<F>,
     occupied: usize,
@@ -69,6 +70,18 @@ impl PackedWeights {
             map,
             coefficients,
         }
+    }
+
+    /// Construct a structured BEEP test claim of the requested length.
+    #[cfg(test)]
+    pub(super) fn for_test(words: usize, mut sample: impl FnMut() -> F) -> Self {
+        let occupied = words.saturating_sub(MASK_WORDS);
+        let point: Vec<_> = (0..occupied.next_power_of_two().ilog2())
+            .map(|_| sample())
+            .collect();
+        let map = (0..LANES).map(|_| sample()).collect();
+        let masks = (occupied..words).map(|_| sample()).collect();
+        Self::new(PackedPoint::new(&point, occupied), map, masks)
     }
 
     pub(super) fn absorb(&self, transcript: &mut Blake2sTranscript) {

@@ -14,7 +14,7 @@ pub(super) use self::gkr::transcript_masks::{
     Affine as MaskedValue, Layout as CircuitMasks, State as MaskState,
 };
 use self::{
-    beep::{ClaimWeights, PackedClaim},
+    beep::PackedClaim,
     commitment::{Hash, Oracle, Seed},
 };
 use alloc::{vec, vec::Vec};
@@ -400,7 +400,7 @@ impl Opening<'_> {
             root: self.root.0,
             binding: self.binding,
             context: opening.context(),
-            weights: ClaimWeights::Packed(weights),
+            weights,
             target,
         };
         let proof = beep::prove(self.policy, claim, &committed.message, &committed.oracle)
@@ -436,7 +436,7 @@ impl Opening<'_> {
             root: self.root.0,
             binding: self.binding,
             context: opening.context(),
-            weights: ClaimWeights::Packed(weights),
+            weights,
             target,
         };
         beep::verify(self.policy, claim, opening.remaining()).then_some(())
