@@ -401,20 +401,22 @@ fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bit
     switches
 }
 
-/// Undo the switches of [`compact`] on `rows`, which are a node each.
+/// Undo the switches of [`compact`] on `nodes`, which are the rows one
+/// after another, a node each. Returns `before` and then the rows as they
+/// were: the hash of the rows reads them after its address, and they are
+/// too large to write in one place and move to another.
 ///
 /// The switches are the same in every layer, each with its own flag, so
 /// the gates are a block that is built once and copied.
-fn restore(g: &mut Builder, rows: &mut [Bits], switches: Vec<Switch>) {
-    let nodes = rows.concat();
+fn restore(g: &mut Builder, nodes: &[Wire], switches: Vec<Switch>, before: Bits) -> Bits {
     assert_eq!(nodes.len(), CHAINS * NODE);
     let flags: Bits = switches.into_iter().map(|(_, _, flag)| flag).collect();
-    let mut restored = vec![Wire::constant(false); nodes.len()];
-    g.repeated_block(&[], &[&nodes, &flags], &mut restored, undo_switches)
+    let mut restored = before;
+    let start = restored.len();
+    restored.resize(start + nodes.len(), Wire::constant(false));
+    g.repeated_block(&[], &[nodes, &flags], &mut restored[start..], undo_switches)
         .unwrap();
-    for (row, node) in rows.iter_mut().zip(restored.as_chunks::<NODE>().0) {
-        *row = node.to_vec();
-    }
+    restored
 }
 
 /// Where [`compact`] makes its switches, in its order: the first row of
@@ -519,7 +521,10 @@ fn the_gates_route_the_chains_as_the_witness_does_and_restore_them() {
     let mut tags = vec![vec![]; CHAINS];
     let mut checks = Bits::new();
     let switches = compact(&mut g, &digits, &mut tags, &mut checks);
-    restore(&mut g, &mut rows, switches);
+    let restored = restore(&mut g, &rows.concat(), switches, Bits::new());
+    for (row, node) in rows.iter_mut().zip(restored.as_chunks::<NODE>().0) {
+        *row = node.to_vec();
+    }
     let mut slots = |bits: Vec<Bits>| -> Vec<Vec<usize>> {
         bits.into_iter()
             .map(|row| {
@@ -622,7 +627,11 @@ fn switches_with_any_flags_permute_the_rows_and_restore_undoes_them() {
             .collect()
     };
     let routed = slots(&mut g, &rows);
-    restore(&mut g, &mut rows, switches);
+    let restored = restore(&mut g, &rows.concat(), switches, Bits::new());
+    let rows: Vec<Bits> = (restored.as_chunks::<NODE>().0)
+        .iter()
+        .map(|node| node.to_vec())
+        .collect();
     let restored = slots(&mut g, &rows);
     let circuit = g.build().unwrap();
 
@@ -723,20 +732,27 @@ impl Hashes {
         let digits = temporary::hash_256s(g, WOTS_DOMAIN, &block).unwrap();
         let (chains, trailing) = sig[32..].as_chunks::<NODE>();
         assert!(trailing.is_empty());
-        let mut rows: Vec<_> = chains.iter().map(|chain| chain.to_vec()).collect();
+        assert_eq!(chains.len(), CHAINS);
+        // The rows stay one after another, as the gates that restore them
+        // and the hash of them read them: a row is too large to move twice.
+        let mut rows = sig[32..].to_vec();
         // The private witness may supply values in slot order. Derive
         // the original chain addresses and the entire inverse permutation
         // inside the circuit. Every signature element is used exactly once.
         let mut tags = vec![vec![]; CHAINS];
         let switches = compact(g, &digits, &mut tags, checks);
-        for i in 0..hashes() {
+        let hashed = rows.as_chunks_mut::<NODE>().0.iter_mut().take(hashes());
+        for (tag, row) in tags.iter().zip(hashed) {
             let mut address = addr.clone();
-            let start = tags[i].len() - 8;
-            address[17 * 8..18 * 8].clone_from_slice(&tags[i][start..]);
-            rows[i] = self.node(g, address, &rows[i]);
+            let start = tag.len() - 8;
+            address[17 * 8..18 * 8].clone_from_slice(&tag[start..]);
+            let mut node = self.node(g, address, row);
+            row.swap_with_slice(&mut node);
         }
-        restore(g, &mut rows, switches);
-        self.node(g, pos.address(1, 0, &number(0)), &rows.concat())
+        let rows = restore(g, &rows, switches, pos.address(1, 0, &number(0)));
+        let mut root = self.long.finish(g, &rows).unwrap();
+        root.truncate(NODE);
+        root
     }
 }
 
