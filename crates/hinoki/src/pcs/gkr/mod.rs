@@ -275,12 +275,18 @@ impl<'a> Forest<'a> {
         output: &mut [F],
         rows: [usize; ROWS],
         cases: impl Fn([F; ROWS]) -> [F; CASES],
+        scale: F,
     ) {
         debug_assert!(ROWS <= 4 && CASES == 1 << ROWS);
         let width = self.lanes.columns;
         let cases: [[F; CASES]; ARITHMETIC_FOLDS] = core::array::from_fn(|i| {
             if i < self.images.len() {
-                cases(rows.map(|row| self.images.at(i, row)))
+                let cases = cases(rows.map(|row| self.images.at(i, row)));
+                if scale == F::ONE {
+                    cases
+                } else {
+                    cases.map(|case| case * scale)
+                }
             } else {
                 [F::ONE; CASES]
             }
@@ -305,7 +311,8 @@ impl<'a> Forest<'a> {
         }
     }
 
-    fn quarter_products(&self, row: usize, output: &mut [F]) {
+    /// A row of the quarter products, each times `scale`.
+    fn quarter_products(&self, row: usize, scale: F, output: &mut [F]) {
         let eighth = self.shape.rows() / 8;
         self.fill_leaf_row(
             output,
@@ -319,15 +326,30 @@ impl<'a> Forest<'a> {
                     _ => lo[i % 4] * hi[i / 4],
                 })
             },
+            scale,
         );
     }
 
     fn packed_row(&self, layer: PackedLayer, row: usize, output: &mut [F], scratch: &mut [F]) {
+        self.scaled_packed_row(layer, row, F::ONE, output, scratch);
+    }
+
+    /// A row of `layer` with each value times `scale`. Every value of a row
+    /// comes from a table of a few cases, so the scale costs a product for
+    /// each case and none for a value.
+    fn scaled_packed_row(
+        &self,
+        layer: PackedLayer,
+        row: usize,
+        scale: F,
+        output: &mut [F],
+        scratch: &mut [F],
+    ) {
         let eighth = self.shape.rows() / 8;
         match layer {
             PackedLayer::EighthProducts => {
-                self.quarter_products(row, output);
-                self.quarter_products(row + eighth, scratch);
+                self.quarter_products(row, scale, output);
+                self.quarter_products(row + eighth, F::ONE, scratch);
                 if crate::binary_field::opt_f_enabled() {
                     binary_field::mul_assign_slice(output, scratch);
                 } else {
@@ -336,7 +358,7 @@ impl<'a> Forest<'a> {
                     }
                 }
             }
-            PackedLayer::QuarterProducts => self.quarter_products(row, output),
+            PackedLayer::QuarterProducts => self.quarter_products(row, scale, output),
             PackedLayer::BoundPairs(at) => {
                 let r = row + (row & eighth);
                 self.fill_leaf_row(
@@ -351,6 +373,7 @@ impl<'a> Forest<'a> {
                             even[low] + odd[high]
                         })
                     },
+                    scale,
                 );
             }
             PackedLayer::BoundLeaves { weights, groups } => {
@@ -379,6 +402,7 @@ impl<'a> Forest<'a> {
                                 }
                                 cases
                             },
+                            scale,
                         );
                     };
                     if group == 0 {
@@ -404,6 +428,41 @@ impl<'a> Forest<'a> {
         let mut output = vec![F::ZERO; rows * self.lanes.count()];
         self.fold_packed_rows_into(layer, indices, combine, &mut output);
         output
+    }
+
+    /// The rows of `layer` at each pair of `indices`, interpolated at `at`,
+    /// in a table that already has its length. Each row of a pair is made
+    /// with its weight in its cases, which leaves a sum for each value.
+    fn interpolate_packed_rows_into(
+        &self,
+        layer: PackedLayer,
+        indices: impl Fn(usize) -> [usize; 2] + Sync,
+        at: F,
+        output: &mut [F],
+    ) {
+        let width = self.lanes.count();
+        let scratch = || vec![F::ZERO; 2 * width];
+        let fill = |scratch: &mut Vec<F>, (row, values): (usize, &mut [F])| {
+            let (other, tmp) = scratch.split_at_mut(width);
+            let [lo, hi] = indices(row);
+            self.scaled_packed_row(layer, lo, F::ONE + at, values, tmp);
+            self.scaled_packed_row(layer, hi, at, other, tmp);
+            for (a, &b) in values.iter_mut().zip(other.iter()) {
+                *a += b;
+            }
+        };
+        #[cfg(feature = "multicore")]
+        output
+            .par_chunks_exact_mut(width)
+            .enumerate()
+            .for_each_init(scratch, fill);
+        #[cfg(not(feature = "multicore"))]
+        {
+            let mut other = scratch();
+            for row in output.chunks_exact_mut(width).enumerate() {
+                fill(&mut other, row);
+            }
+        }
     }
 
     /// [`Self::fold_packed_rows`] into a table that already has its length.
@@ -528,7 +587,7 @@ impl<'a> Forest<'a> {
         let width = self.lanes.count();
         let mut values = vec![F::ZERO; rows * width];
         for (row, output) in values.chunks_exact_mut(width).enumerate() {
-            self.fill_leaf_row(output, offsets.map(|i| base_row(row) + i), &cases);
+            self.fill_leaf_row(output, offsets.map(|i| base_row(row) + i), &cases, F::ONE);
         }
         values
     }
@@ -1063,13 +1122,13 @@ fn reduce_forest(
                 forest.as_ref().map(|forest| {
                     let stride = packed.rows(shape) / 4;
                     let mut values = tables.take(2 * stride * forest.lanes.count());
-                    forest.fold_packed_rows_into(
+                    forest.interpolate_packed_rows_into(
                         packed,
                         |row| {
                             let lo = row + (row & stride);
                             [lo, lo + stride]
                         },
-                        |lo, hi| interpolate(lo, hi, at),
+                        at,
                         &mut values,
                     );
                     Children::Whole(values)
