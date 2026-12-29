@@ -119,6 +119,11 @@ impl KeySwitchValidityKey {
             binary::paths::<KEY_SWITCH_INPUTS>(part_builder(blocks))
         });
         std::thread::scope(|scope| {
+            // As for a payment: the generators that the synthesis
+            // multiplies are got ready beside it.
+            if maybe_rayon::current_num_threads() > 1 {
+                scope.spawn(super::super::ironwood_joinsplit::prepare_fixed_bases);
+            }
             ahead.build_on(scope, |announced| binary::announce(blocks, list, announced));
             maybe_rayon::join(|| Self::compile_with(|| paths.take()), || paths.run()).0
         })
@@ -130,11 +135,19 @@ impl KeySwitchValidityKey {
         paths: impl FnOnce() -> Result<binary::Paths, &'static str> + Send,
     ) -> Result<Self, String> {
         let circuit = KeySwitchValidity::unknown();
-        let config = KeySwitchValidity::configure(&mut ConstraintSystem::default());
+        // Configured once, for finding the cells and for the key.
+        let mut cs = ConstraintSystem::default();
+        let config = KeySwitchValidity::configure(&mut cs);
         let lengths = preimages::validity_lengths();
         let k = const { row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS) };
-        let layout =
-            Layout::<KEY_SWITCH_INPUTS>::discover(k, &circuit, &config.join_split, Some(&lengths))?;
+        let (configured, config) = ((cs, config.clone()), &config.join_split);
+        let layout = Layout::<KEY_SWITCH_INPUTS>::discover_configured(
+            k,
+            &circuit,
+            configured,
+            config,
+            Some(&lengths),
+        )?;
         let primary = primary_len(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS);
         let mut columns = shape_columns(1, primary - ROOT_LIMBS, 0, BALANCE_ROW + 1);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
@@ -344,6 +357,26 @@ mod tests {
         });
         let notes = inputs.each_ref().map(|(note, _)| *note);
         (wallet.spend(inputs, 1).unwrap(), notes)
+    }
+
+    // As for a payment: a generator that a key did not prepare would be
+    // worked out by the synthesis, which the key waits for.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn the_statement_multiplies_only_the_generators_that_a_key_prepares() {
+        use crate::backend::halo2_gadgets::ecc::chip::CompleteCurveConfig;
+        super::super::super::ironwood_joinsplit::prepare_fixed_bases();
+        let circuit = KeySwitchValidity::unknown();
+        let config = KeySwitchValidity::configure(&mut ConstraintSystem::default());
+        let lengths = preimages::validity_lengths();
+        let k = const { row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS) };
+        let prepared = CompleteCurveConfig::multiplications_prepared_here();
+        Layout::<KEY_SWITCH_INPUTS>::discover(k, &circuit, &config.join_split, Some(&lengths))
+            .unwrap();
+        assert_eq!(
+            CompleteCurveConfig::multiplications_prepared_here(),
+            prepared
+        );
     }
 
     /// The key is built where its parts build their own blocks, which is
