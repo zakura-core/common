@@ -415,6 +415,9 @@ listed! {
         DropAuthorization,
         DropEffects,
         OldVariant,
+        OldOrchardVariant,
+        OtherFirstBundle,
+        MoveAuthorization,
         ZeroDelta,
         AddForeignBundle,
         OtherTag,
@@ -423,6 +426,7 @@ listed! {
         MixedSharedInfo,
         OtherPqScheme,
         EmptyTransparent,
+        ShortEffect,
         TrailingEffect,
         TrailingAuthorization,
         FlipBit,
@@ -459,6 +463,9 @@ impl EncodingChange {
                 let bit = place as usize % (8 * bytes.len());
                 bytes[bit / 8] ^= 1 << (bit % 8);
             }
+            // These change the bundle in every map, so that only the bundle is wrong.
+            Self::OldVariant => bytes = old_variant(tx, effects.last()?.0)?,
+            Self::OldOrchardVariant => bytes = old_variant(tx, ORCHARD)?,
             Self::ZeroDelta => {
                 let mut tx = tx.clone();
                 tx.deltas.first_mut()?.1 = 0;
@@ -486,12 +493,18 @@ impl EncodingChange {
             Self::DropAuthorization => {
                 auth.pop()?;
             }
+            // The delta keeps its name, since a wrong delta is refused as well.
+            Self::OtherFirstBundle => {
+                tx.transparent.as_ref()?;
+                for map in [effects, auth] {
+                    for entry in map.iter_mut().filter(|entry| entry.0 == TRANSPARENT) {
+                        entry.0 = (1, 0);
+                    }
+                }
+            }
+            Self::MoveAuthorization => auth.last_mut()?.0 = effects.first()?.0,
             Self::DropEffects => {
                 effects.pop()?;
-            }
-            Self::OldVariant => {
-                effects.last_mut()?.0.1 = 0;
-                auth.last_mut()?.0.1 = 0;
             }
             Self::AddForeignBundle => effects.push(((7, 0), vec![1])),
             Self::OtherTag | Self::SwitchTag => {
@@ -527,10 +540,29 @@ impl EncodingChange {
                     effects.insert(0, (TRANSPARENT, vec![0; 4]));
                 })?;
             }
+            Self::ShortEffect => {
+                effects.last_mut()?.1.pop()?;
+            }
             Self::TrailingEffect => effects.last_mut()?.1.push(0),
             Self::TrailingAuthorization => auth.last_mut()?.1.push(0),
             _ => return None,
         }
         Some(())
     }
+}
+
+/// The encoding of `tx` with one of its bundles named as an ordinary one.
+fn old_variant(tx: &Transaction, bundle: Id) -> Option<Vec<u8>> {
+    let mut tx = tx.clone();
+    let (mut effects, mut auth) = tx.entries();
+    effects.iter().find(|entry| entry.0 == bundle)?;
+    let deltas = tx.deltas.iter_mut().map(|entry| &mut entry.0);
+    let entries = effects
+        .iter_mut()
+        .chain(&mut auth)
+        .map(|entry| &mut entry.0);
+    for id in deltas.chain(entries).filter(|id| **id == bundle) {
+        id.1 = 0;
+    }
+    Some(tx.encode_entries(&effects, &auth))
 }

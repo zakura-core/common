@@ -1,5 +1,8 @@
 //! Compare production with the model and require every listed combination.
 
+#[cfg(feature = "histories")]
+mod support;
+
 use std::{cell::RefCell, thread};
 
 use proptest::{
@@ -10,10 +13,9 @@ use proptest::{
 use zakura_pq_model::mutations::RuleMutation;
 use zakura_pq_model::{
     CoverageReport, Failure, cases::BundleShapes, coverage::CoverageRequirement, every_change,
-    every_shape,
+    every_shape, seed,
 };
 
-const SEED: u8 = 1;
 /// Raise it for a longer run.
 const CASES_VARIABLE: &str = "PQ_MODEL_CASES";
 /// Replays one random case, from the hexadecimal bytes that a failure shows.
@@ -31,9 +33,10 @@ fn random_cases(thread: u8, cases: u32, mutation: Option<RuleMutation>) -> Cover
         failure_persistence: None,
         ..Config::default()
     };
-    let mut seed = [0; 32];
-    seed[..2].copy_from_slice(&[SEED, thread]);
-    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &seed);
+    let mut bytes = [0; 32];
+    bytes[0] = thread;
+    bytes[1..9].copy_from_slice(&seed().to_le_bytes());
+    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &bytes);
     let (report, shapes) = (
         RefCell::new(CoverageReport::new(mutation)),
         BundleShapes::default(),
@@ -62,8 +65,8 @@ fn every_combination_agrees() {
     }
     let cases = std::env::var(CASES_VARIABLE).map_or(40_000, |n| n.parse().expect("a number"));
     let report = thread::scope(|scope| {
-        let shapes = scope.spawn(|| passed(every_shape(SEED.into(), mutation)));
-        let changes = scope.spawn(|| passed(every_change(SEED.into(), mutation)));
+        let shapes = scope.spawn(|| passed(every_shape(seed(), mutation)));
+        let changes = scope.spawn(|| passed(every_change(seed(), mutation)));
         let random = (0..THREADS).map(|thread| {
             scope.spawn(move || random_cases(thread, cases / u32::from(THREADS), mutation))
         });
@@ -78,11 +81,14 @@ fn every_combination_agrees() {
     let missed = report.missed();
     assert!(missed.is_empty(), "never reached: {missed:#?}");
     assert!(report.skipped > 0, "no out-of-scope inputs generated");
+    let comparisons = CoverageRequirement::required();
     println!(
         "{} cases, {} compared, {} skipped as out of scope, all {} required comparisons reached",
         report.cases,
         report.cases - report.skipped,
         report.skipped,
-        CoverageRequirement::required().len()
+        comparisons.len()
     );
+    #[cfg(feature = "histories")]
+    support::report("comparisons.json", comparisons);
 }

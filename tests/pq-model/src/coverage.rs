@@ -71,6 +71,7 @@ fn required_shapes() -> BTreeSet<BundleShape> {
 
 /// An amount at the edge of what is allowed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "histories", derive(serde::Serialize))]
 pub enum Amount {
     Fee(i64),
     JoinSplit(i64),
@@ -81,6 +82,7 @@ pub enum Amount {
 
 /// Something that a run reached.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "histories", derive(serde::Serialize))]
 pub enum CoverageRequirement {
     /// A transaction that breaks no rule, and whose coins fund it.
     Accepted(BundleShape),
@@ -196,6 +198,7 @@ impl CoverageRequirement {
                 Malformed::SighashInfo,
                 Malformed::PqScheme,
                 Malformed::EmptyTransparent,
+                Malformed::WithdrawalLength,
             ]
             .map(Self::Malformed),
         );

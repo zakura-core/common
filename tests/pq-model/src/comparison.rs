@@ -37,16 +37,30 @@ pub enum Check {
     Anchor,
     Nullifiers,
     Outputs,
+    Payloads,
     MinimumFee,
+    /// The fee that a wallet learns from the shape alone.
+    ShapeQuote,
+    /// The fee of an operation that was put together wrongly.
+    OtherKindQuote,
     PaymentPreparation,
     PaymentDigest,
+    PqScripts,
     RejectionReason,
     TransactionRejectionReason,
     IllegalBuild,
     BuiltEncoding,
     BuiltTxId,
     WithdrawalDigest,
+    /// What the transparent inputs sign.
+    InputDigests,
+    /// A signature for a coin that the transaction does not spend.
+    OtherCoinDigest,
     FeeQuote,
+    /// A fee for more inputs than there are.
+    OtherInputsQuote,
+    /// Something that must hold of every history.
+    History,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

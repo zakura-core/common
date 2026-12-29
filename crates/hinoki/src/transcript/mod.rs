@@ -3,7 +3,10 @@
 use super::binary_field::F128;
 use alloc::{vec, vec::Vec};
 
-pub(super) struct Blake2sTranscript(blake2s_simd::State);
+pub(super) struct Blake2sTranscript(
+    blake2s_simd::State,
+    #[cfg(feature = "std")] Option<std::time::Duration>,
+);
 
 // Keep the staging buffer at 12.5 KiB even for large opening weight tables.
 const FIELDS_PER_BATCH: usize = 512;
@@ -41,7 +44,11 @@ impl Blake2sTranscript {
     }
 
     pub(super) fn with_domain(domain: &str) -> Self {
-        Self(crate::suite::domain(domain))
+        Self(
+            crate::suite::domain(domain),
+            #[cfg(feature = "std")]
+            None,
+        )
     }
 
     pub(super) fn absorb_slice(&mut self, message: &[u8]) {
@@ -121,10 +128,36 @@ impl Blake2sTranscript {
         (0..=u64::MAX).find(|&nonce| Self::valid_work(&seed, nonce, bits))
     }
 
+    #[cfg(feature = "std")]
+    pub(super) fn track_nonce_search(&mut self, enabled: bool) {
+        self.1 = enabled.then_some(std::time::Duration::ZERO);
+    }
+
+    /// Report and reset the search time before reusing this transcript.
+    #[cfg(feature = "std")]
+    pub(super) fn report_nonce_search(&mut self, phase: &str) {
+        if let Some(elapsed) = &mut self.1 {
+            let ns = core::mem::take(elapsed).as_nanos();
+            eprintln!("full_bitz nonce_search phase={phase} ns={ns}");
+        }
+    }
+
+    pub(super) fn time_nonce_search<T>(&mut self, search: impl FnOnce() -> T) -> T {
+        #[cfg(feature = "std")]
+        if let Some(elapsed) = &mut self.1 {
+            let start = std::time::Instant::now();
+            let result = search();
+            *elapsed += start.elapsed();
+            return result;
+        }
+        search()
+    }
+
     pub(super) fn grind(&mut self, bits: u32) -> u64 {
         let digest = self.0.finalize();
-        let nonce = Self::first_nonce(digest.as_array(), bits)
-            .expect("exhausted proof of work nonce space");
+        let nonce = self.time_nonce_search(|| {
+            Self::first_nonce(digest.as_array(), bits).expect("exhausted proof of work nonce space")
+        });
         debug_assert!(Self::valid_work(
             &Self::work_seed(digest.as_array(), bits),
             nonce,
@@ -553,6 +586,18 @@ mod tests {
         assert!(verifier.check_work(nonce, 13).is_none());
         verifier.check_work(nonce, 12).unwrap();
         assert_eq!(verifier.field(), prover.field());
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn timing_a_nonce_search_preserves_the_transcript() {
+        let mut reference = Blake2sTranscript::new();
+        let mut timed = Blake2sTranscript::new();
+        timed.track_nonce_search(true);
+        assert_eq!(timed.grind(4), reference.grind(4));
+        timed.report_nonce_search("test");
+        assert_eq!(timed.1, Some(std::time::Duration::ZERO));
+        assert_eq!(timed.field(), reference.field());
     }
 
     // Prints the mean time of an opening grind for this build and thread count.

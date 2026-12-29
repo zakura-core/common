@@ -1351,8 +1351,13 @@ pub(super) fn prove(
     #[cfg(feature = "std")]
     {
         transcript.grinding = start.map(|_| [Duration::ZERO; 3]);
+        transcript
+            .challenger
+            .track_nonce_search(std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some());
     }
     prove_or_verify(policy, claim, &mut transcript, Some(witness))?;
+    #[cfg(feature = "std")]
+    transcript.challenger.report_nonce_search("beep");
     #[cfg(feature = "std")]
     if let (Some(start), Some([fold, batch, query])) = (start, transcript.grinding) {
         eprintln!(

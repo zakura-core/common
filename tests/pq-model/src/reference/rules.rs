@@ -7,6 +7,7 @@ use super::*;
 /// A rule that [`Transaction::broken_rules`] checks. A node refuses to read a transaction that
 /// breaks one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "histories", derive(serde::Serialize))]
 pub enum Rule {
     /// Only NU9 has these bundles.
     Branch,
@@ -32,6 +33,7 @@ pub enum Rule {
 /// A rule that [`Transaction::broken_transaction_rules`] checks. A node checks these on a transaction
 /// it has read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "histories", derive(serde::Serialize))]
 pub enum TransactionRule {
     NullPrevout,
     DuplicatePrevout,

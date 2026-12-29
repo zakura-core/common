@@ -6,7 +6,9 @@ use super::super::{
 };
 use super::{
     Block, Boundary, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan, RIGHT_FEEDBACK, RUN,
-    blocks::{SHORT_LENGTHS, Shape, StepWord, gate_header_parts, hash_page, step_header},
+    blocks::{
+        SHORT_LENGTHS, Shape, StepWord, gate_header_parts, hash_page, step_header, without_factors,
+    },
 };
 use core::hash::BuildHasher;
 use std::{collections::HashMap, sync::Arc};
@@ -800,10 +802,17 @@ impl Compiler {
                 registers.resolve(&mut repeated, instance, &template.derived_inputs)?;
                 let bases = registers.bases(instance);
                 let inputs = repeated.registers_of(instance);
+                let first = starts.len();
                 for &[start, end] in &template.derived {
                     starts.push(u32::try_from(raw.len()).ok()?);
                     let words = &template.words[start as usize..end as usize];
                     write_part(&mut raw, words, bases, inputs);
+                }
+                // The step of a temporary product says here that it has no
+                // factors, as the step of every derived wire does.
+                for &[wire, ..] in &template.temporaries {
+                    let header = &mut raw[starts[first + wire as usize] as usize];
+                    *header = without_factors(*header);
                 }
                 registers.lengths |= template.lengths[0];
                 next += template.derived.len();
@@ -826,8 +835,27 @@ impl Compiler {
         if !c.hidden.is_empty() {
             factors = vec![0..0; c.derived.len()];
             let mut hidden = c.hidden.iter().rev().peekable();
+            // The parts from the last to the first, and how many temporary
+            // products of the part at hand are still to come.
+            let instances = repeated.instances;
+            let mut instances = instances.iter().rev().peekable();
+            let mut left = None;
             for i in (0..c.derived.len()).rev() {
                 let product = hidden.next_if(|product| product.derived_index as usize == i);
+                // The part that made the wire, if one did, wrote its factors
+                // as its steps have them.
+                while instances.next_if(|at| at.derived as usize > i).is_some() {
+                    left = None;
+                }
+                let part = instances.peek().copied().and_then(|instance| {
+                    let template = parts.template(instance);
+                    let made = i - instance.derived as usize;
+                    (made < template.derived.len()).then_some((instance, template))
+                });
+                if let (Some((instance, template)), None) = (part, left) {
+                    registers.resolve(&mut repeated, instance, &template.factor_inputs)?;
+                    left = Some(template.temporaries.len());
+                }
                 // The form as `raw` has it, where every wire that it
                 // imports got its register, under its length with the flag.
                 let words = words(i);
@@ -836,8 +864,20 @@ impl Compiler {
                 extra.extend_from_slice(&raw[words]);
                 if let Some(product) = product {
                     let start = extra.len();
-                    for f in &product.factors {
-                        registers.form(&mut extra, f, 0)?;
+                    if let (Some((instance, template)), Some(left)) = (part, &mut left) {
+                        *left -= 1;
+                        let [wire, from, to] = template.temporaries[*left];
+                        debug_assert_eq!(instance.derived + wire, i as u32);
+                        write_part(
+                            &mut extra,
+                            &template.words[from as usize..to as usize],
+                            registers.bases(instance),
+                            repeated.registers_of(instance),
+                        );
+                    } else {
+                        for f in &product.factors {
+                            registers.form(&mut extra, f, 0)?;
+                        }
                     }
                     temporary_factor_words += extra.len() - start;
                     factors[i] = start..extra.len();

@@ -4,10 +4,13 @@
 //! Start with `reference` for the rules and `cases` for the inputs. The comparison
 //! calls the production reader and builder. Only the test and fuzz entry points
 //! can request a deliberate mistake through `mutations`.
+//! `history` puts many of these transactions on one chain, with mistakes of its own.
 
 pub mod cases;
 mod comparison;
 pub mod coverage;
+#[cfg(feature = "histories")]
+pub mod history;
 pub mod input;
 pub mod mutations;
 mod production;
@@ -73,6 +76,11 @@ impl CoverageReport {
             .filter(|requirement| !self.requirements.contains_key(requirement))
             .collect()
     }
+}
+
+/// The seed of a run of random cases: `PQ_MODEL_SEED`, or else always the same one.
+pub fn seed() -> u64 {
+    std::env::var("PQ_MODEL_SEED").map_or(1, |seed| seed.parse().expect("the seed is a number"))
 }
 
 /// Bytes for a generator that depend only on `seed` and `index`.
